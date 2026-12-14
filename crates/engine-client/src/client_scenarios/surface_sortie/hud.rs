@@ -18,17 +18,26 @@ const SHADOW: RenderColor = RenderColor::rgb(0.02, 0.025, 0.045);
 const CONTROLLER_OFFSET: f32 = 18.;
 const ROW_HEIGHT: f32 = 17.;
 
-pub(super) fn frame(
+pub(super) fn frame_for_seats(
     state: &SurfaceSortieState,
     viewport: Viewport,
+    seats: &[usize],
     tour: Option<&super::return_trip::HatchTour>,
 ) -> RenderFrame {
-    let mut players: Vec<_> = (0..state.player_count())
-        .map(|seat| state.player_hud(seat))
+    let players: Vec<_> = seats
+        .iter()
+        .copied()
+        .filter(|&seat| seat < state.player_count())
+        .map(|seat| {
+            let mut hud = state.player_hud(seat);
+            if seat == 0
+                && let Some(tour) = tour
+            {
+                tour.describe(&mut hud);
+            }
+            hud
+        })
         .collect();
-    if let Some(tour) = tour {
-        tour.describe(&mut players[0]);
-    }
     compose(&players, state.hud_title().as_deref(), viewport)
 }
 
@@ -61,8 +70,8 @@ fn compose(players: &[PlayerHud], clock: Option<&str>, viewport: Viewport) -> Re
             150.0,
         );
     }
-    for (hud, pane) in players.iter().zip(panes) {
-        let layout = player_hud_layout(pane, hud.player);
+    for (pane_index, (hud, pane)) in players.iter().zip(panes).enumerate() {
+        let layout = player_hud_layout(pane, pane_index);
         let v = layout.vitals;
         // Six rows can cover the tank on a short display. If that stack
         // would enter the middle quarter, put the stores and integrity

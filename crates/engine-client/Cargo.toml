@@ -34,7 +34,7 @@ scenario-rover-lab = { workspace = true }
 scenario-spaceling-lab = { workspace = true }
 scenario-terrain-lab = { workspace = true }
 scenario-scorched-earth = { workspace = true }
-scenario-spacewars = { workspace = true }
+scenario-spacewars = { workspace = true, features = ["render-hints"] }
 clap = { workspace = true }
 cpal = { workspace = true }
 directories = { workspace = true }
@@ -52,6 +52,7 @@ tempfile = { workspace = true }
 toml = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+zstd = { version = "=0.13.3", default-features = false }
 async-channel = "2"
 async-io = "2"
 futures-lite = "2"
@@ -104,7 +105,6 @@ pi-kiosk = [
 # Direct-KMS GPU build, used by the normal Pi image. Software remains available
 # with SLINT_BACKEND=linuxkms-software for recovery and comparisons.
 pi-kiosk-gpu = [
-    "scenario-spacewars/render-hints",
     "pi-kiosk",
     "i-slint-backend-linuxkms/renderer-femtovg",
     "dep:femtovg",

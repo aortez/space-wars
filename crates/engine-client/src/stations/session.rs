@@ -35,11 +35,63 @@ pub(super) struct Session {
     pub inbox: Vec<(String, Packet)>,
     pub status: String,
     pub accepted: Option<Station>,
+    remote_host: Option<super::remote::HostAnnouncement>,
+    remote_offer: Option<super::remote::RemoteOffer>,
 }
 
 impl Session {
     pub fn members(&self) -> &[String] {
         &self.roster
+    }
+
+    pub fn is_host(&self) -> bool {
+        !self.guest && !self.roster.is_empty()
+    }
+
+    pub fn local_bind_ip(&self) -> Option<std::net::IpAddr> {
+        self.links
+            .iter()
+            .find(|l| l.phase == Phase::Connected)
+            .and_then(|l| l.wire.local_ip().ok())
+    }
+
+    pub fn connected_peers(&self) -> Vec<(String, std::net::IpAddr)> {
+        self.links
+            .iter()
+            .filter(|l| l.phase == Phase::Connected)
+            .filter_map(|l| Some((l.station.name.clone(), l.wire.peer_ip().ok()?)))
+            .collect()
+    }
+
+    pub fn remote_offer(&self) -> Option<super::remote::RemoteOffer> {
+        self.remote_offer.clone()
+    }
+
+    pub fn announce_remote(&mut self, announcement: Option<super::remote::HostAnnouncement>) {
+        if self.guest {
+            return;
+        }
+        let packet = match announcement {
+            Some(ann) => {
+                let packet = ann.to_wire();
+                self.remote_host = Some(ann);
+                packet
+            }
+            None => {
+                let Some(old) = self.remote_host.take() else {
+                    return;
+                };
+                super::remote::WirePacket::Closed {
+                    session_id: old.session_id,
+                }
+            }
+        };
+        let message = Message::Remote { packet };
+        for link in &mut self.links {
+            if link.phase == Phase::Connected {
+                let _ = link.wire.send(&message);
+            }
+        }
     }
 
     pub fn nes_peer(&self) -> Option<super::nes::Peer> {
@@ -129,6 +181,16 @@ impl Session {
             self.links[index].phase = Phase::Connected;
             self.links[index].joined_at = self.revision + 1;
             self.announce(local);
+            if let Some(ann) = &self.remote_host
+                && let Some(link) = self
+                    .links
+                    .iter_mut()
+                    .find(|l| l.id == id && l.phase == Phase::Connected)
+            {
+                let _ = link.wire.send(&Message::Remote {
+                    packet: ann.to_wire(),
+                });
+            }
             self.accepted = self
                 .links
                 .iter()
@@ -148,6 +210,8 @@ impl Session {
         self.revision = 0;
         self.status.clear();
         self.accepted = None;
+        self.remote_host = None;
+        self.remote_offer = None;
     }
 
     pub fn tick(&mut self, local: &Station) {
@@ -326,6 +390,43 @@ impl Session {
             (Phase::Connected, Message::Nes { packet }) if self.roster.len() == 2 => {
                 self.links[i].nes.receive(packet)?;
             }
+            (Phase::Connected, Message::Remote { packet }) if self.guest => match packet {
+                super::remote::WirePacket::Announce {
+                    session_id,
+                    tcp_port,
+                    scenario_id,
+                    scenario_name,
+                    seats,
+                } if super::remote::valid_announcement(
+                    session_id,
+                    tcp_port,
+                    &scenario_id,
+                    &scenario_name,
+                    &seats,
+                ) =>
+                {
+                    let host_ip = self.links[i].wire.peer_ip().map_err(|_| invalid())?;
+                    self.remote_offer = Some(super::remote::RemoteOffer {
+                        session_id,
+                        host_name: self.links[i].station.name.clone(),
+                        host_ip,
+                        tcp_port,
+                        scenario_id,
+                        scenario_name,
+                        seats,
+                    });
+                }
+                super::remote::WirePacket::Closed { session_id } => {
+                    if self
+                        .remote_offer
+                        .as_ref()
+                        .is_some_and(|offer| offer.session_id == session_id)
+                    {
+                        self.remote_offer = None;
+                    }
+                }
+                _ => return Err(invalid()),
+            },
             (Phase::Waiting | Phase::Connected, Message::Pulse {}) => {}
             _ => return Err(invalid()),
         }

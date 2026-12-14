@@ -1,0 +1,526 @@
+use super::*;
+use spacewars_control::{InputButton, InputPressRequest};
+
+fn open_remote_client(
+    name: &'static str,
+    test_name: &'static str,
+    host_port: Option<u16>,
+    backend: &'static str,
+    width: u32,
+    height: u32,
+) -> (FunctionalHarness, u16) {
+    let mut settings = engine_common::Settings::default();
+    settings.video.width = width;
+    settings.video.height = height;
+    let mut h =
+        FunctionalHarness::spawn_configured(test_name, backend, 4242, Some(settings)).unwrap();
+    let launcher = h.wait_until_ready();
+    let port = TcpListener::bind((lan().unwrap_or(Ipv4Addr::LOCALHOST), 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut config = format!(
+        "name = '{name}'\nport = {port}\nloopback_only = {}\n",
+        lan().is_none()
+    );
+    if let Some(host) = host_port
+        && lan().is_none()
+    {
+        config.push_str(&format!(
+            "[[saved]]\nname = 'Host'\naddress = '{}:{host}'\n",
+            Ipv4Addr::LOCALHOST
+        ));
+    }
+    fs::write(h.run_path().join("config/stations.toml"), config).unwrap();
+    let settings_page = h.activate_guarded("launcher.sound", &launcher);
+    h.activate_guarded("settings.stations", &settings_page);
+    let state = wait(&h, |s| control_value(s, "stations.name") == Some(name));
+    assert_eq!(state.screen, UiScreen::LauncherStations);
+    (h, port)
+}
+
+fn status_lines(h: &FunctionalHarness) -> String {
+    h.client
+        .request_before("status\n", request_deadline())
+        .unwrap()
+}
+
+fn status_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let prefix = format!("{key}=");
+    text.lines().find_map(|line| line.strip_prefix(&prefix))
+}
+
+fn wait_status(h: &FunctionalHarness, predicate: impl Fn(&str) -> bool) -> String {
+    let until = Instant::now() + TRANSITION_TIMEOUT;
+    loop {
+        let text = status_lines(h);
+        if predicate(&text) {
+            return text;
+        }
+        assert!(Instant::now() < until, "status timed out:\n{text}");
+        thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn open_stations_from_launcher(h: &mut FunctionalHarness) -> UiState {
+    let launcher = wait(h, |s| s.screen == UiScreen::LauncherMain);
+    let sound = h.activate_guarded("launcher.sound", &launcher);
+    h.activate_guarded("settings.stations", &sound);
+    wait(h, |s| s.screen == UiScreen::LauncherStations)
+}
+
+fn return_from_stations_to_launcher(h: &mut FunctionalHarness) -> UiState {
+    let st = wait(h, |s| s.screen == UiScreen::LauncherStations);
+    let sound = h.activate_guarded("stations.back", &st);
+    h.activate_guarded("sound.back", &sound)
+}
+
+fn cycle_setting_to(h: &mut FunctionalHarness, control_id: &str, expected: &str) -> UiState {
+    let mut state = h.state();
+    for _ in 0..16 {
+        if control_value(&state, control_id) == Some(expected) {
+            return state;
+        }
+        state = h.activate_guarded(control_id, &state);
+    }
+    panic!(
+        "could not cycle {control_id} to {expected:?}; current={:?}",
+        control_value(&state, control_id)
+    );
+}
+
+#[test]
+#[ignore = "requires an explicit display and two isolated loopback clients"]
+fn remote_watching_streams_frames_layout_panels_leave_return_and_host_exit() {
+    let (mut host, port) =
+        open_remote_client("Host", "RemoteHost", None, "winit-software", 1024, 768);
+    let (mut guest, _) = open_remote_client(
+        "First",
+        "RemoteGuest",
+        Some(port),
+        "winit-femtovg",
+        800,
+        480,
+    );
+
+    join(&mut guest, "Host");
+    choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · First");
+    status(&guest, "Connected · Host · First");
+
+    // Host starts Space-Wars Classic with a bot on P2 so CenterPanelState and
+    // SpacewarsLocalPlay layout are active and verifiable on the watcher.
+    let launcher = return_from_stations_to_launcher(&mut host);
+    let selected = host.activate_until_scenario("spacewars-classic", launcher);
+    let _page = host.activate_guarded("launcher.settings", &selected);
+    let page = cycle_setting_to(
+        &mut host,
+        "launcher.settings.spacewars.player-2.next",
+        "legacy bot",
+    );
+    host.activate_guarded("launcher.settings.start", &page);
+    host.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("spacewars-classic".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+
+    // Guest sees the Watch row on Stations and joins.
+    let offer_state = wait(&guest, |s| {
+        s.controls.iter().any(|c| c.id == "stations.remote.join")
+    });
+    let join_row = offer_state
+        .controls
+        .iter()
+        .find(|c| c.id == "stations.remote.join")
+        .unwrap();
+    assert!(join_row.label.contains("Watch"));
+    guest.activate_guarded("stations.remote.join", &offer_state);
+    guest.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("remote".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+
+    // Verify frames arrive in order, layout matches, center panel crosses, and no decode errors.
+    let guest_diag = wait_status(&guest, |s| {
+        status_field(s, "remote_role") == Some("guest")
+            && status_field(s, "remote_connected") == Some("true")
+            && status_field(s, "remote_layout") == Some("SpacewarsLocalPlay")
+            && status_field(s, "remote_has_center_panel") == Some("true")
+            && status_field(s, "remote_frames_decoded")
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|n| n >= 5)
+            && status_field(s, "remote_frames_presented")
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|n| n >= 5)
+    });
+    assert_eq!(status_field(&guest_diag, "remote_decode_errors"), Some("0"));
+    assert_eq!(status_field(&guest_diag, "remote_seats"), Some("spectator"));
+    let first_seq: u64 = status_field(&guest_diag, "remote_last_frame_seq")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let host_diag = wait_status(&host, |s| {
+        status_field(s, "remote_role") == Some("host")
+            && status_field(s, "remote_guests") == Some("1")
+    });
+    assert_eq!(
+        status_field(&host_diag, "remote_guest_names"),
+        Some("First")
+    );
+
+    // Guest pause menu keeps host controls hidden; guest leaves and returns cleanly.
+    let playing_guest = guest.state();
+    guest.pause_guarded(&playing_guest);
+    let guest_pause = wait(&guest, |s| s.screen == UiScreen::PauseMain);
+    assert_eq!(
+        control_ids(&guest_pause),
+        vec!["pause.resume", "pause.return-to-launcher", "pause.sound"]
+    );
+    guest.activate_guarded("pause.return-to-launcher", &guest_pause);
+    wait(&guest, |s| s.screen == UiScreen::LauncherMain);
+    wait_status(&host, |s| status_field(s, "remote_guests") == Some("0"));
+
+    // Guest returns to the active host scenario and receives fresh frames.
+    let stations = open_stations_from_launcher(&mut guest);
+    let offer_again = wait(&guest, |s| {
+        s.controls.iter().any(|c| c.id == "stations.remote.join")
+    });
+    assert_eq!(stations.screen, UiScreen::LauncherStations);
+    guest.activate_guarded("stations.remote.join", &offer_again);
+    guest.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("remote".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+    let returned_diag = wait_status(&guest, |s| {
+        status_field(s, "remote_connected") == Some("true")
+            && status_field(s, "remote_frames_decoded")
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|n| n >= 5)
+    });
+    assert!(first_seq >= 5);
+    assert_eq!(
+        status_field(&returned_diag, "remote_decode_errors"),
+        Some("0")
+    );
+
+    // Host exits cleanly -> guest returns cleanly to launcher with no error.
+    let playing_host = host.state();
+    host.pause_guarded(&playing_host);
+    let host_pause = wait(&host, |s| s.screen == UiScreen::PauseMain);
+    host.activate_guarded("pause.return-to-launcher", &host_pause);
+    wait(&host, |s| s.screen == UiScreen::LauncherMain);
+    let guest_back = wait(&guest, |s| s.screen == UiScreen::LauncherMain);
+    assert_eq!(guest_back.error, None);
+}
+
+#[test]
+#[ignore = "requires an explicit display and two isolated loopback clients"]
+fn remote_watching_spacewars_fits_800x480_1024x768_and_480x800_on_both_backends() {
+    let (mut host, port) =
+        open_remote_client("Host", "RemoteSizesHost", None, "winit-software", 1024, 768);
+    let (mut guest_sw, _) = open_remote_client(
+        "First",
+        "RemoteGuest800",
+        Some(port),
+        "winit-software",
+        800,
+        480,
+    );
+    let (mut guest_gpu, _) = open_remote_client(
+        "Second",
+        "RemoteGuest1024",
+        Some(port),
+        "winit-femtovg",
+        1024,
+        768,
+    );
+
+    join(&mut guest_sw, "Host");
+    choose(&mut host, "stations.accept.");
+    join(&mut guest_gpu, "Host");
+    choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · First · Second");
+
+    // Configure Second (GPU) to use vector renderer so both raster & vector are covered.
+    let g2_launcher = return_from_stations_to_launcher(&mut guest_gpu);
+    let _g2_settings = guest_gpu.activate_guarded("launcher.settings", &g2_launcher);
+    let g2_settings = cycle_setting_to(&mut guest_gpu, "launcher.settings.renderer.next", "vector");
+    guest_gpu.activate_guarded("launcher.settings.back", &g2_settings);
+    open_stations_from_launcher(&mut guest_gpu);
+
+    // Host launches Space-Wars with two bots (spectator host, no local human seat).
+    let launcher = return_from_stations_to_launcher(&mut host);
+    let selected = host.activate_until_scenario("spacewars", launcher);
+    let _page = host.activate_guarded("launcher.settings", &selected);
+    let _page = cycle_setting_to(
+        &mut host,
+        "launcher.settings.match.player-1.next",
+        "legacy bot",
+    );
+    let page = cycle_setting_to(
+        &mut host,
+        "launcher.settings.match.player-2.next",
+        "legacy bot",
+    );
+    host.activate_guarded("launcher.settings.start", &page);
+    host.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("spacewars".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+
+    for (g, shot, w, h) in [
+        (&mut guest_sw, "remote-800x480-raster.png", 800u32, 480u32),
+        (&mut guest_gpu, "remote-1024x768-gpu-vector.png", 1024, 768),
+    ] {
+        let offer = wait(g, |s| {
+            s.controls.iter().any(|c| c.id == "stations.remote.join")
+        });
+        g.activate_guarded("stations.remote.join", &offer);
+        g.wait_for(
+            UiStatePredicate {
+                screen: Some(UiScreen::Gameplay),
+                scenario: Some("remote".into()),
+                ..Default::default()
+            },
+            TRANSITION_TIMEOUT,
+        );
+        let diag = wait_status(g, |s| {
+            status_field(s, "remote_connected") == Some("true")
+                && status_field(s, "remote_layout") == Some("PlayerViewsWithMinimaps")
+                && status_field(s, "remote_geom_defs")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .is_some_and(|n| n > 0)
+                && status_field(s, "remote_frames_presented")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .is_some_and(|n| n >= 5)
+        });
+        assert_eq!(status_field(&diag, "remote_decode_errors"), Some("0"));
+        let path = g.capture_screenshot(shot);
+        let decoder = png::Decoder::new(File::open(&path).unwrap());
+        let reader = decoder.read_info().unwrap();
+        assert_eq!((reader.info().width, reader.info().height), (w, h));
+    }
+
+    // Leave with First, disconnect it, and join a 480x800 portrait GPU watcher.
+    let g1_state = guest_sw.state();
+    guest_sw.pause_guarded(&g1_state);
+    let g1_pause = wait(&guest_sw, |s| s.screen == UiScreen::PauseMain);
+    guest_sw.activate_guarded("pause.return-to-launcher", &g1_pause);
+    let g1_st = open_stations_from_launcher(&mut guest_sw);
+    guest_sw.activate_guarded("stations.leave", &g1_st);
+    guest_sw.terminate_child();
+
+    let (mut guest_portrait, _) = open_remote_client(
+        "Third",
+        "RemoteGuest480x800",
+        Some(port),
+        "winit-femtovg",
+        480,
+        800,
+    );
+    let h_playing = host.state();
+    host.pause_guarded(&h_playing);
+    let h_pause = wait(&host, |s| s.screen == UiScreen::PauseMain);
+    let h_sound = host.activate_guarded("pause.sound", &h_pause);
+    host.activate_guarded("settings.stations", &h_sound);
+    join(&mut guest_portrait, "Host");
+    choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · Second · Third");
+    let h_st = wait(&host, |s| s.screen == UiScreen::PauseStations);
+    let h_sound = host.activate_guarded("stations.back", &h_st);
+    let h_pause = host.activate_guarded("sound.back", &h_sound);
+    host.activate_guarded("pause.resume", &h_pause);
+
+    let offer = wait(&guest_portrait, |s| {
+        s.controls.iter().any(|c| c.id == "stations.remote.join")
+    });
+    guest_portrait.activate_guarded("stations.remote.join", &offer);
+    guest_portrait.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("remote".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+    let diag = wait_status(&guest_portrait, |s| {
+        status_field(s, "remote_connected") == Some("true")
+            && status_field(s, "remote_layout") == Some("PlayerViewsWithMinimaps")
+            && status_field(s, "remote_frames_presented")
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|n| n >= 5)
+    });
+    assert_eq!(status_field(&diag, "remote_decode_errors"), Some("0"));
+    let path = guest_portrait.capture_screenshot("remote-480x800-portrait-gpu.png");
+    let decoder = png::Decoder::new(File::open(&path).unwrap());
+    let reader = decoder.read_info().unwrap();
+    assert_eq!((reader.info().width, reader.info().height), (480, 800));
+}
+
+#[test]
+#[ignore = "requires an explicit display and two isolated loopback clients"]
+fn remote_seat_drives_spacewars_with_spectator_host_and_bot_takeover_on_loss() {
+    let (mut host, port) =
+        open_remote_client("Host", "RemotePlayHost", None, "winit-software", 1024, 768);
+    let (mut player, _) = open_remote_client(
+        "First",
+        "RemotePlayGuest",
+        Some(port),
+        "winit-software",
+        800,
+        480,
+    );
+
+    join(&mut player, "Host");
+    choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · First");
+    status(&player, "Connected · Host · First");
+
+    // Host assigns P1 to "First · P1" and P2 to "legacy bot" (host has NO local seat!).
+    let launcher = return_from_stations_to_launcher(&mut host);
+    let selected = host.activate_until_scenario("spacewars", launcher);
+    let _page = host.activate_guarded("launcher.settings", &selected);
+    let _page = cycle_setting_to(
+        &mut host,
+        "launcher.settings.match.player-1.next",
+        "First · P1",
+    );
+    let page = cycle_setting_to(
+        &mut host,
+        "launcher.settings.match.player-2.next",
+        "legacy bot",
+    );
+    host.activate_guarded("launcher.settings.start", &page);
+    host.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("spacewars".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+
+    // Saved settings on disk must keep ordinary SpacewarsController ("human"), not station name.
+    let saved_toml = fs::read_to_string(host.run_path().join("config/settings.toml")).unwrap();
+    assert!(!saved_toml.contains("First · P1"));
+
+    // Guest sees "Play Space-Wars" with Player 1 seat detail and joins.
+    let offer = wait(&player, |s| {
+        s.controls.iter().any(|c| c.id == "stations.remote.join")
+    });
+    let join_row = offer
+        .controls
+        .iter()
+        .find(|c| c.id == "stations.remote.join")
+        .unwrap();
+    assert!(join_row.label.contains("Play"));
+    assert!(
+        join_row
+            .value
+            .as_deref()
+            .is_some_and(|v| v.contains("Player 1"))
+    );
+    player.activate_guarded("stations.remote.join", &offer);
+    player.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("remote".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+
+    let guest_diag = wait_status(&player, |s| {
+        status_field(s, "remote_connected") == Some("true")
+            && status_field(s, "remote_seats") == Some("p1")
+            && status_field(s, "remote_layout") == Some("PlayerViewsWithMinimaps")
+            && status_field(s, "remote_geom_defs")
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|n| n > 0)
+            && status_field(s, "remote_frames_presented")
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|n| n >= 5)
+    });
+    assert_eq!(status_field(&guest_diag, "remote_decode_errors"), Some("0"));
+    assert_eq!(
+        status_field(&status_lines(&host), "match_player_1"),
+        Some("human")
+    );
+
+    // Drive Player 1 from the guest station via held South (thrust) and verify host receives
+    // the held state and then sees it release cleanly with nothing stuck.
+    let p_state = player.state();
+    let mut press = InputPressRequest::new(&p_state, InputButton::South);
+    press.hold_ms = 900;
+    let host_client = host.client.clone();
+    let observed_held = thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < until {
+            if let Ok(text) = host_client.request_before("status\n", request_deadline())
+                && let Some(buttons) = status_field(&text, "remote_seat_buttons")
+                && let Some((p1_hex, _)) = buttons.split_once(',')
+                && let Ok(bits) = u16::from_str_radix(p1_hex.trim_start_matches("0x"), 16)
+                && (bits & (1 << 7)) != 0
+            {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        false
+    });
+    player
+        .client
+        .input_press_before(&press, Instant::now() + Duration::from_secs(4))
+        .unwrap();
+    assert!(
+        observed_held.join().unwrap(),
+        "host did not receive held South button from remote seat"
+    );
+
+    // Once released, seat 0 must return to 0x0 (no stuck controls).
+    wait_status(&host, |s| {
+        status_field(s, "remote_seat_buttons")
+            .and_then(|v| v.split_once(','))
+            .is_some_and(|(p1, _)| p1 == "0x0" || p1 == "0x1")
+    });
+
+    // Abruptly lose the guest station: host pauses briefly, then hands Player 1 to a bot and resumes.
+    player.terminate_child();
+    let after_takeover = wait_status(&host, |s| {
+        status_field(s, "match_player_1").is_some_and(|p| p != "human")
+            && status_field(s, "paused") == Some("false")
+    });
+    assert!(
+        matches!(
+            status_field(&after_takeover, "remote_guests"),
+            None | Some("0")
+        ),
+        "expected no attached guests after loss: {after_takeover}"
+    );
+    let tick_after: u64 = status_field(&after_takeover, "match_tick")
+        .unwrap()
+        .parse()
+        .unwrap();
+    wait_status(&host, |s| {
+        status_field(s, "match_tick")
+            .and_then(|v| v.parse::<u64>().ok())
+            .is_some_and(|t| t > tick_after + 5)
+    });
+}

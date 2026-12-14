@@ -555,7 +555,7 @@ fn a_host_plots_a_shot_at_a_point_fires_it_once_the_duel_is_over_and_traces_its_
             step(&mut duel, &mut world);
             flown += 1;
             if let Some(impact) = duel.impacts().iter().find(|i| i.source == source) {
-                break *impact;
+                break impact;
             }
             assert!(flown < 400, "the shell never burst");
         };
@@ -851,6 +851,53 @@ fn quiet(scale: f32) -> (HostedDuel, PhysicsWorld) {
     (duel, world)
 }
 
+#[test]
+fn a_ground_hit_can_only_spend_its_work_once_on_the_bank_it_hit() {
+    for scale in [1.0, 3.0] {
+        let (mut duel, mut world) = quiet(scale);
+        let field = &duel.terrain()[0];
+        let pose = world.motion(field.assembly.body()).unwrap();
+        let hit = world
+            .cast_ray(
+                Vec2::Y * (20.0 * scale),
+                -Vec2::Y,
+                RayCastOptions {
+                    max_distance: 60.0 * scale,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(hit.collider.entity, field.id);
+        let revision = field.terrain.revision();
+        let strike = |work| armor::contacts::GroundImpact {
+            revision,
+            contact: engine_rapier::world::ContactPoint {
+                position: hit.point - pose.position,
+                normal: hit.normal,
+            },
+            speed: 18.0,
+            work,
+        };
+        // One 0.5 m square of rock through the 2 m section costs 7.5.
+        let before = duel.material_balance(&world).unwrap();
+        duel.duel.chip_ground(&mut world, strike(7.4));
+        let first = duel.duel.next_id;
+        duel.duel.next_id = duel.placement().ids.end;
+        duel.duel.chip_ground(&mut world, strike(7.5));
+        duel.duel.next_id = first;
+        assert_eq!(duel.material_balance(&world).unwrap(), before);
+        assert_eq!(duel.terrain()[0].terrain.revision(), revision);
+
+        duel.duel.chip_ground(&mut world, strike(7.5));
+        let after = duel.material_balance(&world).unwrap();
+        assert_eq!(after.solid + 1, before.solid);
+        assert_eq!(after.loose, before.loose + 1);
+        assert_eq!(after.initial, before.initial);
+        duel.duel.chip_ground(&mut world, strike(1000.0));
+        assert_eq!(duel.material_balance(&world).unwrap(), after);
+    }
+}
+
 /// Where tank `slot` is, in the duel's units.
 fn tank_at(duel: &HostedDuel, world: &PhysicsWorld, slot: usize) -> Vec2 {
     let body = duel.duel.tanks[slot].body;
@@ -1007,7 +1054,7 @@ fn a_shell_passes_the_hosts_moss_on_its_way_and_hits_as_it_would_without_it() {
                 assert!(*work > 0.0);
             }
         }
-        let event = duel.impacts()[0];
+        let event = &duel.impacts()[0];
         struck.push((duel.duel.tanks[1].health, event.ledger.payload));
     }
     assert!(struck[0].0 < 100.0);
@@ -1022,7 +1069,7 @@ fn a_burst_shares_its_payload_with_the_hosts_moss_and_stops_at_its_bodies() {
     let mut open = duel.clone();
     let mut flawed = duel.clone();
     drop_shell(&mut duel, &mut world, &mut field, 1, 6.0, 30.0);
-    let event = duel.impacts()[0];
+    let event = &duel.impacts()[0];
     let (calls, work) = field.charges[&1];
     assert_eq!(calls, 1);
     assert!(work > 0.0);
@@ -1053,7 +1100,10 @@ fn a_burst_shares_its_payload_with_the_hosts_moss_and_stops_at_its_bodies() {
     assert!(open.absorbed[1] > 0.0);
     assert!(shielded.absorbed[1] < open.absorbed[1]);
     assert_eq!(open.unmodeled, 0.0);
+    assert!(open.intercepted.is_empty());
     assert!(shielded.unmodeled > 0.0);
+    let body = BodyId::new(PhysicsId::new(77_777), BodyRole::PRIMARY);
+    assert_eq!(shielded.intercepted, [(body, shielded.unmodeled)]);
 
     // Tissue the law refuses stops energy as a body does, and the tank still
     // takes the share that passes it.
@@ -1063,6 +1113,7 @@ fn a_burst_shares_its_payload_with_the_hosts_moss_and_stops_at_its_bodies() {
     assert!(flawed.absorbed[1] > 0.0);
     assert!(flawed.absorbed[1] < open.absorbed[1]);
     assert!(flawed.unmodeled > 0.0);
+    assert!(flawed.intercepted.is_empty());
     assert!(spoiled.charges.is_empty());
 }
 
@@ -1130,7 +1181,7 @@ fn a_retired_tank_takes_no_share_and_its_airborne_shell_still_counts() {
             break;
         }
     }
-    let event = duel.impacts()[0];
+    let event = &duel.impacts()[0];
     assert_eq!(event.source.owner, firer);
     assert!(event.absorbed[1] > 0.0);
     assert!(duel.duel.tanks[1].health < 100.0);

@@ -154,7 +154,13 @@ impl Reassembly {
                     from: *cell,
                     target: Target {
                         position: cell.origin,
-                        side: cell.side,
+                        // A broken cell has several pieces with one home.
+                        // The original piece returns to the full-size cell.
+                        side: if scope != Scope::FACE {
+                            layout.pitch * 0.8
+                        } else {
+                            cell.side
+                        },
                         label: cell.label,
                         home: cell.home,
                     },
@@ -195,6 +201,7 @@ impl Reassembly {
         for (index, flight) in self.flights.iter().enumerate() {
             if flight.assigned
                 && let Some(target) = targets.iter().position(|target| *target == flight.target)
+                && !claimed[target]
             {
                 claimed[target] = true;
                 used[index] = true;

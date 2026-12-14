@@ -21,6 +21,7 @@ mod null;
 mod pizza;
 mod pizza_worker;
 mod planetary_tanks;
+mod remote_guest;
 mod rover_lab;
 mod scorched_earth;
 mod simulation_worker;
@@ -85,6 +86,11 @@ pub enum ScenarioAsset {
     MaterialLab(std::path::PathBuf),
     /// The directory where chess keeps its game.
     Chess(std::path::PathBuf),
+    /// A watch/play attachment to a scenario hosted on another station.
+    Remote {
+        offer: crate::stations::remote::RemoteOffer,
+        local_station: String,
+    },
 }
 
 impl ScenarioStartMode {
@@ -464,6 +470,46 @@ pub trait ClientScenario {
         String::new()
     }
 
+    /// Reason a remote guest session ended (e.g. host exited cleanly).
+    fn remote_guest_ended(&self) -> Option<String> {
+        None
+    }
+
+    /// Host scenario revision replicated to a remote guest (for multi-round scoreboards).
+    fn remote_host_revision(&self) -> Option<u64> {
+        None
+    }
+
+    /// Notice banner shown on a remote guest (e.g. paused on host).
+    fn remote_guest_notice(&self) -> Option<String> {
+        None
+    }
+
+    /// Configures which player views belong on the host's own screen and
+    /// optional per-seat controller display labels for remote stations.
+    fn configure_remote_seats(
+        &mut self,
+        _local_views: Vec<usize>,
+        _seat_labels: [Option<String>; 2],
+    ) {
+    }
+
+    /// Hands a lost remote player's seat over to a local bot after the brief
+    /// disconnect pause. Returns true if the scenario supports bot takeover.
+    fn hand_seat_to_bot(&mut self, _seat: usize) -> bool {
+        false
+    }
+
+    /// Renders tailored per-station views for attached remote guests when the
+    /// scenario has per-player views. Returns `None` for shared-view scenarios.
+    fn render_guest_views(
+        &mut self,
+        _renderer: RenderBackend,
+        _targets: &[crate::stations::remote::GuestViewTarget],
+    ) -> Option<Vec<(u64, Vec<RenderFrame>)>> {
+        None
+    }
+
     fn zoom_player_in(&mut self, _player: usize) {}
     fn zoom_player_out(&mut self, _player: usize) {}
 
@@ -549,6 +595,7 @@ impl std::error::Error for ScenarioCreateError {}
 
 static SCENARIOS: &[ScenarioRegistration] = &[
     null::REGISTRATION,
+    remote_guest::REGISTRATION,
     chess::REGISTRATION,
     clock::REGISTRATION,
     falling::REGISTRATION,

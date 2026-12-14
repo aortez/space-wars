@@ -770,6 +770,8 @@ component TouchTestTarget inherits Rectangle {
 
 export component MainWindow inherits Window {
     in property <bool> app-full-screen: false;
+    in property <length> initial-width: 1280px;
+    in property <length> initial-height: 720px;
     in property <[ScenePrimitive]> primitives;
     in property <[ScenePrimitive]> p1-minimap-primitives;
     in property <[ScenePrimitive]> p2-minimap-primitives;
@@ -1125,9 +1127,13 @@ export component MainWindow inherits Window {
     in property <string> stations-name;
     in property <string> stations-status;
     in property <[NetworkRow]> stations-rows;
+    in property <[string]> stations-remote-guests;
     in-out property <int> stations-focus-index: 0;
+    in-out property <bool> remote-guest-active: false;
+    in property <string> remote-notice: "";
     callback stations-open();
     callback stations-command(string);
+    callback stations-watch-remote();
     callback stations-visibility-changed();
     changed stations-visible => {
         root.stations-visibility-changed();
@@ -1421,8 +1427,8 @@ export component MainWindow inherits Window {
 
     title: "Space-Wars";
     full-screen: root.app-full-screen;
-    preferred-width: 1280px;
-    preferred-height: 720px;
+    preferred-width: root.initial-width;
+    preferred-height: root.initial-height;
     background: #050514;
 
     Image {
@@ -1757,7 +1763,7 @@ export component MainWindow inherits Window {
                 visible: !root.ingame-controls-visible && !root.ingame-clock-visible;
                 x: 24px;
                 y: 84px;
-                width: (parent.width - 58px) / 2;
+                width: root.remote-guest-active ? parent.width - 48px : (parent.width - 58px) / 2;
                 height: 54px;
                 text: "Resume";
                 selected: root.ingame-menu-focus-index == 0;
@@ -1768,7 +1774,7 @@ export component MainWindow inherits Window {
             }
 
             MenuButton {
-                visible: !root.ingame-controls-visible && !root.ingame-clock-visible;
+                visible: !root.ingame-controls-visible && !root.ingame-clock-visible && !root.remote-guest-active;
                 x: parent.width / 2 + 5px;
                 y: 84px;
                 width: (parent.width - 58px) / 2;
@@ -1782,7 +1788,7 @@ export component MainWindow inherits Window {
             }
 
             MenuButton {
-                visible: !root.ingame-controls-visible && !root.ingame-clock-visible && root.scenario-benchmark-available;
+                visible: !root.ingame-controls-visible && !root.ingame-clock-visible && !root.remote-guest-active && root.scenario-benchmark-available;
                 x: 24px;
                 y: 148px;
                 width: (parent.width - 58px) / 2;
@@ -1796,7 +1802,7 @@ export component MainWindow inherits Window {
             }
 
             MenuButton {
-                visible: !root.ingame-controls-visible && !root.ingame-clock-visible;
+                visible: !root.ingame-controls-visible && !root.ingame-clock-visible && !root.remote-guest-active;
                 x: root.scenario-benchmark-available ? parent.width / 2 + 5px : 24px;
                 y: 148px;
                 width: (parent.width - 58px) / 2;
@@ -1811,20 +1817,20 @@ export component MainWindow inherits Window {
 
             MenuButton {
                 visible: !root.ingame-controls-visible && !root.ingame-clock-visible;
-                x: root.scenario-benchmark-available ? 24px : parent.width / 2 + 5px;
-                y: root.scenario-benchmark-available ? 212px : 148px;
-                width: (parent.width - 58px) / 2;
+                x: root.remote-guest-active ? 24px : (root.scenario-benchmark-available ? 24px : parent.width / 2 + 5px);
+                y: root.remote-guest-active ? 148px : (root.scenario-benchmark-available ? 212px : 148px);
+                width: root.remote-guest-active ? parent.width - 48px : (parent.width - 58px) / 2;
                 height: 54px;
-                text: "Return to Launcher";
-                selected: root.ingame-menu-focus-index == (root.scenario-benchmark-available ? 4 : 3);
+                text: root.remote-guest-active ? "Leave Game" : "Return to Launcher";
+                selected: root.ingame-menu-focus-index == (root.remote-guest-active ? 1 : (root.scenario-benchmark-available ? 4 : 3));
                 activated => {
-                    root.ingame-menu-focus-index = root.scenario-benchmark-available ? 4 : 3;
+                    root.ingame-menu-focus-index = root.remote-guest-active ? 1 : (root.scenario-benchmark-available ? 4 : 3);
                     root.ingame-return-launcher();
                 }
             }
 
             MenuButton {
-                visible: root.launcher-material-match && !root.ingame-controls-visible;
+                visible: root.launcher-material-match && !root.ingame-controls-visible && !root.remote-guest-active;
                 x: 24px;
                 y: 212px;
                 width: (parent.width - 58px) / 2;
@@ -1908,14 +1914,14 @@ export component MainWindow inherits Window {
 
             MenuButton {
                 visible: !root.ingame-controls-visible && !root.ingame-clock-visible;
-                x: root.scenario-benchmark-available || root.launcher-material-match ? parent.width / 2 + 5px : 24px;
+                x: !root.remote-guest-active && (root.scenario-benchmark-available || root.launcher-material-match) ? parent.width / 2 + 5px : 24px;
                 y: 212px;
-                width: root.scenario-benchmark-available || root.launcher-material-match ? (parent.width - 58px) / 2 : parent.width - 48px;
+                width: !root.remote-guest-active && (root.scenario-benchmark-available || root.launcher-material-match) ? (parent.width - 58px) / 2 : parent.width - 48px;
                 height: 54px;
                 text: "App Settings";
-                selected: root.ingame-menu-focus-index == (root.scenario-benchmark-available || root.launcher-material-match ? 5 : 4);
+                selected: root.ingame-menu-focus-index == (root.remote-guest-active ? 2 : (root.scenario-benchmark-available || root.launcher-material-match ? 5 : 4));
                 activated => {
-                    root.ingame-menu-focus-index = root.scenario-benchmark-available || root.launcher-material-match ? 5 : 4;
+                    root.ingame-menu-focus-index = root.remote-guest-active ? 2 : (root.scenario-benchmark-available || root.launcher-material-match ? 5 : 4);
                     root.sound-open();
                 }
             }
@@ -2083,6 +2089,7 @@ export component MainWindow inherits Window {
             }
 
             MenuButton {
+                visible: !root.remote-guest-active;
                 x: 24px;
                 y: parent.action-y;
                 width: root.launcher-material-match ? (parent.width - 68px) / 3 : (parent.width - 58px) / 2;
@@ -2096,7 +2103,7 @@ export component MainWindow inherits Window {
             }
 
             MenuButton {
-                visible: root.launcher-material-match;
+                visible: root.launcher-material-match && !root.remote-guest-active;
                 x: 24px + (parent.width - 38px) / 3;
                 y: parent.action-y;
                 width: (parent.width - 68px) / 3;
@@ -2110,14 +2117,14 @@ export component MainWindow inherits Window {
             }
 
             MenuButton {
-                x: root.launcher-material-match ? 24px + 2 * (parent.width - 38px) / 3 : parent.width / 2 + 5px;
+                x: root.remote-guest-active ? 24px : (root.launcher-material-match ? 24px + 2 * (parent.width - 38px) / 3 : parent.width / 2 + 5px);
                 y: parent.action-y;
-                width: root.launcher-material-match ? (parent.width - 68px) / 3 : (parent.width - 58px) / 2;
+                width: root.remote-guest-active ? parent.width - 48px : (root.launcher-material-match ? (parent.width - 68px) / 3 : (parent.width - 58px) / 2);
                 height: root.scoreboard-visible ? 48px : 64px;
-                text: "Launcher";
-                selected: root.game-over-focus-index == (root.launcher-material-match ? 2 : 1);
+                text: root.remote-guest-active ? "Leave" : "Launcher";
+                selected: root.remote-guest-active || root.game-over-focus-index == (root.launcher-material-match ? 2 : 1);
                 activated => {
-                    root.game-over-focus-index = root.launcher-material-match ? 2 : 1;
+                    root.game-over-focus-index = root.remote-guest-active ? 0 : (root.launcher-material-match ? 2 : 1);
                     root.ingame-return-launcher();
                 }
             }
@@ -4819,6 +4826,16 @@ export component MainWindow inherits Window {
                 text: "Back"; selected: root.updates-automatic-focus == 2;
                 activated => { root.updates-automatic-close(); }
             }
+        }
+    }
+
+    if root.remote-notice != "" && !root.stations-visible && !root.updates-visible && !root.install-fenced
+        && root.scenario-error-text == "" && !root.ingame-controls-visible: Rectangle {
+        x: 0; y: 0; width: parent.width; height: 48px; background: #101827ec;
+        Text {
+            x: 12px; width: parent.width - 24px; height: parent.height;
+            text: root.remote-notice; color: #d7efff; font-size: 15px;
+            horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
         }
     }
 

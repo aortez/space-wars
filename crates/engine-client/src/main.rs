@@ -579,6 +579,69 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         config_directory.to_owned(),
         scenario_controls.borrow().stations.clone(),
     );
+    {
+        let weak = window.as_weak();
+        let render_timer = Rc::clone(&render_timer);
+        let controls = Rc::clone(&scenario_controls);
+        let input = Rc::clone(&input);
+        let settings = Arc::clone(&settings);
+        window.on_stations_watch_remote(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if w.get_install_fenced() || w.get_launcher_busy() {
+                return;
+            }
+            let offer_and_name =
+                controls
+                    .borrow()
+                    .stations
+                    .0
+                    .borrow()
+                    .as_ref()
+                    .and_then(|worker| {
+                        let view = worker.snapshot();
+                        (!view.is_host)
+                            .then(|| view.remote_offer.map(|offer| (offer, view.name)))?
+                    });
+            let Some((offer, local_station)) = offer_and_name else {
+                return;
+            };
+            let current_settings = settings.read().unwrap().clone();
+            let mut launch = launch_from_settings(&current_settings);
+            launch.scenario = "remote".into();
+            if let Ok(renderer) = renderer_from_label(w.get_launcher_renderer().as_str()) {
+                launch.renderer = renderer;
+            }
+            if let Ok(scale) = w.get_launcher_raster_scale_text().parse::<f32>() {
+                launch.raster_scale = normalize_raster_scale(scale);
+            }
+            if let Some(old_timer) = render_timer.borrow_mut().take() {
+                old_timer.stop();
+            }
+            w.set_stations_visible(false);
+            hide_launcher_surfaces(&w);
+            w.set_launcher_error_text("".into());
+            match start_scenario_from_launch(
+                &w,
+                &launch,
+                false,
+                host::BenchmarkConfiguration::default(),
+                Rc::clone(&controls),
+                Rc::clone(&input),
+                current_settings,
+                client_scenarios::ScenarioAsset::Remote {
+                    offer,
+                    local_station,
+                },
+                [None, None],
+            ) {
+                Ok(timer) => *render_timer.borrow_mut() = Some(timer),
+                Err(error) => {
+                    w.set_launcher_visible(true);
+                    w.set_launcher_error_text(SharedString::from(error.to_string()));
+                }
+            }
+        });
+    }
     let _updates = updates::install(
         &window,
         Arc::clone(&settings),
@@ -699,6 +762,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Rc::clone(&input),
                         scenario_settings.clone(),
                         asset,
+                        [None, None],
                     )
                     .map_err(|error| error.to_string())
                 });
@@ -1118,7 +1182,16 @@ fn settings_path_from_args(args: &Args) -> Result<PathBuf, settings::SettingsErr
 }
 
 fn apply_video_settings(window: &MainWindow, args: &Args, settings: &Settings) {
-    window.set_app_full_screen(effective_fullscreen(args, settings));
+    let fullscreen = effective_fullscreen(args, settings);
+    window.set_app_full_screen(fullscreen);
+    if !fullscreen && settings.video.width > 0 && settings.video.height > 0 {
+        window.set_initial_width(settings.video.width as f32);
+        window.set_initial_height(settings.video.height as f32);
+        window.window().set_size(slint::LogicalSize::new(
+            settings.video.width as f32,
+            settings.video.height as f32,
+        ));
+    }
 }
 
 fn effective_fullscreen(args: &Args, settings: &Settings) -> bool {
@@ -1601,6 +1674,13 @@ fn handle_launcher_ui_action(window: &MainWindow, action: UiAction) {
 }
 
 fn handle_game_over_ui_action(window: &MainWindow, action: UiAction) {
+    if window.get_remote_guest_active() {
+        match action {
+            UiAction::Confirm | UiAction::Back => window.invoke_ingame_return_launcher(),
+            _ => {}
+        }
+        return;
+    }
     let material_match = window.get_launcher_scenario() == "spacewars";
     let item_count = if material_match { 3 } else { 2 };
     match action {
@@ -1640,6 +1720,25 @@ fn handle_ingame_menu_ui_action(window: &MainWindow, action: UiAction) {
     }
     if window.get_ingame_clock_visible() {
         clock_controls::handle_action(window, clock_menu::Menu::Pause, action);
+        return;
+    }
+    if window.get_remote_guest_active() {
+        match action {
+            UiAction::Up | UiAction::Left => window.set_ingame_menu_focus_index(
+                ui_navigation::moved_selection(window.get_ingame_menu_focus_index(), 3, -1),
+            ),
+            UiAction::Down | UiAction::Right => window.set_ingame_menu_focus_index(
+                ui_navigation::moved_selection(window.get_ingame_menu_focus_index(), 3, 1),
+            ),
+            UiAction::Confirm => match window.get_ingame_menu_focus_index() {
+                0 => window.invoke_ingame_resume(),
+                1 => window.invoke_ingame_return_launcher(),
+                2 => window.invoke_sound_open(),
+                _ => {}
+            },
+            UiAction::Back | UiAction::Start => window.invoke_ingame_resume(),
+            UiAction::Controls => {}
+        }
         return;
     }
 
@@ -1882,34 +1981,68 @@ pub(crate) fn cycle_raster_scale(window: &MainWindow, delta: i32) {
     window.set_launcher_raster_scale_text(SharedString::from(next));
 }
 
+fn seat_controller_choices(window: &MainWindow, base: &[&str]) -> Vec<String> {
+    let mut choices = Vec::with_capacity(base.len() + 4);
+    if let Some((first, rest)) = base.split_first() {
+        choices.push((*first).to_owned());
+        for guest in window.get_stations_remote_guests().iter() {
+            let name = guest.as_str();
+            if !name.is_empty() {
+                choices.push(format!("{name} · P1"));
+                choices.push(format!("{name} · P2"));
+            }
+        }
+        for label in rest {
+            choices.push((*label).to_owned());
+        }
+    }
+    choices
+}
+
+fn cycle_owned_label(current: &str, values: &[String], delta: i32) -> String {
+    let index = values.iter().position(|v| v == current).unwrap_or(0) as i32;
+    values[ui_navigation::moved_selection(index, values.len() as i32, delta) as usize].clone()
+}
+
+fn parse_remote_seat_label(label: &str) -> Option<host::RemoteSeatSpec> {
+    let (station, controller_num) = label.trim().split_once(" · P")?;
+    let controller = controller_num.parse::<u8>().ok()?.checked_sub(1)?;
+    if station.is_empty() || controller > 1 {
+        return None;
+    }
+    Some(host::RemoteSeatSpec {
+        station: station.to_owned(),
+        controller,
+    })
+}
+
 fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta: i32) {
+    let base = [
+        "human",
+        "legacy bot",
+        "planner bot",
+        "mission v12",
+        "value v13",
+        "recovery v1",
+        "learned flight v1",
+    ];
     match focus {
-        2 => window.set_launcher_p1_controller(SharedString::from(cycle_label(
-            window.get_launcher_p1_controller().as_str(),
-            &[
-                "human",
-                "legacy bot",
-                "planner bot",
-                "mission v12",
-                "value v13",
-                "recovery v1",
-                "learned flight v1",
-            ],
-            delta,
-        ))),
-        3 => window.set_launcher_p2_controller(SharedString::from(cycle_label(
-            window.get_launcher_p2_controller().as_str(),
-            &[
-                "human",
-                "legacy bot",
-                "planner bot",
-                "mission v12",
-                "value v13",
-                "recovery v1",
-                "learned flight v1",
-            ],
-            delta,
-        ))),
+        2 => {
+            let choices = seat_controller_choices(window, &base);
+            window.set_launcher_p1_controller(SharedString::from(cycle_owned_label(
+                window.get_launcher_p1_controller().as_str(),
+                &choices,
+                delta,
+            )));
+        }
+        3 => {
+            let choices = seat_controller_choices(window, &base);
+            window.set_launcher_p2_controller(SharedString::from(cycle_owned_label(
+                window.get_launcher_p2_controller().as_str(),
+                &choices,
+                delta,
+            )));
+        }
         4 => window.set_launcher_combat_break_interval(SharedString::from(cycle_label(
             window.get_launcher_combat_break_interval().as_str(),
             &["Off", "8", "15", "30"],
@@ -1989,9 +2122,10 @@ fn adjust_spacewars_launcher_setting(window: &MainWindow, focus: i32, delta: i32
             window.set_launcher_spacewars_preset(SharedString::from(PRESET_CUSTOM));
         }
         6 => {
-            let next = cycle_label(
+            let choices = seat_controller_choices(window, &["human", "legacy bot"]);
+            let next = cycle_owned_label(
                 window.get_launcher_p2_controller().as_str(),
-                &["human", "legacy bot"],
+                &choices,
                 delta,
             );
             window.set_launcher_p2_controller(SharedString::from(next));
@@ -2088,8 +2222,10 @@ fn handle_return_to_launcher(
     if let Some(timer) = render_timer.borrow_mut().take() {
         timer.stop();
     }
+    window.set_remote_guest_active(false);
     scenario_controls.borrow_mut().clear();
     input.borrow_mut().clear();
+    input.borrow_mut().clear_remote_seats();
     input.borrow_mut().reset_spacewars_controls();
     let mut launch = launch_from_settings(&settings.read().unwrap());
     // Direct launches may differ from the saved scenario. Return to the exact
@@ -2110,21 +2246,39 @@ fn handle_launcher_apply_preset(weak_window: &slint::Weak<MainWindow>) {
     let preset = window.get_launcher_spacewars_preset();
     match spacewars_preset_from_label(preset.as_str()) {
         Ok(Some(mut setup)) => {
-            match spacewars_controller_from_label(window.get_launcher_p1_controller().as_str()) {
-                Ok(controller) => setup.player_1_controller = controller,
-                Err(message) => {
-                    window.set_launcher_error_text(SharedString::from(message));
-                    return;
+            let p1_label = window.get_launcher_p1_controller();
+            let p2_label = window.get_launcher_p2_controller();
+            let p1_remote = parse_remote_seat_label(p1_label.as_str()).is_some();
+            let p2_remote = parse_remote_seat_label(p2_label.as_str()).is_some();
+            setup.player_1_controller = if p1_remote {
+                SpacewarsController::Human
+            } else {
+                match spacewars_controller_from_label(p1_label.as_str()) {
+                    Ok(controller) => controller,
+                    Err(message) => {
+                        window.set_launcher_error_text(SharedString::from(message));
+                        return;
+                    }
                 }
-            }
-            match spacewars_controller_from_label(window.get_launcher_p2_controller().as_str()) {
-                Ok(controller) => setup.player_2_controller = controller,
-                Err(message) => {
-                    window.set_launcher_error_text(SharedString::from(message));
-                    return;
+            };
+            setup.player_2_controller = if p2_remote {
+                SpacewarsController::Human
+            } else {
+                match spacewars_controller_from_label(p2_label.as_str()) {
+                    Ok(controller) => controller,
+                    Err(message) => {
+                        window.set_launcher_error_text(SharedString::from(message));
+                        return;
+                    }
                 }
-            }
+            };
             set_spacewars_setup_fields(&window, &setup);
+            if p1_remote {
+                window.set_launcher_p1_controller(p1_label);
+            }
+            if p2_remote {
+                window.set_launcher_p2_controller(p2_label);
+            }
         }
         Ok(None) => {}
         Err(message) => window.set_launcher_error_text(SharedString::from(message)),
@@ -2208,6 +2362,7 @@ struct LauncherSelections {
     nes_rom_id: Option<String>,
     clock: ClockSettings,
     spacewars: SpacewarsSettings,
+    remote_seats: [Option<host::RemoteSeatSpec>; 2],
     pizza: PizzaSettings,
     surface_expedition: engine_common::SurfaceExpeditionSettings,
     combat_breaks: engine_common::CombatBreakSettings,
@@ -2415,38 +2570,57 @@ fn launcher_selections_from_window(
     current_settings: &Settings,
 ) -> Result<LauncherSelections, String> {
     let launch = launch_options_from_window(window)?;
-    let (clock, spacewars, pizza) = match launch.scenario.as_str() {
-        "spacewars-classic" => (
-            current_settings.clock,
-            spacewars_setup_from_window(window)?,
-            current_settings.pizza.clone(),
-        ),
+    let (clock, spacewars, remote_seats, pizza) = match launch.scenario.as_str() {
+        "spacewars-classic" => {
+            let p2_label = window.get_launcher_p2_controller();
+            let remote_p2 = parse_remote_seat_label(p2_label.as_str());
+            (
+                current_settings.clock,
+                spacewars_setup_from_window(window)?,
+                [None, remote_p2],
+                current_settings.pizza.clone(),
+            )
+        }
         "spacewars" => {
             let mut setup = current_settings.spacewars.clone();
-            setup.player_1_controller =
-                spacewars_controller_from_label(window.get_launcher_p1_controller().as_str())?;
-            setup.player_2_controller =
-                spacewars_controller_from_label(window.get_launcher_p2_controller().as_str())?;
+            let p1_label = window.get_launcher_p1_controller();
+            let p2_label = window.get_launcher_p2_controller();
+            let remote_p1 = parse_remote_seat_label(p1_label.as_str());
+            let remote_p2 = parse_remote_seat_label(p2_label.as_str());
+            setup.player_1_controller = if remote_p1.is_some() {
+                SpacewarsController::Human
+            } else {
+                spacewars_controller_from_label(p1_label.as_str())?
+            };
+            setup.player_2_controller = if remote_p2.is_some() {
+                SpacewarsController::Human
+            } else {
+                spacewars_controller_from_label(p2_label.as_str())?
+            };
             (
                 current_settings.clock,
                 setup,
+                [remote_p1, remote_p2],
                 current_settings.pizza.clone(),
             )
         }
         "pizza" => (
             current_settings.clock,
             current_settings.spacewars.clone(),
+            [None, None],
             pizza_setup_from_window(window)?,
         ),
         // The Clock's pages hold its settings, the saved ones until changed.
         "clock" => (
             clock_menu::settings(window).unwrap_or(current_settings.clock),
             current_settings.spacewars.clone(),
+            [None, None],
             current_settings.pizza.clone(),
         ),
         _ => (
             current_settings.clock,
             current_settings.spacewars.clone(),
+            [None, None],
             current_settings.pizza.clone(),
         ),
     };
@@ -2552,6 +2726,7 @@ fn launcher_selections_from_window(
         nes_rom_id,
         clock,
         spacewars,
+        remote_seats,
         pizza,
     })
 }
@@ -2575,10 +2750,18 @@ fn spacewars_setup_from_window(window: &MainWindow) -> Result<SpacewarsSettings,
         window.get_launcher_p1_zoom_text().as_str(),
         window.get_launcher_p2_zoom_text().as_str(),
     )?;
-    setup.player_1_controller =
-        spacewars_controller_from_label(window.get_launcher_p1_controller().as_str())?;
-    setup.player_2_controller =
-        spacewars_controller_from_label(window.get_launcher_p2_controller().as_str())?;
+    let p1_label = window.get_launcher_p1_controller();
+    let p2_label = window.get_launcher_p2_controller();
+    setup.player_1_controller = if parse_remote_seat_label(p1_label.as_str()).is_some() {
+        SpacewarsController::Human
+    } else {
+        spacewars_controller_from_label(p1_label.as_str())?
+    };
+    setup.player_2_controller = if parse_remote_seat_label(p2_label.as_str()).is_some() {
+        SpacewarsController::Human
+    } else {
+        spacewars_controller_from_label(p2_label.as_str())?
+    };
     Ok(setup.normalized())
 }
 
@@ -2785,6 +2968,7 @@ fn player_zoom_max(universe_radius: u32) -> f32 {
         .max(MIN_SPACEWARS_PLAYER_VIEW_HEIGHT)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_scenario_from_launch(
     window: &MainWindow,
     launch: &EffectiveLaunch,
@@ -2794,6 +2978,7 @@ fn start_scenario_from_launch(
     input: input::SharedInput,
     settings: Settings,
     asset: client_scenarios::ScenarioAsset,
+    remote_seats: [Option<host::RemoteSeatSpec>; 2],
 ) -> Result<Timer, host::HostError> {
     controls.borrow_mut().clear();
     let renderer =
@@ -2813,6 +2998,7 @@ fn start_scenario_from_launch(
             input: Some(input),
             settings,
             asset,
+            remote_seats,
         },
     )?;
     window.set_launcher_seed_text(SharedString::from(launch.seed.to_string()));
@@ -4252,6 +4438,18 @@ mod tests {
             adjust_launcher_setting(&window, 1);
             assert!(!window.get_launcher_loose_dirt());
         }
+        // Applying a Space-Wars preset preserves selected remote seat labels.
+        window.set_launcher_p1_controller("human".into());
+        window.set_launcher_p2_controller("sw-picade · P1".into());
+        window.set_launcher_spacewars_preset(PRESET_SMALL_DUEL.into());
+        handle_launcher_apply_preset(&window.as_weak());
+        assert_eq!(window.get_launcher_error_text().as_str(), "");
+        assert_eq!(window.get_launcher_p1_controller().as_str(), "human");
+        assert_eq!(
+            window.get_launcher_p2_controller().as_str(),
+            "sw-picade · P1"
+        );
+        assert_eq!(window.get_launcher_universe_radius_text().as_str(), "600");
         window.set_launcher_visible(true);
         window.set_launcher_settings_visible(true);
         window.set_launcher_controls_visible(true);
@@ -4356,6 +4554,7 @@ mod tests {
                 raster_scale: 2.0,
             },
             nes_rom_id: Some("abc123".into()),
+            remote_seats: [None, None],
             clock: ClockSettings {
                 fonts: Default::default(),
                 time_format: ClockTimeFormat::TwelveHour,

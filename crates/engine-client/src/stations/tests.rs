@@ -32,7 +32,7 @@ fn pump(session: &mut Session, until: impl Fn(&Session) -> bool) {
     }
 }
 
-const HELLO: &str = r#"{"type":"hello","name":"Peer","port":43587,"version":3}"#;
+const HELLO: &str = r#"{"type":"hello","name":"Peer","port":43587,"version":4}"#;
 
 #[test]
 fn untrusted_input_cannot_admit_a_station() {
@@ -60,13 +60,13 @@ fn untrusted_input_cannot_admit_a_station() {
 #[test]
 fn both_directions_name_the_older_station_before_join() {
     for guest in [true, false] {
-        for (version, older) in [(0, "Peer"), (4, "Here")] {
+        for (version, older) in [(0, "Peer"), (5, "Here")] {
             let mut session = Session::default();
             let mut socket = peer(&mut session, guest);
             writeln!(
                 socket,
                 "{}",
-                HELLO.replace("version\":3", &format!("version\":{version}"))
+                HELLO.replace("version\":4", &format!("version\":{version}"))
             )
             .unwrap();
             pump(&mut session, Session::idle);
@@ -157,6 +157,25 @@ fn configured_stations_do_not_become_recent_without_joining() {
     std::fs::write(&path, "loopback_only = true").unwrap();
     let room = Room::open(dir.path().into()).unwrap();
     assert!(room.view().stations.iter().all(|(s, _)| s.name != "Pinned"));
+}
+
+#[test]
+fn guest_cannot_announce_remote_session_to_host() {
+    let mut session = Session::default();
+    let mut socket = peer(&mut session, false);
+    writeln!(socket, "{HELLO}\n{{\"type\":\"join\"}}").unwrap();
+    pump(&mut session, |s| s.request().is_some());
+    let id = session.request().unwrap().0;
+    session.decide(id, true, &station("Here"));
+    assert_eq!(session.members(), ["Here", "Peer"]);
+    writeln!(
+        socket,
+        "{{\"type\":\"remote\",\"packet\":{{\"remote\":\"announce\",\"session_id\":9,\"tcp_port\":5555,\"scenario_id\":\"clock\",\"scenario_name\":\"Clock\",\"seats\":[]}}}}"
+    )
+    .unwrap();
+    pump(&mut session, Session::idle);
+    assert!(session.members().is_empty());
+    assert!(session.remote_offer().is_none());
 }
 
 #[path = "chess_tests.rs"]

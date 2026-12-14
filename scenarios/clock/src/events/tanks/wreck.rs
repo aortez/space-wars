@@ -4,8 +4,8 @@
 //! stands. The blast throws its turret up spinning, its wheels off their
 //! springs and its hull in two or three pieces. Each piece is a body of its
 //! own that lands on the hills, the dirt and the floor, and meets the winner.
-//! The pieces pass one another. They pass the loose digit cells, as the tanks
-//! do, and the face, as the dirt and the tanks do. Each burns as it flies
+//! The pieces pass one another and the standing face. They can strike loose
+//! digit cells just as the tanks can. Each burns as it flies
 //! and cools where it lands, then turns into its share of the tank's authored
 //! dirt where it has come to rest. A piece that leaves the view retires there,
 //! and its share of the dirt with it.

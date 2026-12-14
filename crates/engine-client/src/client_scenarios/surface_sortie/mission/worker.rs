@@ -29,6 +29,7 @@ use crate::host::fixed_step_duration;
 use crate::input::{ClientInput, SurfaceKeys};
 use crate::render::{FrameLayout, Viewport};
 use crate::scoreboard::RoundResult;
+use crate::stations::remote::GuestViewTarget;
 
 /// The live match advances on a simulation worker unless
 /// SPACEWARS_MATCH_SIMULATION_WORKER=0. Unit tests step directly unless it is
@@ -53,13 +54,14 @@ pub(super) struct MatchWorkerClientScenario {
     registration: &'static ScenarioRegistration,
     tick_model: TickModel,
     controls: SortieControls,
-    bots: [bool; 2],
+    bots: Cell<[bool; 2]>,
     /// Every human seat's controls released, as the host clears them when
     /// play pauses or resumes.
     released: Vec<Action>,
     viewport: Viewport,
     /// Whether the host last paused the worker.
     paused: Cell<bool>,
+    guest_targets: Vec<GuestViewTarget>,
 }
 
 impl MatchWorkerClientScenario {
@@ -75,10 +77,11 @@ impl MatchWorkerClientScenario {
             registration: scenario.registration,
             tick_model,
             controls,
-            bots,
+            bots: Cell::new(bots),
             released: human_seat_actions(&controls.actions(&ClientInput::default(), &[]), bots),
             viewport,
             paused: Cell::new(true),
+            guest_targets: Vec::new(),
             worker: MatchWorker::spawn(MatchSimulation::new(scenario, viewport), dt)?,
         })
     }
@@ -110,8 +113,12 @@ impl ClientScenario for MatchWorkerClientScenario {
     }
 
     fn map_input(&self, input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
-        let surface_keys = self.worker.published().surface_keys;
-        human_seat_actions(&self.controls.actions(input, &surface_keys), self.bots)
+        let published = self.worker.published();
+        let surface_keys = published.surface_keys;
+        let bots = published.bots;
+        drop(published);
+        self.bots.set(bots);
+        human_seat_actions(&self.controls.actions(input, &surface_keys), bots)
     }
 
     /// Takes the worker's latest picture, and tells the worker when, so that
@@ -198,6 +205,49 @@ impl ClientScenario for MatchWorkerClientScenario {
         self.worker.error()
     }
 
+    fn configure_remote_seats(
+        &mut self,
+        local_views: Vec<usize>,
+        seat_labels: [Option<String>; 2],
+    ) {
+        self.worker.submit(
+            Command::ConfigureRemoteSeats {
+                local_views,
+                seat_labels,
+            },
+            true,
+        );
+    }
+
+    fn hand_seat_to_bot(&mut self, seat: usize) -> bool {
+        if seat >= 2 {
+            return false;
+        }
+        self.worker.submit(Command::HandSeatToBot(seat), true);
+        let bots = self.worker.published().bots;
+        self.bots.set(bots);
+        bots[seat]
+    }
+
+    fn render_guest_views(
+        &mut self,
+        _renderer: RenderBackend,
+        targets: &[GuestViewTarget],
+    ) -> Option<Vec<(u64, Vec<RenderFrame>)>> {
+        if self.guest_targets != targets {
+            self.guest_targets = targets.to_vec();
+            self.worker
+                .submit(Command::GuestViews(self.guest_targets.clone()), false);
+        }
+        let frames = self
+            .worker
+            .published()
+            .guest_frames
+            .take()
+            .unwrap_or_default();
+        Some(frames)
+    }
+
     /// The match's description from the last request, and the worker's own
     /// counts. The worker describes the match again between updates, without
     /// this waiting for it; it also does so as the round ends and as the host
@@ -258,6 +308,10 @@ struct MatchSimulation {
     ended: bool,
     /// Point vectors from spent pictures, for the next.
     points: RenderPointPool,
+    /// Active remote guests wanting tailored per-station views.
+    guest_targets: Vec<GuestViewTarget>,
+    /// Guest targets changed; render guest views even while paused.
+    guest_views_dirty: bool,
 }
 
 impl MatchSimulation {
@@ -273,7 +327,24 @@ impl MatchSimulation {
             paused: false,
             describe: false,
             points: RenderPointPool::new(LIMIT_BYTES),
+            guest_targets: Vec::new(),
+            guest_views_dirty: false,
         }
+    }
+
+    fn build_guest_frames(&self) -> Vec<(u64, Vec<RenderFrame>)> {
+        let mut out = Vec::with_capacity(self.guest_targets.len());
+        for target in &self.guest_targets {
+            let vp = Viewport::new(
+                f32::from(target.viewport.0.max(160)),
+                f32::from(target.viewport.1.max(120)),
+            );
+            out.push((
+                target.guest_id,
+                self.scenario.frames_for_seats(vp, &target.seats, None),
+            ));
+        }
+        out
     }
 
     /// Builds a picture after taking back the spent ones. The pool keeps the
@@ -304,6 +375,8 @@ impl Simulation for MatchSimulation {
             result: self.scenario.round_result(),
             description: self.scenario.runtime_diagnostics(),
             surface_keys: self.scenario.sortie.surface_keys(),
+            bots: self.scenario.bots,
+            guest_frames: None,
         }
     }
 
@@ -334,6 +407,24 @@ impl Simulation for MatchSimulation {
                 self.paused = true;
                 self.describe = true;
             }
+            Command::ConfigureRemoteSeats {
+                local_views,
+                seat_labels,
+            } => {
+                self.scenario
+                    .configure_remote_seats_inner(local_views, seat_labels);
+                self.resized = true;
+            }
+            Command::HandSeatToBot(seat) => {
+                if self.scenario.hand_seat_to_bot_inner(seat) {
+                    self.resized = true;
+                    self.describe = true;
+                }
+            }
+            Command::GuestViews(targets) => {
+                self.guest_targets = targets;
+                self.guest_views_dirty = !self.guest_targets.is_empty();
+            }
             #[cfg(test)]
             Command::Panic => panic!("requested by test"),
         }
@@ -354,8 +445,11 @@ impl Simulation for MatchSimulation {
         // A picture of the same tick, which the screen takes as it asks.
         let resized = std::mem::take(&mut self.resized);
         let requested = std::mem::take(&mut self.picture_requested);
+        let guest_dirty = std::mem::take(&mut self.guest_views_dirty);
         let again = resized || (requested && taken);
         let frames = (new_tick || again).then(|| self.picture(published));
+        let guest_frames = (!self.guest_targets.is_empty() && (new_tick || again || guest_dirty))
+            .then(|| self.build_guest_frames());
         // A round ends once, so its result is read once.
         let result = ended.then(|| {
             (
@@ -374,6 +468,10 @@ impl Simulation for MatchSimulation {
                 published.generation += 1;
             }
         }
+        if let Some(guest_frames) = guest_frames {
+            published.guest_frames = Some(guest_frames);
+        }
+        published.bots = self.scenario.bots;
         if let Some((message, result)) = result {
             published.game_over = true;
             published.message = message;
@@ -399,6 +497,12 @@ enum Command {
     Describe,
     /// The host paused; this holds every human seat's controls released.
     Paused(Vec<Action>),
+    ConfigureRemoteSeats {
+        local_views: Vec<usize>,
+        seat_labels: [Option<String>; 2],
+    },
+    HandSeatToBot(usize),
+    GuestViews(Vec<GuestViewTarget>),
     #[cfg(test)]
     Panic,
 }
@@ -406,6 +510,8 @@ enum Command {
 struct Published {
     /// The latest picture, until the screen takes it.
     frames: Option<Vec<RenderFrame>>,
+    /// Tailored pictures for attached remote guests.
+    guest_frames: Option<Vec<(u64, Vec<RenderFrame>)>>,
     /// Pictures the screen has drawn, until the worker takes them back.
     spent: Vec<Vec<RenderFrame>>,
     /// Counts the pictures of ticks the screen has not seen, so the host
@@ -418,6 +524,8 @@ struct Published {
     description: String,
     /// Which keyboard controls belong to each seat in its current body.
     surface_keys: [SurfaceKeys; 2],
+    /// Current bot flags (updated if a lost remote seat hands over to a bot).
+    bots: [bool; 2],
 }
 
 #[cfg(test)]

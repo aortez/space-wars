@@ -153,7 +153,7 @@ fn it_can_reach_a_neighbor_but_does_not_hop_back_when_the_landing_floods() {
 
 #[test]
 fn a_short_soaking_is_not_worth_a_long_flight() {
-    let mut state = shower(ClockFont::Classic, 8555, [8, 0, 50]);
+    let mut state = shower(ClockFont::Classic, 7126, [8, 0, 50]);
     let pilot = spaceling(&state);
     assert_eq!(pilot.diagnostics().perch, Some([2, 0, 3]));
     // The far side of the next zero looks dry, but the puddle underfoot
@@ -221,7 +221,7 @@ fn a_dry_landing_is_not_enough_when_runoff_is_on_its_way() {
 fn a_new_shower_finds_it_under_cover_and_it_can_move_again() {
     // The second shower sends it back to the ledge that flooded in the
     // first. Both the move and the memory of runoff reset between them.
-    let mut state = shower(ClockFont::Classic, 8555, [20, 50, 50]);
+    let mut state = shower(ClockFont::Classic, 577, [20, 50, 50]);
     let start = spaceling(&state).diagnostics();
     assert_eq!(start.perch, Some([3, 0, 3]));
     while state.event_kind().is_some() {

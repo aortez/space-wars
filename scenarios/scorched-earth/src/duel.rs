@@ -608,7 +608,7 @@ impl Duel {
         surfaces: &mut impl ContactSurfaces,
     ) {
         let started = std::time::Instant::now();
-        self.charge_contacts(physics, surfaces);
+        let ground_impact = self.charge_contacts(physics, surfaces);
         self.contacts.times.price = started.elapsed();
         self.loose.sample_impact_contacts(physics);
         let mut finished = Vec::new();
@@ -673,9 +673,13 @@ impl Duel {
                     absorbed: struck.absorbed,
                     pushed: struck.pushed,
                     unmodeled: struck.unmodeled,
+                    intercepted: struck.intercepted,
                 });
             }
             self.record_outcome(shell, point, kind, health);
+        }
+        if let Some(impact) = ground_impact {
+            self.chip_ground(physics, impact);
         }
         self.slump(physics);
         self.fracture_banks(physics);

@@ -60,10 +60,10 @@ const BUDGET: Budget = Budget::for_terrain(
 /// knock loose, the pieces the losers blow apart into, and the spacelings
 /// that get out and their pods.
 pub const POPULATION: Population = Population {
-    bodies: BUDGET.bodies + 1 + MAX_LOOSE + MAX_PIECES + MAX_SURVIVOR_BODIES,
+    bodies: BUDGET.bodies + 1 + MAX_BLOCKS + MAX_PIECES + MAX_SURVIVOR_BODIES,
     colliders: BUDGET.colliders
         + digits::MAX_CELLS
-        + MAX_LOOSE
+        + MAX_BLOCKS
         + MAX_PIECE_COLLIDERS
         + MAX_SURVIVOR_BODIES,
     joints: BUDGET.joints,
@@ -138,7 +138,9 @@ mod entry;
 pub mod rebuild;
 pub mod survivor;
 pub mod wreck;
-pub use damage::MAX_LOOSE;
+pub use damage::MAX_BLOCKS;
+#[cfg(test)]
+use damage::MAX_LOOSE;
 pub use entry::placement;
 pub use rebuild::SUDDEN_DEATH_TICKS;
 pub use survivor::{MAX_SURVIVOR_BODIES, PARTING_TICKS, REBUILD_BY_TICKS};
@@ -257,6 +259,7 @@ impl TanksEvent {
         };
         duel.set_firing(false);
         duel.set_driving(false);
+        duel.set_ground_strikers(canonical::TANKS_CELLS);
         let scale = duel.placement().scale;
         let ground = duel.terrain()[0].assembly.body();
         let spawn = duel.tanks(world).map(|tank| (tank.body, tank.motion));
@@ -485,8 +488,8 @@ impl TanksEvent {
         let world = arena.held_mut(OWNER).expect("Tanks holds the arena");
         let scale = self.duel.placement().scale;
         if self.simulates_duel() {
-            self.duel
-                .finish_step(world)
+            self.damage
+                .finish_step(world, &mut self.duel, surfaces)
                 .expect("one completion per Clock tick");
             self.contact_times = self.duel.contact_times();
             for impact in self.duel.impacts() {
@@ -979,6 +982,10 @@ impl TanksEvent {
     /// angle).
     pub fn face_cells(&self) -> Vec<(Vec2, f32, f32)> {
         self.damage.cells(self.layout)
+    }
+
+    pub fn cracks(&self) -> impl Iterator<Item = (Vec2, Vec2, f32)> + '_ {
+        self.damage.cracks()
     }
 
     /// What the duel's contact charges took this tick.

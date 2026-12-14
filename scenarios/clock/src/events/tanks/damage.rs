@@ -1,10 +1,9 @@
 //! What the shells knock off the face, from the burst to the return home.
 //!
 //! A shell that bursts on the face knocks loose the lit digit cells beside the
-//! spot it struck. Each becomes a block in the duel's scenery, which lands on
-//! the hills and the dirt while the tanks and the shells pass through it, and
-//! each carries its digit surface with it. The digit a block came from is
-//! Tanks' until its cells are home: the face draws only its dim anchors, and
+//! spot it struck. Each becomes a solid block in the duel. It carries its
+//! digit surface with it and can take a shot or land on a tank. Tanks keeps
+//! the digit until its cells are home. The face draws only its dim anchors.
 //! Tanks draws the cells that still stand and those that lie loose. When the
 //! digit's reading changes, and when the fight ends, its cells fly home by
 //! Explosion's return, over a time of their own.
@@ -22,9 +21,14 @@ use crate::{
     },
     fonts::CellMask,
 };
-use engine_rapier::world::{BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec};
+use engine_material::ROCK;
+use engine_rapier::world::{
+    BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec,
+    loading::{ContactSource, RegionId},
+};
 use rand::{Rng, SeedableRng, rngs::StdRng};
-use scenario_scorched_earth::host::SCENERY;
+
+mod contact;
 
 /// How long a digit's cells take to fly home, 1.5 s.
 pub(super) const RETURN_TICKS: u64 = 90;
@@ -32,6 +36,11 @@ pub(super) const RETURN_TICKS: u64 = 90;
 /// The most cells loose at once, which is the room Tanks keeps for them in
 /// the arena.
 pub const MAX_LOOSE: usize = 12;
+/// A cell can split into quarters, and a quarter into four chips.
+const MAX_SPLITS: u32 = 2;
+pub const MAX_BLOCKS: usize = 4usize.pow(MAX_SPLITS) * MAX_LOOSE;
+const _: () =
+    assert!(GRID_CELLS - MAX_LOOSE + MAX_BLOCKS <= crate::events::explosion::MAX_EXPLOSION_CELLS);
 /// How far from a burst the cells it knocks loose stand, in pitches: the cell
 /// it struck and those beside the spot, but not the cells beyond them.
 const REACH: f32 = 1.2;
@@ -89,8 +98,66 @@ fn block_pose(
 struct Block {
     home: Home,
     surface: SurfaceId,
+    /// Lives only as long as this particular body, even if its slot is reused.
+    contact: ContactSource,
+    side: f32,
+    /// The first strike's site, and the work left after pushing.
+    /// The smallest pieces do not split again.
+    crack: Option<Crack>,
     position: Vec2,
     angle: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Crack {
+    depth: u32,
+    local: Vec2,
+    work: f32,
+}
+
+fn insert_block(
+    world: &mut PhysicsWorld,
+    index: usize,
+    side: f32,
+    motion: BodyMotion,
+) -> ContactSource {
+    let half = side * 0.5;
+    let id = body(index);
+    let shape = ColliderId::new(id.entity, ColliderRole::PRIMARY, 0);
+    let mut collider = ColliderSpec::cuboid(shape, half, half);
+    // Ordinary solid membership lets the solver, support probes,
+    // plotted arcs and actual shells meet the same square.
+    collider.density = ROCK.density;
+    collider.friction = 1.0;
+    collider.restitution = 0.0;
+    assert!(world.insert_body(
+        id,
+        BodySpec {
+            position: motion.position,
+            angle: motion.angle,
+            linear_velocity: motion.linear_velocity,
+            angular_velocity: motion.angular_velocity,
+            linear_damping: 0.2,
+            angular_damping: 2.0,
+            ccd_enabled: true,
+            ..BodySpec::default()
+        },
+        &[collider]
+    ));
+    let region = world
+        .create_loading_region(
+            RegionId {
+                entity: id.entity,
+                part: 0,
+            },
+            id,
+        )
+        .expect("room for the loose cells alongside the duel");
+    let contact = ContactSource { region, patch: 0 };
+    world
+        .bind_loading_collider(shape, contact)
+        .expect("a loose cell's own collider");
+    contact
 }
 
 /// A damaged digit's way home: its cells, from wherever they are, flying to
@@ -124,7 +191,9 @@ impl Wreck {
 /// from.
 pub struct Damage {
     wrecks: [Option<Wreck>; DIGIT_SLOT_COUNT],
-    blocks: [Option<Block>; MAX_LOOSE],
+    // The first slots carry the original markings. Grow the rest only as
+    // cells split, reusing slots freed when a digit starts home.
+    blocks: Vec<Option<Block>>,
     rng: StdRng,
     knocked_loose: u32,
 }
@@ -133,7 +202,7 @@ impl Damage {
     pub fn new(seed: u64) -> Self {
         Self {
             wrecks: Default::default(),
-            blocks: [None; MAX_LOOSE],
+            blocks: vec![None; MAX_LOOSE],
             // Its own stream, so the blocks never move the duel's.
             rng: StdRng::seed_from_u64(seed ^ 0x4b4e_4f43_4b45_4400),
             knocked_loose: 0,
@@ -212,7 +281,7 @@ impl Damage {
         }
         beside.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, slot, cell, center) in beside {
-            let Some(index) = self.blocks.iter().position(Option::is_none) else {
+            let Some(index) = self.blocks[..MAX_LOOSE].iter().position(Option::is_none) else {
                 break;
             };
             if !self.may_lose(segments, slot, cell) {
@@ -255,37 +324,24 @@ impl Damage {
                 + along * self.rng.random_range(0.2..0.6)
                 + Vec2::Y * HOP)
                 * layout.pitch;
-            let id = body(index);
-            let half = CELL_HALF * layout.pitch;
-            let mut collider = ColliderSpec::cuboid(
-                ColliderId::new(id.entity, ColliderRole::PRIMARY, 0),
-                half,
-                half,
-            );
-            collider.collision_groups = CollisionGroups {
-                memberships: SCENERY,
-                filter: u32::MAX,
-            };
-            // As heavy as the dirt, and rough, so a cell that lands stays
-            // near where it lands.
-            collider.friction = 1.0;
-            collider.restitution = 0.0;
-            assert!(world.insert_body(
-                id,
-                BodySpec {
+            let side = 2.0 * CELL_HALF * layout.pitch;
+            let contact = insert_block(
+                world,
+                index,
+                side,
+                BodyMotion {
                     position: center,
+                    angle: 0.0,
                     linear_velocity: launch,
                     angular_velocity: self.rng.random_range(-4.0..4.0),
-                    linear_damping: 0.2,
-                    angular_damping: 2.0,
-                    ccd_enabled: true,
-                    ..BodySpec::default()
                 },
-                &[collider]
-            ));
+            );
             self.blocks[index] = Some(Block {
                 home: (slot as u8, cell),
                 surface,
+                contact,
+                side,
+                crack: Some(Crack::default()),
                 position: center,
                 angle: 0.0,
             });
@@ -406,7 +462,7 @@ impl Damage {
                 layout.slot_cell_center(slot, block.home.1),
                 block.position,
                 block.angle,
-                side,
+                block.side,
             ));
             pieces.push(Some(Piece {
                 id: block.surface,
@@ -506,7 +562,7 @@ impl Damage {
                         layout,
                         block.position,
                         block.angle,
-                        2.0 * CELL_HALF * layout.pitch,
+                        block.side,
                         SurfaceSource::Rigid,
                         Some(body(index)),
                         false,
@@ -545,7 +601,7 @@ impl Damage {
             self.blocks
                 .iter()
                 .flatten()
-                .map(|block| (block.position, side, block.angle)),
+                .map(|block| (block.position, block.side, block.angle)),
         );
         cells
     }

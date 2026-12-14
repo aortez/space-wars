@@ -84,6 +84,31 @@ pub(crate) fn activate(window: &MainWindow, control_id: &str) -> bool {
         handle_ui_action(window, action);
         return true;
     }
+    if window.get_remote_guest_active() {
+        match control_id {
+            "pause.resume" => {
+                window.set_ingame_menu_focus_index(0);
+                handle_ui_action(window, UiAction::Confirm);
+                return true;
+            }
+            "pause.return-to-launcher" => {
+                window.set_ingame_menu_focus_index(1);
+                handle_ui_action(window, UiAction::Confirm);
+                return true;
+            }
+            "pause.sound" => {
+                window.set_ingame_menu_focus_index(2);
+                handle_ui_action(window, UiAction::Confirm);
+                return true;
+            }
+            "game-over.return-to-launcher" => {
+                window.set_game_over_focus_index(0);
+                handle_ui_action(window, UiAction::Confirm);
+                return true;
+            }
+            _ => {}
+        }
+    }
     let Some(target) = activation_target(
         control_id,
         window.get_scenario_benchmark_available(),
