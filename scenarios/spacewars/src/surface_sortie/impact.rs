@@ -416,6 +416,7 @@ impl SurfaceSortieState {
                         TankDamageCause::Laser => "laser",
                         TankDamageCause::Round => "cannon",
                         TankDamageCause::Contact => "impact",
+                        TankDamageCause::Crush => "crushed",
                         TankDamageCause::BaseDestroyed => "base destroyed",
                     };
                     pilot.damage.record_hit(

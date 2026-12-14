@@ -28,6 +28,55 @@ fn sun_near(point: Vec2) -> SunState {
 }
 
 #[test]
+fn a_crush_survives_a_pause_and_releases_the_pilot_once_with_protection() {
+    let (mut state, tank) = aboard();
+    let charge = state.pilots[0].jetpack_charge.unwrap();
+    let chassis = state.world.tank_snapshot(tank).unwrap().assembly.chassis;
+    let up = planet_up(&state, chassis.position);
+    state.world.debris.push(crate::DebrisState::new(
+        crate::DebrisKind::Asteroid,
+        chassis.position + up * 9.5,
+        -up * 80.0,
+        1.5,
+        crate::ASTEROID_DAMAGE_SCALAR,
+        Color::WHITE,
+    ));
+    // Pause between the plate taking the hit and the load reaching
+    // the running gear. Both continuations must keep that load.
+    for _ in 0..12 {
+        idle(&mut state, 1);
+        if state.world.tank_snapshot(tank).unwrap().health < TANK_HEALTH {
+            break;
+        }
+    }
+    let plate = state.world.tank_snapshot(tank).unwrap().health;
+    assert!(plate > 0.0 && plate < TANK_HEALTH);
+    let mut paused = state.clone();
+    SurfaceSortieScenario::step(&mut paused, &[], Duration::ZERO);
+    assert_eq!(paused.location(0), PilotLocation::InTank(tank));
+    for branch in [&mut state, &mut paused] {
+        idle(branch, 1);
+        let [loss] = branch.world.tank_losses.as_slice() else {
+            panic!("expected one crush")
+        };
+        assert_eq!(loss.id, tank);
+        assert_eq!(loss.damage.cause, TankDamageCause::Crush);
+        assert_eq!(loss.damage.source, None);
+        assert_eq!(branch.location(0), PilotLocation::OnFoot);
+        assert_eq!(vitals(branch).health, 63.0);
+        assert_eq!(
+            branch.pilots[0].body().unwrap().jetpack().unwrap().charge,
+            charge
+        );
+        let until = branch.world.tick + EJECTION_PROTECTION_TICKS;
+        assert_eq!(vitals(branch).protected_until_tick, until);
+        idle(branch, 1);
+        assert!(branch.world.tank_losses.is_empty());
+        assert_eq!(vitals(branch).protected_until_tick, until);
+    }
+}
+
+#[test]
 fn one_release_keeps_the_pilot_and_the_original_protection_deadline() {
     let (mut state, tank) = aboard();
     let id = state.pilots[0].id;

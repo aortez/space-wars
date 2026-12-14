@@ -7573,6 +7573,7 @@ fn render_tank(frame: &mut RenderFrame, tank: &tanks::TankSnapshot, color: Rende
         wheels: tank.assembly.wheels.map(|w| (w.position, w.angle)),
         wheel_radius: spec.wheel_radius,
         barrel: [tank.mount_position, tank.muzzle_position],
+        frame_integrity: tank.frame_integrity,
         color,
     };
     match tank.phase {

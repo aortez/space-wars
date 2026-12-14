@@ -436,6 +436,17 @@ impl RoverAssembly {
         self.wheel_colliders
     }
 
+    /// Leave the three bodies in place with their own velocities but
+    /// release both springs and motors. The wheels overlap the chassis
+    /// in side view. Keep them in the same collision piece so the overlap
+    /// cannot launch the wreck when the joints go away.
+    pub fn release_wheels(&self, physics: &mut PhysicsWorld, piece: u64) {
+        physics.join_piece(self.entity, piece);
+        for joint in self.suspension_joints {
+            physics.remove_joint(joint);
+        }
+    }
+
     pub fn set_control(&self, physics: &mut PhysicsWorld, control: RoverControl) -> bool {
         let throttle = if control.throttle.is_finite() {
             control.throttle.clamp(-1.0, 1.0)

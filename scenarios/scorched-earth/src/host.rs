@@ -289,6 +289,9 @@ pub struct TankState {
     /// World-space pivot and muzzle for presentation.
     pub barrel: [Vec2; 2],
     pub health: f32,
+    /// Fraction of the load-bearing frame intact. Zero ends the tank even
+    /// if its outer plate still has capacity.
+    pub frame_integrity: f32,
     pub present: bool,
     pub supported: bool,
     /// The shells it has fired, rebuilt or not.
@@ -699,6 +702,7 @@ impl HostedDuel {
                 bounds,
                 barrel: [pivot, muzzle].map(|point| self.duel.placement.point_to_world(point)),
                 health: tank.health,
+                frame_integrity: tank.frame.integrity(),
                 present: !self.retired && self.duel.retired[slot].is_none(),
                 supported: !self.retired
                     && self.duel.retired[slot].is_none()
@@ -798,6 +802,7 @@ impl HostedDuel {
         tank.facing = if opponent.x >= at.x { 1.0 } else { -1.0 };
         tank.health = armor.normalized_health();
         tank.armor = armor;
+        tank.frame = Default::default();
         tank.next_shot = duel.tick;
         duel.running_gear[slot] = gear;
         duel.retired[slot] = None;

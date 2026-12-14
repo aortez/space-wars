@@ -61,6 +61,8 @@ pub struct Drawing {
     pub wheel_radius: f32,
     pub barrel: [Vec2; 2],
     pub color: RenderColor,
+    /// The frame under the plate. Intact at 1, buckled at 0.
+    pub frame_integrity: f32,
 }
 
 impl Drawing {
@@ -89,6 +91,26 @@ impl Drawing {
             ],
             self.highlight(),
         );
+        // A crease runs down each side of the turret mount as the
+        // members yield. Keep the undamaged silhouette unchanged.
+        let depth = (1.0 - self.frame_integrity).clamp(0.0, 1.0);
+        if depth > 0.0 {
+            let seam = RenderColor {
+                a: self.color.a,
+                ..TIRE
+            };
+            for side in [-1.0, 1.0] {
+                let top = local(Vec2::new(0.5 * side, 1.0));
+                let bottom = local(Vec2::new(0.25 * side, -1.0));
+                strip(
+                    canvas,
+                    top,
+                    top + (bottom - top) * depth,
+                    0.2 * self.half_extents.y,
+                    seam,
+                );
+            }
+        }
     }
 
     /// Full running gear and hull, before a turret is fitted.
@@ -105,20 +127,25 @@ impl Drawing {
         };
         let along = Vec2::X.rotate_radians(self.angle);
         for (center, angle) in self.wheels {
-            let mount = self.center + along * (center - self.center).dot(along);
-            strip(
-                canvas,
-                mount,
-                center,
-                self.wheel_radius * 0.36,
-                self.shade(),
-            );
+            if self.frame_integrity > 0.0 {
+                let mount = self.center + along * (center - self.center).dot(along);
+                strip(
+                    canvas,
+                    mount,
+                    center,
+                    self.wheel_radius * 0.36,
+                    self.shade(),
+                );
+            }
             wheel(canvas, center, angle, self.wheel_radius, tire, self.color);
         }
     }
 
     pub fn gear(&self, canvas: &mut impl Canvas) {
         self.wheels(canvas);
+        if self.frame_integrity == 0.0 {
+            return;
+        }
         let [pivot, muzzle] = self.barrel;
         let direction = (muzzle - pivot).normalized();
         strip(canvas, pivot, muzzle, BARREL_WIDTH * 0.68, self.color);
@@ -183,6 +210,7 @@ mod tests {
             wheel_radius: 0.65,
             barrel: [Vec2::new(5.0, 6.15), Vec2::new(2.2, 6.15)],
             color: RenderColor::rgba(0.2, 0.8, 0.7, 0.4),
+            frame_integrity: 0.5,
         };
         let mut frame = RenderFrame::default();
         tank.draw(&mut frame, 2);

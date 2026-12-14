@@ -14,7 +14,7 @@ use engine_rapier::{
 use engine_terrain::{Cell, MaterialId};
 use scenario_scorched_earth::{
     BankStrength, CpuPolicy, FIXED_HZ, FiringRange, SHELL_LIFETIME_TICKS, ScorchedConfig,
-    host::{Bounds, Budget, ContactTimes, HostedDuel, Placement, capture_contacts},
+    host::{Bounds, Budget, ContactTimes, HostedDuel, Placement, TankState, capture_contacts},
 };
 
 pub const RAISE_TICKS: u64 = 2 * FIXED_HZ as u64;
@@ -644,9 +644,22 @@ impl TanksEvent {
             }
             _ => (),
         }
-        // Once the last shell has landed, every damaged digit comes home. The
-        // cells a parting shell knocks loose lie a moment first.
-        if self.result.is_some() && !self.survivors.shelling(self.tick, LIE_TICKS) {
+        // A crumpled frame gives way now even if the last shell is still
+        // flying. Its owner's shot still counts and can change the result.
+        if self.phase == EventPhase::FinishingShots {
+            let world = arena.held_mut(OWNER).expect("Tanks holds the arena");
+            for (slot, tank) in self.duel.tanks(world).into_iter().enumerate() {
+                if tank.present && tank.frame_integrity == 0.0 {
+                    self.break_tank(world, slot, tank);
+                }
+            }
+        }
+        // Let a falling block bear down on the loose panels before it
+        // flies home, as a cell a parting shell knocks loose lies a moment.
+        if self.result.is_some()
+            && !self.wreck.fresh_crush(self.tick)
+            && !self.survivors.shelling(self.tick, LIE_TICKS)
+        {
             let world = arena.held_mut(OWNER).expect("Tanks holds the arena");
             self.damage
                 .bring_home(world, self.layout, display, surfaces);
@@ -672,6 +685,33 @@ impl TanksEvent {
         }
     }
 
+    fn break_tank(&mut self, world: &mut PhysicsWorld, slot: usize, tank: TankState) {
+        self.retired_tank_mass += world.body_mass(tank.body).unwrap_or(0.0);
+        let gear = self
+            .duel
+            .running_gear(world, slot)
+            .expect("a loser's running gear");
+        self.duel
+            .retire_tank(world, slot)
+            .expect("post-step retirement");
+        if tank.motion.position.y < self.layout.bounds_min.y
+            || tank.motion.position.x.abs() > self.layout.bounds_max.x
+        {
+            return;
+        }
+        // An earlier crush may already own half the conversion IDs.
+        // A rebuild takes those cells back before a second fight starts.
+        let mut ids = self.duel.conversion_ids();
+        ids.start += self
+            .wreck
+            .pieces
+            .iter()
+            .map(|p| p.cells() as u64)
+            .sum::<u64>();
+        let loser = wreck::Loser { slot, tank, gear };
+        self.wreck.break_apart(world, loser, self.tick, &mut ids);
+    }
+
     fn resolve(&mut self, world: &mut PhysicsWorld) {
         assert!(self.result.is_none() && self.duel.active_shells() == 0);
         let tanks = self.duel.tanks(world);
@@ -687,30 +727,15 @@ impl TanksEvent {
             .rebuild
             .as_ref()
             .is_some_and(|rebuild| rebuild.reopened);
-        // The rebuilt tank took its dirt's cells, so a second blow-up's
-        // dirt takes them again, whichever tank it is.
-        let mut ids = self.duel.conversion_ids();
         for (slot, tank) in tanks
             .into_iter()
             .enumerate()
             .filter(|(slot, _)| !winners[*slot])
         {
-            self.retired_tank_mass += world.body_mass(tank.body).unwrap_or(0.0);
-            let gear = self
-                .duel
-                .running_gear(world, slot)
-                .expect("a loser's running gear");
-            self.duel
-                .retire_tank(world, slot)
-                .expect("post-step retirement");
-            if tank.motion.position.y < self.layout.bounds_min.y
-                || tank.motion.position.x.abs() > self.layout.bounds_max.x
-            {
-                continue;
+            if tank.present {
+                self.break_tank(world, slot, tank);
             }
-            let loser = wreck::Loser { slot, tank, gear };
-            self.wreck.blow_up(world, loser, self.tick, &mut ids);
-            if !second {
+            if !second && self.wreck.pieces.iter().any(|p| p.slot == slot) {
                 self.survivors
                     .eject(world, slot, &tank, winner_in_view, self.tick);
             }

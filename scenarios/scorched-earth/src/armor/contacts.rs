@@ -7,7 +7,8 @@
 //! - A tank's hull and wheels are its armor, with the same plate depth. A hull
 //!   meets others with a corner of radius `HULL_RADIUS`, and a wheel with its
 //!   own radius.
-//! - Terrain, attached or fallen, prices as a fresh half-space of rock.
+//! - The bank prices as a fresh half-space of rock. A detached clump
+//!   has only its own mass of rock to take the blow.
 //!   A host can nominate bodies whose impacts chip the fixed bank. The
 //!   bank spends its share of the strongest new impact after shell traces.
 //!
@@ -19,7 +20,10 @@
 //! other tank's, or a blow on one corner with its weight behind it. Pricing
 //! moves nothing, so Rapier still decides the bounce.
 //!
-//! Two things are not priced:
+//! A sprung tank's frame takes the load that travels between opposite
+//! faces. Only work left over from a hit can buckle it in that hit.
+//!
+//! Two things are not priced against the armor:
 //!
 //! - Supports, the steady loads of resting and driving.
 //! - Loose dirt, which has no region. A grain's mass is 0.25, and as rock it
@@ -61,14 +65,14 @@ const UNWORN_VOLUME: f32 = 1.0e12;
 const PRUNE_SLACK: usize = 64;
 
 /// What stands behind one of the duel's regions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Part {
     /// A tank's hull, by slot: the rigid hull or the sprung chassis.
     Hull(usize),
     /// A sprung tank's wheel, by the tank's slot.
     Wheel(usize),
     /// Terrain, attached or fallen.
-    Ground,
+    Ground { volume: f32 },
 }
 
 /// The regions contact charges keep for a duel.
@@ -308,9 +312,9 @@ impl<H: ContactSurfaces> ContactSurfaces for Surfaces<'_, H> {
         let (slot, radius) = match part {
             Part::Hull(slot) => (slot, HULL_RADIUS),
             Part::Wheel(slot) => (slot, self.wheel_radius),
-            Part::Ground => {
+            Part::Ground { volume } => {
                 return Some(ContactSurface {
-                    region: Region::new(scaled(ROCK, scale), UNWORN_VOLUME).ok()?,
+                    region: Region::new(scaled(ROCK, scale), volume).ok()?,
                     thickness: ARMOR_SECTION.thickness * scale,
                     depth: Depth::Patch(None),
                     radius: None,
@@ -336,7 +340,7 @@ impl<H: ContactSurfaces> ContactSurfaces for Surfaces<'_, H> {
                     self.tanks[slot].absorb(work);
                 }
             }
-            Some(Part::Ground) => {}
+            Some(Part::Ground { .. }) => {}
             None => {
                 let Some(surface) = self.host.surface(source) else {
                     return;
@@ -352,7 +356,7 @@ impl<H: ContactSurfaces> ContactSurfaces for Surfaces<'_, H> {
     fn protected(&self, source: ContactSource) -> bool {
         match self.parts.get(&source.region) {
             Some(Part::Hull(_) | Part::Wheel(_)) => false,
-            Some(Part::Ground) => true,
+            Some(Part::Ground { .. }) => true,
             None => self.host.protected(source),
         }
     }
@@ -365,6 +369,13 @@ impl Duel {
     pub(crate) fn bind_contacts(&mut self, world: &mut PhysicsWorld) {
         if !world.admits_speculative_arrivals() {
             return;
+        }
+        for (tank, gear) in self.tanks.iter().zip(&self.running_gear) {
+            if let Some(gear) = gear
+                && tank.health > 0.0
+            {
+                engine_rapier::tank::Frame::observe(world, gear);
+            }
         }
         let part = |collider: ColliderId| {
             let slot = (0..2).find(|&slot| {
@@ -381,7 +392,9 @@ impl Duel {
             self.terrain
                 .iter()
                 .any(|fragment| fragment.assembly.body().entity == collider.entity)
-                .then_some(Part::Ground)
+                .then_some(Part::Ground {
+                    volume: UNWORN_VOLUME,
+                })
         };
         let unbound: Vec<(ColliderId, BodyId, Part)> = world
             .collider_ids()
@@ -424,17 +437,46 @@ impl Duel {
             .iter()
             .flat_map(|batch| &batch.events)
             .any(|event| event.transition == EpisodeTransition::Impact);
-        if !impacts {
-            return None;
-        }
-        let mut surfaces = Surfaces {
-            parts: &contacts.parts,
-            tanks,
-            wheel_radius: config.wheel_tuning.radius,
-            scale,
-            host,
+        let charges = if impacts {
+            // A detached piece can lose more dirt between contacts while
+            // keeping the same region. Use the mass it brings to this hit.
+            for fragment in &self.terrain {
+                let body = fragment.assembly.body();
+                if body.entity == ground {
+                    continue;
+                }
+                if let Some(token) = contacts.regions.get(&body)
+                    && let Some(Part::Ground { volume }) = contacts.parts.get_mut(token)
+                    && let Some(mass) = world.body_mass(body)
+                    && mass > 0.0
+                {
+                    *volume = mass / scaled(ROCK, scale).density;
+                }
+            }
+            world
+                .charge_contact_impacts(&mut Surfaces {
+                    parts: &contacts.parts,
+                    tanks,
+                    wheel_radius: config.wheel_tuning.radius,
+                    scale,
+                    host,
+                })
+                .ok()?
+        } else {
+            Vec::new()
         };
-        let charges = world.charge_contact_impacts(&mut surfaces).ok()?;
+        // Load can reach the wheels after the step that priced the hit.
+        for (tank, gear) in tanks.iter_mut().zip(&self.running_gear) {
+            if let Some(gear) = gear
+                && tank.health > 0.0
+            {
+                tank.frame.advance(world, gear, &charges, scale);
+                if tank.frame.failed() {
+                    tank.health = 0.0;
+                    gear.release_wheels(world, tank.body.entity.value());
+                }
+            }
+        }
         let slot = |source: ContactSource| match contacts.parts.get(&source.region) {
             Some(&(Part::Hull(slot) | Part::Wheel(slot))) => Some(slot),
             _ => None,

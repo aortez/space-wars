@@ -5,7 +5,8 @@
 //! its home for work eligibility. Gravity and contact carry the chassis.
 //!
 //! Each tank keeps what is left of its armor. The host's weapons and contact
-//! charges wear it, and the host breaks up a tank whose armor fails (#238).
+//! charges wear it. Failure of the plate or the frame sends the tank
+//! through the same breakup and crew recovery (#238).
 //!
 //! Each tank's cannon fires the shared cannon's rounds by its rules, in
 //! [`cannon`], as Scorched Earth's tanks do. A round is a shell in the host's
@@ -25,8 +26,10 @@ use engine_core::Vec2;
 use engine_rapier::{
     cannon::{self, Barrel, Carriage},
     rover::{RoverAssembly, RoverControl, RoverSnapshot, RoverSpawnPose, RoverSpec},
+    tank::Frame,
     world::{
         BodyId, BodyMotion, ColliderId, PhysicsId, PhysicsWorld, RayCastOptions, SurfaceContact,
+        loading::charges::ContactCharge,
     },
 };
 
@@ -99,6 +102,8 @@ pub enum TankDamageCause {
     /// An impact its contact charges priced, such as a crash or a rock's
     /// strike.
     Contact,
+    /// Opposing loads buckled the frame while the plate still held.
+    Crush,
     Laser,
     Round,
     /// A factory failed while this chassis was still part of the build.
@@ -126,7 +131,7 @@ pub struct TankLoss {
     pub allegiance: Allegiance,
     /// The job can identify an unfinished loss by this phase and the same ID.
     pub phase: TankPhase,
-    /// The hit that failed its armor.
+    /// What ended the tank.
     pub damage: TankDamage,
     /// Its chassis's motion as it left the world, or none if the world no
     /// longer held it.
@@ -158,7 +163,7 @@ impl TankLease {
     }
 }
 
-/// What a tank whose armor failed leaves behind.
+/// What a failed tank leaves behind.
 pub(crate) struct Wreck {
     pub loss: TankLoss,
     /// Its chassis's and its wheels' motion and mass as it left the world, or
@@ -220,6 +225,7 @@ pub struct TankRound {
 #[derive(Debug, Clone)]
 struct Tank {
     assembly: RoverAssembly,
+    frame: Frame,
     phase: TankPhase,
     /// Fixed at activation. A live defender never changes sides.
     allegiance: Allegiance,
@@ -264,6 +270,8 @@ pub struct TankSnapshot {
     pub allegiance: Allegiance,
     /// Out of [`TANK_HEALTH`].
     pub health: f32,
+    /// Fraction of the load-bearing frame intact.
+    pub frame_integrity: f32,
     pub last_damage: Option<TankDamage>,
     pub command: TankCommand,
     /// Who commands the tank.
@@ -419,6 +427,33 @@ impl Tanks {
             .collect()
     }
 
+    pub(crate) fn observe_frames(&self, world: &mut PhysicsWorld) {
+        for tank in self.actors.values() {
+            Frame::observe(world, &tank.assembly);
+        }
+    }
+
+    pub(crate) fn load_frames(&mut self, world: &mut PhysicsWorld, charges: &[ContactCharge]) {
+        for tank in self.actors.values_mut() {
+            tank.frame.advance(world, &tank.assembly, charges, 1.0);
+        }
+    }
+
+    /// Preserve an earlier lethal hit in this step. A collapse ends a
+    /// surviving tank without pricing the rest of its armor as impact work.
+    pub(crate) fn finish_frames(&mut self, tick: u64) {
+        for tank in self.actors.values_mut() {
+            if tank.frame.failed() && tank.health > 0.0 {
+                tank.last_damage = Some(TankDamage {
+                    tick,
+                    cause: TankDamageCause::Crush,
+                    amount: std::mem::take(&mut tank.health),
+                    source: None,
+                });
+            }
+        }
+    }
+
     /// Takes `hit.amount` from tank `id`'s health, never more than it has,
     /// and records and returns what it took. A hit that takes nothing, or
     /// whose amount is not a finite number, records nothing.
@@ -504,6 +539,7 @@ impl Tanks {
             id,
             Tank {
                 assembly,
+                frame: Frame::default(),
                 allegiance,
                 phase,
                 health: TANK_HEALTH,
@@ -602,6 +638,7 @@ impl Tanks {
             phase: tank.phase,
             allegiance: tank.allegiance,
             health: tank.health,
+            frame_integrity: tank.frame.integrity(),
             last_damage: tank.last_damage,
             command: tank.command,
             lease: tank.lease,
@@ -873,7 +910,7 @@ impl Tanks {
         tank.assembly.remove(physics)
     }
 
-    /// Takes each tank whose armor has failed out of the world and returns its
+    /// Takes each failed tank out of the world and returns its
     /// wreck. A tank leaves once, and nothing replaces it. Its ended shots'
     /// records go with it, and its rounds in flight keep theirs until they
     /// end.

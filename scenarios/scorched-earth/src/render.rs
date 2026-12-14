@@ -202,6 +202,7 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                 wheels: snapshot.wheels.map(|w| (w.position, w.angle)),
                 wheel_radius: spec.wheel_radius,
                 barrel: [pivot, muzzle],
+                frame_integrity: tank.frame.integrity(),
                 color,
             }
             .draw(&mut frame, 4);

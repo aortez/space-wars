@@ -350,6 +350,45 @@ those of the rule above in
   against 6 µs for the impacts. Their cost also needs measuring on the Pi
   before adoption.
 
+## Tank frames
+
+Scorched, Clock and Spacewars use `engine_rapier::tank::Frame` for a
+sprung tank [under compression](../scorched-earth.md#crushing). The
+plate can survive a blow that buckles the frame beneath it.
+
+1. Before the step the host registers the hull and wheels together. At
+   every CCD substep, take the normal impulse applied by the solve, less
+   the warm start. Project it onto the chassis's own up axis. Count only
+   forces pointing in from their side of the chassis centre. The two
+   totals include the wheels and any supports under them. This also works
+   upside down and in Clock with public contact events off.
+2. An overload on either side starts a window of 1/30 s, long enough for
+   load to cross the springs. Close it at the first step boundary at or
+   past that time. Use the smaller impulse divided by actual elapsed time.
+   A one-sided shove moves the tank without straining its frame. Discard
+   both impulses and any unspent work at the boundary.
+3. Price that force as a sustained load on two hull members, each 0.2 m
+   wide, 2 m into the screen and 0.9 m tall. This models a load path in
+   the existing chassis mass. The members yield at a combined force of
+   4,800 and can absorb 1,440 units of work. The material law estimates
+   plastic displacement. No extra spring or force acts on the bodies.
+4. For a blow, cap the frame's cost at the **excess** left after pricing
+   both surfaces in the shared impact budget. Use the squared normal
+   projection for the share along the frame. Two registered tanks can
+   each spend at most half. An unpriced impact contributes nothing.
+   Only a steady load on both faces throughout the window can continue
+   to do work without another impact. This needs a single solve per
+   step and the same gap and speed tolerances as [supports](#supports).
+   A refused batch discards the pending load.
+
+The host converts impulses and work back from the duel's scale by
+dividing by its cube and fourth power respectively. Damage persists
+until a new tank is built. The health bar continues to show the plate.
+A complete buckle ends the tank and leaves the armor ledger unchanged.
+Tests cover yielding and absent supports, two simultaneous hits, repeated
+reads, a steady press from 30 to 240 Hz, and a pause between a hit and
+the reaction at the wheels.
+
 ## Spacewars host (#330)
 
 `scenarios/spacewars/src/contact_charges.rs` is Spacewars' host, and every
@@ -438,7 +477,8 @@ damage rules. The probe below gives the reasons. It predates
   planet rock, so the rock gives way first, and its settling, driving, bumps
   and ordinary landings cost it nothing, as
   [Spacewars bodies](material-sources.md#spacewars-bodies) measures. A tank
-  whose armor fails breaks up in the same step.
+  whose armor or [frame](#tank-frames) fails breaks up in the same step.
+  A frame failure records `Crush` with no side if the plate was still intact.
 - **Capture's bounds** are 4,096 regions, 16,384 bindings, 4,096 episodes,
   65,536 visits and 8,192 contacts a batch, and 32,768 records a step, to
   hold `MAX_ASTEROIDS` asteroids beside the rest. In 15 seconds at the
@@ -524,8 +564,9 @@ contacts cost in play.
     absorbed.
   - A hull meets others with a radius of 0.5, an estimate, about that of the
     rigid hull's chamfered ends. A wheel meets them with its own radius.
-  - Terrain is rock as a half-space, flat and always shielded, holding as
-    much as a region can so that nothing wears it.
+  - The bank prices as a rock half-space. A detached clump has its
+    current mass divided by the rock's density in volume. Both are
+    shielded. The terrain handles actual cuts and chips.
 - **Scale.** A hosted duel's world is the placement's scale times Scorched's
   size. Its bodies keep their densities, so masses grow with the square of
   the scale, speeds with it and energies with its fourth power. A material

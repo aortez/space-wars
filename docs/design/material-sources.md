@@ -299,7 +299,9 @@ amounts of work from the same shot.
   scale 1.
 
 A tank's contacts charge the same armor, through
-[contact charges](material-contact-charges.md#scorched-host-331).
+[contact charges](material-contact-charges.md#scorched-host-331). A
+[sprung frame](material-contact-charges.md#tank-frames) can buckle under
+opposing loads even if the armor holds.
 [Scorched Earth](../scorched-earth.md#armor-and-shells) has the calibration.
 
 ## Spacewars bodies
@@ -385,7 +387,13 @@ toughness raised, for the laser, as [Lasers as beams](#lasers-as-beams) says.
   from hops at up to 16 m/s cost the tank nothing. A hard landing at
   50 m/s costs 10.34 health, down from 20.05 on the larger chassis. Six
   fragments share the bodies' mass and carry their momentum when the
-  armor fails.
+  armor or the frame fails.
+- **Pinning.** An asteroid of radius 1.5 m travelling at 80 m/s strikes
+  a tank on the planet's side. At 60° from straight down it throws a
+  quarter-mass control more than 20 m clear but crushes the stock tank.
+  At 65° the light tank still flies clear and the stock tank survives
+  below 5 m with a damaged frame. The hard landing above leaves the
+  frame intact.
 
 ### Cannon shells as shots
 

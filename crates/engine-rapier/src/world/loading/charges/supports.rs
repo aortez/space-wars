@@ -11,6 +11,20 @@ use engine_material::{SustainedLoad, sustained};
 /// length units a second, hold a support steady.
 const STEADY_SPEED: f64 = 0.1;
 
+impl ContactRecord {
+    /// A stationary point already touching at the start of the solve.
+    /// Frame loads use the same speed and gap tolerances as supports.
+    pub(crate) fn steady_contact(&self, unit: f32) -> bool {
+        let unit = f64::from(unit);
+        f64::from(self.separation) <= COINCIDENT * unit
+            && self.relative_speed() <= STEADY_SPEED * unit
+    }
+
+    fn relative_speed(&self) -> f64 {
+        f64::from(self.closing_speed).hypot(f64::from(self.tangent_speed))
+    }
+}
+
 /// The load one support's points carried in the step.
 #[derive(Default)]
 struct Carried {
@@ -88,9 +102,8 @@ impl PhysicsWorld {
                 .contacts
                 .iter()
                 .filter(|record| {
-                    let speed =
-                        f64::from(record.closing_speed).hypot(f64::from(record.tangent_speed));
-                    state.acting(record, batch.duration) && speed > STEADY_SPEED * unit
+                    state.acting(record, batch.duration)
+                        && record.relative_speed() > STEADY_SPEED * unit
                 })
                 .filter_map(|record| record.episode),
         );

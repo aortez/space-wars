@@ -268,6 +268,72 @@ fn a_tank_thrown_into_the_other_costs_both_alike() {
     assert!((0.02..1.0).contains(&lost[1]), "{lost:?}");
 }
 
+#[test]
+fn the_same_falling_clump_only_crushes_a_tank_braced_against_the_floor() {
+    for (lift, speed) in [(0.0, 30.0), (10.0, 30.0), (0.0, 4.0)] {
+        let mut state = quiet(true, Some(DrivingCourse::Flat));
+        shift(&mut state, 0, Vec2::Y * lift, 0.0, Vec2::ZERO);
+        let start = position(&state, 0);
+        let joints = state.physics.joint_count();
+        // Use the same detached 32 t clump as the drop test. Put its
+        // lower face just above the roof, at the same relative speed.
+        let clump = drop_test::clump(&mut state.physics, DropHeight::High);
+        let body = clump.assembly.body();
+        state.duel.terrain.push(clump);
+        let world = &mut state.physics;
+        assert!(world.set_body_kind(body, BodyKind::Dynamic, true));
+        assert!(world.set_pose(body, start + Vec2::Y * 2.55, 0.0, true));
+        assert!(world.set_velocity(body, -Vec2::Y * speed, 0.0, true));
+        let contacts = run_among(&mut state, &mut NoSurfaces, 12);
+        let tank = &state.tanks[0];
+        let drop = start.y - position(&state, 0).y;
+        let crushed = lift == 0.0 && speed == 30.0;
+        assert!(
+            contacts.iter().any(|c| c.entities.contains(&body.entity)
+                && c.tanks.contains(&Some(0))
+                && c.unpriced.is_none()),
+            "{contacts:?}"
+        );
+        assert_eq!(
+            tank.frame.failed(),
+            crushed,
+            "{lift} {speed} {drop} {:?} {contacts:?}",
+            tank.frame
+        );
+        assert_eq!(tank.health == 0.0, crushed);
+        assert!(!tank.armor.failed());
+        if !crushed {
+            assert_eq!(tank.frame.integrity(), 1.0);
+            assert_eq!(tank.health, tank.armor.normalized_health());
+            assert_eq!(state.physics.joint_count(), joints);
+        } else {
+            assert_eq!(state.physics.joint_count(), joints - 2);
+            // With the springs gone the clump can push the hull down
+            // farther than its suspension travel.
+            run(&mut state, 60);
+            let settled = start.y - position(&state, 0).y;
+            assert!(settled > 0.4, "{settled}");
+        }
+        if lift > 0.0 {
+            assert!(drop > 1.0, "{drop}");
+            // The blow sends the tank down. Land it with and without the
+            // clump catching it again as the wheels meet the floor.
+            let mut clear = state.clone();
+            let pos = clear.physics.motion(body).unwrap().position;
+            assert!(
+                clear
+                    .physics
+                    .set_pose(body, pos + Vec2::X * 16.0, 0.0, true)
+            );
+            run(&mut clear, 40);
+            run(&mut state, 40);
+            assert_eq!(clear.tanks[0].frame.integrity(), 1.0);
+            assert!(state.tanks[0].frame.failed());
+            assert!(!state.tanks[0].armor.failed());
+        }
+    }
+}
+
 /// Wood the host keeps: each piece's region and its depth into the screen.
 #[derive(Default)]
 struct Woods {

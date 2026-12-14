@@ -257,8 +257,12 @@ fn wreck(frame: &mut RenderFrame, event: &TanksEvent, world: &PhysicsWorld, boun
     trail(frame, ARENA_LAYER, &wreck.puffs, event.tick, scale, bounds);
     for piece in &wreck.pieces {
         let motion = world.motion(piece.body).expect("a piece of a tank");
-        let heat = wreck.heat(piece.slot, event.tick);
-        let color = glow(heat);
+        let heat = piece.heat(event.tick);
+        let color = if piece.crushed {
+            mix(GLOW[0], TEAMS[piece.slot], 0.65)
+        } else {
+            glow(heat)
+        };
         let at = |p: Vec2| motion.position + p.rotate_radians(motion.angle);
         match &piece.shape {
             Shape::Turret {
@@ -286,7 +290,14 @@ fn wreck(frame: &mut RenderFrame, event: &TanksEvent, world: &PhysicsWorld, boun
                 color,
             ),
             Shape::Hull { corners } => {
-                polygon(frame, ARENA_LAYER, corners.map(at).to_vec(), bounds, color);
+                let corners = corners.map(at);
+                polygon(frame, ARENA_LAYER, corners.to_vec(), bounds, color);
+                if piece.crushed {
+                    for (i, &a) in corners.iter().enumerate() {
+                        let b = corners[(i + 1) % corners.len()];
+                        strip(frame, ARENA_LAYER, a, b, 0.07 * scale, bounds, POD_INSIDE);
+                    }
+                }
             }
         }
     }
@@ -979,6 +990,7 @@ pub(super) fn render(
                 half_extents: gear.hull_half_extents,
                 wheels: gear.wheels.map(|w| (w.position, w.angle)),
                 wheel_radius: gear.wheel_radius,
+                frame_integrity: tank.frame_integrity,
                 barrel: if event.phase == EventPhase::BeamDown {
                     [local(Vec2::Y), local(Vec2::Y * 3.5)]
                 } else {

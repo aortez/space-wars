@@ -12,6 +12,13 @@ The lab, Scorched Earth and Clock use the same 3.7 m chassis,
 [drawing](scorched-earth.md#sprung-wheel-comparison). The spokes show how
 fast the wheels turn, even when the tank slips on loose dirt.
 
+**Watch the hull under the turret.** A hard squeeze leaves two dark
+creases there. The deeper they run, the less of the frame is intact.
+The health bar shows armor. A rock can throw a tank clear, but if it
+pins the tank against the ground it can [buckle the frame](scorched-earth.md#crushing)
+even with armor left. A living pilot still gets out with the same health
+and jetpack charge.
+
 In an ordinary match, [your outpost builds a tank](spacewars-match.md#let-your-base-build-a-tank)
 from local stores. Wait until assembly finishes before boarding.
 The government's garrison tank fights for no player, so no pilot can board it.

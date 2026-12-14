@@ -8,6 +8,9 @@ use crate::{
 };
 use engine_material::{Material, Region, Section};
 
+mod frame;
+pub use frame::Frame;
+
 /// Health is the percentage of the tank's one armor region still intact.
 pub const FULL_HEALTH: f32 = 100.0;
 pub const ARMOR: Material = engine_material::ARMOR;
@@ -38,12 +41,13 @@ pub fn armor() -> Region {
 pub const DRIVE_SPEED: f32 = 2.5;
 
 const WHEEL_RADIUS: f32 = 0.65;
+const CHASSIS_HEIGHT: f32 = 0.9;
 
 /// The stock 3.7 m tank. Dimensions and densities are at world scale.
 pub fn spec(collision_groups: CollisionGroups) -> RoverSpec {
     RoverSpec {
         chassis_half_width: 1.6,
-        chassis_half_height: 0.45,
+        chassis_half_height: CHASSIS_HEIGHT * 0.5,
         chassis_density: 10.0,
         wheel_radius: WHEEL_RADIUS,
         wheel_density: 2.2,
