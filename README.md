@@ -30,7 +30,9 @@ The local launcher includes the following scenarios and presets:
 
 - **Spacewars** — Land, claim ground, mine and fight on three generated
   destructible planets. A claim starts a [physical base](docs/spacewars-match.md#build-a-base-and-heal)
-  where the owner can heal. Each player can be human or a mission bot,
+  where the owner can heal. The base builds a guard tank you can
+  [board, drive and leave on guard](docs/spacewars-match.md#drive-your-tank).
+  Each player can be human or a mission bot,
   including bot versus bot. A living pilot can recover after losing every
   ship and flag. Pilot death ends the round.
   See [Spacewars match](docs/spacewars-match.md) for controls and settings.

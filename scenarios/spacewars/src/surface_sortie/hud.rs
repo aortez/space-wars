@@ -223,7 +223,11 @@ impl SurfaceSortieState {
         if !o.controls_armed {
             return Some(HudPrompt::new(
                 "Release controls",
-                "Then continue in the new body",
+                if matches!(o.location, PilotLocation::InTank(_)) {
+                    "Then drive or aim"
+                } else {
+                    "Then continue in the new body"
+                },
             ));
         }
         if let Some(heat) = o.solar.filter(|h| h.intensity > 0.0) {
@@ -244,6 +248,42 @@ impl SurfaceSortieState {
                 ),
             ));
         }
+        let transfer_key = if player == 0 { "B / X" } else { "B / Num 2" };
+        let pilot = &self.pilots[player];
+        let ship = &self.world.ships[pilot.vehicle.0];
+        // The parked ship can be lost while the pilot drives. Its rebuild
+        // status and the last failed exit say nothing about the hatch now.
+        if matches!(o.location, PilotLocation::InTank(_)) {
+            // A terrain edit may block the press and finish reindexing all
+            // in one step. Explain the refusal until the button comes up.
+            if pilot.interact_was_held && o.last_transfer == TransferResult::ExitBlocked {
+                return Some(HudPrompt::warning("Exit blocked", "Release and try again"));
+            }
+            return Some(match self.transfer_readiness(player) {
+                TransferResult::TankNotSettled => HudPrompt::new("Tank moving", "Brake to get out"),
+                TransferResult::ExitBlocked => {
+                    HudPrompt::warning("Exit blocked", "Find clear ground")
+                }
+                _ if ship.dead => {
+                    let title = match ship.form {
+                        ShipForm::Ship => "Parked ship lost",
+                        ShipForm::EscapePod => "Parked pod lost",
+                    };
+                    HudPrompt::warning(title, format!("{transfer_key} to get out"))
+                }
+                _ => HudPrompt::new(
+                    "In your tank",
+                    if player == 0 {
+                        "RB / J aim · B / X exit"
+                    } else {
+                        "RB / PgDn aim · B / Num 2 exit"
+                    },
+                ),
+            });
+        }
+        if pilot.tank_boarding.is_some() {
+            return Some(HudPrompt::new("Tank braking", "Stand still at its hatch"));
+        }
         if let Some(recovery) = &o.recovery {
             if recovery.scuttle_progress > 0.0 {
                 return Some(
@@ -251,9 +291,8 @@ impl SurfaceSortieState {
                         .progress(recovery.scuttle_progress),
                 );
             }
-            let ship = &self.world.ships[self.pilots[player].vehicle.0];
             if let Some(righting) =
-                self.pilots[player].pod_righting_observation(&self.world.physics, ship, &o.landing)
+                pilot.pod_righting_observation(&self.world.physics, ship, &o.landing)
             {
                 if righting.remaining_seconds > 0.0 {
                     return Some(HudPrompt::new("Pod recovery lift", "Turn upright"));
@@ -266,53 +305,47 @@ impl SurfaceSortieState {
                 return Some(prompt);
             }
         }
+        // Use the same choice of hatch and the same checks as the next press.
+        let boarding = (o.location == PilotLocation::OnFoot).then(|| self.transfer_target(player));
         // Feedback for an attempted action expires after three simulated
         // seconds (and freezes while paused). Unlike ongoing rebuild warnings,
         // old transfer errors must not permanently mask capture or flight.
-        let transfer = self.pilots[player]
+        let transfer = pilot
             .last_transfer_tick
             .filter(|tick| o.tick.saturating_sub(*tick) < 180)
+            .filter(|_| !matches!(boarding, Some((_, TransferResult::Ready))))
             .and_then(|_| match o.last_transfer {
                 TransferResult::ExitBlocked
                     if o.landing.phase == LandingPhase::Landed
-                        || matches!(o.location, PilotLocation::InTank(_)) =>
+                        && (pilot.interact_was_held
+                            || self.ship_readiness(player) == TransferResult::ExitBlocked) =>
                 {
                     Some(HudPrompt::warning(
                         "Exit blocked",
-                        "Clear the hatch; B to retry",
+                        "Clear the hatch to retry",
                     ))
                 }
-                TransferResult::MustBeSupported if o.location == PilotLocation::OnFoot => Some(
-                    HudPrompt::new("Settle at the hatch", "Stand on the ship's planet"),
-                ),
-                TransferResult::TooFar if o.location == PilotLocation::OnFoot => {
-                    match self.tank_target(player) {
-                        Some(tank) => (self.tank_boarding_readiness(player, tank)
-                            == TransferResult::TooFar)
-                            .then(|| {
-                                HudPrompt::new("Too far to board", "Return to your tank's hatch")
-                            }),
-                        None => (o.position.distance_to(o.access_position) > BOARDING_RANGE).then(
-                            || HudPrompt::new("Too far to board", "Return to your ship's hatch"),
-                        ),
-                    }
-                }
+                TransferResult::TooFar => match boarding {
+                    Some((tank, TransferResult::TooFar)) => Some(HudPrompt::new(
+                        "Too far to board",
+                        if tank.is_some() {
+                            "Return to your tank's hatch"
+                        } else {
+                            "Return to your ship's hatch"
+                        },
+                    )),
+                    _ => None,
+                },
                 TransferResult::ShipNotSettled if o.landing.phase != LandingPhase::Landed => Some(
                     HudPrompt::new("Not landed yet", "Land and settle before transfer"),
                 ),
                 TransferResult::VehicleUnavailable if o.recovery.is_none() => Some(
                     HudPrompt::warning("Vehicle lost", "Restart this experiment"),
                 ),
-                TransferResult::BoardingRequested => {
-                    Some(HudPrompt::new("Tank braking", "Stand still at its hatch"))
-                }
                 TransferResult::BoardingTimedOut => Some(HudPrompt::warning(
                     "Boarding timed out",
-                    "Settle at a hatch; B to retry",
+                    "Settle at a hatch to retry",
                 )),
-                TransferResult::TankNotSettled => {
-                    Some(HudPrompt::new("Tank moving", "It must stand still"))
-                }
                 TransferResult::TankLost => {
                     Some(HudPrompt::warning("Tank lost", "It was destroyed"))
                 }
@@ -321,23 +354,7 @@ impl SurfaceSortieState {
         if transfer.is_some() {
             return transfer;
         }
-        if matches!(o.location, PilotLocation::InTank(_)) {
-            return Some(match self.transfer_readiness(player) {
-                TransferResult::TankNotSettled => HudPrompt::new("Tank moving", "Brake to get out"),
-                TransferResult::ExitBlocked => {
-                    HudPrompt::warning("Exit blocked", "Find clear ground")
-                }
-                _ => HudPrompt::new(
-                    "In your tank",
-                    if player == 0 {
-                        "B / X to get out"
-                    } else {
-                        "B / Num 2 to get out"
-                    },
-                ),
-            });
-        }
-        if o.location == PilotLocation::OnFoot {
+        if let Some((tank, readiness)) = boarding {
             if let Some(claim) = &o.planet_claim {
                 if let Some(prompt) = claim_prompt(claim) {
                     return Some(prompt);
@@ -355,23 +372,33 @@ impl SurfaceSortieState {
                     .progress(post.capture_progress),
                 );
             }
-            // A press goes to the tank `tank_target` names rather than to the
-            // ship, so the prompt names that tank, once the press would board
-            // it or ask it to wait.
-            if let Some(tank) = self.tank_target(player) {
-                if matches!(
-                    self.tank_boarding_readiness(player, tank),
+            match (tank, readiness) {
+                (
+                    Some(_),
                     TransferResult::Ready
-                        | TransferResult::MustBeSupported
-                        | TransferResult::TankNotSettled
-                ) {
-                    return Some(HudPrompt::new("At your tank's hatch", "B: board"));
+                    | TransferResult::MustBeSupported
+                    | TransferResult::TankNotSettled,
+                ) => {
+                    return Some(HudPrompt::new(
+                        "At your tank's hatch",
+                        format!("{transfer_key} to board"),
+                    ));
                 }
-            } else if o.position.distance_to(o.access_position) <= BOARDING_RANGE
-                && self.vehicle_accessible(player)
-                && o.landing.phase == LandingPhase::Landed
-            {
-                return Some(HudPrompt::new("At your hatch", "B: board"));
+                (None, TransferResult::Ready) => {
+                    return Some(HudPrompt::new(
+                        "At your hatch",
+                        format!("{transfer_key} to board"),
+                    ));
+                }
+                (None, TransferResult::MustBeSupported) => {
+                    let detail = if o.pilot_support_planet == Some(pilot.planet) {
+                        "Stand still to board"
+                    } else {
+                        "Stand on the ship's planet"
+                    };
+                    return Some(HudPrompt::new("At your hatch", detail));
+                }
+                _ => {}
             }
             if let Some(mining) = o.mining.as_ref().filter(|m| m.held) {
                 return Some(HudPrompt::new(
@@ -382,7 +409,9 @@ impl SurfaceSortieState {
             return None;
         }
         match o.landing.phase {
-            LandingPhase::Landed => Some(HudPrompt::new("Landed", "B: exit at the hatch")),
+            LandingPhase::Landed => {
+                Some(HudPrompt::new("Landed", format!("{transfer_key} to exit")))
+            }
             LandingPhase::Settling => Some(HudPrompt::new("Settling", "Hold steady to land")),
             LandingPhase::Assisted => Some(HudPrompt::new(
                 "Landing assist",

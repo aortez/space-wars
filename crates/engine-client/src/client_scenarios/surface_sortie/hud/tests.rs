@@ -95,7 +95,7 @@ fn instruments_mirror_beside_the_radars_and_leave_the_center_clear() {
 }
 
 #[test]
-fn controller_and_outpost_labels_have_separate_rows_on_both_sides() {
+fn controller_and_outpost_labels_leave_the_middle_clear_on_both_sides() {
     for viewport in [
         Viewport::new(1024., 768.),
         Viewport::new(800., 480.),
@@ -108,14 +108,17 @@ fn controller_and_outpost_labels_have_separate_rows_on_both_sides() {
         frames.push(compose(&players, None, viewport));
         for (seat, name) in ["Human", "Learned flight bot v1"].into_iter().enumerate() {
             append_controller_identity(&mut frames, viewport, seat, name);
-            let v = player_hud_layout(viewport.split_horizontally(2)[seat], seat).vitals;
+            let pane = viewport.split_horizontally(2)[seat];
+            let v = player_hud_layout(pane, seat).vitals;
             let mut rows: Vec<_> = frames[4]
                 .layers
                 .iter()
                 .flat_map(|l| &l.primitives)
                 .filter_map(|p| match p {
                     RenderPrimitive::Text(t)
-                        if t.color != SHADOW && t.position.x == v.x && -t.position.y < v.y =>
+                        if t.color != SHADOW
+                            && (pane.x..pane.x + pane.width).contains(&t.position.x)
+                            && (pane.height * 0.5..v.y).contains(&-t.position.y) =>
                     {
                         Some(t)
                     }
@@ -125,13 +128,20 @@ fn controller_and_outpost_labels_have_separate_rows_on_both_sides() {
             rows.sort_by(|a, b| a.position.y.total_cmp(&b.position.y));
             assert_eq!(rows.len(), if seat == 0 { 7 } else { 5 });
             assert_eq!(rows[0].text, name);
-            for pair in rows.windows(2) {
-                assert!(
-                    pair[1].position.y - pair[0].position.y >= pair[1].size + 2.,
-                    "{} and {} overlap",
-                    pair[0].text,
-                    pair[1].text
-                );
+            assert_eq!(rows[0].position.x, v.x);
+            for (i, row) in rows.iter().enumerate() {
+                let x = row.position.x;
+                assert!(x >= pane.x && x + v.width <= pane.x + pane.width);
+                assert!(-row.position.y >= pane.height * 0.625, "{}", row.text);
+                for other in &rows[..i] {
+                    assert!(
+                        (other.position.x - x).abs() >= v.width
+                            || row.position.y - other.position.y >= row.size + 2.,
+                        "{} and {} overlap",
+                        other.text,
+                        row.text
+                    );
+                }
             }
         }
     }
@@ -389,6 +399,7 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
     capture("opposition-cleared", &secured);
     super::super::mission::base_trip::visit(capture);
     assembly_pictures(capture);
+    super::super::mission::tank_trip::visit(engine_common::DirtMode::Round, false, capture);
     for (profile, viewport) in profiles {
         window
             .window()

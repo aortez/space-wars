@@ -129,6 +129,31 @@ work without a refund. A finished tank stays on the side it joined
 when it entered service.
 See the [normal match tests and timing](spacewars-terrain.md#normal-match-tank-production-233).
 
+### Drive your tank
+
+Leave the guard to defend the planet or take it for a drive. Land and
+get out with **B** on your pad, **X** on P1's keyboard or **Num 2** on
+P2's. Walk until the prompt says **At your tank's hatch**. The same
+button boards it. If the tank is moving, wait at the hatch while it
+brakes. Release your controls after each transfer.
+
+Right drives forward and left reverses. Let go to coast. Use the right
+stick or P1's arrows to pan left or right and adjust power up or down.
+You can also hold cruise (**RB**, **J** or **PageDown**) and use the
+steering controls to pan, thrust to add power and brake to reduce it.
+Reversing leaves your aim alone. Either ship fire button shoots.
+
+To see a hit throw dirt out of the crater, open Scenario Settings
+and change **Dirt physics (trial)** from **Off** to **Round grains**
+or **Angular grains**. With the default Off setting, shots can still
+cut the ground.
+
+Release cruise, brake to a stop and press the transfer button to get
+out. The guard now defends that spot. Walk or jump back to your ship
+and look for **At your hatch** before boarding. Your parked ship can
+still take damage. See [tank controls and survival](tank-boarding.md#player-rule)
+for blocked hatches and vehicle loss.
+
 ### Pilot health and ship recovery
 
 A ship's destruction leaves its living pilot in an escape pod or on foot.
@@ -249,15 +274,18 @@ take the other two planets as before. The tank fights for no player, so no
 pilot can board it; [Boarding a pilot's own tank](tank-boarding.md) gives the
 rules for a tank of the pilot's side.
 
-The tank fires its cannon at either player's pilots, pods and ships, landed or
-flying, within 120 units of its barrel, one round at a time. It drives only for
-a shot it can't take from where it stands, at an opponent within 40 units of its
-barrel, and stops about 12 units from where it first settled, or after about 30
-units in all. It doesn't patrol or drive back. Eight cannon rounds closing at
-300 units a second, or about 9 seconds of laser from 40 units off, destroy a
-fresh tank. Once it is destroyed, its planet can be claimed like any other.
-Nothing replaces it, and its loss alone doesn't end the round: pilot death and
-the time limit decide the round as before. Breaking the ground under a flag
+The guard can target either player's pilots, tanks, pods and ships, including
+ships in flight, within 120 m of its barrel. It fires one round at a time.
+It drives only for a shot it can't take from where it stands, at an opponent
+within 40 m of its barrel. It stops about 12 m from where it first settled
+or after traveling about 30 m in all. It doesn't patrol or drive back. In the
+[stationary armor test](design/material-sources.md#spacewars-bodies), a
+fresh tank breaks up on the sixth full hit at 300 m/s or after 6.05 seconds
+of continuous laser fire from 40 m.
+
+The government never replaces its tank. Once it is destroyed, opposing
+surface forces still block claims as on any other planet. Pilot death and
+the time limit still decide the round. Breaking the ground under a flag
 still neutralizes that planet, and leaves the tank as it was. A tank knocked off
 its planet is still a tank. The planet stops counting it once it has been off
 the ground for a second or 8 units from where it last touched it, and it holds
@@ -300,9 +328,9 @@ by hand:
    flag. That planet goes neutral, and the tank holds its own as before.
 5. Fly the second player's ship over the tank, about 50 units above it. The
    tank fires on it.
-6. Destroy the tank with the first player's laser from beyond its reach, which
-   takes about 23 seconds from 160 units off. Nothing replaces it, the round
-   goes on, and the first player can claim the tank's planet.
+6. Destroy the tank with the first player's laser from beyond its reach.
+   At 160 m the stationary test takes about 15 seconds of continuous hits.
+   The round goes on and the first player can claim the tank's planet.
 7. Pause, then play on, or choose Rematch, which places a fresh tank at the
    same site.
 

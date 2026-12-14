@@ -57,28 +57,46 @@ fn compose(players: &[PlayerHud], clock: Option<&str>, viewport: Viewport) -> Re
     for (hud, pane) in players.iter().zip(panes) {
         let layout = player_hud_layout(pane, hud.player);
         let v = layout.vitals;
-        // The mission client adds the controller's name just above the
-        // meters. Stack the outpost above it, skipping absent rows.
-        let mut y = v.y - CONTROLLER_OFFSET - ROW_HEIGHT;
-        let mut row = |text: &str, color| {
-            label(&mut frame, (v.x, y), text, color, 12., false, v.width);
-            y -= ROW_HEIGHT;
+        // Six rows can cover the tank on a short display. If that stack
+        // would enter the middle quarter, put the stores and integrity
+        // beside the base and tank. Keep the controller above the meters.
+        let bottom = v.y - CONTROLLER_OFFSET;
+        let split = bottom - 6. * ROW_HEIGHT < pane.y + 0.625 * pane.height
+            && pane.width * 0.5 >= v.width + 16.;
+        let mut y = [bottom; 2];
+        let mut row = |column: usize, text: &str, color| {
+            let x = if split {
+                pane.x + (column as f32 + 0.5) * pane.width * 0.5 - v.width * 0.5
+            } else {
+                v.x
+            };
+            y[column] -= ROW_HEIGHT;
+            label(&mut frame, (x, y[column]), text, color, 12., false, v.width);
         };
         if let Some(detail) = &hud.production_detail {
-            row(detail, LIGHT);
+            row(0, detail, LIGHT);
         }
         if let Some(status) = &hud.production {
-            row(status, LIGHT);
+            row(0, status, LIGHT);
         }
+        let stores_column = usize::from(split);
         if let Some(stores) = hud.stores {
-            row(&store_line("Minerals", stores.minerals), AMBER);
-            row(&store_line("Energy", stores.energy), CYAN);
+            row(
+                stores_column,
+                &store_line("Minerals", stores.minerals),
+                AMBER,
+            );
+            row(stores_column, &store_line("Energy", stores.energy), CYAN);
         }
         if let Some(health) = hud.base_integrity {
-            row(&format!("Integrity {:.0}%", health.ceil()), LIGHT);
+            row(
+                stores_column,
+                &format!("Integrity {:.0}%", health.ceil()),
+                LIGHT,
+            );
         }
         if let Some(base) = &hud.base {
-            row(base, LIGHT);
+            row(0, base, LIGHT);
         }
         // Deliberately no panel/backing here: just labels and meter tracks.
         label(

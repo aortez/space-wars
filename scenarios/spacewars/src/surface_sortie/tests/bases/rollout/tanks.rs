@@ -7,6 +7,8 @@ use crate::tanks::{
 };
 use engine_common::DirtMode;
 
+mod boarding;
+
 const HOMES: [usize; 2] = [0, 2];
 
 #[derive(Default, Debug)]
@@ -26,6 +28,10 @@ struct Peaks {
     contacts: usize,
     plans: usize,
     sights: usize,
+    route_queries: usize,
+    spatial_traversal: usize,
+    contact_traversal: usize,
+    barrel_casts: usize,
 }
 
 impl Peaks {
@@ -76,6 +82,10 @@ impl Peaks {
         self.passes = self.passes.max(passes);
         self.plans = self.plans.max(work.guard_plans);
         self.sights = self.sights.max(work.sight_casts);
+        self.route_queries = self.route_queries.max(work.queries);
+        self.spatial_traversal = self.spatial_traversal.max(work.spatial_traversal);
+        self.contact_traversal = self.contact_traversal.max(work.contact_traversal);
+        self.barrel_casts = self.barrel_casts.max(work.barrel_casts);
     }
 }
 
@@ -129,6 +139,7 @@ fn two_simultaneous_builds_become_friendly_guards_before_the_time_limit() {
                 for seat in 0..2 {
                     // Both chassis are physical but neither is a defender yet.
                     assert_eq!(s.mission_observation(seat, None).tanks.len(), 1);
+                    assert_eq!(s.tank_target(seat), None);
                     assert_eq!(
                         s.claim_observation(HOMES[1 - seat], seat)
                             .unwrap()
@@ -175,6 +186,12 @@ fn two_simultaneous_builds_become_friendly_guards_before_the_time_limit() {
             assert_eq!(observed.tanks.len(), 3);
             for guard in observed.tanks {
                 let friendly = guard.id == job.id;
+                if !friendly {
+                    assert_eq!(
+                        s.tank_boarding_readiness(seat, guard.id),
+                        TransferResult::VehicleUnavailable
+                    );
+                }
                 assert_eq!(guard.lease, TankLease::Ai);
                 assert_eq!(guard.hostile, !friendly);
                 assert_eq!(guard.station.is_some(), friendly);

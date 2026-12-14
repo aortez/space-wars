@@ -987,10 +987,11 @@ into its ground. Within 25 units of the ground, and higher while it falls too
 fast to stop by then, it flies on as it otherwise would and leaves once it is
 higher, as near any other tank. At its post it holds on its brake, turns its
 nose on the tank, and fires its laser whenever the tank is in sight and within
-0.04 radians of its aim, until the tank's armor fails, after about 23 seconds of
-fire. It never fires its cannon there: each hit would shove the tank, which a
-few could throw off the smallest planets, and misses would crater the ground the
-bot means to claim. The brake works against the ground of the planet below the
+0.04 radians of its aim. A fresh tank lasts about 15 seconds of continuous
+hits at that distance in the [stationary test](design/material-sources.md#spacewars-bodies).
+The bot holds its cannon fire there. A few hits could knock the tank off
+the smallest planets, and misses would crater the ground the bot means
+to claim. The brake works against the ground of the planet below the
 ship, so near the tank's planet the bot holds only while over that planet. Over
 another planet passing close by, the brake would carry it along toward the tank,
 so there the bot brakes only to slow a fall toward the ground too fast to stop
@@ -1232,11 +1233,11 @@ ahead with up to 6 queries a step, which spent at most 5,640 of their 8,192
 units of work. Those steps took about 0.6 ms more than the steps around them. It
 fired 11 rounds.
 
-The match keeps one tank. Its guard already had a target in 24 of the 40
-surveyed matches, and it held its planet to the end in 29, though the bots can
-destroy it with about 23 seconds of laser fire from their posts 160 units off.
-On the Picade it costs about a third of a millisecond a frame early in a match,
-and a driving tank about 0.6 ms more in the steps it drives.
+That survey used one government tank, before [outpost production](spacewars-match.md#let-your-base-build-a-tank).
+Its guard had a target in 24 of the 40 matches and held its planet to the
+end in 29. With the armor of that build it took about 23 seconds of laser
+fire from 160 m to destroy it. On the Picade it cost about a third of a
+millisecond a frame early in a match and about 0.6 ms more on driving steps.
 
 To replay the scripted sequence, run
 `cargo test --locked -p scenario-spacewars --lib garrison_match`. To play a

@@ -32,25 +32,27 @@ mod learned_transfer_matches;
 mod profiling;
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(test)]
+pub(super) mod tank_trip;
 mod worker;
 
 pub(crate) const MATCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars",
     launcher_category: crate::client_scenarios::LauncherCategory::Main(1),
     controls_help: concat!(
-        "Pad: Left/right turn/walk, A thrust/jump, Down brake, B board/exit.\n",
-        "Hold A in air: jetpack. RB cruise, RT/LB laser/mining, X missile.\n",
-        "Mining: right stick aim, Y size. Release controls after transfers.\n",
-        "P1: A/D move, Space thrust/jump, S brake, X transfer, J cruise.\n",
-        "E laser/mine, K missile, arrows aim, T size.\n",
-        "P2: num4/6 move, 8 thrust/jump, 5 brake, 2 transfer;\n",
-        "PageDown cruise/size, End laser/mine, Home missile.\n",
-        "Land on both feet. Exit and stand 3s to claim or 8s to rebuild on owned ground.\n",
-        "Opposing surface forces block claims. Flying ships do not.\n",
-        "Bases take 30s on stable ground. Walk in to heal for 1 energy per HP.\n",
-        "Bases heal first, then build one tank for 50 minerals and 25 energy (20s).\n",
-        "Hulls protect pilots. A broken pod releases its pilot. Boarding never heals.\n",
-        "Ship ejection grants 3s protection. Pilot death ends the round."
+        "Pad   Left/right turn/walk, A thrust/jump, Down brake, B board/exit.\n",
+        "Hold A in air for jetpack. RB cruise, RT/LB laser/mine, X missile, Y cut size.\n",
+        "P1    A/D move, Space thrust/jump, S brake, X board/exit, J cruise.\n",
+        "E laser/mine, K missile, T cut size. Aim with right stick or P1 arrows.\n",
+        "P2    Num 4/6 move, 8 thrust/jump, 5 brake, 2 board/exit.\n",
+        "PageDown cruise/size, End laser/mine, Home missile. Release after transfers.\n",
+        "Land on both feet. Stand 3s to claim or 8s to rebuild on owned ground.\n",
+        "Enemy ground forces block claims. Bases take 30s. Walk in to heal (1 energy/HP).\n",
+        "After healing, a base builds one tank for 50 minerals and 25 energy (20s).\n",
+        "Board your finished tank. Left reverses, right drives forward. Release to coast.\n",
+        "Pan left/right, up/down for power. Hold cruise to use steering and thrust/brake.\n",
+        "Either fire button shoots. Brake, then exit to leave the tank on guard.\n",
+        "Ship or tank ejection protects you for 3s. Pilot death ends the round."
     ),
     create: create_match,
     ..ARENA_REGISTRATION

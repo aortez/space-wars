@@ -36,11 +36,19 @@ fn pictures(s: &SurfaceSortieState) {
 // readouts even during warmup, and count the work before any assertions.
 fn measure(games: &mut [SurfaceSortieState; 2], tick: usize, exited: &mut bool) -> [[f64; 2]; 2] {
     let input = controls(&games[0], exited);
+    measure_inputs(games, tick, [&input, &input])
+}
+
+fn measure_inputs(
+    games: &mut [SurfaceSortieState; 2],
+    tick: usize,
+    inputs: [&[Action]; 2],
+) -> [[f64; 2]; 2] {
     let mut times = [[0.; 2]; 2];
     for index in [tick % 2, 1 - tick % 2] {
         let s = &mut games[index];
         let start = Instant::now();
-        SurfaceSortieScenario::step(s, &input, DT);
+        SurfaceSortieScenario::step(s, inputs[index], DT);
         let step = start.elapsed();
         pictures(s);
         times[index] = [
