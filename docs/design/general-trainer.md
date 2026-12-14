@@ -508,7 +508,7 @@ Measure time per generation on the Pi with the same command as on desktop.
 
 Build the runner with
 `cargo +1.89.0 build --locked --profile ci -p engine-agent`, the toolchain
-that CI uses. Train on garden or a Pi and choose a new directory for each
+that CI uses. Train on framework, garden or a Pi and choose a new directory for each
 run. These commands start a population, change settings during a run,
 explicitly resume a stopped run, and compare its champion against scripted
 and random play.
@@ -594,16 +594,15 @@ The desktop view shows the entrances side by side. At 800×480 the left column
 switches between the synchronized visits.
 [#756](https://github.com/aortez/space-wars/issues/756)
 
-The fitness plot shows one term of each genome's worse-door total: exits,
-crossings, gaps, gap reached, progress or ticks. The button beside its
-title moves to the next term. After DirtSim's plot, the gray **Best** line is
-the generation leader's total, the blue **Mean** line is the population's mean, and a pink marker shows each
-generation that promoted a new champion. The scale runs from zero to the run's largest value.
-The plot has at most one point per two pixels of its width and at most 200
-points, and a longer run merges neighboring generations into one point, so
-the plot always shows the whole run. A merged point shows the highest best
-among them and their mean. A **Mix** line marks a change of course mix. The
-plot is drawn into an image because the software
+The chart panel switches between five views (**Progress**, **Doors**,
+**Behavior** [`Skills` / `Motor`], **Mutation**, and raw **Terms**) via the
+buttons above it. **Progress** summarizes the whole run on a 0–100% scale
+(champion exit rate, leader/population progress, and fall rate); **Terms**
+keeps the raw worse-door totals (exits, crossings, gaps, gap reached, progress,
+and ticks) with DirtSim's gray **Best** line, blue **Mean** line, and pink
+champion markers. A longer run downsamples neighboring generations to fit the
+plot width, and vertical markers show course-mix changes and tier graduations.
+The plot is drawn into an image because the software
 renderer, which the tests and the kiosk's software recovery use, does not
 draw Slint paths.
 
@@ -754,6 +753,15 @@ report with the watchable archetype genomes. Attached heads on a trusted LAN
 start with full control and can switch live between **Control** and **View only**
 in the header (unless the server itself is started with `--read-only`).
 
+On Linux, the training worker pool (`EpisodePool`) sizes its thread capacity
+from the process's `Cpus_allowed_list` cpuset rather than a one-time cgroup
+quota check, and polls ancestor cgroup v2 `cpu.max` limits every 2 seconds and
+at each batch boundary to cap active workers to `ceil(quota / period).max(1)`
+for both `Fixed` and `Auto` configurations. A trainer hosted inside a managed
+systemd slice (such as `spacewars-training.slice` on `framework`) can therefore
+start while throttled and dynamically scale down and back up under an external
+CPU governor without restarting or dropping attached heads.
+
 ### Training on a machine with its own display
 
 Run the normal `engine-client` application on the training machine. In App
@@ -776,6 +784,13 @@ needs the video, input, tty and audio groups supplied by the unit. The host
 must permit this account to launch Xorg. Enable the service with
 `systemctl enable --now spacewars-x11`. Settings and runs live under
 `/var/lib/spacewars`. The app's Auto-start choice persists in `settings.toml`.
+To boot a display host directly into a remote trainer's live view (such as
+Garden watching `framework.local:7878`), set `SPACEWARS_TRAINING_REMOTE` in a
+systemd drop-in for `spacewars-x11.service` (with
+`After=network-online.target avahi-daemon.service`);
+[spacewars-x11-session](../../deploy/spacewars-x11-session) passes it as
+`--training-remote`, which reconnects automatically in the background while
+still allowing Back to return to the normal Space Wars launcher.
 
 Build on the target when its system libraries differ from the workstation,
 with the toolchain that `rust-toolchain.toml` pins and CI uses, via
