@@ -194,6 +194,10 @@
       "reason": "Waits for the full 15-second gravity event on GPU; PR smoke covers admission, busy refusal, pause/resume, persistence and lifecycle."
     },
     {
+      "test": "spaceling_lab::spacewars_grip_launch_pause_restart_and_both_renderers",
+      "reason": "The full UI run exercises the optional blocked hatch in both renderers. PRs cover the shared launcher in Spaceling Lab and the grip through the surface controls and physics tests."
+    },
+    {
       "test": "spaceling_lab::surface_expedition_launch_pause_restart_and_both_renderers",
       "reason": "Additional expedition/sortie variant of the shared lifecycle; Spaceling Lab and both two-player expedition settings workflows stay on PRs."
     },
