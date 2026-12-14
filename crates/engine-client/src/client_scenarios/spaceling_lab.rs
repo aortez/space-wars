@@ -25,7 +25,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         captures_gamepad_start: false,
         captures_gamepad_select: false,
     },
-    controls_help: "Spaceling Lab: d-pad or left stick left/right walks; bottom face jumps or gets up; B applies a test shove. Release A/B before repeating. Keyboard: A/D or arrows walk, Space jumps or gets up, X shoves. Start or Esc pauses; R restarts. Strong impacts cause knockdown. Tap jump to get up once supported; movement during recovery crawls at reduced speed. Cyan shows support; orange shows gravity.",
+    controls_help: "Spaceling Lab: d-pad or left stick left/right walks; bottom face jumps or gets up; B applies a test shove. Tap down to grip or release. Back up to drag. Keyboard: A/D or arrows walk, Space jumps or gets up, X shoves, S or down arrow grips or releases. Start or Esc pauses; R restarts. Strong impacts cause knockdown. Tap jump to get up once supported; movement during recovery crawls at reduced speed. Cyan shows support; orange shows gravity.",
     create,
 };
 
@@ -59,8 +59,8 @@ impl ClientScenario for SpacelingLabClientScenario {
     }
 
     fn map_input(&self, input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
-        let (walk, jump, shove) = spaceling_controls(input);
-        vec![SpacelingLabAction::with_shove(walk, jump, shove)]
+        let (walk, jump, shove, grip) = spaceling_controls(input);
+        vec![SpacelingLabAction::with_grip(walk, jump, shove, grip)]
     }
 
     fn render_frames(&self, _renderer: RenderBackend, _viewport: Viewport) -> Vec<RenderFrame> {
@@ -82,9 +82,14 @@ impl ClientScenario for SpacelingLabClientScenario {
     }
 }
 
-fn spaceling_controls(input: &ClientInput) -> (f32, bool, bool) {
+fn spaceling_controls(input: &ClientInput) -> (f32, bool, bool, bool) {
     let pilot = input.surface_pilot_input(0, false);
-    (pilot.horizontal, pilot.primary_held, pilot.interact_held)
+    (
+        pilot.horizontal,
+        pilot.primary_held,
+        pilot.interact_held,
+        pilot.brake_held,
+    )
 }
 
 #[cfg(test)]
@@ -101,17 +106,22 @@ mod tests {
         ] {
             let mut input = ClientInput::default();
             input.press(left);
-            assert_eq!(spaceling_controls(&input), (-1.0, false, false));
+            assert_eq!(spaceling_controls(&input), (-1.0, false, false, false));
             input.press(GameKey::P1Laser);
-            assert_eq!(spaceling_controls(&input), (-1.0, true, false));
+            assert_eq!(spaceling_controls(&input), (-1.0, true, false, false));
             input.press(GameKey::P1Reverse);
-            assert_eq!(spaceling_controls(&input), (-1.0, true, true));
+            assert_eq!(spaceling_controls(&input), (-1.0, true, true, false));
             input.release(GameKey::P1Reverse);
+            for down in [GameKey::P1Brake, GameKey::NesDown] {
+                input.press(down);
+                assert_eq!(spaceling_controls(&input), (-1.0, true, false, true));
+                input.release(down);
+            }
             input.press(right);
-            assert_eq!(spaceling_controls(&input), (0.0, true, false));
+            assert_eq!(spaceling_controls(&input), (0.0, true, false, false));
             input.release(left);
             input.release(GameKey::P1Laser);
-            assert_eq!(spaceling_controls(&input), (1.0, false, false));
+            assert_eq!(spaceling_controls(&input), (1.0, false, false, false));
         }
     }
 
@@ -128,10 +138,11 @@ mod tests {
                     dpad_right: direction > 0.0,
                     south: true,
                     east: true,
+                    dpad_down: true,
                     ..GamepadSeatInput::default()
                 },
             );
-            assert_eq!(spaceling_controls(&input), (direction, true, true));
+            assert_eq!(spaceling_controls(&input), (direction, true, true, true));
             pads.borrow_mut().set_seat(
                 0,
                 GamepadSeatInput {
@@ -140,7 +151,7 @@ mod tests {
                     ..GamepadSeatInput::default()
                 },
             );
-            assert_eq!(spaceling_controls(&input), (direction, false, false));
+            assert_eq!(spaceling_controls(&input), (direction, false, false, false));
         }
         pads.borrow_mut().set_seat(
             0,
@@ -149,18 +160,19 @@ mod tests {
                 ..GamepadSeatInput::default()
             },
         );
-        assert_eq!(spaceling_controls(&input), (0.0, false, false));
+        assert_eq!(spaceling_controls(&input), (0.0, false, false, false));
         pads.borrow_mut().set_seat(
             0,
             GamepadSeatInput {
                 connected: false,
                 dpad_left: true,
+                dpad_down: true,
                 south: true,
                 east: true,
                 ..GamepadSeatInput::default()
             },
         );
-        assert_eq!(spaceling_controls(&input), (0.0, false, false));
+        assert_eq!(spaceling_controls(&input), (0.0, false, false, false));
     }
 
     #[test]
@@ -195,6 +207,35 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn down_grips_the_stick_and_the_overlay_offers_release() {
+        let viewport = Viewport::new(800.0, 480.0);
+        let mut lab = SpacelingLabClientScenario {
+            state: SpacelingLabScenario::init(Default::default(), 0),
+        };
+        let mut input = ClientInput::default();
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+        for _ in 0..120 {
+            lab.step(&[], dt);
+        }
+        for prompt in ["to grip", "to release", "to grip"] {
+            let frames = lab.render_frames(RenderBackend::Vector, viewport);
+            assert_eq!(frames, lab.render_frames(RenderBackend::Raster, viewport));
+            let overlay = crate::render::raster_text_overlay(&frames, viewport, lab.frame_layout());
+            assert!(
+                overlay
+                    .iter()
+                    .any(|text| text.text.starts_with("Stick") && text.text.contains(prompt))
+            );
+            input.press(GameKey::NesDown);
+            for _ in 0..25 {
+                lab.step(&lab.map_input(&mut input, false), dt);
+            }
+            input.release(GameKey::NesDown);
+            lab.step(&lab.map_input(&mut input, false), dt);
+        }
     }
 
     #[test]
