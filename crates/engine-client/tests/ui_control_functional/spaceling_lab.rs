@@ -3,11 +3,17 @@ use super::*;
 #[test]
 #[ignore = "requires an explicit display; CI runs this test under Xvfb"]
 fn spaceling_lab_launch_pause_restart_and_both_renderers() {
-    lab_lifecycle(
-        "spaceling-lab",
-        "spaceling-lab-lifecycle",
-        assert_raster_lab_visible,
-    );
+    lab_lifecycle("spaceling-lab", "spaceling-lab-lifecycle", |path| {
+        assert_raster_pilot_visible(path, false)
+    });
+}
+
+#[test]
+#[ignore = "requires an explicit display; CI runs this test under Xvfb"]
+fn spacewars_grip_launch_pause_restart_and_both_renderers() {
+    lab_lifecycle("spacewars-grip", "spacewars-grip-lifecycle", |path| {
+        assert_raster_pilot_visible(path, true)
+    });
 }
 
 #[test]
@@ -326,7 +332,7 @@ fn assert_raster_surface_visible(path: &Path, has_outpost: bool) {
     );
 }
 
-fn assert_raster_lab_visible(path: &Path) {
+fn assert_raster_pilot_visible(path: &Path, at_hatch: bool) {
     let mut decoder = png::Decoder::new(File::open(path).unwrap());
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().unwrap();
@@ -339,16 +345,23 @@ fn assert_raster_lab_visible(path: &Path) {
     };
     let width = frame.width as usize;
     let height = frame.height as usize;
+    // The hatch camera frames the beam between the ship and the pilot.
+    let (suit_x, suit_y, text_y) = if at_hatch {
+        (55..76, 52..72, 0..27)
+    } else {
+        (45..55, 40..60, 85..100)
+    };
+    let mut wood_pixels = 0;
     let mut suit_pixels = 0;
     let mut diagnostics_pixels = 0;
     for (index, pixel) in buffer[..frame.buffer_size()]
         .chunks_exact(channels)
         .enumerate()
     {
-        let x = index % width;
-        let y = index / width;
-        if (width * 45 / 100..width * 55 / 100).contains(&x)
-            && (height * 40 / 100..height * 60 / 100).contains(&y)
+        let x = (index % width) * 100 / width;
+        let y = (index / width) * 100 / height;
+        if suit_x.contains(&x)
+            && suit_y.contains(&y)
             && pixel[0] > 200
             && pixel[1] > 70
             && pixel[1] < 190
@@ -356,12 +369,23 @@ fn assert_raster_lab_visible(path: &Path) {
         {
             suit_pixels += 1;
         }
-        if y > height * 85 / 100 && pixel[0] < 150 && pixel[1] > 175 && pixel[2] > 140 {
+        if (35..63).contains(&x)
+            && (55..73).contains(&y)
+            && (125..160).contains(&pixel[0])
+            && (60..90).contains(&pixel[1])
+            && (28..56).contains(&pixel[2])
+        {
+            wood_pixels += 1;
+        }
+        if text_y.contains(&y) && pixel[0] < 150 && pixel[1] > 175 && pixel[2] > 140 {
             diagnostics_pixels += 1;
         }
     }
     // Broad semantic regions/colors, not a renderer-specific golden image or
     // an assertion about an exact tick/font/anti-aliasing pattern.
+    if at_hatch {
+        assert!(wood_pixels > 150, "missing beam: {wood_pixels} wood pixels");
+    }
     assert!(
         suit_pixels > 40,
         "missing character: {suit_pixels} suit pixels"

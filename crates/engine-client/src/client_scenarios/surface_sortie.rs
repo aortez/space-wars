@@ -1,3 +1,4 @@
+use crate::input::SurfaceKeys;
 use std::time::Duration;
 
 use engine_common::{Action, RenderFrame, Scenario, Settings, StepResult, TickModel};
@@ -99,9 +100,29 @@ struct SurfaceSortieClientScenario {
 
 pub(super) const TERRAIN_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars-terrain",
-    controls_help: "Destructible Expedition: land on both rear feet, exit, and stand still 3s to raise your planet flag. Opposing surface forces anywhere on the planet block capture; nearby flying ships do not. A/Space thrusts or jumps; B/X exits or boards. Left/right turns or walks; Down/S brakes. Hold RB/J to sweep wings and cruise; release to open, then brake for landing. Open wings turn faster; sweeping adds speed. P2 uses PageDown for wings aboard. Right stick aims the mining beam; RT or LB mines; Y changes cut size (one cell, radius 1, radius 3). Keyboard E mines, T changes size; arrows aim. P2 uses numpad 4/6, 8, 5, 2 for move, thrust/jump, brake, transfer; End mines, PageDown changes size. A missing flag footing neutralizes the planet. Land an escape pod and stand on owned ground 8s to rebuild. Gamepad X calls a light asteroid; RB+X calls a heavy one (keyboard K / J+K; P2 Home / PageDown+Home). One rock per press, 3s cooldown. Hold A+B+Down 3s for the loss drill. Select 1 or 2 players in Settings. Start/Esc pauses. No landing pad or repair terminal.",
+    controls_help: "Destructible Expedition: land on both rear feet, exit, and stand still 3s to raise your planet flag. Opposing surface forces anywhere on the planet block capture; nearby flying ships do not. A/Space thrusts or jumps; B/X exits or boards. Left/right turns or walks; Down/S brakes. On foot tap D-pad Down, S or Num 5 to grip or release loose material. Hold RB/J to sweep wings and cruise; release to open, then brake for landing. Open wings turn faster; sweeping adds speed. P2 uses PageDown for wings aboard. Right stick aims the mining beam; RT or LB mines; Y changes cut size (one cell, radius 1, radius 3). Keyboard E mines, T changes size; arrows aim. P2 uses numpad 4/6, 8, 5, 2 for move, thrust/jump, brake, transfer; End mines, PageDown changes size. A missing flag footing neutralizes the planet. Land an escape pod and stand on owned ground 8s to rebuild. Gamepad X calls a light asteroid; RB+X calls a heavy one (keyboard K / J+K; P2 Home / PageDown+Home). One rock per press, 3s cooldown. Hold A+B+Down 3s for the loss drill. Select 1 or 2 players in Settings. Start/Esc pauses. No landing pad or repair terminal.",
     create: create_material,
     ..EXPEDITION_REGISTRATION
+};
+
+pub(super) const GRIP_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-grip",
+    controls_help: concat!(
+        "A 75 kg beam blocks the near hatch. Tap D-pad Down or S to grip it.\n",
+        "Back up to the right until the cyan boarding spot appears.\n",
+        "Stop, tap D-pad Down or S to release, then B or X to board.\n",
+        "Move closer if needed. A or Space lifts off. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_grip_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-grip",
+                detail: "Could not place a loose beam at the hatch".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..TERRAIN_REGISTRATION
 };
 
 pub(super) const TANK_CONTROL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -782,6 +803,9 @@ fn create_world(
 
 impl ClientScenario for SurfaceSortieClientScenario {
     fn registration(&self) -> &'static ScenarioRegistration {
+        if self.state.is_grip_trial() {
+            return &GRIP_REGISTRATION;
+        }
         if self.tank_control_lab {
             return &TANK_CONTROL_REGISTRATION;
         }
@@ -831,7 +855,7 @@ impl ClientScenario for SurfaceSortieClientScenario {
         result
     }
     fn map_input(&self, input: &mut ClientInput, _benchmark: bool) -> Vec<Action> {
-        self.controls().actions(input, &self.in_tank())
+        self.controls().actions(input, &self.surface_keys())
     }
     fn render_frames(&self, _renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
         self.frames_for_view(viewport, true)
@@ -900,10 +924,16 @@ impl SurfaceSortieClientScenario {
         }
     }
 
-    fn in_tank(&self) -> [bool; 2] {
+    fn surface_keys(&self) -> [SurfaceKeys; 2] {
         std::array::from_fn(|player| {
-            player < self.state.player_count()
-                && matches!(self.state.location(player), PilotLocation::InTank(_))
+            if player >= self.state.player_count() {
+                return SurfaceKeys::Standard;
+            }
+            match self.state.location(player) {
+                PilotLocation::Aboard(_) => SurfaceKeys::Standard,
+                PilotLocation::OnFoot => SurfaceKeys::OnFoot,
+                PilotLocation::InTank(_) => SurfaceKeys::InTank,
+            }
         })
     }
 
@@ -963,7 +993,7 @@ impl SurfaceSortieClientScenario {
 }
 
 /// The controls a sortie reads for each update. The layout is fixed when it
-/// starts; per-seat tank occupancy is passed from the latest state so input
+/// starts; per-seat controls is passed from the latest state so input
 /// can be mapped away from the sortie's state.
 #[derive(Clone, Copy)]
 struct SortieControls {
@@ -974,14 +1004,14 @@ struct SortieControls {
 
 impl SortieControls {
     /// The state of every seat's controls now, as one update's actions.
-    fn actions(self, input: &ClientInput, in_tank: &[bool]) -> Vec<Action> {
+    fn actions(self, input: &ClientInput, modes: &[SurfaceKeys]) -> Vec<Action> {
         let mut actions = Vec::with_capacity(self.players);
         for player in 0..self.players {
             let owner = PlayerId::from_index(player).expect("bounded player seat");
-            let player_in_tank = in_tank.get(player).copied().unwrap_or(false);
-            let pilot = input.surface_pilot_input(player, player_in_tank);
+            let mode = modes.get(player).copied().unwrap_or_default();
+            let pilot = input.surface_pilot_input(player, mode);
             actions.push(pilot.encode(owner));
-            if player_in_tank {
+            if mode == SurfaceKeys::InTank {
                 actions.push(input.surface_tank_input(player, pilot).encode(owner));
             }
         }
@@ -1035,6 +1065,109 @@ mod tests {
     use super::*;
     use crate::input::{GameKey, GamepadInput, GamepadSeatInput};
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn grip_practice_uses_the_normal_pilot_controls_and_keeps_the_arrows_for_aim() {
+        use scenario_spacewars::surface_sortie::SurfaceHand;
+        let mut scenario = GRIP_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                Viewport::new(800.0, 480.0),
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-grip");
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        input.press(GameKey::NesDown);
+        let actions = host.map_input(&mut input, false);
+        assert!(
+            !SurfaceSortieAction::decode(&actions[0])
+                .unwrap()
+                .1
+                .brake_held
+        );
+        assert_eq!(
+            actions
+                .iter()
+                .find_map(SurfaceMiningAction::decode)
+                .unwrap()
+                .1
+                .aim
+                .y,
+            -1.
+        );
+        let step = |host: &mut SurfaceSortieClientScenario, input: &mut ClientInput| {
+            let actions = host.map_input(input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+        };
+        step(host, &mut input);
+        assert!(matches!(
+            host.state.hand(0),
+            Some(SurfaceHand::Reachable { .. })
+        ));
+        input.release(GameKey::NesDown);
+        input.press(GameKey::P1Brake);
+        step(host, &mut input);
+        input.release(GameKey::P1Brake);
+        step(host, &mut input);
+        assert!(matches!(
+            host.state.hand(0),
+            Some(SurfaceHand::Holding { .. })
+        ));
+        pads.borrow_mut().set_seat(
+            0,
+            GamepadSeatInput {
+                connected: true,
+                dpad_down: true,
+                ..Default::default()
+            },
+        );
+        step(host, &mut input);
+        assert!(!matches!(
+            host.state.hand(0),
+            Some(SurfaceHand::Holding { .. })
+        ));
+    }
+
+    #[test]
+    fn the_second_pilot_has_an_independent_hand_button() {
+        let controls = SortieControls {
+            players: 2,
+            material_ground: true,
+            combat: false,
+        };
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        let buttons = |input: &ClientInput| {
+            let actions = controls.actions(input, &[SurfaceKeys::OnFoot; 2]);
+            [0, 1].map(|i| {
+                SurfaceSortieAction::decode(&actions[i])
+                    .unwrap()
+                    .1
+                    .brake_held
+            })
+        };
+        input.press(GameKey::P2Brake);
+        assert_eq!(buttons(&input), [false, true]);
+        input.release(GameKey::P2Brake);
+        pads.borrow_mut().set_seat(
+            1,
+            GamepadSeatInput {
+                connected: true,
+                dpad_down: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(buttons(&input), [false, true]);
+        input.press(GameKey::P1Brake);
+        assert_eq!(buttons(&input), [true, true]);
+    }
 
     #[test]
     fn tank_control_lab_boards_both_seats_through_the_client() {

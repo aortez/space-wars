@@ -26,7 +26,7 @@ use crate::client_scenarios::simulation_worker::{Boundary, Simulation, Simulatio
 use crate::client_scenarios::{ClientScenario, RenderBackend, ScenarioRegistration};
 use crate::gpu_scene::source_control::LIMIT_BYTES;
 use crate::host::fixed_step_duration;
-use crate::input::ClientInput;
+use crate::input::{ClientInput, SurfaceKeys};
 use crate::render::{FrameLayout, Viewport};
 use crate::scoreboard::RoundResult;
 
@@ -110,8 +110,8 @@ impl ClientScenario for MatchWorkerClientScenario {
     }
 
     fn map_input(&self, input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
-        let in_tank = self.worker.published().in_tank;
-        human_seat_actions(&self.controls.actions(input, &in_tank), self.bots)
+        let surface_keys = self.worker.published().surface_keys;
+        human_seat_actions(&self.controls.actions(input, &surface_keys), self.bots)
     }
 
     /// Takes the worker's latest picture, and tells the worker when, so that
@@ -303,7 +303,7 @@ impl Simulation for MatchSimulation {
             message: self.scenario.game_over_message(),
             result: self.scenario.round_result(),
             description: self.scenario.runtime_diagnostics(),
-            in_tank: self.scenario.sortie.in_tank(),
+            surface_keys: self.scenario.sortie.surface_keys(),
         }
     }
 
@@ -376,7 +376,7 @@ impl Simulation for MatchSimulation {
         if let Some(description) = description {
             published.description = description;
         }
-        published.in_tank = self.scenario.sortie.in_tank();
+        published.surface_keys = self.scenario.sortie.surface_keys();
     }
 
     /// Like the host, the worker stops updating once the round ends.
@@ -410,8 +410,8 @@ struct Published {
     result: Option<RoundResult>,
     /// The match's own lines of the runtime diagnostics.
     description: String,
-    /// Whether each seat is currently inside a tank, for input mapping.
-    in_tank: [bool; 2],
+    /// Which keyboard controls belong to each seat in its current body.
+    surface_keys: [SurfaceKeys; 2],
 }
 
 #[cfg(test)]

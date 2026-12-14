@@ -39,6 +39,7 @@ pub(crate) const MATCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration
         "Pad: Left/right turn/walk, A thrust/jump, Down brake, B board/exit.\n",
         "Hold A in air: jetpack. RB cruise, RT/LB laser/mining, X missile.\n",
         "Mining: right stick aim, Y size. Release controls after transfers.\n",
+        "On foot tap D-pad Down, S or Num 5 to grip or release loose material.\n",
         "P1: A/D move, Space thrust/jump, S brake, X transfer, J cruise.\n",
         "E laser/mine, K missile, arrows aim, T size.\n",
         "P2: num4/6 move, 8 thrust/jump, 5 brake, 2 transfer;\n",
