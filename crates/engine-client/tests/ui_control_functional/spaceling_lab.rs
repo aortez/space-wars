@@ -18,6 +18,14 @@ fn spacewars_grip_launch_pause_restart_and_both_renderers() {
 
 #[test]
 #[ignore = "requires an explicit display; CI runs this test under Xvfb"]
+fn spacewars_return_launch_pause_restart_and_both_renderers() {
+    lab_lifecycle("spacewars-return", "spacewars-return-lifecycle", |path| {
+        assert_raster_pilot_visible(path, true)
+    });
+}
+
+#[test]
+#[ignore = "requires an explicit display; CI runs this test under Xvfb"]
 fn surface_sortie_launch_pause_restart_and_both_renderers() {
     lab_lifecycle(
         "surface-sortie",

@@ -7,6 +7,7 @@ use crate::world::{
     CollisionGroups, PhysicsId, PhysicsWorld, SurfaceContact,
 };
 
+pub mod clearance;
 pub mod grip;
 pub mod jetpack;
 mod recovery;

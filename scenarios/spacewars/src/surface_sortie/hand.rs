@@ -1,6 +1,6 @@
 //! The surface pilot's one hand. Held debris stays in the terrain lifecycle.
 use super::*;
-use engine_rapier::spaceling::grip::{GripLoss, GripMotion};
+pub use engine_rapier::spaceling::grip::HandObservation as SurfaceHand;
 use engine_rapier::world::ColliderId;
 
 fn handles(
@@ -8,25 +8,6 @@ fn handles(
     terrain: &terrain::TerrainState,
 ) -> impl Fn(ColliderId) -> bool {
     move |id| fragments.contains(&id.entity.value()) || terrain.wood.contains_key(&id.entity)
-}
-
-/// Both pilot controllers and the HUD see the reachable point or the actual
-/// hold. The object number identifies a loose body, never a solver handle.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-pub enum SurfaceHand {
-    Reachable {
-        object: u64,
-        point: Vec2,
-    },
-    Holding {
-        object: u64,
-        point: Vec2,
-        side: f32,
-        force: f32,
-        motion: GripMotion,
-    },
-    Lost(GripLoss),
-    Missed,
 }
 
 impl SurfacePilot {
@@ -62,34 +43,18 @@ impl SurfaceSortieState {
         let pilot = self.pilots.get(player)?;
         let body = pilot.body()?;
         let physics = &self.world.physics;
-        if let Some(grip) = body.grip(&physics.world) {
-            return Some(SurfaceHand::Holding {
-                object: grip.collider.entity.value(),
-                point: grip.point,
-                side: grip.side,
-                force: grip.force,
-                motion: grip.motion,
-            });
-        }
-        if let Some(loss) = body.grip_loss() {
-            return Some(SurfaceHand::Lost(loss));
-        }
-        if !physics.material_queries_dirty
-            && (!physics.terrain_fragments.is_empty() || !self.world.terrain.wood.is_empty())
-            && let Some((id, point)) = body.grip_target(
-                &physics.world,
-                pilot.facing,
-                handles(&physics.terrain_fragments, &self.world.terrain),
-            )
-        {
-            return Some(SurfaceHand::Reachable {
-                object: id.entity.value(),
-                point,
-            });
-        }
-        pilot
-            .missed_grip
-            .filter(|tick| self.world.tick.saturating_sub(*tick) < 60)
-            .map(|_| SurfaceHand::Missed)
+        let targets = !physics.material_queries_dirty
+            && (!physics.terrain_fragments.is_empty() || !self.world.terrain.wood.is_empty());
+        body.observe_hand(
+            &physics.world,
+            pilot.facing,
+            targets.then(|| handles(&physics.terrain_fragments, &self.world.terrain)),
+        )
+        .or_else(|| {
+            pilot
+                .missed_grip
+                .filter(|tick| self.world.tick.saturating_sub(*tick) < 60)
+                .map(|_| SurfaceHand::Missed)
+        })
     }
 }

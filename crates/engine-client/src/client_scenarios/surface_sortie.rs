@@ -21,6 +21,8 @@ use spacewars_ai::{
 };
 
 mod camera;
+mod return_trip;
+pub(super) use return_trip::RETURN_REGISTRATION;
 mod comparison;
 pub(super) use comparison::{
     SURFACE_BLOCKS_REGISTRATION, SURFACE_CONTOUR_REGISTRATION, SURFACE_ROUND_REGISTRATION,
@@ -96,6 +98,7 @@ struct SurfaceSortieClientScenario {
     state: SurfaceSortieState,
     cameras: Vec<camera::PlayerCamera>,
     tank_control_lab: bool,
+    tour: Option<Box<return_trip::HatchTour>>,
 }
 
 pub(super) const TERRAIN_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -803,6 +806,9 @@ fn create_world(
 
 impl ClientScenario for SurfaceSortieClientScenario {
     fn registration(&self) -> &'static ScenarioRegistration {
+        if self.tour.is_some() {
+            return &RETURN_REGISTRATION;
+        }
         if self.state.is_grip_trial() {
             return &GRIP_REGISTRATION;
         }
@@ -839,6 +845,16 @@ impl ClientScenario for SurfaceSortieClientScenario {
         SurfaceSortieScenario::tick_model()
     }
     fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
+        let automatic;
+        let actions = if self.tour.is_some() && !dt.is_zero() {
+            let Some(action) = self.tour_action(actions) else {
+                return StepResult::default();
+            };
+            automatic = [action];
+            &automatic[..]
+        } else {
+            actions
+        };
         let tick = self.state.tick();
         let result = SurfaceSortieScenario::step(&mut self.state, actions, dt);
         // Pause and completed rounds do not advance presentation history.
@@ -873,6 +889,9 @@ impl ClientScenario for SurfaceSortieClientScenario {
     }
     fn runtime_diagnostics(&self) -> String {
         let mut text = String::new();
+        if let Some(tour) = &self.tour {
+            text.push_str(&tour.diagnostics());
+        }
         for player in 0..self.state.player_count() {
             let seat = player + 1;
             let Some(pilot) = self.state.spaceling_snapshot(player) else {
@@ -913,6 +932,7 @@ impl SurfaceSortieClientScenario {
             state,
             cameras,
             tank_control_lab: false,
+            tour: None,
         }
     }
 
@@ -987,7 +1007,7 @@ impl SurfaceSortieClientScenario {
                 frames[player].camera,
             ));
         }
-        frames.push(hud::frame(&self.state, viewport));
+        frames.push(hud::frame(&self.state, viewport, self.tour.as_deref()));
         frames
     }
 }

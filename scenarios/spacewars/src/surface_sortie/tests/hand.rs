@@ -128,7 +128,7 @@ fn a_grip_clears_the_near_hatch_and_the_same_walk_with_an_open_hand_does_not() {
 fn the_same_beam_works_in_a_match_without_the_practice_mode() {
     let mut s = SurfaceSortieScenario::init_material_match(42);
     assert!(s.world.terrain.wood.is_empty());
-    SurfaceSortieScenario::prepare_blocked_hatch(&mut s).unwrap();
+    SurfaceSortieScenario::prepare_hatch_trial(&mut s, HatchTrial::Beam).unwrap();
     assert!(!s.is_grip_trial());
     assert_eq!(s.player_count(), 2);
     assert!(s.hand(1).is_none());

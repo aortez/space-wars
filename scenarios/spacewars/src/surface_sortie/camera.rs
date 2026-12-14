@@ -37,12 +37,19 @@ pub(super) fn target(
     let (center, height) = if let Some(snapshot) = snapshot {
         let pilot = snapshot.motion.position;
         let ship_center = ship.position + physics::ship_pivot(ship.form);
-        if state.is_grip_trial() {
+        if state.is_grip_trial()
+            && !snapshot.grounded()
+            && state.pilots[player].jetpack_charge.is_some()
+        {
+            // Keep the hull in view while crossing to the far entrance.
+            ((ship_center + pilot) * 0.5, 27.)
+        } else if state.is_grip_trial() {
             // Keep the hatch in place while the pilot pulls the beam past
             // it. Follow the pilot again on a longer walk.
             let right = Vec2::new(snapshot.up.y, -snapshot.up.x);
+            let side = usize::from((pilot - ship_center).dot(right) < 0.);
             let hatch =
-                ship_center + hatch_offset(ship.form, 0).rotate_radians(ship.rotation_radians);
+                ship_center + hatch_offset(ship.form, side).rotate_radians(ship.rotation_radians);
             let along = (hatch - pilot)
                 .dot(right)
                 .clamp(-BOARDING_RANGE, BOARDING_RANGE);
@@ -60,6 +67,12 @@ pub(super) fn target(
         (
             chassis.position + Vec2::Y.rotate_radians(chassis.angle) * 4.0,
             44.0,
+        )
+    } else if state.is_grip_trial() && state.pilots[player].jetpack_charge.is_some() {
+        let up = Vec2::Y.rotate_radians(ship.rotation_radians);
+        (
+            ship.position + physics::ship_pivot(ship.form) - up * 2.,
+            34.,
         )
     } else if parked {
         // Compose around the hull and nominal hatch from their transforms.

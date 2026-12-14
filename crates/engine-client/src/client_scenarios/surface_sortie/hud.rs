@@ -18,10 +18,17 @@ const SHADOW: RenderColor = RenderColor::rgb(0.02, 0.025, 0.045);
 const CONTROLLER_OFFSET: f32 = 18.;
 const ROW_HEIGHT: f32 = 17.;
 
-pub(super) fn frame(state: &SurfaceSortieState, viewport: Viewport) -> RenderFrame {
-    let players: Vec<_> = (0..state.player_count())
+pub(super) fn frame(
+    state: &SurfaceSortieState,
+    viewport: Viewport,
+    tour: Option<&super::return_trip::HatchTour>,
+) -> RenderFrame {
+    let mut players: Vec<_> = (0..state.player_count())
         .map(|seat| state.player_hud(seat))
         .collect();
+    if let Some(tour) = tour {
+        tour.describe(&mut players[0]);
+    }
     compose(&players, state.hud_title().as_deref(), viewport)
 }
 

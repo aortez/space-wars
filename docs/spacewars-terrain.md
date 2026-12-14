@@ -113,6 +113,34 @@ the hand, as does a knockdown or the removal of a loose piece. Release
 the button and tap again for another attempt. See
 [how the hand measures progress](design/spaceling-scavenging.md#can-the-pilot-move-it).
 
+## Watch a pilot find a way back
+
+Choose **Show all** and **Space-Wars Return** in the launcher. In each
+trial the pilot has to get back aboard the ship and take off.
+
+```sh
+cargo run -p engine-client -- --scenario spacewars-return --seed 42
+```
+
+Watch the amber dot when the first pull stalls. The pilot lets go, turns
+toward the short log and pushes it aside. Then it comes back for the same
+beam. With the heavy rock, the pilot tries a pull and uses the jetpack to
+reach the far hatch. With a free entrance it leaves the wood alone.
+
+| Making room to pull the beam | Reaching the far hatch |
+| --- | --- |
+| ![The pilot turns right to push the short log away from the beam.](screenshots/spacewars/return-log.png) | ![The pilot flies over the ship toward the cyan marker on the left. The rock stays on the right.](screenshots/spacewars/return-crossing.png) |
+
+The four trials repeat. Use **A/D** or **D-pad left/right** to change
+trials, **Space** or **gamepad A** to replay one, and **Esc** or **Start**
+to pause. Hand work plays at one-third speed so you can see the changes
+of grip. The physics and the pilot still take one step together at 60 Hz
+of simulation time.
+
+To try the single beam yourself, choose [Space-Wars Grip](#clear-a-blocked-hatch).
+See [how the pilot decides what to move](design/spaceling-scavenging.md#one-job-four-starts)
+for the match comparison.
+
 ## Destruction, flags and recovery
 
 The flag is currently the only owned object on a planet. Removing or detaching

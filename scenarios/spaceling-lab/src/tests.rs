@@ -438,3 +438,56 @@ fn a_grip_on_a_slope_slips_without_moving_the_planet() {
     assert_eq!(planet.position, state.planet.center);
     assert!((planet.angle - state.planet.angle).abs() < 1e-5);
 }
+
+#[test]
+fn the_shared_clearance_controller_can_free_a_spot_on_the_lab_planet() {
+    use engine_rapier::spaceling::clearance::{Clearance, ClearanceStep};
+    use engine_rapier::spaceling::grip::HandObservation;
+
+    // Approach the branch and log from opposite directions. The lab goal
+    // is simply to move each one 60 cm along the turning surface.
+    for (index, walk, ticks) in [(1, 1., 37), (2, -1., 21)] {
+        let mut state = settled();
+        for _ in 0..ticks {
+            step(&mut state, walk, false);
+        }
+        for _ in 0..36 {
+            step(&mut state, 0., false);
+        }
+        let object = WOOD[index].body;
+        let local_x = |state: &SpacelingLabState, position: Vec2| {
+            position.rotate_radians(-state.planet.angle).x
+        };
+        let wood = |state: &SpacelingLabState| {
+            local_x(state, state.physics.motion(object).unwrap().position)
+        };
+        let start = wood(&state);
+        let mut task = Clearance::new(object.entity.value(), -walk);
+        let mut held = false;
+        for _ in 0..200 {
+            let p = state.spaceling_snapshot();
+            let hand = state.spaceling.observe_hand(
+                &state.physics,
+                state.facing,
+                Some(SpacelingLabState::handles(&state.ground)),
+            );
+            held |= matches!(hand, Some(HandObservation::Holding { object: id, .. }) if id == object.entity.value());
+            let clear = (start - wood(&state)) * walk > 0.60;
+            let action = task.decide(
+                hand,
+                clear,
+                p.grounded(),
+                local_x(&state, p.motion.position),
+                1. / FIXED_HZ as f32,
+            );
+            grip_step(&mut state, action.walk, action.toggle, false);
+            if task.finished() {
+                break;
+            }
+        }
+        assert!(held);
+        assert_eq!(task.step(), ClearanceStep::Clear, "sample {index}");
+        assert!(state.grip().is_none());
+        assert!((start - wood(&state)) * walk > 0.55);
+    }
+}

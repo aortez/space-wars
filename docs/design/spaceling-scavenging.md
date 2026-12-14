@@ -1,9 +1,10 @@
-# From loose wood to shelter
+# From loose wood to shelter and ship recovery
 
 A stranded spaceling can now bring one fallen evergreen segment to a
 clear patch of floor in [Clock](../clock.md#stranded-spaceling). A player
-can try the same grip in [Spaceling Lab](../spaceling-lab.md). Both use
-the same spaceling and hand.
+can try the same grip in [Spaceling Lab](../spaceling-lab.md). In
+[Spacewars](#one-job-four-starts) the pilot can decide when to use it
+to clear a path back aboard. All three use the same spaceling and hand.
 
 This is the first step toward [#733](https://github.com/aortez/space-wars/issues/733),
 part of [#728](https://github.com/aortez/space-wars/issues/728).
@@ -219,8 +220,8 @@ the beam about 1.3 m from either stance.
 On both approaches one entrance opened even though the hand missed.
 Of the 232 actual grips, 230 ended in boarding and liftoff. In one failure
 the returning pilot pushed the beam back across the entrance. In the
-other the ship had yet to settle. Match bots still follow their existing
-routines.
+other the ship had yet to settle. A script supplied all the controls
+in these early trials.
 
 Boarding opens the pilot's hand. A second script checked for a chance
 to board during the pull and took it immediately, keeping the beam out
@@ -244,6 +245,70 @@ With a freshly loosened one-tonne cell instead, the pilot caught 189 of
 registered progress. One piece rolled back and the other slipped from
 the hand. A better route or a different grip is worth trying before
 deciding a task needs a tool.
+
+## One job, four starts
+
+[Space-Wars Return](../spacewars-terrain.md#watch-a-pilot-find-a-way-back)
+gives the ordinary ship recovery task a pilot on foot. Only the setup and
+the captions know which trial is running. The pilot sees the same hand,
+balance, ship and boarding observations as in a match. It gets no list of
+pieces or weights.
+
+* If the ship is ready, board. Leave the loose log where it is.
+* At a blocked door, try pulling a reachable object between the suit and
+  the door. Board as soon as there is room, even during the pull.
+* A stalled load may coast after release. Check again, then turn around.
+  If a different piece is in reach, try to make one suit width of room.
+  Return to the original piece by its identity. If it is gone, stop.
+* If the attempt fails, use the existing ground and jetpack route search
+  for a clear entrance. A fallen pilot gets up and checks again.
+
+The [shared controller](../../crates/engine-rapier/src/spaceling/clearance.rs)
+can walk and press the grip button. It knows which piece it started with
+and can interrupt that job once for another piece. Its caller supplies a
+direction, a position along the moving ground and a test for success.
+[Spacewars](../../crates/spacewars-ai/src/ground_task/hatch.rs) checks
+where a pilot can stand. A test in Spaceling Lab asks the same controller
+to clear 60 cm with a branch and with a log on the rotating planet.
+
+On seed 42 the pilot caught the beam, the log and the beam again. We
+[replayed the same walk](../../crates/spacewars-ai/src/ground_task/hatch/tests.rs)
+with just the second grip and release omitted. The entrance was still
+blocked when the pilot would have boarded. This held in both the
+single-player exercise and a two-player material match.
+
+### When does a pull pay off?
+
+After trying the timing on seeds 1 through 96 and 257 through 512, we
+kept it fixed for 256 new match planets, seeds 513 through 768. Each got
+four starts with the second player idle. The setup could establish the
+requested doorway and hand conditions in 983 of 1,024 starts. We ran each
+of those twice. In the comparison run we hid only the hand reading from
+the pilot. Both runs used the same physics and route search.
+
+We counted a liftoff when the pilot boarded and the ship climbed 8 m
+under its own thrust. We stopped on a blocked task, a decision to give
+up the ship or after 100 seconds. Times are medians to board in the
+starts where **both** pilots lifted off, in seconds of simulation time.
+
+| Start | Liftoffs with hand | Liftoffs by navigation alone | Time with hand (s) | Time by navigation alone (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Open, with a loose log | 248 of 248 | 248 of 248 | 0.02 | 0.02 |
+| Single beam | 241 of 241 | 235 of 241 | 0.52 | 8.48 |
+| Beam and log | 239 of 246 | 176 of 246 | 0.93 | 9.50 |
+| Two-tonne rock | 240 of 248 | 241 of 248 | 10.30 | 8.48 |
+
+The pilot lifted off 968 times with the hand and 900 times with
+navigation alone. Trying a pull rescued 80 starts and lost 12, six each
+with the two pieces and the rock. Three starts defeated both pilots.
+
+The largest gain came from the beam and log. Slopes often left enough
+room to pull the beam directly. In 38 starts the pilot took hold of the
+log too. It returned to the original beam 20 times and lifted off in
+all 20. In the seven failures with two pieces it never got that second
+grip on the beam. With rock the attempt usually just delayed the flight
+to the other side. The pilot crossed by jetpack on 230 of its 240
+successful rock starts.
 
 ## Starting over in Spacewars
 
