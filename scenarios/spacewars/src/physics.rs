@@ -79,6 +79,23 @@ const GROUP_SPACEPORT_SENSOR: u32 = 1 << 8;
 const GROUP_ROVER: u32 = 1 << 9;
 const GROUP_TANK: u32 = 1 << 14;
 const GROUP_BASE: u32 = 1 << 15;
+// Doors meet only actual on-foot pilots. Ordinary solid queries, terrain,
+// and the structural frame keep their existing interaction groups.
+const GROUP_BASE_DOOR: u32 = 1 << 16;
+pub(super) fn pilot_bit(owner: PlayerId) -> u32 {
+    1 << (17 + owner.index())
+}
+
+pub(super) fn pilot_groups(owner: PlayerId) -> CollisionGroups {
+    let mut groups = spaceling_collision_groups();
+    groups.memberships |= pilot_bit(owner);
+    groups.filter |= GROUP_BASE_DOOR;
+    groups
+}
+
+pub(super) fn door_groups(blocked: u32) -> CollisionGroups {
+    CollisionGroups::new(GROUP_BASE_DOOR, blocked)
+}
 
 const GROUP_ROVER_SURFACE: u32 = 1 << 10;
 const GROUP_SPACELING: u32 = 1 << 11;
@@ -181,6 +198,21 @@ pub(super) fn tank_material_groups() -> CollisionGroups {
 pub(super) fn tank_clearance_groups() -> CollisionGroups {
     let groups = tank_spec().collision_groups;
     CollisionGroups::new(groups.memberships, groups.filter & !GROUP_WORLD)
+}
+
+/// Keep the space between the wheels clear too, including pilots and
+/// the door colliders that ordinarily only meet pilots.
+pub(super) fn tank_site_groups() -> CollisionGroups {
+    CollisionGroups::new(
+        u32::MAX,
+        GROUP_ALL_SHIPS
+            | GROUP_DEBRIS
+            | GROUP_TANK
+            | GROUP_BASE
+            | GROUP_BASE_DOOR
+            | GROUP_SPACELING
+            | GROUP_ROVER,
+    )
 }
 
 /// What a tank's round meets: every solid, from launch.

@@ -2,6 +2,7 @@
 //! Only the two bottom pads can establish usable ground.
 
 mod damage;
+mod doors;
 pub mod stores;
 pub use damage::{BaseDamage, BaseLoss, DamageSource};
 use engine_core::Vec2;
@@ -20,6 +21,7 @@ use super::{
 const PILOT: f32 = 2.0 * pilot::HALF_HEIGHT;
 pub const WIDTH: f32 = 3.0 * PILOT;
 pub const HEIGHT: f32 = 2.0 * PILOT;
+pub(crate) const RAMP_RUN: f32 = 0.65;
 pub(crate) const PAD_X: f32 = WIDTH / 3.0;
 pub(crate) const PAD_HEIGHT: f32 = 0.12;
 pub(super) const BEAM: f32 = 0.12;
@@ -131,8 +133,8 @@ impl BaseObservation {
         let arm = Vec2::new(0.0, pilot::HALF_SEGMENT).rotate_radians(angle - self.motion.angle);
         [center - arm, center + arm].into_iter().all(|p| {
             p.x.abs() + pilot::RADIUS <= WIDTH / 2.0 - BEAM
-                // Allow the solver's small resting penetration at the floor.
-                && p.y - pilot::RADIUS >= FLOOR - 0.005
+                // Use the same contact tolerance as retained ground support.
+                && p.y - pilot::RADIUS >= FLOOR - 0.025
                 && p.y + pilot::RADIUS <= CEILING
         })
     }
@@ -145,6 +147,7 @@ pub(super) struct Base {
     pub scaffold: bool,
     pub elapsed: Duration,
     pub stores: stores::Ledger,
+    door_filter: Option<u32>,
     region: Region,
     last_damage: Option<BaseDamage>,
     support: Support,
@@ -216,6 +219,7 @@ impl Bases {
                 scaffold: true,
                 elapsed: Duration::ZERO,
                 stores: stores::Ledger::default(),
+                door_filter: None,
                 region: super::integrity::HealthMap::base_frame()
                     .region(100.0)
                     .unwrap(),
@@ -289,10 +293,14 @@ impl Bases {
                     RenderPrimitive::Polygon(RenderPolygon::filled(points, color)),
                 );
             };
-            // Cutaway view. The dim rear truss sits behind the walkable
-            // room. Only the six bright foreground parts occupy its plane.
+            // Cutaway view. The dim rear truss sits behind the room.
             let steel = RenderColor::rgb(0.33, 0.46, 0.56);
             let back = RenderColor::rgb(0.17, 0.27, 0.36);
+            if b.door_filter.is_some() {
+                for side in [-1., 1.] {
+                    draw(frame, doors::ramp(side), steel);
+                }
+            }
             let post = PAD_X - BEAM;
             let room = CEILING - FLOOR;
             if !b.scaffold {
@@ -363,6 +371,22 @@ impl Bases {
 }
 
 impl Base {
+    pub(crate) fn touches_planet(&self, world: &PhysicsWorld, home: usize) -> bool {
+        if matches!(
+            self.support,
+            Support::Usable | Support::Settling | Support::Moving
+        ) {
+            return true;
+        }
+        // One pad or a tipped frame can still rest on the planet.
+        let remaining = Cell::new(CONTACT_BUDGET);
+        (0..PARTS.len()).any(|i| {
+            world
+                .surface_contacts_bounded(self.id.collider(i), &remaining)
+                .any(|c| retained(c.collider, home) && c.separation <= 0.025)
+        })
+    }
+
     fn check_support(&self, world: &PhysicsWorld, home: usize, remaining: &Cell<usize>) -> Support {
         let body = self.id.body();
         let m = world.motion(body).expect("live base");

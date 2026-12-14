@@ -1811,6 +1811,8 @@ pub enum ClockStrandedPhase {
     BeamedUp,
     /// Running along the floor from Falling's bars as they come down.
     Dodging,
+    /// Paddling up through a pool or treading water until it can land.
+    Swimming,
     /// Killed by a blow, lying where it fell until it turns to dirt.
     Dead,
 }
@@ -1824,6 +1826,7 @@ impl ClockStrandedPhase {
             Self::Walking => "walking",
             Self::Planting => "planting",
             Self::Sheltering => "sheltering",
+            Self::Swimming => "swimming",
             Self::GettingUp => "getting-up",
             Self::BeamedUp => "beamed-up",
             Self::Dodging => "dodging",
@@ -1840,6 +1843,8 @@ pub enum ClockStrandedDeparture {
     TimeUp,
     /// An event that leaves it no digit to stand on began.
     Event,
+    /// It ran out of breath before it could surface.
+    OutOfAir,
     /// It had nowhere to stand for as long as its jetpack holds it aloft.
     NoPlace,
 }
@@ -1849,9 +1854,31 @@ impl ClockStrandedDeparture {
         match self {
             Self::TimeUp => "time-up",
             Self::Event => "event",
+            Self::OutOfAir => "out-of-air",
             Self::NoPlace => "no-place",
         }
     }
+}
+
+/// An attempt to bring one fallen branch to a clear patch of floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockWoodStage {
+    Approaching,
+    Pulling,
+    Settling,
+    Delivered,
+    Abandoned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockWoodTrip {
+    pub stage: ClockWoodStage,
+    pub entity: u64,
+    /// The wood's original, intended and last seen center along the floor, in mm.
+    pub from_milli: i32,
+    pub goal_milli: i32,
+    pub at_milli: i32,
 }
 
 /// A losing tank's spaceling that the hills left behind, staying on the
@@ -1871,6 +1898,9 @@ pub struct ClockStrandedSpaceling {
     /// The digit block it stands on or is going to: digit slot, grid column
     /// and grid row. None while it is on the floor or going there.
     pub perch: Option<[u8; 3]>,
+    /// The current or last attempt, if this visitor has found loose wood.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wood_trip: Option<ClockWoodTrip>,
     /// The flags it has planted.
     pub flags: u32,
     /// The times its jetpack has carried it to another place.
@@ -1880,6 +1910,9 @@ pub struct ClockStrandedSpaceling {
     /// The times it has run from Falling's bars.
     #[serde(default)]
     pub dodges: u32,
+    /// Ticks of air spent underwater. Breathing pays them back.
+    #[serde(default)]
+    pub breath_used_ticks: u32,
     /// Why its beam came, once it has.
     pub leaving: Option<ClockStrandedDeparture>,
 }
@@ -1906,6 +1939,9 @@ pub struct ClockStrandedAccounting {
     /// Those a beam lifted out as an event that left them no digit to stand
     /// on began.
     pub event: u32,
+    /// Those the beam rescued when they ran out of air.
+    #[serde(default)]
+    pub out_of_air: u32,
     /// Those a beam lifted out with nowhere left to stand.
     pub no_place: u32,
     /// Those whose stay a resize ended.

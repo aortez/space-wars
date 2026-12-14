@@ -36,7 +36,11 @@ fn clear_of_wreck(pieces: &[DebrisState], hull: BodyMotion) -> impl Fn(&TankExit
 }
 
 impl SurfaceSortieState {
-    pub(super) fn release_tank_crew(&mut self, player: usize, chassis: BodyMotion) {
+    pub(super) fn release_tank_crew(
+        &mut self,
+        player: usize,
+        chassis: BodyMotion,
+    ) -> Vec<DebrisState> {
         let mut pieces = std::mem::take(&mut self.pilots[player].pending_wreck);
         let exit = self.crew_exit(chassis, &mut pieces);
         let offset = exit.position - chassis.position;
@@ -54,11 +58,8 @@ impl SurfaceSortieState {
         self.world.last_step_metrics.added += 1;
         // These pieces waited through the normal debris cleanup pass.
         let bounds = universe_bounds(self.world.config.universe_radius as f32);
-        self.world.debris.extend(
-            pieces
-                .into_iter()
-                .filter(|piece| debris_bounds(piece).intersects_circle(bounds)),
-        );
+        pieces.retain(|piece| debris_bounds(piece).intersects_circle(bounds));
+        pieces
     }
 
     fn crew_exit(&self, chassis: BodyMotion, pieces: &mut [DebrisState]) -> TankExit {

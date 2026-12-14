@@ -73,7 +73,7 @@ pub(crate) struct Plan {
 
 impl Plan {
     pub fn shapes(&self) -> usize {
-        self.passes.iter().map(|p| p.scene().draws.len()).sum()
+        self.passes.iter().map(|p| p.scene().shapes()).sum()
     }
 
     pub fn single_scene(&self) -> Option<&Scene> {

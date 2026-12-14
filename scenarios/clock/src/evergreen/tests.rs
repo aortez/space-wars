@@ -700,6 +700,8 @@ fn a_shed_bough_falls_together_and_leaves_room_for_replacement_wood() {
     let piece = world.piece_of(body.entity);
     assert_ne!(piece, world.piece_of(tree.plate().entity));
     assert_eq!(piece, world.piece_of(tree.wood[&tip].body.entity));
+    // Neither rooted wood nor either end of this hinged pair is a loose log.
+    assert!(tree.loose_segments(world).next().is_none());
 
     // In full light the tree can spend its own stores on that site again.
     for _ in 0..16 {
@@ -827,10 +829,7 @@ fn a_fallen_tip_frees_its_growth_site_but_keeps_its_wood() {
         .filter(|t| t.role == Role::Wood)
         .max_by_key(|t| t.cell[0])
         .unwrap();
-    let tree = s.grove.first_mut().unwrap();
-    let branch = &tree.wood[&tip.id];
-    let old_body = branch.body;
-    tree.separate(s.arena.world_mut().unwrap(), branch.hinge());
+    let old_body = s.break_branch(tip.cell);
     advance(&mut s, 120);
     let fallen = s.evergreen().unwrap();
     assert_eq!(fallen.recovery, ClockBranchRecovery::default());
@@ -910,4 +909,22 @@ fn the_last_of_the_meltwater_leaves_the_panels_level_without_a_kick() {
     assert_eq!(after.breaks, before.breaks);
     assert_eq!(after.pulled, before.pulled);
     assert!(s.snow_state().unwrap().finished);
+}
+
+impl ClockState {
+    pub(crate) fn break_branch(&mut self, cell: [i32; 2]) -> BodyId {
+        let tree = &mut self.grove[0];
+        let id = tree
+            .plants
+            .observe()
+            .tissues
+            .iter()
+            .find(|t| t.role == Role::Wood && t.cell == cell)
+            .unwrap()
+            .id;
+        let branch = &tree.wood[&id];
+        let body = branch.body;
+        tree.separate(self.arena.world_mut().unwrap(), branch.hinge());
+        body
+    }
 }

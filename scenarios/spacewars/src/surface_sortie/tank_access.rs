@@ -128,7 +128,8 @@ impl SurfaceSortieState {
     fn tank_eligible(&self, player: usize, tank: TankId) -> bool {
         let pilot = &self.pilots[player];
         let tanks = &self.world.physics.tanks;
-        tanks.allegiance(tank) == Some(Allegiance::Player(pilot.owner))
+        tanks.operational(tank)
+            && tanks.allegiance(tank) == Some(Allegiance::Player(pilot.owner))
             && tanks
                 .lease(tank)
                 .is_some_and(|lease| lease.pilot().is_none_or(|holder| holder == pilot.id))
@@ -535,7 +536,13 @@ impl SurfaceSortieState {
                 }
                 if self.pilots[player].tank() == Some(loss.id) {
                     let chassis = loss.chassis.expect("a live tank's chassis is in the world");
-                    self.release_tank_crew(player, chassis);
+                    let pieces = self.release_tank_crew(player, chassis);
+                    if loss.phase.site().is_some() {
+                        self.world
+                            .insert_outpost_tank_wreck(self.world.debris.len(), pieces);
+                    } else {
+                        self.world.debris.extend(pieces);
+                    }
                     self.surface_forces
                         .release_crew(loss.id, &self.pilots[player]);
                 }

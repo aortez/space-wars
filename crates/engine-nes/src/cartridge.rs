@@ -567,6 +567,14 @@ pub struct Cartridge {
     // Common level-sensitive cartridge IRQ output, shared by current and
     // future interrupt-producing mapper implementations.
     mapper_irq_pending: bool,
+    // Derived hot-path bank offsets and mapper flags; refreshed on mapper writes
+    // and state restores without changing serialized state or hashes.
+    prg_offsets: [usize; 4],
+    chr_offsets: [usize; 8],
+    cached_mirroring: Mirroring,
+    prg_ram_readable: bool,
+    prg_ram_writable: bool,
+    is_mmc1: bool,
 }
 
 impl Cartridge {
@@ -582,83 +590,43 @@ impl Cartridge {
             ChrMemory::Rom(Arc::clone(&image.chr_rom))
         };
         let mapper = MapperState::new(image.metadata.mapper, image.metadata.mirroring);
-        Self {
+        let is_mmc1 = matches!(mapper, MapperState::Mmc1(_));
+        let mut cartridge = Self {
             image,
             prg_ram,
             chr,
             mapper,
             mapper_irq_pending: false,
-        }
+            prg_offsets: [0; 4],
+            chr_offsets: [0; 8],
+            cached_mirroring: Mirroring::Horizontal,
+            prg_ram_readable: false,
+            prg_ram_writable: false,
+            is_mmc1,
+        };
+        cartridge.refresh_bank_cache();
+        cartridge
     }
 
     pub fn image(&self) -> &CartridgeImage {
         &self.image
     }
 
+    #[inline]
+    pub(crate) fn cpu_read_rom(&self, address: u16) -> u8 {
+        let slot = usize::from((address >> 13) & 3);
+        let offset = self.prg_offsets[slot] | usize::from(address & 0x1fff);
+        self.image.prg_rom[offset]
+    }
+
+    #[inline]
     pub fn cpu_read(&self, address: u16) -> Option<u8> {
-        match address {
-            0x6000..=0x7fff if self.prg_ram_read_enabled() => {
-                Some(self.prg_ram[usize::from(address - 0x6000)])
-            }
-            0x6000..=0x7fff => None,
-            0x8000..=0xffff => Some(match &self.mapper {
-                MapperState::Nrom | MapperState::Cnrom { .. } => {
-                    let mut offset = usize::from(address - 0x8000);
-                    if self.image.prg_rom.len() == PRG_ROM_BANK_LEN {
-                        offset %= PRG_ROM_BANK_LEN;
-                    }
-                    self.image.prg_rom[offset]
-                }
-                MapperState::Uxrom { selected_prg_bank } => {
-                    let bank = if address < 0xc000 {
-                        usize::from(*selected_prg_bank)
-                    } else {
-                        self.prg_bank_count() - 1
-                    };
-                    let offset = bank * PRG_ROM_BANK_LEN + usize::from(address & 0x3fff);
-                    self.image.prg_rom[offset]
-                }
-                MapperState::Mmc1(state) => {
-                    let bank_count = self.prg_bank_count();
-                    let selected = usize::from(state.prg_bank & 0x0f) % bank_count;
-                    let bank = match (state.control >> 2) & 3 {
-                        0 | 1 => {
-                            let first = selected & !1;
-                            (first + usize::from(address >= 0xc000)) % bank_count
-                        }
-                        2 if address < 0xc000 => 0,
-                        2 => selected,
-                        3 if address < 0xc000 => selected,
-                        3 => bank_count - 1,
-                        _ => unreachable!("MMC1 PRG mode is two bits"),
-                    };
-                    let offset = bank * PRG_ROM_BANK_LEN + usize::from(address & 0x3fff);
-                    self.image.prg_rom[offset]
-                }
-                MapperState::Mmc3(state) => {
-                    let bank_count = self.prg_half_bank_count();
-                    let window = usize::from((address - 0x8000) / 0x2000);
-                    let selected6 = usize::from(state.bank_registers[6]) % bank_count;
-                    let selected7 = usize::from(state.bank_registers[7]) % bank_count;
-                    let second_last = bank_count - 2;
-                    let last = bank_count - 1;
-                    let bank = if state.bank_select & 0x40 == 0 {
-                        [selected6, selected7, second_last, last][window]
-                    } else {
-                        [second_last, selected7, selected6, last][window]
-                    };
-                    let offset = bank * PRG_ROM_HALF_BANK_LEN + usize::from(address & 0x1fff);
-                    self.image.prg_rom[offset]
-                }
-                MapperState::Axrom {
-                    selected_prg_bank, ..
-                } => {
-                    let bank = usize::from(*selected_prg_bank) % self.prg_full_bank_count();
-                    let offset = bank * (2 * PRG_ROM_BANK_LEN) + usize::from(address - 0x8000);
-                    self.image.prg_rom[offset]
-                }
-            }),
-            _ => None,
+        if address >= 0x8000 {
+            Some(self.cpu_read_rom(address))
+        } else if address >= 0x6000 && self.prg_ram_readable {
+            Some(self.prg_ram[usize::from(address - 0x6000)])
+        } else {
+            None
         }
     }
 
@@ -673,7 +641,7 @@ impl Cartridge {
         consecutive_cpu_write: bool,
     ) -> bool {
         match address {
-            0x6000..=0x7fff if self.prg_ram_write_enabled() => {
+            0x6000..=0x7fff if self.prg_ram_writable => {
                 self.prg_ram[usize::from(address - 0x6000)] = value;
                 true
             }
@@ -682,7 +650,7 @@ impl Cartridge {
                 let prg_bank_count = self.prg_bank_count() as u8;
                 let chr_bank_count = self.chr_bank_count() as u8;
                 match &mut self.mapper {
-                    MapperState::Nrom => {}
+                    MapperState::Nrom => return true,
                     MapperState::Mmc1(state) => {
                         state.write(address, value, consecutive_cpu_write);
                     }
@@ -710,14 +678,27 @@ impl Cartridge {
                         *upper_nametable = value & 0x10 != 0;
                     }
                 }
+                self.refresh_bank_cache();
                 true
             }
             _ => false,
         }
     }
 
+    #[inline]
+    pub(crate) fn ppu_read_byte(&self, address: u16) -> u8 {
+        let slot = usize::from((address >> 10) & 7);
+        let offset = self.chr_offsets[slot] | usize::from(address & 0x03ff);
+        match &self.chr {
+            ChrMemory::Rom(data) => data[offset],
+            ChrMemory::Ram(data) => data[offset],
+        }
+    }
+
+    #[inline]
     pub fn ppu_read(&self, address: u16) -> Option<u8> {
-        let offset = self.chr_offset(address);
+        let slot = usize::from((address >> 10) & 7);
+        let offset = self.chr_offsets[slot] | usize::from(address & 0x03ff);
         match &self.chr {
             ChrMemory::Rom(data) => data.get(offset).copied(),
             ChrMemory::Ram(data) => data.get(offset).copied(),
@@ -725,7 +706,8 @@ impl Cartridge {
     }
 
     pub fn ppu_write(&mut self, address: u16, value: u8) -> bool {
-        let offset = self.chr_offset(address);
+        let slot = usize::from((address >> 10) & 7);
+        let offset = self.chr_offsets[slot] | usize::from(address & 0x03ff);
         match &mut self.chr {
             ChrMemory::Rom(_) => false,
             ChrMemory::Ram(data) => {
@@ -750,44 +732,25 @@ impl Cartridge {
         self.mapper.snapshot(self.mapper_irq_pending)
     }
 
+    #[inline]
     pub fn mirroring(&self) -> Mirroring {
-        match self.mapper {
-            MapperState::Mmc1(ref state) => match state.control & 3 {
-                0 => Mirroring::OneScreenLower,
-                1 => Mirroring::OneScreenUpper,
-                2 => Mirroring::Vertical,
-                3 => Mirroring::Horizontal,
-                _ => unreachable!("MMC1 mirroring mode is two bits"),
-            },
-            MapperState::Mmc3(ref state) => {
-                if self.image.metadata.mirroring == Mirroring::FourScreen {
-                    Mirroring::FourScreen
-                } else {
-                    state.mirroring
-                }
-            }
-            MapperState::Axrom {
-                upper_nametable: false,
-                ..
-            } => Mirroring::OneScreenLower,
-            MapperState::Axrom {
-                upper_nametable: true,
-                ..
-            } => Mirroring::OneScreenUpper,
-            MapperState::Nrom | MapperState::Uxrom { .. } | MapperState::Cnrom { .. } => {
-                self.image.metadata.mirroring
-            }
-        }
+        self.cached_mirroring
     }
 
+    #[inline]
     pub(crate) fn note_cpu_read_cycle(&mut self) {
-        if let MapperState::Mmc1(state) = &mut self.mapper {
+        if self.is_mmc1
+            && let MapperState::Mmc1(state) = &mut self.mapper
+        {
             state.previous_cpu_access_was_write = false;
         }
     }
 
+    #[inline]
     pub(crate) fn note_cpu_write_cycle(&mut self) -> bool {
-        if let MapperState::Mmc1(state) = &mut self.mapper {
+        if self.is_mmc1
+            && let MapperState::Mmc1(state) = &mut self.mapper
+        {
             let previous = state.previous_cpu_access_was_write;
             state.previous_cpu_access_was_write = true;
             previous
@@ -821,6 +784,118 @@ impl Cartridge {
 
     pub(crate) fn observes_ppu_addresses(&self) -> bool {
         matches!(self.mapper, MapperState::Mmc3(_))
+    }
+
+    pub(crate) fn mmc3_irq_enabled(&self) -> bool {
+        matches!(self.mapper, MapperState::Mmc3(ref state) if state.irq_enabled)
+    }
+
+    fn refresh_bank_cache(&mut self) {
+        self.prg_ram_readable = self.prg_ram_read_enabled();
+        self.prg_ram_writable = self.prg_ram_write_enabled();
+        self.cached_mirroring = match self.mapper {
+            MapperState::Mmc1(ref state) => match state.control & 3 {
+                0 => Mirroring::OneScreenLower,
+                1 => Mirroring::OneScreenUpper,
+                2 => Mirroring::Vertical,
+                3 => Mirroring::Horizontal,
+                _ => unreachable!("MMC1 mirroring mode is two bits"),
+            },
+            MapperState::Mmc3(ref state) => {
+                if self.image.metadata.mirroring == Mirroring::FourScreen {
+                    Mirroring::FourScreen
+                } else {
+                    state.mirroring
+                }
+            }
+            MapperState::Axrom {
+                upper_nametable: false,
+                ..
+            } => Mirroring::OneScreenLower,
+            MapperState::Axrom {
+                upper_nametable: true,
+                ..
+            } => Mirroring::OneScreenUpper,
+            MapperState::Nrom | MapperState::Uxrom { .. } | MapperState::Cnrom { .. } => {
+                self.image.metadata.mirroring
+            }
+        };
+
+        self.prg_offsets = match &self.mapper {
+            MapperState::Nrom | MapperState::Cnrom { .. } => {
+                if self.image.prg_rom.len() == PRG_ROM_BANK_LEN {
+                    [0, PRG_ROM_HALF_BANK_LEN, 0, PRG_ROM_HALF_BANK_LEN]
+                } else {
+                    [
+                        0,
+                        PRG_ROM_HALF_BANK_LEN,
+                        PRG_ROM_BANK_LEN,
+                        PRG_ROM_BANK_LEN + PRG_ROM_HALF_BANK_LEN,
+                    ]
+                }
+            }
+            MapperState::Uxrom { selected_prg_bank } => {
+                let lo = usize::from(*selected_prg_bank) * PRG_ROM_BANK_LEN;
+                let hi = (self.prg_bank_count() - 1) * PRG_ROM_BANK_LEN;
+                [
+                    lo,
+                    lo + PRG_ROM_HALF_BANK_LEN,
+                    hi,
+                    hi + PRG_ROM_HALF_BANK_LEN,
+                ]
+            }
+            MapperState::Mmc1(state) => {
+                let bank_count = self.prg_bank_count();
+                let selected = usize::from(state.prg_bank & 0x0f) % bank_count;
+                let (lo_bank, hi_bank) = match (state.control >> 2) & 3 {
+                    0 | 1 => {
+                        let first = selected & !1;
+                        (first % bank_count, (first + 1) % bank_count)
+                    }
+                    2 => (0, selected),
+                    3 => (selected, bank_count - 1),
+                    _ => unreachable!("MMC1 PRG mode is two bits"),
+                };
+                let lo = lo_bank * PRG_ROM_BANK_LEN;
+                let hi = hi_bank * PRG_ROM_BANK_LEN;
+                [
+                    lo,
+                    lo + PRG_ROM_HALF_BANK_LEN,
+                    hi,
+                    hi + PRG_ROM_HALF_BANK_LEN,
+                ]
+            }
+            MapperState::Mmc3(state) => {
+                let bank_count = self.prg_half_bank_count();
+                let selected6 = usize::from(state.bank_registers[6]) % bank_count;
+                let selected7 = usize::from(state.bank_registers[7]) % bank_count;
+                let second_last = bank_count - 2;
+                let last = bank_count - 1;
+                let banks = if state.bank_select & 0x40 == 0 {
+                    [selected6, selected7, second_last, last]
+                } else {
+                    [second_last, selected7, selected6, last]
+                };
+                banks.map(|bank| bank * PRG_ROM_HALF_BANK_LEN)
+            }
+            MapperState::Axrom {
+                selected_prg_bank, ..
+            } => {
+                let base = (usize::from(*selected_prg_bank) % self.prg_full_bank_count())
+                    * (2 * PRG_ROM_BANK_LEN);
+                [
+                    base,
+                    base + PRG_ROM_HALF_BANK_LEN,
+                    base + PRG_ROM_BANK_LEN,
+                    base + PRG_ROM_BANK_LEN + PRG_ROM_HALF_BANK_LEN,
+                ]
+            }
+        };
+
+        for slot in 0..8 {
+            self.chr_offsets[slot] =
+                self.chr_offset((slot as u16) * (CHR_ROM_QUARTER_BANK_LEN as u16));
+        }
     }
 
     pub(crate) fn irq_pending(&self) -> bool {
@@ -1085,6 +1160,7 @@ impl Cartridge {
                 *upper_nametable = reader.read_bool()?;
             }
         }
+        self.refresh_bank_cache();
         Ok(())
     }
 
@@ -1100,6 +1176,11 @@ impl Cartridge {
         }
         self.mapper = source.mapper.clone();
         self.mapper_irq_pending = source.mapper_irq_pending;
+        self.prg_offsets = source.prg_offsets;
+        self.chr_offsets = source.chr_offsets;
+        self.cached_mirroring = source.cached_mirroring;
+        self.prg_ram_readable = source.prg_ram_readable;
+        self.prg_ram_writable = source.prg_ram_writable;
     }
 }
 

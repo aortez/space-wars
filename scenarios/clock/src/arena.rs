@@ -201,11 +201,15 @@ impl Owner {
                 let bodies = count(&ids::canonical::CROW) + count(&ids::canonical::CROW_PERCHES);
                 Population::new(bodies, bodies)
             }
-            // Its body and its two perches, each with one collider.
+            // Its body, its perch and the hand joint on a loose branch.
             Self::Stranded => {
                 let bodies =
                     count(&ids::canonical::STRANDED) + count(&ids::canonical::STRANDED_PERCHES);
-                Population::new(bodies, bodies)
+                Population {
+                    bodies,
+                    colliders: bodies,
+                    joints: 1,
+                }
             }
             // The board, packed or set up, the duck and the crow, each with
             // one collider.

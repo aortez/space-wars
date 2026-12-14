@@ -1,8 +1,11 @@
 //! Lit digit blocks are small collecting ledges, not solid/pressure colliders.
 //! Colon and AM/PM stay presentation-only; seconds must not churn supports.
 use crate::{
-    DIGIT_SLOT_COUNT, DisplaySnapshot, SegmentId, SegmentKind, SegmentState, digits,
-    floor::responsive::FloorShape, layout::Layout,
+    DIGIT_SLOT_COUNT, DisplaySnapshot, GridCell, SegmentId, SegmentKind, SegmentState,
+    digit_surfaces::{GRID_CELLS, bit},
+    digits,
+    floor::responsive::FloorShape,
+    layout::Layout,
 };
 use engine_water::{
     Boundary, DripConfig, PoolSpec, SplashConfig, WaterConfig, WaterError, WaterWorld,
@@ -22,6 +25,9 @@ pub(super) struct DigitSurfaces {
     pub floor_pools: usize,
     pub cell_pools: usize,
     pub release_slots: usize,
+    /// Every digit has the same pool order. Remember the position of
+    /// each cell within one digit so a visitor can read just its ledge.
+    offsets: [Option<u8>; GRID_CELLS],
     font: engine_common::ClockFont,
     pub digits: [Option<u8>; DIGIT_SLOT_COUNT],
     pub pending: bool,
@@ -81,6 +87,7 @@ impl DigitSurfaces {
             * DIGIT_SLOT_COUNT
             * 2;
         let half = layout.pitch * 0.4;
+        let mut offsets = [None; GRID_CELLS];
         for slot in 0..DIGIT_SLOT_COUNT {
             for kind in SegmentKind::ALL {
                 let id = SegmentId {
@@ -93,6 +100,9 @@ impl DigitSurfaces {
                 )
                 .cells()
                 {
+                    if slot == 0 {
+                        offsets[bit(cell)] = Some((specs.len() - floor_pools) as u8);
+                    }
                     let center = layout.cell_center(id, cell);
                     let top = f64::from(center.y + half);
                     specs.push(PoolSpec {
@@ -151,6 +161,7 @@ impl DigitSurfaces {
                 floor_pools,
                 cell_pools,
                 release_slots,
+                offsets,
                 font: display.font,
                 digits: display.digits,
                 pending: false,
@@ -158,6 +169,11 @@ impl DigitSurfaces {
             },
             water,
         )
+    }
+
+    pub fn pool_at(&self, slot: usize, cell: GridCell) -> Option<usize> {
+        let offset = usize::from(self.offsets[bit(cell)]?);
+        Some(self.floor_pools + slot * (self.cell_pools / DIGIT_SLOT_COUNT) + offset)
     }
 
     fn mask(display: DisplaySnapshot, floor_pools: usize) -> [bool; engine_water::MAX_POOLS] {

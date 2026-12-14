@@ -125,3 +125,26 @@ fn geometry_inputs_are_validated_and_water_is_not_mutated() {
     }
     assert_eq!(before, water.stats());
 }
+
+#[test]
+fn capsule_has_its_colliders_area_and_rotates_with_the_body() {
+    let water = pool(128);
+    let hull = WaterHull::capsule(0.3, 0.15).unwrap();
+    let area = 0.6 * 0.3 + std::f64::consts::PI * 0.15f64.powi(2);
+    let at = |height, angle| {
+        let center = Vec2::new(0., height);
+        hull.measure(&water, center, angle, center).unwrap()
+    };
+    for angle in [0., 0.7, std::f32::consts::FRAC_PI_2] {
+        let full = at(-1., angle);
+        assert!((full.area - area).abs() < 1e-7);
+        assert!(full.first_moment.iter().all(|m| m.abs() < 1e-8));
+        let half = at(0., angle);
+        assert!((half.area - area * 0.5).abs() < 1e-7);
+        assert!(half.first_moment[1] < 0.);
+    }
+    assert!(at(0.25, 0.).area > 0.);
+    assert_eq!(at(0.25, std::f32::consts::FRAC_PI_2).area, 0.);
+    assert!(WaterHull::capsule(f32::NAN, 0.15).is_err());
+    assert!(WaterHull::capsule(0.3, -0.15).is_err());
+}

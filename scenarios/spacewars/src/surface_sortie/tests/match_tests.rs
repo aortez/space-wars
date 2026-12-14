@@ -225,6 +225,49 @@ fn resting_walking_jumping_and_rebuilding_do_not_reset_or_drain_pilot_health() {
     assert_eq!(state.match_outcome(), None);
 }
 
+#[test]
+fn ship_recovery_keeps_its_clock_and_clearance_checks_beside_a_scaffold() {
+    use SurfaceRecoveryStatus::{ClearanceBlocked, Rebuilding, ShipAvailable};
+    for (seed, result) in [(7, ShipAvailable), (2, ClearanceBlocked)] {
+        let mut control = SurfaceSortieScenario::init_material_match_without_garrison(seed);
+        control.enable_garrisons();
+        for mut state in [control, SurfaceSortieScenario::init_material_match(seed)] {
+            state.pilots[0].vitals.as_mut().unwrap().health = 61.;
+            let pilot = state.observation(0).spaceling;
+            for _ in 0..250 {
+                if state.vehicle_settled(0) {
+                    break;
+                }
+                idle(&mut state, 1);
+            }
+            disembark(&mut state);
+            idle(&mut state, 300);
+            let scaffold = state.base_project(0);
+            state.world.ships[0].translate_life(-state.world.ships[0].life_max);
+            // The first step starts recovery. Check the last step before
+            // eight seconds, then the first actual placement attempt.
+            idle(&mut state, 480);
+            assert_eq!(state.observation(0).recovery.unwrap().status, Rebuilding);
+            idle(&mut state, 1);
+            let after = state.observation(0);
+            let recovery = after.recovery.unwrap();
+            assert_eq!(recovery.status, result);
+            assert_eq!(recovery.rebuilds, u64::from(result == ShipAvailable));
+            assert_eq!(after.spaceling, pilot);
+            assert_eq!(vitals(&state, 0).health, 61.);
+            assert_eq!(state.match_outcome(), None);
+            if let Some(before) = scaffold {
+                assert_eq!(before.phase, BasePhase::Building);
+                let base = state.base_project(0).unwrap();
+                assert_eq!(base.id, before.id);
+                assert!(base.elapsed_seconds > before.elapsed_seconds && !base.complete);
+                assert_eq!(base.stores.unwrap().energy.amount, 0.);
+                assert_eq!(base.stores.unwrap().minerals.amount, 0.);
+            }
+        }
+    }
+}
+
 fn solar_round(seats: &[usize], on_foot: bool) -> SurfaceSortieState {
     let mut state = SurfaceSortieScenario::init_material_match(42);
     weightless(&mut state);

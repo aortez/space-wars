@@ -146,6 +146,10 @@ fn map_error(asset: &crate::nes_roms::NesRomAsset, error: NesScenarioError) -> S
 }
 
 impl ClientScenario for NativeNesClientScenario {
+    fn nes_runtime(&self) -> Option<&NesRealtimeRuntime> {
+        Some(&self.runtime)
+    }
+
     fn registration(&self) -> &'static ScenarioRegistration {
         self.registration
     }
@@ -224,6 +228,10 @@ impl ClientScenario for NativeNesClientScenario {
 }
 
 impl RealtimeNesCore for CartridgeRealtimeCore {
+    fn station_state(&mut self) -> Option<&mut NesScenarioState> {
+        Some(&mut self.state)
+    }
+
     fn current_frame(&self) -> RealtimeNesFrame<'_> {
         RealtimeNesFrame {
             video: self.state.native_video_frame(),

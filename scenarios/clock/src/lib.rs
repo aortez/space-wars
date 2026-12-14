@@ -2123,12 +2123,23 @@ impl ClockState {
         }
     }
 
-    /// What a stranded spaceling goes by, but for the face's surfaces.
+    /// A swimmer enters the basins. Runoff waiting to drip off a digit
+    /// stays on that surface even as a pilot flies past it.
+    fn stranded_pools(event: Option<&ActiveEvent>) -> &[engine_water::Pool] {
+        match event {
+            Some(ActiveEvent::Rain(rain)) => rain.floor_pools(),
+            _ => Self::event_water(event).map_or(&[], engine_water::WaterWorld::pools),
+        }
+    }
+
+    /// What a stranded spaceling goes by, apart from the surfaces and pools.
     fn stranded_view(&self) -> stranded::Surroundings<'static> {
         let event = self.event_kind();
         let ordinary = self.duck_visit.is_none() && !self.arena.holds(arena::Owner::Visit);
         stranded::Surroundings {
             surfaces: &[],
+            pools: &[],
+            rain_step: None,
             event,
             // A course, an open drain or an event's own panels are not the
             // floor it walks, nor are a fight's hills over it.
@@ -2155,6 +2166,7 @@ impl ClockState {
             },
             digits: self.display.digits,
             tick: self.schedule.tick,
+            grove: &[],
         }
     }
 
@@ -2175,6 +2187,7 @@ impl ClockState {
         }
         let around = stranded::Surroundings {
             surfaces: &self.published,
+            pools: Self::stranded_pools(self.active_event.as_ref()),
             ..self.stranded_view()
         };
         let world = self.arena.claim_resident(arena::Owner::Stranded, layout);
@@ -2192,7 +2205,13 @@ impl ClockState {
             return;
         }
         let around = stranded::Surroundings {
+            grove: &self.grove,
             surfaces: &self.published,
+            pools: Self::stranded_pools(self.active_event.as_ref()),
+            rain_step: match &self.active_event {
+                Some(ActiveEvent::Rain(rain)) if advance => Some(rain),
+                _ => None,
+            },
             ..self.stranded_view()
         };
         let world = self
@@ -2915,7 +2934,7 @@ impl ClockState {
                 .arena
                 .held_mut(arena::Owner::Stranded)
                 .expect("the stranded spaceling's claim keeps a world");
-            spaceling.drive(world);
+            spaceling.drive(world, Self::stranded_pools(self.active_event.as_ref()));
         }
         // The visit to the board checks its stage against the scene as it is
         // now. Then the board takes the shape it has now, its case or its

@@ -328,3 +328,38 @@ fn coupling_preserves_other_forces_and_clearing_removes_lift_on_exit() {
     let v = physics.motion(body.body()).unwrap().linear_velocity;
     assert!(v.x.abs() < 1e-5 && (v.y + 40.0 * DT as f32).abs() < 1e-5);
 }
+
+#[test]
+fn a_submerged_spaceling_at_rest_neither_rises_nor_sinks_without_a_stroke() {
+    use crate::spaceling::{SpacelingAssembly, SpacelingSpec};
+
+    let (mut world, water) = tank(crate::SURFACE_GRAVITY);
+    let at = Vec2::new(5., -10.);
+    let pilot = SpacelingAssembly::insert(
+        &mut world,
+        PhysicsId::new(1),
+        at,
+        0.4,
+        SpacelingSpec::default(),
+    )
+    .unwrap();
+    world.refresh_mass_properties(pilot.body());
+    let mass = world.body_mass(pilot.body()).unwrap();
+    for _ in 0..60 {
+        world.clear_body_forces(pilot.body());
+        let report = BuoyantBody::apply_spaceling_forces(
+            &mut world,
+            &pilot,
+            water.pools(),
+            BuoyancyConfig::default(),
+            DT,
+        )
+        .unwrap();
+        assert!((report.submerged_fraction - 1.).abs() < 1e-6);
+        assert!((report.force.y - mass * crate::SURFACE_GRAVITY).abs() < 1e-4);
+        world.step(DT as f32);
+    }
+    let motion = world.motion(pilot.body()).unwrap();
+    assert!(motion.position.distance_to(at) < 1e-4);
+    assert!(motion.angular_velocity.abs() < 1e-4);
+}

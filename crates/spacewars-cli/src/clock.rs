@@ -246,7 +246,7 @@ fn print_stranded(stranded: &engine_common::ClockStrandedState) {
             .map(|why| format!(", leaving ({})", why.as_str()))
             .unwrap_or_default();
         println!(
-            "Stranded spaceling: {} tank's, from fight {}, {}{leaving}, age={} phase tick={}, position={:?}, facing right={}, perch={:?}, flags={} flights={} knockdowns={} dodges={}",
+            "Stranded spaceling: {} tank's, from fight {}, {}{leaving}, age={} phase tick={}, position={:?}, facing right={}, perch={:?}, flags={} flights={} knockdowns={} dodges={} breath-used-ticks={}",
             side(spaceling.slot),
             spaceling.fight_id,
             spaceling.phase.as_str(),
@@ -258,8 +258,15 @@ fn print_stranded(stranded: &engine_common::ClockStrandedState) {
             spaceling.flags,
             spaceling.flights,
             spaceling.knockdowns,
-            spaceling.dodges
+            spaceling.dodges,
+            spaceling.breath_used_ticks
         );
+        if let Some(trip) = spaceling.wood_trip {
+            println!(
+                "Wood {} {:?}  from {} mm, last seen {} mm, goal {} mm",
+                trip.entity, trip.stage, trip.from_milli, trip.at_milli, trip.goal_milli,
+            );
+        }
     }
     if let Some(flag) = &stranded.flag {
         println!(
@@ -271,11 +278,12 @@ fn print_stranded(stranded: &engine_common::ClockStrandedState) {
     }
     let accounting = &stranded.accounting;
     println!(
-        "Stranded so far: {} left behind; beamed out time-up={} event={} no-place={}; cleared={} lost={} died={}",
+        "Stranded so far: {} left behind; beamed out time-up={} event={} no-place={} out-of-air={}; cleared={} lost={} died={}",
         accounting.stranded,
         accounting.time_up,
         accounting.event,
         accounting.no_place,
+        accounting.out_of_air,
         accounting.cleared,
         accounting.lost,
         accounting.died

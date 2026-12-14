@@ -1,8 +1,24 @@
-use super::{DoorComparison, Playback, State, View};
-use crate::{DuckOutput, MainWindow};
+use super::{
+    CompareMode, Playback, State, View,
+    decision::SENSORY_LABELS,
+    insights::InsightWatch,
+    playback::{InspectionKey, PlaybackTarget, SEEK_TICKS_PER_POLL},
+};
+use crate::{DuckOutput, DuckSenseDriver, DuckTimelinePin, MainWindow};
+use engine_agent::{
+    duck_recipe::{self, DuckCase},
+    trainer::Trainer,
+};
+use engine_common::ClockDuckCoursePattern as Pattern;
 use slint::{ModelRc, VecModel};
+use spacewars_ai::c3::C3Genome;
 use std::{
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -11,29 +27,583 @@ fn set_speed(w: &MainWindow, index: i32) {
     w.set_training_preview_speed_label(["1×", "2×", "4×", "Still"][index as usize].into());
 }
 
-impl View {
-    fn restore_comparison(&mut self, w: &MainWindow, compare: DoorComparison) {
-        w.set_training_preview_mode(compare.return_mode);
-        w.set_duck_inspect(compare.return_mode - 1);
-        self.playing = compare.original;
-        for player in self.playing.iter_mut().flatten() {
-            player.invalidate_display();
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ChallengeKey {
+    pub run_id: String,
+    pub champion_id: String,
+    pub pattern: Pattern,
+}
+
+struct ChallengeJob {
+    request_id: u64,
+    key: ChallengeKey,
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<(u64, ChallengeKey, Option<DuckCase>)>,
+    handle: Option<JoinHandle<()>>,
+}
+
+#[derive(Default)]
+pub(super) struct ChallengeState {
+    next_id: u64,
+    in_flight: Option<ChallengeJob>,
+    cache: Option<(ChallengeKey, DuckCase)>,
+    retired: Vec<JoinHandle<()>>,
+}
+
+impl Drop for ChallengeState {
+    fn drop(&mut self) {
+        self.cancel_in_flight();
+        for handle in self.retired.drain(..) {
+            let _ = handle.join();
         }
+    }
+}
+
+impl ChallengeState {
+    fn reap_finished(&mut self) {
+        let mut remaining = Vec::new();
+        for handle in self.retired.drain(..) {
+            if handle.is_finished() {
+                let _ = handle.join();
+            } else {
+                remaining.push(handle);
+            }
+        }
+        self.retired = remaining;
+    }
+
+    fn cancel_in_flight(&mut self) {
+        if let Some(mut job) = self.in_flight.take() {
+            job.cancel.store(true, Ordering::Relaxed);
+            if let Some(handle) = job.handle.take() {
+                if handle.is_finished() {
+                    let _ = handle.join();
+                } else {
+                    self.retired.push(handle);
+                }
+            }
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.cancel_in_flight();
+        self.reap_finished();
+        self.cache = None;
+    }
+
+    #[cfg(test)]
+    pub fn is_in_flight(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    pub fn cached(&self, key: &ChallengeKey) -> Option<DuckCase> {
+        self.cache
+            .as_ref()
+            .and_then(|(k, case)| (k == key).then_some(*case))
+    }
+
+    pub fn needs_request(&self, key: &ChallengeKey) -> bool {
+        self.cached(key).is_none() && self.in_flight.as_ref().is_none_or(|job| job.key != *key)
+    }
+
+    pub fn request(&mut self, key: ChallengeKey, genome: Arc<C3Genome>) {
+        self.reap_finished();
+        if self.cached(&key).is_some() {
+            return;
+        }
+        if self.in_flight.as_ref().is_some_and(|job| job.key == key) {
+            return;
+        }
+        self.cancel_in_flight();
+        self.next_id = self.next_id.wrapping_add(1);
+        let request_id = self.next_id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let worker_key = key.clone();
+        let (tx, rx) = mpsc::channel();
+        let handle = thread::Builder::new()
+            .name("duck-challenge-finder".into())
+            .spawn(move || {
+                let pattern = worker_key.pattern;
+                let pairs = duck_recipe::qualification_cases(1, 4, &[pattern]);
+                let mut hardest: Option<(u64, DuckCase)> = None;
+                for case in pairs.into_iter().flatten() {
+                    if worker_cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if let Ok(visit) = duck_recipe::run_model(case, &genome, false) {
+                        if worker_cancel.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let exited =
+                            visit.progress.outcome == Some(engine_common::ClockDuckOutcome::Exited);
+                        if !exited {
+                            // First genuine failure/timeout on the active tier — ideal bottleneck replay.
+                            let _ = tx.send((request_id, worker_key, Some(case)));
+                            return;
+                        }
+                        if hardest
+                            .as_ref()
+                            .is_none_or(|(ticks, _)| visit.progress.tick > *ticks)
+                        {
+                            hardest = Some((visit.progress.tick, case));
+                        }
+                    }
+                }
+                if !worker_cancel.load(Ordering::Relaxed) {
+                    let _ = tx.send((request_id, worker_key, hardest.map(|(_, c)| c)));
+                }
+            })
+            .ok();
+        if handle.is_some() {
+            self.in_flight = Some(ChallengeJob {
+                request_id,
+                key,
+                cancel,
+                rx,
+                handle,
+            });
+        }
+    }
+
+    pub fn poll(&mut self, expected: Option<&ChallengeKey>) -> bool {
+        self.reap_finished();
+        let Some(job) = &self.in_flight else {
+            return false;
+        };
+        match job.rx.try_recv() {
+            Ok((req_id, key, maybe_case)) => {
+                let finished = self.in_flight.take().expect("in_flight job");
+                let matches_req = req_id == finished.request_id;
+                if let Some(handle) = finished.handle {
+                    if handle.is_finished() {
+                        let _ = handle.join();
+                    } else {
+                        self.retired.push(handle);
+                    }
+                }
+                if matches_req && expected == Some(&key) {
+                    if let Some(case) = maybe_case {
+                        let changed = self
+                            .cache
+                            .as_ref()
+                            .is_none_or(|(k, c)| k != &key || *c != case);
+                        self.cache = Some((key, case));
+                        return changed;
+                    }
+                }
+                false
+            }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                self.cancel_in_flight();
+                false
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PairedNav {
+    /// Both comparison panes are converging toward the same absolute replay tick.
+    Seek { target: u64 },
+    /// `owner` (pane 0 or 1) is scanning forward from `origin_tick` to locate
+    /// the next real timeline event; preserved across focus switches and
+    /// reconciled back to `origin_tick` if Play or Step interrupts the search.
+    EventSearch { owner: usize, origin_tick: u64 },
+}
+
+fn clear_empty_pane(w: &MainWindow, index: usize) {
+    if index == 0 {
+        w.set_duck_current_frame(Default::default());
+        w.set_duck_current_outputs(Default::default());
+        w.set_duck_current_id("Awaiting first visit".into());
+        w.set_duck_current_details("First scored case pending".into());
+    } else {
+        w.set_duck_best_frame(Default::default());
+        w.set_duck_best_outputs(Default::default());
+        w.set_duck_best_id("Awaiting champion".into());
+        w.set_duck_best_details("First completed generation pending".into());
+    }
+}
+
+impl View {
+    fn restore_comparison(&mut self, w: &MainWindow, compare: CompareMode) {
+        self.paired_nav = None;
+        let (return_mode, original) = compare.into_restore();
+        w.set_training_preview_mode(return_mode);
+        if w.get_duck_inspect() >= 0 {
+            w.set_duck_inspect(return_mode - 1);
+        }
+        self.playing = original;
+        for (i, slot) in self.playing.iter_mut().enumerate() {
+            match slot {
+                Some(player) => player.invalidate_display(),
+                None => clear_empty_pane(w, i),
+            }
+        }
+    }
+
+    /// Reconciles an in-flight paired navigation before resuming playback or
+    /// manual stepping so both panes always resume/step from a synchronized tick.
+    fn reconcile_paired_navigation(&mut self, keep_existing_seek: bool) {
+        let Some(nav) = self.paired_nav else {
+            return;
+        };
+        match nav {
+            PairedNav::EventSearch { origin_tick, .. } => {
+                for p in self.playing.iter_mut().flatten() {
+                    p.cancel_navigation();
+                }
+                let mut needs_seek = false;
+                for p in self.playing.iter_mut().flatten() {
+                    if p.current_tick() != origin_tick
+                        && !(p.terminal() && p.current_tick() <= origin_tick)
+                    {
+                        p.request_seek(origin_tick);
+                        if p.has_pending_navigation() {
+                            needs_seek = true;
+                        }
+                    }
+                }
+                self.paired_nav = needs_seek.then_some(PairedNav::Seek {
+                    target: origin_tick,
+                });
+            }
+            PairedNav::Seek { .. } if keep_existing_seek => {
+                // Keep converging toward the existing shared target while paused.
+            }
+            PairedNav::Seek { .. } => {
+                for p in self.playing.iter_mut().flatten() {
+                    p.cancel_navigation();
+                }
+                let reconcile = match (&self.playing[0], &self.playing[1]) {
+                    (Some(a), Some(b)) => match (a.terminal(), b.terminal()) {
+                        (false, false) => {
+                            let (ta, tb) = (a.current_tick(), b.current_tick());
+                            (ta != tb).then_some(ta.min(tb))
+                        }
+                        (true, false) => {
+                            let (ta, tb) = (a.current_tick(), b.current_tick());
+                            (tb < ta).then_some(tb)
+                        }
+                        (false, true) => {
+                            let (ta, tb) = (a.current_tick(), b.current_tick());
+                            (ta < tb).then_some(ta)
+                        }
+                        (true, true) => None,
+                    },
+                    _ => None,
+                };
+                if let Some(target) = reconcile {
+                    let mut needs_seek = false;
+                    for p in self.playing.iter_mut().flatten() {
+                        if p.current_tick() != target {
+                            p.request_seek(target);
+                            if p.has_pending_navigation() {
+                                needs_seek = true;
+                            }
+                        }
+                    }
+                    self.paired_nav = needs_seek.then_some(PairedNav::Seek { target });
+                } else {
+                    self.paired_nav = None;
+                }
+            }
+        }
+    }
+
+    pub(super) fn end_comparison(&mut self, w: &MainWindow) {
+        if let Some(compare) = self.compare.take() {
+            self.restore_comparison(w, compare);
+        }
+        self.sync_compare_properties(w);
+        if w.get_duck_inspect() < 0 {
+            w.set_training_focus(if w.get_training_preview_mode() == 2 {
+                5
+            } else {
+                4
+            });
+        } else if matches!(w.get_training_focus(), 18 | 24 | 25 | 27 | 28) {
+            w.set_training_focus(12 + w.get_duck_action().clamp(0, 3));
+        }
+    }
+
+    pub(super) fn sync_compare_properties(&self, w: &MainWindow) {
+        w.set_duck_compare(self.compare.is_some());
+        let (left_h, right_h, banner, mode_code, archive_label) = match &self.compare {
+            None => (
+                "Latest replay".into(),
+                if self.best_lens_challenge {
+                    "Challenge replay".into()
+                } else {
+                    "Best replay".into()
+                },
+                String::new(),
+                0,
+                String::new(),
+            ),
+            Some(CompareMode::BothDoors { .. }) => (
+                "Left door".into(),
+                "Right door".into(),
+                "Champion · Synchronized left and right entrances".into(),
+                1,
+                String::new(),
+            ),
+            Some(CompareMode::VsScripted { generation, .. }) => (
+                format!("Champion G{generation}"),
+                "Scripted".into(),
+                "Synchronized Champion vs. Scripted reference on the same course".into(),
+                2,
+                String::new(),
+            ),
+            Some(CompareMode::Archive {
+                entries,
+                index,
+                current_gen,
+                ..
+            }) => {
+                let arch_gen = entries[*index].generation;
+                (
+                    format!("Archive G{arch_gen}"),
+                    format!("Current G{current_gen}"),
+                    format!(
+                        "Archive champion G{arch_gen} ({}/{}) vs. Current G{current_gen} on the same course",
+                        index + 1,
+                        entries.len()
+                    ),
+                    3,
+                    format!("G{arch_gen} ({}/{})", index + 1, entries.len()),
+                )
+            }
+            Some(CompareMode::ArchetypePair {
+                left_heading,
+                right_heading,
+                ..
+            }) => (
+                left_heading.clone(),
+                right_heading.clone(),
+                format!("Population comparison: {left_heading} vs. {right_heading}"),
+                4,
+                String::new(),
+            ),
+        };
+        w.set_duck_left_heading(left_h.into());
+        w.set_duck_right_heading(right_h.into());
+        w.set_duck_compare_banner(banner.into());
+        w.set_duck_compare_mode(mode_code);
+        w.set_duck_archive_label(archive_label.into());
+        w.set_duck_best_lens_label(
+            if self.best_lens_challenge {
+                "Challenge"
+            } else {
+                "Best"
+            }
+            .into(),
+        );
     }
 
     pub(super) fn close_inspector(&mut self, w: &MainWindow) {
         if w.get_duck_inspect() >= 0 {
             w.set_training_preview_follow(self.follow_after_inspection);
         }
+        self.inspect_active.store(false, Ordering::Relaxed);
         if let Some(compare) = self.compare.take() {
             self.restore_comparison(w, compare);
         }
         self.pinned = Default::default();
+        self.pinned_challenge = None;
+        self.paired_nav = None;
         self.pending_step = false;
         let index = i32::from(w.get_training_preview_mode() == 2);
-        w.set_duck_compare(false);
         w.set_duck_inspect(-1);
+        self.sync_compare_properties(w);
         w.set_training_focus(10 + index);
+    }
+
+    /// Loads an archetype or distinct pair clicked in the Insights panel into a
+    /// side-by-side live replay comparison using the exact genomes retained in
+    /// the analyzed snapshot (zero disk reads, immune to live retention pruning).
+    pub(super) fn watch_insight_target(
+        &mut self,
+        w: &MainWindow,
+        target: InsightWatch,
+    ) -> Result<(), String> {
+        let meta = match &target {
+            InsightWatch::Single { meta, .. } | InsightWatch::DistinctPair { meta, .. } => meta,
+        };
+        if !self.id.is_empty() && meta.run_id != self.id {
+            return Err("Insights snapshot belongs to a different run — click Refresh".into());
+        }
+        let case = meta.case;
+        let snapshot_gen = meta.generation;
+        if let Some(existing) = self.compare.take() {
+            self.restore_comparison(w, existing);
+        }
+        let return_mode = w.get_training_preview_mode();
+        let compare = match target {
+            InsightWatch::Single {
+                role,
+                rank,
+                genome,
+                champion,
+                ..
+            } => {
+                let (champ_gen, champ_genome) =
+                    champion.ok_or("Analyzed snapshot has no champion to compare against")?;
+                CompareMode::ArchetypePair {
+                    left_heading: format!("{role} #{rank}"),
+                    left_label: format!("{role} #{rank}"),
+                    left_gen: snapshot_gen,
+                    left_genome: genome,
+                    right_heading: format!("Champion G{champ_gen}"),
+                    right_label: "Champion".into(),
+                    right_gen: champ_gen,
+                    right_genome: champ_genome,
+                    case,
+                    return_mode,
+                    original: std::mem::take(&mut self.playing),
+                }
+            }
+            InsightWatch::DistinctPair {
+                a_rank,
+                a_genome,
+                b_rank,
+                b_genome,
+                ..
+            } => CompareMode::ArchetypePair {
+                left_heading: format!("Distinct #{a_rank}"),
+                left_label: format!("Member #{a_rank}"),
+                left_gen: snapshot_gen,
+                left_genome: a_genome,
+                right_heading: format!("Distinct #{b_rank}"),
+                right_label: format!("Member #{b_rank}"),
+                right_gen: snapshot_gen,
+                right_genome: b_genome,
+                case,
+                return_mode,
+                original: std::mem::take(&mut self.playing),
+            },
+        };
+        self.insights.open = false;
+        self.insights.publish(w);
+        w.set_duck_steering(false);
+        self.compare = Some(compare);
+        self.paired_nav = None;
+        self.fraction = 0.;
+        self.previous = Instant::now();
+        // Display the watched member (left pane) immediately on compact screens
+        // and place focus on its visible Compare rail button.
+        w.set_training_preview_mode(1);
+        w.set_training_focus(4);
+        self.sync_compare_properties(w);
+        self.play(w);
+        Ok(())
+    }
+
+    fn current_champion_id(&self) -> Option<String> {
+        self.pinned[1]
+            .as_ref()
+            .or(self.latest[1].as_ref())
+            .map(|replay| replay.genome_id.clone())
+    }
+
+    fn active_pattern(&self) -> Pattern {
+        self.config
+            .case_mix
+            .first()
+            .copied()
+            .unwrap_or(Pattern::Steps)
+    }
+
+    pub(super) fn current_challenge_key(&self) -> Option<ChallengeKey> {
+        let champion_id = self.current_champion_id()?;
+        Some(ChallengeKey {
+            run_id: self.id.clone(),
+            champion_id,
+            pattern: self.active_pattern(),
+        })
+    }
+
+    fn load_current_champion(&self) -> Result<(u32, Arc<C3Genome>), String> {
+        let dir = self
+            .directory
+            .as_deref()
+            .ok_or("Run directory not available")?;
+        if let Some(replay) = self.pinned[1].as_ref().or(self.latest[1].as_ref()) {
+            let genome = match replay.live_genome() {
+                Some(g) => g,
+                None => Arc::new(Trainer::read_genome(dir, &replay.genome_id)?),
+            };
+            return Ok((replay.generation, genome));
+        }
+        let genome = Arc::new(Trainer::read_champion(dir)?);
+        let gen_at = self.last_champion_gen.unwrap_or(self.completed);
+        Ok((gen_at, genome))
+    }
+
+    pub(super) fn refresh_challenge_case(&mut self) {
+        let Ok((_, genome)) = self.load_current_champion() else {
+            return;
+        };
+        let key = ChallengeKey {
+            run_id: self.id.clone(),
+            champion_id: genome.id().to_owned(),
+            pattern: self.active_pattern(),
+        };
+        self.challenge.request(key, genome);
+    }
+
+    pub(super) fn poll_challenge_case(&mut self) -> bool {
+        let expected = self.current_challenge_key();
+        self.challenge.poll(expected.as_ref())
+    }
+
+    fn active_comparison_case(&self) -> DuckCase {
+        if let Some(key) = self.current_challenge_key()
+            && let Some(case) = self.challenge.cached(&key)
+        {
+            return case;
+        }
+        if let Some(latest) = self.latest[0].as_ref() {
+            return latest.case;
+        }
+        if let Some(best) = self.pinned[1].as_ref().or(self.latest[1].as_ref()) {
+            return best.case;
+        }
+        let pattern = self.active_pattern();
+        duck_recipe::qualification_cases(1, 1, &[pattern])[0][0]
+    }
+
+    pub(super) fn scrub(&mut self, w: &MainWindow, fraction: f32) {
+        let frac = f64::from(fraction.clamp(0.0, 1.0));
+        let selected = usize::from(w.get_training_preview_mode() == 2);
+        let focused = usize::try_from(w.get_duck_inspect()).ok();
+        let watch = focused.unwrap_or(selected);
+        let total = self.playing[watch]
+            .as_ref()
+            .map_or(0, Playback::total_ticks);
+        if total == 0 {
+            return;
+        }
+        let target = (frac * total as f64).round() as u64;
+        // Pause playback so scrubbing lands stably on the chosen frame.
+        if w.get_duck_result() {
+            w.set_duck_review_playing(false);
+        } else if w.get_training_preview_speed() != 3 {
+            self.resume_speed = w.get_training_preview_speed();
+            set_speed(w, 3);
+        }
+        self.pending_step = false;
+        if self.compare.is_some() {
+            self.paired_nav = Some(PairedNav::Seek { target });
+            for p in self.playing.iter_mut().flatten() {
+                p.request_seek(target);
+            }
+        } else if let Some(p) = &mut self.playing[watch] {
+            p.request_seek(target);
+        }
+        self.play(w);
     }
 
     pub(super) fn brain_command(&mut self, w: &MainWindow, id: &str) -> Result<(), String> {
@@ -47,32 +617,50 @@ impl View {
             | "training.preview.best" => {
                 if w.get_duck_inspect() < 0 {
                     let selected = usize::from(w.get_training_preview_mode() == 2);
+                    // Preserve the exact displayed live Challenge target across inspection
+                    // so generation/curriculum transitions never replace an inspected Challenge.
+                    self.pinned_challenge = if self.best_lens_challenge {
+                        self.playing[1]
+                            .as_ref()
+                            .map(|p| (p.target().clone(), p.entrance_right()))
+                    } else {
+                        None
+                    };
                     self.pinned = std::array::from_fn(|i| {
+                        if i == 1 && self.pinned_challenge.is_some() {
+                            return None;
+                        }
                         self.playing[i]
                             .as_ref()
                             .filter(|_| i == selected || !w.get_training_preview_follow())
-                            .map(|p| p.source.clone())
+                            .and_then(|p| p.source.clone())
                             .or_else(|| self.latest[i].clone())
                     });
                     self.follow_after_inspection = w.get_training_preview_follow();
+                    self.pending_challenge_adopt = false;
                     w.set_training_preview_follow(false);
                 }
-                let index = i32::from(id.ends_with(".best"));
+                let mut index = i32::from(id.ends_with(".best"));
+                if matches!(self.compare, Some(CompareMode::VsScripted { .. })) {
+                    // Scripted reference has no neural brain; always inspect Champion.
+                    index = 0;
+                }
+                self.inspect_active.store(true, Ordering::Relaxed);
                 w.set_duck_inspect(index);
                 w.set_training_preview_mode(index + 1);
                 w.set_training_focus(12 + w.get_duck_action());
             }
             "training.duck.brain.close" => self.close_inspector(w),
             "training.duck.brain.compare" => {
-                if let Some(compare) = self.compare.take() {
-                    self.restore_comparison(w, compare);
+                if self.compare.is_some() {
+                    self.end_comparison(w);
                 } else {
                     let source = self.pinned[1]
                         .as_ref()
                         .or(self.latest[1].as_ref())
                         .cloned()
                         .ok_or("Waiting for a scored champion")?;
-                    self.compare = Some(DoorComparison {
+                    self.compare = Some(CompareMode::BothDoors {
                         champion: source,
                         return_mode: w.get_training_preview_mode(),
                         original: std::mem::take(&mut self.playing),
@@ -80,19 +668,209 @@ impl View {
                 }
                 self.fraction = 0.;
                 self.previous = Instant::now();
-                w.set_duck_compare(self.compare.is_some());
+                self.sync_compare_properties(w);
+            }
+            "training.duck.brain.vs_scripted" => {
+                if matches!(self.compare, Some(CompareMode::VsScripted { .. })) {
+                    self.end_comparison(w);
+                } else {
+                    if let Some(existing) = self.compare.take() {
+                        self.restore_comparison(w, existing);
+                    }
+                    let (generation, genome) = self.load_current_champion()?;
+                    let case = self.active_comparison_case();
+                    self.compare = Some(CompareMode::VsScripted {
+                        label: "Champion".into(),
+                        generation,
+                        genome,
+                        case,
+                        return_mode: w.get_training_preview_mode(),
+                        original: std::mem::take(&mut self.playing),
+                    });
+                    // Keep Brain Inspector focused on the neural Champion (left pane), not Scripted.
+                    if w.get_duck_inspect() >= 0 {
+                        w.set_duck_inspect(0);
+                    }
+                    w.set_training_preview_mode(1);
+                }
+                self.fraction = 0.;
+                self.previous = Instant::now();
+                self.sync_compare_properties(w);
+            }
+            "training.duck.brain.archive" => {
+                if matches!(self.compare, Some(CompareMode::Archive { .. })) {
+                    self.end_comparison(w);
+                } else {
+                    if let Some(existing) = self.compare.take() {
+                        self.restore_comparison(w, existing);
+                    }
+                    let dir = self
+                        .directory
+                        .as_deref()
+                        .ok_or("Run directory not available")?;
+                    // Read metadata only from `checkpoint.json` (~0.3 ms) and
+                    // load each selected archived genome asynchronously on its worker.
+                    let entries = Trainer::read_archive_entries(dir)?;
+                    if entries.is_empty() {
+                        return Err("No archived champions saved yet".into());
+                    }
+                    let (current_gen, current_champ) = self.load_current_champion()?;
+                    let case = self.active_comparison_case();
+                    self.compare = Some(CompareMode::Archive {
+                        entries,
+                        index: 0,
+                        current_gen,
+                        current_champ,
+                        case,
+                        return_mode: w.get_training_preview_mode(),
+                        original: std::mem::take(&mut self.playing),
+                    });
+                }
+                self.fraction = 0.;
+                self.previous = Instant::now();
+                self.sync_compare_properties(w);
+            }
+            "training.duck.brain.archive_prev" | "training.duck.brain.archive_next" => {
+                let delta: isize = if id.ends_with("_prev") { -1 } else { 1 };
+                if let Some(CompareMode::Archive { entries, index, .. }) = &mut self.compare
+                    && !entries.is_empty()
+                {
+                    let len = entries.len() as isize;
+                    *index = (*index as isize + delta).rem_euclid(len) as usize;
+                    // Reset both panes so the new archive champion starts synchronized with current.
+                    self.playing = Default::default();
+                    self.paired_nav = None;
+                    self.fraction = 0.;
+                    self.previous = Instant::now();
+                }
+                self.sync_compare_properties(w);
+            }
+            "training.duck.brain.step_back" => {
+                self.pending_step = false;
+                if w.get_duck_result() {
+                    w.set_duck_review_playing(false);
+                } else if w.get_training_preview_speed() != 3 {
+                    self.resume_speed = w.get_training_preview_speed();
+                    set_speed(w, 3);
+                }
+                let selected = usize::from(w.get_training_preview_mode() == 2);
+                let watch = usize::try_from(w.get_duck_inspect())
+                    .ok()
+                    .unwrap_or(selected);
+                let target = self.playing[watch]
+                    .as_ref()
+                    .map_or(0, |p| p.current_tick().saturating_sub(10));
+                if self.compare.is_some() {
+                    self.paired_nav = Some(PairedNav::Seek { target });
+                    for p in self.playing.iter_mut().flatten() {
+                        p.request_seek(target);
+                    }
+                } else if let Some(p) = &mut self.playing[watch] {
+                    p.request_seek(target);
+                }
+            }
+            "training.duck.brain.next_event" => {
+                self.pending_step = false;
+                if w.get_duck_result() {
+                    w.set_duck_review_playing(false);
+                } else if w.get_training_preview_speed() != 3 {
+                    self.resume_speed = w.get_training_preview_speed();
+                    set_speed(w, 3);
+                }
+                let selected = usize::from(w.get_training_preview_mode() == 2);
+                let watch = usize::try_from(w.get_duck_inspect())
+                    .ok()
+                    .unwrap_or(selected);
+                let origin_tick = if self.compare.is_some() {
+                    match self.paired_nav {
+                        Some(PairedNav::EventSearch { origin_tick, .. }) => origin_tick,
+                        _ => self
+                            .playing
+                            .iter()
+                            .flatten()
+                            .map(Playback::current_tick)
+                            .max()
+                            .unwrap_or(0),
+                    }
+                } else {
+                    self.playing[watch]
+                        .as_ref()
+                        .map_or(0, Playback::current_tick)
+                };
+                if self.compare.is_some()
+                    && let Some(other) = &mut self.playing[1 - watch]
+                {
+                    other.cancel_navigation();
+                }
+                let resolved = self.playing[watch]
+                    .as_mut()
+                    .and_then(Playback::request_next_event);
+                if self.compare.is_some() {
+                    if let Some(dest) = resolved {
+                        self.paired_nav = Some(PairedNav::Seek { target: dest });
+                        if let Some(other) = &mut self.playing[1 - watch] {
+                            other.request_seek(dest);
+                        }
+                    } else if self.playing[watch]
+                        .as_ref()
+                        .is_some_and(Playback::has_pending_navigation)
+                    {
+                        self.paired_nav = Some(PairedNav::EventSearch {
+                            owner: watch,
+                            origin_tick,
+                        });
+                    } else {
+                        self.paired_nav = None;
+                    }
+                }
             }
             "training.duck.brain.pause" | "training.duck.replay.toggle" => {
                 self.pending_step = false;
                 let speed = w.get_training_preview_speed();
+                let resuming = if w.get_duck_result() {
+                    w.get_duck_replay_paused()
+                } else {
+                    speed == 3
+                };
+                if self.compare.is_some() {
+                    self.reconcile_paired_navigation(!resuming);
+                } else if resuming {
+                    for p in self.playing.iter_mut().flatten() {
+                        p.cancel_navigation();
+                    }
+                }
                 if w.get_duck_result() {
                     let play = w.get_duck_replay_paused();
-                    if play && self.visible_replays_finished(w) {
+                    if play && self.paired_nav.is_none() && self.visible_replays_finished(w) {
                         let selected = usize::from(w.get_training_preview_mode() == 2);
+                        let resolved_challenge = self
+                            .best_lens_challenge
+                            .then(|| {
+                                let key = self.current_challenge_key()?;
+                                let case = self.challenge.cached(&key)?;
+                                let (gen_at, genome) = self.load_current_champion().ok()?;
+                                Some((
+                                    PlaybackTarget::LiveGenome {
+                                        label: "Challenge".into(),
+                                        generation: gen_at,
+                                        genome,
+                                        case,
+                                    },
+                                    case.entrance_right,
+                                ))
+                            })
+                            .flatten();
                         for (i, slot) in self.playing.iter_mut().enumerate() {
                             let Some(player) = slot else { continue };
-                            let newer = w.get_training_preview_follow()
-                                && self.latest[i].as_ref().is_some_and(|r| !player.matches(r));
+                            let newer = if !w.get_training_preview_follow() {
+                                false
+                            } else if i == 1 && self.best_lens_challenge {
+                                resolved_challenge.as_ref().is_some_and(|(target, side)| {
+                                    !player.matches_target(target, *side)
+                                })
+                            } else {
+                                self.latest[i].as_ref().is_some_and(|r| !player.matches(r))
+                            };
                             if self.compare.is_some() || (i == selected && !newer) {
                                 player.reset();
                             }
@@ -111,6 +889,13 @@ impl View {
                 }
             }
             "training.duck.brain.step" => {
+                if self.compare.is_some() {
+                    self.reconcile_paired_navigation(false);
+                } else {
+                    for p in self.playing.iter_mut().flatten() {
+                        p.cancel_navigation();
+                    }
+                }
                 if w.get_duck_result() {
                     w.set_duck_review_playing(false);
                 } else {
@@ -151,9 +936,24 @@ impl View {
         if !w.get_training_visible()
             || w.get_training_setup()
             || w.get_duck_steering()
+            || self.insights.open
             || w.get_training_history()
         {
             return;
+        }
+        let follow = w.get_training_preview_follow();
+        if self.last_follow && !follow {
+            // Operator explicitly pinned playback; freeze any currently shown Challenge replay.
+            self.pending_challenge_adopt = false;
+        }
+        self.last_follow = follow;
+        if self.best_lens_challenge
+            && self.compare.is_none()
+            && (follow || self.pending_challenge_adopt)
+            && let Some(key) = self.current_challenge_key()
+            && self.challenge.needs_request(&key)
+        {
+            self.refresh_challenge_case();
         }
         let Some(directory) = &self.directory else {
             return;
@@ -168,36 +968,230 @@ impl View {
             wide && paired || selected == 0,
             wide && paired || selected == 1,
         ];
+
+        // Resolve desired PlaybackTarget for each visible pane.
+        let targets: [Option<(PlaybackTarget, bool)>; 2] = if let Some(compare) = &self.compare {
+            match compare {
+                CompareMode::BothDoors { champion, .. } => [
+                    Some((
+                        PlaybackTarget::Recorded {
+                            replay: Arc::clone(champion),
+                            dir: directory.clone(),
+                        },
+                        false,
+                    )),
+                    Some((
+                        PlaybackTarget::Recorded {
+                            replay: Arc::clone(champion),
+                            dir: directory.clone(),
+                        },
+                        true,
+                    )),
+                ],
+                CompareMode::VsScripted {
+                    label,
+                    generation,
+                    genome,
+                    case,
+                    ..
+                } => [
+                    Some((
+                        PlaybackTarget::LiveGenome {
+                            label: label.clone(),
+                            generation: *generation,
+                            genome: Arc::clone(genome),
+                            case: *case,
+                        },
+                        case.entrance_right,
+                    )),
+                    Some((
+                        PlaybackTarget::Scripted { case: *case },
+                        case.entrance_right,
+                    )),
+                ],
+                CompareMode::Archive {
+                    entries,
+                    index,
+                    current_gen,
+                    current_champ,
+                    case,
+                    ..
+                } => {
+                    let arch = &entries[*index];
+                    [
+                        Some((
+                            PlaybackTarget::ArchiveGenome {
+                                label: "Archive".into(),
+                                generation: arch.generation,
+                                dir: directory.clone(),
+                                genome_id: arch.genome.clone(),
+                                case: *case,
+                            },
+                            case.entrance_right,
+                        )),
+                        Some((
+                            PlaybackTarget::LiveGenome {
+                                label: "Current".into(),
+                                generation: *current_gen,
+                                genome: Arc::clone(current_champ),
+                                case: *case,
+                            },
+                            case.entrance_right,
+                        )),
+                    ]
+                }
+                CompareMode::ArchetypePair {
+                    left_label,
+                    left_gen,
+                    left_genome,
+                    right_label,
+                    right_gen,
+                    right_genome,
+                    case,
+                    ..
+                } => [
+                    Some((
+                        PlaybackTarget::LiveGenome {
+                            label: left_label.clone(),
+                            generation: *left_gen,
+                            genome: Arc::clone(left_genome),
+                            case: *case,
+                        },
+                        case.entrance_right,
+                    )),
+                    Some((
+                        PlaybackTarget::LiveGenome {
+                            label: right_label.clone(),
+                            generation: *right_gen,
+                            genome: Arc::clone(right_genome),
+                            case: *case,
+                        },
+                        case.entrance_right,
+                    )),
+                ],
+            }
+        } else {
+            let mut resolved = [None, None];
+            for (i, out) in resolved.iter_mut().enumerate() {
+                if !visible[i] {
+                    continue;
+                }
+                if focused.is_some()
+                    && self.pinned[i].is_none()
+                    && !(i == 1 && self.pinned_challenge.is_some())
+                {
+                    self.pinned[i] = self.latest[i].clone();
+                }
+                if i == 1 && self.best_lens_challenge {
+                    // Preserve an inspected Challenge target verbatim across curriculum/generation updates.
+                    if let Some((target, side)) = &self.pinned_challenge {
+                        *out = Some((target.clone(), *side));
+                        continue;
+                    }
+                    // Use the cached Challenge course for the current (run, champion, pattern).
+                    // Never substitute a changing Latest visit while a Challenge search is pending.
+                    if let Some(key) = self.current_challenge_key()
+                        && let Some(case) = self.challenge.cached(&key)
+                        && let Ok((champ_gen, champ_genome)) = self.load_current_champion()
+                    {
+                        *out = Some((
+                            PlaybackTarget::LiveGenome {
+                                label: "Challenge".into(),
+                                generation: champ_gen,
+                                genome: champ_genome,
+                                case,
+                            },
+                            case.entrance_right,
+                        ));
+                    } else if self.playing[1].is_none()
+                        && let Some(source) = self.pinned[1].as_ref().or(self.latest[1].as_ref())
+                    {
+                        // Only fall back to Best when pane 1 is completely empty while the first search runs.
+                        *out = Some((
+                            PlaybackTarget::Recorded {
+                                replay: Arc::clone(source),
+                                dir: directory.clone(),
+                            },
+                            source.case.entrance_right,
+                        ));
+                    }
+                    continue;
+                }
+                if let Some(source) = self.pinned[i].as_ref().or(self.latest[i].as_ref()) {
+                    *out = Some((
+                        PlaybackTarget::Recorded {
+                            replay: Arc::clone(source),
+                            dir: directory.clone(),
+                        },
+                        source.case.entrance_right,
+                    ));
+                }
+            }
+            resolved
+        };
+
         for (i, slot) in self.playing.iter_mut().enumerate() {
             if !visible[i] && !paired {
                 continue;
             }
-            if focused.is_some() && self.pinned[i].is_none() {
-                self.pinned[i] = self.latest[i].clone();
-            }
-            let Some(source) = self
-                .compare
-                .as_ref()
-                .map(|c| &c.champion)
-                .or(self.pinned[i].as_ref())
-                .or(self.latest[i].as_ref())
-            else {
+            let Some((target, side)) = &targets[i] else {
                 continue;
             };
             // Let a Latest visit finish even when workers score faster than playback.
+            let adopt_challenge =
+                !paired && i == 1 && self.best_lens_challenge && self.pending_challenge_adopt;
             let replace = slot.as_ref().is_none_or(|p| {
                 let can_follow = w.get_training_preview_follow()
                     && (i == 1 || (p.terminal() && !w.get_duck_replay_paused()));
-                !p.matches(source) && (self.pinned[i].is_some() || can_follow)
+                let pinned_recorded =
+                    self.pinned[i].is_some() && !(i == 1 && self.best_lens_challenge);
+                !p.matches_target(target, *side)
+                    && (paired || adopt_challenge || pinned_recorded || can_follow)
             });
             if replace {
-                let side = if paired {
-                    i == 1
-                } else {
-                    source.case.entrance_right
+                let is_challenge_live = matches!(target, PlaybackTarget::LiveGenome { label, .. } if label == "Challenge");
+                let created = match target {
+                    PlaybackTarget::Recorded { replay, dir } => Playback::new(
+                        Arc::clone(replay),
+                        *side,
+                        dir.clone(),
+                        Arc::clone(&self.inspect_active),
+                    ),
+                    PlaybackTarget::LiveGenome {
+                        label,
+                        generation,
+                        genome,
+                        case,
+                    } => Playback::new_live(
+                        label.clone(),
+                        *generation,
+                        Arc::clone(genome),
+                        *case,
+                        Arc::clone(&self.inspect_active),
+                    ),
+                    PlaybackTarget::ArchiveGenome {
+                        label,
+                        generation,
+                        dir,
+                        genome_id,
+                        case,
+                    } => Playback::new_archive(
+                        label.clone(),
+                        *generation,
+                        dir.clone(),
+                        genome_id.clone(),
+                        *case,
+                        Arc::clone(&self.inspect_active),
+                    ),
+                    PlaybackTarget::Scripted { case } => Playback::new_scripted(*case),
                 };
-                match Playback::new(Arc::clone(source), side, directory.clone()) {
-                    Ok(player) => *slot = Some(player),
+                match created {
+                    Ok(player) => {
+                        *slot = Some(player);
+                        if i == 1 && is_challenge_live {
+                            self.pending_challenge_adopt = false;
+                        }
+                    }
                     Err(e) => {
                         w.set_training_error(e.into());
                         continue;
@@ -211,81 +1205,172 @@ impl View {
             w.set_duck_units(Default::default());
             w.set_duck_signal(Default::default());
             w.set_duck_polar(Default::default());
+            w.set_duck_drivers(Default::default());
+            w.set_duck_timeline_fraction(0.0);
+            w.set_duck_timeline_label("".into());
+            w.set_duck_timeline_pins(Default::default());
         }
-        let speed = if w.get_duck_replay_paused() {
-            0.
+
+        for p in self.playing.iter_mut().flatten() {
+            let _ = p.poll_attribution();
+        }
+
+        let nav_watch = focused.unwrap_or(selected);
+        let mut nav_active = if paired {
+            self.paired_nav.is_some()
+                || self
+                    .playing
+                    .iter()
+                    .any(|p| p.as_ref().is_some_and(Playback::has_pending_navigation))
         } else {
-            crate::training_preview::speed(w.get_training_preview_speed())
+            self.playing[nav_watch]
+                .as_ref()
+                .is_some_and(Playback::has_pending_navigation)
         };
-        let manual = self.pending_step;
-        let pair_done = paired
-            && self
-                .playing
-                .iter()
-                .all(|p| p.as_ref().is_some_and(Playback::terminal));
-        for (i, player) in self.playing.iter_mut().enumerate() {
-            let Some(player) = player else {
-                continue;
-            };
-            let waiting_for_visit = !paired
-                && i == 0
-                && w.get_training_preview_follow()
-                && self.state != State::Watching;
-            if (paired && pair_done || !paired && visible[i] && player.terminal())
-                && (manual || (speed > 0. && !w.get_duck_result() && !waiting_for_visit))
-            {
-                player.terminal_time += elapsed;
-                if manual || player.terminal_time >= Duration::from_secs(2) {
-                    player.reset();
+
+        if nav_active {
+            // Pending scrubs / future-event jumps advance in bounded chunks even
+            // while paused so they always converge on the exact destination tick.
+            self.fraction = 0.;
+            if paired {
+                match self.paired_nav {
+                    Some(PairedNav::EventSearch { owner, origin_tick }) => {
+                        let resolved = self.playing[owner]
+                            .as_mut()
+                            .and_then(|p| p.advance_navigation_budget(SEEK_TICKS_PER_POLL));
+                        if let Some(dest) = resolved {
+                            self.paired_nav = Some(PairedNav::Seek { target: dest });
+                            if let Some(other) = &mut self.playing[1 - owner] {
+                                other.request_seek(dest);
+                            }
+                        } else if !self.playing[owner]
+                            .as_ref()
+                            .is_some_and(Playback::has_pending_navigation)
+                        {
+                            // Event search terminated without finding a target; reconcile back.
+                            self.paired_nav = Some(PairedNav::Seek {
+                                target: origin_tick,
+                            });
+                            for p in self.playing.iter_mut().flatten() {
+                                if p.current_tick() != origin_tick
+                                    && !(p.terminal() && p.current_tick() <= origin_tick)
+                                {
+                                    p.request_seek(origin_tick);
+                                }
+                            }
+                        }
+                    }
+                    Some(PairedNav::Seek { .. }) | None => {
+                        for p in self.playing.iter_mut().flatten() {
+                            let _ = p.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+                        }
+                    }
                 }
+                let still_moving = self
+                    .playing
+                    .iter()
+                    .any(|p| p.as_ref().is_some_and(Playback::has_pending_navigation));
+                if !still_moving {
+                    self.paired_nav = None;
+                    nav_active = false;
+                }
+            } else if let Some(p) = &mut self.playing[nav_watch] {
+                let _ = p.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+                nav_active = p.has_pending_navigation();
             }
         }
-        self.fraction += elapsed.as_secs_f64() * speed * 60.;
-        let steps = self.fraction as usize;
-        self.fraction -= steps as f64;
-        // Manual stepping skips the door-opening animation and stops on the next
-        // applied decision. An asynchronously loading trace resumes on the next poll.
-        let watch = focused.unwrap_or(selected);
-        let watch = if paired && self.playing[watch].as_ref().is_some_and(Playback::terminal) {
-            1 - watch
-        } else {
-            watch
-        };
-        let before = self.playing[watch]
-            .as_ref()
-            .and_then(Playback::decision)
-            .map(|d| d.tick);
-        for _ in 0..if manual { 60 } else { steps } {
-            if paired {
-                if !self
-                    .playing
-                    .iter_mut()
-                    .all(|p| p.as_mut().is_some_and(Playback::ready))
-                {
-                    break;
-                }
-                for p in self.playing.iter_mut().flatten() {
-                    p.step();
-                }
+        if !nav_active {
+            let speed = if w.get_duck_replay_paused() {
+                0.
             } else {
-                for (i, p) in self.playing.iter_mut().enumerate() {
-                    if visible[i]
-                        && let Some(p) = p
-                        && p.ready()
-                    {
-                        p.step();
+                crate::training_preview::speed(w.get_training_preview_speed())
+            };
+            let manual = self.pending_step;
+            let pair_done = paired
+                && self
+                    .playing
+                    .iter()
+                    .all(|p| p.as_ref().is_some_and(Playback::terminal));
+            for (i, player) in self.playing.iter_mut().enumerate() {
+                let Some(player) = player else {
+                    continue;
+                };
+                let waiting_for_visit = !paired
+                    && i == 0
+                    && w.get_training_preview_follow()
+                    && self.state != State::Watching;
+                if (paired && pair_done || !paired && visible[i] && player.terminal())
+                    && (manual || (speed > 0. && !w.get_duck_result() && !waiting_for_visit))
+                {
+                    player.terminal_time += elapsed;
+                    if manual || player.terminal_time >= Duration::from_secs(2) {
+                        player.reset();
                     }
                 }
             }
-            if manual && let Some(p) = &self.playing[watch] {
-                if p.terminal() || p.error.is_some() || p.decision().map(|d| d.tick) != before {
-                    self.pending_step = false;
-                    break;
+            self.fraction += elapsed.as_secs_f64() * speed * 60.;
+            let steps = self.fraction as usize;
+            self.fraction -= steps as f64;
+            // Manual stepping skips the door-opening animation and stops on the next
+            // applied decision. When the remaining playable side is scripted, a
+            // manual step advances exactly one bounded physics tick.
+            let watch = if paired
+                && self.playing[nav_watch]
+                    .as_ref()
+                    .is_some_and(Playback::terminal)
+            {
+                1 - nav_watch
+            } else {
+                nav_watch
+            };
+            let watch_scripted = self.playing[watch]
+                .as_ref()
+                .is_some_and(Playback::is_scripted);
+            let before = self.playing[watch]
+                .as_ref()
+                .and_then(Playback::decision)
+                .map(|d| d.tick);
+            let manual_limit = if watch_scripted { 1 } else { 60 };
+            for _ in 0..if manual { manual_limit } else { steps } {
+                if paired {
+                    if !self
+                        .playing
+                        .iter_mut()
+                        .all(|p| p.as_mut().is_some_and(Playback::ready))
+                    {
+                        break;
+                    }
+                    for p in self.playing.iter_mut().flatten() {
+                        p.step();
+                    }
+                } else {
+                    for (i, p) in self.playing.iter_mut().enumerate() {
+                        if visible[i]
+                            && let Some(p) = p
+                            && p.ready()
+                        {
+                            p.step();
+                        }
+                    }
+                }
+                if manual && let Some(p) = &self.playing[watch] {
+                    if watch_scripted
+                        || p.terminal()
+                        || p.error.is_some()
+                        || p.decision().map(|d| d.tick) != before
+                    {
+                        self.pending_step = false;
+                        break;
+                    }
                 }
             }
         }
 
-        if w.get_duck_result() && w.get_duck_review_playing() && self.visible_replays_finished(w) {
+        if w.get_duck_result()
+            && w.get_duck_review_playing()
+            && !nav_active
+            && self.visible_replays_finished(w)
+        {
             w.set_duck_review_playing(false);
         }
         for (i, slot) in self.playing.iter_mut().enumerate() {
@@ -293,6 +1378,7 @@ impl View {
                 continue;
             }
             let Some(player) = slot else {
+                clear_empty_pane(w, i);
                 continue;
             };
             let (id, details, image) = player.frame(width, height);
@@ -311,6 +1397,7 @@ impl View {
                             .map(|n| DuckOutput {
                                 value: d.outputs[n],
                                 applied: applied[n],
+                                rising: n == 1 && d.jump_rising,
                             })
                             .collect::<Vec<_>>(),
                     ))
@@ -340,24 +1427,55 @@ impl View {
 
 fn publish_decision(w: &MainWindow, player: &mut Playback) {
     let action = w.get_duck_action().clamp(0, 3) as usize;
-    let key = (
-        player.decision().map(|d| d.tick),
+    player.request_current_attribution();
+    let total = player.total_ticks().max(1);
+    let now_tick = player.current_tick();
+    let key = InspectionKey {
+        tick: now_tick,
+        decision_tick: player.decision().map(|d| d.tick),
         action,
-        player.error.is_some(),
-    );
+        has_error: player.error.is_some(),
+        has_attr: player.decision().is_some_and(|d| d.attribution.is_some()),
+        pending_seek: player.pending_seek_target(),
+        searching_event: player.searching_event(),
+        total_ticks: total,
+        events_len: player.timeline_events().len(),
+    };
     if player.shown_inspection == Some(key) {
         return;
     }
     player.shown_inspection = Some(key);
+
+    w.set_duck_timeline_fraction((now_tick as f32 / total as f32).clamp(0.0, 1.0));
+    let label = if let Some(target) = player.pending_seek_target() {
+        format!("{now_tick} / {total} (>{target})")
+    } else if player.searching_event() {
+        format!("{now_tick} / {total} (event...)")
+    } else {
+        format!("{now_tick} / {total}")
+    };
+    w.set_duck_timeline_label(label.into());
+    let pins: Vec<DuckTimelinePin> = player
+        .timeline_events()
+        .iter()
+        .map(|ev| DuckTimelinePin {
+            fraction: (ev.tick as f32 / total as f32).clamp(0.0, 1.0),
+            kind: ev.kind as i32,
+        })
+        .collect();
+    w.set_duck_timeline_pins(ModelRc::new(VecModel::from(pins)));
+
     if let Some(d) = player.decision()
         && player.error.is_none()
     {
         let units = d.contributions(action);
         let bias = d.bias(action);
         let sum = units.iter().fold(bias, |v, x| v + x);
+        let posture = d.state_badge();
+        // Keep "Decision {tick} ..." prefix intact for inspection tests.
         w.set_duck_inspect_status(
             format!(
-                "Decision {}  ·  Bias {bias:+.2}  ·  Before tanh {sum:+.2}  ·  Output {:+.2}",
+                "Decision {}  ·  Bias {bias:+.2}  ·  Pre-tanh {sum:+.2}  ·  Out {:+.2}  ·  {posture}",
                 d.tick, d.outputs[action]
             )
             .into(),
@@ -367,6 +1485,21 @@ fn publish_decision(w: &MainWindow, player: &mut Playback) {
         w.set_duck_signal(ModelRc::new(VecModel::from(player.signal(action))));
         w.set_duck_signal_scale(1.);
         w.set_duck_polar(d.polar_image());
+        if let Some(attr) = d.attribution_for_action(action) {
+            let max_attr = attr.iter().map(|v| v.abs()).fold(0.05_f32, f32::max);
+            let rows: Vec<DuckSenseDriver> = SENSORY_LABELS
+                .iter()
+                .zip(attr)
+                .map(|(&label, value)| DuckSenseDriver {
+                    label: label.into(),
+                    value,
+                })
+                .collect();
+            w.set_duck_drivers(ModelRc::new(VecModel::from(rows)));
+            w.set_duck_driver_scale(max_attr);
+        } else {
+            w.set_duck_drivers(Default::default());
+        }
     } else {
         w.set_duck_inspect_status(
             player
@@ -378,5 +1511,6 @@ fn publish_decision(w: &MainWindow, player: &mut Playback) {
         w.set_duck_units(Default::default());
         w.set_duck_signal(Default::default());
         w.set_duck_polar(Default::default());
+        w.set_duck_drivers(Default::default());
     }
 }

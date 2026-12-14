@@ -82,8 +82,8 @@ pub fn authored_2d(width: f32, radius: f32, pattern: ClockDuckCoursePattern) -> 
         ClockDuckCoursePattern::Steps => {
             let surfaces = vec![
                 Surface::column(0.0, width, 0.0),
-                Surface::slab(width * 0.22, width * 0.44, 2.4 * r - t, 2.4 * r),
-                Surface::slab(width * 0.50, width * 0.76, 4.8 * r - t, 4.8 * r),
+                Surface::slab(width * 0.26, width * 0.48, 2.4 * r - t, 2.4 * r),
+                Surface::slab(width * 0.54, width * 0.80, 4.8 * r - t, 4.8 * r),
             ];
             let portals = Portals {
                 entrance: Portal {
@@ -91,13 +91,13 @@ pub fn authored_2d(width: f32, radius: f32, pattern: ClockDuckCoursePattern) -> 
                     x: width * 0.10,
                 },
                 exit: Portal {
-                    surface: 2,
-                    x: width * 0.68,
+                    surface: 1,
+                    x: width * 0.37,
                 },
             };
             let waypoints = vec![Waypoint {
-                surface: 1,
-                x: width * 0.33,
+                surface: 2,
+                x: width * 0.68,
             }];
             (surfaces, portals, waypoints)
         }
@@ -365,9 +365,11 @@ fn pick_x(surface: Surface, width: f32, radius: f32, rng: &mut StdRng) -> f32 {
     }
 }
 
-/// Tier 0 · Steps: solid floor (no pits), 2–3 low stepped platforms (1.6–3.2r
-/// rises reachable via ordinary jumps), flexible magic portals on any tier,
-/// 1 waypoint before opening the exit portal.
+/// Tier 0 · Steps: solid floor (no pits), 2–3 low stepped platforms (1.6–3.0r
+/// rises reachable via ordinary jumps), flexible magic portals on floor or
+/// steps, and 1 elevated waypoint placed ahead of the entrance with the exit
+/// portal back toward the entrance side so solving the course requires reading
+/// the goal in both directions (matching 1D Parkour's anti-one-way lap).
 fn build_tier0_steps(width: f32, radius: f32, rng: &mut StdRng) -> Candidate {
     let r = radius;
     let t = r * SLAB_THICKNESS_RADII;
@@ -377,11 +379,11 @@ fn build_tier0_steps(width: f32, radius: f32, rng: &mut StdRng) -> Candidate {
 
     let count = rng.random_range(2..=3);
     let h1 = r * rng.random_range(1.8..2.9);
-    let s1_w = width * rng.random_range(0.18..0.26);
-    let s1_x = width * rng.random_range(0.14..0.34);
+    let s1_w = width * rng.random_range(0.18..0.24);
+    let s1_x = width * rng.random_range(0.24..0.35);
     surfaces.push(Surface::slab(
         s1_x,
-        (s1_x + s1_w).min(width * 0.52),
+        (s1_x + s1_w).min(width * 0.56),
         h1 - t,
         h1,
     ));
@@ -392,48 +394,50 @@ fn build_tier0_steps(width: f32, radius: f32, rng: &mut StdRng) -> Candidate {
         r * rng.random_range(1.8..3.0)
     };
     let s2_w = width * rng.random_range(0.20..0.28);
-    let s2_x = (surfaces[1].end + width * rng.random_range(0.04..0.09)).min(width * 0.64);
+    let s2_x = (surfaces[1].end + width * rng.random_range(0.04..0.09)).min(width * 0.66);
     surfaces.push(Surface::slab(
         s2_x,
-        (s2_x + s2_w).min(width * 0.90),
+        (s2_x + s2_w).min(width * 0.92),
         h2 - t,
         h2,
     ));
 
     if count == 3 {
         let h3 = r * rng.random_range(1.6..2.8);
-        let s3_w = width * rng.random_range(0.14..0.20);
-        let left_side = rng.random_bool(0.5);
-        let s3_x = if left_side {
-            width * rng.random_range(0.03..0.09)
-        } else {
-            (width - s3_w - width * rng.random_range(0.03..0.09)).max(surfaces[2].end + r * 2.0)
-        };
-        if s3_x + s3_w <= width - r && (!left_side || s3_x + s3_w < surfaces[1].start - r) {
+        let s3_w = width * rng.random_range(0.13..0.17);
+        let s3_x = width * rng.random_range(0.03..0.07);
+        if s3_x + s3_w < surfaces[1].start - r * 1.5 {
             surfaces.push(Surface::slab(s3_x, s3_x + s3_w, h3 - t, h3));
         }
     }
 
-    // Place entrance, waypoint, and exit flexibly across floor and steps.
-    let elevated_exit = rng.random_bool(0.55);
-    let elevated_entrance = rng.random_bool(0.35);
-    let (ent_surf, wp_surf, exit_surf) = if elevated_entrance {
-        (surfaces.len() - 1, 1, 0)
-    } else if elevated_exit {
-        (0, 1, 2)
+    // Place entrance on the left (floor or low left step), waypoint ahead on the
+    // right step (`surfaces[2]`), and exit back toward the left (step or floor).
+    let has_left_step = surfaces.len() > 3;
+    let ent_surf = if has_left_step && rng.random_bool(0.40) {
+        3
     } else {
-        (0, if rng.random_bool(0.5) { 2 } else { 1 }, 0)
+        0
     };
     let ent_x = if ent_surf == 0 {
-        width * rng.random_range(0.06..0.16)
+        width * rng.random_range(0.06..0.14)
     } else {
         pick_x(surfaces[ent_surf], width, r, rng)
     };
+
+    let wp_surf = 2;
     let wp_x = pick_x(surfaces[wp_surf], width, r, rng);
-    let exit_x = if exit_surf == 0 {
-        width * rng.random_range(0.82..0.93)
+
+    let (exit_surf, exit_x) = if has_left_step && ent_surf != 3 && rng.random_bool(0.30) {
+        (3, pick_x(surfaces[3], width, r, rng))
+    } else if rng.random_bool(0.55) {
+        (1, pick_x(surfaces[1], width, r, rng))
+    } else if ent_surf == 0 {
+        let lo = (ent_x + r * 7.5).min(width * 0.34);
+        let hi = (surfaces[2].start - r * 4.0).clamp(lo + r, width * 0.44);
+        (0, rng.random_range(lo..hi))
     } else {
-        pick_x(surfaces[exit_surf], width, r, rng)
+        (0, width * rng.random_range(0.08..0.28))
     };
 
     Candidate {
