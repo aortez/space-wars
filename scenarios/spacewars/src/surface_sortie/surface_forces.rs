@@ -169,11 +169,11 @@ impl SurfaceForces {
 
     /// Transfer actual contact history before sampling the newly external
     /// pilot. The same gap clock and distance limit still run on this tick.
-    pub(super) fn release_crew(&mut self, tank: TankId, pilot: &SurfacePilot) {
+    pub(super) fn release_crew(&mut self, tank: TankId, pilot: &SurfacePilot, sides: &[SideId]) {
         let entity = PhysicsId::new(tank.entity());
         self.ground.remove(&entity);
         if let Some(presence) = self.present.remove(&SurfaceForceId::Ground(entity))
-            && presence.allegiance == Allegiance::Player(pilot.owner)
+            && !presence.allegiance.opposes_in(pilot.owner, sides)
             && pilot.vitals.is_none_or(match_rules::PilotVitals::alive)
         {
             self.present
@@ -193,10 +193,20 @@ impl SurfaceForces {
             .collect()
     }
 
+    #[cfg(test)]
     pub(super) fn opposition(&self, planet: usize, player: PlayerId) -> SurfaceOpposition {
+        self.opposition_in(planet, player, &SideId::ALL)
+    }
+
+    pub(super) fn opposition_in(
+        &self,
+        planet: usize,
+        player: PlayerId,
+        sides: &[SideId],
+    ) -> SurfaceOpposition {
         let mut counts = SurfaceOpposition::default();
         for (&id, p) in &self.present {
-            if p.membership.planet != planet || !p.allegiance.opposes(player) {
+            if p.membership.planet != planet || !p.allegiance.opposes_in(player, sides) {
                 continue;
             }
             match id {
@@ -406,6 +416,13 @@ impl SurfaceSortieState {
             let Some(allegiance) = force.allegiance else {
                 continue;
             };
+            if let Allegiance::Player(owner) = allegiance
+                && self
+                    .world
+                    .side_eliminated(self.world.seat_side(owner.index()))
+            {
+                continue;
+            }
             let body = self
                 .world
                 .physics

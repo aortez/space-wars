@@ -34,9 +34,10 @@ impl Scoreboard {
             return false;
         }
         match result.outcome {
-            MatchOutcome::Winner(player) => {
+            MatchOutcome::Winner(player) if player.index() < self.wins.len() => {
                 self.wins[player.index()] = self.wins[player.index()].saturating_add(1);
             }
+            MatchOutcome::Winner(_) | MatchOutcome::SideWinner(_) => {}
             MatchOutcome::Draw => self.draws = self.draws.saturating_add(1),
         }
         self.rounds = self.rounds.saturating_add(1);

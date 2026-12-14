@@ -80,12 +80,20 @@ impl SurfaceSortieState {
                 continue;
             };
             let project = self.base_project(home).unwrap();
+            let operational_side = (project.phase == BasePhase::Operational)
+                .then(|| {
+                    project
+                        .owner
+                        .map(|owner| self.world.seat_side(owner.index()))
+                })
+                .flatten();
+            let sides = &self.world.sides;
             let p = &mut self.world.physics;
             let frame = p.bases.live.get_mut(&home).unwrap();
             let mut blocked = 0;
             for pilot in &self.pilots {
                 let Some(body) = pilot.body() else { continue };
-                if project.operational_for(pilot.owner)
+                if operational_side == Some(seat_side_in(sides, pilot.owner.index()))
                     && pilot.vitals.is_some_and(match_rules::PilotVitals::alive)
                 {
                     continue;
@@ -112,7 +120,8 @@ impl SurfaceSortieState {
         let active = self.match_outcome().is_none()
             && project.phase == BasePhase::Operational
             && vitals.alive();
-        let can_enter = active && pilot.on_foot() && project.operational_for(pilot.owner);
+        let can_enter =
+            active && pilot.on_foot() && self.base_operational_for(project, pilot.owner);
         let restored_health = pilot
             .care
             .last
@@ -120,7 +129,10 @@ impl SurfaceSortieState {
             .map_or(0., |(_, restored)| restored);
         let status = if !active {
             CareStatus::Inactive
-        } else if project.owner != Some(pilot.owner) {
+        } else if !project
+            .owner
+            .is_some_and(|owner| self.world.same_side(owner.index(), pilot.owner.index()))
+        {
             CareStatus::OwnerOnly
         } else if !pilot.on_foot() {
             CareStatus::Aboard

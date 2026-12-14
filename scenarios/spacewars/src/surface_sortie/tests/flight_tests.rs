@@ -236,7 +236,8 @@ fn wing_hold_cannot_rearm_a_transferred_pilot_or_a_replacement_pod() {
     assert!(s.pilots[0].controls_armed);
     let mut s = airborne();
     wing_tick(&mut s, true, SurfaceSortieAction::default());
-    s.world.ships[0].translate_life(-s.world.ships[0].life_max);
+    let max_life = s.world.ships[0].life_max;
+    s.world.ships[0].translate_life(-max_life);
     for _ in 0..30 {
         wing_tick(&mut s, true, SurfaceSortieAction::default());
     }

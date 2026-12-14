@@ -143,7 +143,8 @@ mod tests {
         state.enable_recovery();
         state.world.planets[0].owner_id = Some(0);
         state.set_rebuild_contact_frame(0, true);
-        state.world.ships[0].translate_life(-state.world.ships[0].life_max);
+        let max_life = state.world.ships[0].life_max;
+        state.world.ships[0].translate_life(-max_life);
         assert!(state.rebuild_footprint_diagnostics(0)["unavailable"].is_string());
         assert!(state.rebuild_round_foot_diagnostics(0)["unavailable"].is_string());
         for _ in 0..900 {

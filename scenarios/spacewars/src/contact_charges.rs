@@ -492,7 +492,7 @@ impl BaseCharge {
 struct Surfaces<'a> {
     transient: BTreeSet<u64>,
     bodies: Bodies<'a>,
-    ships: &'a [ShipState; 2],
+    ships: &'a [ShipState],
     sun: Option<SunState>,
     planets: &'a [PlanetState],
     /// The work consumed in this step, by the body's entity value.

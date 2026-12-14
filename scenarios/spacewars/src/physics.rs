@@ -17,11 +17,11 @@ use engine_rapier::{
 
 use super::{
     BODY_BOUNDS_RADIUS_SCALE, BodyId, CANNON_SHELL_RADIUS, DEFAULT_ELASTICITY, DebrisKind,
-    DebrisState, PLANET_ELASTICITY, POD_PIVOT, POD_TRIANGLES, PlanetState, PlayerId, RoverState,
-    SHELL_BODY, SHIP_BODY, SHIP_LASER, SHIP_LEFT_WING, SHIP_PIVOT, SHIP_RIGHT_WING, SHIP_THRUSTER,
-    SHIP_WING_MOUNT, SHIP_WING_PIVOT, SPACEPORT_PULL_SCALE, SPACEWARS_PLAYER_COUNT, ShipForm,
-    ShipState, SunState, planet_surface_velocity, rotate_points, spaceport_docking_anchor,
-    spaceport_local_points,
+    DebrisState, MAX_SPACEWARS_SEATS, PLANET_ELASTICITY, POD_PIVOT, POD_TRIANGLES, PlanetState,
+    PlayerId, RoverState, SHELL_BODY, SHIP_BODY, SHIP_LASER, SHIP_LEFT_WING, SHIP_PIVOT,
+    SHIP_RIGHT_WING, SHIP_THRUSTER, SHIP_WING_MOUNT, SHIP_WING_PIVOT, SPACEPORT_PULL_SCALE,
+    ShipForm, ShipState, SunState, planet_surface_velocity, rotate_points,
+    spaceport_docking_anchor, spaceport_local_points,
 };
 
 const WORLD_ENTITY_VALUE: u64 = 1;
@@ -72,6 +72,28 @@ const GROUP_SHIP_0: u32 = 1 << 0;
 const GROUP_SHIP_1: u32 = 1 << 1;
 const GROUP_POD_0: u32 = 1 << 2;
 const GROUP_POD_1: u32 = 1 << 3;
+const GROUP_SHIP_2: u32 = 1 << 21;
+const GROUP_SHIP_3: u32 = 1 << 22;
+const GROUP_POD_2: u32 = 1 << 23;
+const GROUP_POD_3: u32 = 1 << 24;
+
+const fn ship_group(owner_id: usize) -> u32 {
+    match owner_id {
+        0 => GROUP_SHIP_0,
+        1 => GROUP_SHIP_1,
+        2 => GROUP_SHIP_2,
+        _ => GROUP_SHIP_3,
+    }
+}
+
+const fn pod_group(owner_id: usize) -> u32 {
+    match owner_id {
+        0 => GROUP_POD_0,
+        1 => GROUP_POD_1,
+        2 => GROUP_POD_2,
+        _ => GROUP_POD_3,
+    }
+}
 const GROUP_DEBRIS: u32 = 1 << 4;
 const GROUP_BODY: u32 = 1 << 5;
 const GROUP_WORLD: u32 = 1 << 6;
@@ -106,7 +128,14 @@ pub(super) fn material_ground_groups() -> CollisionGroups {
 }
 // Surface actors exclude legacy circular planet colliders, but still hit the sun.
 const GROUP_SUN: u32 = 1 << 13;
-const GROUP_ALL_SHIPS: u32 = GROUP_SHIP_0 | GROUP_SHIP_1 | GROUP_POD_0 | GROUP_POD_1;
+const GROUP_ALL_SHIPS: u32 = GROUP_SHIP_0
+    | GROUP_SHIP_1
+    | GROUP_SHIP_2
+    | GROUP_SHIP_3
+    | GROUP_POD_0
+    | GROUP_POD_1
+    | GROUP_POD_2
+    | GROUP_POD_3;
 // GROUP_BODY also includes dynamic terrain fragments. Celestial and boundary
 // filters must accept that group as well as ordinary ships, debris, and rovers.
 const GROUP_ALL_SOLIDS: u32 = GROUP_ALL_SHIPS
@@ -332,8 +361,8 @@ pub(super) struct SpacewarsPhysics {
     pub(super) material_queries_dirty: bool,
     disabled_spaceports: BTreeSet<usize>,
     sun_radius: Option<u32>,
-    ship_keys: [Option<ShipColliderKey>; 2],
-    docked_planets: [Option<usize>; 2],
+    ship_keys: [Option<ShipColliderKey>; MAX_SPACEWARS_SEATS],
+    docked_planets: [Option<usize>; MAX_SPACEWARS_SEATS],
     // Opt-in physical landing assembly; ordinary Spacewars retains its berths.
     surface_ships: Option<Vec<usize>>,
     surface_recovery: bool,
@@ -354,18 +383,18 @@ pub(super) struct SpacewarsPhysics {
 pub(super) struct PhysicsReconcileInput<'a> {
     pub tick: u64,
     pub dt_seconds: f32,
-    pub ships: &'a mut [ShipState; 2],
+    pub ships: &'a mut [ShipState],
     pub debris: &'a mut [DebrisState],
     pub sun: Option<SunState>,
     pub planets: &'a [PlanetState],
     pub rovers: &'a [RoverState],
-    pub docked_planets: &'a [Option<usize>; 2],
+    pub docked_planets: &'a [Option<usize>],
 }
 
 impl SpacewarsPhysics {
     pub fn new(
         universe_radius: f32,
-        ships: &[ShipState; 2],
+        ships: &[ShipState],
         sun: Option<SunState>,
         planets: &[PlanetState],
     ) -> Self {
@@ -377,7 +406,7 @@ impl SpacewarsPhysics {
     /// that charges price.
     pub(super) fn with_capture(
         universe_radius: f32,
-        ships: &[ShipState; 2],
+        ships: &[ShipState],
         sun: Option<SunState>,
         planets: &[PlanetState],
         capture: CaptureConfig,
@@ -421,8 +450,8 @@ impl SpacewarsPhysics {
             material_queries_dirty: false,
             disabled_spaceports: BTreeSet::new(),
             sun_radius: None,
-            ship_keys: [None, None],
-            docked_planets: [None, None],
+            ship_keys: [None; MAX_SPACEWARS_SEATS],
+            docked_planets: [None; MAX_SPACEWARS_SEATS],
             surface_ships: None,
             surface_recovery: false,
             tick: 0,
@@ -615,7 +644,7 @@ impl SpacewarsPhysics {
             let sensor_docked_planet = if departure_control {
                 None
             } else {
-                docked_planets[index]
+                docked_planets.get(index).copied().flatten()
             };
             // Keep an actively held ship in its stable docked representation
             // across transient sensor gaps. A new intersection can always
@@ -1113,7 +1142,7 @@ impl SpacewarsPhysics {
                 primary_body(PhysicsId::new(*id)),
             );
         }
-        for player in 0..SPACEWARS_PLAYER_COUNT {
+        for player in 0..MAX_SPACEWARS_SEATS {
             capture(
                 MechanicalEntity::Spaceling(player),
                 primary_body(super::surface_sortie::pilot_physics_id(
@@ -1140,7 +1169,7 @@ impl SpacewarsPhysics {
     /// and while the world holds no such body.
     pub(super) fn carried_motion(&self, entity: MechanicalEntity) -> Option<(Vec2, Vec2)> {
         let body = match entity {
-            MechanicalEntity::Ship(index) if index < SPACEWARS_PLAYER_COUNT => {
+            MechanicalEntity::Ship(index) if index < MAX_SPACEWARS_SEATS => {
                 primary_body(ship_entity(index))
             }
             MechanicalEntity::Spaceling(index) => primary_body(
@@ -1279,7 +1308,7 @@ impl SpacewarsPhysics {
             .expect("same-build Spacewars physics snapshot")
     }
 
-    pub fn synchronize_motion(&self, ships: &mut [ShipState; 2], debris: &mut [DebrisState]) {
+    pub fn synchronize_motion(&self, ships: &mut [ShipState], debris: &mut [DebrisState]) {
         for (index, ship) in ships.iter_mut().enumerate() {
             let Some(motion) = self.world.motion(primary_body(ship_entity(index))) else {
                 continue;
@@ -1942,10 +1971,8 @@ fn transport_rover_with_planet(
 
 fn ship_collision_groups(ship: &ShipState, docked: bool) -> CollisionGroups {
     let membership = match ship.form {
-        ShipForm::Ship if ship.owner_id == 0 => GROUP_SHIP_0,
-        ShipForm::Ship => GROUP_SHIP_1,
-        ShipForm::EscapePod if ship.owner_id == 0 => GROUP_POD_0,
-        ShipForm::EscapePod => GROUP_POD_1,
+        ShipForm::Ship => ship_group(ship.owner_id),
+        ShipForm::EscapePod => pod_group(ship.owner_id),
     };
     let mut filter = GROUP_WORLD
         | GROUP_DEBRIS
@@ -1964,8 +1991,9 @@ fn debris_collision_groups(owner_id: Option<usize>, armed: bool) -> CollisionGro
         GROUP_ALL_SOLIDS
     } else {
         let ships = match owner_id {
-            Some(0) => GROUP_SHIP_1 | GROUP_POD_1,
-            Some(1) => GROUP_SHIP_0 | GROUP_POD_0,
+            Some(owner) if owner < MAX_SPACEWARS_SEATS => {
+                GROUP_ALL_SHIPS & !(ship_group(owner) | pod_group(owner))
+            }
             _ => 0,
         };
         GROUP_BODY | GROUP_WORLD | GROUP_DEBRIS | ships
@@ -2258,7 +2286,7 @@ pub(super) fn planet_index(entity: PhysicsId) -> Option<usize> {
 
 fn ship_index(entity: PhysicsId) -> Option<usize> {
     let value = entity.value();
-    (SHIP_ENTITY_BASE..SHIP_ENTITY_BASE + 2)
+    (SHIP_ENTITY_BASE..SHIP_ENTITY_BASE + MAX_SPACEWARS_SEATS as u64)
         .contains(&value)
         .then(|| (value - SHIP_ENTITY_BASE) as usize)
 }
@@ -2277,10 +2305,13 @@ pub(super) fn classify_entity(entity: PhysicsId) -> Option<MechanicalEntity> {
         value if (PLANET_ENTITY_BASE..SHIP_ENTITY_BASE).contains(&value) => Some(
             MechanicalEntity::Body(BodyId::Planet((value - PLANET_ENTITY_BASE) as usize)),
         ),
-        value if (SHIP_ENTITY_BASE..SHIP_ENTITY_BASE + 2).contains(&value) => {
+        value
+            if (SHIP_ENTITY_BASE..SHIP_ENTITY_BASE + MAX_SPACEWARS_SEATS as u64)
+                .contains(&value) =>
+        {
             Some(MechanicalEntity::Ship((value - SHIP_ENTITY_BASE) as usize))
         }
-        value if (40_000..40_000 + SPACEWARS_PLAYER_COUNT as u64).contains(&value) => {
+        value if (40_000..40_000 + MAX_SPACEWARS_SEATS as u64).contains(&value) => {
             Some(MechanicalEntity::Spaceling((value - 40_000) as usize))
         }
         value if (ROVER_ENTITY_BASE..DEBRIS_ENTITY_BASE).contains(&value) => {

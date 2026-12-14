@@ -89,11 +89,110 @@ impl PilotVitals {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchRoster {
+    pub sides: Vec<SideId>,
+}
+
+impl MatchRoster {
+    pub fn one_vs_one() -> Self {
+        Self {
+            sides: vec![SideId::SIDE_1, SideId::SIDE_2],
+        }
+    }
+
+    pub fn two_vs_two() -> Self {
+        Self {
+            sides: vec![
+                SideId::SIDE_1,
+                SideId::SIDE_1,
+                SideId::SIDE_2,
+                SideId::SIDE_2,
+            ],
+        }
+    }
+
+    pub fn free_for_all(seats: usize) -> Self {
+        assert!(
+            (2..=MAX_SPACEWARS_SEATS).contains(&seats),
+            "match roster seats must be in 2..={MAX_SPACEWARS_SEATS}"
+        );
+        Self {
+            sides: SideId::ALL[..seats].to_vec(),
+        }
+    }
+
+    pub fn teams(sides: &[SideId]) -> Self {
+        assert!(
+            (2..=MAX_SPACEWARS_SEATS).contains(&sides.len()),
+            "match roster seats must be in 2..={MAX_SPACEWARS_SEATS}"
+        );
+        let distinct: BTreeSet<SideId> = sides.iter().copied().collect();
+        assert!(
+            distinct.len() >= 2,
+            "match roster must include at least two distinct sides"
+        );
+        Self {
+            sides: sides.to_vec(),
+        }
+    }
+
+    pub fn seat_count(&self) -> usize {
+        self.sides.len()
+    }
+
+    pub fn distinct_sides(&self) -> Vec<SideId> {
+        let unique: BTreeSet<SideId> = self.sides.iter().copied().collect();
+        unique.into_iter().collect()
+    }
+
+    pub fn is_standard_two_seat(&self) -> bool {
+        self.sides == [SideId::SIDE_1, SideId::SIDE_2]
+    }
+}
+
+/// Default round clock length by seat count. Two-seat matches keep ten minutes;
+/// larger matches use a shorter clock so eliminated pilots sit out less.
+pub const fn default_match_time_limit(seats: usize) -> Duration {
+    match seats {
+        0..=2 => Duration::from_secs(600),
+        3 => Duration::from_secs(360),
+        _ => Duration::from_secs(300),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchOutcome {
     Winner(PlayerId),
+    SideWinner(SideId),
     Draw,
+}
+
+impl MatchOutcome {
+    pub fn winning_side(self, sides: &[SideId]) -> Option<SideId> {
+        match self {
+            Self::Winner(player) => Some(seat_side_in(sides, player.index())),
+            Self::SideWinner(side) => Some(side),
+            Self::Draw => None,
+        }
+    }
+
+    pub fn includes_seat(self, seat: usize, sides: &[SideId]) -> bool {
+        self.winning_side(sides)
+            .is_some_and(|side| side == seat_side_in(sides, seat))
+    }
+}
+
+fn outcome_for_side(side: SideId, sides: &[SideId]) -> MatchOutcome {
+    let mut members = sides
+        .iter()
+        .enumerate()
+        .filter_map(|(seat, &seat_side)| (seat_side == side).then_some(seat));
+    match (members.next(), members.next()) {
+        (Some(seat), None) => MatchOutcome::Winner(PlayerId::from_index(seat).unwrap()),
+        _ => MatchOutcome::SideWinner(side),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -113,16 +212,37 @@ pub(super) struct MatchRound {
     finished_tick: Option<u64>,
 }
 
-impl Default for MatchRound {
-    fn default() -> Self {
+impl MatchRound {
+    fn for_seats(seats: usize) -> Self {
         Self {
-            time_limit: Some(Duration::from_secs(600)),
+            time_limit: Some(default_match_time_limit(seats)),
             elapsed: Duration::ZERO,
             reason: None,
             outcome: None,
             finished_tick: None,
         }
     }
+}
+
+impl Default for MatchRound {
+    fn default() -> Self {
+        Self::for_seats(SPACEWARS_PLAYER_COUNT)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SideStanding {
+    pub side: SideId,
+    pub owned_planets: usize,
+    pub alive_pilots: usize,
+    pub total_pilots: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MatchRosterObservation {
+    pub seat_sides: Vec<SideId>,
+    pub seat_planets: Vec<usize>,
+    pub sides: Vec<SideStanding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -136,6 +256,44 @@ pub struct MatchObservation {
     pub pilots: Vec<PilotVitals>,
     pub outcome: Option<MatchOutcome>,
     pub finished_tick: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roster: Option<MatchRosterObservation>,
+}
+
+impl MatchObservation {
+    pub fn seat_count(&self) -> usize {
+        self.pilots.len()
+    }
+
+    pub fn seat_side(&self, seat: usize) -> SideId {
+        if let Some(roster) = &self.roster {
+            seat_side_in(&roster.seat_sides, seat)
+        } else {
+            SideId::from_index(seat).unwrap_or(SideId::SIDE_1)
+        }
+    }
+
+    pub fn seat_owned_planets(&self, seat: usize) -> usize {
+        if let Some(roster) = &self.roster {
+            roster.seat_planets.get(seat).copied().unwrap_or(0)
+        } else {
+            self.owned_planets.get(seat).copied().unwrap_or(0)
+        }
+    }
+
+    pub fn side_standings(&self) -> Vec<SideStanding> {
+        if let Some(roster) = &self.roster {
+            return roster.sides.clone();
+        }
+        (0..self.pilots.len())
+            .map(|seat| SideStanding {
+                side: SideId::from_index(seat).unwrap_or(SideId::SIDE_1),
+                owned_planets: self.owned_planets.get(seat).copied().unwrap_or(0),
+                alive_pilots: usize::from(self.pilots[seat].alive()),
+                total_pilots: 1,
+            })
+            .collect()
+    }
 }
 
 impl SurfaceSortieScenario {
@@ -163,6 +321,40 @@ impl SurfaceSortieScenario {
         ))
     }
 
+    /// A match configured for two to four seats and any valid side table.
+    /// Two-seat standard rosters use the 3-planet arena; three- and four-seat
+    /// matches use the 5-planet arena and a shorter round clock.
+    pub fn init_material_match_roster(seed: u64, roster: MatchRoster) -> SurfaceSortieState {
+        let layout = if roster.seat_count() <= 2 {
+            mission::ArenaLayout::STANDARD
+        } else {
+            mission::ArenaLayout::FOUR_SEAT
+        };
+        Self::init_material_match_roster_layout(seed, layout, roster)
+    }
+
+    /// A multi-seat match on an explicit layout with the normal outpost rules.
+    pub fn init_material_match_roster_layout(
+        seed: u64,
+        layout: mission::ArenaLayout,
+        roster: MatchRoster,
+    ) -> SurfaceSortieState {
+        Self::with_outposts(Self::init_material_match_roster_without_garrison(
+            seed, layout, roster,
+        ))
+    }
+
+    /// A multi-seat match on an explicit layout without garrison/base rules.
+    pub fn init_material_match_roster_without_garrison(
+        seed: u64,
+        layout: mission::ArenaLayout,
+        roster: MatchRoster,
+    ) -> SurfaceSortieState {
+        let mut state = Self::init_material_arena_roster(seed, layout, roster);
+        state.enable_match_rules();
+        state
+    }
+
     fn with_outposts(mut state: SurfaceSortieState) -> SurfaceSortieState {
         state.enable_garrisons();
         state.enable_base_construction(BASE_BUILD_TIME);
@@ -187,11 +379,18 @@ impl SurfaceSortieState {
     /// retain their survival rules unless their caller explicitly opts in.
     pub fn enable_match_rules(&mut self) {
         assert_eq!(self.world.tick, 0, "select round rules before stepping");
-        assert_eq!(self.player_count(), SPACEWARS_PLAYER_COUNT);
+        assert!((2..=MAX_SPACEWARS_SEATS).contains(&self.player_count()));
+        let distinct_sides: BTreeSet<SideId> = (0..self.player_count())
+            .map(|seat| self.world.seat_side(seat))
+            .collect();
+        assert!(
+            distinct_sides.len() >= 2,
+            "match rules require at least two distinct sides"
+        );
         assert!(self.combat_enabled());
         assert!(self.pilots.iter().all(|p| p.recovery.is_some()));
         if self.round.is_none() {
-            self.round = Some(MatchRound::default());
+            self.round = Some(MatchRound::for_seats(self.player_count()));
             for pilot in &mut self.pilots {
                 pilot.vitals = Some(PilotVitals::default());
             }
@@ -225,9 +424,17 @@ impl SurfaceSortieState {
                 "Player {} wins / time limit / more planets owned",
                 owner.index() + 1
             ),
+            (MatchOutcome::SideWinner(side), MatchEndReason::PilotDeath) => {
+                format!("Side {} wins / opposing side lost", side.number())
+            }
+            (MatchOutcome::SideWinner(side), MatchEndReason::TimeLimit) => format!(
+                "Side {} wins / time limit / more planets owned",
+                side.number()
+            ),
             (MatchOutcome::Draw, MatchEndReason::TimeLimit) => {
                 "Draw / time limit / equal planets".into()
             }
+            _ if self.player_count() > 2 => "Draw / all pilots lost".into(),
             _ => "Draw / both pilots lost".into(),
         })
     }
@@ -243,6 +450,18 @@ impl SurfaceSortieState {
         })
     }
 
+    fn seat_owned_planet_counts(&self) -> Vec<usize> {
+        (0..self.player_count())
+            .map(|seat| {
+                self.world
+                    .planets
+                    .iter()
+                    .filter(|planet| planet.owner_id == Some(seat))
+                    .count()
+            })
+            .collect()
+    }
+
     fn owned_planet_counts(&self) -> [usize; 2] {
         std::array::from_fn(|seat| {
             self.world
@@ -253,12 +472,47 @@ impl SurfaceSortieState {
         })
     }
 
+    fn is_standard_two_seat_roster(&self) -> bool {
+        self.player_count() == 2
+            && self.world.seat_side(0) == SideId::SIDE_1
+            && self.world.seat_side(1) == SideId::SIDE_2
+    }
+
+    fn side_standings(&self, seat_planets: &[usize]) -> Vec<SideStanding> {
+        let mut by_side: BTreeMap<SideId, SideStanding> = BTreeMap::new();
+        for (seat, pilot) in self.pilots.iter().enumerate() {
+            let side = self.world.seat_side(seat);
+            let entry = by_side.entry(side).or_insert(SideStanding {
+                side,
+                owned_planets: 0,
+                alive_pilots: 0,
+                total_pilots: 0,
+            });
+            entry.owned_planets += seat_planets.get(seat).copied().unwrap_or(0);
+            entry.alive_pilots += usize::from(pilot.vitals.is_none_or(PilotVitals::alive));
+            entry.total_pilots += 1;
+        }
+        by_side.into_values().collect()
+    }
+
     pub fn match_outcome(&self) -> Option<MatchOutcome> {
         self.round.as_ref().and_then(|round| round.outcome)
     }
 
     pub fn match_observation(&self) -> Option<MatchObservation> {
         let round = self.round.as_ref()?;
+        let roster = (!self.is_standard_two_seat_roster()).then(|| {
+            let seat_planets = self.seat_owned_planet_counts();
+            let seat_sides = (0..self.player_count())
+                .map(|seat| self.world.seat_side(seat))
+                .collect();
+            let sides = self.side_standings(&seat_planets);
+            MatchRosterObservation {
+                seat_sides,
+                seat_planets,
+                sides,
+            }
+        });
         Some(MatchObservation {
             version: 2,
             time_limit_seconds: round.time_limit.map(|limit| limit.as_secs_f64()),
@@ -275,11 +529,29 @@ impl SurfaceSortieState {
                 .collect(),
             outcome: round.outcome,
             finished_tick: round.finished_tick,
+            roster,
         })
     }
 
     pub(super) fn mission_match_context(&self) -> Option<mission::MissionMatchContext> {
         let round = self.round.as_ref()?;
+        let seats = (!self.is_standard_two_seat_roster()).then(|| {
+            let seat_planets = self.seat_owned_planet_counts();
+            self.pilots
+                .iter()
+                .enumerate()
+                .map(|(seat, pilot)| {
+                    let vitals = pilot.vitals.unwrap();
+                    mission::SeatMatchContext {
+                        owner: pilot.owner,
+                        side: self.world.seat_side(seat),
+                        owned_planets: seat_planets[seat],
+                        alive: vitals.alive(),
+                        health: vitals.health,
+                    }
+                })
+                .collect()
+        });
         Some(mission::MissionMatchContext {
             remaining_seconds: round
                 .time_limit
@@ -288,48 +560,94 @@ impl SurfaceSortieState {
             pilots_alive: std::array::from_fn(|i| self.pilots[i].vitals.unwrap().alive()),
             pilot_health: std::array::from_fn(|i| self.pilots[i].vitals.unwrap().health),
             finished: round.outcome.is_some(),
+            seats,
         })
     }
 
-    /// Evaluate both pilots only after all damage in the shared physics step.
+    /// Evaluate all pilots only after all damage in the shared physics step.
     pub(super) fn finish_round(&mut self, evaluate_timeout: bool) -> bool {
-        let owned = self.owned_planet_counts();
-        let Some(round) = &mut self.round else {
+        if self.round.is_none() {
             return false;
-        };
-        let alive: Vec<_> = self
-            .pilots
+        }
+        let seat_planets = self.seat_owned_planet_counts();
+        let standings = self.side_standings(&seat_planets);
+        let living_sides: Vec<SideStanding> = standings
             .iter()
-            .filter(|p| p.vitals.unwrap().alive())
+            .copied()
+            .filter(|side| side.alive_pilots > 0)
             .collect();
-        let result = match alive.as_slice() {
-            [] => Some((MatchOutcome::Draw, MatchEndReason::SimultaneousDeaths)),
-            [pilot] => Some((
-                MatchOutcome::Winner(pilot.owner),
-                MatchEndReason::PilotDeath,
-            )),
-            _ if evaluate_timeout
-                && round.time_limit.is_some_and(|limit| round.elapsed >= limit) =>
-            {
-                let outcome = match owned[0].cmp(&owned[1]) {
-                    std::cmp::Ordering::Greater => MatchOutcome::Winner(PlayerId::PLAYER_1),
-                    std::cmp::Ordering::Less => MatchOutcome::Winner(PlayerId::PLAYER_2),
-                    std::cmp::Ordering::Equal => MatchOutcome::Draw,
-                };
-                Some((outcome, MatchEndReason::TimeLimit))
+        let sides_table = self.world.sides.clone();
+        let result = {
+            let round = self.round.as_ref().unwrap();
+            match living_sides.as_slice() {
+                [] => Some((MatchOutcome::Draw, MatchEndReason::SimultaneousDeaths)),
+                [only] => Some((
+                    outcome_for_side(only.side, &sides_table),
+                    MatchEndReason::PilotDeath,
+                )),
+                _ if evaluate_timeout
+                    && round.time_limit.is_some_and(|limit| round.elapsed >= limit) =>
+                {
+                    let best_planets = living_sides
+                        .iter()
+                        .map(|side| side.owned_planets)
+                        .max()
+                        .unwrap_or(0);
+                    let leaders: Vec<SideId> = living_sides
+                        .iter()
+                        .filter(|side| side.owned_planets == best_planets)
+                        .map(|side| side.side)
+                        .collect();
+                    let outcome = match leaders.as_slice() {
+                        [winner] => outcome_for_side(*winner, &sides_table),
+                        _ => MatchOutcome::Draw,
+                    };
+                    Some((outcome, MatchEndReason::TimeLimit))
+                }
+                _ => None,
             }
-            _ => None,
         };
         if let Some((outcome, reason)) = result {
+            let round = self.round.as_mut().unwrap();
             round.outcome = Some(outcome);
             round.reason = Some(reason);
         }
-        if round.outcome.is_none() {
+        let outcome = self.round.as_ref().unwrap().outcome;
+        if outcome.is_none() {
+            // Mark newly eliminated pilots immediately so they sit out while
+            // the remaining sides continue the round.
+            for pilot in &mut self.pilots {
+                if !pilot.vitals.unwrap().alive() {
+                    let seat = pilot.owner.index();
+                    self.world.players[seat].eliminated = true;
+                    pilot.controls_armed = false;
+                    pilot.control = SpacelingControl::default();
+                    let ship = &mut self.world.ships[pilot.vehicle.0];
+                    ship.set_thrust(0.0);
+                    ship.set_turn(0.0);
+                    ship.set_brake(0.0);
+                    ship.set_laser(false);
+                    ship.set_cannon(false);
+                    ship.laser_beam = None;
+                }
+            }
             return false;
         }
-        round.finished_tick = Some(self.world.tick);
-        self.world.winner = match round.outcome {
+        self.round.as_mut().unwrap().finished_tick = Some(self.world.tick);
+        self.world.winner = match outcome {
             Some(MatchOutcome::Winner(owner)) => Some(owner.index()),
+            Some(MatchOutcome::SideWinner(side)) => self
+                .pilots
+                .iter()
+                .find(|p| {
+                    p.vitals.unwrap().alive() && self.world.seat_side(p.owner.index()) == side
+                })
+                .or_else(|| {
+                    self.pilots
+                        .iter()
+                        .find(|p| self.world.seat_side(p.owner.index()) == side)
+                })
+                .map(|p| p.owner.index()),
             _ => None,
         };
         for pilot in &mut self.pilots {

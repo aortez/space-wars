@@ -332,7 +332,7 @@ fn generated_two_player_sessions_replay_and_inactive_or_invalid_seats_are_ignore
     );
     assert_eq!(solo.world.ships[0].thrust, 0.0);
     assert_eq!(solo.player_count(), 1);
-    for player in [2, 255] {
+    for player in [MAX_SPACEWARS_SEATS as u8, 255] {
         let payload = vec![0, 0, 0, 0, 1, 0, 0, player];
         assert!(SurfaceSortieAction::decode(&Action::scenario(CONTROL_V2, payload)).is_none());
     }

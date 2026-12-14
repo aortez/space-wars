@@ -109,7 +109,7 @@ impl SurfaceDamageObservation {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct SurfaceDamageState {
-    pub(super) held: [bool; SPACEWARS_PLAYER_COUNT],
+    pub(super) held: [bool; MAX_SPACEWARS_SEATS],
 }
 
 /// Read-only motion for impact replays. Velocity is at the centre of mass,
@@ -203,7 +203,7 @@ impl SurfaceSortieState {
         let velocity = m.linear_velocity + direction * speed;
         let mut debris = if hazard == RecoveryHazard::Missile {
             let mut shell = DebrisState::new_shell(
-                (player + 1) % SPACEWARS_PLAYER_COUNT,
+                (player + 1) % self.player_count().max(SPACEWARS_PLAYER_COUNT),
                 self.world.tick,
                 position,
                 velocity,
@@ -369,7 +369,7 @@ impl SurfaceSortieState {
             self.pilots[seat].damage.last_strike_tick = Some(self.world.tick);
         }
     }
-    pub(super) fn damage_sample(&self) -> [(f32, f32, u64); SPACEWARS_PLAYER_COUNT] {
+    pub(super) fn damage_sample(&self) -> [(f32, f32, u64); MAX_SPACEWARS_SEATS] {
         std::array::from_fn(|seat| {
             self.pilots.get(seat).map_or((0.0, 1.0, 0), |p| {
                 if let Some(tank) = p.tank() {
@@ -395,10 +395,7 @@ impl SurfaceSortieState {
             })
         })
     }
-    pub(super) fn record_surface_damage(
-        &mut self,
-        before: [(f32, f32, u64); SPACEWARS_PLAYER_COUNT],
-    ) {
+    pub(super) fn record_surface_damage(&mut self, before: [(f32, f32, u64); MAX_SPACEWARS_SEATS]) {
         for (seat, (life, max_life, losses)) in
             before.into_iter().enumerate().take(self.player_count())
         {

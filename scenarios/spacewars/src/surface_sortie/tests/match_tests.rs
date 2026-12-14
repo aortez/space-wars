@@ -3,6 +3,7 @@ use match_rules::{MatchOutcome, PILOT_HEALTH, POD_HULL_HEALTH, PilotDamageCause}
 
 mod contact_charges;
 mod durability;
+mod four_seats;
 mod garrison;
 mod garrison_match;
 mod material_lasers;
@@ -168,7 +169,8 @@ fn health_persists_through_physical_exit_boarding_and_empty_ship_loss() {
     assert_eq!(vitals(&state, 0).health, 73.0);
     idle(&mut state, 2);
     disembark(&mut state);
-    state.world.ships[0].translate_life(-state.world.ships[0].life_max);
+    let max_life = state.world.ships[0].life_max;
+    state.world.ships[0].translate_life(-max_life);
     idle(&mut state, 2);
     assert_eq!(state.location(0), PilotLocation::OnFoot);
     assert!(state.world.ships[0].dead);
@@ -213,7 +215,8 @@ fn resting_walking_jumping_and_rebuilding_do_not_reset_or_drain_pilot_health() {
         },
     );
     idle(&mut state, 180);
-    state.world.ships[0].translate_life(-state.world.ships[0].life_max);
+    let max_life = state.world.ships[0].life_max;
+    state.world.ships[0].translate_life(-max_life);
     for _ in 0..1200 {
         idle(&mut state, 1);
         if state.observation(0).recovery.unwrap().rebuilds > 0 {
@@ -243,7 +246,8 @@ fn ship_recovery_keeps_its_clock_and_clearance_checks_beside_a_scaffold() {
             disembark(&mut state);
             idle(&mut state, 300);
             let scaffold = state.base_project(0);
-            state.world.ships[0].translate_life(-state.world.ships[0].life_max);
+            let max_life = state.world.ships[0].life_max;
+            state.world.ships[0].translate_life(-max_life);
             // The first step starts recovery. Check the last step before
             // eight seconds, then the first actual placement attempt.
             idle(&mut state, 480);

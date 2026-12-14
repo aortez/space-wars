@@ -485,7 +485,8 @@ mod tests {
         for _ in 0..240 {
             SurfaceSortieScenario::step(&mut state, &[], dt);
         }
-        state.world.ships[0].translate_life(-state.world.ships[0].life_max);
+        let max_life = state.world.ships[0].life_max;
+        state.world.ships[0].translate_life(-max_life);
         SurfaceSortieScenario::step(&mut state, &[], dt);
         let mut ground_ticks = Vec::new();
         let mut rebuild_ticks = Vec::new();

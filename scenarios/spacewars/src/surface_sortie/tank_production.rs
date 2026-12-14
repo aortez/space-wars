@@ -260,10 +260,12 @@ impl SurfaceSortieState {
             .owner
             .filter(|&p| project.operational_for(p))
             .ok_or(TankWait::Base)?;
-        if self
-            .base_service(project, owner.index())
-            .is_some_and(|s| matches!(s.status, CareStatus::Healing | CareStatus::WaitingForEnergy))
-        {
+        if (0..self.player_count()).any(|seat| {
+            self.world.same_side(seat, owner.index())
+                && self.base_service(project, seat).is_some_and(|s| {
+                    matches!(s.status, CareStatus::Healing | CareStatus::WaitingForEnergy)
+                })
+        }) {
             return Err(TankWait::Healing);
         }
 

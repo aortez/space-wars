@@ -100,7 +100,8 @@ fn empty_pod_can_be_destroyed_without_duplicating_or_protecting_external_pilot()
 fn physical_pod_exit_and_boarding_preserve_both_health_pools_and_protection_expiry() {
     let mut state = round();
     idle(&mut state, 180);
-    state.world.ships[0].translate_life(-state.world.ships[0].life_max);
+    let max_life = state.world.ships[0].life_max;
+    state.world.ships[0].translate_life(-max_life);
     idle(&mut state, 300);
     assert_eq!(state.world.ships[0].form, ShipForm::EscapePod);
     assert!(state.vehicle_settled(0), "{:?}", state.observation(0));

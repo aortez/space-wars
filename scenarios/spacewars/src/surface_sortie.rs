@@ -47,6 +47,10 @@ pub mod landing_gear;
 pub mod landing_objective;
 pub mod live_planning;
 pub mod match_rules;
+pub use match_rules::{
+    MatchEndReason, MatchObservation, MatchOutcome, MatchRoster, MatchRosterObservation,
+    SideStanding, default_match_time_limit,
+};
 mod material;
 pub mod mission;
 mod motion;
@@ -1048,19 +1052,32 @@ impl Scenario for SurfaceSortieScenario {
             }
         }
         // Bounded seat-local samples; no per-tick actor collection allocation.
-        let samples: [_; SPACEWARS_PLAYER_COUNT] = std::array::from_fn(|player| {
+        let samples: [_; MAX_SPACEWARS_SEATS] = std::array::from_fn(|player| {
             (player < state.player_count()).then(|| motion::StepSample::read(state, player))
         });
-        let mut tank_inputs = [None; SPACEWARS_PLAYER_COUNT];
+        let mut tank_inputs = [None; MAX_SPACEWARS_SEATS];
         for (owner, input) in actions.iter().filter_map(SurfaceTankAction::decode) {
             tank_inputs[owner.index()] = Some(input);
         }
-        let mut effective_inputs = [SurfaceSortieAction::default(); SPACEWARS_PLAYER_COUNT];
+        let mut effective_inputs = [SurfaceSortieAction::default(); MAX_SPACEWARS_SEATS];
         for (player, effective) in effective_inputs
             .iter_mut()
             .enumerate()
             .take(state.player_count())
         {
+            if state.pilots[player].vitals.is_some_and(|v| !v.alive()) {
+                let pilot = &mut state.pilots[player];
+                pilot.controls_armed = false;
+                pilot.control = SpacelingControl::default();
+                let ship = &mut state.world.ships[pilot.vehicle.0];
+                ship.set_thrust(0.0);
+                ship.set_turn(0.0);
+                ship.set_brake(0.0);
+                ship.set_laser(false);
+                ship.set_cannon(false);
+                ship.laser_beam = None;
+                continue;
+            }
             let input = state.pilots[player].input;
             let tank_input = tank_inputs[player];
             state.pilots[player].update_tank_input_source(tank_input);
@@ -1221,6 +1238,20 @@ impl Scenario for SurfaceSortieScenario {
 
     fn tick_model() -> TickModel {
         TickModel::FixedTimestep { hz: 60 }
+    }
+}
+
+impl SurfaceSortieState {
+    pub fn sides(&self) -> &[SideId] {
+        &self.world.sides
+    }
+
+    pub fn seat_side(&self, seat: usize) -> SideId {
+        self.world.seat_side(seat)
+    }
+
+    pub fn same_side(&self, a: usize, b: usize) -> bool {
+        self.world.same_side(a, b)
     }
 }
 

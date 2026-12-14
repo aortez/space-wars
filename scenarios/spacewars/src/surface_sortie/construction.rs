@@ -167,6 +167,13 @@ impl SurfaceSortieState {
             .debit(resource, requested)
     }
 
+    pub(super) fn base_operational_for(&self, project: BaseProject, player: PlayerId) -> bool {
+        project.phase == BasePhase::Operational
+            && project
+                .owner
+                .is_some_and(|owner| self.world.same_side(owner.index(), player.index()))
+    }
+
     pub(super) fn operational_ledger(
         &mut self,
         id: BaseId,
@@ -182,7 +189,8 @@ impl SurfaceSortieState {
             .live
             .iter()
             .find(|(_, b)| b.id == id)?;
-        if !self.base_project(home)?.operational_for(owner) {
+        let project = self.base_project(home)?;
+        if !self.base_operational_for(project, owner) {
             return None;
         }
         Some(&mut self.world.physics.bases.live.get_mut(&home)?.stores)
