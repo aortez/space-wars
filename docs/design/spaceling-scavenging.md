@@ -147,6 +147,68 @@ or trap the builder. Judge each event by what reaches the spaceling and
 whether it still has a way out. Before adding more building actions,
 look for a case where shelter actually changes the outcome.
 
+## Can the pilot move it?
+
+A peak force reading can mean the hand just took up the weight of a
+movable branch. To judge a pull, the [shared hand](../../crates/engine-rapier/src/spaceling/grip/pull.rs)
+tracks the load's center of mass along the requested walk direction in the
+frame of the pilot's support. A planet can spin under the camera all day
+without earning any progress.
+
+| Reading | What the pilot knows |
+| --- | --- |
+| Holding | The hand is closed and the pilot is at rest or has stopped walking. |
+| Pulling | The pilot has started walking and is still measuring travel. |
+| Load moving | The piece has advanced about one suit width (30 cm), less at a gentle walk. |
+| Load stalled | The pilot has footing but the piece is making too little headway. |
+| Find footing | The pilot has lost support long enough to interrupt the measurement. |
+
+A pull that covers less than half the target distance in half a second
+stalls. A pull between half and full distance gets up to a second to
+reach the target.
+The hand keeps measuring after either result. Stopping, changing direction
+or stepping onto another body starts a fresh measurement. If the hand
+opens involuntarily, it reports a slip, knockdown or missing object for
+one simulated second. None of these readings tells the pilot that a job
+is finished. Check the entrance, the roof or the route again.
+
+In Spacewars, `SurfaceSortieObservation` and `PilotObservationV1` expose
+the same optional `hand` reading. A reachable object has an ID and a
+visible contact point. A hold also reports the side of the suit, force
+in kN and recent motion. A missed press never catches a later arrival.
+A loose cell can settle into the planet during a pull, removing the joint.
+
+## Clearing a hatch in Spacewars
+
+[Space-Wars Grip](../spacewars-terrain.md#clear-a-blocked-hatch) places a
+2 m beam at a ship's near boarding site. The far side stays open. Only
+the practice setup supplies the beam. The normal boarding check still
+requires an open entrance within 3 m, balance and a settled ship.
+
+We also placed that beam on match planets for seeds 1 through 256. After
+excluding starts without a settled ship or a persisting obstruction, 233
+pilots tried the job. For each run we replayed the same walk with an open
+hand and also tried waiting in place. All three tried boarding on the
+same tick.
+
+| Attempt | Boarded |
+| --- | ---: |
+| Try to grip, pull, release and return | 231 of 233 |
+| Walk with the hand open | 1 of 233 |
+| Wait at the starting point | 2 of 233 |
+
+One entrance opened even though the hand missed. Of the 232 actual grips,
+230 ended in boarding and liftoff. In one failure the returning pilot pushed
+the beam back across the entrance. In the other the ship had yet to settle.
+A test script issued the controls. Match bots still follow their existing
+routines.
+
+With a freshly loosened one-tonne cell instead, the pilot caught 189 of
+192 pieces across 96 seeds with round and angular grains. Only two pulls
+registered progress. One piece rolled back and the other slipped from
+the hand. A better route or a different grip is worth trying before
+deciding a task needs a tool.
+
 ## Starting over in Spacewars
 
 Try the same trip with a pilot stranded near a damaged outpost. The pilot

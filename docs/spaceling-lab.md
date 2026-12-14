@@ -64,6 +64,12 @@ Try each move from a fresh start with **R**.
 The spaceling keeps facing its load while backing up. A held button
 never repeats a grip, including after a miss or a slip.
 
+Watch the motion label beside the force reading. The hand can hit full
+force even on a stick that moves easily. While you walk, the pilot checks
+how far the load moves relative to the ground. A stalled load, a loss
+of footing and a slip are separate outcomes. Try the same hand at a
+[blocked ship hatch](spacewars-terrain.md#clear-a-blocked-hatch).
+
 ## Rain Shelter
 
 Can the spaceling keep dry with just a fallen bough and a rock ledge?
@@ -351,9 +357,10 @@ interruption of an active lift. Version 1 walking and jumping actions remain
 readable. Version 2 adds held shove input, version 3 adds the grip button,
 version 4 adds the scene switch, version 5 adds the builder toggle and
 version 6 adds the counterweight button.
-Observation version 7 records the scene, switches, wood motion, pilot
-and grip diagnostics. On the bank it also includes both catches, standing
-clearance, suit contact ticks, the latest hit and builder state.
+Observation version 8 adds the pull reading and cause of a lost grip to
+the scene, switches, wood motion and pilot diagnostics. On the bank it also
+includes both catches, standing clearance, suit contact ticks, the latest hit
+and builder state.
 
 Shelter tests use the ordinary controls to build, enter, leave and dismantle
 a shelter. They also check a collapse, the water budget across showers, and
