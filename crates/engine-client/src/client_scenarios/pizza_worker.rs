@@ -71,8 +71,11 @@ impl ClientScenario for PizzaWorkerClientScenario {
         StepResult::default()
     }
 
-    fn map_input(&self, _input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
-        Vec::new()
+    fn map_input(&self, input: &mut ClientInput, benchmark_active: bool) -> Vec<Action> {
+        if benchmark_active {
+            return Vec::new();
+        }
+        input.pizza_hand_actions()
     }
 
     fn render_frames(&self, _renderer: RenderBackend, _viewport: Viewport) -> Vec<RenderFrame> {
@@ -117,13 +120,18 @@ impl ClientScenario for PizzaWorkerClientScenario {
         }
     }
 
+    fn set_shared_sandbox(&mut self, shared: bool) {
+        self.worker.submit(Command::LockBounds(shared), false);
+    }
+
     fn runtime_error(&self) -> Option<String> {
         self.worker.error()
     }
 
     fn runtime_diagnostics(&self) -> String {
+        let (hands, held, locked) = self.worker.hand_metrics();
         format!(
-            "pizza_simulation_worker=1\npizza_worker_updates={}\npizza_worker_dropped_backlogs={}",
+            "pizza_simulation_worker=1\npizza_worker_updates={}\npizza_worker_dropped_backlogs={}\npizza_hands={hands}\npizza_held_balls={held}\npizza_bounds_locked={locked}",
             self.worker.updates(),
             self.worker.dropped_backlogs()
         )
@@ -162,6 +170,14 @@ impl Simulation for PizzaSimulation {
         Published {
             frame: Arc::new(PizzaScenario::render_frame(&self.state)),
             status: status_of(&self.state),
+            hands: self.state.active_hand_count(),
+            held_balls: self
+                .state
+                .hands
+                .values()
+                .filter(|h| h.held_ball_id.is_some())
+                .count(),
+            bounds_locked: self.state.bounds_locked(),
             generation: 1,
         }
     }
@@ -176,6 +192,7 @@ impl Simulation for PizzaSimulation {
             // time now equals applying them in the next update.
             Command::Actions(actions) => self.step(&actions, Duration::ZERO),
             Command::AspectRatio(aspect_ratio) => self.state.set_aspect_ratio(aspect_ratio),
+            Command::LockBounds(locked) => self.state.set_bounds_locked(locked),
             #[cfg(test)]
             Command::Panic => panic!("requested by test"),
         }
@@ -185,9 +202,20 @@ impl Simulation for PizzaSimulation {
     fn publish(&mut self, published: &Mutex<Published>, _after: Boundary) {
         let frame = Arc::new(PizzaScenario::render_frame(&self.state));
         let status = status_of(&self.state);
+        let hands = self.state.active_hand_count();
+        let held_balls = self
+            .state
+            .hands
+            .values()
+            .filter(|h| h.held_ball_id.is_some())
+            .count();
+        let bounds_locked = self.state.bounds_locked();
         let mut published = lock(published);
         published.frame = frame;
         published.status = status;
+        published.hands = hands;
+        published.held_balls = held_balls;
+        published.bounds_locked = bounds_locked;
         published.generation += 1;
     }
 }
@@ -196,6 +224,7 @@ impl Simulation for PizzaSimulation {
 pub(crate) enum Command {
     Actions(Vec<Action>),
     AspectRatio(f32),
+    LockBounds(bool),
     #[cfg(test)]
     Panic,
 }
@@ -203,6 +232,9 @@ pub(crate) enum Command {
 pub(crate) struct Published {
     frame: Arc<RenderFrame>,
     status: PizzaStatus,
+    hands: usize,
+    held_balls: usize,
+    bounds_locked: bool,
     /// Counts publications, so the host presents each frame once.
     generation: u64,
 }
@@ -218,6 +250,11 @@ impl PizzaWorker {
 
     fn generation(&self) -> u64 {
         self.published().generation
+    }
+
+    fn hand_metrics(&self) -> (usize, usize, bool) {
+        let p = self.published();
+        (p.hands, p.held_balls, p.bounds_locked)
     }
 }
 

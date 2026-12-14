@@ -15,7 +15,7 @@ pub const MAX_FRAGMENT_PAYLOAD: usize = MAX_UDP_DATAGRAM - FRAME_HEADER_LEN;
 /// Maximum fragments in one UDP frame (~74 KiB compressed).
 pub const MAX_FRAGMENTS: usize = 64;
 /// Fixed size of a guest->host held-state input UDP datagram.
-pub const INPUT_DATAGRAM_LEN: usize = 50;
+pub const INPUT_DATAGRAM_LEN: usize = 59;
 
 const FRAME_MAGIC: [u8; 4] = *b"SWRF";
 const INPUT_MAGIC: [u8; 4] = *b"SWRI";
@@ -186,14 +186,42 @@ impl RemoteGamepadState {
     }
 }
 
+/// Pure held-state world-space pointer/touch snapshot carried in
+/// `GuestInputPacket` alongside controller pads.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RemotePointerState {
+    pub pressed: bool,
+    pub x: f32,
+    pub y: f32,
+}
+
+impl RemotePointerState {
+    fn write_to(&self, out: &mut [u8; 9]) {
+        out[0] = u8::from(self.pressed);
+        out[1..5].copy_from_slice(&self.x.to_le_bytes());
+        out[5..9].copy_from_slice(&self.y.to_le_bytes());
+    }
+
+    fn read_from(src: &[u8]) -> Option<Self> {
+        let pressed = src[0] != 0;
+        let x = f32::from_le_bytes([src[1], src[2], src[3], src[4]]);
+        let y = f32::from_le_bytes([src[5], src[6], src[7], src[8]]);
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        Some(Self { pressed, x, y })
+    }
+}
+
 /// Guest->host held-state input UDP datagram.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GuestInputPacket {
     pub session_id: u64,
     pub input_seq: u32,
     pub last_frame_seq: u64,
     pub guest_fps_x10: u16,
     pub pads: [RemoteGamepadState; 2],
+    pub pointer: RemotePointerState,
 }
 
 impl GuestInputPacket {
@@ -206,10 +234,13 @@ impl GuestInputPacket {
         buf[24..26].copy_from_slice(&self.guest_fps_x10.to_le_bytes());
         let mut p0 = [0u8; 12];
         let mut p1 = [0u8; 12];
+        let mut ptr = [0u8; 9];
         self.pads[0].write_to(&mut p0);
         self.pads[1].write_to(&mut p1);
+        self.pointer.write_to(&mut ptr);
         buf[26..38].copy_from_slice(&p0);
         buf[38..50].copy_from_slice(&p1);
+        buf[50..59].copy_from_slice(&ptr);
         buf
     }
 
@@ -217,6 +248,7 @@ impl GuestInputPacket {
         if bytes.len() != INPUT_DATAGRAM_LEN || bytes[0..4] != INPUT_MAGIC {
             return None;
         }
+        let pointer = RemotePointerState::read_from(&bytes[50..59])?;
         Some(Self {
             session_id: u64::from_le_bytes(bytes[4..12].try_into().ok()?),
             input_seq: u32::from_le_bytes(bytes[12..16].try_into().ok()?),
@@ -226,6 +258,7 @@ impl GuestInputPacket {
                 RemoteGamepadState::read_from(&bytes[26..38]),
                 RemoteGamepadState::read_from(&bytes[38..50]),
             ],
+            pointer,
         })
     }
 }
@@ -698,6 +731,11 @@ mod tests {
                 },
                 RemoteGamepadState::default(),
             ],
+            pointer: RemotePointerState {
+                pressed: true,
+                x: 24.5,
+                y: 13.25,
+            },
         };
         let wire = pkt.encode();
         assert_eq!(wire.len(), INPUT_DATAGRAM_LEN);

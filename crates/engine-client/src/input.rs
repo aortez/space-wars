@@ -66,6 +66,17 @@ pub(crate) struct ClientInput {
     clock_player_duck_requested: Option<u8>,
     clock_duck_session: Option<(u64, u8)>,
     clock_duck_ready: bool,
+    pizza_hands: PizzaHandsTracker,
+}
+
+#[derive(Default)]
+struct PizzaHandsTracker {
+    extra_stations: Vec<crate::stations::remote::RemoteStationInput>,
+    station_slots: [Option<String>; 2],
+    active_controllers: [bool; 6],
+    last_controller_state: [(f32, f32, bool); 6],
+    remote_pointer_pressed: [bool; 2],
+    remote_pointer_pos: [(f32, f32); 2],
 }
 
 impl Default for ClientInput {
@@ -87,6 +98,7 @@ impl ClientInput {
             clock_player_duck_requested: None,
             clock_duck_session: None,
             clock_duck_ready: false,
+            pizza_hands: PizzaHandsTracker::default(),
         }
     }
 }
@@ -338,6 +350,94 @@ mod simulated_seat_tests {
         assert!(!unpacked.start);
         assert!(!unpacked.select);
         assert!((unpacked.left_stick_x + 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn pizza_hand_actions_map_local_gamepads_and_remote_stations_independently() {
+        use crate::stations::remote::{RemoteGamepadState, RemotePointerState, RemoteStationInput};
+        use scenario_pizza::{PizzaAction, PizzaHandAction};
+
+        let (input, gamepads) = new_shared_input();
+        // Idle connected local pad emits no cursor clutter until engaged.
+        gamepads.borrow_mut().set_seat(
+            0,
+            GamepadSeatInput {
+                connected: true,
+                ..GamepadSeatInput::default()
+            },
+        );
+        assert!(input.borrow_mut().pizza_hand_actions().is_empty());
+
+        // Engaging local P1 D-pad + South activates hand 1.
+        gamepads.borrow_mut().set_seat(
+            0,
+            GamepadSeatInput {
+                connected: true,
+                dpad_right: true,
+                south: true,
+                ..GamepadSeatInput::default()
+            },
+        );
+        // Remote station contributes a controller hand (3) and pointer hand (5).
+        input
+            .borrow_mut()
+            .set_extra_station_hands(vec![RemoteStationInput {
+                station: "GuestA".into(),
+                pads: [
+                    RemoteGamepadState {
+                        buttons: RemoteGamepadState::BIT_CONNECTED
+                            | RemoteGamepadState::BIT_DPAD_UP
+                            | RemoteGamepadState::BIT_SOUTH,
+                        ..RemoteGamepadState::default()
+                    },
+                    RemoteGamepadState::default(),
+                ],
+                pointer: RemotePointerState {
+                    pressed: true,
+                    x: 20.0,
+                    y: 12.0,
+                },
+            }]);
+        let decoded: Vec<_> = input
+            .borrow_mut()
+            .pizza_hand_actions()
+            .iter()
+            .filter_map(PizzaAction::decode)
+            .collect();
+        assert!(
+            decoded.contains(&PizzaAction::Hand(PizzaHandAction::Controller {
+                hand: 1,
+                move_x: 1.0,
+                move_y: 0.0,
+                grab: true,
+            }))
+        );
+        assert!(
+            decoded.contains(&PizzaAction::Hand(PizzaHandAction::Controller {
+                hand: 3,
+                move_x: 0.0,
+                move_y: 1.0,
+                grab: true,
+            }))
+        );
+        assert!(
+            decoded.contains(&PizzaAction::Hand(PizzaHandAction::Pointer {
+                hand: 5,
+                position: Vec2::new(20.0, 12.0),
+                phase: PointerPhase::Press,
+            }))
+        );
+
+        // When GuestA leaves, both remote hands emit Disconnect cleanly.
+        input.borrow_mut().clear_extra_station_hands();
+        let after_leave: Vec<_> = input
+            .borrow_mut()
+            .pizza_hand_actions()
+            .iter()
+            .filter_map(PizzaAction::decode)
+            .collect();
+        assert!(after_leave.contains(&PizzaAction::Hand(PizzaHandAction::Disconnect { hand: 3 })));
+        assert!(after_leave.contains(&PizzaAction::Hand(PizzaHandAction::Disconnect { hand: 5 })));
     }
 }
 
@@ -972,6 +1072,7 @@ impl ClientInput {
         self.clear_keyboard();
         self.pointer_events.clear();
         self.active_pointer = None;
+        self.pizza_hands = PizzaHandsTracker::default();
     }
 
     fn clear_keyboard(&mut self) {
@@ -1155,6 +1256,183 @@ impl ClientInput {
     pub(crate) fn clear_remote_seats(&mut self) {
         self.gamepads.borrow_mut().clear_remote_overrides();
     }
+
+    pub(crate) fn set_extra_station_hands(
+        &mut self,
+        stations: Vec<crate::stations::remote::RemoteStationInput>,
+    ) {
+        self.pizza_hands.extra_stations = stations;
+    }
+
+    pub(crate) fn clear_extra_station_hands(&mut self) {
+        self.pizza_hands.extra_stations.clear();
+    }
+
+    /// Maps local cabinet/gamepad controllers and any attached extra stations'
+    /// controllers/pointers into scenario-level `PizzaAction::Hand` actions.
+    pub(crate) fn pizza_hand_actions(&mut self) -> Vec<Action> {
+        use scenario_pizza::{PizzaAction, PizzaHandAction};
+
+        let mut actions = Vec::new();
+        let local_pads: [Option<GamepadSeatInput>; 2] = {
+            let pads = self.gamepads.borrow();
+            [pads.seat(0).cloned(), pads.seat(1).cloned()]
+        };
+
+        let tracker = &mut self.pizza_hands;
+
+        // Reconcile stable slot assignment (0..2) for connected extra stations.
+        for slot in &mut tracker.station_slots {
+            if let Some(name) = slot.as_ref()
+                && !tracker.extra_stations.iter().any(|s| s.station == *name)
+            {
+                *slot = None;
+            }
+        }
+        for st in &tracker.extra_stations {
+            if !tracker
+                .station_slots
+                .iter()
+                .any(|slot| slot.as_deref() == Some(st.station.as_str()))
+                && let Some(empty) = tracker.station_slots.iter_mut().find(|s| s.is_none())
+            {
+                *empty = Some(st.station.clone());
+            }
+        }
+
+        // Controller slots:
+        //   0 -> hand 1 (local P1)
+        //   1 -> hand 2 (local P2)
+        //   2 -> hand 3 (station slot 0 P1)
+        //   3 -> hand 4 (station slot 0 P2)
+        //   4 -> hand 6 (station slot 1 P1)
+        //   5 -> hand 7 (station slot 1 P2)
+        const CTRL_HAND_IDS: [u8; 6] = [1, 2, 3, 4, 6, 7];
+        let mut controller_inputs: [Option<GamepadSeatInput>; 6] = [
+            local_pads[0].clone(),
+            local_pads[1].clone(),
+            None,
+            None,
+            None,
+            None,
+        ];
+        for (slot_idx, slot_name) in tracker.station_slots.iter().enumerate() {
+            let Some(name) = slot_name.as_deref() else {
+                continue;
+            };
+            if let Some(st) = tracker.extra_stations.iter().find(|s| s.station == name) {
+                let base = 2 + slot_idx * 2;
+                controller_inputs[base] = Some(gamepad_seat_from_remote(st.pads[0]));
+                controller_inputs[base + 1] = Some(gamepad_seat_from_remote(st.pads[1]));
+            }
+        }
+
+        for (idx, pad_opt) in controller_inputs.iter().enumerate() {
+            let hand_id = CTRL_HAND_IDS[idx];
+            let Some(pad) = pad_opt.as_ref().filter(|p| p.connected) else {
+                if tracker.active_controllers[idx] {
+                    tracker.active_controllers[idx] = false;
+                    tracker.last_controller_state[idx] = (0.0, 0.0, false);
+                    actions.push(
+                        PizzaAction::Hand(PizzaHandAction::Disconnect { hand: hand_id }).encode(),
+                    );
+                }
+                continue;
+            };
+            let (mx, my, grab) = pizza_gamepad_vector(pad);
+            let engaged = mx != 0.0 || my != 0.0 || grab;
+            if !tracker.active_controllers[idx] && !engaged {
+                continue;
+            }
+            let was_active = tracker.active_controllers[idx];
+            tracker.active_controllers[idx] = true;
+            let state = (mx, my, grab);
+            if !was_active || state != tracker.last_controller_state[idx] {
+                tracker.last_controller_state[idx] = state;
+                actions.push(
+                    PizzaAction::Hand(PizzaHandAction::Controller {
+                        hand: hand_id,
+                        move_x: mx,
+                        move_y: my,
+                        grab,
+                    })
+                    .encode(),
+                );
+            }
+        }
+
+        // Pointer slots for extra stations (hands 5 and 8).
+        const PTR_HAND_IDS: [u8; 2] = [5, 8];
+        for (slot_idx, slot_name) in tracker.station_slots.iter().enumerate() {
+            let hand_id = PTR_HAND_IDS[slot_idx];
+            let station_ptr = slot_name.as_deref().and_then(|name| {
+                tracker
+                    .extra_stations
+                    .iter()
+                    .find(|s| s.station == name)
+                    .map(|s| s.pointer)
+            });
+            let Some(ptr) = station_ptr else {
+                if tracker.remote_pointer_pressed[slot_idx] {
+                    tracker.remote_pointer_pressed[slot_idx] = false;
+                    actions.push(
+                        PizzaAction::Hand(PizzaHandAction::Disconnect { hand: hand_id }).encode(),
+                    );
+                }
+                continue;
+            };
+            let was_pressed = tracker.remote_pointer_pressed[slot_idx];
+            if ptr.pressed {
+                let phase = if was_pressed {
+                    PointerPhase::Drag
+                } else {
+                    PointerPhase::Press
+                };
+                if !was_pressed || tracker.remote_pointer_pos[slot_idx] != (ptr.x, ptr.y) {
+                    tracker.remote_pointer_pressed[slot_idx] = true;
+                    tracker.remote_pointer_pos[slot_idx] = (ptr.x, ptr.y);
+                    actions.push(
+                        PizzaAction::Hand(PizzaHandAction::Pointer {
+                            hand: hand_id,
+                            position: Vec2::new(ptr.x, ptr.y),
+                            phase,
+                        })
+                        .encode(),
+                    );
+                }
+            } else if was_pressed {
+                tracker.remote_pointer_pressed[slot_idx] = false;
+                let (lx, ly) = tracker.remote_pointer_pos[slot_idx];
+                actions.push(
+                    PizzaAction::Hand(PizzaHandAction::Pointer {
+                        hand: hand_id,
+                        position: Vec2::new(lx, ly),
+                        phase: PointerPhase::Release,
+                    })
+                    .encode(),
+                );
+            }
+        }
+
+        actions
+    }
+}
+
+fn pizza_gamepad_vector(pad: &GamepadSeatInput) -> (f32, f32, bool) {
+    let mx = match (pad.dpad_left, pad.dpad_right) {
+        (true, false) => -1.0,
+        (false, true) => 1.0,
+        (true, true) => 0.0,
+        (false, false) => shape_stick(pad.left_stick_x),
+    };
+    let my = match (pad.dpad_down, pad.dpad_up) {
+        (true, false) => -1.0,
+        (false, true) => 1.0,
+        (true, true) => 0.0,
+        (false, false) => shape_stick(pad.left_stick_y),
+    };
+    let grab = pad.south || pad.east || shape_trigger(pad.right_trigger) > 0.25;
+    (mx, my, grab)
 }
 
 pub(crate) fn gamepad_seat_from_remote(

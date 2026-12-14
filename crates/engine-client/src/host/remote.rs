@@ -57,6 +57,8 @@ pub(crate) struct RemoteHostBridge {
     handoff: Option<DisconnectHandoff>,
     last_state_sent: Instant,
     last_reported_host_frame_ms_x10: u16,
+    shared_sandbox_active: bool,
+    pizza_frame_toggle: bool,
 }
 
 impl RemoteHostBridge {
@@ -100,6 +102,8 @@ impl RemoteHostBridge {
             handoff: None,
             last_state_sent: Instant::now() - Duration::from_secs(1),
             last_reported_host_frame_ms_x10: 0,
+            shared_sandbox_active: false,
+            pizza_frame_toggle: false,
         };
         let mut input = bridge.input.borrow_mut();
         bridge.apply_to_scenario(scenario, &mut input);
@@ -261,6 +265,14 @@ impl RemoteHostBridge {
                         input.set_remote_seat_pad(seat, Some(host.remote_seat_pad(seat)));
                     }
                 }
+                if self.scenario_id == "pizza" {
+                    input.set_extra_station_hands(host.station_inputs());
+                    let shared = host.attached_guest_count() > 0;
+                    if shared != self.shared_sandbox_active {
+                        self.shared_sandbox_active = shared;
+                        scenario.inner.set_shared_sandbox(shared);
+                    }
+                }
 
                 // Process guest connection / disconnect events.
                 for event in host.drain_events() {
@@ -295,6 +307,13 @@ impl RemoteHostBridge {
             }
         } else {
             self.stop_broadcaster("Station session closed");
+            if self.scenario_id == "pizza" {
+                input.clear_extra_station_hands();
+                if self.shared_sandbox_active {
+                    self.shared_sandbox_active = false;
+                    scenario.inner.set_shared_sandbox(false);
+                }
+            }
         }
 
         // Complete pending bot takeover once the brief disconnect pause expires,
@@ -426,7 +445,7 @@ impl RemoteHostBridge {
     }
 
     pub(crate) fn publish_frames(
-        &self,
+        &mut self,
         scenario: &mut HostedScenario,
         renderer: RenderBackend,
         host_frames: &[RenderFrame],
@@ -436,6 +455,14 @@ impl RemoteHostBridge {
         };
         if host.attached_guest_count() == 0 {
             return;
+        }
+        // #879 fallback: cap high-ball-count Pizza streaming (>1,000 balls) to
+        // 30 Hz pictures while keeping 60 Hz controls responsive.
+        if self.scenario_id == "pizza" && crate::raster::primitive_count(host_frames) > 1_000 {
+            self.pizza_frame_toggle = !self.pizza_frame_toggle;
+            if self.pizza_frame_toggle {
+                return;
+            }
         }
         let targets = host.view_targets();
         if let Some(per_guest) = scenario.inner.render_guest_views(renderer, &targets) {
@@ -514,6 +541,7 @@ impl Drop for RemoteHostBridge {
         }
         if let Ok(mut input) = self.input.try_borrow_mut() {
             input.clear_remote_seats();
+            input.clear_extra_station_hands();
         }
     }
 }

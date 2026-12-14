@@ -6,8 +6,8 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use engine_common::{
-    Action, Camera2, RenderColor, RenderFrame, RenderLayer, RenderPoint, RenderPrimitive,
-    RenderText, Settings, StepResult, TextAnchor, TickModel,
+    Action, Camera2, PointerPhase, RenderColor, RenderFrame, RenderLayer, RenderPoint,
+    RenderPrimitive, RenderText, Settings, StepResult, TextAnchor, TickModel,
 };
 use engine_core::Color;
 use scenario_spacewars::{PlayerId, surface_sortie::match_rules::MatchOutcome};
@@ -17,7 +17,7 @@ use crate::render::{FrameLayout, Viewport};
 use crate::scoreboard::RoundResult;
 use crate::stations::remote::{
     CenterPanelWire, FrameLayoutWire, PlayerPanelWire, RemoteGuestHandle, RemoteOffer,
-    RoundResultWire,
+    RemotePointerState, RoundResultWire,
 };
 
 use super::{
@@ -32,7 +32,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     capabilities: ScenarioCapabilities {
         benchmark: false,
         headless_benchmark: false,
-        pointer_input: false,
+        pointer_input: true,
         player_zoom: false,
         game_over: true,
         native_video: false,
@@ -168,8 +168,22 @@ impl ClientScenario for RemoteGuestClientScenario {
         TickModel::FixedTimestep { hz: 60 }
     }
 
-    /// A remote guest never simulates; it only presents received host frames.
-    fn step(&mut self, _actions: &[Action], _dt: Duration) -> StepResult {
+    /// A remote guest never simulates; it only presents received host frames
+    /// and forwards unprojected world-space pointer state to the host.
+    fn step(&mut self, actions: &[Action], _dt: Duration) -> StepResult {
+        for action in actions {
+            if let Action::Pointer(pointer) = action {
+                let state = match pointer.phase {
+                    PointerPhase::Press | PointerPhase::Drag => RemotePointerState {
+                        pressed: true,
+                        x: pointer.position.x,
+                        y: pointer.position.y,
+                    },
+                    PointerPhase::Release | PointerPhase::Cancel => RemotePointerState::default(),
+                };
+                self.handle.set_held_pointer(state);
+            }
+        }
         StepResult::default()
     }
 

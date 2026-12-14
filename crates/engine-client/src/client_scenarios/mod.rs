@@ -500,6 +500,10 @@ pub trait ClientScenario {
         false
     }
 
+    /// Locks or unlocks world bounds for shared-sandbox scenarios (e.g. Pizza)
+    /// while other stations are watching or playing in the same world.
+    fn set_shared_sandbox(&mut self, _shared: bool) {}
+
     /// Renders tailored per-station views for attached remote guests when the
     /// scenario has per-player views. Returns `None` for shared-view scenarios.
     fn render_guest_views(

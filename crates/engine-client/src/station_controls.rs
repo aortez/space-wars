@@ -90,16 +90,7 @@ pub(crate) fn publish(window: &MainWindow, view: &View) {
             && !window.get_remote_guest_active()
         {
             let my_seats = offer.seats_for_station(&view.name);
-            let (action_label, detail, banner) = if my_seats.is_empty() {
-                (
-                    format!("Watch {}", offer.scenario_name),
-                    format!("Hosted by {}", offer.host_name),
-                    format!(
-                        "{} is running {}. Open Stations to watch.",
-                        offer.host_name, offer.scenario_name
-                    ),
-                )
-            } else {
+            let (action_label, detail, banner) = if !my_seats.is_empty() {
                 let seat_text = my_seats
                     .iter()
                     .map(|s| format!("Player {}", s + 1))
@@ -111,6 +102,24 @@ pub(crate) fn publish(window: &MainWindow, view: &View) {
                     format!(
                         "{} is running {} ({}). Open Stations to join.",
                         offer.host_name, offer.scenario_name, seat_text
+                    ),
+                )
+            } else if offer.scenario_id == "pizza" {
+                (
+                    format!("Play {}", offer.scenario_name),
+                    format!("Hosted by {} · Shared sandbox", offer.host_name),
+                    format!(
+                        "{} is running {} (shared sandbox). Open Stations to join.",
+                        offer.host_name, offer.scenario_name
+                    ),
+                )
+            } else {
+                (
+                    format!("Watch {}", offer.scenario_name),
+                    format!("Hosted by {}", offer.host_name),
+                    format!(
+                        "{} is running {}. Open Stations to watch.",
+                        offer.host_name, offer.scenario_name
                     ),
                 )
             };

@@ -3,7 +3,7 @@
 //! `retained_compact_zstd1`, sends fragmented latest-only UDP datagrams, and
 //! receives 60 Hz held-state controller inputs with automatic staleness release.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -15,8 +15,8 @@ use engine_common::RenderFrame;
 
 use super::codec::{FrameEncoder, HOST_RETAINED_ENTRIES, HostGeometryCache};
 use super::protocol::{
-    GuestInputPacket, MAX_UDP_DATAGRAM, RemoteGamepadState, SeatSummary, ServerWelcome,
-    SessionStateWire, TcpFramer, TcpMessage, fragment_frame,
+    GuestInputPacket, MAX_UDP_DATAGRAM, RemoteGamepadState, RemotePointerState, SeatSummary,
+    ServerWelcome, SessionStateWire, TcpFramer, TcpMessage, fragment_frame,
 };
 
 const MAX_ATTACHED_GUESTS: usize = 4;
@@ -87,14 +87,24 @@ pub struct RemoteHostDiagnostics {
     pub active_seat_buttons: [u16; 2],
 }
 
-/// Live held-state inputs received from remote stations for bound seats.
+/// Live held-state controller and pointer snapshot from one connected guest station.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteStationInput {
+    pub station: String,
+    pub pads: [RemoteGamepadState; 2],
+    pub pointer: RemotePointerState,
+}
+
+/// Live held-state inputs received from remote stations for bound seats and shared sandboxes.
 #[derive(Default)]
 struct LiveRemoteInputs {
     by_seat: HashMap<usize, (RemoteGamepadState, Instant)>,
+    by_station: BTreeMap<String, ([RemoteGamepadState; 2], RemotePointerState, Instant)>,
 }
 
 impl LiveRemoteInputs {
     fn clear_station(&mut self, bindings: &[RemoteSeatBinding], station: &str) {
+        self.by_station.remove(station);
         for b in bindings {
             if b.station == station {
                 self.by_seat.remove(&usize::from(b.seat));
@@ -107,8 +117,11 @@ impl LiveRemoteInputs {
         bindings: &[RemoteSeatBinding],
         station: &str,
         pads: [RemoteGamepadState; 2],
+        pointer: RemotePointerState,
         now: Instant,
     ) {
+        self.by_station
+            .insert(station.to_owned(), (pads, pointer, now));
         for b in bindings {
             if b.station == station {
                 let pad = pads
@@ -128,6 +141,27 @@ impl LiveRemoteInputs {
             return RemoteGamepadState::default();
         }
         *state
+    }
+
+    fn station_states(&self, now: Instant) -> Vec<RemoteStationInput> {
+        self.by_station
+            .iter()
+            .map(|(station, (pads, pointer, at))| {
+                if now.saturating_duration_since(*at) > INPUT_STALE_TIMEOUT {
+                    RemoteStationInput {
+                        station: station.clone(),
+                        pads: [RemoteGamepadState::default(); 2],
+                        pointer: RemotePointerState::default(),
+                    }
+                } else {
+                    RemoteStationInput {
+                        station: station.clone(),
+                        pads: *pads,
+                        pointer: *pointer,
+                    }
+                }
+            })
+            .collect()
     }
 }
 
@@ -280,6 +314,12 @@ impl RemoteHostHandle {
     /// Automatically returns neutral/disconnected after `INPUT_STALE_TIMEOUT`.
     pub fn remote_seat_pad(&self, seat: usize) -> RemoteGamepadState {
         self.inputs.lock().unwrap().seat_state(seat, Instant::now())
+    }
+
+    /// Returns the latest held controller and pointer states for every attached
+    /// guest station (stale packets auto-clear to neutral after `INPUT_STALE_TIMEOUT`).
+    pub fn station_inputs(&self) -> Vec<RemoteStationInput> {
+        self.inputs.lock().unwrap().station_states(Instant::now())
     }
 
     pub fn release_seat_binding(&self, seat: usize) {
@@ -541,6 +581,7 @@ fn run_host_worker(
                                 &bindings,
                                 &guest.station,
                                 pkt.pads,
+                                pkt.pointer,
                                 now,
                             );
                         }

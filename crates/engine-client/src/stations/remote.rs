@@ -12,11 +12,11 @@ use std::net::IpAddr;
 pub use guest::{GuestSnapshot, RemoteGuestDiagnostics, RemoteGuestHandle};
 pub use host::{
     GuestViewTarget, HostFrameSubmission, HostRemoteEvent, INPUT_STALE_TIMEOUT, RemoteHostConfig,
-    RemoteHostDiagnostics, RemoteHostHandle, RemoteSeatBinding,
+    RemoteHostDiagnostics, RemoteHostHandle, RemoteSeatBinding, RemoteStationInput,
 };
 pub use protocol::{
-    CenterPanelWire, FrameLayoutWire, PlayerPanelWire, RemoteGamepadState, RoundResultWire,
-    SeatSummary, SessionStateWire, WirePacket,
+    CenterPanelWire, FrameLayoutWire, PlayerPanelWire, RemoteGamepadState, RemotePointerState,
+    RoundResultWire, SeatSummary, SessionStateWire, WirePacket,
 };
 
 /// Active watchable/playable remote session announced by the Stations host.
@@ -207,7 +207,7 @@ mod tests {
             }],
         };
 
-        // Hold South on guest controller 0 and verify host receives it.
+        // Hold South on guest controller 0 and press a world pointer; verify host receives both.
         guest.set_held_pads([
             RemoteGamepadState {
                 buttons: RemoteGamepadState::BIT_CONNECTED | RemoteGamepadState::BIT_SOUTH,
@@ -216,10 +216,21 @@ mod tests {
             },
             RemoteGamepadState::default(),
         ]);
+        guest.set_held_pointer(RemotePointerState {
+            pressed: true,
+            x: 18.5,
+            y: 9.25,
+        });
 
         wait_until(Duration::from_secs(2), || {
             let pad = host.remote_seat_pad(1);
-            (pad.buttons & RemoteGamepadState::BIT_SOUTH) != 0
+            let ptr_ok = host.station_inputs().iter().any(|s| {
+                s.station == "Guest1"
+                    && s.pointer.pressed
+                    && (s.pointer.x - 18.5).abs() < 1e-4
+                    && (s.pointer.y - 9.25).abs() < 1e-4
+            });
+            (pad.buttons & RemoteGamepadState::BIT_SOUTH) != 0 && ptr_ok
         });
 
         // Stream frames and confirm guest receives decoded geometry + layout.
