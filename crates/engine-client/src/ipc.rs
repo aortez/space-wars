@@ -758,6 +758,16 @@ fn handle_request(
         }
         ControlCommand::Status => {
             let mut diagnostics = window.get_runtime_diagnostics().to_string();
+            // Changing checkpoints must not invalidate a guarded controller press.
+            if !window.get_launcher_visible()
+                && !window.get_launcher_busy()
+                && let Some(status) = scenario_controls.borrow().nes_status()
+            {
+                diagnostics.push_str("\nnes=");
+                diagnostics.push_str(
+                    &serde_json::to_string(status).expect("bounded NES status serializes"),
+                );
+            }
             if !window.get_launcher_visible()
                 && !window.get_launcher_busy()
                 && let Some(status) = scenario_controls.borrow().pizza_status()
@@ -1781,6 +1791,7 @@ fn ui_state(
             pizza_event_status: window.get_pizza_event_status().to_string(),
             expedition_players: window.get_launcher_expedition_players().to_string(),
             nes_cartridge_name: window.get_launcher_nes_rom_name().to_string(),
+            nes_peer: window.get_nes_choice().to_string(),
         },
     );
 

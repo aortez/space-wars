@@ -87,6 +87,23 @@ pub struct NesScenarioState {
 }
 
 impl NesScenarioState {
+    /// Replace the live state only after the portable save passes the NES
+    /// decoder and matches the exact frame and hash agreed by the two peers.
+    pub fn resync(&mut self, bytes: &[u8], expected: engine_nes::StateHash) -> Result<(), String> {
+        let mut candidate = self.machine.clone();
+        candidate.load_state(bytes).map_err(|err| err.to_string())?;
+        if candidate.ppu().frame_id() != self.machine.ppu().frame_id()
+            || candidate.state_hash() != expected
+        {
+            return Err("NES save does not match the agreed frame".into());
+        }
+        let applied = candidate.last_applied_input();
+        self.controllers = applied.controllers;
+        self.next_input_sequence = applied.sequence_id.wrapping_add(1);
+        self.machine = candidate;
+        Ok(())
+    }
+
     pub fn try_new(config: NesScenarioConfig) -> Result<Self, NesScenarioError> {
         if !crop_fits_frame(config.visible_crop) {
             return Err(NesScenarioError::InvalidVisibleCrop(config.visible_crop));
@@ -329,6 +346,35 @@ mod tests {
     fn state() -> NesScenarioState {
         NesScenarioState::try_from_ines(&NromBuilder::new_16k().build(), AudioOutput::Disabled)
             .unwrap()
+    }
+
+    #[test]
+    fn resync_requires_the_agreed_hash_at_the_same_frame_and_is_atomic() {
+        let mut host = state();
+        let mut guest = state();
+        let reset = guest.machine().state_hash();
+        let ports = [ControllerButtons::A, ControllerButtons::RIGHT];
+        host.advance_frame(FrameInput::new(1, ports)).unwrap();
+        let save = host.machine().save_state();
+        let expected = host.machine().state_hash();
+
+        // A valid host save one frame ahead must not skip the guest forward.
+        assert!(guest.resync(&save, expected).is_err());
+        assert_eq!(guest.machine().state_hash(), reset);
+        guest
+            .advance_frame(FrameInput::new(1, [ControllerButtons::NONE; 2]))
+            .unwrap();
+        let original = guest.machine().state_hash();
+        assert_ne!(expected, original);
+        assert!(guest.resync(&save, original).is_err());
+        assert!(guest.resync(&save[..save.len() - 1], expected).is_err());
+        assert_eq!(guest.machine().state_hash(), original);
+        assert_eq!(guest.controllers(), [ControllerButtons::NONE; 2]);
+
+        guest.resync(&save, expected).unwrap();
+        assert_eq!(guest.machine().state_hash(), expected);
+        assert_eq!(guest.controllers(), ports);
+        assert_eq!(guest.next_input_sequence, 2);
     }
 
     #[test]

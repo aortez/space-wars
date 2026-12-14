@@ -12,6 +12,7 @@ use engine_nes::{
 };
 
 use crate::nes_audio::{CpalAudioOutput, RealtimeAudioEndpoint};
+use crate::stations::nes::{Game, Status};
 
 const VIDEO_SLOT_COUNT: usize = 3;
 const NO_VIDEO_SLOT: usize = usize::MAX;
@@ -29,6 +30,9 @@ pub(crate) struct RealtimeNesFrame<'a> {
 /// Minimal boundary required by the generic worker. Implementations retain
 /// ownership of their scenario state and advance through its normal frame API.
 pub(crate) trait RealtimeNesCore: Send + 'static {
+    fn station_state(&mut self) -> Option<&mut scenario_nes::NesScenarioState> {
+        None
+    }
     fn current_frame(&self) -> RealtimeNesFrame<'_>;
     fn advance_frame(&mut self, input: FrameInput) -> Result<RealtimeNesFrame<'_>, String>;
 }
@@ -627,6 +631,8 @@ struct RuntimeShared {
     telemetry: Arc<TelemetryCounters>,
     audio: Option<RealtimeAudioEndpoint>,
     runtime_error: Mutex<Option<String>>,
+    pending_game: Mutex<Option<Game>>,
+    network: Mutex<Option<Status>>,
 }
 
 pub(crate) struct NesRealtimeRuntime {
@@ -684,6 +690,8 @@ impl NesRealtimeRuntime {
             telemetry,
             audio,
             runtime_error: Mutex::new(None),
+            pending_game: Mutex::new(None),
+            network: Mutex::new(None),
         });
         publish_initial_frame(&shared, initial.video)
             .map_err(|_| RealtimeStartError::InvalidInitialVideo)?;
@@ -699,6 +707,21 @@ impl NesRealtimeRuntime {
             worker: Some(worker),
             _audio_device: audio_device,
         })
+    }
+
+    // Installed once by the launcher, before the first resume.
+    pub fn connect(&self, game: Result<Game, String>) {
+        match game {
+            Ok(game) => {
+                *lock_unpoisoned(&self.shared.network) = Some(game.status().clone());
+                *lock_unpoisoned(&self.shared.pending_game) = Some(game);
+            }
+            Err(error) => pause_after_error(&self.shared, error),
+        }
+    }
+
+    pub fn station_status(&self) -> Option<Status> {
+        lock_unpoisoned(&self.shared.network).clone()
     }
 
     pub fn video_consumer(&self) -> RealtimeVideoConsumer {
@@ -836,6 +859,14 @@ fn run_worker<C: RealtimeNesCore>(mut core: C, shared: Arc<RuntimeShared>) {
             WorkerMode::Running => {}
         }
 
+        let pending = lock_unpoisoned(&shared.pending_game).take();
+        if let Some(mut game) = pending {
+            if let Err(error) = run_linked(&mut core, &shared, &mut game) {
+                *lock_unpoisoned(&shared.network) = None;
+                pause_after_error(&shared, error);
+            }
+            return;
+        }
         let mut pacer = RationalPacer::new(Instant::now());
         while shared.control.mode() == WorkerMode::Running {
             if shared
@@ -858,71 +889,13 @@ fn run_worker<C: RealtimeNesCore>(mut core: C, shared: Arc<RuntimeShared>) {
                     break;
                 };
                 let input = shared.input.latest();
-                let sampled_at = shared.epoch.elapsed();
-                let output = match core
-                    .advance_frame(FrameInput::new(input.sequence_id, input.controllers))
-                {
-                    Ok(output) => output,
+                match advance(&mut core, &shared, input) {
+                    Ok(clocks) => pacer.advance_ppu_clocks(clocks),
                     Err(error) => {
                         pause_after_error(&shared, error);
                         break;
                     }
-                };
-                let frame_completed_at = shared.epoch.elapsed();
-                shared
-                    .telemetry
-                    .emulated_frames
-                    .fetch_add(1, Ordering::Relaxed);
-                // A lifecycle transition may arrive while the synchronous
-                // machine frame is executing. The core has reached a clean
-                // boundary, but stale post-transition audio/video must not be
-                // published into freshly flushed handoffs.
-                if shared.control.mode() != WorkerMode::Running {
-                    break;
                 }
-                let timing = output.video.timing;
-                let frame_id = output.video.frame_id;
-                if let Some(audio) = &shared.audio {
-                    audio.push_samples(output.audio_samples);
-                }
-                let published_at = shared.epoch.elapsed();
-                let metadata = RealtimeVideoMetadata {
-                    generation: 0,
-                    frame_id,
-                    emulated_ticks: timing.map_or(0, |timing| timing.emulated_ticks),
-                    input_sequence_id: input.sequence_id,
-                    input_observed_at: input.observed_at,
-                    worker_sampled_at: sampled_at,
-                    frame_completed_at,
-                    frame_published_at: published_at,
-                };
-                if let Err(error) = shared.video.publish(output.video, metadata) {
-                    pause_after_error(&shared, error.to_string());
-                    break;
-                }
-
-                shared
-                    .telemetry
-                    .produced_audio_samples
-                    .fetch_add(output.audio_samples.len() as u64, Ordering::Relaxed);
-                *lock_unpoisoned(&shared.telemetry.latest_input) = Some(AppliedInputTelemetry {
-                    sequence_id: input.sequence_id,
-                    frame_id,
-                    controllers: input.controllers,
-                    observed_at: input.observed_at,
-                    sampled_at,
-                    frame_completed_at,
-                    frame_published_at: published_at,
-                });
-
-                if output.frame_ppu_clocks == 0 {
-                    pause_after_error(
-                        &shared,
-                        "NES worker produced a frame with zero PPU clocks".into(),
-                    );
-                    break;
-                }
-                pacer.advance_ppu_clocks(output.frame_ppu_clocks);
                 catch_up_frames += 1;
             }
 
@@ -933,6 +906,129 @@ fn run_worker<C: RealtimeNesCore>(mut core: C, shared: Arc<RuntimeShared>) {
                     .catch_up_rebases
                     .fetch_add(1, Ordering::Relaxed);
             }
+        }
+    }
+}
+
+fn advance<C: RealtimeNesCore>(
+    core: &mut C,
+    shared: &RuntimeShared,
+    input: InputRequest,
+) -> Result<u64, String> {
+    let sampled_at = shared.epoch.elapsed();
+    let output = core.advance_frame(FrameInput::new(input.sequence_id, input.controllers))?;
+    if output.frame_ppu_clocks == 0 {
+        return Err("NES worker produced a frame with zero PPU clocks".into());
+    }
+    let frame_completed_at = shared.epoch.elapsed();
+    shared
+        .telemetry
+        .emulated_frames
+        .fetch_add(1, Ordering::Relaxed);
+    // A lifecycle transition may arrive while the synchronous
+    // machine frame is executing. The core has reached a clean
+    // boundary, but stale post-transition audio/video must not be
+    // published into freshly flushed handoffs.
+    if shared.control.mode() != WorkerMode::Running {
+        return Ok(output.frame_ppu_clocks);
+    }
+    let timing = output.video.timing;
+    let frame_id = output.video.frame_id;
+    if let Some(audio) = &shared.audio {
+        audio.push_samples(output.audio_samples);
+    }
+    let published_at = shared.epoch.elapsed();
+    let metadata = RealtimeVideoMetadata {
+        generation: 0,
+        frame_id,
+        emulated_ticks: timing.map_or(0, |timing| timing.emulated_ticks),
+        input_sequence_id: input.sequence_id,
+        input_observed_at: input.observed_at,
+        worker_sampled_at: sampled_at,
+        frame_completed_at,
+        frame_published_at: published_at,
+    };
+    shared
+        .video
+        .publish(output.video, metadata)
+        .map_err(|e| e.to_string())?;
+
+    shared
+        .telemetry
+        .produced_audio_samples
+        .fetch_add(output.audio_samples.len() as u64, Ordering::Relaxed);
+    *lock_unpoisoned(&shared.telemetry.latest_input) = Some(AppliedInputTelemetry {
+        sequence_id: input.sequence_id,
+        frame_id,
+        controllers: input.controllers,
+        observed_at: input.observed_at,
+        sampled_at,
+        frame_completed_at,
+        frame_published_at: published_at,
+    });
+
+    Ok(output.frame_ppu_clocks)
+}
+
+fn run_linked<C: RealtimeNesCore>(
+    core: &mut C,
+    shared: &RuntimeShared,
+    game: &mut Game,
+) -> Result<(), String> {
+    let mut pacer = RationalPacer::new(Instant::now());
+    let mut waiting = true;
+    let mut quiet = false;
+    loop {
+        let mode = shared
+            .control
+            .wait_until_deadline_or_change(pacer.deadline());
+        if mode == WorkerMode::Stopped {
+            return Ok(());
+        }
+        let guard = shared.control.try_begin_frame();
+        let mut request = shared.input.latest();
+        let result = game.step(
+            core.station_state()
+                .ok_or("NES Library is required for Stations")?,
+            request.controllers[0],
+            guard.is_none(),
+        )?;
+        if let Some(audio) = &shared.audio {
+            audio.set_link_waiting(result.is_none());
+        }
+        if let Some(input) = result {
+            if waiting {
+                // Never race through a backlog after a stall or pause.
+                pacer.rebase(Instant::now());
+                waiting = false;
+            }
+            if quiet {
+                if let Some(audio) = &shared.audio {
+                    audio.set_paused(false);
+                }
+                quiet = false;
+            }
+            request.sequence_id = input.sequence_id;
+            request.controllers = input.controllers;
+            let clocks = advance(core, shared, request)?;
+            game.completed(core.station_state().unwrap())?;
+            pacer.advance_ppu_clocks(clocks);
+        } else {
+            waiting = true;
+            if !quiet && !game.status().message.is_empty() {
+                if let Some(audio) = &shared.audio {
+                    audio.set_paused(true);
+                }
+                quiet = true;
+            }
+        }
+        drop(guard);
+        *lock_unpoisoned(&shared.network) = Some(game.status().clone());
+        if waiting {
+            // The network is still serviced during a local pause. Never
+            // sleep holding the frame guard or an audio lock.
+            thread::sleep(Duration::from_millis(2));
+            pacer.rebase(Instant::now());
         }
     }
 }

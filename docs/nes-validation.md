@@ -281,3 +281,127 @@ The remaining physical-device sign-off is a repeated Falling launcher/play/
 pause/restart/launcher/relaunch soak on the Pi with its real gamepad and audio
 output. This is deliberately recorded as a manual check rather than inferred
 from the unpaced benchmark.
+
+## Two-station play
+
+Use **NES Library** with [two connected stations](nes-rom-library.md#play-at-two-stations).
+Both stations must choose the same cartridge. Neither sends the image.
+The host supplies controller 1 and the guest supplies controller 2.
+Each runs its own emulator at NTSC speed from reset.
+
+Before play, each client times 90 UDP probes spaced about one frame apart.
+Each station proposes two frames if all replies arrive in under 8 ms.
+Otherwise it proposes three frames if at most one reply is missing and
+the longest round trip is at most 49.917 ms. Both use the larger delay.
+A slower or lossier link fails the check. These probes cannot predict a
+later Wi-Fi outage.
+
+Each datagram carries the newest sample and seven previous samples. An
+emulator waits for both inputs and rebases its next deadline after waiting.
+It never predicts a missing input. Every 120 frames the two clients compare
+machine hashes. A mismatch counts as a defect even when the guest recovers
+from the host's validated save. A repair is limited to 128 KiB. While
+playing, `spacewars-cli status` includes an `nes=` JSON line with player,
+delay, frame, last agreed checkpoint, stall count and resync count. A
+stall counts once when the client is still waiting 80 ms after the last
+completed frame. Shorter delays and deliberate pauses do not count.
+The game ends after six seconds without progress during play.
+
+### Desktop checks
+
+`cargo test --locked -p engine-client --lib stations::nes` runs two cores
+over a simulated link with delayed, lost and reordered inputs and a long
+interruption. It checks both controller bytes and every resulting hash.
+The [two-client workflows](stations.md#checks) generate a test cartridge
+that reads both controller ports. They cover a different cartridge, a
+pause, a peer leaving and a forced divergence. The fault runs only on a
+debug loopback guest. It changes an input on frame 120, and the clients
+must agree again at frame 240 with exactly one repair.
+
+On December 13, 2026, two optimized Linux clients played the generated
+cartridge in an isolated network namespace. Linux netem applied the
+following one-way delays and packet loss on loopback, including control
+traffic. Both clients started at 5 ms each way, chose three frames and
+kept that choice as conditions changed. Stalls below are additional waits
+in each phase as seen by one client. The two clients reported the same
+counts in these tests.
+
+| Added delay each way | Loss | Duration | Stalls, first run | Stalls, repeat |
+| --- | --- | --- | --- | --- |
+| 5 ms | 0% | 20 s | 0 | 0 |
+| 5 ms | 0.5% | 180 s | 0 | 0 |
+| 12 ms | 1% | 180 s | 4 | 3 |
+| 20 ms | 2% | 180 s | 8 | 4 |
+| 32 ms | 5% | 45 s | 2 | 1 |
+
+The two clients agreed at all 301 checkpoints in the first run and all
+302 in the repeat. Neither run needed a repair. On this setup, 5 ms with
+0.5% loss was the last tested point with no visible waits. The runs varied
+delay and loss together, so they do not establish independent limits.
+A separate start with 30 ms each way failed the
+connection check. A 420 ms complete outage during play produced one wait
+on each client and matching hashes after recovery. A seven-second outage
+ended play on both clients.
+
+The repeat used a network audio priming depth of at least 1,536 samples,
+about two frames at 48 kHz. When a wait drains the queue the callback
+fades to silence and primes again. The ring remains capped at 4,096
+samples. On the workstation, underruns fell from about 31,000 samples
+per client to about 2,400. Both repeat clients also reached the cap and
+dropped between 2,700 and 3,800 samples. The runs had different timing
+and load. Neither establishes uninterrupted audio.
+
+### Picade playtest
+
+A Pi 4 and a Pi 5 ran the same owner-supplied two-player mapper 2
+cartridge over Wi-Fi. Both used their own library copy. The test sent
+virtual Player 1 button presses on each cabinet through the control API.
+It exercised the two-player mode in the cartridge, including continues.
+
+The first run chose three frames. Both clients reported 15 stalls and
+agreed at every observed checkpoint through frame 17,040. The Pi 4 then
+became unreachable from the workstation as well as the other cabinet.
+Both clients timed out. Connectivity returned without a reboot or a
+change to the Wi-Fi profiles.
+
+The revised build declined one connection check and then started a new
+game with three frames of delay. Over 606 seconds the test issued 1,152
+scripted button presses per cabinet, plus menu input. Both clients
+agreed at all 275 checkpoints from frame 360 through 33,240 and needed
+no resync. They recorded 35 waits each. Pausing at either station stopped
+the other. Both resumed and reached the next matching checkpoint. An
+extra 110 seconds of play brought the totals to 328 matching checkpoints
+through frame 39,600, 41 waits and no resyncs.
+
+The audio queues peaked at 2,151 and 2,047 samples with no overflow.
+The last readings before the pause test included roughly 3,100 and 2,500
+underrun samples respectively. The Pi 4 also logged device errors.
+The revised run took fewer screenshots. The differing load and network
+conditions make the two cabinet runs unsuitable for isolating the effect
+of the buffer change.
+
+During part of the second run the workstation sent 470 pings to each
+cabinet. Both replied to all of them. The median round trip was about
+3 ms for both, but the longest was 6,534 ms on `sw-picade-2` and 9.48 ms on
+`sw-picade-3`. Several spikes coincided with game waits. Follow-up checks
+isolated those multi-second outbound stalls to `sw-picade-2`: they persisted
+in Clock with Wi-Fi power saving disabled and reproduced on a separate
+workstation access point, pointing to hardware or board firmware on that
+specific Pi 4.
+
+Repeating the same build and two-player cartridge on `sw-picade` (Pi 4) and
+`sw-picade-3` (Pi 5) over the same home 5 GHz Wi-Fi passed the timing check
+on the first try with three frames of delay. Over a 606-second scripted soak
+(1,255 button presses per cabinet plus two-way pause/resume), both clients
+agreed at all 306 observed checkpoints (frames 16,080 through 52,800) with
+zero stalls and zero resyncs. Concurrent 1-second workstation pings (612 per
+cabinet) stayed at 3.10 ms median / 11.5 ms max on `sw-picade` and 2.98 ms
+median / 12.2 ms max on `sw-picade-3`. Over roughly 15 minutes of continuous
+operation, audio queues peaked at 2,045 and 2,077 samples with zero overflows
+and 298 (~6.2 ms) and 158 (~3.3 ms) underrun samples respectively.
+
+A subsequent six-minute hands-on two-player session between `sw-picade` and
+`sw-picade-3` ran with zero stalls and zero resyncs (236 audio underrun
+samples, zero overflows on `sw-picade`). The three-frame input lag was
+noticeable on a gamepad, but steady enough to play and adapt to. The
+HyperPixel Clock pairing still needs a successful timing check and playtest.

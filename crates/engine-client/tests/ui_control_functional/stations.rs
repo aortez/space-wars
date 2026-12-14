@@ -104,12 +104,21 @@ fn open_with_game(
     host: Option<u16>,
     game: Option<engine_chess_save::station::Match>,
 ) -> (FunctionalHarness, u16) {
+    open_client(name, name, host, game)
+}
+
+fn open_client(
+    name: &'static str,
+    test_name: &'static str,
+    host: Option<u16>,
+    game: Option<engine_chess_save::station::Match>,
+) -> (FunctionalHarness, u16) {
     let backend = if name == "Second" {
         "winit-femtovg"
     } else {
         "winit-software"
     };
-    let mut h = FunctionalHarness::spawn_configured(name, backend, 4242, None).unwrap();
+    let mut h = FunctionalHarness::spawn_configured(test_name, backend, 4242, None).unwrap();
     let launcher = h.wait_until_ready();
     let port = TcpListener::bind((lan().unwrap_or(Ipv4Addr::LOCALHOST), 0))
         .unwrap()
@@ -561,5 +570,95 @@ fn chess_station_timeout_draw_claim_and_computer_turns() {
         let live = chess_status(h, |s| s["actions"].as_u64().is_some_and(|n| n >= 2));
         assert_eq!(live["white"]["level"], "easy");
         assert_eq!(live["black"]["level"], "easy");
+    }
+}
+
+fn nes_pair(peer: &'static str) -> (FunctionalHarness, FunctionalHarness) {
+    let (mut a, port) = open_client("Host", "NesHost", None, None);
+    let (mut b, _) = open_client("Peer", peer, Some(port), None);
+    join(&mut b, "Host");
+    choose(&mut a, "stations.accept.");
+    for (h, other) in [(&mut a, "Peer"), (&mut b, "Host")] {
+        let state = status(h, "Connected");
+        let settings = h.activate_guarded("stations.back", &state);
+        let launcher = h.activate_guarded("sound.back", &settings);
+        let selected = h.activate_until_scenario("nes", launcher);
+        let page = h.activate_guarded("launcher.settings", &selected);
+        let choice = "launcher.settings.nes.peer.next";
+        assert_eq!(control_value(&page, choice), Some("Local"));
+        let linked = h.activate_guarded(choice, &page);
+        assert_eq!(control_value(&linked, choice), Some(other));
+        h.activate_guarded("launcher.settings.start", &linked);
+    }
+    (a, b)
+}
+
+fn nes_status(h: &FunctionalHarness, predicate: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + TRANSITION_TIMEOUT;
+    loop {
+        let response = h
+            .client
+            .request_before("status\n", request_deadline())
+            .unwrap();
+        if let Some(text) = response.lines().find_map(|line| line.strip_prefix("nes=")) {
+            let status = serde_json::from_str(text).unwrap();
+            if predicate(&status) {
+                return status;
+            }
+        }
+        assert!(Instant::now() < deadline, "NES timed out. {response}");
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+#[test]
+#[ignore = "requires an explicit display and two isolated loopback clients"]
+fn nes_two_clients_play_pause_and_repair_a_divergence() {
+    use spacewars_control::{InputButton, InputPressRequest};
+    let (mut a, mut b) = nes_pair("NesPeer");
+    for (client, role) in [(&a, 1), (&b, 2)] {
+        let s = nes_status(client, |s| s["player"] == role && s["delay"] != 0);
+        assert!(matches!(s["delay"].as_u64(), Some(2 | 3)));
+    }
+    for (client, button) in [
+        (&a, InputButton::East),
+        (&b, InputButton::Right),
+        (&a, InputButton::Left),
+        (&b, InputButton::East),
+    ] {
+        let state = client.client.ui_state().unwrap();
+        let request = InputPressRequest::new(&state, button);
+        client
+            .client
+            .input_press_before(&request, request_deadline())
+            .unwrap();
+    }
+    let s = b.state();
+    b.pause_guarded(&s);
+    nes_status(&a, |s| s["message"] == "Paused at the other station");
+    let pause = wait(&b, |s| s.screen == UiScreen::PauseMain);
+    b.activate_guarded("pause.resume", &pause);
+    let checked = |s: &Value| s["last_check"][0] == 240;
+    let first = nes_status(&a, checked);
+    let second = nes_status(&b, checked);
+    assert_eq!(first["last_check"], second["last_check"]);
+    let repairs = u32::from(cfg!(debug_assertions) && lan().is_none());
+    for s in [first, second] {
+        assert_eq!(s["resyncs"], repairs);
+    }
+    a.terminate_child();
+    wait(&b, |s| s.error.is_some());
+}
+
+#[test]
+#[ignore = "requires an explicit display and two isolated loopback clients"]
+fn nes_different_cartridges_never_start() {
+    let (a, b) = nes_pair("NesMismatch");
+    for h in [&a, &b] {
+        wait(h, |s| {
+            s.error
+                .as_deref()
+                .is_some_and(|msg| msg.contains("Different cartridges"))
+        });
     }
 }

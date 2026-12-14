@@ -1206,6 +1206,11 @@ export component MainWindow inherits Window {
     in-out property <string> launcher-nes-rom-name: "No cartridges found";
     in-out property <string> launcher-nes-rom-status: "Copy a .nes file into the ROM library.";
     in property <string> launcher-nes-rom-directory: "";
+    in property <string> nes-peer;
+    in property <string> nes-connection;
+    in-out property <bool> nes-linked;
+    out property <string> nes-choice: root.nes-linked ? root.nes-peer : "Local";
+    in property <string> nes-notice;
     in property <bool> launcher-nes-rom-supported: false;
     in property <string> launcher-error-text: "";
     in property <bool> scenario-benchmark-available: false;
@@ -2743,13 +2748,27 @@ export component MainWindow inherits Window {
                         }
                     }
 
+                    ChoiceRow {
+                        visible: root.launcher-scenario == "nes";
+                        x: 0px; y: 52px;
+                        width: parent.width;
+                        height: 48px;
+                        label: "Play with";
+                        value: root.nes-choice;
+                        selected: root.launcher-settings-focus-index == 1;
+                        previous => { root.launcher-settings-focus-index = 1; root.ui-action(2); }
+                        next => { root.launcher-settings-focus-index = 1; root.ui-action(3); }
+                    }
                     Text {
                         visible: root.launcher-scenario == "nes";
                         x: 8px;
-                        y: 58px;
+                        y: 103px;
                         width: parent.width - 16px;
-                        height: 96px;
-                        text: root.launcher-nes-rom-status + "\nLibrary: " + root.launcher-nes-rom-directory;
+                        height: 59px;
+                        text: root.launcher-nes-rom-status + "\n" + (root.nes-linked ?
+                            "Choose the same cartridge and Start Game on both stations." :
+                            root.nes-peer == "" ? "Join one station in App Settings for network play.\nLibrary: " + root.launcher-nes-rom-directory :
+                            "Choose " + root.nes-peer + " to play together.\nLibrary: " + root.launcher-nes-rom-directory);
                         color: root.launcher-nes-rom-supported ? #c7d0dc : #ff9b71;
                         font-size: 12px;
                         horizontal-alignment: center;
@@ -2840,7 +2859,7 @@ export component MainWindow inherits Window {
                         width: 150px;
                         height: 44px;
                         text: "Back";
-                        selected: root.launcher-settings-focus-index == (root.launcher-material-match ? 10 : root.launcher-classic-spacewars ? 7 : root.launcher-scenario == "clock" ? root.clock-menu-rows.length : root.launcher-material-combat ? 8 : root.launcher-material-travel ? 5 : root.launcher-scenario == "pizza" ? 6 : root.launcher-scenario == "falling" ? 0 : root.launcher-scenario == "nes" ? 1 : (root.launcher-scenario == "surface-expedition" || root.launcher-scenario == "spacewars-terrain" || root.launcher-surface-comparison) ? 3 : 2);
+                        selected: root.launcher-settings-focus-index == (root.launcher-material-match ? 10 : root.launcher-classic-spacewars ? 7 : root.launcher-scenario == "clock" ? root.clock-menu-rows.length : root.launcher-material-combat ? 8 : root.launcher-material-travel ? 5 : root.launcher-scenario == "pizza" ? 6 : root.launcher-scenario == "falling" ? 0 : root.launcher-scenario == "nes" ? 2 : (root.launcher-scenario == "surface-expedition" || root.launcher-scenario == "spacewars-terrain" || root.launcher-surface-comparison) ? 3 : 2);
                         activated => {
                             if (root.launcher-scenario == "clock") {
                                 root.clock-menu-back();
@@ -4641,6 +4660,16 @@ export component MainWindow inherits Window {
                 text: "Back"; selected: root.updates-automatic-focus == 2;
                 activated => { root.updates-automatic-close(); }
             }
+        }
+    }
+
+    if root.nes-notice != "" && !root.launcher-visible && !root.stations-visible
+        && root.scenario-error-text == "" && !root.ingame-controls-visible && !root.ingame-menu-visible: Rectangle {
+        x: 0; y: 0; width: parent.width; height: 50px; background: #101827ec;
+        Text {
+            x: 12px; width: parent.width - 24px; height: parent.height;
+            text: root.nes-notice; color: #d7efff; font-size: 15px;
+            horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
         }
     }
 
