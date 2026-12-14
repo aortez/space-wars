@@ -4,6 +4,7 @@ use super::encoder::Tensor;
 /// (max error `< 5e-7`, worst observed `4.17e-7` at `x = 5.7402925` across all
 /// finite `f32`; exact at `0`, saturating to `±1` for `|x| >= 9`, propagates
 /// `NaN`, and is bit-identical across platforms without `libm`).
+#[cfg(test)]
 #[inline]
 pub(super) fn fast_tanh(x: f32) -> f32 {
     let xc = x.clamp(-9.0, 9.0);
@@ -21,14 +22,128 @@ pub(super) fn fast_tanh(x: f32) -> f32 {
     ((p * xc) / q).clamp(-1.0, 1.0)
 }
 
-/// Linear layer packed into 8-output-row strips (`[out_blocks][in_dim][8]`) so
+/// Evaluates the exact same minimax `[13/6]` rational `tanh(x)` polynomial
+/// across 16 lanes in step-by-step passes so dual vector FP pipes overlap the
+/// serial Horner dependency chain with 0 ULP change.
+#[inline(always)]
+pub(super) fn fast_tanh_16_into(x: &[f32; 16], out: &mut [f32; 16]) {
+    let mut xc = [0.0_f32; 16];
+    let mut x2 = [0.0_f32; 16];
+    let mut p = [0.0_f32; 16];
+    let mut q = [0.0_f32; 16];
+    for i in 0..16 {
+        let v = x[i].clamp(-9.0, 9.0);
+        xc[i] = v;
+        x2[i] = v * v;
+    }
+    for i in 0..16 {
+        p[i] = -2.760_768_4e-16_f32 * x2[i] + 2.000_188e-13_f32;
+    }
+    for i in 0..16 {
+        p[i] = p[i] * x2[i] - 8.604_672e-11_f32;
+    }
+    for i in 0..16 {
+        p[i] = p[i] * x2[i] + 5.122_297_3e-8_f32;
+    }
+    for i in 0..16 {
+        p[i] = p[i] * x2[i] + 1.485_722_35e-5_f32;
+    }
+    for i in 0..16 {
+        p[i] = p[i] * x2[i] + 6.372_619_5e-4_f32;
+    }
+    for i in 0..16 {
+        p[i] = p[i] * x2[i] + 4.893_524_6e-3_f32;
+    }
+    for i in 0..16 {
+        q[i] = 1.198_258_4e-6_f32 * x2[i] + 1.185_347_1e-4_f32;
+    }
+    for i in 0..16 {
+        q[i] = q[i] * x2[i] + 2.268_434_7e-3_f32;
+    }
+    for i in 0..16 {
+        q[i] = q[i] * x2[i] + 4.893_525e-3_f32;
+    }
+    for i in 0..16 {
+        out[i] = ((p[i] * xc[i]) / q[i]).clamp(-1.0, 1.0);
+    }
+}
+
+/// Evaluates `fast_tanh` across two independent 16-lane blocks (32 lanes total:
+/// 4×`ymm` on AVX2 or 2×`zmm` on AVX-512) in lockstep to hide the 14-deep
+/// Horner chain and vector division latency with 0 ULP change.
+#[inline(always)]
+pub(super) fn fast_tanh_pair16_into(
+    a: &[f32; 16],
+    b: &[f32; 16],
+    out_a: &mut [f32; 16],
+    out_b: &mut [f32; 16],
+) {
+    let mut xc_a = [0.0_f32; 16];
+    let mut xc_b = [0.0_f32; 16];
+    let mut x2_a = [0.0_f32; 16];
+    let mut x2_b = [0.0_f32; 16];
+    let mut p_a = [0.0_f32; 16];
+    let mut p_b = [0.0_f32; 16];
+    let mut q_a = [0.0_f32; 16];
+    let mut q_b = [0.0_f32; 16];
+    for i in 0..16 {
+        let va = a[i].clamp(-9.0, 9.0);
+        let vb = b[i].clamp(-9.0, 9.0);
+        xc_a[i] = va;
+        xc_b[i] = vb;
+        x2_a[i] = va * va;
+        x2_b[i] = vb * vb;
+    }
+    for i in 0..16 {
+        p_a[i] = -2.760_768_4e-16_f32 * x2_a[i] + 2.000_188e-13_f32;
+        p_b[i] = -2.760_768_4e-16_f32 * x2_b[i] + 2.000_188e-13_f32;
+    }
+    for i in 0..16 {
+        p_a[i] = p_a[i] * x2_a[i] - 8.604_672e-11_f32;
+        p_b[i] = p_b[i] * x2_b[i] - 8.604_672e-11_f32;
+    }
+    for i in 0..16 {
+        p_a[i] = p_a[i] * x2_a[i] + 5.122_297_3e-8_f32;
+        p_b[i] = p_b[i] * x2_b[i] + 5.122_297_3e-8_f32;
+    }
+    for i in 0..16 {
+        p_a[i] = p_a[i] * x2_a[i] + 1.485_722_35e-5_f32;
+        p_b[i] = p_b[i] * x2_b[i] + 1.485_722_35e-5_f32;
+    }
+    for i in 0..16 {
+        p_a[i] = p_a[i] * x2_a[i] + 6.372_619_5e-4_f32;
+        p_b[i] = p_b[i] * x2_b[i] + 6.372_619_5e-4_f32;
+    }
+    for i in 0..16 {
+        p_a[i] = p_a[i] * x2_a[i] + 4.893_524_6e-3_f32;
+        p_b[i] = p_b[i] * x2_b[i] + 4.893_524_6e-3_f32;
+    }
+    for i in 0..16 {
+        q_a[i] = 1.198_258_4e-6_f32 * x2_a[i] + 1.185_347_1e-4_f32;
+        q_b[i] = 1.198_258_4e-6_f32 * x2_b[i] + 1.185_347_1e-4_f32;
+    }
+    for i in 0..16 {
+        q_a[i] = q_a[i] * x2_a[i] + 2.268_434_7e-3_f32;
+        q_b[i] = q_b[i] * x2_b[i] + 2.268_434_7e-3_f32;
+    }
+    for i in 0..16 {
+        q_a[i] = q_a[i] * x2_a[i] + 4.893_525e-3_f32;
+        q_b[i] = q_b[i] * x2_b[i] + 4.893_525e-3_f32;
+    }
+    for i in 0..16 {
+        out_a[i] = ((p_a[i] * xc_a[i]) / q_a[i]).clamp(-1.0, 1.0);
+        out_b[i] = ((p_b[i] * xc_b[i]) / q_b[i]).clamp(-1.0, 1.0);
+    }
+}
+
+/// Linear layer packed into 16-output-row strips (`[out_blocks][in_dim][16]`) so
 /// every output neuron keeps the exact left-to-right IEEE-754 accumulation
-/// order while executing 8-wide SIMD across output neurons.
+/// order while executing 2×8-wide AVX2 or 16-wide AVX-512 SIMD across outputs.
 #[derive(Debug, Clone)]
 pub(crate) struct PackedLinear {
     in_dim: usize,
     out_dim: usize,
-    blocks: Vec<[f32; 8]>,
+    blocks: Vec<[f32; 16]>,
     bias: Vec<f32>,
 }
 
@@ -40,19 +155,19 @@ impl PackedLinear {
         let out_dim = weight.shape[0];
         let in_dim = weight.shape[1];
         if out_dim == 0
-            || !out_dim.is_multiple_of(8)
+            || !out_dim.is_multiple_of(16)
             || bias.shape[0] != out_dim
             || weight.values.len() != out_dim * in_dim
             || bias.values.len() != out_dim
         {
             return Err("invalid packed linear tensor shape");
         }
-        let num_blocks = out_dim / 8;
-        let mut blocks = vec![[0.0; 8]; num_blocks * in_dim];
+        let num_blocks = out_dim / 16;
+        let mut blocks = vec![[0.0; 16]; num_blocks * in_dim];
         for b in 0..num_blocks {
-            let base_row = b * 8;
+            let base_row = b * 16;
             let dst = &mut blocks[b * in_dim..(b + 1) * in_dim];
-            for k in 0..8 {
+            for k in 0..16 {
                 let src = &weight.values[(base_row + k) * in_dim..(base_row + k + 1) * in_dim];
                 for (j, &w) in src.iter().enumerate() {
                     dst[j][k] = w;
@@ -76,32 +191,76 @@ impl PackedLinear {
         debug_assert_eq!(x.len(), self.in_dim);
         debug_assert_eq!(out.len(), self.out_dim);
         for (block_idx, (out_chunk, bias_chunk)) in out
-            .chunks_exact_mut(8)
-            .zip(self.bias.chunks_exact(8))
+            .chunks_exact_mut(16)
+            .zip(self.bias.chunks_exact(16))
             .enumerate()
         {
-            let mut acc = [
-                bias_chunk[0],
-                bias_chunk[1],
-                bias_chunk[2],
-                bias_chunk[3],
-                bias_chunk[4],
-                bias_chunk[5],
-                bias_chunk[6],
-                bias_chunk[7],
-            ];
+            let mut acc: [f32; 16] = bias_chunk.try_into().unwrap();
             let block = &self.blocks[block_idx * self.in_dim..(block_idx + 1) * self.in_dim];
             for (&xj, w) in x.iter().zip(block) {
-                for k in 0..8 {
+                for k in 0..16 {
                     acc[k] += w[k] * xj;
                 }
             }
             if activation {
-                for k in 0..8 {
-                    out_chunk[k] = fast_tanh(acc[k]);
-                }
+                let dst: &mut [f32; 16] = out_chunk.try_into().unwrap();
+                fast_tanh_16_into(&acc, dst);
             } else {
                 out_chunk.copy_from_slice(&acc);
+            }
+        }
+    }
+
+    /// Evaluates 4 input vectors simultaneously for a 32-output layer (`object_fc1` / `object_fc2`),
+    /// reusing every loaded weight strip 4× in registers with identical left-to-right IEEE-754 order.
+    #[inline]
+    pub(crate) fn run_batch4_32_into(
+        &self,
+        xs: [&[f32]; 4],
+        outs: &mut [[f32; 32]; 4],
+        activation: bool,
+    ) {
+        debug_assert_eq!(self.out_dim, 32);
+        for block_idx in 0..2 {
+            let bias_slice: [f32; 16] = self.bias[block_idx * 16..(block_idx + 1) * 16]
+                .try_into()
+                .unwrap();
+            let mut a0 = bias_slice;
+            let mut a1 = bias_slice;
+            let mut a2 = bias_slice;
+            let mut a3 = bias_slice;
+            let block = &self.blocks[block_idx * self.in_dim..(block_idx + 1) * self.in_dim];
+            let x0 = xs[0];
+            let x1 = xs[1];
+            let x2 = xs[2];
+            let x3 = xs[3];
+            for (j, w) in block.iter().enumerate() {
+                let v0 = x0[j];
+                let v1 = x1[j];
+                let v2 = x2[j];
+                let v3 = x3[j];
+                for k in 0..16 {
+                    let wk = w[k];
+                    a0[k] += wk * v0;
+                    a1[k] += wk * v1;
+                    a2[k] += wk * v2;
+                    a3[k] += wk * v3;
+                }
+            }
+            let base = block_idx * 16;
+            let [o0, o1, o2, o3] = outs;
+            let d0: &mut [f32; 16] = (&mut o0[base..base + 16]).try_into().unwrap();
+            let d1: &mut [f32; 16] = (&mut o1[base..base + 16]).try_into().unwrap();
+            let d2: &mut [f32; 16] = (&mut o2[base..base + 16]).try_into().unwrap();
+            let d3: &mut [f32; 16] = (&mut o3[base..base + 16]).try_into().unwrap();
+            if activation {
+                fast_tanh_pair16_into(&a0, &a1, d0, d1);
+                fast_tanh_pair16_into(&a2, &a3, d2, d3);
+            } else {
+                *d0 = a0;
+                *d1 = a1;
+                *d2 = a2;
+                *d3 = a3;
             }
         }
     }
@@ -170,36 +329,43 @@ impl DenseLinear {
 /// `NaN`, which propagates through the lane additions and fails `== 0.0`.
 #[inline]
 pub(super) fn all_finite(values: &[f32]) -> bool {
-    let mut acc = [0.0_f32; 4];
-    let chunks = values.chunks_exact(4);
+    let mut acc = [0.0_f32; 16];
+    let chunks = values.chunks_exact(16);
     let rem = chunks.remainder();
     for chunk in chunks {
-        acc[0] += chunk[0] * 0.0;
-        acc[1] += chunk[1] * 0.0;
-        acc[2] += chunk[2] * 0.0;
-        acc[3] += chunk[3] * 0.0;
+        for (a, &v) in acc.iter_mut().zip(chunk) {
+            *a += v * 0.0;
+        }
     }
-    let mut ok = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+    let mut ok = 0.0_f32;
+    for a in acc {
+        ok += a;
+    }
     for &v in rem {
         ok += v * 0.0;
     }
     ok == 0.0
 }
 
-/// Even/odd split row for stride-2 circular 3×3 convolution (`conv1`, width 64).
-/// `even[0] = col[63]`, `even[a + 1] = col[2*a + 1]`, `odd[a] = col[2*a]`.
-/// Keeps `map_in` under 12 KiB (fitting in 32 KiB L1d on Zen 2) while giving
-/// contiguous taps `even[a]`, `odd[a]`, and `even[a + 1]`.
+/// Stride-4 split row for stride-2 circular 3×3 convolution (`conv1`, width 64)
+/// that writes directly into `conv2`'s even/odd `SplitRow32` without a
+/// temporary buffer or scalar deinterleave scatter:
+/// - `p0[k] = col[4*k]`, `p1[k] = col[4*k + 1]`, `p2[k] = col[4*k + 2]`
+/// - `p3[0] = col[63]`, `p3[k + 1] = col[4*k + 3]`
 #[derive(Clone, Copy)]
 pub(super) struct SplitRow64 {
-    pub(super) even: [f32; 33],
-    pub(super) odd: [f32; 32],
+    pub(super) p0: [f32; 16],
+    pub(super) p1: [f32; 16],
+    pub(super) p2: [f32; 16],
+    pub(super) p3: [f32; 17],
 }
 
 impl SplitRow64 {
     pub(super) const ZERO: Self = Self {
-        even: [0.0; 33],
-        odd: [0.0; 32],
+        p0: [0.0; 16],
+        p1: [0.0; 16],
+        p2: [0.0; 16],
+        p3: [0.0; 17],
     };
 }
 
@@ -220,7 +386,7 @@ impl SplitRow32 {
 }
 
 /// Stride-two 3×3 convolution for `conv1`: 2 dynamic cell channels (`23 × 64`
-/// split into even/odd streams), writing directly into the split `conv2`
+/// split into stride-4 streams), writing directly into the split `conv2`
 /// input buffer (`8 × 12` of width 32), with constant radial coordinate
 /// channels 2 and 3 pre-folded into `coord_bias[channel][row]`.
 pub(super) fn conv1_into(
@@ -230,76 +396,89 @@ pub(super) fn conv1_into(
     coord_bias: &[[f32; 12]; 8],
     out: &mut [[SplitRow32; 12]; 8],
 ) {
-    for (((ch_w, &b), ch_coord), plane) in
-        weights.iter().zip(bias).zip(coord_bias).zip(out.iter_mut())
-    {
-        for (r, (row_out, &c_off)) in plane.iter_mut().zip(ch_coord).enumerate() {
-            // Process 16 outputs at a time (4 XMM registers) so accumulators
-            // stay in registers across all `ic × kr` passes without spilling.
-            let mut activated = [0.0_f32; 32];
-            for half in 0..2 {
-                let base = half * 16;
-                let mut sums = [b; 16];
-                for (ic_plane, kernel) in x.iter().zip(ch_w) {
-                    for (kr, &[w0, w1, w2]) in kernel.iter().enumerate() {
-                        let Some(y) = (r * 2 + kr).checked_sub(1).filter(|&y| y < 23) else {
-                            continue;
-                        };
-                        let row = &ic_plane[y];
-                        let s0 = &row.even[base..base + 16];
-                        let s1 = &row.odd[base..base + 16];
-                        let s2 = &row.even[base + 1..base + 17];
-                        for (a, sum) in sums.iter_mut().enumerate() {
-                            let s = *sum + w0 * s0[a];
-                            let s = s + w1 * s1[a];
-                            *sum = s + w2 * s2[a];
-                        }
+    for r in 0..12 {
+        let kr_lo = usize::from(r == 0);
+        let kr_hi = 3 - usize::from(r == 11);
+        for ch in 0..8 {
+            let b = bias[ch];
+            let c_off = coord_bias[ch][r];
+            let ch_w = &weights[ch];
+            let mut sums_odd = [b; 16];
+            let mut sums_even = [b; 16];
+            for (ic_plane, kernel) in x.iter().zip(ch_w) {
+                for (kr, &[w0, w1, w2]) in kernel.iter().enumerate().take(kr_hi).skip(kr_lo) {
+                    let row = &ic_plane[r * 2 + kr - 1];
+                    let p3_lo = &row.p3[0..16];
+                    let p3_hi = &row.p3[1..17];
+                    for a in 0..16 {
+                        let p1a = row.p1[a];
+                        let so = sums_odd[a] + w0 * p3_lo[a];
+                        let so = so + w1 * row.p0[a];
+                        sums_odd[a] = so + w2 * p1a;
+                        let se = sums_even[a] + w0 * p1a;
+                        let se = se + w1 * row.p2[a];
+                        sums_even[a] = se + w2 * p3_hi[a];
                     }
-                }
-                let dst = &mut activated[base..base + 16];
-                for (d, s) in dst.iter_mut().zip(sums) {
-                    *d = fast_tanh(s + c_off);
                 }
             }
             for a in 0..16 {
-                row_out.odd[a] = activated[a * 2];
-                row_out.even[a + 1] = activated[a * 2 + 1];
+                sums_odd[a] += c_off;
+                sums_even[a] += c_off;
             }
+            let row_out = &mut out[ch][r];
+            let even_dst: &mut [f32; 16] = (&mut row_out.even[1..17]).try_into().unwrap();
+            fast_tanh_pair16_into(&sums_odd, &sums_even, &mut row_out.odd, even_dst);
             row_out.even[0] = row_out.even[16];
         }
     }
 }
 
 /// Stride-two 3×3 convolution for `conv2`: 8 channels of `12 × 32` split into
-/// even/odd streams, writing `8 × 6 × 16`.
+/// even/odd streams, writing `8 × 6 × 16`. Processes output channels in pairs
+/// to halve input loads and overlap 32-lane `fast_tanh` evaluations.
 pub(super) fn conv2_into(
     x: &[[SplitRow32; 12]; 8],
     weights: &[[[[f32; 3]; 3]; 8]; 8],
     bias: &[f32; 8],
     out: &mut [[[f32; 16]; 6]; 8],
 ) {
-    for ((ch_w, &b), plane) in weights.iter().zip(bias).zip(out.iter_mut()) {
-        for (r, row_out) in plane.iter_mut().enumerate() {
-            let mut sums = [b; 16];
-            for (ic_plane, kernel) in x.iter().zip(ch_w) {
-                for (kr, &[w0, w1, w2]) in kernel.iter().enumerate() {
-                    let Some(y) = (r * 2 + kr).checked_sub(1).filter(|&y| y < 12) else {
-                        continue;
-                    };
-                    let row = &ic_plane[y];
+    for r in 0..6 {
+        let kr_lo = usize::from(r == 0);
+        for pair in 0..4 {
+            let ch0 = pair * 2;
+            let ch1 = ch0 + 1;
+            let w_ch0 = &weights[ch0];
+            let w_ch1 = &weights[ch1];
+            let mut sums0 = [bias[ch0]; 16];
+            let mut sums1 = [bias[ch1]; 16];
+            for ic in 0..8 {
+                let ic_plane = &x[ic];
+                let k0 = &w_ch0[ic];
+                let k1 = &w_ch1[ic];
+                for kr in kr_lo..3 {
+                    let row = &ic_plane[r * 2 + kr - 1];
                     let s0 = &row.even[0..16];
                     let s1 = &row.odd;
                     let s2 = &row.even[1..17];
-                    for (a, sum) in sums.iter_mut().enumerate() {
-                        let s = *sum + w0 * s0[a];
-                        let s = s + w1 * s1[a];
-                        *sum = s + w2 * s2[a];
+                    let [a0, a1, a2] = k0[kr];
+                    let [b0, b1, b2] = k1[kr];
+                    for a in 0..16 {
+                        let x0 = s0[a];
+                        let x1 = s1[a];
+                        let x2 = s2[a];
+                        let v0 = sums0[a] + a0 * x0;
+                        let v0 = v0 + a1 * x1;
+                        sums0[a] = v0 + a2 * x2;
+                        let v1 = sums1[a] + b0 * x0;
+                        let v1 = v1 + b1 * x1;
+                        sums1[a] = v1 + b2 * x2;
                     }
                 }
             }
-            for (dst, s) in row_out.iter_mut().zip(sums) {
-                *dst = fast_tanh(s);
-            }
+            let [p0, p1] = &mut out[ch0..=ch1] else {
+                unreachable!()
+            };
+            fast_tanh_pair16_into(&sums0, &sums1, &mut p0[r], &mut p1[r]);
         }
     }
 }

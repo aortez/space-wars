@@ -2,24 +2,31 @@
 # Build the Garden training host binaries (`engine-client`, `spacewars-cli`,
 # `engine-agent`) with the repo's pinned Rust toolchain into `target-189`.
 #
-# On x86_64 hosts with AVX2, enables `-C target-feature=+avx2` (deliberately
-# without `+fma` or `target-cpu=native`) so 8-wide C3 inference vectorizes
-# while preserving bit-exact IEEE-754 multiply/add rounding with portable
-# x86-64 SSE2 builds. Pass `--portable` to omit `+avx2`.
+# On x86_64 hosts with AVX-512 (F/VL/DQ/BW + AVX2 + POPCNT, e.g. Zen 5),
+# enables `-C target-feature=+avx2,+popcnt,+avx512f,+avx512vl,+avx512dq,+avx512bw`;
+# on AVX2-only hosts (e.g. Garden's Zen 2), enables `+avx2` (plus `+popcnt`
+# when present). Deliberately omits `+fma` and `target-cpu=native` so 16-wide
+# C3 inference vectorizes while preserving bit-exact IEEE-754 multiply/add
+# rounding with portable x86-64 SSE2 builds. Pass `--avx2` to cap at AVX2 on
+# an AVX-512 host, or `--portable` to omit all extra target features.
 #
 # Usage:
-#   deploy/build-garden.sh [--portable] [extra cargo build args...]
+#   deploy/build-garden.sh [--portable|--avx2] [extra cargo build args...]
 set -eu
 
-portable=0
+mode=auto
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --portable)
-            portable=1
+            mode=portable
+            shift
+            ;;
+        --avx2)
+            mode=avx2
             shift
             ;;
         -h|--help)
-            sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         --)
@@ -44,7 +51,7 @@ case " ${RUSTFLAGS:-} " in
         ;;
 esac
 
-if [ "$portable" -eq 0 ]; then
+if [ "$mode" != portable ]; then
     if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
         printf 'deploy/build-garden.sh: pass --portable when cross-compiling with CARGO_BUILD_TARGET (%s).\n' "$CARGO_BUILD_TARGET" >&2
         exit 2
@@ -59,7 +66,7 @@ if [ "$portable" -eq 0 ]; then
     done
 fi
 
-repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
 
 if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then
@@ -75,12 +82,31 @@ toolchain=${toolchain:-1.89.0}
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repo_root/target-189}"
 
-if [ "$portable" -eq 0 ] \
-    && [ "$(uname -m)" = x86_64 ] \
-    && [ -r /proc/cpuinfo ] \
-    && grep -qw avx2 /proc/cpuinfo
-then
-    RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+avx2"
+cpu_has() {
+    [ -r /proc/cpuinfo ] && grep -qw -- "$1" /proc/cpuinfo
+}
+
+features=
+if [ "$mode" != portable ] && [ "$(uname -m)" = x86_64 ]; then
+    if [ "$mode" = auto ] \
+        && cpu_has avx2 \
+        && cpu_has popcnt \
+        && cpu_has avx512f \
+        && cpu_has avx512vl \
+        && cpu_has avx512dq \
+        && cpu_has avx512bw
+    then
+        features="+avx2,+popcnt,+avx512f,+avx512vl,+avx512dq,+avx512bw"
+    elif cpu_has avx2; then
+        features="+avx2"
+        if cpu_has popcnt; then
+            features="$features,+popcnt"
+        fi
+    fi
+fi
+
+if [ -n "$features" ]; then
+    RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=$features"
 else
     # Export even when empty so Cargo does not silently apply inherited
     # `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` overrides on `--portable` builds.

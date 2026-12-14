@@ -267,13 +267,18 @@ impl CreatureBody {
                         observer.local(landmark.position - observer.origin) / distance_scale;
                     let velocity = observer.speed(landmark.velocity - observer.origin_velocity);
                     let angle = -observer.angle;
+                    let (sin_a, cos_a) = if angle == 0.0 {
+                        (0.0, 1.0)
+                    } else {
+                        angle.sin_cos()
+                    };
                     row[OBJECT_MOTION_START..].copy_from_slice(&[
                         position.x,
                         position.y,
                         velocity.x,
                         velocity.y,
-                        angle.sin(),
-                        angle.cos(),
+                        sin_a,
+                        cos_a,
                         0.0,
                         radius / distance_scale,
                         0.0,

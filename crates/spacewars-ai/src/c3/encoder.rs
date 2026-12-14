@@ -200,16 +200,22 @@ impl CompiledEncoder {
             let row_cells = &inputs.cells[r * 64..(r + 1) * 64];
             let ch0 = &mut ch0_plane[r];
             let ch1 = &mut ch1_plane[r];
-            for a in 0..32 {
-                let c0 = row_cells[a * 2];
-                let c1 = row_cells[a * 2 + 1];
-                ch0.odd[a] = c0[0];
-                ch0.even[a + 1] = c1[0];
-                ch1.odd[a] = c0[1];
-                ch1.even[a + 1] = c1[1];
+            for a in 0..16 {
+                let c0 = row_cells[a * 4];
+                let c1 = row_cells[a * 4 + 1];
+                let c2 = row_cells[a * 4 + 2];
+                let c3 = row_cells[a * 4 + 3];
+                ch0.p0[a] = c0[0];
+                ch0.p1[a] = c1[0];
+                ch0.p2[a] = c2[0];
+                ch0.p3[a + 1] = c3[0];
+                ch1.p0[a] = c0[1];
+                ch1.p1[a] = c1[1];
+                ch1.p2[a] = c2[1];
+                ch1.p3[a + 1] = c3[1];
             }
-            ch0.even[0] = ch0.even[32];
-            ch1.even[0] = ch1.even[32];
+            ch0.p3[0] = ch0.p3[16];
+            ch1.p3[0] = ch1.p3[16];
         }
 
         let mut conv1_out = [[SplitRow32::ZERO; 12]; 8];
@@ -244,19 +250,50 @@ impl CompiledEncoder {
 
         let mut objects = [[0.0_f32; 32]; 32];
         let mut scores = [0.0_f32; 32];
-        let mut obj_hidden = [0.0_f32; 32];
+        let mut active_indices = [0_usize; 32];
         let mut obj_count = 0_usize;
-        let inv_sqrt_32 = 1.0 / (32.0_f32).sqrt();
-        for row in inputs.objects {
-            if row[0] == 0.0 {
-                continue;
+        for (idx, row) in inputs.objects.iter().enumerate() {
+            if row[0] != 0.0 {
+                active_indices[obj_count] = idx;
+                obj_count += 1;
             }
+        }
+        let inv_sqrt_32 = 1.0 / (32.0_f32).sqrt();
+        let mut batch_hidden = [[0.0_f32; 32]; 4];
+        let mut batch_out = [[0.0_f32; 32]; 4];
+        let mut pos = 0_usize;
+        while pos + 4 <= obj_count {
+            let xs = [
+                &inputs.objects[active_indices[pos]][1..],
+                &inputs.objects[active_indices[pos + 1]][1..],
+                &inputs.objects[active_indices[pos + 2]][1..],
+                &inputs.objects[active_indices[pos + 3]][1..],
+            ];
+            self.object_fc1
+                .run_batch4_32_into(xs, &mut batch_hidden, true);
+            let hs = [
+                &batch_hidden[0][..],
+                &batch_hidden[1][..],
+                &batch_hidden[2][..],
+                &batch_hidden[3][..],
+            ];
+            self.object_fc2.run_batch4_32_into(hs, &mut batch_out, true);
+            for k in 0..4 {
+                let dst = &mut objects[pos + k];
+                *dst = batch_out[k];
+                scores[pos + k] =
+                    dst.iter().zip(&query).map(|(a, b)| a * b).sum::<f32>() * inv_sqrt_32;
+            }
+            pos += 4;
+        }
+        let mut obj_hidden = [0.0_f32; 32];
+        while pos < obj_count {
+            let row = &inputs.objects[active_indices[pos]];
             self.object_fc1.run_into(&row[1..], &mut obj_hidden, true);
-            let dst = &mut objects[obj_count];
+            let dst = &mut objects[pos];
             self.object_fc2.run_into(&obj_hidden, dst, true);
-            scores[obj_count] =
-                dst.iter().zip(&query).map(|(a, b)| a * b).sum::<f32>() * inv_sqrt_32;
-            obj_count += 1;
+            scores[pos] = dst.iter().zip(&query).map(|(a, b)| a * b).sum::<f32>() * inv_sqrt_32;
+            pos += 1;
         }
 
         let mut pooled = [0.0_f32; 32];

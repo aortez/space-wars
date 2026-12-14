@@ -1711,6 +1711,14 @@ impl PhysicsWorld {
                 .filter(|collider| collider.is_enabled() && !collider.is_sensor())
                 .map(|collider| {
                     let pose = collider.position_wrt_parent().copied().unwrap_or_default();
+                    if pose.translation.x == 0.0 && pose.translation.y == 0.0 {
+                        if let Some(cuboid) = collider.shape().as_cuboid() {
+                            return cuboid.half_extents.length();
+                        }
+                        if let Some(ball) = collider.shape().as_ball() {
+                            return ball.radius;
+                        }
+                    }
                     let sphere = collider.shape().compute_bounding_sphere(&pose);
                     sphere.center.length() + sphere.radius
                 })
@@ -4281,9 +4289,15 @@ fn valid_shape(shape: &ColliderShape) -> bool {
 }
 
 fn body_motion(body: &RigidBody) -> BodyMotion {
+    let rot = body.rotation();
+    let angle = if rot.im == 0.0 && rot.re >= 0.0 {
+        0.0
+    } else {
+        rot.angle()
+    };
     BodyMotion {
         position: from_rapier(body.translation()),
-        angle: body.rotation().angle(),
+        angle,
         linear_velocity: from_rapier(body.linvel()),
         angular_velocity: body.angvel(),
     }
