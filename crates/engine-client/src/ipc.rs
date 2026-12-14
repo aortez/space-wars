@@ -1982,6 +1982,7 @@ mod tests {
             spaceling: Some(ClockStrandedSpaceling {
                 fight_id: 1,
                 slot: 0,
+                breath_used_ticks: 0,
                 phase: ClockStrandedPhase::Standing,
                 phase_tick: 0,
                 age_ticks: 0,
