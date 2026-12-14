@@ -166,6 +166,9 @@ fn boarding_lets_go_and_a_held_button_cannot_reach_back_through_the_ship() {
     press(&mut state, true, 0.5, false, 42);
     press(&mut state, true, 0., false, 60);
     assert!(matches!(state.hand(0), Some(SurfaceHand::Holding { .. })));
+    let prompt = state.player_hud(0).prompt.unwrap();
+    assert_eq!(prompt.title, "Ready to board");
+    assert_eq!(prompt.detail, "B/X boards · Pad Down/S lets go");
     press(&mut state, true, 0., true, 1);
     assert!(
         state.pilots[0].aboard_ship(),
@@ -337,6 +340,8 @@ fn the_practice_prompt_distinguishes_a_clear_hatch_out_of_reach() {
     idle(&mut s, 72);
     press(&mut s, false, 1., false, 40);
     idle(&mut s, 30);
+    assert!(matches!(s.hand(0), Some(SurfaceHand::Holding { .. })));
+    assert_eq!(s.player_hud(0).prompt.unwrap().title, "Hatch clear");
     press(&mut s, true, 0., false, 6);
     idle(&mut s, 72);
     assert!(s.boarding_access(0)[0].is_some());

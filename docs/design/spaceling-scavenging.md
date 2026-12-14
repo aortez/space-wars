@@ -187,9 +187,10 @@ requires an open entrance within 3 m, balance and a settled ship.
 
 We placed the same beam on generated match planets for seeds 1 through
 256. The same 233 had a settled ship and a persistent obstruction on both
-approaches. A script stopped the pilot when the end first came within
-reach, then repeated the experiment from closer up, as in the exercise.
-At each distance all four attempts tried boarding on the same tick.
+approaches. On one run a script stopped the pilot as soon as it could
+reach the beam. On the other it walked until the contact point was
+within 50 cm of the suit's center, as in the exercise. At each distance
+all four attempts tried boarding on the same tick.
 
 | Attempt | Boarded from first reach | Boarded from closer up |
 | --- | ---: | ---: |
@@ -208,6 +209,23 @@ Of the 232 actual grips, 230 ended in boarding and liftoff. In one failure
 the returning pilot pushed the beam back across the entrance. In the
 other the ship had yet to settle. Match bots still follow their existing
 routines.
+
+Boarding opens the pilot's hand. A second script checked for a chance
+to board during the pull and took it immediately, keeping the beam out
+of the way. We tried the closer approach on fresh planets, seeds 257
+through 512. The simulation ran at 60 Hz throughout.
+
+| Checks per second during the pull | Walk input | Boarded and lifted off |
+| ---: | ---: | ---: |
+| 10 | Half | 243 of 244 |
+| 5 | Half | 183 of 244 |
+| 5 | Quarter | 243 of 244 |
+
+The slower checks let the pilot walk past the opening. Pulling more
+gently gave it time to stop. In the failed run at ten checks per second,
+the hand reported a stall. After the pilot let go, the beam continued
+to slide. Checking again a tenth of a second after the failed attempt
+found room to board.
 
 With a freshly loosened one-tonne cell instead, the pilot caught 189 of
 192 pieces across 96 seeds with round and angular grains. Only two pulls

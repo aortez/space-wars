@@ -91,12 +91,13 @@ first. The other entrance is open, but too far away.
 2. Give the beam a short tug to the right. A quarter second on the D-pad
    or keyboard is enough. The pilot backs up, keeping hold of the same
    end. Stop when the cyan chevron appears.
-3. Tap **D-pad Down** or **S** again. If the pilot is too far away, take
-   a short step toward the chevron. Watch for the beam sliding back.
-4. Stand still on the ground. Press **B** or **X** to board and hold
-   **A** or **Space** to lift off. The beam stays on the planet.
+3. When **Ready to board** appears, press **B** or **X**. Boarding opens
+   the hand, so the pilot can hold the entrance clear until the last moment.
+   To set the beam down first, tap **D-pad Down** or **S** again. If you're
+   out of reach, step toward the chevron and stand still before boarding.
+4. Hold **A** or **Space** to lift off. The beam stays on the planet.
 
-| Take hold of one end | Release beside the open hatch |
+| Take hold of one end | Hold the entrance open |
 | --- | --- |
 | ![The pilot grips the beam across the boarding site.](screenshots/spacewars/hatch-grip.png) | ![A cyan chevron marks the clear floor between the ship and the beam.](screenshots/spacewars/hatch-clear.png) |
 

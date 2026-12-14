@@ -441,13 +441,18 @@ impl SurfaceSortieState {
                 };
                 Some(HudPrompt::new("Hatch blocked", detail))
             }
-            TransferResult::Ready | TransferResult::MustBeSupported | TransferResult::TooFar
-                if held =>
-            {
-                Some(HudPrompt::new("Hatch clear", "Pad Down / S to let go"))
-            }
             TransferResult::Ready => {
-                Some(HudPrompt::new("Ready to board", "B / X to board the ship"))
+                // Boarding releases the hand. Let the pilot hold the way
+                // open if the beam would slide back as soon as they let go.
+                let detail = if held {
+                    "B/X boards · Pad Down/S lets go"
+                } else {
+                    "B / X to board the ship"
+                };
+                Some(HudPrompt::new("Ready to board", detail))
+            }
+            TransferResult::MustBeSupported | TransferResult::TooFar if held => {
+                Some(HudPrompt::new("Hatch clear", "Pad Down / S to let go"))
             }
             TransferResult::MustBeSupported => {
                 Some(HudPrompt::new("Hatch clear", "Stand still on the ground"))
