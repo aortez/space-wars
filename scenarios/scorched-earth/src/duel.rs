@@ -213,7 +213,11 @@ impl Duel {
                 frame: Default::default(),
                 next_shot: if config.course.is_some() {
                     u64::MAX
-                } else if config.hillside || config.roof || index == config.first_to_fire {
+                } else if config.two_player
+                    || config.hillside
+                    || config.roof
+                    || index == config.first_to_fire
+                {
                     0
                 } else {
                     300
@@ -293,7 +297,12 @@ impl Duel {
             nudge_until: 0,
             flashes: Vec::new(),
             status: "Drive into position, aim and fire. Demo controls both tanks.",
+            seat_labels: [None, None],
+            terrain_art: std::cell::RefCell::new(render::TerrainArtCache::default()),
         }
+    }
+    pub(crate) fn is_cpu_controlled(&self, player: usize) -> bool {
+        self.config.demo || (!self.config.two_player && player != self.selected)
     }
     /// Inserts the hull of the tank numbered `index`, or its sprung
     /// assembly, upright and at rest with the hull at `position` in the
@@ -490,8 +499,11 @@ impl Duel {
             .clamp(cannon::MIN_POWER, self.placement.max_power());
     }
     pub(crate) fn clamp_aim(&mut self) {
+        self.clamp_aim_for(self.selected);
+    }
+    pub(crate) fn clamp_aim_for(&mut self, player: usize) {
         let max_power = self.placement.max_power();
-        let tank = &mut self.tanks[self.selected];
+        let tank = &mut self.tanks[player];
         tank.elevation = tank
             .elevation
             .clamp(cannon::MIN_ELEVATION, cannon::MAX_ELEVATION);
@@ -501,6 +513,13 @@ impl Duel {
         &mut self,
         physics: &mut PhysicsWorld,
         drive: f32,
+    ) -> Vec<engine_rapier::world::SurfaceDrive> {
+        self.prepare_controls_pair(physics, [drive, 0.0])
+    }
+    pub(crate) fn prepare_controls_pair(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        drives: [f32; 2],
     ) -> Vec<engine_rapier::world::SurfaceDrive> {
         let goal_axis = if self.config.course.is_some()
             && self.config.course_goal_driving
@@ -519,7 +538,7 @@ impl Duel {
         };
         self.prepare_with_drive_override(
             physics,
-            drive,
+            drives,
             goal_axis,
             driving::CURRENT_GROUND_CHECKS,
             driving::CURRENT_SUPPORT_CHECKS,
@@ -531,15 +550,20 @@ impl Duel {
     pub(crate) fn prepare_with_drive_override(
         &mut self,
         physics: &mut PhysicsWorld,
-        drive: f32,
+        drives_in: [f32; 2],
         override_axis: Option<(usize, f32)>,
         ground_checks: [driving::GroundCheckFn; 2],
         support_checks: [driving::SupportCheckFn; 2],
     ) -> Vec<engine_rapier::world::SurfaceDrive> {
         self.impact_events.clear();
         self.contact_events.clear();
-        let drives =
-            self.prepare_driving(physics, drive, override_axis, ground_checks, support_checks);
+        let drives = self.prepare_driving(
+            physics,
+            drives_in,
+            override_axis,
+            ground_checks,
+            support_checks,
+        );
         if self.config.roof {
             self.advance_roof(physics);
         } else if self.config.hillside {
@@ -575,7 +599,7 @@ impl Duel {
         } else if self.config.course.is_none() && self.firing && self.fighting() {
             for (player, support_check) in support_checks.into_iter().enumerate() {
                 self.advance_plot(physics, player);
-                if (self.config.demo || player != self.selected)
+                if self.is_cpu_controlled(player)
                     && self.tick >= self.tanks[player].next_shot
                     && self.bot_allows_fire(player)
                     && (!self.config.cpu_driving

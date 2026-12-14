@@ -405,8 +405,7 @@ impl Duel {
         blocked_barrel: bool,
     ) -> Flight {
         let geometry = Geometry::read(self, physics, player);
-        let calibrated =
-            self.calibrated_cpu(player) && (self.config.demo || player != self.selected);
+        let calibrated = self.calibrated_cpu(player) && self.is_cpu_controlled(player);
         let launch = Launch {
             id: self.shots + 1,
             tick: self.tick,

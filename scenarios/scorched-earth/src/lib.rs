@@ -39,7 +39,7 @@ mod roof;
 mod suspension;
 #[cfg(test)]
 mod tests;
-pub use action::{Command, Controls, ScorchedAction};
+pub use action::{Command, Controls, ScorchedAction, SeatControls};
 pub use bot::{CpuPolicy, ShotObservation};
 pub use course::DrivingCourse;
 pub use driving::{DrivingDiagnostics, FiringRange};
@@ -78,6 +78,8 @@ pub struct ScorchedConfig {
     pub shape: GrainShape,
     pub max_grains: usize,
     pub demo: bool,
+    /// Two independent human seats (Tank 1 = P1, Tank 2 = P2), locally or across stations.
+    pub two_player: bool,
     /// After each hit, drive out from under the next shell fired at the tank,
     /// in place of the small move after a hit. Only the CPUs that move dodge.
     pub cpu_dodging: [bool; 2],
@@ -122,6 +124,7 @@ impl Default for ScorchedConfig {
             shape: GrainShape::Hexagon,
             max_grains: 192,
             demo: false,
+            two_player: false,
             cpu_dodging: [false; 2],
             cpu_driving: true,
             cpu_footing: [false; 2],
@@ -226,6 +229,8 @@ pub struct Duel {
     nudge_until: u64,
     flashes: Vec<(Vec2, u64)>,
     status: &'static str,
+    seat_labels: [Option<String>; 2],
+    terrain_art: std::cell::RefCell<render::TerrainArtCache>,
 }
 
 #[derive(Clone)]
@@ -292,8 +297,37 @@ impl ScorchedState {
     pub fn world(&self) -> &PhysicsWorld {
         &self.physics
     }
+    pub fn set_two_player(&mut self, enabled: bool) {
+        self.config.two_player = enabled;
+        if enabled {
+            self.config.demo = false;
+            self.selected = 0;
+            if self.config.course.is_none() {
+                for tank in &mut self.duel.tanks {
+                    tank.next_shot = tank.next_shot.min(self.duel.tick);
+                }
+            }
+        }
+    }
+    pub fn set_seat_labels(&mut self, labels: [Option<String>; 2]) {
+        self.duel.seat_labels = labels;
+    }
+    pub fn tank_summary(&self, player: usize) -> (f32, f32, f32, u64) {
+        let t = self.duel.tanks[player.min(1)];
+        (t.health, t.elevation.to_degrees(), t.speed, t.shots)
+    }
+    fn rebuild_preserving_labels(&mut self) {
+        let labels = std::mem::take(&mut self.duel.seat_labels);
+        *self = Self::new(self.config, self.seed);
+        self.duel.seat_labels = labels;
+    }
     fn advance(&mut self, drive: f32) {
-        let drives = self.duel.prepare_controls(&mut self.physics, drive);
+        self.advance_pair([drive, 0.0]);
+    }
+    fn advance_pair(&mut self, drives_in: [f32; 2]) {
+        let drives = self
+            .duel
+            .prepare_controls_pair(&mut self.physics, drives_in);
         self.duel.last_physics = self.physics.step_with_surface_drives(DT, &drives);
         self.duel.finish_step(
             &mut self.physics,
@@ -308,9 +342,13 @@ impl ScorchedState {
         ground: [driving::GroundCheckFn; 2],
         support: [driving::SupportCheckFn; 2],
     ) {
-        let drives =
-            self.duel
-                .prepare_with_drive_override(&mut self.physics, drive, axis, ground, support);
+        let drives = self.duel.prepare_with_drive_override(
+            &mut self.physics,
+            [drive, 0.0],
+            axis,
+            ground,
+            support,
+        );
         self.duel.last_physics = self.physics.step_with_surface_drives(DT, &drives);
         self.duel.finish_step(
             &mut self.physics,
@@ -338,7 +376,7 @@ impl ScorchedState {
             Command::PowerUp => self.duel.tanks[self.duel.selected].speed += 1.0,
             Command::Fire => self.fire(self.selected),
             Command::Select => {
-                if self.config.course.is_none() {
+                if !self.config.two_player && self.config.course.is_none() {
                     self.selected = 1 - self.selected;
                 }
                 self.clear_driving_input();
@@ -347,7 +385,7 @@ impl ScorchedState {
                 self.clear_driving_input();
                 self.config.demo = !self.config.demo;
                 if self.config.hillside || self.config.roof {
-                    *self = Self::new(self.config, self.seed);
+                    self.rebuild_preserving_labels();
                 } else if self.config.bombardment_seconds > 0
                     || self.config.undercut
                     || self.config.drop_height.is_some()
@@ -355,7 +393,7 @@ impl ScorchedState {
                     self.config.bombardment_seconds = 0;
                     self.config.undercut = false;
                     self.config.drop_height = None;
-                    *self = Self::new(self.config, self.seed);
+                    self.rebuild_preserving_labels();
                 }
             }
             Command::Collapse => {
@@ -366,7 +404,7 @@ impl ScorchedState {
                 } else {
                     self.config.slumping = !self.config.slumping;
                 }
-                *self = Self::new(self.config, self.seed);
+                self.rebuild_preserving_labels();
             }
             Command::Barrage => {
                 if let Some(course) = self.config.course {
@@ -405,16 +443,16 @@ impl ScorchedState {
                 if self.config.course.is_none() {
                     self.config.demo = self.config.hillside || self.config.roof;
                 }
-                *self = Self::new(self.config, self.seed);
+                self.rebuild_preserving_labels();
             }
             Command::Shape => {
                 self.config.shape = match self.config.shape {
                     GrainShape::Round => GrainShape::Hexagon,
                     _ => GrainShape::Round,
                 };
-                *self = Self::new(self.config, self.seed);
+                self.rebuild_preserving_labels();
             }
-            Command::Reset => *self = Self::new(self.config, self.seed),
+            Command::Reset => self.rebuild_preserving_labels(),
             Command::Roof => {
                 self.config.course = None;
                 self.config.roof = !self.config.roof;
@@ -426,7 +464,7 @@ impl ScorchedState {
                 if self.config.roof {
                     self.config = self.config.with_destruction(BankStrength::Weak);
                 }
-                *self = Self::new(self.config, self.seed);
+                self.rebuild_preserving_labels();
             }
             Command::Hillside => {
                 self.config.course = None;
@@ -439,7 +477,7 @@ impl ScorchedState {
                 if self.config.hillside || self.config.roof {
                     self.config = self.config.with_destruction(BankStrength::Weak);
                 }
-                *self = Self::new(self.config, self.seed);
+                self.rebuild_preserving_labels();
             }
             Command::Bank => {
                 self.config.course = None;
@@ -454,7 +492,7 @@ impl ScorchedState {
                         self.config.cohesion = BankStrength::Weak;
                     }
                 }
-                *self = Self::new(self.config, self.seed);
+                self.rebuild_preserving_labels();
             }
             Command::Drop => {
                 self.config.course = None;
@@ -472,7 +510,7 @@ impl ScorchedState {
                 if self.config.cohesion == BankStrength::Off {
                     self.config.cohesion = BankStrength::Weak;
                 }
-                *self = Self::new(self.config, self.seed);
+                self.rebuild_preserving_labels();
             }
             Command::Strength => {
                 if self.config.undercut || self.config.drop_height.is_some() {
@@ -480,7 +518,7 @@ impl ScorchedState {
                 } else {
                     self.config = self.config.with_destruction(self.config.cohesion.next());
                 }
-                *self = Self::new(self.config, self.seed);
+                self.rebuild_preserving_labels();
             }
             Command::DriveLeft | Command::DriveRight => {
                 self.nudge_drive = if command == Command::DriveLeft {
@@ -507,11 +545,11 @@ impl ScorchedState {
             }
             Command::Suspension => {
                 self.config.suspension = !self.config.suspension;
-                *self = Self::new(self.config, self.seed);
+                self.rebuild_preserving_labels();
             }
             Command::CpuAim => {
                 self.config.next_cpu();
-                *self = Self::new(self.config, self.seed);
+                self.rebuild_preserving_labels();
             }
             Command::Course => {
                 self.config.course = self
@@ -523,7 +561,7 @@ impl ScorchedState {
                 self.config.undercut = false;
                 self.config.drop_height = None;
                 self.config.bombardment_seconds = 0;
-                *self = Self::new(self.config, self.seed);
+                self.rebuild_preserving_labels();
             }
         }
         self.clamp_aim();
@@ -555,10 +593,17 @@ impl Scenario for ScorchedScenario {
             return StepResult::default();
         }
         let mut controls = Controls::default();
+        let mut seat_controls: [Option<SeatControls>; 2] = [None, None];
         for action in actions {
             match ScorchedAction::decode(action) {
                 Some(ScorchedAction::Controls(c)) => controls = c,
                 Some(ScorchedAction::Command(c)) => state.command(c),
+                Some(ScorchedAction::SeatControls {
+                    player,
+                    controls: sc,
+                }) => {
+                    seat_controls[usize::from(player)] = Some(sc);
+                }
                 None => {}
             }
             if let Action::Pointer(p) = action {
@@ -643,13 +688,48 @@ impl Scenario for ScorchedScenario {
         } else {
             0.0
         };
+        // A second player pressing their controller in an ordinary duel
+        // smoothly promotes the duel to two-player mode.
+        if !state.config.two_player
+            && !state.config.demo
+            && state.config.course.is_none()
+            && seat_controls[1].is_some_and(SeatControls::is_active)
+        {
+            state.set_two_player(true);
+        }
         if !state.config.demo {
-            state.duel.tanks[state.duel.selected].elevation +=
-                controls.aim * DT * 40.0_f32.to_radians();
-            state.duel.tanks[state.duel.selected].speed += controls.power * DT * 12.0;
-            state.clamp_aim();
-            if controls.fire {
-                state.fire(state.selected)
+            if state.config.two_player {
+                let p1 = seat_controls[0].unwrap_or(SeatControls {
+                    drive: manual_drive,
+                    aim: controls.aim,
+                    power: controls.power,
+                    fire: controls.fire,
+                });
+                let p2 = seat_controls[1].unwrap_or_default();
+                for (player, sc) in [(0usize, p1), (1usize, p2)] {
+                    state.duel.tanks[player].elevation += sc.aim * DT * 40.0_f32.to_radians();
+                    state.duel.tanks[player].speed += sc.power * DT * 12.0;
+                    state.clamp_aim_for(player);
+                    if sc.fire {
+                        state.fire(player);
+                    }
+                }
+                state.previous = controls;
+                let d0 = if seat_controls[0].is_some() {
+                    p1.drive
+                } else {
+                    manual_drive
+                };
+                state.advance_pair([d0, p2.drive]);
+                return StepResult::default();
+            } else {
+                state.duel.tanks[state.duel.selected].elevation +=
+                    controls.aim * DT * 40.0_f32.to_radians();
+                state.duel.tanks[state.duel.selected].speed += controls.power * DT * 12.0;
+                state.clamp_aim();
+                if controls.fire {
+                    state.fire(state.selected)
+                }
             }
         }
         state.previous = controls;

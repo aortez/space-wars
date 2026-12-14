@@ -68,10 +68,27 @@ impl Command {
     ];
 }
 
+/// Continuous axes and held fire button for one independent tank seat
+/// (used in two-player local and across-station duels).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SeatControls {
+    pub drive: f32,
+    pub aim: f32,
+    pub power: f32,
+    pub fire: bool,
+}
+
+impl SeatControls {
+    pub fn is_active(self) -> bool {
+        self.drive != 0.0 || self.aim != 0.0 || self.power != 0.0 || self.fire
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ScorchedAction {
     Controls(Controls),
     Command(Command),
+    SeatControls { player: u8, controls: SeatControls },
 }
 impl ScorchedAction {
     pub fn encode(self) -> Action {
@@ -94,6 +111,16 @@ impl ScorchedAction {
                 .concat(),
             ),
             Self::Command(c) => Action::scenario(2, vec![c as u8]),
+            Self::SeatControls { player, controls } => Action::scenario(
+                3,
+                [
+                    &[player, controls.fire as u8][..],
+                    controls.drive.to_le_bytes().as_slice(),
+                    controls.aim.to_le_bytes().as_slice(),
+                    controls.power.to_le_bytes().as_slice(),
+                ]
+                .concat(),
+            ),
         }
     }
 
@@ -130,6 +157,22 @@ impl ScorchedAction {
                 .get(payload[0] as usize)
                 .copied()
                 .map(Self::Command),
+            3 if payload.len() == 14 && payload[0] <= 1 && payload[1] <= 1 => {
+                let drive = f32::from_le_bytes(payload[2..6].try_into().ok()?);
+                let aim = f32::from_le_bytes(payload[6..10].try_into().ok()?);
+                let power = f32::from_le_bytes(payload[10..14].try_into().ok()?);
+                (drive.is_finite() && aim.is_finite() && power.is_finite()).then_some(
+                    Self::SeatControls {
+                        player: payload[0],
+                        controls: SeatControls {
+                            drive: drive.clamp(-1.0, 1.0),
+                            aim: aim.clamp(-1.0, 1.0),
+                            power: power.clamp(-1.0, 1.0),
+                            fire: payload[1] != 0,
+                        },
+                    },
+                )
+            }
             _ => None,
         }
     }

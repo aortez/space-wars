@@ -9,6 +9,7 @@ use crate::{
 use engine_common::{Action, RenderFrame, Scenario, Settings, StepResult, TickModel};
 use scenario_scorched_earth::{
     Controls, CpuPolicy, ScorchedAction, ScorchedConfig, ScorchedScenario, ScorchedState,
+    SeatControls,
 };
 use std::time::Duration;
 
@@ -63,7 +64,17 @@ impl ClientScenario for ScorchedClient {
         ScorchedScenario::step(&mut self.state, actions, dt)
     }
     fn map_input(&self, input: &mut ClientInput, _benchmark: bool) -> Vec<Action> {
-        vec![ScorchedAction::Controls(controls(input)).encode()]
+        let mut actions = vec![ScorchedAction::Controls(controls(input)).encode()];
+        if self.state.config.two_player || input.is_gamepad_seat_connected(1) {
+            actions.push(
+                ScorchedAction::SeatControls {
+                    player: 1,
+                    controls: seat_2_controls(input),
+                }
+                .encode(),
+            );
+        }
+        actions
     }
     fn render_frames(&self, _renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
         let mut frame = ScorchedScenario::render_frame(&self.state);
@@ -76,6 +87,32 @@ impl ClientScenario for ScorchedClient {
     }
     fn frame_layout(&self) -> FrameLayout {
         FrameLayout::EqualHorizontal
+    }
+    fn configure_remote_seats(
+        &mut self,
+        _local_views: Vec<usize>,
+        seat_labels: [Option<String>; 2],
+    ) {
+        if seat_labels[1].is_some() {
+            self.state.set_two_player(true);
+        }
+        self.state.set_seat_labels(seat_labels);
+    }
+    fn hand_seat_to_bot(&mut self, seat: usize) -> bool {
+        if seat == 1 && self.state.config.two_player {
+            self.state.set_two_player(false);
+            self.state.set_seat_labels([None, None]);
+            return true;
+        }
+        false
+    }
+    fn runtime_diagnostics(&self) -> String {
+        let (hp1, elev1, _, shots1) = self.state.tank_summary(0);
+        let (hp2, elev2, _, shots2) = self.state.tank_summary(1);
+        format!(
+            "scorched_two_player={}\nscorched_t1_hp={hp1:.0}\nscorched_t2_hp={hp2:.0}\nscorched_t1_elev_deg={elev1:.1}\nscorched_t2_elev_deg={elev2:.1}\nscorched_t1_shots={shots1}\nscorched_t2_shots={shots2}",
+            self.state.config.two_player
+        )
     }
     #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any {
@@ -124,6 +161,42 @@ fn controls(input: &ClientInput) -> Controls {
         select: tools.tunnel || input.is_pressed(GameKey::NesSelect),
         shape: tools.cycle_tool || input.is_pressed(GameKey::TerrainTool),
         demo: tools.cycle_view || input.is_pressed(GameKey::TerrainView),
+    }
+}
+
+fn seat_2_controls(input: &ClientInput) -> SeatControls {
+    let (drive, aim, power, fire) = input.scorched_seat_gamepad(1);
+    if input.is_remote_seat(1) {
+        return SeatControls {
+            drive,
+            aim,
+            power,
+            fire,
+        };
+    }
+    let axis = |neg, pos, fallback| match (neg, pos) {
+        (true, false) => -1.0,
+        (false, true) => 1.0,
+        (true, true) => 0.0,
+        _ => fallback,
+    };
+    SeatControls {
+        drive: axis(
+            input.is_pressed(GameKey::P2TurnLeft) && input.is_pressed(GameKey::P2Wing),
+            input.is_pressed(GameKey::P2TurnRight) && input.is_pressed(GameKey::P2Wing),
+            drive,
+        ),
+        aim: axis(
+            input.is_pressed(GameKey::P2TurnLeft) && !input.is_pressed(GameKey::P2Wing),
+            input.is_pressed(GameKey::P2TurnRight) && !input.is_pressed(GameKey::P2Wing),
+            aim,
+        ),
+        power: axis(
+            input.is_pressed(GameKey::P2Brake),
+            input.is_pressed(GameKey::P2Thrust),
+            power,
+        ),
+        fire: fire || input.is_pressed(GameKey::P2Laser),
     }
 }
 
@@ -282,5 +355,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn remote_seat_drives_tank_2_independently_and_hands_back_to_cpu() {
+        use crate::stations::remote::RemoteGamepadState;
+        let (input, _pads) = crate::input::new_shared_input();
+        let mut scene = ScorchedClient {
+            state: ScorchedScenario::init(ScorchedConfig::default(), 42),
+        };
+        scene.configure_remote_seats(Vec::new(), [None, Some("Guest · P1".into())]);
+        assert!(scene.state.config.two_player);
+
+        // Remote seat holds D-pad right + South; local P2 keyboard is isolated.
+        input.borrow_mut().press(GameKey::P2TurnLeft);
+        input.borrow_mut().set_remote_seat_pad(
+            1,
+            Some(RemoteGamepadState {
+                buttons: RemoteGamepadState::BIT_CONNECTED
+                    | RemoteGamepadState::BIT_DPAD_RIGHT
+                    | RemoteGamepadState::BIT_SOUTH,
+                ..RemoteGamepadState::default()
+            }),
+        );
+        let actions = scene.map_input(&mut input.borrow_mut(), false);
+        let p2 = actions
+            .iter()
+            .filter_map(ScorchedAction::decode)
+            .find_map(|a| match a {
+                ScorchedAction::SeatControls {
+                    player: 1,
+                    controls,
+                } => Some(controls),
+                _ => None,
+            })
+            .expect("seat 2 action emitted");
+        assert_eq!(p2.aim, 1.0);
+        assert!(p2.fire);
+
+        scene.step(&actions, Duration::from_secs_f32(1.0 / 60.0));
+        assert!(scene.state.tank_summary(1).3 >= 1);
+
+        assert!(scene.hand_seat_to_bot(1));
+        assert!(!scene.state.config.two_player);
     }
 }

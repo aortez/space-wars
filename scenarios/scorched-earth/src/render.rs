@@ -1,8 +1,117 @@
 use super::*;
 use engine_common::{
-    Fill, RenderCircle, RenderColor, RenderLine, RenderPolygon, RenderPrimitive, RenderText,
-    Stroke, TextAnchor,
+    Fill, PolygonGeometry, PolygonGeometryHint, RenderCircle, RenderColor, RenderLine,
+    RenderPolygon, RenderPrimitive, RenderText, Stroke, TextAnchor,
 };
+use engine_terrain::{ChunkGeometry, Terrain};
+use std::{collections::BTreeMap, sync::Arc};
+
+const TERRAIN_COLOR: RenderColor = RenderColor::rgb(0.38, 0.30, 0.20);
+const RIDGE_COLOR: RenderColor = RenderColor::rgb(0.10, 0.17, 0.21);
+
+/// Bounded retained-geometry cache for Scorched Earth's terrain chunks and
+/// distant background hills. Presentation-only; never read by simulation.
+#[derive(Clone, Default)]
+pub(super) struct TerrainArtCache {
+    entries: BTreeMap<usize, CacheEntry>,
+    ridge: Option<Arc<PolygonGeometry>>,
+    clock: u64,
+    bytes: usize,
+}
+
+#[derive(Clone)]
+struct CacheEntry {
+    _identity: Arc<()>,
+    art: Arc<PolygonGeometry>,
+    used: u64,
+}
+
+impl TerrainArtCache {
+    fn ridge_geometry(&mut self) -> Option<Arc<PolygonGeometry>> {
+        if let Some(geom) = &self.ridge {
+            return Some(geom.clone());
+        }
+        let ridge = |x: f32| Vec2::new(x, 5.0 + 3.0 * (x * 0.16).sin() + 2.0 * (x * 0.37).cos());
+        let polys: Vec<RenderPolygon> = (0..26)
+            .map(|i| {
+                let x = -65.0 + i as f32 * 5.0;
+                RenderPolygon {
+                    points: [
+                        Vec2::new(x, -32.0),
+                        Vec2::new(x + 5.0, -32.0),
+                        ridge(x + 5.0),
+                        ridge(x),
+                    ]
+                    .into_iter()
+                    .map(point)
+                    .collect(),
+                    fill: Some(Fill::new(RIDGE_COLOR)),
+                    stroke: None,
+                }
+            })
+            .collect();
+        let geom = Arc::new(PolygonGeometry::new(polys).ok()?);
+        self.ridge = Some(geom.clone());
+        Some(geom)
+    }
+
+    fn chunk_geometry(
+        &mut self,
+        terrain: &Terrain,
+        chunk: &ChunkGeometry,
+    ) -> Option<Arc<PolygonGeometry>> {
+        const MAX_ENTRIES: usize = 256;
+        const MAX_BYTES: usize = 4 * 1024 * 1024;
+        if chunk.rectangles.is_empty() && chunk.polygons.is_empty() {
+            return None;
+        }
+        self.clock += 1;
+        let key = Arc::as_ptr(chunk.identity()) as usize;
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.used = self.clock;
+            return Some(entry.art.clone());
+        }
+        let mut polys = Vec::with_capacity(chunk.rectangles.len() + chunk.polygons.len());
+        for r in &chunk.rectangles {
+            let center = r.local_center(terrain);
+            let half = r.half_extents(terrain);
+            polys.push(RenderPolygon {
+                points: [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                    .into_iter()
+                    .map(|(x, y)| point(center + Vec2::new(x * half.x, y * half.y)))
+                    .collect(),
+                fill: Some(Fill::new(TERRAIN_COLOR)),
+                stroke: None,
+            });
+        }
+        for poly in &chunk.polygons {
+            polys.push(RenderPolygon {
+                points: poly.vertices.iter().copied().map(point).collect(),
+                fill: Some(Fill::new(TERRAIN_COLOR)),
+                stroke: None,
+            });
+        }
+        let art = Arc::new(PolygonGeometry::new(polys).ok()?);
+        let bytes = art.payload_bytes();
+        if bytes > MAX_BYTES {
+            return None;
+        }
+        while self.entries.len() >= MAX_ENTRIES || self.bytes + bytes > MAX_BYTES {
+            let victim = *self.entries.iter().min_by_key(|(_, e)| e.used).unwrap().0;
+            self.bytes -= self.entries.remove(&victim).unwrap().art.payload_bytes();
+        }
+        self.entries.insert(
+            key,
+            CacheEntry {
+                _identity: chunk.identity().clone(),
+                art: art.clone(),
+                used: self.clock,
+            },
+        );
+        self.bytes += bytes;
+        Some(art)
+    }
+}
 
 const INK: RenderColor = RenderColor::rgb(0.91, 0.94, 0.89);
 const TEAMS: [RenderColor; 2] = [
@@ -113,6 +222,12 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
     // Distant hills are presentation only. Foreground material below is drawn
     // from the same interpolated geometry that supplies collision shapes.
     // The raster backend requires convex polygons: emit one trapezoid per ridge segment.
+    let mut art_cache = state.duel.terrain_art.borrow_mut();
+    let ridge_first = frame
+        .layers
+        .iter()
+        .find(|l| l.z == -25)
+        .map_or(0, |l| l.primitives.len());
     let ridge = |x: f32| Vec2::new(x, 5.0 + 3.0 * (x * 0.16).sin() + 2.0 * (x * 0.37).cos());
     for i in 0..26 {
         let x = -65.0 + i as f32 * 5.0;
@@ -125,12 +240,31 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                 ridge(x + 5.0),
                 ridge(x),
             ],
-            RenderColor::rgb(0.10, 0.17, 0.21),
+            RIDGE_COLOR,
         );
+    }
+    if let Some(geometry) = art_cache.ridge_geometry()
+        && let Some(layer) = frame.layers.iter().position(|l| l.z == -25)
+    {
+        frame.geometry_hints.push(PolygonGeometryHint {
+            layer,
+            first: ridge_first,
+            geometry,
+            position: RenderPoint::ZERO,
+            angle: 0.0,
+        });
     }
     for body in &state.terrain {
         let motion = state.physics.motion(body.assembly.body()).unwrap();
         for chunk in body.geometry.chunks() {
+            if chunk.rectangles.is_empty() && chunk.polygons.is_empty() {
+                continue;
+            }
+            let first = frame
+                .layers
+                .iter()
+                .find(|l| l.z == -5)
+                .map_or(0, |l| l.primitives.len());
             for r in &chunk.rectangles {
                 let center = r.local_center(&body.terrain);
                 let half = r.half_extents(&body.terrain);
@@ -142,7 +276,7 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                             + (center + Vec2::new(x * half.x, y * half.y))
                                 .rotate_radians(motion.angle)
                     }),
-                    RenderColor::rgb(0.38, 0.30, 0.20),
+                    TERRAIN_COLOR,
                 );
             }
             for poly in &chunk.polygons {
@@ -152,11 +286,23 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                     poly.vertices
                         .iter()
                         .map(|p| motion.position + p.rotate_radians(motion.angle)),
-                    RenderColor::rgb(0.38, 0.30, 0.20),
+                    TERRAIN_COLOR,
                 );
+            }
+            if let Some(geometry) = art_cache.chunk_geometry(&body.terrain, chunk)
+                && let Some(layer) = frame.layers.iter().position(|l| l.z == -5)
+            {
+                frame.geometry_hints.push(PolygonGeometryHint {
+                    layer,
+                    first,
+                    geometry,
+                    position: point(motion.position),
+                    angle: motion.angle,
+                });
             }
         }
     }
+    drop(art_cache);
     for grain in state.loose.iter() {
         let m = state.physics.motion(grain.body()).unwrap();
         let color = RenderColor::rgb(0.77, 0.59, 0.34);
@@ -232,6 +378,17 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
             circle(&mut frame, pivot, 0.7, color);
             line(&mut frame, pivot, muzzle, color, 5.0);
         }
+        let label = if state.config.course.is_some() && i == 1 {
+            "PARKED"
+        } else if state.is_cpu_controlled(i) {
+            "CPU"
+        } else if let Some(custom) = state.duel.seat_labels[i].as_deref() {
+            custom
+        } else if state.config.two_player {
+            if i == 0 { "P1" } else { "P2" }
+        } else {
+            "YOU"
+        };
         text(
             &mut frame,
             m.position
@@ -240,22 +397,11 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                 } else {
                     Vec2::Y * 4.5
                 },
-            format!(
-                "{} · {:.0}",
-                if state.config.course.is_some() && i == 1 {
-                    "PARKED"
-                } else if i == state.selected && !state.config.demo {
-                    "YOU"
-                } else {
-                    "CPU"
-                },
-                tank.health
-            ),
+            format!("{label} · {:.0}", tank.health),
             12.0,
             color,
         );
-        if state.fighting() && state.calibrated_cpu(i) && (state.config.demo || i != state.selected)
-        {
+        if state.fighting() && state.calibrated_cpu(i) && state.is_cpu_controlled(i) {
             text(
                 &mut frame,
                 m.position + Vec2::Y * 6.5,
@@ -311,6 +457,18 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                 "Driving course · {} dirt · physics {}",
                 shape,
                 state.config.cohesion.label()
+            )
+        } else if state.config.two_player && !state.config.demo {
+            let t1 = state.tanks[0];
+            let t2 = state.tanks[1];
+            format!(
+                "P1 {:.0}°/{:.0} · P2 {:.0}°/{:.0} · {} · collapse {}",
+                t1.elevation.to_degrees(),
+                t1.speed,
+                t2.elevation.to_degrees(),
+                t2.speed,
+                shape,
+                if state.config.slumping { "ON" } else { "off" }
             )
         } else {
             format!(

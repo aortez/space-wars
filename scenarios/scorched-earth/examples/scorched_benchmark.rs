@@ -127,6 +127,7 @@ fn main() {
     );
     let config = ScorchedConfig {
         demo: true,
+        two_player: false,
         cpu_dodging: [args.dodge; 2],
         cpu_driving: args.cpu_driving,
         cpu_footing: [args.cpu_footing; 2],
