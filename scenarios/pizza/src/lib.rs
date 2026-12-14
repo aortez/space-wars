@@ -16,17 +16,18 @@ pub mod profile;
 
 pub use events::{
     DIRECTIONAL_GRAVITY_TICKS, FIXED_HZ, MAX_EVENT_GAP_TICKS, MIN_EVENT_GAP_TICKS,
-    PIZZA_ACTION_TRIGGER_EVENT, PIZZA_ACTION_VERSION, PIZZA_OBSERVATION_VERSION, PizzaAction,
-    PizzaEventDirection, PizzaEventKind, PizzaEventState, PizzaEventTrigger, PizzaObservation,
+    PIZZA_ACTION_HAND, PIZZA_ACTION_TRIGGER_EVENT, PIZZA_ACTION_VERSION, PIZZA_OBSERVATION_VERSION,
+    PizzaAction, PizzaEventDirection, PizzaEventKind, PizzaEventState, PizzaEventTrigger,
+    PizzaHandAction, PizzaObservation,
 };
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use engine_common::{
     Action, Camera2, Observation, PointerAction, PointerPhase, RenderCircle, RenderColor,
-    RenderFrame, RenderPoint, RenderPrimitive, RenderText, Scenario, StepResult, Stroke,
-    TextAnchor, TickModel,
+    RenderFrame, RenderLine, RenderPoint, RenderPrimitive, RenderText, Scenario, StepResult,
+    Stroke, TextAnchor, TickModel,
 };
 use engine_core::{Color, Vec2};
 use engine_gravity::{
@@ -92,10 +93,14 @@ const EXPLOSION_PARENT_VELOCITY_FACTOR: f32 = 0.5;
 /// over its radius squared, times the pointer's distance up to one radius.
 const CURSOR_PULL: f32 = 180.0;
 const CURSOR_SMOOTHING: f32 = 0.80;
+/// Speed of a joystick/D-pad hand cursor across the playfield, m/s.
+const CONTROLLER_HAND_SPEED: f32 = FIELD * 0.65;
 const WORLD_TIME_SCALE: f32 = 0.9;
 const CURSOR_TIME_SCALE: f32 = 3.0;
 const BALL_LAYER: i32 = 0;
+const HAND_LAYER: i32 = 5;
 const BENCHMARK_LABEL_LAYER: i32 = 10;
+pub const MAX_HANDS: usize = 10;
 const BENCHMARK_CHURN_INTERVAL_TICKS: u64 = 120;
 const BENCHMARK_CHURN_NUMERATOR: usize = 3;
 const BENCHMARK_CHURN_DENOMINATOR: usize = 4;
@@ -367,13 +372,43 @@ impl BallState {
     }
 }
 
+/// State of one player's hand in the Pizza sandbox.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PizzaHandState {
+    pub hand: u8,
+    pub position: Vec2,
+    pub cursor_velocity: Vec2,
+    pub held_ball_id: Option<u64>,
+    pub move_input: Vec2,
+    pub grab_held: bool,
+    pub visible_cursor: bool,
+}
+
+impl PizzaHandState {
+    fn new(hand: u8, position: Vec2, visible_cursor: bool) -> Self {
+        Self {
+            hand,
+            position,
+            cursor_velocity: Vec2::ZERO,
+            held_ball_id: None,
+            move_input: Vec2::ZERO,
+            grab_held: false,
+            visible_cursor,
+        }
+    }
+}
+
 pub struct PizzaState {
     pub config: PizzaConfig,
     pub balls: Vec<BallState>,
     pub tick: u64,
+    /// Primary (hand 0) mirrors kept for backward compatibility with single-pointer callers.
     pub held_ball_id: Option<u64>,
     pub pointer_position: Vec2,
     pub cursor_velocity: Vec2,
+    /// All active player hands indexed by stable hand ID (0 = local pointer, 1.. = controllers/remote).
+    pub hands: BTreeMap<u8, PizzaHandState>,
+    bounds_locked: bool,
     pub last_step_metrics: PizzaStepMetrics,
     birth_counts: PizzaBirthCounts,
     // Normal gameplay only: contact damage needs ID lookup, benchmarks do not.
@@ -392,10 +427,35 @@ impl PizzaState {
         self.events.state()
     }
 
+    pub fn set_bounds_locked(&mut self, locked: bool) {
+        self.bounds_locked = locked;
+    }
+
+    pub fn bounds_locked(&self) -> bool {
+        self.bounds_locked
+    }
+
+    pub fn active_hand_count(&self) -> usize {
+        self.hands.len()
+    }
+
+    pub fn is_ball_held(&self, id: u64) -> bool {
+        self.hands
+            .values()
+            .any(|hand| hand.held_ball_id == Some(id))
+    }
+
+    pub fn hand_holding_ball(&self, id: u64) -> Option<u8> {
+        self.hands
+            .values()
+            .find(|hand| hand.held_ball_id == Some(id))
+            .map(|hand| hand.hand)
+    }
+
     pub fn set_aspect_ratio(&mut self, aspect_ratio: f32) {
-        // Benchmark walls and fixture dimensions are part of the workload.
-        // Resizing the presentation must not silently change the physics case.
-        if self.config.benchmark.is_some() {
+        // Benchmark walls, fixtures, and shared-sandbox sessions keep a fixed
+        // world shape so resizing one screen cannot reshape another's sandbox.
+        if self.config.benchmark.is_some() || self.bounds_locked {
             return;
         }
         let bounds = PizzaBounds::from_aspect_ratio(aspect_ratio);
@@ -409,6 +469,10 @@ impl PizzaState {
         for ball in &mut self.balls {
             contain_ball(ball, self.config.bounds);
         }
+        for hand in self.hands.values_mut() {
+            hand.position = clamp_hand_position(hand.position, self.config.bounds);
+        }
+        self.sync_primary_hand_fields();
         self.rebuild_physics();
     }
 
@@ -586,7 +650,7 @@ impl PizzaState {
             assert!(insert_physics_ball(
                 &mut physics,
                 *ball,
-                self.held_ball_id == Some(ball.id),
+                self.is_ball_held(ball.id),
                 self.config.benchmark.is_none(),
             ));
         }
@@ -594,14 +658,10 @@ impl PizzaState {
     }
 
     fn push_ball(&mut self, ball: BallState) {
+        let held = self.is_ball_held(ball.id);
         if let Some(physics) = &mut self.physics {
             assert!(
-                insert_physics_ball(
-                    physics,
-                    ball,
-                    self.held_ball_id == Some(ball.id),
-                    self.config.benchmark.is_none()
-                ),
+                insert_physics_ball(physics, ball, held, self.config.benchmark.is_none()),
                 "Pizza generated an invalid or duplicate physics ball"
             );
         }
@@ -644,26 +704,140 @@ impl PizzaState {
         self.birth_counts.spawned += 1;
     }
 
-    fn apply_pointer_action(&mut self, action: PointerAction) {
-        self.pointer_position = Vec2::new(action.position.x, action.position.y);
-        match action.phase {
-            PointerPhase::Press => self.press_pointer(),
-            PointerPhase::Drag => {}
-            PointerPhase::Release => self.release_pointer(),
-            PointerPhase::Cancel => self.cancel_pointer(),
+    fn sync_primary_hand_fields(&mut self) {
+        if let Some(primary) = self.hands.get(&0) {
+            self.held_ball_id = primary.held_ball_id;
+            self.pointer_position = primary.position;
+            self.cursor_velocity = primary.cursor_velocity;
+        } else {
+            self.held_ball_id = None;
+            self.cursor_velocity = Vec2::ZERO;
         }
     }
 
-    fn press_pointer(&mut self) {
-        if self.held_ball_id.is_some() {
+    fn ensure_hand(&mut self, hand_id: u8, initial_position: Vec2, visible_cursor: bool) -> bool {
+        if self.hands.contains_key(&hand_id) {
+            return true;
+        }
+        if self.hands.len() >= MAX_HANDS {
+            return false;
+        }
+        self.hands.insert(
+            hand_id,
+            PizzaHandState::new(hand_id, initial_position, visible_cursor),
+        );
+        true
+    }
+
+    #[cfg(test)]
+    fn release_pointer(&mut self) {
+        self.release_hand(0);
+    }
+
+    #[cfg(test)]
+    fn cancel_pointer(&mut self) {
+        self.cancel_hand(0);
+    }
+
+    fn apply_pointer_action(&mut self, action: PointerAction) {
+        self.apply_hand_action(PizzaHandAction::Pointer {
+            hand: 0,
+            position: Vec2::new(action.position.x, action.position.y),
+            phase: action.phase,
+        });
+    }
+
+    fn apply_hand_action(&mut self, action: PizzaHandAction) {
+        match action {
+            PizzaHandAction::Pointer {
+                hand,
+                position,
+                phase,
+            } => {
+                if !position.x.is_finite() || !position.y.is_finite() {
+                    return;
+                }
+                if !self.ensure_hand(hand, position, hand != 0) {
+                    return;
+                }
+                if let Some(slot) = self.hands.get_mut(&hand) {
+                    slot.position = position;
+                    slot.move_input = Vec2::ZERO;
+                    slot.visible_cursor =
+                        hand != 0 && matches!(phase, PointerPhase::Press | PointerPhase::Drag);
+                    slot.grab_held = matches!(phase, PointerPhase::Press | PointerPhase::Drag);
+                }
+                match phase {
+                    PointerPhase::Press => self.press_hand(hand),
+                    PointerPhase::Drag => {}
+                    PointerPhase::Release => self.release_hand(hand),
+                    PointerPhase::Cancel => self.cancel_hand(hand),
+                }
+            }
+            PizzaHandAction::Controller {
+                hand,
+                move_x,
+                move_y,
+                grab,
+            } => {
+                if !move_x.is_finite() || !move_y.is_finite() {
+                    return;
+                }
+                let start = default_hand_position(self.config.bounds, hand);
+                if !self.ensure_hand(hand, start, true) {
+                    return;
+                }
+                let mut mv = Vec2::new(move_x.clamp(-1.0, 1.0), move_y.clamp(-1.0, 1.0));
+                let len = mv.length();
+                if len > 1.0 {
+                    mv /= len;
+                }
+                let was_grab = self.hands.get(&hand).is_some_and(|h| h.grab_held);
+                if let Some(slot) = self.hands.get_mut(&hand) {
+                    slot.move_input = mv;
+                    slot.grab_held = grab;
+                    slot.visible_cursor = true;
+                }
+                if !was_grab && grab {
+                    self.press_hand(hand);
+                } else if was_grab && !grab {
+                    self.release_hand(hand);
+                }
+            }
+            PizzaHandAction::Disconnect { hand } => {
+                self.cancel_hand(hand);
+                self.hands.remove(&hand);
+            }
+        }
+        self.sync_primary_hand_fields();
+    }
+
+    fn press_hand(&mut self, hand_id: u8) {
+        let Some(hand) = self.hands.get(&hand_id).copied() else {
+            return;
+        };
+        if hand.held_ball_id.is_some() {
             return;
         }
 
-        let selected = self
-            .balls
-            .iter()
-            .find(|ball| ball.position.distance_to(self.pointer_position) <= ball.radius)
-            .map(|ball| ball.id);
+        // First look for an unheld ball under this hand. If the cursor only
+        // touches a ball already held by another hand, refuse to steal it or
+        // spawn a duplicate ball directly inside it.
+        let mut touched_held_by_other = false;
+        let mut selected = None;
+        for ball in &self.balls {
+            if ball.position.distance_to(hand.position) <= ball.radius {
+                if self.is_ball_held(ball.id) {
+                    touched_held_by_other = true;
+                } else {
+                    selected = Some(ball.id);
+                    break;
+                }
+            }
+        }
+        if selected.is_none() && touched_held_by_other {
+            return;
+        }
         let id = if let Some(id) = selected {
             id
         } else {
@@ -677,14 +851,16 @@ impl PizzaState {
             let min_radius = MIN_RANDOM_BALL_RADIUS.min(max_radius);
             let radius = self.rng.random_range(min_radius..=max_radius);
             let color = random_color(&mut self.rng);
-            let ball = self.allocate_ball(self.pointer_position, radius, color);
+            let ball = self.allocate_ball(hand.position, radius, color);
             let id = ball.id;
             self.push_ball(ball);
             self.birth_counts.pointer_created += 1;
             id
         };
 
-        self.held_ball_id = Some(id);
+        if let Some(slot) = self.hands.get_mut(&hand_id) {
+            slot.held_ball_id = Some(id);
+        }
         if let Some(ball) = self.ball_mut(id) {
             ball.moving = false;
             ball.invincible = true;
@@ -694,13 +870,18 @@ impl PizzaState {
             assert!(physics.set_body_kind(body, BodyKind::KinematicPosition, true));
             assert!(physics.set_velocity(body, Vec2::ZERO, 0.0, true));
         }
+        self.sync_primary_hand_fields();
     }
 
-    fn release_pointer(&mut self) {
-        let Some(id) = self.held_ball_id.take() else {
+    fn release_hand(&mut self, hand_id: u8) {
+        let Some((id, cursor_velocity)) = self.hands.get_mut(&hand_id).and_then(|slot| {
+            let id = slot.held_ball_id.take()?;
+            let vel = slot.cursor_velocity;
+            slot.cursor_velocity = Vec2::ZERO;
+            Some((id, vel))
+        }) else {
             return;
         };
-        let cursor_velocity = self.cursor_velocity;
         if let Some(ball) = self.ball_mut(id) {
             ball.hp = ball.radius;
             ball.velocity = cursor_velocity;
@@ -712,11 +893,15 @@ impl PizzaState {
             assert!(physics.set_body_kind(body, BodyKind::Dynamic, true));
             assert!(physics.set_velocity(body, cursor_velocity, 0.0, true));
         }
-        self.cursor_velocity = Vec2::ZERO;
+        self.sync_primary_hand_fields();
     }
 
-    fn cancel_pointer(&mut self) {
-        let Some(id) = self.held_ball_id.take() else {
+    fn cancel_hand(&mut self, hand_id: u8) {
+        let Some(id) = self.hands.get_mut(&hand_id).and_then(|slot| {
+            slot.cursor_velocity = Vec2::ZERO;
+            slot.grab_held = false;
+            slot.held_ball_id.take()
+        }) else {
             return;
         };
         if let Some(ball) = self.ball_mut(id) {
@@ -730,37 +915,57 @@ impl PizzaState {
             assert!(physics.set_body_kind(body, BodyKind::Dynamic, true));
             assert!(physics.set_velocity(body, Vec2::ZERO, 0.0, true));
         }
-        self.cursor_velocity = Vec2::ZERO;
+        self.sync_primary_hand_fields();
     }
 
-    fn advance_held_ball(&mut self, dt: f32) {
-        let Some(id) = self.held_ball_id else {
-            return;
-        };
-        let pointer_position = self.pointer_position;
-        let Some(ball_index) = self.balls.iter().position(|ball| ball.id == id) else {
-            self.held_ball_id = None;
-            return;
-        };
-        let ball = self.balls[ball_index];
-        let displacement = pointer_position - ball.position;
-        let distance = displacement.length();
-        let direction = if distance > 0.0 {
-            displacement / distance
-        } else {
-            Vec2::ZERO
-        };
-        let target_velocity =
-            direction * (CURSOR_PULL / (ball.radius * ball.radius)) * distance.min(ball.radius);
-        self.cursor_velocity =
-            self.cursor_velocity * CURSOR_SMOOTHING + target_velocity * (1.0 - CURSOR_SMOOTHING);
-        let ball = &mut self.balls[ball_index];
-        ball.velocity = self.cursor_velocity;
-        ball.position += self.cursor_velocity * (dt * CURSOR_TIME_SCALE);
-        contain_ball(ball, self.config.bounds);
-        if let Some(physics) = &mut self.physics {
-            assert!(physics.set_next_kinematic_pose(ball_body_id(id), ball.position, 0.0,));
+    fn advance_held_balls(&mut self, dt: f32) {
+        let hand_ids: Vec<u8> = self.hands.keys().copied().collect();
+        for hand_id in hand_ids {
+            let Some(mut hand) = self.hands.get(&hand_id).copied() else {
+                continue;
+            };
+            if hand.move_input != Vec2::ZERO {
+                hand.position = clamp_hand_position(
+                    hand.position + hand.move_input * (CONTROLLER_HAND_SPEED * dt),
+                    self.config.bounds,
+                );
+            }
+            if let Some(id) = hand.held_ball_id {
+                if let Some(ball_index) = self.balls.iter().position(|ball| ball.id == id) {
+                    let ball = self.balls[ball_index];
+                    let displacement = hand.position - ball.position;
+                    let distance = displacement.length();
+                    let direction = if distance > 0.0 {
+                        displacement / distance
+                    } else {
+                        Vec2::ZERO
+                    };
+                    let target_velocity = direction
+                        * (CURSOR_PULL / (ball.radius * ball.radius))
+                        * distance.min(ball.radius);
+                    hand.cursor_velocity = hand.cursor_velocity * CURSOR_SMOOTHING
+                        + target_velocity * (1.0 - CURSOR_SMOOTHING);
+                    let ball = &mut self.balls[ball_index];
+                    ball.velocity = hand.cursor_velocity;
+                    ball.position += hand.cursor_velocity * (dt * CURSOR_TIME_SCALE);
+                    contain_ball(ball, self.config.bounds);
+                    if let Some(physics) = &mut self.physics {
+                        assert!(physics.set_next_kinematic_pose(
+                            ball_body_id(id),
+                            ball.position,
+                            0.0,
+                        ));
+                    }
+                } else {
+                    hand.held_ball_id = None;
+                    hand.cursor_velocity = Vec2::ZERO;
+                }
+            }
+            if let Some(slot) = self.hands.get_mut(&hand_id) {
+                *slot = hand;
+            }
         }
+        self.sync_primary_hand_fields();
     }
 
     fn ball_mut(&mut self, id: u64) -> Option<&mut BallState> {
@@ -771,12 +976,11 @@ impl PizzaState {
     }
 
     fn remove_replaceable_ball(&mut self) {
-        let held = self.held_ball_id;
         let candidates = self
             .balls
             .iter()
             .enumerate()
-            .filter(|(_, ball)| Some(ball.id) != held)
+            .filter(|(_, ball)| !self.is_ball_held(ball.id))
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
         if !candidates.is_empty() {
@@ -1024,6 +1228,8 @@ impl Scenario for PizzaScenario {
             held_ball_id: None,
             pointer_position: Vec2::ZERO,
             cursor_velocity: Vec2::ZERO,
+            hands: BTreeMap::new(),
+            bounds_locked: false,
             last_step_metrics: PizzaStepMetrics::default(),
             birth_counts: PizzaBirthCounts::default(),
             seed,
@@ -1044,8 +1250,15 @@ impl Scenario for PizzaScenario {
             for action in actions {
                 if let Action::Pointer(pointer) = action {
                     state.apply_pointer_action(*pointer);
-                } else if let Some(PizzaAction::TriggerEvent(kind)) = PizzaAction::decode(action) {
-                    state.events.request(kind);
+                } else if let Some(decoded) = PizzaAction::decode(action) {
+                    match decoded {
+                        PizzaAction::TriggerEvent(kind) => {
+                            state.events.request(kind);
+                        }
+                        PizzaAction::Hand(hand_action) => {
+                            state.apply_hand_action(hand_action);
+                        }
+                    }
                 }
             }
         }
@@ -1105,7 +1318,7 @@ impl Scenario for PizzaScenario {
         state.events.begin_tick();
         let mut metrics = PizzaStepMetrics::default();
         let spawning_started = Instant::now();
-        state.advance_held_ball(dt);
+        state.advance_held_balls(dt);
         state.advance_spawner();
         metrics.spawning_time = spawning_started.elapsed();
 
@@ -1169,10 +1382,17 @@ impl Scenario for PizzaScenario {
         ));
         for ball in &state.balls {
             let color = RenderColor::rgba(ball.color.r, ball.color.g, ball.color.b, ball.color.a);
-            let stroke_color = if ball.invincible {
-                RenderColor::WHITE
+            let (stroke_color, stroke_width) = if let Some(owner) = state.hand_holding_ball(ball.id)
+            {
+                if owner == 0 {
+                    (RenderColor::WHITE, 1.0)
+                } else {
+                    (hand_color(owner), 2.0)
+                }
+            } else if ball.invincible {
+                (RenderColor::WHITE, 1.0)
             } else {
-                RenderColor::rgba(0.08, 0.08, 0.12, 0.9)
+                (RenderColor::rgba(0.08, 0.08, 0.12, 0.9), 1.0)
             };
             frame.push_primitive(
                 BALL_LAYER,
@@ -1180,10 +1400,11 @@ impl Scenario for PizzaScenario {
                     center: RenderPoint::new(ball.position.x, ball.position.y),
                     radius: ball.radius,
                     fill: Some(engine_common::Fill::new(color)),
-                    stroke: Some(Stroke::new(stroke_color, 1.0)),
+                    stroke: Some(Stroke::new(stroke_color, stroke_width)),
                 }),
             );
         }
+        render_hands(state, &mut frame);
         field::render_cue(state, &mut frame);
         if let Some(benchmark) = state.config.benchmark {
             let counts = state.benchmark_counts();
@@ -1215,6 +1436,93 @@ impl Scenario for PizzaScenario {
 fn random_position_component(rng: &mut StdRng, radius: f32, maximum: f32) -> f32 {
     let available = (maximum - radius * 2.0).max(0.0);
     radius + rng.random::<f32>() * available
+}
+
+fn clamp_hand_position(position: Vec2, bounds: PizzaBounds) -> Vec2 {
+    let margin = 0.5_f32.min(bounds.width * 0.25).min(bounds.height * 0.25);
+    Vec2::new(
+        position
+            .x
+            .clamp(margin, (bounds.width - margin).max(margin)),
+        position
+            .y
+            .clamp(margin, (bounds.height - margin).max(margin)),
+    )
+}
+
+fn default_hand_position(bounds: PizzaBounds, hand: u8) -> Vec2 {
+    const ANCHORS: [(f32, f32); 8] = [
+        (0.50, 0.50),
+        (0.35, 0.50),
+        (0.65, 0.50),
+        (0.50, 0.35),
+        (0.50, 0.65),
+        (0.28, 0.35),
+        (0.72, 0.65),
+        (0.72, 0.35),
+    ];
+    let (fx, fy) = ANCHORS[usize::from(hand) % ANCHORS.len()];
+    Vec2::new(bounds.width * fx, bounds.height * fy)
+}
+
+fn hand_color(hand: u8) -> RenderColor {
+    match hand % 6 {
+        0 => RenderColor::WHITE,
+        1 => RenderColor::rgb(0.28, 0.90, 1.00), // cyan
+        2 => RenderColor::rgb(1.00, 0.45, 0.36), // coral
+        3 => RenderColor::rgb(0.42, 0.96, 0.48), // lime
+        4 => RenderColor::rgb(1.00, 0.82, 0.28), // gold
+        _ => RenderColor::rgb(0.80, 0.52, 1.00), // violet
+    }
+}
+
+fn render_hands(state: &PizzaState, frame: &mut RenderFrame) {
+    if state.config.benchmark.is_some() {
+        return;
+    }
+    for hand in state.hands.values() {
+        if !hand.visible_cursor {
+            continue;
+        }
+        let color = hand_color(hand.hand);
+        if let Some(ball_id) = hand.held_ball_id
+            && let Some(ball) = state.balls.iter().find(|b| b.id == ball_id)
+            && ball.position.distance_to(hand.position) > 0.3
+        {
+            frame.push_primitive(
+                HAND_LAYER,
+                RenderPrimitive::Line(RenderLine {
+                    start: RenderPoint::new(ball.position.x, ball.position.y),
+                    end: RenderPoint::new(hand.position.x, hand.position.y),
+                    stroke: Stroke::new(RenderColor::rgba(color.r, color.g, color.b, 0.65), 1.5),
+                }),
+            );
+        }
+        let ring_radius = if hand.grab_held { 0.85 } else { 1.15 };
+        frame.push_primitive(
+            HAND_LAYER,
+            RenderPrimitive::Circle(RenderCircle {
+                center: RenderPoint::new(hand.position.x, hand.position.y),
+                radius: ring_radius,
+                fill: Some(engine_common::Fill::new(RenderColor::rgba(
+                    color.r,
+                    color.g,
+                    color.b,
+                    if hand.grab_held { 0.28 } else { 0.10 },
+                ))),
+                stroke: Some(Stroke::new(color, 2.0)),
+            }),
+        );
+        frame.push_primitive(
+            HAND_LAYER,
+            RenderPrimitive::Circle(RenderCircle {
+                center: RenderPoint::new(hand.position.x, hand.position.y),
+                radius: 0.22,
+                fill: Some(engine_common::Fill::new(color)),
+                stroke: None,
+            }),
+        );
+    }
 }
 
 fn random_color(rng: &mut StdRng) -> Color {
@@ -1762,5 +2070,162 @@ mod tests {
                             .contains("rapier + barnes-hut-fast | dense | 12 balls")
                 ))
         );
+    }
+
+    #[test]
+    fn multiple_hands_hold_move_and_fling_separate_balls_without_stealing() {
+        let mut state = PizzaScenario::init(
+            PizzaConfig {
+                desired_ball_count: 0,
+                ..PizzaConfig::default()
+            },
+            23,
+        );
+
+        // Hand 0 (pointer) creates and holds ball A; Hand 1 (controller) creates and holds ball B.
+        step(&mut state, &[pointer(12.0, 15.0, PointerPhase::Press)]);
+        assert_eq!(state.balls.len(), 1);
+        let ball_a = state.held_ball_id.unwrap();
+
+        let h1_grab = PizzaAction::Hand(PizzaHandAction::Controller {
+            hand: 1,
+            move_x: 0.0,
+            move_y: 0.0,
+            grab: true,
+        })
+        .encode();
+        step(&mut state, &[h1_grab]);
+        assert_eq!(state.balls.len(), 2);
+        let ball_b = state.hands.get(&1).unwrap().held_ball_id.unwrap();
+        assert_ne!(ball_a, ball_b);
+        assert!(state.is_ball_held(ball_a));
+        assert!(state.is_ball_held(ball_b));
+
+        // Hand 2 trying to grab ball A directly cannot steal it or spawn inside it.
+        let pos_a = state
+            .balls
+            .iter()
+            .find(|b| b.id == ball_a)
+            .unwrap()
+            .position;
+        let h2_steal = PizzaAction::Hand(PizzaHandAction::Pointer {
+            hand: 2,
+            position: pos_a,
+            phase: PointerPhase::Press,
+        })
+        .encode();
+        step(&mut state, &[h2_steal]);
+        assert_eq!(state.balls.len(), 2);
+        assert_eq!(state.hand_holding_ball(ball_a), Some(0));
+        assert_eq!(state.hands.get(&2).unwrap().held_ball_id, None);
+
+        // Hand 1 moves right while holding ball B and then releases to fling it.
+        let h1_move = PizzaAction::Hand(PizzaHandAction::Controller {
+            hand: 1,
+            move_x: 1.0,
+            move_y: 0.0,
+            grab: true,
+        })
+        .encode();
+        for _ in 0..8 {
+            step(&mut state, &[h1_move.clone()]);
+        }
+        let h1_release = PizzaAction::Hand(PizzaHandAction::Controller {
+            hand: 1,
+            move_x: 0.0,
+            move_y: 0.0,
+            grab: false,
+        })
+        .encode();
+        step(&mut state, &[h1_release]);
+        let b_state = state.balls.iter().find(|b| b.id == ball_b).unwrap();
+        assert!(!b_state.invincible);
+        assert!(b_state.moving);
+        assert!(b_state.velocity.x > 0.0);
+        // Hand 0 still holds ball A undisturbed.
+        assert_eq!(state.hand_holding_ball(ball_a), Some(0));
+    }
+
+    #[test]
+    fn hand_disconnect_releases_without_fling_and_hides_cursor() {
+        let mut state = PizzaScenario::init(
+            PizzaConfig {
+                desired_ball_count: 0,
+                ..PizzaConfig::default()
+            },
+            29,
+        );
+        let grab = PizzaAction::Hand(PizzaHandAction::Controller {
+            hand: 3,
+            move_x: 1.0,
+            move_y: 0.0,
+            grab: true,
+        })
+        .encode();
+        for _ in 0..5 {
+            step(&mut state, &[grab.clone()]);
+        }
+        let held_id = state.hands.get(&3).unwrap().held_ball_id.unwrap();
+        let frame_with_hand = PizzaScenario::render_frame(&state);
+        assert!(
+            frame_with_hand
+                .layers
+                .iter()
+                .any(|layer| layer.z == HAND_LAYER && !layer.primitives.is_empty())
+        );
+
+        let disconnect = PizzaAction::Hand(PizzaHandAction::Disconnect { hand: 3 }).encode();
+        step(&mut state, &[disconnect]);
+        assert!(!state.hands.contains_key(&3));
+        assert!(!state.is_ball_held(held_id));
+        let ball = state.balls.iter().find(|b| b.id == held_id).unwrap();
+        assert_eq!(ball.velocity, Vec2::ZERO);
+        assert!(ball.moving);
+    }
+
+    #[test]
+    fn locked_bounds_ignore_aspect_ratio_changes_for_shared_sandbox() {
+        let mut state = PizzaScenario::init(
+            PizzaConfig {
+                bounds: PizzaBounds::from_aspect_ratio(4.0 / 3.0),
+                ..PizzaConfig::default()
+            },
+            31,
+        );
+        let original = state.config.bounds;
+        state.set_bounds_locked(true);
+        state.set_aspect_ratio(16.0 / 9.0);
+        assert_eq!(state.config.bounds, original);
+        state.set_bounds_locked(false);
+        state.set_aspect_ratio(16.0 / 9.0);
+        assert_ne!(state.config.bounds, original);
+    }
+
+    #[test]
+    fn hand_action_encoding_roundtrips_and_rejects_nonfinite_inputs() {
+        let actions = [
+            PizzaAction::Hand(PizzaHandAction::Pointer {
+                hand: 2,
+                position: Vec2::new(12.5, 24.25),
+                phase: PointerPhase::Drag,
+            }),
+            PizzaAction::Hand(PizzaHandAction::Controller {
+                hand: 4,
+                move_x: -0.5,
+                move_y: 0.75,
+                grab: true,
+            }),
+            PizzaAction::Hand(PizzaHandAction::Disconnect { hand: 5 }),
+        ];
+        for action in actions {
+            assert_eq!(PizzaAction::decode(&action.encode()), Some(action));
+        }
+        let nan_action = PizzaAction::Hand(PizzaHandAction::Pointer {
+            hand: 1,
+            position: Vec2::new(f32::NAN, 10.0),
+            phase: PointerPhase::Press,
+        })
+        .encode();
+        assert_eq!(PizzaAction::decode(&nan_action), None);
     }
 }

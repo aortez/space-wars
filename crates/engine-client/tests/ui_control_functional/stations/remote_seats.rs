@@ -72,7 +72,8 @@ fn open_stations_from_launcher(h: &mut FunctionalHarness) -> UiState {
 
 fn return_from_stations_to_launcher(h: &mut FunctionalHarness) -> UiState {
     let st = wait(h, |s| s.screen == UiScreen::LauncherStations);
-    let sound = h.activate_guarded("stations.back", &st);
+    // Discovery/peer updates can bump UI revision on the Stations screen.
+    let sound = h.activate("stations.back", Some(st.screen), None);
     h.activate_guarded("sound.back", &sound)
 }
 
@@ -139,7 +140,7 @@ fn remote_watching_streams_frames_layout_panels_leave_return_and_host_exit() {
         .find(|c| c.id == "stations.remote.join")
         .unwrap();
     assert!(join_row.label.contains("Watch"));
-    guest.activate_guarded("stations.remote.join", &offer_state);
+    guest.activate("stations.remote.join", Some(offer_state.screen), None);
     guest.wait_for(
         UiStatePredicate {
             screen: Some(UiScreen::Gameplay),
@@ -195,7 +196,7 @@ fn remote_watching_streams_frames_layout_panels_leave_return_and_host_exit() {
         s.controls.iter().any(|c| c.id == "stations.remote.join")
     });
     assert_eq!(stations.screen, UiScreen::LauncherStations);
-    guest.activate_guarded("stations.remote.join", &offer_again);
+    guest.activate("stations.remote.join", Some(offer_again.screen), None);
     guest.wait_for(
         UiStatePredicate {
             screen: Some(UiScreen::Gameplay),
@@ -292,7 +293,7 @@ fn remote_watching_spacewars_fits_800x480_1024x768_and_480x800_on_both_backends(
         let offer = wait(g, |s| {
             s.controls.iter().any(|c| c.id == "stations.remote.join")
         });
-        g.activate_guarded("stations.remote.join", &offer);
+        g.activate("stations.remote.join", Some(offer.screen), None);
         g.wait_for(
             UiStatePredicate {
                 screen: Some(UiScreen::Gameplay),
@@ -324,7 +325,7 @@ fn remote_watching_spacewars_fits_800x480_1024x768_and_480x800_on_both_backends(
     let g1_pause = wait(&guest_sw, |s| s.screen == UiScreen::PauseMain);
     guest_sw.activate_guarded("pause.return-to-launcher", &g1_pause);
     let g1_st = open_stations_from_launcher(&mut guest_sw);
-    guest_sw.activate_guarded("stations.leave", &g1_st);
+    guest_sw.activate("stations.leave", Some(g1_st.screen), None);
     guest_sw.terminate_child();
 
     let (mut guest_portrait, _) = open_remote_client(
@@ -344,14 +345,14 @@ fn remote_watching_spacewars_fits_800x480_1024x768_and_480x800_on_both_backends(
     choose(&mut host, "stations.accept.");
     status(&host, "Connected · Host · Second · Third");
     let h_st = wait(&host, |s| s.screen == UiScreen::PauseStations);
-    let h_sound = host.activate_guarded("stations.back", &h_st);
+    let h_sound = host.activate("stations.back", Some(h_st.screen), None);
     let h_pause = host.activate_guarded("sound.back", &h_sound);
     host.activate_guarded("pause.resume", &h_pause);
 
     let offer = wait(&guest_portrait, |s| {
         s.controls.iter().any(|c| c.id == "stations.remote.join")
     });
-    guest_portrait.activate_guarded("stations.remote.join", &offer);
+    guest_portrait.activate("stations.remote.join", Some(offer.screen), None);
     guest_portrait.wait_for(
         UiStatePredicate {
             screen: Some(UiScreen::Gameplay),
@@ -437,7 +438,7 @@ fn remote_seat_drives_spacewars_with_spectator_host_and_bot_takeover_on_loss() {
             .as_deref()
             .is_some_and(|v| v.contains("Player 1"))
     );
-    player.activate_guarded("stations.remote.join", &offer);
+    player.activate("stations.remote.join", Some(offer.screen), None);
     player.wait_for(
         UiStatePredicate {
             screen: Some(UiScreen::Gameplay),
@@ -522,5 +523,130 @@ fn remote_seat_drives_spacewars_with_spectator_host_and_bot_takeover_on_loss() {
         status_field(s, "match_tick")
             .and_then(|v| v.parse::<u64>().ok())
             .is_some_and(|t| t > tick_after + 5)
+    });
+}
+
+#[test]
+#[ignore = "requires an explicit display and two isolated loopback clients"]
+fn remote_pizza_shared_sandbox_drives_multiple_hands_across_stations() {
+    let (mut host, port) =
+        open_remote_client("Host", "PizzaSharedHost", None, "winit-software", 1024, 768);
+    let (mut guest, _) = open_remote_client(
+        "First",
+        "PizzaSharedGuest",
+        Some(port),
+        "winit-software",
+        800,
+        480,
+    );
+
+    join(&mut guest, "Host");
+    choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · First");
+    status(&guest, "Connected · Host · First");
+
+    // Host starts Pizza; guest sees "Play Pizza" · "Shared sandbox" and joins.
+    let launcher = return_from_stations_to_launcher(&mut host);
+    let selected = host.activate_until_scenario("pizza", launcher);
+    host.activate_guarded("launcher.start", &selected);
+    host.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("pizza".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+
+    let offer = wait(&guest, |s| {
+        s.controls.iter().any(|c| c.id == "stations.remote.join")
+    });
+    let join_row = offer
+        .controls
+        .iter()
+        .find(|c| c.id == "stations.remote.join")
+        .unwrap();
+    assert!(join_row.label.contains("Play"));
+    assert!(
+        join_row
+            .value
+            .as_deref()
+            .is_some_and(|v| v.contains("Shared sandbox"))
+    );
+    guest.activate("stations.remote.join", Some(offer.screen), None);
+    guest.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("remote".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+
+    let guest_diag = wait_status(&guest, |s| {
+        status_field(s, "remote_connected") == Some("true")
+            && status_field(s, "remote_scenario") == Some("pizza")
+            && status_field(s, "remote_frames_presented")
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|n| n >= 5)
+    });
+    assert_eq!(status_field(&guest_diag, "remote_decode_errors"), Some("0"));
+
+    // Host locks world shape while sharing.
+    wait_status(&host, |s| {
+        status_field(s, "pizza_bounds_locked") == Some("true")
+    });
+
+    // Both host's local cabinet controller (hand 1) and guest's remote controller
+    // (hand 3) hold South simultaneously and grab two separate balls in the same sandbox.
+    let h_state = host.state();
+    let mut host_press = InputPressRequest::new(&h_state, InputButton::South);
+    host_press.hold_ms = 1100;
+    let g_state = guest.state();
+    let mut guest_press = InputPressRequest::new(&g_state, InputButton::South);
+    guest_press.hold_ms = 1100;
+
+    let host_watcher_client = host.client.clone();
+    let observed_two_hands = thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if let Ok(text) = host_watcher_client.request_before("status\n", request_deadline())
+                && status_field(&text, "pizza_hands")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .is_some_and(|n| n >= 2)
+                && status_field(&text, "pizza_held_balls")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .is_some_and(|n| n >= 2)
+            {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        false
+    });
+    let guest_client = guest.client.clone();
+    let guest_thread = thread::spawn(move || {
+        guest_client
+            .input_press_before(&guest_press, Instant::now() + Duration::from_secs(5))
+            .unwrap();
+    });
+    host.client
+        .input_press_before(&host_press, Instant::now() + Duration::from_secs(5))
+        .unwrap();
+    guest_thread.join().unwrap();
+    assert!(
+        observed_two_hands.join().unwrap(),
+        "host Pizza did not observe simultaneous local + remote held balls"
+    );
+
+    // Guest leaving cleanly drops its hand and unlocks host bounds.
+    let g_playing = guest.state();
+    guest.pause_guarded(&g_playing);
+    let g_pause = wait(&guest, |s| s.screen == UiScreen::PauseMain);
+    guest.activate_guarded("pause.return-to-launcher", &g_pause);
+    wait(&guest, |s| s.screen == UiScreen::LauncherMain);
+    wait_status(&host, |s| {
+        status_field(s, "pizza_bounds_locked") == Some("false")
+            && status_field(s, "pizza_held_balls") == Some("0")
     });
 }

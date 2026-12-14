@@ -1810,9 +1810,15 @@ fn step_scenario_inner(
 
     if *paused || scenario.is_game_over() {
         if scenario_name == "remote" {
-            // Release any held buttons while the guest's local pause or game-over menu is open.
+            // Release any held buttons and pointer grabs while the guest's local
+            // pause or game-over menu is open.
             let mut neutral = ClientInput::default();
             let _ = scenario.actions(&mut neutral, false, input_projections);
+            let cancel = [Action::Pointer(engine_common::PointerAction {
+                position: engine_common::RenderPoint::new(0.0, 0.0),
+                phase: engine_common::PointerPhase::Cancel,
+            })];
+            let _ = scenario.step(&cancel, Duration::ZERO);
         }
         return HostStepResult::default();
     }

@@ -23,7 +23,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         captures_gamepad_start: false,
         captures_gamepad_select: false,
     },
-    controls_help: "Pizza: click empty space to create a ball, or click an existing ball to grab it. Drag for a rubbery pull and release to fling, even during gravity events. Pause and choose Run gravity & resume to start one manually. Pizza settings include automatic events and a live ball limit (including fragments). Higher limits increase CPU use; 5,000 is experimental.",
+    controls_help: "Pizza: click or touch empty space to create a ball, or grab an existing ball to pull and fling it. On a cabinet or gamepad, move your hand with the joystick/D-pad and hold South/East to create, grab, and fling balls. Pause and choose Run gravity & resume to start a gravity event. Higher live ball limits increase CPU use; 5,000 is experimental.",
     create,
 };
 
@@ -162,8 +162,11 @@ impl ClientScenario for PizzaClientScenario {
         step_with_lab(&mut self.state, &mut self.lab, actions, dt)
     }
 
-    fn map_input(&self, _input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
-        Vec::new()
+    fn map_input(&self, input: &mut ClientInput, benchmark_active: bool) -> Vec<Action> {
+        if benchmark_active {
+            return Vec::new();
+        }
+        input.pizza_hand_actions()
     }
 
     fn render_frames(&self, _renderer: RenderBackend, _viewport: Viewport) -> Vec<RenderFrame> {
@@ -176,6 +179,25 @@ impl ClientScenario for PizzaClientScenario {
 
     fn set_viewport(&mut self, viewport: Viewport) {
         self.state.set_aspect_ratio(viewport.aspect_ratio());
+    }
+
+    fn set_shared_sandbox(&mut self, shared: bool) {
+        self.state.set_bounds_locked(shared);
+    }
+
+    fn runtime_diagnostics(&self) -> String {
+        let held = self
+            .state
+            .hands
+            .values()
+            .filter(|h| h.held_ball_id.is_some())
+            .count();
+        format!(
+            "pizza_hands={}\npizza_held_balls={}\npizza_bounds_locked={}",
+            self.state.active_hand_count(),
+            held,
+            self.state.bounds_locked()
+        )
     }
 
     fn benchmark_counts(&self) -> Option<BenchmarkCounts> {

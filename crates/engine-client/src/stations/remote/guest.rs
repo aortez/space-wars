@@ -16,7 +16,8 @@ use super::RemoteOffer;
 use super::codec::FrameDecoder;
 use super::protocol::{
     ClientHello, GuestInputPacket, MAX_UDP_DATAGRAM, ReassembledFrame, RemoteGamepadState,
-    ServerWelcome, SessionStateWire, TcpFramer, TcpMessage, UdpFrameReassembler,
+    RemotePointerState, ServerWelcome, SessionStateWire, TcpFramer, TcpMessage,
+    UdpFrameReassembler,
 };
 
 const INPUT_SEND_INTERVAL: Duration = Duration::from_millis(16);
@@ -57,6 +58,7 @@ pub struct GuestSnapshot {
 
 struct GuestOutgoing {
     pads: [RemoteGamepadState; 2],
+    pointer: RemotePointerState,
     pads_dirty: bool,
     viewport: (u16, u16),
     viewport_dirty: bool,
@@ -108,6 +110,7 @@ impl RemoteGuestHandle {
         }));
         let outgoing = Arc::new(Mutex::new(GuestOutgoing {
             pads: [RemoteGamepadState::default(); 2],
+            pointer: RemotePointerState::default(),
             pads_dirty: false,
             viewport: initial_viewport,
             viewport_dirty: false,
@@ -146,6 +149,14 @@ impl RemoteGuestHandle {
         let mut out = self.outgoing.lock().unwrap();
         if out.pads != pads {
             out.pads = pads;
+            out.pads_dirty = true;
+        }
+    }
+
+    pub fn set_held_pointer(&self, pointer: RemotePointerState) {
+        let mut out = self.outgoing.lock().unwrap();
+        if out.pointer != pointer {
+            out.pointer = pointer;
             out.pads_dirty = true;
         }
     }
@@ -305,13 +316,13 @@ fn run_guest_worker(
             }
         }
 
-        // 3. Send held-state controller input over UDP at ~60 Hz (or immediately on change).
+        // 3. Send held-state controller and pointer input over UDP at ~60 Hz (or immediately on change).
         if let Some(target) = host_udp {
-            let (pads, dirty) = {
+            let (pads, pointer, dirty) = {
                 let mut out = outgoing.lock().unwrap();
                 let d = out.pads_dirty;
                 out.pads_dirty = false;
-                (out.pads, d)
+                (out.pads, out.pointer, d)
             };
             if dirty || last_input_sent.elapsed() >= INPUT_SEND_INTERVAL {
                 input_seq = input_seq.wrapping_add(1).max(1);
@@ -323,6 +334,7 @@ fn run_guest_worker(
                     last_frame_seq,
                     guest_fps_x10: (guest_fps * 10.0).round().clamp(0.0, 65535.0) as u16,
                     pads,
+                    pointer,
                 };
                 let _ = udp.send_to(&pkt.encode(), target);
                 last_input_sent = now;

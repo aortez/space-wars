@@ -1,6 +1,7 @@
 //! A run-local scheduler, independent of ball randomness and physics time scaling.
 
-use engine_common::Action;
+use engine_common::{Action, PointerPhase};
+use engine_core::Vec2;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +11,7 @@ pub const MIN_EVENT_GAP_TICKS: u32 = 60 * FIXED_HZ;
 pub const MAX_EVENT_GAP_TICKS: u32 = 120 * FIXED_HZ;
 pub const PIZZA_ACTION_VERSION: u16 = 1;
 pub const PIZZA_ACTION_TRIGGER_EVENT: u32 = 1;
+pub const PIZZA_ACTION_HAND: u32 = 2;
 pub const PIZZA_OBSERVATION_VERSION: u16 = 1;
 
 // Construct a separate stream without drawing from the existing ball RNG.
@@ -67,31 +69,139 @@ pub struct PizzaObservation {
     pub event: PizzaEventState,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PizzaHandAction {
+    /// Pointer or touch hand positioned directly in world coordinates.
+    Pointer {
+        hand: u8,
+        position: Vec2,
+        phase: PointerPhase,
+    },
+    /// Joystick/gamepad hand moving in `[-1, 1]^2` with a held grab button.
+    Controller {
+        hand: u8,
+        move_x: f32,
+        move_y: f32,
+        grab: bool,
+    },
+    /// Disconnect a hand cleanly, releasing any held ball without flinging it.
+    Disconnect { hand: u8 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PizzaAction {
     TriggerEvent(PizzaEventKind),
+    Hand(PizzaHandAction),
 }
 
 impl PizzaAction {
     pub fn encode(self) -> Action {
-        let Self::TriggerEvent(PizzaEventKind::DirectionalGravity) = self;
-        let mut payload = PIZZA_ACTION_VERSION.to_le_bytes().to_vec();
-        payload.push(1);
-        Action::scenario(PIZZA_ACTION_TRIGGER_EVENT, payload)
+        match self {
+            Self::TriggerEvent(PizzaEventKind::DirectionalGravity) => {
+                let mut payload = PIZZA_ACTION_VERSION.to_le_bytes().to_vec();
+                payload.push(1);
+                Action::scenario(PIZZA_ACTION_TRIGGER_EVENT, payload)
+            }
+            Self::Hand(hand_action) => {
+                let mut payload = Vec::with_capacity(13);
+                payload.extend_from_slice(&PIZZA_ACTION_VERSION.to_le_bytes());
+                match hand_action {
+                    PizzaHandAction::Pointer {
+                        hand,
+                        position,
+                        phase,
+                    } => {
+                        payload.push(1);
+                        payload.push(hand);
+                        payload.push(match phase {
+                            PointerPhase::Press => 1,
+                            PointerPhase::Drag => 2,
+                            PointerPhase::Release => 3,
+                            PointerPhase::Cancel => 4,
+                        });
+                        payload.extend_from_slice(&position.x.to_le_bytes());
+                        payload.extend_from_slice(&position.y.to_le_bytes());
+                    }
+                    PizzaHandAction::Controller {
+                        hand,
+                        move_x,
+                        move_y,
+                        grab,
+                    } => {
+                        payload.push(2);
+                        payload.push(hand);
+                        payload.push(u8::from(grab));
+                        payload.extend_from_slice(&move_x.to_le_bytes());
+                        payload.extend_from_slice(&move_y.to_le_bytes());
+                    }
+                    PizzaHandAction::Disconnect { hand } => {
+                        payload.push(3);
+                        payload.push(hand);
+                    }
+                }
+                Action::scenario(PIZZA_ACTION_HAND, payload)
+            }
+        }
     }
 
     pub fn decode(action: &Action) -> Option<Self> {
         let Action::Scenario { kind, payload } = action else {
             return None;
         };
-        if *kind != PIZZA_ACTION_TRIGGER_EVENT
-            || payload.len() != 3
-            || payload[..2] != PIZZA_ACTION_VERSION.to_le_bytes()
-            || payload[2] != 1
-        {
+        if payload.len() < 3 || payload[..2] != PIZZA_ACTION_VERSION.to_le_bytes() {
             return None;
         }
-        Some(Self::TriggerEvent(PizzaEventKind::DirectionalGravity))
+        match *kind {
+            PIZZA_ACTION_TRIGGER_EVENT => {
+                if payload.len() == 3 && payload[2] == 1 {
+                    Some(Self::TriggerEvent(PizzaEventKind::DirectionalGravity))
+                } else {
+                    None
+                }
+            }
+            PIZZA_ACTION_HAND => match payload[2] {
+                1 if payload.len() == 13 => {
+                    let hand = payload[3];
+                    let phase = match payload[4] {
+                        1 => PointerPhase::Press,
+                        2 => PointerPhase::Drag,
+                        3 => PointerPhase::Release,
+                        4 => PointerPhase::Cancel,
+                        _ => return None,
+                    };
+                    let x = f32::from_le_bytes(payload[5..9].try_into().ok()?);
+                    let y = f32::from_le_bytes(payload[9..13].try_into().ok()?);
+                    if !x.is_finite() || !y.is_finite() {
+                        return None;
+                    }
+                    Some(Self::Hand(PizzaHandAction::Pointer {
+                        hand,
+                        position: Vec2::new(x, y),
+                        phase,
+                    }))
+                }
+                2 if payload.len() == 13 => {
+                    let hand = payload[3];
+                    let grab = payload[4] != 0;
+                    let move_x = f32::from_le_bytes(payload[5..9].try_into().ok()?);
+                    let move_y = f32::from_le_bytes(payload[9..13].try_into().ok()?);
+                    if !move_x.is_finite() || !move_y.is_finite() {
+                        return None;
+                    }
+                    Some(Self::Hand(PizzaHandAction::Controller {
+                        hand,
+                        move_x: move_x.clamp(-1.0, 1.0),
+                        move_y: move_y.clamp(-1.0, 1.0),
+                        grab,
+                    }))
+                }
+                3 if payload.len() == 4 => {
+                    Some(Self::Hand(PizzaHandAction::Disconnect { hand: payload[3] }))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
     }
 }
 

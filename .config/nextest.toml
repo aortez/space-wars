@@ -91,6 +91,7 @@ default-filter = '''
         | test(=stations::chess_two_clients_play_timed_moves_and_pause)
         | test(=stations::nes_different_cartridges_never_start)
         | test(=stations::nes_two_clients_play_pause_and_repair_a_divergence)
+        | test(=stations::remote_seats::remote_pizza_shared_sandbox_drives_multiple_hands_across_stations)
         | test(=stations::remote_seats::remote_seat_drives_spacewars_with_spectator_host_and_bot_takeover_on_loss)
         | test(=stations::remote_seats::remote_watching_spacewars_fits_800x480_1024x768_and_480x800_on_both_backends)
         | test(=stations::remote_seats::remote_watching_streams_frames_layout_panels_leave_return_and_host_exit)
