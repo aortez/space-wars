@@ -228,6 +228,28 @@ fn apply_avahi_line(line: &str, found: &mut BTreeMap<String, DiscoveredTrainer>)
             if port == 0 {
                 return;
             }
+            // Avahi can briefly emit an unscoped IPv6 link-local address (`fe80::/10`)
+            // even on an `IPv4` browse record before the IPv4 record arrives; bare
+            // link-local IPv6 fails `TcpStream::connect` without `%iface`, so fall back
+            // to the mDNS hostname (e.g. `garden.local`) and prefer IPv4 once resolved.
+            let is_link_local_v6 = matches!(
+                ip,
+                IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80
+            );
+            let address = if is_link_local_v6 {
+                if found
+                    .get(&key)
+                    .is_some_and(|e| e.address.parse::<std::net::Ipv4Addr>().is_ok())
+                {
+                    return;
+                }
+                if host.is_empty() {
+                    return;
+                }
+                host.clone()
+            } else {
+                ip.to_string()
+            };
             let display = if valid_host_label(&name) {
                 name
             } else {
@@ -238,7 +260,7 @@ fn apply_avahi_line(line: &str, found: &mut BTreeMap<String, DiscoveredTrainer>)
                 DiscoveredTrainer {
                     name: display,
                     host,
-                    address: ip.to_string(),
+                    address,
                     port,
                 },
             );
@@ -292,5 +314,23 @@ mod tests {
             &mut map,
         );
         assert!(map.is_empty());
+
+        // Unscoped IPv6 link-local on an IPv4 record falls back to hostname, then upgrades to IPv4.
+        apply_avahi_line(
+            "=;eth0;IPv4;garden;_spacewars-trainer._tcp;local;garden.local;fe80::9858:ec51:2b8a:ff2e;7878;",
+            &mut map,
+        );
+        assert_eq!(
+            map.values().next().unwrap().socket_addr(),
+            "garden.local:7878"
+        );
+        apply_avahi_line(
+            "=;eth0;IPv4;garden;_spacewars-trainer._tcp;local;garden.local;192.168.1.129;7878;",
+            &mut map,
+        );
+        assert_eq!(
+            map.values().next().unwrap().socket_addr(),
+            "192.168.1.129:7878"
+        );
     }
 }
