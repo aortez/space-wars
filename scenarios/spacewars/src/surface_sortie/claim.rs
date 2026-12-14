@@ -94,8 +94,8 @@ pub(super) struct SurfacePlanetClaim {
     pub planet: usize,
     flag: Option<PlanetFlag>,
     progress: Option<ClaimProgress>,
-    statuses: [PlanetClaimStatus; SPACEWARS_PLAYER_COUNT],
-    opposition: [SurfaceOpposition; SPACEWARS_PLAYER_COUNT],
+    statuses: [PlanetClaimStatus; MAX_SPACEWARS_SEATS],
+    opposition: [SurfaceOpposition; MAX_SPACEWARS_SEATS],
     captures: u64,
     neutralizations: u64,
 }
@@ -137,8 +137,8 @@ impl SurfacePlanetClaim {
             planet,
             flag: None,
             progress: None,
-            statuses: [PlanetClaimStatus::Aboard; SPACEWARS_PLAYER_COUNT],
-            opposition: [SurfaceOpposition::default(); SPACEWARS_PLAYER_COUNT],
+            statuses: [PlanetClaimStatus::Aboard; MAX_SPACEWARS_SEATS],
+            opposition: [SurfaceOpposition::default(); MAX_SPACEWARS_SEATS],
             captures: 0,
             neutralizations: 0,
         }
@@ -194,6 +194,7 @@ impl SurfacePlanetClaim {
         // A completed lowering has already removed both the flag and owner.
     }
 
+    #[cfg(test)]
     fn update(
         &mut self,
         owner: &mut Option<usize>,
@@ -202,9 +203,26 @@ impl SurfacePlanetClaim {
         opposition: [SurfaceOpposition; SPACEWARS_PLAYER_COUNT],
         dt: Duration,
     ) {
+        let mut widened = [SurfaceOpposition::default(); MAX_SPACEWARS_SEATS];
+        widened[..SPACEWARS_PLAYER_COUNT].copy_from_slice(&opposition);
+        self.update_with_sides(owner, frame, claimants, widened, &SideId::ALL, dt);
+    }
+
+    fn update_with_sides(
+        &mut self,
+        owner: &mut Option<usize>,
+        frame: motion::SurfaceFrame,
+        claimants: &[Claimant],
+        opposition: [SurfaceOpposition; MAX_SPACEWARS_SEATS],
+        sides: &[SideId],
+        dt: Duration,
+    ) {
+        let same_side = |a: usize, b: usize| seat_side_in(sides, a) == seat_side_in(sides, b);
         self.opposition = opposition;
-        let mut eligible = [None; SPACEWARS_PLAYER_COUNT];
+        let mut eligible = [None; MAX_SPACEWARS_SEATS];
         let mut count = 0;
+        let mut eligible_sides = [None; MAX_SPACEWARS_SEATS];
+        let mut side_count = 0;
         for candidate in claimants {
             let status = if candidate.planet.is_some_and(|planet| planet != self.planet) {
                 PlanetClaimStatus::Elsewhere
@@ -222,7 +240,9 @@ impl SurfacePlanetClaim {
             } else {
                 candidate.status
             };
-            self.statuses[candidate.player.index()] = if *owner == Some(candidate.player.index()) {
+            let owned_by_side =
+                owner.is_some_and(|current| same_side(current, candidate.player.index()));
+            self.statuses[candidate.player.index()] = if owned_by_side {
                 PlanetClaimStatus::Secured
             } else {
                 status
@@ -230,10 +250,15 @@ impl SurfacePlanetClaim {
             if status == PlanetClaimStatus::Ready {
                 eligible[count] = Some(*candidate);
                 count += 1;
+                let side = seat_side_in(sides, candidate.player.index());
+                if !eligible_sides[..side_count].contains(&Some(side)) {
+                    eligible_sides[side_count] = Some(side);
+                    side_count += 1;
+                }
             }
         }
         // Resolve the complete set first; seat iteration cannot win a capture race.
-        if count > 1 {
+        if side_count > 1 {
             if self
                 .progress
                 .is_some_and(|p| !eligible.iter().flatten().any(|c| c.player == p.player))
@@ -250,11 +275,21 @@ impl SurfacePlanetClaim {
             }
             return;
         }
-        let Some(candidate) = eligible[0] else {
+        if count == 0 {
             self.cancel_progress();
             return;
-        };
-        if *owner == Some(candidate.player.index()) {
+        }
+        let candidate = self
+            .progress
+            .and_then(|p| {
+                eligible
+                    .into_iter()
+                    .flatten()
+                    .find(|c| c.player == p.player)
+            })
+            .or(eligible[0])
+            .expect("at least one eligible claimant");
+        if owner.is_some_and(|current| same_side(current, candidate.player.index())) {
             self.cancel_progress();
             return;
         }
@@ -323,9 +358,13 @@ impl SurfacePlanetClaim {
             }
             PlanetClaimPhase::Idle => unreachable!("idle is not an active claim"),
         }
-        // Ownership changes and both seat views must agree in this same observation.
+        // Ownership changes and all seat views must agree in this same observation.
         for other in claimants.iter().filter(|c| c.player != candidate.player) {
-            if self.statuses[other.player.index()] == PlanetClaimStatus::Secured {
+            let owned_by_side =
+                owner.is_some_and(|current| same_side(current, other.player.index()));
+            if owned_by_side {
+                self.statuses[other.player.index()] = PlanetClaimStatus::Secured;
+            } else if self.statuses[other.player.index()] == PlanetClaimStatus::Secured {
                 self.statuses[other.player.index()] = other.status;
             }
         }
@@ -372,7 +411,7 @@ impl SurfaceSortieState {
                     u64::from(self.world.planets[claim.planet].owner_id.take().is_some());
                 claim.flag = None;
                 claim.progress = None;
-                claim.statuses = [PlanetClaimStatus::NeedSupport; SPACEWARS_PLAYER_COUNT];
+                claim.statuses = [PlanetClaimStatus::NeedSupport; MAX_SPACEWARS_SEATS];
             }
         }
     }
@@ -457,7 +496,7 @@ impl SurfaceSortieState {
         // committing every planet's claim. No actor mutation occurs in this loop.
         self.update_surface_forces(dt);
         // Sample each pilot once from the completed step, not once per planet.
-        let candidates: [_; SPACEWARS_PLAYER_COUNT] = std::array::from_fn(|player| {
+        let candidates: [_; MAX_SPACEWARS_SEATS] = std::array::from_fn(|player| {
             if player < self.player_count() {
                 self.claim_candidate(player)
             } else {
@@ -472,16 +511,18 @@ impl SurfaceSortieState {
         let count = self.player_count();
         for claim in &mut self.claims {
             let frame = motion::SurfaceFrame::read(&self.world.physics, claim.planet);
-            claim.update(
+            claim.update_with_sides(
                 &mut self.world.planets[claim.planet].owner_id,
                 frame,
                 &candidates[..count],
                 std::array::from_fn(|player| {
-                    self.surface_forces.opposition(
+                    self.surface_forces.opposition_in(
                         claim.planet,
                         PlayerId::from_index(player).expect("bounded player seat"),
+                        &self.world.sides,
                     )
                 }),
+                &self.world.sides,
                 dt,
             );
         }

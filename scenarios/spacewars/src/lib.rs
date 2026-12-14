@@ -211,6 +211,7 @@ const GRAVITY_BASE_TAG: u64 = 10;
 const ROVER_BODY_COUNT: u64 = 3;
 
 pub const SPACEWARS_PLAYER_COUNT: usize = 2;
+pub const MAX_SPACEWARS_SEATS: usize = 4;
 
 /// Stable identity for a player-controlled actor within one Spacewars episode.
 ///
@@ -223,16 +224,26 @@ pub enum PlayerId {
     Player1,
     #[serde(rename = "player_2")]
     Player2,
+    #[serde(rename = "player_3")]
+    Player3,
+    #[serde(rename = "player_4")]
+    Player4,
 }
 
 impl PlayerId {
     pub const PLAYER_1: Self = Self::Player1;
     pub const PLAYER_2: Self = Self::Player2;
+    pub const PLAYER_3: Self = Self::Player3;
+    pub const PLAYER_4: Self = Self::Player4;
+    pub const ALL: [Self; MAX_SPACEWARS_SEATS] =
+        [Self::Player1, Self::Player2, Self::Player3, Self::Player4];
 
     pub const fn from_index(index: usize) -> Option<Self> {
         match index {
             0 => Some(Self::PLAYER_1),
             1 => Some(Self::PLAYER_2),
+            2 => Some(Self::PLAYER_3),
+            3 => Some(Self::PLAYER_4),
             _ => None,
         }
     }
@@ -241,19 +252,55 @@ impl PlayerId {
         match self {
             Self::Player1 => 0,
             Self::Player2 => 1,
+            Self::Player3 => 2,
+            Self::Player4 => 3,
         }
     }
 
+    /// The opposing seat in a two-seat match. Callers supporting more than two
+    /// seats should inspect the match roster and sides instead.
     pub const fn opponent(self) -> Self {
         match self {
             Self::Player1 => Self::Player2,
             Self::Player2 => Self::Player1,
+            Self::Player3 | Self::Player4 => {
+                panic!("PlayerId::opponent is only defined for two-seat matches")
+            }
         }
     }
 }
 
+/// Stable identity for one side (team or solo faction) in a Spacewars match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SideId(u8);
+
+impl SideId {
+    pub const SIDE_1: Self = Self(0);
+    pub const SIDE_2: Self = Self(1);
+    pub const SIDE_3: Self = Self(2);
+    pub const SIDE_4: Self = Self(3);
+    pub const ALL: [Self; MAX_SPACEWARS_SEATS] =
+        [Self::SIDE_1, Self::SIDE_2, Self::SIDE_3, Self::SIDE_4];
+
+    pub const fn from_index(index: usize) -> Option<Self> {
+        if index < MAX_SPACEWARS_SEATS {
+            Some(Self(index as u8))
+        } else {
+            None
+        }
+    }
+
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    pub const fn number(self) -> usize {
+        self.0 as usize + 1
+    }
+}
+
 /// The side a unit fights for. It depends on neither a planet's flag nor the
-/// player seats, so a government's units are no third player.
+/// player seats, so a government's units are no extra player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Allegiance {
@@ -262,13 +309,49 @@ pub enum Allegiance {
 }
 
 impl Allegiance {
-    /// The one government of the first garrisons: hostile to both players and
+    /// The one government of the first garrisons: hostile to every player and
     /// friendly to its own units.
     pub const INITIAL_GOVERNMENT: Self = Self::Government(0);
 
-    /// Whether this unit opposes `player`: every unit but the player's own.
+    /// Whether this unit opposes `player` when every player fights alone.
     pub fn opposes(self, player: PlayerId) -> bool {
         self != Self::Player(player)
+    }
+
+    /// Whether this unit opposes `player` under the match's seat-to-side table.
+    pub fn opposes_in(self, player: PlayerId, sides: &[SideId]) -> bool {
+        let player_side = seat_side_in(sides, player.index());
+        match self {
+            Self::Player(other) => seat_side_in(sides, other.index()) != player_side,
+            Self::Government(_) => true,
+        }
+    }
+
+    /// Whether two allegiances fight for different sides under `sides`.
+    pub fn opposes_allegiance_in(self, other: Self, sides: &[SideId]) -> bool {
+        match (self, other) {
+            (Self::Player(a), Self::Player(b)) => {
+                seat_side_in(sides, a.index()) != seat_side_in(sides, b.index())
+            }
+            (Self::Government(a), Self::Government(b)) => a != b,
+            _ => true,
+        }
+    }
+}
+
+pub(crate) fn seat_side_in(sides: &[SideId], seat: usize) -> SideId {
+    sides
+        .get(seat)
+        .copied()
+        .unwrap_or_else(|| SideId::from_index(seat).unwrap_or(SideId::SIDE_1))
+}
+
+pub(crate) fn default_seat_color(seat: usize) -> Color {
+    match seat {
+        0 => Color::RED,
+        1 => Color::GREEN,
+        2 => Color::scale_255(64.0, 175.0, 255.0),
+        _ => Color::scale_255(255.0, 196.0, 64.0),
     }
 }
 
@@ -401,8 +484,9 @@ pub struct SpacewarsState {
     pub seed: u64,
     pub tick: u64,
     pub winner: Option<usize>,
-    pub players: [PlayerState; 2],
-    pub ships: [ShipState; 2],
+    pub players: Vec<PlayerState>,
+    pub ships: Vec<ShipState>,
+    pub sides: Vec<SideId>,
     pub debris: Vec<DebrisState>,
     pub sun: Option<SunState>,
     pub planets: Vec<PlanetState>,
@@ -429,7 +513,7 @@ pub struct SpacewarsState {
     /// records apart by their ids.
     pub tank_shots_ended: Vec<tanks::TankShot>,
     pub spaceport_contacts: Vec<SpaceportContact>,
-    pub player_view_heights: [f32; 2],
+    pub player_view_heights: Vec<f32>,
     pub last_step_metrics: SpacewarsStepMetrics,
     terrain: terrain::TerrainState,
     physics: physics::SpacewarsPhysics,
@@ -1104,13 +1188,13 @@ impl ShipIntent {
 
 #[derive(Debug, Clone)]
 pub struct ShipIntentEncoder {
-    last_sent: [ShipIntent; SPACEWARS_PLAYER_COUNT],
+    last_sent: [ShipIntent; MAX_SPACEWARS_SEATS],
 }
 
 impl Default for ShipIntentEncoder {
     fn default() -> Self {
         Self {
-            last_sent: [ShipIntent::default(); SPACEWARS_PLAYER_COUNT],
+            last_sent: [ShipIntent::default(); MAX_SPACEWARS_SEATS],
         }
     }
 }
@@ -1147,7 +1231,7 @@ impl ShipIntentEncoder {
     }
 
     pub fn reset(&mut self) {
-        self.last_sent = [ShipIntent::default(); SPACEWARS_PLAYER_COUNT];
+        self.last_sent = [ShipIntent::default(); MAX_SPACEWARS_SEATS];
     }
 }
 
@@ -1193,7 +1277,7 @@ impl SpacewarsAction {
         };
         let (&player, value) = payload.split_first()?;
         let player = player as usize;
-        if player >= SPACEWARS_PLAYER_COUNT {
+        if player >= MAX_SPACEWARS_SEATS {
             return None;
         }
 
@@ -1326,12 +1410,12 @@ impl Scenario for SpacewarsScenario {
     type Config = SpacewarsConfig;
 
     fn init(config: Self::Config, seed: u64) -> Self::State {
-        let players = [
+        let players = vec![
             player_state(0, &config.players[0]),
             player_state(1, &config.players[1]),
         ];
         let delta_time = config.delta_time();
-        let ships = [
+        let ships = vec![
             ShipState::new(
                 0,
                 Vec2::new(375.0, 450.0),
@@ -1347,12 +1431,14 @@ impl Scenario for SpacewarsScenario {
                 delta_time,
             ),
         ];
+        let sides = vec![SideId::SIDE_1, SideId::SIDE_2];
         let (sun, planets) = build_world(&config, seed);
         let starfield = build_starfield(&config, seed);
         let player_view_heights = normalize_player_view_heights(
             config.player_view_heights,
             config.universe_hypot() as f32,
-        );
+        )
+        .to_vec();
         let physics =
             physics::SpacewarsPhysics::new(config.universe_radius as f32, &ships, sun, &planets);
         let rover_builds = vec![RoverBuildState::default(); planets.len()];
@@ -1364,6 +1450,7 @@ impl Scenario for SpacewarsScenario {
             winner: None,
             players,
             ships,
+            sides,
             debris: Vec::new(),
             sun,
             planets,
@@ -1575,7 +1662,7 @@ impl SpacewarsScenario {
         let gravity_time = gravity_started.elapsed();
         motion_diagnostics_time += terrain::capture_motion(state, TerrainMotionStage::AfterGravity);
 
-        let mut thruster_outputs = [thrusters::ThrusterOutput::default(); SPACEWARS_PLAYER_COUNT];
+        let mut thruster_outputs = [thrusters::ThrusterOutput::default(); MAX_SPACEWARS_SEATS];
         for pilot in surface_pilots.iter_mut().filter(|_| !passive_pilots) {
             thruster_outputs[pilot.vehicle_index()] = pilot.control_vehicle(
                 &mut state.physics,
@@ -1707,6 +1794,65 @@ impl SpacewarsScenario {
 }
 
 impl SpacewarsState {
+    pub fn seat_side(&self, seat: usize) -> SideId {
+        seat_side_in(&self.sides, seat)
+    }
+
+    pub fn same_side(&self, a: usize, b: usize) -> bool {
+        self.seat_side(a) == self.seat_side(b)
+    }
+
+    pub fn allegiance_opposes_player(&self, allegiance: Allegiance, player: PlayerId) -> bool {
+        allegiance.opposes_in(player, &self.sides)
+    }
+
+    pub fn allegiances_oppose(&self, a: Allegiance, b: Allegiance) -> bool {
+        a.opposes_allegiance_in(b, &self.sides)
+    }
+
+    pub fn side_eliminated(&self, side: SideId) -> bool {
+        let mut has_seat = false;
+        for (seat, player) in self.players.iter().enumerate() {
+            if self.seat_side(seat) == side {
+                has_seat = true;
+                if !player.eliminated {
+                    return false;
+                }
+            }
+        }
+        has_seat
+    }
+
+    pub(crate) fn configure_seats(&mut self, seat_count: usize, sides: Vec<SideId>) {
+        assert!((2..=MAX_SPACEWARS_SEATS).contains(&seat_count));
+        assert_eq!(sides.len(), seat_count);
+        let delta_time = self.config.delta_time();
+        let default_health = self.config.players[0].health_percent;
+        let default_view = self
+            .player_view_heights
+            .first()
+            .copied()
+            .unwrap_or(DEFAULT_PLAYER_VIEW_HEIGHT);
+        while self.players.len() < seat_count {
+            let seat = self.players.len();
+            let color = default_seat_color(seat);
+            let cfg = PlayerConfig::new(format!("Player {}", seat + 1), default_health, color);
+            self.players.push(player_state(seat, &cfg));
+            self.ships.push(ShipState::new(
+                seat,
+                Vec2::new(375.0, 450.0 + seat as f32 * 50.0),
+                color,
+                default_health,
+                delta_time,
+            ));
+            self.player_view_heights.push(default_view);
+        }
+        self.players.truncate(seat_count);
+        self.ships.truncate(seat_count);
+        self.player_view_heights.truncate(seat_count);
+        self.sides = sides;
+    }
+
     fn apply_action(&mut self, action: SpacewarsAction) {
         match action {
             SpacewarsAction::ZoomIn { player } => {
@@ -1878,22 +2024,31 @@ impl SpacewarsScenario {
             docked_planet,
         };
 
-        let opponent_id = actor.opponent();
         let opponent = state
             .ships
-            .get(opponent_id.index())
-            .zip(state.players.get(opponent_id.index()))
-            .map(|(contact, contact_player)| ShipContactObservationV1 {
-                id: opponent_id,
-                local_position: frame.position(contact.position),
-                local_velocity: frame.vector(contact.velocity - ship.velocity),
-                local_forward: frame.vector(contact.direction),
-                angular_velocity: contact.omega,
-                collision_radius: ship_low_bounds(&ship_triangles(contact)).radius,
-                form: contact.form,
-                life_fraction: normalized_life_fraction(contact.life, contact.life_max),
-                eliminated: contact_player.eliminated,
-            });
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| !state.same_side(actor.index(), idx))
+            .filter_map(|(idx, contact)| {
+                let contact_player = state.players.get(idx)?;
+                let opponent_id = PlayerId::from_index(idx)?;
+                let dist_sq = (contact.position - ship.position).length_squared();
+                Some((dist_sq, idx, opponent_id, contact, contact_player))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .map(
+                |(_, _, opponent_id, contact, contact_player)| ShipContactObservationV1 {
+                    id: opponent_id,
+                    local_position: frame.position(contact.position),
+                    local_velocity: frame.vector(contact.velocity - ship.velocity),
+                    local_forward: frame.vector(contact.direction),
+                    angular_velocity: contact.omega,
+                    collision_radius: ship_low_bounds(&ship_triangles(contact)).radius,
+                    form: contact.form,
+                    life_fraction: normalized_life_fraction(contact.life, contact.life_max),
+                    eliminated: contact_player.eliminated,
+                },
+            );
 
         let sun = state.sun.map(|sun| CelestialBodyObservationV1 {
             local_position: frame.position(sun.position),
@@ -2008,16 +2163,13 @@ impl SpacewarsScenario {
                 )
             })
             .collect::<Vec<_>>();
-        frames.push(render_raster_overview_state(
-            state,
-            0,
-            player_view_aspect_ratio,
-        ));
-        frames.push(render_raster_overview_state(
-            state,
-            1,
-            player_view_aspect_ratio,
-        ));
+        for player in 0..state.ships.len() {
+            frames.push(render_raster_overview_state(
+                state,
+                player,
+                player_view_aspect_ratio,
+            ));
+        }
         frames
     }
 
@@ -2026,8 +2178,13 @@ impl SpacewarsScenario {
         player_view_aspect_ratio: f32,
     ) -> Vec<RenderFrame> {
         let mut frames = Self::render_player_frames(state);
-        frames.push(render_overview_state(state, 0, player_view_aspect_ratio));
-        frames.push(render_overview_state(state, 1, player_view_aspect_ratio));
+        for player in 0..state.ships.len() {
+            frames.push(render_overview_state(
+                state,
+                player,
+                player_view_aspect_ratio,
+            ));
+        }
         frames
     }
 }
@@ -3094,7 +3251,7 @@ fn split_gravity_id(id: GravityId) -> (u64, u64) {
 fn reconcile_physics(state: &mut SpacewarsState, dt_seconds: f32) -> physics::PhysicsLifecycle {
     #[cfg(feature = "ccd-diagnostics")]
     let _span = step_diagnostics::Scope::new("lifecycle.reconcile");
-    let mut docked_planets = [None; 2];
+    let mut docked_planets = [None; MAX_SPACEWARS_SEATS];
     for contact in &state.spaceport_contacts {
         if let Some(docked) = docked_planets
             .get_mut(contact.ship)
@@ -3988,20 +4145,24 @@ fn update_game_over(state: &mut SpacewarsState) {
         }
     }
 
-    let eliminated = state
+    let living_sides: BTreeSet<SideId> = state
         .players
         .iter()
-        .filter(|player| player.eliminated)
-        .count();
-    if eliminated != 1 {
+        .enumerate()
+        .filter(|(_, player)| !player.eliminated)
+        .map(|(seat, _)| state.seat_side(seat))
+        .collect();
+    if living_sides.len() != 1 {
         return;
     }
 
+    let winning_side = *living_sides.iter().next().unwrap();
     state.winner = state
         .players
         .iter()
-        .find(|player| !player.eliminated)
-        .map(|player| player.id);
+        .enumerate()
+        .find(|&(seat, player)| !player.eliminated && state.seat_side(seat) == winning_side)
+        .map(|(_, player)| player.id);
 }
 
 fn spawn_debris_breakup_fragments(state: &mut SpacewarsState) {
@@ -4462,11 +4623,7 @@ fn collide_entities(a: &mut EntityCollisionBody, b: &mut EntityCollisionBody) {
 }
 
 #[cfg(test)]
-fn ship_pair_mut(
-    ships: &mut [ShipState; 2],
-    a: usize,
-    b: usize,
-) -> (&mut ShipState, &mut ShipState) {
+fn ship_pair_mut(ships: &mut [ShipState], a: usize, b: usize) -> (&mut ShipState, &mut ShipState) {
     assert!(a < b);
     let (left, right) = ships.split_at_mut(b);
     (&mut left[a], &mut right[0])
@@ -4748,7 +4905,9 @@ fn update_spaceports(state: &mut SpacewarsState, dt: f32) {
 
         if let Some(&ship_index) = occupancy.ships.first() {
             let ship_owner_id = state.ships[ship_index].owner_id;
-            let owned_by_ship = state.planets[planet_index].owner_id == Some(ship_owner_id);
+            let owned_by_ship = state.planets[planet_index]
+                .owner_id
+                .is_some_and(|owner| state.same_side(owner, ship_owner_id));
             if !owned_by_ship && !occupancy.owner_pods.is_empty() {
                 eject_ships_from_spaceport(state, planet_index, &occupancy.owner_pods);
             }
@@ -4823,7 +4982,11 @@ fn spaceport_occupancy(state: &SpacewarsState, planet_index: usize) -> Spaceport
 
         match ship.form {
             ShipForm::Ship => occupancy.ships.push(contact.ship),
-            ShipForm::EscapePod if planet.owner_id == Some(ship.owner_id) => {
+            ShipForm::EscapePod
+                if planet
+                    .owner_id
+                    .is_some_and(|owner| state.same_side(owner, ship.owner_id)) =>
+            {
                 occupancy.owner_pods.push(contact.ship);
             }
             ShipForm::EscapePod => {}
@@ -4847,7 +5010,7 @@ fn spaceport_is_contested(state: &SpacewarsState, occupancy: &SpaceportOccupancy
         .ships
         .iter()
         .skip(1)
-        .any(|ship| state.ships[*ship].owner_id != first_owner)
+        .any(|ship| !state.same_side(state.ships[*ship].owner_id, first_owner))
 }
 
 fn spaceport_status(state: &SpacewarsState, planet_index: usize) -> SpaceportStatus {
@@ -9350,7 +9513,7 @@ mod tests {
             .iter()
             .map(|ship| ship.life)
             .collect::<Vec<_>>();
-        let starting_positions = forward.ships.each_ref().map(|ship| ship.position);
+        let starting_positions: Vec<_> = forward.ships.iter().map(|ship| ship.position).collect();
 
         update_spaceports(&mut forward, SPACEPORT_CONTEST_EJECT_DELAY_SECS);
         update_spaceports(&mut reverse, SPACEPORT_CONTEST_EJECT_DELAY_SECS);
@@ -9507,7 +9670,7 @@ mod tests {
         }
         land_ships_on_planet(&mut state, &[0, 1], 0);
 
-        let starting_life = state.ships.each_ref().map(|ship| ship.life);
+        let starting_life: Vec<_> = state.ships.iter().map(|ship| ship.life).collect();
         let mut saw_ejection = false;
         let mut ejection_steps = 0;
         for _ in 0..60 {
@@ -10412,7 +10575,7 @@ mod tests {
         assert!(
             SpacewarsAction::decode(&Action::scenario(
                 SpacewarsActionKind::SetWings as u32,
-                vec![2, 1],
+                vec![MAX_SPACEWARS_SEATS as u8, 1],
             ))
             .is_none()
         );
@@ -12071,7 +12234,7 @@ mod tests {
     #[test]
     fn zoom_actions_adjust_only_target_player_camera() {
         let mut state = init_deathmatch();
-        let initial = state.player_view_heights;
+        let initial = state.player_view_heights.clone();
         let step = player_zoom_step(&state.config);
 
         state.apply_action(SpacewarsAction::ZoomIn { player: 0 });

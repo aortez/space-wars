@@ -72,8 +72,11 @@ pub struct CombatTarget {
 pub struct CombatObservationV2 {
     pub version: u32,
     pub recovery: RecoveryTaskObservationV1,
-    /// One target per opponent, at the body carrying that pilot.
+    /// Nearest living opponent, at the body carrying that pilot.
     pub target: Option<CombatTarget>,
+    /// All living opponents in matches with more than two seats, nearest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<CombatTarget>,
     pub laser_available: bool,
     pub cannon_ready: bool,
     pub supply: Option<weapons::WeaponSupplyObservation>,
@@ -356,79 +359,108 @@ impl SurfaceSortieState {
     ) -> CombatObservationV2 {
         let p = &recovery.flight.pilot;
         let ship = &self.world.ships[p.vehicle.0];
-        let target = self.pilots.iter().enumerate().find_map(|(seat, other)| {
-            if seat == player || other.vitals.is_some_and(|v| !v.alive()) {
-                return None;
-            }
-            let (entity, health, maximum, ship_form) = match other.occupancy {
-                Occupancy::OnFoot(_) => (
-                    MechanicalEntity::Spaceling(seat),
-                    other.vitals?.health,
-                    match_rules::PILOT_HEALTH,
-                    None,
-                ),
-                Occupancy::Tank(id) => (
-                    MechanicalEntity::Tank(id.entity()),
-                    self.world.physics.tanks.health(id)?,
-                    crate::tanks::TANK_HEALTH,
-                    None,
-                ),
-                Occupancy::Ship => {
-                    let target = &self.world.ships[other.vehicle.0];
-                    if target.dead || target.form == ShipForm::EscapePod && other.vitals.is_none() {
-                        return None;
-                    }
-                    let maximum = if target.form == ShipForm::EscapePod {
-                        match_rules::POD_HULL_HEALTH
-                    } else {
-                        target.life_max.max(1.0)
-                    };
-                    (
-                        MechanicalEntity::Ship(other.vehicle.0),
-                        target.life,
-                        maximum,
-                        Some(target.form),
-                    )
+        let observer = self.occupied_body(&self.pilots[player]);
+        let observer_origin = self
+            .world
+            .physics
+            .world
+            .motion(observer)
+            .map(|motion| motion.position);
+        let mut ranked_targets: Vec<(f32, usize, CombatTarget)> = self
+            .pilots
+            .iter()
+            .enumerate()
+            .filter_map(|(seat, other)| {
+                if self.world.same_side(player, seat) || other.vitals.is_some_and(|v| !v.alive()) {
+                    return None;
                 }
-            };
-            let motion = self.world.physics.world.motion(self.occupied_body(other))?;
-            let trace = p
-                .queries_ready
-                .then(|| {
-                    let observer = self.occupied_body(&self.pilots[player]);
-                    let origin = self.world.physics.world.motion(observer)?.position;
-                    let delta = motion.position - origin;
-                    self.world.physics.trace_sight(
-                        observer.entity,
-                        origin,
-                        delta.normalized(),
-                        delta.length(),
+                let (entity, health, maximum, ship_form) = match other.occupancy {
+                    Occupancy::OnFoot(_) => (
+                        MechanicalEntity::Spaceling(seat),
+                        other.vitals?.health,
+                        match_rules::PILOT_HEALTH,
+                        None,
+                    ),
+                    Occupancy::Tank(id) => (
+                        MechanicalEntity::Tank(id.entity()),
+                        self.world.physics.tanks.health(id)?,
+                        crate::tanks::TANK_HEALTH,
+                        None,
+                    ),
+                    Occupancy::Ship => {
+                        let target = &self.world.ships[other.vehicle.0];
+                        if target.dead
+                            || target.form == ShipForm::EscapePod && other.vitals.is_none()
+                        {
+                            return None;
+                        }
+                        let maximum = if target.form == ShipForm::EscapePod {
+                            match_rules::POD_HULL_HEALTH
+                        } else {
+                            target.life_max.max(1.0)
+                        };
+                        (
+                            MechanicalEntity::Ship(other.vehicle.0),
+                            target.life,
+                            maximum,
+                            Some(target.form),
+                        )
+                    }
+                };
+                let motion = self.world.physics.world.motion(self.occupied_body(other))?;
+                let trace = p
+                    .queries_ready
+                    .then(|| {
+                        let origin = observer_origin?;
+                        let delta = motion.position - origin;
+                        self.world.physics.trace_sight(
+                            observer.entity,
+                            origin,
+                            delta.normalized(),
+                            delta.length(),
+                        )
+                    })
+                    .flatten();
+                let visible = trace.is_some_and(|hit| hit.target == Some(entity));
+                let ground_occluded = trace.is_some_and(|hit| {
+                    matches!(
+                        hit.target,
+                        Some(MechanicalEntity::Body(_) | MechanicalEntity::TerrainFragment(_))
                     )
-                })
-                .flatten();
-            let visible = trace.is_some_and(|hit| hit.target == Some(entity));
-            let ground_occluded = trace.is_some_and(|hit| {
-                matches!(
-                    hit.target,
-                    Some(MechanicalEntity::Body(_) | MechanicalEntity::TerrainFragment(_))
-                )
-            });
-            Some(CombatTarget {
-                owner: other.owner,
-                health,
-                health_fraction: health / maximum,
-                ship_form,
-                tank: other.tank(),
-                visible,
-                ground_occluded,
-                motion: PilotMotion {
-                    position: motion.position,
-                    velocity: motion.linear_velocity,
-                    angle: motion.angle,
-                    spin: motion.angular_velocity,
-                },
+                });
+                let dist_sq = observer_origin
+                    .map_or(0.0, |origin| (motion.position - origin).length_squared());
+                Some((
+                    dist_sq,
+                    seat,
+                    CombatTarget {
+                        owner: other.owner,
+                        health,
+                        health_fraction: health / maximum,
+                        ship_form,
+                        tank: other.tank(),
+                        visible,
+                        ground_occluded,
+                        motion: PilotMotion {
+                            position: motion.position,
+                            velocity: motion.linear_velocity,
+                            angle: motion.angle,
+                            spin: motion.angular_velocity,
+                        },
+                    },
+                ))
             })
-        });
+            .collect();
+        ranked_targets.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let target = ranked_targets.first().map(|(_, _, target)| *target);
+        let targets = if self.player_count() > 2 {
+            ranked_targets
+                .into_iter()
+                .map(|(_, _, target)| target)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let available = self.combat_enabled()
             && p.controls_armed
             && p.ship_available
@@ -437,6 +469,7 @@ impl SurfaceSortieState {
         CombatObservationV2 {
             version: 2,
             target,
+            targets,
             laser_available: available
                 && ship
                     .armament

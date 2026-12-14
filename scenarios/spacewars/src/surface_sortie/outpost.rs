@@ -73,9 +73,9 @@ pub(super) struct SurfaceOutpost {
     pub owner: Option<PlayerId>,
     capture_elapsed: Duration,
     capturing_player: Option<PlayerId>,
-    capture_status: [CaptureStatus; SPACEWARS_PLAYER_COUNT],
+    capture_status: [CaptureStatus; MAX_SPACEWARS_SEATS],
     captures: u64,
-    repair_status: [RepairStatus; SPACEWARS_PLAYER_COUNT],
+    repair_status: [RepairStatus; MAX_SPACEWARS_SEATS],
     repaired_health: f32,
 }
 
@@ -106,9 +106,9 @@ impl SurfaceOutpost {
             owner: None,
             capture_elapsed: Duration::ZERO,
             capturing_player: None,
-            capture_status: [CaptureStatus::Aboard; SPACEWARS_PLAYER_COUNT],
+            capture_status: [CaptureStatus::Aboard; MAX_SPACEWARS_SEATS],
             captures: 0,
-            repair_status: [RepairStatus::NeedsCapture; SPACEWARS_PLAYER_COUNT],
+            repair_status: [RepairStatus::NeedsCapture; MAX_SPACEWARS_SEATS],
             repaired_health: 0.0,
         }
     }
@@ -141,11 +141,27 @@ impl SurfaceOutpost {
     }
 
     /// Evaluate the complete set before changing ownership; iteration order cannot win a race.
+    #[cfg(test)]
     pub(super) fn update_capture(&mut self, statuses: &[(PlayerId, CaptureStatus)], dt: Duration) {
-        let mut eligible = [None; SPACEWARS_PLAYER_COUNT];
+        self.update_capture_with_sides(statuses, &SideId::ALL, dt);
+    }
+
+    pub(super) fn update_capture_with_sides(
+        &mut self,
+        statuses: &[(PlayerId, CaptureStatus)],
+        sides: &[SideId],
+        dt: Duration,
+    ) {
+        let same_side = |a: PlayerId, b: PlayerId| {
+            seat_side_in(sides, a.index()) == seat_side_in(sides, b.index())
+        };
+        let mut eligible = [None; MAX_SPACEWARS_SEATS];
         let mut count = 0;
+        let mut eligible_sides = [None; MAX_SPACEWARS_SEATS];
+        let mut side_count = 0;
         for &(player, status) in statuses {
-            self.capture_status[player.index()] = if self.owner == Some(player) {
+            let owned_by_side = self.owner.is_some_and(|owner| same_side(owner, player));
+            self.capture_status[player.index()] = if owned_by_side {
                 CaptureStatus::Secured
             } else {
                 status
@@ -153,9 +169,14 @@ impl SurfaceOutpost {
             if status == CaptureStatus::Capturing {
                 eligible[count] = Some(player);
                 count += 1;
+                let side = seat_side_in(sides, player.index());
+                if !eligible_sides[..side_count].contains(&Some(side)) {
+                    eligible_sides[side_count] = Some(side);
+                    side_count += 1;
+                }
             }
         }
-        if count > 1 {
+        if side_count > 1 {
             for player in eligible.into_iter().flatten() {
                 self.capture_status[player.index()] = CaptureStatus::Contested;
             }
@@ -166,7 +187,7 @@ impl SurfaceOutpost {
             }
             return;
         }
-        let Some(claimant) = eligible[0] else {
+        if count == 0 {
             self.capturing_player = None;
             self.capture_elapsed = if self.owner.is_some() {
                 CAPTURE_TIME
@@ -174,8 +195,13 @@ impl SurfaceOutpost {
                 Duration::ZERO
             };
             return;
-        };
-        if self.owner == Some(claimant) {
+        }
+        let claimant = self
+            .capturing_player
+            .filter(|current| eligible.contains(&Some(*current)))
+            .or(eligible[0])
+            .expect("at least one eligible claimant");
+        if self.owner.is_some_and(|owner| same_side(owner, claimant)) {
             self.capturing_player = None;
             self.capture_elapsed = CAPTURE_TIME;
             return;
@@ -188,10 +214,10 @@ impl SurfaceOutpost {
         if self.capture_elapsed == CAPTURE_TIME {
             self.owner = Some(claimant);
             self.capturing_player = None;
-            // Refresh both views immediately: the previous owner must not
-            // report "secured" for one extra tick after ownership changes.
+            // Refresh all views immediately: previous owners must not report
+            // "secured" for one extra tick, and teammates become "secured".
             for &(player, status) in statuses {
-                self.capture_status[player.index()] = if player == claimant {
+                self.capture_status[player.index()] = if same_side(player, claimant) {
                     CaptureStatus::Secured
                 } else {
                     status
@@ -201,6 +227,7 @@ impl SurfaceOutpost {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn repair_ship(
         &mut self,
         ship: &mut ShipState,
@@ -208,11 +235,25 @@ impl SurfaceOutpost {
         distance: f32,
         dt: Duration,
     ) {
+        self.repair_ship_with_sides(ship, landed, distance, &SideId::ALL, dt);
+    }
+
+    pub(super) fn repair_ship_with_sides(
+        &mut self,
+        ship: &mut ShipState,
+        landed: bool,
+        distance: f32,
+        sides: &[SideId],
+        dt: Duration,
+    ) {
+        let friendly = self.owner.is_some_and(|owner| {
+            seat_side_in(sides, owner.index()) == seat_side_in(sides, ship.owner_id)
+        });
         self.repair_status[ship.owner_id] = if self.owner.is_none() {
             RepairStatus::NeedsCapture
         } else if ship.dead || ship.life <= 0.0 || ship.form != ShipForm::Ship {
             RepairStatus::VehicleUnavailable
-        } else if self.owner.map(PlayerId::index) != Some(ship.owner_id) {
+        } else if !friendly {
             RepairStatus::NotFriendly
         } else if !landed {
             RepairStatus::NeedLanding
@@ -270,7 +311,7 @@ impl SurfaceSortieState {
     pub(super) fn update_outpost(&mut self, dt: Duration) {
         let player_count = self.player_count();
         for index in 0..self.outposts.len() {
-            let statuses: [_; SPACEWARS_PLAYER_COUNT] = std::array::from_fn(|player| {
+            let statuses: [_; MAX_SPACEWARS_SEATS] = std::array::from_fn(|player| {
                 let owner = PlayerId::from_index(player).expect("bounded player index");
                 (
                     owner,
@@ -281,17 +322,22 @@ impl SurfaceSortieState {
                     },
                 )
             });
-            self.outposts[index].update_capture(&statuses[..player_count], dt);
+            self.outposts[index].update_capture_with_sides(
+                &statuses[..player_count],
+                &self.world.sides,
+                dt,
+            );
             for player in 0..self.player_count() {
                 let landed = self.vehicle_settled(player)
                     && self.pilots[player].landing.planet == Some(self.outposts[index].planet);
                 let post = &mut self.outposts[index];
                 let position = post.position(&self.world.planets[post.planet]);
                 let ship = &mut self.world.ships[self.pilots[player].vehicle.0];
-                post.repair_ship(
+                post.repair_ship_with_sides(
                     ship,
                     landed,
                     (ship.position + SHIP_PIVOT).distance_to(position),
+                    &self.world.sides,
                     dt,
                 );
             }

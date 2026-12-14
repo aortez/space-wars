@@ -12,7 +12,8 @@ fn parked_ship_loss_does_not_create_an_empty_pod() {
     let mut state = expedition();
     disembark(&mut state);
     let identity = state.observation(0).spaceling;
-    state.world.ships[0].translate_life(-state.world.ships[0].life_max);
+    let max_life = state.world.ships[0].life_max;
+    state.world.ships[0].translate_life(-max_life);
     idle(&mut state, 2);
     assert_eq!(state.location(0), PilotLocation::OnFoot);
     assert_eq!(state.observation(0).spaceling, identity);
@@ -43,7 +44,8 @@ fn occupied_ship_loss_keeps_a_flyable_pod_without_an_owned_planet() {
         );
     }
     assert!(state.pilots[0].landing.altitude > 25.0);
-    state.world.ships[0].translate_life(-state.world.ships[0].life_max);
+    let max_life = state.world.ships[0].life_max;
+    state.world.ships[0].translate_life(-max_life);
     idle(&mut state, 2);
     assert_eq!(state.world.ships[0].form, ShipForm::EscapePod);
     assert!(
@@ -240,7 +242,8 @@ fn pods_land_and_transfer_at_multiple_bearings_on_moving_terrain() {
                 0.0,
             );
             state.enable_recovery();
-            state.world.ships[0].translate_life(-state.world.ships[0].life_max);
+            let max_life = state.world.ships[0].life_max;
+            state.world.ships[0].translate_life(-max_life);
             idle(&mut state, 1);
             assert_eq!(state.try_transfer(0), TransferResult::ShipNotSettled);
             for _ in 0..900 {
@@ -543,7 +546,8 @@ fn two_seat_rebuilds_replay_independently_without_duplicate_actors() {
 fn one_seats_loss_gate_does_not_stop_the_other_seats_flight() {
     let mut state = SurfaceSortieScenario::init_expedition(0, 2);
     idle(&mut state, 120);
-    state.world.ships[0].translate_life(-state.world.ships[0].life_max);
+    let max_life = state.world.ships[0].life_max;
+    state.world.ships[0].translate_life(-max_life);
     let p2 = SurfaceSortieAction {
         primary_held: true,
         ..Default::default()

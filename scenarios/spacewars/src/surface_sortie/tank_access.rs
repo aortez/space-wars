@@ -129,7 +129,11 @@ impl SurfaceSortieState {
         let pilot = &self.pilots[player];
         let tanks = &self.world.physics.tanks;
         tanks.operational(tank)
-            && tanks.allegiance(tank) == Some(Allegiance::Player(pilot.owner))
+            && tanks.allegiance(tank).is_some_and(|allegiance| {
+                !self
+                    .world
+                    .allegiance_opposes_player(allegiance, pilot.owner)
+            })
             && tanks
                 .lease(tank)
                 .is_some_and(|lease| lease.pilot().is_none_or(|holder| holder == pilot.id))
@@ -543,8 +547,11 @@ impl SurfaceSortieState {
                     } else {
                         self.world.debris.extend(pieces);
                     }
-                    self.surface_forces
-                        .release_crew(loss.id, &self.pilots[player]);
+                    self.surface_forces.release_crew(
+                        loss.id,
+                        &self.pilots[player],
+                        &self.world.sides,
+                    );
                 }
             }
         }

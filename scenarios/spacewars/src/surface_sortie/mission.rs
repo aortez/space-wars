@@ -86,6 +86,15 @@ impl LandingSurveyCadence {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct SeatMatchContext {
+    pub owner: PlayerId,
+    pub side: SideId,
+    pub owned_planets: usize,
+    pub alive: bool,
+    pub health: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MissionMatchContext {
     /// None is an unlimited match; absence of the whole context is a lab.
@@ -94,6 +103,33 @@ pub struct MissionMatchContext {
     pub pilots_alive: [bool; 2],
     pub pilot_health: [f32; 2],
     pub finished: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seats: Option<Vec<SeatMatchContext>>,
+}
+
+impl MissionMatchContext {
+    pub fn seat_count(&self) -> usize {
+        self.seats.as_ref().map_or(2, Vec::len)
+    }
+
+    pub fn seat_side(&self, seat: usize) -> SideId {
+        self.seats
+            .as_ref()
+            .and_then(|seats| seats.get(seat).map(|s| s.side))
+            .unwrap_or_else(|| SideId::from_index(seat).unwrap_or(SideId::SIDE_1))
+    }
+
+    pub fn side_planets(&self, side: SideId) -> usize {
+        if let Some(seats) = &self.seats {
+            seats
+                .iter()
+                .filter(|seat| seat.side == side)
+                .map(|seat| seat.owned_planets)
+                .sum()
+        } else {
+            self.owned_planets.get(side.index()).copied().unwrap_or(0)
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -117,9 +153,15 @@ pub struct MissionObservationV1 {
     /// The arena encloses flight space. Unlike a planet, its navigable side is
     /// inside the radius. The physical wall is a polygonal approximation.
     pub boundary: MissionBoundary,
-    /// Actual opponent motion, including during on-foot or pod recovery.
+    /// Actual nearest opposing pilot motion, including during on-foot or pod recovery.
     /// Weapon eligibility remains in the local combat observation.
     pub opponent: Option<MissionOpponent>,
+    /// All living opposing pilots in matches with more than two seats.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opponents: Vec<MissionOpponent>,
+    /// All living teammates on this seat's side in team matches.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allies: Vec<MissionOpponent>,
     /// Every live tank, in id order, as the minimap and each tank's health bar
     /// show it to a player. Absent when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -209,6 +251,29 @@ impl ArenaLayout {
         planets: 3,
         edge_margin: profiles::FLIGHT_MARGIN,
     };
+
+    /// Five-planet arena for three- and four-seat matches: every seat starts on
+    /// its own planet and the middle orbit starts unowned for the garrison.
+    pub const FOUR_SEAT: Self = Self {
+        sun: true,
+        planets: 5,
+        edge_margin: profiles::FLIGHT_MARGIN,
+    };
+}
+
+fn start_planets(planet_count: usize, seat_count: usize) -> Vec<usize> {
+    assert!(
+        planet_count >= seat_count,
+        "arena needs at least one planet per seat ({planet_count} < {seat_count})"
+    );
+    match seat_count {
+        2 => vec![0, if planet_count == 2 { 1 } else { 2 }],
+        3 if planet_count >= 5 => vec![0, 4, 2],
+        3 => vec![0, planet_count - 1, 1],
+        4 if planet_count >= 5 => vec![0, 4, 1, 3],
+        4 => vec![0, 3, 1, 2],
+        _ => (0..seat_count).collect(),
+    }
 }
 
 impl SurfaceSortieScenario {
@@ -275,6 +340,28 @@ impl SurfaceSortieScenario {
         )
     }
 
+    /// Arena for two to four seats with an explicit side table. Standard
+    /// two-seat rosters reuse `init_material_arena_layout` verbatim so
+    /// two-seat matches remain tick-for-tick unchanged.
+    pub fn init_material_arena_roster(
+        seed: u64,
+        layout: ArenaLayout,
+        roster: match_rules::MatchRoster,
+    ) -> SurfaceSortieState {
+        if roster.is_standard_two_seat() {
+            return Self::init_material_arena_layout(seed, layout);
+        }
+        Self::init_material_arena_layout_with_roster(
+            seed,
+            layout,
+            roster,
+            false,
+            0.0,
+            engine_terrain::TerrainSurface::Interpolated,
+            engine_rapier::terrain::TerrainColliders::default(),
+        )
+    }
+
     fn init_material_arena_layout_trial(
         seed: u64,
         layout: ArenaLayout,
@@ -283,8 +370,30 @@ impl SurfaceSortieScenario {
         surface: engine_terrain::TerrainSurface,
         colliders: engine_rapier::terrain::TerrainColliders,
     ) -> SurfaceSortieState {
+        Self::init_material_arena_layout_with_roster(
+            seed,
+            layout,
+            match_rules::MatchRoster::one_vs_one(),
+            mirror,
+            bearing,
+            surface,
+            colliders,
+        )
+    }
+
+    fn init_material_arena_layout_with_roster(
+        seed: u64,
+        layout: ArenaLayout,
+        roster: match_rules::MatchRoster,
+        mirror: bool,
+        bearing: f32,
+        surface: engine_terrain::TerrainSurface,
+        colliders: engine_rapier::terrain::TerrainColliders,
+    ) -> SurfaceSortieState {
         assert!(bearing.is_finite());
         assert!((2..=transfer_environment::MAX_TRANSFER_PLANETS).contains(&layout.planets));
+        let seat_count = roster.seat_count();
+        let starts = start_planets(layout.planets, seat_count);
         // Even three maximum-size generated planets fit in this bound. Widen
         // it only when a seed places fewer planets than the layout asks for.
         let mut bound = 1600;
@@ -303,6 +412,9 @@ impl SurfaceSortieScenario {
             }
             bound *= 2;
         };
+        if !roster.is_standard_two_seat() {
+            world.configure_seats(seat_count, roster.sides);
+        }
         world.terrain.colliders = colliders;
         world.planets.truncate(layout.planets);
         world.rover_builds.truncate(layout.planets);
@@ -343,7 +455,7 @@ impl SurfaceSortieScenario {
                 .normalized()
                 .rotate_radians(if mirror { -bearing } else { bearing })
         };
-        let first_up = up(&world.planets[0]);
+        let first_up = up(&world.planets[starts[0]]);
         let preset = if layout.sun {
             SurfaceMotionPreset::GeneratedSurfaceV1
         } else {
@@ -355,7 +467,7 @@ impl SurfaceSortieScenario {
             }
             SurfaceMotionPreset::Stationary
         };
-        let mut state = Self::on_surface(world, preset, 0, first_up, None);
+        let mut state = Self::on_surface(world, preset, starts[0], first_up, None);
         state.world.terrain.legacy_services = false;
         state.world.terrain.surface = surface;
         for index in 0..state.world.planets.len() {
@@ -364,21 +476,25 @@ impl SurfaceSortieScenario {
                 .enable_planet_terrain(index)
                 .expect("generated material planet");
         }
-        let second = if layout.planets == 2 { 1 } else { 2 };
-        let planet = state.world.planets[second];
-        let up = up(&planet);
-        let center = planet.position + up * (planet.radius * BODY_BOUNDS_RADIUS_SCALE + 5.5);
-        let ship = &mut state.world.ships[1];
-        ship.position = center - SHIP_PIVOT;
-        ship.rotation_radians = rotation_for_direction(up);
-        ship.direction = up;
-        ship.velocity = state.motion_preset.initial_velocity(&planet)
-            + Vec2::new(-(center - planet.position).y, (center - planet.position).x)
-                * planet.wrapper_omega;
-        ship.omega = planet.wrapper_omega;
-        state
-            .pilots
-            .push(SurfacePilot::new(PlayerId::PLAYER_2, second, true));
+        for seat in 1..seat_count {
+            let planet_index = starts[seat];
+            let planet = state.world.planets[planet_index];
+            let up = up(&planet);
+            let center = planet.position + up * (planet.radius * BODY_BOUNDS_RADIUS_SCALE + 5.5);
+            let ship = &mut state.world.ships[seat];
+            ship.position = center - SHIP_PIVOT;
+            ship.rotation_radians = rotation_for_direction(up);
+            ship.direction = up;
+            ship.velocity = state.motion_preset.initial_velocity(&planet)
+                + Vec2::new(-(center - planet.position).y, (center - planet.position).x)
+                    * planet.wrapper_omega;
+            ship.omega = planet.wrapper_omega;
+            state.pilots.push(SurfacePilot::new(
+                PlayerId::from_index(seat).expect("bounded seat"),
+                planet_index,
+                true,
+            ));
+        }
         for pilot in &mut state.pilots {
             pilot.travel_enabled = true;
             pilot.flight_enabled = true;
@@ -387,10 +503,11 @@ impl SurfaceSortieScenario {
             ship.life = ship.life_max;
             ship.enable_weapon_supply();
         }
+        let surface_seats: Vec<usize> = (0..seat_count).collect();
         state
             .world
             .physics
-            .enable_surface_sortie(&[0, 1], &state.world.ships);
+            .enable_surface_sortie(&surface_seats, &state.world.ships);
         state.enable_planet_claims();
         state.enable_recovery();
         state.mining = Some(material::SurfaceMining::default());
@@ -628,7 +745,10 @@ impl SurfaceSortieState {
         let flag_approach = form == ShipForm::Ship
             && matches!(self.location(player), PilotLocation::Aboard(_))
             && planets[current].claim.as_ref().is_some_and(|claim| {
-                claim.flag.is_some() && claim.owner != Some(self.pilots[player].owner)
+                claim.flag.is_some()
+                    && !claim
+                        .owner
+                        .is_some_and(|owner| self.world.same_side(owner.index(), player))
             });
         let query = cadence.query(
             site.into(),
@@ -659,6 +779,49 @@ impl SurfaceSortieState {
                 .vehicle_continuation = Some(continuation);
         }
         let tanks = self.mission_tanks(player, &local.combat);
+        let observer_position = self
+            .world
+            .physics
+            .world
+            .motion(self.occupied_body(&self.pilots[player]))
+            .map(|m| m.position);
+        let mut opposing: Vec<(f32, usize, MissionOpponent)> = Vec::new();
+        let mut allies: Vec<MissionOpponent> = Vec::new();
+        for (seat, other) in self.pilots.iter().enumerate() {
+            if seat == player || other.vitals.is_some_and(|v| !v.alive()) {
+                continue;
+            }
+            if other.aboard_ship() && self.world.ships[other.vehicle.0].dead {
+                continue;
+            }
+            let Some(motion) = self.world.physics.world.motion(self.occupied_body(other)) else {
+                continue;
+            };
+            let entry = MissionOpponent {
+                owner: other.owner,
+                tank: other.tank(),
+                motion: PilotMotion {
+                    position: motion.position,
+                    velocity: motion.linear_velocity,
+                    angle: motion.angle,
+                    spin: motion.angular_velocity,
+                },
+            };
+            if self.world.same_side(player, seat) {
+                allies.push(entry);
+            } else {
+                let dist_sq = observer_position
+                    .map_or(0.0, |origin| (motion.position - origin).length_squared());
+                opposing.push((dist_sq, seat, entry));
+            }
+        }
+        opposing.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let opponent = opposing.first().map(|(_, _, entry)| *entry);
+        let opponents = if self.player_count() > 2 {
+            opposing.into_iter().map(|(_, _, entry)| entry).collect()
+        } else {
+            Vec::new()
+        };
         MissionObservationV1 {
             destination_cover: request
                 .destination_cover
@@ -676,27 +839,9 @@ impl SurfaceSortieState {
                 center: Vec2::splat(self.world.config.universe_radius as f32),
                 radius: self.world.config.universe_radius as f32,
             },
-            opponent: self.pilots.iter().find_map(|other| {
-                if other.owner == self.pilots[player].owner
-                    || other.vitals.is_some_and(|v| !v.alive())
-                {
-                    return None;
-                }
-                if other.aboard_ship() && self.world.ships[other.vehicle.0].dead {
-                    return None;
-                }
-                let motion = self.world.physics.world.motion(self.occupied_body(other))?;
-                Some(MissionOpponent {
-                    owner: other.owner,
-                    tank: other.tank(),
-                    motion: PilotMotion {
-                        position: motion.position,
-                        velocity: motion.linear_velocity,
-                        angle: motion.angle,
-                        spin: motion.angular_velocity,
-                    },
-                })
-            }),
+            opponent,
+            opponents,
+            allies,
             tanks,
         }
     }
@@ -743,7 +888,8 @@ impl SurfaceSortieState {
                 let force = surface_forces::SurfaceForceId::Ground(
                     engine_rapier::world::PhysicsId::new(id.entity()),
                 );
-                let station = (tank.allegiance == Allegiance::Player(owner)).then(|| {
+                let hostile = self.world.allegiance_opposes_player(tank.allegiance, owner);
+                let station = (!hostile).then(|| {
                     let hatches = if pilot.queries_ready {
                         self.tank_hatches(id, Some(pilot_physics_id(owner)))
                             .map(|(_, hits)| hits.map(|h| h.map(|hit| hit.point)))
@@ -769,7 +915,7 @@ impl SurfaceSortieState {
                     id,
                     lease: tank.lease,
                     station,
-                    hostile: tank.allegiance.opposes(owner),
+                    hostile,
                     planet: forces.iter().find(|f| f.id == force).map(|f| f.planet),
                     motion: PilotMotion {
                         position: chassis.position,

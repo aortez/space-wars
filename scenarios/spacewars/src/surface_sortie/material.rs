@@ -65,7 +65,7 @@ struct MiningSeat {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct SurfaceMining {
-    seats: [MiningSeat; SPACEWARS_PLAYER_COUNT],
+    seats: [MiningSeat; MAX_SPACEWARS_SEATS],
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -193,7 +193,7 @@ impl SurfaceSortieState {
         })
     }
 
-    pub(super) fn material_footings(&self) -> [[Option<CellCoord>; 2]; SPACEWARS_PLAYER_COUNT] {
+    pub(super) fn material_footings(&self) -> [[Option<CellCoord>; 2]; MAX_SPACEWARS_SEATS] {
         std::array::from_fn(|player| {
             let Some(pilot) = self.pilots.get(player) else {
                 return [None; 2];
@@ -238,7 +238,7 @@ impl SurfaceSortieState {
 
     pub(super) fn reconcile_material_support(
         &mut self,
-        footings: [[Option<CellCoord>; 2]; SPACEWARS_PLAYER_COUNT],
+        footings: [[Option<CellCoord>; 2]; MAX_SPACEWARS_SEATS],
     ) {
         if self.world.terrain.planets.is_empty() {
             return;

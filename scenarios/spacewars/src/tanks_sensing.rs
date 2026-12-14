@@ -9,7 +9,7 @@ use engine_rapier::world::{ColliderId, PhysicsWorld, RayCastOptions};
 
 use super::{ShotBody, ShotStop, Tank, TankId, TargetMotion};
 use crate::{
-    Allegiance, DebrisKind, PlayerId, SPACEWARS_PLAYER_COUNT, SpacewarsState,
+    Allegiance, DebrisKind, PlayerId, SpacewarsState,
     physics::{self, MechanicalEntity},
 };
 
@@ -65,7 +65,7 @@ impl SpacewarsState {
         };
         let mut opponents: Vec<Opponent> = self
             .units()
-            .filter(|&(_, side)| side != tank.allegiance)
+            .filter(|&(_, side)| self.allegiances_oppose(side, tank.allegiance))
             .filter_map(|(body, _)| {
                 let motion = self.shot_target_motion(body)?;
                 let distance = motion.position.distance_to(pivot);
@@ -93,9 +93,9 @@ impl SpacewarsState {
             .get(&id)
             .filter(|t| t.phase.operational())?
             .allegiance;
-        let friends = self
-            .units()
-            .filter(|&(body, unit)| unit == side && body != ShotBody::Tank(id));
+        let friends = self.units().filter(|&(body, unit)| {
+            !self.allegiances_oppose(unit, side) && body != ShotBody::Tank(id)
+        });
         friends
             .filter_map(|(body, _)| {
                 let distance = self.shot_target_motion(body)?.position.distance_to(point);
@@ -112,38 +112,40 @@ impl SpacewarsState {
     /// is the caller's to ask.
     fn units(&self) -> impl Iterator<Item = (ShotBody, Allegiance)> + '_ {
         let player = |index| PlayerId::from_index(index).map(Allegiance::Player);
-        let ships = self.ships.iter().enumerate().filter(|(_, ship)| !ship.dead);
+        let ships = self
+            .ships
+            .iter()
+            .enumerate()
+            .filter(|(_, ship)| !ship.dead && !self.player_eliminated(ship.owner_id));
         let ships = ships
             .filter_map(move |(seat, ship)| Some((ShotBody::Ship(seat), player(ship.owner_id)?)));
-        let pilots = (0..SPACEWARS_PLAYER_COUNT)
+        let pilots = (0..self.players.len())
+            .filter(|&seat| !self.player_eliminated(seat))
             .filter_map(move |seat| Some((ShotBody::Spaceling(seat), player(seat)?)));
-        let rovers = self.rovers.iter().filter(|rover| !rover.dead);
+        let rovers = self
+            .rovers
+            .iter()
+            .filter(|rover| !rover.dead && !self.side_eliminated(self.seat_side(rover.owner_id)));
         let rovers = rovers
             .filter_map(move |rover| Some((ShotBody::Rover(rover.id), player(rover.owner_id)?)));
-        let tanks = self
-            .physics
-            .tanks
-            .actors
-            .iter()
-            .filter(|(_, t)| t.phase.operational());
+        let tanks =
+            self.physics.tanks.actors.iter().filter(|(_, t)| {
+                t.phase.operational() && !self.allegiance_eliminated(t.allegiance)
+            });
         let tanks = tanks.map(|(&other, tank)| (ShotBody::Tank(other), tank.allegiance));
-        ships
-            .chain(pilots)
-            .chain(rovers)
-            .chain(tanks)
-            .filter(|&(_, side)| !self.eliminated(side))
+        ships.chain(pilots).chain(rovers).chain(tanks)
     }
 
-    /// Whether `side` is a player the game holds eliminated. A match
-    /// eliminates the player whose pilot dies, and the world goes on holding
-    /// the pilot's body.
-    fn eliminated(&self, side: Allegiance) -> bool {
+    fn player_eliminated(&self, seat: usize) -> bool {
+        self.players.get(seat).is_some_and(|state| state.eliminated)
+    }
+
+    /// Whether `side` is a player whose whole side the game holds eliminated.
+    fn allegiance_eliminated(&self, side: Allegiance) -> bool {
         let Allegiance::Player(player) = side else {
             return false;
         };
-        self.players
-            .get(player.index())
-            .is_some_and(|state| state.eliminated)
+        self.side_eliminated(self.seat_side(player.index()))
     }
 
     /// What tank `id` sees along the line from its barrel's pivot to the

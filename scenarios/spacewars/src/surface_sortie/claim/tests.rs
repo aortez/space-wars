@@ -370,7 +370,7 @@ fn simultaneous_neutral_claimants_do_not_win_by_iteration_order() {
     );
     assert_eq!(owner, None);
     assert!(claim.flag.is_none());
-    assert_eq!(claim.statuses, [PlanetClaimStatus::Contested; 2]);
+    assert_eq!(&claim.statuses[..2], &[PlanetClaimStatus::Contested; 2]);
     claim.update(
         &mut owner,
         frame(),

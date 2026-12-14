@@ -367,7 +367,7 @@ fn circles(world: &PhysicsWorld, bodies: &Bodies) -> Vec<Reachable> {
 /// Each ship's and piece of debris's velocity in the physics, before a blast
 /// can push it.
 fn velocities(world: &PhysicsWorld, debris: &[DebrisState]) -> BTreeMap<PhysicsId, Vec2> {
-    (0..SPACEWARS_PLAYER_COUNT)
+    (0..MAX_SPACEWARS_SEATS)
         .map(physics::ship_entity)
         .chain(
             debris
@@ -387,7 +387,7 @@ fn velocities(world: &PhysicsWorld, debris: &[DebrisState]) -> BTreeMap<PhysicsI
 /// physics. Tanks, rovers and pilots keep their motion in the physics.
 fn carry_pushes(
     world: &PhysicsWorld,
-    ships: &mut [ShipState; 2],
+    ships: &mut [ShipState],
     debris: &mut [DebrisState],
     index: &BTreeMap<u64, usize>,
     before: &BTreeMap<PhysicsId, Vec2>,
@@ -462,7 +462,7 @@ pub(super) fn charged(state: &SpacewarsState, shell: u64, target: MechanicalEnti
 /// The bodies a shot or a beam can harm, as the step left them, and the work
 /// the weapons have charged each since. A body's key is its entity's value.
 pub(super) struct Bodies<'a> {
-    ships: &'a [ShipState; 2],
+    ships: &'a [ShipState],
     debris: &'a [DebrisState],
     rovers: &'a [RoverState],
     /// Each tank's entity value and health, in entity order. The tanks live
@@ -481,7 +481,7 @@ pub(super) struct Bodies<'a> {
 
 impl<'a> Bodies<'a> {
     pub(super) fn new(
-        ships: &'a [ShipState; 2],
+        ships: &'a [ShipState],
         debris: &'a [DebrisState],
         rovers: &'a [RoverState],
         tanks: Vec<(u64, f32)>,
