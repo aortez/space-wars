@@ -305,13 +305,37 @@ impl Pulse {
         }
     }
 
-    fn clock_timer(&mut self) {
+    fn clock_timer(&mut self) -> bool {
         if self.timer_counter == 0 {
             self.timer_counter = self.timer_period;
             self.sequence_position = (self.sequence_position + 1) & 7;
+            true
         } else {
             self.timer_counter -= 1;
+            false
         }
+    }
+
+    #[inline]
+    fn advance_timer(&mut self, ticks: u32) {
+        if ticks == 0 {
+            return;
+        }
+        let tc = u32::from(self.timer_counter);
+        if ticks <= tc {
+            self.timer_counter = (tc - ticks) as u16;
+            return;
+        }
+        let rem = ticks - tc - 1;
+        let period = u32::from(self.timer_period) + 1;
+        let wraps = 1 + rem / period;
+        self.timer_counter = (u32::from(self.timer_period) - (rem % period)) as u16;
+        self.sequence_position = ((u32::from(self.sequence_position) + wraps) & 7) as u8;
+    }
+
+    #[inline]
+    fn is_audible(self, channel_one: bool) -> bool {
+        self.enabled && self.length_counter != 0 && !self.sweep_mutes(channel_one)
     }
 
     fn output(self, channel_one: bool) -> u8 {
@@ -360,16 +384,44 @@ struct Triangle {
 }
 
 impl Triangle {
-    fn clock_timer(&mut self) {
+    fn clock_timer(&mut self) -> bool {
         if self.timer_counter == 0 {
             self.timer_counter = self.timer_period;
             if self.length_counter != 0 && self.linear_counter != 0 {
                 self.sequence_position = (self.sequence_position + 1) & 31;
                 self.output_level = TRIANGLE_SEQUENCE[usize::from(self.sequence_position)];
+                return true;
             }
+            false
         } else {
             self.timer_counter -= 1;
+            false
         }
+    }
+
+    #[inline]
+    fn advance_timer(&mut self, ticks: u32) {
+        if ticks == 0 {
+            return;
+        }
+        let tc = u32::from(self.timer_counter);
+        if ticks <= tc {
+            self.timer_counter = (tc - ticks) as u16;
+            return;
+        }
+        let rem = ticks - tc - 1;
+        let period = u32::from(self.timer_period) + 1;
+        let wraps = 1 + rem / period;
+        self.timer_counter = (u32::from(self.timer_period) - (rem % period)) as u16;
+        if self.length_counter != 0 && self.linear_counter != 0 {
+            self.sequence_position = ((u32::from(self.sequence_position) + wraps) & 31) as u8;
+            self.output_level = TRIANGLE_SEQUENCE[usize::from(self.sequence_position)];
+        }
+    }
+
+    #[inline]
+    fn is_stepping(self) -> bool {
+        self.length_counter != 0 && self.linear_counter != 0
     }
 
     fn clock_linear_counter(&mut self) {
@@ -431,15 +483,45 @@ impl Default for Noise {
 }
 
 impl Noise {
-    fn clock_timer(&mut self) {
+    fn clock_timer(&mut self) -> bool {
         if self.timer_counter == 0 {
             self.timer_counter = self.timer_period - 1;
             let tap = if self.mode { 6 } else { 1 };
             let feedback = (self.shift_register & 1) ^ ((self.shift_register >> tap) & 1);
             self.shift_register = (self.shift_register >> 1) | (feedback << 14);
+            true
         } else {
             self.timer_counter -= 1;
+            false
         }
+    }
+
+    #[inline]
+    fn advance_timer(&mut self, ticks: u32) {
+        if ticks == 0 {
+            return;
+        }
+        let tc = u32::from(self.timer_counter);
+        if ticks <= tc {
+            self.timer_counter = (tc - ticks) as u16;
+            return;
+        }
+        let rem = ticks - tc - 1;
+        let period = u32::from(self.timer_period);
+        let wraps = 1 + rem / period;
+        self.timer_counter = (period - 1 - (rem % period)) as u16;
+        let tap = if self.mode { 6 } else { 1 };
+        let mut sr = self.shift_register;
+        for _ in 0..wraps {
+            let feedback = (sr & 1) ^ ((sr >> tap) & 1);
+            sr = (sr >> 1) | (feedback << 14);
+        }
+        self.shift_register = sr;
+    }
+
+    #[inline]
+    fn is_audible(self) -> bool {
+        self.enabled && self.length_counter != 0
     }
 
     fn output(self) -> u8 {
@@ -566,9 +648,10 @@ impl Dmc {
         }
     }
 
-    fn clock_timer(&mut self) {
+    fn clock_timer(&mut self) -> bool {
         if self.timer_counter == 0 {
             self.timer_counter = DMC_RATE_TABLE[usize::from(self.rate_index)] - 1;
+            let prev = self.output_level;
             if !self.silence {
                 if self.shift_register & 1 != 0 {
                     if self.output_level <= 125 {
@@ -590,8 +673,61 @@ impl Dmc {
                     self.silence = true;
                 }
             }
+            self.output_level != prev
         } else {
             self.timer_counter -= 1;
+            false
+        }
+    }
+
+    #[inline]
+    fn advance_timer_idle(&mut self, ticks: u32) {
+        debug_assert_eq!(self.bytes_remaining, 0);
+        if ticks == 0 {
+            return;
+        }
+        let tc = u32::from(self.timer_counter);
+        if ticks <= tc {
+            self.timer_counter = (tc - ticks) as u16;
+            return;
+        }
+        let rem = ticks - tc - 1;
+        let period = u32::from(DMC_RATE_TABLE[usize::from(self.rate_index)]);
+        let wraps = 1 + rem / period;
+        self.timer_counter = (period - 1 - (rem % period)) as u16;
+        if self.silence && self.sample_buffer.is_none() {
+            // Silent with empty sample buffer: only shift_register and bits_remaining evolve.
+            if wraps >= 8 {
+                self.shift_register = 0;
+            } else {
+                self.shift_register >>= wraps;
+            }
+            let b = u32::from(self.bits_remaining);
+            let rem_b = (wraps + (8 - b)) & 7;
+            self.bits_remaining = if rem_b == 0 { 8 } else { (8 - rem_b) as u8 };
+            return;
+        }
+        for _ in 0..wraps {
+            if !self.silence {
+                if self.shift_register & 1 != 0 {
+                    if self.output_level <= 125 {
+                        self.output_level += 2;
+                    }
+                } else if self.output_level >= 2 {
+                    self.output_level -= 2;
+                }
+            }
+            self.shift_register >>= 1;
+            self.bits_remaining -= 1;
+            if self.bits_remaining == 0 {
+                self.bits_remaining = 8;
+                if let Some(sample) = self.sample_buffer.take() {
+                    self.shift_register = sample;
+                    self.silence = false;
+                } else {
+                    self.silence = true;
+                }
+            }
         }
     }
 
@@ -749,6 +885,40 @@ impl FrameCounter {
                 }
                 _ => FrameSignals::default(),
             }
+        }
+    }
+
+    #[inline]
+    fn cycles_until_next_event(&self) -> u32 {
+        let s = self.sequence_cycle;
+        if self.mode_five_step {
+            if s < 7_457 {
+                7_457 - s
+            } else if s < 14_913 {
+                14_913 - s
+            } else if s < 22_371 {
+                22_371 - s
+            } else if s < 37_281 {
+                37_281 - s
+            } else if s < 37_282 {
+                37_282 - s
+            } else {
+                1
+            }
+        } else if s < 7_457 {
+            7_457 - s
+        } else if s < 14_913 {
+            14_913 - s
+        } else if s < 22_371 {
+            22_371 - s
+        } else if s < 29_828 {
+            29_828 - s
+        } else if s < 29_829 {
+            29_829 - s
+        } else if s < 29_830 {
+            29_830 - s
+        } else {
+            1
         }
     }
 
@@ -1015,6 +1185,230 @@ impl Apu {
 
     pub fn complete_dmc_dma(&mut self, value: u8) {
         self.dmc.complete_dma(value);
+    }
+
+    #[inline]
+    fn has_pending_write_effects(&self) -> bool {
+        self.frame_counter.pending_write.is_some()
+            || self.pulse1.pending_length_reload.is_some()
+            || self.pulse2.pending_length_reload.is_some()
+            || self.triangle.pending_length_reload.is_some()
+            || self.noise.pending_length_reload.is_some()
+            || self.pulse1.length_halt_before_write.is_some()
+            || self.pulse2.length_halt_before_write.is_some()
+            || self.triangle.length_halt_before_write.is_some()
+            || self.noise.length_halt_before_write.is_some()
+    }
+
+    #[inline]
+    pub(crate) fn cycles_until_sync(&self) -> u32 {
+        if self.dmc.dma_request.is_some()
+            || self.dmc.delayed_dma.is_some()
+            || self.dmc.bytes_remaining != 0
+            || self.has_pending_write_effects()
+        {
+            return 0;
+        }
+        if !self.frame_counter.mode_five_step
+            && !self.frame_counter.irq_inhibit
+            && !self.frame_counter.irq_pending
+        {
+            return 29_828u32.saturating_sub(self.frame_counter.sequence_cycle);
+        }
+        u32::MAX
+    }
+
+    pub(crate) fn advance_cycles(&mut self, mut cycles: u32) {
+        while cycles > 0 {
+            if self.dmc.bytes_remaining != 0
+                || self.dmc.delayed_dma.is_some()
+                || self.has_pending_write_effects()
+            {
+                self.clock();
+                cycles -= 1;
+                continue;
+            }
+            let next_fc = self.frame_counter.cycles_until_next_event();
+            if next_fc <= 1 {
+                self.clock();
+                cycles -= 1;
+                continue;
+            }
+            let span = cycles.min(next_fc - 1);
+            if matches!(self.audio_output, AudioOutput::Disabled) {
+                self.advance_quiet_span_headless(span);
+            } else {
+                self.advance_quiet_span_audio(span);
+            }
+            cycles -= span;
+        }
+    }
+
+    #[inline]
+    fn advance_quiet_span_headless(&mut self, span: u32) {
+        let start = self.cycles;
+        let end = start.wrapping_add(u64::from(span));
+        let even_ticks = (end >> 1).wrapping_sub(start >> 1) as u32;
+
+        self.pulse1.advance_timer(even_ticks);
+        self.pulse2.advance_timer(even_ticks);
+        self.triangle.advance_timer(span);
+        self.noise.advance_timer(span);
+        self.dmc.advance_timer_idle(span);
+
+        let phase =
+            u64::from(self.sample_phase) + u64::from(span) * u64::from(SAMPLE_PHASE_INCREMENT);
+        let emitted = phase / u64::from(NTSC_CPU_CLOCK_NUMERATOR_HZ);
+        self.sample_phase = (phase % u64::from(NTSC_CPU_CLOCK_NUMERATOR_HZ)) as u32;
+        self.total_samples = self.total_samples.wrapping_add(emitted);
+
+        self.cycles = end;
+        self.frame_counter.sequence_cycle += span;
+    }
+
+    #[inline]
+    fn current_mix(&self) -> u16 {
+        mix_channels(
+            self.pulse1.output(true),
+            self.pulse2.output(false),
+            self.triangle.output_level,
+            self.noise.output(),
+            self.dmc.output_level,
+        )
+    }
+
+    fn advance_quiet_span_audio(&mut self, mut span: u32) {
+        let p1_audible = self.pulse1.is_audible(true);
+        let p2_audible = self.pulse2.is_audible(false);
+        let tri_stepping = self.triangle.is_stepping();
+        let noise_audible = self.noise.is_audible();
+        let dmc_active = !self.dmc.silence || self.dmc.sample_buffer.is_some();
+        let mut mix = self.current_mix();
+
+        while span > 0 {
+            let next_is_odd = (self.cycles & 1) == 0;
+            let p1_safe = if p1_audible {
+                (u32::from(self.pulse1.timer_counter) << 1) + u32::from(next_is_odd)
+            } else {
+                u32::MAX
+            };
+            let p2_safe = if p2_audible {
+                (u32::from(self.pulse2.timer_counter) << 1) + u32::from(next_is_odd)
+            } else {
+                u32::MAX
+            };
+            let tri_safe = if tri_stepping {
+                u32::from(self.triangle.timer_counter)
+            } else {
+                u32::MAX
+            };
+            let noise_safe = if noise_audible {
+                u32::from(self.noise.timer_counter)
+            } else {
+                u32::MAX
+            };
+            let dmc_safe = if dmc_active {
+                u32::from(self.dmc.timer_counter)
+            } else {
+                u32::MAX
+            };
+            let sample_safe =
+                (NTSC_CPU_CLOCK_NUMERATOR_HZ - 1 - self.sample_phase) / SAMPLE_PHASE_INCREMENT;
+
+            let dt = span
+                .min(sample_safe)
+                .min(p1_safe)
+                .min(p2_safe)
+                .min(tri_safe)
+                .min(noise_safe)
+                .min(dmc_safe);
+
+            if dt >= 2 {
+                let start = self.cycles;
+                let end = start.wrapping_add(u64::from(dt));
+                let even_ticks = (end >> 1).wrapping_sub(start >> 1) as u32;
+
+                if p1_audible {
+                    self.pulse1.timer_counter -= even_ticks as u16;
+                } else {
+                    self.pulse1.advance_timer(even_ticks);
+                }
+                if p2_audible {
+                    self.pulse2.timer_counter -= even_ticks as u16;
+                } else {
+                    self.pulse2.advance_timer(even_ticks);
+                }
+                if tri_stepping {
+                    self.triangle.timer_counter -= dt as u16;
+                } else {
+                    self.triangle.advance_timer(dt);
+                }
+                if noise_audible {
+                    self.noise.timer_counter -= dt as u16;
+                } else {
+                    self.noise.advance_timer(dt);
+                }
+                if dmc_active {
+                    self.dmc.timer_counter -= dt as u16;
+                } else {
+                    self.dmc.advance_timer_idle(dt);
+                }
+
+                self.mix_accumulator += u64::from(mix) * u64::from(dt);
+                self.mix_count += dt as u16;
+                self.sample_phase += dt * SAMPLE_PHASE_INCREMENT;
+                self.cycles = end;
+                self.frame_counter.sequence_cycle += dt;
+                span -= dt;
+                continue;
+            }
+
+            // Single-cycle boundary (active timer wrap or sample emission).
+            self.cycles = self.cycles.wrapping_add(1);
+            self.frame_counter.sequence_cycle += 1;
+            let mut dirty = false;
+            if self.cycles & 1 == 0 {
+                if self.pulse1.clock_timer() && p1_audible {
+                    dirty = true;
+                }
+                if self.pulse2.clock_timer() && p2_audible {
+                    dirty = true;
+                }
+            }
+            if self.triangle.clock_timer() {
+                dirty = true;
+            }
+            if self.noise.clock_timer() && noise_audible {
+                dirty = true;
+            }
+            if self.dmc.clock_timer() {
+                dirty = true;
+            }
+            if dirty {
+                mix = self.current_mix();
+            }
+
+            self.mix_accumulator += u64::from(mix);
+            self.mix_count += 1;
+            self.sample_phase += SAMPLE_PHASE_INCREMENT;
+            if self.sample_phase >= NTSC_CPU_CLOCK_NUMERATOR_HZ {
+                self.sample_phase -= NTSC_CPU_CLOCK_NUMERATOR_HZ;
+                self.total_samples = self.total_samples.wrapping_add(1);
+                let input = (self.mix_accumulator / u64::from(self.mix_count)) as i32;
+                let output = input - self.high_pass_previous_input
+                    + ((self.high_pass_previous_output * HIGH_PASS_COEFFICIENT_Q15) >> 15);
+                self.high_pass_previous_input = input;
+                self.high_pass_previous_output = output;
+                if self.frame_sample_count < MAX_AUDIO_SAMPLES_PER_FRAME {
+                    self.frame_samples[self.frame_sample_count] =
+                        output.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                    self.frame_sample_count += 1;
+                }
+                self.mix_accumulator = 0;
+                self.mix_count = 0;
+            }
+            span -= 1;
+        }
     }
 
     pub fn clock(&mut self) {
@@ -1849,5 +2243,75 @@ mod tests {
             Apu::default().read_state(&mut StateReader::new(&bytes[..10]), true),
             Err(StateError::Truncated { .. })
         ));
+    }
+
+    #[test]
+    fn advance_cycles_matches_eager_clock_across_modes_and_channels() {
+        fn state_bytes(apu: &Apu, include_output: bool) -> Vec<u8> {
+            let mut out = Vec::new();
+            apu.write_state(&mut out, include_output);
+            out
+        }
+
+        let chunks = [
+            1u32, 2, 3, 5, 17, 37, 38, 39, 100, 7_456, 1, 7_457, 15_000, 29_828, 3, 37_282,
+        ];
+
+        for audio_output in [AudioOutput::Enabled, AudioOutput::Disabled] {
+            for mode_4017 in [0x00u8, 0x40, 0x80, 0xc0] {
+                for start_odd in [false, true] {
+                    let mut eager = Apu::new(audio_output);
+                    if start_odd {
+                        eager.clock();
+                    }
+                    eager.write_register(0x4017, mode_4017);
+                    eager.write_register(0x4015, 0x0f);
+                    // Pulse 1 with sweep enabled, Pulse 2 muted/audible sweep, Triangle, Noise (short & long).
+                    eager.write_register(0x4000, 0x9f);
+                    eager.write_register(0x4001, 0x92);
+                    eager.write_register(0x4002, 0x45);
+                    eager.write_register(0x4003, 0x18);
+                    eager.write_register(0x4004, 0x57);
+                    eager.write_register(0x4005, 0x89);
+                    eager.write_register(0x4006, 0x1f);
+                    eager.write_register(0x4007, 0x20);
+                    eager.write_register(0x4008, 0xc0 | 20);
+                    eager.write_register(0x400a, 0x2a);
+                    eager.write_register(0x400b, 0x10);
+                    eager.write_register(0x400c, 0x1a);
+                    eager.write_register(0x400e, if start_odd { 0x83 } else { 0x05 });
+                    eager.write_register(0x400f, 0x30);
+                    // Load one DMC sample byte so DMC plays out then goes idle silent mid-test.
+                    eager.write_register(0x4010, 0x0f);
+                    eager.write_register(0x4011, 0x20);
+                    eager.write_register(0x4012, 0x00);
+                    eager.write_register(0x4013, 0x00);
+                    eager.write_register(0x4015, 0x1f);
+                    for _ in 0..5 {
+                        eager.clock();
+                        if eager.take_dmc_dma_request().is_some() {
+                            eager.complete_dmc_dma(0b1011_0010);
+                        }
+                    }
+
+                    let mut batched = eager.clone();
+                    let include_output = matches!(audio_output, AudioOutput::Enabled);
+                    for &chunk in &chunks {
+                        eager.begin_frame_output();
+                        batched.begin_frame_output();
+                        for _ in 0..chunk {
+                            eager.clock();
+                        }
+                        batched.advance_cycles(chunk);
+                        assert_eq!(
+                            state_bytes(&batched, include_output),
+                            state_bytes(&eager, include_output),
+                            "APU state mismatch after chunk={chunk} output={audio_output:?} mode={mode_4017:#x} odd={start_odd}"
+                        );
+                        assert_eq!(batched.frame_samples(), eager.frame_samples());
+                    }
+                }
+            }
+        }
     }
 }

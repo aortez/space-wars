@@ -66,6 +66,10 @@ pub struct NesBus {
     cartridge: Cartridge,
     open_bus: u8,
     oam_dma_request: Option<u8>,
+    pending_ppu_dots: u32,
+    ppu_sync_limit: u32,
+    pending_apu_cycles: u32,
+    apu_sync_limit: u32,
 }
 
 impl NesBus {
@@ -92,6 +96,10 @@ impl NesBus {
             cartridge,
             open_bus: 0,
             oam_dma_request: None,
+            pending_ppu_dots: 0,
+            ppu_sync_limit: 0,
+            pending_apu_cycles: 0,
+            apu_sync_limit: 0,
         }
     }
 
@@ -165,27 +173,86 @@ impl NesBus {
     }
 
     pub(crate) fn write_oam_dma(&mut self, value: u8) {
+        self.sync_ppu();
+        self.ppu_sync_limit = 0;
         self.ppu.write_oam_dma(value);
         self.open_bus = value;
     }
 
     pub(crate) fn clock_ppu(&mut self) -> PpuCycle {
+        debug_assert_eq!(self.pending_ppu_dots, 0);
         self.ppu.clock(&mut self.cartridge)
     }
 
+    #[inline]
+    pub(crate) fn add_ppu_dots(&mut self, dots: u32) {
+        self.pending_ppu_dots += dots;
+    }
+
+    #[inline]
+    pub(crate) fn needs_ppu_sync(&self) -> bool {
+        self.pending_ppu_dots >= self.ppu_sync_limit
+    }
+
+    #[inline]
+    pub(crate) fn sync_ppu(&mut self) {
+        let dots = self.pending_ppu_dots;
+        if dots != 0 {
+            self.pending_ppu_dots = 0;
+            self.ppu.advance_dots(&mut self.cartridge, dots);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn refresh_ppu_sync_limit(&mut self) {
+        debug_assert_eq!(self.pending_ppu_dots, 0);
+        self.ppu_sync_limit = self.ppu.dots_until_sync(&self.cartridge);
+    }
+
     pub(crate) fn clock_apu(&mut self) {
+        debug_assert_eq!(self.pending_apu_cycles, 0);
         self.apu.clock();
     }
 
+    #[inline]
+    pub(crate) fn add_apu_cycle(&mut self) {
+        self.pending_apu_cycles += 1;
+    }
+
+    #[inline]
+    pub(crate) fn needs_apu_sync(&self) -> bool {
+        self.pending_apu_cycles >= self.apu_sync_limit
+    }
+
+    #[inline]
+    pub(crate) fn sync_apu(&mut self) {
+        let cycles = self.pending_apu_cycles;
+        if cycles != 0 {
+            self.pending_apu_cycles = 0;
+            self.apu.advance_cycles(cycles);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn refresh_apu_sync_limit(&mut self) {
+        debug_assert_eq!(self.pending_apu_cycles, 0);
+        self.apu_sync_limit = self.apu.cycles_until_sync();
+    }
+
     pub(crate) fn take_dmc_dma_request(&mut self) -> Option<DmcDmaRequest> {
+        debug_assert_eq!(self.pending_apu_cycles, 0);
         self.apu.take_dmc_dma_request()
     }
 
     pub(crate) fn dmc_dma_requested(&self) -> bool {
-        self.apu.dmc_dma_request().is_some()
+        let requested = self.apu.dmc_dma_request().is_some();
+        debug_assert!(!requested || self.pending_apu_cycles == 0);
+        requested
     }
 
     pub(crate) fn complete_dmc_dma(&mut self, value: u8) {
+        self.sync_apu();
+        self.apu_sync_limit = 0;
         self.apu.complete_dmc_dma(value);
     }
 
@@ -210,6 +277,8 @@ impl NesBus {
     }
 
     pub(crate) fn write_state<S: StateSink>(&self, sink: &mut S, include_framebuffer: bool) {
+        debug_assert_eq!(self.pending_ppu_dots, 0);
+        debug_assert_eq!(self.pending_apu_cycles, 0);
         sink.write(&self.ram[..]);
         self.ppu.write_state(sink, include_framebuffer);
         self.apu.write_state(sink, include_framebuffer);
@@ -238,11 +307,17 @@ impl NesBus {
         self.cartridge.read_state(reader)?;
         self.open_bus = reader.read_u8()?;
         self.oam_dma_request = reader.read_optional_u8()?;
+        self.pending_ppu_dots = 0;
+        self.ppu_sync_limit = 0;
+        self.pending_apu_cycles = 0;
+        self.apu_sync_limit = 0;
         Ok(())
     }
 
     pub(crate) fn copy_emulated_state_from(&mut self, source: &Self) {
         debug_assert_eq!(self.cartridge.image(), source.cartridge.image());
+        debug_assert_eq!(source.pending_ppu_dots, 0);
+        debug_assert_eq!(source.pending_apu_cycles, 0);
         self.ram.copy_from_slice(&source.ram[..]);
         self.ppu.copy_emulated_state_from(&source.ppu);
         self.apu.copy_emulated_state_from(&source.apu);
@@ -251,6 +326,10 @@ impl NesBus {
         self.cartridge.copy_mutable_state_from(&source.cartridge);
         self.open_bus = source.open_bus;
         self.oam_dma_request = source.oam_dma_request;
+        self.pending_ppu_dots = 0;
+        self.ppu_sync_limit = 0;
+        self.pending_apu_cycles = 0;
+        self.apu_sync_limit = 0;
     }
 
     /// Side-effect-free debug view of the CPU address space.
@@ -271,39 +350,65 @@ impl NesBus {
 }
 
 impl CpuBus for NesBus {
+    #[inline]
     fn read(&mut self, address: u16) -> u8 {
         self.cartridge.note_cpu_read_cycle();
+        if address >= 0x8000 {
+            let value = self.cartridge.cpu_read_rom(address);
+            self.open_bus = value;
+            return value;
+        }
+        if address < 0x2000 {
+            let value = self.ram[usize::from(address & 0x07ff)];
+            self.open_bus = value;
+            return value;
+        }
         // $4015 is unusual: only bit 5 is supplied by open bus, and the read
         // clears the frame IRQ without replacing the bus latch.
         if address == 0x4015 {
+            self.sync_apu();
+            self.apu_sync_limit = 0;
             return (self.open_bus & 0x20) | self.apu.read_status();
         }
         let value = match address {
-            0x0000..=0x1fff => self.ram[usize::from(address & 0x07ff)],
-            0x2000..=0x3fff => self
-                .ppu
-                .cpu_read_register(usize::from(address & 7), &mut self.cartridge),
+            0x2000..=0x3fff => {
+                self.sync_ppu();
+                self.ppu_sync_limit = 0;
+                self.ppu
+                    .cpu_read_register(usize::from(address & 7), &mut self.cartridge)
+            }
             0x4000..=0x4014 => self.open_bus,
             0x4015 => unreachable!("$4015 returns before the general bus read"),
             0x4016 => (self.open_bus & 0xe0) | self.controllers[0].read_serial(),
             0x4017 => (self.open_bus & 0xe0) | self.controllers[1].read_serial(),
             0x4018..=0x5fff => self.open_bus,
-            0x6000..=0xffff => self.cartridge.cpu_read(address).unwrap_or(self.open_bus),
+            0x6000..=0x7fff => self.cartridge.cpu_read(address).unwrap_or(self.open_bus),
+            0x0000..=0x1fff | 0x8000..=0xffff => {
+                unreachable!("RAM and ROM reads return on the fast path")
+            }
         };
         self.open_bus = value;
         value
     }
 
+    #[inline]
     fn write(&mut self, address: u16, value: u8) {
         let consecutive_cpu_write = self.cartridge.note_cpu_write_cycle();
         self.open_bus = value;
+        if address < 0x2000 {
+            self.ram[usize::from(address & 0x07ff)] = value;
+            return;
+        }
         match address {
-            0x0000..=0x1fff => self.ram[usize::from(address & 0x07ff)] = value,
             0x2000..=0x3fff => {
+                self.sync_ppu();
+                self.ppu_sync_limit = 0;
                 self.ppu
                     .cpu_write_register(usize::from(address & 7), value, &mut self.cartridge)
             }
             0x4000..=0x4013 | 0x4015 | 0x4017 => {
+                self.sync_apu();
+                self.apu_sync_limit = 0;
                 self.apu_io_registers[usize::from(address - 0x4000)] = value;
                 self.apu.write_register(address, value);
             }
@@ -317,10 +422,17 @@ impl CpuBus for NesBus {
                 self.controllers[1].write_strobe(value);
             }
             0x4018..=0x5fff => {}
-            0x6000..=0xffff => {
+            0x6000..=0x7fff => {
                 self.cartridge
                     .cpu_write_cycle(address, value, consecutive_cpu_write);
             }
+            0x8000..=0xffff => {
+                self.sync_ppu();
+                self.ppu_sync_limit = 0;
+                self.cartridge
+                    .cpu_write_cycle(address, value, consecutive_cpu_write);
+            }
+            0x0000..=0x1fff => unreachable!("RAM writes return on the fast path"),
         }
     }
 }
