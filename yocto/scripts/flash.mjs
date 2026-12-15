@@ -5,11 +5,13 @@ import { basename, isAbsolute, join, resolve } from 'path';
 import { pathToFileURL } from 'url';
 import { defaultImageDir, preferredImages, YOCTO_DIR } from './paths.mjs';
 import { BOOT_MEDIA, readBootIdentity, setBootMedium, setHardwareProfile, validateBootMedium, validateProfile } from './hardware.mjs';
-import { ADMIN_USER, backupData, restoreData, readPublicKey, provisionAccess, preserveLegacyHostKeys, requireGnuInstall } from './flash-storage.mjs';
+import { ADMIN_USER, backupData, restoreData, readPublicKey, provisionAccess, provisionWireGuard, preserveLegacyHostKeys, requireGnuInstall } from './flash-storage.mjs';
+import { loadRegistry } from './wireguard.mjs';
 
 const DEFAULT_IMAGE_DIR = defaultImageDir();
 const CONFIG_FILE = join(YOCTO_DIR, '.flash-config.json');
 const WIFI_CREDS_FILE = join(YOCTO_DIR, 'wifi-creds.local');
+const WIREGUARD_PEERS_FILE = join(YOCTO_DIR, 'wireguard-peers.local.json');
 const DEFAULT_HOSTNAME = 'spacewars';
 const DEFAULT_USER = 'spacewars';
 const DATA_FREE_PERCENT = 10;
@@ -29,6 +31,7 @@ Options:
   --profile <name>     Required: hdmi, hyperpixel, or picade
   --boot-medium <name> Pi root device: usb [default], or sd for its card slot
   --hostname <name>    Write /boot/hostname.txt after flashing [default: spacewars]
+  --wireguard-unit <id> Inject WireGuard profile & peers for <id> from yocto/wireguard-peers.local.json
   --ssh-key <path>     Runtime public SSH key (also the default owner key)
   --admin-ssh-key <path> Separate owner key for swadmin, with passwordless sudo
   --replace-admin-key  Explicitly replace a restored swadmin key/revocation
@@ -262,6 +265,7 @@ async function main() {
   const specifiedDevice = argValue(args, '--device');
   const specifiedImage = argValue(args, '--image');
   const specifiedHostname = argValue(args, '--hostname');
+  const specifiedWireGuardUnit = argValue(args, '--wireguard-unit');
   const specifiedSshKey = argValue(args, '--ssh-key');
   const specifiedAdminKey = argValue(args, '--admin-ssh-key');
   const accessOnly = args.includes('--access-only');
@@ -366,6 +370,23 @@ async function main() {
     dryRun,
   );
 
+  let wireGuardPlan = null;
+  if (specifiedWireGuardUnit || existsSync(WIREGUARD_PEERS_FILE)) {
+    if (!existsSync(WIREGUARD_PEERS_FILE)) {
+      throw new Error(`--wireguard-unit requires ${WIREGUARD_PEERS_FILE}. Run "npm run wireguard -- init ..." first.`);
+    }
+    const registry = loadRegistry(WIREGUARD_PEERS_FILE);
+    const candidateId = specifiedWireGuardUnit ?? hostname;
+    const unit = registry.units[candidateId];
+    if (specifiedWireGuardUnit && (!unit || unit.revoked)) {
+      throw new Error(`WireGuard unit "${candidateId}" is missing or revoked in ${WIREGUARD_PEERS_FILE}.`);
+    }
+    if (unit && !unit.revoked) {
+      wireGuardPlan = { registry, unitId: candidateId };
+      utils.info(`WireGuard tunnel: will provision "${candidateId}" (${unit.address}) from ${basename(WIREGUARD_PEERS_FILE)}.`);
+    }
+  }
+
   let backupDir = null;
   let restoredData = false;
   try {
@@ -401,6 +422,15 @@ async function main() {
         wifiCredentials.password,
         dryRun,
       );
+    }
+
+    if (wireGuardPlan) {
+      if (dryRun) {
+        utils.info(`Would inject WireGuard tunnel profile and saved peers for "${wireGuardPlan.unitId}".`);
+      } else {
+        const wg = provisionWireGuard(targetDevice, wireGuardPlan.registry, wireGuardPlan.unitId);
+        utils.success(`WireGuard tunnel "${wg.unitId}" provisioned (${wg.nmFile}, ${wg.peerCount} tunnel peer(s)).`);
+      }
     }
 
     if (dryRun) {

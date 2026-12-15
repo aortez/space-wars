@@ -658,9 +658,13 @@ impl TcpFramer {
     pub fn drain_messages(&mut self, out: &mut Vec<TcpMessage>) -> io::Result<()> {
         self.flush()?;
         let mut buf = [0u8; 16 * 1024];
+        let mut eof = false;
         loop {
             match self.socket.read(&mut buf) {
-                Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+                Ok(0) => {
+                    eof = true;
+                    break;
+                }
                 Ok(n) => {
                     if self.input.len() + n > MAX_TCP_MESSAGE_BYTES + 4 {
                         return Err(ErrorKind::InvalidData.into());
@@ -685,6 +689,9 @@ impl TcpFramer {
             let msg = TcpMessage::decode(&self.input[4..4 + len])?;
             self.input.drain(..4 + len);
             out.push(msg);
+        }
+        if eof {
+            return Err(ErrorKind::UnexpectedEof.into());
         }
         Ok(())
     }

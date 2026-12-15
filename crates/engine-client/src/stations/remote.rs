@@ -677,4 +677,218 @@ mod tests {
         );
         host.shutdown("Done");
     }
+
+    #[test]
+    fn remote_seats_streaming_and_held_input_survive_simulated_wan_rtt() {
+        use std::collections::VecDeque;
+        use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // Rehearse a ~50 ms RTT WireGuard tunnel (25 ms each direction) and verify
+        // UDP payloads stay strictly below WireGuard's 1280/1420-byte MTU headroom.
+        const ONE_WAY: Duration = Duration::from_millis(25);
+        const _: () = assert!(protocol::MAX_UDP_DATAGRAM <= 1200);
+
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let seats = vec![
+            SeatSummary {
+                seat: 0,
+                station: "Host".into(),
+                controller: "Human".into(),
+                side: "Player 1".into(),
+                is_bot: false,
+            },
+            SeatSummary {
+                seat: 1,
+                station: "WanGuest".into(),
+                controller: "P1".into(),
+                side: "Player 2".into(),
+                is_bot: false,
+            },
+        ];
+        let mut host = RemoteHostHandle::start(RemoteHostConfig {
+            bind_ip: ip,
+            host_name: "Host".into(),
+            scenario_id: "spacewars".into(),
+            scenario_name: "Space-Wars".into(),
+            controls_help: "help".into(),
+            seats: seats.clone(),
+            remote_bindings: vec![RemoteSeatBinding {
+                seat: 1,
+                station: "WanGuest".into(),
+                controller: 0,
+                is_bot: false,
+            }],
+            allowed_peers: vec![("WanGuest".into(), ip)],
+        })
+        .unwrap();
+
+        let proxy_tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let proxy_tcp_port = proxy_tcp.local_addr().unwrap().port();
+        let host_udp_proxy = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let guest_udp_proxy = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        host_udp_proxy.set_nonblocking(true).unwrap();
+        guest_udp_proxy.set_nonblocking(true).unwrap();
+        let host_udp_proxy_port = host_udp_proxy.local_addr().unwrap().port();
+        let guest_udp_proxy_port = guest_udp_proxy.local_addr().unwrap().port();
+        let real_host_tcp = SocketAddr::new(ip, host.tcp_port());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_relay = Arc::clone(&stop);
+
+        let relay = std::thread::spawn(move || {
+            let (guest_tcp, _) = proxy_tcp.accept().unwrap();
+            let host_tcp = TcpStream::connect(real_host_tcp).unwrap();
+            let mut guest_framer = protocol::TcpFramer::new(guest_tcp).unwrap();
+            let mut host_framer = protocol::TcpFramer::new(host_tcp).unwrap();
+
+            let mut tcp_q_host: VecDeque<(Instant, protocol::TcpMessage)> = VecDeque::new();
+            let mut tcp_q_guest: VecDeque<(Instant, protocol::TcpMessage)> = VecDeque::new();
+            let mut udp_q_host: VecDeque<(Instant, Vec<u8>)> = VecDeque::new();
+            let mut udp_q_guest: VecDeque<(Instant, Vec<u8>)> = VecDeque::new();
+            let mut real_host_udp: Option<SocketAddr> = None;
+            let mut real_guest_udp: Option<SocketAddr> = None;
+            let mut msgs = Vec::new();
+            let mut buf = [0u8; 2048];
+
+            while !stop_relay.load(Ordering::Acquire) {
+                let now = Instant::now();
+                msgs.clear();
+                let _ = guest_framer.drain_messages(&mut msgs);
+                for msg in msgs.drain(..) {
+                    let rewritten = match msg {
+                        protocol::TcpMessage::ClientHello(mut hello) => {
+                            real_guest_udp = Some(SocketAddr::new(ip, hello.udp_port));
+                            hello.udp_port = guest_udp_proxy_port;
+                            protocol::TcpMessage::ClientHello(hello)
+                        }
+                        other => other,
+                    };
+                    tcp_q_host.push_back((now + ONE_WAY, rewritten));
+                }
+                let _ = host_framer.drain_messages(&mut msgs);
+                for msg in msgs.drain(..) {
+                    let rewritten = match msg {
+                        protocol::TcpMessage::ServerWelcome(mut welcome) => {
+                            real_host_udp = Some(SocketAddr::new(ip, welcome.host_udp_port));
+                            welcome.host_udp_port = host_udp_proxy_port;
+                            protocol::TcpMessage::ServerWelcome(welcome)
+                        }
+                        other => other,
+                    };
+                    tcp_q_guest.push_back((now + ONE_WAY, rewritten));
+                }
+
+                while tcp_q_host.front().is_some_and(|(at, _)| *at <= now) {
+                    let (_, msg) = tcp_q_host.pop_front().unwrap();
+                    let _ = host_framer.send(&msg);
+                }
+                while tcp_q_guest.front().is_some_and(|(at, _)| *at <= now) {
+                    let (_, msg) = tcp_q_guest.pop_front().unwrap();
+                    let _ = guest_framer.send(&msg);
+                }
+                let _ = host_framer.flush();
+                let _ = guest_framer.flush();
+
+                while let Ok((len, _)) = host_udp_proxy.recv_from(&mut buf) {
+                    assert!(len <= protocol::MAX_UDP_DATAGRAM);
+                    udp_q_host.push_back((now + ONE_WAY, buf[..len].to_vec()));
+                }
+                while let Ok((len, _)) = guest_udp_proxy.recv_from(&mut buf) {
+                    assert!(len <= protocol::MAX_UDP_DATAGRAM);
+                    udp_q_guest.push_back((now + ONE_WAY, buf[..len].to_vec()));
+                }
+                if let Some(target) = real_host_udp {
+                    while udp_q_host.front().is_some_and(|(at, _)| *at <= now) {
+                        let (_, pkt) = udp_q_host.pop_front().unwrap();
+                        let _ = guest_udp_proxy.send_to(&pkt, target);
+                    }
+                }
+                if let Some(target) = real_guest_udp {
+                    while udp_q_guest.front().is_some_and(|(at, _)| *at <= now) {
+                        let (_, pkt) = udp_q_guest.pop_front().unwrap();
+                        let _ = host_udp_proxy.send_to(&pkt, target);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+
+        let offer = RemoteOffer {
+            session_id: host.session_id(),
+            host_name: "Host".into(),
+            host_ip: ip,
+            tcp_port: proxy_tcp_port,
+            scenario_id: "spacewars".into(),
+            scenario_name: "Space-Wars".into(),
+            seats,
+            auto_join: true,
+        };
+        let guest = RemoteGuestHandle::connect(&offer, "WanGuest".into(), (800, 480)).unwrap();
+        wait_until(Duration::from_secs(3), || host.attached_guest_count() == 1);
+
+        // Stream frames and hold input continuously across ~50 ms RTT; confirm
+        // frames arrive and held controls stay active without stale drops.
+        let axis = RemoteGamepadState::pack_axis(0.75);
+        guest.set_held_pads([
+            RemoteGamepadState {
+                buttons: RemoteGamepadState::BIT_CONNECTED | RemoteGamepadState::BIT_SOUTH,
+                left_stick_x: axis,
+                ..RemoteGamepadState::default()
+            },
+            RemoteGamepadState::default(),
+        ]);
+
+        let frame = RenderFrame {
+            camera: Camera2::new(RenderPoint::ZERO, 60.0),
+            layers: vec![RenderLayer {
+                z: 0,
+                primitives: vec![RenderPrimitive::Circle(RenderCircle {
+                    center: RenderPoint::new(0.0, 0.0),
+                    radius: 1.0,
+                    fill: Some(Fill::new(RenderColor::rgb(0.4, 0.8, 1.0))),
+                    stroke: None,
+                })],
+            }],
+            geometry_hints: Vec::new(),
+        };
+        let start = Instant::now();
+        let mut observed_held = false;
+        while start.elapsed() < Duration::from_millis(280) {
+            host.submit_frames(HostFrameSubmission::Shared(vec![frame.clone()]));
+            let pad = host.remote_seat_pad(1);
+            if pad.buttons & RemoteGamepadState::BIT_SOUTH != 0 && pad.left_stick_x == axis {
+                observed_held = true;
+            } else if observed_held {
+                panic!("held input dropped unexpectedly under 50 ms WAN RTT: {pad:?}");
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        assert!(
+            observed_held,
+            "host should receive held input over 50 ms RTT"
+        );
+        wait_until(Duration::from_secs(2), || {
+            guest.with_snapshot(|s| s.frame_seq >= 3)
+        });
+
+        // Releasing input returns the host seat cleanly to neutral.
+        guest.set_held_pads([
+            RemoteGamepadState {
+                buttons: RemoteGamepadState::BIT_CONNECTED,
+                ..RemoteGamepadState::default()
+            },
+            RemoteGamepadState::default(),
+        ]);
+        wait_until(Duration::from_secs(2), || {
+            let pad = host.remote_seat_pad(1);
+            pad.buttons & RemoteGamepadState::BIT_SOUTH == 0 && pad.left_stick_x == 0
+        });
+
+        host.shutdown("WAN rehearsal complete");
+        wait_until(Duration::from_secs(2), || {
+            guest.with_snapshot(|s| s.ended_reason.is_some())
+        });
+        stop.store(true, Ordering::Release);
+        relay.join().unwrap();
+    }
 }

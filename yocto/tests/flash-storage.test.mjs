@@ -4,7 +4,8 @@ import { chmodSync, chownSync, existsSync, linkSync, lstatSync, mkdirSync, mkdte
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { assertCleanFilesystem, backupData, copyTree, execute, installKey, legacyRootArgument, preserveLegacyHostKeys, provisionAccess, readPublicKey, requireGnuInstall, restoreData } from '../scripts/flash-storage.mjs';
+import { assertCleanFilesystem, backupData, copyTree, execute, installKey, legacyRootArgument, preserveLegacyHostKeys, provisionAccess, provisionWireGuard, readPublicKey, requireGnuInstall, restoreData } from '../scripts/flash-storage.mjs';
+import { NM_CONNECTION_FILENAME, allocateUnitAddress, createRegistry, generateKeyPair } from '../scripts/wireguard.mjs';
 
 const GNU_INSTALL = '/usr/bin/gnuinstall';
 const isInstall = command => /\/(gnuinstall|install)$/.test(command);
@@ -363,4 +364,91 @@ test('read-only backups reject unreplayed journals before mounting or copying', 
   const run = (program, args, options) => args[0] === 'dumpe2fs' ? dirty : m.run(program, args, options);
   assert.throws(() => backupData('/dev/sdz', { run, base }), /needs recovery/);
   assert.ok(!m.calls.some(call => ['mount', 'rsync'].includes(call.args[0])));
+});
+
+test('backupData counts only Wi-Fi NetworkManager profiles, ignoring WireGuard-only profiles', t => {
+  for (const [label, wifiPresent, expected] of [
+    ['wireguard only', false, false],
+    ['wifi present', true, true],
+  ]) {
+    const m = model();
+    const run = (program, args, options) => {
+      if (program === 'sudo' && args[0] === '/bin/sh' && args[3] === 'flash-path'
+          && args[4].endsWith('/NetworkManager/system-connections')) {
+        return 'present';
+      }
+      if (program === 'sudo' && args[0] === '/bin/sh' && args[3] === 'flash-wifi-check') {
+        assert.match(args[2], /type=\(wifi\|802-11-wireless\)/);
+        return wifiPresent ? '/tmp/home-wifi.nmconnection' : '';
+      }
+      return m.run(program, args, options);
+    };
+    const summary = backupData('/dev/sdz', { run, base: temporary(t) });
+    assert.equal(summary.hasWifi, expected, label);
+  }
+});
+
+test('provisionWireGuard installs 0600 root profile and merges stations.toml for spacewars user', () => {
+  const registry = createRegistry({ endpoint: 'vpn.example.invalid:51820', subnet: '10.77.0.0/24' });
+  const a = generateKeyPair();
+  const b = generateKeyPair();
+  registry.units['sw-picade'] = {
+    station_name: 'Picade-1',
+    address: allocateUnitAddress(registry),
+    private_key: a.privateKey,
+    public_key: a.publicKey,
+    revoked: false,
+  };
+  registry.units['sw-clock'] = {
+    station_name: 'Clock',
+    address: allocateUnitAddress(registry),
+    private_key: b.privateKey,
+    public_key: b.publicKey,
+    revoked: false,
+  };
+
+  const m = model();
+  const installed = new Map();
+  const run = (program, args, options) => {
+    if (program === 'sudo') {
+      const [command, ...rest] = args;
+      if (isInstall(command) && !rest.includes('-d')) {
+        installed.set(rest.at(-1), {
+          owner: `${rest[rest.indexOf('-o') + 1]}:${rest[rest.indexOf('-g') + 1]}`,
+          mode: rest[rest.indexOf('-m') + 1],
+          text: readFileSync(rest.at(-2), 'utf8'),
+        });
+      }
+      if (command === '/bin/sh' && rest[2] === 'flash-path' && rest[3].endsWith('/stations.toml')) {
+        return 'present';
+      }
+      if (command === 'cat' && rest[0].endsWith('/stations.toml')) {
+        return '[[saved]]\nname = "Local"\naddress = "192.168.1.20:43587"\n';
+      }
+      if (command === 'stat') {
+        const path = rest.at(-1);
+        if (path.endsWith('/NetworkManager/system-connections')) return '0:0:41c0';
+        if (path.endsWith(`/${NM_CONNECTION_FILENAME}`)) return '0:0:8180:1';
+        if (path.endsWith('/spacewars/config')) return '1000:1000:41ed';
+        if (path.endsWith('/stations.toml')) return '1000:1000:81a4:1';
+      }
+    }
+    return m.run(program, args, options);
+  };
+
+  const result = provisionWireGuard('/dev/sdz', registry, 'sw-picade', { run });
+  assert.deepEqual(result, { unitId: 'sw-picade', nmFile: NM_CONNECTION_FILENAME, peerCount: 1 });
+  assert.equal(m.mounts.size, 0);
+
+  const nmEntry = [...installed.entries()].find(([p]) => p.endsWith(`/${NM_CONNECTION_FILENAME}`))?.[1];
+  assert.equal(nmEntry.owner, '0:0');
+  assert.equal(nmEntry.mode, '600');
+  assert.match(nmEntry.text, /^type=wireguard$/m);
+  assert.match(nmEntry.text, /^never-default=true$/m);
+
+  const stationsEntry = [...installed.entries()].find(([p]) => p.endsWith('/stations.toml'))?.[1];
+  assert.equal(stationsEntry.owner, '1000:1000');
+  assert.equal(stationsEntry.mode, '644');
+  assert.ok(stationsEntry.text.includes('192.168.1.20:43587'));
+  assert.ok(stationsEntry.text.includes('10.77.0.3:43587'));
 });
