@@ -1,8 +1,9 @@
 # From loose wood to shelter and ship recovery
 
 A stranded spaceling can now bring one fallen evergreen segment to a
-clear patch of floor in [Clock](../clock.md#stranded-spaceling). A player
-can try the same grip in [Spaceling Lab](../spaceling-lab.md). In
+clear patch of floor in [Clock](../clock.md#stranded-spaceling). In
+[Spaceling Lab](../spaceling-lab.md) the pilot can [find a counterweight](#finding-a-missing-counterweight)
+and build shelter with the same grip. In
 [Spacewars](#one-job-four-starts) the pilot can decide when to use it
 to clear a path back aboard. All three use the same spaceling and hand.
 
@@ -138,9 +139,9 @@ showers with room to walk out. In a separate visit we pulled the log
 back after the 32-tick push. The branch fell across the standing spot.
 The tray stayed dry, but a spaceling could no longer fit.
 
-The builder knows the step, the lip and the two available pieces. It
-estimates the balance at the reach it needs, pushes by watching the tip
-and checks contact and balance again after release. We started it at
+The builder knows the step, the lip and the length of the branch. It
+checks whether the branch can reach far enough on its own, pushes by
+watching the tip and checks contact and balance after release. We started it at
 half-second intervals throughout the ten-second cycle. All 20 visits
 ended with a dry standing test.
 
@@ -152,8 +153,8 @@ builder now recognizes this brace once the pilot is clear and the pieces
 come to rest. It still aims for a flat counterweight when starting fresh.
 
 In a longer manual test, each push from 28 through 33 ticks kept the suit
-dry for 36 showers. A 34-tick push tipped the roof. Recovering the wood
-from below or finding a different weight elsewhere remain open problems.
+dry for 36 showers. A 34-tick push tipped the roof. The pilot still
+cannot recover wood from below a collapsed roof.
 
 A roof that intercepts rain might collect snow, float away in a flood,
 or trap the builder. Judge each event by what reaches the spaceling and
@@ -309,6 +310,77 @@ all 20. In the seven failures with two pieces it never got that second
 grip on the beam. With rock the attempt usually just delayed the flight
 to the other side. The pilot crossed by jetpack on 230 of its 240
 successful rock starts.
+
+## Finding a missing counterweight
+
+In [Missing Counterweight](../spaceling-lab.md#missing-counterweight)
+the pilot starts without a weight at the lip of the shelf. The builder
+knows the work site, the limits of the bank and which branch forms the roof. It has to find a separate
+piece of wood that it can move.
+
+The [shared hand](../../crates/engine-rapier/src/spaceling/grip.rs)
+can reach 65 cm. A separate scan looks up to 2 m from eye level in both
+directions. It casts a ray toward the nearest surface of each candidate.
+A wall still blocks the ray when the host excludes the wall from the
+list of useful materials. The scan returns a visible point and an
+identity for each piece, even when several faces of a fragment are in
+view. Mass and the name of the wood are for the viewer.
+
+The [retrieval task](../../crates/engine-rapier/src/spaceling/fetch.rs)
+remembers up to four pieces for one job. It stores positions along the
+ground so the memory can move with a planet. It tries the nearest piece,
+walks to the last sighting and checks the identity again with the hand.
+If the load stalls, slips or disappears, the pilot can try another.
+With nothing in view or memory, it searches to one end of the stretch
+and back. It can walk and press grip. Its caller takes over with the
+piece still in hand.
+
+In the first visit the pilot saw both the 987 kg trunk and the 75 kg
+half log. It tried the nearer trunk and the hand reported a stall. By
+then the log was out of sight. The pilot went back for it. In the second
+visit both pieces started out of sight. The pilot found the log and
+dragged it back more than 1.8 m. To get behind the log it put it down
+and jumped over it. The [builder](../../scenarios/spaceling-lab/src/shelter/builder/supply.rs)
+can then nudge the wood toward the lip, step back and grip it again
+for the final push.
+
+### Did the hand make the difference?
+
+We [replayed each visit](../../scenarios/spaceling-lab/src/shelter/tests/scavenge.rs)
+with the builder off. Repeating its walk, jump and grip inputs reproduced
+the suit and wood motion every tick. We also tried just the walks and
+jumps. These readings cover the last complete shower of each visit.
+The open gauge caught 94 drops in all four runs.
+
+| Starting position | Grip | Bank gauge | Standing space | Suit |
+| --- | --- | ---: | --- | --- |
+| Between both pieces | Yes | 0 drops | Clear | Dry |
+| Between both pieces | No | 23 drops | Clear | Wet |
+| Beside the shelf | Yes | 0 drops | Clear | Dry |
+| Beside the shelf | No | 344 drops | Blocked | Wet |
+
+In the first walk without a grip, the pilot's body still pushed the log
+onto the branch. The branch center reached only 4 cm past the lip and
+the roof leaked. In the second walk the log stayed behind and the branch
+fell into the standing space. With the hand, both visits left the log
+braced and the branch center about 20 cm past the lip.
+
+We also tried 300 starts that varied the pilot, trunk, log and shower
+timing together. Half put the pilot between the pieces and half started
+it beyond sight of the log. In 99 starts the pilot stalled on the trunk
+before trying the half log. All 300 ended with a dry standing test.
+These visits used the same bank geometry, weather and two sizes of wood.
+
+### Will it work on a moving planet?
+
+A [Spacewars match test](../../scenarios/spacewars/src/surface_sortie/tests/hand.rs)
+uses the same task on the seed 42 planet. The pilot walks beyond sight
+of the beam blocking the hatch. The caller gives it a stretch of ground
+to search and a delivery point beside the pilot. The pilot finds the
+beam, brings it back more than 1.4 m along the moving surface and boards.
+Replaying the walk without a grip leaves the hatch blocked. This is an
+opt-in task. Regular matches keep their existing boarding behavior and
+Clock keeps its fallen-wood routine.
 
 ## Starting over in Spacewars
 

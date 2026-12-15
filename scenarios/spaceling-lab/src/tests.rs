@@ -19,10 +19,21 @@ fn typed_controls_reject_malformed_and_nonfinite_input() {
         switch_held: true,
         builder_held: true,
         counterweight_held: true,
+        scavenge_held: true,
     };
     assert_eq!(
         SpacelingLabAction::decode(&controls.encode()),
         Some(controls)
+    );
+    assert_eq!(
+        SpacelingLabAction::decode(&Action::scenario(
+            CONTROL_V6,
+            vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+        )),
+        Some(SpacelingLabAction {
+            counterweight_held: true,
+            ..Default::default()
+        })
     );
     assert_eq!(
         SpacelingLabAction::decode(&Action::scenario(
@@ -51,10 +62,13 @@ fn typed_controls_reject_malformed_and_nonfinite_input() {
             switch_held: false,
             builder_held: false,
             counterweight_held: false,
+            scavenge_held: false,
         })
     );
     for action in [
         Action::scenario(99, vec![0; 5]),
+        Action::scenario(CONTROL_V7, vec![0; 10]),
+        Action::scenario(CONTROL_V7, vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]),
         Action::scenario(CONTROL_V6, vec![0; 9]),
         Action::scenario(CONTROL_V6, vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 2]),
         Action::scenario(CONTROL_V5, vec![0; 8]),
@@ -83,6 +97,7 @@ fn typed_controls_reject_malformed_and_nonfinite_input() {
             switch_held: false,
             builder_held: false,
             counterweight_held: false,
+            scavenge_held: false,
         }),
     );
 }
@@ -331,7 +346,7 @@ fn a_press_lifts_the_stick_and_a_second_press_drops_it() {
     }
     assert!(height(&state) > WOOD[0].half.x);
     assert_eq!(state.grip().unwrap().motion, GripMotion::Holding);
-    assert_eq!(SpacelingLabScenario::observe(&state).payload[0], 8);
+    assert_eq!(SpacelingLabScenario::observe(&state).payload[0], 9);
     let start = state.physics.motion(stick).unwrap().position;
     for _ in 0..30 {
         step(&mut state, 1.0, false);

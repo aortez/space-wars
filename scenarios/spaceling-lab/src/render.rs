@@ -4,7 +4,11 @@ use engine_common::{
 };
 use engine_core::Vec2;
 use engine_rapier::{
-    spaceling::{SpacelingBalance, grip::MAX_FORCE},
+    spaceling::{
+        SpacelingBalance,
+        fetch::FetchStep,
+        grip::{GripSnapshot, MAX_FORCE},
+    },
     world::ColliderId,
 };
 
@@ -150,7 +154,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     let prompt = if spaceling.needs_get_up() {
         "A / Space to get up when settled".to_owned()
     } else if let Ground::Bank(trial) = &state.ground {
-        bank::hint(state, trial, center, held.map(|grip| grip.force), &label)
+        bank::hint(state, trial, center, held, &label)
     } else if let Some(grip) = held {
         format!(
             "{label}    {}    {:.2} / {MAX_FORCE:.1} kN    Down / S to release",
@@ -185,7 +189,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     text(
         &mut frame,
         center + Vec2::new(0.0, 2.94),
-        "B / X  shove    K / West  rain shelter    W / Up  counterweight",
+        "B / X  shove    K / West  shelter    W / Up  counterweight    U / LB  scavenge",
         LIGHT,
         14.0,
     );
@@ -343,6 +347,27 @@ fn draw_wood(
                 Stroke::new(SUIT, 1.0)
             },
         );
+        if let Some(job) = state
+            .builder
+            .as_ref()
+            .and_then(crate::shelter::Builder::fetch)
+        {
+            let id = sample.body.entity.value();
+            let rejected = job.sightings().any(|s| s.object == id && s.rejected);
+            let active = job.target() == Some(id) && job.step() != FetchStep::Ready;
+            if rejected || active {
+                let top = state.physics.body_solid_bounds(sample.body).unwrap().1.y;
+                let at = Vec2::new(motion.position.x, top + 0.25);
+                for side in [-1., 1.] {
+                    let d = Vec2::new(0.10 * side, 0.10);
+                    if rejected {
+                        line(frame, 5, at + d, at - d, RED, 3.);
+                    } else {
+                        line(frame, 5, at + d, at - Vec2::Y * 0.03, CYAN, 3.);
+                    }
+                }
+            }
+        }
     }
     label
 }

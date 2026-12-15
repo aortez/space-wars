@@ -772,6 +772,15 @@ impl ClientInput {
         input
     }
 
+    pub(crate) fn spaceling_scavenge_held(&self) -> bool {
+        self.is_pressed(GameKey::P1ZoomIn)
+            || self
+                .gamepads
+                .borrow()
+                .seat(0)
+                .is_some_and(|pad| pad.connected && pad.left_bumper)
+    }
+
     pub(crate) fn spaceling_counterweight_held(&self) -> bool {
         self.is_pressed(GameKey::P1Thrust)
             || self.is_pressed(GameKey::NesUp)

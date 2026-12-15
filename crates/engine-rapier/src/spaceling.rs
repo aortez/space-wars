@@ -8,6 +8,7 @@ use crate::world::{
 };
 
 pub mod clearance;
+pub mod fetch;
 pub mod grip;
 pub mod jetpack;
 mod recovery;

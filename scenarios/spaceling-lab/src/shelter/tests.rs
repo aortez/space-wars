@@ -1,6 +1,7 @@
 use super::*;
 
 mod counterweight;
+mod scavenge;
 
 // Drive the same held controls as the client. Never set a pose or a grip.
 fn hold(state: &mut SpacelingLabState, action: SpacelingLabAction, ticks: u64) {

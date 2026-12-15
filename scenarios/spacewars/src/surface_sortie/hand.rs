@@ -39,6 +39,22 @@ impl SurfacePilot {
 }
 
 impl SurfaceSortieState {
+    /// Look for a piece to bring back. Only pilots actively looking for
+    /// material need this scan, so normal match observations stay cheap.
+    pub fn visible_material(&self, player: usize) -> Vec<(u64, Vec2)> {
+        let physics = &self.world.physics;
+        let Some(body) = self.pilots.get(player).and_then(SurfacePilot::body) else {
+            return Vec::new();
+        };
+        if physics.material_queries_dirty {
+            return Vec::new();
+        }
+        body.visible_material(
+            &physics.world,
+            handles(&physics.terrain_fragments, &self.world.terrain),
+        )
+    }
+
     pub fn hand(&self, player: usize) -> Option<SurfaceHand> {
         let pilot = self.pilots.get(player)?;
         let body = pilot.body()?;

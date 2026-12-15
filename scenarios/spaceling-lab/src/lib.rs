@@ -26,6 +26,7 @@ const CONTROL_V3: u32 = 3;
 const CONTROL_V4: u32 = 4;
 const CONTROL_V5: u32 = 5;
 const CONTROL_V6: u32 = 6;
+const CONTROL_V7: u32 = 7;
 const PLANET_ID: PhysicsId = PhysicsId::new(1);
 const SPACELING_ID: PhysicsId = PhysicsId::new(2);
 const PLANET_RADIUS: f32 = 20.0;
@@ -87,6 +88,7 @@ pub struct SpacelingLabState {
     ground: Ground,
     switch_held: bool,
     counterweight_held: bool,
+    scavenge_held: bool,
     builder_held: bool,
     builder: Option<shelter::Builder>,
     spaceling: SpacelingAssembly,
@@ -102,6 +104,37 @@ pub struct ShoveDiagnostic {
 }
 
 impl SpacelingLabState {
+    pub fn is_scavenging_trial(&self) -> bool {
+        matches!(&self.ground, Ground::Bank(t) if matches!(
+            t.layout,
+            shelter::Layout::Scavenge | shelter::Layout::OutOfSight
+        ))
+    }
+
+    /// The same builder decisions and shower that the player sees, for
+    /// watching a visit through the client's status command.
+    pub fn shelter_diagnostics(&self) -> String {
+        let Ground::Bank(trial) = &self.ground else {
+            return String::new();
+        };
+        let stage = self
+            .builder
+            .map_or_else(|| "Manual".into(), |b| format!("{:?}", b.stage));
+        let mut result = format!(
+            "shelter_layout={:?}\nshelter_stage={stage}\nshelter_tick={}\nshelter_wet_ticks={}\n",
+            trial.layout, self.tick, trial.contact_ticks,
+        );
+        if let Some(job) = self.builder.as_ref().and_then(shelter::Builder::fetch) {
+            result.push_str(&format!(
+                "shelter_fetch={:?}\nshelter_seen={}\nshelter_rejected={}\n",
+                job.step(),
+                job.sightings().count(),
+                job.sightings().filter(|s| s.rejected).count(),
+            ));
+        }
+        result
+    }
+
     fn wood(&self) -> &'static [wood::Sample] {
         match &self.ground {
             Ground::Planet(_) => &WOOD,
@@ -163,7 +196,16 @@ impl SpacelingLabState {
     fn drive(&mut self, mut input: Option<SpacelingLabAction>) {
         if let Some(action) = input {
             let toggle_builder = action.builder_held && !self.builder_held;
-            if action.counterweight_held && !self.counterweight_held {
+            if action.scavenge_held && !self.scavenge_held {
+                let layout = match &self.ground {
+                    Ground::Bank(t) if t.layout == shelter::Layout::Scavenge => {
+                        shelter::Layout::OutOfSight
+                    }
+                    _ => shelter::Layout::Scavenge,
+                };
+                *self = Self::new(self.config, Some(layout));
+                self.builder = Some(shelter::Builder::new(self.tick, layout));
+            } else if action.counterweight_held && !self.counterweight_held {
                 *self = Self::new(self.config, Some(shelter::Layout::Counterweight));
             } else if action.switch_held && !self.switch_held {
                 let layout =
@@ -172,6 +214,7 @@ impl SpacelingLabState {
             }
             self.switch_held = action.switch_held;
             self.counterweight_held = action.counterweight_held;
+            self.scavenge_held = action.scavenge_held;
             self.shove_held = action.shove_held;
             if action.walk != 0. || action.jump_held || action.grip_held {
                 self.builder = None;
@@ -242,6 +285,7 @@ pub struct SpacelingLabAction {
     pub switch_held: bool,
     pub builder_held: bool,
     pub counterweight_held: bool,
+    pub scavenge_held: bool,
 }
 
 impl SpacelingLabAction {
@@ -276,10 +320,11 @@ impl SpacelingLabAction {
                 self.switch_held,
                 self.builder_held,
                 self.counterweight_held,
+                self.scavenge_held,
             ]
             .map(u8::from),
         );
-        Action::scenario(CONTROL_V6, payload)
+        Action::scenario(CONTROL_V7, payload)
     }
 
     pub fn decode(action: &Action) -> Option<Self> {
@@ -293,6 +338,7 @@ impl SpacelingLabAction {
             CONTROL_V4 => 8,
             CONTROL_V5 => 9,
             CONTROL_V6 => 10,
+            CONTROL_V7 => 11,
             _ => return None,
         };
         if payload.len() != expected_length || payload[4..].iter().any(|value| *value > 1) {
@@ -307,6 +353,7 @@ impl SpacelingLabAction {
             switch_held: payload.get(7).is_some_and(|value| *value != 0),
             builder_held: payload.get(8).is_some_and(|value| *value != 0),
             counterweight_held: payload.get(9).is_some_and(|value| *value != 0),
+            scavenge_held: payload.get(10).is_some_and(|value| *value != 0),
         })
     }
 }
@@ -389,6 +436,7 @@ impl SpacelingLabState {
             ground,
             switch_held: false,
             counterweight_held: false,
+            scavenge_held: false,
             builder_held: false,
             builder: None,
             spaceling,
@@ -489,14 +537,19 @@ impl Scenario for SpacelingLabScenario {
     fn observe(state: &Self::State) -> Observation {
         let spaceling = state.spaceling_snapshot();
         let mut payload = vec![
-            8,
+            9,
             u8::from(state.switch_held),
             u8::from(state.counterweight_held),
+            u8::from(state.scavenge_held),
             u8::from(state.builder_held),
             match &state.ground {
                 Ground::Planet(_) => 0,
-                Ground::Bank(t) if t.layout == shelter::Layout::Bough => 1,
-                Ground::Bank(_) => 2,
+                Ground::Bank(t) => match t.layout {
+                    shelter::Layout::Bough => 1,
+                    shelter::Layout::Counterweight => 2,
+                    shelter::Layout::Scavenge => 3,
+                    shelter::Layout::OutOfSight => 4,
+                },
             },
         ];
         for value in [

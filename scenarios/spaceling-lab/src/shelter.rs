@@ -40,6 +40,8 @@ pub(super) const BOUGH: [wood::Sample; 2] = [
 pub(super) enum Layout {
     Bough,
     Counterweight,
+    Scavenge,
+    OutOfSight,
 }
 
 // The planet's 1.6 m branch and half of its 1 m log. Neither piece has
@@ -54,6 +56,33 @@ const TIMBER: [wood::Sample; 2] = [
         half: Vec2::new(0.25, 0.25),
         along_surface: -1.41,
         ..WOOD[2]
+    },
+];
+
+// The same roof, with two loose pieces on the shelf. The section of
+// trunk is cut from thicker stock. Both use the ordinary wood density.
+const SCATTERED: [wood::Sample; 3] = [
+    TIMBER[0],
+    wood::Sample {
+        along_surface: -5.90,
+        half: Vec2::new(0.68, 0.55),
+        name: "Trunk",
+        ..TIMBER[1]
+    },
+    wood::Sample {
+        along_surface: -2.46,
+        body: BodyId::new(PhysicsId::new(7), BodyRole::PRIMARY),
+        ..TIMBER[1]
+    },
+];
+
+// Start beside the empty shelf with both pieces beyond the suit's view.
+const DISTANT: [wood::Sample; 3] = [
+    SCATTERED[0],
+    SCATTERED[1],
+    wood::Sample {
+        along_surface: -4.25,
+        ..SCATTERED[2]
     },
 ];
 
@@ -72,10 +101,16 @@ pub(super) enum LogSupport {
 }
 
 impl Layout {
-    pub(super) fn wood(self) -> &'static [wood::Sample; 2] {
+    pub(super) fn weighted(self) -> bool {
+        self != Self::Bough
+    }
+
+    pub(super) fn wood(self) -> &'static [wood::Sample] {
         match self {
             Self::Bough => &BOUGH,
             Self::Counterweight => &TIMBER,
+            Self::Scavenge => &SCATTERED,
+            Self::OutOfSight => &DISTANT,
         }
     }
 
@@ -83,14 +118,13 @@ impl Layout {
         match self {
             Self::Bough => Vec2::new(-2.55, HEIGHT + 0.48),
             Self::Counterweight => Vec2::new(-2.06, HEIGHT + 0.48 + RISE),
+            Self::Scavenge => Vec2::new(-4.18, HEIGHT + 0.48 + RISE),
+            Self::OutOfSight => Vec2::new(-1.73, HEIGHT + 0.48 + RISE),
         }
     }
 
     pub(super) fn foot(self) -> f32 {
-        match self {
-            Self::Bough => 0.,
-            Self::Counterweight => TOE,
-        }
+        if self.weighted() { TOE } else { 0. }
     }
 
     pub(super) fn gauges(self) -> [f32; 2] {
@@ -131,7 +165,7 @@ impl Trial {
             part(4, Vec2::new(0., CEILING + 0.2), Vec2::new(WALL, 0.2)),
         ];
         let mut solids = vec![SolidBox::new(BANK_CENTER, BANK, 0.).unwrap()];
-        if layout == Layout::Counterweight {
+        if layout.weighted() {
             for (id, center, half) in [
                 (
                     SHELF_PART,
@@ -157,7 +191,7 @@ impl Trial {
             &terrain
         ));
         for (i, sample) in layout.wood().iter().enumerate() {
-            let raised = layout == Layout::Counterweight && i == 1;
+            let raised = layout.weighted() && i > 0;
             sample.place(
                 physics,
                 BodySpec {
@@ -232,10 +266,44 @@ impl Trial {
     // A short push can leave the log wedged between two corners. In
     // that case the branch carries only part of the log's weight.
     pub fn log_support(&self, physics: &PhysicsWorld) -> Option<LogSupport> {
-        if self.layout != Layout::Counterweight {
+        self.supporting_weight(physics, None)
+            .map(|(_, support)| support)
+    }
+
+    fn supporting_weight(
+        &self,
+        physics: &PhysicsWorld,
+        selected: Option<u64>,
+    ) -> Option<(BodyId, LogSupport)> {
+        if !self.layout.weighted() {
             return None;
         }
-        let [branch, block] = TIMBER.map(|part| part.body);
+        self.layout.wood()[1..]
+            .iter()
+            .map(|piece| piece.body)
+            .filter(|id| selected.is_none_or(|object| object == id.entity.value()))
+            .find_map(|body| Some((body, self.support_of(physics, body)?)))
+    }
+
+    fn balanced(&self, physics: &PhysicsWorld, selected: Option<u64>) -> bool {
+        let Some((weight, support)) = self.supporting_weight(physics, selected) else {
+            return false;
+        };
+        // A rejected piece can keep moving elsewhere on the bank. Only
+        // require the two pieces that carry the roof to have settled.
+        let still = [self.layout.wood()[0].body, weight].into_iter().all(|id| {
+            let m = physics.motion(id).unwrap();
+            m.linear_velocity.length() < 0.05 && m.angular_velocity.abs() < 0.05
+        });
+        still
+            && match support {
+                LogSupport::Branch { combined_center } => combined_center < 0.,
+                LogSupport::Braced => true,
+            }
+    }
+
+    fn support_of(&self, physics: &PhysicsWorld, block: BodyId) -> Option<LogSupport> {
+        let branch = self.layout.wood()[0].body;
         let mut on_top = false;
         let mut against_branch = false;
         let mut against_shelf = false;
@@ -265,13 +333,12 @@ impl Trial {
         if !on_top {
             return None;
         }
-        Some(LogSupport::Branch {
-            combined_center: pair_center(
-                physics,
-                physics.motion(branch)?.position.x,
-                physics.motion(block)?.position.x,
-            ),
-        })
+        let a = physics.body_mass(branch)?;
+        let b = physics.body_mass(block)?;
+        let combined_center = (a * physics.motion(branch)?.position.x
+            + b * physics.motion(block)?.position.x)
+            / (a + b);
+        Some(LogSupport::Branch { combined_center })
     }
 
     // A fallen roof can keep water out of the tray while also making the
@@ -341,11 +408,6 @@ impl Trial {
         });
         self.contact_ticks += u64::from(self.hit);
     }
-}
-
-fn pair_center(physics: &PhysicsWorld, branch_x: f32, block_x: f32) -> f32 {
-    let [a, b] = TIMBER.map(|piece| physics.body_mass(piece.body).unwrap());
-    (a * branch_x + b * block_x) / (a + b)
 }
 
 #[cfg(test)]

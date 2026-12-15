@@ -1,6 +1,9 @@
 //! An optional pilot for this bank. Only the ordinary walk, jump and grip
 //! inputs cross back into the simulation. The gauges are for the observer.
 use super::*;
+use engine_rapier::spaceling::fetch::{Fetch, FetchStep};
+
+mod supply;
 
 const SECOND: u64 = FIXED_HZ as u64;
 // Stop walking a little before the target. The moving wood coasts while
@@ -10,7 +13,7 @@ const LOADED_COAST: f32 = 0.06;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub(super) enum Stage {
+pub(crate) enum Stage {
     Enter,
     Test,
     Dry,
@@ -23,15 +26,22 @@ pub(super) enum Stage {
     Plan,
     Load,
     CheckBalance,
+    Fetch,
+    SetDown,
+    Cross,
+    Nudge,
+    BackOff,
+    Regrip,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Builder {
-    pub(super) stage: Stage,
+    pub(crate) stage: Stage,
     since: u64,
     wet: u64,
     target: f32,
     attempts: u8,
+    fetch: Option<Fetch>,
 }
 
 impl Builder {
@@ -39,13 +49,18 @@ impl Builder {
         Self {
             stage: match layout {
                 Layout::Bough => Stage::Enter,
-                Layout::Counterweight => Stage::Plan,
+                Layout::Counterweight | Layout::Scavenge | Layout::OutOfSight => Stage::Plan,
             },
             since: tick,
             wet: 0,
             target: 0.,
             attempts: 0,
+            fetch: None,
         }
+    }
+
+    pub(crate) fn fetch(&self) -> Option<&Fetch> {
+        self.fetch.as_ref()
     }
 
     fn start(&mut self, stage: Stage, tick: u64) {
@@ -58,6 +73,18 @@ impl Builder {
         out.extend(self.since.to_le_bytes());
         out.extend(self.wet.to_le_bytes());
         out.extend(self.target.to_le_bytes());
+        out.push(u8::from(self.fetch.is_some()));
+        if let Some(job) = self.fetch {
+            out.push(job.step() as u8);
+            out.extend(job.elapsed().to_le_bytes());
+            out.extend(job.target().unwrap_or_default().to_le_bytes());
+            out.push(job.sightings().count() as u8);
+            for piece in job.sightings() {
+                out.extend(piece.object.to_le_bytes());
+                out.extend(piece.along.to_le_bytes());
+                out.push(u8::from(piece.rejected));
+            }
+        }
     }
 
     pub(crate) fn hint(self, tick: u64) -> String {
@@ -80,7 +107,22 @@ impl Builder {
             Stage::Settle => "Letting the wood settle",
             Stage::Stopped => "Stopped    Walk or grip to take over",
             Stage::Plan => "Checking how far the branch can reach",
-            Stage::Load => "Moving the half log onto the branch",
+            Stage::Fetch => match self.fetch.unwrap().step() {
+                FetchStep::Search | FetchStep::SearchBack => "Looking for a counterweight",
+                FetchStep::Approach if self.fetch.unwrap().sightings().any(|s| s.rejected) => {
+                    "Going back for the other piece"
+                }
+                FetchStep::Approach => "Walking over to try a piece",
+                FetchStep::Grip => "Taking hold of the wood",
+                FetchStep::Haul => "Testing the load",
+                FetchStep::TryAnother => "No progress    Trying another piece",
+                FetchStep::Ready | FetchStep::Exhausted => unreachable!(),
+            },
+            Stage::SetDown => "Setting the wood down to settle",
+            Stage::Cross => "Jumping behind the wood",
+            Stage::Nudge => "Nudging the wood to the edge",
+            Stage::BackOff | Stage::Regrip => "Taking a fresh grip for the final push",
+            Stage::Load => "Moving the weight onto the branch",
             Stage::CheckBalance => "Checking the balance with hands free",
         }
         .into()
@@ -99,7 +141,7 @@ impl Builder {
         if (elapsed >= SECOND && self.wet >= SECOND / 5) || (self.wet > 0 && elapsed >= CYCLE) {
             // The return climb relies on the hinged bough as a step.
             // Landing on the cantilever risks bringing it down.
-            if trial.layout == Layout::Counterweight {
+            if trial.layout.weighted() {
                 self.start(Stage::Stopped, state.tick);
                 return;
             }
@@ -122,40 +164,6 @@ impl Builder {
         }
     }
 
-    fn plan(&mut self, state: &SpacelingLabState, trial: &Trial) -> SpacelingLabAction {
-        let mut input = SpacelingLabAction::default();
-        let suit = state.spaceling_snapshot();
-        if !suit.grounded() || state.tick - self.since < SECOND / 2 {
-            return input;
-        }
-        let [branch, block] = TIMBER;
-        if suit.motion.position.y < HEIGHT {
-            self.start(Stage::Enter, state.tick);
-        } else if trial.log_support(&state.physics).is_some() && state.grip().is_none() {
-            self.start(Stage::CheckBalance, state.tick);
-        } else {
-            // To cover one suit width past the step, the branch alone
-            // would tip. Could the half log at its rear keep it balanced?
-            self.target = trial.layout.foot() + 2. * state.spaceling_spec.radius;
-            let branch_x = self.target - branch.half.x;
-            let block_x = branch_x - branch.half.x + block.half.x;
-            let handle = state
-                .grip()
-                .map(|g| g.collider)
-                .or_else(|| state.target().map(|(id, _)| id));
-            if branch_x > 0.
-                && pair_center(&state.physics, branch_x, block_x) < 0.
-                && handle.is_some_and(|id| id.entity == block.body.entity)
-            {
-                input.grip_held = state.grip().is_none();
-                self.start(Stage::Load, state.tick);
-            } else {
-                self.start(Stage::Stopped, state.tick);
-            }
-        }
-        input
-    }
-
     pub(crate) fn decide(
         &mut self,
         state: &SpacelingLabState,
@@ -172,10 +180,14 @@ impl Builder {
         let floor = suit.grounded() && feet.abs() < 0.04;
         let still = suit.grounded() && vx.abs() < 0.1;
         let holding = state.grip().is_some();
-        let weighted = trial.layout == Layout::Counterweight;
+        let weighted = trial.layout.weighted();
         let foot = trial.layout.foot();
-        let [rear, other] = *trial.layout.wood();
-        let front = if weighted { rear } else { other };
+        let rear = trial.layout.wood()[0];
+        let front = if weighted {
+            rear
+        } else {
+            trial.layout.wood()[1]
+        };
         let (back, top) = state.physics.body_solid_bounds(rear.body).unwrap();
         let tip = state.physics.body_solid_bounds(front.body).unwrap().1.x;
         let edge = tip.max(foot);
@@ -188,7 +200,12 @@ impl Builder {
             (takeoff - foot + radius) * 0.5,
             state.spaceling_spec.half_height(),
         );
-        let timed_out = !matches!(self.stage, Stage::Test | Stage::Dry) && elapsed > 5 * SECOND;
+        // A search can include two walks across the bank and several grips.
+        let timed_out = match self.stage {
+            Stage::Test | Stage::Dry => false,
+            Stage::Fetch => elapsed > 16 * SECOND,
+            _ => elapsed > 5 * SECOND,
+        };
         if timed_out
             || suit.needs_get_up()
             || !state.physics.current_cuboid_is_clear(
@@ -203,29 +220,25 @@ impl Builder {
         }
 
         match self.stage {
-            Stage::Plan => return self.plan(state, trial),
+            Stage::Plan => return self.plan(state, trial, &suit),
+            Stage::Fetch => return self.find_weight(state, &suit, rear.body),
+            Stage::SetDown | Stage::Cross | Stage::Nudge | Stage::BackOff | Stage::Regrip => {
+                return self.line_up_weight(state, &suit);
+            }
             Stage::CheckBalance => {
                 // Both bodies must settle under gravity after release.
-                if elapsed >= SECOND
-                    && still
-                    && TIMBER.iter().all(|piece| {
-                        let m = state.physics.motion(piece.body).unwrap();
-                        m.linear_velocity.length() < 0.05 && m.angular_velocity.abs() < 0.05
-                    })
-                {
-                    let balanced = match trial.log_support(&state.physics) {
-                        Some(LogSupport::Branch { combined_center }) => combined_center < 0.,
-                        Some(LogSupport::Braced) => true,
-                        None => false,
-                    };
-                    if balanced
+                // A short push can leave the block resting against the
+                // suit. Step clear before testing what supports it.
+                if p.x > SHELF - 2. * radius && suit.grounded() {
+                    input.walk = -0.36;
+                } else if elapsed >= SECOND && still {
+                    let selected = self.fetch.and_then(|job| job.target());
+                    if trial.balanced(&state.physics, selected)
                         && edge > foot + radius
                         && p.x < 0.
                         && suit.support.is_some_and(|s| s.collider.entity == PLANET_ID)
                     {
                         self.start(Stage::Enter, now);
-                    } else {
-                        self.start(Stage::Stopped, now);
                     }
                 }
             }
@@ -300,14 +313,20 @@ impl Builder {
             Stage::Load | Stage::Push => {
                 // The short branch stops sooner with a block on top.
                 let (coast, grip_time, walk) = if weighted {
-                    (LOADED_COAST, SECOND, 1.)
+                    // A retrieved log can roll as it comes off the shelf.
+                    // Ease it into the gap. A ready weight placed at the
+                    // edge can go straight onto the branch as before.
+                    let pace = if self.fetch.is_some() { 0.25 } else { 1. };
+                    (LOADED_COAST, SECOND, pace)
                 } else {
                     (BOUGH_COAST, SECOND / 3, 0.3)
                 };
                 let speed = state.physics.motion(front.body).unwrap().linear_velocity.x;
                 if !holding {
                     self.start(Stage::Stopped, now);
-                } else if tip + coast * speed >= self.target {
+                } else if (weighted && p.x >= SHELF - supply::MARGIN)
+                    || tip + coast * speed >= self.target
+                {
                     self.start(Stage::Settle, now);
                 } else if elapsed >= grip_time {
                     input.walk = walk;
@@ -319,7 +338,7 @@ impl Builder {
                 } else {
                     (SECOND / 2, Stage::Enter)
                 };
-                if elapsed >= delay && still {
+                if elapsed >= delay && (still || (weighted && elapsed >= delay + SECOND / 3)) {
                     input.grip_held = holding;
                     self.start(next, now);
                 }

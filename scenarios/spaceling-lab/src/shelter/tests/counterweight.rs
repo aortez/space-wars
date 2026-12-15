@@ -42,7 +42,7 @@ fn cross(state: &mut SpacelingLabState) {
     walk(state, -1., 105);
 }
 
-fn at_foot(state: &SpacelingLabState) {
+pub(super) fn at_foot(state: &SpacelingLabState) {
     let pilot = state.spaceling_snapshot();
     assert!(pilot.grounded() && !pilot.needs_get_up());
     assert!((pilot.motion.position.x - TOE - state.spaceling_spec.radius).abs() < 0.01);
@@ -189,16 +189,24 @@ fn a_shorter_push_can_brace_the_log_between_the_shelf_and_the_branch() {
 }
 
 #[test]
-fn without_a_reachable_weight_the_pilot_stops_and_retry_restores_both_pieces() {
+fn builder_walks_to_a_weight_out_of_reach_and_retry_restores_both_pieces() {
     let mut state = start();
     let original = SpacelingLabScenario::observe(&state).payload;
     walk(&mut state, -1., 18);
     walk(&mut state, 0., 35);
+    assert!(state.target().is_none());
     hold(&mut state, builder_button(), 1);
-    walk(&mut state, 0., 100);
-    assert_eq!(state.builder.unwrap().stage, builder::Stage::Stopped);
-    assert!(state.grip().is_none());
-    assert!(state.physics.motion(TIMBER[0].body).unwrap().position.x < 0.);
+    let mut gripped = false;
+    while state.tick < 3 * CYCLE {
+        walk(&mut state, 0., 1);
+        gripped |= state
+            .grip()
+            .is_some_and(|grip| grip.collider.entity == TIMBER[1].body.entity);
+    }
+    assert!(gripped && state.grip().is_none());
+    assert_eq!(state.builder.unwrap().stage, builder::Stage::Dry);
+    at_foot(&state);
+    assert!(state.physics.motion(TIMBER[0].body).unwrap().position.x > 0.);
     hold(
         &mut state,
         SpacelingLabAction {
