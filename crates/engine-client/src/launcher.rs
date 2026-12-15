@@ -191,13 +191,7 @@ impl Launcher {
         );
     }
 
-    pub(crate) fn start_from_lobby(
-        self: &Rc<Self>,
-        scenario_id: &str,
-        p1: &str,
-        p2: &str,
-        nes_rom_id: &str,
-    ) {
+    pub(crate) fn start_from_lobby(self: &Rc<Self>, request: crate::station_controls::LobbyLaunch) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -207,7 +201,9 @@ impl Launcher {
         window.set_launcher_error_text("".into());
         // If NES was requested by a guest who doesn't have the matching ROM yet,
         // take them straight to NES Options with the peer link ready.
-        if scenario_id == "nes" && nes_rom_id.is_empty() {
+        if let crate::station_controls::LobbyLaunch::Nes { rom_id } = &request
+            && rom_id.is_empty()
+        {
             window.set_stations_visible(false);
             window.set_sound_visible(false);
             window.set_launcher_visible(true);
@@ -220,7 +216,7 @@ impl Launcher {
         }
         let mut candidate = self.settings.read().unwrap().clone();
         let mut launch = crate::launch_from_settings(&candidate);
-        launch.scenario = scenario_id.to_owned();
+        launch.scenario = request.scenario_id().to_owned();
         if let Ok(renderer) = crate::renderer_from_label(window.get_launcher_renderer().as_str()) {
             launch.renderer = renderer;
         }
@@ -235,43 +231,57 @@ impl Launcher {
         let mut remote_seats: [Option<host::RemoteSeatSpec>;
             scenario_spacewars::MAX_SPACEWARS_SEATS] = std::array::from_fn(|_| None);
         let mut remote_auto_join = false;
-        match scenario_id {
-            "spacewars" => {
-                for (slot, raw) in [(0usize, p1), (1usize, p2)] {
-                    if let Some(spec) = crate::parse_remote_seat_label(raw) {
+        match request {
+            crate::station_controls::LobbyLaunch::Spacewars { mode, seats, sides } => {
+                candidate.spacewars.apply_match_mode(mode);
+                candidate.spacewars.seat_sides = sides;
+                let active = candidate.spacewars.active_seat_count();
+                // Keep explicit custom clocks (Unlimited / 15 min), while using the #885
+                // per-seat defaults when the saved clock is one of the standard defaults.
+                if matches!(
+                    candidate.spacewars_match.normalized().time_limit_seconds,
+                    300 | 360 | 600
+                ) {
+                    candidate.spacewars_match.time_limit_seconds = match active {
+                        2 => 600,
+                        3 => 360,
+                        _ => 300,
+                    };
+                }
+                for (slot, raw) in seats.iter().enumerate().take(active) {
+                    let controller = if let Some(spec) = crate::parse_remote_seat_label(raw) {
                         remote_seats[slot] = Some(spec);
-                        if slot == 0 {
-                            candidate.spacewars.player_1_controller =
-                                engine_common::SpacewarsController::Human;
-                        } else {
-                            candidate.spacewars.player_2_controller =
-                                engine_common::SpacewarsController::Human;
-                        }
-                    } else if let Ok(controller) = crate::spacewars_controller_from_label(raw) {
-                        if slot == 0 {
-                            candidate.spacewars.player_1_controller = controller;
-                        } else {
-                            candidate.spacewars.player_2_controller = controller;
-                        }
+                        engine_common::SpacewarsController::Human
+                    } else if let Ok(c) = crate::spacewars_controller_from_label(raw) {
+                        c
+                    } else {
+                        continue;
+                    };
+                    match slot {
+                        0 => candidate.spacewars.player_1_controller = controller,
+                        1 => candidate.spacewars.player_2_controller = controller,
+                        2 => candidate.spacewars.player_3_controller = controller,
+                        3 => candidate.spacewars.player_4_controller = controller,
+                        _ => {}
                     }
                 }
+                candidate.spacewars = candidate.spacewars.normalized();
                 remote_auto_join = true;
             }
-            "scorched-earth" => {
+            crate::station_controls::LobbyLaunch::ScorchedEarth { p2 } => {
                 if !p2.is_empty() {
-                    remote_seats[1] = crate::parse_remote_seat_label(p2);
+                    remote_seats[1] = crate::parse_remote_seat_label(&p2);
                 }
                 remote_auto_join = true;
             }
-            "pizza" => {
+            crate::station_controls::LobbyLaunch::Pizza => {
                 remote_auto_join = true;
             }
-            "nes" => {
-                candidate.nes.selected_rom_id = Some(nes_rom_id.to_owned());
+            crate::station_controls::LobbyLaunch::Nes { rom_id } => {
+                candidate.nes.selected_rom_id = Some(rom_id);
                 window.set_nes_linked(!window.get_nes_peer().is_empty());
             }
-            "chess" => {}
-            _ => {}
+            crate::station_controls::LobbyLaunch::Chess => {}
         }
         window.set_lobby_return_active(true);
         window.set_stations_visible(false);
