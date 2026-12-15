@@ -7,12 +7,56 @@ use crate::{
     },
 };
 use engine_chess_save::station::{Preset as ChessPreset, Seat as ChessSeat, Side as ChessSide};
+use engine_common::SpacewarsMatchMode;
+use scenario_spacewars::MAX_SPACEWARS_SEATS;
 use sha2::{Digest, Sha256};
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use spacewars_control::{UiAction, UiControl};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
-const SPACEWARS_BOT_CHOICES: &[&str] = &["legacy bot", "planner bot", "mission v12"];
+const SPACEWARS_BOT_CHOICES: &[&str] = &[
+    "value v13",
+    "recovery v1",
+    "mission v12",
+    "planner bot",
+    "legacy bot",
+];
+const SPACEWARS_DEFAULT_EXTRA_BOT: &str = "value v13";
+const SPACEWARS_TEAM_PAIRINGS: [(&str, [u8; MAX_SPACEWARS_SEATS]); 3] = [
+    ("P1 & P2 vs P3 & P4", [1, 1, 2, 2]),
+    ("P1 & P3 vs P2 & P4", [1, 2, 1, 2]),
+    ("P1 & P4 vs P2 & P3", [1, 2, 2, 1]),
+];
+
+/// Typed launch payload handed from the Multiplayer Lobby into `Launcher::start_from_lobby`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LobbyLaunch {
+    Spacewars {
+        mode: SpacewarsMatchMode,
+        seats: [String; MAX_SPACEWARS_SEATS],
+        sides: [u8; MAX_SPACEWARS_SEATS],
+    },
+    ScorchedEarth {
+        p2: String,
+    },
+    Pizza,
+    Nes {
+        rom_id: String,
+    },
+    Chess,
+}
+
+impl LobbyLaunch {
+    pub(crate) fn scenario_id(&self) -> &'static str {
+        match self {
+            Self::Spacewars { .. } => "spacewars",
+            Self::ScorchedEarth { .. } => "scorched-earth",
+            Self::Pizza => "pizza",
+            Self::Nes { .. } => "nes",
+            Self::Chess => "chess",
+        }
+    }
+}
 const CHESS_SIDES: [ChessSide; 2] = [ChessSide::White, ChessSide::Black];
 const CHESS_SEATS: [ChessSeat; 4] = [
     ChessSeat::Human,
@@ -139,8 +183,10 @@ fn supported_roms(catalog: &SharedNesRomCatalog) -> Vec<LobbyRom> {
 #[derive(Clone, Debug)]
 struct LobbyState {
     mode: LobbyMode,
-    p1: String,
-    p2: String,
+    spacewars_mode: SpacewarsMatchMode,
+    spacewars_mode_pinned: bool,
+    spacewars_teams: usize,
+    seats: [String; MAX_SPACEWARS_SEATS],
     scorched_p2: String,
     nes_rom_id: Option<String>,
     chess_side: ChessSide,
@@ -148,7 +194,7 @@ struct LobbyState {
     chess_guest_seat: ChessSeat,
     chess_clock: ChessPreset,
     chess_seed: u64,
-    had_guests: bool,
+    known_guest_count: usize,
     last_broadcast: Option<LobbySelection>,
 }
 
@@ -156,8 +202,15 @@ impl Default for LobbyState {
     fn default() -> Self {
         Self {
             mode: LobbyMode::default(),
-            p1: String::new(),
-            p2: String::new(),
+            spacewars_mode: SpacewarsMatchMode::OneVsOne,
+            spacewars_mode_pinned: false,
+            spacewars_teams: 0,
+            seats: [
+                "human".into(),
+                "human".into(),
+                SPACEWARS_DEFAULT_EXTRA_BOT.into(),
+                SPACEWARS_DEFAULT_EXTRA_BOT.into(),
+            ],
             scorched_p2: String::new(),
             nes_rom_id: None,
             chess_side: ChessSide::White,
@@ -165,13 +218,63 @@ impl Default for LobbyState {
             chess_guest_seat: ChessSeat::Human,
             chess_clock: ChessPreset::Off,
             chess_seed: 1,
-            had_guests: false,
+            known_guest_count: 0,
             last_broadcast: None,
         }
     }
 }
 
 impl LobbyState {
+    fn spacewars_seat_count(&self) -> usize {
+        match self.spacewars_mode {
+            SpacewarsMatchMode::OneVsOne => 2,
+            SpacewarsMatchMode::ThreePlayerFfa => 3,
+            SpacewarsMatchMode::TwoVsTwo | SpacewarsMatchMode::FourPlayerFfa => 4,
+        }
+    }
+
+    fn spacewars_sides(&self) -> [u8; MAX_SPACEWARS_SEATS] {
+        match self.spacewars_mode {
+            SpacewarsMatchMode::TwoVsTwo => {
+                SPACEWARS_TEAM_PAIRINGS[self.spacewars_teams % SPACEWARS_TEAM_PAIRINGS.len()].1
+            }
+            SpacewarsMatchMode::OneVsOne
+            | SpacewarsMatchMode::ThreePlayerFfa
+            | SpacewarsMatchMode::FourPlayerFfa => [1, 2, 3, 4],
+        }
+    }
+
+    fn spacewars_teams_label(&self) -> &'static str {
+        SPACEWARS_TEAM_PAIRINGS[self.spacewars_teams % SPACEWARS_TEAM_PAIRINGS.len()].0
+    }
+
+    fn normalize_spacewars_seats(&mut self, guests: &[String]) {
+        let active = self.spacewars_seat_count();
+        for seat in 0..MAX_SPACEWARS_SEATS {
+            let valid = spacewars_seat_choices_for(seat, guests, &self.seats, active);
+            if !valid.iter().any(|choice| choice == &self.seats[seat]) {
+                self.seats[seat] = if seat == 0 {
+                    "human".into()
+                } else {
+                    guests
+                        .iter()
+                        .map(|g| format!("{g} · P1"))
+                        .find(|candidate| {
+                            valid.iter().any(|choice| choice == candidate)
+                                && !self.seats[..seat].iter().any(|used| used == candidate)
+                        })
+                        .unwrap_or_else(|| {
+                            if seat < 2 {
+                                "human".into()
+                            } else {
+                                SPACEWARS_DEFAULT_EXTRA_BOT.into()
+                            }
+                        })
+                };
+            }
+        }
+    }
+
     fn sync_with_view(&mut self, view: &View, roms: &[LobbyRom]) {
         let guests: Vec<String> = if view.is_host {
             view.connected_peers
@@ -182,27 +285,53 @@ impl LobbyState {
             Vec::new()
         };
         if guests.is_empty() {
-            self.had_guests = false;
-            self.p1 = "human".into();
-            self.p2 = "human".into();
+            self.known_guest_count = 0;
+            self.spacewars_mode = SpacewarsMatchMode::OneVsOne;
+            self.spacewars_mode_pinned = false;
+            self.spacewars_teams = 0;
+            self.seats = [
+                "human".into(),
+                "human".into(),
+                SPACEWARS_DEFAULT_EXTRA_BOT.into(),
+                SPACEWARS_DEFAULT_EXTRA_BOT.into(),
+            ];
             self.scorched_p2.clear();
             self.last_broadcast = None;
             return;
         }
         let default_guest_seat = format!("{} · P1", guests[0]);
-        if !self.had_guests {
-            self.had_guests = true;
-            self.p1 = "human".into();
-            self.p2 = default_guest_seat.clone();
+        if self.known_guest_count == 0 {
+            self.seats[0] = "human".into();
+            self.seats[1] = default_guest_seat.clone();
+            self.seats[2] = guests
+                .get(1)
+                .map(|g| format!("{g} · P1"))
+                .unwrap_or_else(|| SPACEWARS_DEFAULT_EXTRA_BOT.into());
+            self.seats[3] = SPACEWARS_DEFAULT_EXTRA_BOT.into();
+            if guests.len() >= 2 && !self.spacewars_mode_pinned {
+                self.spacewars_mode = SpacewarsMatchMode::ThreePlayerFfa;
+            }
             self.scorched_p2 = default_guest_seat.clone();
+        } else if self.known_guest_count == 1 && guests.len() >= 2 {
+            if !self.spacewars_mode_pinned && self.spacewars_mode == SpacewarsMatchMode::OneVsOne {
+                self.spacewars_mode = SpacewarsMatchMode::ThreePlayerFfa;
+            }
+            let second_guest_seat = format!("{} · P1", guests[1]);
+            if !self.seats[2].contains(" · ")
+                && !self.seats[..2].iter().any(|s| s == &second_guest_seat)
+            {
+                self.seats[2] = second_guest_seat;
+            }
+        } else if self.known_guest_count >= 2 && guests.len() == 1 {
+            if !self.spacewars_mode_pinned
+                && self.spacewars_mode == SpacewarsMatchMode::ThreePlayerFfa
+            {
+                self.spacewars_mode = SpacewarsMatchMode::OneVsOne;
+            }
         }
-        let seat_choices = spacewars_seat_choices(&guests);
-        if !seat_choices.iter().any(|choice| choice == &self.p1) {
-            self.p1 = "human".into();
-        }
-        if !seat_choices.iter().any(|choice| choice == &self.p2) {
-            self.p2 = default_guest_seat.clone();
-        }
+        self.known_guest_count = guests.len();
+        self.normalize_spacewars_seats(&guests);
+
         let scorched_choices: Vec<String> = guests.iter().map(|g| format!("{g} · P1")).collect();
         if !scorched_choices
             .iter()
@@ -233,11 +362,37 @@ impl LobbyState {
             view.name.as_str()
         };
         let summary = match self.mode {
-            LobbyMode::Spacewars => format!(
-                "P1 {} · P2 {}",
-                seat_short_display(&self.p1, host),
-                seat_short_display(&self.p2, host)
-            ),
+            LobbyMode::Spacewars => match self.spacewars_mode {
+                SpacewarsMatchMode::OneVsOne => format!(
+                    "P1 {} · P2 {}",
+                    seat_short_display(&self.seats[0], host),
+                    seat_short_display(&self.seats[1], host),
+                ),
+                SpacewarsMatchMode::ThreePlayerFfa => format!(
+                    "3P FFA · P1 {} · P2 {} · P3 {}",
+                    seat_short_display(&self.seats[0], host),
+                    seat_short_display(&self.seats[1], host),
+                    seat_short_display(&self.seats[2], host),
+                ),
+                SpacewarsMatchMode::FourPlayerFfa => format!(
+                    "4P FFA · P1 {} · P2 {} · P3 {} · P4 {}",
+                    seat_short_display(&self.seats[0], host),
+                    seat_short_display(&self.seats[1], host),
+                    seat_short_display(&self.seats[2], host),
+                    seat_short_display(&self.seats[3], host),
+                ),
+                SpacewarsMatchMode::TwoVsTwo => {
+                    let sides = self.spacewars_sides();
+                    let team = |side: u8| -> String {
+                        (0..MAX_SPACEWARS_SEATS)
+                            .filter(|&s| sides[s] == side)
+                            .map(|s| seat_short_display(&self.seats[s], host))
+                            .collect::<Vec<_>>()
+                            .join(" + ")
+                    };
+                    format!("2v2 · T1 {} vs T2 {}", team(1), team(2))
+                }
+            },
             LobbyMode::ScorchedEarth => {
                 let tank2 = self
                     .scorched_p2
@@ -309,14 +464,35 @@ impl LobbyState {
                 self.mode = self.mode.cycle(delta);
                 true
             }
-            "stations.lobby.p1" => {
-                let choices = spacewars_seat_choices(&guests);
-                self.p1 = cycle_value(&self.p1, &choices, delta);
+            "stations.lobby.spacewars-mode" => {
+                self.spacewars_mode =
+                    cycle_enum(self.spacewars_mode, &SpacewarsMatchMode::ALL, delta);
+                self.spacewars_mode_pinned = true;
+                self.normalize_spacewars_seats(&guests);
                 true
             }
-            "stations.lobby.p2" => {
-                let choices = spacewars_seat_choices(&guests);
-                self.p2 = cycle_value(&self.p2, &choices, delta);
+            "stations.lobby.spacewars-teams"
+                if self.spacewars_mode == SpacewarsMatchMode::TwoVsTwo =>
+            {
+                let len = SPACEWARS_TEAM_PAIRINGS.len() as i32;
+                self.spacewars_teams =
+                    (self.spacewars_teams as i32 + delta).rem_euclid(len) as usize;
+                true
+            }
+            "stations.lobby.p1" | "stations.lobby.p2" | "stations.lobby.p3"
+            | "stations.lobby.p4" => {
+                let seat = match id {
+                    "stations.lobby.p1" => 0,
+                    "stations.lobby.p2" => 1,
+                    "stations.lobby.p3" => 2,
+                    _ => 3,
+                };
+                let active = self.spacewars_seat_count();
+                if seat >= active {
+                    return false;
+                }
+                let choices = spacewars_seat_choices_for(seat, &guests, &self.seats, active);
+                self.seats[seat] = cycle_value(&self.seats[seat], &choices, delta);
                 true
             }
             "stations.lobby.scorched-p2" => {
@@ -347,12 +523,26 @@ impl LobbyState {
     }
 }
 
-fn spacewars_seat_choices(guests: &[String]) -> Vec<String> {
+fn spacewars_seat_choices_for(
+    seat: usize,
+    guests: &[String],
+    current: &[String; MAX_SPACEWARS_SEATS],
+    active_seats: usize,
+) -> Vec<String> {
     let mut choices = Vec::with_capacity(1 + guests.len() * 2 + SPACEWARS_BOT_CHOICES.len());
-    choices.push("human".into());
+    if seat < 2 {
+        choices.push("human".into());
+    }
     for guest in guests {
-        choices.push(format!("{guest} · P1"));
-        choices.push(format!("{guest} · P2"));
+        for slot in ["P1", "P2"] {
+            let label = format!("{guest} · {slot}");
+            let taken_elsewhere = (0..active_seats)
+                .filter(|&other| other != seat)
+                .any(|other| current[other] == label);
+            if !taken_elsewhere {
+                choices.push(label);
+            }
+        }
     }
     for bot in SPACEWARS_BOT_CHOICES {
         choices.push((*bot).into());
@@ -371,9 +561,11 @@ fn cycle_value(current: &str, values: &[String], delta: i32) -> String {
 fn seat_display(raw: &str, host_name: &str, local_slot: u8) -> String {
     match raw {
         "human" => format!("{host_name} · P{local_slot}"),
-        "legacy bot" => "Legacy bot".into(),
-        "planner bot" => "Planner bot".into(),
+        "value v13" => "Value v13".into(),
+        "recovery v1" => "Recovery v1".into(),
         "mission v12" => "Mission v12".into(),
+        "planner bot" => "Planner bot".into(),
+        "legacy bot" => "Legacy bot".into(),
         other => other.to_owned(),
     }
 }
@@ -381,9 +573,11 @@ fn seat_display(raw: &str, host_name: &str, local_slot: u8) -> String {
 fn seat_short_display(raw: &str, host_name: &str) -> String {
     match raw {
         "human" => host_name.to_owned(),
-        "legacy bot" => "Legacy bot".into(),
-        "planner bot" => "Planner bot".into(),
+        "value v13" => "Value v13".into(),
+        "recovery v1" => "Recovery v1".into(),
         "mission v12" => "Mission v12".into(),
+        "planner bot" => "Planner bot".into(),
+        "legacy bot" => "Legacy bot".into(),
         other => other.strip_suffix(" · P1").unwrap_or(other).to_owned(),
     }
 }
@@ -399,6 +593,7 @@ struct RemoteSessionTracker {
     dismissed_session_id: Option<u64>,
     pending_chess: Option<(u64, u64)>,
     launched_chess_game: Option<u64>,
+    pending_launch: Option<LobbyLaunch>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -509,6 +704,14 @@ impl Link {
         self.1.borrow().dismissed_session_id == Some(session_id)
     }
 
+    pub(crate) fn queue_lobby_launch(&self, request: LobbyLaunch) {
+        self.1.borrow_mut().pending_launch = Some(request);
+    }
+
+    pub(crate) fn take_lobby_launch(&self) -> Option<LobbyLaunch> {
+        self.1.borrow_mut().pending_launch.take()
+    }
+
     pub(crate) fn is_connected(&self) -> bool {
         self.0
             .borrow()
@@ -526,6 +729,21 @@ impl std::fmt::Debug for Link {
 #[cfg(test)]
 pub(crate) fn publish(window: &MainWindow, view: &View) {
     let mut lobby = LobbyState::default();
+    publish_inner(window, view, &mut lobby, &[], None, None);
+}
+
+#[cfg(test)]
+pub(crate) fn publish_spacewars_lobby(
+    window: &MainWindow,
+    view: &View,
+    mode: SpacewarsMatchMode,
+    teams: usize,
+) {
+    let mut lobby = LobbyState::default();
+    lobby.sync_with_view(view, &[]);
+    lobby.spacewars_mode = mode;
+    lobby.spacewars_mode_pinned = true;
+    lobby.spacewars_teams = teams;
     publish_inner(window, view, &mut lobby, &[], None, None);
 }
 
@@ -816,18 +1034,43 @@ fn publish_inner(
                 LobbyMode::Spacewars => {
                     push_choice(
                         &mut rows,
-                        "stations.lobby.p1",
-                        "Player 1",
-                        &seat_display(&lobby.p1, &view.name, 1),
+                        "stations.lobby.spacewars-mode",
+                        "Format",
+                        lobby.spacewars_mode.label(),
                         true,
                     );
-                    push_choice(
-                        &mut rows,
-                        "stations.lobby.p2",
-                        "Player 2",
-                        &seat_display(&lobby.p2, &view.name, 2),
-                        true,
-                    );
+                    let team_mode = lobby.spacewars_mode == SpacewarsMatchMode::TwoVsTwo;
+                    if team_mode {
+                        push_choice(
+                            &mut rows,
+                            "stations.lobby.spacewars-teams",
+                            "Teams",
+                            lobby.spacewars_teams_label(),
+                            true,
+                        );
+                    }
+                    let seat_count = lobby.spacewars_seat_count();
+                    let sides = lobby.spacewars_sides();
+                    for seat in 0..seat_count {
+                        let id = match seat {
+                            0 => "stations.lobby.p1",
+                            1 => "stations.lobby.p2",
+                            2 => "stations.lobby.p3",
+                            _ => "stations.lobby.p4",
+                        };
+                        let label = if team_mode {
+                            format!("Player {} · T{}", seat + 1, sides[seat])
+                        } else {
+                            format!("Player {}", seat + 1)
+                        };
+                        push_choice(
+                            &mut rows,
+                            id,
+                            &label,
+                            &seat_display(&lobby.seats[seat], &view.name, (seat + 1) as u8),
+                            true,
+                        );
+                    }
                 }
                 LobbyMode::ScorchedEarth => {
                     if view.connected_peers.len() > 1 {
@@ -1235,8 +1478,12 @@ pub(crate) fn install(
         let view = worker_ref.snapshot();
         let roms = supported_roms(&roms_cmd);
         if id == "stations.lobby.mode"
+            || id == "stations.lobby.spacewars-mode"
+            || id == "stations.lobby.spacewars-teams"
             || id == "stations.lobby.p1"
             || id == "stations.lobby.p2"
+            || id == "stations.lobby.p3"
+            || id == "stations.lobby.p4"
             || id == "stations.lobby.scorched-p2"
             || id == "stations.lobby.nes-rom"
             || id == "stations.lobby.chess-side"
@@ -1261,32 +1508,28 @@ pub(crate) fn install(
             let lobby_ref = lobby_cmd.borrow();
             match lobby_ref.mode {
                 LobbyMode::Spacewars => {
-                    let p1 = lobby_ref.p1.clone();
-                    let p2 = lobby_ref.p2.clone();
+                    let request = LobbyLaunch::Spacewars {
+                        mode: lobby_ref.spacewars_mode,
+                        seats: lobby_ref.seats.clone(),
+                        sides: lobby_ref.spacewars_sides(),
+                    };
                     drop(lobby_ref);
                     drop(session);
-                    w.invoke_stations_lobby_start(
-                        "spacewars".into(),
-                        p1.into(),
-                        p2.into(),
-                        "".into(),
-                    );
+                    tracker.queue_lobby_launch(request);
+                    w.invoke_stations_lobby_start();
                 }
                 LobbyMode::ScorchedEarth => {
                     let p2 = lobby_ref.scorched_p2.clone();
                     drop(lobby_ref);
                     drop(session);
-                    w.invoke_stations_lobby_start(
-                        "scorched-earth".into(),
-                        "".into(),
-                        p2.into(),
-                        "".into(),
-                    );
+                    tracker.queue_lobby_launch(LobbyLaunch::ScorchedEarth { p2 });
+                    w.invoke_stations_lobby_start();
                 }
                 LobbyMode::Pizza => {
                     drop(lobby_ref);
                     drop(session);
-                    w.invoke_stations_lobby_start("pizza".into(), "".into(), "".into(), "".into());
+                    tracker.queue_lobby_launch(LobbyLaunch::Pizza);
+                    w.invoke_stations_lobby_start();
                 }
                 LobbyMode::Nes => {
                     if view.members.len() == 2
@@ -1295,12 +1538,8 @@ pub(crate) fn install(
                         let rom_id = rom.id.clone();
                         drop(lobby_ref);
                         drop(session);
-                        w.invoke_stations_lobby_start(
-                            "nes".into(),
-                            "".into(),
-                            "".into(),
-                            rom_id.into(),
-                        );
+                        tracker.queue_lobby_launch(LobbyLaunch::Nes { rom_id });
+                        w.invoke_stations_lobby_start();
                     }
                 }
                 LobbyMode::Chess => {
@@ -1366,7 +1605,8 @@ pub(crate) fn install(
                 .map(|rom| rom.id.clone())
                 .unwrap_or_default();
             drop(session);
-            w.invoke_stations_lobby_start("nes".into(), "".into(), "".into(), matched.into());
+            tracker.queue_lobby_launch(LobbyLaunch::Nes { rom_id: matched });
+            w.invoke_stations_lobby_start();
             return;
         }
         if let Some((request, _)) = view.request {
@@ -1431,7 +1671,8 @@ pub(crate) fn install(
                     w.invoke_stations_watch_remote();
                 }
                 LobbyAutoAction::OpenChess => {
-                    w.invoke_stations_lobby_start("chess".into(), "".into(), "".into(), "".into());
+                    tracker.queue_lobby_launch(LobbyLaunch::Chess);
+                    w.invoke_stations_lobby_start();
                 }
                 LobbyAutoAction::None => {}
             }
@@ -1487,7 +1728,8 @@ pub(crate) fn install(
                     w.invoke_stations_watch_remote();
                 }
                 LobbyAutoAction::OpenChess => {
-                    w.invoke_stations_lobby_start("chess".into(), "".into(), "".into(), "".into());
+                    tracker_tick.queue_lobby_launch(LobbyLaunch::Chess);
+                    w.invoke_stations_lobby_start();
                 }
                 LobbyAutoAction::None => {}
             }
@@ -1574,5 +1816,99 @@ pub(crate) fn handle_action(window: &MainWindow, action: UiAction) {
         }
         UiAction::Back => window.set_stations_visible(false),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    fn host_view(guests: &[&str]) -> View {
+        let mut members = vec!["sw-picade-3".to_owned()];
+        members.extend(guests.iter().map(|&g| g.to_owned()));
+        View {
+            name: "sw-picade-3".into(),
+            members,
+            is_host: true,
+            connected_peers: guests
+                .iter()
+                .map(|&g| (g.to_owned(), IpAddr::V4(Ipv4Addr::LOCALHOST)))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn spacewars_lobby_supports_two_to_four_seats_teams_dedup_and_three_station_auto_mode() {
+        let mut lobby = LobbyState::default();
+
+        // 2 stations default to 1v1 with Host P1 vs Guest 1 P1.
+        let two_station = host_view(&["sw-picade"]);
+        lobby.sync_with_view(&two_station, &[]);
+        assert_eq!(lobby.spacewars_mode, SpacewarsMatchMode::OneVsOne);
+        assert_eq!(lobby.spacewars_seat_count(), 2);
+        assert_eq!(lobby.seats[0], "human");
+        assert_eq!(lobby.seats[1], "sw-picade · P1");
+        assert_eq!(
+            lobby.selection(&two_station, &[]).summary,
+            "P1 sw-picade-3 · P2 sw-picade"
+        );
+
+        // A second guest joining auto-upgrades unpinned 1v1 -> 3P FFA and seats them in P3.
+        let three_station = host_view(&["sw-picade", "sw-picade-2"]);
+        lobby.sync_with_view(&three_station, &[]);
+        assert_eq!(lobby.spacewars_mode, SpacewarsMatchMode::ThreePlayerFfa);
+        assert_eq!(lobby.spacewars_seat_count(), 3);
+        assert_eq!(lobby.seats[0], "human");
+        assert_eq!(lobby.seats[1], "sw-picade · P1");
+        assert_eq!(lobby.seats[2], "sw-picade-2 · P1");
+        assert_eq!(
+            lobby.selection(&three_station, &[]).summary,
+            "3P FFA · P1 sw-picade-3 · P2 sw-picade · P3 sw-picade-2"
+        );
+
+        // P3/P4 exclude local "human" and any remote controller already taken by another active seat.
+        let p3_choices = spacewars_seat_choices_for(
+            2,
+            &["sw-picade".into(), "sw-picade-2".into()],
+            &lobby.seats,
+            3,
+        );
+        assert!(!p3_choices.contains(&"human".to_owned()));
+        assert!(!p3_choices.contains(&"sw-picade · P1".to_owned()));
+        assert!(p3_choices.contains(&"sw-picade · P2".to_owned()));
+        assert!(p3_choices.contains(&"sw-picade-2 · P1".to_owned()));
+        assert!(p3_choices.contains(&"value v13".to_owned()));
+
+        // Explicitly switch Format to 2v2 Teams (pins format) and cycle Teams pairing.
+        assert!(lobby.adjust("stations.lobby.spacewars-mode", -1, &three_station, &[]));
+        assert_eq!(lobby.spacewars_mode, SpacewarsMatchMode::TwoVsTwo);
+        assert_eq!(lobby.spacewars_seat_count(), 4);
+        assert_eq!(lobby.spacewars_sides(), [1, 1, 2, 2]);
+        assert_eq!(
+            lobby.selection(&three_station, &[]).summary,
+            "2v2 · T1 sw-picade-3 + sw-picade vs T2 sw-picade-2 + Value v13"
+        );
+
+        assert!(lobby.adjust("stations.lobby.spacewars-teams", 1, &three_station, &[]));
+        assert_eq!(lobby.spacewars_sides(), [1, 2, 1, 2]);
+        assert_eq!(
+            lobby.selection(&three_station, &[]).summary,
+            "2v2 · T1 sw-picade-3 + sw-picade-2 vs T2 sw-picade + Value v13"
+        );
+
+        // Dropping guest 2 while format is pinned keeps 2v2 Teams and hands P3 back to ValueBot.
+        lobby.sync_with_view(&two_station, &[]);
+        assert_eq!(lobby.spacewars_mode, SpacewarsMatchMode::TwoVsTwo);
+        assert_eq!(lobby.seats[2], "value v13");
+        assert_eq!(lobby.seats[1], "sw-picade · P1");
+
+        // Unpinned 3P FFA reverts cleanly to 1v1 when guest 2 disconnects.
+        let mut unpinned = LobbyState::default();
+        unpinned.sync_with_view(&three_station, &[]);
+        assert_eq!(unpinned.spacewars_mode, SpacewarsMatchMode::ThreePlayerFfa);
+        unpinned.sync_with_view(&two_station, &[]);
+        assert_eq!(unpinned.spacewars_mode, SpacewarsMatchMode::OneVsOne);
     }
 }

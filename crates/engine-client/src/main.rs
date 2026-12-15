@@ -586,11 +586,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let controls = Rc::clone(&scenario_controls);
         let input = Rc::clone(&input);
         let weak = window.as_weak();
-        window.on_stations_lobby_start(move |scenario_id, p1, p2, nes_rom_id| {
+        window.on_stations_lobby_start(move || {
             let Some(w) = weak.upgrade() else { return };
             if w.get_install_fenced() || w.get_launcher_busy() {
                 return;
             }
+            let Some(request) = controls.borrow().stations.take_lobby_launch() else {
+                return;
+            };
             // If launched from Pause → Multiplayer, stop the active scenario cleanly first.
             if !w.get_launcher_visible() {
                 if let Some(old_timer) = render_timer.borrow_mut().take() {
@@ -603,12 +606,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 w.set_ingame_menu_visible(false);
                 w.set_launcher_visible(true);
             }
-            lobby_launcher.start_from_lobby(
-                scenario_id.as_str(),
-                p1.as_str(),
-                p2.as_str(),
-                nes_rom_id.as_str(),
-            );
+            lobby_launcher.start_from_lobby(request);
         });
     }
     {

@@ -2623,5 +2623,45 @@ fn multiplayer_lobby_and_launcher_fit_cabinet_and_clock_layouts() {
                 &pixels,
             );
         }
+
+        // 5. Host 3-station 2v2 Teams Spacewars Lobby (Format + Teams + P1..P4).
+        let three_station_host = crate::stations::View {
+            name: "sw-picade-3".into(),
+            members: vec![
+                "sw-picade-3".into(),
+                "sw-picade".into(),
+                "sw-picade-2".into(),
+            ],
+            is_host: true,
+            connected_peers: vec![
+                (
+                    "sw-picade".into(),
+                    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                ),
+                (
+                    "sw-picade-2".into(),
+                    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                ),
+            ],
+            ..Default::default()
+        };
+        crate::station_controls::publish_spacewars_lobby(
+            &ui,
+            &three_station_host,
+            engine_common::SpacewarsMatchMode::TwoVsTwo,
+            0,
+        );
+        slint::platform::update_timers_and_animations();
+        windows.borrow()[0].request_redraw();
+        windows.borrow()[0].draw_if_needed(|renderer| {
+            renderer.render(pixels.make_mut_slice(), width as usize);
+        });
+        if let Some(dir) = std::env::var_os("SPACEWARS_STATION_ARTIFACTS") {
+            crate::thruster_visual_tests::write_png(
+                &std::path::PathBuf::from(&dir)
+                    .join(format!("lobby-host-2v2-{width}x{height}.png")),
+                &pixels,
+            );
+        }
     }
 }

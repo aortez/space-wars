@@ -1148,7 +1148,7 @@ export component MainWindow inherits Window {
     callback stations-command(string);
     callback stations-adjust(string, int);
     callback stations-watch-remote();
-    callback stations-lobby-start(string, string, string, string);
+    callback stations-lobby-start();
     callback stations-visibility-changed();
     changed stations-visible => {
         root.stations-visibility-changed();

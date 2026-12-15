@@ -1095,3 +1095,105 @@ fn multiplayer_lobby_starts_plays_returns_and_resumes_chess_directly() {
         chess_status(h, |s| s["station"]["apart"] == false && s["actions"] == 2);
     }
 }
+
+#[test]
+#[ignore = "requires an explicit display and three isolated loopback clients"]
+fn multiplayer_lobby_starts_three_station_four_seat_spacewars_and_auto_joins_all_guests() {
+    let (mut host, port) = open_lobby_directly("Host", "Lobby3Host", None, 1024, 768);
+    let (mut guest1, _) = open_lobby_directly("First", "Lobby3Guest1", Some(port), 800, 480);
+    let (mut guest2, _) = open_lobby_directly("Second", "Lobby3Guest2", Some(port), 800, 480);
+
+    join(&mut guest1, "Host");
+    choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · First");
+    join(&mut guest2, "Host");
+    choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · First · Second");
+
+    // 3 connected stations automatically select 3P FFA and seat Host, First, and Second.
+    let host_3p = wait(&host, |s| {
+        control_value(s, "stations.lobby.mode") == Some("Space-Wars")
+            && control_value(s, "stations.lobby.spacewars-mode") == Some("3P FFA")
+            && control_value(s, "stations.lobby.p2") == Some("First · P1")
+            && control_value(s, "stations.lobby.p3") == Some("Second · P1")
+    });
+
+    // Switch Format to 2v2 Teams (one step back from 3P FFA) and cycle Teams pairing.
+    host.activate(
+        "stations.lobby.spacewars-mode.previous",
+        Some(host_3p.screen),
+        None,
+    );
+    let host_2v2 = wait(&host, |s| {
+        control_value(s, "stations.lobby.spacewars-mode") == Some("2v2 Teams")
+            && control_value(s, "stations.lobby.spacewars-teams") == Some("P1 & P2 vs P3 & P4")
+            && control_value(s, "stations.lobby.p4") == Some("Value v13")
+    });
+    host.activate(
+        "stations.lobby.spacewars-teams.next",
+        Some(host_2v2.screen),
+        None,
+    );
+    let host_swapped = wait(&host, |s| {
+        control_value(s, "stations.lobby.spacewars-teams") == Some("P1 & P3 vs P2 & P4")
+    });
+
+    // Guests see the live 2v2 Teams summary mirrored in their Lobby waiting card.
+    for guest in [&guest1, &guest2] {
+        wait(guest, |s| {
+            s.controls.iter().any(|c| {
+                c.id == "stations.lobby.waiting"
+                    && c.label.contains("Space-Wars")
+                    && c.value
+                        .as_deref()
+                        .is_some_and(|v| v.contains("2v2") && v.contains("Second"))
+            })
+        });
+    }
+
+    // Start Space-Wars -> both guests are automatically pulled into live 2v2 gameplay!
+    host.activate("stations.lobby.start", Some(host_swapped.screen), None);
+    host.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("spacewars".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+    for (guest, expected_seat) in [(&mut guest1, "p2"), (&mut guest2, "p3")] {
+        guest.wait_for(
+            UiStatePredicate {
+                screen: Some(UiScreen::Gameplay),
+                scenario: Some("remote".into()),
+                ..Default::default()
+            },
+            TRANSITION_TIMEOUT,
+        );
+        wait_status(guest, |s| {
+            status_field(s, "remote_connected") == Some("true")
+                && status_field(s, "remote_seats") == Some(expected_seat)
+                && status_field(s, "remote_layout") == Some("PlayerViewsWithMinimaps")
+                && status_field(s, "remote_decode_errors") == Some("0")
+                && status_field(s, "remote_frames_presented")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .is_some_and(|n| n >= 3)
+        });
+    }
+
+    // Host returns to Lobby -> all three stations return cleanly to the Lobby together.
+    let h_playing = host.state();
+    host.pause_guarded(&h_playing);
+    let h_pause = wait(&host, |s| s.screen == UiScreen::PauseMain);
+    host.activate_guarded("pause.return-to-launcher", &h_pause);
+    wait(&host, |s| {
+        s.screen == UiScreen::LauncherStations
+            && control_value(s, "stations.lobby.spacewars-mode") == Some("2v2 Teams")
+    });
+    for guest in [&guest1, &guest2] {
+        wait(guest, |s| {
+            s.screen == UiScreen::LauncherStations
+                && !s.controls.iter().any(|c| c.id == "stations.remote.join")
+        });
+    }
+}
