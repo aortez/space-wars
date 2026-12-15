@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{DuckOutput, DuckSenseDriver, DuckTimelinePin, MainWindow};
 use engine_agent::{
+    creature_brains::{self, CreatureBrainOrigin},
     creature_task::{self, CreatureCase},
     duck_recipe,
 };
@@ -541,6 +542,42 @@ impl View {
         Ok((gen_at, genome))
     }
 
+    fn save_inspected_brain_to_library(&mut self, w: &MainWindow) -> Result<String, String> {
+        let source = self.source.as_ref().ok_or("Run source not available")?;
+        let inspected_idx = usize::try_from(w.get_duck_inspect()).ok();
+        let (generation, genome) = if inspected_idx == Some(0)
+            && self.compare.is_none()
+            && let Some(replay) = self.pinned[0].as_ref().or(self.latest[0].as_ref())
+        {
+            let g = match replay.live_genome() {
+                Some(g) => g,
+                None => source.read_genome(&replay.genome_id)?,
+            };
+            (replay.generation, g)
+        } else {
+            self.load_current_champion()?
+        };
+        let task = self.config.task;
+        let run_id = (!self.id.is_empty()).then(|| self.id.clone());
+        let name = format!("{} G{generation}", task.label());
+        let training_root = self.local_root.parent().unwrap_or(&self.local_root);
+        let lib_dir = creature_brains::library_dir(training_root);
+        let entry = creature_brains::save_unique(
+            &lib_dir,
+            CreatureBrainOrigin {
+                name,
+                task,
+                source_run_id: run_id,
+                generation: Some(generation),
+                recipe: Some(creature_task::recipe_id(task).to_owned()),
+                notes: None,
+            },
+            (*genome).clone(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(entry.slug)
+    }
+
     pub(super) fn refresh_challenge_case(&mut self) {
         let Ok((_, genome)) = self.load_current_champion() else {
             return;
@@ -649,8 +686,19 @@ impl View {
                 w.set_training_preview_mode(index + 1);
                 w.set_training_focus(12 + w.get_duck_action());
             }
-            "training.duck.brain.close" => self.close_inspector(w),
+            "training.duck.brain.close" => {
+                self.brain_save_notice = None;
+                self.close_inspector(w);
+            }
+            "training.duck.brain.save" => {
+                let slug = self.save_inspected_brain_to_library(w)?;
+                self.brain_save_notice = Some(format!("Saved: {slug}"));
+                for p in self.playing.iter_mut().flatten() {
+                    p.shown_inspection = None;
+                }
+            }
             "training.duck.brain.lesion" => {
+                self.brain_save_notice = None;
                 self.brain_lesion = self.brain_lesion.next();
                 if let Ok(idx) = usize::try_from(w.get_duck_inspect())
                     && idx < self.playing.len()
@@ -1452,13 +1500,13 @@ impl View {
                 }
             }
             if focused == Some(i) {
-                publish_decision(w, player);
+                publish_decision(w, player, self.brain_save_notice.as_deref());
             }
         }
     }
 }
 
-fn publish_decision(w: &MainWindow, player: &mut Playback) {
+fn publish_decision(w: &MainWindow, player: &mut Playback, save_notice: Option<&str>) {
     let action = w.get_duck_action().clamp(0, 3) as usize;
     player.request_current_attribution();
     let total = player.total_ticks().max(1);
@@ -1511,10 +1559,11 @@ fn publish_decision(w: &MainWindow, player: &mut Playback) {
         } else {
             format!("  ·  LESION: {}", player.lesion().label())
         };
+        let save_tag = save_notice.map_or_else(String::new, |msg| format!("  ·  {msg}"));
         // Keep "Decision {tick} ..." prefix intact for inspection tests.
         w.set_duck_inspect_status(
             format!(
-                "Decision {}  ·  Bias {bias:+.2}  ·  Pre-tanh {sum:+.2}  ·  Out {:+.2}  ·  {posture}{lesion_tag}",
+                "Decision {}  ·  Bias {bias:+.2}  ·  Pre-tanh {sum:+.2}  ·  Out {:+.2}  ·  {posture}{lesion_tag}{save_tag}",
                 d.tick, d.outputs[action]
             )
             .into(),

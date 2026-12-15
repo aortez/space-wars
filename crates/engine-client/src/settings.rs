@@ -1215,4 +1215,22 @@ enabled = true
         assert_eq!(four_ffa.active_seat_count(), 4);
         assert_eq!(four_ffa.match_mode_label(), "4P FFA");
     }
+
+    #[test]
+    fn creature_brain_settings_default_empty_and_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(&path, "[clock]\ntime_format = \"24-hour\"\n").unwrap();
+        let mut loaded = load_settings(&path).unwrap();
+        assert_eq!(loaded.settings.creature_brains.clock_duck_brain, None);
+        assert_eq!(loaded.settings.creature_brains.spaceling_lab_brain, None);
+        assert_eq!(loaded.settings.creature_brains.surface_pilot_brain, None);
+
+        loaded.settings.creature_brains.clock_duck_brain = Some("duck-v13".into());
+        loaded.settings.creature_brains.spaceling_lab_brain = Some("spaceling-g42".into());
+        loaded.settings.creature_brains.surface_pilot_brain = Some("spaceling-g42".into());
+        save_settings(&loaded.settings, &path).unwrap();
+        let reloaded = load_settings(&path).unwrap().settings;
+        assert_eq!(reloaded.creature_brains, loaded.settings.creature_brains);
+    }
 }

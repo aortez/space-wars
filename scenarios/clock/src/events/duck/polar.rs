@@ -117,4 +117,59 @@ impl crate::ClockState {
             out,
         )
     }
+
+    /// Claims an automatic duck visit for an external neural brain while
+    /// preserving ordinary physics, exit timing, and human `D`/North takeover.
+    pub fn claim_duck_for_brain(&mut self) -> bool {
+        let Some(duck) = self.duck_visit.as_mut() else {
+            return false;
+        };
+        let world = self.arena.held_mut(Owner::Visit);
+        duck.enable_brain_control(world)
+    }
+
+    /// True when an active live duck visit is driven by an external brain and
+    /// accepting movement controls (not opening, resetting, or human-owned).
+    pub fn duck_brain_controls_active(&self) -> bool {
+        self.duck_visit.as_ref().is_some_and(|duck| {
+            duck.is_brain_controlled()
+                && matches!(duck.phase, EventPhase::Running | EventPhase::Exiting)
+        })
+    }
+
+    /// Visit-local tick counter for detecting when a fresh duck visit starts.
+    pub fn duck_visit_tick(&self) -> Option<u64> {
+        self.duck_visit.as_ref().map(|duck| duck.tick)
+    }
+
+    /// Live world-space navigation target for an external duck brain on the
+    /// current Clock visit (active 2D waypoint/portal or 1D exit/far wall).
+    pub fn duck_live_goal(&self) -> Option<Vec2> {
+        let duck = self.duck_visit.as_ref()?;
+        if let Some(target) = duck.portal_goal_world() {
+            return Some(target);
+        }
+        let target_x = if duck.exit_visible() {
+            duck.width + 2. * duck.radius
+        } else {
+            duck.width - 3. * duck.radius
+        };
+        Some(duck.render_position(Vec2::new(target_x, duck.layout.floor_y + duck.radius)))
+    }
+
+    /// Applies ordinary creature controls to a brain-controlled live duck visit.
+    /// Returns `false` if no visit is active or a human has taken over.
+    pub fn set_brain_duck_controls(
+        &mut self,
+        controls: engine_common::brain_controls::CreatureControls,
+    ) -> bool {
+        let Some(duck) = self.duck_visit.as_mut() else {
+            return false;
+        };
+        if !duck.is_brain_controlled() {
+            return false;
+        }
+        duck.set_controls(controls);
+        true
+    }
 }

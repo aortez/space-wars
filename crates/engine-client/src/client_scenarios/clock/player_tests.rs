@@ -34,6 +34,7 @@ fn scenario(viewport: Viewport) -> ClockClientScenario {
         last_emitted: Cell::new(None),
         benchmark: None,
         stations: Default::default(),
+        duck_brain: None,
     }
 }
 

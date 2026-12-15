@@ -303,6 +303,10 @@ export component DuckBrainPanel inherits Rectangle {
                 width: 22px; text: "›"; font-size: 12px; selected: root.focus-index == 25;
                 clicked => { root.brain-action("training.duck.brain.archive_next"); }
             }
+            BrainToolButton {
+                width: 44px; text: "Save"; selected: root.focus-index == 67;
+                clicked => { root.brain-action("training.duck.brain.save"); }
+            }
         }
     }
 
@@ -378,6 +382,10 @@ export component DuckBrainPanel inherits Rectangle {
                 if root.compare-mode == 3: BrainToolButton {
                     width: 20px; text: "›"; font-size: 11px; selected: root.focus-index == 25;
                     clicked => { root.brain-action("training.duck.brain.archive_next"); }
+                }
+                BrainToolButton {
+                    horizontal-stretch: 1; text: "Save"; font-size: 9px; selected: root.focus-index == 67;
+                    clicked => { root.brain-action("training.duck.brain.save"); }
                 }
             }
         }

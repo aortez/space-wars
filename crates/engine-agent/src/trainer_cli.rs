@@ -1,6 +1,7 @@
 //! Command-line access to the job owner used by the Training view.
 use clap::{Args, Subcommand, ValueEnum};
 use engine_agent::{
+    creature_brains,
     duck_analysis::{self, AnalysisConfig, AnalysisSuite},
     duck_recipe,
     remote::{
@@ -177,6 +178,60 @@ pub(super) enum Command {
         /// Skip whole-episode closed-loop champion lesion knockouts.
         #[arg(long)]
         no_lesions: bool,
+    },
+    /// Manage the named C3 creature brain library used by live scenarios.
+    Brain {
+        #[command(subcommand)]
+        action: BrainCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum BrainCommand {
+    /// Promote a training run's champion (or a specific genome file/ID) into the C3 brain library.
+    Promote {
+        /// Saved training run directory containing `checkpoint.json` and `genomes/`.
+        run_dir: PathBuf,
+        /// Human-friendly name for this brain (also derives its slug).
+        #[arg(long)]
+        name: String,
+        /// Optional genome file path or ID within the run. Defaults to the latest champion.
+        #[arg(long, value_name = "FILE_OR_ID")]
+        genome: Option<String>,
+        /// Override the C3 brain library directory. Defaults to `<config-dir>/training/creature-brains`.
+        #[arg(long)]
+        library: Option<PathBuf>,
+        /// Optional notes describing this brain.
+        #[arg(long)]
+        notes: Option<String>,
+        /// Replace an existing brain with the same slug.
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// List saved C3 creature brains in the library.
+    List {
+        /// Override the C3 brain library directory.
+        #[arg(long)]
+        library: Option<PathBuf>,
+        /// Output format (`table` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+    },
+    /// Print metadata and contract details for a single saved C3 creature brain.
+    Show {
+        /// Brain slug or genome ID (full or >= 8 hex prefix).
+        brain: String,
+        /// Override the C3 brain library directory.
+        #[arg(long)]
+        library: Option<PathBuf>,
+    },
+    /// Delete a saved C3 creature brain by slug.
+    Delete {
+        /// Brain slug to remove.
+        slug: String,
+        /// Override the C3 brain library directory.
+        #[arg(long)]
+        library: Option<PathBuf>,
     },
 }
 
@@ -648,6 +703,144 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(())
         }
+        Command::Brain { action } => run_brain_command(action),
+    }
+}
+
+fn resolve_brain_library(
+    override_dir: Option<PathBuf>,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    match override_dir {
+        Some(dir) => Ok(dir),
+        None => Ok(creature_brains::default_library_dir()?),
+    }
+}
+
+fn run_brain_command(action: BrainCommand) -> Result<(), Box<dyn std::error::Error>> {
+    match action {
+        BrainCommand::Promote {
+            run_dir,
+            name,
+            genome,
+            library,
+            notes,
+            overwrite,
+        } => {
+            let lib_dir = resolve_brain_library(library)?;
+            let entry = creature_brains::promote_from_run(
+                &run_dir,
+                &lib_dir,
+                &name,
+                genome.as_deref(),
+                notes,
+                overwrite,
+            )?;
+            let mut out = io::stdout().lock();
+            writeln!(
+                out,
+                "Saved C3 brain '{}' (slug={}, task={}, gen={}, genome={}) -> {}",
+                entry.origin.name,
+                entry.slug,
+                entry.origin.task.slug(),
+                entry
+                    .origin
+                    .generation
+                    .map_or_else(|| "-".into(), |g| g.to_string()),
+                &entry.genome_id[..12.min(entry.genome_id.len())],
+                lib_dir.join(format!("{}.json", entry.slug)).display(),
+            )?;
+            Ok(())
+        }
+        BrainCommand::List { library, format } => {
+            let lib_dir = resolve_brain_library(library)?;
+            let catalog = creature_brains::list(&lib_dir);
+            let mut out = io::stdout().lock();
+            match format {
+                OutputFormat::Json => {
+                    #[derive(serde::Serialize)]
+                    struct BrainSummary<'a> {
+                        slug: &'a str,
+                        name: &'a str,
+                        task: &'a str,
+                        generation: Option<u32>,
+                        genome_id: &'a str,
+                        source_run_id: Option<&'a str>,
+                        notes: Option<&'a str>,
+                    }
+                    let rows: Vec<BrainSummary<'_>> = catalog
+                        .entries
+                        .iter()
+                        .map(|e| BrainSummary {
+                            slug: &e.slug,
+                            name: &e.origin.name,
+                            task: e.origin.task.slug(),
+                            generation: e.origin.generation,
+                            genome_id: &e.genome_id,
+                            source_run_id: e.origin.source_run_id.as_deref(),
+                            notes: e.origin.notes.as_deref(),
+                        })
+                        .collect();
+                    serde_json::to_writer_pretty(&mut out, &rows)?;
+                    writeln!(out)?;
+                }
+                OutputFormat::Table => {
+                    if catalog.entries.is_empty() {
+                        writeln!(out, "No saved C3 creature brains in {}", lib_dir.display())?;
+                    } else {
+                        writeln!(out, "| Slug | Name | Task | Gen | Genome | Run |")?;
+                        writeln!(out, "| --- | --- | --- | ---: | --- | --- |")?;
+                        for e in &catalog.entries {
+                            writeln!(
+                                out,
+                                "| {} | {} | {} | {} | {} | {} |",
+                                e.slug,
+                                e.origin.name,
+                                e.origin.task.slug(),
+                                e.origin
+                                    .generation
+                                    .map_or_else(|| "-".into(), |g| g.to_string()),
+                                &e.genome_id[..12.min(e.genome_id.len())],
+                                e.origin.source_run_id.as_deref().unwrap_or("-"),
+                            )?;
+                        }
+                    }
+                    for warning in &catalog.warnings {
+                        eprintln!("warning: {warning}");
+                    }
+                }
+            }
+            Ok(())
+        }
+        BrainCommand::Show { brain, library } => {
+            let lib_dir = resolve_brain_library(library)?;
+            let entry = creature_brains::load(&lib_dir, &brain)?;
+            #[derive(serde::Serialize)]
+            struct BrainDetails<'a> {
+                slug: &'a str,
+                genome_id: &'a str,
+                parameters: usize,
+                binding: &'a engine_common::brain_controls::BrainBinding,
+                origin: &'a creature_brains::CreatureBrainOrigin,
+            }
+            let details = BrainDetails {
+                slug: &entry.slug,
+                genome_id: &entry.genome_id,
+                parameters: entry.genome.parameter_count(),
+                binding: &entry.binding,
+                origin: &entry.origin,
+            };
+            let mut out = io::stdout().lock();
+            serde_json::to_writer_pretty(&mut out, &details)?;
+            writeln!(out)?;
+            Ok(())
+        }
+        BrainCommand::Delete { slug, library } => {
+            let lib_dir = resolve_brain_library(library)?;
+            creature_brains::delete(&lib_dir, &slug)?;
+            let mut out = io::stdout().lock();
+            writeln!(out, "Deleted C3 brain '{slug}' from {}", lib_dir.display())?;
+            Ok(())
+        }
     }
 }
 
@@ -907,5 +1100,66 @@ mod tests {
         assert_eq!(bind, "0.0.0.0:7879");
         assert_eq!(name.as_deref(), Some("garden-watch"));
         assert!(read_only);
+    }
+
+    #[test]
+    fn brain_cli_parses_promote_list_show_and_delete() {
+        let promote = crate::Args::try_parse_from([
+            "engine-agent",
+            "brain",
+            "promote",
+            "/tmp/run-1",
+            "--name",
+            "Duck V13",
+            "--notes",
+            "variable jump",
+            "--overwrite",
+        ])
+        .unwrap();
+        let Some(Command::Brain {
+            action:
+                BrainCommand::Promote {
+                    run_dir,
+                    name,
+                    notes,
+                    overwrite,
+                    ..
+                },
+        }) = promote.command
+        else {
+            panic!("brain promote");
+        };
+        assert_eq!(run_dir, PathBuf::from("/tmp/run-1"));
+        assert_eq!(name, "Duck V13");
+        assert_eq!(notes.as_deref(), Some("variable jump"));
+        assert!(overwrite);
+
+        assert!(matches!(
+            crate::Args::try_parse_from(["engine-agent", "brain", "list", "--format", "json"])
+                .unwrap()
+                .command,
+            Some(Command::Brain {
+                action: BrainCommand::List {
+                    format: OutputFormat::Json,
+                    ..
+                }
+            })
+        ));
+        assert!(matches!(
+            crate::Args::try_parse_from(["engine-agent", "brain", "show", "duck-v13"])
+                .unwrap()
+                .command,
+            Some(Command::Brain {
+                action: BrainCommand::Show { .. }
+            })
+        ));
+        assert!(matches!(
+            crate::Args::try_parse_from(["engine-agent", "brain", "delete", "duck-v13"])
+                .unwrap()
+                .command,
+            Some(Command::Brain {
+                action: BrainCommand::Delete { .. }
+            })
+        ));
     }
 }

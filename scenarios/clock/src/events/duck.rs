@@ -210,11 +210,47 @@ impl DuckEvent {
         scene
     }
 
-    /// Whether a player could take this visit over now: it is an automatic
-    /// visit, and it has not begun to reset. A resetting visit has already
-    /// removed its actor.
+    /// Whether a player could take this visit over now: it is an automatic or
+    /// neural-brain visit, and it has not begun to reset. A resetting visit has
+    /// already removed its actor.
     pub fn can_take_control(&self) -> bool {
-        self.player.is_none() && self.phase != EventPhase::Resetting
+        self.player_session().is_none() && self.phase != EventPhase::Resetting
+    }
+
+    pub fn is_brain_controlled(&self) -> bool {
+        self.player.is_some() && self.player_session().is_none()
+    }
+
+    /// Hands an automatic duck visit over to an external neural controller
+    /// without altering the actor, course, or physics clock.
+    pub fn enable_brain_control(&mut self, world: Option<&mut PhysicsWorld>) -> bool {
+        if self.player.is_some() || self.phase == EventPhase::Resetting {
+            return false;
+        }
+        self.clear_ledge_command();
+        self.stop_automatic_ledge();
+        self.stop_flap_detour();
+        let exit_at_tick = (self.tick + PLAYER_EXIT_DELAY_TICKS).clamp(
+            OPENING_TICKS + PLAYER_EXIT_DELAY_TICKS,
+            OPENING_TICKS + EXIT_DELAY_TICKS,
+        );
+        self.player = Some(PlayerControl::new(
+            None,
+            self.controller.facing(),
+            exit_at_tick,
+            &self.movement,
+        ));
+        if let Some(world) = world {
+            self.insert_entrance_wall(world);
+            if !self.uses_portals() && !self.exit_visible() {
+                self.insert_edge_wall(
+                    world,
+                    PhysicsId::new(canonical::FAR_WALL.start),
+                    self.width + self.radius,
+                );
+            }
+        }
+        true
     }
 
     /// Change the command source, never the actor, course or physics clock.
@@ -227,6 +263,20 @@ impl DuckEvent {
     ) -> bool {
         if !self.can_take_control() {
             return false;
+        }
+        if let Some(existing) = &mut self.player {
+            existing.session = Some((session_id, seat));
+            existing.move_milli = 0;
+            existing.run_held = false;
+            existing.dive_held = false;
+            existing.jump_held = false;
+            existing.jump_pending = false;
+            if !self.uses_portals()
+                && let Some(world) = world
+            {
+                world.remove_entity(PhysicsId::new(canonical::FAR_WALL.start));
+            }
+            return true;
         }
         self.clear_ledge_command();
         self.stop_automatic_ledge();
@@ -627,6 +677,12 @@ impl DuckEvent {
     /// so the only way out is through the door, under its open flap.
     fn open_far_doorway(&self, world: &mut PhysicsWorld) {
         let entity = PhysicsId::new(canonical::FAR_WALL.start);
+        if world
+            .motion(BodyId::new(entity, BodyRole::PRIMARY))
+            .is_none()
+        {
+            return;
+        }
         let top = self.layout.bounds_max.y;
         let lintel = self.doorway_top(self.width);
         let middle = (self.layout.bounds_min.y + top) * 0.5;

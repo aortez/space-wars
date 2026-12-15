@@ -1,6 +1,11 @@
+use std::sync::Arc;
 use std::time::Duration;
 
-use engine_common::{Action, RenderFrame, Scenario, Settings, StepResult, TickModel};
+use engine_agent::creature_brains::LiveCreatureDriver;
+use engine_common::{
+    Action, RenderFrame, Scenario, Settings, StepResult, TickModel, brain_controls::BodyProfile,
+};
+use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
 use scenario_spaceling_lab::{
     SpacelingLabAction, SpacelingLabConfig, SpacelingLabScenario, SpacelingLabState,
 };
@@ -29,20 +34,52 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     create,
 };
 
+struct SpacelingBrainHost {
+    driver: LiveCreatureDriver,
+    sensor: Arc<PolarSensor>,
+    obs: CreatureObservation,
+    active: bool,
+    beacon_angle: f32,
+    builder_was_held: bool,
+    decisions: u64,
+}
+
+impl SpacelingBrainHost {
+    fn new(driver: LiveCreatureDriver, state: &SpacelingLabState) -> Option<Self> {
+        let sensor = state.creature_sensor_shared().ok()?;
+        Some(Self {
+            driver,
+            sensor,
+            obs: CreatureObservation::default(),
+            active: true,
+            // Place the first target beacon 60° clockwise from the 12 o'clock spawn.
+            beacon_angle: std::f32::consts::FRAC_PI_2 - std::f32::consts::FRAC_PI_3,
+            builder_was_held: false,
+            decisions: 0,
+        })
+    }
+}
+
 struct SpacelingLabClientScenario {
     state: SpacelingLabState,
+    brain: Option<SpacelingBrainHost>,
 }
 
 fn create(
     seed: u64,
-    _settings: &Settings,
+    settings: &Settings,
     _viewport: Viewport,
     _mode: ScenarioStartMode,
     _asset: &ScenarioAsset,
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    Ok(Box::new(SpacelingLabClientScenario {
-        state: SpacelingLabScenario::init(SpacelingLabConfig::default(), seed),
-    }))
+    let state = SpacelingLabScenario::init(SpacelingLabConfig::default(), seed);
+    let brain = crate::creature_brain_host::resolve_live_driver(
+        settings.creature_brains.spaceling_lab_brain.as_deref(),
+        crate::creature_brain_host::ENV_SPACELING_BRAIN,
+        BodyProfile::spaceling(),
+    )
+    .and_then(|driver| SpacelingBrainHost::new(driver, &state));
+    Ok(Box::new(SpacelingLabClientScenario { state, brain }))
 }
 
 impl ClientScenario for SpacelingLabClientScenario {
@@ -55,6 +92,49 @@ impl ClientScenario for SpacelingLabClientScenario {
     }
 
     fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
+        if dt.is_zero() || self.brain.is_none() {
+            return SpacelingLabScenario::step(&mut self.state, actions, dt);
+        }
+        let mut incoming = actions
+            .iter()
+            .rev()
+            .find_map(SpacelingLabAction::decode)
+            .unwrap_or_default();
+        if let Some(brain) = &mut self.brain {
+            let toggle_edge = incoming.builder_held && !brain.builder_was_held;
+            brain.builder_was_held = incoming.builder_held;
+            if incoming.walk != 0.0 || incoming.jump_held || incoming.grip_held {
+                brain.active = false;
+                self.state.brain_goal = None;
+            } else if toggle_edge && self.state.is_planet_mode() {
+                brain.active = !brain.active;
+                if brain.active {
+                    brain.driver.reset();
+                } else {
+                    self.state.brain_goal = None;
+                }
+            }
+            if brain.active {
+                let goal = self.state.advance_brain_goal(&mut brain.beacon_angle);
+                if self
+                    .state
+                    .creature_observation_into(
+                        &brain.sensor,
+                        goal,
+                        brain.driver.last_controls(),
+                        &mut brain.obs,
+                    )
+                    .is_ok()
+                {
+                    let controls = brain.driver.decide(&brain.obs);
+                    brain.decisions += 1;
+                    incoming.walk = f32::from(controls.move_milli) / 1000.0;
+                    incoming.jump_held = controls.jump;
+                }
+                let encoded = [incoming.encode()];
+                return SpacelingLabScenario::step(&mut self.state, &encoded, dt);
+            }
+        }
         SpacelingLabScenario::step(&mut self.state, actions, dt)
     }
 
@@ -95,7 +175,16 @@ impl ClientScenario for SpacelingLabClientScenario {
     }
 
     fn runtime_diagnostics(&self) -> String {
-        self.state.shelter_diagnostics()
+        let mut text = self.state.shelter_diagnostics();
+        if let Some(brain) = &self.brain {
+            text.push_str(&format!(
+                "spaceling_brain={}\nspaceling_brain_active={}\nspaceling_brain_decisions={}\n",
+                brain.driver.slug(),
+                brain.active,
+                brain.decisions,
+            ));
+        }
+        text
     }
 
     fn frame_layout(&self) -> FrameLayout {
@@ -245,6 +334,7 @@ mod tests {
         let viewport = Viewport::new(800.0, 480.0);
         let mut lab = SpacelingLabClientScenario {
             state: SpacelingLabScenario::init(Default::default(), 0),
+            brain: None,
         };
         let pads = Rc::new(RefCell::new(GamepadInput::default()));
         let mut input = ClientInput::new(Rc::clone(&pads));
@@ -282,6 +372,7 @@ mod tests {
         let viewport = Viewport::new(800., 480.);
         let mut lab = SpacelingLabClientScenario {
             state: SpacelingLabScenario::init(Default::default(), 0),
+            brain: None,
         };
         let pads = Rc::new(RefCell::new(GamepadInput::default()));
         let mut input = ClientInput::new(Rc::clone(&pads));
@@ -317,6 +408,7 @@ mod tests {
         let viewport = Viewport::new(800., 480.);
         let mut lab = SpacelingLabClientScenario {
             state: SpacelingLabScenario::init(Default::default(), 0),
+            brain: None,
         };
         let pads = Rc::new(RefCell::new(GamepadInput::default()));
         let mut input = ClientInput::new(Rc::clone(&pads));
@@ -355,6 +447,7 @@ mod tests {
     fn u_and_left_bumper_cycle_the_searches_once_per_press() {
         let mut lab = SpacelingLabClientScenario {
             state: SpacelingLabScenario::init(Default::default(), 0),
+            brain: None,
         };
         let pads = Rc::new(RefCell::new(GamepadInput::default()));
         let mut input = ClientInput::new(Rc::clone(&pads));
@@ -412,6 +505,7 @@ mod tests {
         let viewport = Viewport::new(800.0, 480.0);
         let mut lab = SpacelingLabClientScenario {
             state: SpacelingLabScenario::init(Default::default(), 0),
+            brain: None,
         };
         let mut input = ClientInput::default();
         let dt = Duration::from_secs_f64(1.0 / 60.0);
@@ -444,6 +538,7 @@ mod tests {
         let dt = Duration::from_secs_f64(1.0 / 60.0);
         let mut lab = SpacelingLabClientScenario {
             state: SpacelingLabScenario::init(SpacelingLabConfig::default(), 0),
+            brain: None,
         };
         for _ in 0..120 {
             lab.step(&[SpacelingLabAction::control(0.0, false)], dt);
@@ -517,5 +612,54 @@ mod tests {
             }
         }
         assert_eq!(captured, [true; 3]);
+    }
+
+    #[test]
+    fn neural_brain_drives_spaceling_lab_planet_and_yields_to_human_input() {
+        let state = SpacelingLabScenario::init(SpacelingLabConfig::default(), 0);
+        let genome = Arc::new(spacewars_ai::c3::C3Genome::random(42, 0));
+        let driver =
+            LiveCreatureDriver::from_genome("test-sp", "Test SP", genome, BodyProfile::spaceling())
+                .unwrap();
+        let brain = SpacelingBrainHost::new(driver, &state).unwrap();
+        let mut lab = SpacelingLabClientScenario {
+            state,
+            brain: Some(brain),
+        };
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+        for _ in 0..30 {
+            lab.step(&[], dt);
+        }
+        assert!(lab.state.brain_goal.is_some());
+        let diag = lab.runtime_diagnostics();
+        assert!(diag.contains("spaceling_brain=test-sp"));
+        assert!(diag.contains("spaceling_brain_active=true"));
+        assert!(diag.contains("spaceling_brain_decisions=30"));
+        // Rendering includes the brain goal beacon without panicking on either backend.
+        let viewport = Viewport::new(800.0, 480.0);
+        let frames = lab.render_frames(RenderBackend::Vector, viewport);
+        assert_eq!(frames, lab.render_frames(RenderBackend::Raster, viewport));
+
+        // Human movement immediately pauses autonomous brain control.
+        lab.step(&[SpacelingLabAction::control(1.0, false)], dt);
+        assert!(lab.state.brain_goal.is_none());
+        assert!(
+            lab.runtime_diagnostics()
+                .contains("spaceling_brain_active=false")
+        );
+
+        // Pressing J / RB (builder_held) on the planet re-enables the brain cleanly.
+        lab.step(
+            &[SpacelingLabAction {
+                builder_held: true,
+                ..SpacelingLabAction::default()
+            }
+            .encode()],
+            dt,
+        );
+        assert!(
+            lab.runtime_diagnostics()
+                .contains("spaceling_brain_active=true")
+        );
     }
 }

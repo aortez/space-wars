@@ -52,6 +52,18 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
             }),
         );
     }
+    if let Some(goal) = state.brain_goal {
+        frame.push_primitive(
+            5,
+            RenderPrimitive::Circle(RenderCircle {
+                center: point(goal),
+                radius: 0.35,
+                fill: None,
+                stroke: Some(Stroke::new(YELLOW, 2.0)),
+            }),
+        );
+        circle(&mut frame, 5, goal, 0.09, CYAN);
+    }
 
     let local =
         |x, y| center + (Vec2::new(x, y) * SUIT_SCALE).rotate_radians(spaceling.motion.angle);
