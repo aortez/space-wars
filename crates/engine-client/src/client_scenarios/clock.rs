@@ -4,7 +4,8 @@ use std::time::Duration;
 use chrono::{Datelike, Local, Timelike};
 use engine_common::{Action, RenderFrame, Scenario, Settings, StepResult, TickModel};
 use scenario_clock::{
-    ClockAction, ClockConfig, ClockDate, ClockReading, ClockScenario, ClockState,
+    ClockAction, ClockConfig, ClockDate, ClockReading, ClockScenario, ClockState, DuckDeparture,
+    DuckTraveler,
 };
 
 use super::{
@@ -13,6 +14,7 @@ use super::{
 };
 use crate::input::ClientInput;
 use crate::render::{FrameLayout, Viewport};
+use crate::stations::clock::{Packet as ClockPacket, scarf_for_station};
 
 #[cfg(test)]
 mod arena_tests;
@@ -60,12 +62,297 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     create,
 };
 
+struct PendingDuckCrossing {
+    visit_id: u64,
+    target: String,
+    remaining_peers: Vec<String>,
+    exited_right: bool,
+    profile: engine_common::ClockDuckJumpProfile,
+    scarf: u8,
+}
+
+#[derive(Default)]
+struct ClockStationBridge {
+    link: crate::station_controls::Link,
+    local_name: String,
+    peers: Vec<String>,
+    next_visit_id: u64,
+    next_peer_cursor: usize,
+    pending_outbound: Option<PendingDuckCrossing>,
+    away_duck: Option<(u64, String)>,
+    sent: u64,
+    received: u64,
+    returned: u64,
+    refused: u64,
+    announced_active: bool,
+}
+
+impl ClockStationBridge {
+    fn bind(&mut self, link: crate::station_controls::Link, state: &mut ClockState) {
+        self.link = link;
+        self.announced_active = false;
+        self.poll(state);
+    }
+
+    fn poll(&mut self, state: &mut ClockState) {
+        let session = self.link.0.borrow();
+        let Some(worker) = session.as_ref().filter(|w| !w.stopped()) else {
+            self.announced_active = false;
+            self.peers.clear();
+            self.pending_outbound = None;
+            self.away_duck = None;
+            return;
+        };
+        if !self.announced_active {
+            worker.set_clock_active(true);
+            self.announced_active = true;
+        }
+        let view = worker.snapshot();
+        self.local_name = view.name;
+        self.peers = view.clock_peers;
+        if let Some((_, peer)) = &self.away_duck
+            && !self.peers.contains(peer)
+        {
+            self.away_duck = None;
+        }
+        if let Some(pending) = &self.pending_outbound
+            && !self.peers.contains(&pending.target)
+        {
+            self.pending_outbound = None;
+        }
+
+        // 1. Handle incoming Clock packets from connected Clock peers.
+        for (from, packet) in worker.drain_clock_inbox() {
+            match packet {
+                ClockPacket::DuckCross {
+                    visit_id,
+                    home,
+                    returning,
+                    exited_right,
+                    profile,
+                    scarf,
+                } => {
+                    let valid_origin = if returning {
+                        !self.local_name.is_empty() && home == self.local_name
+                    } else {
+                        home == from
+                    };
+                    let accepted = valid_origin
+                        && state.admit_visiting_duck(DuckTraveler {
+                            visit_id,
+                            home,
+                            from: from.clone(),
+                            returning,
+                            exited_right,
+                            profile: profile.into(),
+                            scarf,
+                        });
+                    worker.send_clock(from, ClockPacket::DuckReply { visit_id, accepted });
+                    if accepted {
+                        if returning {
+                            self.returned += 1;
+                            if self
+                                .away_duck
+                                .as_ref()
+                                .is_some_and(|(id, _)| *id == visit_id)
+                            {
+                                self.away_duck = None;
+                            }
+                        } else {
+                            self.received += 1;
+                        }
+                    }
+                }
+                ClockPacket::DuckReply { visit_id, accepted } => {
+                    if let Some(mut pending) = self.pending_outbound.take() {
+                        if pending.visit_id != visit_id {
+                            self.pending_outbound = Some(pending);
+                        } else if accepted {
+                            self.away_duck = Some((visit_id, pending.target));
+                        } else {
+                            self.refused += 1;
+                            // Try the next active Clock peer in a 3-station session if available.
+                            while let Some(next_peer) = pending.remaining_peers.pop() {
+                                if self.peers.contains(&next_peer) {
+                                    worker.send_clock(
+                                        next_peer.clone(),
+                                        ClockPacket::DuckCross {
+                                            visit_id,
+                                            home: self.local_name.clone(),
+                                            returning: false,
+                                            exited_right: pending.exited_right,
+                                            profile: pending.profile.into(),
+                                            scarf: pending.scarf,
+                                        },
+                                    );
+                                    pending.target = next_peer;
+                                    self.pending_outbound = Some(pending);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                ClockPacket::DuckDone { visit_id } => {
+                    if self
+                        .away_duck
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == visit_id)
+                    {
+                        self.away_duck = None;
+                    }
+                }
+                ClockPacket::ChessInvite { match_id, .. } => {
+                    // Part B (birds' chess across Clocks) will handle ChessInvite; refuse cleanly meanwhile.
+                    worker.send_clock(
+                        from,
+                        ClockPacket::ChessReply {
+                            match_id,
+                            accepted: false,
+                        },
+                    );
+                }
+                ClockPacket::ChessReply { .. }
+                | ClockPacket::ChessMove { .. }
+                | ClockPacket::ChessPack { .. } => {}
+            }
+        }
+
+        // 2. Forward outbound duck crossings & early departures.
+        for departure in state.take_duck_departures() {
+            match departure {
+                DuckDeparture::Exited {
+                    exited_right,
+                    profile,
+                    visitor: None,
+                } => {
+                    if !self.peers.is_empty() && !self.local_name.is_empty() {
+                        self.next_visit_id = self.next_visit_id.saturating_add(1).max(1);
+                        let visit_id = self.next_visit_id;
+                        let start = self.next_peer_cursor % self.peers.len();
+                        self.next_peer_cursor = self.next_peer_cursor.wrapping_add(1);
+                        let mut ordered: Vec<String> = (0..self.peers.len())
+                            .map(|offset| self.peers[(start + offset) % self.peers.len()].clone())
+                            .collect();
+                        let target = ordered.remove(0);
+                        ordered.reverse();
+                        let scarf = scarf_for_station(&self.local_name);
+                        worker.send_clock(
+                            target.clone(),
+                            ClockPacket::DuckCross {
+                                visit_id,
+                                home: self.local_name.clone(),
+                                returning: false,
+                                exited_right,
+                                profile: profile.into(),
+                                scarf,
+                            },
+                        );
+                        self.pending_outbound = Some(PendingDuckCrossing {
+                            visit_id,
+                            target,
+                            remaining_peers: ordered,
+                            exited_right,
+                            profile,
+                            scarf,
+                        });
+                        self.sent += 1;
+                    }
+                }
+                DuckDeparture::Exited {
+                    exited_right,
+                    profile,
+                    visitor: Some(visitor),
+                } => {
+                    if !visitor.returning && self.peers.contains(&visitor.home) {
+                        worker.send_clock(
+                            visitor.home.clone(),
+                            ClockPacket::DuckCross {
+                                visit_id: visitor.visit_id,
+                                home: visitor.home,
+                                returning: true,
+                                exited_right,
+                                profile: profile.into(),
+                                scarf: visitor.scarf,
+                            },
+                        );
+                        self.sent += 1;
+                    }
+                }
+                DuckDeparture::Ended { visitor } => {
+                    if !visitor.returning && self.peers.contains(&visitor.home) {
+                        worker.send_clock(
+                            visitor.home,
+                            ClockPacket::DuckDone {
+                                visit_id: visitor.visit_id,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn shutdown(&mut self, state: &ClockState) {
+        if let Some(worker) = self.link.0.borrow().as_ref() {
+            if let Some(visitor) = state.duck_visitor()
+                && !visitor.returning
+                && self.peers.contains(&visitor.home)
+            {
+                worker.send_clock(
+                    visitor.home.clone(),
+                    ClockPacket::DuckDone {
+                        visit_id: visitor.visit_id,
+                    },
+                );
+            }
+            if self.announced_active {
+                worker.set_clock_active(false);
+            }
+        }
+        self.announced_active = false;
+    }
+
+    fn diagnostics(&self, state: &ClockState) -> String {
+        let visitor = state.duck_visitor();
+        format!(
+            concat!(
+                "clock_peers={}\n",
+                "clock_duck_visitor_home={}\n",
+                "clock_duck_visitor_returning={}\n",
+                "clock_duck_away={}\n",
+                "clock_duck_sent={}\n",
+                "clock_duck_received={}\n",
+                "clock_duck_returned={}\n",
+                "clock_duck_refused={}"
+            ),
+            self.peers.join(","),
+            visitor.map_or("none", |v| v.home.as_str()),
+            visitor.is_some_and(|v| v.returning),
+            self.away_duck
+                .as_ref()
+                .map_or("none", |(_, peer)| peer.as_str()),
+            self.sent,
+            self.received,
+            self.returned,
+            self.refused,
+        )
+    }
+}
+
 pub(crate) struct ClockClientScenario {
     pub(crate) state: ClockState,
     /// Whether the host's time may be shown.
     time: TimeSource,
     last_emitted: Cell<Option<ClockTime>>,
     benchmark: Option<benchmark::Driver>,
+    stations: ClockStationBridge,
+}
+
+impl Drop for ClockClientScenario {
+    fn drop(&mut self) {
+        self.stations.shutdown(&self.state);
+    }
 }
 
 /// What the Clock is told of the time on one tick.
@@ -128,6 +415,7 @@ fn create(
             time: TimeSource::Host,
             last_emitted: Cell::new(None),
             benchmark: Some(driver),
+            stations: ClockStationBridge::default(),
         }));
     }
     let time = TimeSource::from_override(std::env::var("SPACEWARS_CLOCK_TIME").ok().as_deref());
@@ -204,6 +492,7 @@ fn live(
         time,
         last_emitted: Cell::new(Some(now)),
         benchmark: None,
+        stations: ClockStationBridge::default(),
     }
 }
 
@@ -237,7 +526,19 @@ impl ClientScenario for ClockClientScenario {
             };
             return ClockScenario::step(&mut self.state, &scripted, dt);
         }
-        ClockScenario::step(&mut self.state, actions, dt)
+        let result = ClockScenario::step(&mut self.state, actions, dt);
+        self.stations.poll(&mut self.state);
+        result
+    }
+
+    fn bind_stations(&mut self, link: crate::station_controls::Link) {
+        if self.benchmark.is_none() {
+            self.stations.bind(link, &mut self.state);
+        }
+    }
+
+    fn runtime_diagnostics(&self) -> String {
+        self.stations.diagnostics(&self.state)
     }
 
     fn map_input(&self, input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
@@ -691,6 +992,7 @@ mod tests {
                 time: TimeSource::Host,
                 last_emitted: Cell::new(Some(ClockTime::Reading(from))),
                 benchmark: None,
+                stations: ClockStationBridge::default(),
             };
             let actions = scenario.actions_for(ClockTime::Reading(to));
             scenario.step(&actions, Duration::from_nanos(16_666_667));
@@ -817,6 +1119,7 @@ mod tests {
                     time: TimeSource::Host,
                     last_emitted: Cell::new(None),
                     benchmark: None,
+                    stations: ClockStationBridge::default(),
                 };
                 let mut renderer = crate::raster::RasterRenderer::new();
                 let mut previous_frame = None;
@@ -945,6 +1248,7 @@ mod tests {
                     time: TimeSource::Host,
                     last_emitted: Cell::new(None),
                     benchmark: None,
+                    stations: ClockStationBridge::default(),
                 };
                 let mut renderer = crate::raster::RasterRenderer::new();
                 let (mut appeared, mut raised) = (false, false);
@@ -1205,6 +1509,7 @@ mod tests {
                 time: TimeSource::Host,
                 last_emitted: Cell::new(None),
                 benchmark: None,
+                stations: ClockStationBridge::default(),
             };
             let frames = scenario.render_frames(RenderBackend::Raster, viewport);
             assert_eq!(
@@ -1350,6 +1655,7 @@ mod tests {
                 time: TimeSource::Host,
                 last_emitted: Cell::new(None),
                 benchmark: None,
+                stations: ClockStationBridge::default(),
             };
             let mut renderer = crate::raster::RasterRenderer::new();
             let mut final_reforming_pixels = None;

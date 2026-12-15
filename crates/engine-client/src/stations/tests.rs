@@ -32,7 +32,7 @@ fn pump(session: &mut Session, until: impl Fn(&Session) -> bool) {
     }
 }
 
-const HELLO: &str = r#"{"type":"hello","name":"Peer","port":43587,"version":6}"#;
+const HELLO: &str = r#"{"type":"hello","name":"Peer","port":43587,"version":7}"#;
 
 #[test]
 fn untrusted_input_cannot_admit_a_station() {
@@ -60,13 +60,13 @@ fn untrusted_input_cannot_admit_a_station() {
 #[test]
 fn both_directions_name_the_older_station_before_join() {
     for guest in [true, false] {
-        for (version, older) in [(0, "Peer"), (7, "Here")] {
+        for (version, older) in [(0, "Peer"), (8, "Here")] {
             let mut session = Session::default();
             let mut socket = peer(&mut session, guest);
             writeln!(
                 socket,
                 "{}",
-                HELLO.replace("version\":6", &format!("version\":{version}"))
+                HELLO.replace("version\":7", &format!("version\":{version}"))
             )
             .unwrap();
             pump(&mut session, Session::idle);
@@ -338,6 +338,120 @@ fn guest_lobby_pilot_reaches_host_clears_on_disconnect_and_rejects_invalid_value
     pump(&mut rogue, Session::idle);
     assert!(rogue.members().is_empty());
     assert!(rogue.guest_pilots().is_empty());
+}
+
+#[test]
+fn clock_presence_and_duck_packets_route_between_stations_and_refuse_inactive_clock() {
+    let mut host = Session::default();
+    let mut guest = Session::default();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let guest_stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let (host_stream, _) = listener.accept().unwrap();
+    let host_station = Station {
+        name: "Host".into(),
+        address: Address::new(Ipv4Addr::LOCALHOST, port),
+    };
+    let guest_station = Station {
+        name: "Guest".into(),
+        address: Address::new(Ipv4Addr::LOCALHOST, 43588),
+    };
+    host.attach(host_stream, guest_station.clone(), &host_station, false)
+        .unwrap();
+    guest
+        .attach(guest_stream, host_station.clone(), &guest_station, true)
+        .unwrap();
+    let start = Instant::now();
+    while host.request().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        host.tick(&host_station);
+        guest.tick(&guest_station);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let id = host.request().unwrap().0;
+    host.set_clock_active(true, &host_station);
+    host.decide(id, true, &host_station);
+    while guest.clock_peers(&guest_station) != vec!["Host".to_owned()] {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        host.tick(&host_station);
+        guest.tick(&guest_station);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    // Before guest starts Clock, a DuckCross from host receives an automatic refusal.
+    host.send_clock(
+        &host_station,
+        "Guest",
+        super::clock::Packet::DuckCross {
+            visit_id: 1,
+            home: "Host".into(),
+            returning: false,
+            exited_right: true,
+            profile: super::clock::DuckProfileWire::Careful,
+            scarf: 3,
+        },
+    )
+    .unwrap();
+    while host.clock_inbox.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        host.tick(&host_station);
+        guest.tick(&guest_station);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        host.clock_inbox.drain(..).collect::<Vec<_>>(),
+        vec![(
+            "Guest".to_owned(),
+            super::clock::Packet::DuckReply {
+                visit_id: 1,
+                accepted: false,
+            }
+        )]
+    );
+
+    // Once guest activates Clock, host sees Guest in clock_peers and DuckCross reaches inbox.
+    guest.set_clock_active(true, &guest_station);
+    while host.clock_peers(&host_station) != vec!["Guest".to_owned()] {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        host.tick(&host_station);
+        guest.tick(&guest_station);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let cross = super::clock::Packet::DuckCross {
+        visit_id: 2,
+        home: "Host".into(),
+        returning: false,
+        exited_right: false,
+        profile: super::clock::DuckProfileWire::Flowing,
+        scarf: 4,
+    };
+    host.send_clock(&host_station, "Guest", cross.clone())
+        .unwrap();
+    while guest.clock_inbox.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        host.tick(&host_station);
+        guest.tick(&guest_station);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        guest.clock_inbox.drain(..).collect::<Vec<_>>(),
+        vec![("Host".to_owned(), cross)]
+    );
+
+    // Rogue peer sending an invalid Clock packet (visit_id 0) is disconnected cleanly.
+    let mut rogue = Session::default();
+    let mut socket = peer(&mut rogue, false);
+    writeln!(socket, "{HELLO}\n{{\"type\":\"join\"}}").unwrap();
+    pump(&mut rogue, |s| s.request().is_some());
+    let rid = rogue.request().unwrap().0;
+    rogue.decide(rid, true, &station("Here"));
+    writeln!(
+        socket,
+        "{{\"type\":\"clock\",\"from\":\"Peer\",\"to\":\"Here\",\"packet\":{{\"clock\":\"duck_done\",\"visit_id\":0}}}}"
+    )
+    .unwrap();
+    pump(&mut rogue, Session::idle);
+    assert!(rogue.members().is_empty());
 }
 
 #[path = "chess_tests.rs"]

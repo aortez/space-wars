@@ -413,7 +413,10 @@ impl ClockState {
     }
 
     pub(super) fn finish_duck_visit(&mut self) {
-        if let Some(duck) = self.duck_visit.take() {
+        if let Some(mut duck) = self.duck_visit.take() {
+            if let Some(departure) = duck.take_forced_end_departure() {
+                self.pending_duck_departures.push(departure);
+            }
             self.schedule.retire(ClockEventKind::Duck);
             if let Some(event) = &self.active_event
                 && event.shares_visit_arena()

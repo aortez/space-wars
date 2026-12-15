@@ -136,7 +136,11 @@ fn compose(state: &ClockState) -> RenderFrame {
     let layout = Layout::new(state.aspect_ratio());
     let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, layout.room_height()));
     // A notice stands in for the date line, so it wears the date line's color.
-    if let Some((message, _)) = state.event_notice {
+    let notice_text = state
+        .event_notice
+        .map(|(message, _)| message)
+        .or_else(|| state.visitor_notice.as_ref().map(|(m, _)| m.as_str()));
+    if let Some(message) = notice_text {
         frame.push_primitive(
             100,
             RenderPrimitive::Text(RenderText {

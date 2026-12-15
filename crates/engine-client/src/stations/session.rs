@@ -23,6 +23,7 @@ struct Link {
     joined_at: u64,
     started: Instant,
     lobby_pilot: Option<String>,
+    clock_active: bool,
 }
 
 #[derive(Default)]
@@ -34,12 +35,15 @@ pub(super) struct Session {
     roster: Vec<String>,
     // At most one record per guest between worker ticks.
     pub inbox: Vec<(String, Packet)>,
+    pub clock_inbox: Vec<(String, super::clock::Packet)>,
     pub status: String,
     pub accepted: Option<Station>,
     remote_host: Option<super::remote::HostAnnouncement>,
     remote_offer: Option<super::remote::RemoteOffer>,
     lobby: Option<super::LobbySelection>,
     local_lobby_pilot: Option<String>,
+    local_clock_active: bool,
+    clock_peers_from_host: Vec<String>,
 }
 
 impl Session {
@@ -99,6 +103,96 @@ impl Session {
         {
             let _ = link.wire.send(&Message::LobbyPilot { pilot });
         }
+    }
+
+    pub fn clock_peers(&self, local: &Station) -> Vec<String> {
+        if self.roster.is_empty() {
+            return Vec::new();
+        }
+        if self.guest {
+            self.clock_peers_from_host
+                .iter()
+                .filter(|name| *name != &local.name && self.roster.contains(*name))
+                .cloned()
+                .collect()
+        } else {
+            self.links
+                .iter()
+                .filter(|l| l.phase == Phase::Connected && l.clock_active)
+                .map(|l| l.station.name.clone())
+                .collect()
+        }
+    }
+
+    pub fn set_clock_active(&mut self, active: bool, local: &Station) {
+        if self.local_clock_active == active {
+            return;
+        }
+        self.local_clock_active = active;
+        if self.guest {
+            if let Some(link) = self.links.iter_mut().find(|l| l.phase == Phase::Connected) {
+                let _ = link.wire.send(&Message::ClockActive { active });
+            }
+        } else if !self.roster.is_empty() {
+            self.broadcast_clock_peers(local);
+        }
+    }
+
+    fn broadcast_clock_peers(&mut self, local: &Station) {
+        if self.guest {
+            return;
+        }
+        let mut names = Vec::new();
+        if self.local_clock_active {
+            names.push(local.name.clone());
+        }
+        for link in &self.links {
+            if link.phase == Phase::Connected && link.clock_active {
+                names.push(link.station.name.clone());
+            }
+        }
+        let message = Message::ClockPeers { names };
+        for link in &mut self.links {
+            if link.phase == Phase::Connected {
+                let _ = link.wire.send(&message);
+            }
+        }
+    }
+
+    pub fn send_clock(
+        &mut self,
+        local: &Station,
+        to: &str,
+        packet: super::clock::Packet,
+    ) -> Result<(), String> {
+        if !super::clock::valid_packet(&packet) {
+            return Err("Invalid clock packet".into());
+        }
+        self.route_clock(&local.name, to, packet)
+    }
+
+    fn route_clock(
+        &mut self,
+        from: &str,
+        to: &str,
+        packet: super::clock::Packet,
+    ) -> Result<(), String> {
+        if from == to || !self.roster.iter().any(|name| name == to) {
+            return Err("Station is not connected".into());
+        }
+        let link = self
+            .links
+            .iter_mut()
+            .find(|link| link.phase == Phase::Connected && (self.guest || link.station.name == to))
+            .ok_or("Missing station connection")?;
+        let message = Message::Clock {
+            from: from.into(),
+            to: to.into(),
+            packet,
+        };
+        link.wire
+            .send(&message)
+            .map_err(|_| "Could not send clock message".into())
     }
 
     pub fn update_lobby(&mut self, selection: super::LobbySelection) {
@@ -220,6 +314,7 @@ impl Session {
             joined_at: 0,
             started: Instant::now(),
             lobby_pilot: None,
+            clock_active: false,
         });
         self.status.clear();
         Ok(())
@@ -257,6 +352,7 @@ impl Session {
                     packet: ann.to_wire(),
                 });
             }
+            self.broadcast_clock_peers(local);
             self.accepted = self
                 .links
                 .iter()
@@ -271,6 +367,7 @@ impl Session {
     pub fn leave(&mut self) {
         self.links.clear();
         self.inbox.clear();
+        self.clock_inbox.clear();
         self.roster.clear();
         self.guest = false;
         self.revision = 0;
@@ -280,6 +377,7 @@ impl Session {
         self.remote_offer = None;
         self.lobby = None;
         self.local_lobby_pilot = None;
+        self.clock_peers_from_host.clear();
     }
 
     pub fn tick(&mut self, local: &Station) {
@@ -310,6 +408,9 @@ impl Session {
                     self.status = reason;
                 } else if link.phase == Phase::Connected {
                     self.announce(local);
+                    if !self.roster.is_empty() {
+                        self.broadcast_clock_peers(local);
+                    }
                     // Publishing may also have removed a slow guest.
                     break;
                 } else {
@@ -419,6 +520,9 @@ impl Session {
                         pilot: pilot.clone(),
                     });
                 }
+                if first_connected && self.local_clock_active {
+                    let _ = link.wire.send(&Message::ClockActive { active: true });
+                }
             }
             (
                 Phase::Connected,
@@ -515,6 +619,67 @@ impl Session {
                     return Err(invalid());
                 }
                 self.links[i].lobby_pilot = (pilot != "human").then_some(pilot);
+            }
+            (Phase::Connected, Message::ClockActive { active }) if !self.guest => {
+                self.links[i].clock_active = active;
+                self.broadcast_clock_peers(local);
+            }
+            (Phase::Connected, Message::ClockPeers { names }) if self.guest => {
+                if names.len() > self.roster.len()
+                    || names.iter().enumerate().any(|(n, name)| {
+                        !valid_name(name)
+                            || !self.roster.contains(name)
+                            || names[..n].contains(name)
+                    })
+                {
+                    return Err(invalid());
+                }
+                self.clock_peers_from_host = names;
+            }
+            (Phase::Connected, Message::Clock { from, to, packet }) => {
+                if from == to
+                    || !self.roster.contains(&from)
+                    || !self.roster.contains(&to)
+                    || (!self.guest && from != self.links[i].station.name)
+                    || (self.guest && to != local.name)
+                    || !super::clock::valid_packet(&packet)
+                {
+                    return Err(invalid());
+                }
+                if to == local.name {
+                    if self.local_clock_active {
+                        if self.clock_inbox.len() >= super::clock::MAX_INBOX {
+                            self.clock_inbox.remove(0);
+                        }
+                        self.clock_inbox.push((from, packet));
+                    } else {
+                        match packet {
+                            super::clock::Packet::DuckCross { visit_id, .. } => {
+                                let _ = self.route_clock(
+                                    &local.name,
+                                    &from,
+                                    super::clock::Packet::DuckReply {
+                                        visit_id,
+                                        accepted: false,
+                                    },
+                                );
+                            }
+                            super::clock::Packet::ChessInvite { match_id, .. } => {
+                                let _ = self.route_clock(
+                                    &local.name,
+                                    &from,
+                                    super::clock::Packet::ChessReply {
+                                        match_id,
+                                        accepted: false,
+                                    },
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                } else {
+                    self.route_clock(&from, &to, packet)?;
+                }
             }
             (Phase::Waiting | Phase::Connected, Message::Pulse {}) => {}
             _ => return Err(invalid()),

@@ -96,7 +96,7 @@ impl RemoteHostBridge {
     ) -> Self {
         let reg = scenario.registration();
         let eligible =
-            scenario_id != "remote" && scenario_id != "chess" && !reg.capabilities.native_video;
+            !matches!(scenario_id, "remote" | "chess" | "clock") && !reg.capabilities.native_video;
         let (host_name, first_peer) = stations
             .0
             .borrow()

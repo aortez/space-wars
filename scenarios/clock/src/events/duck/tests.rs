@@ -489,3 +489,123 @@ fn live_time_pause_resize_and_preview_replacement_preserve_the_clock() {
     // Shared-event admission is covered on the default platform course in
     // autonomous_tests. This frozen hurdle fixture only checks resize/replay.
 }
+
+#[test]
+fn visiting_duck_crosses_between_two_clocks_keeps_personality_and_returns_home() {
+    let mut clock_a = ready(800.0 / 480.0, 101);
+    let mut clock_b = ready(1024.0 / 768.0, 202);
+
+    // Step Clock A's automatic duck until it exits through its hinged side door.
+    let mut outbound = None;
+    for _ in 0..DUCK_TICKS {
+        ticks(&mut clock_a, 1);
+        if let Some(dep) = clock_a.take_duck_departures().into_iter().next() {
+            outbound = Some(dep);
+            break;
+        }
+    }
+    let DuckDeparture::Exited {
+        exited_right,
+        profile,
+        visitor,
+    } = outbound.expect("Clock A duck should exit through its side door")
+    else {
+        panic!("expected Exited departure from Clock A");
+    };
+    assert!(visitor.is_none());
+
+    // Busy Clock B (already running an event) refuses cleanly without losing its live event.
+    let mut busy_b = ready(1024.0 / 768.0, 303);
+    assert!(!busy_b.admit_visiting_duck(DuckTraveler {
+        visit_id: 7,
+        home: "ClockA".into(),
+        from: "ClockA".into(),
+        returning: false,
+        exited_right,
+        profile,
+        scarf: 2,
+    }));
+    assert!(busy_b.duck_visitor().is_none());
+
+    // Free Clock B admits the visiting duck through the opposite side door with its personality.
+    clock_b.finish_duck_visit();
+    assert!(clock_b.admit_visiting_duck(DuckTraveler {
+        visit_id: 7,
+        home: "ClockA".into(),
+        from: "ClockA".into(),
+        returning: false,
+        exited_right,
+        profile,
+        scarf: 2,
+    }));
+    let b_state = clock_b.duck_state().expect("visiting duck admitted on B");
+    assert_eq!(b_state.left_to_right, exited_right);
+    assert_eq!(
+        b_state.navigation.as_ref().map(|n| n.jump_profile),
+        Some(profile)
+    );
+    assert_eq!(
+        clock_b
+            .duck_visitor()
+            .map(|v| (v.home.as_str(), v.returning, v.scarf)),
+        Some(("ClockA", false, 2))
+    );
+
+    // Finish Clock A's exit reset while Clock B's visiting duck runs its course and exits home.
+    for _ in 0..120 {
+        ticks(&mut clock_a, 1);
+    }
+    let mut return_dep = None;
+    for _ in 0..DUCK_TICKS {
+        ticks(&mut clock_b, 1);
+        if let Some(dep) = clock_b.take_duck_departures().into_iter().next() {
+            return_dep = Some(dep);
+            break;
+        }
+    }
+    let DuckDeparture::Exited {
+        exited_right: return_right,
+        profile: return_profile,
+        visitor: Some(return_visitor),
+    } = return_dep.expect("visiting duck should exit Clock B to return home")
+    else {
+        panic!("expected Exited departure carrying visitor identity from Clock B");
+    };
+    assert_eq!(return_visitor.home, "ClockA");
+    assert_eq!(return_visitor.visit_id, 7);
+    assert!(!return_visitor.returning);
+    assert_eq!(return_profile, profile);
+
+    // Clock A admits its returning duck through the matching side door.
+    assert!(clock_a.admit_visiting_duck(DuckTraveler {
+        visit_id: return_visitor.visit_id,
+        home: return_visitor.home,
+        from: "ClockB".into(),
+        returning: true,
+        exited_right: return_right,
+        profile: return_profile,
+        scarf: return_visitor.scarf,
+    }));
+    assert_eq!(clock_a.duck_visitor().map(|v| v.returning), Some(true));
+    let a_return_state = clock_a.duck_state().expect("returning duck admitted on A");
+    assert_eq!(a_return_state.left_to_right, return_right);
+
+    // Resize on a visiting duck emits DuckDeparture::Ended cleanly.
+    let mut resize_b = ready(1024.0 / 768.0, 404);
+    resize_b.finish_duck_visit();
+    assert!(resize_b.admit_visiting_duck(DuckTraveler {
+        visit_id: 9,
+        home: "ClockA".into(),
+        from: "ClockA".into(),
+        returning: false,
+        exited_right: true,
+        profile: engine_common::ClockDuckJumpProfile::Careful,
+        scarf: 5,
+    }));
+    resize_b.set_aspect_ratio(0.75);
+    let ended = resize_b.take_duck_departures();
+    assert!(matches!(
+        ended.as_slice(),
+        [DuckDeparture::Ended { visitor }] if visitor.visit_id == 9 && visitor.home == "ClockA"
+    ));
+}

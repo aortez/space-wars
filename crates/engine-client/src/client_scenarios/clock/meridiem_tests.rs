@@ -53,6 +53,7 @@ fn meridiem_events_reach_both_render_paths_and_recover_latest_time_pixels() {
                     time: super::TimeSource::Host,
                     last_emitted: Cell::new(None),
                     benchmark: None,
+                    stations: Default::default(),
                 };
                 let mut renderer = crate::raster::RasterRenderer::new();
                 let normal_pixels = renderer
