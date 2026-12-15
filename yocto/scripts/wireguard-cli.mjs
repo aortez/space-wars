@@ -318,7 +318,7 @@ function cmdStatus(args, registryPath) {
     const out = sshExec(
       host,
       [
-        `ip -br addr show '${NM_INTERFACE_NAME}' 2>&1 || true`,
+        `ip addr show dev '${NM_INTERFACE_NAME}' 2>&1 || true`,
         "nmcli -t -f NAME,TYPE,DEVICE,STATE connection show --active 2>&1 || true",
         "busctl get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager PrimaryConnectionType 2>&1 || true",
       ].join(' && echo --- && '),

@@ -111,3 +111,26 @@ updates, and Wi-Fi backup detection ignores WireGuard-only profiles.
   at most 1 lost probe out of 90. Metro/nearby links under that bound work as
   on LAN; higher-RTT links decline cleanly at the link probe instead of
   stuttering.
+
+## Hardware Qualification Summary
+
+Verified end-to-end on two Raspberry Pi cabinets (`sw-picade` and `sw-picade-3`,
+kernel `6.12.93-v8`, NetworkManager `1.46.6`) against a temporary WireGuard hub
+on a RouterOS `7.21.5` router:
+
+- `npm run wireguard -- init`, `enroll --psk`, `sync --all`, and `revoke --push`
+  activated and later removed `wg-sw` (`mtu 1420`) cleanly over SSH without
+  rebooting or disrupting Wi-Fi.
+- Tunnel routing kept the default route on `wlan0` and routed only the RFC 1918
+  tunnel subnet across `wg-sw`; two-hop encrypted pings between the two
+  cabinets through the hub saw 0% loss (`16.1 ms` average RTT, TTL 63).
+- `engine-os-manager network-probe` reported `wireless_available: true` and
+  `PrimaryConnectionType: "802-11-wireless"` on both cabinets while the tunnel
+  was active, and `engine-os-manager network-session-probe` reported
+  `other_tcp_listeners: 0`.
+- Opening the in-app Stations page loaded the saved tunnel peer, connected
+  directly over the tunnel subnet on TCP port `43587` (`Connected` on both
+  cabinets with live WireGuard rx/tx traffic on the hub), and the in-app
+  Network page continued showing the active Wi-Fi connection normally.
+- Revoking both units with `revoke --push` removed `spacewars-wg.nmconnection`
+  and restored both cabinets and the router to their original configurations.
