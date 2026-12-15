@@ -14,7 +14,7 @@
 use engine_chess_board::{DARK_SQUARE, FRAME_COLOR, FRAME_SHARE, LIGHT_SQUARE};
 
 use super::*;
-use crate::chess::{Exhibition, Show, Visit, crow::Crow, duck::Duck, stage::Area};
+use crate::chess::{Bird, Exhibition, Show, Visit, crow::Crow, duck::Duck, stage::Area};
 
 #[cfg(test)]
 mod tests;
@@ -57,7 +57,11 @@ pub(super) fn render_birds(frame: &mut RenderFrame, visit: &Visit) {
     render_crow(frame, visit);
     let duck = visit.duck();
     if duck.present() {
-        super::duck::silhouette(frame, &pose(duck), &|point| point);
+        let scarf = visit
+            .remote()
+            .filter(|remote| remote.local_bird == Bird::Crow)
+            .map(|remote| super::duck::visitor_scarf_color(remote.peer_scarf));
+        super::duck::silhouette(frame, &pose(duck, scarf), &|point| point);
     }
 }
 
@@ -65,12 +69,16 @@ pub(super) fn render_birds(frame: &mut RenderFrame, visit: &Visit) {
 pub(super) fn render_crow(frame: &mut RenderFrame, visit: &Visit) {
     let crow = visit.crow();
     if crow.present() {
-        super::crow::silhouette(frame, &crow_pose(crow));
+        let scarf = visit
+            .remote()
+            .filter(|remote| remote.local_bird == Bird::Duck)
+            .map(|remote| super::duck::visitor_scarf_color(remote.peer_scarf));
+        super::crow::silhouette(frame, &crow_pose(crow, scarf));
     }
 }
 
 /// The chess crow as its silhouette is drawn.
-fn crow_pose(crow: &Crow) -> super::crow::Pose {
+fn crow_pose(crow: &Crow, scarf: Option<RenderColor>) -> super::crow::Pose {
     super::crow::Pose {
         position: crow.position(),
         pitch: crow.pitch(),
@@ -79,11 +87,12 @@ fn crow_pose(crow: &Crow) -> super::crow::Pose {
         wing: crow.wing(),
         lean: crow.lean(),
         hop: crow.hop(),
+        scarf,
     }
 }
 
 /// The chess duck as its silhouette is drawn, in the world's own frame.
-fn pose(duck: &Duck) -> super::duck::Pose {
+fn pose(duck: &Duck, scarf: Option<RenderColor>) -> super::duck::Pose {
     super::duck::Pose {
         position: duck.position(),
         radius: duck.radius(),
@@ -92,7 +101,7 @@ fn pose(duck: &Duck) -> super::duck::Pose {
         hanging: false,
         lean: duck.lean(),
         hop: duck.hop(),
-        scarf: None,
+        scarf,
     }
 }
 

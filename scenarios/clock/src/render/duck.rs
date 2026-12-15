@@ -395,7 +395,7 @@ const SCARF_PALETTE: [RenderColor; 8] = [
     RenderColor::rgb(0.28, 0.78, 0.98),
 ];
 
-fn visitor_scarf_color(index: u8) -> RenderColor {
+pub(super) fn visitor_scarf_color(index: u8) -> RenderColor {
     SCARF_PALETTE[usize::from(index) % SCARF_PALETTE.len()]
 }
 /// The duck's art, a row of pixels to a line from its head down: yellow,

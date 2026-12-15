@@ -336,7 +336,7 @@ fn the_crow_is_drawn_leaning_bowed_and_hopping_as_the_visit_has_it() {
     // What is drawn of it, from its feet.
     let drawn = |bird: &Crow| -> Vec<(Vec2, Vec2)> {
         let mut frame = RenderFrame::default();
-        super::super::crow::silhouette(&mut frame, &crow_pose(bird));
+        super::super::crow::silhouette(&mut frame, &crow_pose(bird, None));
         let feet = bird.position();
         rectangles(&frame, CREATURE_LAYER)
             .into_iter()

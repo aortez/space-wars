@@ -13,6 +13,7 @@ fn drawn(change: impl FnOnce(&mut Pose)) -> Vec<(Vec2, Vec2)> {
         wing: None,
         lean: 0.0,
         hop: 0.0,
+        scarf: None,
     };
     change(&mut pose);
     let mut frame = RenderFrame::default();

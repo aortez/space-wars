@@ -30,10 +30,13 @@
 //! less time before the bird must reach, so the game would depend on where
 //! the pauses fell.
 
+use std::collections::VecDeque;
 use std::mem;
 
 use engine_chess::search::{Decision, Level, SearchJob, Settings};
-use engine_chess::{Action, Color, DrawReason, Game, Move, Outcome, Position, Transition};
+use engine_chess::{
+    Action, Color, DrawClaim, DrawReason, Game, Move, Outcome, Position, Revision, Transition,
+};
 use engine_common::background::{Background, Steps};
 use engine_common::{
     ClockChessBird, ClockChessColor, ClockChessDecider, ClockChessMatchState, ClockChessPositions,
@@ -53,7 +56,8 @@ mod visit;
 /// reports it.
 pub use engine_common::ClockChessPose as Pose;
 pub use visit::{
-    Ending, LOOK_TICKS, MOVE_TICKS, PACK_TICKS, Phase, Show, Trouble, VISIT_TICKS, Visit,
+    Ending, LOOK_TICKS, MOVE_TICKS, PACK_TICKS, Phase, RemoteRole, Show, Trouble, VISIT_TICKS,
+    Visit,
 };
 
 /// How long after a visit has gone the schedule waits before it can bring
@@ -233,11 +237,76 @@ impl Exhibition {
         }
         self.current.as_ref().expect("a match was admitted")
     }
+    /// Admits a visit to a two-Clock match (`match_id`, `duck_white`) at
+    /// `expected_actions`. A fresh match (`expected_actions == 0`) always
+    /// starts from the standard position; resuming (`expected_actions > 0`)
+    /// succeeds only if the run's unfinished match has the exact same seed,
+    /// colors and action count, returning `None` without changing anything
+    /// otherwise.
+    pub fn admit_remote(
+        &mut self,
+        match_id: u64,
+        duck_white: bool,
+        expected_actions: u32,
+    ) -> Option<&Match> {
+        if match_id == 0 {
+            return None;
+        }
+        let white = if duck_white { Bird::Duck } else { Bird::Crow };
+        if expected_actions > 0 {
+            let matches = self.current.as_ref().is_some_and(|current| {
+                current.seed == match_id
+                    && current.white == white
+                    && current.game.outcome().is_none()
+                    && current.game.revision().actions == expected_actions
+            });
+            if !matches {
+                return None;
+            }
+            self.visits += 1;
+            return self.current.as_ref();
+        }
+        self.visits += 1;
+        self.started += 1;
+        let number = self.started;
+        self.current = Some(Match {
+            number,
+            seed: match_id,
+            game: Game::new(match_id, Position::initial()),
+            white,
+            crow: Strength::draw(mix(match_id, STRENGTHS)),
+            duck: Strength::draw(mix(match_id, STRENGTHS + 1)),
+        });
+        self.current.as_ref()
+    }
+
+    /// Generates a deterministic non-zero `(match_id, duck_white)` proposal
+    /// for a new two-Clock match, alternating White from the previous match.
+    pub fn next_remote_proposal(&self, nonce: u64) -> (u64, bool) {
+        let index = self
+            .started
+            .wrapping_add(nonce)
+            .wrapping_add(0x4348_4553_5300);
+        let match_id = mix(self.seed, index).max(1);
+        let duck_white = match &self.current {
+            Some(current) => current.white != Bird::Duck,
+            None => mix(self.seed, 0) & 1 != 0,
+        };
+        (match_id, duck_white)
+    }
 }
 
 impl Match {
     pub fn number(&self) -> u64 {
         self.number
+    }
+
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    pub fn white(&self) -> Bird {
+        self.white
     }
 
     pub fn game(&self) -> &Game {
@@ -485,6 +554,85 @@ pub enum Event {
     },
 }
 
+/// How long play waits on a remote Clock's bird before giving up on the visit.
+pub const REMOTE_TURN_TIMEOUT_TICKS: u64 = 30 * FIXED_HZ as u64;
+const MAX_QUEUED_REMOTE_MOVES: usize = 16;
+
+/// Encodes a chess action into the compact ASCII wire format carried by
+/// Clock-to-Clock packets (`[A-Za-z0-9:]`, length `<= 24`).
+pub fn encode_action(action: Action) -> String {
+    match action {
+        Action::Move(mv) => mv.to_string(),
+        Action::ClaimDraw {
+            claim: DrawClaim::Threefold,
+            intended: None,
+        } => "claim:threefold".to_string(),
+        Action::ClaimDraw {
+            claim: DrawClaim::Threefold,
+            intended: Some(mv),
+        } => format!("claim:threefold:{mv}"),
+        Action::ClaimDraw {
+            claim: DrawClaim::FiftyMoves,
+            intended: None,
+        } => "claim:fifty".to_string(),
+        Action::ClaimDraw {
+            claim: DrawClaim::FiftyMoves,
+            intended: Some(mv),
+        } => format!("claim:fifty:{mv}"),
+        Action::Resign => "resign".to_string(),
+    }
+}
+
+/// Decodes a chess action from the Clock-to-Clock wire format.
+pub fn decode_action(text: &str) -> Option<Action> {
+    if text == "resign" {
+        return Some(Action::Resign);
+    }
+    if text == "claim:threefold" {
+        return Some(Action::ClaimDraw {
+            claim: DrawClaim::Threefold,
+            intended: None,
+        });
+    }
+    if text == "claim:fifty" {
+        return Some(Action::ClaimDraw {
+            claim: DrawClaim::FiftyMoves,
+            intended: None,
+        });
+    }
+    if let Some(rest) = text.strip_prefix("claim:threefold:") {
+        return Move::parse(rest).map(|mv| Action::ClaimDraw {
+            claim: DrawClaim::Threefold,
+            intended: Some(mv),
+        });
+    }
+    if let Some(rest) = text.strip_prefix("claim:fifty:") {
+        return Move::parse(rest).map(|mv| Action::ClaimDraw {
+            claim: DrawClaim::FiftyMoves,
+            intended: Some(mv),
+        });
+    }
+    Move::parse(text).map(Action::Move)
+}
+
+fn is_action_legal(game: &Game, action: Action) -> bool {
+    if game.outcome().is_some() {
+        return false;
+    }
+    match action {
+        Action::Move(mv) => game.legal_moves().contains(&mv),
+        Action::ClaimDraw {
+            claim,
+            intended: None,
+        } => game.can_claim(claim),
+        Action::ClaimDraw {
+            claim,
+            intended: Some(mv),
+        } => game.can_claim_with(claim, mv),
+        Action::Resign => true,
+    }
+}
+
 /// One visit's play at the board. See the [module documentation](self).
 pub struct Play {
     pace: Pace,
@@ -494,7 +642,28 @@ pub struct Play {
     ticks: u64,
     /// Ticks into the turn.
     into: u64,
+    /// In a two-Clock match, the bird this Clock searches for. `None` when
+    /// both birds play locally.
+    local_bird: Option<Bird>,
+    /// Validated-on-delivery moves queued from the peer Clock, keyed by the
+    /// game's pre-action revision count.
+    remote_moves: VecDeque<(u32, Action)>,
     turn: Turn,
+}
+
+#[derive(Clone, Copy)]
+struct Planned {
+    revision: Revision,
+    action: Action,
+}
+
+impl From<Decision> for Planned {
+    fn from(decision: Decision) -> Self {
+        Self {
+            revision: decision.revision,
+            action: decision.action,
+        }
+    }
 }
 
 enum Turn {
@@ -502,8 +671,14 @@ enum Turn {
     Searching(Background<Search>),
     /// The search has finished, and the bird waits to reach for its piece.
     Decided(Decision),
+    /// Waiting for the peer Clock's bird to announce its action at
+    /// `expected_actions`.
+    WaitingRemote {
+        expected_actions: u32,
+        waited_ticks: u64,
+    },
     /// The bird reaches for its piece, and acts at the end of the turn.
-    Reaching(Decision),
+    Reaching(Planned),
     /// The game has ended, or the match is no longer the one in hand.
     Over,
 }
@@ -512,6 +687,26 @@ impl Play {
     /// Begins play once the birds have set up the board for `current`, the
     /// match their visit was admitted to.
     pub fn begin(current: &Match, pace: Pace) -> Self {
+        Self::begin_with_role(current, pace, None, VecDeque::new())
+    }
+
+    /// Begins play for a two-Clock match where only `local_bird` searches on
+    /// this Clock and the opponent bird's actions arrive from the peer Clock.
+    pub fn begin_remote(
+        current: &Match,
+        pace: Pace,
+        local_bird: Bird,
+        remote_moves: VecDeque<(u32, Action)>,
+    ) -> Self {
+        Self::begin_with_role(current, pace, Some(local_bird), remote_moves)
+    }
+
+    fn begin_with_role(
+        current: &Match,
+        pace: Pace,
+        local_bird: Option<Bird>,
+        remote_moves: VecDeque<(u32, Action)>,
+    ) -> Self {
         assert!(
             0 < pace.reach && pace.reach < pace.turn,
             "a bird knows its action within its turn"
@@ -521,8 +716,26 @@ impl Play {
             session: current.seed,
             ticks: 0,
             into: 0,
-            turn: Self::search(current, pace),
+            local_bird,
+            remote_moves,
+            turn: Self::next_turn(current, pace, local_bird),
         }
+    }
+
+    /// The bird this Clock computes moves for, or `None` when both play locally.
+    pub fn local_bird(&self) -> Option<Bird> {
+        self.local_bird
+    }
+
+    /// Queues an action received from the peer Clock for the game state at
+    /// `actions`.
+    pub fn push_remote_move(&mut self, actions: u32, action: Action) {
+        if self.remote_moves.len() >= MAX_QUEUED_REMOTE_MOVES
+            || self.remote_moves.iter().any(|(a, _)| *a == actions)
+        {
+            return;
+        }
+        self.remote_moves.push_back((actions, action));
     }
 
     /// Plays one tick of the visit and returns what the birds do in it, if
@@ -543,6 +756,48 @@ impl Play {
         if matches!(self.turn, Turn::Over) {
             return None;
         }
+        if let Turn::WaitingRemote {
+            expected_actions,
+            waited_ticks,
+        } = &mut self.turn
+        {
+            let expected = *expected_actions;
+            while self
+                .remote_moves
+                .front()
+                .is_some_and(|(actions, _)| *actions < expected)
+            {
+                self.remote_moves.pop_front();
+            }
+            if let Some(pos) = self
+                .remote_moves
+                .iter()
+                .position(|(actions, _)| *actions == expected)
+            {
+                let (_, action) = self
+                    .remote_moves
+                    .remove(pos)
+                    .expect("queued remote move exists");
+                self.ticks += 1;
+                if !is_action_legal(&current.game, action) {
+                    self.turn = Turn::Over;
+                    return None;
+                }
+                self.into = self.pace.turn - self.pace.reach;
+                self.turn = Turn::Reaching(Planned {
+                    revision: current.game.revision(),
+                    action,
+                });
+                let bird = current.bird(current.game.position().side_to_move());
+                return Some(Event::Reach { bird, action });
+            }
+            self.ticks += 1;
+            *waited_ticks += 1;
+            if *waited_ticks >= REMOTE_TURN_TIMEOUT_TICKS {
+                self.turn = Turn::Over;
+            }
+            return None;
+        }
         self.ticks += 1;
         self.into += 1;
         let reach_at = self.pace.turn - self.pace.reach;
@@ -557,24 +812,26 @@ impl Play {
             }
             None
         } else if self.into == reach_at {
-            let decision = match mem::replace(&mut self.turn, Turn::Over) {
+            let planned = match mem::replace(&mut self.turn, Turn::Over) {
                 // What the quotas set going by now found, which is the same
                 // on any machine.
-                Turn::Searching(mut search) => search.wait().output,
-                Turn::Decided(decision) => decision,
-                Turn::Reaching(_) | Turn::Over => unreachable!("a turn reaches once"),
+                Turn::Searching(mut search) => Planned::from(search.wait().output),
+                Turn::Decided(decision) => Planned::from(decision),
+                Turn::WaitingRemote { .. } | Turn::Reaching(_) | Turn::Over => {
+                    unreachable!("a turn reaches once")
+                }
             };
-            self.turn = Turn::Reaching(decision);
+            self.turn = Turn::Reaching(planned);
             let bird = current.bird(current.game.position().side_to_move());
             Some(Event::Reach {
                 bird,
-                action: decision.action,
+                action: planned.action,
             })
         } else if self.into < self.pace.turn {
             None
         } else {
             self.into = 0;
-            let Turn::Reaching(decision) = mem::replace(&mut self.turn, Turn::Over) else {
+            let Turn::Reaching(planned) = mem::replace(&mut self.turn, Turn::Over) else {
                 unreachable!("a bird reaches before it acts");
             };
             let color = current.game.position().side_to_move();
@@ -582,12 +839,12 @@ impl Play {
             // play stops.
             let transition = current
                 .game
-                .apply(decision.revision, color, decision.action)
+                .apply(planned.revision, color, planned.action)
                 .ok()?;
-            self.turn = Self::search(current, self.pace);
+            self.turn = Self::next_turn(current, self.pace, self.local_bird);
             Some(Event::Act {
                 bird: current.bird(color),
-                action: decision.action,
+                action: planned.action,
                 transition,
             })
         }
@@ -597,7 +854,7 @@ impl Play {
     /// knows it until it takes it.
     pub fn reaching(&self) -> Option<Action> {
         match self.turn {
-            Turn::Reaching(decision) => Some(decision.action),
+            Turn::Reaching(planned) => Some(planned.action),
             _ => None,
         }
     }
@@ -617,6 +874,23 @@ impl Play {
     /// Ticks of play so far.
     pub fn ticks(&self) -> u64 {
         self.ticks
+    }
+
+    /// Starts the next turn for `current`: either a local search or waiting on
+    /// the peer Clock's bird.
+    fn next_turn(current: &Match, pace: Pace, local_bird: Option<Bird>) -> Turn {
+        if current.game.outcome().is_some() {
+            return Turn::Over;
+        }
+        if let Some(local) = local_bird
+            && current.bird(current.game.position().side_to_move()) != local
+        {
+            return Turn::WaitingRemote {
+                expected_actions: current.game.revision().actions,
+                waited_ticks: 0,
+            };
+        }
+        Self::search(current, pace)
     }
 
     /// The search for the next action of `current`, or nothing to do once

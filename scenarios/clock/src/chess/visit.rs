@@ -74,6 +74,9 @@
 //! own board and birds, a plant or water has the visit pack up, so what only
 //! passes through does not.
 
+use std::collections::VecDeque;
+use std::mem;
+
 use engine_chess::{Action, Color, Outcome, PieceKind, Position, Square};
 use engine_chess_board::{Board, Presentation, Selection, Squares, Transition};
 use engine_common::{ClockChessActor, ClockChessBird, ClockChessDeparture, ClockChessState};
@@ -188,6 +191,14 @@ enum Shape {
     Board,
 }
 
+/// Peer identity and local bird role for a two-Clock birds' chess visit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteRole {
+    pub peer: String,
+    pub local_bird: Bird,
+    pub peer_scarf: u8,
+}
+
 /// One visit to the board. See the [module documentation](self).
 pub struct Visit {
     /// Which of the run's visits this is, from one.
@@ -195,6 +206,10 @@ pub struct Visit {
     stage: Stage,
     /// The session of the match the visit was admitted to.
     session: u64,
+    /// Peer role when one bird is driven by another Clock.
+    remote: Option<RemoteRole>,
+    /// Peer moves that arrived before setup reached `Phase::Playing`.
+    queued_remote_moves: VecDeque<(u32, Action)>,
     /// The side the player of White sits at.
     white: Side,
     phase: Phase,
@@ -261,6 +276,26 @@ impl Visit {
         exhibition: &Exhibition,
         world: &mut PhysicsWorld,
     ) -> Self {
+        Self::new_with_remote(stage, layout, exhibition, world, None)
+    }
+
+    pub(crate) fn new_remote(
+        stage: Stage,
+        layout: Layout,
+        exhibition: &Exhibition,
+        world: &mut PhysicsWorld,
+        remote: RemoteRole,
+    ) -> Self {
+        Self::new_with_remote(stage, layout, exhibition, world, Some(remote))
+    }
+
+    fn new_with_remote(
+        stage: Stage,
+        layout: Layout,
+        exhibition: &Exhibition,
+        world: &mut PhysicsWorld,
+        remote: Option<RemoteRole>,
+    ) -> Self {
         let current = exhibition.current().expect("an admitted visit's match");
         let white = match current.bird(Color::White) {
             Bird::Duck => stage.duck,
@@ -270,6 +305,8 @@ impl Visit {
             id: exhibition.visits(),
             stage,
             session: current.seed,
+            remote,
+            queued_remote_moves: VecDeque::new(),
             white,
             phase: Phase::Arriving,
             ticks: 0,
@@ -288,6 +325,29 @@ impl Visit {
             ended: None,
             trouble: None,
             taken: 0,
+        }
+    }
+
+    /// The match session seed (wire `match_id`) this visit was admitted to.
+    pub fn session(&self) -> u64 {
+        self.session
+    }
+
+    /// Peer identity and local bird role for a two-Clock match, if any.
+    pub fn remote(&self) -> Option<&RemoteRole> {
+        self.remote.as_ref()
+    }
+
+    /// Queues a remote bird's action received from the peer Clock.
+    pub fn push_remote_move(&mut self, actions: u32, action: Action) {
+        if let Some(play) = &mut self.play {
+            play.push_remote_move(actions, action);
+            return;
+        }
+        if self.queued_remote_moves.len() < 16
+            && !self.queued_remote_moves.iter().any(|(a, _)| *a == actions)
+        {
+            self.queued_remote_moves.push_back((actions, action));
         }
     }
 
@@ -794,7 +854,15 @@ impl Visit {
                 // packs up.
                 match current {
                     Some(current) if !self.packing => {
-                        self.play = Some(Play::begin(current, Pace::CLOCK));
+                        self.play = Some(match &self.remote {
+                            Some(remote) => Play::begin_remote(
+                                current,
+                                Pace::CLOCK,
+                                remote.local_bird,
+                                mem::take(&mut self.queued_remote_moves),
+                            ),
+                            None => Play::begin(current, Pace::CLOCK),
+                        });
                     }
                     _ => {
                         self.packing = true;
