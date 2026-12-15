@@ -495,6 +495,31 @@ fn merged<'a>(visits: impl IntoIterator<Item = &'a Visit>) -> Fitness {
     duck_recipe::merged(scores.chunks(2).map(|pair| [pair[0], pair[1]]))
 }
 
+fn primary_tier_pattern(tier: Option<u8>) -> Option<ClockDuckCoursePattern> {
+    tier.and_then(|t| {
+        let clamped = t.min((ClockDuckCoursePattern::CURRICULUM_2D.len() - 1) as u8);
+        ClockDuckCoursePattern::from_tier_2d(clamped)
+    })
+}
+
+/// Picks the replay displayed in the Best pane when a champion is promoted.
+/// Under 2D auto-curriculum, prefers visits from the active primary tier so
+/// shorter, faster-exiting retention review courses never hijack the Best pane.
+fn pick_best_replay(visits: &[Arc<Replay>], active_tier: Option<u8>) -> Replay {
+    let preferred = primary_tier_pattern(active_tier);
+    visits
+        .iter()
+        .max_by_key(|replay| {
+            (
+                preferred.is_some_and(|pattern| replay.visit.case.pattern == pattern),
+                replay.visit.score,
+            )
+        })
+        .expect("at least one scored visit")
+        .as_ref()
+        .clone()
+}
+
 fn reason(err: impl std::fmt::Display) -> String {
     err.to_string()
 }
@@ -1068,12 +1093,20 @@ impl Trainer {
                 || config.auto_curriculum != prev_effective.auto_curriculum
                 || active_tier != self.state.curriculum_tier
                 || config.case_mix != prev_effective.case_mix);
+        let mut rebaselined_best = None;
         if eval_changed && let Some(last) = self.latest.as_ref() {
             let champ_genome = Arc::new(store::load_genome(&self.dir, &last.champion.genome)?);
-            let (rebaselined, extra) =
-                self.rebaseline_champion(&config, generation, active_tier, &champ_genome)?;
+            let (rebaselined, refreshed_best, extra) = self.rebaseline_champion(
+                &config,
+                generation,
+                active_tier,
+                &champ_genome,
+                last.champion.generation,
+                live,
+            )?;
             checked += extra;
             effective_override = Some(rebaselined);
+            rebaselined_best = Some(refreshed_best);
             phase = selection::PhaseTracker::default();
         }
         let benchmark_fitness =
@@ -1089,19 +1122,14 @@ impl Trainer {
         checked += robust_checked;
         phase.update(robust.as_ref().map(|check| check.fitness));
         let leader_visits = &results[leader * cases.len()..][..cases.len()];
-        let (champion, best) = match &robust {
+        let (champion, mut best) = match &robust {
             Some(check) if check.promoted => (
                 Champion {
                     genome: check.genome.clone(),
                     generation,
                     fitness: check.fitness,
                 },
-                leader_visits
-                    .iter()
-                    .max_by_key(|replay| replay.visit.score)
-                    .unwrap()
-                    .as_ref()
-                    .clone(),
+                pick_best_replay(leader_visits, active_tier),
             ),
             // A run's first robust check always promotes its leader.
             _ => {
@@ -1110,7 +1138,10 @@ impl Trainer {
                 if let Some(rebaselined) = effective_override {
                     kept_champ.fitness = rebaselined;
                 }
-                (kept_champ, last.best.clone())
+                (
+                    kept_champ,
+                    rebaselined_best.unwrap_or_else(|| last.best.clone()),
+                )
             }
         };
         // Check automatic 2D curriculum graduation: when a newly promoted (or newly
@@ -1137,10 +1168,18 @@ impl Trainer {
             if exam_fitness.worse.exits >= exam_threshold {
                 let next_t = tier + 1;
                 // Re-score the incumbent champion on fresh sets of the next tier so
-                // subsequent generations compare apples-to-apples on Tier `next_t`.
-                let (rebaselined, extra) =
-                    self.rebaseline_champion(&config, generation, Some(next_t), &champ_genome)?;
+                // subsequent generations compare apples-to-apples on Tier `next_t`,
+                // and move the champion's Best replay onto a primary-tier visit.
+                let (rebaselined, refreshed_best, extra) = self.rebaseline_champion(
+                    &config,
+                    generation,
+                    Some(next_t),
+                    &champ_genome,
+                    champion.generation,
+                    live,
+                )?;
                 checked += extra;
+                best = refreshed_best;
                 phase = selection::PhaseTracker::default();
                 (
                     Some(next_t),
@@ -1419,14 +1458,17 @@ impl Trainer {
     /// Re-scores the incumbent champion on three fresh robust sets for
     /// `target_tier` (or `config.case_mix` when `None`) after a curriculum
     /// graduation or 1D/2D mode switch so future promotions compare
-    /// apples-to-apples.
+    /// apples-to-apples, and records the champion's best primary-tier replay
+    /// for the new tier/mix.
     fn rebaseline_champion(
         &self,
         config: &TrainerConfig,
         generation: u32,
         target_tier: Option<u8>,
         champion: &Arc<C3Genome>,
-    ) -> Result<(Fitness, usize), String> {
+        champion_generation: u32,
+        live: bool,
+    ) -> Result<(Fitness, Replay, usize), String> {
         let cases: Vec<DuckCase> = (ROBUST_SAMPLES..2 * ROBUST_SAMPLES)
             .map(|sample| {
                 if let Some(tier) = target_tier {
@@ -1464,7 +1506,25 @@ impl Trainer {
             .chunks(cases.len() / ROBUST_SAMPLES)
             .map(merged)
             .collect();
-        Ok((selection::median(&samples), visits.len()))
+        let preferred = primary_tier_pattern(target_tier);
+        let best_case = visits
+            .iter()
+            .max_by_key(|visit| {
+                (
+                    preferred.is_some_and(|p| visit.case.pattern == p),
+                    visit.score,
+                )
+            })
+            .expect("at least one rebaseline visit")
+            .case;
+        let recorded = duck_recipe::run_model(best_case, champion, true).map_err(reason)?;
+        let replay = Replay {
+            generation: champion_generation,
+            genome_id: champion.id().into(),
+            live_genome: live.then(|| champion.clone()),
+            visit: recorded,
+        };
+        Ok((selection::median(&samples), replay, visits.len() + 1))
     }
 
     /// Scores `champion` on `GRADUATION_EXAM_CASES` pure primary-tier pairs

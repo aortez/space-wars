@@ -714,10 +714,17 @@ fn curriculum_graduation_rebaselines_champion_and_advances_next_generation_tier(
     // benchmark on Tier 1 (e.g., worse than an old Tier 0 perfect score so Tier 1
     // leaders can promote cleanly instead of being locked behind Tier 0's record).
     let champ = Arc::new(Trainer::read_genome(dir, &g1.champion.genome).unwrap());
-    let (rebaselined, visited) = job
-        .rebaseline_champion(&config, 1, Some(1), &champ)
+    let (rebaselined, refreshed_best, visited) = job
+        .rebaseline_champion(&config, 1, Some(1), &champ, g1.champion.generation, false)
         .unwrap();
-    assert_eq!(visited, ROBUST_SAMPLES * config.cases_per_generation * 2);
+    assert_eq!(
+        refreshed_best.case.pattern,
+        ClockDuckCoursePattern::Overhangs
+    );
+    assert_eq!(
+        visited,
+        ROBUST_SAMPLES * config.cases_per_generation * 2 + 1
+    );
     job.state.curriculum_tier = Some(1);
     job.state.champion_override = Some(rebaselined);
     job.state.phase = selection::PhaseTracker::default();
@@ -788,8 +795,15 @@ fn sparse_edit_after_graduation_preserves_tier_and_case_count_edit_rebaselines_b
     // Now simulate a genuine graduation into Tier 1 (`Overhangs`) recorded in
     // checkpoint.curriculum_tier while checkpoint.config still reflects G2 (`Steps`).
     let champ = Arc::new(Trainer::read_genome(dir, &g2.champion.genome).unwrap());
-    let (rebaselined, _) = job
-        .rebaseline_champion(&g2.config, 2, Some(1), &champ)
+    let (rebaselined, _, _) = job
+        .rebaseline_champion(
+            &g2.config,
+            2,
+            Some(1),
+            &champ,
+            g2.champion.generation,
+            false,
+        )
         .unwrap();
     job.state.curriculum_tier = Some(1);
     job.state.champion_override = Some(rebaselined);
@@ -870,8 +884,15 @@ fn explicit_mix_edit_does_not_contaminate_later_sparse_edit_after_graduation() {
 
     // Simulate Gen 2 graduating to Tier 1 (`Overhangs`) and persist checkpoint.
     let champ = Arc::new(Trainer::read_genome(dir, &g2.champion.genome).unwrap());
-    let (rebaselined, _) = job
-        .rebaseline_champion(&g2.config, 2, Some(1), &champ)
+    let (rebaselined, _, _) = job
+        .rebaseline_champion(
+            &g2.config,
+            2,
+            Some(1),
+            &champ,
+            g2.champion.generation,
+            false,
+        )
         .unwrap();
     job.state.curriculum_tier = Some(1);
     job.state.champion_override = Some(rebaselined);
@@ -1108,4 +1129,113 @@ fn incumbent_champion_skips_self_robust_check_and_graduation_exam_scores_pure_ti
     // Primary-tier graduation exam runs GRADUATION_EXAM_CASES mirrored pairs (16 visits).
     let (_exam_fit, exam_visits) = job.graduation_exam(&config, 2, 1, &champ).unwrap();
     assert_eq!(exam_visits, GRADUATION_EXAM_CASES * 2);
+}
+
+#[test]
+fn pick_best_replay_prefers_active_primary_tier_over_higher_scoring_review_visit() {
+    let genome = Arc::new(C3Genome::random(77, 0));
+    let make_replay = |pattern: ClockDuckCoursePattern, score: Score| {
+        let mut case = DuckCase::seeded(10);
+        case.pattern = pattern;
+        let visit = Visit {
+            case,
+            reference: None,
+            progress: scenario_clock::duck_training::DuckProgress::default(),
+            score,
+            invalid_decisions: 0,
+            decision_ticks: spacewars_ai::c3::DECISION_TICKS,
+            controls: vec![DuckControls::default()],
+            behavior: None,
+        };
+        Replay {
+            generation: 10,
+            genome_id: genome.id().to_owned(),
+            live_genome: Some(Arc::clone(&genome)),
+            visit,
+        }
+    };
+    let review_replay = make_replay(
+        ClockDuckCoursePattern::Steps,
+        Score {
+            exits: 1,
+            ticks: 20_000,
+            ..Default::default()
+        },
+    );
+    let primary_low = make_replay(
+        ClockDuckCoursePattern::Forks,
+        Score {
+            exits: 0,
+            ticks: 4_000,
+            ..Default::default()
+        },
+    );
+    let primary_high = make_replay(
+        ClockDuckCoursePattern::Forks,
+        Score {
+            exits: 1,
+            ticks: 12_000,
+            ..Default::default()
+        },
+    );
+
+    let visits = vec![
+        Arc::new(review_replay.clone()),
+        Arc::new(primary_low),
+        Arc::new(primary_high.clone()),
+    ];
+
+    // Under Tier 2 (Forks), prefer the highest-scoring Forks visit over a higher-scoring Steps review.
+    let picked_t2 = pick_best_replay(&visits, Some(2));
+    assert_eq!(picked_t2.visit.case.pattern, ClockDuckCoursePattern::Forks);
+    assert_eq!(picked_t2.visit.score, primary_high.visit.score);
+
+    // Without an active curriculum tier, fall back to strictly highest score.
+    let picked_flat = pick_best_replay(&visits, None);
+    assert_eq!(
+        picked_flat.visit.case.pattern,
+        ClockDuckCoursePattern::Steps
+    );
+    assert_eq!(picked_flat.visit.score, review_replay.visit.score);
+}
+
+#[test]
+fn rebaseline_refreshes_best_replay_onto_new_tier_and_keeps_valid_record() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 2,
+        tournament: 2,
+        generations: 4,
+        cases_per_generation: 1,
+        case_mix: vec![ClockDuckCoursePattern::Steps],
+        auto_curriculum: false,
+        workers: 1,
+        ..Default::default()
+    };
+    let mut job = Trainer::new(config.clone(), dir.clone()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    assert_eq!(g1.best.case.pattern, ClockDuckCoursePattern::Steps);
+
+    // Switch course mix to Overhangs; generation 2 rebaselines and refreshes Best onto Overhangs.
+    let switched = TrainerConfig {
+        case_mix: vec![ClockDuckCoursePattern::Overhangs],
+        ..config
+    };
+    job.queue_edit(switched).unwrap();
+    let g2 = job.run_generation().unwrap();
+    assert_eq!(g2.best.case.pattern, ClockDuckCoursePattern::Overhangs);
+    assert_eq!(g2.best.genome_id, g2.champion.genome);
+    assert_eq!(g2.best.generation, g2.champion.generation);
+    assert!(
+        !g2.best.controls.is_empty(),
+        "refreshed Best replay must include recorded controls"
+    );
+    drop(job);
+
+    // Reopen from disk to confirm store validation accepts the refreshed Best replay.
+    let resumed = Trainer::resume(dir).unwrap();
+    let loaded = resumed.latest().unwrap();
+    assert_eq!(loaded.best.case.pattern, ClockDuckCoursePattern::Overhangs);
+    assert_eq!(loaded.best.generation, loaded.champion.generation);
 }
