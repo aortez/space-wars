@@ -403,6 +403,7 @@ mod tests {
             scenario_id: "spacewars".into(),
             scenario_name: "Space-Wars".into(),
             seats: seats.clone(),
+            auto_join: false,
         };
         let guest_a = RemoteGuestHandle::connect(&offer, "GuestA".into(), (1024, 768)).unwrap();
         let mut guest_b = RemoteGuestHandle::connect(&offer, "GuestB".into(), (800, 480)).unwrap();
