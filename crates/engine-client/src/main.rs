@@ -1035,6 +1035,7 @@ fn show_launcher(
     window.set_launcher_match_length(
         match_world::length_label(settings.spacewars_match.normalized().time_limit_seconds).into(),
     );
+    window.set_launcher_match_starfield(settings.spacewars_match.starfield.label().into());
     let setup = settings.spacewars.normalized();
     window.set_launcher_spacewars_preset(SharedString::from(preset_label_for_setup(&setup)));
     window.set_launcher_universe_radius_text(SharedString::from(setup.universe_radius.to_string()));
@@ -2279,6 +2280,14 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
             )
             .into(),
         ),
+        "launcher.settings.match.starfield" => window.set_launcher_match_starfield(
+            cycle_label(
+                window.get_launcher_match_starfield().as_str(),
+                &engine_common::Starfield::CHOICES.map(engine_common::Starfield::label),
+                delta,
+            )
+            .into(),
+        ),
         "launcher.settings.match.loose-dirt" => {
             let current = if window.get_launcher_loose_dirt() {
                 window.get_launcher_dirt_mode()
@@ -3003,6 +3012,10 @@ fn launcher_selections_from_window(
             time_limit_seconds: match_world::parse_length(
                 window.get_launcher_match_length().as_str(),
             )?,
+            starfield: engine_common::Starfield::CHOICES
+                .into_iter()
+                .find(|choice| choice.label() == window.get_launcher_match_starfield().as_str())
+                .unwrap_or_default(),
         }
     } else {
         current_settings.spacewars_match
