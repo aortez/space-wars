@@ -670,7 +670,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     offer,
                     local_station,
                 },
-                [None, None],
+                std::array::from_fn(|_| None),
                 false,
             ) {
                 Ok(timer) => *render_timer.borrow_mut() = Some(timer),
@@ -801,7 +801,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Rc::clone(&input),
                         scenario_settings.clone(),
                         asset,
-                        [None, None],
+                        std::array::from_fn(|_| None),
                         false,
                     )
                     .map_err(|error| error.to_string())
@@ -1055,10 +1055,10 @@ fn show_launcher(
         setup.player_2_controller,
     )));
     window.set_launcher_p3_controller(SharedString::from(spacewars_controller_label(
-        setup.player_3_controller,
+        setup.player_3_controller.automatic_bot(),
     )));
     window.set_launcher_p4_controller(SharedString::from(spacewars_controller_label(
-        setup.player_4_controller,
+        setup.player_4_controller.automatic_bot(),
     )));
     window.set_launcher_match_seat_count(i32::from(setup.seat_count));
     window.set_launcher_match_mode(SharedString::from(setup.match_mode_label()));
@@ -2041,15 +2041,35 @@ pub(crate) fn cycle_raster_scale(window: &MainWindow, delta: i32) {
     window.set_launcher_raster_scale_text(SharedString::from(next));
 }
 
-fn seat_controller_choices(window: &MainWindow, base: &[&str]) -> Vec<String> {
+fn seat_controller_choices(
+    window: &MainWindow,
+    base: &[&str],
+    seat: usize,
+    seat_count: usize,
+) -> Vec<String> {
+    let other_selected: Vec<String> = [
+        window.get_launcher_p1_controller().to_string(),
+        window.get_launcher_p2_controller().to_string(),
+        window.get_launcher_p3_controller().to_string(),
+        window.get_launcher_p4_controller().to_string(),
+    ]
+    .into_iter()
+    .enumerate()
+    .filter(|(idx, label)| *idx < seat_count && *idx != seat && label.contains(" · P"))
+    .map(|(_, label)| label)
+    .collect();
     let mut choices = Vec::with_capacity(base.len() + 4);
     if let Some((first, rest)) = base.split_first() {
         choices.push((*first).to_owned());
         for guest in window.get_stations_remote_guests().iter() {
             let name = guest.as_str();
             if !name.is_empty() {
-                choices.push(format!("{name} · P1"));
-                choices.push(format!("{name} · P2"));
+                for slot in 1..=2 {
+                    let label = format!("{name} · P{slot}");
+                    if !other_selected.iter().any(|used| used == &label) {
+                        choices.push(label);
+                    }
+                }
             }
         }
         for label in rest {
@@ -2165,7 +2185,7 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
             }
         }
         "launcher.settings.match.player-1" => {
-            let choices = seat_controller_choices(window, &base);
+            let choices = seat_controller_choices(window, &base, 0, seat_count);
             window.set_launcher_p1_controller(SharedString::from(cycle_owned_label(
                 window.get_launcher_p1_controller().as_str(),
                 &choices,
@@ -2173,7 +2193,7 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
             )));
         }
         "launcher.settings.match.player-2" => {
-            let choices = seat_controller_choices(window, &base);
+            let choices = seat_controller_choices(window, &base, 1, seat_count);
             window.set_launcher_p2_controller(SharedString::from(cycle_owned_label(
                 window.get_launcher_p2_controller().as_str(),
                 &choices,
@@ -2181,7 +2201,7 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
             )));
         }
         "launcher.settings.match.player-3" => {
-            let choices = seat_controller_choices(window, &bot_only);
+            let choices = seat_controller_choices(window, &bot_only, 2, seat_count);
             window.set_launcher_p3_controller(SharedString::from(cycle_owned_label(
                 window.get_launcher_p3_controller().as_str(),
                 &choices,
@@ -2189,7 +2209,7 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
             )));
         }
         "launcher.settings.match.player-4" => {
-            let choices = seat_controller_choices(window, &bot_only);
+            let choices = seat_controller_choices(window, &bot_only, 3, seat_count);
             window.set_launcher_p4_controller(SharedString::from(cycle_owned_label(
                 window.get_launcher_p4_controller().as_str(),
                 &choices,
@@ -2327,7 +2347,7 @@ fn adjust_spacewars_launcher_setting(window: &MainWindow, focus: i32, delta: i32
             window.set_launcher_spacewars_preset(SharedString::from(PRESET_CUSTOM));
         }
         6 => {
-            let choices = seat_controller_choices(window, &["human", "legacy bot"]);
+            let choices = seat_controller_choices(window, &["human", "legacy bot"], 1, 2);
             let next = cycle_owned_label(
                 window.get_launcher_p2_controller().as_str(),
                 &choices,
@@ -2580,7 +2600,7 @@ struct LauncherSelections {
     nes_rom_id: Option<String>,
     clock: ClockSettings,
     spacewars: SpacewarsSettings,
-    remote_seats: [Option<host::RemoteSeatSpec>; 2],
+    remote_seats: [Option<host::RemoteSeatSpec>; scenario_spacewars::MAX_SPACEWARS_SEATS],
     pizza: PizzaSettings,
     surface_expedition: engine_common::SurfaceExpeditionSettings,
     combat_breaks: engine_common::CombatBreakSettings,
@@ -2710,10 +2730,10 @@ fn set_spacewars_setup_fields(window: &MainWindow, setup: &SpacewarsSettings) {
         setup.player_2_controller,
     )));
     window.set_launcher_p3_controller(SharedString::from(spacewars_controller_label(
-        setup.player_3_controller,
+        setup.player_3_controller.automatic_bot(),
     )));
     window.set_launcher_p4_controller(SharedString::from(spacewars_controller_label(
-        setup.player_4_controller,
+        setup.player_4_controller.automatic_bot(),
     )));
     window.set_launcher_match_seat_count(i32::from(setup.seat_count));
     window.set_launcher_match_mode(SharedString::from(setup.match_mode_label()));
@@ -2812,7 +2832,7 @@ fn launcher_selections_from_window(
             (
                 current_settings.clock,
                 spacewars_setup_from_window(window)?,
-                [None, remote_p2],
+                [None, remote_p2, None, None],
                 current_settings.pizza.clone(),
             )
         }
@@ -2836,13 +2856,21 @@ fn launcher_selections_from_window(
             } else {
                 spacewars_controller_from_label(p2_label.as_str())?
             };
+            // Keep persisted P3/P4 as bots when a remote station borrows the seat;
+            // `host::start_scenario_loop` marks active remote seats human for the match.
             setup.player_3_controller = if remote_p3.is_some() {
-                SpacewarsController::Human
+                current_settings
+                    .spacewars
+                    .player_3_controller
+                    .automatic_bot()
             } else {
                 spacewars_controller_from_label(p3_label.as_str())?
             };
             setup.player_4_controller = if remote_p4.is_some() {
-                SpacewarsController::Human
+                current_settings
+                    .spacewars
+                    .player_4_controller
+                    .automatic_bot()
             } else {
                 spacewars_controller_from_label(p4_label.as_str())?
             };
@@ -2854,30 +2882,37 @@ fn launcher_selections_from_window(
                 parse_side_label(window.get_launcher_p4_side().as_str()),
             ];
             setup = setup.normalized();
+            let active = setup.active_seat_count();
+            let remote_seats = [
+                remote_p1,
+                remote_p2,
+                if active >= 3 { remote_p3 } else { None },
+                if active >= 4 { remote_p4 } else { None },
+            ];
             (
                 current_settings.clock,
                 setup,
-                [remote_p1, remote_p2],
+                remote_seats,
                 current_settings.pizza.clone(),
             )
         }
         "pizza" => (
             current_settings.clock,
             current_settings.spacewars.clone(),
-            [None, None],
+            std::array::from_fn(|_| None),
             pizza_setup_from_window(window)?,
         ),
         // The Clock's pages hold its settings, the saved ones until changed.
         "clock" => (
             clock_menu::settings(window).unwrap_or(current_settings.clock),
             current_settings.spacewars.clone(),
-            [None, None],
+            std::array::from_fn(|_| None),
             current_settings.pizza.clone(),
         ),
         _ => (
             current_settings.clock,
             current_settings.spacewars.clone(),
-            [None, None],
+            std::array::from_fn(|_| None),
             current_settings.pizza.clone(),
         ),
     };
@@ -3236,7 +3271,7 @@ fn start_scenario_from_launch(
     input: input::SharedInput,
     settings: Settings,
     asset: client_scenarios::ScenarioAsset,
-    remote_seats: [Option<host::RemoteSeatSpec>; 2],
+    remote_seats: [Option<host::RemoteSeatSpec>; scenario_spacewars::MAX_SPACEWARS_SEATS],
     remote_auto_join: bool,
 ) -> Result<Timer, host::HostError> {
     controls.borrow_mut().clear();
@@ -4814,7 +4849,7 @@ mod tests {
                 raster_scale: 2.0,
             },
             nes_rom_id: Some("abc123".into()),
-            remote_seats: [None, None],
+            remote_seats: std::array::from_fn(|_| None),
             clock: ClockSettings {
                 fonts: Default::default(),
                 time_format: ClockTimeFormat::TwelveHour,

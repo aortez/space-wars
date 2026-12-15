@@ -10,11 +10,11 @@ use engine_common::{
     RenderPrimitive, RenderText, Settings, StepResult, TextAnchor, TickModel,
 };
 use engine_core::Color;
-use scenario_spacewars::{PlayerId, surface_sortie::match_rules::MatchOutcome};
+use scenario_spacewars::{PlayerId, SideId, surface_sortie::match_rules::MatchOutcome};
 
 use crate::input::ClientInput;
 use crate::render::{FrameLayout, Viewport};
-use crate::scoreboard::RoundResult;
+use crate::scoreboard::{RoundResult, SeatRoundResult};
 use crate::stations::remote::{
     CenterPanelWire, FrameLayoutWire, PlayerPanelWire, RemoteGuestHandle, RemoteOffer,
     RemotePointerState, RoundResultWire,
@@ -128,17 +128,37 @@ fn center_panel_from_wire(wire: &CenterPanelWire) -> CenterPanelState {
 }
 
 fn round_result_from_wire(wire: &RoundResultWire) -> RoundResult {
-    let outcome = match wire.winner {
-        Some(0) => MatchOutcome::Winner(PlayerId::PLAYER_1),
-        Some(1) => MatchOutcome::Winner(PlayerId::PLAYER_2),
-        _ => MatchOutcome::Draw,
+    let outcome = if let Some(side) = wire
+        .winner_side
+        .and_then(|s| SideId::from_index(usize::from(s)))
+    {
+        MatchOutcome::SideWinner(side)
+    } else if let Some(player) = wire
+        .winner
+        .and_then(|p| PlayerId::from_index(usize::from(p)))
+    {
+        MatchOutcome::Winner(player)
+    } else {
+        MatchOutcome::Draw
     };
+    let seats = wire
+        .seats
+        .iter()
+        .map(|s| SeatRoundResult {
+            seat: usize::from(s.seat),
+            side: SideId::from_index(usize::from(s.side)).unwrap_or(SideId::SIDE_1),
+            controller: s.controller.clone(),
+            planets: s.planets as usize,
+            alive: s.alive,
+            color: RenderColor::rgba(s.rgba[0], s.rgba[1], s.rgba[2], s.rgba[3]),
+        })
+        .collect();
     RoundResult {
         outcome,
         elapsed: Duration::from_millis(wire.elapsed_ms),
         planets: [wire.planets[0] as usize, wire.planets[1] as usize],
         controllers: wire.controllers.clone(),
-        seats: Vec::new(),
+        seats,
     }
 }
 

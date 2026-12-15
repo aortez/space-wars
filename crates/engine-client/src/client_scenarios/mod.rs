@@ -490,7 +490,7 @@ pub trait ClientScenario {
     fn configure_remote_seats(
         &mut self,
         _local_views: Vec<usize>,
-        _seat_labels: [Option<String>; 2],
+        _seat_labels: [Option<String>; 4],
     ) {
     }
 

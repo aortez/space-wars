@@ -5172,7 +5172,7 @@ export component MainWindow inherits Window {
     }
 
     if root.remote-notice != "" && !root.stations-visible && !root.updates-visible && !root.install-fenced
-        && root.scenario-error-text == "" && !root.ingame-controls-visible: Rectangle {
+        && !root.launcher-settings-visible && root.scenario-error-text == "" && !root.ingame-controls-visible: Rectangle {
         x: 0; y: 0; width: parent.width; height: 48px; background: #101827ec;
         Text {
             x: 12px; width: parent.width - 24px; height: parent.height;

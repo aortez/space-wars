@@ -91,12 +91,13 @@ impl ClientScenario for ScorchedClient {
     fn configure_remote_seats(
         &mut self,
         _local_views: Vec<usize>,
-        seat_labels: [Option<String>; 2],
+        seat_labels: [Option<String>; scenario_spacewars::MAX_SPACEWARS_SEATS],
     ) {
         if seat_labels[1].is_some() {
             self.state.set_two_player(true);
         }
-        self.state.set_seat_labels(seat_labels);
+        let [p1, p2, ..] = seat_labels;
+        self.state.set_seat_labels([p1, p2]);
     }
     fn hand_seat_to_bot(&mut self, seat: usize) -> bool {
         if seat == 1 && self.state.config.two_player {
@@ -364,7 +365,7 @@ mod tests {
         let mut scene = ScorchedClient {
             state: ScorchedScenario::init(ScorchedConfig::default(), 42),
         };
-        scene.configure_remote_seats(Vec::new(), [None, Some("Guest · P1".into())]);
+        scene.configure_remote_seats(Vec::new(), [None, Some("Guest · P1".into()), None, None]);
         assert!(scene.state.config.two_player);
 
         // Remote seat holds D-pad right + South; local P2 keyboard is isolated.

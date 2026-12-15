@@ -93,14 +93,31 @@ pub struct CenterPanelWire {
     pub performance_text: String,
 }
 
+/// Wire mirror of `scoreboard::SeatRoundResult`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SeatRoundResultWire {
+    pub seat: u8,
+    pub side: u8,
+    pub controller: String,
+    pub planets: u32,
+    pub alive: bool,
+    pub rgba: [f32; 4],
+}
+
 /// Wire mirror of `scoreboard::RoundResult`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RoundResultWire {
-    /// `Some(0)` for P1, `Some(1)` for P2, `None` for Draw.
+    /// `Some(0..4)` for an individual `MatchOutcome::Winner`, `None` for a side win or draw.
     pub winner: Option<u8>,
+    /// `Some(0..4)` for `MatchOutcome::SideWinner` in team matches.
+    #[serde(default)]
+    pub winner_side: Option<u8>,
     pub elapsed_ms: u64,
     pub planets: [u32; 2],
     pub controllers: [String; 2],
+    /// Per-seat summary for 3- and 4-seat matches; empty for classic 2-seat rounds.
+    #[serde(default)]
+    pub seats: Vec<SeatRoundResultWire>,
 }
 
 /// Reliable host->guest session metadata snapshot (layout, panels, results, diagnostics).

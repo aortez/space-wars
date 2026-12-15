@@ -947,7 +947,7 @@ impl SurfaceSortieClientScenario {
         }
     }
 
-    fn surface_keys(&self) -> [SurfaceKeys; 2] {
+    fn surface_keys(&self) -> [SurfaceKeys; scenario_spacewars::MAX_SPACEWARS_SEATS] {
         std::array::from_fn(|player| {
             if player >= self.state.player_count() {
                 return SurfaceKeys::Standard;
