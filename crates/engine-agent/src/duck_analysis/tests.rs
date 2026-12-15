@@ -187,6 +187,7 @@ fn analyze_runs_single_and_multi_run_is_deterministic_across_workers() {
         archive_points: 3,
         untrained_count: 2,
         probe_observations: 16,
+        include_lesions: true,
     };
 
     let pool1 = EpisodePool::new(WorkerConfig::Fixed { workers: 1 }).unwrap();
@@ -224,6 +225,23 @@ fn analyze_runs_single_and_multi_run_is_deterministic_across_workers() {
         assert!(run.champion_sensory.is_some());
         assert!(run.population_mean_sensory.is_some());
         assert_eq!(run.layers.len(), 12);
+        assert_eq!(
+            run.lesions.len(),
+            spacewars_ai::c3::C3Lesion::KNOCKOUTS.len()
+        );
+        assert_eq!(run.memory_units.len(), spacewars_ai::c3::RECURRENT_UNITS);
+        assert!(
+            run.memory_units
+                .iter()
+                .all(|u| u.mean_gate.is_finite() && u.effective_half_life_s > 0.0)
+        );
+        assert!(
+            run.champion_sensory
+                .as_ref()
+                .unwrap()
+                .get(SensoryPathway::Memory)
+                .is_some()
+        );
         assert!(
             run.layers
                 .iter()
@@ -246,6 +264,8 @@ fn analyze_runs_single_and_multi_run_is_deterministic_across_workers() {
     assert!(md.contains("# Clock Duck Behavior & Brain Analysis"));
     assert!(md.contains("## Cross-Run Population Comparison"));
     assert!(md.contains("Sensory Pathway Sensitivity"));
+    assert!(md.contains("Closed-Loop Lesion Matrix"));
+    assert!(md.contains("MGU-16 Memory Unit Dynamics"));
     assert!(md.contains("Per-Layer Weight RMS"));
     assert!(md.contains("Behavioral Archetypes"));
     assert!(md.contains("Abs Move"));
@@ -283,6 +303,7 @@ fn gen_zero_checkpoint_omits_champion_layer_metrics_and_keeps_population_spread(
         archive_points: 2,
         untrained_count: 1,
         probe_observations: 8,
+        include_lesions: false,
     };
     let report = analyze_runs(&[dir.path().to_path_buf()], &analysis_cfg, None).unwrap();
     let run = &report.runs[0];
@@ -313,6 +334,7 @@ fn cancellable_analysis_honors_cancel_flag_and_retains_evaluated_genomes() {
         archive_points: 2,
         untrained_count: 1,
         probe_observations: 8,
+        include_lesions: false,
     };
 
     let cancelled = AtomicBool::new(true);

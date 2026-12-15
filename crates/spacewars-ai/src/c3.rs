@@ -28,6 +28,123 @@ pub struct C3State {
     pub hidden: [f32; RECURRENT_UNITS],
 }
 
+/// Whole-episode or single-tick causal knockout applied to a [`C3Genome`] without
+/// altering its saved weights or training hot path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum C3Lesion {
+    #[default]
+    None,
+    /// Clamp all 16 MGU units (`h[0..16]`) to zero (purely stateless knockout).
+    NoMemory,
+    /// Clamp the 8 slower MGU units (`h[8..16]`) to zero, keeping fast units intact.
+    NoSlowMem,
+    /// Clamp the 8 faster MGU units (`h[0..8]`) to zero, keeping slow units intact.
+    NoFastMem,
+    /// Zero the 23x64 polar occupancy grid (`geometry.cells`).
+    NoCells,
+    /// Zero the 128 polar depth rays (`geometry.rays`).
+    NoRays,
+    /// Zero all masked object records (`objects`).
+    NoObjects,
+    /// Zero previous controls (`self_goal[27..31]`).
+    NoPrevCtrl,
+    /// Zero the local goal vector (`self_goal[0..2]`).
+    NoGoal,
+}
+
+impl C3Lesion {
+    /// All active (non-`None`) causal knockouts in canonical analysis order.
+    pub const KNOCKOUTS: [Self; 8] = [
+        Self::NoMemory,
+        Self::NoSlowMem,
+        Self::NoFastMem,
+        Self::NoCells,
+        Self::NoRays,
+        Self::NoObjects,
+        Self::NoPrevCtrl,
+        Self::NoGoal,
+    ];
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::NoMemory => "no_memory",
+            Self::NoSlowMem => "no_slow_mem",
+            Self::NoFastMem => "no_fast_mem",
+            Self::NoCells => "no_cells",
+            Self::NoRays => "no_rays",
+            Self::NoObjects => "no_objects",
+            Self::NoPrevCtrl => "no_prev_ctrl",
+            Self::NoGoal => "no_goal",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "Intact",
+            Self::NoMemory => "No Memory",
+            Self::NoSlowMem => "No Slow Mem",
+            Self::NoFastMem => "No Fast Mem",
+            Self::NoCells => "No Cells",
+            Self::NoRays => "No Rays",
+            Self::NoObjects => "No Objects",
+            Self::NoPrevCtrl => "No Prev Ctrl",
+            Self::NoGoal => "No Goal",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::None => "Lesion",
+            Self::NoMemory => "No Mem",
+            Self::NoSlowMem => "No Slow",
+            Self::NoFastMem => "No Fast",
+            Self::NoCells => "No Cell",
+            Self::NoRays => "No Ray",
+            Self::NoObjects => "No Obj",
+            Self::NoPrevCtrl => "No Prev",
+            Self::NoGoal => "No Goal",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::None => Self::NoMemory,
+            Self::NoMemory => Self::NoSlowMem,
+            Self::NoSlowMem => Self::NoFastMem,
+            Self::NoFastMem => Self::NoCells,
+            Self::NoCells => Self::NoRays,
+            Self::NoRays => Self::NoObjects,
+            Self::NoObjects => Self::NoPrevCtrl,
+            Self::NoPrevCtrl => Self::NoGoal,
+            Self::NoGoal => Self::None,
+        }
+    }
+
+    /// Bitmask of recurrent hidden units kept active (`bit i == 1` keeps `h[i]`).
+    pub const fn hidden_mask(self) -> u16 {
+        match self {
+            Self::NoMemory => 0x0000,
+            Self::NoSlowMem => 0x00FF,
+            Self::NoFastMem => 0xFF00,
+            _ => 0xFFFF,
+        }
+    }
+
+    /// Applies any sensory-input knockout to `observation` in place.
+    pub fn apply_observation(self, observation: &mut CreatureObservation) {
+        match self {
+            Self::NoCells => observation.geometry.cells.fill([0.0; 2]),
+            Self::NoRays => observation.geometry.rays.fill([0.0; 4]),
+            Self::NoObjects => observation.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
+            Self::NoPrevCtrl => observation.self_goal[27..31].fill(0.0),
+            Self::NoGoal => observation.self_goal[..2].fill(0.0),
+            Self::None | Self::NoMemory | Self::NoSlowMem | Self::NoFastMem => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GenomeFile {
@@ -54,13 +171,17 @@ struct CompiledGenome {
     actor: DenseLinear,
 }
 
-/// Signed contributions to each actor preactivation, before its output tanh.
+/// Signed contributions to each actor preactivation, before its output tanh,
+/// plus the recurrent working memory and update-gate activations for this tick.
 /// Row order is the creature control profile. Column j is the final hidden
 /// activation j times that action's learned output weight j.
 pub struct ActionTrace {
     pub outputs: [f32; 4],
     pub biases: [f32; 4],
     pub contributions: [[f32; 64]; 4],
+    pub prev_hidden: [f32; RECURRENT_UNITS],
+    pub hidden: [f32; RECURRENT_UNITS],
+    pub gate: [f32; RECURRENT_UNITS],
 }
 
 /// DirtSim's split of a perturbation budget over layers: one for each layer
@@ -387,6 +508,21 @@ impl C3Genome {
         Ok(Self::from_file(file))
     }
 
+    /// Returns `(rec_gate_bias, outgoing_fusion2_rms)` for each of the 16 MGU
+    /// memory units so offline and live analysis tools can inspect evolved
+    /// retention timescales and readout weight magnitudes.
+    pub fn recurrent_unit_stats(&self) -> [(f32, f32); RECURRENT_UNITS] {
+        let gate_bias = &self.file.weights["rec_gate.bias"].values;
+        let f2 = &self.file.weights["fusion2.weight"].values;
+        let cols = 64 + RECURRENT_UNITS;
+        std::array::from_fn(|unit| {
+            let sum_sq: f64 = (0..64)
+                .map(|row| f64::from(f2[row * cols + 64 + unit]).powi(2))
+                .sum();
+            (gate_bias[unit], (sum_sq / 64.0).sqrt() as f32)
+        })
+    }
+
     /// The body decoder validates the four post-activation outputs together
     /// and records a neutral decision if any slot is invalid. Advances `state`
     /// in place with the new recurrent hidden vector.
@@ -395,7 +531,23 @@ impl C3Genome {
         observation: &CreatureObservation,
         state: &mut C3State,
     ) -> Result<[f32; 4], ModelError> {
-        let (_, actions, next_state) = self.forward(observation, state)?;
+        let (_, actions, next_state, _) = self.forward(observation, state)?;
+        *state = next_state;
+        Ok(actions)
+    }
+
+    /// Evaluates one decision with a causal [`C3Lesion`] applied, advancing
+    /// `state` (with lesioned recurrent units kept clamped to zero).
+    pub fn infer_lesioned(
+        &self,
+        observation: &CreatureObservation,
+        state: &mut C3State,
+        lesion: C3Lesion,
+    ) -> Result<[f32; 4], ModelError> {
+        if lesion == C3Lesion::None {
+            return self.infer(observation, state);
+        }
+        let (_, actions, next_state, _) = self.forward_lesioned(observation, state, lesion)?;
         *state = next_state;
         Ok(actions)
     }
@@ -410,19 +562,49 @@ impl C3Genome {
         Ok(self.forward(observation, state)?.1)
     }
 
+    /// Evaluates one decision against `state` under `lesion` without mutating
+    /// `state` (for single-tick sensory attribution during live lesion replays).
+    pub fn infer_with_lesioned_state(
+        &self,
+        observation: &CreatureObservation,
+        state: &C3State,
+        lesion: C3Lesion,
+    ) -> Result<[f32; 4], ModelError> {
+        if lesion == C3Lesion::None {
+            return self.infer_with_state(observation, state);
+        }
+        Ok(self.forward_lesioned(observation, state, lesion)?.1)
+    }
+
     /// Inspect the same forward pass as inference, advancing `state` and retaining
-    /// each output unit's signed terms for the replay inspector.
+    /// each output unit's signed terms plus recurrent state/gate activations.
     pub fn inspect(
         &self,
         observation: &CreatureObservation,
         state: &mut C3State,
     ) -> Result<ActionTrace, ModelError> {
-        let (hidden, outputs, next_state) = self.forward(observation, state)?;
+        self.inspect_lesioned(observation, state, C3Lesion::None)
+    }
+
+    /// Inspects one forward pass under `lesion`, advancing `state` identically
+    /// to [`Self::infer_lesioned`].
+    pub fn inspect_lesioned(
+        &self,
+        observation: &CreatureObservation,
+        state: &mut C3State,
+        lesion: C3Lesion,
+    ) -> Result<ActionTrace, ModelError> {
+        let prev_hidden = state.hidden;
+        let (encoded, outputs, next_state, gate) = if lesion == C3Lesion::None {
+            self.forward(observation, state)?
+        } else {
+            self.forward_lesioned(observation, state, lesion)?
+        };
         *state = next_state;
         let weights = self.compiled.actor.weights();
         let contributions = std::array::from_fn(|action| {
-            let row = &weights[action * hidden.len()..][..hidden.len()];
-            std::array::from_fn(|unit| hidden[unit] * row[unit])
+            let row = &weights[action * encoded.len()..][..encoded.len()];
+            std::array::from_fn(|unit| encoded[unit] * row[unit])
         });
         Ok(ActionTrace {
             outputs,
@@ -433,6 +615,9 @@ impl C3Genome {
                 .try_into()
                 .expect("validated actor bias shape"),
             contributions,
+            prev_hidden,
+            hidden: next_state.hidden,
+            gate,
         })
     }
 
@@ -440,7 +625,7 @@ impl C3Genome {
         &self,
         observation: &CreatureObservation,
         state: &C3State,
-    ) -> Result<([f32; 64], [f32; 4], C3State), ModelError> {
+    ) -> Result<ForwardOutput, ModelError> {
         if !all_finite(&state.hidden) {
             return Err(ModelError("invalid C3 recurrent state".into()));
         }
@@ -480,9 +665,86 @@ impl C3Genome {
         let encoded = self.compiled.encoder.run_fusion2(&rec_in);
         let mut actions = [0.0_f32; 4];
         self.compiled.actor.run_into(&encoded, &mut actions, true);
-        Ok((encoded, actions, C3State { hidden: next_h }))
+        Ok((encoded, actions, C3State { hidden: next_h }, gate))
+    }
+
+    #[cold]
+    fn forward_lesioned(
+        &self,
+        observation: &CreatureObservation,
+        state: &C3State,
+        lesion: C3Lesion,
+    ) -> Result<ForwardOutput, ModelError> {
+        if !all_finite(&state.hidden) {
+            return Err(ModelError("invalid C3 recurrent state".into()));
+        }
+        let mut masked_obs;
+        let obs_ref = match lesion {
+            C3Lesion::NoCells
+            | C3Lesion::NoRays
+            | C3Lesion::NoObjects
+            | C3Lesion::NoPrevCtrl
+            | C3Lesion::NoGoal => {
+                masked_obs = observation.clone();
+                lesion.apply_observation(&mut masked_obs);
+                &masked_obs
+            }
+            _ => observation,
+        };
+        let mask = lesion.hidden_mask();
+        let mut prev_h = state.hidden;
+        for (i, h) in prev_h.iter_mut().enumerate() {
+            if (mask >> i) & 1 == 0 {
+                *h = 0.0;
+            }
+        }
+        let h1 = self
+            .compiled
+            .encoder
+            .encode_trunk(Inputs {
+                self_goal: &obs_ref.self_goal,
+                cells: &obs_ref.geometry.cells,
+                rays: &obs_ref.geometry.rays,
+                nearest: &obs_ref.geometry.nearest,
+                objects: &obs_ref.objects,
+            })
+            .map_err(|err| ModelError(err.into()))?;
+
+        let mut rec_in = [0.0_f32; 64 + RECURRENT_UNITS];
+        rec_in[..64].copy_from_slice(&h1);
+        rec_in[64..].copy_from_slice(&prev_h);
+
+        let mut gate_pre = [0.0_f32; RECURRENT_UNITS];
+        self.compiled
+            .rec_gate
+            .run_into(&rec_in, &mut gate_pre, false);
+        let mut gate = [0.0_f32; RECURRENT_UNITS];
+        fast_sigmoid_16_into(&gate_pre, &mut gate);
+
+        let mut cand = [0.0_f32; RECURRENT_UNITS];
+        self.compiled.rec_cand.run_into(&rec_in, &mut cand, true);
+
+        let mut next_h = [0.0_f32; RECURRENT_UNITS];
+        for i in 0..RECURRENT_UNITS {
+            if (mask >> i) & 1 == 0 {
+                gate[i] = 0.0;
+                next_h[i] = 0.0;
+            } else {
+                let prev = prev_h[i];
+                next_h[i] = (prev + gate[i] * (cand[i] - prev)).clamp(-1.0, 1.0);
+            }
+        }
+
+        rec_in[64..].copy_from_slice(&next_h);
+        let encoded = self.compiled.encoder.run_fusion2(&rec_in);
+        let mut actions = [0.0_f32; 4];
+        self.compiled.actor.run_into(&encoded, &mut actions, true);
+        Ok((encoded, actions, C3State { hidden: next_h }, gate))
     }
 }
+
+/// `(encoded_fusion2, action_outputs, next_recurrent_state, update_gate)`
+type ForwardOutput = ([f32; 64], [f32; 4], C3State, [f32; RECURRENT_UNITS]);
 
 #[cfg(test)]
 mod tests;

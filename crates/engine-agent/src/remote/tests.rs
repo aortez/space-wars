@@ -158,6 +158,7 @@ fn managed_server_multi_client_stream_edit_read_only_and_insights() {
                 archive_points: 2,
                 untrained_count: 1,
                 probe_observations: 16,
+                include_lesions: false,
             },
             None,
         )

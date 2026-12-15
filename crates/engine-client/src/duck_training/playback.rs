@@ -12,7 +12,7 @@ use engine_agent::{
 };
 use engine_common::ClockDuckOutcome;
 use scenario_clock::duck_training::{DuckDriver, DuckEpisode};
-use spacewars_ai::c3::{C3Genome, C3State, DECISION_TICKS};
+use spacewars_ai::c3::{C3Genome, C3Lesion, C3State, DECISION_TICKS};
 use std::{
     sync::{
         Arc,
@@ -59,6 +59,7 @@ pub(super) struct InspectionKey {
     pub searching_event: bool,
     pub total_ticks: u64,
     pub events_len: usize,
+    pub lesion: C3Lesion,
 }
 
 #[derive(Clone)]
@@ -138,10 +139,12 @@ impl PlaybackTarget {
 
 /// Each displayed visit reads its own genome and works a few decisions ahead.
 /// Dropping the receiver or setting `cancel` stops the worker immediately.
+#[allow(clippy::too_many_arguments)]
 fn trace_genome(
     model: Arc<C3Genome>,
     recorded: Option<Arc<Replay>>,
     case: DuckCase,
+    lesion: C3Lesion,
     inspect: Arc<AtomicBool>,
     seek_hint: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
@@ -159,7 +162,7 @@ fn trace_genome(
         let tick = episode.progress().tick;
         if tick.is_multiple_of(u64::from(DECISION_TICKS)) {
             let hint = seek_hint.load(Ordering::Relaxed);
-            // Skip expensive 7-pathway ablation on intermediate ticks during a
+            // Skip expensive 8-pathway ablation on intermediate ticks during a
             // fast-forward seek; compute it again near/at the destination tick.
             let compute_attr = inspect.load(Ordering::Relaxed) && (hint == 0 || tick + 2 >= hint);
             let decision = episode
@@ -170,6 +173,7 @@ fn trace_genome(
                         &sensor,
                         &model,
                         &mut brain_state,
+                        lesion,
                         tick,
                         prev_jump,
                         compute_attr,
@@ -180,7 +184,8 @@ fn trace_genome(
                 held = d.applied;
                 prev_jump = held.jump;
             }
-            if let Some(src) = &recorded
+            if lesion == C3Lesion::None
+                && let Some(src) = &recorded
                 && case == src.case
                 && src.controls_at(tick) != held
             {
@@ -219,7 +224,7 @@ fn load_target_genome(target: &PlaybackTarget) -> Result<Option<Arc<C3Genome>>, 
 struct AttributionJob {
     idx: usize,
     cancel: Arc<AtomicBool>,
-    rx: Receiver<(usize, Result<([[f32; 4]; 7], Arc<C3Genome>), String>)>,
+    rx: Receiver<(usize, Result<([[f32; 4]; 8], Arc<C3Genome>), String>)>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -227,6 +232,7 @@ pub(super) struct Playback {
     pub source: Option<Arc<Replay>>,
     target: PlaybackTarget,
     case: DuckCase,
+    lesion: C3Lesion,
     driver: DuckDriver,
     episode: DuckEpisode,
     renderer: RasterRenderer,
@@ -266,6 +272,7 @@ impl Playback {
         replay: Arc<Replay>,
         entrance_right: bool,
         source: RunSource,
+        lesion: C3Lesion,
         inspect: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let case = DuckCase {
@@ -287,7 +294,16 @@ impl Playback {
             .name("duck-replay-brain".into())
             .spawn(move || {
                 let res = load_model(&replay_bg, &source).and_then(|model| {
-                    trace_genome(model, Some(replay_bg), case, inspect, hint, cancel, &tx)
+                    trace_genome(
+                        model,
+                        Some(replay_bg),
+                        case,
+                        lesion,
+                        inspect,
+                        hint,
+                        cancel,
+                        &tx,
+                    )
                 });
                 if let Err(e) = res {
                     let _ = tx.send(Err(e));
@@ -298,6 +314,7 @@ impl Playback {
             Some(replay),
             target,
             case,
+            lesion,
             DuckDriver::External,
             episode,
             Some(receiver),
@@ -312,6 +329,7 @@ impl Playback {
         generation: u32,
         genome: Arc<C3Genome>,
         case: DuckCase,
+        lesion: C3Lesion,
         inspect: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let target = PlaybackTarget::LiveGenome {
@@ -330,7 +348,8 @@ impl Playback {
         thread::Builder::new()
             .name("duck-live-replay".into())
             .spawn(move || {
-                if let Err(e) = trace_genome(model, None, case, inspect, hint, cancel, &tx) {
+                if let Err(e) = trace_genome(model, None, case, lesion, inspect, hint, cancel, &tx)
+                {
                     let _ = tx.send(Err(e));
                 }
             })
@@ -339,6 +358,7 @@ impl Playback {
             None,
             target,
             case,
+            lesion,
             DuckDriver::External,
             episode,
             Some(receiver),
@@ -354,6 +374,7 @@ impl Playback {
         source: RunSource,
         genome_id: String,
         case: DuckCase,
+        lesion: C3Lesion,
         inspect: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let target = PlaybackTarget::ArchiveGenome {
@@ -372,9 +393,9 @@ impl Playback {
         thread::Builder::new()
             .name("duck-archive-replay".into())
             .spawn(move || {
-                let res = source
-                    .read_genome(&genome_id)
-                    .and_then(|model| trace_genome(model, None, case, inspect, hint, cancel, &tx));
+                let res = source.read_genome(&genome_id).and_then(|model| {
+                    trace_genome(model, None, case, lesion, inspect, hint, cancel, &tx)
+                });
                 if let Err(e) = res {
                     let _ = tx.send(Err(e));
                 }
@@ -384,6 +405,7 @@ impl Playback {
             None,
             target,
             case,
+            lesion,
             DuckDriver::External,
             episode,
             Some(receiver),
@@ -400,6 +422,7 @@ impl Playback {
             None,
             target,
             case,
+            C3Lesion::None,
             DuckDriver::Scripted,
             episode,
             None,
@@ -424,6 +447,7 @@ impl Playback {
             Some(source),
             target,
             case,
+            C3Lesion::None,
             DuckDriver::External,
             episode,
             Some(receiver),
@@ -438,6 +462,7 @@ impl Playback {
         source: Option<Arc<Replay>>,
         target: PlaybackTarget,
         case: DuckCase,
+        lesion: C3Lesion,
         driver: DuckDriver,
         episode: DuckEpisode,
         receiver: Option<Receiver<Result<Option<Decision>, String>>>,
@@ -449,6 +474,7 @@ impl Playback {
             source,
             target,
             case,
+            lesion,
             driver,
             episode,
             renderer: RasterRenderer::new(),
@@ -493,8 +519,18 @@ impl Playback {
         })
     }
 
-    pub fn matches_target(&self, target: &PlaybackTarget, entrance_right: bool) -> bool {
-        self.target.key(self.case.entrance_right) == target.key(entrance_right)
+    pub fn lesion(&self) -> C3Lesion {
+        self.lesion
+    }
+
+    pub fn matches_target(
+        &self,
+        target: &PlaybackTarget,
+        entrance_right: bool,
+        lesion: C3Lesion,
+    ) -> bool {
+        self.lesion == lesion
+            && self.target.key(self.case.entrance_right) == target.key(entrance_right)
     }
 
     pub fn current_tick(&self) -> u64 {
@@ -502,7 +538,8 @@ impl Playback {
     }
 
     pub fn total_ticks(&self) -> u64 {
-        let base = if let Some(src) = &self.source
+        let base = if self.lesion == C3Lesion::None
+            && let Some(src) = &self.source
             && self.case == src.case
         {
             src.ticks().max(1)
@@ -519,7 +556,8 @@ impl Playback {
     }
 
     fn seek_upper_bound(&self) -> u64 {
-        if let Some(src) = &self.source
+        if self.lesion == C3Lesion::None
+            && let Some(src) = &self.source
             && self.case == src.case
         {
             src.ticks()
@@ -928,13 +966,17 @@ impl Playback {
         let raw_outputs = decision.outputs;
         let prev_state = decision.prev_state;
         let case = self.case;
+        let lesion = self.lesion;
         let cached_model = self.loaded_genome.clone();
         let target = self.target.clone();
-        let recorded = self
-            .source
-            .as_ref()
-            .filter(|src| self.case == src.case)
-            .cloned();
+        let recorded = (lesion == C3Lesion::None)
+            .then(|| {
+                self.source
+                    .as_ref()
+                    .filter(|src| self.case == src.case)
+                    .cloned()
+            })
+            .flatten();
         let controls_prefix: Vec<DuckControls> = if recorded.is_some() {
             Vec::new()
         } else {
@@ -955,7 +997,7 @@ impl Playback {
         let handle = thread::Builder::new()
             .name("duck-attr".into())
             .spawn(move || {
-                let res = (|| -> Result<([[f32; 4]; 7], Arc<C3Genome>), String> {
+                let res = (|| -> Result<([[f32; 4]; 8], Arc<C3Genome>), String> {
                     if worker_cancel.load(Ordering::Relaxed) {
                         return Err("cancelled".into());
                     }
@@ -987,8 +1029,13 @@ impl Playback {
                         return Err("cancelled".into());
                     }
                     let obs = ep.observation(&sensor)?;
-                    let attr =
-                        compute_single_tick_attribution(&model, &obs, &prev_state, raw_outputs)?;
+                    let attr = compute_single_tick_attribution(
+                        &model,
+                        &obs,
+                        &prev_state,
+                        lesion,
+                        raw_outputs,
+                    )?;
                     Ok((attr, model))
                 })();
                 let _ = tx.send((idx, res));
@@ -1191,7 +1238,8 @@ mod tests {
         };
         let genome = Arc::new(C3Genome::random(5, 0));
         let inspect = Arc::new(AtomicBool::new(true));
-        let mut live = Playback::new_live("Test".into(), 1, genome, case, inspect).unwrap();
+        let mut live =
+            Playback::new_live("Test".into(), 1, genome, case, C3Lesion::None, inspect).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while live.current_tick() < 120 {
             assert!(std::time::Instant::now() < deadline);
@@ -1235,7 +1283,8 @@ mod tests {
         let genome = Arc::new(C3Genome::random(21, 0));
         // Buffer decisions with Inspector closed (`inspect = false`).
         let inspect = Arc::new(AtomicBool::new(false));
-        let mut live = Playback::new_live("Test".into(), 1, genome, case, inspect).unwrap();
+        let mut live =
+            Playback::new_live("Test".into(), 1, genome, case, C3Lesion::None, inspect).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while live.current_tick() < 80 {
             assert!(std::time::Instant::now() < deadline);
@@ -1268,7 +1317,8 @@ mod tests {
         };
         let genome = Arc::new(C3Genome::random(31, 0));
         let inspect = Arc::new(AtomicBool::new(false));
-        let mut live = Playback::new_live("Test".into(), 1, genome, case, inspect).unwrap();
+        let mut live =
+            Playback::new_live("Test".into(), 1, genome, case, C3Lesion::None, inspect).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while live.current_tick() < 40 {
             assert!(std::time::Instant::now() < deadline);
@@ -1336,5 +1386,39 @@ mod tests {
         assert_eq!(player.current_tick(), target);
         assert_eq!(player.pending_seek_target(), None);
         assert_eq!(player.error, None);
+    }
+
+    #[test]
+    fn lesioned_no_memory_live_playback_zeroes_hidden_state_and_attributes_eight_pathways() {
+        let case = DuckCase {
+            pattern: ClockDuckCoursePattern::Steps,
+            entrance_right: false,
+            ..DuckCase::seeded(11)
+        };
+        let genome = Arc::new(C3Genome::random(42, 0));
+        let inspect = Arc::new(AtomicBool::new(true));
+        let mut live =
+            Playback::new_live("Test".into(), 1, genome, case, C3Lesion::NoMemory, inspect)
+                .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while live.decision().is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            if live.ready() {
+                live.step();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(live.error, None);
+        assert_eq!(live.lesion(), C3Lesion::NoMemory);
+        let d = live.decision().unwrap();
+        assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
+        assert!(d.attribution.is_some());
+        let attr = d.attribution_for_action(0).unwrap();
+        assert_eq!(attr.len(), 8);
+        assert_eq!(
+            attr[7], 0.0,
+            "memory causal delta must be zero under NoMemory lesion"
+        );
     }
 }

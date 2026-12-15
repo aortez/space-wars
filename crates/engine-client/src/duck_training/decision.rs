@@ -10,12 +10,12 @@ use engine_rapier::world::polar::{
 };
 use scenario_clock::duck_training::{DuckControls, DuckEpisode};
 use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
-use spacewars_ai::c3::{C3Genome, C3State, DECISION_TICKS};
+use spacewars_ai::c3::{C3Genome, C3Lesion, C3State, DECISION_TICKS, RECURRENT_UNITS};
 use std::{f32::consts::TAU, sync::OnceLock};
 
-/// Canonical labels for the 7 causal sensory attribution bars in the Brain Inspector.
-pub(super) const SENSORY_LABELS: [&str; 7] = [
-    "Rays", "Body", "Cells", "Goal", "Objects", "Prev", "Nearest",
+/// Canonical labels for the 8 causal sensory & memory attribution bars in the Brain Inspector.
+pub(super) const SENSORY_LABELS: [&str; 8] = [
+    "Rays", "Body", "Cells", "Goal", "Objects", "Prev", "Nearest", "Memory",
 ];
 
 const RAY_COUNT: usize = 128;
@@ -25,6 +25,8 @@ pub(super) struct Decision {
     pub tick: u64,
     pub outputs: [f32; 4],
     pub prev_state: C3State,
+    pub hidden: [f32; RECURRENT_UNITS],
+    pub gate: [f32; RECURRENT_UNITS],
     pub applied: DuckControls,
     pub jump_rising: bool,
     pub grounded: bool,
@@ -34,8 +36,8 @@ pub(super) struct Decision {
     contributions: [[f32; 64]; 4],
     biases: [f32; 4],
     /// Signed single-tick causal shift `raw[action] - ablated[action]` per pathway
-    /// in [`SENSORY_LABELS`] order (`[Rays, Body, Cells, Goal, Objects, Prev, Nearest]`).
-    pub attribution: Option<[[f32; 4]; 7]>,
+    /// in [`SENSORY_LABELS`] order (`[Rays, Body, Cells, Goal, Objects, Prev, Nearest, Memory]`).
+    pub attribution: Option<[[f32; 4]; 8]>,
     /// Each cell has four equal-area samples. Two counts in 0..=4 fit in one byte.
     cells: Box<[u8]>,
     /// Quantized ray hit distance fraction (`0` = no hit, `1..=255` = distance / range).
@@ -46,11 +48,13 @@ pub(super) struct Decision {
 }
 
 impl Decision {
+    #[allow(clippy::too_many_arguments)]
     pub fn read(
         episode: &DuckEpisode,
         sensor: &PolarSensor,
         genome: &C3Genome,
         state: &mut C3State,
+        lesion: C3Lesion,
         tick: u64,
         prev_jump: bool,
         compute_attribution: bool,
@@ -64,12 +68,18 @@ impl Decision {
         let observation = episode.observation(sensor)?;
         let prev_state = *state;
         let trace = genome
-            .inspect(&observation, state)
+            .inspect_lesioned(&observation, state, lesion)
             .map_err(|e| e.to_string())?;
         let applied = DuckControls::decode(&trace.outputs, &BodyProfile::duck()).controls;
         let attribution = compute_attribution
             .then(|| {
-                compute_single_tick_attribution(genome, &observation, &prev_state, trace.outputs)
+                compute_single_tick_attribution(
+                    genome,
+                    &observation,
+                    &prev_state,
+                    lesion,
+                    trace.outputs,
+                )
             })
             .transpose()?;
         let cells = observation
@@ -121,6 +131,8 @@ impl Decision {
             tick,
             outputs: trace.outputs,
             prev_state,
+            hidden: trace.hidden,
+            gate: trace.gate,
             applied,
             jump_rising: applied.jump && !prev_jump,
             grounded,
@@ -145,9 +157,31 @@ impl Decision {
         self.biases[action]
     }
 
-    pub fn attribution_for_action(&self, action: usize) -> Option<[f32; 7]> {
+    pub fn attribution_for_action(&self, action: usize) -> Option<[f32; 8]> {
         self.attribution
             .map(|table| std::array::from_fn(|p| table[p][action]))
+    }
+
+    pub fn memory_units(&self) -> &[f32; RECURRENT_UNITS] {
+        &self.hidden
+    }
+
+    pub fn memory_summary(&self) -> String {
+        let (peak_u, peak_z) = self
+            .gate
+            .iter()
+            .copied()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))
+            .unwrap_or((0, 0.0));
+        let (top_u, top_h) = self
+            .hidden
+            .iter()
+            .copied()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+            .unwrap_or((0, 0.0));
+        format!("16 memory · peak |h| u{top_u:02} {top_h:+.2} · z u{peak_u:02} {peak_z:.2}")
     }
 
     pub fn state_badge(&self) -> String {
@@ -237,41 +271,50 @@ impl Decision {
 }
 
 /// Computes signed single-tick causal attribution `raw - ablated` across the 7
-/// sensory pathways (neutralizing only dynamic body features so static body specs stay intact).
+/// sensory pathways plus carried MGU-16 recurrent memory (index 7).
 pub(super) fn compute_single_tick_attribution(
     genome: &C3Genome,
     observation: &CreatureObservation,
     prev_state: &C3State,
+    lesion: C3Lesion,
     raw: [f32; 4],
-) -> Result<[[f32; 4]; 7], String> {
-    let mut out = [[0.0_f32; 4]; 7];
+) -> Result<[[f32; 4]; 8], String> {
+    let mut out = [[0.0_f32; 4]; 8];
     let mut scratch = CreatureObservation::default();
+    let zero_state = C3State::default();
     for (idx, dst) in out.iter_mut().enumerate() {
-        scratch.clone_from(observation);
-        match idx {
-            // Rays
-            0 => scratch.geometry.rays.fill([0.0; 4]),
-            // Body (dynamic motion, grounded, grip, remaining_time; preserve static body/gravity constants)
-            1 => {
-                scratch.self_goal[2..11].fill(0.0);
-                scratch.self_goal[13..17].fill(0.0);
-                scratch.self_goal[18] = 0.0;
-                scratch.self_goal[19] = 1.0;
+        let ablated = if idx == 7 {
+            // Memory: isolate carried state `prev_state` entering this tick.
+            genome
+                .infer_with_lesioned_state(observation, &zero_state, lesion)
+                .map_err(|e| e.to_string())?
+        } else {
+            scratch.clone_from(observation);
+            match idx {
+                // Rays
+                0 => scratch.geometry.rays.fill([0.0; 4]),
+                // Body (dynamic motion, grounded, grip, remaining_time; preserve static body/gravity constants)
+                1 => {
+                    scratch.self_goal[2..11].fill(0.0);
+                    scratch.self_goal[13..17].fill(0.0);
+                    scratch.self_goal[18] = 0.0;
+                    scratch.self_goal[19] = 1.0;
+                }
+                // Cells
+                2 => scratch.geometry.cells.fill([0.0; 2]),
+                // Goal
+                3 => scratch.self_goal[..2].fill(0.0),
+                // Objects
+                4 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
+                // Prev controls
+                5 => scratch.self_goal[27..31].fill(0.0),
+                // Nearest surface
+                _ => scratch.geometry.nearest = [0.0; 6],
             }
-            // Cells
-            2 => scratch.geometry.cells.fill([0.0; 2]),
-            // Goal
-            3 => scratch.self_goal[..2].fill(0.0),
-            // Objects
-            4 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
-            // Prev controls
-            5 => scratch.self_goal[27..31].fill(0.0),
-            // Nearest surface
-            _ => scratch.geometry.nearest = [0.0; 6],
-        }
-        let ablated = genome
-            .infer_with_state(&scratch, prev_state)
-            .map_err(|e| e.to_string())?;
+            genome
+                .infer_with_lesioned_state(&scratch, prev_state, lesion)
+                .map_err(|e| e.to_string())?
+        };
         for a in 0..4 {
             dst[a] = raw[a] - ablated[a];
         }
@@ -414,7 +457,17 @@ mod tests {
             let sensor = episode.sensor().unwrap();
             let mut state = C3State::default();
             assert!(
-                Decision::read(&episode, &sensor, &genome, &mut state, 0, false, false).is_err()
+                Decision::read(
+                    &episode,
+                    &sensor,
+                    &genome,
+                    &mut state,
+                    C3Lesion::None,
+                    0,
+                    false,
+                    false
+                )
+                .is_err()
             );
             while !episode.controls_active()
                 || !episode
@@ -425,19 +478,30 @@ mod tests {
                 assert!(episode.step(Default::default()).outcome.is_none());
             }
             let tick = episode.progress().tick;
-            let decision =
-                Decision::read(&episode, &sensor, &genome, &mut state, tick, false, true).unwrap();
+            let decision = Decision::read(
+                &episode,
+                &sensor,
+                &genome,
+                &mut state,
+                C3Lesion::None,
+                tick,
+                false,
+                true,
+            )
+            .unwrap();
             let mut infer_state = C3State::default();
             let actions = genome
                 .infer(&episode.observation(&sensor).unwrap(), &mut infer_state)
                 .unwrap();
             assert_eq!(state, infer_state);
+            assert_eq!(decision.memory_units(), &infer_state.hidden);
             assert_eq!(
                 decision.applied,
                 DuckControls::decode(&actions, &BodyProfile::duck()).controls
             );
             assert_eq!(decision.outputs, actions);
             assert!(decision.attribution.is_some());
+            assert_eq!(decision.attribution_for_action(0).unwrap().len(), 8);
             assert!(
                 decision
                     .attribution_for_action(0)
@@ -451,6 +515,7 @@ mod tests {
                     &sensor,
                     &genome,
                     &mut state,
+                    C3Lesion::None,
                     tick + 1,
                     false,
                     false

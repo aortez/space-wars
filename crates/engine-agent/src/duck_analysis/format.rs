@@ -1,8 +1,8 @@
 //! Readable Markdown/terminal report formatting for [`AnalysisReport`].
 
 use super::{
-    AnalysisReport, BehaviorProfile, LayerMetrics, RunAnalysis, ScalarSpread, SensoryPathway,
-    SensoryProfile,
+    AnalysisReport, BehaviorProfile, LayerMetrics, LesionReportRow, MemoryUnitDynamics,
+    RunAnalysis, ScalarSpread, SensoryPathway, SensoryProfile,
 };
 use std::fmt::Write;
 
@@ -465,6 +465,18 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
         );
     }
 
+    // Brain Internals: Closed-Loop Champion Lesion Knockouts.
+    if !run.lesions.is_empty()
+        && let Some(baseline) = &run.champion
+    {
+        write_lesion_table(out, baseline, &run.lesions);
+    }
+
+    // Brain Internals: MGU-16 Memory Unit Dynamics.
+    if !run.memory_units.is_empty() {
+        write_memory_dynamics_table(out, &run.memory_units);
+    }
+
     // Brain Internals: Per-Layer Weight RMS & Drift.
     if !run.layers.is_empty() {
         write_layer_table(out, &run.layers);
@@ -542,8 +554,10 @@ fn write_sensory_table(
         vb.total_cmp(&va)
     });
     for pathway in order {
+        let Some(c) = champion.get(pathway) else {
+            continue;
+        };
         let u = untrained.get(pathway).map_or(0.0, |p| p.mean_l1);
-        let c = champion.get(pathway).expect("pathway present");
         let ratio = if u > 1e-6 {
             format!("{:.3} ({:.2}x)", c.mean_l1, c.mean_l1 / u)
         } else {
@@ -563,6 +577,90 @@ fn write_sensory_table(
             c.per_action[1],
             c.per_action[2],
             c.per_action[3],
+        );
+    }
+    let _ = writeln!(out);
+}
+
+fn fmt_delta_pct(val: f64, base: f64) -> String {
+    let d = (val - base) * 100.0;
+    format!("{:.1}% ({:+.1}pp)", val * 100.0, d)
+}
+
+fn write_lesion_table(out: &mut String, baseline: &BehaviorProfile, lesions: &[LesionReportRow]) {
+    let _ = writeln!(
+        out,
+        "### Brain Internals: Closed-Loop Lesion Matrix (Whole-Episode Champion Knockouts)"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "| Lesion | Exit% (Δ) | Both% (Δ) | Fall% (Δ) | Med s | JmpHz (Δ) | Flip/s (Δ) | Air% | Ledge% |"
+    );
+    let _ = writeln!(out, "|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+    let base_jmp = baseline.controls.as_ref().map_or(0.0, |c| c.jump_press_hz);
+    let base_flip = baseline
+        .controls
+        .as_ref()
+        .map_or(0.0, |c| c.direction_flip_hz);
+    let _ = writeln!(
+        out,
+        "| `intact` | {:.1}% | {:.1}% | {:.1}% | {} | {:.2} | {:.2} | {} | {} |",
+        baseline.exit_rate * 100.0,
+        baseline.both_doors_rate * 100.0,
+        baseline.fall_rate * 100.0,
+        opt_sec(baseline.median_exit_seconds),
+        base_jmp,
+        base_flip,
+        pct(baseline.airborne_fraction),
+        pct(baseline.ledge_fraction),
+    );
+    for row in lesions {
+        let b = &row.behavior;
+        let jmp = b.controls.as_ref().map_or(0.0, |c| c.jump_press_hz);
+        let flip = b.controls.as_ref().map_or(0.0, |c| c.direction_flip_hz);
+        let _ = writeln!(
+            out,
+            "| `{}` | {} | {} | {} | {} | {:.2} ({:+.2}) | {:.2} ({:+.2}) | {} | {} |",
+            row.lesion.slug(),
+            fmt_delta_pct(b.exit_rate, baseline.exit_rate),
+            fmt_delta_pct(b.both_doors_rate, baseline.both_doors_rate),
+            fmt_delta_pct(b.fall_rate, baseline.fall_rate),
+            opt_sec(b.median_exit_seconds),
+            jmp,
+            jmp - base_jmp,
+            flip,
+            flip - base_flip,
+            pct(b.airborne_fraction),
+            pct(b.ledge_fraction),
+        );
+    }
+    let _ = writeln!(out);
+}
+
+fn write_memory_dynamics_table(out: &mut String, units: &[MemoryUnitDynamics]) {
+    let _ = writeln!(
+        out,
+        "### Brain Internals: MGU-16 Memory Unit Dynamics (Champion Rollouts)"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "| Unit | Gate Bias | Mean Gate z | Eff. t½ | Act RMS | Mean Act | Flip Hz | ->fusion2 RMS |"
+    );
+    let _ = writeln!(out, "|---|---:|---:|---:|---:|---:|---:|---:|");
+    for u in units {
+        let _ = writeln!(
+            out,
+            "| `u{:02}` | {:+.2} | {:.4} | {:.2}s | {:.3} | {:+.3} | {:.2} | {:.4} |",
+            u.unit,
+            u.gate_bias,
+            u.mean_gate,
+            u.effective_half_life_s,
+            u.activation_rms,
+            u.mean_activation,
+            u.sign_flip_hz,
+            u.fusion2_weight_rms,
         );
     }
     let _ = writeln!(out);

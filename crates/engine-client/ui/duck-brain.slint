@@ -4,11 +4,12 @@ export struct DuckTimelinePin { fraction: float, kind: int }
 component BrainToolButton inherits Rectangle {
     in property <string> text;
     in property <bool> active: false;
+    in property <bool> warn: false;
     in property <bool> selected: false;
     in property <length> font-size: 9.5px;
     callback clicked();
-    background: root.selected ? #1f4860 : root.active ? #1c4c57 : #172b3d;
-    border-color: root.selected ? #80d8ff : root.active ? #58b8cc : #325068;
+    background: root.selected ? #1f4860 : root.warn ? #5a2a22 : root.active ? #1c4c57 : #172b3d;
+    border-color: root.selected ? #80d8ff : root.warn ? #f1a073 : root.active ? #58b8cc : #325068;
     border-width: root.selected ? 2px : 1px;
     border-radius: 3px;
     Text {
@@ -79,6 +80,7 @@ component SignedPlot inherits Rectangle {
 component SensoryDriversCard inherits Rectangle {
     in property <[DuckSenseDriver]> drivers;
     in property <float> scale: 1;
+    in property <string> toggle-label: "16 Mem";
     callback show-units();
     background: #0c1723; border-radius: 4px; clip: true;
     private property <bool> compact: self.height < 160px;
@@ -96,7 +98,7 @@ component SensoryDriversCard inherits Rectangle {
         x: parent.width - 66px; y: 2px; width: 58px; height: root.compact ? 16px : 18px;
         background: #172b3d; border-color: #325068; border-width: 1px; border-radius: 3px;
         Text {
-            width: parent.width; height: parent.height; text: "64 Units";
+            width: parent.width; height: parent.height; text: root.toggle-label;
             color: #c7d9e5; font-size: 9.5px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center;
         }
         TouchArea { clicked => { root.show-units(); } }
@@ -142,6 +144,8 @@ export component DuckBrainPanel inherits Rectangle {
     in property <string> status;
     in property <image> polar;
     in property <[float]> units;
+    in property <[float]> memory-units;
+    in property <string> memory-summary: "16 memory";
     in property <[float]> signal;
     in property <float> unit-scale: 1;
     in property <float> signal-scale: 1;
@@ -152,11 +156,14 @@ export component DuckBrainPanel inherits Rectangle {
     in property <[DuckTimelinePin]> timeline-pins;
     in property <int> compare-mode: 0;
     in property <string> archive-label;
+    in property <string> lesion-label: "Lesion";
+    in property <bool> lesion-active: false;
     in property <int> focus-index: -1;
     callback scrub(float);
     callback brain-action(string);
 
-    private property <bool> show-raw-units: false;
+    // 0 = causal Sensory Drivers, 1 = 16 MGU memory units, 2 = 64 fusion2 contributions.
+    private property <int> center-view: 0;
     private property <bool> wide: self.width > 620px;
     private property <bool> short: self.height < 230px;
     private property <length> body-top: self.wide ? (self.short ? 26px : 32px) : 48px;
@@ -192,23 +199,34 @@ export component DuckBrainPanel inherits Rectangle {
             horizontal-alignment: center;
         }
     }
-    // Center card defaults to causal Sensory Drivers, with a 1-click toggle to raw 64 fusion2 units.
-    if !root.show-raw-units: SensoryDriversCard {
+    // Center card cycles: causal Sensory Drivers -> 16 MGU memory units -> 64 fusion2 contributions.
+    if root.center-view == 0: SensoryDriversCard {
         x: root.wide ? root.mid-x : 7px;
         y: root.wide ? root.body-top : root.body-top + root.map-height + 5px;
         width: root.wide ? root.mid-w : parent.width - 14px;
         height: root.wide ? root.body-height : root.body-height - root.map-height - 5px;
         drivers: root.drivers; scale: root.driver-scale;
-        show-units => { root.show-raw-units = true; }
+        toggle-label: "16 Mem";
+        show-units => { root.center-view = 1; }
     }
-    if root.show-raw-units: SignedPlot {
+    if root.center-view == 1: SignedPlot {
+        x: root.wide ? root.mid-x : 7px;
+        y: root.wide ? root.body-top : root.body-top + root.map-height + 5px;
+        width: root.wide ? root.mid-w : parent.width - 14px;
+        height: root.wide ? root.body-height : root.body-height - root.map-height - 5px;
+        heading: root.memory-summary; values: root.memory-units; scale: 1;
+        toggle-label: "64 Units";
+        toggle-clicked => { root.center-view = 2; }
+        first: "u00 fast"; last: "u15 slow";
+    }
+    if root.center-view == 2: SignedPlot {
         x: root.wide ? root.mid-x : 7px;
         y: root.wide ? root.body-top : root.body-top + root.map-height + 5px;
         width: root.wide ? root.mid-w : parent.width - 14px;
         height: root.wide ? root.body-height : root.body-height - root.map-height - 5px;
         heading: "64 unit contributions"; values: root.units; scale: root.unit-scale;
         toggle-label: "Drivers";
-        toggle-clicked => { root.show-raw-units = false; }
+        toggle-clicked => { root.center-view = 0; }
         first: "Unit 1"; last: "Unit 64";
     }
     SignedPlot {
@@ -264,6 +282,10 @@ export component DuckBrainPanel inherits Rectangle {
             BrainToolButton {
                 width: 40px; text: "Event"; selected: root.focus-index == 21;
                 clicked => { root.brain-action("training.duck.brain.next_event"); }
+            }
+            BrainToolButton {
+                width: 58px; text: root.lesion-label; warn: root.lesion-active; selected: root.focus-index == 66;
+                clicked => { root.brain-action("training.duck.brain.lesion"); }
             }
             BrainToolButton {
                 width: 58px; text: "Vs Script"; active: root.compare-mode == 2; selected: root.focus-index == 22;
@@ -333,6 +355,11 @@ export component DuckBrainPanel inherits Rectangle {
                 BrainToolButton {
                     horizontal-stretch: 1; text: "Event"; font-size: 9px; selected: root.focus-index == 21;
                     clicked => { root.brain-action("training.duck.brain.next_event"); }
+                }
+                BrainToolButton {
+                    horizontal-stretch: 1; text: root.lesion-label; font-size: 9px;
+                    warn: root.lesion-active; selected: root.focus-index == 66;
+                    clicked => { root.brain-action("training.duck.brain.lesion"); }
                 }
                 BrainToolButton {
                     horizontal-stretch: 1; text: "Script"; font-size: 9px;

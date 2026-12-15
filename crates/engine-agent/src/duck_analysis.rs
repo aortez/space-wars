@@ -18,7 +18,10 @@ use engine_core::Vec2;
 use scenario_clock::duck_training::{DuckDriver, DuckEpisode, DuckTickSample};
 use serde::{Deserialize, Serialize};
 use spacewars_ai::{
-    c3::{C3Genome, C3State, CREATURE_OBJECT_WIDTH, CreatureObservation, DECISION_TICKS},
+    c3::{
+        C3Genome, C3Lesion, C3State, CREATURE_OBJECT_WIDTH, CreatureObservation, DECISION_TICKS,
+        RECURRENT_UNITS,
+    },
     evolution_draws::EvolutionDraws,
 };
 use std::{
@@ -56,6 +59,10 @@ pub enum AnalysisSuite {
     Pattern(ClockDuckCoursePattern),
 }
 
+fn default_include_lesions() -> bool {
+    true
+}
+
 /// Parameters controlling an offline analysis run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnalysisConfig {
@@ -72,6 +79,9 @@ pub struct AnalysisConfig {
     pub untrained_count: usize,
     /// Number of shared real probe observations for sensory ablation and phenotypic diversity.
     pub probe_observations: usize,
+    /// Run closed-loop whole-episode champion lesion knockouts across the suite.
+    #[serde(default = "default_include_lesions")]
+    pub include_lesions: bool,
 }
 
 impl Default for AnalysisConfig {
@@ -84,6 +94,7 @@ impl Default for AnalysisConfig {
             archive_points: 5,
             untrained_count: 5,
             probe_observations: 128,
+            include_lesions: true,
         }
     }
 }
@@ -134,13 +145,25 @@ pub struct ControlTelemetry {
     pub grounded_jump_presses: u64,
 }
 
+/// Raw per-visit MGU-16 recurrent memory accumulators collected on champion rollouts.
+#[derive(Debug, Clone, Default)]
+pub struct MemoryDynamicsAccum {
+    pub ticks: u64,
+    pub gate_sum: [f64; RECURRENT_UNITS],
+    pub act_sum: [f64; RECURRENT_UNITS],
+    pub act_sq_sum: [f64; RECURRENT_UNITS],
+    pub sign_flips: [u64; RECURRENT_UNITS],
+}
+
 /// One completed episode paired with its behavioral telemetry and optional
-/// sampled observations.
+/// sampled observations (and carried recurrent states).
 #[derive(Debug, Clone)]
 pub struct ProfiledVisit {
     pub visit: Visit,
     pub telemetry: VisitTelemetry,
     pub observations: Vec<CreatureObservation>,
+    pub probe_states: Vec<C3State>,
+    pub memory: Option<MemoryDynamicsAccum>,
 }
 
 /// Control statistics for externally driven policies (neural brains and random play).
@@ -222,10 +245,12 @@ pub enum SensoryPathway {
     Nearest,
     /// `objects`: 32 masked object records (`object_fc1 -> object_fc2 -> query` attention).
     Objects,
+    /// `state.hidden`: 16-unit carried MGU recurrent working memory.
+    Memory,
 }
 
 impl SensoryPathway {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Goal,
         Self::BodyMotion,
         Self::PrevControls,
@@ -233,6 +258,7 @@ impl SensoryPathway {
         Self::Rays,
         Self::Nearest,
         Self::Objects,
+        Self::Memory,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -244,6 +270,7 @@ impl SensoryPathway {
             Self::Rays => "rays",
             Self::Nearest => "nearest",
             Self::Objects => "objects",
+            Self::Memory => "memory",
         }
     }
 
@@ -256,6 +283,7 @@ impl SensoryPathway {
             Self::Rays => dst.geometry.rays.clone_from(&src.geometry.rays),
             Self::Nearest => dst.geometry.nearest = src.geometry.nearest,
             Self::Objects => dst.objects = src.objects,
+            Self::Memory => {}
         }
     }
 
@@ -268,6 +296,7 @@ impl SensoryPathway {
             Self::Rays => dst.geometry.rays.fill([0.0; 4]),
             Self::Nearest => dst.geometry.nearest = [0.0; 6],
             Self::Objects => dst.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
+            Self::Memory => {}
         }
     }
 }
@@ -440,6 +469,29 @@ pub struct MutationTelemetrySummary {
     pub arms: Vec<ArmTelemetrySummary>,
 }
 
+/// Closed-loop whole-episode behavior of a champion under a single [`C3Lesion`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LesionReportRow {
+    pub lesion: C3Lesion,
+    pub behavior: BehaviorProfile,
+}
+
+/// Aggregated MGU-16 recurrent unit dynamics across a champion's held-out rollouts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryUnitDynamics {
+    pub unit: usize,
+    pub gate_bias: f32,
+    pub mean_gate: f64,
+    /// Effective retention half-life in seconds (`ln(2) / (60 * mean_gate)`).
+    pub effective_half_life_s: f64,
+    pub activation_rms: f64,
+    pub mean_activation: f64,
+    /// Sign-crossing frequency across active ticks (`Hz`); distinguishes
+    /// fast oscillators from steady multi-second latches.
+    pub sign_flip_hz: f64,
+    pub fusion2_weight_rms: f32,
+}
+
 /// Complete analysis for a single training run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunAnalysis {
@@ -466,6 +518,10 @@ pub struct RunAnalysis {
     pub tier_ladder: Vec<TierLadderRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mutation_telemetry: Option<MutationTelemetrySummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lesions: Vec<LesionReportRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory_units: Vec<MemoryUnitDynamics>,
 }
 
 /// Cross-population comparison between two analyzed runs on the same suite and probes.
@@ -525,6 +581,26 @@ pub fn run_profiled_model(
     model: &C3Genome,
     capture_obs_stride: Option<u64>,
 ) -> Result<ProfiledVisit, EvolutionError> {
+    run_profiled_model_with_options(case, model, capture_obs_stride, C3Lesion::None, false)
+}
+
+/// Runs one neural genome episode under a causal [`C3Lesion`] while collecting
+/// read-only behavioral telemetry.
+pub fn run_profiled_model_lesioned(
+    case: DuckCase,
+    model: &C3Genome,
+    lesion: C3Lesion,
+) -> Result<ProfiledVisit, EvolutionError> {
+    run_profiled_model_with_options(case, model, None, lesion, false)
+}
+
+fn run_profiled_model_with_options(
+    case: DuckCase,
+    model: &C3Genome,
+    capture_obs_stride: Option<u64>,
+    lesion: C3Lesion,
+    track_memory: bool,
+) -> Result<ProfiledVisit, EvolutionError> {
     let body = BodyProfile::duck();
     model.binding().bind(&body).map_err(EvolutionError)?;
     let episode =
@@ -535,9 +611,12 @@ pub fn run_profiled_model(
     let mut observation = CreatureObservation::default();
     let mut state = C3State::default();
     let mut observations = Vec::new();
+    let mut probe_states = Vec::new();
     let mut captured_ticks = 0_u64;
     let mut behavior = duck_recipe::VisitBehavior::default();
     let mut prev_jump = false;
+    let mut mem_accum = track_memory.then(MemoryDynamicsAccum::default);
+    let mut prev_sign = [0_i8; RECURRENT_UNITS];
     let (mut visit, telemetry) = run_profiled(episode, case, None, |episode| {
         episode
             .observation_into(&sensor, &mut observation)
@@ -545,12 +624,40 @@ pub fn run_profiled_model(
         if let Some(stride) = capture_obs_stride {
             if captured_ticks.is_multiple_of(stride.max(1)) {
                 observations.push(observation.clone());
+                probe_states.push(state);
             }
             captured_ticks += 1;
         }
-        let output = model
-            .infer(&observation, &mut state)
-            .map_err(|e| EvolutionError(e.to_string()))?;
+        let output = if let Some(accum) = mem_accum.as_mut() {
+            let trace = model
+                .inspect_lesioned(&observation, &mut state, lesion)
+                .map_err(|e| EvolutionError(e.to_string()))?;
+            accum.ticks = accum.ticks.saturating_add(1);
+            for (u, prev) in prev_sign.iter_mut().enumerate() {
+                let h = trace.hidden[u];
+                accum.gate_sum[u] += f64::from(trace.gate[u]);
+                accum.act_sum[u] += f64::from(h);
+                accum.act_sq_sum[u] += f64::from(h) * f64::from(h);
+                let sign = if h > 0.05 {
+                    1
+                } else if h < -0.05 {
+                    -1
+                } else {
+                    0
+                };
+                if sign != 0 {
+                    if *prev != 0 && *prev != sign {
+                        accum.sign_flips[u] += 1;
+                    }
+                    *prev = sign;
+                }
+            }
+            trace.outputs
+        } else {
+            model
+                .infer_lesioned(&observation, &mut state, lesion)
+                .map_err(|e| EvolutionError(e.to_string()))?
+        };
         let decision = CreatureControls::decode(&output, &body);
         duck_recipe::record_visit_behavior(
             &mut behavior,
@@ -568,6 +675,8 @@ pub fn run_profiled_model(
         visit,
         telemetry,
         observations,
+        probe_states,
+        memory: mem_accum,
     })
 }
 
@@ -654,7 +763,9 @@ pub fn run_profiled_reference(
             behavior: None,
         },
         telemetry: state.finish(),
+        probe_states: vec![C3State::default(); observations.len()],
         observations,
+        memory: None,
     })
 }
 
@@ -987,12 +1098,25 @@ pub fn analyze_sensory_sensitivity(
     genome: &C3Genome,
     probes: &[CreatureObservation],
 ) -> Result<(Vec<[f32; 4]>, SensoryProfile), String> {
+    analyze_sensory_sensitivity_with_states(genome, probes, &[])
+}
+
+/// Computes raw actor outputs `[move, jump, run, dive]` on every probe
+/// `(observation, state)` pair and on-manifold permutation sensitivity across
+/// all eight pathways (including carried MGU-16 [`SensoryPathway::Memory`]).
+pub fn analyze_sensory_sensitivity_with_states(
+    genome: &C3Genome,
+    probes: &[CreatureObservation],
+    probe_states: &[C3State],
+) -> Result<(Vec<[f32; 4]>, SensoryProfile), String> {
     let neutral_state = C3State::default();
+    let state_at = |i: usize| probe_states.get(i).unwrap_or(&neutral_state);
     let raw: Vec<[f32; 4]> = probes
         .iter()
-        .map(|obs| {
+        .enumerate()
+        .map(|(i, obs)| {
             genome
-                .infer_with_state(obs, &neutral_state)
+                .infer_with_state(obs, state_at(i))
                 .map_err(|e| e.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -1004,15 +1128,26 @@ pub fn analyze_sensory_sensitivity(
     for pathway in SensoryPathway::ALL {
         let mut head_sum = [0.0_f64; 4];
         for (i, obs) in probes.iter().enumerate() {
-            scratch.clone_from(obs);
-            if m >= 2 {
-                pathway.substitute(&mut scratch, &probes[(i + shift) % m]);
+            let alt = if pathway == SensoryPathway::Memory {
+                let alt_state = if m >= 2 {
+                    state_at((i + shift) % m)
+                } else {
+                    &neutral_state
+                };
+                genome
+                    .infer_with_state(obs, alt_state)
+                    .map_err(|e| e.to_string())?
             } else {
-                pathway.zero(&mut scratch);
-            }
-            let alt = genome
-                .infer_with_state(&scratch, &neutral_state)
-                .map_err(|e| e.to_string())?;
+                scratch.clone_from(obs);
+                if m >= 2 {
+                    pathway.substitute(&mut scratch, &probes[(i + shift) % m]);
+                } else {
+                    pathway.zero(&mut scratch);
+                }
+                genome
+                    .infer_with_state(&scratch, state_at(i))
+                    .map_err(|e| e.to_string())?
+            };
             for a in 0..4 {
                 head_sum[a] += f64::from((raw[i][a] - alt[a]).abs());
             }
@@ -1062,6 +1197,61 @@ fn check_cancelled(cancel: Option<&AtomicBool>) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+fn summarize_memory_dynamics(
+    genome: &C3Genome,
+    pairs: &[[ProfiledVisit; 2]],
+) -> Vec<MemoryUnitDynamics> {
+    let mut total = MemoryDynamicsAccum::default();
+    for pair in pairs {
+        for pv in pair {
+            if let Some(acc) = &pv.memory {
+                total.ticks = total.ticks.saturating_add(acc.ticks);
+                for u in 0..RECURRENT_UNITS {
+                    total.gate_sum[u] += acc.gate_sum[u];
+                    total.act_sum[u] += acc.act_sum[u];
+                    total.act_sq_sum[u] += acc.act_sq_sum[u];
+                    total.sign_flips[u] = total.sign_flips[u].saturating_add(acc.sign_flips[u]);
+                }
+            }
+        }
+    }
+    if total.ticks == 0 {
+        return Vec::new();
+    }
+    let stats = genome.recurrent_unit_stats();
+    let ticks_f = total.ticks as f64;
+    let step_seconds = f64::from(DECISION_TICKS) / 60.0;
+    let active_seconds = ticks_f * step_seconds;
+    let ln2 = std::f64::consts::LN_2;
+    (0..RECURRENT_UNITS)
+        .map(|unit| {
+            let (gate_bias, fusion2_weight_rms) = stats[unit];
+            let mean_gate = total.gate_sum[unit] / ticks_f;
+            let effective_half_life_s = if mean_gate >= 1.0 - 1e-6 {
+                0.0
+            } else if mean_gate > 1e-6 {
+                (-ln2 / (1.0 - mean_gate).ln()) * step_seconds
+            } else {
+                999.0
+            };
+            MemoryUnitDynamics {
+                unit,
+                gate_bias,
+                mean_gate,
+                effective_half_life_s,
+                activation_rms: (total.act_sq_sum[unit] / ticks_f).sqrt(),
+                mean_activation: total.act_sum[unit] / ticks_f,
+                sign_flip_hz: if active_seconds > 0.0 {
+                    total.sign_flips[unit] as f64 / active_seconds
+                } else {
+                    0.0
+                },
+                fusion2_weight_rms,
+            }
+        })
+        .collect()
 }
 
 /// Evaluates one or more training runs side-by-side on identical training-disjoint
@@ -1207,31 +1397,48 @@ pub fn analyze_runs_cancellable(
     let genome_list: Vec<(String, Arc<C3Genome>)> = unique_genomes.into_iter().collect();
     let probe_set_ids: std::collections::HashSet<&str> =
         probe_genome_ids.iter().map(String::as_str).collect();
+    let champion_ids: std::collections::HashSet<&str> = plans
+        .iter()
+        .filter_map(|p| p.champion_genome.as_deref().map(C3Genome::id))
+        .collect();
     let flat_cases: Vec<DuckCase> = all_cases.iter().flatten().copied().collect();
     let cases_per_genome = flat_cases.len();
 
-    let mut tasks: Vec<(usize, DuckCase, Option<u64>)> =
+    let mut tasks: Vec<(usize, DuckCase, Option<u64>, bool)> =
         Vec::with_capacity(genome_list.len() * cases_per_genome);
     for (g_idx, (id, _)) in genome_list.iter().enumerate() {
         let stride = probe_set_ids.contains(id.as_str()).then_some(obs_stride);
+        let track_mem = champion_ids.contains(id.as_str());
         for &case in &flat_cases {
-            tasks.push((g_idx, case, stride));
+            tasks.push((g_idx, case, stride, track_mem));
         }
     }
     let eval_results: Vec<Result<ProfiledVisit, EvolutionError>> = match pool {
-        Some(pool) => pool.map(&tasks, |&(g_idx, case, stride)| {
+        Some(pool) => pool.map(&tasks, |&(g_idx, case, stride, track_mem)| {
             if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                 return Err(EvolutionError(ANALYSIS_CANCELLED.into()));
             }
-            run_profiled_model(case, &genome_list[g_idx].1, stride)
+            run_profiled_model_with_options(
+                case,
+                &genome_list[g_idx].1,
+                stride,
+                C3Lesion::None,
+                track_mem,
+            )
         }),
         None => tasks
             .iter()
-            .map(|&(g_idx, case, stride)| {
+            .map(|&(g_idx, case, stride, track_mem)| {
                 if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                     return Err(EvolutionError(ANALYSIS_CANCELLED.into()));
                 }
-                run_profiled_model(case, &genome_list[g_idx].1, stride)
+                run_profiled_model_with_options(
+                    case,
+                    &genome_list[g_idx].1,
+                    stride,
+                    C3Lesion::None,
+                    track_mem,
+                )
             })
             .collect(),
     };
@@ -1258,37 +1465,44 @@ pub fn analyze_runs_cancellable(
         pairs_by_genome.insert(id.clone(), pairs);
     }
 
-    // 4. Build one deterministic shared probe observation set from scripted + run champions.
-    let mut candidate_probes: Vec<(bool, CreatureObservation)> = Vec::new();
+    // 4. Build one deterministic shared probe `(observation, state)` set from scripted + run champions.
+    let mut candidate_probes: Vec<(bool, CreatureObservation, C3State)> = Vec::new();
     for pair in &scripted_pairs {
         for pv in pair {
-            candidate_probes.extend(pv.observations.iter().cloned().map(|obs| (false, obs)));
+            candidate_probes.extend(
+                pv.observations
+                    .iter()
+                    .cloned()
+                    .map(|obs| (false, obs, C3State::default())),
+            );
         }
     }
     for id in &probe_genome_ids {
         if let Some(pairs) = pairs_by_genome.get(id) {
             for pair in pairs {
                 for pv in pair {
-                    candidate_probes.extend(pv.observations.iter().cloned().map(|obs| (true, obs)));
+                    for (idx, obs) in pv.observations.iter().enumerate() {
+                        let st = pv.probe_states.get(idx).copied().unwrap_or_default();
+                        candidate_probes.push((true, obs.clone(), st));
+                    }
                 }
             }
         }
     }
     let mut probe_neural_observations = 0_usize;
     let mut probe_scripted_observations = 0_usize;
-    let probes: Vec<CreatureObservation> =
-        sample_indices(candidate_probes.len(), config.probe_observations)
-            .into_iter()
-            .map(|i| {
-                let (is_neural, obs) = &candidate_probes[i];
-                if *is_neural {
-                    probe_neural_observations += 1;
-                } else {
-                    probe_scripted_observations += 1;
-                }
-                obs.clone()
-            })
-            .collect();
+    let mut probes = Vec::with_capacity(config.probe_observations);
+    let mut probe_states = Vec::with_capacity(config.probe_observations);
+    for i in sample_indices(candidate_probes.len(), config.probe_observations) {
+        let (is_neural, obs, st) = &candidate_probes[i];
+        if *is_neural {
+            probe_neural_observations += 1;
+        } else {
+            probe_scripted_observations += 1;
+        }
+        probes.push(obs.clone());
+        probe_states.push(*st);
+    }
 
     // 5. Sensory sensitivity & raw probe actions for every unique genome needed.
     check_cancelled(cancel)?;
@@ -1296,13 +1510,13 @@ pub fn analyze_runs_cancellable(
     let sensory_results: Vec<SensoryEval> = match pool {
         Some(pool) => pool.map(&genome_list, |(_, genome)| {
             check_cancelled(cancel)?;
-            analyze_sensory_sensitivity(genome, &probes)
+            analyze_sensory_sensitivity_with_states(genome, &probes, &probe_states)
         }),
         None => genome_list
             .iter()
             .map(|(_, genome)| {
                 check_cancelled(cancel)?;
-                analyze_sensory_sensitivity(genome, &probes)
+                analyze_sensory_sensitivity_with_states(genome, &probes, &probe_states)
             })
             .collect(),
     };
@@ -1352,6 +1566,74 @@ pub fn analyze_runs_cancellable(
         )?)
     } else {
         None
+    };
+
+    // 7b. Optional closed-loop whole-episode champion lesion knockouts.
+    check_cancelled(cancel)?;
+    let lesions_by_genome: HashMap<String, Vec<LesionReportRow>> = if config.include_lesions {
+        let mut unique_champs: BTreeMap<String, Arc<C3Genome>> = BTreeMap::new();
+        for plan in &plans {
+            if let Some(champ) = &plan.champion_genome {
+                unique_champs
+                    .entry(champ.id().to_owned())
+                    .or_insert_with(|| Arc::clone(champ));
+            }
+        }
+        let champ_list: Vec<(String, Arc<C3Genome>)> = unique_champs.into_iter().collect();
+        let mut lesion_tasks: Vec<(usize, C3Lesion, DuckCase)> =
+            Vec::with_capacity(champ_list.len() * C3Lesion::KNOCKOUTS.len() * flat_cases.len());
+        for (c_idx, _) in champ_list.iter().enumerate() {
+            for lesion in C3Lesion::KNOCKOUTS {
+                for &case in &flat_cases {
+                    lesion_tasks.push((c_idx, lesion, case));
+                }
+            }
+        }
+        let lesion_results: Vec<Result<ProfiledVisit, EvolutionError>> = match pool {
+            Some(pool) => pool.map(&lesion_tasks, |&(c_idx, lesion, case)| {
+                if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                    return Err(EvolutionError(ANALYSIS_CANCELLED.into()));
+                }
+                run_profiled_model_lesioned(case, &champ_list[c_idx].1, lesion)
+            }),
+            None => lesion_tasks
+                .iter()
+                .map(|&(c_idx, lesion, case)| {
+                    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                        return Err(EvolutionError(ANALYSIS_CANCELLED.into()));
+                    }
+                    run_profiled_model_lesioned(case, &champ_list[c_idx].1, lesion)
+                })
+                .collect(),
+        };
+        check_cancelled(cancel)?;
+        let mut iter = lesion_results.into_iter();
+        let mut out = HashMap::with_capacity(champ_list.len());
+        for (id, _) in &champ_list {
+            let mut rows = Vec::with_capacity(C3Lesion::KNOCKOUTS.len());
+            for lesion in C3Lesion::KNOCKOUTS {
+                let mut pairs = Vec::with_capacity(all_cases.len());
+                for _ in 0..all_cases.len() {
+                    let left = iter
+                        .next()
+                        .expect("left lesion")
+                        .map_err(|e| e.to_string())?;
+                    let right = iter
+                        .next()
+                        .expect("right lesion")
+                        .map_err(|e| e.to_string())?;
+                    pairs.push([left, right]);
+                }
+                rows.push(LesionReportRow {
+                    lesion,
+                    behavior: aggregate_behavior(&pairs),
+                });
+            }
+            out.insert(id.clone(), rows);
+        }
+        out
+    } else {
+        HashMap::new()
     };
 
     // 8. Assemble each run's detailed analysis.
@@ -1446,6 +1728,20 @@ pub fn analyze_runs_cancellable(
         };
 
         let mutation_telemetry = summarize_mutation_telemetry(&snap.history);
+        let lesions = champion_genome_id
+            .as_deref()
+            .and_then(|id| lesions_by_genome.get(id))
+            .cloned()
+            .unwrap_or_default();
+        let memory_units = plan
+            .champion_genome
+            .as_deref()
+            .and_then(|champ| {
+                pairs_by_genome
+                    .get(champ.id())
+                    .map(|pairs| summarize_memory_dynamics(champ, pairs))
+            })
+            .unwrap_or_default();
 
         runs.push(RunAnalysis {
             directory: snap.directory.display().to_string(),
@@ -1470,6 +1766,8 @@ pub fn analyze_runs_cancellable(
             population_members,
             tier_ladder,
             mutation_telemetry,
+            lesions,
+            memory_units,
         });
     }
 

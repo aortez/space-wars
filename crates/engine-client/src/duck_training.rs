@@ -30,7 +30,7 @@ use remote_session::{RemoteSession, field_to_edit_patch, map_remote_state};
 use remotes::RemoteRegistry;
 use runs_dashboard::{DashboardBackend, LoadedRunPair, RunsDashboardState, short_label};
 use slint::{ModelRc, VecModel};
-use spacewars_ai::c3::C3Genome;
+use spacewars_ai::c3::{C3Genome, C3Lesion};
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -335,6 +335,7 @@ struct View {
     compare: Option<CompareMode>,
     paired_nav: Option<inspector::PairedNav>,
     inspect_active: Arc<AtomicBool>,
+    brain_lesion: C3Lesion,
     best_lens_challenge: bool,
     pending_challenge_adopt: bool,
     last_follow: bool,
@@ -1083,6 +1084,7 @@ impl View {
             compare: None,
             paired_nav: None,
             inspect_active: Arc::new(AtomicBool::new(false)),
+            brain_lesion: C3Lesion::None,
             best_lens_challenge: false,
             pending_challenge_adopt: false,
             last_follow: true,
@@ -1136,6 +1138,7 @@ impl View {
         self.compare = None;
         self.paired_nav = None;
         self.inspect_active.store(false, Ordering::Relaxed);
+        self.brain_lesion = C3Lesion::None;
         self.best_lens_challenge = false;
         self.pending_challenge_adopt = false;
         self.last_follow = true;
@@ -1144,6 +1147,8 @@ impl View {
         self.insights.publish(w);
         self.sync_compare_properties(w);
         w.set_duck_drivers(Default::default());
+        w.set_duck_memory_units(Default::default());
+        w.set_duck_memory_summary("16 memory".into());
         w.set_duck_timeline_fraction(0.0);
         w.set_duck_timeline_label("".into());
         w.set_duck_timeline_pins(Default::default());
