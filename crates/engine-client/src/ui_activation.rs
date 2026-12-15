@@ -47,13 +47,30 @@ pub(crate) fn activate(window: &MainWindow, control_id: &str) -> bool {
         window.invoke_training_command(control_id.into());
         return true;
     }
-    if window.get_stations_visible()
-        && crate::station_controls::inventory(window)
+    if window.get_stations_visible() {
+        if let Some(base) = control_id.strip_suffix(".previous")
+            && crate::station_controls::inventory(window)
+                .iter()
+                .any(|control| control.id == base && control.enabled)
+        {
+            window.invoke_stations_adjust(base.into(), -1);
+            return true;
+        }
+        if let Some(base) = control_id.strip_suffix(".next")
+            && crate::station_controls::inventory(window)
+                .iter()
+                .any(|control| control.id == base && control.enabled)
+        {
+            window.invoke_stations_adjust(base.into(), 1);
+            return true;
+        }
+        if crate::station_controls::inventory(window)
             .iter()
             .any(|control| control.id == control_id && control.enabled)
-    {
-        window.invoke_stations_command(control_id.into());
-        return true;
+        {
+            window.invoke_stations_command(control_id.into());
+            return true;
+        }
     }
     if window.get_network_visible()
         && crate::network_controls::inventory(window)
@@ -201,6 +218,7 @@ fn activation_target(
         "launcher.new-match" => launcher(6, UiAction::Confirm),
         "launcher.settings" => launcher(2, UiAction::Confirm),
         "launcher.controls" => launcher(3, UiAction::Confirm),
+        "launcher.multiplayer" => launcher(10, UiAction::Confirm),
         "launcher.quit" => launcher(4, UiAction::Confirm),
         "launcher.sound" => launcher(5, UiAction::Confirm),
         "launcher.training" => launcher(7, UiAction::Confirm),

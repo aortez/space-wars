@@ -53,6 +53,7 @@ pub(crate) struct RemoteHostBridge {
     local_human_seats: [bool; 2],
     remote_seats: [Option<RemoteSeatSpec>; 2],
     seat_summaries: Vec<SeatSummary>,
+    auto_join: bool,
     broadcaster: Option<RemoteHostHandle>,
     handoff: Option<DisconnectHandoff>,
     last_state_sent: Instant,
@@ -67,6 +68,7 @@ impl RemoteHostBridge {
         scenario_id: &str,
         settings: &Settings,
         remote_seats: [Option<RemoteSeatSpec>; 2],
+        auto_join: bool,
         stations: Link,
         input: SharedInput,
     ) -> Self {
@@ -124,6 +126,7 @@ impl RemoteHostBridge {
             local_human_seats,
             remote_seats,
             seat_summaries,
+            auto_join,
             broadcaster: None,
             handoff: None,
             last_state_sent: Instant::now() - Duration::from_secs(1),
@@ -274,6 +277,7 @@ impl RemoteHostBridge {
                         scenario_id: self.scenario_id.clone(),
                         scenario_name: self.scenario_name.clone(),
                         seats: self.seat_summaries.clone(),
+                        auto_join: self.auto_join,
                     };
                     if let Some(worker) = self.stations.0.borrow().as_ref() {
                         worker.announce_remote(Some(announcement));

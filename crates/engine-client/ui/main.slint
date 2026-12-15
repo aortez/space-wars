@@ -5,7 +5,7 @@ import { DuckRunsPanel, DuckRunCardRow, DuckRaceLegendRow } from "duck-runs.slin
 
 export struct DeviceInfoRow { id: string, label: string, value: string }
 export struct ControllerRow { id: string, label: string }
-export struct NetworkRow { id: string, label: string, detail: string, badge: string, enabled: bool }
+export struct NetworkRow { id: string, label: string, detail: string, badge: string, enabled: bool, primary: bool, choice: bool }
 export enum SettingsRowKind { choice, switch, page, heading, action }
 // One row of a SettingsList. A choice shows its value between ‹ and ›, a
 // switch shows On or Off, a page shows a summary of what it opens, a heading
@@ -1132,15 +1132,23 @@ export component MainWindow inherits Window {
     in property <string> stations-notice;
     in property <bool> stations-chess-notice;
     in property <string> stations-name;
+    in property <string> stations-subtitle;
+    in property <string> stations-roster;
     in property <string> stations-status;
+    in property <string> stations-launcher-label: "Multiplayer";
+    in property <bool> stations-launcher-highlight: false;
     in property <[NetworkRow]> stations-rows;
     in property <[string]> stations-remote-guests;
     in-out property <int> stations-focus-index: 0;
     in-out property <bool> remote-guest-active: false;
+    in-out property <bool> lobby-return-active: false;
     in property <string> remote-notice: "";
     callback stations-open();
+    callback stations-open-from-launcher();
     callback stations-command(string);
+    callback stations-adjust(string, int);
     callback stations-watch-remote();
+    callback stations-lobby-start(string, string, string, string);
     callback stations-visibility-changed();
     changed stations-visible => {
         root.stations-visibility-changed();
@@ -1836,7 +1844,7 @@ export component MainWindow inherits Window {
                 y: root.remote-guest-active ? 148px : (root.scenario-benchmark-available ? 212px : 148px);
                 width: root.remote-guest-active ? parent.width - 48px : (parent.width - 58px) / 2;
                 height: 54px;
-                text: root.remote-guest-active ? "Leave Game" : "Return to Launcher";
+                text: root.lobby-return-active && root.stations-active ? "Return to Lobby" : root.remote-guest-active ? "Leave Game" : "Return to Launcher";
                 selected: root.ingame-menu-focus-index == (root.remote-guest-active ? 1 : (root.scenario-benchmark-available ? 4 : 3));
                 activated => {
                     root.ingame-menu-focus-index = root.remote-guest-active ? 1 : (root.scenario-benchmark-available ? 4 : 3);
@@ -1933,7 +1941,7 @@ export component MainWindow inherits Window {
                 y: 212px;
                 width: !root.remote-guest-active && (root.scenario-benchmark-available || root.launcher-material-match) ? (parent.width - 58px) / 2 : parent.width - 48px;
                 height: 54px;
-                text: "App Settings";
+                text: "System";
                 selected: root.ingame-menu-focus-index == (root.remote-guest-active ? 2 : (root.scenario-benchmark-available || root.launcher-material-match ? 5 : 4));
                 activated => {
                     root.ingame-menu-focus-index = root.remote-guest-active ? 2 : (root.scenario-benchmark-available || root.launcher-material-match ? 5 : 4);
@@ -2313,8 +2321,8 @@ export component MainWindow inherits Window {
                     : self.clock-settings ? Math.min(root.height > root.width ? parent.height - 24px : Math.min(parent.height - 24px, 520px), 184px + root.clock-menu-list-height)
                     : root.launcher-settings-visible && root.launcher-material-match && root.width < 600px ? Math.min(parent.height - 24px, 680px)
                     : Math.min(parent.height - 24px, root.launcher-controls-visible || root.launcher-settings-visible ? 440px : root.width < 600px ? 580px : 520px);
-                heading: root.launcher-settings-visible ? "Scenario Settings" : root.launcher-controls-visible ? "Controls" : "Space-Wars";
-                subtitle: root.launcher-error-text != "" ? root.launcher-error-text : self.show-save-error ? "Save failed. Retry Save in App Settings." : root.launcher-settings-visible && root.launcher-material-match ? "World seed: " + root.launcher-seed-text : self.clock-settings && root.clock-menu-page != "top" ? root.launcher-scenario-title + (root.clock-menu-page == "look" ? " › Look" : " › Events") : root.launcher-controls-visible || root.launcher-settings-visible ? root.launcher-scenario-title : root.autostart-caption != "" ? root.autostart-caption : "Choose a scenario";
+                heading: root.launcher-settings-visible ? "Options" : root.launcher-controls-visible ? "Controls" : "Space-Wars";
+                subtitle: root.launcher-error-text != "" ? root.launcher-error-text : self.show-save-error ? "Save failed. Retry Save in System." : root.launcher-settings-visible && root.launcher-material-match ? "World seed: " + root.launcher-seed-text : self.clock-settings && root.clock-menu-page != "top" ? root.launcher-scenario-title + (root.clock-menu-page == "look" ? " › Look" : " › Events") : root.launcher-controls-visible || root.launcher-settings-visible ? root.launcher-scenario-title : root.autostart-caption != "" ? root.autostart-caption : "Choose a scenario";
                 error: root.launcher-error-text != "" || self.show-save-error;
                 hint: root.launcher-controls-visible || root.launcher-settings-visible ? "" : root.launcher-focus-index == 0 ? (self.width < 600px ? "Left / Right browse · A confirm" : "Left / Right browse · A / Enter confirm · Start plays") : self.width < 600px ? "D-pad move · A select · Tap to choose" : "D-pad / arrows move · A / Enter selects · Tap to choose";
 
@@ -2405,9 +2413,9 @@ export component MainWindow inherits Window {
                     MenuButton {
                         x: 0px;
                         y: 226px + launcher-body.extra-row;
-                        width: (parent.width - 24px) / 3;
-                        height: 52px;
-                        text: "Scenario Settings";
+                        width: launcher-body.stacked ? (parent.width - 12px) / 2 : (parent.width - 36px) / 4;
+                        height: launcher-body.stacked ? 50px : 52px;
+                        text: "Options";
                         selected: root.launcher-focus-index == 2;
                         activated => {
                             root.launcher-focus-index = 2;
@@ -2416,10 +2424,10 @@ export component MainWindow inherits Window {
                     }
 
                     MenuButton {
-                        x: (parent.width + 12px) / 3;
+                        x: launcher-body.stacked ? (parent.width + 12px) / 2 : (parent.width - 36px) / 4 + 12px;
                         y: 226px + launcher-body.extra-row;
-                        width: (parent.width - 24px) / 3;
-                        height: 52px;
+                        width: launcher-body.stacked ? (parent.width - 12px) / 2 : (parent.width - 36px) / 4;
+                        height: launcher-body.stacked ? 50px : 52px;
                         text: "Controls";
                         selected: root.launcher-focus-index == 3;
                         activated => {
@@ -2429,11 +2437,25 @@ export component MainWindow inherits Window {
                     }
 
                     MenuButton {
-                        x: 2 * (parent.width + 12px) / 3;
-                        y: 226px + launcher-body.extra-row;
-                        width: (parent.width - 24px) / 3;
-                        height: 52px;
-                        text: "App Settings";
+                        x: launcher-body.stacked ? 0px : 2 * ((parent.width - 36px) / 4 + 12px);
+                        y: (launcher-body.stacked ? 286px : 226px) + launcher-body.extra-row;
+                        width: launcher-body.stacked ? (parent.width - 12px) / 2 : (parent.width - 36px) / 4;
+                        height: launcher-body.stacked ? 50px : 52px;
+                        text: root.stations-launcher-label;
+                        primary: root.stations-launcher-highlight;
+                        selected: root.launcher-focus-index == 10;
+                        activated => {
+                            root.launcher-focus-index = 10;
+                            root.stations-open-from-launcher();
+                        }
+                    }
+
+                    MenuButton {
+                        x: launcher-body.stacked ? (parent.width + 12px) / 2 : 3 * ((parent.width - 36px) / 4 + 12px);
+                        y: (launcher-body.stacked ? 286px : 226px) + launcher-body.extra-row;
+                        width: launcher-body.stacked ? (parent.width - 12px) / 2 : (parent.width - 36px) / 4;
+                        height: launcher-body.stacked ? 50px : 52px;
+                        text: "System";
                         selected: root.launcher-focus-index == 5;
                         activated => {
                             root.launcher-focus-index = 5;
@@ -3050,7 +3072,7 @@ export component MainWindow inherits Window {
                             width: parent.width;
                             height: 36px;
                             text: clock-settings-page.focused < clock-settings-page.rows ? root.clock-menu-rows[clock-settings-page.focused].help
-                                : root.clock-menu-page == "top" ? "Back to the launcher." : "Back to Scenario Settings.";
+                                : root.clock-menu-page == "top" ? "Back to the launcher." : "Back to Options.";
                             color: #80d8ff;
                             font-size: 13px;
                             wrap: word-wrap;
@@ -3097,7 +3119,7 @@ export component MainWindow inherits Window {
                         height: 59px;
                         text: root.launcher-nes-rom-status + "\n" + (root.nes-linked ?
                             "Choose the same cartridge and Start Game on both stations." :
-                            root.nes-peer == "" ? "Join one station in App Settings for network play.\nLibrary: " + root.launcher-nes-rom-directory :
+                            root.nes-peer == "" ? "Open Multiplayer to play with another station.\nLibrary: " + root.launcher-nes-rom-directory :
                             "Choose " + root.nes-peer + " to play together.\nLibrary: " + root.launcher-nes-rom-directory);
                         color: root.launcher-nes-rom-supported ? #c7d0dc : #ff9b71;
                         font-size: 12px;
@@ -4467,8 +4489,8 @@ export component MainWindow inherits Window {
 
         MenuPage {
             available-width: parent.width; available-height: parent.height;
-            heading: "App Settings";
-            subtitle: "Preferences for every scenario";
+            heading: "System";
+            subtitle: "Sound, controllers, network and device";
             hint: self.width < 600px ? "← / → adjust · A select · B / Esc back" : "Left / Right adjust · A / Enter selects · B / Esc back";
             property <length> row-height: self.height >= 500px ? 64px : 52px;
 
@@ -4540,7 +4562,7 @@ export component MainWindow inherits Window {
                     SettingsRow {
                         y: 7 * (settings-scroll.row-height + 10px);
                         width: parent.width; height: settings-scroll.row-height;
-                        label: "Stations"; navigation: true; selected: root.sound-focus-index == 10;
+                        label: "Multiplayer"; navigation: true; selected: root.sound-focus-index == 10;
                         activated => { root.stations-open(); }
                     }
                     SettingsRow {
@@ -4591,22 +4613,31 @@ export component MainWindow inherits Window {
         }
     }
 
-    if root.stations-visible && root.sound-visible && (root.launcher-visible || root.ingame-menu-visible): Rectangle {
+    if root.stations-visible && (root.launcher-visible || root.ingame-menu-visible): Rectangle {
         width: parent.width; height: parent.height; background: #050514;
         TouchArea { width: parent.width; height: parent.height; }
         MenuPage {
             available-width: parent.width; available-height: parent.height;
             height: Math.min(self.available-height - 24px, 680px);
-            heading: "Stations";
-            subtitle: root.stations-name == "" ? "Local network" : "This station · " + root.stations-name;
-            hint: "Up / Down select · A / Enter confirm · B / Esc back";
-            Text {
-                x: 24px; y: 82px; width: parent.width - 48px; height: 76px;
-                text: root.stations-status; color: #d8e8f8; font-size: 16px;
-                wrap: word-wrap; overflow: elide;
+            heading: "Multiplayer";
+            subtitle: root.stations-subtitle != "" ? root.stations-subtitle : (root.stations-name == "" ? "Local network" : "This station · " + root.stations-name);
+            hint: "Up / Down select · Left / Right change · A confirm · B / Esc back";
+            Rectangle {
+                x: 24px; y: 80px; width: parent.width - 48px; height: 68px;
+                background: #152033;
+                border-color: #324660;
+                border-width: 1px;
+                border-radius: 8px;
+                Text {
+                    x: 14px; y: 6px; width: parent.width - 28px; height: parent.height - 12px;
+                    text: root.stations-roster != "" ? root.stations-roster : root.stations-status;
+                    color: #d8e8f8; font-size: 15px;
+                    wrap: word-wrap; overflow: elide;
+                    vertical-alignment: center;
+                }
             }
-            Flickable {
-                x: 24px; y: 164px; width: parent.width - 48px; height: parent.height - 202px;
+            stations-scroll := Flickable {
+                x: 24px; y: 158px; width: parent.width - 48px; height: parent.height - 196px;
                 viewport-width: self.width; viewport-height: root.stations-rows.length * 60px;
                 property <int> focused: root.stations-focus-index;
                 property <length> limit: Math.max(0px, self.viewport-height - self.height);
@@ -4616,11 +4647,45 @@ export component MainWindow inherits Window {
                 }
                 changed focused => { self.reveal(); }
                 changed limit => { self.reveal(); }
-                for row[index] in root.stations-rows: MenuButton {
+                for row[index] in root.stations-rows: Rectangle {
                     x: 0px; y: index * 60px; width: parent.width; height: 52px;
-                    text: row.label; detail: row.detail;
-                    selected: root.stations-focus-index == index;
-                    activated => { root.stations-command(row.id); }
+                    background: #00000000;
+                    if row.choice: ChoiceRow {
+                        width: parent.width; height: parent.height;
+                        label: row.label; value: row.detail;
+                        selected: root.stations-focus-index == index;
+                        enabled: row.enabled;
+                        label-fraction: parent.width < 460px ? 0.34 : 0.36;
+                        previous => {
+                            root.stations-focus-index = index;
+                            root.stations-adjust(row.id, -1);
+                        }
+                        next => {
+                            root.stations-focus-index = index;
+                            root.stations-adjust(row.id, 1);
+                        }
+                    }
+                    if !row.choice: MenuButton {
+                        width: parent.width; height: parent.height;
+                        text: row.label; detail: row.detail; badge: row.badge;
+                        primary: row.primary;
+                        enabled: row.enabled;
+                        selected: root.stations-focus-index == index;
+                        activated => {
+                            root.stations-focus-index = index;
+                            root.stations-command(row.id);
+                        }
+                    }
+                }
+            }
+            if stations-scroll.limit > 0px: Rectangle {
+                x: parent.width - 18px; y: 158px; width: 3px; height: stations-scroll.height;
+                background: #283a50;
+                Rectangle {
+                    width: parent.width;
+                    height: Math.max(12px, parent.height * stations-scroll.height / stations-scroll.viewport-height);
+                    y: (parent.height - self.height) * Math.min(1, Math.max(0, -stations-scroll.viewport-y / stations-scroll.limit));
+                    background: #80d8ff;
                 }
             }
         }
@@ -4749,7 +4814,7 @@ export component MainWindow inherits Window {
             }
             Text {
                 x: 24px; y: parent.height - 68px; width: parent.width - 48px; height: 38px;
-                text: root.settings-save-error != "" ? "Save failed. Back to App Settings → Retry Save." : root.settings-save-pending ? "Saving settings…" : root.controllers-status;
+                text: root.settings-save-error != "" ? "Save failed. Back to System → Retry Save." : root.settings-save-pending ? "Saving settings…" : root.controllers-status;
                 color: root.settings-save-error != "" ? #ffb0a0 : #9fb4cc;
                 font-size: 14px; wrap: word-wrap; overflow: elide;
             }
@@ -4800,7 +4865,7 @@ export component MainWindow inherits Window {
             MenuButton {
                 x: 24px; y: parent.height - 82px;
                 width: parent.width - 228px; height: 48px;
-                text: "Back to App Settings"; selected: true;
+                text: "Back to System"; selected: true;
                 activated => { root.device-info-visible = false; }
             }
             MenuButton {
@@ -4922,7 +4987,7 @@ export component MainWindow inherits Window {
             }
             Text {
                 x: 24px; y: parent.height - 124px; width: parent.width - 48px; height: 32px;
-                text: root.settings-save-error != "" ? "Could not save. Back to App Settings to retry." : root.settings-save-pending ? "Saving…" : "Saved · Stays enabled until switched off";
+                text: root.settings-save-error != "" ? "Could not save. Back to System to retry." : root.settings-save-pending ? "Saving…" : "Saved · Stays enabled until switched off";
                 color: root.settings-save-error != "" ? #ffb0a0 : #9fb4cc;
                 wrap: word-wrap; font-size: 14px;
                 vertical-alignment: center; horizontal-alignment: center;

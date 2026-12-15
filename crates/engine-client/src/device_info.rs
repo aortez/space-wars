@@ -227,7 +227,7 @@ pub(crate) fn inventory(window: &MainWindow) -> Vec<UiControl> {
         UiControl::new("info.scroll-down", "Scroll down", true),
         UiControl::new("info.scroll-offset", "Scroll offset", false)
             .with_value(format!("{:.0}", window.get_device_info_scroll_offset())),
-        UiControl::new("info.back", "Back to App Settings", true),
+        UiControl::new("info.back", "Back to System", true),
     ]);
     controls
 }

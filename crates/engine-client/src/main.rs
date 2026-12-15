@@ -578,7 +578,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &window,
         config_directory.to_owned(),
         scenario_controls.borrow().stations.clone(),
+        Rc::clone(&rom_catalog),
     );
+    {
+        let lobby_launcher = Rc::clone(&launcher);
+        let render_timer = Rc::clone(&render_timer);
+        let controls = Rc::clone(&scenario_controls);
+        let input = Rc::clone(&input);
+        let weak = window.as_weak();
+        window.on_stations_lobby_start(move |scenario_id, p1, p2, nes_rom_id| {
+            let Some(w) = weak.upgrade() else { return };
+            if w.get_install_fenced() || w.get_launcher_busy() {
+                return;
+            }
+            // If launched from Pause → Multiplayer, stop the active scenario cleanly first.
+            if !w.get_launcher_visible() {
+                if let Some(old_timer) = render_timer.borrow_mut().take() {
+                    old_timer.stop();
+                }
+                w.set_remote_guest_active(false);
+                controls.borrow_mut().clear();
+                input.borrow_mut().clear();
+                input.borrow_mut().clear_remote_seats();
+                w.set_ingame_menu_visible(false);
+                w.set_launcher_visible(true);
+            }
+            lobby_launcher.start_from_lobby(
+                scenario_id.as_str(),
+                p1.as_str(),
+                p2.as_str(),
+                nes_rom_id.as_str(),
+            );
+        });
+    }
     {
         let weak = window.as_weak();
         let render_timer = Rc::clone(&render_timer);
@@ -617,6 +649,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(old_timer) = render_timer.borrow_mut().take() {
                 old_timer.stop();
             }
+            let auto_join_lobby = offer.auto_join;
+            controls
+                .borrow()
+                .stations
+                .set_active_remote_session(offer.session_id);
+            w.set_lobby_return_active(auto_join_lobby);
             w.set_stations_visible(false);
             hide_launcher_surfaces(&w);
             w.set_launcher_error_text("".into());
@@ -633,6 +671,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     local_station,
                 },
                 [None, None],
+                false,
             ) {
                 Ok(timer) => *render_timer.borrow_mut() = Some(timer),
                 Err(error) => {
@@ -763,6 +802,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         scenario_settings.clone(),
                         asset,
                         [None, None],
+                        false,
                     )
                     .map_err(|error| error.to_string())
                 });
@@ -1431,6 +1471,7 @@ fn install_ingame_menu_callbacks(
 pub(crate) fn may_repeat(window: &MainWindow, code: i32) -> bool {
     let adjusts_setting = matches!(code, 2 | 3)
         && (window.get_launcher_settings_visible()
+            || window.get_stations_visible()
             || (window.get_ingame_clock_visible() && !window.get_clock_fonts_visible()));
     matches!(code, 0..=3) && !adjusts_setting
 }
@@ -1543,7 +1584,7 @@ fn handle_ui_action(window: &MainWindow, action: UiAction) {
         training_controls::handle_action(window, action);
     } else if window.get_clock_fonts_visible() {
         clock_fonts::handle_action(window, action);
-    } else if window.get_stations_visible() && window.get_sound_visible() {
+    } else if window.get_stations_visible() {
         station_controls::handle_action(window, action);
     } else if window.get_network_visible() && window.get_sound_visible() {
         network_controls::handle_action(window, action);
@@ -1673,6 +1714,7 @@ fn handle_launcher_ui_action(window: &MainWindow, action: UiAction) {
             7 => window.invoke_training_open(),
             8 => window.invoke_genomes_open(),
             9 => window.invoke_launcher_toggle_show_all(),
+            10 => window.invoke_stations_open_from_launcher(),
             6 if window.get_launcher_scenario() == "spacewars" => {
                 window.invoke_launcher_new_match()
             }
@@ -2385,7 +2427,16 @@ fn handle_return_to_launcher(
     if let Some(timer) = render_timer.borrow_mut().take() {
         timer.stop();
     }
+    let return_to_lobby =
+        window.get_lobby_return_active() && scenario_controls.borrow().stations.is_connected();
+    if window.get_remote_guest_active() {
+        scenario_controls
+            .borrow()
+            .stations
+            .dismiss_active_remote_session();
+    }
     window.set_remote_guest_active(false);
+    window.set_lobby_return_active(false);
     scenario_controls.borrow_mut().clear();
     input.borrow_mut().clear();
     input.borrow_mut().clear_remote_seats();
@@ -2398,6 +2449,9 @@ fn handle_return_to_launcher(
     launch.renderer = renderer_from_label(window.get_launcher_renderer().as_str()).unwrap();
     launch.raster_scale = window.get_launcher_raster_scale_text().parse().unwrap();
     show_launcher(&window, &launch, settings, settings_writer, rom_catalog);
+    if return_to_lobby {
+        window.set_stations_visible(true);
+    }
 }
 
 fn handle_launcher_apply_preset(weak_window: &slint::Weak<MainWindow>) {
@@ -2508,6 +2562,7 @@ fn clear_runtime_diagnostics(window: &MainWindow) {
 fn hide_launcher_surfaces(window: &MainWindow) {
     window.set_autostart_settings_visible(false);
     window.set_sound_visible(false);
+    window.set_stations_visible(false);
     window.set_launcher_visible(false);
     window.set_launcher_settings_visible(false);
     window.set_launcher_controls_visible(false);
@@ -3182,6 +3237,7 @@ fn start_scenario_from_launch(
     settings: Settings,
     asset: client_scenarios::ScenarioAsset,
     remote_seats: [Option<host::RemoteSeatSpec>; 2],
+    remote_auto_join: bool,
 ) -> Result<Timer, host::HostError> {
     controls.borrow_mut().clear();
     let renderer =
@@ -3202,6 +3258,7 @@ fn start_scenario_from_launch(
             settings,
             asset,
             remote_seats,
+            remote_auto_join,
         },
     )?;
     window.set_launcher_seed_text(SharedString::from(launch.seed.to_string()));

@@ -1,18 +1,356 @@
 use crate::{
-    MainWindow, NetworkRow,
-    stations::{Command, Station, View, Worker},
+    MainWindow, NetworkRow, SharedNesRomCatalog,
+    stations::{Command, LobbySelection, Station, View, Worker},
 };
 use sha2::{Digest, Sha256};
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use spacewars_control::{UiAction, UiControl};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
+const SPACEWARS_BOT_CHOICES: &[&str] = &["legacy bot", "planner bot", "mission v12"];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum LobbyMode {
+    #[default]
+    Spacewars,
+    ScorchedEarth,
+    Pizza,
+    Nes,
+    Chess,
+}
+
+impl LobbyMode {
+    const ALL: [Self; 5] = [
+        Self::Spacewars,
+        Self::ScorchedEarth,
+        Self::Pizza,
+        Self::Nes,
+        Self::Chess,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Spacewars => "spacewars",
+            Self::ScorchedEarth => "scorched-earth",
+            Self::Pizza => "pizza",
+            Self::Nes => "nes",
+            Self::Chess => "chess",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Spacewars => "Space-Wars",
+            Self::ScorchedEarth => "Scorched Earth",
+            Self::Pizza => "Pizza",
+            Self::Nes => "NES",
+            Self::Chess => "Chess",
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.id() == id)
+    }
+
+    fn cycle(self, delta: i32) -> Self {
+        let index = Self::ALL.iter().position(|&mode| mode == self).unwrap_or(0) as i32;
+        Self::ALL[(index + delta).rem_euclid(Self::ALL.len() as i32) as usize]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LobbyRom {
+    id: String,
+    name: String,
+    identity: Option<(u32, u64)>,
+}
+
+fn supported_roms(catalog: &SharedNesRomCatalog) -> Vec<LobbyRom> {
+    catalog
+        .borrow()
+        .entries()
+        .iter()
+        .filter(|entry| entry.is_supported())
+        .map(|entry| LobbyRom {
+            id: entry.id.clone(),
+            name: entry.display_name.clone(),
+            identity: entry.cart_identity.map(|id| (id.byte_len, id.fnv1a64)),
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, Default)]
+struct LobbyState {
+    mode: LobbyMode,
+    p1: String,
+    p2: String,
+    scorched_p2: String,
+    nes_rom_id: Option<String>,
+    had_guests: bool,
+    last_broadcast: Option<LobbySelection>,
+}
+
+impl LobbyState {
+    fn sync_with_view(&mut self, view: &View, roms: &[LobbyRom]) {
+        let guests: Vec<String> = if view.is_host {
+            view.connected_peers
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if guests.is_empty() {
+            self.had_guests = false;
+            self.p1 = "human".into();
+            self.p2 = "human".into();
+            self.scorched_p2.clear();
+            self.last_broadcast = None;
+            return;
+        }
+        let default_guest_seat = format!("{} · P1", guests[0]);
+        if !self.had_guests {
+            self.had_guests = true;
+            self.p1 = "human".into();
+            self.p2 = default_guest_seat.clone();
+            self.scorched_p2 = default_guest_seat.clone();
+        }
+        let seat_choices = spacewars_seat_choices(&guests);
+        if !seat_choices.iter().any(|choice| choice == &self.p1) {
+            self.p1 = "human".into();
+        }
+        if !seat_choices.iter().any(|choice| choice == &self.p2) {
+            self.p2 = default_guest_seat.clone();
+        }
+        let scorched_choices: Vec<String> = guests.iter().map(|g| format!("{g} · P1")).collect();
+        if !scorched_choices
+            .iter()
+            .any(|choice| choice == &self.scorched_p2)
+        {
+            self.scorched_p2 = default_guest_seat;
+        }
+        if self
+            .nes_rom_id
+            .as_ref()
+            .is_none_or(|id| !roms.iter().any(|rom| &rom.id == id))
+        {
+            self.nes_rom_id = roms.first().map(|rom| rom.id.clone());
+        }
+    }
+
+    fn selected_rom<'a>(&self, roms: &'a [LobbyRom]) -> Option<&'a LobbyRom> {
+        self.nes_rom_id
+            .as_ref()
+            .and_then(|id| roms.iter().find(|rom| &rom.id == id))
+            .or_else(|| roms.first())
+    }
+
+    fn selection(&self, view: &View, roms: &[LobbyRom]) -> LobbySelection {
+        let host = if view.name.is_empty() {
+            "Host"
+        } else {
+            view.name.as_str()
+        };
+        let summary = match self.mode {
+            LobbyMode::Spacewars => format!(
+                "P1 {} · P2 {}",
+                seat_short_display(&self.p1, host),
+                seat_short_display(&self.p2, host)
+            ),
+            LobbyMode::ScorchedEarth => {
+                let tank2 = self
+                    .scorched_p2
+                    .split_once(" · ")
+                    .map(|(station, _)| station)
+                    .unwrap_or("Guest");
+                format!("Tank 1 {host} · Tank 2 {tank2}")
+            }
+            LobbyMode::Pizza => "Shared sandbox · all stations".into(),
+            LobbyMode::Nes => {
+                if view.members.len() != 2 {
+                    "Requires 2 stations".into()
+                } else if let Some(rom) = self.selected_rom(roms) {
+                    rom.name.clone()
+                } else {
+                    "Add .nes cartridges to library".into()
+                }
+            }
+            LobbyMode::Chess => {
+                if view.members.len() != 2 {
+                    "Requires 2 stations".into()
+                } else if let Some((peer, _)) = view.connected_peers.first() {
+                    format!("Play by moves with {peer}")
+                } else {
+                    "Play by moves".into()
+                }
+            }
+        };
+        LobbySelection {
+            mode: self.mode.id().into(),
+            summary,
+        }
+    }
+
+    fn adjust(&mut self, id: &str, delta: i32, view: &View, roms: &[LobbyRom]) -> bool {
+        if !view.is_host || view.connected_peers.is_empty() {
+            return false;
+        }
+        let guests: Vec<String> = view
+            .connected_peers
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
+        match id {
+            "stations.lobby.mode" => {
+                self.mode = self.mode.cycle(delta);
+                true
+            }
+            "stations.lobby.p1" => {
+                let choices = spacewars_seat_choices(&guests);
+                self.p1 = cycle_value(&self.p1, &choices, delta);
+                true
+            }
+            "stations.lobby.p2" => {
+                let choices = spacewars_seat_choices(&guests);
+                self.p2 = cycle_value(&self.p2, &choices, delta);
+                true
+            }
+            "stations.lobby.scorched-p2" => {
+                let choices: Vec<String> = guests.iter().map(|g| format!("{g} · P1")).collect();
+                self.scorched_p2 = cycle_value(&self.scorched_p2, &choices, delta);
+                true
+            }
+            "stations.lobby.nes-rom" if !roms.is_empty() => {
+                let ids: Vec<String> = roms.iter().map(|rom| rom.id.clone()).collect();
+                let current = self.nes_rom_id.as_deref().unwrap_or("");
+                self.nes_rom_id = Some(cycle_value(current, &ids, delta));
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+fn spacewars_seat_choices(guests: &[String]) -> Vec<String> {
+    let mut choices = Vec::with_capacity(1 + guests.len() * 2 + SPACEWARS_BOT_CHOICES.len());
+    choices.push("human".into());
+    for guest in guests {
+        choices.push(format!("{guest} · P1"));
+        choices.push(format!("{guest} · P2"));
+    }
+    for bot in SPACEWARS_BOT_CHOICES {
+        choices.push((*bot).into());
+    }
+    choices
+}
+
+fn cycle_value(current: &str, values: &[String], delta: i32) -> String {
+    if values.is_empty() {
+        return current.to_owned();
+    }
+    let index = values.iter().position(|v| v == current).unwrap_or(0) as i32;
+    values[(index + delta).rem_euclid(values.len() as i32) as usize].clone()
+}
+
+fn seat_display(raw: &str, host_name: &str, local_slot: u8) -> String {
+    match raw {
+        "human" => format!("{host_name} · P{local_slot}"),
+        "legacy bot" => "Legacy bot".into(),
+        "planner bot" => "Planner bot".into(),
+        "mission v12" => "Mission v12".into(),
+        other => other.to_owned(),
+    }
+}
+
+fn seat_short_display(raw: &str, host_name: &str) -> String {
+    match raw {
+        "human" => host_name.to_owned(),
+        "legacy bot" => "Legacy bot".into(),
+        "planner bot" => "Planner bot".into(),
+        "mission v12" => "Mission v12".into(),
+        other => other.strip_suffix(" · P1").unwrap_or(other).to_owned(),
+    }
+}
+
 fn join_id(station: &Station) -> String {
     let digest = Sha256::digest(format!("{}@{}", station.name, station.address));
     format!("stations.join.{}", &format!("{digest:x}")[..16])
 }
 
+#[derive(Default)]
+struct RemoteSessionTracker {
+    active_session_id: Option<u64>,
+    dismissed_session_id: Option<u64>,
+}
+
+#[derive(Clone, Default)]
+pub struct Link(
+    pub Rc<RefCell<Option<Worker>>>,
+    Rc<RefCell<RemoteSessionTracker>>,
+);
+
+impl Link {
+    pub(crate) fn set_active_remote_session(&self, session_id: u64) {
+        let mut tracker = self.1.borrow_mut();
+        tracker.active_session_id = Some(session_id);
+        if tracker.dismissed_session_id == Some(session_id) {
+            tracker.dismissed_session_id = None;
+        }
+    }
+
+    pub(crate) fn dismiss_active_remote_session(&self) {
+        let mut tracker = self.1.borrow_mut();
+        if let Some(session_id) = tracker.active_session_id.take() {
+            tracker.dismissed_session_id = Some(session_id);
+        }
+    }
+
+    pub(crate) fn clear_dismissed_remote_session(&self) {
+        self.1.borrow_mut().dismissed_session_id = None;
+    }
+
+    fn sync_offer(&self, current_offer_session: Option<u64>) {
+        let mut tracker = self.1.borrow_mut();
+        if tracker.dismissed_session_id.is_some()
+            && tracker.dismissed_session_id != current_offer_session
+        {
+            tracker.dismissed_session_id = None;
+        }
+    }
+
+    fn is_dismissed(&self, session_id: u64) -> bool {
+        self.1.borrow().dismissed_session_id == Some(session_id)
+    }
+
+    pub(crate) fn is_connected(&self) -> bool {
+        self.0
+            .borrow()
+            .as_ref()
+            .is_some_and(|worker| !worker.snapshot().members.is_empty())
+    }
+}
+
+impl std::fmt::Debug for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Stations")
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn publish(window: &MainWindow, view: &View) {
+    let mut lobby = LobbyState::default();
+    publish_inner(window, view, &mut lobby, &[], None, None);
+}
+
+fn publish_inner(
+    window: &MainWindow,
+    view: &View,
+    lobby: &mut LobbyState,
+    roms: &[LobbyRom],
+    tracker: Option<&Link>,
+    worker: Option<&Worker>,
+) -> bool {
+    let mut auto_join_now = false;
     let peer = view.nes.as_ref();
     let connection = peer.map(|p| p.connection.to_string()).unwrap_or_default();
     if window.get_nes_connection().as_str() != connection {
@@ -58,93 +396,361 @@ pub(crate) fn publish(window: &MainWindow, view: &View) {
             setter(window, fallback.into());
         }
     }
+
+    lobby.sync_with_view(view, roms);
+    if let Some(link) = tracker {
+        link.sync_offer(view.remote_offer.as_ref().map(|offer| offer.session_id));
+    }
+
+    if view.is_host && !view.connected_peers.is_empty() {
+        let selection = lobby.selection(view, roms);
+        if lobby.last_broadcast.as_ref() != Some(&selection) {
+            if let Some(worker) = worker {
+                worker.update_lobby(selection.clone());
+            }
+            lobby.last_broadcast = Some(selection);
+        }
+    }
+
     let mut rows = Vec::new();
-    let mut add = |id: String, label: &str, detail: &str| {
+    let push_button = |rows: &mut Vec<NetworkRow>,
+                       id: String,
+                       label: &str,
+                       detail: &str,
+                       primary: bool,
+                       enabled: bool| {
         rows.push(NetworkRow {
             id: id.into(),
             label: label.into(),
             detail: detail.into(),
-            enabled: true,
+            enabled,
+            primary,
+            choice: false,
             ..NetworkRow::default()
         });
     };
+    let push_choice =
+        |rows: &mut Vec<NetworkRow>, id: &str, label: &str, value: &str, enabled: bool| {
+            rows.push(NetworkRow {
+                id: id.into(),
+                label: label.into(),
+                detail: value.into(),
+                enabled,
+                primary: false,
+                choice: true,
+                ..NetworkRow::default()
+            });
+        };
+
     let mut status = view.status.clone();
+    let mut roster;
+    let mut subtitle = if view.name.is_empty() {
+        "Local network".to_owned()
+    } else {
+        format!("This station · {}", view.name)
+    };
     let mut notice = String::new();
     let mut chess_notice = false;
+
     if let Some((id, name)) = &view.request {
         status = format!("{name} wants to join. Only accept a request you expect.");
-        notice = format!("{name} wants to join. Open Stations in App Settings.");
+        roster = status.clone();
+        notice = format!("{name} wants to join. Open Multiplayer to reply.");
         // A newly arrived request must never put Accept under the cursor.
-        add(format!("stations.decline.{id}"), "Decline", "");
-        add(format!("stations.accept.{id}"), "Accept", "");
+        push_button(
+            &mut rows,
+            format!("stations.decline.{id}"),
+            "Decline",
+            "",
+            false,
+            true,
+        );
+        push_button(
+            &mut rows,
+            format!("stations.accept.{id}"),
+            "Accept",
+            "",
+            true,
+            true,
+        );
     } else if !view.members.is_empty() {
         status = format!("Connected · {}", view.members.join(" · "));
         if !view.status.is_empty() {
             status.push('\n');
             status.push_str(&view.status);
         }
-        if let Some((peer, _, crate::stations::chess::Invitation::Received)) =
+        let host_name = view.members.first().map(String::as_str).unwrap_or("Host");
+        subtitle = if view.is_host {
+            format!(
+                "Room Host · {} · {} stations",
+                view.name,
+                view.members.len()
+            )
+        } else {
+            format!("Joined {} · {} stations", host_name, view.members.len())
+        };
+        let member_labels: Vec<String> = view
+            .members
+            .iter()
+            .enumerate()
+            .map(|(idx, member)| {
+                if idx == 0 {
+                    format!("{member} (Host)")
+                } else if member == &view.name {
+                    format!("{member} (You)")
+                } else {
+                    member.clone()
+                }
+            })
+            .collect();
+        roster = format!("Players: {}", member_labels.join(" · "));
+
+        if let Some((peer_name, _, crate::stations::chess::Invitation::Received)) =
             &view.chess.invitation
         {
             chess_notice = true;
-            notice = format!("{peer} invited you to play. Open Chess to reply.");
+            notice = format!("{peer_name} invited you to Chess. Open Multiplayer to reply.");
             status.push_str(&format!("\n{notice}"));
         }
         if let Some(peer) = peer.filter(|p| p.invited) {
             notice = format!(
-                "{} is waiting. Open NES Library and choose Play with {}.",
-                peer.name, peer.name
+                "{} is waiting for NES. Open Multiplayer to join.",
+                peer.name
             );
             status.push_str(&format!("\n{notice}"));
         }
-        if !view.is_host
-            && let Some(offer) = &view.remote_offer
-            && !window.get_remote_guest_active()
-        {
-            let my_seats = offer.seats_for_station(&view.name);
-            let (action_label, detail, banner) = if !my_seats.is_empty() {
-                let seat_text = my_seats
-                    .iter()
-                    .map(|s| format!("Player {}", s + 1))
-                    .collect::<Vec<_>>()
-                    .join(" & ");
-                (
-                    format!("Play {}", offer.scenario_name),
-                    format!("Hosted by {} · {}", offer.host_name, seat_text),
-                    format!(
-                        "{} is running {} ({}). Open Stations to join.",
-                        offer.host_name, offer.scenario_name, seat_text
-                    ),
-                )
-            } else if offer.scenario_id == "pizza" {
-                (
-                    format!("Play {}", offer.scenario_name),
-                    format!("Hosted by {} · Shared sandbox", offer.host_name),
-                    format!(
-                        "{} is running {} (shared sandbox). Open Stations to join.",
-                        offer.host_name, offer.scenario_name
-                    ),
-                )
+
+        if view.is_host {
+            let selection = lobby.selection(view, roms);
+            if !view.status.is_empty() {
+                roster.push('\n');
+                roster.push_str(&view.status);
             } else {
-                (
-                    format!("Watch {}", offer.scenario_name),
-                    format!("Hosted by {}", offer.host_name),
-                    format!(
-                        "{} is running {}. Open Stations to watch.",
-                        offer.host_name, offer.scenario_name
-                    ),
-                )
+                roster.push_str("\nPick a game below and press Start to launch together.");
+            }
+            push_choice(
+                &mut rows,
+                "stations.lobby.mode",
+                "Game",
+                lobby.mode.label(),
+                true,
+            );
+            match lobby.mode {
+                LobbyMode::Spacewars => {
+                    push_choice(
+                        &mut rows,
+                        "stations.lobby.p1",
+                        "Player 1",
+                        &seat_display(&lobby.p1, &view.name, 1),
+                        true,
+                    );
+                    push_choice(
+                        &mut rows,
+                        "stations.lobby.p2",
+                        "Player 2",
+                        &seat_display(&lobby.p2, &view.name, 2),
+                        true,
+                    );
+                }
+                LobbyMode::ScorchedEarth => {
+                    if view.connected_peers.len() > 1 {
+                        let tank2 = lobby
+                            .scorched_p2
+                            .split_once(" · ")
+                            .map(|(station, _)| station)
+                            .unwrap_or(&lobby.scorched_p2);
+                        push_choice(
+                            &mut rows,
+                            "stations.lobby.scorched-p2",
+                            "Tank 2",
+                            tank2,
+                            true,
+                        );
+                    }
+                }
+                LobbyMode::Pizza | LobbyMode::Chess => {}
+                LobbyMode::Nes => {
+                    let rom_label = lobby
+                        .selected_rom(roms)
+                        .map(|rom| rom.name.as_str())
+                        .unwrap_or("No cartridges found");
+                    push_choice(
+                        &mut rows,
+                        "stations.lobby.nes-rom",
+                        "Cartridge",
+                        rom_label,
+                        !roms.is_empty(),
+                    );
+                }
+            }
+            let start_enabled = match lobby.mode {
+                LobbyMode::Nes => view.members.len() == 2 && lobby.selected_rom(roms).is_some(),
+                LobbyMode::Chess => view.members.len() == 2,
+                LobbyMode::Spacewars | LobbyMode::ScorchedEarth | LobbyMode::Pizza => true,
             };
-            notice = banner;
-            add("stations.remote.join".into(), &action_label, &detail);
+            let start_label = match lobby.mode {
+                LobbyMode::Chess => "Open Chess".to_owned(),
+                _ => format!("Start {}", lobby.mode.label()),
+            };
+            push_button(
+                &mut rows,
+                "stations.lobby.start".into(),
+                &start_label,
+                &selection.summary,
+                true,
+                start_enabled,
+            );
+        } else {
+            // Guest view: mirror host's live lobby selection and offer join/rejoin actions.
+            if let Some(offer) = &view.remote_offer
+                && !window.get_remote_guest_active()
+            {
+                let dismissed = tracker.is_some_and(|link| link.is_dismissed(offer.session_id));
+                if offer.auto_join
+                    && window.get_stations_visible()
+                    && !window.get_launcher_busy()
+                    && !window.get_install_fenced()
+                    && !dismissed
+                {
+                    auto_join_now = true;
+                }
+                let my_seats = offer.seats_for_station(&view.name);
+                let (action_label, detail, banner) = if !my_seats.is_empty() {
+                    let seat_text = my_seats
+                        .iter()
+                        .map(|s| format!("Player {}", s + 1))
+                        .collect::<Vec<_>>()
+                        .join(" & ");
+                    let verb = if dismissed { "Rejoin" } else { "Play" };
+                    (
+                        format!("{verb} {}", offer.scenario_name),
+                        format!("Hosted by {} · {}", offer.host_name, seat_text),
+                        format!(
+                            "{} is running {} ({}). Open Multiplayer to join.",
+                            offer.host_name, offer.scenario_name, seat_text
+                        ),
+                    )
+                } else if offer.scenario_id == "pizza" {
+                    let verb = if dismissed { "Rejoin" } else { "Play" };
+                    (
+                        format!("{verb} {}", offer.scenario_name),
+                        format!("Hosted by {} · Shared sandbox", offer.host_name),
+                        format!(
+                            "{} is running {} (shared sandbox). Open Multiplayer to join.",
+                            offer.host_name, offer.scenario_name
+                        ),
+                    )
+                } else {
+                    let verb = if dismissed { "Rejoin" } else { "Watch" };
+                    (
+                        format!("{verb} {}", offer.scenario_name),
+                        format!("Hosted by {}", offer.host_name),
+                        format!(
+                            "{} is running {}. Open Multiplayer to watch.",
+                            offer.host_name, offer.scenario_name
+                        ),
+                    )
+                };
+                notice = banner;
+                roster.push_str(&format!("\nLive game: {} ({detail})", offer.scenario_name));
+                push_button(
+                    &mut rows,
+                    "stations.remote.join".into(),
+                    &action_label,
+                    &detail,
+                    true,
+                    true,
+                );
+            } else if let Some(selection) = &view.lobby {
+                let mode_name = LobbyMode::from_id(&selection.mode)
+                    .map(LobbyMode::label)
+                    .unwrap_or(selection.mode.as_str());
+                roster.push_str(&format!("\nWaiting for {host_name} to start {mode_name}…"));
+                push_button(
+                    &mut rows,
+                    "stations.lobby.waiting".into(),
+                    &format!("Game: {mode_name}"),
+                    &selection.summary,
+                    false,
+                    false,
+                );
+            } else {
+                roster.push_str(&format!("\nWaiting for {host_name} to choose a game…"));
+                push_button(
+                    &mut rows,
+                    "stations.lobby.waiting".into(),
+                    &format!("Waiting for {host_name}…"),
+                    "Host picks the game",
+                    false,
+                    false,
+                );
+            }
         }
-        add("stations.leave".into(), "Leave session", "");
+
+        if let Some(peer) = peer.filter(|p| p.invited) {
+            let matched = peer
+                .offered_cart
+                .and_then(|offered| roms.iter().find(|rom| rom.identity == Some(offered)));
+            let (label, detail) = match matched {
+                Some(rom) => ("Join NES", format!("{} · Ready", rom.name)),
+                None => (
+                    "Open NES Library",
+                    format!("Pick matching cartridge for {}", peer.name),
+                ),
+            };
+            push_button(
+                &mut rows,
+                "stations.lobby.join-nes".into(),
+                label,
+                &detail,
+                true,
+                true,
+            );
+        }
+        if let Some((peer_name, _, crate::stations::chess::Invitation::Received)) =
+            &view.chess.invitation
+        {
+            push_button(
+                &mut rows,
+                "stations.lobby.open-chess".into(),
+                "Open Chess",
+                &format!("{peer_name} invited you · Reply in Chess"),
+                true,
+                true,
+            );
+        }
+        push_button(
+            &mut rows,
+            "stations.leave".into(),
+            "Leave room",
+            "",
+            false,
+            true,
+        );
     } else if view.waiting {
         status = "Waiting for the other station…".into();
-        add("stations.cancel".into(), "Cancel request", "");
+        roster = status.clone();
+        push_button(
+            &mut rows,
+            "stations.cancel".into(),
+            "Cancel request",
+            "",
+            false,
+            true,
+        );
     } else {
+        roster = if view.stations.is_empty() {
+            if status.is_empty() {
+                "Open Multiplayer on another cabinet on this network to connect.".into()
+            } else {
+                status.clone()
+            }
+        } else {
+            "Nearby stations · Select one to connect:".into()
+        };
         for (station, saved) in &view.stations {
-            add(
+            push_button(
+                &mut rows,
                 join_id(station),
                 &station.name,
                 if *saved {
@@ -152,15 +758,32 @@ pub(crate) fn publish(window: &MainWindow, view: &View) {
                 } else {
                     "Nearby · Ask to join"
                 },
+                false,
+                true,
             );
         }
     }
-    add("stations.back".into(), "Back", "");
+    push_button(&mut rows, "stations.back".into(), "Back", "", false, true);
+
+    let launcher_label = if view.request.is_some() {
+        "Multiplayer · !".to_owned()
+    } else if !view.members.is_empty() {
+        format!("Multiplayer · {}", view.members.len())
+    } else {
+        "Multiplayer".to_owned()
+    };
+    let launcher_highlight = view.request.is_some() || !view.members.is_empty();
+
     window.set_stations_active(window.get_stations_visible() || !view.members.is_empty());
     window.set_stations_notice(notice.into());
     window.set_stations_chess_notice(chess_notice);
     window.set_stations_name(view.name.clone().into());
+    window.set_stations_subtitle(subtitle.into());
+    window.set_stations_roster(roster.into());
     window.set_stations_status(status.into());
+    window.set_stations_launcher_label(launcher_label.into());
+    window.set_stations_launcher_highlight(launcher_highlight);
+
     let previous = window
         .get_stations_rows()
         .row_data(window.get_stations_focus_index() as usize);
@@ -170,18 +793,17 @@ pub(crate) fn publish(window: &MainWindow, view: &View) {
         .unwrap_or(0);
     window.set_stations_rows(ModelRc::new(VecModel::from(rows)));
     window.set_stations_focus_index(focus as i32);
+    auto_join_now
 }
 
-#[derive(Clone, Default)]
-pub struct Link(pub Rc<RefCell<Option<Worker>>>);
+pub(crate) fn install(
+    window: &MainWindow,
+    dir: PathBuf,
+    link: Link,
+    rom_catalog: SharedNesRomCatalog,
+) {
+    let lobby = Rc::new(RefCell::new(LobbyState::default()));
 
-impl std::fmt::Debug for Link {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Stations")
-    }
-}
-
-pub(crate) fn install(window: &MainWindow, dir: PathBuf, link: Link) {
     let weak = window.as_weak();
     window.on_stations_open(move || {
         if let Some(w) = weak.upgrade() {
@@ -189,9 +811,50 @@ pub(crate) fn install(window: &MainWindow, dir: PathBuf, link: Link) {
             w.set_stations_visible(true);
         }
     });
-    let worker = link.0;
+
     let weak = window.as_weak();
-    let session = worker.clone();
+    window.on_stations_open_from_launcher(move || {
+        if let Some(w) = weak.upgrade() {
+            w.set_launcher_focus_index(10);
+            w.set_sound_visible(false);
+            w.set_stations_visible(true);
+        }
+    });
+
+    let worker = link.0.clone();
+    let tracker = link.clone();
+    let lobby_adjust = Rc::clone(&lobby);
+    let roms_adjust = Rc::clone(&rom_catalog);
+    let weak = window.as_weak();
+    window.on_stations_adjust(move |id, delta| {
+        let Some(w) = weak.upgrade() else { return };
+        if !w.get_stations_visible() || w.get_install_fenced() {
+            return;
+        }
+        let session = worker.borrow();
+        let Some(worker_ref) = session.as_ref() else {
+            return;
+        };
+        let view = worker_ref.snapshot();
+        let roms = supported_roms(&roms_adjust);
+        let mut lobby_mut = lobby_adjust.borrow_mut();
+        if lobby_mut.adjust(id.as_str(), delta, &view, &roms) {
+            let _ = publish_inner(
+                &w,
+                &view,
+                &mut lobby_mut,
+                &roms,
+                Some(&tracker),
+                Some(worker_ref),
+            );
+        }
+    });
+
+    let worker = link.0.clone();
+    let tracker = link.clone();
+    let lobby_cmd = Rc::clone(&lobby);
+    let roms_cmd = Rc::clone(&rom_catalog);
+    let weak = window.as_weak();
     window.on_stations_command(move |id| {
         let Some(w) = weak.upgrade() else { return };
         if !w.get_stations_visible() || w.get_install_fenced() {
@@ -202,71 +865,219 @@ pub(crate) fn install(window: &MainWindow, dir: PathBuf, link: Link) {
             return;
         }
         if id == "stations.remote.join" {
+            tracker.clear_dismissed_remote_session();
             w.invoke_stations_watch_remote();
             return;
         }
-        let session = session.borrow();
-        let Some(worker) = session.as_ref() else {
+        let session = worker.borrow();
+        let Some(worker_ref) = session.as_ref() else {
             return;
         };
-        let view = worker.snapshot();
+        let view = worker_ref.snapshot();
+        let roms = supported_roms(&roms_cmd);
+        if id == "stations.lobby.mode"
+            || id == "stations.lobby.p1"
+            || id == "stations.lobby.p2"
+            || id == "stations.lobby.scorched-p2"
+            || id == "stations.lobby.nes-rom"
+        {
+            let mut lobby_mut = lobby_cmd.borrow_mut();
+            if lobby_mut.adjust(id.as_str(), 1, &view, &roms) {
+                let _ = publish_inner(
+                    &w,
+                    &view,
+                    &mut lobby_mut,
+                    &roms,
+                    Some(&tracker),
+                    Some(worker_ref),
+                );
+            }
+            return;
+        }
+        if id == "stations.lobby.start" && view.is_host && !view.members.is_empty() {
+            let lobby_ref = lobby_cmd.borrow();
+            match lobby_ref.mode {
+                LobbyMode::Spacewars => {
+                    let p1 = lobby_ref.p1.clone();
+                    let p2 = lobby_ref.p2.clone();
+                    drop(lobby_ref);
+                    drop(session);
+                    w.invoke_stations_lobby_start(
+                        "spacewars".into(),
+                        p1.into(),
+                        p2.into(),
+                        "".into(),
+                    );
+                }
+                LobbyMode::ScorchedEarth => {
+                    let p2 = lobby_ref.scorched_p2.clone();
+                    drop(lobby_ref);
+                    drop(session);
+                    w.invoke_stations_lobby_start(
+                        "scorched-earth".into(),
+                        "".into(),
+                        p2.into(),
+                        "".into(),
+                    );
+                }
+                LobbyMode::Pizza => {
+                    drop(lobby_ref);
+                    drop(session);
+                    w.invoke_stations_lobby_start("pizza".into(), "".into(), "".into(), "".into());
+                }
+                LobbyMode::Nes => {
+                    if view.members.len() == 2
+                        && let Some(rom) = lobby_ref.selected_rom(&roms)
+                    {
+                        let rom_id = rom.id.clone();
+                        drop(lobby_ref);
+                        drop(session);
+                        w.invoke_stations_lobby_start(
+                            "nes".into(),
+                            "".into(),
+                            "".into(),
+                            rom_id.into(),
+                        );
+                    }
+                }
+                LobbyMode::Chess => {
+                    if view.members.len() == 2 {
+                        drop(lobby_ref);
+                        drop(session);
+                        w.invoke_stations_lobby_start(
+                            "chess".into(),
+                            "".into(),
+                            "".into(),
+                            "".into(),
+                        );
+                    }
+                }
+            }
+            return;
+        }
+        if id == "stations.lobby.join-nes"
+            && let Some(peer) = view.nes.as_ref().filter(|p| p.invited)
+        {
+            let matched = peer
+                .offered_cart
+                .and_then(|offered| roms.iter().find(|rom| rom.identity == Some(offered)))
+                .map(|rom| rom.id.clone())
+                .unwrap_or_default();
+            drop(session);
+            w.invoke_stations_lobby_start("nes".into(), "".into(), "".into(), matched.into());
+            return;
+        }
+        if id == "stations.lobby.open-chess" {
+            drop(session);
+            w.invoke_stations_lobby_start("chess".into(), "".into(), "".into(), "".into());
+            return;
+        }
         if let Some((request, _)) = view.request {
             if id.as_str() == format!("stations.accept.{request}")
                 || id.as_str() == format!("stations.decline.{request}")
             {
-                worker.send(Command::Decide(request, id.starts_with("stations.accept.")));
+                worker_ref.send(Command::Decide(request, id.starts_with("stations.accept.")));
             }
         } else if (id == "stations.leave" && !view.members.is_empty())
             || (id == "stations.cancel" && view.waiting)
         {
-            worker.send(Command::Leave);
+            worker_ref.send(Command::Leave);
         } else if let Some((station, _)) = view
             .stations
             .into_iter()
             .find(|(s, _)| id.as_str() == join_id(s))
         {
-            worker.send(Command::Join(station));
+            worker_ref.send(Command::Join(station));
         }
     });
 
+    let worker = link.0.clone();
+    let tracker = link.clone();
+    let lobby_poll = Rc::clone(&lobby);
+    let roms_poll = Rc::clone(&rom_catalog);
     let weak = window.as_weak();
     let timer = Rc::new(Timer::default());
     window.on_stations_visibility_changed(move || {
         let Some(w) = weak.upgrade() else { return };
         let visible = w.get_stations_visible();
+        if visible {
+            let _ = roms_poll.borrow_mut().refresh();
+        }
         if visible && worker.borrow().as_ref().is_none_or(Worker::stopped) {
             *worker.borrow_mut() = Some(Worker::start(dir.clone()));
         }
-        let Some(view) = worker.borrow().as_ref().map(|worker| {
-            worker.show(visible);
-            worker.snapshot()
-        }) else {
-            return;
+        let view = {
+            let session = worker.borrow();
+            let Some(worker_ref) = session.as_ref() else {
+                return;
+            };
+            worker_ref.show(visible);
+            let view = worker_ref.snapshot();
+            let roms = supported_roms(&roms_poll);
+            let mut lobby_mut = lobby_poll.borrow_mut();
+            let auto_join = publish_inner(
+                &w,
+                &view,
+                &mut lobby_mut,
+                &roms,
+                Some(&tracker),
+                Some(worker_ref),
+            );
+            drop(lobby_mut);
+            drop(session);
+            if auto_join {
+                w.set_lobby_return_active(true);
+                w.invoke_stations_watch_remote();
+            }
+            view
         };
-        publish(&w, &view);
         let mut last = view;
         let mut last_remote_guest = w.get_remote_guest_active();
+        let mut last_visible = w.get_stations_visible();
         let session = worker.clone();
+        let tracker_tick = tracker.clone();
+        let lobby_tick = Rc::clone(&lobby_poll);
+        let roms_tick = Rc::clone(&roms_poll);
         let weak = w.as_weak();
         let stop = Rc::downgrade(&timer);
         timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
             let Some(w) = weak.upgrade() else { return };
-            let mut session = session.borrow_mut();
-            let Some(worker) = session.as_ref() else {
-                return;
-            };
-            let view = worker.snapshot();
-            let remote_guest = w.get_remote_guest_active();
-            if view != last || remote_guest != last_remote_guest {
-                publish(&w, &view);
-                last = view;
-                last_remote_guest = remote_guest;
-            }
-            if worker.stopped() && !w.get_stations_visible() {
-                session.take();
-                if let Some(timer) = stop.upgrade() {
-                    timer.stop();
+            let auto_join = {
+                let mut session_mut = session.borrow_mut();
+                let Some(worker_ref) = session_mut.as_ref() else {
+                    return;
+                };
+                let view = worker_ref.snapshot();
+                let remote_guest = w.get_remote_guest_active();
+                let now_visible = w.get_stations_visible();
+                let mut trigger_auto_join = false;
+                if view != last || remote_guest != last_remote_guest || now_visible != last_visible
+                {
+                    let roms = supported_roms(&roms_tick);
+                    let mut lobby_mut = lobby_tick.borrow_mut();
+                    trigger_auto_join = publish_inner(
+                        &w,
+                        &view,
+                        &mut lobby_mut,
+                        &roms,
+                        Some(&tracker_tick),
+                        Some(worker_ref),
+                    );
+                    last = view;
+                    last_remote_guest = remote_guest;
+                    last_visible = now_visible;
                 }
+                if worker_ref.stopped() && !w.get_stations_visible() {
+                    session_mut.take();
+                    if let Some(timer) = stop.upgrade() {
+                        timer.stop();
+                    }
+                }
+                trigger_auto_join
+            };
+            if auto_join {
+                w.set_lobby_return_active(true);
+                w.invoke_stations_watch_remote();
             }
         });
     });
@@ -280,10 +1091,22 @@ pub(crate) fn inventory(window: &MainWindow) -> Vec<UiControl> {
         .get_stations_rows()
         .iter()
         .map(|row| {
-            UiControl::new(row.id.to_string(), row.label.to_string(), true)
+            UiControl::new(row.id.to_string(), row.label.to_string(), row.enabled)
                 .with_value(row.detail.to_string())
         })
         .collect();
+    for row in window.get_stations_rows().iter() {
+        if row.choice {
+            controls.push(
+                UiControl::new(format!("{}.previous", row.id), "‹", row.enabled)
+                    .with_value(row.detail.to_string()),
+            );
+            controls.push(
+                UiControl::new(format!("{}.next", row.id), "›", row.enabled)
+                    .with_value(row.detail.to_string()),
+            );
+        }
+    }
     controls.push(
         UiControl::new("stations.status", "Session", false)
             .with_value(window.get_stations_status().to_string()),
@@ -291,6 +1114,10 @@ pub(crate) fn inventory(window: &MainWindow) -> Vec<UiControl> {
     controls.push(
         UiControl::new("stations.name", "This station", false)
             .with_value(window.get_stations_name().to_string()),
+    );
+    controls.push(
+        UiControl::new("stations.roster", "Players", false)
+            .with_value(window.get_stations_roster().to_string()),
     );
     controls
 }
@@ -303,9 +1130,32 @@ pub(crate) fn handle_action(window: &MainWindow, action: UiAction) {
             let delta = if action == UiAction::Up { -1 } else { 1 };
             window.set_stations_focus_index((index + delta).rem_euclid(rows.row_count() as i32));
         }
+        UiAction::Left | UiAction::Right => {
+            if let Some(row) = rows.row_data(index as usize)
+                && row.choice
+                && row.enabled
+            {
+                let delta = if action == UiAction::Left { -1 } else { 1 };
+                window.invoke_stations_adjust(row.id, delta);
+            }
+        }
         UiAction::Confirm => {
-            if let Some(row) = rows.row_data(index as usize) {
+            if let Some(row) = rows.row_data(index as usize)
+                && row.enabled
+            {
                 window.invoke_stations_command(row.id);
+            }
+        }
+        UiAction::Start => {
+            for row in rows.iter() {
+                if (row.id == "stations.lobby.start"
+                    || row.id == "stations.remote.join"
+                    || row.id == "stations.lobby.join-nes")
+                    && row.enabled
+                {
+                    window.invoke_stations_command(row.id);
+                    break;
+                }
             }
         }
         UiAction::Back => window.set_stations_visible(false),

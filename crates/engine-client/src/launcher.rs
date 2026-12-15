@@ -70,6 +70,7 @@ struct PendingLaunch {
     launch: EffectiveLaunch,
     settings: Settings,
     remote_seats: [Option<host::RemoteSeatSpec>; 2],
+    remote_auto_join: bool,
     benchmark: bool,
     started_at: Instant,
     stage: Stage,
@@ -177,13 +178,109 @@ impl Launcher {
             return;
         }
 
+        window.set_lobby_return_active(false);
         let save_needed = crate::apply_launcher_selections(&mut candidate, &selections);
         self.begin(
             selections.launch,
             candidate,
             selections.remote_seats,
+            false,
             benchmark,
             save_needed,
+            false,
+        );
+    }
+
+    pub(crate) fn start_from_lobby(
+        self: &Rc<Self>,
+        scenario_id: &str,
+        p1: &str,
+        p2: &str,
+        nes_rom_id: &str,
+    ) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        if window.get_install_fenced() || window.get_launcher_busy() {
+            return;
+        }
+        window.set_launcher_error_text("".into());
+        // If NES was requested by a guest who doesn't have the matching ROM yet,
+        // take them straight to NES Options with the peer link ready.
+        if scenario_id == "nes" && nes_rom_id.is_empty() {
+            window.set_stations_visible(false);
+            window.set_sound_visible(false);
+            window.set_launcher_visible(true);
+            window.set_launcher_scenario("nes".into());
+            crate::apply_scenario_metadata(&window, "nes");
+            window.set_nes_linked(!window.get_nes_peer().is_empty());
+            window.set_launcher_settings_visible(true);
+            window.set_launcher_settings_focus_index(0);
+            return;
+        }
+        let mut candidate = self.settings.read().unwrap().clone();
+        let mut launch = crate::launch_from_settings(&candidate);
+        launch.scenario = scenario_id.to_owned();
+        if let Ok(renderer) = crate::renderer_from_label(window.get_launcher_renderer().as_str()) {
+            launch.renderer = renderer;
+        }
+        if let Ok(scale) = window.get_launcher_raster_scale_text().parse::<f32>() {
+            launch.raster_scale = crate::normalize_raster_scale(scale);
+        }
+        launch.renderer = crate::renderer_policy::resolve(
+            launch.renderer,
+            window.get_raster_only(),
+            "lobby_launch",
+        );
+        let mut remote_seats = [None, None];
+        let mut remote_auto_join = false;
+        match scenario_id {
+            "spacewars" => {
+                for (slot, raw) in [(0usize, p1), (1usize, p2)] {
+                    if let Some(spec) = crate::parse_remote_seat_label(raw) {
+                        remote_seats[slot] = Some(spec);
+                        if slot == 0 {
+                            candidate.spacewars.player_1_controller =
+                                engine_common::SpacewarsController::Human;
+                        } else {
+                            candidate.spacewars.player_2_controller =
+                                engine_common::SpacewarsController::Human;
+                        }
+                    } else if let Ok(controller) = crate::spacewars_controller_from_label(raw) {
+                        if slot == 0 {
+                            candidate.spacewars.player_1_controller = controller;
+                        } else {
+                            candidate.spacewars.player_2_controller = controller;
+                        }
+                    }
+                }
+                remote_auto_join = true;
+            }
+            "scorched-earth" => {
+                if !p2.is_empty() {
+                    remote_seats[1] = crate::parse_remote_seat_label(p2);
+                }
+                remote_auto_join = true;
+            }
+            "pizza" => {
+                remote_auto_join = true;
+            }
+            "nes" => {
+                candidate.nes.selected_rom_id = Some(nes_rom_id.to_owned());
+                window.set_nes_linked(!window.get_nes_peer().is_empty());
+            }
+            "chess" => {}
+            _ => {}
+        }
+        window.set_lobby_return_active(true);
+        window.set_stations_visible(false);
+        self.begin(
+            launch,
+            candidate,
+            remote_seats,
+            remote_auto_join,
+            false,
+            false,
             false,
         );
     }
@@ -221,7 +318,8 @@ impl Launcher {
             effective.spacewars.player_4_controller =
                 effective.spacewars.player_4_controller.automatic_bot();
         }
-        self.begin(launch, effective, [None, None], false, false, true);
+        window.set_lobby_return_active(false);
+        self.begin(launch, effective, [None, None], false, false, false, true);
     }
 
     pub(crate) fn cancel_automatic(&self) {
@@ -234,11 +332,13 @@ impl Launcher {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn begin(
         self: &Rc<Self>,
         launch: EffectiveLaunch,
         candidate: Settings,
         remote_seats: [Option<host::RemoteSeatSpec>; 2],
+        remote_auto_join: bool,
         benchmark: bool,
         save_needed: bool,
         automatic: bool,
@@ -265,6 +365,7 @@ impl Launcher {
             launch: launch.clone(),
             settings: candidate.clone(),
             remote_seats,
+            remote_auto_join,
             benchmark,
             started_at,
             stage: Stage::Preparing,
@@ -337,6 +438,7 @@ impl Launcher {
                 pending.settings.clone(),
                 asset,
                 pending.remote_seats.clone(),
+                pending.remote_auto_join,
             )
             .map_err(|error| error.to_string());
             pending.timings.start = start.elapsed();
@@ -723,6 +825,7 @@ mod tests {
             settings,
             ScenarioAsset::None,
             [None, None],
+            false,
         )
         .unwrap();
         assert_clock_is_raster(&harness.window);

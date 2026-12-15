@@ -38,7 +38,7 @@ fn interrupt(white: &mut FunctionalHarness, black: &mut FunctionalHarness, resta
             open_chess(h);
             tap_chess(h, "station-game");
         } else {
-            let settings = h.activate_guarded("stations.back", &connected);
+            let settings = h.activate("stations.back", Some(connected.screen), None);
             let pause = h.activate_guarded("sound.back", &settings);
             h.activate_guarded("pause.resume", &pause);
             tap_chess(h, "menu");

@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use engine_nes::{CartridgeError, CartridgeImage, CartridgeMetadata};
+use engine_nes::{CartridgeError, CartridgeIdentity, CartridgeImage, CartridgeMetadata};
 use sha2::{Digest, Sha256};
 
 pub const ROM_DIRECTORY_NAME: &str = "roms";
@@ -82,6 +82,7 @@ pub struct NesRomCatalogEntry {
     pub display_name: String,
     pub path: PathBuf,
     pub digest: Option<RomDigest>,
+    pub cart_identity: Option<CartridgeIdentity>,
     pub byte_len: u64,
     pub compatibility: NesRomCompatibility,
 }
@@ -278,15 +279,19 @@ fn inspect_path(path: PathBuf) -> NesRomCatalogEntry {
     match read_bounded(&path) {
         Ok(bytes) => {
             let digest = RomDigest::from_bytes(&bytes);
-            let compatibility = match CartridgeImage::parse(&bytes) {
-                Ok(image) => NesRomCompatibility::Supported(image.metadata()),
-                Err(error) => NesRomCompatibility::Rejected(error),
+            let (compatibility, cart_identity) = match CartridgeImage::parse(&bytes) {
+                Ok(image) => (
+                    NesRomCompatibility::Supported(image.metadata()),
+                    Some(image.identity()),
+                ),
+                Err(error) => (NesRomCompatibility::Rejected(error), None),
             };
             NesRomCatalogEntry {
                 id: digest.as_hex(),
                 display_name,
                 path,
                 digest: Some(digest),
+                cart_identity,
                 byte_len: bytes.len() as u64,
                 compatibility,
             }
@@ -300,6 +305,7 @@ fn inspect_path(path: PathBuf) -> NesRomCatalogEntry {
                 display_name,
                 path,
                 digest: None,
+                cart_identity: None,
                 byte_len: actual,
                 compatibility: NesRomCompatibility::TooLarge {
                     actual,
@@ -312,6 +318,7 @@ fn inspect_path(path: PathBuf) -> NesRomCatalogEntry {
             display_name,
             path,
             digest: None,
+            cart_identity: None,
             byte_len: 0,
             compatibility: NesRomCompatibility::Unreadable(error.to_string()),
         },

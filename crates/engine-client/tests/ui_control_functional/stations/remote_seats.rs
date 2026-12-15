@@ -251,6 +251,7 @@ fn remote_watching_spacewars_fits_800x480_1024x768_and_480x800_on_both_backends(
 
     join(&mut guest_sw, "Host");
     choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · First");
     join(&mut guest_gpu, "Host");
     choose(&mut host, "stations.accept.");
     status(&host, "Connected · Host · First · Second");
@@ -743,5 +744,226 @@ fn remote_scorched_earth_two_player_duel_uses_retained_terrain_and_cpu_takeover(
     wait_status(&host, |s| {
         status_field(s, "scorched_two_player") == Some("false")
             && status_field(s, "paused") == Some("false")
+    });
+}
+
+fn open_lobby_directly(
+    name: &'static str,
+    test_name: &'static str,
+    host_port: Option<u16>,
+    width: u32,
+    height: u32,
+) -> (FunctionalHarness, u16) {
+    let mut settings = engine_common::Settings::default();
+    settings.video.width = width;
+    settings.video.height = height;
+    let mut h =
+        FunctionalHarness::spawn_configured(test_name, "winit-software", 4242, Some(settings))
+            .unwrap();
+    let launcher = h.wait_until_ready();
+    // Verify renamed launcher settings labels and top-level Multiplayer entry.
+    assert_eq!(
+        launcher
+            .controls
+            .iter()
+            .find(|c| c.id == "launcher.settings")
+            .map(|c| c.label.as_str()),
+        Some("Options")
+    );
+    assert_eq!(
+        launcher
+            .controls
+            .iter()
+            .find(|c| c.id == "launcher.sound")
+            .map(|c| c.label.as_str()),
+        Some("System")
+    );
+    assert_eq!(
+        launcher
+            .controls
+            .iter()
+            .find(|c| c.id == "launcher.multiplayer")
+            .map(|c| c.label.as_str()),
+        Some("Multiplayer")
+    );
+    let port = TcpListener::bind((lan().unwrap_or(Ipv4Addr::LOCALHOST), 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut config = format!(
+        "name = '{name}'\nport = {port}\nloopback_only = {}\n",
+        lan().is_none()
+    );
+    if let Some(host) = host_port
+        && lan().is_none()
+    {
+        config.push_str(&format!(
+            "[[saved]]\nname = 'Host'\naddress = '{}:{host}'\n",
+            Ipv4Addr::LOCALHOST
+        ));
+    }
+    fs::write(h.run_path().join("config/stations.toml"), config).unwrap();
+    h.activate_guarded("launcher.multiplayer", &launcher);
+    let state = wait(&h, |s| control_value(s, "stations.name") == Some(name));
+    assert_eq!(state.screen, UiScreen::LauncherStations);
+    (h, port)
+}
+
+#[test]
+#[ignore = "requires an explicit display and two isolated loopback clients"]
+fn multiplayer_lobby_launches_auto_pulls_returns_to_lobby_and_switches_games() {
+    let (mut host, port) = open_lobby_directly("Host", "LobbyHost", None, 1024, 768);
+    let (mut guest, _) = open_lobby_directly("First", "LobbyGuest", Some(port), 800, 480);
+
+    join(&mut guest, "Host");
+    choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · First");
+    status(&guest, "Connected · Host · First");
+
+    // Host Lobby auto-seats Guest as Player 2 in Space-Wars and mirrors selection to Guest.
+    let host_lobby = wait(&host, |s| {
+        control_value(s, "stations.lobby.mode") == Some("Space-Wars")
+            && control_value(s, "stations.lobby.p2") == Some("First · P1")
+            && s.controls.iter().any(|c| c.id == "stations.lobby.start")
+    });
+    wait(&guest, |s| {
+        s.controls.iter().any(|c| {
+            c.id == "stations.lobby.waiting"
+                && c.label.contains("Space-Wars")
+                && c.value.as_deref().is_some_and(|v| v.contains("First"))
+        })
+    });
+
+    // Host starts from Lobby -> Guest is automatically pulled into gameplay without clicking Join.
+    host.activate("stations.lobby.start", Some(host_lobby.screen), None);
+    host.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("spacewars".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+    guest.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("remote".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+    wait_status(&guest, |s| {
+        status_field(s, "remote_connected") == Some("true")
+            && status_field(s, "remote_seats") == Some("p2")
+            && status_field(s, "remote_frames_presented")
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|n| n >= 3)
+    });
+
+    // Guest leaves back to Lobby: lands in LauncherStations with Rejoin (no auto-rejoin loop).
+    let g_playing = guest.state();
+    guest.pause_guarded(&g_playing);
+    let g_pause = wait(&guest, |s| s.screen == UiScreen::PauseMain);
+    guest.activate_guarded("pause.return-to-launcher", &g_pause);
+    let g_rejoin = wait(&guest, |s| {
+        s.screen == UiScreen::LauncherStations
+            && s.controls
+                .iter()
+                .any(|c| c.id == "stations.remote.join" && c.label.contains("Rejoin"))
+    });
+    guest.activate("stations.remote.join", Some(g_rejoin.screen), None);
+    guest.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("remote".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+
+    // Host returns to Lobby -> both Host and Guest return cleanly to the Lobby together.
+    let h_playing = host.state();
+    host.pause_guarded(&h_playing);
+    let h_pause = wait(&host, |s| s.screen == UiScreen::PauseMain);
+    host.activate_guarded("pause.return-to-launcher", &h_pause);
+    let host_back = wait(&host, |s| {
+        s.screen == UiScreen::LauncherStations
+            && s.controls.iter().any(|c| c.id == "stations.lobby.mode")
+    });
+    wait(&guest, |s| {
+        s.screen == UiScreen::LauncherStations
+            && !s.controls.iter().any(|c| c.id == "stations.remote.join")
+    });
+
+    // Switch to Scorched Earth in the Lobby -> Guest mirrors it and auto-joins on Start.
+    host.activate("stations.lobby.mode.next", Some(host_back.screen), None);
+    let host_scorched = wait(&host, |s| {
+        control_value(s, "stations.lobby.mode") == Some("Scorched Earth")
+    });
+    wait(&guest, |s| {
+        control_value(s, "stations.roster").is_some_and(|r| r.contains("Scorched Earth"))
+    });
+    host.activate("stations.lobby.start", Some(host_scorched.screen), None);
+    host.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("scorched-earth".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+    guest.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("remote".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+    wait_status(&guest, |s| {
+        status_field(s, "remote_connected") == Some("true")
+            && status_field(s, "remote_seats") == Some("p2")
+            && status_field(s, "remote_frames_presented")
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|n| n >= 3)
+    });
+
+    // Return to Lobby again -> switch to Pizza -> auto-join shared sandbox.
+    let h_scorched = host.state();
+    host.pause_guarded(&h_scorched);
+    let h_pause2 = wait(&host, |s| s.screen == UiScreen::PauseMain);
+    host.activate_guarded("pause.return-to-launcher", &h_pause2);
+    let host_back2 = wait(&host, |s| {
+        s.screen == UiScreen::LauncherStations
+            && control_value(s, "stations.lobby.mode") == Some("Scorched Earth")
+    });
+    wait(&guest, |s| {
+        s.screen == UiScreen::LauncherStations
+            && !s.controls.iter().any(|c| c.id == "stations.remote.join")
+    });
+    host.activate("stations.lobby.mode.next", Some(host_back2.screen), None);
+    let host_pizza = wait(&host, |s| {
+        control_value(s, "stations.lobby.mode") == Some("Pizza")
+    });
+    host.activate("stations.lobby.start", Some(host_pizza.screen), None);
+    host.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("pizza".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+    guest.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("remote".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+    wait_status(&host, |s| {
+        status_field(s, "pizza_bounds_locked") == Some("true")
     });
 }

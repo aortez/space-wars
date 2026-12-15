@@ -37,6 +37,7 @@ pub(super) struct Session {
     pub accepted: Option<Station>,
     remote_host: Option<super::remote::HostAnnouncement>,
     remote_offer: Option<super::remote::RemoteOffer>,
+    lobby: Option<super::LobbySelection>,
 }
 
 impl Session {
@@ -65,6 +66,29 @@ impl Session {
 
     pub fn remote_offer(&self) -> Option<super::remote::RemoteOffer> {
         self.remote_offer.clone()
+    }
+
+    pub fn lobby(&self) -> Option<super::LobbySelection> {
+        self.lobby.clone()
+    }
+
+    pub fn update_lobby(&mut self, selection: super::LobbySelection) {
+        if self.guest || !super::valid_lobby(&selection) {
+            return;
+        }
+        if self.lobby.as_ref() == Some(&selection) {
+            return;
+        }
+        let message = Message::Lobby {
+            mode: selection.mode.clone(),
+            summary: selection.summary.clone(),
+        };
+        self.lobby = Some(selection);
+        for link in &mut self.links {
+            if link.phase == Phase::Connected {
+                let _ = link.wire.send(&message);
+            }
+        }
     }
 
     pub fn announce_remote(&mut self, announcement: Option<super::remote::HostAnnouncement>) {
@@ -100,6 +124,7 @@ impl Session {
             name: link.station.name.clone(),
             connection: link.id,
             invited: link.nes.invited(),
+            offered_cart: link.nes.offered_cart(),
         })
     }
 
@@ -181,6 +206,17 @@ impl Session {
             self.links[index].phase = Phase::Connected;
             self.links[index].joined_at = self.revision + 1;
             self.announce(local);
+            if let Some(lobby) = &self.lobby
+                && let Some(link) = self
+                    .links
+                    .iter_mut()
+                    .find(|l| l.id == id && l.phase == Phase::Connected)
+            {
+                let _ = link.wire.send(&Message::Lobby {
+                    mode: lobby.mode.clone(),
+                    summary: lobby.summary.clone(),
+                });
+            }
             if let Some(ann) = &self.remote_host
                 && let Some(link) = self
                     .links
@@ -212,6 +248,7 @@ impl Session {
         self.accepted = None;
         self.remote_host = None;
         self.remote_offer = None;
+        self.lobby = None;
     }
 
     pub fn tick(&mut self, local: &Station) {
@@ -397,6 +434,7 @@ impl Session {
                     scenario_id,
                     scenario_name,
                     seats,
+                    auto_join,
                 } if super::remote::valid_announcement(
                     session_id,
                     tcp_port,
@@ -414,6 +452,7 @@ impl Session {
                         scenario_id,
                         scenario_name,
                         seats,
+                        auto_join,
                     });
                 }
                 super::remote::WirePacket::Closed { session_id } => {
@@ -427,6 +466,13 @@ impl Session {
                 }
                 _ => return Err(invalid()),
             },
+            (Phase::Connected, Message::Lobby { mode, summary }) if self.guest => {
+                let selection = super::LobbySelection { mode, summary };
+                if !super::valid_lobby(&selection) {
+                    return Err(invalid());
+                }
+                self.lobby = Some(selection);
+            }
             (Phase::Waiting | Phase::Connected, Message::Pulse {}) => {}
             _ => return Err(invalid()),
         }

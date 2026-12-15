@@ -62,6 +62,7 @@ pub struct ScenarioLoopOptions {
     pub settings: Settings,
     pub asset: ScenarioAsset,
     pub remote_seats: [Option<RemoteSeatSpec>; 2],
+    pub remote_auto_join: bool,
 }
 
 impl Default for ScenarioLoopOptions {
@@ -76,6 +77,7 @@ impl Default for ScenarioLoopOptions {
             settings: Settings::default(),
             asset: ScenarioAsset::None,
             remote_seats: [None, None],
+            remote_auto_join: false,
         }
     }
 }
@@ -807,6 +809,7 @@ pub fn start_scenario_loop(
         mut settings,
         asset,
         remote_seats,
+        remote_auto_join,
     } = options;
     let scenario_name = scenario.to_string();
     let mut seed = seed;
@@ -854,6 +857,7 @@ pub fn start_scenario_loop(
         &scenario_name,
         &settings,
         remote_seats,
+        remote_auto_join,
         controls.borrow().stations.clone(),
         Rc::clone(&input),
     );

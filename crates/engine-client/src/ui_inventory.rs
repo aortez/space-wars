@@ -46,7 +46,7 @@ pub(crate) fn classify_screen(visibility: ScreenVisibility) -> UiScreen {
             UiScreen::LauncherTraining
         } else if visibility.clock_fonts {
             UiScreen::LauncherClockFonts
-        } else if visibility.sound && visibility.stations {
+        } else if visibility.stations {
             UiScreen::LauncherStations
         } else if visibility.sound && visibility.network {
             UiScreen::LauncherNetwork
@@ -71,7 +71,7 @@ pub(crate) fn classify_screen(visibility: ScreenVisibility) -> UiScreen {
         UiScreen::GameOver
     } else if visibility.ingame_menu && visibility.clock_fonts {
         UiScreen::PauseClockFonts
-    } else if visibility.ingame_menu && visibility.sound && visibility.stations {
+    } else if visibility.ingame_menu && visibility.stations {
         UiScreen::PauseStations
     } else if visibility.ingame_menu && visibility.sound && visibility.network {
         UiScreen::PauseNetwork
@@ -278,7 +278,10 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
             actions: vec![
                 UiAction::Up,
                 UiAction::Down,
+                UiAction::Left,
+                UiAction::Right,
                 UiAction::Confirm,
+                UiAction::Start,
                 UiAction::Back,
             ],
             error: None,
@@ -528,9 +531,10 @@ fn launcher_main_inventory(context: &UiInventoryContext) -> UiInventory {
             } else {
                 UiControl::new("launcher.start", "Play", context.launch_available)
             },
-            UiControl::new("launcher.settings", "Scenario Settings", true),
+            UiControl::new("launcher.settings", "Options", true),
             UiControl::new("launcher.controls", "Controls", true),
-            UiControl::new("launcher.sound", "App Settings", true),
+            UiControl::new("launcher.multiplayer", "Multiplayer", true),
+            UiControl::new("launcher.sound", "System", true),
             UiControl::new("launcher.quit", "Quit", true),
             UiControl::new("launcher.genomes", "Genomes", true),
             UiControl::new(
@@ -564,6 +568,9 @@ fn launcher_main_inventory(context: &UiInventoryContext) -> UiInventory {
         if context.launcher_focus_index == 6 {
             inventory.selected_control = Some("launcher.new-match".into());
         }
+    }
+    if context.launcher_focus_index == 10 {
+        inventory.selected_control = Some("launcher.multiplayer".into());
     }
     if context.launcher_focus_index == 9 {
         inventory.selected_control = Some("launcher.scenarios.show_all".into());
@@ -987,7 +994,7 @@ fn pause_main_inventory(context: &UiInventoryContext) -> UiInventory {
         let controls = vec![
             UiControl::new("pause.resume", "Resume", true),
             UiControl::new("pause.return-to-launcher", "Leave Game", true),
-            UiControl::new("pause.sound", "App Settings", true),
+            UiControl::new("pause.sound", "System", true),
         ];
         return UiInventory {
             selected_control: selected_from_index(&ids, context.ingame_menu_focus_index),
@@ -1021,7 +1028,7 @@ fn pause_main_inventory(context: &UiInventoryContext) -> UiInventory {
     }
 
     ids.push("pause.sound");
-    controls.push(UiControl::new("pause.sound", "App Settings", true));
+    controls.push(UiControl::new("pause.sound", "System", true));
     if context.selected_scenario == "pizza" && context.pizza_event_available {
         ids.push("pause.pizza.gravity");
         controls.push(
@@ -1075,7 +1082,7 @@ fn sound_inventory(context: &UiInventoryContext) -> UiInventory {
     controls.push(UiControl::new("settings.autostart", "Auto-start", true));
     controls.push(UiControl::new("settings.controllers", "Controllers", true));
     controls.push(UiControl::new("settings.network", "Network", true));
-    controls.push(UiControl::new("settings.stations", "Stations", true));
+    controls.push(UiControl::new("settings.stations", "Multiplayer", true));
     controls.push(UiControl::new("settings.updates", "Updates", true));
     controls.push(UiControl::new("sound.back", "Back", true));
     let mut ids = vec![
@@ -1440,6 +1447,7 @@ mod tests {
                 "launcher.start",
                 "launcher.settings",
                 "launcher.controls",
+                "launcher.multiplayer",
                 "launcher.sound",
                 "launcher.quit",
                 "launcher.genomes",

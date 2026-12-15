@@ -79,13 +79,15 @@ fn status(h: &FunctionalHarness, text: &str) -> UiState {
 }
 
 fn choose(h: &mut FunctionalHarness, prefix: &str) {
+    // Async peer and lobby updates can bump UI revision between reads while
+    // the control ID itself still identifies the same request or seat row.
     let state = wait(h, |s| s.controls.iter().any(|c| c.id.starts_with(prefix)));
     let control = state
         .controls
         .iter()
         .find(|c| c.id.starts_with(prefix))
         .unwrap();
-    h.activate_guarded(&control.id, &state);
+    h.activate(&control.id, Some(state.screen), None);
 }
 
 fn join(h: &mut FunctionalHarness, name: &str) {
@@ -218,7 +220,7 @@ fn stations_require_approval_and_track_three_clients_across_page_changes() {
     choose(&mut host, "stations.accept.");
     status(&first, "Connected · Host · First");
     let joined = status(&host, "Connected · Host · First");
-    let settings = host.activate_guarded("stations.back", &joined);
+    let settings = host.activate("stations.back", Some(joined.screen), None);
     assert_eq!(settings.screen, UiScreen::LauncherSound);
     assert_eq!(selected_control(&settings), "settings.stations");
 
@@ -298,7 +300,7 @@ fn stations_require_approval_and_track_three_clients_across_page_changes() {
 
 fn open_chess(h: &mut FunctionalHarness) {
     let state = status(h, "Connected");
-    let settings = h.activate_guarded("stations.back", &state);
+    let settings = h.activate("stations.back", Some(state.screen), None);
     let launcher = h.activate_guarded("sound.back", &settings);
     let game = h.activate_until_scenario("chess", launcher);
     h.activate_guarded("launcher.start", &game);
@@ -582,7 +584,7 @@ fn nes_pair(peer: &'static str) -> (FunctionalHarness, FunctionalHarness) {
     choose(&mut a, "stations.accept.");
     for (h, other) in [(&mut a, "Peer"), (&mut b, "Host")] {
         let state = status(h, "Connected");
-        let settings = h.activate_guarded("stations.back", &state);
+        let settings = h.activate("stations.back", Some(state.screen), None);
         let launcher = h.activate_guarded("sound.back", &settings);
         let selected = h.activate_until_scenario("nes", launcher);
         let page = h.activate_guarded("launcher.settings", &selected);
