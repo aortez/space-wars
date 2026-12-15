@@ -853,6 +853,7 @@ impl DuckEvent {
             self.paddling = false;
             if let Some(player) = &mut self.player {
                 player.jump_pending = false;
+                player.jump_cut_armed = false;
                 player.diving = false;
             }
             return true;
@@ -960,7 +961,16 @@ impl DuckEvent {
                 command.direction * self.movement.speed(command.gait) * DT * PADDLE_ACCELERATION;
             self.paddling = delta.x != 0.0;
         }
+        let jumped_this_tick = command.jump && grounded;
+        if jumped_this_tick {
+            self.jumps += 1;
+        }
         if let Some(player) = &mut self.player {
+            delta.y += player.jump_cut_delta(
+                observed,
+                self.water_report.submerged_fraction,
+                jumped_this_tick,
+            );
             delta.y += player.water_delta(
                 &self.movement,
                 self.radius,
@@ -974,9 +984,6 @@ impl DuckEvent {
                 && (player.jump_held || player.diving);
         }
         delta.x *= screen;
-        if command.jump && grounded {
-            self.jumps += 1;
-        }
         world.apply_velocity_delta(DUCK_BODY, delta, true);
         false
     }
@@ -1007,6 +1014,7 @@ impl DuckEvent {
             player.move_milli = 0;
             player.jump_held = false;
             player.jump_pending = false;
+            player.jump_cut_armed = false;
             player.run_held = false;
             player.dive_held = false;
             player.diving = false;

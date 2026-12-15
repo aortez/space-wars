@@ -385,13 +385,19 @@ fn a_player_can_jump_onto_a_rigid_flap_from_the_real_course_floor() {
             for tick in 0..duck.movement.ticks(90) {
                 let approach =
                     tick >= approach_at && duck.position().is_some_and(|p| p.x > duck.radius * 2.5);
+                let ascending = tick > jump_at
+                    && duck
+                        .arena
+                        .world()
+                        .and_then(|w| w.motion(DUCK_BODY))
+                        .is_some_and(|m| m.linear_velocity.y > 0.0);
                 duck.set_player_input(
                     if approach {
                         (-direction * 1000.0) as i16
                     } else {
                         0
                     },
-                    tick == jump_at,
+                    tick == jump_at || ascending,
                     false,
                     false,
                 );

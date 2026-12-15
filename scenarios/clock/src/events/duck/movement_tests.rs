@@ -481,22 +481,74 @@ fn a_players_push_works_against_drag_and_the_floors_friction() {
 }
 
 #[test]
-fn held_down_and_jump_add_no_vertical_motion_in_dry_air() {
-    let mut baseline = flat_player(4.0 / 3.0, 1.0);
+fn held_down_and_run_add_no_vertical_motion_in_dry_air() {
+    let mut jump_only = flat_player(4.0 / 3.0, 1.0);
     let mut held = flat_player(4.0 / 3.0, 1.0);
-    for duck in [&mut baseline, &mut held] {
+    for duck in [&mut jump_only, &mut held] {
         duck.set_player_input(0, true, false, false);
         duck.step();
     }
-    baseline.set_player_input(0, false, false, false);
+    jump_only.set_player_input(0, true, false, false);
     held.set_player_input(0, true, true, true);
     for _ in 0..120 {
-        baseline.step();
+        jump_only.step();
         held.step();
-        assert_eq!(held.position(), baseline.position());
+        assert_eq!(held.position(), jump_only.position());
         assert_eq!(held.jumps, 1);
     }
     assert_eq!(held.player.as_ref().unwrap().swim_strokes, 0);
+}
+
+#[test]
+fn releasing_jump_early_cuts_jump_height_monotonically_at_every_pace() {
+    for aspect in [4.0 / 3.0, 5.0 / 3.0, 0.6] {
+        for direction in [-1.0, 1.0] {
+            let measure_peak = |hold_ticks: u32, repulse_after_cut: bool| {
+                let mut duck = flat_player(aspect, direction);
+                let start_y = duck.position().unwrap().y;
+                let mut peak = start_y;
+                let max_ticks = duck.movement.ticks(120);
+                for tick in 0..max_ticks {
+                    let hold = if repulse_after_cut && tick == hold_ticks + 2 {
+                        true
+                    } else {
+                        tick < hold_ticks
+                    };
+                    duck.set_player_input(0, hold, false, false);
+                    duck.step();
+                    peak = peak.max(duck.position().unwrap().y);
+                    if tick > 2 && duck.grounded() {
+                        break;
+                    }
+                }
+                assert_eq!(duck.jumps, 1);
+                (peak - start_y, duck.movement.jump_height)
+            };
+
+            let (tap, full_spec) = measure_peak(1, false);
+            let (tap_repulse, _) = measure_peak(1, true);
+            let (short_hold, _) = measure_peak(5, false);
+            let (mid_hold, _) = measure_peak(12, false);
+            let (full_hold, _) = measure_peak(120, false);
+
+            assert!(
+                tap < short_hold && short_hold < mid_hold && mid_hold < full_hold,
+                "aspect={aspect} dir={direction}: tap={tap} short={short_hold} mid={mid_hold} full={full_hold}"
+            );
+            assert!(
+                tap > full_hold * 0.20 && tap < full_hold * 0.45,
+                "1-tick tap should give a distinct short hop: tap={tap} full={full_hold}"
+            );
+            assert!(
+                (full_hold - full_spec).abs() < full_spec * 0.08,
+                "held jump should preserve full jump height: full={full_hold} spec={full_spec}"
+            );
+            assert!(
+                (tap_repulse - tap).abs() < 1e-4,
+                "re-pressing and releasing in midair must not double-cut: tap={tap} repulse={tap_repulse}"
+            );
+        }
+    }
 }
 
 #[test]

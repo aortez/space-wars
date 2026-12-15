@@ -656,7 +656,9 @@ fn controlled_sequence(gap: u32) {
         if stage == 1 && duck.grounded && x < b + 2130 {
             hops += 1;
             assert!(hops <= 6, "bounded soil lip jump attempts");
-            control_lease(&mut s, 0, true, 6, gap);
+            // Carry leftward motion during the jump lease so variable-jump
+            // short hops still cross the soil lip before the `gap`-tick pause.
+            control_lease(&mut s, -1000, true, 12, gap);
         }
         control_lease(
             &mut s,

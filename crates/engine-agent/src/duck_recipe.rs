@@ -35,8 +35,9 @@ use std::{cmp::Ordering, ops::Add};
 /// Version 12 requires genuine forward geodesic motion before crediting 2D
 /// `gap_reached` and makes Tier 0 `steps` a round-trip (`entrance -> elevated
 /// waypoint ahead -> exit back toward entrance`) so one-way ducks cannot exit
-/// or collect free worse-door milestones without reading the goal.
-pub const RECIPE: &str = "clock_duck_arrival_v12";
+/// or collect free worse-door milestones without reading the goal. Version 13
+/// adds variable jump height via early jump release cut (`JUMP_CUT_VELOCITY_SCALE`).
+pub const RECIPE: &str = "clock_duck_arrival_v13";
 pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
 pub const PATTERNS: [ClockDuckCoursePattern; 10] = ClockDuckCoursePattern::ALL;
 
