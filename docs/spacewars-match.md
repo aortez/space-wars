@@ -7,6 +7,11 @@ v1** in Settings: two humans, either human/bot arrangement, or two bots
 watching the same round. The default is two humans. Choices persist through
 restart and relaunch.
 
+**Settings → Starfield** sets the brightness of the sky in player views.
+Choose **Off**, **Dim**, **Normal** (the default) or **Bright**. Stars drift
+as you travel and hold their size through camera zooms. A rematch keeps the
+same sky. A new world gets its own pattern. Minimap markers stay clear.
+
 **Recovery bot v1** is the live candidate: Value bot v13's mission decisions
 with bounded terrain recovery, precise rebuild approach and supported hatch
 arrival. It uses ordinary physical rebuild offsets. It is separately selectable

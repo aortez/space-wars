@@ -463,6 +463,8 @@ pub(super) fn tank_lab(
     if !(0..seat_count).any(|seat| bots[seat]) {
         let mut scenario = SurfaceSortieClientScenario::new(state);
         scenario.tank_control_lab = true;
+        scenario.starfield =
+            super::starfield::Pinpoints::new(seed, settings.spacewars_match.starfield);
         return Box::new(scenario);
     }
     let mut host = with_seats(
@@ -535,8 +537,13 @@ fn with_seats(
             uses_controllers && controller == engine_common::SpacewarsController::LearnedFlightBot
         })
         .collect();
+    let mut sortie = SurfaceSortieClientScenario::new(state);
+    if arena || tank_lab {
+        sortie.starfield =
+            super::starfield::Pinpoints::new(seed, settings.spacewars_match.starfield);
+    }
     MaterialMissionClientScenario {
-        sortie: SurfaceSortieClientScenario::new(state),
+        sortie,
         bots,
         registration,
         seed,

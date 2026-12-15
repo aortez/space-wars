@@ -8,12 +8,15 @@ pub struct MatchSettings {
     /// Zero permits an unlimited match. Positive values are gameplay seconds.
     #[serde(deserialize_with = "match_seconds")]
     pub time_limit_seconds: u32,
+    /// Brightness of the distant stars in player views.
+    pub starfield: Starfield,
 }
 
 impl Default for MatchSettings {
     fn default() -> Self {
         Self {
             time_limit_seconds: 600,
+            starfield: Starfield::default(),
         }
     }
 }
@@ -22,7 +25,48 @@ impl MatchSettings {
     pub fn normalized(self) -> Self {
         Self {
             time_limit_seconds: self.time_limit_seconds.min(3600),
+            ..self
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Starfield {
+    Off,
+    Dim,
+    Bright,
+    #[default]
+    #[serde(other)]
+    Normal,
+}
+
+impl Starfield {
+    pub const CHOICES: [Self; 4] = [Self::Off, Self::Dim, Self::Normal, Self::Bright];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Dim => "Dim",
+            Self::Normal => "Normal",
+            Self::Bright => "Bright",
+        }
+    }
+}
+
+#[test]
+fn match_sky_defaults_for_older_settings_and_round_trips() {
+    let old: MatchSettings = toml::from_str("time_limit_seconds = 60").unwrap();
+    assert_eq!(old.starfield, Starfield::Normal);
+    for starfield in Starfield::CHOICES {
+        let settings = MatchSettings { starfield, ..old };
+        let stored = toml::to_string(&settings).unwrap();
+        assert_eq!(
+            toml::from_str::<MatchSettings>(&stored)
+                .unwrap()
+                .normalized(),
+            settings
+        );
     }
 }
 

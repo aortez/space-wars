@@ -103,7 +103,7 @@ pub struct RasterTimings {
 impl RasterTimings {
     fn add_player_layer(&mut self, z: i32, elapsed: Duration) {
         match z {
-            SPACEWARS_STARFIELD_LAYER => self.player_starfield += elapsed,
+            SPACEWARS_STARFIELD_LAYER | render::PINPOINT_LAYER => self.player_starfield += elapsed,
             SPACEWARS_WORLD_LAYER => {
                 self.player_bodies += elapsed;
                 self.player_world += elapsed;
@@ -740,6 +740,10 @@ impl<'a> Canvas<'a> {
         let radius = circle.radius / camera.height * viewport.height;
 
         if let Some(fill) = circle.fill {
+            if layer_z == render::PINPOINT_LAYER {
+                self.draw_pinpoint(clip, center, radius, fill.color);
+                return;
+            }
             fill_circle_pixels(
                 self.pixels,
                 self.width,
@@ -762,6 +766,33 @@ impl<'a> Canvas<'a> {
                 radius,
                 stroke,
             );
+        }
+    }
+
+    /// Fractional coverage lets a one-pixel star travel smoothly between pixels.
+    /// Rounding out to whole spans makes every star jump as the camera moves.
+    fn draw_pinpoint(
+        &mut self,
+        clip: PixelClip,
+        center: PixelPoint,
+        radius: f32,
+        color: RenderColor,
+    ) {
+        let pixel = raster_color(color).pixel;
+        let rgb = rgb_pixel(pixel);
+        let left = clip.min_x.max((center.x - radius).floor() as i32);
+        let right = clip.max_x.min((center.x + radius).floor() as i32);
+        let top = clip.min_y.max((center.y - radius).floor() as i32);
+        let bottom = clip.max_y.min((center.y + radius).floor() as i32);
+        for y in top..=bottom {
+            let dy = y as f32 + 0.5 - center.y;
+            for x in left..=right {
+                let dx = x as f32 + 0.5 - center.x;
+                let coverage = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.);
+                let alpha = (coverage * f32::from(pixel.a)).round() as u8;
+                let dest = &mut self.pixels[y as usize * self.width as usize + x as usize];
+                blend_rgb_pixel(dest, rgb, alpha);
+            }
         }
     }
 
@@ -1763,6 +1794,21 @@ mod tests {
         Camera2, ClockEventKind, ClockEventProfile, Fill, RenderCircle, RenderFrame, RenderLine,
         RenderPrimitive, Scenario, Stroke,
     };
+
+    #[test]
+    fn pinpoint_shares_light_across_pixels_but_never_across_panes() {
+        let mut pixels = [BACKGROUND; 6];
+        let clip = PixelClip::new(6, 1, 0, 3, 0, 0).unwrap();
+        let mut canvas = Canvas::new(6, 1, &mut pixels);
+        for x in [1., 4.] {
+            canvas.draw_pinpoint(clip, PixelPoint { x, y: 0.5 }, 0.6, RenderColor::WHITE);
+        }
+        assert_eq!(pixels[0], pixels[1]);
+        assert!(pixels[0].r > BACKGROUND.r && pixels[0].r < 255);
+        assert_eq!(pixels[2], BACKGROUND);
+        assert_eq!(pixels[3], pixels[0]);
+        assert_eq!(pixels[4], BACKGROUND);
+    }
 
     #[test]
     fn ceiling_beam_pixels_blend_once_and_keep_concave_shadows() {

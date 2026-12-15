@@ -22,6 +22,7 @@ use spacewars_ai::{
 
 mod camera;
 mod return_trip;
+mod starfield;
 pub(super) use return_trip::RETURN_REGISTRATION;
 mod comparison;
 pub(super) use comparison::{
@@ -97,6 +98,7 @@ pub(super) const EXPEDITION_REGISTRATION: ScenarioRegistration = ScenarioRegistr
 struct SurfaceSortieClientScenario {
     state: SurfaceSortieState,
     cameras: Vec<camera::PlayerCamera>,
+    starfield: Option<starfield::Pinpoints>,
     tank_control_lab: bool,
     tour: Option<Box<return_trip::HatchTour>>,
 }
@@ -934,6 +936,7 @@ impl SurfaceSortieClientScenario {
         Self {
             state,
             cameras,
+            starfield: None,
             tank_control_lab: false,
             tour: None,
         }
@@ -1010,7 +1013,7 @@ impl SurfaceSortieClientScenario {
                 camera.height = camera.height.max(8. / aspect);
             }
             let camera = crate::camera_probe::camera(camera, viewed, self.state.tick());
-            frames.push(match points.as_deref_mut() {
+            let mut frame = match points.as_deref_mut() {
                 Some(points) => SurfaceSortieScenario::player_frame_with_storage(
                     &self.state,
                     viewed,
@@ -1024,7 +1027,11 @@ impl SurfaceSortieClientScenario {
                     camera,
                     cull.then_some(pane),
                 ),
-            });
+            };
+            if let Some(stars) = &self.starfield {
+                stars.draw(&mut frame, aspect);
+            }
+            frames.push(frame);
         }
         for (pane_idx, &viewer) in visible.iter().enumerate() {
             let viewed = self.state.spectate_target(viewer).unwrap_or(viewer);

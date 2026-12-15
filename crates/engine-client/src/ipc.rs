@@ -1769,6 +1769,7 @@ fn ui_state(
             raster_only: window.get_raster_only(),
             raster_scale: window.get_launcher_raster_scale_text().to_string(),
             match_length: window.get_launcher_match_length().to_string(),
+            match_starfield: window.get_launcher_match_starfield().to_string(),
             combat_break_interval: window.get_launcher_combat_break_interval().to_string(),
             combat_break_duration: window.get_launcher_combat_break_duration().to_string(),
             combat_mission: window.get_launcher_combat_mission().to_string(),

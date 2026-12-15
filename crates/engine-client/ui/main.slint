@@ -1081,6 +1081,9 @@ export component MainWindow inherits Window {
     // Why the event chosen with Play in the pause menu did not start.
     in property <string> clock-activity-refusal: "";
     in-out property <string> launcher-match-length: "10 min";
+    in-out property <string> launcher-match-starfield: "Normal";
+    private property <int> match-tuning-start: launcher-match-seat-count == 2 ? 5 : (launcher-match-seat-count == 3 ? 9 : 11);
+    private property <int> match-back-index: match-tuning-start + 7;
     in-out property <bool> autostart-settings-visible: false;
     in-out property <int> autostart-focus-index: 0;
     in property <string> autostart-choice: "Off";
@@ -2569,27 +2572,22 @@ export component MainWindow inherits Window {
                         background: transparent;
                         private property <bool> stacked: root.width < 600px;
                         private property <int> seats: root.launcher-match-seat-count;
-                        private property <int> tuning-start: seats == 2 ? 5 : (seats == 3 ? 9 : 11);
+                        private property <int> tuning-start: root.match-tuning-start;
                         private property <length> tuning-y: self.stacked ? self.tuning-start * 52px : (seats == 2 ? 156px : (seats == 3 ? 260px : 312px));
-                        private property <length> total-height: self.stacked ? (self.tuning-start + 6) * 52px : (tuning-y + 156px);
+                        private property <length> total-height: self.stacked ? root.match-back-index * 52px : (tuning-y + 208px);
 
                         pure function focus-row-y(index: int) -> length {
                             if self.stacked { return index * 52px; }
                             if index <= 1 { return 0px; }
                             if index == 2 { return 52px; }
-                            if self.seats == 2 {
-                                if index <= 4 { return 104px; }
-                                if index <= 6 { return 156px; }
-                                if index <= 8 { return 208px; }
-                                return 260px;
-                            }
                             if index <= 4 { return 104px; }
-                            if index <= 6 { return 156px; }
-                            if index <= 8 { return 208px; }
+                            if self.seats >= 3 && index <= 6 { return 156px; }
+                            if self.seats >= 3 && index <= 8 { return 208px; }
                             if self.seats == 4 && index <= 10 { return 260px; }
                             if index < self.tuning-start + 2 { return self.tuning-y; }
                             if index < self.tuning-start + 4 { return self.tuning-y + 52px; }
-                            return self.tuning-y + 104px;
+                            if index < self.tuning-start + 6 { return self.tuning-y + 104px; }
+                            return self.tuning-y + 156px;
                         }
 
                         match-scroll := Flickable {
@@ -2603,7 +2601,7 @@ export component MainWindow inherits Window {
                             property <length> scroll-limit: Math.max(0px, self.viewport-height - self.height);
 
                             function reveal-focus() {
-                                if self.focus-index >= 0 && self.focus-index < match-settings-panel.tuning-start + 6 {
+                                if self.focus-index >= 0 && self.focus-index < root.match-back-index {
                                     let top = match-settings-panel.focus-row-y(self.focus-index);
                                     let bottom = top + 48px;
                                     if -self.viewport-y > top { self.viewport-y = -top; }
@@ -2829,6 +2827,17 @@ export component MainWindow inherits Window {
                                 selected: root.launcher-settings-focus-index == match-settings-panel.tuning-start + 5;
                                 previous => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 5; root.ui-action(2); }
                                 next => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 5; root.ui-action(3); }
+                            }
+                            ChoiceRow {
+                                x: 0px;
+                                y: match-settings-panel.tuning-y + (match-settings-panel.stacked ? 312px : 156px);
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) / 2;
+                                height: 48px;
+                                label: "Starfield";
+                                value: root.launcher-match-starfield;
+                                selected: root.launcher-settings-focus-index == match-settings-panel.tuning-start + 6;
+                                previous => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 6; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 6; root.ui-action(3); }
                             }
                         }
                         if match-scroll.scroll-limit > 0px: Rectangle {
@@ -3200,7 +3209,7 @@ export component MainWindow inherits Window {
                         width: 150px;
                         height: 44px;
                         text: "Back";
-                        selected: root.launcher-settings-focus-index == (root.launcher-material-match ? (root.launcher-match-seat-count == 2 ? 11 : root.launcher-match-seat-count == 3 ? 15 : 17) : root.launcher-classic-spacewars ? 7 : root.launcher-scenario == "clock" ? root.clock-menu-rows.length : root.launcher-material-combat ? 8 : root.launcher-material-travel ? 5 : root.launcher-scenario == "pizza" ? 6 : root.launcher-scenario == "falling" ? 0 : root.launcher-scenario == "nes" ? 2 : (root.launcher-scenario == "surface-expedition" || root.launcher-scenario == "spacewars-terrain" || root.launcher-surface-comparison) ? 3 : 2);
+                        selected: root.launcher-settings-focus-index == (root.launcher-material-match ? root.match-back-index : root.launcher-classic-spacewars ? 7 : root.launcher-scenario == "clock" ? root.clock-menu-rows.length : root.launcher-material-combat ? 8 : root.launcher-material-travel ? 5 : root.launcher-scenario == "pizza" ? 6 : root.launcher-scenario == "falling" ? 0 : root.launcher-scenario == "nes" ? 2 : (root.launcher-scenario == "surface-expedition" || root.launcher-scenario == "spacewars-terrain" || root.launcher-surface-comparison) ? 3 : 2);
                         activated => {
                             if (root.launcher-scenario == "clock") {
                                 root.clock-menu-back();
