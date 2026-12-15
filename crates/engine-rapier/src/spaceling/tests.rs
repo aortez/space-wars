@@ -8,6 +8,7 @@ const FLOOR: PhysicsId = PhysicsId::new(1);
 const SPACELING: PhysicsId = PhysicsId::new(2);
 
 mod balance;
+mod fetch;
 mod get_up;
 mod grip;
 mod jetpack;

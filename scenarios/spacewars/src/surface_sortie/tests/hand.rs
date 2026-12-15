@@ -416,3 +416,70 @@ fn player_two_can_grip_the_southern_crust_only_after_it_breaks_free() {
     assert_eq!(s.hand(1), s.pilot_observation(1, None).hand);
     assert!(s.hand(0).is_none());
 }
+
+#[test]
+fn the_shelter_builders_fetch_task_retrieves_the_beam_in_a_match() {
+    use engine_rapier::spaceling::fetch::{Fetch, FetchStep};
+
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    SurfaceSortieScenario::prepare_hatch_trial(&mut state, HatchTrial::Beam).unwrap();
+    let beam = state.world.terrain.wood.values().next().unwrap().body;
+    assert!(
+        state
+            .visible_material(0)
+            .iter()
+            .any(|(object, _)| *object == beam.entity.value())
+    );
+    assert!(state.visible_material(1).is_empty()); // Still aboard.
+    state.world.physics.material_queries_dirty = true;
+    assert!(state.visible_material(0).is_empty());
+    state.world.physics.material_queries_dirty = false;
+
+    // Walk out of sight. Ask for a piece at the pilot's feet, without
+    // identifying the beam or telling the controller where to find it.
+    press(&mut state, false, 1., false, 15);
+    idle(&mut state, 36);
+    assert!(state.hand(0).is_none() && state.visible_material(0).is_empty());
+    let mut untouched = state.clone();
+    let suit = state.spaceling_snapshot(0).unwrap();
+    let right = Vec2::new(suit.up.y, -suit.up.x).rotate_radians(-state.planet_motion(0).angle);
+    let along = |s: &SurfaceSortieState, p: Vec2| {
+        let surface = s.planet_motion(0);
+        (p - surface.position)
+            .rotate_radians(-surface.angle)
+            .dot(right)
+    };
+    let site = along(&state, suit.motion.position);
+    let beam_x =
+        |s: &SurfaceSortieState| along(s, s.world.physics.world.motion(beam).unwrap().position);
+    let initial = beam_x(&state);
+    let goal = site - engine_rapier::spaceling::grip::HAND_OFFSET;
+    let mut job = Fetch::new(goal, site - 5.);
+    for _ in 0..420 {
+        let action = job.decide(
+            &state.spaceling_snapshot(0).unwrap(),
+            state.hand(0),
+            || state.visible_material(0),
+            |p| along(&state, p),
+            1. / 60.,
+        );
+        if job.step() == FetchStep::Ready {
+            break;
+        }
+        press(&mut state, action.toggle, action.walk, false, 1);
+        press(&mut untouched, false, action.walk, false, 1);
+    }
+    assert_eq!(job.step(), FetchStep::Ready);
+    assert_eq!(job.target(), Some(beam.entity.value()));
+    assert!(
+        matches!(state.hand(0), Some(SurfaceHand::Holding { point, .. }) if (along(&state,point) - goal).abs() < 0.1)
+    );
+    press(&mut state, true, 0., false, 1);
+    idle(&mut state, 72);
+    idle(&mut untouched, 73);
+    assert!(beam_x(&state) - initial > 1.4);
+    assert!(untouched.boarding_access(0)[0].is_none());
+    assert_eq!(state.ship_readiness(0), TransferResult::Ready);
+    press(&mut state, false, 0., true, 1);
+    assert!(state.pilots[0].aboard_ship());
+}

@@ -15,7 +15,9 @@ pub(super) use pull::Pull;
 // the hand lets a branch snag briefly without dropping it immediately.
 const REACH: f32 = 0.65;
 const SLIP: f32 = 0.76;
-const HAND: Vec2 = Vec2::new(0.40, 0.06);
+/// Horizontal distance in meters from the center of the suit to a relaxed hand.
+pub const HAND_OFFSET: f32 = 0.40;
+const HAND: Vec2 = Vec2::new(HAND_OFFSET, 0.06);
 /// Maximum pull on each suit axis, kN. A 0.15 t log weighs 2.7 kN on the ground.
 pub const MAX_FORCE: f32 = 2.2;
 
@@ -125,6 +127,70 @@ impl SpacelingAssembly {
         })
     }
 
+    fn nearby_handles(
+        &self,
+        world: &PhysicsWorld,
+        center: Vec2,
+        radius: f32,
+        eligible: impl Fn(ColliderId) -> bool,
+    ) -> Vec<ColliderId> {
+        world
+            .colliders_within(
+                center,
+                radius,
+                NearbyOptions {
+                    collision_groups: self.spec.collision_groups,
+                    exclude_entity: Some(self.body.entity),
+                    max_visited: 128,
+                    max_found: 32,
+                },
+                eligible,
+            )
+            .colliders
+    }
+
+    /// Scan both sides from eye level. Ineligible solids still block sight.
+    /// Like grip_target, query a completed physics step.
+    pub fn visible_material(
+        &self,
+        world: &PhysicsWorld,
+        eligible: impl Fn(ColliderId) -> bool,
+    ) -> Vec<(u64, Vec2)> {
+        const RANGE: f32 = 2.;
+        let Some(pose) = world.motion(self.body) else {
+            return Vec::new();
+        };
+        let eye = pose.position + Vec2::Y.rotate_radians(pose.angle) * self.spec.half_segment;
+        // Nearby handles are nearest first. A broken patch of terrain
+        // can have many colliders. Keep its first visible surface once.
+        let mut seen = Vec::new();
+        for id in self.nearby_handles(world, eye, RANGE, eligible) {
+            let object = id.entity.value();
+            if seen.iter().any(|(other, _)| *other == object) {
+                continue;
+            }
+            let Some((surface, _)) = world.nearest_boundary_point(id, pose.position) else {
+                continue;
+            };
+            let hit = world.cast_ray(
+                eye,
+                surface - eye,
+                RayCastOptions {
+                    collision_groups: self.spec.collision_groups,
+                    exclude_entity: Some(self.body.entity),
+                    max_distance: RANGE,
+                    ..Default::default()
+                },
+            );
+            if let Some(hit) = hit
+                && hit.collider == id
+            {
+                seen.push((object, hit.point));
+            }
+        }
+        seen
+    }
+
     /// The closest reachable point among the solids this world lets a hand
     /// catch. Only query a completed physics step, as with `grip_point`.
     pub fn grip_target(
@@ -134,19 +200,7 @@ impl SpacelingAssembly {
         eligible: impl Fn(ColliderId) -> bool,
     ) -> Option<(ColliderId, Vec2)> {
         let center = world.motion(self.body)?.position;
-        let nearby = world.colliders_within(
-            center,
-            REACH,
-            NearbyOptions {
-                collision_groups: self.spec.collision_groups,
-                exclude_entity: Some(self.body.entity),
-                max_visited: 128,
-                max_found: 32,
-            },
-            eligible,
-        );
-        nearby
-            .colliders
+        self.nearby_handles(world, center, REACH, eligible)
             .into_iter()
             .filter_map(|id| self.grip_point(world, id, facing).map(|p| (id, p)))
             .min_by(|(a, p), (b, q)| {

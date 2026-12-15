@@ -26,7 +26,9 @@ backend. Text diagnostics are a Slint overlay in either mode.
   [Rain Shelter](#rain-shelter). Each switch starts a fresh scene.
 - Press **W**, **↑** or D-pad up to start or reset
   [Counterweight](#counterweight). **K** returns to the planet.
-- At either bank, tap **J** or the right bumper to toggle the builder.
+- Press **U** or the left bumper to start [Missing Counterweight](#missing-counterweight).
+  Press again to alternate between its two searches.
+- At any bank, tap **J** or the right bumper to toggle the builder.
   Walking, jumping or gripping also returns control to you.
 - Gamepad B: apply a repeatable off-center test shove; release before repeating.
 - Keyboard A/D or left/right arrows: walk; Space: jump or get up when prone.
@@ -175,13 +177,13 @@ Press **W** between visits.
 | --- | --- |
 | ![The branch center is past the lip while the combined center stays over rock](screenshots/spaceling-lab/counterweight-loaded.png) | ![The log is back on the upper shelf and the fallen branch blocks the bank](screenshots/spaceling-lab/counterweight-removed.png) |
 
-The builder checks where the branch would balance if it reached one
-suit width beyond the step. It can push a reachable half log onto the
-branch or test a roof you already built. After release it waits for both
-pieces to settle, checks that the branch carries the weight and jumps
-across. Once underneath, it uses the same ten-second standing test as
-Rain Shelter. If the weight is out of reach, the exit is blocked or the
-roof leaks, it stops. The pilot has no safe return climb on this bank.
+The builder checks how far the branch must reach to cover one suit
+width beyond the step. It can walk to a log out of reach, push it onto
+the branch or test a roof you already built. After release the pilot
+steps clear and waits for the wood to settle. It checks the support
+before jumping across for the same ten-second standing test as in Rain
+Shelter. If the search fails, the exit is blocked or the roof leaks, the
+pilot stops. It has no safe return climb on this bank.
 
 | Watching the runoff | After a full shower |
 | --- | --- |
@@ -199,6 +201,38 @@ Tap **J** from the shelf. The pilot checks that the brace holds, walks
 back toward the edge if needed and jumps across without touching the log.
 
 ![The log rests diagonally on two corners while the pilot stays dry](screenshots/spaceling-lab/counterweight-braced.png)
+
+## Missing Counterweight
+
+Press **U** or the **left bumper**. The builder starts on its own.
+Both visits begin with the same short roof and no log waiting at the lip.
+Each takes about 24 seconds. The cyan arrow shows the pilot's choice.
+The yellow ring shows what its hand can reach.
+
+1. **Try the nearest piece.** The thick trunk weighs almost a tonne.
+   Watch the hand strain and the red cross appear. The smaller log is
+   now out of sight. The pilot remembers where it saw it and walks back.
+2. **Press again to search farther away.** Both pieces start outside
+   the pilot's two-meter view. It walks along the bank until it sees
+   wood. Pulling the log back leaves the pilot between the log and the
+   drop. Watch it let go, jump behind the log and take a fresh grip.
+
+Look for **Log braced against shelf** after release. The pilot steps
+away so its own body cannot prop up the roof. Once it reaches the step,
+watch for ten dry seconds under the branch. The open gauge keeps catching
+rain while runoff from the roof lands just beyond the helmet.
+
+| The trunk stalls | A second choice |
+| --- | --- |
+| ![The hand reaches 2.2 kN and the trunk stalls](screenshots/spaceling-lab/search-stall.png) | ![A red cross marks the rejected trunk and a cyan arrow points to the smaller log](screenshots/spaceling-lab/search-choice.png) |
+| **A pull toward the shelf** | **After a full shower** |
+| ![The pilot backs up with the half log in hand](screenshots/spaceling-lab/search-pull.png) | ![The braced log supports a meter of cover through a full standing test](screenshots/spaceling-lab/search-dry.png) |
+
+Try taking over mid-pull with **J** or the right bumper. You keep the
+grip. Tap again to hand the job back, or release with **S**. Press
+**K** to return to the planet or **W** to start with a log already
+lined up. The [scavenging notes](design/spaceling-scavenging.md#finding-a-missing-counterweight)
+compare both visits with the same walks and jumps made empty-handed.
 
 ## Planet diagnostics
 
@@ -355,12 +389,13 @@ strong gravity on translating/rotating support, collider replacement, low-roof
 collision and crawling, held input, unsupported/zero-gravity requests, and
 interruption of an active lift. Version 1 walking and jumping actions remain
 readable. Version 2 adds held shove input, version 3 adds the grip button,
-version 4 adds the scene switch, version 5 adds the builder toggle and
-version 6 adds the counterweight button.
-Observation version 8 adds the pull reading and cause of a lost grip to
-the scene, switches, wood motion and pilot diagnostics. On the bank it also
-includes both catches, standing clearance, suit contact ticks, the latest hit
-and builder state.
+version 4 adds the scene switch, version 5 adds the builder toggle,
+version 6 adds the counterweight button and version 7 adds the search
+button. Observation version 9 includes the search layout, selected piece,
+last sightings and failed attempts alongside the version 8 hand, scene,
+wood, pilot and bank readings. During a live visit, `spacewars-cli status`
+reports the layout and builder stage. During retrieval it also reports
+the search step and how many pieces the pilot saw and rejected.
 
 Shelter tests use the ordinary controls to build, enter, leave and dismantle
 a shelter. They also check a collapse, the water budget across showers, and

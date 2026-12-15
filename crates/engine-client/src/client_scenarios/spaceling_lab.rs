@@ -25,7 +25,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         captures_gamepad_start: false,
         captures_gamepad_select: false,
     },
-    controls_help: "Spaceling Lab: d-pad or left stick left/right walks; bottom face jumps or gets up; B applies a test shove. Tap down to grip or release. K or the west face button switches between the planet and the rain shelter trial. W or D-pad up starts or resets the counterweight trial. J or the right bumper toggles the shelter builder. Walk, jump or grip to take over. Back up to drag. Keyboard: A/D or arrows walk, Space jumps or gets up, X shoves, S or down arrow grips or releases. Start or Esc pauses; R restarts. Strong impacts cause knockdown. Tap jump to get up once supported; movement during recovery crawls at reduced speed. Cyan shows support; orange shows gravity.",
+    controls_help: "Use the d-pad or left stick to walk, the bottom face button to jump or get up, and B to shove. Tap down to grip or release. K or the west face button switches between the planet and the rain shelter trial. W or D-pad up starts or resets the counterweight trial. U or the left bumper starts the builder and cycles through two searches for missing wood. A cyan arrow marks its target and a red cross marks a piece it gave up on. J or the right bumper toggles the shelter builder. Walk, jump or grip to take over. Back up to drag. A/D or arrows walk, Space jumps or gets up, X shoves, S or down arrow grips or releases. Start or Esc pauses. R restarts. Strong impacts cause knockdown. Tap jump to get up once supported. Movement during recovery crawls at reduced speed. Cyan shows support; orange shows gravity.",
     create,
 };
 
@@ -69,13 +69,33 @@ impl ClientScenario for SpacelingLabClientScenario {
                 switch_held: input.surface_impact_held(0),
                 builder_held: input.surface_wings_held(0),
                 counterweight_held: input.spaceling_counterweight_held(),
+                scavenge_held: input.spaceling_scavenge_held(),
             }
             .encode(),
         ]
     }
 
-    fn render_frames(&self, _renderer: RenderBackend, _viewport: Viewport) -> Vec<RenderFrame> {
-        vec![SpacelingLabScenario::render_frame(&self.state)]
+    fn render_frames(&self, _renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
+        let mut frame = SpacelingLabScenario::render_frame(&self.state);
+        // Keep the whole shelf and both gauges in view on narrower displays.
+        if self.state.is_scavenging_trial() {
+            let view = viewport.with_default_if_empty();
+            frame.camera.height = frame.camera.height.max(11.6 / view.aspect_ratio());
+            if view.width < 800. {
+                for layer in &mut frame.layers {
+                    for primitive in &mut layer.primitives {
+                        if let engine_common::RenderPrimitive::Text(text) = primitive {
+                            text.size *= view.width / 800.;
+                        }
+                    }
+                }
+            }
+        }
+        vec![frame]
+    }
+
+    fn runtime_diagnostics(&self) -> String {
+        self.state.shelter_diagnostics()
     }
 
     fn frame_layout(&self) -> FrameLayout {
@@ -329,6 +349,62 @@ mod tests {
             }
             lab.step(&lab.map_input(&mut input, false), dt);
         }
+    }
+
+    #[test]
+    fn u_and_left_bumper_cycle_the_searches_once_per_press() {
+        let mut lab = SpacelingLabClientScenario {
+            state: SpacelingLabScenario::init(Default::default(), 0),
+        };
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        let dt = Duration::from_secs_f64(1. / 60.);
+        for (keyboard, title) in [(true, "1 / 2"), (false, "2 / 2"), (true, "1 / 2")] {
+            if keyboard {
+                input.press(GameKey::P1ZoomIn);
+            } else {
+                pads.borrow_mut().set_seat(
+                    0,
+                    GamepadSeatInput {
+                        connected: true,
+                        left_bumper: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            for _ in 0..35 {
+                lab.step(&lab.map_input(&mut input, false), dt);
+            }
+            assert_eq!(lab.state.tick, 35);
+            assert!(lab.runtime_diagnostics().contains("shelter_stage=Fetch"));
+            for viewport in [
+                Viewport::new(800., 480.),
+                Viewport::new(800., 600.),
+                Viewport::new(480., 800.),
+            ] {
+                let frames = lab.render_frames(RenderBackend::Vector, viewport);
+                assert_eq!(frames, lab.render_frames(RenderBackend::Raster, viewport));
+                let camera = frames[0].camera;
+                assert!(camera.visible_width(viewport.aspect_ratio()) >= 11.59);
+                let overlay =
+                    crate::render::raster_text_overlay(&frames, viewport, lab.frame_layout());
+                assert!(
+                    overlay
+                        .iter()
+                        .any(|line| line.text.starts_with("MISSING COUNTERWEIGHT")
+                            && line.text.ends_with(title))
+                );
+                for label in ["U / LB  next", "J / RB  manual", "BANK", "OPEN"] {
+                    assert!(overlay.iter().any(|line| line.text == label));
+                }
+            }
+            input.release(GameKey::P1ZoomIn);
+            pads.borrow_mut().set_seat(0, GamepadSeatInput::default());
+            lab.step(&lab.map_input(&mut input, false), dt);
+        }
+        input.press(GameKey::P1Wing);
+        lab.step(&lab.map_input(&mut input, false), dt);
+        assert!(lab.runtime_diagnostics().contains("shelter_stage=Manual"));
     }
 
     #[test]

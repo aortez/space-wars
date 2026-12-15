@@ -30,7 +30,7 @@ pub(super) fn hint(
     state: &SpacelingLabState,
     trial: &Trial,
     pilot: Vec2,
-    force: Option<f32>,
+    held: Option<GripSnapshot>,
     label: &str,
 ) -> String {
     // The cue describes the current span. Only water reaching the gauges
@@ -43,16 +43,35 @@ pub(super) fn hint(
         .map(|(_, max)| max.x)
         .fold(0.0_f32, f32::max);
     if let Some(builder) = state.builder {
+        if let Some(grip) = held
+            && builder
+                .fetch()
+                .is_some_and(|job| matches!(job.step(), FetchStep::Grip | FetchStep::Haul))
+        {
+            return format!(
+                "{label}    {}    {:.2} / {MAX_FORCE:.1} kN",
+                grip.motion.label(),
+                grip.force
+            );
+        }
         return format!("{}    {span:.2} m over edge", builder.hint(state.tick));
     }
-    if trial.layout == Layout::Counterweight {
+    let force = held.map(|grip| grip.force);
+    if trial.layout.weighted() {
         if !trial.clear(&state.physics) {
-            return "Bank blocked    W / Up to try again".into();
+            return if state.is_scavenging_trial() {
+                "Bank blocked    U / LB for the next search".into()
+            } else {
+                "Bank blocked    W / Up to try again".into()
+            };
         }
         if pilot.y < HEIGHT {
             return "Stand at the bottom step and watch for leaks".into();
         }
         if let Some(force) = force {
+            if state.is_scavenging_trial() && pilot.x < SHELF - 1. {
+                return format!("{label}    {force:.2} kN    Walk to push or pull");
+            }
             if span > trial.layout.wood()[0].half.x {
                 return format!("{force:.2} kN    Stop and release, or back up to unload");
             }
@@ -62,7 +81,7 @@ pub(super) fn hint(
             return "Jump right to test it or pull the half log back".into();
         }
         if label.is_empty() {
-            return "Face the half log and move within reach".into();
+            return "Walk up to the wood and face it to grip".into();
         }
         return format!("{label}    S / Down to grip    J / RB for the builder");
     }
@@ -86,7 +105,12 @@ pub(super) fn hint(
 }
 
 pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -> RenderFrame {
-    let center = Vec2::new(pilot.x.signum() * (pilot.x.abs() - 3.6).max(0.), REST_Y);
+    let rest: f32 = if state.is_scavenging_trial() {
+        -1.7
+    } else {
+        0.
+    };
+    let center = Vec2::new(rest.clamp(pilot.x - 3.6, pilot.x + 3.6), REST_Y);
     let focus = Vec2::new(center.x, REST_Y.max(pilot.y - 2.4));
     let mut frame = RenderFrame::new(Camera2::new(point(focus), VIEW_HEIGHT));
     let f = &mut frame;
@@ -174,7 +198,7 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
             ROCK,
         );
     }
-    let (left, lower) = if trial.layout == Layout::Counterweight {
+    let (left, lower) = if trial.layout.weighted() {
         for (x0, y0, x1, y1) in [
             (-WALL, HEIGHT, SHELF, HEIGHT + RISE),
             (0., 0., TOE, TOE_HEIGHT),
@@ -237,7 +261,7 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
         );
     }
     let clear = trial.clear(&state.physics);
-    if trial.layout == Layout::Counterweight && clear {
+    if trial.layout.weighted() && clear {
         let branch = state.physics.motion(trial.layout.wood()[0].body).unwrap();
         let offset = |x: f32| {
             format!(
@@ -296,6 +320,8 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
 pub(super) fn controls(frame: &mut RenderFrame, prompt: String, layout: Layout, building: bool) {
     let center = Vec2::new(frame.camera.center.x, frame.camera.center.y);
     let title = match (layout, building) {
+        (Layout::Scavenge, _) => "MISSING COUNTERWEIGHT    1 / 2",
+        (Layout::OutOfSight, _) => "MISSING COUNTERWEIGHT    2 / 2",
         (Layout::Counterweight, true) => "COUNTERWEIGHT BUILDER",
         (Layout::Counterweight, false) => "COUNTERWEIGHT",
         (Layout::Bough, true) => "SHELTER BUILDER",
@@ -306,17 +332,13 @@ pub(super) fn controls(frame: &mut RenderFrame, prompt: String, layout: Layout, 
     } else {
         "J / RB  build"
     };
-    let last = if layout == Layout::Counterweight {
-        "W / Up  retry"
-    } else {
-        "W / Up  weights"
+    let last = match layout {
+        Layout::Counterweight => "W / Up  retry",
+        Layout::Bough => "W / Up  weights",
+        Layout::Scavenge | Layout::OutOfSight => "U / LB  next",
     };
     // Leave room for the centers above the first visible raindrops.
-    let top = if layout == Layout::Counterweight {
-        3.75
-    } else {
-        3.53
-    };
+    let top = if layout.weighted() { 3.75 } else { 3.53 };
     text(frame, center + Vec2::Y * top, title, LIGHT, 21.);
     text(frame, center + Vec2::Y * (top - 0.4), prompt, YELLOW, 16.);
     for (x, control) in [
