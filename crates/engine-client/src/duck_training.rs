@@ -25,6 +25,7 @@ use engine_agent::{
 };
 use engine_common::{
     ClockDuckCoursePattern as Pattern, CoursePattern, CreatureTask, SpacelingCoursePattern,
+    SpacelingPlanetCoursePattern,
 };
 pub(crate) use navigation::{handle_action, inventory, selected_id};
 use owner::{Command, Event};
@@ -50,11 +51,13 @@ use std::{
 
 pub(super) const RECIPE: i32 = 2;
 pub(super) const RECIPE_SPACELING: i32 = 3;
+pub(super) const RECIPE_SPACELING_PLANET: i32 = 4;
 
 pub(super) const fn task_for_recipe(recipe: i32) -> Option<CreatureTask> {
     match recipe {
         RECIPE => Some(CreatureTask::ClockDuck),
         RECIPE_SPACELING => Some(CreatureTask::SpacelingFlat),
+        RECIPE_SPACELING_PLANET => Some(CreatureTask::SpacelingPlanet),
         _ => None,
     }
 }
@@ -618,6 +621,7 @@ impl Client {
         let base = match task {
             CreatureTask::ClockDuck => TrainerConfig::default(),
             CreatureTask::SpacelingFlat => TrainerConfig::spaceling_flat(),
+            CreatureTask::SpacelingPlanet => TrainerConfig::spaceling_planet(),
         };
         #[cfg(test)]
         let cases_per_generation = self
@@ -2337,6 +2341,12 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
             2 => "Jetpack",
             _ => "Rough+Shove",
         },
+        CreatureTask::SpacelingPlanet => match tier {
+            0 => "Planet Loop",
+            1 => "Planet Ridges",
+            2 => "Planet Jetpack",
+            _ => "Planet Shove",
+        },
     }
 }
 
@@ -2391,7 +2401,7 @@ fn behavior_summary_and_alert(
             b.goal_push_fraction * 100.0,
             b.fall_fraction * 100.0,
         ),
-        CreatureTask::SpacelingFlat => format!(
+        CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => format!(
             "Pop · Jmp {:.1}/s ({:.0}%g) · Air {:.0}% · Knock {:.0}% · Goal {:.0}% · Fall {:.0}%",
             b.jump_press_hz,
             b.grounded_jump_fraction * 100.0,
@@ -2478,6 +2488,7 @@ fn curriculum_badge(
     let prefix = match task {
         CreatureTask::ClockDuck => "2D",
         CreatureTask::SpacelingFlat => "Spaceling",
+        CreatureTask::SpacelingPlanet => "Planet",
     };
     let max_tier = (task.tier_count() - 1) as u8;
     if config.auto_curriculum {
@@ -2502,7 +2513,11 @@ fn curriculum_badge(
         }
         return format!("{prefix} Auto · T{tier} {name}");
     }
-    if task == CreatureTask::SpacelingFlat || is_2d_config(config) {
+    if matches!(
+        task,
+        CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet
+    ) || is_2d_config(config)
+    {
         if config.case_mix.len() == 1
             && let Some(tier) = config.case_mix[0].curriculum_tier()
         {
@@ -2558,6 +2573,7 @@ fn door_caption(record: &GenerationSummary) -> String {
         && worse.progress == 0;
     let (cross_word, gap_word) = match record.config.task {
         CreatureTask::SpacelingFlat => ("legs", "segments"),
+        CreatureTask::SpacelingPlanet => ("legs", "ridges"),
         CreatureTask::ClockDuck if is_2d => ("waypoints", "hops"),
         CreatureTask::ClockDuck => ("crossings", "gaps"),
     };
@@ -2587,10 +2603,12 @@ fn mix_label(config: &TrainerConfig) -> String {
         let fallback = match config.task {
             CreatureTask::ClockDuck => "Steps (2D T0)",
             CreatureTask::SpacelingFlat => "Flat Gaps (T0)",
+            CreatureTask::SpacelingPlanet => "Planet Loop (T0)",
         };
         let prefix = match config.task {
             CreatureTask::ClockDuck => "2D Auto",
             CreatureTask::SpacelingFlat => "Spaceling Auto",
+            CreatureTask::SpacelingPlanet => "Planet Auto",
         };
         let tier = config.case_mix.first().map_or(fallback, |p| p.label());
         return format!("{prefix} · {tier}");
@@ -2599,6 +2617,16 @@ fn mix_label(config: &TrainerConfig) -> String {
     if config.task == CreatureTask::SpacelingFlat {
         if patterns.len() == SpacelingCoursePattern::ALL.len() {
             return "All Spaceling courses".into();
+        }
+        return patterns
+            .iter()
+            .map(|p| p.label())
+            .collect::<Vec<_>>()
+            .join(" + ");
+    }
+    if config.task == CreatureTask::SpacelingPlanet {
+        if patterns.len() == SpacelingPlanetCoursePattern::ALL.len() {
+            return "All Planet courses".into();
         }
         return patterns
             .iter()
@@ -2719,6 +2747,40 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32) {
                             .collect()
                     } else {
                         vec![CoursePattern::SpacelingFlat(all[(new - 1) as usize])]
+                    };
+                }
+            }
+            CreatureTask::SpacelingPlanet => {
+                let all = SpacelingPlanetCoursePattern::ALL;
+                let auto_index = all.len() as i32 + 1;
+                let total = auto_index + 1;
+                let i = if config.auto_curriculum {
+                    auto_index
+                } else if config.case_mix.len() == 1 {
+                    1 + all
+                        .iter()
+                        .position(|p| {
+                            Some(&CoursePattern::SpacelingPlanet(*p)) == config.case_mix.first()
+                        })
+                        .unwrap_or(0) as i32
+                } else {
+                    0
+                };
+                let new = (i + direction).rem_euclid(total);
+                if new == auto_index {
+                    config.auto_curriculum = true;
+                    config.case_mix = vec![CoursePattern::SpacelingPlanet(
+                        SpacelingPlanetCoursePattern::PlanetLoop,
+                    )];
+                } else {
+                    config.auto_curriculum = false;
+                    config.case_mix = if new == 0 {
+                        all.iter()
+                            .copied()
+                            .map(CoursePattern::SpacelingPlanet)
+                            .collect()
+                    } else {
+                        vec![CoursePattern::SpacelingPlanet(all[(new - 1) as usize])]
                     };
                 }
             }

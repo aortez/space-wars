@@ -8,6 +8,7 @@ use crate::{
 };
 use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask, SpacelingCoursePattern,
+    SpacelingPlanetCoursePattern,
 };
 use serde::{Deserialize, Serialize};
 use spacewars_ai::c3::{C3Genome, EvolutionDraws, PARAMETER_LIMIT};
@@ -146,6 +147,19 @@ impl TrainerConfig {
             task: CreatureTask::SpacelingFlat,
             case_mix: vec![CoursePattern::SpacelingFlat(
                 SpacelingCoursePattern::FlatGaps,
+            )],
+            auto_curriculum: true,
+            ..Self::default()
+        }
+    }
+
+    /// Preset starting a Stage 1B curved rotating-planet Spaceling curriculum run
+    /// at Tier 0 (`PlanetLoop`), advancing automatically through Tier 3 (`PlanetShove`).
+    pub fn spaceling_planet() -> Self {
+        Self {
+            task: CreatureTask::SpacelingPlanet,
+            case_mix: vec![CoursePattern::SpacelingPlanet(
+                SpacelingPlanetCoursePattern::PlanetLoop,
             )],
             auto_curriculum: true,
             ..Self::default()

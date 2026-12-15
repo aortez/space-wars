@@ -304,7 +304,7 @@ pub fn continuous_progress_percent(g: &GenerationSummary) -> f32 {
     let crossings = g.best_terms[1];
     let progress = g.best_terms[4];
     let legs_per_visit = match g.config.task {
-        CreatureTask::SpacelingFlat => 2.0,
+        CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => 2.0,
         CreatureTask::ClockDuck => {
             let is_2d = g.config.auto_curriculum
                 || (!g.config.case_mix.is_empty()
@@ -344,10 +344,16 @@ fn short_mix_label(
             CreatureTask::SpacelingFlat => SpacelingCoursePattern::from_tier(tier)
                 .unwrap_or(SpacelingCoursePattern::RoughShove)
                 .short_label(),
+            CreatureTask::SpacelingPlanet => {
+                engine_common::SpacelingPlanetCoursePattern::from_tier(tier)
+                    .unwrap_or(engine_common::SpacelingPlanetCoursePattern::PlanetShove)
+                    .short_label()
+            }
         };
         return match task {
             CreatureTask::ClockDuck => format!("T{tier} {name}"),
             CreatureTask::SpacelingFlat => format!("SL T{tier} {name}"),
+            CreatureTask::SpacelingPlanet => format!("PL T{tier} {name}"),
         };
     }
     if mix.len() == 1 {
@@ -363,6 +369,7 @@ fn short_mix_label(
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Parkour2d) => "Parkour 2D",
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Dense2d) => "Dense 2D",
             CoursePattern::SpacelingFlat(p) => p.short_label(),
+            CoursePattern::SpacelingPlanet(p) => p.short_label(),
         }
         .to_string();
     }

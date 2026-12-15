@@ -440,6 +440,20 @@ pub(crate) fn publish_setup(window: &MainWindow) {
                     .into(),
                 );
             }
+            engine_common::CreatureTask::SpacelingPlanet => {
+                window.set_training_recipe_label("Spaceling · Planet Lab".into());
+                window.set_training_setup_detail(
+                    "Rotating curved planets at Spacewars scale: loops, ridges, jetpack & knockdowns."
+                        .into(),
+                );
+                window.set_training_budget(
+                    format!(
+                        "Gravity-aligned polar senses · Move & jump/jetpack · {}",
+                        window.get_training_worker_label()
+                    )
+                    .into(),
+                );
+            }
         }
         window.set_training_seed_label(
             format!("{} random C3 genomes", window.get_training_population()).into(),
@@ -510,9 +524,9 @@ fn cycle(value: i32, values: &[i32], direction: i32) -> i32 {
 fn adjust(window: &MainWindow, id: &str) {
     let direction = if id.ends_with("previous") { -1 } else { 1 };
     if id.starts_with("training.recipe.") {
-        let recipe = (window.get_training_recipe() + direction).rem_euclid(4);
+        let recipe = (window.get_training_recipe() + direction).rem_euclid(5);
         window.set_training_recipe(recipe);
-        window.set_training_generations([48, 32, 8, 8][recipe as usize]);
+        window.set_training_generations([48, 32, 8, 8, 8][recipe as usize]);
         if crate::duck_training::task_for_recipe(recipe).is_some() {
             window.set_training_population(DUCK_POPULATION);
         }

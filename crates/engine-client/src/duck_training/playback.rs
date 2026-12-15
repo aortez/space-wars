@@ -1138,7 +1138,9 @@ impl Playback {
                 {
                     match case.task() {
                         CreatureTask::ClockDuck => " · Ledge".into(),
-                        CreatureTask::SpacelingFlat => " · Knocked".into(),
+                        CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => {
+                            " · Knocked".into()
+                        }
                     }
                 } else {
                     String::new()
@@ -1150,6 +1152,7 @@ impl Playback {
         let pattern_name = match case.pattern() {
             engine_common::CoursePattern::ClockDuck(p) => format!("{p:?}"),
             engine_common::CoursePattern::SpacelingFlat(p) => p.label().to_owned(),
+            engine_common::CoursePattern::SpacelingPlanet(p) => p.label().to_owned(),
         };
         (
             id,
@@ -1461,6 +1464,54 @@ mod tests {
         let img = image.expect("spaceling playback must render a frame");
         assert!(img.size().width > 0 && img.size().height > 0);
         let d = live.decision().expect("spaceling decision present");
+        assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
+        assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
+        assert!(!d.applied.run && !d.applied.dive);
+
+        let mut scripted = Playback::new_scripted(case).unwrap();
+        for _ in 0..30 {
+            scripted.step();
+        }
+        assert_eq!(scripted.current_tick(), 30);
+    }
+
+    #[test]
+    fn spaceling_planet_live_playback_renders_and_supports_memory_lesion() {
+        let case = creature_task::qualification_cases(
+            CreatureTask::SpacelingPlanet,
+            11,
+            1,
+            &[CoursePattern::SpacelingPlanet(
+                engine_common::SpacelingPlanetCoursePattern::PlanetJetpack,
+            )],
+        )[0][0];
+        let genome = Arc::new(C3Genome::random(77, 0));
+        let inspect = Arc::new(AtomicBool::new(true));
+        let mut live = Playback::new_live(
+            "Planet".into(),
+            1,
+            Arc::clone(&genome),
+            case,
+            C3Lesion::NoMemory,
+            inspect,
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while live.current_tick() < 20 {
+            assert!(std::time::Instant::now() < deadline);
+            if live.ready() {
+                live.step();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(live.error, None);
+        let (id, details, image) = live.frame(320, 180);
+        assert!(id.contains("Planet"));
+        assert!(details.contains("Planet Jetpack"), "details={details}");
+        let img = image.expect("spaceling planet playback must render a frame");
+        assert!(img.size().width > 0 && img.size().height > 0);
+        let d = live.decision().expect("spaceling planet decision present");
         assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
         assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
         assert!(!d.applied.run && !d.applied.dive);

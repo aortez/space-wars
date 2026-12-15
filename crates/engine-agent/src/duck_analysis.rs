@@ -56,6 +56,8 @@ pub enum AnalysisSuite {
     Classic1d,
     /// Evaluate all four flat Spaceling curriculum tiers (`flat-gaps..rough-shove`).
     SpacelingFlat,
+    /// Evaluate all four curved rotating-planet Spaceling curriculum tiers (`planet-loop..planet-shove`).
+    SpacelingPlanet,
     /// Restrict the suite to a single course pattern.
     Pattern(CoursePattern),
 }
@@ -1867,6 +1869,7 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Parkour),
         ],
         AnalysisSuite::SpacelingFlat => CreatureTask::SpacelingFlat.curriculum_tiers(),
+        AnalysisSuite::SpacelingPlanet => CreatureTask::SpacelingPlanet.curriculum_tiers(),
         AnalysisSuite::Auto => {
             let task = snapshots
                 .first()
@@ -1876,7 +1879,9 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
                     .into_iter()
                     .map(CoursePattern::ClockDuck)
                     .collect(),
-                CreatureTask::SpacelingFlat => task.curriculum_tiers(),
+                CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => {
+                    task.curriculum_tiers()
+                }
             };
             let mut present = Vec::new();
             for pattern in candidates {
