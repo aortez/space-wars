@@ -30,6 +30,7 @@ fn showers(viewport: Viewport, seed: u64) -> [ClockClientScenario; 2] {
             time: super::TimeSource::Host,
             last_emitted: Cell::new(None),
             benchmark: None,
+            stations: Default::default(),
         }
     })
 }

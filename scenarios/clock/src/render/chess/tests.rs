@@ -42,6 +42,7 @@ fn drawn(change: impl FnOnce(&mut super::super::duck::Pose)) -> Vec<(Vec2, Vec2)
         hanging: false,
         lean: 0.0,
         hop: 0.0,
+        scarf: None,
     };
     change(&mut pose);
     let mut frame = RenderFrame::default();

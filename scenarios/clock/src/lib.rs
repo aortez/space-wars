@@ -29,6 +29,7 @@ mod crow_group_tests;
 mod crow_tests;
 pub mod evergreen;
 pub use calendar::ClockDate;
+pub use events::duck::{DuckDeparture, DuckTraveler, DuckVisitor};
 #[cfg(test)]
 mod digit_slide_tests;
 #[cfg(test)]
@@ -621,6 +622,8 @@ pub struct ClockState {
     grass_seeded: usize,
     last_started_event: Option<ClockEventKind>,
     event_notice: Option<(&'static str, u64)>,
+    visitor_notice: Option<(String, u64)>,
+    pending_duck_departures: Vec<DuckDeparture>,
     // One physical visit, independent of the event scheduler and command source.
     // Automatic ducks keep their own bounded lifetime; players may stay longer.
     duck_visit: Option<Box<events::duck::DuckEvent>>,
@@ -1270,6 +1273,7 @@ impl ClockState {
         // teleporting colliders. The run's residents stay, brought within the
         // new view if they can come in as they are.
         self.finish_duck_visit();
+        self.visitor_notice = None;
         self.finish_crow_visit();
         self.finish_chess_visit(Some(chess::Ending::Resized));
         self.clear_stranded();
@@ -1907,6 +1911,78 @@ impl ClockState {
     pub fn duck_state(&self) -> Option<engine_common::ClockDuckState> {
         let duck = self.duck_scene()?;
         duck.player_session().is_none().then(|| duck.diagnostics())
+    }
+
+    pub fn duck_visitor(&self) -> Option<&DuckVisitor> {
+        self.duck_visit
+            .as_deref()
+            .and_then(events::duck::DuckEvent::visitor)
+    }
+
+    pub fn take_duck_departures(&mut self) -> Vec<DuckDeparture> {
+        std::mem::take(&mut self.pending_duck_departures)
+    }
+
+    /// Whether a visiting duck from another Clock can enter through a hinged side door now.
+    pub fn can_admit_visiting_duck(&self) -> bool {
+        let duck_slot_free = self
+            .duck_visit
+            .as_deref()
+            .is_none_or(events::duck::DuckEvent::is_clear_for_arrival);
+        self.config.events.duck
+            && duck_slot_free
+            && self.active_event.is_none()
+            && !self.arena.holds(arena::Owner::Visit)
+            && self.chess_visit.is_none()
+            && self.spider_visit.is_none()
+            && !self.event_blocked_by_tanks(ClockEventKind::Duck)
+            && !self.event_blocked_by_crow(ClockEventKind::Duck)
+            && self.event_blocked_by_arena(ClockEventKind::Duck).is_none()
+    }
+
+    /// Admits a duck arriving from another Clock through the opposite hinged side door,
+    /// carrying its jump personality and home identity while keeping this Clock's own world.
+    pub fn admit_visiting_duck(&mut self, traveler: DuckTraveler) -> bool {
+        if !self.can_admit_visiting_duck() {
+            return false;
+        }
+        if self.duck_visit.is_some() {
+            self.finish_duck_visit();
+        }
+        let layout = Layout::new(self.aspect_ratio());
+        let seed = self.schedule.tick.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ traveler.visit_id.rotate_left(17)
+            ^ 0x434c_4f43_4b56;
+        let side_door_pattern = self
+            .config
+            .duck_course_pattern
+            .filter(|pattern| !pattern.is_2d());
+        let mut duck = events::duck::DuckEvent::new_course(layout, seed, side_door_pattern);
+        // Exiting the peer's right door enters this Clock's left door (direction = +1.0),
+        // and exiting the peer's left door enters this Clock's right door (direction = -1.0).
+        duck.face(if traveler.exited_right { 1.0 } else { -1.0 });
+        duck.select_jump_profile(Some(traveler.profile));
+        duck.select_direct_flap_landing(self.config.duck_direct_flap_landing);
+        let notice = if traveler.returning {
+            format!("Duck back from {}", traveler.from)
+        } else {
+            format!("Duck visiting from {}", traveler.home)
+        };
+        duck.set_visitor(DuckVisitor {
+            home: traveler.home,
+            visit_id: traveler.visit_id,
+            returning: traveler.returning,
+            scarf: traveler.scarf,
+        });
+        assert!(
+            !self.arena.holds(arena::Owner::Visit),
+            "one visit holds the arena at a time"
+        );
+        self.floor.acquire_visit();
+        self.duck_visit = Some(Box::new(duck));
+        self.visitor_notice = Some((notice, self.schedule.tick + 3 * u64::from(FIXED_HZ)));
+        self.sync_event_schedule();
+        true
     }
     pub fn marquee_state(&self) -> Option<engine_common::ClockMarqueeState> {
         match self.active_event.as_ref()? {
@@ -2842,6 +2918,13 @@ impl ClockState {
         {
             self.event_notice = None;
         }
+        if self
+            .visitor_notice
+            .as_ref()
+            .is_some_and(|(_, until)| self.schedule.tick >= *until)
+        {
+            self.visitor_notice = None;
+        }
         let layout = Layout::new(self.aspect_ratio());
         let hull = self.duck_scene().and_then(|duck| duck.clearance_hull());
         if let Some(ActiveEvent::Rain(rain)) = &mut self.active_event {
@@ -3001,7 +3084,13 @@ impl ClockState {
             .retain_mut(|fixture| !fixture.observe(&mut self.arena, layout));
         let fixture_left = self.arena_fixtures.len() < fixtures;
         let visit_finished = match (&mut self.duck_visit, visit) {
-            (Some(duck), Some(step)) => duck.post_step(&mut self.arena, water, step),
+            (Some(duck), Some(step)) => {
+                let finished = duck.post_step(&mut self.arena, water, step);
+                if let Some(departure) = duck.take_departure() {
+                    self.pending_duck_departures.push(departure);
+                }
+                finished
+            }
             _ => false,
         };
         if let Some(finished) = shared {
@@ -3430,6 +3519,8 @@ impl Scenario for ClockScenario {
             grass_seeded: 0,
             last_started_event: None,
             event_notice: None,
+            visitor_notice: None,
+            pending_duck_departures: Vec::new(),
             duck_visit: None,
             arena: arena::ClockArena::default(),
             arena_fixtures: Vec::new(),

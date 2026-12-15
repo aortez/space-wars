@@ -30,6 +30,7 @@ fn clock_state_publishes_the_digit_surfaces_and_their_lifecycle() {
         time: super::TimeSource::Host,
         last_emitted: Cell::new(None),
         benchmark: None,
+        stations: Default::default(),
     };
     let clock = scenario.clock_state().unwrap();
     let surfaces = clock.digit_surfaces.as_ref().expect("the digit surfaces");
@@ -159,6 +160,7 @@ fn raster_frames_put_markers_on_the_lit_cells_they_ride() {
             time: super::TimeSource::Host,
             last_emitted: Cell::new(None),
             benchmark: None,
+            stations: Default::default(),
         };
         let luminance = |pixels: &slint::SharedPixelBuffer<slint::Rgb8Pixel>,
                          (x, y): (f32, f32)| {

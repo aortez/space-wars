@@ -38,6 +38,7 @@ fn face(
         time: super::TimeSource::Host,
         last_emitted: Cell::new(None),
         benchmark: None,
+        stations: Default::default(),
     }
 }
 

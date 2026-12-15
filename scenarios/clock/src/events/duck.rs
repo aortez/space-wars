@@ -114,6 +114,44 @@ pub(crate) enum VisitStep {
     Idle,
 }
 
+/// Identity carried by a duck that crossed in from another Clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DuckVisitor {
+    /// Home Clock station name (where the duck set out from).
+    pub home: String,
+    /// Visit token linking outbound and return crossings.
+    pub visit_id: u64,
+    /// True when the duck is returning home rather than visiting away.
+    pub returning: bool,
+    /// Deterministic scarf color index derived from `home`.
+    pub scarf: u8,
+}
+
+/// Incoming crossing delivered to `ClockState::admit_visiting_duck`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DuckTraveler {
+    pub visit_id: u64,
+    pub home: String,
+    pub from: String,
+    pub returning: bool,
+    pub exited_right: bool,
+    pub profile: engine_common::ClockDuckJumpProfile,
+    pub scarf: u8,
+}
+
+/// Outbound crossing or early end emitted by a departing duck visit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DuckDeparture {
+    /// The duck walked out through a hinged side door (`exited_right` = right wall).
+    Exited {
+        exited_right: bool,
+        profile: engine_common::ClockDuckJumpProfile,
+        visitor: Option<DuckVisitor>,
+    },
+    /// A visiting duck from another Clock ended without walking out a side door.
+    Ended { visitor: DuckVisitor },
+}
+
 pub(crate) struct DuckEvent {
     pub phase: EventPhase,
     pub phase_tick: u64,
@@ -147,6 +185,8 @@ pub(crate) struct DuckEvent {
     /// Active waypoint index into `terrain.course.waypoints` on 2D portal courses.
     pub(super) active_waypoint: usize,
     ledge: ledge::Ledge,
+    visitor: Option<DuckVisitor>,
+    departure_reported: bool,
 }
 
 impl DuckEvent {
@@ -393,7 +433,54 @@ impl DuckEvent {
             portal_openness: [0.0; 2],
             active_waypoint: 0,
             ledge: ledge::Ledge::default(),
+            visitor: None,
+            departure_reported: false,
         }
+    }
+
+    pub fn set_visitor(&mut self, visitor: DuckVisitor) {
+        self.visitor = Some(visitor);
+    }
+
+    pub fn visitor(&self) -> Option<&DuckVisitor> {
+        self.visitor.as_ref()
+    }
+
+    /// True once a departed duck's course has faded out and both hinged doors have closed,
+    /// even if the automatic visit's fixed outer envelope has not yet reached `DUCK_TICKS`.
+    pub fn is_clear_for_arrival(&self) -> bool {
+        self.phase == EventPhase::Resetting
+            && self.course_opacity() <= 0.0
+            && self.door_panels().iter().all(Option::is_none)
+    }
+
+    pub fn take_departure(&mut self) -> Option<DuckDeparture> {
+        if self.departure_reported {
+            return None;
+        }
+        let outcome = self.outcome?;
+        if outcome == ClockDuckOutcome::Exited && !self.uses_portals() {
+            self.departure_reported = true;
+            return Some(DuckDeparture::Exited {
+                exited_right: self.direction > 0.0,
+                profile: self.controller.profile,
+                visitor: self.visitor.clone(),
+            });
+        }
+        if let Some(visitor) = self.visitor.clone() {
+            self.departure_reported = true;
+            return Some(DuckDeparture::Ended { visitor });
+        }
+        None
+    }
+
+    pub fn take_forced_end_departure(&mut self) -> Option<DuckDeparture> {
+        if self.departure_reported {
+            return None;
+        }
+        let visitor = self.visitor.clone()?;
+        self.departure_reported = true;
+        Some(DuckDeparture::Ended { visitor })
     }
 
     pub fn uses_portals(&self) -> bool {

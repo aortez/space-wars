@@ -1,6 +1,7 @@
 //! LAN sessions exist only while the Stations page is open or a session
 //! survives it. Socket I/O, Avahi and the kiosk lease live off the UI thread.
 pub mod chess;
+pub mod clock;
 mod discovery;
 pub mod nes;
 pub mod remote;
@@ -10,6 +11,7 @@ mod tests;
 mod wire;
 
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4 as Address, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -103,6 +105,7 @@ pub struct View {
     pub remote_offer: Option<remote::RemoteOffer>,
     pub lobby: Option<LobbySelection>,
     pub guest_pilots: Vec<(String, String)>,
+    pub clock_peers: Vec<String>,
     pub processed: u64,
 }
 
@@ -115,28 +118,35 @@ pub enum Command {
     RemoteAnnounce(Option<remote::HostAnnouncement>),
     UpdateLobby(LobbySelection),
     SetLobbyPilot(String),
+    SetClockActive(bool),
+    Clock { to: String, packet: clock::Packet },
 }
 
 pub struct Worker {
     visible: Arc<AtomicBool>,
     commands: async_channel::Sender<(u64, Command)>,
     state: Arc<Mutex<View>>,
+    clock_inbox: Arc<Mutex<VecDeque<(String, clock::Packet)>>>,
 }
 
 impl Worker {
     pub fn start(dir: PathBuf) -> Self {
-        let (commands, rx) = async_channel::bounded(4);
+        let (commands, rx) = async_channel::bounded(16);
         let visible = Arc::new(AtomicBool::new(true));
         let shown = visible.clone();
         let state = Arc::new(Mutex::new(View {
             status: "Opening Stations…".into(),
             ..View::default()
         }));
+        let clock_inbox = Arc::new(Mutex::new(VecDeque::new()));
         let shared = state.clone();
+        let shared_clock = clock_inbox.clone();
         if std::thread::Builder::new()
             .name("stations".into())
             .spawn(move || {
-                if let Err(message) = async_io::block_on(run(dir, rx, &shared, &shown)) {
+                if let Err(message) =
+                    async_io::block_on(run(dir, rx, &shared, &shared_clock, &shown))
+                {
                     *shared.lock().unwrap() = View {
                         status: message.into(),
                         ..View::default()
@@ -151,6 +161,7 @@ impl Worker {
             commands,
             state,
             visible,
+            clock_inbox,
         }
     }
 
@@ -190,6 +201,18 @@ impl Worker {
     pub fn set_lobby_pilot(&self, pilot: String) -> bool {
         self.send(Command::SetLobbyPilot(pilot))
     }
+
+    pub fn set_clock_active(&self, active: bool) -> bool {
+        self.send(Command::SetClockActive(active))
+    }
+
+    pub fn send_clock(&self, to: String, packet: clock::Packet) -> bool {
+        self.send(Command::Clock { to, packet })
+    }
+
+    pub fn drain_clock_inbox(&self) -> Vec<(String, clock::Packet)> {
+        self.clock_inbox.lock().unwrap().drain(..).collect()
+    }
 }
 
 type Result = std::result::Result<(), &'static str>;
@@ -198,6 +221,7 @@ async fn run(
     dir: PathBuf,
     rx: async_channel::Receiver<(u64, Command)>,
     state: &Mutex<View>,
+    clock_inbox: &Mutex<VecDeque<(String, clock::Packet)>>,
     visible: &AtomicBool,
 ) -> Result {
     #[cfg(all(target_os = "linux", feature = "pi-kiosk"))]
@@ -211,11 +235,11 @@ async fn run(
             .and_then(|text| toml::from_str::<Config>(&text).ok())
             .is_some_and(|config| config.loopback_only)
         {
-            return serve(dir, rx, state, visible).await;
+            return serve(dir, rx, state, clock_inbox, visible).await;
         }
         let hold = SetupHold::new().map_err(|_| "Cannot request Wi-Fi protection")?;
         let result = if hold.admit().await.is_ok() {
-            futures_lite::future::or(serve(dir, rx, state, visible), async {
+            futures_lite::future::or(serve(dir, rx, state, clock_inbox, visible), async {
                 loop {
                     async_io::Timer::after(SETUP_RENEW_INTERVAL).await;
                     if hold.renew().await.is_err() {
@@ -232,7 +256,7 @@ async fn run(
         result
     }
     #[cfg(not(all(target_os = "linux", feature = "pi-kiosk")))]
-    serve(dir, rx, state, visible).await
+    serve(dir, rx, state, clock_inbox, visible).await
 }
 
 struct Room {
@@ -346,6 +370,7 @@ impl Room {
             remote_offer: self.session.remote_offer(),
             lobby: self.session.lobby(),
             guest_pilots: self.session.guest_pilots(),
+            clock_peers: self.session.clock_peers(&self.local),
             members: self.session.members().to_vec(),
             is_host: self.session.is_host(),
             local_ip: self.session.local_bind_ip(),
@@ -391,6 +416,10 @@ impl Room {
             Command::RemoteAnnounce(announcement) => self.session.announce_remote(announcement),
             Command::UpdateLobby(selection) => self.session.update_lobby(selection),
             Command::SetLobbyPilot(pilot) => self.session.set_lobby_pilot(pilot),
+            Command::SetClockActive(active) => self.session.set_clock_active(active, &self.local),
+            Command::Clock { to, packet } => {
+                let _ = self.session.send_clock(&self.local, &to, packet);
+            }
             Command::Chess(command) => self.chess.command(command, &mut self.session, &self.local),
             Command::Leave => self.session.leave(),
             Command::Decide(id, accept) => self.session.decide(id, accept, &self.local),
@@ -418,13 +447,14 @@ async fn serve(
     dir: PathBuf,
     rx: async_channel::Receiver<(u64, Command)>,
     state: &Mutex<View>,
+    clock_inbox: &Mutex<VecDeque<(String, clock::Packet)>>,
     visible: &AtomicBool,
 ) -> Result {
     let mut room =
         Room::open(dir).map_err(|_| "Check the local station name and saved addresses.")?;
     let mut processed = 0;
     loop {
-        if let Ok((id, command)) = rx.try_recv() {
+        while let Ok((id, command)) = rx.try_recv() {
             processed = id;
             room.command(command);
         }
@@ -436,6 +466,15 @@ async fn serve(
         room.listen()
             .map_err(|_| "Cannot listen. Check the station port and try again.")?;
         room.session.tick(&room.local);
+        if !room.session.clock_inbox.is_empty() {
+            let mut inbox = clock_inbox.lock().unwrap();
+            for item in room.session.clock_inbox.drain(..) {
+                if inbox.len() >= clock::MAX_INBOX {
+                    inbox.pop_front();
+                }
+                inbox.push_back(item);
+            }
+        }
         room.chess.tick(&mut room.session, &room.local);
         if let Some(station) = room.session.accepted.take()
             && room.remember(station).is_err()

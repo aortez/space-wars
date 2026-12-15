@@ -329,6 +329,10 @@ fn render_actor(
             hanging: attached,
             lean: 0.0,
             hop: 0.0,
+            scarf: event
+                .visitor()
+                .filter(|v| !v.returning)
+                .map(|v| visitor_scarf_color(v.scarf)),
         },
         actor_layer,
         &place,
@@ -380,6 +384,20 @@ fn render_actor(
 pub(super) const PIXEL: f32 = 0.33;
 const YELLOW: RenderColor = RenderColor::rgb(1.0, 0.88, 0.12);
 const ORANGE: RenderColor = RenderColor::rgb(1.0, 0.48, 0.08);
+const SCARF_PALETTE: [RenderColor; 8] = [
+    RenderColor::rgb(0.18, 0.82, 0.86),
+    RenderColor::rgb(0.94, 0.28, 0.34),
+    RenderColor::rgb(0.32, 0.56, 0.98),
+    RenderColor::rgb(0.24, 0.84, 0.44),
+    RenderColor::rgb(0.90, 0.34, 0.84),
+    RenderColor::rgb(0.98, 0.48, 0.38),
+    RenderColor::rgb(0.64, 0.44, 0.96),
+    RenderColor::rgb(0.28, 0.78, 0.98),
+];
+
+fn visitor_scarf_color(index: u8) -> RenderColor {
+    SCARF_PALETTE[usize::from(index) % SCARF_PALETTE.len()]
+}
 /// The duck's art, a row of pixels to a line from its head down: yellow,
 /// its orange bill, and its eye. Its body's middle is at the left of the
 /// seventh column, a radius above the foot of the last row.
@@ -420,6 +438,8 @@ pub(super) struct Pose {
     pub lean: f32,
     /// How far off the ground it is drawn, in pixels of the art.
     pub hop: f32,
+    /// Optional neck scarf accent worn while visiting another Clock.
+    pub scarf: Option<RenderColor>,
 }
 
 /// Draws a duck as `pose` has it. The pose is in whatever frame `place`
@@ -495,6 +515,32 @@ fn silhouette_on_layer(
             layer,
             1.0,
         );
+    }
+    if let Some(scarf) = pose.scarf {
+        // Traveler scarf across the neck (row 4, cols 5..=8) plus trailing tail (row 5, col 4).
+        for (row, column) in [(4usize, 5usize), (4, 6), (4, 7), (4, 8), (5, 4)] {
+            let lean = pose.lean * LEAN[row] * pixel;
+            let dip = pose.lean * DIP[row] * pixel;
+            let offset_x = (column as f32 - MIDDLE) * pixel + lean;
+            let min = position
+                + Vec2::new(
+                    if pose.facing > 0.0 {
+                        offset_x
+                    } else {
+                        -offset_x - pixel
+                    },
+                    -radius + (8 - row) as f32 * pixel + rise - dip,
+                );
+            rect(
+                frame,
+                place,
+                min,
+                min + Vec2::new(pixel, pixel),
+                scarf,
+                layer,
+                1.0,
+            );
+        }
     }
 }
 

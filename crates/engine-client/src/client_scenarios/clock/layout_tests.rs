@@ -40,6 +40,7 @@ fn centered_clock_and_wooden_floor_render_across_formats_and_layouts() {
                 time: super::TimeSource::Host,
                 last_emitted: Cell::new(None),
                 benchmark: None,
+                stations: Default::default(),
             };
             let normal = ClockScenario::render_frame(&scenario.state);
             let normal_pixels = raster(&normal, viewport);

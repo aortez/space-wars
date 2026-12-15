@@ -1,3 +1,5 @@
+#[path = "stations/clock.rs"]
+mod clock;
 #[path = "stations/recovery.rs"]
 mod recovery;
 #[path = "stations/refusal.rs"]

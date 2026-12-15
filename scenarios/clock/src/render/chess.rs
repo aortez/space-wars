@@ -92,6 +92,7 @@ fn pose(duck: &Duck) -> super::duck::Pose {
         hanging: false,
         lean: duck.lean(),
         hop: duck.hop(),
+        scarf: None,
     }
 }
 
