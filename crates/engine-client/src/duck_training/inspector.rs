@@ -8,7 +8,7 @@ use crate::{DuckOutput, DuckSenseDriver, DuckTimelinePin, MainWindow};
 use engine_agent::duck_recipe::{self, DuckCase};
 use engine_common::ClockDuckCoursePattern as Pattern;
 use slint::{ModelRc, VecModel};
-use spacewars_ai::c3::C3Genome;
+use spacewars_ai::c3::{C3Genome, C3Lesion};
 use std::{
     sync::{
         Arc,
@@ -398,6 +398,8 @@ impl View {
             }
             .into(),
         );
+        w.set_duck_lesion_label(self.brain_lesion.short_label().into());
+        w.set_duck_lesion_active(self.brain_lesion != C3Lesion::None);
     }
 
     pub(super) fn close_inspector(&mut self, w: &MainWindow) {
@@ -405,6 +407,7 @@ impl View {
             w.set_training_preview_follow(self.follow_after_inspection);
         }
         self.inspect_active.store(false, Ordering::Relaxed);
+        self.brain_lesion = C3Lesion::None;
         if let Some(compare) = self.compare.take() {
             self.restore_comparison(w, compare);
         }
@@ -645,6 +648,26 @@ impl View {
                 w.set_training_focus(12 + w.get_duck_action());
             }
             "training.duck.brain.close" => self.close_inspector(w),
+            "training.duck.brain.lesion" => {
+                self.brain_lesion = self.brain_lesion.next();
+                if let Ok(idx) = usize::try_from(w.get_duck_inspect())
+                    && idx < self.playing.len()
+                {
+                    self.playing[idx] = None;
+                }
+                if self.compare.is_some() {
+                    // Keep the paired reference replay synchronized from tick 0
+                    // so divergence from the lesioned duck is directly visible.
+                    for p in self.playing.iter_mut().flatten() {
+                        p.reset();
+                    }
+                    self.paired_nav = None;
+                }
+                self.pending_step = false;
+                self.fraction = 0.;
+                self.previous = Instant::now();
+                self.sync_compare_properties(w);
+            }
             "training.duck.brain.compare" => {
                 if self.compare.is_some() {
                     self.end_comparison(w);
@@ -856,8 +879,13 @@ impl View {
                             let newer = if !w.get_training_preview_follow() {
                                 false
                             } else if i == 1 && self.best_lens_challenge {
+                                let pane_lesion = if w.get_duck_inspect() == 1 {
+                                    self.brain_lesion
+                                } else {
+                                    C3Lesion::None
+                                };
                                 resolved_challenge.as_ref().is_some_and(|(target, side)| {
-                                    !player.matches_target(target, *side)
+                                    !player.matches_target(target, *side, pane_lesion)
                                 })
                             } else {
                                 self.latest[i].as_ref().is_some_and(|r| !player.matches(r))
@@ -1131,13 +1159,20 @@ impl View {
             // Let a Latest visit finish even when workers score faster than playback.
             let adopt_challenge =
                 !paired && i == 1 && self.best_lens_challenge && self.pending_challenge_adopt;
+            let pane_lesion = if focused == Some(i) {
+                self.brain_lesion
+            } else {
+                C3Lesion::None
+            };
             let replace = slot.as_ref().is_none_or(|p| {
                 let can_follow = w.get_training_preview_follow()
                     && (i == 1 || (p.terminal() && !w.get_duck_replay_paused()));
                 let pinned_recorded =
                     self.pinned[i].is_some() && !(i == 1 && self.best_lens_challenge);
-                !p.matches_target(target, *side)
-                    && (paired || adopt_challenge || pinned_recorded || can_follow)
+                let lesion_changed = p.lesion() != pane_lesion;
+                lesion_changed
+                    || (!p.matches_target(target, *side, pane_lesion)
+                        && (paired || adopt_challenge || pinned_recorded || can_follow))
             });
             if replace {
                 let is_challenge_live = matches!(target, PlaybackTarget::LiveGenome { label, .. } if label == "Challenge");
@@ -1146,6 +1181,7 @@ impl View {
                         Arc::clone(replay),
                         *side,
                         source.clone(),
+                        pane_lesion,
                         Arc::clone(&self.inspect_active),
                     ),
                     PlaybackTarget::LiveGenome {
@@ -1158,6 +1194,7 @@ impl View {
                         *generation,
                         Arc::clone(genome),
                         *case,
+                        pane_lesion,
                         Arc::clone(&self.inspect_active),
                     ),
                     PlaybackTarget::ArchiveGenome {
@@ -1172,6 +1209,7 @@ impl View {
                         source.clone(),
                         genome_id.clone(),
                         *case,
+                        pane_lesion,
                         Arc::clone(&self.inspect_active),
                     ),
                     PlaybackTarget::Scripted { case } => Playback::new_scripted(*case),
@@ -1194,6 +1232,8 @@ impl View {
         if focused.is_some_and(|i| self.playing[i].is_none()) {
             w.set_duck_inspect_status("Waiting for a scored visit".into());
             w.set_duck_units(Default::default());
+            w.set_duck_memory_units(Default::default());
+            w.set_duck_memory_summary("16 memory".into());
             w.set_duck_signal(Default::default());
             w.set_duck_polar(Default::default());
             w.set_duck_drivers(Default::default());
@@ -1425,6 +1465,7 @@ fn publish_decision(w: &MainWindow, player: &mut Playback) {
         tick: now_tick,
         decision_tick: player.decision().map(|d| d.tick),
         action,
+        lesion: player.lesion(),
         has_error: player.error.is_some(),
         has_attr: player.decision().is_some_and(|d| d.attribution.is_some()),
         pending_seek: player.pending_seek_target(),
@@ -1463,16 +1504,23 @@ fn publish_decision(w: &MainWindow, player: &mut Playback) {
         let bias = d.bias(action);
         let sum = units.iter().fold(bias, |v, x| v + x);
         let posture = d.state_badge();
+        let lesion_tag = if player.lesion() == C3Lesion::None {
+            String::new()
+        } else {
+            format!("  ·  LESION: {}", player.lesion().label())
+        };
         // Keep "Decision {tick} ..." prefix intact for inspection tests.
         w.set_duck_inspect_status(
             format!(
-                "Decision {}  ·  Bias {bias:+.2}  ·  Pre-tanh {sum:+.2}  ·  Out {:+.2}  ·  {posture}",
+                "Decision {}  ·  Bias {bias:+.2}  ·  Pre-tanh {sum:+.2}  ·  Out {:+.2}  ·  {posture}{lesion_tag}",
                 d.tick, d.outputs[action]
             )
             .into(),
         );
         w.set_duck_units(ModelRc::new(VecModel::from(units.to_vec())));
         w.set_duck_unit_scale(units.iter().map(|v| v.abs()).fold(0.0001, f32::max));
+        w.set_duck_memory_units(ModelRc::new(VecModel::from(d.memory_units().to_vec())));
+        w.set_duck_memory_summary(d.memory_summary().into());
         w.set_duck_signal(ModelRc::new(VecModel::from(player.signal(action))));
         w.set_duck_signal_scale(1.);
         w.set_duck_polar(d.polar_image());
@@ -1500,6 +1548,8 @@ fn publish_decision(w: &MainWindow, player: &mut Playback) {
                 .into(),
         );
         w.set_duck_units(Default::default());
+        w.set_duck_memory_units(Default::default());
+        w.set_duck_memory_summary("16 memory".into());
         w.set_duck_signal(Default::default());
         w.set_duck_polar(Default::default());
         w.set_duck_drivers(Default::default());

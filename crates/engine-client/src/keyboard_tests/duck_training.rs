@@ -725,14 +725,16 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
     //    and full D-pad reachability across timeline & comparison controls.
     activate("training.duck.brain.best");
     activate("training.duck.brain.step");
-    wait(&|| viewer.get_duck_drivers().row_count() == 7);
+    wait(&|| viewer.get_duck_drivers().row_count() == 8);
     assert_eq!(viewer.get_duck_units().row_count(), 64);
+    assert_eq!(viewer.get_duck_memory_units().row_count(), 16);
     assert!(!viewer.get_duck_timeline_label().is_empty());
 
     let brain_nav = reachable_actions();
     for expected in [
         "training.duck.brain.step_back",
         "training.duck.brain.next_event",
+        "training.duck.brain.lesion",
         "training.duck.brain.vs_scripted",
         "training.duck.brain.archive",
         "training.duck.brain.close",
@@ -748,7 +750,7 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
     viewer.invoke_duck_scrub(0.5);
     wait(&|| {
         let (_, _, seeking) = parse_timeline();
-        !seeking && viewer.get_duck_drivers().row_count() == 7
+        !seeking && viewer.get_duck_drivers().row_count() == 8
     });
     let (mid_tick, total_ticks, _) = parse_timeline();
     let expected_mid = (0.5 * total_ticks as f64).round() as u64;
@@ -837,7 +839,31 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
     save_all_viewports("03b-archive");
     activate("training.duck.brain.archive_next");
     assert_eq!(viewer.get_duck_compare_mode(), 3);
+
+    // Live brain lesion cycling: NoMemory zeroes carried MGU hidden state and resets on close.
+    assert!(!viewer.get_duck_lesion_active());
+    assert_eq!(viewer.get_duck_lesion_label(), "Lesion");
+    activate("training.duck.brain.lesion");
+    assert!(viewer.get_duck_lesion_active());
+    assert_eq!(viewer.get_duck_lesion_label(), "No Mem");
+    activate("training.duck.brain.step");
+    wait(&|| {
+        viewer
+            .get_duck_inspect_status()
+            .contains("LESION: No Memory")
+    });
+    assert_eq!(viewer.get_duck_memory_units().row_count(), 16);
+    for u in 0..16 {
+        assert_eq!(
+            viewer.get_duck_memory_units().row_data(u).unwrap(),
+            0.0,
+            "NoMemory lesion must clamp MGU unit {u} to 0.0"
+        );
+    }
+
     activate("training.duck.brain.close");
+    assert!(!viewer.get_duck_lesion_active());
+    assert_eq!(viewer.get_duck_lesion_label(), "Lesion");
     assert!(!viewer.get_duck_compare());
     assert_eq!(viewer.get_duck_inspect(), -1);
 
@@ -846,7 +872,7 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
     activate("training.duck.insights");
     assert!(viewer.get_duck_insights());
     wait(&|| {
-        !viewer.get_duck_insights_loading() && viewer.get_duck_insights_senses().row_count() == 7
+        !viewer.get_duck_insights_loading() && viewer.get_duck_insights_senses().row_count() == 8
     });
     assert!(viewer.get_duck_insights_tiers().row_count() >= 1);
     assert!(viewer.get_duck_insights_archetypes().row_count() >= 1);

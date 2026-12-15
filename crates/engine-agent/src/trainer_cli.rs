@@ -167,6 +167,9 @@ pub(super) enum Command {
         /// Fixed worker count. Omit to use the normal CPU target.
         #[arg(long)]
         workers: Option<usize>,
+        /// Skip whole-episode closed-loop champion lesion knockouts.
+        #[arg(long)]
+        no_lesions: bool,
     },
 }
 
@@ -565,6 +568,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             probes,
             format,
             workers,
+            no_lesions,
         } => {
             let pool = EpisodePool::new(workers.map_or_else(WorkerConfig::default, |workers| {
                 WorkerConfig::Fixed { workers }
@@ -585,6 +589,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 archive_points,
                 untrained_count: untrained,
                 probe_observations: probes,
+                include_lesions: !no_lesions,
             };
             let report = duck_analysis::analyze_runs(&directories, &config, Some(&pool))?;
             let mut out = io::stdout().lock();

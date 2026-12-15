@@ -494,8 +494,8 @@ impl InsightsState {
                 .fold(0.01_f64, f64::max);
             order
                 .into_iter()
-                .map(|pathway| {
-                    let c = champ_s.get(pathway).unwrap();
+                .filter_map(|pathway| {
+                    let c = champ_s.get(pathway)?;
                     let u = report
                         .untrained_sensory
                         .get(pathway)
@@ -512,13 +512,13 @@ impl InsightsState {
                         .enumerate()
                         .max_by(|(_, a), (_, b)| a.total_cmp(b))
                         .map_or(0, |(i, _)| i);
-                    DuckInsightSenseRow {
+                    Some(DuckInsightSenseRow {
                         pathway: pathway.label().into(),
                         champ_frac: (c.mean_l1 / max_val) as f32,
                         untrained_frac: (u / max_val) as f32,
                         ratio_label: ratio_label.into(),
                         top_head: format!("({})", head_names[top_idx]).into(),
-                    }
+                    })
                 })
                 .collect()
         } else {
@@ -691,6 +691,7 @@ fn analysis_config(suite: AnalysisSuite) -> AnalysisConfig {
             archive_points: 5,
             untrained_count: 4,
             probe_observations: 96,
+            include_lesions: false,
         }
     }
     #[cfg(test)]
@@ -705,6 +706,7 @@ fn analysis_config(suite: AnalysisSuite) -> AnalysisConfig {
             archive_points: 3,
             untrained_count: 1,
             probe_observations: 16,
+            include_lesions: false,
         }
     }
 }

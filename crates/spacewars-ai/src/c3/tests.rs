@@ -596,3 +596,63 @@ fn recurrent_state_persists_across_multi_second_horizon() {
         state.hidden[RECURRENT_UNITS - 1]
     );
 }
+
+#[test]
+fn lesions_clamp_targeted_subsystems_and_preserve_intact_behavior() {
+    let genome = C3Genome::random(37, 0);
+    let mut obs = observation();
+    obs.self_goal[0] = 0.4;
+    obs.geometry.cells[10] = [0.75, 0.5];
+    obs.geometry.rays[5] = [1.0, 0.3, 0.8, 0.2];
+    obs.objects[0][0] = 1.0;
+    obs.objects[0][3] = 0.5;
+
+    let mut s_ref = C3State::default();
+    let mut s_none = C3State::default();
+    let out_ref = genome.infer(&obs, &mut s_ref).unwrap();
+    let out_none = genome
+        .infer_lesioned(&obs, &mut s_none, C3Lesion::None)
+        .unwrap();
+    assert_eq!(out_ref, out_none);
+    assert_eq!(s_ref, s_none);
+
+    // NoMemory keeps hidden strictly zero across multiple ticks and is stateless.
+    let mut s_mem = C3State {
+        hidden: [0.5; RECURRENT_UNITS],
+    };
+    let a1 = genome
+        .infer_lesioned(&obs, &mut s_mem, C3Lesion::NoMemory)
+        .unwrap();
+    assert_eq!(s_mem.hidden, [0.0; RECURRENT_UNITS]);
+    let a2 = genome
+        .infer_lesioned(&obs, &mut s_mem, C3Lesion::NoMemory)
+        .unwrap();
+    assert_eq!(a1, a2);
+
+    // NoSlowMem zeroes u8..u15 while updating u0..u7; NoFastMem does the opposite.
+    let mut s_no_slow = C3State::default();
+    genome
+        .infer_lesioned(&obs, &mut s_no_slow, C3Lesion::NoSlowMem)
+        .unwrap();
+    assert!(s_no_slow.hidden[..8].iter().any(|&v| v != 0.0));
+    assert!(s_no_slow.hidden[8..].iter().all(|&v| v == 0.0));
+
+    let mut s_no_fast = C3State::default();
+    genome
+        .infer_lesioned(&obs, &mut s_no_fast, C3Lesion::NoFastMem)
+        .unwrap();
+    assert!(s_no_fast.hidden[..8].iter().all(|&v| v == 0.0));
+    assert!(s_no_fast.hidden[8..].iter().any(|&v| v != 0.0));
+
+    // ActionTrace exposes prev_hidden, updated hidden, and gates matching recurrent_unit_stats.
+    let stats = genome.recurrent_unit_stats();
+    assert_eq!(stats.len(), RECURRENT_UNITS);
+    assert!((stats[0].0 - (-0.5)).abs() < 1e-6);
+    assert!(stats.iter().all(|&(_, rms)| rms > 0.0));
+
+    let mut s_tr = C3State::default();
+    let tr = genome.inspect(&obs, &mut s_tr).unwrap();
+    assert_eq!(tr.prev_hidden, [0.0; RECURRENT_UNITS]);
+    assert_eq!(tr.hidden, s_tr.hidden);
+    assert!(tr.gate.iter().all(|&z| (0.0..=1.0).contains(&z)));
+}

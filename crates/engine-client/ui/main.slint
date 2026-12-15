@@ -941,6 +941,8 @@ export component MainWindow inherits Window {
     in property <string> duck-compare-banner;
     in property <int> duck-compare-mode: 0;
     in property <string> duck-archive-label;
+    in property <string> duck-lesion-label: "Lesion";
+    in property <bool> duck-lesion-active: false;
     in property <string> duck-best-lens-label: "Best";
     in-out property <int> duck-term: 0;
     in property <image> duck-current-frame;
@@ -959,6 +961,8 @@ export component MainWindow inherits Window {
     in property <[DuckOutput]> duck-best-outputs;
     in property <image> duck-polar;
     in property <[float]> duck-units;
+    in property <[float]> duck-memory-units;
+    in property <string> duck-memory-summary: "16 memory";
     in property <[float]> duck-signal;
     in property <float> duck-unit-scale: 1;
     in property <float> duck-signal-scale: 1;
@@ -4141,10 +4145,12 @@ export component MainWindow inherits Window {
             identity: root.duck-compare ? (root.duck-inspect == 0 ? root.duck-left-heading : root.duck-right-heading) : root.duck-inspect == 0 ? "Latest" : "Best";
             action: ["Move","Jump","Run","Dive"][root.duck-action];
             status: root.duck-inspect-status; polar: root.duck-polar;
-            units: root.duck-units; unit-scale: root.duck-unit-scale; signal: root.duck-signal; signal-scale: root.duck-signal-scale;
+            units: root.duck-units; memory-units: root.duck-memory-units; memory-summary: root.duck-memory-summary;
+            unit-scale: root.duck-unit-scale; signal: root.duck-signal; signal-scale: root.duck-signal-scale;
             drivers: root.duck-drivers; driver-scale: root.duck-driver-scale;
             timeline-fraction: root.duck-timeline-fraction; timeline-label: root.duck-timeline-label; timeline-pins: root.duck-timeline-pins;
             compare-mode: root.duck-compare-mode; archive-label: root.duck-archive-label;
+            lesion-label: root.duck-lesion-label; lesion-active: root.duck-lesion-active;
             focus-index: root.training-focus;
             scrub(f) => { root.duck-scrub(f); }
             brain-action(cmd) => { root.training-command(cmd); }
