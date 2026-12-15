@@ -217,9 +217,11 @@ impl RulePilotV1 {
                     self.progress(distance.abs(), o.tick);
                     if distance.abs() > 0.7 {
                         action.horizontal = (distance * 0.4).clamp(-1.0, 1.0);
-                        action.primary_held = o.supported_planet.is_some()
-                            && o.relative_speed.abs() < 0.4
-                            && !self.was_jumping;
+                        action.primary_held = if o.supported_planet.is_some() {
+                            o.relative_speed.abs() < 0.4 && !self.was_jumping
+                        } else {
+                            self.was_jumping && actor.velocity.dot(o.actor_up) > 0.0
+                        };
                     }
                 } else {
                     self.blocked("no usable hatch floor", o.tick);

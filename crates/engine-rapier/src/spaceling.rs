@@ -21,6 +21,11 @@ pub const HALF_SEGMENT: f32 = 0.3;
 
 const AIR_BALANCE_STRENGTH: f32 = 0.15;
 const BALANCE_CONTACT_FADE_SECONDS: f32 = 0.15;
+/// Factor applied once to outward jump velocity when Jump is released while
+/// ascending from an unboosted ground jump. Halving outward speed quarters the
+/// remaining rise (~31% height on a 1-tick tap, smooth monotonic control up to
+/// full 1.78 m height when held to apex).
+pub const JUMP_CUT_VELOCITY_SCALE: f32 = 0.5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpacelingSpec {
@@ -195,6 +200,7 @@ pub struct SpacelingAssembly {
     spec: SpacelingSpec,
     up: Vec2,
     jump_was_held: bool,
+    jump_cut_armed: bool,
     pending_get_up: bool,
     jumps: u64,
     balance: SpacelingBalance,
@@ -265,6 +271,7 @@ impl SpacelingAssembly {
             spec,
             up: Vec2::new(0.0, 1.0).rotate_radians(angle),
             jump_was_held: false,
+            jump_cut_armed: false,
             pending_get_up: false,
             jumps: 0,
             balance: SpacelingBalance::Balanced,
@@ -403,6 +410,7 @@ impl SpacelingAssembly {
         }
         if self.balance == SpacelingBalance::KnockedDown || !has_gravity {
             self.balance_support_weight = 0.0;
+            self.jump_cut_armed = false;
             self.expected_velocity = Some(motion.linear_velocity + gravity * dt);
             return false;
         }
@@ -499,13 +507,25 @@ impl SpacelingAssembly {
             // is only angular assistance, never coyote time or ground adhesion.
             self.balance_support_weight = 0.0;
             let support_velocity = snapshot.support.unwrap().velocity;
+            self.air_reference_velocity = support_velocity;
             let outward_speed = (motion.linear_velocity - support_velocity).dot(self.up);
             physics.apply_velocity_delta(
                 self.body,
                 self.up * (self.spec.jump_speed - outward_speed).max(0.0),
                 true,
             );
+            self.jump_cut_armed = true;
             self.jumps += 1;
+        } else if self.jump_cut_armed {
+            let velocity = physics.motion(self.body).unwrap().linear_velocity;
+            let outward_speed = (velocity - self.air_reference_velocity).dot(self.up);
+            if recovering || outward_speed <= 0.0 {
+                self.jump_cut_armed = false;
+            } else if !control.jump_held {
+                let cut = outward_speed * (1.0 - JUMP_CUT_VELOCITY_SCALE);
+                physics.apply_velocity_delta(self.body, self.up * -cut, true);
+                self.jump_cut_armed = false;
+            }
         }
         if let Some(pack) = &mut self.jetpack {
             if jump {
@@ -527,6 +547,9 @@ impl SpacelingAssembly {
                     pack.charge = (pack.charge - burn / jetpack::BURN_SECONDS).max(0.0);
                     pack.burn_seconds += burn;
                     pack.active = true;
+                    // Once the jetpack actively lifts, fuel burn duration governs
+                    // height smoothly instead of snapping velocity on release.
+                    self.jump_cut_armed = false;
                 }
             }
         }
@@ -637,6 +660,9 @@ impl SpacelingAssembly {
             self.lose_grip(physics, grip::GripLoss::KnockedDown);
         }
         self.balance = balance;
+        if balance != SpacelingBalance::Balanced {
+            self.jump_cut_armed = false;
+        }
         self.recovery_seconds = 0.0;
         self.unsupported_seconds = 0.0;
         self.settled_seconds = 0.0;

@@ -139,6 +139,63 @@ fn jump_requires_a_new_press_and_real_support() {
 }
 
 #[test]
+fn releasing_jump_early_cuts_spaceling_jump_height_monotonically() {
+    let measure = |hold_ticks: usize, repulse_after_cut: bool| {
+        let (mut world, mut spaceling) = floor_fixture(0.0, Vec2::ZERO);
+        settle(&mut world, &mut spaceling);
+        let start_y = spaceling.snapshot(&world).unwrap().motion.position.y;
+        let mut peak = start_y;
+        for i in 0..120 {
+            let hold = if repulse_after_cut && i == hold_ticks + 2 {
+                true
+            } else {
+                i < hold_ticks
+            };
+            tick(
+                &mut world,
+                &mut spaceling,
+                SpacelingControl {
+                    walk: 0.0,
+                    jump_held: hold,
+                },
+                GRAVITY,
+            );
+            let snap = spaceling.snapshot(&world).unwrap();
+            peak = peak.max(snap.motion.position.y);
+            assert_eq!(snap.knockdowns, 0, "jump cut must never trigger knockdown");
+            if i > 2 && snap.grounded() {
+                break;
+            }
+        }
+        assert_eq!(spaceling.snapshot(&world).unwrap().jumps, 1);
+        peak - start_y
+    };
+
+    let tap = measure(1, false);
+    let tap_repulse = measure(1, true);
+    let short_hold = measure(5, false);
+    let mid_hold = measure(12, false);
+    let full_hold = measure(120, false);
+
+    assert!(
+        tap < short_hold && short_hold < mid_hold && mid_hold < full_hold,
+        "tap={tap} short={short_hold} mid={mid_hold} full={full_hold}"
+    );
+    assert!(
+        tap > full_hold * 0.22 && tap < full_hold * 0.48,
+        "1-tick tap should produce a crisp short hop: tap={tap} full={full_hold}"
+    );
+    assert!(
+        full_hold > 1.65 && full_hold < 1.90,
+        "full hold should preserve 1.78 m ballistic jump: full={full_hold}"
+    );
+    assert!(
+        (tap_repulse - tap).abs() < 1e-4,
+        "re-pressing and releasing in midair must not double-cut: tap={tap} repulse={tap_repulse}"
+    );
+}
+
+#[test]
 fn walking_and_idling_use_translating_support_velocity() {
     for direction in [0.0, -1.0, 1.0] {
         let (mut world, mut spaceling) = floor_fixture(0.0, Vec2::new(3.0, 0.0));

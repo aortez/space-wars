@@ -366,6 +366,8 @@ pub(super) fn run_probe(mut state: SurfaceSortieState, kind: ProbeKind) -> Probe
         .map_or(0, |snapshot| snapshot.jumps);
     let mut arc = 0.0;
     let mut previous_angle = initial_angle;
+    let mut previous_altitude = initial_height;
+    let mut hold_jump = kind == ProbeKind::Jump;
     let mut distance = 0.0_f32;
     let max_ticks = match kind {
         ProbeKind::Landing => 900,
@@ -377,7 +379,7 @@ pub(super) fn run_probe(mut state: SurfaceSortieState, kind: ProbeKind) -> Probe
             &mut state,
             SurfaceSortieAction {
                 horizontal: if kind == ProbeKind::Walk { 1.0 } else { 0.0 },
-                primary_held: kind == ProbeKind::Takeoff || (kind == ProbeKind::Jump && tick == 0),
+                primary_held: kind == ProbeKind::Takeoff || hold_jump,
                 ..SurfaceSortieAction::default()
             },
         );
@@ -395,7 +397,12 @@ pub(super) fn run_probe(mut state: SurfaceSortieState, kind: ProbeKind) -> Probe
                 distance = arc;
             }
             ProbeKind::Jump => {
-                distance = distance.max(pilot_altitude(&state) - initial_height.unwrap())
+                let altitude = pilot_altitude(&state);
+                if tick > 0 && previous_altitude.is_some_and(|prev| altitude < prev) {
+                    hold_jump = false;
+                }
+                previous_altitude = Some(altitude);
+                distance = distance.max(altitude - initial_height.unwrap());
             }
             ProbeKind::Takeoff => distance = distance.max(state.pilots[0].landing.altitude),
             _ => {}

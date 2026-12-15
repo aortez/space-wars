@@ -85,7 +85,16 @@ fn enter(state: &mut SpacelingLabState) {
         },
         10,
     );
-    walk(state, 1., 62);
+    hold(
+        state,
+        SpacelingLabAction {
+            walk: 1.,
+            jump_held: true,
+            ..Default::default()
+        },
+        20,
+    );
+    walk(state, 1., 42);
     walk(state, 0., 58);
     walk(state, -1., 80);
     wait_until(state, 2 * CYCLE);
