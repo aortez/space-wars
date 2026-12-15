@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod brain_assembly;
+pub mod creature_task;
 pub mod duck_analysis;
 pub mod duck_recipe;
 pub mod evolution;

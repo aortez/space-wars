@@ -200,6 +200,8 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     wait(&|| window.get_training_can_start());
     activate("launcher.training");
     activate("training.recipe.previous");
+    assert_eq!(window.get_training_recipe_label(), "Spaceling · Flat Lab");
+    activate("training.recipe.previous");
     assert_eq!(window.get_training_recipe_label(), "Clock duck · Parkour");
     window.set_training_population(4);
     window.set_training_generations(2);
@@ -493,7 +495,7 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     };
     let start = decision_tick();
     let recorded = scored.control_at(start);
-    let outputs = if scored.case.entrance_right {
+    let outputs = if scored.case.entrance_right() {
         viewer.get_duck_best_outputs()
     } else {
         viewer.get_duck_current_outputs()
@@ -531,7 +533,9 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
             cases_per_generation: 1,
             generations: 2,
             workers: 2,
-            case_mix: vec![engine_common::ClockDuckCoursePattern::Steps],
+            case_mix: vec![engine_common::CoursePattern::ClockDuck(
+                engine_common::ClockDuckCoursePattern::Steps,
+            )],
             auto_curriculum: true,
             ..Default::default()
         },
@@ -1061,7 +1065,9 @@ fn remote_head_attaches_streams_toggles_read_only_steers_and_detaches_without_st
                 generations: 2,
                 workers: 2,
                 islands: 1,
-                case_mix: vec![engine_common::ClockDuckCoursePattern::Steps],
+                case_mix: vec![engine_common::CoursePattern::ClockDuck(
+                    engine_common::ClockDuckCoursePattern::Steps,
+                )],
                 auto_curriculum: true,
                 ..Default::default()
             },
@@ -1196,7 +1202,9 @@ fn remote_head_attaches_streams_toggles_read_only_steers_and_detaches_without_st
         generations: 1,
         workers: 2,
         islands: 1,
-        case_mix: vec![engine_common::ClockDuckCoursePattern::Steps],
+        case_mix: vec![engine_common::CoursePattern::ClockDuck(
+            engine_common::ClockDuckCoursePattern::Steps,
+        )],
         auto_curriculum: true,
         ..Default::default()
     };
@@ -1317,7 +1325,9 @@ fn runs_dashboard_cards_overlay_race_and_ab_champion_compare() {
         generations: 10,
         workers: 2,
         islands: 1,
-        case_mix: vec![engine_common::ClockDuckCoursePattern::Steps],
+        case_mix: vec![engine_common::CoursePattern::ClockDuck(
+            engine_common::ClockDuckCoursePattern::Steps,
+        )],
         auto_curriculum: true,
         adaptive_mutation: false,
         ..Default::default()

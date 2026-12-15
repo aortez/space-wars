@@ -3,12 +3,13 @@
 use super::backend::RunSource;
 use crate::{DuckInsightArchetypeRow, DuckInsightSenseRow, DuckInsightTierRow, MainWindow};
 use engine_agent::{
+    creature_task::{self, CreatureCase},
     duck_analysis::{
         ANALYSIS_CANCELLED, AnalysisConfig, AnalysisReport, AnalysisSuite, AnalyzedRunBundle,
         SensoryPathway,
     },
-    duck_recipe::{self, DuckCase},
 };
+use engine_common::CreatureTask;
 use slint::{ModelRc, VecModel};
 use spacewars_ai::c3::C3Genome;
 use std::{
@@ -24,7 +25,7 @@ use std::{
 pub(super) struct InsightSnapshotMeta {
     pub run_id: String,
     pub generation: u32,
-    pub case: DuckCase,
+    pub case: CreatureCase,
 }
 
 /// Resolved Watch target carrying the exact in-memory genomes from the analyzed
@@ -161,13 +162,21 @@ impl InsightsState {
                 .is_some_and(|analyzed| analyzed != self.full_2d_suite)
     }
 
-    pub fn start_refresh(&mut self, source: RunSource, viewing_generation: Option<u32>) {
+    pub fn start_refresh(
+        &mut self,
+        source: RunSource,
+        task: CreatureTask,
+        viewing_generation: Option<u32>,
+    ) {
         self.cancel_in_flight();
         self.reap_finished();
 
         let full_2d_suite = self.full_2d_suite;
         let suite = if full_2d_suite {
-            AnalysisSuite::Curriculum2d
+            match task {
+                CreatureTask::ClockDuck => AnalysisSuite::Curriculum2d,
+                CreatureTask::SpacelingFlat => AnalysisSuite::SpacelingFlat,
+            }
         } else {
             AnalysisSuite::Auto
         };
@@ -288,11 +297,15 @@ impl InsightsState {
         let Some(arch) = &run.archetypes else {
             return;
         };
-        let case = duck_recipe::qualification_cases(report.seed, 1, &report.suite_patterns)
+        let task = report
+            .suite_patterns
+            .first()
+            .map_or(CreatureTask::ClockDuck, |p| p.task());
+        let case = creature_task::qualification_cases(task, report.seed, 1, &report.suite_patterns)
             .into_iter()
             .next()
             .map(|pair| pair[0])
-            .unwrap_or_else(|| DuckCase::seeded(report.seed));
+            .unwrap_or_else(|| CreatureCase::default_for_task(task, report.seed));
         let meta = InsightSnapshotMeta {
             run_id: run.run_id.clone(),
             generation: run.completed,
@@ -444,7 +457,7 @@ impl InsightsState {
                 .map(|row| DuckInsightTierRow {
                     tier: row
                         .pattern
-                        .tier_2d()
+                        .curriculum_tier()
                         .map_or_else(|| "—".into(), |t| format!("T{t}"))
                         .into(),
                     pattern: row.pattern.slug().into(),

@@ -20,7 +20,7 @@ fn train_tiny_run(
         sigma: 0.1,
         adaptive_mutation: false,
         tournament: 2,
-        case_mix,
+        case_mix: case_mix.into_iter().map(CoursePattern::ClockDuck).collect(),
         cases_per_generation: 1,
         workers: 2,
         auto_curriculum,
@@ -180,7 +180,7 @@ fn analyze_runs_single_and_multi_run_is_deterministic_across_workers() {
     train_tiny_run(dir_b.path(), 22, vec![ClockDuckCoursePattern::Steps], true);
 
     let config = AnalysisConfig {
-        suite: AnalysisSuite::Pattern(ClockDuckCoursePattern::Steps),
+        suite: AnalysisSuite::Pattern(CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)),
         seed: 7,
         cases_per_pattern: 1,
         population_sample: 0,
@@ -287,7 +287,7 @@ fn gen_zero_checkpoint_omits_champion_layer_metrics_and_keeps_population_spread(
         population: 4,
         seed: 33,
         generations: 2,
-        case_mix: vec![ClockDuckCoursePattern::Steps],
+        case_mix: vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)],
         cases_per_generation: 1,
         workers: 1,
         auto_curriculum: true,
@@ -296,7 +296,7 @@ fn gen_zero_checkpoint_omits_champion_layer_metrics_and_keeps_population_spread(
     let _trainer = Trainer::new(config, dir.path().to_path_buf()).unwrap();
 
     let analysis_cfg = AnalysisConfig {
-        suite: AnalysisSuite::Pattern(ClockDuckCoursePattern::Steps),
+        suite: AnalysisSuite::Pattern(CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)),
         seed: 1,
         cases_per_pattern: 1,
         population_sample: 0,
@@ -327,7 +327,7 @@ fn cancellable_analysis_honors_cancel_flag_and_retains_evaluated_genomes() {
     let dir = tempfile::tempdir().unwrap();
     train_tiny_run(dir.path(), 44, vec![ClockDuckCoursePattern::Steps], true);
     let analysis_cfg = AnalysisConfig {
-        suite: AnalysisSuite::Pattern(ClockDuckCoursePattern::Steps),
+        suite: AnalysisSuite::Pattern(CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)),
         seed: 3,
         cases_per_pattern: 1,
         population_sample: 0,

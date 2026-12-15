@@ -1523,7 +1523,7 @@ impl Canvas {
 mod tests {
     use super::*;
     use engine_agent::trainer::GenerationBehavior;
-    use engine_common::ClockDuckCoursePattern as Pattern;
+    use engine_common::{ClockDuckCoursePattern as Pattern, CoursePattern};
 
     fn trend(generation: u32, best: f64, mean: f64, promoted: bool) -> Trend {
         Trend {
@@ -1532,7 +1532,7 @@ mod tests {
             mean: [mean, 0., 0., 0., 0., 0.],
             spread: [0.; 6],
             cases: 2,
-            mix: vec![Pattern::Platforms],
+            mix: vec![CoursePattern::ClockDuck(Pattern::Platforms)],
             tier: None,
             graduated_to: None,
             auto_curriculum: false,
@@ -1603,7 +1603,7 @@ mod tests {
             })
             .collect();
         for g in &mut history[500..] {
-            g.mix = vec![Pattern::Terraces];
+            g.mix = vec![CoursePattern::ClockDuck(Pattern::Terraces)];
         }
         let plot = build_view(&history, ChartView::Terms, 1, BehaviorGroup::Skills, 400.);
         // Five generations per point: both best and mean average across chunks
@@ -1645,9 +1645,9 @@ mod tests {
             .map(|g| {
                 let tier = if g <= 30 { 0 } else { 1 };
                 let mix = if tier == 0 {
-                    vec![Pattern::Steps]
+                    vec![CoursePattern::ClockDuck(Pattern::Steps)]
                 } else {
-                    vec![Pattern::Overhangs]
+                    vec![CoursePattern::ClockDuck(Pattern::Overhangs)]
                 };
                 Trend {
                     generation: g,
@@ -1814,9 +1814,9 @@ mod tests {
             .map(|g| {
                 let tier = if g <= 60 { 0 } else { 1 };
                 let mix = if tier == 0 {
-                    vec![Pattern::Steps]
+                    vec![CoursePattern::ClockDuck(Pattern::Steps)]
                 } else {
-                    vec![Pattern::Overhangs]
+                    vec![CoursePattern::ClockDuck(Pattern::Overhangs)]
                 };
                 let mut t = trend(g, 0., 0., g == 1 || g == 70);
                 t.best[0] = if tier == 0 { 4.0 } else { 1.0 };

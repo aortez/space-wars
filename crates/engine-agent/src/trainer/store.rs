@@ -5,10 +5,13 @@ use super::{
     selection::{Mutation, MutationPortfolio, PhaseTracker},
 };
 use crate::{
-    duck_recipe,
+    creature_task, duck_recipe,
     evolution::{atomic_write, read_bounded, runtime_id},
 };
-use engine_common::brain_controls::{CREATURE_PROFILE, CREATURE_SENSES};
+use engine_common::{
+    CoursePattern, CreatureTask,
+    brain_controls::{CREATURE_PROFILE, CREATURE_SENSES},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use spacewars_ai::c3::{ARCHITECTURE, C3Genome, DECISION_TICKS};
@@ -41,6 +44,16 @@ pub struct Contract {
     pub decision_ticks: u32,
     pub selection: String,
 }
+impl Contract {
+    pub fn for_task(task: CreatureTask) -> Self {
+        Self {
+            recipe: creature_task::recipe_id(task).into(),
+            scoring: creature_task::score_id(task).into(),
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for Contract {
     fn default() -> Self {
         Self {
@@ -186,7 +199,7 @@ pub(super) fn save_population(dir: &Path, population: &[Arc<C3Genome>]) -> Resul
 impl Checkpoint {
     pub fn new(config: TrainerConfig, genomes: &[Arc<C3Genome>]) -> Result<Self, String> {
         let population: Vec<_> = genomes.iter().map(|g| g.id().to_owned()).collect();
-        let contract = Contract::default();
+        let contract = Contract::for_task(config.task);
         let runtime = runtime_id().map_err(reason)?;
         let identity =
             serde_json::to_vec(&(&contract, &config, &population, &runtime)).map_err(reason)?;
@@ -194,7 +207,7 @@ impl Checkpoint {
             config
                 .case_mix
                 .first()
-                .and_then(|p| p.tier_2d())
+                .and_then(|p| p.curriculum_tier())
                 .unwrap_or(0)
         });
         Ok(Self {
@@ -229,7 +242,7 @@ impl Checkpoint {
         let mut config = self.config.clone();
         if config.auto_curriculum
             && let Some(tier) = self.curriculum_tier
-            && let Some(pattern) = engine_common::ClockDuckCoursePattern::from_tier_2d(tier)
+            && let Some(pattern) = CoursePattern::from_task_tier(config.task, tier)
         {
             config.case_mix = vec![pattern];
         }
@@ -244,7 +257,7 @@ impl Checkpoint {
             s.fitness.len() == s.population.len()
         };
         if s.version != 1
-            || s.contract != Contract::default()
+            || s.contract != Contract::for_task(s.config.task)
             || !valid_id(&s.run_id)
             || s.completed > s.config.generations
             || s.population.len() != s.config.population
@@ -277,7 +290,7 @@ impl Checkpoint {
             && edit.effective_generation <= self.completed + 1
             && edit.config.auto_curriculum
             && let Some(tier) = self.curriculum_tier
-            && let Some(pattern) = engine_common::ClockDuckCoursePattern::from_tier_2d(tier)
+            && let Some(pattern) = CoursePattern::from_task_tier(edit.config.task, tier)
         {
             edit.config.case_mix = vec![pattern];
         }
@@ -550,7 +563,7 @@ mod tests {
             dive: false,
         };
         let visit = Visit {
-            case: DuckCase::seeded(1),
+            case: DuckCase::seeded(1).into(),
             reference: None,
             progress,
             score,

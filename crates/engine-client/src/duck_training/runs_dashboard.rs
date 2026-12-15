@@ -5,13 +5,13 @@
 use super::plot::{self, CHAMP, COURSE, MEAN, RACE_COLORS, RED, RaceMetric, RaceSeries};
 use crate::{DuckRaceLegendRow, DuckRunCardRow, MainWindow};
 use engine_agent::{
-    duck_recipe::DuckCase,
+    creature_task::CreatureCase,
     remote::{
         RemoteHandle, RemoteRunState, RunCardSummary, RunCatalog, continuous_progress_percent,
     },
     trainer::{GenerationSummary, Trainer},
 };
-use engine_common::ClockDuckCoursePattern;
+use engine_common::CreatureTask;
 use slint::{Color, ComponentHandle, Image, ModelRc, VecModel};
 use spacewars_ai::c3::C3Genome;
 use std::{
@@ -40,7 +40,7 @@ pub(super) struct LoadedRunPair {
     pub b_name: String,
     pub b_gen: u32,
     pub b_genome: Arc<C3Genome>,
-    pub case: DuckCase,
+    pub case: CreatureCase,
 }
 
 #[derive(Clone)]
@@ -713,10 +713,9 @@ fn load_champion_pair(
             (gen_num, Arc::new(genome), case)
         }
     };
-    let case = a_case.or(b_case).unwrap_or_else(|| DuckCase {
-        pattern: ClockDuckCoursePattern::Steps,
-        ..DuckCase::seeded(1)
-    });
+    let case = a_case
+        .or(b_case)
+        .unwrap_or_else(|| CreatureCase::default_for_task(CreatureTask::ClockDuck, 1));
     Ok(LoadedRunPair {
         a_name: a_name.to_string(),
         a_gen,
@@ -758,7 +757,10 @@ fn card_status(card: &RunCardSummary) -> (&'static str, i32) {
 }
 
 fn format_config_tags(card: &RunCardSummary) -> String {
-    let mut parts = Vec::with_capacity(5);
+    let mut parts = Vec::with_capacity(6);
+    if card.task != CreatureTask::ClockDuck {
+        parts.push(card.task.label().to_string());
+    }
     parts.push(card.mix_label.clone());
     parts.push(format!("P{}", card.population));
     if card.islands > 1 {

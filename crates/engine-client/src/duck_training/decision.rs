@@ -1,5 +1,6 @@
 //! Inputs, sensory attribution, and action-head terms for one decision in a replay.
-use engine_common::brain_controls::BodyProfile;
+use engine_agent::creature_task::CreatureEpisode;
+use engine_common::{CreatureTask, brain_controls::CreatureControls};
 use engine_core::Vec2;
 use engine_rapier::world::polar::{
     PolarSensor,
@@ -8,7 +9,6 @@ use engine_rapier::world::polar::{
         ObjectKind,
     },
 };
-use scenario_clock::duck_training::{DuckControls, DuckEpisode};
 use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
 use spacewars_ai::c3::{C3Genome, C3Lesion, C3State, DECISION_TICKS, RECURRENT_UNITS};
 use std::{f32::consts::TAU, sync::OnceLock};
@@ -22,12 +22,13 @@ const RAY_COUNT: usize = 128;
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 
 pub(super) struct Decision {
+    pub task: CreatureTask,
     pub tick: u64,
     pub outputs: [f32; 4],
     pub prev_state: C3State,
     pub hidden: [f32; RECURRENT_UNITS],
     pub gate: [f32; RECURRENT_UNITS],
-    pub applied: DuckControls,
+    pub applied: CreatureControls,
     pub jump_rising: bool,
     pub grounded: bool,
     pub ledge_attached: bool,
@@ -50,7 +51,7 @@ pub(super) struct Decision {
 impl Decision {
     #[allow(clippy::too_many_arguments)]
     pub fn read(
-        episode: &DuckEpisode,
+        episode: &CreatureEpisode,
         sensor: &PolarSensor,
         genome: &C3Genome,
         state: &mut C3State,
@@ -70,7 +71,7 @@ impl Decision {
         let trace = genome
             .inspect_lesioned(&observation, state, lesion)
             .map_err(|e| e.to_string())?;
-        let applied = DuckControls::decode(&trace.outputs, &BodyProfile::duck()).controls;
+        let applied = CreatureControls::decode(&trace.outputs, &episode.body_profile()).controls;
         let attribution = compute_attribution
             .then(|| {
                 compute_single_tick_attribution(
@@ -125,9 +126,10 @@ impl Decision {
         let goal = Vec2::new(motion[0] + motion[8], motion[1] + motion[9]);
         let velocity = Vec2::new(motion[4], motion[5]);
         let grounded = motion[18] > 0.5;
-        let ledge_attached = episode.ledge_attached();
+        let ledge_attached = episode.secondary_posture();
         let waypoints = episode.progress().crossings;
         Ok(Self {
+            task: episode.task(),
             tick,
             outputs: trace.outputs,
             prev_state,
@@ -186,7 +188,10 @@ impl Decision {
 
     pub fn state_badge(&self) -> String {
         let posture = if self.ledge_attached {
-            "Ledge"
+            match self.task {
+                CreatureTask::ClockDuck => "Ledge",
+                CreatureTask::SpacelingFlat => "Knocked",
+            }
         } else if self.grounded {
             "Ground"
         } else {
@@ -446,15 +451,17 @@ mod tests {
 
     #[test]
     fn first_clock_decision_uses_live_controls_and_points_to_the_far_wall() {
-        use scenario_clock::duck_training::{DuckCase, DuckDriver};
+        use engine_agent::creature_task::{CreatureCase, EpisodeDriver};
+        use engine_common::brain_controls::BodyProfile;
+        use scenario_clock::duck_training::DuckCase;
         let genome = C3Genome::random(1, 1);
         for entrance_right in [false, true] {
-            let case = DuckCase {
+            let case = CreatureCase::ClockDuck(DuckCase {
                 entrance_right,
                 ..DuckCase::seeded(0)
-            };
-            let mut episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
-            let sensor = episode.sensor().unwrap();
+            });
+            let mut episode = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
+            let sensor = episode.shared_sensor().unwrap();
             let mut state = C3State::default();
             assert!(
                 Decision::read(
@@ -497,7 +504,7 @@ mod tests {
             assert_eq!(decision.memory_units(), &infer_state.hidden);
             assert_eq!(
                 decision.applied,
-                DuckControls::decode(&actions, &BodyProfile::duck()).controls
+                CreatureControls::decode(&actions, &BodyProfile::duck()).controls
             );
             assert_eq!(decision.outputs, actions);
             assert!(decision.attribution.is_some());

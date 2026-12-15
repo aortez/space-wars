@@ -2,15 +2,15 @@
 //! headless `engine-agent` Clock duck trainer.
 
 use crate::{
+    creature_task::CreatureCase,
     duck_analysis::{AnalysisConfig, AnalysisReport},
-    duck_recipe::DuckCase,
     trainer::{
         Champion, EditOutcome, Generation, GenerationSummary, Phase, Replay, TrainerConfig,
         TrainerContract,
     },
     training_workers::{SystemMetrics, WorkerConfig, WorkerSnapshot},
 };
-use engine_common::ClockDuckCoursePattern;
+use engine_common::{CoursePattern, CreatureTask};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, ErrorKind, Read, Write};
 
@@ -27,6 +27,8 @@ pub const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 pub struct RunCardSummary {
     pub name: String,
     pub run_id: String,
+    #[serde(default)]
+    pub task: CreatureTask,
     pub completed: u32,
     pub generations: u32,
     pub is_live: bool,
@@ -106,7 +108,7 @@ pub struct EditPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tournament: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub case_mix: Option<Vec<ClockDuckCoursePattern>>,
+    pub case_mix: Option<Vec<CoursePattern>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cases_per_generation: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -363,7 +365,7 @@ pub enum ResponsePayload {
         generation: u32,
         genome_id: String,
         genome_json: String,
-        sample_case: Option<DuckCase>,
+        sample_case: Option<CreatureCase>,
     },
     Error {
         message: String,

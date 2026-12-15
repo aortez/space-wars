@@ -1,8 +1,13 @@
 use super::*;
+use crate::duck_recipe::DuckCase;
 use std::{
     fs,
     sync::atomic::{AtomicU32, Ordering},
 };
+
+fn duck_pat(p: ClockDuckCoursePattern) -> CoursePattern {
+    CoursePattern::ClockDuck(p)
+}
 
 fn small(population: usize, generations: u32) -> TrainerConfig {
     TrainerConfig {
@@ -16,7 +21,7 @@ fn small(population: usize, generations: u32) -> TrainerConfig {
 }
 
 /// A genome's fitness on courses that it visits from both doors.
-fn fitness_on(courses: &[[DuckCase; 2]], genome: &C3Genome) -> Fitness {
+fn fitness_on(courses: &[[CreatureCase; 2]], genome: &C3Genome) -> Fitness {
     duck_recipe::merged(
         courses.iter().map(|pair| {
             pair.map(|case| duck_recipe::run_model(case, genome, false).unwrap().score)
@@ -75,9 +80,14 @@ fn kept_genomes_play_the_childrens_courses_and_the_fittest_stay() {
             workers.snapshot().completed_episodes - before,
             2 * (scored + checked) as u64
         );
-        let courses =
-            duck_recipe::training_cases(config.seed, u64::from(generation), &config.case_mix, 1)
-                .unwrap();
+        let courses = creature_task::training_cases(
+            config.task,
+            config.seed,
+            u64::from(generation),
+            &config.case_mix,
+            1,
+        )
+        .unwrap();
         let fitness: Vec<Fitness> = job
             .population
             .iter()
@@ -126,7 +136,10 @@ fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
     // and promotes more than once.
     let config = TrainerConfig {
         seed: 1,
-        case_mix: duck_recipe::PATTERNS.to_vec(),
+        case_mix: duck_recipe::PATTERNS
+            .into_iter()
+            .map(CoursePattern::ClockDuck)
+            .collect(),
         workers: std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
         ..small(4, 8)
     };
@@ -148,7 +161,8 @@ fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
                 let genome = Trainer::read_genome(root.path(), &check.genome).unwrap();
                 let samples: Vec<Fitness> = (0..ROBUST_SAMPLES)
                     .map(|sample| {
-                        let courses = duck_recipe::robust_cases(
+                        let courses = creature_task::robust_cases(
+                            config.task,
                             config.seed,
                             u64::from(generation),
                             sample,
@@ -229,7 +243,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
             ..Default::default()
         };
         let visit = Visit {
-            case: DuckCase::seeded(u64::from(generation)),
+            case: DuckCase::seeded(u64::from(generation)).into(),
             reference: None,
             progress,
             score: Score::of(progress),
@@ -583,7 +597,8 @@ fn latest_visit_replaces_unread_completions_and_archives_the_exact_genome() {
         ..small(2, 1)
     };
     // The last course's right-door visit comes last.
-    let last_case = duck_recipe::training_cases(
+    let last_case = creature_task::training_cases(
+        config.task,
         config.seed,
         1,
         &config.case_mix,
@@ -645,7 +660,8 @@ fn the_leaders_terms_and_door_exits_match_its_visits() {
     // The first generation's robust check is of its leader.
     let leader =
         Trainer::read_genome(root.path(), &record.robust.as_ref().unwrap().genome).unwrap();
-    let courses = duck_recipe::training_cases(config.seed, 1, &config.case_mix, 3).unwrap();
+    let courses =
+        creature_task::training_cases(config.task, config.seed, 1, &config.case_mix, 3).unwrap();
     let visits: Vec<Visit> = courses
         .iter()
         .flatten()
@@ -673,7 +689,10 @@ fn auto_curriculum_2d_runs_checkpoints_and_resumes_cleanly() {
     let mut job = Trainer::new(config, dir.into()).unwrap();
     let g1 = job.run_generation().unwrap();
     assert_eq!(g1.curriculum_tier, Some(0));
-    assert_eq!(g1.config.case_mix, vec![ClockDuckCoursePattern::Steps]);
+    assert_eq!(
+        g1.config.case_mix,
+        vec![duck_pat(ClockDuckCoursePattern::Steps)]
+    );
     assert!(g1.config.auto_curriculum);
     assert!(g1.current.progress.portal_course);
     drop(job);
@@ -701,7 +720,7 @@ fn curriculum_graduation_rebaselines_champion_and_advances_next_generation_tier(
     };
     let bad = TrainerConfig {
         auto_curriculum: true,
-        case_mix: vec![ClockDuckCoursePattern::Parkour],
+        case_mix: vec![duck_pat(ClockDuckCoursePattern::Parkour)],
         ..TrainerConfig::default()
     };
     assert!(bad.validate().is_err());
@@ -718,8 +737,8 @@ fn curriculum_graduation_rebaselines_champion_and_advances_next_generation_tier(
         .rebaseline_champion(&config, 1, Some(1), &champ, g1.champion.generation, false)
         .unwrap();
     assert_eq!(
-        refreshed_best.case.pattern,
-        ClockDuckCoursePattern::Overhangs
+        refreshed_best.case.pattern(),
+        duck_pat(ClockDuckCoursePattern::Overhangs)
     );
     assert_eq!(
         visited,
@@ -736,7 +755,10 @@ fn curriculum_graduation_rebaselines_champion_and_advances_next_generation_tier(
     let mut resumed = Trainer::resume(dir.into()).unwrap();
     let g2 = resumed.run_generation().unwrap();
     assert_eq!(g2.curriculum_tier, Some(1));
-    assert_eq!(g2.config.case_mix, vec![ClockDuckCoursePattern::Overhangs]);
+    assert_eq!(
+        g2.config.case_mix,
+        vec![duck_pat(ClockDuckCoursePattern::Overhangs)]
+    );
     assert!(g2.config.auto_curriculum);
     let saved = Trainer::read_replay(dir, Some(2)).unwrap().0;
     assert_eq!(saved.summary(), g2.summary());
@@ -827,13 +849,19 @@ fn sparse_edit_after_graduation_preserves_tier_and_case_count_edit_rebaselines_b
         .unwrap();
     assert_eq!(applied.load(Ordering::Relaxed), 4);
     assert_eq!(g3.curriculum_tier, Some(1));
-    assert_eq!(g3.config.case_mix, vec![ClockDuckCoursePattern::Overhangs]);
+    assert_eq!(
+        g3.config.case_mix,
+        vec![duck_pat(ClockDuckCoursePattern::Overhangs)]
+    );
     drop(job);
 
     let mut resumed = Trainer::resume(dir.into()).unwrap();
     let g4 = resumed.run_generation().unwrap();
     assert_eq!(g4.curriculum_tier, Some(1));
-    assert_eq!(g4.config.case_mix, vec![ClockDuckCoursePattern::Overhangs]);
+    assert_eq!(
+        g4.config.case_mix,
+        vec![duck_pat(ClockDuckCoursePattern::Overhangs)]
+    );
     assert!((g4.config.sigma - 0.12).abs() < 1e-6);
 }
 
@@ -847,7 +875,7 @@ fn explicit_mix_edit_does_not_contaminate_later_sparse_edit_after_graduation() {
         generations: 3,
         cases_per_generation: 2,
         workers: 1,
-        case_mix: vec![ClockDuckCoursePattern::Parkour],
+        case_mix: vec![duck_pat(ClockDuckCoursePattern::Parkour)],
         auto_curriculum: false,
         ..TrainerConfig::default()
     };
@@ -858,7 +886,7 @@ fn explicit_mix_edit_does_not_contaminate_later_sparse_edit_after_graduation() {
     // Explicitly switch from Parkour -> 2D Auto Curriculum (Steps) for Gen 2.
     let gen_for_mix = Trainer::modify_edit(dir, |settings| {
         settings.auto_curriculum = true;
-        settings.case_mix = vec![ClockDuckCoursePattern::Steps];
+        settings.case_mix = vec![duck_pat(ClockDuckCoursePattern::Steps)];
         Ok(())
     })
     .unwrap();
@@ -903,16 +931,19 @@ fn explicit_mix_edit_does_not_contaminate_later_sparse_edit_after_graduation() {
     // Gen-3 sigma edit against Tier 1 (`Overhangs`), not stale `Steps`.
     assert_eq!(
         Trainer::read_config(dir).unwrap().case_mix,
-        vec![ClockDuckCoursePattern::Overhangs]
+        vec![duck_pat(ClockDuckCoursePattern::Overhangs)]
     );
     let mut resumed = Trainer::resume(dir.into()).unwrap();
     assert_eq!(
         resumed.pending().unwrap().case_mix,
-        vec![ClockDuckCoursePattern::Overhangs]
+        vec![duck_pat(ClockDuckCoursePattern::Overhangs)]
     );
     let g3 = resumed.run_generation().unwrap();
     assert_eq!(g3.curriculum_tier, Some(1));
-    assert_eq!(g3.config.case_mix, vec![ClockDuckCoursePattern::Overhangs]);
+    assert_eq!(
+        g3.config.case_mix,
+        vec![duck_pat(ClockDuckCoursePattern::Overhangs)]
+    );
     assert!((g3.config.sigma - 0.08).abs() < 1e-6);
 }
 
@@ -926,7 +957,7 @@ fn explicit_tier_revert_during_active_override_is_preserved() {
         generations: 3,
         cases_per_generation: 2,
         workers: 1,
-        case_mix: vec![ClockDuckCoursePattern::Overhangs],
+        case_mix: vec![duck_pat(ClockDuckCoursePattern::Overhangs)],
         auto_curriculum: true,
         ..TrainerConfig::curriculum_2d()
     };
@@ -937,7 +968,7 @@ fn explicit_tier_revert_during_active_override_is_preserved() {
     // Explicitly override Gen 2 to Forks (tier 2).
     assert_eq!(
         Trainer::modify_edit(dir, |settings| {
-            settings.case_mix = vec![ClockDuckCoursePattern::Forks];
+            settings.case_mix = vec![duck_pat(ClockDuckCoursePattern::Forks)];
             Ok(())
         })
         .unwrap(),
@@ -951,7 +982,7 @@ fn explicit_tier_revert_during_active_override_is_preserved() {
         .run_generation_with(|_| {
             applied.store(
                 Trainer::modify_edit(dir, |settings| {
-                    settings.case_mix = vec![ClockDuckCoursePattern::Overhangs];
+                    settings.case_mix = vec![duck_pat(ClockDuckCoursePattern::Overhangs)];
                     settings.sigma = 0.08;
                     Ok(())
                 })
@@ -962,13 +993,19 @@ fn explicit_tier_revert_during_active_override_is_preserved() {
         .unwrap();
     assert_eq!(applied.load(Ordering::Relaxed), 3);
     assert_eq!(g2.curriculum_tier, Some(2));
-    assert_eq!(g2.config.case_mix, vec![ClockDuckCoursePattern::Forks]);
+    assert_eq!(
+        g2.config.case_mix,
+        vec![duck_pat(ClockDuckCoursePattern::Forks)]
+    );
     drop(job);
 
     let mut resumed = Trainer::resume(dir.into()).unwrap();
     let g3 = resumed.run_generation().unwrap();
     assert_eq!(g3.curriculum_tier, Some(1));
-    assert_eq!(g3.config.case_mix, vec![ClockDuckCoursePattern::Overhangs]);
+    assert_eq!(
+        g3.config.case_mix,
+        vec![duck_pat(ClockDuckCoursePattern::Overhangs)]
+    );
     assert!((g3.config.sigma - 0.08).abs() < 1e-6);
 }
 
@@ -1138,7 +1175,7 @@ fn pick_best_replay_prefers_active_primary_tier_over_higher_scoring_review_visit
         let mut case = DuckCase::seeded(10);
         case.pattern = pattern;
         let visit = Visit {
-            case,
+            case: case.into(),
             reference: None,
             progress: scenario_clock::duck_training::DuckProgress::default(),
             score,
@@ -1186,15 +1223,18 @@ fn pick_best_replay_prefers_active_primary_tier_over_higher_scoring_review_visit
     ];
 
     // Under Tier 2 (Forks), prefer the highest-scoring Forks visit over a higher-scoring Steps review.
-    let picked_t2 = pick_best_replay(&visits, Some(2));
-    assert_eq!(picked_t2.visit.case.pattern, ClockDuckCoursePattern::Forks);
+    let picked_t2 = pick_best_replay(&visits, CreatureTask::ClockDuck, Some(2));
+    assert_eq!(
+        picked_t2.visit.case.pattern(),
+        duck_pat(ClockDuckCoursePattern::Forks)
+    );
     assert_eq!(picked_t2.visit.score, primary_high.visit.score);
 
     // Without an active curriculum tier, fall back to strictly highest score.
-    let picked_flat = pick_best_replay(&visits, None);
+    let picked_flat = pick_best_replay(&visits, CreatureTask::ClockDuck, None);
     assert_eq!(
-        picked_flat.visit.case.pattern,
-        ClockDuckCoursePattern::Steps
+        picked_flat.visit.case.pattern(),
+        duck_pat(ClockDuckCoursePattern::Steps)
     );
     assert_eq!(picked_flat.visit.score, review_replay.visit.score);
 }
@@ -1208,23 +1248,29 @@ fn rebaseline_refreshes_best_replay_onto_new_tier_and_keeps_valid_record() {
         tournament: 2,
         generations: 4,
         cases_per_generation: 1,
-        case_mix: vec![ClockDuckCoursePattern::Steps],
+        case_mix: vec![duck_pat(ClockDuckCoursePattern::Steps)],
         auto_curriculum: false,
         workers: 1,
         ..Default::default()
     };
     let mut job = Trainer::new(config.clone(), dir.clone()).unwrap();
     let g1 = job.run_generation().unwrap();
-    assert_eq!(g1.best.case.pattern, ClockDuckCoursePattern::Steps);
+    assert_eq!(
+        g1.best.case.pattern(),
+        duck_pat(ClockDuckCoursePattern::Steps)
+    );
 
     // Switch course mix to Overhangs; generation 2 rebaselines and refreshes Best onto Overhangs.
     let switched = TrainerConfig {
-        case_mix: vec![ClockDuckCoursePattern::Overhangs],
+        case_mix: vec![duck_pat(ClockDuckCoursePattern::Overhangs)],
         ..config
     };
     job.queue_edit(switched).unwrap();
     let g2 = job.run_generation().unwrap();
-    assert_eq!(g2.best.case.pattern, ClockDuckCoursePattern::Overhangs);
+    assert_eq!(
+        g2.best.case.pattern(),
+        duck_pat(ClockDuckCoursePattern::Overhangs)
+    );
     assert_eq!(g2.best.genome_id, g2.champion.genome);
     assert_eq!(g2.best.generation, g2.champion.generation);
     assert!(
@@ -1236,6 +1282,81 @@ fn rebaseline_refreshes_best_replay_onto_new_tier_and_keeps_valid_record() {
     // Reopen from disk to confirm store validation accepts the refreshed Best replay.
     let resumed = Trainer::resume(dir).unwrap();
     let loaded = resumed.latest().unwrap();
-    assert_eq!(loaded.best.case.pattern, ClockDuckCoursePattern::Overhangs);
+    assert_eq!(
+        loaded.best.case.pattern(),
+        duck_pat(ClockDuckCoursePattern::Overhangs)
+    );
     assert_eq!(loaded.best.generation, loaded.champion.generation);
+}
+
+#[test]
+fn spaceling_flat_task_trains_resumes_analyzes_and_supports_cross_body_evaluation() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 4,
+        tournament: 2,
+        generations: 2,
+        cases_per_generation: 1,
+        workers: 2,
+        ..TrainerConfig::spaceling_flat()
+    };
+    assert_eq!(config.task, CreatureTask::SpacelingFlat);
+    let mut job = Trainer::new(config, dir.clone()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    assert_eq!(g1.config.task, CreatureTask::SpacelingFlat);
+    assert_eq!(g1.curriculum_tier, Some(0));
+    assert_eq!(
+        g1.best.case.pattern(),
+        CoursePattern::SpacelingFlat(SpacelingCoursePattern::FlatGaps)
+    );
+    g1.best.validate_replay().unwrap();
+    drop(job);
+
+    // Exact resume + generation 2 on SpacelingFlat.
+    let mut resumed = Trainer::resume(dir.clone()).unwrap();
+    let g2 = resumed.run_generation().unwrap();
+    assert_eq!(g2.generation, 2);
+    assert_eq!(g2.config.task, CreatureTask::SpacelingFlat);
+    drop(resumed);
+
+    // Offline analysis (including closed-loop lesions + MGU-16 dynamics + 4-tier ladder)
+    // works directly on a SpacelingFlat run.
+    let report = crate::duck_analysis::analyze_runs(
+        std::slice::from_ref(&dir),
+        &crate::duck_analysis::AnalysisConfig {
+            suite: crate::duck_analysis::AnalysisSuite::Auto,
+            seed: 5,
+            cases_per_pattern: 1,
+            population_sample: 2,
+            archive_points: 2,
+            untrained_count: 1,
+            probe_observations: 12,
+            include_lesions: true,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(report.recipe, creature_task::SPACELING_FLAT_RECIPE);
+    assert_eq!(report.scripted.exit_rate, 1.0);
+    let run = &report.runs[0];
+    assert_eq!(run.tier_ladder.len(), 4);
+    assert_eq!(
+        run.lesions.len(),
+        spacewars_ai::c3::C3Lesion::KNOCKOUTS.len()
+    );
+    assert_eq!(run.memory_units.len(), spacewars_ai::c3::RECURRENT_UNITS);
+
+    // Cross-body transfer: the exact same C3Genome evaluates cleanly on ClockDuck too!
+    let champ = Trainer::read_champion(&dir).unwrap();
+    let transfer = duck_recipe::evaluate_held_out_for_task(
+        CreatureTask::ClockDuck,
+        &champ,
+        1,
+        1,
+        Some(CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(transfer.candidate.episodes, 2);
 }

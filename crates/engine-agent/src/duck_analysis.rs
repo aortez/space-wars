@@ -5,17 +5,17 @@
 //! contract without modifying gameplay or acquiring training run locks.
 
 use crate::{
-    duck_recipe::{self, DuckCase, DuckControls, Fitness, Reference, Score, Visit},
+    creature_task::{self, CreatureCase, CreatureEpisode, CreatureTickSample, EpisodeDriver},
+    duck_recipe::{self, DuckControls, Fitness, Reference, Score, Visit},
     evolution::EvolutionError,
     trainer::{Champion, Phase, PopulationMember, RunSnapshot, Trainer},
     training_workers::EpisodePool,
 };
 use engine_common::{
-    ClockDuckCoursePattern, ClockDuckOutcome,
-    brain_controls::{BodyProfile, CreatureControls, CreatureDecision},
+    ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask,
+    brain_controls::{CreatureControls, CreatureDecision},
 };
 use engine_core::Vec2;
-use scenario_clock::duck_training::{DuckDriver, DuckEpisode, DuckTickSample};
 use serde::{Deserialize, Serialize};
 use spacewars_ai::{
     c3::{
@@ -47,16 +47,17 @@ const UNTRAINED_SEED_MIX: u64 = 0x9E37_79B9_7F4A_7C15;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AnalysisSuite {
-    /// Follow the run's active course mix (or common 2D/1D union across runs),
-    /// plus a 5-tier 2D generalization ladder for 2D runs.
+    /// Follow the run's active course mix (or common union across runs),
+    /// plus a full curriculum generalization ladder for tiered runs.
     Auto,
-    /// Evaluate every 2D curriculum tier (`steps..dense-2d`) for all policies,
-    /// population members, and archive checkpoints.
+    /// Evaluate every 2D Clock duck curriculum tier (`steps..dense-2d`).
     Curriculum2d,
-    /// Evaluate all five classic 1D course patterns (`platforms..parkour`).
+    /// Evaluate all five classic 1D Clock duck patterns (`platforms..parkour`).
     Classic1d,
+    /// Evaluate all four flat Spaceling curriculum tiers (`flat-gaps..rough-shove`).
+    SpacelingFlat,
     /// Restrict the suite to a single course pattern.
-    Pattern(ClockDuckCoursePattern),
+    Pattern(CoursePattern),
 }
 
 fn default_include_lesions() -> bool {
@@ -434,7 +435,7 @@ pub struct PopulationMemberReport {
 /// One tier row of the 2D curriculum generalization ladder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TierLadderRow {
-    pub pattern: ClockDuckCoursePattern,
+    pub pattern: CoursePattern,
     pub champion_exit_rate: f64,
     pub champion_both_doors_rate: f64,
     pub champion_fall_rate: f64,
@@ -500,7 +501,7 @@ pub struct RunAnalysis {
     pub run_id: String,
     pub completed: u32,
     pub curriculum_tier: Option<u8>,
-    pub active_patterns: Vec<ClockDuckCoursePattern>,
+    pub active_patterns: Vec<CoursePattern>,
     pub auto_curriculum: bool,
     pub phase: Phase,
     pub graduations: Vec<(u32, u8, u8)>,
@@ -544,7 +545,7 @@ pub struct AnalysisReport {
     pub scoring: String,
     pub decision_ticks: u32,
     pub seed: u64,
-    pub suite_patterns: Vec<ClockDuckCoursePattern>,
+    pub suite_patterns: Vec<CoursePattern>,
     pub cases_per_pattern: usize,
     pub total_pairs: usize,
     pub probe_observations: usize,
@@ -577,34 +578,40 @@ pub struct AnalyzedRunBundle {
 /// and optional subsampled observations. Produces bit-exact `Visit` results
 /// identical to [`duck_recipe::run_model`].
 pub fn run_profiled_model(
-    case: DuckCase,
+    case: impl Into<CreatureCase>,
     model: &C3Genome,
     capture_obs_stride: Option<u64>,
 ) -> Result<ProfiledVisit, EvolutionError> {
-    run_profiled_model_with_options(case, model, capture_obs_stride, C3Lesion::None, false)
+    run_profiled_model_with_options(
+        case.into(),
+        model,
+        capture_obs_stride,
+        C3Lesion::None,
+        false,
+    )
 }
 
 /// Runs one neural genome episode under a causal [`C3Lesion`] while collecting
 /// read-only behavioral telemetry.
 pub fn run_profiled_model_lesioned(
-    case: DuckCase,
+    case: impl Into<CreatureCase>,
     model: &C3Genome,
     lesion: C3Lesion,
 ) -> Result<ProfiledVisit, EvolutionError> {
-    run_profiled_model_with_options(case, model, None, lesion, false)
+    run_profiled_model_with_options(case.into(), model, None, lesion, false)
 }
 
 fn run_profiled_model_with_options(
-    case: DuckCase,
+    case: CreatureCase,
     model: &C3Genome,
     capture_obs_stride: Option<u64>,
     lesion: C3Lesion,
     track_memory: bool,
 ) -> Result<ProfiledVisit, EvolutionError> {
-    let body = BodyProfile::duck();
+    let body = case.body_profile();
     model.binding().bind(&body).map_err(EvolutionError)?;
-    let episode =
-        DuckEpisode::new(case, DuckDriver::External).map_err(|e| EvolutionError(e.into()))?;
+    let episode = CreatureEpisode::new(case, EpisodeDriver::External)
+        .map_err(|e| EvolutionError(e.into()))?;
     let sensor = episode
         .shared_sensor()
         .map_err(|e| EvolutionError(e.into()))?;
@@ -662,7 +669,7 @@ fn run_profiled_model_with_options(
         duck_recipe::record_visit_behavior(
             &mut behavior,
             &observation,
-            episode.ledge_attached(),
+            episode.secondary_posture(),
             decision.controls,
             &mut prev_jump,
         );
@@ -683,15 +690,16 @@ fn run_profiled_model_with_options(
 /// Runs one scripted or random reference episode with behavioral telemetry and
 /// optional observation capture (for shared probe-set construction).
 pub fn run_profiled_reference(
-    case: DuckCase,
+    case: impl Into<CreatureCase>,
     policy: Reference,
     capture_obs_stride: Option<u64>,
 ) -> Result<ProfiledVisit, EvolutionError> {
+    let case = case.into();
     let driver = match policy {
-        Reference::Scripted => DuckDriver::Scripted,
-        Reference::Random => DuckDriver::External,
+        Reference::Scripted => EpisodeDriver::Scripted,
+        Reference::Random => EpisodeDriver::External,
     };
-    let episode = DuckEpisode::new(case, driver).map_err(|e| EvolutionError(e.into()))?;
+    let episode = CreatureEpisode::new(case, driver).map_err(|e| EvolutionError(e.into()))?;
     let sensor = if capture_obs_stride.is_some() {
         Some(
             episode
@@ -705,12 +713,12 @@ pub fn run_profiled_reference(
     let mut observations = Vec::new();
     let mut captured_ticks = 0_u64;
     let mut draws = EvolutionDraws::new(
-        case.seed,
+        case.seed(),
         0,
-        usize::from(case.entrance_right),
+        usize::from(case.entrance_right()),
         b"clock_duck_random_controls_v1",
     );
-    let body = BodyProfile::duck();
+    let body = case.body_profile();
 
     let mut controls = DuckControls::default();
     let mut invalid_decisions = 0_u32;
@@ -756,7 +764,7 @@ pub fn run_profiled_reference(
             case,
             reference: Some(policy),
             progress,
-            score: Score::of(progress),
+            score: Score::of_for_case(progress, case),
             invalid_decisions,
             decision_ticks: DECISION_TICKS,
             controls: Vec::new(),
@@ -770,10 +778,10 @@ pub fn run_profiled_reference(
 }
 
 fn run_profiled(
-    mut episode: DuckEpisode,
-    case: DuckCase,
+    mut episode: CreatureEpisode,
+    case: CreatureCase,
     reference: Option<Reference>,
-    mut decide: impl FnMut(&DuckEpisode) -> Result<CreatureDecision, EvolutionError>,
+    mut decide: impl FnMut(&CreatureEpisode) -> Result<CreatureDecision, EvolutionError>,
 ) -> Result<(Visit, VisitTelemetry), EvolutionError> {
     let mut controls = DuckControls::default();
     let mut invalid_decisions = 0_u32;
@@ -806,7 +814,7 @@ fn run_profiled(
             case,
             reference,
             progress,
-            score: Score::of(progress),
+            score: Score::of_for_case(progress, case),
             invalid_decisions,
             decision_ticks: DECISION_TICKS,
             controls: Vec::new(),
@@ -836,7 +844,7 @@ impl RolloutAccumulator {
         }
     }
 
-    fn record(&mut self, sample: DuckTickSample, controls: Option<DuckControls>) {
+    fn record(&mut self, sample: CreatureTickSample, controls: Option<DuckControls>) {
         let t = &mut self.telemetry;
         t.active_ticks += 1;
         if !sample.grounded {
@@ -970,7 +978,7 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
         for pv in pair {
             episodes += 1;
             let p = pv.visit.progress;
-            let right = pv.visit.case.entrance_right;
+            let right = pv.visit.case.entrance_right();
             if right {
                 right_total += 1;
             } else {
@@ -1284,17 +1292,25 @@ pub fn analyze_runs_cancellable(
     }
 
     let suite_patterns = resolve_suite_patterns(&snapshots, config.suite);
-    let cases_by_pattern: Vec<(ClockDuckCoursePattern, Vec<[DuckCase; 2]>)> = suite_patterns
+    let suite_task = suite_patterns
+        .first()
+        .map_or(CreatureTask::ClockDuck, |p| p.task());
+    let cases_by_pattern: Vec<(CoursePattern, Vec<[CreatureCase; 2]>)> = suite_patterns
         .iter()
         .copied()
         .map(|pattern| {
             (
                 pattern,
-                duck_recipe::qualification_cases(config.seed, config.cases_per_pattern, &[pattern]),
+                creature_task::qualification_cases(
+                    pattern.task(),
+                    config.seed,
+                    config.cases_per_pattern,
+                    &[pattern],
+                ),
             )
         })
         .collect();
-    let all_cases: Vec<[DuckCase; 2]> = cases_by_pattern
+    let all_cases: Vec<[CreatureCase; 2]> = cases_by_pattern
         .iter()
         .flat_map(|(_, pairs)| pairs.iter().copied())
         .collect();
@@ -1401,10 +1417,10 @@ pub fn analyze_runs_cancellable(
         .iter()
         .filter_map(|p| p.champion_genome.as_deref().map(C3Genome::id))
         .collect();
-    let flat_cases: Vec<DuckCase> = all_cases.iter().flatten().copied().collect();
+    let flat_cases: Vec<CreatureCase> = all_cases.iter().flatten().copied().collect();
     let cases_per_genome = flat_cases.len();
 
-    let mut tasks: Vec<(usize, DuckCase, Option<u64>, bool)> =
+    let mut tasks: Vec<(usize, CreatureCase, Option<u64>, bool)> =
         Vec::with_capacity(genome_list.len() * cases_per_genome);
     for (g_idx, (id, _)) in genome_list.iter().enumerate() {
         let stride = probe_set_ids.contains(id.as_str()).then_some(obs_stride);
@@ -1545,28 +1561,29 @@ pub fn analyze_runs_cancellable(
     let untrained_sensory = average_sensory_profiles(&untrained_sensory_list);
     let untrained_layer_rms = mean_layer_rms(&untrained_genomes);
 
-    // 7. Optional 5-tier 2D generalization ladder when analyzing 2D runs under `--suite auto`.
+    // 7. Optional full curriculum generalization ladder when analyzing tiered runs under `--suite auto`.
     check_cancelled(cancel)?;
-    let any_2d_run = plans.iter().any(|p| is_2d_run(&p.snapshot));
-    let full_2d_in_suite = ClockDuckCoursePattern::CURRICULUM_2D
-        .iter()
-        .all(|t| suite_patterns.contains(t));
-    let ladder_data = if any_2d_run && !full_2d_in_suite && config.suite == AnalysisSuite::Auto {
-        let champ_genomes: Vec<Arc<C3Genome>> = plans
-            .iter()
-            .filter_map(|p| p.champion_genome.clone())
-            .collect();
-        Some(evaluate_2d_ladder(
-            config.seed,
-            config.cases_per_pattern,
-            &untrained_genomes,
-            &champ_genomes,
-            pool,
-            cancel,
-        )?)
-    } else {
-        None
-    };
+    let any_tiered_run = plans.iter().any(|p| is_tiered_run(&p.snapshot));
+    let expected_tiers = suite_task.curriculum_tiers();
+    let full_ladder_in_suite = expected_tiers.iter().all(|t| suite_patterns.contains(t));
+    let ladder_data =
+        if any_tiered_run && !full_ladder_in_suite && config.suite == AnalysisSuite::Auto {
+            let champ_genomes: Vec<Arc<C3Genome>> = plans
+                .iter()
+                .filter_map(|p| p.champion_genome.clone())
+                .collect();
+            Some(evaluate_tier_ladder(
+                suite_task,
+                config.seed,
+                config.cases_per_pattern,
+                &untrained_genomes,
+                &champ_genomes,
+                pool,
+                cancel,
+            )?)
+        } else {
+            None
+        };
 
     // 7b. Optional closed-loop whole-episode champion lesion knockouts.
     check_cancelled(cancel)?;
@@ -1580,7 +1597,7 @@ pub fn analyze_runs_cancellable(
             }
         }
         let champ_list: Vec<(String, Arc<C3Genome>)> = unique_champs.into_iter().collect();
-        let mut lesion_tasks: Vec<(usize, C3Lesion, DuckCase)> =
+        let mut lesion_tasks: Vec<(usize, C3Lesion, CreatureCase)> =
             Vec::with_capacity(champ_list.len() * C3Lesion::KNOCKOUTS.len() * flat_cases.len());
         for (c_idx, _) in champ_list.iter().enumerate() {
             for lesion in C3Lesion::KNOCKOUTS {
@@ -1711,7 +1728,7 @@ pub fn analyze_runs_cancellable(
             &raw_actions_by_genome,
         );
 
-        let tier_ladder = if full_2d_in_suite {
+        let tier_ladder = if full_ladder_in_suite {
             build_ladder_from_main_suite(
                 &cases_by_pattern,
                 plan.champion_genome.as_deref().map(C3Genome::id),
@@ -1719,7 +1736,7 @@ pub fn analyze_runs_cancellable(
                 &pairs_by_genome,
                 &scripted_pairs,
             )
-        } else if is_2d_run(snap)
+        } else if is_tiered_run(snap)
             && let (Some(champ_id), Some(ladder)) = (champion_genome_id.as_deref(), &ladder_data)
         {
             ladder.rows_for(champ_id)
@@ -1806,8 +1823,8 @@ pub fn analyze_runs_cancellable(
     }
 
     let report = AnalysisReport {
-        recipe: duck_recipe::RECIPE.into(),
-        scoring: duck_recipe::SCORE.into(),
+        recipe: creature_task::recipe_id(suite_task).into(),
+        scoring: creature_task::score_id(suite_task).into(),
         decision_ticks: DECISION_TICKS,
         seed: config.seed,
         suite_patterns,
@@ -1829,27 +1846,40 @@ pub fn analyze_runs_cancellable(
     Ok(AnalyzedRunBundle { report, genomes })
 }
 
-fn is_2d_run(snap: &RunSnapshot) -> bool {
-    snap.config.auto_curriculum || snap.effective_config.case_mix.iter().any(|p| p.is_2d())
+fn is_tiered_run(snap: &RunSnapshot) -> bool {
+    snap.config.auto_curriculum
+        || snap
+            .effective_config
+            .case_mix
+            .iter()
+            .any(|p| p.curriculum_tier().is_some())
 }
 
-fn resolve_suite_patterns(
-    snapshots: &[RunSnapshot],
-    suite: AnalysisSuite,
-) -> Vec<ClockDuckCoursePattern> {
+fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Vec<CoursePattern> {
     match suite {
         AnalysisSuite::Pattern(p) => vec![p],
-        AnalysisSuite::Curriculum2d => ClockDuckCoursePattern::CURRICULUM_2D.to_vec(),
+        AnalysisSuite::Curriculum2d => CreatureTask::ClockDuck.curriculum_tiers(),
         AnalysisSuite::Classic1d => vec![
-            ClockDuckCoursePattern::Platforms,
-            ClockDuckCoursePattern::Terraces,
-            ClockDuckCoursePattern::TwoJump,
-            ClockDuckCoursePattern::Shortcut,
-            ClockDuckCoursePattern::Parkour,
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::Platforms),
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::Terraces),
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::TwoJump),
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::Shortcut),
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::Parkour),
         ],
+        AnalysisSuite::SpacelingFlat => CreatureTask::SpacelingFlat.curriculum_tiers(),
         AnalysisSuite::Auto => {
+            let task = snapshots
+                .first()
+                .map_or(CreatureTask::ClockDuck, |s| s.config.task);
+            let candidates: Vec<CoursePattern> = match task {
+                CreatureTask::ClockDuck => ClockDuckCoursePattern::ALL
+                    .into_iter()
+                    .map(CoursePattern::ClockDuck)
+                    .collect(),
+                CreatureTask::SpacelingFlat => task.curriculum_tiers(),
+            };
             let mut present = Vec::new();
-            for pattern in ClockDuckCoursePattern::ALL {
+            for pattern in candidates {
                 if snapshots
                     .iter()
                     .any(|s| s.effective_config.case_mix.contains(&pattern))
@@ -1858,7 +1888,7 @@ fn resolve_suite_patterns(
                 }
             }
             if present.is_empty() {
-                vec![ClockDuckCoursePattern::Parkour]
+                vec![task.default_pattern()]
             } else {
                 present
             }
@@ -1922,14 +1952,14 @@ fn sample_indices(len: usize, sample: usize) -> Vec<usize> {
 }
 
 fn eval_reference_suite(
-    cases: &[[DuckCase; 2]],
+    cases: &[[CreatureCase; 2]],
     policy: Reference,
     capture_obs_stride: Option<u64>,
     pool: Option<&EpisodePool>,
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<[ProfiledVisit; 2]>, String> {
     check_cancelled(cancel)?;
-    let flat: Vec<DuckCase> = cases.iter().flatten().copied().collect();
+    let flat: Vec<CreatureCase> = cases.iter().flatten().copied().collect();
     let visits: Vec<Result<ProfiledVisit, EvolutionError>> = match pool {
         Some(pool) => pool.map(&flat, |&case| {
             if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
@@ -1961,7 +1991,7 @@ fn eval_reference_suite(
 }
 
 struct LadderData {
-    tiers: Vec<ClockDuckCoursePattern>,
+    tiers: Vec<CoursePattern>,
     untrained_exit_rate: Vec<f64>,
     scripted_exit_rate: Vec<f64>,
     champion_profiles: HashMap<String, Vec<BehaviorProfile>>,
@@ -1991,7 +2021,8 @@ impl LadderData {
     }
 }
 
-fn evaluate_2d_ladder(
+fn evaluate_tier_ladder(
+    task: CreatureTask,
     seed: u64,
     cases_per_pattern: usize,
     untrained: &[Arc<C3Genome>],
@@ -2000,12 +2031,12 @@ fn evaluate_2d_ladder(
     cancel: Option<&AtomicBool>,
 ) -> Result<LadderData, String> {
     check_cancelled(cancel)?;
-    let tiers = ClockDuckCoursePattern::CURRICULUM_2D.to_vec();
-    let tier_cases: Vec<Vec<[DuckCase; 2]>> = tiers
+    let tiers = task.curriculum_tiers();
+    let tier_cases: Vec<Vec<[CreatureCase; 2]>> = tiers
         .iter()
-        .map(|&p| duck_recipe::qualification_cases(seed, cases_per_pattern, &[p]))
+        .map(|&p| creature_task::qualification_cases(task, seed, cases_per_pattern, &[p]))
         .collect();
-    let all_flat: Vec<DuckCase> = tier_cases
+    let all_flat: Vec<CreatureCase> = tier_cases
         .iter()
         .flat_map(|pairs| pairs.iter().flatten().copied())
         .collect();
@@ -2032,7 +2063,7 @@ fn evaluate_2d_ladder(
         .collect();
 
     check_cancelled(cancel)?;
-    let mut tasks: Vec<(usize, DuckCase)> = Vec::with_capacity(genomes.len() * all_flat.len());
+    let mut tasks: Vec<(usize, CreatureCase)> = Vec::with_capacity(genomes.len() * all_flat.len());
     for g_idx in 0..genomes.len() {
         for &case in &all_flat {
             tasks.push((g_idx, case));
@@ -2091,7 +2122,7 @@ fn evaluate_2d_ladder(
 }
 
 fn build_ladder_from_main_suite(
-    cases_by_pattern: &[(ClockDuckCoursePattern, Vec<[DuckCase; 2]>)],
+    cases_by_pattern: &[(CoursePattern, Vec<[CreatureCase; 2]>)],
     champion_id: Option<&str>,
     untrained: &[Arc<C3Genome>],
     pairs_by_genome: &HashMap<String, Vec<[ProfiledVisit; 2]>>,
@@ -2107,7 +2138,7 @@ fn build_ladder_from_main_suite(
     let mut rows = Vec::new();
     for (pattern, cases) in cases_by_pattern {
         let len = cases.len();
-        if pattern.is_2d() {
+        if pattern.curriculum_tier().is_some() {
             let champ = aggregate_behavior(&champ_all[offset..offset + len]);
             let scripted = aggregate_behavior(&scripted_pairs[offset..offset + len]);
             let untrained_rate = untrained

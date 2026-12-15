@@ -28,6 +28,14 @@ impl BodyProfile<'static> {
             controls: &CREATURE_SLOTS,
         }
     }
+
+    pub const fn spaceling() -> Self {
+        Self {
+            profile: CREATURE_PROFILE,
+            senses: CREATURE_SENSES,
+            controls: &["move", "jump"],
+        }
+    }
 }
 
 impl BrainBinding {

@@ -10,7 +10,7 @@ use engine_agent::{
     trainer::{Trainer, TrainerConfig},
     training_workers::{EpisodePool, WorkerConfig},
 };
-use engine_common::ClockDuckCoursePattern;
+use engine_common::{CoursePattern, CreatureTask};
 use spacewars_ai::{c3::C3Genome, model::MAX_MODEL_BYTES};
 use std::{
     fs::File,
@@ -56,6 +56,9 @@ pub(super) enum Command {
     },
     /// Run a persistent headless trainer daemon that remote UI heads can attach to.
     Serve {
+        /// Default training task when starting a fresh run (`duck-clock` or `spaceling-flat`).
+        #[arg(long, value_enum, default_value_t = Recipe::DuckClock)]
+        recipe: Recipe,
         /// Root directory where managed runs (`run-*`) and `last-run` are stored.
         #[arg(long)]
         root: PathBuf,
@@ -109,12 +112,16 @@ pub(super) enum Command {
     /// doors of qualification courses, which no run trains or checks on.
     Evaluate {
         directory: PathBuf,
+        /// Override evaluation task (enables cross-body transfer tests such as
+        /// evaluating a Clock Duck genome on `spaceling-flat`).
+        #[arg(long, value_enum)]
+        task: Option<Recipe>,
         /// Saved genome file or ID in the run's store. Defaults to the latest champion.
         #[arg(long, value_name = "FILE_OR_ID")]
         genome: Option<String>,
         /// Restrict the held-out suite to this course pattern.
         #[arg(long, value_parser = pattern)]
-        pattern: Option<ClockDuckCoursePattern>,
+        pattern: Option<CoursePattern>,
         /// Independent suite seed. Use a fresh seed for final qualification.
         #[arg(long, default_value_t = 1)]
         seed: u64,
@@ -139,7 +146,7 @@ pub(super) enum Command {
         directories: Vec<PathBuf>,
         /// Restrict the held-out suite to a single course pattern.
         #[arg(long, value_parser = pattern, conflicts_with = "suite")]
-        pattern: Option<ClockDuckCoursePattern>,
+        pattern: Option<CoursePattern>,
         /// Course suite preset when `--pattern` is not specified.
         #[arg(long, value_enum, default_value_t = AnalyzeSuiteArg::Auto)]
         suite: AnalyzeSuiteArg,
@@ -180,6 +187,8 @@ pub(super) enum AnalyzeSuiteArg {
     Curriculum2d,
     #[value(name = "1d")]
     Classic1d,
+    #[value(name = "spaceling-flat")]
+    SpacelingFlat,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -191,12 +200,22 @@ pub(super) enum OutputFormat {
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(super) enum Recipe {
     DuckClock,
+    SpacelingFlat,
 }
 
-fn pattern(value: &str) -> Result<ClockDuckCoursePattern, String> {
-    ClockDuckCoursePattern::parse_slug(value).ok_or_else(|| {
+impl Recipe {
+    const fn task(self) -> CreatureTask {
+        match self {
+            Self::DuckClock => CreatureTask::ClockDuck,
+            Self::SpacelingFlat => CreatureTask::SpacelingFlat,
+        }
+    }
+}
+
+fn pattern(value: &str) -> Result<CoursePattern, String> {
+    CoursePattern::parse_slug(value).ok_or_else(|| {
         format!(
-            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d or dense-2d."
+            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, flat-gaps, steps-boulders, platforms-jetpack or rough-shove."
         )
     })
 }
@@ -258,7 +277,7 @@ pub(super) struct Settings {
     cases_per_generation: Option<usize>,
     /// Comma-separated course patterns.
     #[arg(long, value_delimiter = ',', value_parser = pattern)]
-    case_mix: Option<Vec<ClockDuckCoursePattern>>,
+    case_mix: Option<Vec<CoursePattern>>,
     /// Automatically graduate through 2D tiers (steps -> dense-2d) at >= 75% exits.
     #[arg(long)]
     auto_curriculum: Option<bool>,
@@ -298,8 +317,13 @@ impl Settings {
         }
         if let Some(auto) = self.auto_curriculum {
             config.auto_curriculum = auto;
-            if auto && config.case_mix.iter().all(|p| !p.is_2d()) {
-                config.case_mix = vec![ClockDuckCoursePattern::Steps];
+            if auto
+                && config
+                    .case_mix
+                    .iter()
+                    .all(|p| p.curriculum_tier().is_none())
+            {
+                config.case_mix = vec![config.task.default_pattern()];
             }
         }
         if let Some(target_cpu) = self.target_cpu {
@@ -395,7 +419,7 @@ fn advance(
 pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
     match command {
         Command::Train {
-            recipe: Recipe::DuckClock,
+            recipe,
             out,
             seed,
             generations,
@@ -406,7 +430,10 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             serve_args,
             settings,
         } => {
-            let mut config = TrainerConfig::default();
+            let mut config = match recipe {
+                Recipe::DuckClock => TrainerConfig::default(),
+                Recipe::SpacelingFlat => TrainerConfig::spaceling_flat(),
+            };
             if let Some(seed) = seed {
                 config.seed = seed;
             }
@@ -438,6 +465,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             advance(Trainer::resume(directory)?, stop_after, serve_options)
         }
         Command::Serve {
+            recipe,
             root,
             watch_dirs,
             bind,
@@ -450,7 +478,10 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             workers,
             settings,
         } => {
-            let mut default_config = TrainerConfig::curriculum_2d();
+            let mut default_config = match recipe {
+                Recipe::DuckClock => TrainerConfig::curriculum_2d(),
+                Recipe::SpacelingFlat => TrainerConfig::spaceling_flat(),
+            };
             default_config.generations = 9999;
             if let Some(seed) = seed {
                 default_config.seed = seed;
@@ -521,6 +552,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Evaluate {
             directory,
+            task,
             genome,
             pattern,
             seed,
@@ -534,8 +566,19 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Some(value) => warm_genome(&value, &directory.join("genomes"))?,
                 None => Trainer::read_champion(&directory)?,
             };
-            let report =
-                duck_recipe::evaluate_held_out(&champion, seed, cases, pattern, Some(&pool))?;
+            let resolved_task = task
+                .map(Recipe::task)
+                .or_else(|| pattern.map(CoursePattern::task))
+                .or_else(|| Trainer::read_config(&directory).ok().map(|cfg| cfg.task))
+                .unwrap_or(CreatureTask::ClockDuck);
+            let report = duck_recipe::evaluate_held_out_for_task(
+                resolved_task,
+                &champion,
+                seed,
+                cases,
+                pattern,
+                Some(&pool),
+            )?;
             let mut out = io::stdout().lock();
             serde_json::to_writer(&mut out, &report)?;
             writeln!(out)?;
@@ -579,6 +622,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     AnalyzeSuiteArg::Auto => AnalysisSuite::Auto,
                     AnalyzeSuiteArg::Curriculum2d => AnalysisSuite::Curriculum2d,
                     AnalyzeSuiteArg::Classic1d => AnalysisSuite::Classic1d,
+                    AnalyzeSuiteArg::SpacelingFlat => AnalysisSuite::SpacelingFlat,
                 },
             };
             let config = AnalysisConfig {
@@ -635,8 +679,8 @@ mod tests {
         assert_eq!(
             config.case_mix,
             [
-                ClockDuckCoursePattern::TwoJump,
-                ClockDuckCoursePattern::Platforms
+                CoursePattern::ClockDuck(engine_common::ClockDuckCoursePattern::TwoJump),
+                CoursePattern::ClockDuck(engine_common::ClockDuckCoursePattern::Platforms),
             ]
         );
         let parsed = crate::Args::try_parse_from([
@@ -684,7 +728,7 @@ mod tests {
         let mut config = TrainerConfig::default();
         settings.apply(&mut config);
         assert!(config.auto_curriculum);
-        assert_eq!(config.case_mix, ClockDuckCoursePattern::CURRICULUM_2D);
+        assert_eq!(config.case_mix, CreatureTask::ClockDuck.curriculum_tiers());
     }
 
     #[test]
@@ -719,7 +763,12 @@ mod tests {
             directories,
             vec![PathBuf::from("/tmp/run-a"), PathBuf::from("/tmp/run-b")]
         );
-        assert_eq!(pattern, Some(ClockDuckCoursePattern::Steps));
+        assert_eq!(
+            pattern,
+            Some(CoursePattern::ClockDuck(
+                engine_common::ClockDuckCoursePattern::Steps
+            ))
+        );
         assert_eq!(population_sample, 0);
         assert!(matches!(format, OutputFormat::Json));
         assert_eq!(workers, Some(2));

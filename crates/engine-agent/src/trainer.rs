@@ -1,11 +1,14 @@
 //! The Clock trainer runs DirtSim's evolution on a deterministic population
 //! and commits one scored generation at a time.
 use crate::{
-    duck_recipe::{self, DuckCase, DuckControls, Fitness, Score, Visit},
+    creature_task::{self, CreatureCase},
+    duck_recipe::{self, DuckControls, Fitness, Score, Visit},
     evolution::runtime_id,
     training_workers::{EpisodePool, WorkerConfig, WorkerControl},
 };
-use engine_common::{ClockDuckCoursePattern, ClockDuckOutcome};
+use engine_common::{
+    ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask, SpacelingCoursePattern,
+};
 use serde::{Deserialize, Serialize};
 use spacewars_ai::c3::{C3Genome, EvolutionDraws, PARAMETER_LIMIT};
 use std::{
@@ -46,6 +49,9 @@ const GRADUATION_EXAM_CASES: usize = 8;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrainerConfig {
+    /// Which creature / scenario task this run trains (`clock-duck` by default).
+    #[serde(default)]
+    pub task: CreatureTask,
     /// Genomes kept from each generation. Each generation after the first
     /// also scores as many children.
     pub population: usize,
@@ -60,7 +66,7 @@ pub struct TrainerConfig {
     /// DirtSim does.
     pub adaptive_mutation: bool,
     pub tournament: usize,
-    pub case_mix: Vec<ClockDuckCoursePattern>,
+    pub case_mix: Vec<CoursePattern>,
     /// Training courses per generation, each visited from both doors. Each
     /// promotion check plays three more sets of this many.
     pub cases_per_generation: usize,
@@ -90,6 +96,7 @@ fn default_islands() -> usize {
 impl Default for TrainerConfig {
     fn default() -> Self {
         Self {
+            task: CreatureTask::ClockDuck,
             population: 50,
             seed: 1,
             generations: 100,
@@ -104,7 +111,7 @@ impl Default for TrainerConfig {
             tournament: 3,
             // The duck trains on Parkour, the courses with challenges. The
             // other patterns stay available to a run's mix.
-            case_mix: vec![ClockDuckCoursePattern::Parkour],
+            case_mix: vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Parkour)],
             // DirtSim scores four visits, two from each door, but its score
             // grows with how fast and how far a duck gets. Ours mostly counts
             // whether the duck left, and four visits rank ducks too poorly to
@@ -125,7 +132,21 @@ impl TrainerConfig {
     /// advancing automatically through Tier 4 (`Dense2d`) as exits reach 75%.
     pub fn curriculum_2d() -> Self {
         Self {
-            case_mix: vec![ClockDuckCoursePattern::Steps],
+            task: CreatureTask::ClockDuck,
+            case_mix: vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)],
+            auto_curriculum: true,
+            ..Self::default()
+        }
+    }
+
+    /// Preset starting a Spacewars-scale flat Spaceling curriculum run at Tier 0
+    /// (`FlatGaps`), advancing automatically through Tier 3 (`RoughShove`).
+    pub fn spaceling_flat() -> Self {
+        Self {
+            task: CreatureTask::SpacelingFlat,
+            case_mix: vec![CoursePattern::SpacelingFlat(
+                SpacelingCoursePattern::FlatGaps,
+            )],
             auto_curriculum: true,
             ..Self::default()
         }
@@ -162,10 +183,17 @@ impl TrainerConfig {
         {
             return Err("Choose 0–100000 perturbations and resets, and a sigma of 0–8".into());
         }
-        if self.auto_curriculum && self.case_mix.iter().any(|p| !p.is_2d()) {
-            return Err("Auto curriculum requires 2D course patterns (steps..dense-2d)".into());
+        if self.case_mix.iter().any(|p| p.task() != self.task) {
+            return Err(format!(
+                "Every course pattern in case_mix must belong to task {}",
+                self.task.slug()
+            ));
         }
-        duck_recipe::training_cases(self.seed, 0, &self.case_mix, 1).map_err(reason)?;
+        if self.auto_curriculum && self.case_mix.iter().any(|p| p.curriculum_tier().is_none()) {
+            return Err("Auto curriculum requires tiered curriculum course patterns".into());
+        }
+        creature_task::training_cases(self.task, self.seed, 0, &self.case_mix, 1)
+            .map_err(reason)?;
         Ok(())
     }
 
@@ -180,8 +208,11 @@ impl TrainerConfig {
 
     fn validate_edit(&self, original: &Self) -> Result<(), String> {
         self.validate()?;
-        if self.seed != original.seed || self.generations != original.generations {
-            return Err("Run seed and generation limit are fixed at creation".into());
+        if self.task != original.task
+            || self.seed != original.seed
+            || self.generations != original.generations
+        {
+            return Err("Run task, seed, and generation limit are fixed at creation".into());
         }
         Ok(())
     }
@@ -408,7 +439,7 @@ impl Generation {
 fn exits_by_entrance<'a>(visits: impl IntoIterator<Item = &'a Visit>) -> [[u32; 2]; 2] {
     let mut doors = [[0; 2]; 2];
     for visit in visits {
-        let [exits, total] = &mut doors[usize::from(visit.case.entrance_right)];
+        let [exits, total] = &mut doors[usize::from(visit.case.entrance_right())];
         *exits += u32::from(visit.progress.outcome == Some(ClockDuckOutcome::Exited));
         *total += 1;
     }
@@ -438,7 +469,7 @@ fn summarize_generation_behavior<'a>(
     for visit in visits {
         total_visits += 1;
         let exited = visit.progress.outcome == Some(ClockDuckOutcome::Exited);
-        if visit.case.entrance_right {
+        if visit.case.entrance_right() {
             right_total += 1;
             right_exits += u64::from(exited);
         } else {
@@ -495,23 +526,23 @@ fn merged<'a>(visits: impl IntoIterator<Item = &'a Visit>) -> Fitness {
     duck_recipe::merged(scores.chunks(2).map(|pair| [pair[0], pair[1]]))
 }
 
-fn primary_tier_pattern(tier: Option<u8>) -> Option<ClockDuckCoursePattern> {
+fn primary_tier_pattern(task: CreatureTask, tier: Option<u8>) -> Option<CoursePattern> {
     tier.and_then(|t| {
-        let clamped = t.min((ClockDuckCoursePattern::CURRICULUM_2D.len() - 1) as u8);
-        ClockDuckCoursePattern::from_tier_2d(clamped)
+        let clamped = t.min((task.tier_count() - 1) as u8);
+        CoursePattern::from_task_tier(task, clamped)
     })
 }
 
 /// Picks the replay displayed in the Best pane when a champion is promoted.
-/// Under 2D auto-curriculum, prefers visits from the active primary tier so
+/// Under auto-curriculum, prefers visits from the active primary tier so
 /// shorter, faster-exiting retention review courses never hijack the Best pane.
-fn pick_best_replay(visits: &[Arc<Replay>], active_tier: Option<u8>) -> Replay {
-    let preferred = primary_tier_pattern(active_tier);
+fn pick_best_replay(visits: &[Arc<Replay>], task: CreatureTask, active_tier: Option<u8>) -> Replay {
+    let preferred = primary_tier_pattern(task, active_tier);
     visits
         .iter()
         .max_by_key(|replay| {
             (
-                preferred.is_some_and(|pattern| replay.visit.case.pattern == pattern),
+                preferred.is_some_and(|pattern| replay.visit.case.pattern() == pattern),
                 replay.visit.score,
             )
         })
@@ -768,7 +799,7 @@ impl Trainer {
     /// representative course case from the run's latest replay when available.
     pub fn read_champion_with_case(
         dir: &Path,
-    ) -> Result<(u32, C3Genome, Option<DuckCase>), String> {
+    ) -> Result<(u32, C3Genome, Option<CreatureCase>), String> {
         let state = store::Checkpoint::load(dir)?;
         let latest = state.latest(dir)?.ok_or("No generation has finished")?;
         let genome = Self::read_genome(dir, &latest.champion.genome)?;
@@ -982,21 +1013,22 @@ impl Trainer {
         // such as `sigma` preserve an automatic graduation).
         let active_tier = if config.auto_curriculum {
             let edit_changed_mix = pending.as_ref().is_some_and(|e| e.explicit_mix);
+            let max_tier = (config.task.tier_count() - 1) as u8;
             let tier = if edit_changed_mix {
                 config
                     .case_mix
                     .first()
-                    .and_then(|p| p.tier_2d())
+                    .and_then(|p| p.curriculum_tier())
                     .unwrap_or(0)
             } else {
                 self.state
                     .curriculum_tier
-                    .or_else(|| config.case_mix.first().and_then(|p| p.tier_2d()))
+                    .or_else(|| config.case_mix.first().and_then(|p| p.curriculum_tier()))
                     .unwrap_or(0)
             }
-            .min((ClockDuckCoursePattern::CURRICULUM_2D.len() - 1) as u8);
+            .min(max_tier);
             config.case_mix = vec![
-                ClockDuckCoursePattern::from_tier_2d(tier).expect("clamped 2D curriculum tier"),
+                CoursePattern::from_task_tier(config.task, tier).expect("clamped curriculum tier"),
             ];
             Some(tier)
         } else {
@@ -1011,15 +1043,17 @@ impl Trainer {
         let first_child = plan.first_child;
         let mutation = plan.effective_mutation;
         // Each course's two visits sit next to each other, left door first.
-        let cases: Vec<DuckCase> = if let Some(tier) = active_tier {
-            duck_recipe::curriculum_training_cases(
+        let cases: Vec<CreatureCase> = if let Some(tier) = active_tier {
+            creature_task::curriculum_training_cases(
+                config.task,
                 config.seed,
                 u64::from(generation),
                 tier,
                 config.cases_per_generation,
             )
         } else {
-            duck_recipe::training_cases(
+            creature_task::training_cases(
+                config.task,
                 config.seed,
                 u64::from(generation),
                 &config.case_mix,
@@ -1129,7 +1163,7 @@ impl Trainer {
                     generation,
                     fitness: check.fitness,
                 },
-                pick_best_replay(leader_visits, active_tier),
+                pick_best_replay(leader_visits, config.task, active_tier),
             ),
             // A run's first robust check always promotes its leader.
             _ => {
@@ -1148,7 +1182,7 @@ impl Trainer {
         // re-baselined) champion hits >= 75% worse-door exits on its mixed robust
         // check, confirm >= 75% (6/8) worse-door exits on a pure primary-tier exam
         // so easier review courses cannot trigger premature tier advances.
-        let max_tier = (ClockDuckCoursePattern::CURRICULUM_2D.len() - 1) as u8;
+        let max_tier = (config.task.tier_count() - 1) as u8;
         let grad_threshold = (config.cases_per_generation * 3).div_ceil(4) as u32;
         let exam_threshold = (GRADUATION_EXAM_CASES * 3).div_ceil(4) as u32;
         let eligible_for_exam = robust.as_ref().is_some_and(|check| check.promoted) || eval_changed;
@@ -1405,10 +1439,11 @@ impl Trainer {
         {
             return Ok((None, 0));
         }
-        let cases: Vec<DuckCase> = (0..ROBUST_SAMPLES)
+        let cases: Vec<CreatureCase> = (0..ROBUST_SAMPLES)
             .map(|sample| {
                 if let Some(tier) = active_tier {
-                    duck_recipe::curriculum_robust_cases(
+                    creature_task::curriculum_robust_cases(
+                        config.task,
                         config.seed,
                         u64::from(generation),
                         sample,
@@ -1416,7 +1451,8 @@ impl Trainer {
                         config.cases_per_generation,
                     )
                 } else {
-                    duck_recipe::robust_cases(
+                    creature_task::robust_cases(
+                        config.task,
                         config.seed,
                         u64::from(generation),
                         sample,
@@ -1469,10 +1505,11 @@ impl Trainer {
         champion_generation: u32,
         live: bool,
     ) -> Result<(Fitness, Replay, usize), String> {
-        let cases: Vec<DuckCase> = (ROBUST_SAMPLES..2 * ROBUST_SAMPLES)
+        let cases: Vec<CreatureCase> = (ROBUST_SAMPLES..2 * ROBUST_SAMPLES)
             .map(|sample| {
                 if let Some(tier) = target_tier {
-                    duck_recipe::curriculum_robust_cases(
+                    creature_task::curriculum_robust_cases(
+                        config.task,
                         config.seed,
                         u64::from(generation),
                         sample,
@@ -1480,7 +1517,8 @@ impl Trainer {
                         config.cases_per_generation,
                     )
                 } else {
-                    duck_recipe::robust_cases(
+                    creature_task::robust_cases(
+                        config.task,
                         config.seed,
                         u64::from(generation),
                         sample,
@@ -1506,12 +1544,12 @@ impl Trainer {
             .chunks(cases.len() / ROBUST_SAMPLES)
             .map(merged)
             .collect();
-        let preferred = primary_tier_pattern(target_tier);
+        let preferred = primary_tier_pattern(config.task, target_tier);
         let best_case = visits
             .iter()
             .max_by_key(|visit| {
                 (
-                    preferred.is_some_and(|p| visit.case.pattern == p),
+                    preferred.is_some_and(|p| visit.case.pattern() == p),
                     visit.score,
                 )
             })
@@ -1536,7 +1574,8 @@ impl Trainer {
         tier: u8,
         champion: &Arc<C3Genome>,
     ) -> Result<(Fitness, usize), String> {
-        let cases: Vec<DuckCase> = duck_recipe::curriculum_graduation_cases(
+        let cases: Vec<CreatureCase> = creature_task::curriculum_graduation_cases(
+            config.task,
             config.seed,
             u64::from(generation),
             tier,
