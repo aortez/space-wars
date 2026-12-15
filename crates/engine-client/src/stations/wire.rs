@@ -5,7 +5,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-pub(super) const VERSION: u16 = 5;
+pub(super) const VERSION: u16 = 6;
 const LIMIT: usize = 1024;
 const SILENCE: Duration = Duration::from_secs(12);
 
@@ -40,6 +40,16 @@ pub(super) enum Message {
         mode: String,
         summary: String,
     },
+    LobbyPilot {
+        pilot: String,
+    },
+}
+
+pub(super) fn valid_lobby_pilot(pilot: &str) -> bool {
+    matches!(
+        pilot,
+        "human" | "value v13" | "recovery v1" | "mission v12" | "planner bot" | "legacy bot"
+    )
 }
 
 pub(super) fn valid_name(name: &str) -> bool {

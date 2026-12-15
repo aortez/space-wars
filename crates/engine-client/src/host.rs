@@ -826,10 +826,12 @@ pub fn start_scenario_loop(
             2
         };
         for (seat, remote) in remote_seats.iter().enumerate().take(active_seats) {
-            if remote.is_some() {
-                settings
-                    .spacewars
-                    .set_controller(seat, engine_common::SpacewarsController::Human);
+            if let Some(spec) = remote {
+                settings.spacewars.set_controller(
+                    seat,
+                    spec.bot
+                        .unwrap_or(engine_common::SpacewarsController::Human),
+                );
             }
         }
     }
@@ -1214,7 +1216,7 @@ pub fn start_scenario_loop(
         {
             scoreboard.record(score_revision, &result);
             scoreboard.publish(&window, &result);
-        } else if !game_over && last_diagnostics_game_over && scenario_name == "remote" {
+        } else if !game_over && last_diagnostics_game_over {
             window.set_scoreboard_visible(false);
         }
         set_game_over(&window, game_over);

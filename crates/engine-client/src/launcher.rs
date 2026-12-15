@@ -250,8 +250,11 @@ impl Launcher {
                 }
                 for (slot, raw) in seats.iter().enumerate().take(active) {
                     let controller = if let Some(spec) = crate::parse_remote_seat_label(raw) {
+                        let c = spec
+                            .bot
+                            .unwrap_or(engine_common::SpacewarsController::Human);
                         remote_seats[slot] = Some(spec);
-                        engine_common::SpacewarsController::Human
+                        c
                     } else if let Ok(c) = crate::spacewars_controller_from_label(raw) {
                         c
                     } else {

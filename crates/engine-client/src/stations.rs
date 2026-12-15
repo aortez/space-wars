@@ -102,6 +102,7 @@ pub struct View {
     pub nes: Option<nes::Peer>,
     pub remote_offer: Option<remote::RemoteOffer>,
     pub lobby: Option<LobbySelection>,
+    pub guest_pilots: Vec<(String, String)>,
     pub processed: u64,
 }
 
@@ -113,6 +114,7 @@ pub enum Command {
     Nes(nes::Request),
     RemoteAnnounce(Option<remote::HostAnnouncement>),
     UpdateLobby(LobbySelection),
+    SetLobbyPilot(String),
 }
 
 pub struct Worker {
@@ -183,6 +185,10 @@ impl Worker {
 
     pub fn update_lobby(&self, selection: LobbySelection) -> bool {
         self.send(Command::UpdateLobby(selection))
+    }
+
+    pub fn set_lobby_pilot(&self, pilot: String) -> bool {
+        self.send(Command::SetLobbyPilot(pilot))
     }
 }
 
@@ -339,6 +345,7 @@ impl Room {
             nes: self.session.nes_peer(),
             remote_offer: self.session.remote_offer(),
             lobby: self.session.lobby(),
+            guest_pilots: self.session.guest_pilots(),
             members: self.session.members().to_vec(),
             is_host: self.session.is_host(),
             local_ip: self.session.local_bind_ip(),
@@ -383,6 +390,7 @@ impl Room {
             Command::Nes(request) => self.session.play_nes(request),
             Command::RemoteAnnounce(announcement) => self.session.announce_remote(announcement),
             Command::UpdateLobby(selection) => self.session.update_lobby(selection),
+            Command::SetLobbyPilot(pilot) => self.session.set_lobby_pilot(pilot),
             Command::Chess(command) => self.chess.command(command, &mut self.session, &self.local),
             Command::Leave => self.session.leave(),
             Command::Decide(id, accept) => self.session.decide(id, accept, &self.local),

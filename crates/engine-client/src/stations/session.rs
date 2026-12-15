@@ -1,6 +1,6 @@
 //! Host-authoritative membership. Each prompt is tied to a particular
 //! connection, never to a display name or the position of a row.
-use super::wire::{Message, VERSION, Wire, valid_name};
+use super::wire::{Message, VERSION, Wire, valid_lobby_pilot, valid_name};
 use super::{Station, chess::Packet};
 use std::io;
 use std::net::TcpStream;
@@ -22,6 +22,7 @@ struct Link {
     phase: Phase,
     joined_at: u64,
     started: Instant,
+    lobby_pilot: Option<String>,
 }
 
 #[derive(Default)]
@@ -38,6 +39,7 @@ pub(super) struct Session {
     remote_host: Option<super::remote::HostAnnouncement>,
     remote_offer: Option<super::remote::RemoteOffer>,
     lobby: Option<super::LobbySelection>,
+    local_lobby_pilot: Option<String>,
 }
 
 impl Session {
@@ -70,6 +72,33 @@ impl Session {
 
     pub fn lobby(&self) -> Option<super::LobbySelection> {
         self.lobby.clone()
+    }
+
+    pub fn guest_pilots(&self) -> Vec<(String, String)> {
+        if self.guest {
+            return Vec::new();
+        }
+        self.links
+            .iter()
+            .filter(|l| l.phase == Phase::Connected)
+            .filter_map(|l| Some((l.station.name.clone(), l.lobby_pilot.clone()?)))
+            .collect()
+    }
+
+    pub fn set_lobby_pilot(&mut self, pilot: String) {
+        if !valid_lobby_pilot(&pilot) {
+            return;
+        }
+        let stored = (pilot != "human").then(|| pilot.clone());
+        if self.local_lobby_pilot == stored {
+            return;
+        }
+        self.local_lobby_pilot = stored;
+        if self.guest
+            && let Some(link) = self.links.iter_mut().find(|l| l.phase == Phase::Connected)
+        {
+            let _ = link.wire.send(&Message::LobbyPilot { pilot });
+        }
     }
 
     pub fn update_lobby(&mut self, selection: super::LobbySelection) {
@@ -190,6 +219,7 @@ impl Session {
             phase: Phase::Hello,
             joined_at: 0,
             started: Instant::now(),
+            lobby_pilot: None,
         });
         self.status.clear();
         Ok(())
@@ -249,6 +279,7 @@ impl Session {
         self.remote_host = None;
         self.remote_offer = None;
         self.lobby = None;
+        self.local_lobby_pilot = None;
     }
 
     pub fn tick(&mut self, local: &Station) {
@@ -376,12 +407,18 @@ impl Session {
                 {
                     return Err(invalid());
                 }
-                if link.phase == Phase::Waiting {
+                let first_connected = link.phase == Phase::Waiting;
+                if first_connected {
                     self.accepted = Some(link.station.clone());
                 }
                 self.revision = revision;
                 self.roster = names;
                 link.phase = Phase::Connected;
+                if first_connected && let Some(pilot) = &self.local_lobby_pilot {
+                    let _ = link.wire.send(&Message::LobbyPilot {
+                        pilot: pilot.clone(),
+                    });
+                }
             }
             (
                 Phase::Connected,
@@ -472,6 +509,12 @@ impl Session {
                     return Err(invalid());
                 }
                 self.lobby = Some(selection);
+            }
+            (Phase::Connected, Message::LobbyPilot { pilot }) if !self.guest => {
+                if !valid_lobby_pilot(&pilot) {
+                    return Err(invalid());
+                }
+                self.links[i].lobby_pilot = (pilot != "human").then_some(pilot);
             }
             (Phase::Waiting | Phase::Connected, Message::Pulse {}) => {}
             _ => return Err(invalid()),

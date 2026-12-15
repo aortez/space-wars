@@ -41,6 +41,15 @@ impl RemoteOffer {
             .map(|s| s.seat)
             .collect()
     }
+
+    /// Returns `(seat, bot_label)` for any bot seats entered by `station`.
+    pub fn bot_seats_for_station(&self, station: &str) -> Vec<(u8, &str)> {
+        self.seats
+            .iter()
+            .filter(|s| s.is_bot && s.station == station)
+            .map(|s| (s.seat, s.controller.as_str()))
+            .collect()
+    }
 }
 
 /// Host-side announcement stored inside `stations::Session` so every connected
@@ -138,6 +147,7 @@ mod tests {
                 seat: 1,
                 station: "Guest1".into(),
                 controller: 0,
+                is_bot: false,
             }],
             allowed_peers: vec![("Guest1".into(), ip)],
         })
@@ -298,6 +308,7 @@ mod tests {
                 seat: 0,
                 station: "Guest1".into(),
                 controller: 0,
+                is_bot: false,
             }],
             allowed_peers: vec![("Guest1".into(), ip)],
         })
@@ -377,6 +388,7 @@ mod tests {
                     seat: 1,
                     station: "GuestB".into(),
                     controller: 0,
+                    is_bot: false,
                 },
                 // Intentionally bind seat 2 to P2 and seat 3 to P1 on GuestA so we
                 // also verify view_targets orders left/right panes by controller slot.
@@ -384,11 +396,13 @@ mod tests {
                     seat: 2,
                     station: "GuestA".into(),
                     controller: 1,
+                    is_bot: false,
                 },
                 RemoteSeatBinding {
                     seat: 3,
                     station: "GuestA".into(),
                     controller: 0,
+                    is_bot: false,
                 },
             ],
             allowed_peers: vec![("GuestA".into(), ip), ("GuestB".into(), ip)],
@@ -583,5 +597,84 @@ mod tests {
             guest_a.with_snapshot(|s| s.ended_reason.is_some())
                 && guest_b_rejoined.with_snapshot(|s| s.ended_reason.is_some())
         });
+    }
+
+    #[test]
+    fn remote_bot_seat_follows_guest_camera_ignores_pad_and_skips_disconnect_handoff() {
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let seats = vec![
+            SeatSummary {
+                seat: 0,
+                station: "Host".into(),
+                controller: "Value v13".into(),
+                side: "Player 1".into(),
+                is_bot: true,
+            },
+            SeatSummary {
+                seat: 1,
+                station: "GuestBot".into(),
+                controller: "Recovery v1".into(),
+                side: "Player 2".into(),
+                is_bot: true,
+            },
+        ];
+        let mut host = RemoteHostHandle::start(RemoteHostConfig {
+            bind_ip: ip,
+            host_name: "Host".into(),
+            scenario_id: "spacewars".into(),
+            scenario_name: "Space-Wars".into(),
+            controls_help: "help".into(),
+            seats: seats.clone(),
+            remote_bindings: vec![RemoteSeatBinding {
+                seat: 1,
+                station: "GuestBot".into(),
+                controller: 0,
+                is_bot: true,
+            }],
+            allowed_peers: vec![("GuestBot".into(), ip)],
+        })
+        .unwrap();
+
+        let offer = RemoteOffer {
+            session_id: host.session_id(),
+            host_name: "Host".into(),
+            host_ip: ip,
+            tcp_port: host.tcp_port(),
+            scenario_id: "spacewars".into(),
+            scenario_name: "Space-Wars".into(),
+            seats,
+            auto_join: true,
+        };
+        assert!(offer.seats_for_station("GuestBot").is_empty());
+        assert_eq!(
+            offer.bot_seats_for_station("GuestBot"),
+            vec![(1, "Recovery v1")]
+        );
+
+        let mut guest = RemoteGuestHandle::connect(&offer, "GuestBot".into(), (800, 480)).unwrap();
+        wait_until(Duration::from_secs(2), || host.attached_guest_count() == 1);
+        assert_eq!(host.view_targets()[0].seats, vec![1]);
+
+        // Gamepad presses from a guest watching its own bot never write into the bot seat.
+        guest.set_held_pads([
+            RemoteGamepadState {
+                buttons: RemoteGamepadState::BIT_CONNECTED | RemoteGamepadState::BIT_SOUTH,
+                ..RemoteGamepadState::default()
+            },
+            RemoteGamepadState::default(),
+        ]);
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(host.remote_seat_pad(1), RemoteGamepadState::default());
+
+        // Leaving while watching your bot does NOT emit SeatedGuestLost (no disconnect pause).
+        guest.leave();
+        wait_until(Duration::from_secs(2), || host.attached_guest_count() == 0);
+        assert!(
+            !host
+                .drain_events()
+                .iter()
+                .any(|e| matches!(e, HostRemoteEvent::SeatedGuestLost { .. }))
+        );
+        host.shutdown("Done");
     }
 }

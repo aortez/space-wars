@@ -26,12 +26,13 @@ pub const INPUT_STALE_TIMEOUT: Duration = Duration::from_millis(300);
 const GUEST_SILENCE_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Binding of one scenario seat to a remote station's controller slot.
+/// Binding of one scenario seat to a remote station's controller slot or chosen bot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteSeatBinding {
     pub seat: u8,
     pub station: String,
     pub controller: u8,
+    pub is_bot: bool,
 }
 
 /// What the host exposes to its scenario to build per-station views.
@@ -123,7 +124,7 @@ impl LiveRemoteInputs {
         self.by_station
             .insert(station.to_owned(), (pads, pointer, now));
         for b in bindings {
-            if b.station == station {
+            if b.station == station && !b.is_bot {
                 let pad = pads
                     .get(usize::from(b.controller))
                     .copied()
@@ -651,7 +652,7 @@ fn run_host_worker(
                 live_inputs.clear_station(&bindings, &station);
                 let lost_seats: Vec<usize> = bindings
                     .iter()
-                    .filter(|b| b.station == station)
+                    .filter(|b| b.station == station && !b.is_bot)
                     .map(|b| usize::from(b.seat))
                     .collect();
                 if !lost_seats.is_empty() {
