@@ -17,6 +17,8 @@ meta-rust-bin/
 # Local machine configuration.
 .flash-config.json
 wifi-creds.local
+wireguard-peers.local.json
+*.wireguard.local
 
 # Temporary mount points and old source layouts.
 sda/

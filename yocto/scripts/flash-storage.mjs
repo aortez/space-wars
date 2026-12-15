@@ -5,7 +5,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { YOCTO_DIR } from './paths.mjs';
+import { NM_CONNECTION_FILENAME, mergeStationsToml, renderNmConnection } from './wireguard.mjs';
 
+export const RUNTIME_UID = 1000;
 export const ADMIN_USER = 'swadmin';
 export const ADMIN_UID = 1001;
 const COPY = ['-aHAX', '--numeric-ids', '--one-file-system', '--exclude=/lost+found'];
@@ -106,7 +108,15 @@ export function backupData(device, { run = execute, base = join(YOCTO_DIR, '../t
       const wifi = join(tree, 'NetworkManager/system-connections');
       let hasWifi = false;
       if (exists(run, wifi)) {
-        hasWifi = !!sudo(run, 'find', wifi, '-maxdepth', '1', '-type', 'f', '-name', '*.nmconnection', '-print', '-quit');
+        // Only count Wi-Fi profiles; a WireGuard profile alone does not carry Wi-Fi credentials.
+        hasWifi = !!sudo(
+          run,
+          '/bin/sh',
+          '-c',
+          'grep -l -E "^type=(wifi|802-11-wireless)$" "$1"/*.nmconnection 2>/dev/null | head -n 1 || true',
+          'flash-wifi-check',
+          wifi,
+        );
       }
       const hasHostKeys = exists(run, join(tree, 'ssh/ssh_host_ed25519_key'));
       return { directory, tree, hasWifi, hasHostKeys };
@@ -287,5 +297,27 @@ export function provisionAccess(device, runtimeKey, adminKey, { run = execute, r
     // provisions the selected owner key, without promoting runtime credentials.
     installKey(run, path, adminKey, 0, '644', install);
     return replaceAdmin ? 'replaced' : 'provisioned';
+  });
+}
+
+export function provisionWireGuard(device, registry, unitId, { run = execute } = {}) {
+  const install = requireGnuInstall(run);
+  const nmBytes = Buffer.from(renderNmConnection(registry, unitId), 'utf8');
+  return mounted(device, 4, true, run, data => {
+    const nmDir = join(data, 'NetworkManager/system-connections');
+    sudo(run, install, '-d', '-o', '0', '-g', '0', '-m', '700', nmDir);
+    checkPath(run, nmDir, '700', 'directory', 0);
+    installKey(run, join(nmDir, NM_CONNECTION_FILENAME), nmBytes, 0, '600', install);
+
+    const configDir = join(data, 'spacewars/config');
+    const stationsPath = join(configDir, 'stations.toml');
+    const existingStations = exists(run, stationsPath) ? sudo(run, 'cat', stationsPath) : '';
+    const mergedStations = Buffer.from(mergeStationsToml(existingStations, registry, unitId), 'utf8');
+    sudo(run, install, '-d', '-o', String(RUNTIME_UID), '-g', String(RUNTIME_UID), '-m', '755', configDir);
+    checkPath(run, configDir, '755', 'directory', RUNTIME_UID);
+    installKey(run, stationsPath, mergedStations, RUNTIME_UID, '644', install);
+
+    const peerCount = Object.entries(registry.units).filter(([id, unit]) => id !== unitId && !unit.revoked).length;
+    return { unitId, nmFile: NM_CONNECTION_FILENAME, peerCount };
   });
 }

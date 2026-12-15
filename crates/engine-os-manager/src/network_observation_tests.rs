@@ -962,17 +962,23 @@ impl Profile {
             ),
             ("timestamp".into(), OwnedValue::from(saved.timestamp)),
         ]);
-        let mut wireless = HashMap::from([(
-            "ssid".to_string(),
-            OwnedValue::try_from(Value::from(b"fixture".to_vec())).unwrap(),
-        )]);
-        if !saved.mode.is_empty() {
-            wireless.insert("mode".into(), text(saved.mode));
+        let mut map = HashMap::from([("connection".to_string(), connection)]);
+        if saved.kind == "802-11-wireless" {
+            let mut wireless = HashMap::from([(
+                "ssid".to_string(),
+                OwnedValue::try_from(Value::from(b"fixture".to_vec())).unwrap(),
+            )]);
+            if !saved.mode.is_empty() {
+                wireless.insert("mode".into(), text(saved.mode));
+            }
+            map.insert("802-11-wireless".into(), wireless);
+        } else if saved.kind == "wireguard" {
+            map.insert(
+                "wireguard".into(),
+                HashMap::from([("mtu".to_string(), OwnedValue::from(1420u32))]),
+            );
         }
-        Ok(HashMap::from([
-            ("connection".to_string(), connection),
-            ("802-11-wireless".into(), wireless),
-        ]))
+        Ok(map)
     }
     #[zbus(property)]
     fn flags(&self) -> u32 {
@@ -1319,5 +1325,41 @@ fn activation_rechecks_radio_device_and_profile_then_asks_only_for_that_profile(
         );
         assert_eq!(fixture.activations.lock().unwrap().len(), 1);
         assert_eq!(fixture.mutations.load(Ordering::SeqCst), 0);
+    });
+}
+
+#[test]
+fn wireguard_profile_alongside_wifi_keeps_wireless_available_and_skips_reconnect_candidates() {
+    let bus = PrivateBus::new();
+    futures_lite::future::block_on(async {
+        let fixture = wifi_fixture();
+        // Profile 1: primary Wi-Fi; Profile 2: autoconnect WireGuard tunnel (#890).
+        let mut wg = Saved::new(0, 500);
+        wg.kind = "wireguard";
+        *fixture.saved.lock().unwrap() = vec![Saved::new(0, 300), wg];
+        fixture.disconnected.store(false, Ordering::SeqCst);
+        fixture.wireless_primary.store(true, Ordering::SeqCst);
+        fixture.controls.store(true, Ordering::SeqCst);
+        let _server = server(&bus, &fixture).await;
+        let client = bus.connect().await;
+        let uid = unsafe { libc::geteuid() };
+
+        // With ipv4.never-default=true on the WireGuard profile, Wi-Fi stays
+        // NetworkManager's primary connection and wireless_available remains true.
+        let observed = connection_observation(&client, uid).await.unwrap();
+        assert!(observed.wireless_available);
+        assert!(!observed.ethernet_available);
+        assert_eq!(observed.profile_count, 2);
+
+        // When Wi-Fi disconnects, reconnect candidate discovery skips the
+        // wireguard profile and considers only the 802-11-wireless profile.
+        fixture.disconnected.store(true, Ordering::SeqCst);
+        let wifi = connection_wifi(&client, uid).await.unwrap().unwrap();
+        let ids: Vec<_> = wifi
+            .candidates
+            .iter()
+            .map(|c| c.path.rsplit('/').next().unwrap())
+            .collect();
+        assert_eq!(ids, ["1"]);
     });
 }
