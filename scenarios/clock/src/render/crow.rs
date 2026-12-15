@@ -74,6 +74,8 @@ pub(super) struct Pose {
     pub lean: f32,
     /// How far off the ground it is drawn, in pixels of the art.
     pub hop: f32,
+    /// Optional neck scarf distinguishing a visiting crow from another Clock.
+    pub scarf: Option<RenderColor>,
 }
 
 /// A crow of a visit to the face.
@@ -90,6 +92,7 @@ pub(super) fn render(frame: &mut RenderFrame, crow: &Crow, layout: Layout) {
                 .then_some(crow.flight.wing),
             lean: crow.lean(),
             hop: 0.0,
+            scarf: None,
         },
     );
 }
@@ -130,6 +133,9 @@ pub(super) fn silhouette(frame: &mut RenderFrame, pose: &Pose) {
         for (column, ink) in pattern.bytes().enumerate() {
             let color = match ink {
                 b'O' => OUTLINE,
+                b'B' if !pose.pecking && row == 4 && pose.scarf.is_some() => {
+                    pose.scarf.expect("scarf checked above")
+                }
                 b'B' => BLACK,
                 b'W' => EYE,
                 b'K' => HORN,

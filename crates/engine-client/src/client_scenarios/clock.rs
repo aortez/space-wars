@@ -1,11 +1,12 @@
 use std::cell::Cell;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Local, Timelike};
 use engine_common::{Action, RenderFrame, Scenario, Settings, StepResult, TickModel};
+use scenario_clock::chess::Bird as ChessBird;
 use scenario_clock::{
-    ClockAction, ClockConfig, ClockDate, ClockReading, ClockScenario, ClockState, DuckDeparture,
-    DuckTraveler,
+    ClockAction, ClockChessNetEvent, ClockConfig, ClockDate, ClockReading, ClockScenario,
+    ClockState, DuckDeparture, DuckTraveler, RemoteChessVisit,
 };
 
 use super::{
@@ -62,6 +63,8 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     create,
 };
 
+const CHESS_INVITE_TIMEOUT: Duration = Duration::from_secs(2);
+
 struct PendingDuckCrossing {
     visit_id: u64,
     target: String,
@@ -69,6 +72,22 @@ struct PendingDuckCrossing {
     exited_right: bool,
     profile: engine_common::ClockDuckJumpProfile,
     scarf: u8,
+}
+
+struct PendingChessInvite {
+    match_id: u64,
+    duck_white: bool,
+    actions: u16,
+    target: String,
+    remaining_peers: Vec<String>,
+    retried_fresh: bool,
+    sent_at: Instant,
+}
+
+struct LastRemoteChessMatch {
+    peer: String,
+    match_id: u64,
+    duck_white: bool,
 }
 
 #[derive(Default)]
@@ -84,6 +103,14 @@ struct ClockStationBridge {
     received: u64,
     returned: u64,
     refused: u64,
+    chess_invite_nonce: u64,
+    pending_chess_invite: Option<PendingChessInvite>,
+    last_remote_chess: Option<LastRemoteChessMatch>,
+    chess_invites_sent: u64,
+    chess_invites_accepted: u64,
+    chess_invites_refused: u64,
+    chess_moves_sent: u64,
+    chess_moves_received: u64,
     announced_active: bool,
 }
 
@@ -94,13 +121,91 @@ impl ClockStationBridge {
         self.poll(state);
     }
 
+    fn send_chess_invite(
+        &mut self,
+        worker: &crate::stations::Worker,
+        state: &ClockState,
+        target: String,
+        remaining_peers: Vec<String>,
+        allow_resume: bool,
+    ) {
+        let resume = allow_resume
+            .then(|| {
+                let last = self.last_remote_chess.as_ref()?;
+                if last.peer != target {
+                    return None;
+                }
+                let current = state.chess().current()?;
+                if current.seed() != last.match_id || current.game().outcome().is_some() {
+                    return None;
+                }
+                let actions = u16::try_from(current.game().revision().actions).ok()?;
+                (actions <= 600).then_some((last.match_id, last.duck_white, actions))
+            })
+            .flatten();
+        let (match_id, duck_white, actions) = match resume {
+            Some(existing) => existing,
+            None => {
+                self.chess_invite_nonce = self.chess_invite_nonce.wrapping_add(1);
+                let (id, white) = state.chess().next_remote_proposal(self.chess_invite_nonce);
+                (id, white, 0)
+            }
+        };
+        worker.send_clock(
+            target.clone(),
+            ClockPacket::ChessInvite {
+                match_id,
+                duck_white,
+                peer_is_crow: true,
+                actions,
+            },
+        );
+        self.pending_chess_invite = Some(PendingChessInvite {
+            match_id,
+            duck_white,
+            actions,
+            target,
+            remaining_peers,
+            retried_fresh: !allow_resume,
+            sent_at: Instant::now(),
+        });
+        self.chess_invites_sent += 1;
+    }
+
+    fn advance_or_fallback_chess_invite(
+        &mut self,
+        worker: &crate::stations::Worker,
+        state: &mut ClockState,
+        mut pending: PendingChessInvite,
+    ) {
+        while let Some(next_peer) = pending.remaining_peers.pop() {
+            if self.peers.contains(&next_peer) {
+                self.send_chess_invite(worker, state, next_peer, pending.remaining_peers, true);
+                return;
+            }
+        }
+        state.clear_pending_chess_invite();
+        let _ = state.admit_chess_visit();
+    }
+
     fn poll(&mut self, state: &mut ClockState) {
-        let session = self.link.0.borrow();
+        let link = self.link.clone();
+        let session = link.0.borrow();
         let Some(worker) = session.as_ref().filter(|w| !w.stopped()) else {
             self.announced_active = false;
             self.peers.clear();
             self.pending_outbound = None;
             self.away_duck = None;
+            state.set_has_clock_peers(false);
+            if state.chess_remote_role().is_some()
+                && let Some(match_id) = state.chess_active_match_id()
+            {
+                state.pack_remote_chess(match_id);
+            }
+            if self.pending_chess_invite.take().is_some() {
+                state.clear_pending_chess_invite();
+                let _ = state.admit_chess_visit();
+            }
             return;
         };
         if !self.announced_active {
@@ -110,6 +215,7 @@ impl ClockStationBridge {
         let view = worker.snapshot();
         self.local_name = view.name;
         self.peers = view.clock_peers;
+        state.set_has_clock_peers(!self.peers.is_empty());
         if let Some((_, peer)) = &self.away_duck
             && !self.peers.contains(peer)
         {
@@ -119,6 +225,21 @@ impl ClockStationBridge {
             && !self.peers.contains(&pending.target)
         {
             self.pending_outbound = None;
+        }
+        if let Some(role) = state.chess_remote_role()
+            && !self.peers.contains(&role.peer)
+            && let Some(match_id) = state.chess_active_match_id()
+        {
+            state.pack_remote_chess(match_id);
+        }
+        if let Some(pending) = self.pending_chess_invite.take() {
+            if !self.peers.contains(&pending.target)
+                || pending.sent_at.elapsed() >= CHESS_INVITE_TIMEOUT
+            {
+                self.advance_or_fallback_chess_invite(worker, state, pending);
+            } else {
+                self.pending_chess_invite = Some(pending);
+            }
         }
 
         // 1. Handle incoming Clock packets from connected Clock peers.
@@ -202,19 +323,124 @@ impl ClockStationBridge {
                         self.away_duck = None;
                     }
                 }
-                ClockPacket::ChessInvite { match_id, .. } => {
-                    // Part B (birds' chess across Clocks) will handle ChessInvite; refuse cleanly meanwhile.
-                    worker.send_clock(
-                        from,
-                        ClockPacket::ChessReply {
+                ClockPacket::ChessInvite {
+                    match_id,
+                    duck_white,
+                    peer_is_crow,
+                    actions,
+                } => {
+                    let mut yield_to_peer = true;
+                    if let Some(pending) = &self.pending_chess_invite {
+                        if pending.target != from
+                            || (!self.local_name.is_empty() && self.local_name < from)
+                        {
+                            yield_to_peer = false;
+                        } else {
+                            self.pending_chess_invite = None;
+                            state.clear_pending_chess_invite();
+                        }
+                    }
+                    let local_bird = if peer_is_crow {
+                        ChessBird::Crow
+                    } else {
+                        ChessBird::Duck
+                    };
+                    let accepted = yield_to_peer
+                        && state.admit_remote_chess_visit(RemoteChessVisit {
                             match_id,
-                            accepted: false,
-                        },
-                    );
+                            duck_white,
+                            expected_actions: u32::from(actions),
+                            local_bird,
+                            peer: from.clone(),
+                            peer_scarf: scarf_for_station(&from),
+                            require_enabled: true,
+                        });
+                    worker.send_clock(from.clone(), ClockPacket::ChessReply { match_id, accepted });
+                    if accepted {
+                        self.last_remote_chess = Some(LastRemoteChessMatch {
+                            peer: from,
+                            match_id,
+                            duck_white,
+                        });
+                        self.chess_invites_accepted += 1;
+                    } else {
+                        self.chess_invites_refused += 1;
+                    }
                 }
-                ClockPacket::ChessReply { .. }
-                | ClockPacket::ChessMove { .. }
-                | ClockPacket::ChessPack { .. } => {}
+                ClockPacket::ChessReply { match_id, accepted } => {
+                    if let Some(pending) = self.pending_chess_invite.take() {
+                        if pending.match_id != match_id || pending.target != from {
+                            self.pending_chess_invite = Some(pending);
+                        } else if accepted {
+                            let admitted = state.admit_remote_chess_visit(RemoteChessVisit {
+                                match_id,
+                                duck_white: pending.duck_white,
+                                expected_actions: u32::from(pending.actions),
+                                local_bird: ChessBird::Duck,
+                                peer: pending.target.clone(),
+                                peer_scarf: scarf_for_station(&pending.target),
+                                require_enabled: false,
+                            });
+                            if admitted {
+                                self.last_remote_chess = Some(LastRemoteChessMatch {
+                                    peer: pending.target,
+                                    match_id,
+                                    duck_white: pending.duck_white,
+                                });
+                                self.chess_invites_accepted += 1;
+                            } else {
+                                worker.send_clock(
+                                    pending.target,
+                                    ClockPacket::ChessPack { match_id },
+                                );
+                            }
+                        } else {
+                            self.chess_invites_refused += 1;
+                            if pending.actions > 0
+                                && !pending.retried_fresh
+                                && self.peers.contains(&pending.target)
+                            {
+                                if self
+                                    .last_remote_chess
+                                    .as_ref()
+                                    .is_some_and(|last| last.peer == pending.target)
+                                {
+                                    self.last_remote_chess = None;
+                                }
+                                self.send_chess_invite(
+                                    worker,
+                                    state,
+                                    pending.target,
+                                    pending.remaining_peers,
+                                    false,
+                                );
+                            } else {
+                                self.advance_or_fallback_chess_invite(worker, state, pending);
+                            }
+                        }
+                    }
+                }
+                ClockPacket::ChessMove {
+                    match_id,
+                    actions,
+                    action,
+                } => {
+                    if state
+                        .chess_remote_role()
+                        .is_some_and(|role| role.peer == from)
+                        && state.deliver_remote_chess_move(match_id, actions, &action)
+                    {
+                        self.chess_moves_received += 1;
+                    }
+                }
+                ClockPacket::ChessPack { match_id } => {
+                    if state
+                        .chess_remote_role()
+                        .is_some_and(|role| role.peer == from)
+                    {
+                        state.pack_remote_chess(match_id);
+                    }
+                }
             }
         }
 
@@ -291,6 +517,62 @@ impl ClockStationBridge {
                 }
             }
         }
+
+        // 3. Forward outbound two-Clock birds' chess invites, moves and pack-ups.
+        for event in state.take_chess_net_events() {
+            match event {
+                ClockChessNetEvent::InviteRequested => {
+                    if self.pending_chess_invite.is_some() || state.chess_visit().is_some() {
+                        continue;
+                    }
+                    if self.peers.is_empty() {
+                        state.clear_pending_chess_invite();
+                        let _ = state.admit_chess_visit();
+                        continue;
+                    }
+                    let start = self.next_peer_cursor % self.peers.len();
+                    self.next_peer_cursor = self.next_peer_cursor.wrapping_add(1);
+                    let mut ordered: Vec<String> = (0..self.peers.len())
+                        .map(|offset| self.peers[(start + offset) % self.peers.len()].clone())
+                        .collect();
+                    if let Some(last) = &self.last_remote_chess
+                        && state.chess().current().is_some_and(|c| {
+                            c.seed() == last.match_id && c.game().outcome().is_none()
+                        })
+                        && let Some(pos) = ordered.iter().position(|p| p == &last.peer)
+                    {
+                        let preferred = ordered.remove(pos);
+                        ordered.insert(0, preferred);
+                    }
+                    let target = ordered.remove(0);
+                    ordered.reverse();
+                    self.send_chess_invite(worker, state, target, ordered, true);
+                }
+                ClockChessNetEvent::LocalMove {
+                    peer,
+                    match_id,
+                    actions,
+                    action,
+                } => {
+                    if self.peers.contains(&peer) {
+                        worker.send_clock(
+                            peer,
+                            ClockPacket::ChessMove {
+                                match_id,
+                                actions,
+                                action,
+                            },
+                        );
+                        self.chess_moves_sent += 1;
+                    }
+                }
+                ClockChessNetEvent::Pack { peer, match_id } => {
+                    if self.peers.contains(&peer) {
+                        worker.send_clock(peer, ClockPacket::ChessPack { match_id });
+                    }
+                }
+            }
+        }
     }
 
     fn shutdown(&mut self, state: &ClockState) {
@@ -306,6 +588,12 @@ impl ClockStationBridge {
                     },
                 );
             }
+            if let Some(role) = state.chess_remote_role()
+                && let Some(match_id) = state.chess_active_match_id()
+                && self.peers.contains(&role.peer)
+            {
+                worker.send_clock(role.peer.clone(), ClockPacket::ChessPack { match_id });
+            }
             if self.announced_active {
                 worker.set_clock_active(false);
             }
@@ -315,6 +603,12 @@ impl ClockStationBridge {
 
     fn diagnostics(&self, state: &ClockState) -> String {
         let visitor = state.duck_visitor();
+        let chess_role = state.chess_remote_role();
+        let chess_local_bird = match chess_role.map(|r| r.local_bird) {
+            Some(ChessBird::Duck) => "duck",
+            Some(ChessBird::Crow) => "crow",
+            None => "none",
+        };
         format!(
             concat!(
                 "clock_peers={}\n",
@@ -324,7 +618,15 @@ impl ClockStationBridge {
                 "clock_duck_sent={}\n",
                 "clock_duck_received={}\n",
                 "clock_duck_returned={}\n",
-                "clock_duck_refused={}"
+                "clock_duck_refused={}\n",
+                "clock_chess_peer={}\n",
+                "clock_chess_local_bird={}\n",
+                "clock_chess_match_id={}\n",
+                "clock_chess_invites_sent={}\n",
+                "clock_chess_invites_accepted={}\n",
+                "clock_chess_invites_refused={}\n",
+                "clock_chess_moves_sent={}\n",
+                "clock_chess_moves_received={}"
             ),
             self.peers.join(","),
             visitor.map_or("none", |v| v.home.as_str()),
@@ -336,6 +638,14 @@ impl ClockStationBridge {
             self.received,
             self.returned,
             self.refused,
+            chess_role.map_or("none", |r| r.peer.as_str()),
+            chess_local_bird,
+            state.chess_active_match_id().unwrap_or(0),
+            self.chess_invites_sent,
+            self.chess_invites_accepted,
+            self.chess_invites_refused,
+            self.chess_moves_sent,
+            self.chess_moves_received,
         )
     }
 }

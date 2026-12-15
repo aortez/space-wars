@@ -100,6 +100,7 @@ pub use digits::{
     SegmentRepresentation, SegmentState,
 };
 
+pub use chess::RemoteRole as ClockChessRemoteRole;
 use engine_common::{
     Action, ClockCrowWaterTolerance, ClockEventKind, ClockEventProfile, ClockEvents, ClockFont,
     ClockFontPool, ClockFontSettings, ClockLampMode, ClockMarqueeMessage, ClockMarqueePreset,
@@ -109,6 +110,42 @@ use engine_common::{
 pub use events::cell_swap::{CELL_SWAP_FADE_TICKS, CELL_SWAP_MAX_TICKS, CELL_SWAP_TICKS};
 pub use events::digit_slide::DIGIT_SLIDE_TICKS;
 pub use events::duck::{DUCK_TICKS, episode as duck_training};
+
+/// Parameters to admit a two-Clock birds' chess visit (one Clock's duck vs
+/// the other Clock's crow).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteChessVisit {
+    pub match_id: u64,
+    pub duck_white: bool,
+    pub expected_actions: u32,
+    pub local_bird: chess::Bird,
+    pub peer: String,
+    pub peer_scarf: u8,
+    /// When `true` (unsolicited peer invite), refuses admission if Chess is
+    /// disabled in this Clock's event settings.
+    pub require_enabled: bool,
+}
+
+/// Outbound networking events emitted by `ClockState` for two-Clock birds'
+/// chess.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClockChessNetEvent {
+    /// This Clock wants to start a birds' chess visit while Clock peers are
+    /// online. The station bridge should try inviting a peer, or fall back to
+    /// local `admit_chess_visit` if no peer accepts.
+    InviteRequested,
+    /// This Clock's local bird chose and started reaching for `action` at
+    /// `actions`.
+    LocalMove {
+        peer: String,
+        match_id: u64,
+        actions: u16,
+        action: String,
+    },
+    /// A two-Clock chess visit packed up early or ended unexpectedly on this
+    /// Clock, so the peer should pack up too.
+    Pack { peer: String, match_id: u64 },
+}
 pub use events::marquee::MARQUEE_TICKS;
 pub use events::meltdown::{
     DRAINING_TICKS, MAX_MELTDOWN_CELLS, MAX_SPILL_PARCELS, MELTING_TICKS, REFILLING_TICKS,
@@ -624,6 +661,10 @@ pub struct ClockState {
     event_notice: Option<(&'static str, u64)>,
     visitor_notice: Option<(String, u64)>,
     pending_duck_departures: Vec<DuckDeparture>,
+    has_clock_peers: bool,
+    chess_invite_pending_until: Option<u64>,
+    chess_pack_notified: bool,
+    pending_chess_net_events: Vec<ClockChessNetEvent>,
     // One physical visit, independent of the event scheduler and command source.
     // Automatic ducks keep their own bounded lifetime; players may stay longer.
     duck_visit: Option<Box<events::duck::DuckEvent>>,
@@ -1274,6 +1315,7 @@ impl ClockState {
         // new view if they can come in as they are.
         self.finish_duck_visit();
         self.visitor_notice = None;
+        self.chess_invite_pending_until = None;
         self.finish_crow_visit();
         self.finish_chess_visit(Some(chess::Ending::Resized));
         self.clear_stranded();
@@ -1705,9 +1747,140 @@ impl ClockState {
     /// match keeps every action its game accepted. False when there is no
     /// visit, or it is packing up already.
     pub fn pack_chess_visit(&mut self, why: chess::Ending) -> bool {
-        self.chess_visit
+        let packed = self
+            .chess_visit
             .as_mut()
-            .is_some_and(|visit| visit.pack(why))
+            .is_some_and(|visit| visit.pack(why));
+        if packed {
+            self.note_chess_pack_if_needed();
+        }
+        packed
+    }
+
+    /// Tells `ClockState` whether another joined station is currently running
+    /// the Clock scenario (used to invite a peer for two-Clock birds' chess).
+    pub fn set_has_clock_peers(&mut self, has_peers: bool) {
+        self.has_clock_peers = has_peers;
+        if !has_peers {
+            self.chess_invite_pending_until = None;
+        }
+    }
+
+    /// Clears any in-flight two-Clock chess invite guard (for example when the
+    /// bridge falls back to local single-Clock chess or cancels a raced invite).
+    pub fn clear_pending_chess_invite(&mut self) {
+        self.chess_invite_pending_until = None;
+    }
+
+    /// Peer identity and local bird role for the active chess visit, if it is a
+    /// two-Clock match.
+    pub fn chess_remote_role(&self) -> Option<&chess::RemoteRole> {
+        self.chess_visit.as_ref().and_then(chess::Visit::remote)
+    }
+
+    /// Match session ID (`match_id`) of the active chess visit, if any.
+    pub fn chess_active_match_id(&self) -> Option<u64> {
+        self.chess_visit.as_ref().map(chess::Visit::session)
+    }
+
+    /// Drains pending outbound networking events for two-Clock birds' chess.
+    pub fn take_chess_net_events(&mut self) -> Vec<ClockChessNetEvent> {
+        std::mem::take(&mut self.pending_chess_net_events)
+    }
+
+    /// Admits a two-Clock birds' chess visit (one Clock's duck vs the other
+    /// Clock's crow). Returns `false` without mutating state if Chess is
+    /// disabled, the scene is busy/ineligible, or a resume invite's match ID /
+    /// action count does not match this Clock's unfinished match.
+    pub fn admit_remote_chess_visit(&mut self, spec: RemoteChessVisit) -> bool {
+        if spec.require_enabled && !self.config.events.chess {
+            return false;
+        }
+        let Ok(stage) = self.chess_admission() else {
+            return false;
+        };
+        if self
+            .chess
+            .admit_remote(spec.match_id, spec.duck_white, spec.expected_actions)
+            .is_none()
+        {
+            return false;
+        }
+        debug_assert_eq!(self.floor.mode(), engine_common::ClockFloorMode::Closed);
+        self.chess_invite_pending_until = None;
+        self.chess_pack_notified = false;
+        let layout = Layout::new(self.aspect_ratio());
+        self.cancel_ceiling();
+        self.schedule.start(ClockEventKind::Chess);
+        let world = self.arena.claim_resident(arena::Owner::Chess, layout);
+        self.chess_visit = Some(chess::Visit::new_remote(
+            stage,
+            layout,
+            &self.chess,
+            world,
+            chess::RemoteRole {
+                peer: spec.peer.clone(),
+                local_bird: spec.local_bird,
+                peer_scarf: spec.peer_scarf,
+            },
+        ));
+        let notice = match spec.local_bird {
+            chess::Bird::Duck => format!("Duck vs {}'s Crow", spec.peer),
+            chess::Bird::Crow => format!("{}'s Duck vs Crow", spec.peer),
+        };
+        self.visitor_notice = Some((notice, self.schedule.tick + 5 * u64::from(FIXED_HZ)));
+        self.sync_event_schedule();
+        true
+    }
+
+    /// Delivers a remote bird's action received from the peer Clock. Returns
+    /// `true` if queued for the active matching two-Clock visit.
+    pub fn deliver_remote_chess_move(&mut self, match_id: u64, actions: u16, action: &str) -> bool {
+        let Some(visit) = &mut self.chess_visit else {
+            return false;
+        };
+        if visit.session() != match_id || visit.remote().is_none() {
+            return false;
+        }
+        let Some(decoded) = chess::decode_action(action) else {
+            return false;
+        };
+        visit.push_remote_move(u32::from(actions), decoded);
+        true
+    }
+
+    /// Packs up an active two-Clock chess visit when the peer packed up or
+    /// disconnected, without echoing a `ChessPack` back.
+    pub fn pack_remote_chess(&mut self, match_id: u64) -> bool {
+        let Some(visit) = &mut self.chess_visit else {
+            return false;
+        };
+        if visit.session() != match_id || visit.remote().is_none() {
+            return false;
+        }
+        self.chess_pack_notified = true;
+        visit.pack(chess::Ending::Next)
+    }
+
+    fn note_chess_pack_if_needed(&mut self) {
+        if self.chess_pack_notified {
+            return;
+        }
+        let Some(visit) = &self.chess_visit else {
+            return;
+        };
+        let Some(remote) = visit.remote() else {
+            return;
+        };
+        if (visit.packing() || visit.abandoned()) && visit.ending() != Some(chess::Ending::GameOver)
+        {
+            self.chess_pack_notified = true;
+            self.pending_chess_net_events
+                .push(ClockChessNetEvent::Pack {
+                    peer: remote.peer.clone(),
+                    match_id: visit.session(),
+                });
+        }
     }
 
     /// Takes the visit to the board away at once, with whatever of it is in
@@ -1718,6 +1891,19 @@ impl ClockState {
     /// its reuse delay.
     fn finish_chess_visit(&mut self, cut_short: Option<chess::Ending>) {
         if let Some(visit) = self.chess_visit.take() {
+            if !self.chess_pack_notified
+                && let Some(remote) = visit.remote()
+                && (cut_short.is_some()
+                    || visit.abandoned()
+                    || visit.ending() != Some(chess::Ending::GameOver))
+            {
+                self.pending_chess_net_events
+                    .push(ClockChessNetEvent::Pack {
+                        peer: remote.peer.clone(),
+                        match_id: visit.session(),
+                    });
+            }
+            self.chess_pack_notified = false;
             self.chess_departure = Some(visit.departure(self.simulation_tick(), cut_short));
             self.arena.release(arena::Owner::Chess);
             self.schedule.finish(ClockEventKind::Chess);
@@ -2661,6 +2847,27 @@ impl ClockState {
             return;
         }
         if kind == ClockEventKind::Chess {
+            if self.has_clock_peers {
+                match self.chess_admission() {
+                    Ok(_) => {
+                        self.chess_invite_pending_until =
+                            Some(self.schedule.tick + 2 * u64::from(FIXED_HZ));
+                        self.pending_chess_net_events
+                            .push(ClockChessNetEvent::InviteRequested);
+                    }
+                    Err(refusal) => {
+                        if matches!(refusal, chess::Refusal::Arena(_)) {
+                            self.arena.count_refusal();
+                        }
+                        self.note_chess_refusal(refusal);
+                        self.event_notice = Some((
+                            refusal.notice(),
+                            self.schedule.tick + 2 * u64::from(FIXED_HZ),
+                        ));
+                    }
+                }
+                return;
+            }
             // The visit comes, and holds the event slot until the birds and
             // their board have gone.
             if let Err(refusal) = self.admit_chess_visit() {
@@ -2925,6 +3132,12 @@ impl ClockState {
         {
             self.visitor_notice = None;
         }
+        if self
+            .chess_invite_pending_until
+            .is_some_and(|until| self.schedule.tick >= until)
+        {
+            self.chess_invite_pending_until = None;
+        }
         let layout = Layout::new(self.aspect_ratio());
         let hull = self.duck_scene().and_then(|duck| duck.clearance_hull());
         if let Some(ActiveEvent::Rain(rain)) = &mut self.active_event {
@@ -2933,7 +3146,9 @@ impl ClockState {
         let stepping = if self.active_event.is_some() {
             true
         } else {
-            if let Some(kind) = self.schedule.due_event(self.heard_the_time()) {
+            if self.chess_invite_pending_until.is_none()
+                && let Some(kind) = self.schedule.due_event(self.heard_the_time())
+            {
                 self.trigger_event(kind);
             }
             // A newly inserted shared batch must be advanced/read back with
@@ -3121,8 +3336,27 @@ impl ClockState {
                 .arena
                 .held(arena::Owner::Chess)
                 .expect("the chess visit's claim keeps a world");
-            visit.tick(&mut self.chess, world);
-            if visit.done() {
+            let pre_actions = self
+                .chess
+                .current()
+                .map_or(0, |current| current.game().revision().actions);
+            let event = visit.tick(&mut self.chess, world);
+            if let (Some(chess::Event::Reach { bird, action }), Some(remote)) =
+                (event, visit.remote())
+                && bird == remote.local_bird
+                && let Ok(actions) = u16::try_from(pre_actions)
+            {
+                self.pending_chess_net_events
+                    .push(ClockChessNetEvent::LocalMove {
+                        peer: remote.peer.clone(),
+                        match_id: visit.session(),
+                        actions,
+                        action: chess::encode_action(action),
+                    });
+            }
+            let done = visit.done();
+            self.note_chess_pack_if_needed();
+            if done {
                 self.finish_chess_visit(None);
             }
         }
@@ -3521,6 +3755,10 @@ impl Scenario for ClockScenario {
             event_notice: None,
             visitor_notice: None,
             pending_duck_departures: Vec::new(),
+            has_clock_peers: false,
+            chess_invite_pending_until: None,
+            chess_pack_notified: false,
+            pending_chess_net_events: Vec::new(),
             duck_visit: None,
             arena: arena::ClockArena::default(),
             arena_fixtures: Vec::new(),

@@ -1011,3 +1011,272 @@ fn the_birds_close_an_open_ceiling_so_that_nothing_comes_down_on_the_board() {
     assert_eq!(state.ceiling.phase, Ceiling::Closed);
     assert_eq!(state.ceiling.cancellations, cancellations + 1);
 }
+
+#[test]
+fn encode_and_decode_action_round_trip_every_variant() {
+    use engine_chess::DrawClaim;
+    let cases = [
+        Action::Move(Move::parse("e2e4").unwrap()),
+        Action::Move(Move::parse("e7e8q").unwrap()),
+        Action::ClaimDraw {
+            claim: DrawClaim::Threefold,
+            intended: None,
+        },
+        Action::ClaimDraw {
+            claim: DrawClaim::Threefold,
+            intended: Some(Move::parse("g1f3").unwrap()),
+        },
+        Action::ClaimDraw {
+            claim: DrawClaim::FiftyMoves,
+            intended: None,
+        },
+        Action::ClaimDraw {
+            claim: DrawClaim::FiftyMoves,
+            intended: Some(Move::parse("d7d8n").unwrap()),
+        },
+        Action::Resign,
+    ];
+    for action in cases {
+        let encoded = encode_action(action);
+        assert!(
+            !encoded.is_empty()
+                && encoded.len() <= 24
+                && encoded
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b':'),
+            "encoded action must fit station packet rules: {encoded:?}"
+        );
+        assert_eq!(decode_action(&encoded), Some(action), "{encoded:?}");
+    }
+    for bad in ["", "e2e4 ", "claim:bad", "claim:fifty:zzzz", "resign:now"] {
+        assert_eq!(decode_action(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn two_clocks_play_alternating_moves_and_stay_in_sync_across_pack_and_restart() {
+    use crate::{ClockChessNetEvent, RemoteChessVisit};
+
+    let mut duck_clock = ClockScenario::init(
+        ClockConfig {
+            aspect_ratio: 800.0 / 480.0,
+            event_profile: ClockEventProfile::Off,
+            ..ClockConfig::default()
+        },
+        101,
+    );
+    let mut crow_clock = ClockScenario::init(
+        ClockConfig {
+            aspect_ratio: 1024.0 / 768.0,
+            event_profile: ClockEventProfile::Off,
+            ..ClockConfig::default()
+        },
+        202,
+    );
+    let reading = ClockAction::set_reading(ClockReading::new(10, 8, 0).unwrap());
+    ClockScenario::step(
+        &mut duck_clock,
+        std::slice::from_ref(&reading),
+        Duration::ZERO,
+    );
+    ClockScenario::step(
+        &mut crow_clock,
+        std::slice::from_ref(&reading),
+        Duration::ZERO,
+    );
+
+    let (match_id, _) = duck_clock.chess().next_remote_proposal(1);
+    assert!(duck_clock.admit_remote_chess_visit(RemoteChessVisit {
+        match_id,
+        duck_white: true,
+        expected_actions: 0,
+        local_bird: Bird::Duck,
+        peer: "Cabinet".into(),
+        peer_scarf: 2,
+        require_enabled: false,
+    }));
+    assert!(crow_clock.admit_remote_chess_visit(RemoteChessVisit {
+        match_id,
+        duck_white: true,
+        expected_actions: 0,
+        local_bird: Bird::Crow,
+        peer: "Clock".into(),
+        peer_scarf: 5,
+        require_enabled: true,
+    }));
+
+    let mut duck_sent = 0usize;
+    let mut crow_sent = 0usize;
+    let dt = Duration::from_secs_f64(1.0 / FIXED_HZ as f64);
+    for _ in 0..(45 * FIXED_HZ as usize) {
+        ClockScenario::step(&mut duck_clock, &[], dt);
+        ClockScenario::step(&mut crow_clock, &[], dt);
+
+        for ev in duck_clock.take_chess_net_events() {
+            if let ClockChessNetEvent::LocalMove {
+                match_id: id,
+                actions,
+                action,
+                ..
+            } = ev
+            {
+                duck_sent += 1;
+                assert!(crow_clock.deliver_remote_chess_move(id, actions, &action));
+            }
+        }
+        for ev in crow_clock.take_chess_net_events() {
+            if let ClockChessNetEvent::LocalMove {
+                match_id: id,
+                actions,
+                action,
+                ..
+            } = ev
+            {
+                crow_sent += 1;
+                assert!(duck_clock.deliver_remote_chess_move(id, actions, &action));
+            }
+        }
+
+        let duck_actions = duck_clock
+            .chess()
+            .current()
+            .map_or(0, |m| m.game().revision().actions);
+        let crow_actions = crow_clock
+            .chess()
+            .current()
+            .map_or(0, |m| m.game().revision().actions);
+        if duck_actions >= 4 && crow_actions >= 4 {
+            break;
+        }
+    }
+
+    assert!(duck_sent >= 2, "duck should have computed at least 2 moves");
+    assert!(crow_sent >= 2, "crow should have computed at least 2 moves");
+    let duck_game = duck_clock.chess().current().unwrap().game();
+    let crow_game = crow_clock.chess().current().unwrap().game();
+    assert_eq!(duck_game.revision().actions, crow_game.revision().actions);
+    assert!(duck_game.revision().actions >= 4);
+    assert_eq!(duck_game.moves(), crow_game.moves());
+    assert_eq!(duck_game.position(), crow_game.position());
+
+    // Packing up on one Clock emits Pack once and packs up the peer without echoing back.
+    let saved_actions = duck_game.revision().actions;
+    assert!(duck_clock.pack_chess_visit(Ending::Next));
+    let events = duck_clock.take_chess_net_events();
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        ClockChessNetEvent::Pack { peer, match_id: id } if peer == "Cabinet" && *id == match_id
+    )));
+    assert!(crow_clock.pack_remote_chess(match_id));
+    assert!(
+        crow_clock.take_chess_net_events().is_empty(),
+        "peer pack must not echo ChessPack back"
+    );
+    until_gone(&mut duck_clock);
+    until_gone(&mut crow_clock);
+
+    // Resuming the same unfinished match succeeds on both Clocks with matching actions.
+    assert!(duck_clock.admit_remote_chess_visit(RemoteChessVisit {
+        match_id,
+        duck_white: true,
+        expected_actions: saved_actions,
+        local_bird: Bird::Duck,
+        peer: "Cabinet".into(),
+        peer_scarf: 2,
+        require_enabled: false,
+    }));
+    assert!(crow_clock.admit_remote_chess_visit(RemoteChessVisit {
+        match_id,
+        duck_white: true,
+        expected_actions: saved_actions,
+        local_bird: Bird::Crow,
+        peer: "Clock".into(),
+        peer_scarf: 5,
+        require_enabled: true,
+    }));
+    assert_eq!(
+        crow_clock
+            .chess()
+            .current()
+            .unwrap()
+            .game()
+            .revision()
+            .actions,
+        saved_actions
+    );
+
+    // A restarted peer has no matching unfinished game and refuses stale resume cleanly.
+    let mut restarted = ClockScenario::init(
+        ClockConfig {
+            aspect_ratio: 1024.0 / 768.0,
+            event_profile: ClockEventProfile::Off,
+            ..ClockConfig::default()
+        },
+        303,
+    );
+    ClockScenario::step(&mut restarted, &[reading], Duration::ZERO);
+    assert!(!restarted.admit_remote_chess_visit(RemoteChessVisit {
+        match_id,
+        duck_white: true,
+        expected_actions: saved_actions,
+        local_bird: Bird::Crow,
+        peer: "Clock".into(),
+        peer_scarf: 5,
+        require_enabled: true,
+    }));
+    assert!(restarted.chess_visit().is_none());
+    // Starting fresh (`expected_actions == 0`) succeeds cleanly after refusal.
+    assert!(restarted.admit_remote_chess_visit(RemoteChessVisit {
+        match_id: match_id + 1,
+        duck_white: false,
+        expected_actions: 0,
+        local_bird: Bird::Crow,
+        peer: "Clock".into(),
+        peer_scarf: 5,
+        require_enabled: true,
+    }));
+}
+
+#[test]
+fn illegal_remote_chess_move_stops_play_and_packs_up_without_mutating_board() {
+    use crate::{ClockChessNetEvent, RemoteChessVisit};
+
+    let mut crow_clock = clock(311);
+    let reading = ClockAction::set_reading(ClockReading::new(10, 8, 0).unwrap());
+    ClockScenario::step(&mut crow_clock, &[reading], Duration::ZERO);
+    let match_id = 777;
+    assert!(crow_clock.admit_remote_chess_visit(RemoteChessVisit {
+        match_id,
+        duck_white: true,
+        expected_actions: 0,
+        local_bird: Bird::Crow,
+        peer: "Clock".into(),
+        peer_scarf: 1,
+        require_enabled: true,
+    }));
+    // Malformed strings are ignored cleanly.
+    assert!(!crow_clock.deliver_remote_chess_move(match_id, 0, "not-a-move"));
+    // Wrong match ID is ignored cleanly.
+    assert!(!crow_clock.deliver_remote_chess_move(match_id + 1, 0, "e2e4"));
+    // Syntactically valid but illegal move from initial position stops play cleanly.
+    assert!(crow_clock.deliver_remote_chess_move(match_id, 0, "a1a8"));
+    set_up(&mut crow_clock);
+    run(&mut crow_clock, 5);
+    let visit = crow_clock.chess_visit().expect("visit packs up cleanly");
+    assert!(visit.packing());
+    assert_eq!(visit.ending(), Some(Ending::PlayStopped));
+    assert_eq!(
+        crow_clock
+            .chess()
+            .current()
+            .unwrap()
+            .game()
+            .revision()
+            .actions,
+        0
+    );
+    assert!(crow_clock.take_chess_net_events().iter().any(|ev| matches!(
+        ev,
+        ClockChessNetEvent::Pack { match_id: id, .. } if *id == match_id
+    )));
+}

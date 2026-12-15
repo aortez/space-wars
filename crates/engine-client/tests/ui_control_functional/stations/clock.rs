@@ -30,6 +30,7 @@ fn open_clock_station(
     settings.clock.event_profile = engine_common::ClockEventProfile::Off;
     settings.clock.events.duck = true;
     settings.clock.events.rain = true;
+    settings.clock.events.chess = true;
     settings.clock.rain_amount = engine_common::ClockRainAmount::Light;
     let mut h =
         FunctionalHarness::spawn_configured(test_name, "winit-software", 4242, Some(settings))
@@ -210,4 +211,147 @@ fn clock_two_stations_share_presence_and_cross_visiting_duck() {
         status_field(s, "clock_peers") == Some("")
             && status_field(s, "clock_duck_away") == Some("none")
     });
+}
+
+#[test]
+#[ignore = "requires an explicit display and two isolated loopback clients"]
+fn clock_two_stations_play_birds_chess_across_clocks() {
+    // 800x480 HyperPixel Clock paired with a 1024x768 cabinet running Clock (#889 Part B):
+    // Host's duck plays First's crow on one shared chess match across both Clocks.
+    let (mut host, port) = open_clock_station("Host", "ClockChessHost", None, 800, 480);
+    let (mut peer, _) = open_clock_station("First", "ClockChessPeer", Some(port), 1024, 768);
+
+    join(&mut peer, "Host");
+    choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · First");
+    status(&peer, "Connected · Host · First");
+
+    let _host_play = start_clock_from_lobby(&mut host);
+    let _peer_play = start_clock_from_lobby(&mut peer);
+
+    wait_status(&host, |s| status_field(s, "clock_peers") == Some("First"));
+    wait_status(&peer, |s| status_field(s, "clock_peers") == Some("Host"));
+
+    // Trigger Chess on Host: Host invites First so Host plays Duck and First plays Crow.
+    let initial = clock_state(&host);
+    host.client
+        .clock_trigger_before(
+            &ClockTriggerRequest::new(&initial, engine_common::ClockEventKind::Chess),
+            request_deadline(),
+        )
+        .unwrap();
+
+    let host_diag = wait_status(&host, |s| {
+        status_field(s, "clock_chess_peer") == Some("First")
+            && status_field(s, "clock_chess_local_bird") == Some("duck")
+            && status_field(s, "clock_chess_match_id").is_some_and(|id| id != "0")
+    });
+    let peer_diag = wait_status(&peer, |s| {
+        status_field(s, "clock_chess_peer") == Some("Host")
+            && status_field(s, "clock_chess_local_bird") == Some("crow")
+            && status_field(s, "clock_chess_match_id").is_some_and(|id| id != "0")
+    });
+    let match_id = status_field(&host_diag, "clock_chess_match_id").unwrap();
+    assert_eq!(
+        status_field(&peer_diag, "clock_chess_match_id"),
+        Some(match_id),
+        "both Clocks should play the same chess match ID"
+    );
+
+    // Wait for setup and at least two alternating moves (one by Host's duck, one by First's crow).
+    let play_deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let h_diag = status_lines(&host);
+        let p_diag = status_lines(&peer);
+        let h_sent: u64 = status_field(&h_diag, "clock_chess_moves_sent")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let h_recv: u64 = status_field(&h_diag, "clock_chess_moves_received")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let p_sent: u64 = status_field(&p_diag, "clock_chess_moves_sent")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let p_recv: u64 = status_field(&p_diag, "clock_chess_moves_received")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let h_actions = clock_state(&host)
+            .chess_run
+            .as_ref()
+            .and_then(|r| r.current_match.as_ref())
+            .map_or(0, |m| m.actions);
+        let p_actions = clock_state(&peer)
+            .chess_run
+            .as_ref()
+            .and_then(|r| r.current_match.as_ref())
+            .map_or(0, |m| m.actions);
+        if h_sent >= 1
+            && h_recv >= 1
+            && p_sent >= 1
+            && p_recv >= 1
+            && h_actions >= 2
+            && p_actions >= 2
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < play_deadline,
+            "two-Clock chess timed out waiting for alternating moves:\nHost:\n{h_diag}\nPeer:\n{p_diag}"
+        );
+        thread::sleep(Duration::from_millis(80));
+    }
+
+    // Wait briefly until both boards are on the same action count and verify identical move history.
+    let sync_deadline = Instant::now() + Duration::from_secs(6);
+    let (host_match, peer_match) = loop {
+        let hm = clock_state(&host)
+            .chess_run
+            .and_then(|r| r.current_match)
+            .unwrap();
+        let pm = clock_state(&peer)
+            .chess_run
+            .and_then(|r| r.current_match)
+            .unwrap();
+        if hm.actions == pm.actions && hm.actions >= 2 {
+            break (hm, pm);
+        }
+        assert!(
+            Instant::now() < sync_deadline,
+            "boards did not converge on identical action count: host={hm:?} peer={pm:?}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(host_match.white, peer_match.white);
+    assert_eq!(host_match.side_to_move, peer_match.side_to_move);
+    assert_eq!(host_match.last_move, peer_match.last_move);
+    assert!(host_match.last_move.is_some());
+
+    host.capture_screenshot("clock-chess-host.png");
+    peer.capture_screenshot("clock-chess-peer.png");
+
+    // Leaving Clock on First sends ChessPack so Host packs up its visit cleanly.
+    let peer_playing = peer.state();
+    peer.pause_guarded(&peer_playing);
+    let peer_pause = wait(&peer, |s| s.screen == UiScreen::PauseMain);
+    let peer_more = peer.activate_guarded("pause.more", &peer_pause);
+    peer.activate_guarded("pause.return-to-launcher", &peer_more);
+    wait(&peer, |s| s.screen == UiScreen::LauncherMain);
+
+    wait_status(&host, |s| status_field(s, "clock_peers") == Some(""));
+    let host_packing = wait_clock(&host, |s| {
+        s.chess.as_ref().is_none_or(|c| {
+            matches!(
+                c.phase,
+                engine_common::ClockChessPhase::Clearing
+                    | engine_common::ClockChessPhase::Closing
+                    | engine_common::ClockChessPhase::Leaving
+            ) || c.ending.is_some()
+        })
+    });
+    assert!(
+        host_packing
+            .chess
+            .as_ref()
+            .is_none_or(|c| c.ending == Some(engine_common::ClockChessEnding::Next))
+    );
 }
