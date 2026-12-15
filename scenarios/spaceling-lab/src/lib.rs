@@ -16,6 +16,7 @@ use engine_rapier::{
 
 mod render;
 mod shelter;
+pub mod training;
 mod wood;
 use wood::WOOD;
 

@@ -226,7 +226,7 @@ pub(crate) fn install(window: &MainWindow, root: PathBuf) -> Result<Browser, std
             }
             "genomes.seed" => {
                 let Some(entry) = s.component() else { return };
-                if w.get_training_recipe() == crate::duck_training::RECIPE {
+                if crate::duck_training::task_for_recipe(w.get_training_recipe()).is_some() {
                     w.set_training_recipe(0);
                 }
                 w.set_training_seed_genome(serde_json::to_string(&entry.genome).unwrap().into());

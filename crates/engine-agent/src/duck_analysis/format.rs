@@ -4,13 +4,18 @@ use super::{
     AnalysisReport, BehaviorProfile, LayerMetrics, LesionReportRow, MemoryUnitDynamics,
     RunAnalysis, ScalarSpread, SensoryPathway, SensoryProfile,
 };
+use engine_common::CreatureTask;
 use std::fmt::Write;
 
 /// Renders a complete analysis report as readable Markdown tables.
 pub fn render_markdown(report: &AnalysisReport) -> String {
     let mut out = String::new();
+    let task = report
+        .suite_patterns
+        .first()
+        .map_or(CreatureTask::ClockDuck, |p| p.task());
     let patterns: Vec<&str> = report.suite_patterns.iter().map(|p| p.slug()).collect();
-    let _ = writeln!(out, "# Clock Duck Behavior & Brain Analysis");
+    let _ = writeln!(out, "# {} Behavior & Brain Analysis", task.label());
     let _ = writeln!(out);
     let _ = writeln!(
         out,
@@ -45,7 +50,11 @@ pub fn render_markdown(report: &AnalysisReport) -> String {
     );
     let _ = writeln!(out);
     write_behavior_header(&mut out);
-    write_behavior_row(&mut out, "Scripted duck", &report.scripted);
+    let scripted_label = match task {
+        CreatureTask::ClockDuck => "Scripted duck",
+        CreatureTask::SpacelingFlat => "Scripted spaceling",
+    };
+    write_behavior_row(&mut out, scripted_label, &report.scripted);
     write_behavior_row(&mut out, "Random controls", &report.random);
     write_behavior_row(
         &mut out,
@@ -267,7 +276,7 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
 
     // 2D Generalization Ladder.
     if !run.tier_ladder.is_empty() {
-        let _ = writeln!(out, "### 2D Curriculum Tier Generalization Ladder");
+        let _ = writeln!(out, "### Curriculum Tier Generalization Ladder");
         let _ = writeln!(out);
         let _ = writeln!(
             out,
@@ -277,7 +286,7 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
         for row in &run.tier_ladder {
             let tier = row
                 .pattern
-                .tier_2d()
+                .curriculum_tier()
                 .map_or_else(|| "—".into(), |t| format!("T{t}"));
             let _ = writeln!(
                 out,

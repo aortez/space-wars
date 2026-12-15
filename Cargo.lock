@@ -1576,6 +1576,7 @@ dependencies = [
  "rayon",
  "scenario-clock",
  "scenario-line-mover",
+ "scenario-spaceling-lab",
  "scenario-spacewars",
  "serde",
  "serde_json",
@@ -5443,6 +5444,8 @@ dependencies = [
  "engine-material",
  "engine-rapier",
  "engine-water",
+ "rand 0.9.4",
+ "serde",
 ]
 
 [[package]]

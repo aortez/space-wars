@@ -4,7 +4,7 @@ use crate::{
     trainer::{EditOutcome, Trainer, TrainerConfig},
     training_workers::WorkerConfig,
 };
-use engine_common::ClockDuckCoursePattern;
+use engine_common::{ClockDuckCoursePattern, CoursePattern};
 use std::time::{Duration, Instant};
 
 fn fast_config(generations: u32) -> TrainerConfig {
@@ -13,7 +13,7 @@ fn fast_config(generations: u32) -> TrainerConfig {
         seed: 1,
         generations,
         cases_per_generation: 1,
-        case_mix: vec![ClockDuckCoursePattern::Platforms],
+        case_mix: vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Platforms)],
         workers: 2,
         islands: 1,
         ..TrainerConfig::default()

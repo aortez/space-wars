@@ -4,7 +4,7 @@
 
 use super::wire::{RemoteRunState, RunCardSummary};
 use crate::trainer::{GenerationSummary, Phase, Trainer, WatchedRunState};
-use engine_common::ClockDuckCoursePattern;
+use engine_common::{ClockDuckCoursePattern, CoursePattern, CreatureTask, SpacelingCoursePattern};
 use std::{
     collections::{BTreeSet, HashMap},
     fs,
@@ -150,7 +150,7 @@ impl RunCatalog {
                         .config
                         .case_mix
                         .iter()
-                        .filter_map(|p| p.tier_2d())
+                        .filter_map(|p| p.curriculum_tier())
                         .max()
                         .unwrap_or(0)
                 })
@@ -158,6 +158,7 @@ impl RunCatalog {
             let card = RunCardSummary {
                 name: name.clone(),
                 run_id: probe.run_id.clone(),
+                task: probe.config.task,
                 completed: probe.completed,
                 generations: probe.config.generations,
                 is_live,
@@ -172,6 +173,7 @@ impl RunCatalog {
                 auto_curriculum: probe.config.auto_curriculum,
                 curriculum_tier: tier,
                 mix_label: short_mix_label(
+                    probe.config.task,
                     &probe.config.case_mix,
                     probe.config.auto_curriculum,
                     tier,
@@ -301,43 +303,66 @@ pub fn continuous_progress_percent(g: &GenerationSummary) -> f32 {
     let exits = g.best_terms[0];
     let crossings = g.best_terms[1];
     let progress = g.best_terms[4];
-    let is_2d = g.config.auto_curriculum
-        || (!g.config.case_mix.is_empty() && g.config.case_mix.iter().all(|p| p.is_2d()));
-    let legs_per_visit = if is_2d { 4.0 } else { 3.0 };
+    let legs_per_visit = match g.config.task {
+        CreatureTask::SpacelingFlat => 2.0,
+        CreatureTask::ClockDuck => {
+            let is_2d = g.config.auto_curriculum
+                || (!g.config.case_mix.is_empty()
+                    && g.config
+                        .case_mix
+                        .iter()
+                        .all(|p| p.curriculum_tier().is_some()));
+            if is_2d { 4.0 } else { 3.0 }
+        }
+    };
     let partial = (crossings + (progress / 1000.0).clamp(0.0, 1.0)) / legs_per_visit;
     let total = (exits + partial.min((cases - exits).max(0.0))) / cases;
     (total.clamp(0.0, 1.0) * 100.0) as f32
 }
 
 fn short_mix_label(
-    mix: &[ClockDuckCoursePattern],
+    task: CreatureTask,
+    mix: &[CoursePattern],
     auto_curriculum: bool,
     tier_override: Option<u8>,
 ) -> String {
     if auto_curriculum {
-        let tier = tier_override
-            .unwrap_or_else(|| mix.iter().filter_map(|p| p.tier_2d()).max().unwrap_or(0));
-        let name = match tier {
-            0 => "Steps",
-            1 => "Overhangs",
-            2 => "Forks",
-            3 => "Parkour 2D",
-            _ => "Dense 2D",
+        let tier = tier_override.unwrap_or_else(|| {
+            mix.iter()
+                .filter_map(|p| p.curriculum_tier())
+                .max()
+                .unwrap_or(0)
+        });
+        let name = match task {
+            CreatureTask::ClockDuck => match tier {
+                0 => "Steps",
+                1 => "Overhangs",
+                2 => "Forks",
+                3 => "Parkour 2D",
+                _ => "Dense 2D",
+            },
+            CreatureTask::SpacelingFlat => SpacelingCoursePattern::from_tier(tier)
+                .unwrap_or(SpacelingCoursePattern::RoughShove)
+                .short_label(),
         };
-        return format!("T{tier} {name}");
+        return match task {
+            CreatureTask::ClockDuck => format!("T{tier} {name}"),
+            CreatureTask::SpacelingFlat => format!("SL T{tier} {name}"),
+        };
     }
     if mix.len() == 1 {
         return match mix[0] {
-            ClockDuckCoursePattern::Platforms => "Platforms",
-            ClockDuckCoursePattern::Terraces => "Terraces",
-            ClockDuckCoursePattern::TwoJump => "Two jump",
-            ClockDuckCoursePattern::Shortcut => "Shortcut",
-            ClockDuckCoursePattern::Parkour => "Parkour",
-            ClockDuckCoursePattern::Steps => "Steps",
-            ClockDuckCoursePattern::Overhangs => "Overhangs",
-            ClockDuckCoursePattern::Forks => "Forks",
-            ClockDuckCoursePattern::Parkour2d => "Parkour 2D",
-            ClockDuckCoursePattern::Dense2d => "Dense 2D",
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::Platforms) => "Platforms",
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::Terraces) => "Terraces",
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::TwoJump) => "Two jump",
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::Shortcut) => "Shortcut",
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::Parkour) => "Parkour",
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps) => "Steps",
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::Overhangs) => "Overhangs",
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::Forks) => "Forks",
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::Parkour2d) => "Parkour 2D",
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::Dense2d) => "Dense 2D",
+            CoursePattern::SpacelingFlat(p) => p.short_label(),
         }
         .to_string();
     }

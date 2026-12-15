@@ -4,7 +4,10 @@ use engine_common::brain_controls::{
     BrainBinding, CREATURE_PROFILE, CREATURE_SENSES, CREATURE_SLOTS,
 };
 use engine_rapier::world::polar::policy::CREATURE_SELF_FEATURES;
-pub use engine_rapier::world::polar::policy::{CREATURE_OBJECT_WIDTH, CreatureObservation};
+pub use engine_rapier::world::polar::{
+    PolarSensor,
+    policy::{CREATURE_OBJECT_WIDTH, CreatureObservation},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;

@@ -186,7 +186,10 @@ fn seeded_course_sets_and_mirrored_worlds_are_reproducible_and_disjoint() {
 
 #[test]
 fn random_controls_replay_and_the_scripted_baseline_repeats_from_both_doors() {
-    let pairs = qualification_cases(1, 1, &PATTERNS);
+    let pairs: Vec<[CreatureCase; 2]> = qualification_cases(1, 1, &PATTERNS)
+        .into_iter()
+        .map(|pair| pair.map(CreatureCase::ClockDuck))
+        .collect();
     let scripted = || {
         suite(&pairs, None, |case| {
             run_reference(case, Reference::Scripted, false)
@@ -209,7 +212,7 @@ fn random_controls_replay_and_the_scripted_baseline_repeats_from_both_doors() {
     for case in pairs[0] {
         let visit = run_reference(case, Reference::Random, true).unwrap();
         visit.validate_replay().unwrap();
-        let mut replay = DuckEpisode::new(case, visit.driver()).unwrap();
+        let mut replay = CreatureEpisode::new(case, visit.episode_driver()).unwrap();
         while replay.progress().outcome.is_none() {
             replay.step(visit.control_at(replay.progress().tick));
         }
@@ -229,7 +232,9 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
         // The duck runs from the start, to have its speed before it jumps, and
         // presses Jump from tick 85 on.
         let run = |cadence: u64, pulse: u64| {
-            let mut visit = DuckEpisode::new(case, DuckDriver::External).unwrap();
+            let mut visit =
+                scenario_clock::duck_training::DuckEpisode::new(case, DuckDriver::External)
+                    .unwrap();
             let mut held = DuckControls::default();
             loop {
                 let tick = visit.progress().tick;
@@ -272,14 +277,14 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
 
 #[test]
 fn malformed_outputs_release_controls_and_count_the_invalid_decisions() {
-    let case = DuckCase::seeded(3);
-    let episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
+    let case = CreatureCase::ClockDuck(DuckCase::seeded(3));
+    let episode = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
     let mut decisions = 0;
     let visit = run(episode, case, None, true, |_| {
         decisions += 1;
         Ok(CreatureControls::decode(
             &[1., 1., f32::NAN, 1.],
-            &BodyProfile::duck(),
+            &engine_common::brain_controls::BodyProfile::duck(),
         ))
     })
     .unwrap();

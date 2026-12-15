@@ -278,7 +278,10 @@ fn install_inner(
                 window.set_training_focus(0);
                 return;
             }
-            "training.start" if window.get_training_recipe() == crate::duck_training::RECIPE => {
+            "training.start"
+                if crate::duck_training::task_for_recipe(window.get_training_recipe())
+                    .is_some() =>
+            {
                 let worker_config = commands
                     .snapshot()
                     .workers
@@ -408,20 +411,38 @@ fn setup_spec(window: &MainWindow) -> Result<JobSpec, engine_agent::evolution::E
 }
 
 pub(crate) fn publish_setup(window: &MainWindow) {
-    if window.get_training_recipe() == crate::duck_training::RECIPE {
-        window.set_training_recipe_label("Clock duck · Parkour".into());
-        window.set_training_setup_detail(
-            "Cross the Clock course, clear its gaps and leave by the exit.".into(),
-        );
+    if let Some(task) = crate::duck_training::task_for_recipe(window.get_training_recipe()) {
+        match task {
+            engine_common::CreatureTask::ClockDuck => {
+                window.set_training_recipe_label("Clock duck · Parkour".into());
+                window.set_training_setup_detail(
+                    "Cross the Clock course, clear its gaps and leave by the exit.".into(),
+                );
+                window.set_training_budget(
+                    format!(
+                        "Shared polar senses · Creature controls · {}",
+                        window.get_training_worker_label()
+                    )
+                    .into(),
+                );
+            }
+            engine_common::CreatureTask::SpacelingFlat => {
+                window.set_training_recipe_label("Spaceling · Flat Lab".into());
+                window.set_training_setup_detail(
+                    "Spacewars-scale spaceling courses: gaps, boulders, jetpack & shove recovery."
+                        .into(),
+                );
+                window.set_training_budget(
+                    format!(
+                        "Shared polar senses · Move & jump/jetpack · {}",
+                        window.get_training_worker_label()
+                    )
+                    .into(),
+                );
+            }
+        }
         window.set_training_seed_label(
             format!("{} random C3 genomes", window.get_training_population()).into(),
-        );
-        window.set_training_budget(
-            format!(
-                "Shared polar senses · Creature controls · {}",
-                window.get_training_worker_label()
-            )
-            .into(),
         );
         return;
     }
@@ -489,10 +510,10 @@ fn cycle(value: i32, values: &[i32], direction: i32) -> i32 {
 fn adjust(window: &MainWindow, id: &str) {
     let direction = if id.ends_with("previous") { -1 } else { 1 };
     if id.starts_with("training.recipe.") {
-        let recipe = (window.get_training_recipe() + direction).rem_euclid(3);
+        let recipe = (window.get_training_recipe() + direction).rem_euclid(4);
         window.set_training_recipe(recipe);
-        window.set_training_generations([48, 32, 8][recipe as usize]);
-        if recipe == crate::duck_training::RECIPE {
+        window.set_training_generations([48, 32, 8, 8][recipe as usize]);
+        if crate::duck_training::task_for_recipe(recipe).is_some() {
             window.set_training_population(DUCK_POPULATION);
         }
     } else if id.starts_with("training.population.") {
@@ -505,11 +526,12 @@ fn adjust(window: &MainWindow, id: &str) {
         const PRESETS: &[i32] = &[
             1, 4, 8, 16, 32, 48, 64, 100, 250, 500, 1_000, 2_500, 5_000, 7_500, 9_999,
         ];
-        let presets = if window.get_training_recipe() == crate::duck_training::RECIPE {
-            PRESETS
-        } else {
-            &PRESETS[..PRESETS.partition_point(|&count| count <= 64)]
-        };
+        let presets =
+            if crate::duck_training::task_for_recipe(window.get_training_recipe()).is_some() {
+                PRESETS
+            } else {
+                &PRESETS[..PRESETS.partition_point(|&count| count <= 64)]
+            };
         let current = window.get_training_generations();
         let next = if direction > 0 {
             presets

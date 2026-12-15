@@ -14,7 +14,8 @@ mod runs_dashboard;
 use crate::{DuckLegendItem, DuckMixMarker, DuckScoreTerm, MainWindow, TrainingPoint};
 use backend::RunSource;
 use engine_agent::{
-    duck_recipe::{DuckCase, PATTERNS},
+    creature_task::{self, CreatureCase},
+    duck_recipe::PATTERNS,
     remote::{RemoteEvent, RemoteRunState},
     trainer::{
         Champion, EditOutcome, GenerationBehavior, GenerationSummary, LatestVisit, Mutation,
@@ -22,7 +23,9 @@ use engine_agent::{
     },
     training_workers::{SystemMetrics, WorkerConfig, WorkerControl, WorkerSnapshot},
 };
-use engine_common::ClockDuckCoursePattern as Pattern;
+use engine_common::{
+    ClockDuckCoursePattern as Pattern, CoursePattern, CreatureTask, SpacelingCoursePattern,
+};
 pub(crate) use navigation::{handle_action, inventory, selected_id};
 use owner::{Command, Event};
 use playback::Playback;
@@ -46,22 +49,17 @@ use std::{
 };
 
 pub(super) const RECIPE: i32 = 2;
-const TERM_NAMES_1D: [&str; 6] = [
-    "Exits",
-    "Crossings",
-    "Gaps",
-    "Gap reached",
-    "Progress",
-    "Tick score",
-];
-const TERM_NAMES_2D: [&str; 6] = [
-    "Exits",
-    "Waypoints",
-    "Hops",
-    "Edge reached",
-    "Geodesic",
-    "Tick score",
-];
+pub(super) const RECIPE_SPACELING: i32 = 3;
+
+pub(super) const fn task_for_recipe(recipe: i32) -> Option<CreatureTask> {
+    match recipe {
+        RECIPE => Some(CreatureTask::ClockDuck),
+        RECIPE_SPACELING => Some(CreatureTask::SpacelingFlat),
+        _ => None,
+    }
+}
+
+const TERM_COUNT: i32 = 6;
 const FIELDS: [&str; 6] = [
     "population",
     "perturbations",
@@ -187,7 +185,7 @@ struct Trend {
     mean: [f64; 6],
     spread: [f64; 6],
     cases: usize,
-    mix: Vec<Pattern>,
+    mix: Vec<CoursePattern>,
     tier: Option<u8>,
     graduated_to: Option<u8>,
     auto_curriculum: bool,
@@ -249,7 +247,7 @@ enum CompareMode {
         label: String,
         generation: u32,
         genome: Arc<C3Genome>,
-        case: DuckCase,
+        case: CreatureCase,
         return_mode: i32,
         original: [Option<Playback>; 2],
     },
@@ -258,7 +256,7 @@ enum CompareMode {
         index: usize,
         current_gen: u32,
         current_champ: Arc<C3Genome>,
-        case: DuckCase,
+        case: CreatureCase,
         return_mode: i32,
         original: [Option<Playback>; 2],
     },
@@ -271,7 +269,7 @@ enum CompareMode {
         right_label: String,
         right_gen: u32,
         right_genome: Arc<C3Genome>,
-        case: DuckCase,
+        case: CreatureCase,
         return_mode: i32,
         original: [Option<Playback>; 2],
     },
@@ -615,14 +613,17 @@ impl Client {
     }
 
     pub(super) fn start(&self, w: &MainWindow, worker_config: WorkerConfig) -> Result<(), String> {
+        let task = task_for_recipe(w.get_training_recipe()).unwrap_or(CreatureTask::ClockDuck);
+        let base = match task {
+            CreatureTask::ClockDuck => TrainerConfig::default(),
+            CreatureTask::SpacelingFlat => TrainerConfig::spaceling_flat(),
+        };
         #[cfg(test)]
         let cases_per_generation = self
             .cases_per_generation
-            .unwrap_or_else(|| TrainerConfig::default().cases_per_generation);
+            .unwrap_or(base.cases_per_generation);
         let (workers, target_cpu_percent) = match worker_config {
-            WorkerConfig::Fixed { workers } => {
-                (workers, TrainerConfig::default().target_cpu_percent)
-            }
+            WorkerConfig::Fixed { workers } => (workers, base.target_cpu_percent),
             WorkerConfig::Auto {
                 target_cpu_percent, ..
             } => (0, target_cpu_percent),
@@ -635,7 +636,7 @@ impl Client {
             target_cpu_percent,
             #[cfg(test)]
             cases_per_generation,
-            ..Default::default()
+            ..base
         };
         let remote_handle = self.view.borrow().remote.as_ref().map(|r| r.handle.clone());
         if let Some(handle) = remote_handle {
@@ -730,14 +731,14 @@ impl Client {
                     view.behavior_group = view.behavior_group.next();
                 } else {
                     view.chart_view = plot::ChartView::Terms;
-                    w.set_duck_term((w.get_duck_term() + 1) % TERM_NAMES_1D.len() as i32);
+                    w.set_duck_term((w.get_duck_term() + 1) % TERM_COUNT);
                 }
             }
             id if id.starts_with("training.duck.term.") => {
                 if let Some(idx) = id
                     .strip_prefix("training.duck.term.")
                     .and_then(|s| s.parse::<i32>().ok())
-                    && (0..TERM_NAMES_1D.len() as i32).contains(&idx)
+                    && (0..TERM_COUNT).contains(&idx)
                 {
                     view.chart_view = plot::ChartView::Terms;
                     w.set_duck_term(idx);
@@ -791,7 +792,8 @@ impl Client {
                         || view.insights.is_stale())
                         && let Some(source) = view.source.clone()
                     {
-                        view.insights.start_refresh(source, viewing_gen);
+                        let task = view.config.task;
+                        view.insights.start_refresh(source, task, viewing_gen);
                     }
                     w.set_training_focus(26);
                 } else {
@@ -806,7 +808,8 @@ impl Client {
             "training.duck.insights.refresh" => {
                 if let Some(source) = view.source.clone() {
                     let viewing_gen = (view.state == State::Watching).then_some(view.generation);
-                    view.insights.start_refresh(source, viewing_gen);
+                    let task = view.config.task;
+                    view.insights.start_refresh(source, task, viewing_gen);
                     view.insights.publish(w);
                 }
             }
@@ -814,7 +817,8 @@ impl Client {
                 view.insights.full_2d_suite = !view.insights.full_2d_suite;
                 if let Some(source) = view.source.clone() {
                     let viewing_gen = (view.state == State::Watching).then_some(view.generation);
-                    view.insights.start_refresh(source, viewing_gen);
+                    let task = view.config.task;
+                    view.insights.start_refresh(source, task, viewing_gen);
                 }
                 view.insights.publish(w);
             }
@@ -1386,7 +1390,7 @@ impl View {
                     config
                         .case_mix
                         .first()
-                        .and_then(|p| p.tier_2d())
+                        .and_then(|p| p.curriculum_tier())
                         .or(self.last_curriculum_tier)
                 } else {
                     None
@@ -1615,7 +1619,7 @@ impl View {
                     config
                         .case_mix
                         .first()
-                        .and_then(|p| p.tier_2d())
+                        .and_then(|p| p.curriculum_tier())
                         .or(self.last_curriculum_tier)
                 } else {
                     None
@@ -1833,7 +1837,8 @@ impl View {
         );
         w.set_duck_phase_badge(phase_label.into());
         w.set_duck_phase_tone(phase_tone);
-        let (beh_summary, beh_alert, beh_tone) = behavior_summary_and_alert(self.last_behavior);
+        let (beh_summary, beh_alert, beh_tone) =
+            behavior_summary_and_alert(score_cfg.task, self.last_behavior);
         w.set_duck_behavior_summary(beh_summary.into());
         w.set_duck_behavior_alert(beh_alert.into());
         w.set_duck_behavior_alert_tone(beh_tone);
@@ -1970,11 +1975,7 @@ impl View {
 
     fn chart(&self, w: &MainWindow) {
         let score_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
-        let names = if is_2d_config(score_cfg) {
-            &TERM_NAMES_2D
-        } else {
-            &TERM_NAMES_1D
-        };
+        let names = creature_task::term_names(score_cfg.task, is_2d_config(score_cfg));
         let index = w.get_duck_term().clamp(0, names.len() as i32 - 1) as usize;
         let scoped = self.chart_scope.slice(&self.history);
         let (width, height) = self.plot_size.get();
@@ -2318,13 +2319,21 @@ fn is_2d_config(config: &TrainerConfig) -> bool {
         || (!config.case_mix.is_empty() && config.case_mix.iter().all(|p| p.is_2d()))
 }
 
-fn short_tier_name(tier: u8) -> &'static str {
-    match tier {
-        0 => "Steps",
-        1 => "Overhangs",
-        2 => "Forks",
-        3 => "Parkour 2D",
-        _ => "Dense 2D",
+fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
+    match task {
+        CreatureTask::ClockDuck => match tier {
+            0 => "Steps",
+            1 => "Overhangs",
+            2 => "Forks",
+            3 => "Parkour 2D",
+            _ => "Dense 2D",
+        },
+        CreatureTask::SpacelingFlat => match tier {
+            0 => "Flat Gaps",
+            1 => "Steps+Boulders",
+            2 => "Jetpack",
+            _ => "Rough+Shove",
+        },
     }
 }
 
@@ -2362,20 +2371,34 @@ fn rolling_pop_exit_trend(history: &[Trend]) -> Option<f64> {
     Some(rate(recent) - rate(prior))
 }
 
-fn behavior_summary_and_alert(behavior: Option<GenerationBehavior>) -> (String, String, i32) {
+fn behavior_summary_and_alert(
+    task: CreatureTask,
+    behavior: Option<GenerationBehavior>,
+) -> (String, String, i32) {
     let Some(b) = behavior else {
         return (String::new(), String::new(), 0);
     };
-    let summary = format!(
-        "Pop · Run {:.0}% · Jmp {:.1}/s ({:.0}%g) · Ledge {:.0}% · Goal {:.0}% · Fall {:.0}%",
-        b.run_fraction * 100.0,
-        b.jump_press_hz,
-        b.grounded_jump_fraction * 100.0,
-        b.ledge_fraction * 100.0,
-        b.goal_push_fraction * 100.0,
-        b.fall_fraction * 100.0,
-    );
-    let (alert, tone) = if b.dive_fraction >= 0.95 {
+    let summary = match task {
+        CreatureTask::ClockDuck => format!(
+            "Pop · Run {:.0}% · Jmp {:.1}/s ({:.0}%g) · Ledge {:.0}% · Goal {:.0}% · Fall {:.0}%",
+            b.run_fraction * 100.0,
+            b.jump_press_hz,
+            b.grounded_jump_fraction * 100.0,
+            b.ledge_fraction * 100.0,
+            b.goal_push_fraction * 100.0,
+            b.fall_fraction * 100.0,
+        ),
+        CreatureTask::SpacelingFlat => format!(
+            "Pop · Jmp {:.1}/s ({:.0}%g) · Air {:.0}% · Knock {:.0}% · Goal {:.0}% · Fall {:.0}%",
+            b.jump_press_hz,
+            b.grounded_jump_fraction * 100.0,
+            b.airborne_fraction * 100.0,
+            b.ledge_fraction * 100.0,
+            b.goal_push_fraction * 100.0,
+            b.fall_fraction * 100.0,
+        ),
+    };
+    let (alert, tone) = if task == CreatureTask::ClockDuck && b.dive_fraction >= 0.95 {
         (format!("Dive {:.0}% latched", b.dive_fraction * 100.0), 2)
     } else if b.jump_fraction >= 0.90 {
         (format!("Jump {:.0}% held", b.jump_fraction * 100.0), 1)
@@ -2448,15 +2471,20 @@ fn curriculum_badge(
     active_tier: Option<u8>,
     baseline: Option<(u8, usize, u32)>,
 ) -> String {
-    let max_tier = (Pattern::CURRICULUM_2D.len() - 1) as u8;
+    let task = config.task;
+    let prefix = match task {
+        CreatureTask::ClockDuck => "2D",
+        CreatureTask::SpacelingFlat => "Spaceling",
+    };
+    let max_tier = (task.tier_count() - 1) as u8;
     if config.auto_curriculum {
         let tier = active_tier
-            .or_else(|| config.case_mix.first().and_then(|p| p.tier_2d()))
+            .or_else(|| config.case_mix.first().and_then(|p| p.curriculum_tier()))
             .unwrap_or(0)
             .min(max_tier);
-        let name = short_tier_name(tier);
+        let name = short_tier_name(task, tier);
         if tier >= max_tier {
-            return format!("2D Auto · T{tier} {name} (max)");
+            return format!("{prefix} Auto · T{tier} {name} (max)");
         }
         if let Some((base_tier, base_cases, champ_worse_exits)) = baseline
             && base_tier == tier
@@ -2464,20 +2492,20 @@ fn curriculum_badge(
         {
             let threshold = (config.cases_per_generation * 3).div_ceil(4) as u32;
             return format!(
-                "2D Auto · T{tier} {name} ({}/{threshold}→T{})",
+                "{prefix} Auto · T{tier} {name} ({}/{threshold}→T{})",
                 champ_worse_exits.min(threshold),
                 tier + 1
             );
         }
-        return format!("2D Auto · T{tier} {name}");
+        return format!("{prefix} Auto · T{tier} {name}");
     }
-    if is_2d_config(config) {
+    if task == CreatureTask::SpacelingFlat || is_2d_config(config) {
         if config.case_mix.len() == 1
-            && let Some(tier) = config.case_mix[0].tier_2d()
+            && let Some(tier) = config.case_mix[0].curriculum_tier()
         {
-            return format!("2D · T{tier} {}", short_tier_name(tier));
+            return format!("{prefix} · T{tier} {}", short_tier_name(task, tier));
         }
-        return "2D · Custom".into();
+        return format!("{prefix} · Custom");
     }
     String::new()
 }
@@ -2525,22 +2553,17 @@ fn door_caption(record: &GenerationSummary) -> String {
         && worse.gaps == 0
         && worse.gap_reached == 0
         && worse.progress == 0;
+    let (cross_word, gap_word) = match record.config.task {
+        CreatureTask::SpacelingFlat => ("legs", "segments"),
+        CreatureTask::ClockDuck if is_2d => ("waypoints", "hops"),
+        CreatureTask::ClockDuck => ("crossings", "gaps"),
+    };
     let score = if complete_batch {
         format!("{} exits, {} tick score", worse.exits, worse.ticks)
     } else if worse.crossings == 0 {
-        format!(
-            "{} exits, {} {}",
-            worse.exits,
-            worse.gaps,
-            if is_2d { "hops" } else { "gaps" }
-        )
+        format!("{} exits, {} {gap_word}", worse.exits, worse.gaps)
     } else {
-        format!(
-            "{} exits, {} {}",
-            worse.exits,
-            worse.crossings,
-            if is_2d { "waypoints" } else { "crossings" }
-        )
+        format!("{} exits, {} {cross_word}", worse.exits, worse.crossings)
     };
     format!(
         "Exits L {}/{} · R {}/{} · Champ G{}: {score}",
@@ -2558,16 +2581,36 @@ fn number(x: f64) -> String {
 
 fn mix_label(config: &TrainerConfig) -> String {
     if config.auto_curriculum {
-        let tier = config
-            .case_mix
-            .first()
-            .map_or("Steps (2D T0)", |p| p.label());
-        return format!("2D Auto · {tier}");
+        let fallback = match config.task {
+            CreatureTask::ClockDuck => "Steps (2D T0)",
+            CreatureTask::SpacelingFlat => "Flat Gaps (T0)",
+        };
+        let prefix = match config.task {
+            CreatureTask::ClockDuck => "2D Auto",
+            CreatureTask::SpacelingFlat => "Spaceling Auto",
+        };
+        let tier = config.case_mix.first().map_or(fallback, |p| p.label());
+        return format!("{prefix} · {tier}");
     }
     let patterns = &config.case_mix;
+    if config.task == CreatureTask::SpacelingFlat {
+        if patterns.len() == SpacelingCoursePattern::ALL.len() {
+            return "All Spaceling courses".into();
+        }
+        return patterns
+            .iter()
+            .map(|p| p.label())
+            .collect::<Vec<_>>()
+            .join(" + ");
+    }
+    let legacy: Vec<CoursePattern> = Pattern::LEGACY
+        .iter()
+        .copied()
+        .map(CoursePattern::ClockDuck)
+        .collect();
     if patterns.len() == PATTERNS.len() {
         "All courses".into()
-    } else if patterns.as_slice() == Pattern::LEGACY {
+    } else if patterns.as_slice() == legacy.as_slice() {
         "All 1D courses".into()
     } else {
         patterns
@@ -2607,33 +2650,76 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32) {
             )
         }
         3 => config.tournament = next(config.tournament, &[1, 2, 3, 4, 6, 8], direction),
-        4 => {
-            // Choices: 0 = All 1D, 1..=PATTERNS.len() = single pattern, last = 2D Auto Curriculum.
-            let auto_index = PATTERNS.len() as i32 + 1;
-            let total = auto_index + 1;
-            let i = if config.auto_curriculum {
-                auto_index
-            } else if config.case_mix.len() == 1 {
-                1 + PATTERNS
-                    .iter()
-                    .position(|p| Some(p) == config.case_mix.first())
-                    .unwrap_or(0) as i32
-            } else {
-                0
-            };
-            let new = (i + direction).rem_euclid(total);
-            if new == auto_index {
-                config.auto_curriculum = true;
-                config.case_mix = vec![Pattern::Steps];
-            } else {
-                config.auto_curriculum = false;
-                config.case_mix = if new == 0 {
-                    Pattern::LEGACY.to_vec()
+        4 => match config.task {
+            CreatureTask::ClockDuck => {
+                // Choices: 0 = All 1D, 1..=PATTERNS.len() = single pattern, last = 2D Auto Curriculum.
+                let auto_index = PATTERNS.len() as i32 + 1;
+                let total = auto_index + 1;
+                let i = if config.auto_curriculum {
+                    auto_index
+                } else if config.case_mix.len() == 1 {
+                    1 + PATTERNS
+                        .iter()
+                        .position(|p| {
+                            Some(&CoursePattern::ClockDuck(*p)) == config.case_mix.first()
+                        })
+                        .unwrap_or(0) as i32
                 } else {
-                    vec![PATTERNS[(new - 1) as usize]]
+                    0
                 };
+                let new = (i + direction).rem_euclid(total);
+                if new == auto_index {
+                    config.auto_curriculum = true;
+                    config.case_mix = vec![CoursePattern::ClockDuck(Pattern::Steps)];
+                } else {
+                    config.auto_curriculum = false;
+                    config.case_mix = if new == 0 {
+                        Pattern::LEGACY
+                            .iter()
+                            .copied()
+                            .map(CoursePattern::ClockDuck)
+                            .collect()
+                    } else {
+                        vec![CoursePattern::ClockDuck(PATTERNS[(new - 1) as usize])]
+                    };
+                }
             }
-        }
+            CreatureTask::SpacelingFlat => {
+                // Choices: 0 = All Spaceling, 1..=ALL.len() = single tier, last = Auto Curriculum.
+                let all = SpacelingCoursePattern::ALL;
+                let auto_index = all.len() as i32 + 1;
+                let total = auto_index + 1;
+                let i = if config.auto_curriculum {
+                    auto_index
+                } else if config.case_mix.len() == 1 {
+                    1 + all
+                        .iter()
+                        .position(|p| {
+                            Some(&CoursePattern::SpacelingFlat(*p)) == config.case_mix.first()
+                        })
+                        .unwrap_or(0) as i32
+                } else {
+                    0
+                };
+                let new = (i + direction).rem_euclid(total);
+                if new == auto_index {
+                    config.auto_curriculum = true;
+                    config.case_mix = vec![CoursePattern::SpacelingFlat(
+                        SpacelingCoursePattern::FlatGaps,
+                    )];
+                } else {
+                    config.auto_curriculum = false;
+                    config.case_mix = if new == 0 {
+                        all.iter()
+                            .copied()
+                            .map(CoursePattern::SpacelingFlat)
+                            .collect()
+                    } else {
+                        vec![CoursePattern::SpacelingFlat(all[(new - 1) as usize])]
+                    };
+                }
+            }
+        },
         _ => {
             let next_wc = step_worker_config(config.worker_config(), direction);
             apply_worker_config(config, next_wc);
@@ -2880,19 +2966,22 @@ mod tests {
             ("Recovery · 17s/gen".into(), 3)
         );
         // Latched Dive alert triggers red tone >= 95% and highlights population behavior.
-        let (summary, alert, tone) = behavior_summary_and_alert(Some(GenerationBehavior {
-            run_fraction: 0.99,
-            jump_fraction: 0.25,
-            jump_press_hz: 0.8,
-            grounded_jump_fraction: 0.82,
-            dive_fraction: 0.999,
-            ledge_fraction: 0.0,
-            airborne_fraction: 0.5,
-            fall_fraction: 0.0,
-            goal_push_fraction: 0.5,
-            left_exit_fraction: 0.2,
-            right_exit_fraction: 0.2,
-        }));
+        let (summary, alert, tone) = behavior_summary_and_alert(
+            CreatureTask::ClockDuck,
+            Some(GenerationBehavior {
+                run_fraction: 0.99,
+                jump_fraction: 0.25,
+                jump_press_hz: 0.8,
+                grounded_jump_fraction: 0.82,
+                dive_fraction: 0.999,
+                ledge_fraction: 0.0,
+                airborne_fraction: 0.5,
+                fall_fraction: 0.0,
+                goal_push_fraction: 0.5,
+                left_exit_fraction: 0.2,
+                right_exit_fraction: 0.2,
+            }),
+        );
         assert!(summary.contains("Run 99%"));
         assert!(summary.contains("Ledge 0%"));
         assert_eq!(alert, "Dive 100% latched");
@@ -3515,10 +3604,14 @@ mod tests {
         let genome = Arc::new(C3Genome::random(7, 0));
         let (case, champ_ticks) = (1_u64..40)
             .flat_map(|seed| {
-                engine_agent::duck_recipe::qualification_cases(
+                engine_agent::creature_task::qualification_cases(
+                    CreatureTask::ClockDuck,
                     seed,
                     1,
-                    &[Pattern::Parkour, Pattern::Overhangs],
+                    &[
+                        CoursePattern::ClockDuck(Pattern::Parkour),
+                        CoursePattern::ClockDuck(Pattern::Overhangs),
+                    ],
                 )
                 .into_iter()
                 .flatten()
@@ -3598,12 +3691,12 @@ mod tests {
         let key1 = inspector::ChallengeKey {
             run_id: "run-a".into(),
             champion_id: g1.id().to_owned(),
-            pattern: Pattern::Steps,
+            pattern: CoursePattern::ClockDuck(Pattern::Steps),
         };
         let key2 = inspector::ChallengeKey {
             run_id: "run-a".into(),
             champion_id: g2.id().to_owned(),
-            pattern: Pattern::Steps,
+            pattern: CoursePattern::ClockDuck(Pattern::Steps),
         };
 
         state.request(key1.clone(), Arc::clone(&g1));
@@ -3663,7 +3756,12 @@ mod tests {
         // past tick 441 so Next Event spans multiple asynchronous polls.
         let left_genome = Arc::new(C3Genome::random(51, 0));
         let right_genome = Arc::new(C3Genome::random(52, 0));
-        let case = engine_agent::duck_recipe::qualification_cases(1, 1, &[Pattern::Steps])[0][0];
+        let case = engine_agent::creature_task::qualification_cases(
+            CreatureTask::ClockDuck,
+            1,
+            1,
+            &[CoursePattern::ClockDuck(Pattern::Steps)],
+        )[0][0];
 
         let wait_nav = |view: &mut View, w: &MainWindow| {
             let deadline = Instant::now() + Duration::from_secs(20);
@@ -3798,10 +3896,14 @@ mod tests {
         //    terminal tick, and rewinding earlier brings both back in lockstep.
         let (unequal_case, short_ticks) = (1_u64..40)
             .flat_map(|seed| {
-                engine_agent::duck_recipe::qualification_cases(
+                engine_agent::creature_task::qualification_cases(
+                    CreatureTask::ClockDuck,
                     seed,
                     1,
-                    &[Pattern::Parkour, Pattern::Overhangs],
+                    &[
+                        CoursePattern::ClockDuck(Pattern::Parkour),
+                        CoursePattern::ClockDuck(Pattern::Overhangs),
+                    ],
                 )
                 .into_iter()
                 .flatten()
@@ -3857,7 +3959,7 @@ mod tests {
                 cases_per_generation: 1,
                 generations: 4,
                 workers: 2,
-                case_mix: vec![Pattern::Steps],
+                case_mix: vec![CoursePattern::ClockDuck(Pattern::Steps)],
                 auto_curriculum: true,
                 ..Default::default()
             },
@@ -3908,7 +4010,7 @@ mod tests {
 
         // Transition to Overhangs via Event::Scoring while pinned.
         let mut overhangs_cfg = view.config.clone();
-        overhangs_cfg.case_mix = vec![Pattern::Overhangs];
+        overhangs_cfg.case_mix = vec![CoursePattern::ClockDuck(Pattern::Overhangs)];
         view.event(
             &w,
             Event::Scoring(2, overhangs_cfg, workers.clone(), LatestVisit::default()),
@@ -3970,7 +4072,7 @@ mod tests {
             "{inspected_overhangs}"
         );
         let mut steps_cfg = view.config.clone();
-        steps_cfg.case_mix = vec![Pattern::Steps];
+        steps_cfg.case_mix = vec![CoursePattern::ClockDuck(Pattern::Steps)];
         view.event(
             &w,
             Event::Scoring(3, steps_cfg, workers, LatestVisit::default()),
@@ -4032,7 +4134,7 @@ mod tests {
                 population: 4,
                 seed: 19,
                 generations: 2,
-                case_mix: vec![Pattern::Steps],
+                case_mix: vec![CoursePattern::ClockDuck(Pattern::Steps)],
                 cases_per_generation: 1,
                 workers: 1,
                 auto_curriculum: true,
@@ -4050,8 +4152,11 @@ mod tests {
         w.set_training_preview_mode(2);
         view.source = Some(RunSource::Local(dir.path().to_path_buf()));
         view.insights.open = true;
-        view.insights
-            .start_refresh(RunSource::Local(dir.path().to_path_buf()), None);
+        view.insights.start_refresh(
+            RunSource::Local(dir.path().to_path_buf()),
+            CreatureTask::ClockDuck,
+            None,
+        );
         let deadline = Instant::now() + Duration::from_secs(60);
         while view.insights.loading {
             assert!(Instant::now() < deadline, "timed out on gen-0 insights");

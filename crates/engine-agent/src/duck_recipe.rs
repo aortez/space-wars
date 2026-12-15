@@ -1,12 +1,16 @@
 //! Arrival on the Clock's duck courses. Every policy uses the same visit and
 //! score.
-use crate::{evolution::EvolutionError, training_workers::EpisodePool};
+use crate::{
+    creature_task::{self, CreatureCase, CreatureEpisode, EpisodeDriver},
+    evolution::EvolutionError,
+    training_workers::EpisodePool,
+};
 use engine_common::{
-    ClockDuckCoursePattern, ClockDuckOutcome,
-    brain_controls::{BodyProfile, CreatureControls, CreatureDecision},
+    ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask,
+    brain_controls::{CreatureControls, CreatureDecision},
 };
 pub use scenario_clock::duck_training::{DuckCase, DuckControls};
-use scenario_clock::duck_training::{DuckDriver, DuckEpisode, DuckProgress, VISIT_TICKS};
+use scenario_clock::duck_training::{DuckDriver, DuckProgress, VISIT_TICKS};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use spacewars_ai::{
@@ -80,6 +84,14 @@ pub struct Score {
 
 impl Score {
     pub fn of(progress: DuckProgress) -> Self {
+        Self::of_with_visit_ticks(progress, VISIT_TICKS)
+    }
+
+    pub fn of_for_case(progress: DuckProgress, case: CreatureCase) -> Self {
+        Self::of_with_visit_ticks(progress, case.max_visit_ticks())
+    }
+
+    pub fn of_with_visit_ticks(progress: DuckProgress, visit_ticks: u64) -> Self {
         let exited = progress.outcome == Some(ClockDuckOutcome::Exited);
         Self {
             exits: u32::from(exited),
@@ -92,7 +104,7 @@ impl Score {
             },
             progress: if exited { 0 } else { progress.crossing_milli },
             ticks: if exited {
-                VISIT_TICKS + VISIT_TICKS.saturating_sub(progress.tick)
+                visit_ticks + visit_ticks.saturating_sub(progress.tick)
             } else {
                 progress.tick
             },
@@ -401,7 +413,7 @@ pub struct VisitBehavior {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Visit {
-    pub case: DuckCase,
+    pub case: CreatureCase,
     pub reference: Option<Reference>,
     pub progress: DuckProgress,
     pub score: Score,
@@ -421,7 +433,7 @@ impl Visit {
     }
     pub fn validate_replay(&self) -> Result<(), EvolutionError> {
         let terminal = self.progress.outcome.is_some()
-            && (1..=scenario_clock::DUCK_TICKS).contains(&self.progress.tick);
+            && (1..=self.case.max_total_ticks()).contains(&self.progress.tick);
         let expected = if self.reference == Some(Reference::Scripted) {
             0
         } else {
@@ -430,13 +442,13 @@ impl Visit {
         if !terminal
             || self.decision_ticks != DECISION_TICKS
             || self.controls.len() != expected
-            || self.score != Score::of(self.progress)
+            || self.score != Score::of_for_case(self.progress, self.case)
             || self
                 .controls
                 .iter()
                 .any(|c| !(-1000..=1000).contains(&c.move_milli))
         {
-            return Err(EvolutionError("Invalid Clock duck replay".into()));
+            return Err(EvolutionError("Invalid creature replay".into()));
         }
         Ok(())
     }
@@ -445,6 +457,13 @@ impl Visit {
             DuckDriver::Scripted
         } else {
             DuckDriver::External
+        }
+    }
+    pub fn episode_driver(&self) -> EpisodeDriver {
+        if self.reference == Some(Reference::Scripted) {
+            EpisodeDriver::Scripted
+        } else {
+            EpisodeDriver::External
         }
     }
 }
@@ -478,11 +497,16 @@ pub(crate) fn record_visit_behavior(
     }
 }
 
-pub fn run_model(case: DuckCase, model: &C3Genome, capture: bool) -> Result<Visit, EvolutionError> {
-    let body = BodyProfile::duck();
+pub fn run_model(
+    case: impl Into<CreatureCase>,
+    model: &C3Genome,
+    capture: bool,
+) -> Result<Visit, EvolutionError> {
+    let case = case.into();
+    let body = case.body_profile();
     model.binding().bind(&body).map_err(EvolutionError)?;
-    let episode =
-        DuckEpisode::new(case, DuckDriver::External).map_err(|e| EvolutionError(e.into()))?;
+    let episode = CreatureEpisode::new(case, EpisodeDriver::External)
+        .map_err(|e| EvolutionError(e.into()))?;
     let sensor = episode
         .shared_sensor()
         .map_err(|e| EvolutionError(e.into()))?;
@@ -501,7 +525,7 @@ pub fn run_model(case: DuckCase, model: &C3Genome, capture: bool) -> Result<Visi
         record_visit_behavior(
             &mut behavior,
             &observation,
-            episode.ledge_attached(),
+            episode.secondary_posture(),
             decision.controls,
             &mut prev_jump,
         );
@@ -514,33 +538,35 @@ pub fn run_model(case: DuckCase, model: &C3Genome, capture: bool) -> Result<Visi
 }
 
 pub fn run_reference(
-    case: DuckCase,
+    case: impl Into<CreatureCase>,
     policy: Reference,
     capture: bool,
 ) -> Result<Visit, EvolutionError> {
+    let case = case.into();
+    let body = case.body_profile();
     let driver = match policy {
-        Reference::Scripted => DuckDriver::Scripted,
-        Reference::Random => DuckDriver::External,
+        Reference::Scripted => EpisodeDriver::Scripted,
+        Reference::Random => EpisodeDriver::External,
     };
-    let episode = DuckEpisode::new(case, driver).map_err(|e| EvolutionError(e.into()))?;
+    let episode = CreatureEpisode::new(case, driver).map_err(|e| EvolutionError(e.into()))?;
     let mut draws = EvolutionDraws::new(
-        case.seed,
+        case.seed(),
         0,
-        usize::from(case.entrance_right),
+        usize::from(case.entrance_right()),
         b"clock_duck_random_controls_v1",
     );
     run(episode, case, Some(policy), capture, |_| {
         let output: [f32; 4] = std::array::from_fn(|_| draws.signed());
-        Ok(CreatureControls::decode(&output, &BodyProfile::duck()))
+        Ok(CreatureControls::decode(&output, &body))
     })
 }
 
 fn run(
-    mut episode: DuckEpisode,
-    case: DuckCase,
+    mut episode: CreatureEpisode,
+    case: CreatureCase,
     reference: Option<Reference>,
     capture: bool,
-    mut decide: impl FnMut(&DuckEpisode) -> Result<CreatureDecision, EvolutionError>,
+    mut decide: impl FnMut(&CreatureEpisode) -> Result<CreatureDecision, EvolutionError>,
 ) -> Result<Visit, EvolutionError> {
     let mut controls = DuckControls::default();
     let mut trace = Vec::new();
@@ -570,7 +596,7 @@ fn run(
         case,
         reference,
         progress,
-        score: Score::of(progress),
+        score: Score::of_for_case(progress, case),
         invalid_decisions,
         decision_ticks: DECISION_TICKS,
         controls: trace,
@@ -594,7 +620,7 @@ pub struct HeldOutReport {
     pub recipe: String,
     pub scoring: String,
     pub decision_ticks: u32,
-    pub pattern: Option<ClockDuckCoursePattern>,
+    pub pattern: Option<CoursePattern>,
     pub seed: u64,
     pub genome: String,
     pub candidate: SuiteResult,
@@ -603,9 +629,9 @@ pub struct HeldOutReport {
 }
 
 fn suite(
-    cases: &[[DuckCase; 2]],
+    cases: &[[CreatureCase; 2]],
     pool: Option<&EpisodePool>,
-    evaluate: impl Fn(DuckCase) -> Result<Visit, EvolutionError> + Sync,
+    evaluate: impl Fn(CreatureCase) -> Result<Visit, EvolutionError> + Sync,
 ) -> Result<SuiteResult, EvolutionError> {
     let cases: Vec<_> = cases.iter().flatten().copied().collect();
     let visits: Vec<_> = match pool {
@@ -640,12 +666,14 @@ fn suite(
     })
 }
 
-/// Scores a genome, the scripted duck and random play on qualification courses.
-pub fn evaluate_held_out(
+/// Scores a genome, the scripted reference and random play on qualification courses
+/// for any supported [`CreatureTask`].
+pub fn evaluate_held_out_for_task(
+    task: CreatureTask,
     model: &C3Genome,
     seed: u64,
     count: usize,
-    pattern: Option<ClockDuckCoursePattern>,
+    pattern: Option<CoursePattern>,
     pool: Option<&EpisodePool>,
 ) -> Result<HeldOutReport, EvolutionError> {
     if !(1..=256).contains(&count) {
@@ -653,11 +681,26 @@ pub fn evaluate_held_out(
             "Held-out case count must be 1–256 mirrored pairs".into(),
         ));
     }
-    let patterns = pattern.map_or(PATTERNS.to_vec(), |p| vec![p]);
-    let cases = qualification_cases(seed, count, &patterns);
+    if let Some(p) = pattern
+        && p.task() != task
+    {
+        return Err(EvolutionError(format!(
+            "Pattern {} does not belong to task {}",
+            p.slug(),
+            task.slug()
+        )));
+    }
+    let patterns = pattern.map_or_else(
+        || match task {
+            CreatureTask::ClockDuck => PATTERNS.into_iter().map(CoursePattern::ClockDuck).collect(),
+            CreatureTask::SpacelingFlat => task.curriculum_tiers(),
+        },
+        |p| vec![p],
+    );
+    let cases = creature_task::qualification_cases(task, seed, count, &patterns);
     Ok(HeldOutReport {
-        recipe: RECIPE.into(),
-        scoring: SCORE.into(),
+        recipe: creature_task::recipe_id(task).into(),
+        scoring: creature_task::score_id(task).into(),
         decision_ticks: DECISION_TICKS,
         pattern,
         seed,
@@ -670,6 +713,24 @@ pub fn evaluate_held_out(
             run_reference(case, Reference::Random, false)
         })?,
     })
+}
+
+/// Scores a genome, the scripted duck and random play on Clock duck qualification courses.
+pub fn evaluate_held_out(
+    model: &C3Genome,
+    seed: u64,
+    count: usize,
+    pattern: Option<ClockDuckCoursePattern>,
+    pool: Option<&EpisodePool>,
+) -> Result<HeldOutReport, EvolutionError> {
+    evaluate_held_out_for_task(
+        CreatureTask::ClockDuck,
+        model,
+        seed,
+        count,
+        pattern.map(CoursePattern::ClockDuck),
+        pool,
+    )
 }
 
 #[cfg(test)]

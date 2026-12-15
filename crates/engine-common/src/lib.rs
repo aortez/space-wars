@@ -2163,7 +2163,7 @@ pub enum ClockDuckJumpProfile {
     Flowing,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClockDuckCoursePattern {
     #[default]
@@ -2286,6 +2286,268 @@ impl ClockDuckCoursePattern {
             "parkour-2d" | "parkour_2d" | "parkour2d" | "tier3" | "t3" => Some(Self::Parkour2d),
             "dense-2d" | "dense_2d" | "dense2d" | "tier4" | "t4" => Some(Self::Dense2d),
             _ => None,
+        }
+    }
+}
+
+/// Identifies which training task / organism a run, case, or analysis targets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CreatureTask {
+    #[default]
+    ClockDuck,
+    SpacelingFlat,
+}
+
+impl CreatureTask {
+    pub const ALL: [Self; 2] = [Self::ClockDuck, Self::SpacelingFlat];
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::ClockDuck => "clock-duck",
+            Self::SpacelingFlat => "spaceling-flat",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ClockDuck => "Clock Duck",
+            Self::SpacelingFlat => "Spaceling (Flat)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::ClockDuck => "Duck",
+            Self::SpacelingFlat => "Spaceling",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::ClockDuck => Self::SpacelingFlat,
+            Self::SpacelingFlat => Self::ClockDuck,
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "clock-duck" | "clock_duck" | "duck" | "clock" => Some(Self::ClockDuck),
+            "spaceling-flat" | "spaceling_flat" | "spaceling" => Some(Self::SpacelingFlat),
+            _ => None,
+        }
+    }
+
+    pub const fn body_profile(self) -> brain_controls::BodyProfile<'static> {
+        match self {
+            Self::ClockDuck => brain_controls::BodyProfile::duck(),
+            Self::SpacelingFlat => brain_controls::BodyProfile::spaceling(),
+        }
+    }
+
+    pub const fn tier_count(self) -> usize {
+        match self {
+            Self::ClockDuck => ClockDuckCoursePattern::CURRICULUM_2D.len(),
+            Self::SpacelingFlat => SpacelingCoursePattern::CURRICULUM.len(),
+        }
+    }
+
+    pub fn curriculum_tiers(self) -> Vec<CoursePattern> {
+        match self {
+            Self::ClockDuck => ClockDuckCoursePattern::CURRICULUM_2D
+                .into_iter()
+                .map(CoursePattern::ClockDuck)
+                .collect(),
+            Self::SpacelingFlat => SpacelingCoursePattern::CURRICULUM
+                .into_iter()
+                .map(CoursePattern::SpacelingFlat)
+                .collect(),
+        }
+    }
+
+    pub fn default_pattern(self) -> CoursePattern {
+        match self {
+            Self::ClockDuck => CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps),
+            Self::SpacelingFlat => CoursePattern::SpacelingFlat(SpacelingCoursePattern::FlatGaps),
+        }
+    }
+}
+
+/// Curriculum course tiers for the Spacewars-scale flat Spaceling trainer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpacelingCoursePattern {
+    /// Tier 0: flat deck with jumpable gaps; round-trip entrance -> far beacon -> exit.
+    #[default]
+    FlatGaps,
+    /// Tier 1: stepped platforms, solid boulders, and moderate gaps.
+    StepsBoulders,
+    /// Tier 2: multi-tier ledges and wider chasms requiring jetpack flight & charge management.
+    PlatformsJetpack,
+    /// Tier 3: combined obstacles, jetpack, and periodic shove impulses testing knockdown recovery.
+    RoughShove,
+}
+
+impl SpacelingCoursePattern {
+    pub const CURRICULUM: [Self; 4] = [
+        Self::FlatGaps,
+        Self::StepsBoulders,
+        Self::PlatformsJetpack,
+        Self::RoughShove,
+    ];
+
+    pub const ALL: [Self; 4] = Self::CURRICULUM;
+
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::FlatGaps => 0,
+            Self::StepsBoulders => 1,
+            Self::PlatformsJetpack => 2,
+            Self::RoughShove => 3,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::FlatGaps),
+            1 => Some(Self::StepsBoulders),
+            2 => Some(Self::PlatformsJetpack),
+            3 => Some(Self::RoughShove),
+            _ => None,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::FlatGaps => "flat-gaps",
+            Self::StepsBoulders => "steps-boulders",
+            Self::PlatformsJetpack => "platforms-jetpack",
+            Self::RoughShove => "rough-shove",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::FlatGaps => "Flat Gaps (T0)",
+            Self::StepsBoulders => "Steps & Boulders (T1)",
+            Self::PlatformsJetpack => "Platforms & Jetpack (T2)",
+            Self::RoughShove => "Rough & Shove (T3)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::FlatGaps => "Flat Gaps",
+            Self::StepsBoulders => "Steps",
+            Self::PlatformsJetpack => "Jetpack",
+            Self::RoughShove => "Rough",
+        }
+    }
+
+    pub const fn jetpack_equipped(self) -> bool {
+        matches!(self, Self::PlatformsJetpack | Self::RoughShove)
+    }
+
+    pub const fn shoves_enabled(self) -> bool {
+        matches!(self, Self::RoughShove)
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "flat-gaps" | "flat_gaps" | "gaps" => Some(Self::FlatGaps),
+            "steps-boulders" | "steps_boulders" | "boulders" => Some(Self::StepsBoulders),
+            "platforms-jetpack" | "platforms_jetpack" | "jetpack" => Some(Self::PlatformsJetpack),
+            "rough-shove" | "rough_shove" | "shove" => Some(Self::RoughShove),
+            _ => None,
+        }
+    }
+}
+
+/// Unified course pattern across all creature training tasks.
+/// Uses `#[serde(untagged)]` because each task's pattern slugs are disjoint,
+/// preserving exact wire/checkpoint compatibility for Clock Duck runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CoursePattern {
+    ClockDuck(ClockDuckCoursePattern),
+    SpacelingFlat(SpacelingCoursePattern),
+}
+
+impl Default for CoursePattern {
+    fn default() -> Self {
+        Self::ClockDuck(ClockDuckCoursePattern::default())
+    }
+}
+
+impl CoursePattern {
+    pub const fn task(self) -> CreatureTask {
+        match self {
+            Self::ClockDuck(_) => CreatureTask::ClockDuck,
+            Self::SpacelingFlat(_) => CreatureTask::SpacelingFlat,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::ClockDuck(p) => p.slug(),
+            Self::SpacelingFlat(p) => p.slug(),
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ClockDuck(p) => p.label(),
+            Self::SpacelingFlat(p) => p.label(),
+        }
+    }
+
+    pub const fn curriculum_tier(self) -> Option<u8> {
+        match self {
+            Self::ClockDuck(p) => p.tier_2d(),
+            Self::SpacelingFlat(p) => Some(p.tier()),
+        }
+    }
+
+    pub const fn is_2d(self) -> bool {
+        matches!(self, Self::ClockDuck(p) if p.is_2d())
+    }
+
+    pub const fn from_task_tier(task: CreatureTask, tier: u8) -> Option<Self> {
+        match task {
+            CreatureTask::ClockDuck => match ClockDuckCoursePattern::from_tier_2d(tier) {
+                Some(p) => Some(Self::ClockDuck(p)),
+                None => None,
+            },
+            CreatureTask::SpacelingFlat => match SpacelingCoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::SpacelingFlat(p)),
+                None => None,
+            },
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        SpacelingCoursePattern::parse_slug(value)
+            .map(Self::SpacelingFlat)
+            .or_else(|| ClockDuckCoursePattern::parse_slug(value).map(Self::ClockDuck))
+    }
+
+    pub fn parse_for_task(task: CreatureTask, value: &str) -> Option<Self> {
+        let lower = value.trim().to_ascii_lowercase();
+        if let Some(tier_str) = lower
+            .strip_prefix("tier")
+            .or_else(|| lower.strip_prefix('t'))
+            && let Ok(tier) = tier_str.parse::<u8>()
+            && let Some(p) = Self::from_task_tier(task, tier)
+        {
+            return Some(p);
+        }
+        match task {
+            CreatureTask::ClockDuck => {
+                ClockDuckCoursePattern::parse_slug(&lower).map(Self::ClockDuck)
+            }
+            CreatureTask::SpacelingFlat => {
+                SpacelingCoursePattern::parse_slug(&lower).map(Self::SpacelingFlat)
+            }
         }
     }
 }

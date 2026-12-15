@@ -6,8 +6,8 @@ use super::wire::{
     RunCardSummary, ServerCapabilities, ServerMsg, encode_frame, read_message,
 };
 use crate::{
+    creature_task::CreatureCase,
     duck_analysis::{ANALYSIS_CANCELLED, AnalysisConfig, AnalyzedRunBundle},
-    duck_recipe::DuckCase,
     trainer::{
         Champion, EditOutcome, Generation, GenerationSummary, Replay, Trainer, TrainerConfig,
         TrainerContract,
@@ -379,7 +379,7 @@ impl RemoteHandle {
     pub fn get_run_champion(
         &self,
         run_name: &str,
-    ) -> Result<(u32, Arc<C3Genome>, Option<DuckCase>), String> {
+    ) -> Result<(u32, Arc<C3Genome>, Option<CreatureCase>), String> {
         let name = run_name.to_string();
         match self.shared.rpc(
             |request_id| ClientMsg::GetRunChampion {

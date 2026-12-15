@@ -13,3 +13,5 @@ engine-gravity = { workspace = true }
 engine-material = { workspace = true }
 engine-rapier = { workspace = true }
 engine-water = { workspace = true }
+rand = { workspace = true }
+serde = { workspace = true }

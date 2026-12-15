@@ -5,8 +5,11 @@ use super::{
     playback::{InspectionKey, PlaybackTarget, SEEK_TICKS_PER_POLL},
 };
 use crate::{DuckOutput, DuckSenseDriver, DuckTimelinePin, MainWindow};
-use engine_agent::duck_recipe::{self, DuckCase};
-use engine_common::ClockDuckCoursePattern as Pattern;
+use engine_agent::{
+    creature_task::{self, CreatureCase},
+    duck_recipe,
+};
+use engine_common::CoursePattern;
 use slint::{ModelRc, VecModel};
 use spacewars_ai::c3::{C3Genome, C3Lesion};
 use std::{
@@ -28,14 +31,14 @@ fn set_speed(w: &MainWindow, index: i32) {
 pub(super) struct ChallengeKey {
     pub run_id: String,
     pub champion_id: String,
-    pub pattern: Pattern,
+    pub pattern: CoursePattern,
 }
 
 struct ChallengeJob {
     request_id: u64,
     key: ChallengeKey,
     cancel: Arc<AtomicBool>,
-    rx: Receiver<(u64, ChallengeKey, Option<DuckCase>)>,
+    rx: Receiver<(u64, ChallengeKey, Option<CreatureCase>)>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -43,7 +46,7 @@ struct ChallengeJob {
 pub(super) struct ChallengeState {
     next_id: u64,
     in_flight: Option<ChallengeJob>,
-    cache: Option<(ChallengeKey, DuckCase)>,
+    cache: Option<(ChallengeKey, CreatureCase)>,
     retired: Vec<JoinHandle<()>>,
 }
 
@@ -93,7 +96,7 @@ impl ChallengeState {
         self.in_flight.is_some()
     }
 
-    pub fn cached(&self, key: &ChallengeKey) -> Option<DuckCase> {
+    pub fn cached(&self, key: &ChallengeKey) -> Option<CreatureCase> {
         self.cache
             .as_ref()
             .and_then(|(k, case)| (k == key).then_some(*case))
@@ -122,8 +125,8 @@ impl ChallengeState {
             .name("duck-challenge-finder".into())
             .spawn(move || {
                 let pattern = worker_key.pattern;
-                let pairs = duck_recipe::qualification_cases(1, 4, &[pattern]);
-                let mut hardest: Option<(u64, DuckCase)> = None;
+                let pairs = creature_task::qualification_cases(pattern.task(), 1, 4, &[pattern]);
+                let mut hardest: Option<(u64, CreatureCase)> = None;
                 for case in pairs.into_iter().flatten() {
                     if worker_cancel.load(Ordering::Relaxed) {
                         return;
@@ -508,12 +511,11 @@ impl View {
             .map(|replay| replay.genome_id.clone())
     }
 
-    fn active_pattern(&self) -> Pattern {
-        self.config
-            .case_mix
-            .first()
-            .copied()
-            .unwrap_or(Pattern::Steps)
+    fn active_pattern(&self) -> CoursePattern {
+        self.config.case_mix.first().copied().unwrap_or_else(|| {
+            CoursePattern::from_task_tier(self.config.task, 0)
+                .expect("every creature task has tier 0")
+        })
     }
 
     pub(super) fn current_challenge_key(&self) -> Option<ChallengeKey> {
@@ -556,7 +558,7 @@ impl View {
         self.challenge.poll(expected.as_ref())
     }
 
-    fn active_comparison_case(&self) -> DuckCase {
+    fn active_comparison_case(&self) -> CreatureCase {
         if let Some(key) = self.current_challenge_key()
             && let Some(case) = self.challenge.cached(&key)
         {
@@ -569,7 +571,7 @@ impl View {
             return best.case;
         }
         let pattern = self.active_pattern();
-        duck_recipe::qualification_cases(1, 1, &[pattern])[0][0]
+        creature_task::qualification_cases(self.config.task, 1, 1, &[pattern])[0][0]
     }
 
     pub(super) fn scrub(&mut self, w: &MainWindow, fraction: f32) {
@@ -870,7 +872,7 @@ impl View {
                                         genome,
                                         case,
                                     },
-                                    case.entrance_right,
+                                    case.entrance_right(),
                                 ))
                             })
                             .flatten();
@@ -1021,11 +1023,11 @@ impl View {
                             genome: Arc::clone(genome),
                             case: *case,
                         },
-                        case.entrance_right,
+                        case.entrance_right(),
                     )),
                     Some((
                         PlaybackTarget::Scripted { case: *case },
-                        case.entrance_right,
+                        case.entrance_right(),
                     )),
                 ],
                 CompareMode::Archive {
@@ -1046,7 +1048,7 @@ impl View {
                                 genome_id: arch.genome.clone(),
                                 case: *case,
                             },
-                            case.entrance_right,
+                            case.entrance_right(),
                         )),
                         Some((
                             PlaybackTarget::LiveGenome {
@@ -1055,7 +1057,7 @@ impl View {
                                 genome: Arc::clone(current_champ),
                                 case: *case,
                             },
-                            case.entrance_right,
+                            case.entrance_right(),
                         )),
                     ]
                 }
@@ -1076,7 +1078,7 @@ impl View {
                             genome: Arc::clone(left_genome),
                             case: *case,
                         },
-                        case.entrance_right,
+                        case.entrance_right(),
                     )),
                     Some((
                         PlaybackTarget::LiveGenome {
@@ -1085,7 +1087,7 @@ impl View {
                             genome: Arc::clone(right_genome),
                             case: *case,
                         },
-                        case.entrance_right,
+                        case.entrance_right(),
                     )),
                 ],
             }
@@ -1120,7 +1122,7 @@ impl View {
                                 genome: champ_genome,
                                 case,
                             },
-                            case.entrance_right,
+                            case.entrance_right(),
                         ));
                     } else if self.playing[1].is_none()
                         && let Some(replay) = self.pinned[1].as_ref().or(self.latest[1].as_ref())
@@ -1131,7 +1133,7 @@ impl View {
                                 replay: Arc::clone(replay),
                                 source: run_source.clone(),
                             },
-                            replay.case.entrance_right,
+                            replay.case.entrance_right(),
                         ));
                     }
                     continue;
@@ -1142,7 +1144,7 @@ impl View {
                             replay: Arc::clone(replay),
                             source: run_source.clone(),
                         },
-                        replay.case.entrance_right,
+                        replay.case.entrance_right(),
                     ));
                 }
             }
