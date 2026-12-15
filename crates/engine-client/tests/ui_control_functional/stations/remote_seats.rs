@@ -747,19 +747,15 @@ fn remote_scorched_earth_two_player_duel_uses_retained_terrain_and_cpu_takeover(
     });
 }
 
-fn open_lobby_directly(
+fn open_lobby_with_settings(
     name: &'static str,
     test_name: &'static str,
     host_port: Option<u16>,
-    width: u32,
-    height: u32,
+    backend: &'static str,
+    settings: engine_common::Settings,
 ) -> (FunctionalHarness, u16) {
-    let mut settings = engine_common::Settings::default();
-    settings.video.width = width;
-    settings.video.height = height;
     let mut h =
-        FunctionalHarness::spawn_configured(test_name, "winit-software", 4242, Some(settings))
-            .unwrap();
+        FunctionalHarness::spawn_configured(test_name, backend, 4242, Some(settings)).unwrap();
     let launcher = h.wait_until_ready();
     // Verify renamed launcher settings labels and top-level Multiplayer entry.
     assert_eq!(
@@ -808,6 +804,19 @@ fn open_lobby_directly(
     let state = wait(&h, |s| control_value(s, "stations.name") == Some(name));
     assert_eq!(state.screen, UiScreen::LauncherStations);
     (h, port)
+}
+
+fn open_lobby_directly(
+    name: &'static str,
+    test_name: &'static str,
+    host_port: Option<u16>,
+    width: u32,
+    height: u32,
+) -> (FunctionalHarness, u16) {
+    let mut settings = engine_common::Settings::default();
+    settings.video.width = width;
+    settings.video.height = height;
+    open_lobby_with_settings(name, test_name, host_port, "winit-software", settings)
 }
 
 #[test]
@@ -1196,4 +1205,233 @@ fn multiplayer_lobby_starts_three_station_four_seat_spacewars_and_auto_joins_all
                 && !s.controls.iter().any(|c| c.id == "stations.remote.join")
         });
     }
+}
+
+#[test]
+#[ignore = "requires an explicit display and three isolated loopback clients"]
+fn multiplayer_lobby_cabinet_bots_complete_round_scoreboard_and_rematch_across_renderers() {
+    let mut host_settings = engine_common::Settings::default();
+    host_settings.video.width = 1024;
+    host_settings.video.height = 768;
+    host_settings.spacewars_match.time_limit_seconds = 4;
+    let (mut host, port) = open_lobby_with_settings(
+        "Host",
+        "BotRoundHost",
+        None,
+        "winit-software",
+        host_settings,
+    );
+
+    let mut guest1_settings = engine_common::Settings::default();
+    guest1_settings.video.width = 800;
+    guest1_settings.video.height = 480;
+    let (mut guest1, _) = open_lobby_with_settings(
+        "First",
+        "BotRoundGuest1",
+        Some(port),
+        "winit-software",
+        guest1_settings,
+    );
+
+    let mut guest2_settings = engine_common::Settings::default();
+    guest2_settings.video.width = 800;
+    guest2_settings.video.height = 480;
+    let (mut guest2, _) = open_lobby_with_settings(
+        "Second",
+        "BotRoundGuest2",
+        Some(port),
+        "winit-femtovg",
+        guest2_settings,
+    );
+    // Switch Second (FemtoVG GPU) to the vector renderer so both raster & vector are covered.
+    let g2_st = wait(&guest2, |s| s.screen == UiScreen::LauncherStations);
+    let g2_launcher = guest2.activate("stations.back", Some(g2_st.screen), None);
+    let _g2_settings = guest2.activate_guarded("launcher.settings", &g2_launcher);
+    let g2_settings = cycle_setting_to(&mut guest2, "launcher.settings.renderer.next", "vector");
+    let g2_back = guest2.activate_guarded("launcher.settings.back", &g2_settings);
+    guest2.activate_guarded("launcher.multiplayer", &g2_back);
+    wait(&guest2, |s| s.screen == UiScreen::LauncherStations);
+
+    join(&mut guest1, "Host");
+    choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · First");
+    join(&mut guest2, "Host");
+    choose(&mut host, "stations.accept.");
+    status(&host, "Connected · Host · First · Second");
+
+    // Guest 1 chooses Recovery v1 in the Lobby -> Host automatically updates Player 2
+    // to "First · Recovery v1" and broadcasts the updated summary to every station.
+    let g1_lobby = wait(&guest1, |s| {
+        control_value(s, "stations.lobby.guest-pilot") == Some("Human")
+    });
+    guest1.activate(
+        "stations.lobby.guest-pilot.next",
+        Some(g1_lobby.screen),
+        None,
+    );
+    let g1_val = wait(&guest1, |s| {
+        control_value(s, "stations.lobby.guest-pilot") == Some("Value v13")
+    });
+    guest1.activate("stations.lobby.guest-pilot.next", Some(g1_val.screen), None);
+    wait(&guest1, |s| {
+        control_value(s, "stations.lobby.guest-pilot") == Some("Recovery v1")
+    });
+
+    let host_synced = wait(&host, |s| {
+        control_value(s, "stations.lobby.spacewars-mode") == Some("3P FFA")
+            && control_value(s, "stations.lobby.p2") == Some("First · Recovery v1")
+            && control_value(s, "stations.lobby.p3") == Some("Second · P1")
+    });
+    wait(&guest1, |s| {
+        s.controls.iter().any(|c| {
+            c.id == "stations.lobby.waiting"
+                && c.value
+                    .as_deref()
+                    .is_some_and(|v| v.contains("First · Recovery v1"))
+        })
+    });
+
+    // Host enters its own bot (Value v13) on Player 1 and switches Format to 2v2 Teams
+    // (Side 1 = Host Value v13 + First Recovery v1; Side 2 = Second Human + Value v13).
+    host.activate(
+        "stations.lobby.spacewars-mode.previous",
+        Some(host_synced.screen),
+        None,
+    );
+    let mut host_state = wait(&host, |s| {
+        control_value(s, "stations.lobby.spacewars-mode") == Some("2v2 Teams")
+    });
+    for _ in 0..16 {
+        if control_value(&host_state, "stations.lobby.p1") == Some("Value v13") {
+            break;
+        }
+        host.activate("stations.lobby.p1.next", Some(host_state.screen), None);
+        host_state = wait(&host, |s| s.screen == UiScreen::LauncherStations);
+    }
+    assert_eq!(
+        control_value(&host_state, "stations.lobby.p1"),
+        Some("Value v13")
+    );
+
+    // Start the match -> both guests auto-join (Guest 2 on FemtoVG + vector renderer).
+    host.activate("stations.lobby.start", Some(host_state.screen), None);
+    host.wait_for(
+        UiStatePredicate {
+            screen: Some(UiScreen::Gameplay),
+            scenario: Some("spacewars".into()),
+            ..Default::default()
+        },
+        TRANSITION_TIMEOUT,
+    );
+    for (guest, expected_seat, expected_renderer) in
+        [(&mut guest1, "p2", "raster"), (&mut guest2, "p3", "vector")]
+    {
+        guest.wait_for(
+            UiStatePredicate {
+                screen: Some(UiScreen::Gameplay),
+                scenario: Some("remote".into()),
+                ..Default::default()
+            },
+            TRANSITION_TIMEOUT,
+        );
+        wait_status(guest, |s| {
+            status_field(s, "remote_connected") == Some("true")
+                && status_field(s, "remote_seats") == Some(expected_seat)
+                && status_field(s, "renderer") == Some(expected_renderer)
+                && status_field(s, "remote_decode_errors") == Some("0")
+                && status_field(s, "remote_frames_presented")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .is_some_and(|n| n >= 3)
+        });
+    }
+    let host_running = status_lines(&host);
+    assert_ne!(status_field(&host_running, "match_player_1"), Some("human"));
+    assert_ne!(status_field(&host_running, "match_player_2"), Some("human"));
+
+    // Wait for the 3-second clock to complete Round 1 across all three stations.
+    let host_over = wait(&host, |s| {
+        s.screen == UiScreen::GameOver
+            && control_value(s, "game-over.scoreboard.round").is_some_and(|r| r.contains("Round 1"))
+    });
+    assert!(
+        control_value(&host_over, "game-over.scoreboard.planets")
+            .is_some_and(|p| p.contains("Side 1") && p.contains("Side 2")),
+        "expected 2v2 team scoreboard on host: {:?}",
+        host_over.controls
+    );
+    assert!(
+        control_value(&host_over, "game-over.scoreboard.p1.controller")
+            .is_some_and(|c| c.contains("First · Recovery v1")),
+        "expected remote bot label in Side 1 roster on host: {:?}",
+        host_over.controls
+    );
+    assert!(
+        control_value(&host_over, "game-over.scoreboard.p2.controller")
+            .is_some_and(|c| c.contains("Second · P1")),
+        "expected remote human label in Side 2 roster on host: {:?}",
+        host_over.controls
+    );
+    for guest in [&guest1, &guest2] {
+        let g_over = wait(guest, |s| {
+            s.screen == UiScreen::GameOver
+                && control_value(s, "game-over.scoreboard.round")
+                    .is_some_and(|r| r.contains("Round 1"))
+        });
+        assert!(
+            !g_over
+                .controls
+                .iter()
+                .any(|c| c.id == "game-over.play-again" || c.id == "game-over.new-match")
+        );
+        assert!(
+            control_value(&g_over, "game-over.scoreboard.p1.controller")
+                .is_some_and(|c| c.contains("First · Recovery v1")),
+            "expected remote bot label on guest scoreboard: {:?}",
+            g_over.controls
+        );
+    }
+
+    // Host starts Round 2 on a fresh world -> both guests leave GameOver cleanly into Gameplay.
+    host.activate_guarded("game-over.new-match", &host_over);
+    wait(&host, |s| s.screen == UiScreen::Gameplay);
+    for guest in [&guest1, &guest2] {
+        wait(guest, |s| s.screen == UiScreen::Gameplay);
+    }
+
+    // Bot-watching Guest 1 leaves mid-round -> Host must NOT pause, and Guest 1 sees
+    // "Rejoin Space-Wars" naming its bot seat ("Player 2 · Recovery v1").
+    let g1_playing = guest1.state();
+    guest1.pause_guarded(&g1_playing);
+    let g1_pause = wait(&guest1, |s| s.screen == UiScreen::PauseMain);
+    guest1.activate_guarded("pause.return-to-launcher", &g1_pause);
+    wait(&guest1, |s| {
+        s.screen == UiScreen::LauncherStations
+            && s.controls.iter().any(|c| {
+                c.id == "stations.remote.join"
+                    && c.label.contains("Rejoin")
+                    && c.value
+                        .as_deref()
+                        .is_some_and(|v| v.contains("Player 2 · Recovery v1"))
+            })
+    });
+    let host_unpaused = wait_status(&host, |s| status_field(s, "remote_guests") == Some("1"));
+    assert_eq!(status_field(&host_unpaused, "paused"), Some("false"));
+
+    // Round 2 finishes cleanly on Host and Guest 2 (vector renderer) with Round 2 on scoreboard.
+    let host_over2 = wait(&host, |s| {
+        s.screen == UiScreen::GameOver
+            && control_value(s, "game-over.scoreboard.round").is_some_and(|r| r.contains("Round 2"))
+    });
+    wait(&guest2, |s| {
+        s.screen == UiScreen::GameOver
+            && control_value(s, "game-over.scoreboard.round").is_some_and(|r| r.contains("Round 2"))
+    });
+
+    // Host returns to Lobby -> Guest 2 returns cleanly to Lobby as well.
+    host.activate_guarded("game-over.return-to-launcher", &host_over2);
+    wait(&host, |s| s.screen == UiScreen::LauncherStations);
+    wait(&guest2, |s| {
+        s.screen == UiScreen::LauncherStations
+            && !s.controls.iter().any(|c| c.id == "stations.remote.join")
+    });
 }

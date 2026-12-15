@@ -32,7 +32,7 @@ fn pump(session: &mut Session, until: impl Fn(&Session) -> bool) {
     }
 }
 
-const HELLO: &str = r#"{"type":"hello","name":"Peer","port":43587,"version":5}"#;
+const HELLO: &str = r#"{"type":"hello","name":"Peer","port":43587,"version":6}"#;
 
 #[test]
 fn untrusted_input_cannot_admit_a_station() {
@@ -60,13 +60,13 @@ fn untrusted_input_cannot_admit_a_station() {
 #[test]
 fn both_directions_name_the_older_station_before_join() {
     for guest in [true, false] {
-        for (version, older) in [(0, "Peer"), (6, "Here")] {
+        for (version, older) in [(0, "Peer"), (7, "Here")] {
             let mut session = Session::default();
             let mut socket = peer(&mut session, guest);
             writeln!(
                 socket,
                 "{}",
-                HELLO.replace("version\":5", &format!("version\":{version}"))
+                HELLO.replace("version\":6", &format!("version\":{version}"))
             )
             .unwrap();
             pump(&mut session, Session::idle);
@@ -251,6 +251,93 @@ fn host_broadcasts_lobby_selection_to_connected_guests_and_rejects_guest_lobby()
     pump(&mut rogue, Session::idle);
     assert!(rogue.members().is_empty());
     assert!(rogue.lobby().is_none());
+}
+
+#[test]
+fn guest_lobby_pilot_reaches_host_clears_on_disconnect_and_rejects_invalid_values() {
+    let mut host = Session::default();
+    let mut guest = Session::default();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let guest_stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let (host_stream, _) = listener.accept().unwrap();
+    let host_station = Station {
+        name: "Host".into(),
+        address: Address::new(Ipv4Addr::LOCALHOST, port),
+    };
+    let guest_station = Station {
+        name: "Guest".into(),
+        address: Address::new(Ipv4Addr::LOCALHOST, 43588),
+    };
+    host.attach(host_stream, guest_station.clone(), &host_station, false)
+        .unwrap();
+    guest
+        .attach(guest_stream, host_station.clone(), &guest_station, true)
+        .unwrap();
+    let start = Instant::now();
+    while host.request().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        host.tick(&host_station);
+        guest.tick(&guest_station);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let id = host.request().unwrap().0;
+    host.decide(id, true, &host_station);
+    while guest.members().len() != 2 {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        host.tick(&host_station);
+        guest.tick(&guest_station);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    guest.set_lobby_pilot("recovery v1".into());
+    while host.guest_pilots() != vec![("Guest".to_owned(), "recovery v1".to_owned())] {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        host.tick(&host_station);
+        guest.tick(&guest_station);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    // Switching back to human clears the guest's bot override.
+    guest.set_lobby_pilot("human".into());
+    while !host.guest_pilots().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        host.tick(&host_station);
+        guest.tick(&guest_station);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    // Re-select a bot, then leave -> host drops the pilot entry on disconnect.
+    guest.set_lobby_pilot("value v13".into());
+    while host.guest_pilots() != vec![("Guest".to_owned(), "value v13".to_owned())] {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        host.tick(&host_station);
+        guest.tick(&guest_station);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    guest.leave();
+    while !host.members().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(2));
+        host.tick(&host_station);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(host.guest_pilots().is_empty());
+
+    // Rogue peer sending an invalid pilot string is disconnected cleanly.
+    let mut rogue = Session::default();
+    let mut socket = peer(&mut rogue, false);
+    writeln!(socket, "{HELLO}\n{{\"type\":\"join\"}}").unwrap();
+    pump(&mut rogue, |s| s.request().is_some());
+    let rid = rogue.request().unwrap().0;
+    rogue.decide(rid, true, &station("Here"));
+    writeln!(
+        socket,
+        "{{\"type\":\"lobby_pilot\",\"pilot\":\"superbot\"}}"
+    )
+    .unwrap();
+    pump(&mut rogue, Session::idle);
+    assert!(rogue.members().is_empty());
+    assert!(rogue.guest_pilots().is_empty());
 }
 
 #[path = "chess_tests.rs"]

@@ -24,16 +24,37 @@ use super::{HostedScenario, PerformanceStats};
 /// its seat to a bot.
 pub(crate) const REMOTE_DISCONNECT_PAUSE: Duration = Duration::from_secs(2);
 
-/// Ephemeral remote-seat assignment chosen in the launcher for one seat.
+/// Human-friendly short label for a Spacewars bot controller.
+pub(crate) fn spacewars_bot_display_label(bot: SpacewarsController) -> &'static str {
+    match bot {
+        SpacewarsController::Human => "Human",
+        SpacewarsController::RuleBot => "Legacy bot",
+        SpacewarsController::PlannerBot => "Planner bot",
+        SpacewarsController::ValueBot => "Value v13",
+        SpacewarsController::DestinationBot => "Mission v12",
+        SpacewarsController::LearnedFlightBot => "Learned flight v1",
+        SpacewarsController::RecoveryBot => "Recovery v1",
+    }
+}
+
+/// Ephemeral remote-seat assignment chosen in the launcher or Multiplayer Lobby.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteSeatSpec {
     pub station: String,
     pub controller: u8,
+    pub bot: Option<SpacewarsController>,
 }
 
 impl RemoteSeatSpec {
+    pub fn is_bot(&self) -> bool {
+        self.bot.is_some()
+    }
+
     pub fn display_label(&self) -> String {
-        format!("{} · P{}", self.station, self.controller + 1)
+        match self.bot {
+            Some(bot) => format!("{} · {}", self.station, spacewars_bot_display_label(bot)),
+            None => format!("{} · P{}", self.station, self.controller + 1),
+        }
     }
 }
 
@@ -52,6 +73,7 @@ pub(crate) struct RemoteHostBridge {
     controls_help: String,
     local_human_seats: [bool; MAX_SPACEWARS_SEATS],
     remote_seats: [Option<RemoteSeatSpec>; MAX_SPACEWARS_SEATS],
+    taken_over_seats: [bool; MAX_SPACEWARS_SEATS],
     seat_summaries: Vec<SeatSummary>,
     auto_join: bool,
     broadcaster: Option<RemoteHostHandle>,
@@ -102,6 +124,7 @@ impl RemoteHostBridge {
             remote_seats[1] = Some(RemoteSeatSpec {
                 station: guest_name,
                 controller: 0,
+                bot: None,
             });
         }
         let setup = settings.spacewars.normalized();
@@ -131,6 +154,7 @@ impl RemoteHostBridge {
             controls_help: reg.controls_help.to_owned(),
             local_human_seats,
             remote_seats,
+            taken_over_seats: [false; MAX_SPACEWARS_SEATS],
             seat_summaries,
             auto_join,
             broadcaster: None,
@@ -165,7 +189,13 @@ impl RemoteHostBridge {
         });
         scenario.inner.configure_remote_seats(local_views, labels);
         for seat in 0..MAX_SPACEWARS_SEATS {
-            if self.remote_seats[seat].is_some() {
+            if self.taken_over_seats[seat] {
+                let _ = scenario.inner.hand_seat_to_bot(seat);
+            }
+            if self.remote_seats[seat]
+                .as_ref()
+                .is_some_and(|spec| !spec.is_bot())
+            {
                 input.set_remote_seat_pad(seat, Some(Default::default()));
             } else {
                 input.set_remote_seat_pad(seat, None);
@@ -213,7 +243,9 @@ impl RemoteHostBridge {
         // membership (including when the last guest disconnects and closes the room).
         let mut vanished_by_station: Vec<(String, Vec<usize>)> = Vec::new();
         for seat in 0..MAX_SPACEWARS_SEATS {
-            if let Some(spec) = &self.remote_seats[seat] {
+            if let Some(spec) = &self.remote_seats[seat]
+                && !spec.is_bot()
+            {
                 let already_pending = self.handoffs.iter().any(|h| h.seats.contains(&seat));
                 let present = connected_peers
                     .iter()
@@ -256,6 +288,7 @@ impl RemoteHostBridge {
                             seat: seat as u8,
                             station: s.station.clone(),
                             controller: s.controller,
+                            is_bot: s.is_bot(),
                         })
                     })
                     .collect();
@@ -290,7 +323,10 @@ impl RemoteHostBridge {
 
                 // Feed fresh held-state pads into ClientInput (stale > 300ms clears automatically).
                 for seat in 0..MAX_SPACEWARS_SEATS {
-                    if self.remote_seats[seat].is_some() {
+                    if self.remote_seats[seat]
+                        .as_ref()
+                        .is_some_and(|spec| !spec.is_bot())
+                    {
                         input.set_remote_seat_pad(seat, Some(host.remote_seat_pad(seat)));
                     }
                 }
@@ -322,7 +358,9 @@ impl RemoteHostBridge {
                                 .into_iter()
                                 .filter(|&s| {
                                     s < MAX_SPACEWARS_SEATS
-                                        && self.remote_seats[s].is_some()
+                                        && self.remote_seats[s]
+                                            .as_ref()
+                                            .is_some_and(|spec| !spec.is_bot())
                                         && !self.handoffs.iter().any(|h| h.seats.contains(&s))
                                 })
                                 .collect();
@@ -467,6 +505,7 @@ impl RemoteHostBridge {
         for seat in handoff.seats {
             let _ = scenario.inner.hand_seat_to_bot(seat);
             self.remote_seats[seat] = None;
+            self.taken_over_seats[seat] = true;
             input.set_remote_seat_pad(seat, None);
             if let Some(host) = &self.broadcaster {
                 host.release_seat_binding(seat);
@@ -681,12 +720,16 @@ fn build_seat_summaries(
                 format!("Player {}", seat + 1)
             };
             if let Some(remote) = &remote_seats[seat] {
+                let (controller, is_bot) = match remote.bot {
+                    Some(bot) => (spacewars_bot_display_label(bot).to_owned(), true),
+                    None => (format!("P{}", remote.controller + 1), false),
+                };
                 SeatSummary {
                     seat: seat as u8,
                     station: remote.station.clone(),
-                    controller: format!("P{}", remote.controller + 1),
+                    controller,
                     side,
-                    is_bot: false,
+                    is_bot,
                 }
             } else if scenario_id == "scorched-earth" {
                 let is_bot = seat == 1;
@@ -798,10 +841,12 @@ mod tests {
             Some(RemoteSeatSpec {
                 station: "Picade3".into(),
                 controller: 0,
+                bot: None,
             }),
             Some(RemoteSeatSpec {
                 station: "Clock".into(),
                 controller: 0,
+                bot: Some(SpacewarsController::RecoveryBot),
             }),
             None,
         ];
@@ -812,9 +857,16 @@ mod tests {
         assert!(!summaries[0].is_bot);
         assert_eq!(summaries[1].station, "Picade3");
         assert_eq!(summaries[1].controller, "P1");
+        assert!(!summaries[1].is_bot);
         assert_eq!(summaries[1].side, "Side 1");
         assert_eq!(summaries[2].station, "Clock");
+        assert_eq!(summaries[2].controller, "Recovery v1");
+        assert!(summaries[2].is_bot);
         assert_eq!(summaries[2].side, "Side 2");
+        assert_eq!(
+            remote[2].as_ref().unwrap().display_label(),
+            "Clock · Recovery v1"
+        );
         assert_eq!(summaries[3].station, "Picade1");
         assert!(summaries[3].is_bot);
         assert_eq!(summaries[3].side, "Side 2");

@@ -2114,7 +2114,9 @@ export component MainWindow inherits Window {
                 x: 24px;
                 y: parent.compact-scoreboard ? 426px : (root.scoreboard-visible ? 398px : 140px);
                 width: parent.width - 48px;
-                text: root.scoreboard-visible ? "A selects  ·  Start rematches  ·  Launcher resets scores" : "A selects  ·  Start rematches  ·  B returns to launcher";
+                text: root.remote-guest-active
+                    ? "Waiting for host to rematch  ·  A leaves"
+                    : root.scoreboard-visible ? "A selects  ·  Start rematches  ·  Launcher resets scores" : "A selects  ·  Start rematches  ·  B returns to launcher";
                 color: #80d8ff;
                 font-size: root.scoreboard-visible ? 12px : 13px;
                 horizontal-alignment: center;
@@ -2153,7 +2155,9 @@ export component MainWindow inherits Window {
                 y: parent.action-y;
                 width: root.remote-guest-active ? parent.width - 48px : (root.launcher-material-match ? (parent.width - 68px) / 3 : (parent.width - 58px) / 2);
                 height: root.scoreboard-visible ? 48px : 64px;
-                text: root.remote-guest-active ? "Leave" : "Launcher";
+                text: root.lobby-return-active && root.stations-active
+                    ? "Lobby"
+                    : root.remote-guest-active ? "Leave" : "Launcher";
                 selected: root.remote-guest-active || root.game-over-focus-index == (root.launcher-material-match ? 2 : 1);
                 activated => {
                     root.game-over-focus-index = root.remote-guest-active ? 0 : (root.launcher-material-match ? 2 : 1);

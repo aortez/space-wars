@@ -144,9 +144,7 @@ impl MaterialMissionClientScenario {
     }
 
     fn controller_display(&self, seat: usize) -> String {
-        if !self.bots[seat]
-            && let Some(label) = &self.seat_labels[seat]
-        {
+        if let Some(label) = &self.seat_labels[seat] {
             return label.clone();
         }
         self.controller_name(seat).to_owned()

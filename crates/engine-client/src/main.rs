@@ -2084,14 +2084,29 @@ fn cycle_owned_label(current: &str, values: &[String], delta: i32) -> String {
 }
 
 fn parse_remote_seat_label(label: &str) -> Option<host::RemoteSeatSpec> {
-    let (station, controller_num) = label.trim().split_once(" · P")?;
-    let controller = controller_num.parse::<u8>().ok()?.checked_sub(1)?;
-    if station.is_empty() || controller > 1 {
+    let (station, detail) = label.trim().split_once(" · ")?;
+    if station.is_empty() {
+        return None;
+    }
+    if let Some(controller_num) = detail.strip_prefix('P') {
+        let controller = controller_num.parse::<u8>().ok()?.checked_sub(1)?;
+        if controller > 1 {
+            return None;
+        }
+        return Some(host::RemoteSeatSpec {
+            station: station.to_owned(),
+            controller,
+            bot: None,
+        });
+    }
+    let bot = spacewars_controller_from_label(&detail.to_ascii_lowercase()).ok()?;
+    if bot == SpacewarsController::Human {
         return None;
     }
     Some(host::RemoteSeatSpec {
         station: station.to_owned(),
-        controller,
+        controller: 0,
+        bot: Some(bot),
     })
 }
 

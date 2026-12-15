@@ -53,6 +53,7 @@
     "stations::chess_two_clients_play_timed_moves_and_pause",
     "stations::nes_different_cartridges_never_start",
     "stations::nes_two_clients_play_pause_and_repair_a_divergence",
+    "stations::remote_seats::multiplayer_lobby_cabinet_bots_complete_round_scoreboard_and_rematch_across_renderers",
     "stations::remote_seats::multiplayer_lobby_launches_auto_pulls_returns_to_lobby_and_switches_games",
     "stations::remote_seats::multiplayer_lobby_starts_plays_returns_and_resumes_chess_directly",
     "stations::remote_seats::multiplayer_lobby_starts_three_station_four_seat_spacewars_and_auto_joins_all_guests",
