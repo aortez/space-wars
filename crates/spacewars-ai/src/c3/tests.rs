@@ -6,10 +6,7 @@ fn saved_genome_reproduces_tournament_draws_and_mutation() {
     let parent = C3Genome::random(42, 0);
     let restored = C3Genome::from_json(&parent.to_json().unwrap()).unwrap();
     assert_eq!(parent.id(), restored.id());
-    assert_eq!(
-        parent.id(),
-        "253c2e41ca6a11ddbcb6d33f2cafe18559e07cb2f3706b4831cce82fffd135cc"
-    );
+    assert_eq!(parent.parameter_count(), 42_740);
     assert_ne!(parent.id(), C3Genome::random(42, 1).id());
     let offspring = |genome: &C3Genome| {
         let mut draws = EvolutionDraws::new(42, 4, 2, b"offspring");
@@ -47,7 +44,7 @@ fn mutation_spends_its_budget_on_every_layer_and_then_by_size() {
             .count();
         *changed.entry(name.split('.').next().unwrap()).or_insert(0) += count;
     }
-    assert_eq!(changed.len(), 10);
+    assert_eq!(changed.len(), 12);
     assert!(changed.values().all(|&n| n > 0), "{changed:?}");
     // The reset can land on a perturbed weight.
     assert!(
@@ -121,16 +118,21 @@ fn stored_shape_schema_cadence_and_range_are_checked() {
 fn masked_objects_do_not_affect_actions_and_inputs_are_checked() {
     let model = C3Genome::random(0, 2);
     let mut obs = observation();
-    let before = model.infer(&obs).unwrap();
+    let zero_state = C3State::default();
+    let before = model.infer_with_state(&obs, &zero_state).unwrap();
     obs.objects[0][3] = 1.;
-    assert_eq!(before, model.infer(&obs).unwrap());
+    assert_eq!(before, model.infer_with_state(&obs, &zero_state).unwrap());
     obs.objects[0][0] = 1.;
-    assert_ne!(before, model.infer(&obs).unwrap());
+    assert_ne!(before, model.infer_with_state(&obs, &zero_state).unwrap());
     obs.objects[0][0] = 0.5;
-    assert!(model.infer(&obs).is_err());
+    assert!(model.infer_with_state(&obs, &zero_state).is_err());
     obs.objects[0][0] = 0.;
     obs.geometry.rays.pop();
-    assert!(model.infer(&obs).is_err());
+    assert!(model.infer_with_state(&obs, &zero_state).is_err());
+    let mut bad_state = C3State::default();
+    bad_state.hidden[3] = f32::NAN;
+    obs.geometry.rays.push([0.; 4]);
+    assert!(model.infer_with_state(&obs, &bad_state).is_err());
 }
 
 fn observation() -> CreatureObservation {
@@ -164,8 +166,11 @@ fn contributions_and_bias_reconstruct_every_inferred_action() {
     obs.self_goal[0] = -0.75;
     obs.geometry.cells[23] = [0.25, 0.5];
     obs.objects[0][0] = 1.;
-    let trace = model.inspect(&obs).unwrap();
-    assert_eq!(trace.outputs, model.infer(&obs).unwrap());
+    let mut inspect_state = C3State::default();
+    let trace = model.inspect(&obs, &mut inspect_state).unwrap();
+    let mut infer_state = C3State::default();
+    assert_eq!(trace.outputs, model.infer(&obs, &mut infer_state).unwrap());
+    assert_eq!(inspect_state, infer_state);
     for (action, contributions) in trace.contributions.iter().enumerate() {
         assert!(contributions.iter().any(|v| *v < 0.));
         assert!(contributions.iter().any(|v| *v > 0.));
@@ -315,17 +320,42 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
     x.extend(obs.geometry.nearest);
     x.extend(op);
     let f1 = ref_linear(&x, &w["fusion1.weight"], &w["fusion1.bias"], true);
-    let f2 = ref_linear(&f1, &w["fusion2.weight"], &w["fusion2.bias"], true);
-    let expected = ref_linear(&f2, &w["actor.weight"], &w["actor.bias"], true);
+    let mut ref_h = [0.0_f32; RECURRENT_UNITS];
+    let mut state = C3State::default();
+    // Run two consecutive steps so non-zero recurrent state is verified end-to-end.
+    for step in 0..2 {
+        let mut rec_in = f1.clone();
+        rec_in.extend_from_slice(&ref_h);
+        let gate_pre = ref_linear(&rec_in, &w["rec_gate.weight"], &w["rec_gate.bias"], false);
+        let cand = ref_linear(&rec_in, &w["rec_cand.weight"], &w["rec_cand.bias"], true);
+        for i in 0..RECURRENT_UNITS {
+            let g = 1.0 / (1.0 + (-gate_pre[i]).exp());
+            ref_h[i] = (ref_h[i] + g * (cand[i] - ref_h[i])).clamp(-1.0, 1.0);
+        }
+        let mut f2_in = f1.clone();
+        f2_in.extend_from_slice(&ref_h);
+        let f2 = ref_linear(&f2_in, &w["fusion2.weight"], &w["fusion2.bias"], true);
+        let expected = ref_linear(&f2, &w["actor.weight"], &w["actor.bias"], true);
 
-    let actual = genome.infer(&obs).unwrap();
-    for (i, (a, e)) in actual.iter().zip(&expected).enumerate() {
-        assert!(
-            (a - e).abs() < 1e-6,
-            "action {i} mismatch: compiled={a} reference={e} (diff={})",
-            (a - e).abs()
-        );
+        let actual = genome.infer(&obs, &mut state).unwrap();
+        for (i, (a, e)) in actual.iter().zip(&expected).enumerate() {
+            assert!(
+                (a - e).abs() < 2e-6,
+                "step {step} action {i} mismatch: compiled={a} reference={e} (diff={})",
+                (a - e).abs()
+            );
+        }
+        for (i, (a, e)) in state.hidden.iter().zip(&ref_h).enumerate() {
+            assert!(
+                (a - e).abs() < 2e-6,
+                "step {step} hidden {i} mismatch: compiled={a} reference={e}"
+            );
+        }
     }
+    assert!(
+        state.hidden.iter().any(|&v| v.abs() > 1e-4),
+        "recurrent state should carry non-zero activations across ticks"
+    );
 }
 
 #[test]
@@ -390,7 +420,7 @@ fn all_finite_rejects_every_non_finite_lane_and_accepts_subnormals() {
 }
 
 #[test]
-fn layer_rms_and_layer_distance_cover_all_ten_layers() {
+fn layer_rms_and_layer_distance_cover_all_twelve_layers() {
     let a = C3Genome::random(7, 0);
     let mut draws = EvolutionDraws::new(7, 1, 0, b"layer_distance_test");
     let b = a.mutated(&mut draws, 200, 1, 0.05).unwrap();
@@ -407,6 +437,8 @@ fn layer_rms_and_layer_distance_cover_all_ten_layers() {
         "object_fc2",
         "query",
         "rays_fc",
+        "rec_cand",
+        "rec_gate",
     ];
     let names: Vec<&str> = rms.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, expected_layers);
@@ -490,4 +522,77 @@ fn vectorized_fast_tanh_and_batched_linear_match_scalar_bit_for_bit() {
             }
         }
     }
+}
+
+#[test]
+fn fast_sigmoid_16_matches_scalar_and_std_sigmoid() {
+    use super::layers::{fast_sigmoid, fast_sigmoid_16_into};
+
+    let sample: [f32; 16] = [
+        0.0,
+        -0.0,
+        0.5,
+        -0.5,
+        -2.5,
+        -5.5,
+        2.5,
+        5.5,
+        18.0,
+        -18.0,
+        25.0,
+        -25.0,
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    let mut out = [0.0_f32; 16];
+    fast_sigmoid_16_into(&sample, &mut out);
+    for i in 0..16 {
+        assert_eq!(out[i].to_bits(), fast_sigmoid(sample[i]).to_bits());
+        if sample[i].is_finite() {
+            let exact = 1.0 / (1.0 + (-sample[i]).exp());
+            assert!(
+                (out[i] - exact).abs() < 3e-7,
+                "fast_sigmoid({})={} vs exact={exact}",
+                sample[i],
+                out[i]
+            );
+        }
+    }
+    assert_eq!(out[0], 0.5);
+    assert_eq!(out[14], 1.0);
+    assert_eq!(out[15], 0.0);
+
+    let mut nan_in = sample;
+    nan_in[4] = f32::NAN;
+    fast_sigmoid_16_into(&nan_in, &mut out);
+    assert!(out[4].is_nan());
+}
+
+#[test]
+fn recurrent_state_persists_across_multi_second_horizon() {
+    let genome = C3Genome::random(21, 0);
+    let gate_bias = &genome.file.weights["rec_gate.bias"].values;
+    assert_eq!(gate_bias.len(), RECURRENT_UNITS);
+    assert!((gate_bias[0] - (-0.5)).abs() < 1e-6);
+    assert!((gate_bias[RECURRENT_UNITS - 1] - (-5.5)).abs() < 1e-6);
+
+    let obs = observation();
+    let mut state = C3State {
+        hidden: [1.0; RECURRENT_UNITS],
+    };
+    let a0 = genome.infer_with_state(&obs, &C3State::default()).unwrap();
+    let a_mem = genome.infer_with_state(&obs, &state).unwrap();
+    assert_ne!(a0, a_mem, "recurrent state must influence actor outputs");
+
+    for _ in 0..60 {
+        genome.infer(&obs, &mut state).unwrap();
+    }
+    // Fastest unit decays near zero in 1s while slowest unit still retains memory.
+    assert!(
+        state.hidden[RECURRENT_UNITS - 1].abs() > 0.5,
+        "slowest unit should retain memory over 60 ticks, got {}",
+        state.hidden[RECURRENT_UNITS - 1]
+    );
 }

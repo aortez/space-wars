@@ -406,4 +406,29 @@ fn curriculum_courses_mix_current_tier_with_earlier_review_tiers() {
             .all(|[l, r]| l.pattern == ClockDuckCoursePattern::Overhangs
                 && r.pattern == ClockDuckCoursePattern::Overhangs)
     );
+
+    // Primary-tier graduation exams draw exclusively from the target tier with
+    // seeds disjoint from training, normal robust, and qualification courses.
+    for tier in 0..=4u8 {
+        let primary = ClockDuckCoursePattern::from_tier_2d(tier).unwrap();
+        let exam = curriculum_graduation_cases(7, 1, tier, 8).unwrap();
+        assert_eq!(exam.len(), 8);
+        assert!(
+            exam.iter()
+                .all(|[l, r]| l.pattern == primary && r.pattern == primary)
+        );
+        let train_seeds: std::collections::HashSet<u64> = curriculum_training_cases(7, 1, tier, 4)
+            .unwrap()
+            .into_iter()
+            .map(|[c, _]| c.seed)
+            .collect();
+        let robust_seeds: std::collections::HashSet<u64> = (0..6)
+            .flat_map(|s| curriculum_robust_cases(7, 1, s, tier, 4).unwrap())
+            .map(|[c, _]| c.seed)
+            .collect();
+        for [c, _] in &exam {
+            assert!(!train_seeds.contains(&c.seed));
+            assert!(!robust_seeds.contains(&c.seed));
+        }
+    }
 }

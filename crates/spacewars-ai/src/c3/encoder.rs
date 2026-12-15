@@ -151,7 +151,10 @@ impl CompiledEncoder {
         let fusion1 = packed("fusion1")?;
         let fusion2 = packed("fusion2")?;
         let self_width = query.in_dim();
-        if self_width > MAX_SELF_WIDTH || fusion1.in_dim() != self_width + 102 {
+        if self_width > MAX_SELF_WIDTH
+            || fusion1.in_dim() != self_width + 102
+            || fusion2.in_dim() < 64
+        {
             return Err("unsupported C3 self feature width");
         }
 
@@ -173,7 +176,22 @@ impl CompiledEncoder {
         })
     }
 
+    /// Runs the full stateless encoder (`fusion1 -> fusion2`), used by flight policies
+    /// whose `fusion2` takes `fusion1`'s 64-wide output directly.
     pub(crate) fn encode<const N: usize>(
+        &self,
+        inputs: Inputs<'_, N>,
+    ) -> Result<[f32; 64], &'static str> {
+        if self.fusion2.in_dim() != 64 {
+            return Err("encoder expects recurrent fusion2 input");
+        }
+        let h1 = self.encode_trunk(inputs)?;
+        Ok(self.run_fusion2(&h1))
+    }
+
+    /// Runs the spatial/attention encoders through `fusion1`, returning the
+    /// 64-wide post-tanh sensory trunk before recurrent memory fusion.
+    pub(crate) fn encode_trunk<const N: usize>(
         &self,
         inputs: Inputs<'_, N>,
     ) -> Result<[f32; 64], &'static str> {
@@ -328,8 +346,14 @@ impl CompiledEncoder {
 
         let mut h1 = [0.0_f32; 64];
         self.fusion1.run_into(&fusion_in[..s + 102], &mut h1, true);
+        Ok(h1)
+    }
+
+    /// Evaluates `fusion2` on either `h1` (64-wide) or `[h1, h_next]` (80-wide).
+    #[inline]
+    pub(crate) fn run_fusion2(&self, input: &[f32]) -> [f32; 64] {
         let mut h2 = [0.0_f32; 64];
-        self.fusion2.run_into(&h1, &mut h2, true);
-        Ok(h2)
+        self.fusion2.run_into(input, &mut h2, true);
+        h2
     }
 }

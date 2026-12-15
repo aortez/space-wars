@@ -68,6 +68,30 @@ pub(super) fn fast_tanh_16_into(x: &[f32; 16], out: &mut [f32; 16]) {
     }
 }
 
+/// Evaluates `sigmoid(x) = 0.5 + 0.5 * tanh(0.5 * x)` using `fast_tanh`,
+/// matching `fast_sigmoid_16_into` bit-for-bit across platforms without `libm`.
+#[cfg(test)]
+#[inline]
+pub(super) fn fast_sigmoid(x: f32) -> f32 {
+    (0.5 + 0.5 * fast_tanh(x * 0.5)).clamp(0.0, 1.0)
+}
+
+/// Evaluates `sigmoid(x) = 0.5 + 0.5 * tanh(0.5 * x)` across 16 lanes using
+/// `fast_tanh_16_into` so recurrent gates are bit-identical across platforms
+/// without `libm`.
+#[inline(always)]
+pub(super) fn fast_sigmoid_16_into(x: &[f32; 16], out: &mut [f32; 16]) {
+    let mut half = [0.0_f32; 16];
+    for i in 0..16 {
+        half[i] = x[i] * 0.5;
+    }
+    let mut t = [0.0_f32; 16];
+    fast_tanh_16_into(&half, &mut t);
+    for i in 0..16 {
+        out[i] = (0.5 + 0.5 * t[i]).clamp(0.0, 1.0);
+    }
+}
+
 /// Evaluates `fast_tanh` across two independent 16-lane blocks (32 lanes total:
 /// 4×`ymm` on AVX2 or 2×`zmm` on AVX-512) in lockstep to hide the 14-deep
 /// Horner chain and vector division latency with 0 ULP change.

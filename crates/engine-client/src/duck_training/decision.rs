@@ -10,7 +10,7 @@ use engine_rapier::world::polar::{
 };
 use scenario_clock::duck_training::{DuckControls, DuckEpisode};
 use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
-use spacewars_ai::c3::{C3Genome, DECISION_TICKS};
+use spacewars_ai::c3::{C3Genome, C3State, DECISION_TICKS};
 use std::{f32::consts::TAU, sync::OnceLock};
 
 /// Canonical labels for the 7 causal sensory attribution bars in the Brain Inspector.
@@ -24,6 +24,7 @@ const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 pub(super) struct Decision {
     pub tick: u64,
     pub outputs: [f32; 4],
+    pub prev_state: C3State,
     pub applied: DuckControls,
     pub jump_rising: bool,
     pub grounded: bool,
@@ -49,6 +50,7 @@ impl Decision {
         episode: &DuckEpisode,
         sensor: &PolarSensor,
         genome: &C3Genome,
+        state: &mut C3State,
         tick: u64,
         prev_jump: bool,
         compute_attribution: bool,
@@ -60,10 +62,15 @@ impl Decision {
             return Err(format!("No creature decision at tick {tick}"));
         }
         let observation = episode.observation(sensor)?;
-        let trace = genome.inspect(&observation).map_err(|e| e.to_string())?;
+        let prev_state = *state;
+        let trace = genome
+            .inspect(&observation, state)
+            .map_err(|e| e.to_string())?;
         let applied = DuckControls::decode(&trace.outputs, &BodyProfile::duck()).controls;
         let attribution = compute_attribution
-            .then(|| compute_single_tick_attribution(genome, &observation, trace.outputs))
+            .then(|| {
+                compute_single_tick_attribution(genome, &observation, &prev_state, trace.outputs)
+            })
             .transpose()?;
         let cells = observation
             .geometry
@@ -113,6 +120,7 @@ impl Decision {
         Ok(Self {
             tick,
             outputs: trace.outputs,
+            prev_state,
             applied,
             jump_rising: applied.jump && !prev_jump,
             grounded,
@@ -233,6 +241,7 @@ impl Decision {
 pub(super) fn compute_single_tick_attribution(
     genome: &C3Genome,
     observation: &CreatureObservation,
+    prev_state: &C3State,
     raw: [f32; 4],
 ) -> Result<[[f32; 4]; 7], String> {
     let mut out = [[0.0_f32; 4]; 7];
@@ -260,7 +269,9 @@ pub(super) fn compute_single_tick_attribution(
             // Nearest surface
             _ => scratch.geometry.nearest = [0.0; 6],
         }
-        let ablated = genome.infer(&scratch).map_err(|e| e.to_string())?;
+        let ablated = genome
+            .infer_with_state(&scratch, prev_state)
+            .map_err(|e| e.to_string())?;
         for a in 0..4 {
             dst[a] = raw[a] - ablated[a];
         }
@@ -401,7 +412,10 @@ mod tests {
             };
             let mut episode = DuckEpisode::new(case, DuckDriver::External).unwrap();
             let sensor = episode.sensor().unwrap();
-            assert!(Decision::read(&episode, &sensor, &genome, 0, false, false).is_err());
+            let mut state = C3State::default();
+            assert!(
+                Decision::read(&episode, &sensor, &genome, &mut state, 0, false, false).is_err()
+            );
             while !episode.controls_active()
                 || !episode
                     .progress()
@@ -411,10 +425,13 @@ mod tests {
                 assert!(episode.step(Default::default()).outcome.is_none());
             }
             let tick = episode.progress().tick;
-            let decision = Decision::read(&episode, &sensor, &genome, tick, false, true).unwrap();
+            let decision =
+                Decision::read(&episode, &sensor, &genome, &mut state, tick, false, true).unwrap();
+            let mut infer_state = C3State::default();
             let actions = genome
-                .infer(&episode.observation(&sensor).unwrap())
+                .infer(&episode.observation(&sensor).unwrap(), &mut infer_state)
                 .unwrap();
+            assert_eq!(state, infer_state);
             assert_eq!(
                 decision.applied,
                 DuckControls::decode(&actions, &BodyProfile::duck()).controls
@@ -428,7 +445,18 @@ mod tests {
                     .iter()
                     .all(|v| v.is_finite())
             );
-            assert!(Decision::read(&episode, &sensor, &genome, tick + 1, false, false).is_err());
+            assert!(
+                Decision::read(
+                    &episode,
+                    &sensor,
+                    &genome,
+                    &mut state,
+                    tick + 1,
+                    false,
+                    false
+                )
+                .is_err()
+            );
 
             let image = decision.polar_image().to_rgb8().unwrap();
             let arrow = Rgb8Pixel::new(255, 193, 89);

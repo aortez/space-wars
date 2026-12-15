@@ -38,6 +38,10 @@ pub enum EditOutcome {
 
 /// Course sets a robust check plays, as DirtSim's robustFitnessEvaluationCount.
 const ROBUST_SAMPLES: usize = 3;
+/// Pure primary-tier mirrored pairs scored before advancing a 2D curriculum tier.
+/// Requires >= 75% worse-door exits (6/8) on the primary tier alone so easier
+/// review courses cannot push an unmastered policy into the next tier.
+const GRADUATION_EXAM_CASES: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1109,34 +1113,47 @@ impl Trainer {
                 (kept_champ, last.best.clone())
             }
         };
-        // Check automatic 2D curriculum graduation (>= 75% worse-door exits).
+        // Check automatic 2D curriculum graduation: when a newly promoted (or newly
+        // re-baselined) champion hits >= 75% worse-door exits on its mixed robust
+        // check, confirm >= 75% (6/8) worse-door exits on a pure primary-tier exam
+        // so easier review courses cannot trigger premature tier advances.
         let max_tier = (ClockDuckCoursePattern::CURRICULUM_2D.len() - 1) as u8;
         let grad_threshold = (config.cases_per_generation * 3).div_ceil(4) as u32;
+        let exam_threshold = (GRADUATION_EXAM_CASES * 3).div_ceil(4) as u32;
+        let eligible_for_exam = robust.as_ref().is_some_and(|check| check.promoted) || eval_changed;
         let (next_tier, next_override, curriculum_graduation) = if let Some(tier) = active_tier
             && tier < max_tier
+            && eligible_for_exam
             && champion.fitness.worse.exits >= grad_threshold
         {
-            let next_t = tier + 1;
-            // Re-score the incumbent champion on fresh sets of the next tier so
-            // subsequent generations compare apples-to-apples on Tier `next_t`.
             let champ_genome = if champion.genome == population[leader].id() {
                 population[leader].clone()
             } else {
                 Arc::new(store::load_genome(&self.dir, &champion.genome)?)
             };
-            let (rebaselined, extra) =
-                self.rebaseline_champion(&config, generation, Some(next_t), &champ_genome)?;
-            checked += extra;
-            phase = selection::PhaseTracker::default();
-            (
-                Some(next_t),
-                Some(rebaselined),
-                Some(CurriculumGraduation {
-                    from_tier: tier,
-                    to_tier: next_t,
-                    rebaselined,
-                }),
-            )
+            let (exam_fitness, exam_visits) =
+                self.graduation_exam(&config, generation, tier, &champ_genome)?;
+            checked += exam_visits;
+            if exam_fitness.worse.exits >= exam_threshold {
+                let next_t = tier + 1;
+                // Re-score the incumbent champion on fresh sets of the next tier so
+                // subsequent generations compare apples-to-apples on Tier `next_t`.
+                let (rebaselined, extra) =
+                    self.rebaseline_champion(&config, generation, Some(next_t), &champ_genome)?;
+                checked += extra;
+                phase = selection::PhaseTracker::default();
+                (
+                    Some(next_t),
+                    Some(rebaselined),
+                    Some(CurriculumGraduation {
+                        from_tier: tier,
+                        to_tier: next_t,
+                        rebaselined,
+                    }),
+                )
+            } else {
+                (active_tier, None, None)
+            }
         } else {
             (active_tier, None, None)
         };
@@ -1338,6 +1355,17 @@ impl Trainer {
         if benchmark.is_some_and(|best| fitness <= best) {
             return Ok((None, 0));
         }
+        // Never re-check the already-pinned incumbent champion against itself:
+        // doing so wastes visits and lets lucky re-rolls ratchet the stored
+        // benchmark upward, locking out genuinely stronger challengers.
+        if benchmark.is_some()
+            && self
+                .latest
+                .as_ref()
+                .is_some_and(|last| last.champion.genome == leader.id())
+        {
+            return Ok((None, 0));
+        }
         let cases: Vec<DuckCase> = (0..ROBUST_SAMPLES)
             .map(|sample| {
                 if let Some(tier) = active_tier {
@@ -1437,6 +1465,35 @@ impl Trainer {
             .map(merged)
             .collect();
         Ok((selection::median(&samples), visits.len()))
+    }
+
+    /// Scores `champion` on `GRADUATION_EXAM_CASES` pure primary-tier pairs
+    /// (zero easier review courses) before advancing `curriculum_tier`.
+    fn graduation_exam(
+        &self,
+        config: &TrainerConfig,
+        generation: u32,
+        tier: u8,
+        champion: &Arc<C3Genome>,
+    ) -> Result<(Fitness, usize), String> {
+        let cases: Vec<DuckCase> = duck_recipe::curriculum_graduation_cases(
+            config.seed,
+            u64::from(generation),
+            tier,
+            GRADUATION_EXAM_CASES,
+        )
+        .map_err(reason)?
+        .into_iter()
+        .flatten()
+        .collect();
+        let visits = self
+            .pool
+            .map(&cases, |&case| {
+                duck_recipe::run_model(case, champion, false).map_err(reason)
+            })
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((merged(&visits), visits.len()))
     }
 
     /// The genomes a generation scores: the kept ones laid out by island, then
