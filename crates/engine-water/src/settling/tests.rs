@@ -410,3 +410,91 @@ fn deep_draining_tank_avoids_capillary_dispersive_overshoot() {
         "deep draining tank developed capillary undular-bore overshoot: max={max_surface:.3} > {initial_depth:.3}"
     );
 }
+
+#[test]
+fn settling_mechanical_energy_stays_bounded_and_pause_replay_is_bit_exact() {
+    let pool_energy = |world: &WaterWorld| -> f64 {
+        let pool = &world.pools()[0];
+        let g = world.gravity();
+        let dx = pool.spec().column_width;
+        let mean_h = pool.columns().map(|c| c.surface - c.bed).sum::<f64>()
+            / pool.spec().bed.len() as f64;
+        // Gravitational potential energy above flat equilibrium + face kinetic energy.
+        let pe: f64 = pool
+            .columns()
+            .map(|c| {
+                let dh = (c.surface - c.bed) - mean_h;
+                0.5 * g * dx * dh * dh
+            })
+            .sum();
+        let ke: f64 = pool
+            .columns()
+            .map(|c| {
+                let h = (c.surface - c.bed).max(0.0);
+                0.5 * h * dx * c.velocity * c.velocity
+            })
+            .sum();
+        pe + ke
+    };
+
+    let run = |profile: WaterProfile, with_pauses: bool| -> (f64, f64, f64, f64, WaterWorld) {
+        let mut world = WaterWorld::new(
+            profile.apply(WaterConfig {
+                damping: 0.369,
+                max_parcels: 128,
+                ..WaterConfig::default()
+            }),
+            vec![closed_pool(24, 1.0, 0.0)],
+        )
+        .unwrap();
+        for i in 0..24 {
+            let bump = if i == 11 || i == 12 {
+                0.55
+            } else if i % 2 == 0 {
+                0.10
+            } else {
+                -0.10
+            };
+            world
+                .add_to_pool(0, i as f64 + 0.5, 1.2 + bump)
+                .unwrap();
+        }
+        let e0 = pool_energy(&world);
+        let mut e_max = e0;
+        for tick in 1..=240 {
+            if with_pauses && tick % 40 == 0 {
+                assert!(world.step(0.0).is_err());
+            }
+            world.step(1.0 / 60.0).unwrap();
+            e_max = e_max.max(pool_energy(&world));
+        }
+        let e_end = pool_energy(&world);
+        let s = world.stats();
+        let err = (s.injected - (s.pooled + s.in_flight + s.drained + s.reclaimed)).abs();
+        assert!(err < 1e-10);
+        (e0, e_max, e_end, roughness(&world, 0), world)
+    };
+
+    let (b_e0, _b_max, b_end, b_rgh, _) = run(WaterProfile::BaselineV1, false);
+    let (c_e0, c_max, c_end, c_rgh, c_a) = run(WaterProfile::CandidateV1, false);
+    let (_, _, c_end_p, _, c_b) = run(WaterProfile::CandidateV1, true);
+
+    assert!((b_e0 - c_e0).abs() < 1e-12);
+    // Candidate settling must remain dissipative (never invent mechanical energy).
+    assert!(
+        c_max <= c_e0 * 1.02 + 1e-6,
+        "candidate energy grew above initial energy: e0={c_e0:.4} max={c_max:.4}"
+    );
+    assert!(
+        c_end < b_end,
+        "candidate should dissipate residual slosh energy faster than baseline: cand={c_end:.6} base={b_end:.6}"
+    );
+    assert!(c_rgh < b_rgh * 0.25);
+    // Zero-dt pause steps must replay bit-identically.
+    assert_eq!(c_end, c_end_p);
+    assert_eq!(c_a.stats(), c_b.stats());
+    for (ca, cb) in c_a.pools()[0].columns().zip(c_b.pools()[0].columns()) {
+        assert_eq!(ca.volume.to_bits(), cb.volume.to_bits());
+        assert_eq!(ca.velocity.to_bits(), cb.velocity.to_bits());
+    }
+}
