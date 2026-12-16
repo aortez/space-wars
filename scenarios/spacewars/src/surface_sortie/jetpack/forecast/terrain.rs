@@ -39,7 +39,11 @@ impl TerrainCrossingForecast {
                     && f.seconds <= MAX_STEPS as f32 * DT
                     && f.burn_seconds.is_finite()
                     && f.burn_seconds >= 0.0
-                    && f.burn_seconds <= (LAUNCH_CHARGE - LANDING_RESERVE) * motor::BURN_SECONDS
+                    && f.burn_seconds
+                        <= (LAUNCH_CHARGE
+                            - engine_rapier::spaceling::JUMP_TAKEOFF_ENERGY
+                            - LANDING_RESERVE)
+                            * motor::BURN_SECONDS
                     && f.arrival_speed.is_finite()
                     && (0.0..=7.0).contains(&f.arrival_speed)
             })

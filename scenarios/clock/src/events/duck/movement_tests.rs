@@ -570,3 +570,107 @@ fn a_held_profile_jump_must_release_and_press_again_after_landing() {
     apply(&mut duck, 1.);
     assert_eq!(duck.jumps, 2);
 }
+
+#[test]
+fn unified_duck_energy_governs_walk_break_even_sprint_drain_and_jump_fatigue() {
+    let mut duck = flat_player(5.0 / 3.0, 1.0);
+    assert_eq!(duck.energy_fraction(), 1.0);
+    assert_eq!(duck.energy_meter(), None);
+
+    // 1. Short hop saves energy compared to a full-height jump.
+    let measure_jump = |duck: &mut TestDuck, hold_ticks: u32| {
+        let start_y = duck.position().unwrap().y;
+        let mut peak = start_y;
+        let max_ticks = duck.movement.ticks(140);
+        for tick in 0..max_ticks {
+            duck.set_player_input(0, tick < hold_ticks, false, false);
+            duck.step();
+            peak = peak.max(duck.position().unwrap().y);
+            if tick > 4 && duck.grounded() {
+                break;
+            }
+        }
+        // Release for one tick so the next jump has a fresh edge.
+        duck.set_player_input(0, false, false, false);
+        duck.step();
+        peak - start_y
+    };
+
+    let mut short_duck = flat_player(5.0 / 3.0, 1.0);
+    let _ = measure_jump(&mut short_duck, 4);
+    let energy_after_short = short_duck.energy_fraction();
+
+    let fresh_rise = measure_jump(&mut duck, 90);
+    let energy_after_full = duck.energy_fraction();
+    assert!(
+        energy_after_short > energy_after_full + 0.05,
+        "short hop ({energy_after_short:.3}) should preserve more energy than full jump ({energy_after_full:.3})"
+    );
+    assert!(duck.energy_meter().is_some());
+
+    // 2. Chaining consecutive jumps drains energy and nerfs exhausted jumps smoothly.
+    let mut rises = vec![fresh_rise];
+    for _ in 0..6 {
+        rises.push(measure_jump(&mut duck, 90));
+    }
+    let fatigued_rise = *rises.last().unwrap();
+    assert!(
+        fatigued_rise < fresh_rise * 0.60 && fatigued_rise > fresh_rise * 0.30,
+        "exhausted jump ({fatigued_rise:.2} m) should be winded vs fresh ({fresh_rise:.2} m): {rises:?}"
+    );
+
+    // 3. Full-speed walking is break-even; standing refills to full in <= 2 s paced.
+    let depleted = duck.energy_fraction();
+    duck.set_player_input(1000, false, false, false);
+    for _ in 0..duck.movement.ticks(45) {
+        duck.step();
+    }
+    assert!(
+        (duck.energy_fraction() - depleted).abs() < 0.02,
+        "walking at full pace should be break-even: before={depleted:.3} after={:.3}",
+        duck.energy_fraction()
+    );
+    duck.set_player_input(0, false, false, false);
+    for _ in 0..duck.movement.ticks(150) {
+        duck.step();
+    }
+    assert_eq!(duck.energy_fraction(), 1.0, "standing refills to full");
+
+    // 4. Sustained sprinting drains energy and degrades smoothly to walk speed at 0.
+    let mut sprinter = flat_player(5.0 / 3.0, 1.0);
+    sprinter.set_player_input(1000, false, true, false);
+    let speed = |d: &TestDuck| {
+        d.arena
+            .world()
+            .unwrap()
+            .motion(DUCK_BODY)
+            .unwrap()
+            .linear_velocity
+            .x
+            / d.movement.run_speed
+    };
+    for _ in 0..sprinter.movement.ticks(60) {
+        sprinter.step();
+    }
+    let sprint_speed = speed(&sprinter);
+    assert!(
+        sprint_speed > 1.4,
+        "fresh sprint should reach ~1.5x walk speed, got {sprint_speed:.2}"
+    );
+    assert!(sprinter.energy_fraction() < 0.80);
+
+    // Drain sprint energy to zero by oscillating left/right inside the room.
+    for leg in 0..10 {
+        let dir = if leg % 2 == 0 { -1000 } else { 1000 };
+        sprinter.set_player_input(dir, false, true, false);
+        for _ in 0..sprinter.movement.ticks(40) {
+            sprinter.step();
+        }
+    }
+    assert_eq!(sprinter.energy_fraction(), 0.0);
+    let exhausted_speed = speed(&sprinter).abs();
+    assert!(
+        exhausted_speed < 1.08,
+        "exhausted sprint should degrade back to walk speed (~1.0x), got {exhausted_speed:.2}"
+    );
+}

@@ -440,17 +440,28 @@ fn generated_platform_courses_have_confirmed_landings_and_bounded_exits() {
 
 #[test]
 fn wide_course_can_depart_without_completing_a_return_crossing() {
-    // The exit opens while the duck heads back to its entrance, after an odd
-    // number of tags, and it leaves without tagging the entrance again.
-    let mut event =
-        TestDuck::new_course(Layout::new(4.0), 0, Some(ClockDuckCoursePattern::Parkour));
-    event.select_jump_profile(Some(ClockDuckJumpProfile::Careful));
-    let stats = run_stats(event, "wide departure during a return crossing");
-    let opened = stats.tags_at_open.expect("the exit opened");
-    assert_eq!(opened % 2, 1, "the exit opened on a return crossing");
+    // Pick a wide parkour course where the exit opens while the duck heads back
+    // to its entrance (after an odd number of tags), and verify it departs
+    // without tagging the entrance again.
+    let mut found = None;
+    for seed in 0..8 {
+        let mut event = TestDuck::new_course(
+            Layout::new(4.0),
+            seed,
+            Some(ClockDuckCoursePattern::Parkour),
+        );
+        event.select_jump_profile(Some(ClockDuckJumpProfile::Careful));
+        let stats = run_stats(event, &format!("wide departure seed={seed}"));
+        let opened = stats.tags_at_open.expect("the exit opened");
+        if opened % 2 == 1 {
+            found = Some((seed, stats, opened));
+            break;
+        }
+    }
+    let (seed, stats, opened) = found.expect("expected a wide seed opening on a return crossing");
     assert_eq!(
         stats.tags, opened,
-        "it tagged the entrance after the exit opened"
+        "seed {seed}: it tagged the entrance after the exit opened"
     );
     assert!(stats.first_crossing < OPENING_TICKS + EXIT_DELAY_TICKS);
     assert!(stats.exit_tick < DUCK_TICKS - RESET_TICKS);

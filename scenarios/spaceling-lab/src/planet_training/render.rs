@@ -217,8 +217,8 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
         circle(&mut frame, 6, local(0.0, 0.56), 0.19, LIGHT);
         circle(&mut frame, 7, local(ep.facing * 0.07, 0.58), 0.10, DARK);
 
-        // Compact floating fuel gauge above helmet when jetpack equipped.
-        if let Some(pack) = ep.spaceling.jetpack() {
+        // Compact floating energy gauge above helmet when jetpack equipped or energy < 1.0.
+        if ep.spaceling.jetpack().is_some() || snap.energy < 0.999 {
             let up = snap.up;
             let right = Vec2::new(up.y, -up.x);
             let bar_center = center + up * 0.95;
@@ -235,7 +235,7 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
                 &mut frame,
                 9,
                 bar_center - right * half_w,
-                bar_center + right * (-half_w + 2.0 * half_w * pack.charge.clamp(0.0, 1.0)),
+                bar_center + right * (-half_w + 2.0 * half_w * snap.energy.clamp(0.0, 1.0)),
                 CYAN,
                 2.2,
             );

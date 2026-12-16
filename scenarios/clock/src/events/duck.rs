@@ -177,6 +177,9 @@ pub(crate) struct DuckEvent {
     movement: Movement,
     controller: Controller,
     jumps: u32,
+    /// Unified regenerating organism energy in `[0.0, 1.0]` shared across
+    /// running, jumping, and ledge hanging.
+    energy: f32,
     outcome: Option<ClockDuckOutcome>,
     player: Option<PlayerControl>,
     flaps: flaps::Flaps,
@@ -312,10 +315,15 @@ impl DuckEvent {
         ))
     }
 
-    /// A person's or a brain's grip while it is less than full.
-    pub fn grip_meter(&self) -> Option<f32> {
-        let grip = self.grip_fraction();
-        (self.player.is_some() && grip < 1.0).then_some(grip)
+    /// Remaining regenerating organism energy in `[0.0, 1.0]`.
+    pub fn energy_fraction(&self) -> f32 {
+        self.energy.clamp(0.0, 1.0)
+    }
+
+    /// A person's or a brain's energy while it is less than full.
+    pub fn energy_meter(&self) -> Option<f32> {
+        let energy = self.energy_fraction();
+        (self.player.is_some() && energy < 1.0).then_some(energy)
     }
 
     pub fn adopt_course(&mut self, geometry: &arena::CourseGeometry) {
@@ -477,6 +485,7 @@ impl DuckEvent {
             spawn_motion: None,
             controller: Controller::new(),
             jumps: 0,
+            energy: 1.0,
             outcome: None,
             player: None,
             flaps: flaps::Flaps::default(),
@@ -913,7 +922,8 @@ impl DuckEvent {
             support,
         };
         self.controller.retained_soil_steps = !self.terrain.soil_supports.is_empty();
-        let command = if let Some(command) = detour_command {
+        self.controller.set_energy(self.energy);
+        let mut command = if let Some(command) = detour_command {
             command
         } else if let Some(player) = &mut self.player {
             // Translate screen input into the controller's entrance-relative convention.
@@ -949,10 +959,26 @@ impl DuckEvent {
             self.controller
                 .decide(observed, &self.terrain.obstacles, self.width, self.radius)
         };
-        let mut delta = if self.player.is_some() || self.uses_portals() {
-            self.movement.push_delta(observed, &command)
+        // Exhausted sprinting smoothly degrades back to walk speed.
+        if let Gait::Sprint(share) = command.gait
+            && self.energy <= 0.0
+        {
+            command.gait = Gait::Pace(share);
+        }
+        let jumped_this_tick = command.jump && grounded;
+        let jump_velocity_scale = if jumped_this_tick {
+            let strength = (self.energy / player_control::JUMP_FULL_ENERGY).clamp(0.0, 1.0);
+            player_control::JUMP_EXHAUSTED_VELOCITY_SCALE
+                + (1.0 - player_control::JUMP_EXHAUSTED_VELOCITY_SCALE) * strength
         } else {
-            self.movement.velocity_delta(observed, &command)
+            1.0
+        };
+        let mut delta = if self.player.is_some() || self.uses_portals() {
+            self.movement
+                .push_delta_scaled(observed, &command, jump_velocity_scale)
+        } else {
+            self.movement
+                .velocity_delta_scaled(observed, &command, jump_velocity_scale)
         };
         self.paddling = false;
         if self.water_report.submerged_fraction > 0.05 && !grounded {
@@ -962,16 +988,53 @@ impl DuckEvent {
                 command.direction * self.movement.speed(command.gait) * DT * PADDLE_ACCELERATION;
             self.paddling = delta.x != 0.0;
         }
-        let jumped_this_tick = command.jump && grounded;
         if jumped_this_tick {
             self.jumps += 1;
+            self.energy = (self.energy - player_control::JUMP_TAKEOFF_ENERGY).max(0.0);
+        } else if grounded {
+            let full = self.full_grip() as f32;
+            match command.gait {
+                Gait::Sprint(share) if share > 0.0 => {
+                    let drain = player_control::SPRINT_DRAIN_PER_SECOND
+                        * share.clamp(0.0, 1.0)
+                        * DT
+                        * self.movement.pace;
+                    self.energy = (self.energy - drain).max(0.0);
+                }
+                _ if self.water_report.submerged_fraction <= 0.55 => {
+                    // Standing still refills from empty in half of `GRIP_TICKS` (2 s);
+                    // walking linearly tapers recovery to break-even (0/s) at full walk.
+                    let cmd_effort = (self.movement.speed(command.gait) / self.movement.run_speed)
+                        .clamp(0.0, 1.0);
+                    let v_ratio = observed.velocity.x.abs() / self.movement.run_speed;
+                    let speed_effort = if v_ratio < 0.05 {
+                        0.0
+                    } else {
+                        v_ratio.min(1.0)
+                    };
+                    let effort = cmd_effort.max(speed_effort);
+                    self.energy = (self.energy + (1.0 - effort) * 2.0 / full).min(1.0);
+                }
+                _ => {}
+            }
         }
         if let Some(player) = &mut self.player {
-            delta.y += player.jump_cut_delta(
+            let cut = player.jump_cut_delta(
                 observed,
                 self.water_report.submerged_fraction,
                 jumped_this_tick,
             );
+            delta.y += cut;
+            if !jumped_this_tick
+                && !grounded
+                && observed.velocity.y > 0.0
+                && player.jump_cut_armed
+                && player.jump_held
+            {
+                let hold_drain =
+                    player_control::JUMP_HOLD_ENERGY_PER_SECOND * DT * self.movement.pace;
+                self.energy = (self.energy - hold_drain).max(0.0);
+            }
             delta.y += player.water_delta(
                 &self.movement,
                 self.radius,
@@ -989,6 +1052,15 @@ impl DuckEvent {
                 self.water_report.submerged_fraction,
                 jumped_this_tick,
             );
+            if !jumped_this_tick
+                && !grounded
+                && observed.velocity.y > 0.0
+                && self.controller.holding_jump_ascent()
+            {
+                let hold_drain =
+                    player_control::JUMP_HOLD_ENERGY_PER_SECOND * DT * self.movement.pace;
+                self.energy = (self.energy - hold_drain).max(0.0);
+            }
         }
         delta.x *= screen;
         world.apply_velocity_delta(DUCK_BODY, delta, true);

@@ -254,7 +254,7 @@ impl SpacelingEpisode {
             grounded: snap.grounded(),
             knocked_down: snap.balance != SpacelingBalance::Balanced,
             jetpack_active: pack.is_some_and(|p| p.active),
-            jetpack_charge: pack.map_or(1.0, |p| p.charge),
+            jetpack_charge: self.spaceling.energy(),
         })
     }
 
@@ -283,7 +283,7 @@ impl SpacelingEpisode {
                 SpacelingBalance::KnockedDown => 0.25,
             },
             support: snap.support,
-            grip_fraction: self.spaceling.jetpack().map_or(1.0, |p| p.charge),
+            energy_fraction: self.spaceling.energy(),
             can_run: false,
             can_dive: false,
         };
@@ -509,22 +509,31 @@ impl SpacelingEpisode {
         let dx = goal.x - pos.x;
         let dir = if dx >= 0.0 { 1.0_f32 } else { -1.0 };
 
-        // 2. Recharge jetpack when grounded before attempting a wide chasm.
-        if let Some(pack) = self.spaceling.jetpack()
-            && snap.grounded()
-        {
+        // 2. Pause briefly on ground to recharge unified energy before big gaps
+        //    (jetpack chasms) or when too depleted for a full-strength jump.
+        let energy = self.spaceling.energy();
+        if snap.grounded() {
             if self.script_recharging {
-                if pack.charge >= 0.95 {
+                let target = if self.spaceling.jetpack().is_some() {
+                    0.95
+                } else {
+                    0.60
+                };
+                if energy >= target {
                     self.script_recharging = false;
                 } else {
                     return CreatureControls::default();
                 }
-            } else if pack.charge < 0.85
+            } else if self.spaceling.jetpack().is_some()
+                && energy < 0.85
                 && let Some((dist, width, next_y)) = self.course.next_gap_ahead(pos.x, dir)
                 && dist > 1.0
                 && dist < 6.5
                 && (width > 3.2 || next_y > pos.y + 0.8)
             {
+                self.script_recharging = true;
+                return CreatureControls::default();
+            } else if energy < 0.25 {
                 self.script_recharging = true;
                 return CreatureControls::default();
             }

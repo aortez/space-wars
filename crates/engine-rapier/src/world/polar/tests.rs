@@ -27,7 +27,7 @@ fn creature_reads_the_same_course_at_two_body_sizes_and_gravity_directions() {
             gravity: (Vec2::new(0., -20.) * length).rotate_radians(angle),
             health_fraction: 1.,
             support: None,
-            grip_fraction: 0.25,
+            energy_fraction: 0.25,
             can_run: false,
             can_dive: true,
         };

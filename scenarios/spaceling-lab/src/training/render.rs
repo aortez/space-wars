@@ -160,7 +160,9 @@ pub(super) fn render_episode(ep: &SpacelingEpisode) -> RenderFrame {
                 limb(&mut frame, nozzle, tail, FLAME, 0.16);
                 limb(&mut frame, nozzle, nozzle.midpoint(tail), FLAME_CORE, 0.08);
             }
-            // Mini charge bar above head.
+        }
+        // Mini organism energy bar above helmet whenever jetpack equipped or energy < 1.0.
+        if ep.spaceling.jetpack().is_some() || snap.energy < 0.999 {
             let bar_w = 0.72;
             let bar_y = center.y + 0.78;
             line(
@@ -176,10 +178,10 @@ pub(super) fn render_episode(ep: &SpacelingEpisode) -> RenderFrame {
                 7,
                 Vec2::new(center.x - 0.5 * bar_w, bar_y),
                 Vec2::new(
-                    center.x - 0.5 * bar_w + bar_w * pack.charge.clamp(0.0, 1.0),
+                    center.x - 0.5 * bar_w + bar_w * snap.energy.clamp(0.0, 1.0),
                     bar_y,
                 ),
-                if pack.charge > 0.25 { FLAME } else { RED },
+                if snap.energy > 0.25 { FLAME } else { RED },
                 2.2,
             );
         }

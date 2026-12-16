@@ -91,7 +91,7 @@ impl crate::ClockState {
                     .ok_or("duck has not spawned")?,
             health_fraction: 1.0,
             support,
-            grip_fraction: duck.grip_fraction(),
+            energy_fraction: duck.energy_fraction(),
             can_run: true,
             can_dive: true,
         };

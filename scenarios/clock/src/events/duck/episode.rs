@@ -526,7 +526,39 @@ mod tests {
     /// each gap's edge and holds Jump until it lands beyond: hopping all the
     /// way, it would spend most of its time in the air, where a push barely
     /// speeds it up. `forward` is the move toward the far end.
-    fn lap(progress: DuckProgress, forward: i16) -> DuckControls {
+    fn lap(
+        episode: &DuckEpisode,
+        progress: DuckProgress,
+        forward: i16,
+        recharging: &mut bool,
+    ) -> DuckControls {
+        let (grounded, energy) = episode
+            .state
+            .duck_visit
+            .as_ref()
+            .map_or((false, 1.0), |duck| {
+                let g = episode
+                    .state
+                    .arena
+                    .held(Owner::Visit)
+                    .is_some_and(|world| duck.grounded(world));
+                (g, duck.energy_fraction())
+            });
+        if *recharging {
+            if energy >= 0.95 || progress.gap_reached {
+                *recharging = false;
+            } else if grounded {
+                return DuckControls::default();
+            }
+        } else if progress.crossings < 3
+            && grounded
+            && !progress.gap_reached
+            && progress.crossing_milli < 80
+            && energy < 0.80
+        {
+            *recharging = true;
+            return DuckControls::default();
+        }
         DuckControls {
             move_milli: if progress.crossings == 1 {
                 -forward
@@ -762,8 +794,9 @@ mod tests {
                 duck.terrain.course.as_ref().unwrap().surfaces.len() as u32 - 1
             };
             let mut previous = episode.progress();
+            let mut recharging = false;
             let progress = loop {
-                let progress = episode.step(lap(previous, forward));
+                let progress = episode.step(lap(&episode, previous, forward, &mut recharging));
                 if progress.crossings > previous.crossings {
                     // Each finished crossing cleared every gap once.
                     assert_eq!(progress.cleared, gaps * progress.crossings, "{case:?}");
@@ -889,6 +922,7 @@ mod tests {
             ] {
                 let mut first = DuckEpisode::new(case, DuckDriver::External).unwrap();
                 let mut replay = DuckEpisode::new(case, DuckDriver::External).unwrap();
+                let mut recharging = false;
                 loop {
                     let controls = match outcome {
                         // Walk into the course without jumping.
@@ -896,7 +930,9 @@ mod tests {
                             move_milli: direction,
                             ..Default::default()
                         },
-                        ClockDuckOutcome::Exited => lap(first.progress(), direction),
+                        ClockDuckOutcome::Exited => {
+                            lap(&first, first.progress(), direction, &mut recharging)
+                        }
                         _ => DuckControls::default(),
                     };
                     let progress = first.step(controls);
