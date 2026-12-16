@@ -1,5 +1,6 @@
 //! Volume-driven floor actuators shared by Clock water events and the test bed.
 //! This is kinematic scenery, not a simulated pressure/hinge mechanism.
+use engine_common::ClockWaterProfile;
 use engine_core::Vec2;
 use engine_rapier::world::{
     BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
@@ -7,7 +8,7 @@ use engine_rapier::world::{
 };
 use engine_water::{
     Boundary, PoolGeometry, PoolSpec, SolidBox, SplashConfig, SplashVariation, WaterConfig,
-    WaterError, WaterWorld,
+    WaterError, WaterProfile, WaterWorld,
 };
 
 use crate::layout::Layout;
@@ -35,20 +36,38 @@ pub(crate) fn drain_splash(seed: u64, layout: Layout) -> SplashConfig {
     }
 }
 
-/// Water that falls at the room's pull. The engine's damping and speed limit
-/// were set for the room's old pull of 400 of its units a second squared,
-/// 85 m/s² on the cabinet; they are 0.8 and 1000 slowed by sqrt(85 / 18),
-/// 2.17, so that the water keeps its shape at the world's 18 m/s², and go with
-/// the room's pace on another display.
+/// Selected default water physics profile adopted across Clock events,
+/// responsive floors, and water fixtures (#446). Historical `BaselineV1`
+/// remains available via `WaterProfile::BaselineV1` in comparison tooling.
+pub(crate) const WATER_PROFILE: WaterProfile = WaterProfile::CandidateV1;
+
+/// Reports the active profile of a live `WaterWorld` honestly from its actual
+/// solver configuration.
+pub(crate) fn reported_water_profile(config: WaterConfig) -> ClockWaterProfile {
+    if config.lateral_viscosity > 0.0
+        || config.surface_tension > 0.0
+        || config.stream_breakup.is_some()
+    {
+        ClockWaterProfile::CandidateV1
+    } else {
+        ClockWaterProfile::BaselineV1
+    }
+}
+
+/// Water that falls at the room's pull, tuned with [`WATER_PROFILE`]. The
+/// engine's damping and speed limit were set for the room's old pull of 400 of
+/// its units a second squared, 85 m/s² on the cabinet; they are 0.8 and 1000
+/// slowed by sqrt(85 / 18), 2.17, so that the water keeps its shape at the
+/// world's 18 m/s², and go with the room's pace on another display.
 pub(crate) fn water_config(layout: Layout) -> WaterConfig {
     let pace = f64::from(layout.room_pace());
-    WaterConfig {
+    WATER_PROFILE.apply(WaterConfig {
         gravity: f64::from(crate::arena::gravity(layout)),
         damping: 0.369 * pace,
         exit_y: f64::from(layout.bounds_min.y),
         max_speed: 461.0 * pace * f64::from(layout.room_unit()),
         ..WaterConfig::default()
-    }
+    })
 }
 
 #[derive(Clone, Copy)]

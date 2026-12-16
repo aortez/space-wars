@@ -41,15 +41,17 @@ pub const MAX_STEP: f64 = 1.0 / 30.0;
 pub const SUBSTEP: f64 = 1.0 / 240.0;
 const MAX_AMOUNT: f64 = 1.0e12;
 
-/// Versioned physical parameter profile for reproducible A/B comparisons.
+/// Versioned physical parameter profile for reproducible A/B comparisons and
+/// scenario adoption.
 ///
 /// `BaselineV1` preserves the pre-#362 solver configuration (`WaterConfig::default()`
-/// keeps settling terms at zero and `stream_breakup: None` so existing scenario
-/// defaults stay unchanged until #446 adopts the tuned profile). `CandidateV1`
-/// enables the #443 scale-selective pool-settling terms (`lateral_viscosity`
-/// and `surface_tension`) and #444 compact droplets + conservative connected-stream
-/// breakup (`stream_breakup`), scaled smoothly with caller gravity anchored at
-/// 18 m/s².
+/// keeps settling terms at zero and `stream_breakup: None` so isolated engine
+/// tests and historical comparison runs stay explicit). `CandidateV1` is the
+/// selected tuned profile adopted by Clock water events and fixtures (#446),
+/// enabling the #443 scale-selective pool-settling terms (`lateral_viscosity`
+/// and `surface_tension`) and #444 compact droplets + conservative
+/// connected-stream breakup (`stream_breakup`), scaled smoothly with caller
+/// gravity anchored at 18 m/s².
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WaterProfile {
     BaselineV1,

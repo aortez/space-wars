@@ -654,6 +654,8 @@ impl MeltdownEvent {
         let water = self.water.stats();
         let micro = |area: f64| (area / self.cell_area * 1_000_000.0).round() as u64;
         ClockMeltdownState {
+            water_profile: crate::floor::responsive::reported_water_profile(self.water.config()),
+            stream_breakups: water.stream_breakups,
             initial_cells: self.initial_cells,
             initial_microunits: micro(self.initial_area),
             solid_microunits: micro(solid_area),

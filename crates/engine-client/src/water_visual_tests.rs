@@ -200,8 +200,8 @@ fn water_impact_response_changes_visible_surface_without_extra_water_or_draw_ite
                 .sum::<usize>();
             assert_eq!(
                 items,
-                75 + fixture.water.stats().parcels,
-                "25 support + 50 water primitives + incoming drop; no overlays"
+                75 + fixture.water.stats().parcels * 2,
+                "25 support + 50 water primitives + incoming compact drop (body + rim highlight); no overlays"
             );
             // The adapter may batch adjacent flat rectangles, unlike waves.
             assert!(!vector.is_empty() && vector.len() <= items);
@@ -439,16 +439,28 @@ fn four_digit_rain_lab_captures_share_the_bounded_renderer_path() {
             "probe must exclude the digit and floor"
         );
     }
+    // Compact droplets fall in pulses; track the last wet frame per lane
+    // over a half-second window, matching digit_rain_lab_captures_production_renderers.
+    let mut last_wet = [0u64; 4];
     for tick in 1..=420 {
         if tick == 360 {
             fixture.set_digits(&[1; 4]).unwrap();
         }
         fixture.step(true);
-        if ![240, 361, 420].contains(&tick) {
+        let probe_frame = (210..=240).contains(&tick) || [361, 420].contains(&tick);
+        if !probe_frame {
             continue;
         }
         let frame = fixture.frame();
         let pixels = raster(&frame, viewport);
+        for (lane, last) in last_wet.iter_mut().enumerate() {
+            if below_lane(&pixels, lane) > 0 {
+                *last = tick;
+            }
+        }
+        if ![240, 361, 420].contains(&tick) {
+            continue;
+        }
         let vector = render::scene_primitives_from_frames(std::slice::from_ref(&frame), viewport);
         assert!(
             vector
@@ -459,10 +471,13 @@ fn four_digit_rain_lab_captures_share_the_bounded_renderer_path() {
         // Rain reaches all four lanes. Retirement is intentionally intermittent;
         // a released drop need not already be below every digit one tick later.
         let mut total = 0;
-        for lane in 0..4 {
+        for (lane, &last) in last_wet.iter().enumerate() {
             let wet = below_lane(&pixels, lane);
             if tick == 240 {
-                assert!(wet > 0, "no water below lane {lane}");
+                assert!(
+                    tick - last <= 30,
+                    "no visible cascading water below lane {lane} in the half second to tick {tick}"
+                );
             }
             total += wet;
         }

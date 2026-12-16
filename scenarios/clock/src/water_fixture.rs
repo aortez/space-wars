@@ -73,7 +73,12 @@ impl WaterFixture {
     /// A ledge, steps or a ramp holding water `depth` deep, in the cabinet's
     /// room units, over a collector.
     pub fn new(depth: f64, mirrored: bool, profile: Profile) -> Self {
-        Self::with_profile(depth, mirrored, profile, WaterProfile::BaselineV1)
+        Self::with_profile(
+            depth,
+            mirrored,
+            profile,
+            crate::floor::responsive::WATER_PROFILE,
+        )
     }
 
     pub fn with_profile(

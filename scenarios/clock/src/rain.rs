@@ -432,27 +432,44 @@ impl RainEvent {
         // screen-sized blob. Pending budget is not yet liquid; status/benchmarks
         // continue to show it until injected. One drop is at most one cell area.
         let volume = (pending / count as f64).min(f64::from(self.layout.pitch * 0.8).powi(2));
-        // Parcels are finite patches, not points. Keep the whole initial drop
-        // or streak below the canopy without clipping away any visible water.
+        // Parcels are finite patches, not points. Fit the actual initial
+        // droplet footprint below the canopy and inside the room walls without
+        // clipping away any visible water or reducing admitted volume.
         let pace = self.layout.room_pace();
         let (speed, duration) = (
             DROP_SPEED * pace * self.layout.room_unit(),
             DROP_DURATION / f64::from(pace),
         );
-        let source_depth = (speed * duration as f32 * 0.5).max((volume as f32).sqrt());
+        let half = self.layout.bounds_max.x;
+        let prototype = Parcel {
+            position: Vec2::ZERO,
+            velocity: Vec2::new(0.0, -speed),
+            volume,
+            duration,
+            horizontal_bounds: Some([f64::from(-half), f64::from(half)]),
+        };
+        let config = self.water.config();
+        let (source_depth, x_margin) = if let Some(breakup) = config.stream_breakup {
+            let drop = engine_water::DropletShape::from_parcel(
+                prototype,
+                config.gravity,
+                breakup.max_drop_aspect,
+            );
+            (drop.half_length, drop.half_width)
+        } else {
+            let legacy = (speed * duration as f32 * 0.5).max((volume as f32).sqrt());
+            (legacy, (volume as f32).sqrt() * 0.5)
+        };
+        let x_span = (half - x_margin).max(0.0).min(half * 0.99);
         for _ in 0..count {
-            let half = self.layout.bounds_max.x;
             let fraction = self.source.next_fraction();
             self.water
                 .add_falling(Parcel {
                     position: Vec2::new(
-                        (fraction * 2.0 - 1.0) * half * 0.99,
+                        (fraction * 2.0 - 1.0) * x_span,
                         self.layout.canopy_y - source_depth,
                     ),
-                    velocity: Vec2::new(0.0, -speed),
-                    volume,
-                    duration,
-                    horizontal_bounds: Some([f64::from(-half), f64::from(half)]),
+                    ..prototype
                 })
                 .expect("rain fits reserved source budget");
         }
@@ -568,6 +585,8 @@ impl RainEvent {
             .and_then(|f| f.duck.as_ref().and_then(|d| f.world.motion(d.body())));
         let vector = |v: Vec2| [(v.x * 1000.0).round() as i32, (v.y * 1000.0).round() as i32];
         ClockRainState {
+            water_profile: crate::floor::responsive::reported_water_profile(self.water.config()),
+            stream_breakups: s.stream_breakups,
             duck_course: self.course().is_some(),
             duck_joined: self.duck_joined,
             seed: self.seed,

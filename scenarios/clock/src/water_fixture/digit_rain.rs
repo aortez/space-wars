@@ -48,7 +48,12 @@ impl DigitRainFixture {
     /// A/B control: same seed, scheduled rain, geometry and budgets. Capacity
     /// backpressure can still change which source attempts are admitted.
     pub fn with_drips(digit: u8, seed: u64, drips: bool) -> Self {
-        Self::build(&[digit], seed, drips, WaterProfile::BaselineV1)
+        Self::build(
+            &[digit],
+            seed,
+            drips,
+            crate::floor::responsive::WATER_PROFILE,
+        )
     }
 
     pub fn with_profile(digit: u8, seed: u64, drips: bool, profile: WaterProfile) -> Self {
@@ -58,7 +63,12 @@ impl DigitRainFixture {
     /// Four digits at the SAME rain intensity per digit and the same hard
     /// 512-parcel budget. Not the live Clock's layout/colon/meridiem policy.
     pub fn row(digits: [u8; 4], seed: u64, drips: bool) -> Self {
-        Self::build(&digits, seed, drips, WaterProfile::BaselineV1)
+        Self::build(
+            &digits,
+            seed,
+            drips,
+            crate::floor::responsive::WATER_PROFILE,
+        )
     }
 
     fn build(digits: &[u8], seed: u64, drips: bool, profile: WaterProfile) -> Self {

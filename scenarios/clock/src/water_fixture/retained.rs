@@ -21,7 +21,7 @@ pub struct RetainedDrainFixture {
 
 impl RetainedDrainFixture {
     pub fn new(depth: f64) -> Self {
-        Self::with_profile(depth, WaterProfile::BaselineV1)
+        Self::with_profile(depth, crate::floor::responsive::WATER_PROFILE)
     }
 
     pub fn with_profile(depth: f64, profile: WaterProfile) -> Self {
@@ -34,7 +34,7 @@ impl RetainedDrainFixture {
             depth,
             retain_spill_shapes,
             max_parcels,
-            WaterProfile::BaselineV1,
+            crate::floor::responsive::WATER_PROFILE,
         )
     }
 
