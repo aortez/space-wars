@@ -1,4 +1,5 @@
 //! Headless captures of the water edge test bed through both production adapters.
+mod comparison;
 mod splash;
 use crate::{
     render::{self, Viewport},

@@ -35,8 +35,38 @@ pub const MAX_POOLS: usize = 256;
 pub const MAX_COLUMNS: usize = 1024;
 pub const MAX_PARCELS: usize = 2048;
 pub const MAX_STEP: f64 = 1.0 / 30.0;
-const SUBSTEP: f64 = 1.0 / 240.0;
+pub const SUBSTEP: f64 = 1.0 / 240.0;
 const MAX_AMOUNT: f64 = 1.0e12;
+
+/// Versioned physical parameter profile for reproducible A/B comparisons.
+///
+/// `BaselineV1` preserves the pre-#362 solver configuration. `CandidateV1` is
+/// the versioned target profile tuned by #443/#444 (identical to `BaselineV1`
+/// until those model branches land so #442 changes no scenario defaults).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WaterProfile {
+    BaselineV1,
+    CandidateV1,
+}
+
+impl WaterProfile {
+    pub const ALL: [Self; 2] = [Self::BaselineV1, Self::CandidateV1];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::BaselineV1 => "baseline-v1",
+            Self::CandidateV1 => "candidate-v1",
+        }
+    }
+
+    /// Applies this profile's physical tuning onto a caller's geometry/budget
+    /// `config` without altering bounds, capacities, or gravity.
+    pub fn apply(self, config: WaterConfig) -> WaterConfig {
+        match self {
+            Self::BaselineV1 | Self::CandidateV1 => config,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Boundary {
@@ -560,6 +590,11 @@ impl WaterWorld {
             drip_parcels_emitted: 0,
             impact_transfers: 0,
         })
+    }
+
+    /// Active configuration used by this water world.
+    pub fn config(&self) -> WaterConfig {
+        self.config
     }
 
     /// How hard the pools and parcels are pulled down.

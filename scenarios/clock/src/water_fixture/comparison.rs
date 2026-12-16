@@ -1,0 +1,1218 @@
+//! Repeatable settling, impact, droplet, stream, deep-drain, and wet-support
+//! comparison fixtures for #442 (feeding #443–#447).
+//!
+//! Each case freezes geometry, column widths, fixed timestep/substep bounds,
+//! seeds, source schedules, and budgets, then records synchronized physical
+//! traces and paired raw-geometry vs. production-rendered frames.
+
+use super::{
+    BED_PARCELS, DigitRainFixture, Profile, RetainedDrainFixture, WaterFixture, area, bed_water,
+    frame as production_bed_frame, scene_unit, units,
+};
+use engine_common::{
+    Camera2, RenderColor, RenderFrame, RenderLine, RenderPoint, RenderPolygon, RenderPrimitive,
+    Stroke,
+};
+use engine_core::Vec2;
+pub use engine_water::WaterProfile;
+use engine_water::{Boundary, PoolSpec, SUBSTEP, SpillSource, WaterConfig, WaterWorld};
+use serde::Serialize;
+
+/// Fixed caller step used across all comparison fixtures (60 Hz).
+pub const COMPARISON_DT: f64 = 1.0 / 60.0;
+
+/// Matches `render::meltdown::visible`: wet columns thinner than this height
+/// (in meters) remain in the solver ledger but are not painted by the
+/// production water renderer.
+pub const PRODUCTION_MIN_VISIBLE_DEPTH: f64 = 0.25;
+
+/// Named tolerances and initial engineering targets established from the
+/// #442 baseline measurements for #443 (pool settling) and #444/#445
+/// (compact drops and connected-stream breakup).
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ComparisonContract {
+    /// Maximum allowed relative conservation residual `|admitted - accounted| / admitted.max(1)`.
+    pub max_relative_conservation_error: f64,
+    /// Maximum allowed wave amplitude and roughness on the undisturbed closed basin.
+    pub still_water_tolerance_m: f64,
+    /// Target minimum reduction in late-window short-scale roughness for
+    /// small-impulse shallow pools and quiet digit-rain tails (#443).
+    pub target_small_roughness_reduction: f64,
+    /// Target minimum retention of initial peak wave amplitude on the
+    /// large-impulse shallow basin so big hits stay lively (#443).
+    pub min_large_impact_peak_retention: f64,
+    /// Target fraction of isolated rain and upward-splash droplets that remain
+    /// compact rather than popping into long thin streaks (#444/#445).
+    pub target_isolated_compact_fraction: f64,
+}
+
+pub const COMPARISON_CONTRACT: ComparisonContract = ComparisonContract {
+    max_relative_conservation_error: 1e-6,
+    still_water_tolerance_m: 1e-9,
+    target_small_roughness_reduction: 0.50,
+    min_large_impact_peak_retention: 0.75,
+    target_isolated_compact_fraction: 1.0,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ComparisonCase {
+    BasinStill,
+    BasinSmallImpulse,
+    BasinLargeImpulse,
+    DigitRainTail,
+    OutfallShutoff,
+    IsolatedRainAndSplash,
+    DeepAquariumDrain,
+    ChangingWetSupport,
+}
+
+impl ComparisonCase {
+    pub const ALL: [Self; 8] = [
+        Self::BasinStill,
+        Self::BasinSmallImpulse,
+        Self::BasinLargeImpulse,
+        Self::DigitRainTail,
+        Self::OutfallShutoff,
+        Self::IsolatedRainAndSplash,
+        Self::DeepAquariumDrain,
+        Self::ChangingWetSupport,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::BasinStill => "basin-still",
+            Self::BasinSmallImpulse => "basin-small-impulse",
+            Self::BasinLargeImpulse => "basin-large-impulse",
+            Self::DigitRainTail => "digit-rain-tail",
+            Self::OutfallShutoff => "outfall-shutoff",
+            Self::IsolatedRainAndSplash => "isolated-rain-and-splash",
+            Self::DeepAquariumDrain => "deep-aquarium-drain",
+            Self::ChangingWetSupport => "changing-wet-support",
+        }
+    }
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::BasinStill => "Closed shallow basin (still control)",
+            Self::BasinSmallImpulse => "Closed shallow basin (small raindrop impulse)",
+            Self::BasinLargeImpulse => "Closed shallow basin (large heavy impulse)",
+            Self::DigitRainTail => "Digit ledge rain then quiet settling tail",
+            Self::OutfallShutoff => "Steady ledge outfall then source shutoff",
+            Self::IsolatedRainAndSplash => "Isolated rain and upward splash droplets",
+            Self::DeepAquariumDrain => "Deep aquarium drainage (half-full tank)",
+            Self::ChangingWetSupport => "Changing wet digit support (8 -> 1 release)",
+        }
+    }
+
+    pub const fn total_ticks(self) -> u64 {
+        match self {
+            Self::BasinStill | Self::BasinSmallImpulse | Self::BasinLargeImpulse => 240,
+            Self::DigitRainTail => 300,
+            Self::OutfallShutoff => 270,
+            Self::IsolatedRainAndSplash => 180,
+            Self::DeepAquariumDrain => 180,
+            Self::ChangingWetSupport => 210,
+        }
+    }
+
+    /// Representative capture ticks (early excitation, active response, late tail).
+    pub const fn capture_ticks(self) -> &'static [u64] {
+        match self {
+            Self::BasinStill => &[1, 60, 240],
+            Self::BasinSmallImpulse | Self::BasinLargeImpulse => &[18, 36, 90, 180, 240],
+            Self::DigitRainTail => &[60, 120, 150, 210, 300],
+            Self::OutfallShutoff => &[60, 120, 150, 210, 270],
+            Self::IsolatedRainAndSplash => &[8, 24, 48, 72, 120],
+            Self::DeepAquariumDrain => &[30, 75, 120, 180],
+            Self::ChangingWetSupport => &[85, 92, 110, 150, 210],
+        }
+    }
+
+    /// Inclusive `[start, end]` tick range used as the late-settling window.
+    pub const fn late_window(self) -> (u64, u64) {
+        match self {
+            Self::BasinStill | Self::BasinSmallImpulse | Self::BasinLargeImpulse => (150, 240),
+            Self::DigitRainTail => (180, 300),
+            Self::OutfallShutoff => (180, 270),
+            Self::IsolatedRainAndSplash => (90, 180),
+            Self::DeepAquariumDrain => (120, 180),
+            Self::ChangingWetSupport => (150, 210),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FrozenConfig {
+    pub case: &'static str,
+    pub profile: &'static str,
+    pub seed: Option<u64>,
+    pub dt_s: f64,
+    pub substep_limit_s: f64,
+    pub total_ticks: u64,
+    pub pool_count: usize,
+    pub total_columns: usize,
+    pub column_width_range_m: [f64; 2],
+    pub gravity: f64,
+    pub damping: f64,
+    pub impact_response: f64,
+    pub max_speed: f64,
+    pub max_parcels: usize,
+    pub reserved_release_parcels: usize,
+    pub mix_spills: bool,
+    pub retain_spill_shapes: bool,
+    pub has_drips: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct TickSample {
+    pub tick: u64,
+    pub time_s: f64,
+    pub wet_columns: usize,
+    pub subpixel_wet_columns: usize,
+    pub subpixel_volume: f64,
+    pub mean_wet_depth: f64,
+    pub peak_wave_amplitude: f64,
+    pub rms_wave_amplitude: f64,
+    pub relative_amplitude: f64,
+    pub short_scale_roughness: f64,
+    pub max_column_jump: f64,
+    pub max_face_speed: f64,
+    pub digit_ledge_wet_columns: usize,
+    pub digit_ledge_mean_depth: f64,
+    pub digit_ledge_roughness: f64,
+    pub digit_ledge_amplitude: f64,
+    pub parcels: usize,
+    pub attached_streams: usize,
+    pub released_sheets: usize,
+    pub batched_drips: usize,
+    pub detached_compact_rendered: usize,
+    pub detached_streak_rendered: usize,
+    pub detached_culled_rendered: usize,
+    pub scheduled: f64,
+    pub admitted: f64,
+    pub pooled: f64,
+    pub in_flight: f64,
+    pub drained: f64,
+    pub reclaimed: f64,
+    pub conservation_error: f64,
+    pub capacity_limited_ticks: u64,
+    pub source_limited_ticks: u64,
+    pub drip_parcels_emitted: u64,
+    pub impact_transfers: u64,
+    pub substeps: usize,
+    pub raw_primitives: usize,
+    pub rendered_primitives: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CaseSummary {
+    pub config: FrozenConfig,
+    pub peak_wave_amplitude: f64,
+    pub peak_wave_tick: u64,
+    pub peak_short_scale_roughness: f64,
+    pub late_mean_wave_amplitude: f64,
+    pub late_mean_relative_amplitude: f64,
+    pub late_mean_short_scale_roughness: f64,
+    pub late_mean_wet_depth: f64,
+    pub late_mean_digit_roughness: f64,
+    pub late_mean_digit_depth: f64,
+    pub max_conservation_error: f64,
+    pub final_scheduled: f64,
+    pub final_admitted: f64,
+    pub final_pooled: f64,
+    pub final_in_flight: f64,
+    pub final_drained: f64,
+    pub final_reclaimed: f64,
+    pub final_subpixel_volume: f64,
+    pub max_parcels: usize,
+    pub total_detached_compact_samples: u64,
+    pub total_detached_streak_samples: u64,
+    pub total_detached_culled_samples: u64,
+    pub total_attached_stream_samples: u64,
+    pub total_released_sheet_samples: u64,
+    pub total_batched_drip_samples: u64,
+    pub max_raw_primitives: usize,
+    pub max_rendered_primitives: usize,
+    pub final_capacity_limited_ticks: u64,
+    pub final_source_limited_ticks: u64,
+    pub final_drip_parcels_emitted: u64,
+    pub final_impact_transfers: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct CaseRun {
+    pub summary: CaseSummary,
+    pub trace: Vec<TickSample>,
+}
+
+enum FixtureKind {
+    Basin {
+        water: WaterWorld,
+        scheduled: f64,
+        camera: Camera2,
+        unit: f64,
+    },
+    DigitRain {
+        fixture: Box<DigitRainFixture>,
+        rain_ticks: u64,
+        switch_digit_at: Option<(u64, u8)>,
+    },
+    Outfall {
+        fixture: WaterFixture,
+        feed_ticks: u64,
+        scheduled: f64,
+    },
+    Aquarium {
+        fixture: RetainedDrainFixture,
+        scheduled: f64,
+    },
+}
+
+pub struct ComparisonRunner {
+    case: ComparisonCase,
+    profile: WaterProfile,
+    kind: FixtureKind,
+    tick: u64,
+    seed: Option<u64>,
+    has_drips: bool,
+}
+
+impl ComparisonRunner {
+    pub fn new(case: ComparisonCase, profile: WaterProfile) -> Self {
+        let unit = scene_unit();
+        let (kind, seed, has_drips) = match case {
+            ComparisonCase::BasinStill
+            | ComparisonCase::BasinSmallImpulse
+            | ComparisonCase::BasinLargeImpulse => {
+                let mut water = WaterWorld::new(
+                    profile.apply(WaterConfig {
+                        impact_response: 0.25,
+                        ..bed_water()
+                    }),
+                    vec![PoolSpec {
+                        left: units(-62.5),
+                        column_width: units(5.0),
+                        bed: vec![0.0; 25],
+                        boundaries: [Boundary::Closed; 2],
+                    }],
+                )
+                .unwrap();
+                let mut scheduled = 0.0;
+                for i in 0..25 {
+                    let v = area(30.0);
+                    water
+                        .add_to_pool(0, units(-60.0 + i as f64 * 5.0), v)
+                        .unwrap();
+                    scheduled += v;
+                }
+                match case {
+                    ComparisonCase::BasinSmallImpulse => {
+                        let drop = area(3.0);
+                        water
+                            .add_falling(engine_water::Parcel {
+                                position: Vec2::new(0.0, units(24.0) as f32),
+                                velocity: Vec2::new(0.0, units(-32.3) as f32),
+                                volume: drop,
+                                duration: 0.087,
+                                horizontal_bounds: None,
+                            })
+                            .unwrap();
+                        scheduled += drop;
+                    }
+                    ComparisonCase::BasinLargeImpulse => {
+                        let drop = area(18.0);
+                        water
+                            .add_falling(engine_water::Parcel {
+                                position: Vec2::new(0.0, units(34.0) as f32),
+                                velocity: Vec2::new(0.0, units(-83.0) as f32),
+                                volume: drop,
+                                duration: 1.0 / 60.0,
+                                horizontal_bounds: None,
+                            })
+                            .unwrap();
+                        scheduled += drop;
+                    }
+                    _ => {}
+                }
+                (
+                    FixtureKind::Basin {
+                        water,
+                        scheduled,
+                        camera: Camera2::new(
+                            RenderPoint::new(0.0, units(14.0) as f32),
+                            units(56.0) as f32,
+                        ),
+                        unit,
+                    },
+                    None,
+                    false,
+                )
+            }
+            ComparisonCase::DigitRainTail => (
+                FixtureKind::DigitRain {
+                    fixture: Box::new(DigitRainFixture::with_profile(8, 7, true, profile)),
+                    rain_ticks: 120,
+                    switch_digit_at: None,
+                },
+                Some(7),
+                true,
+            ),
+            ComparisonCase::OutfallShutoff => {
+                let fixture = WaterFixture::with_profile(10.0, false, Profile::Ledge, profile);
+                let scheduled = fixture.water.stats().injected;
+                (
+                    FixtureKind::Outfall {
+                        fixture,
+                        feed_ticks: 120,
+                        scheduled,
+                    },
+                    None,
+                    false,
+                )
+            }
+            ComparisonCase::IsolatedRainAndSplash => {
+                let mut water = WaterWorld::new(
+                    profile.apply(WaterConfig {
+                        impact_response: 0.20,
+                        max_parcels: BED_PARCELS,
+                        exit_y: units(-60.0),
+                        ..bed_water()
+                    }),
+                    vec![PoolSpec {
+                        left: units(-80.0),
+                        column_width: units(5.0),
+                        bed: vec![units(-20.0); 32],
+                        boundaries: [Boundary::Closed; 2],
+                    }],
+                )
+                .unwrap();
+                let mut scheduled = 0.0;
+                for i in 0..32 {
+                    let v = area(25.0);
+                    water
+                        .add_to_pool(0, units(-77.5 + i as f64 * 5.0), v)
+                        .unwrap();
+                    scheduled += v;
+                }
+                // Three isolated raindrops (small, medium, large) falling from
+                // the canopy at Clock's rain speed and duration.
+                for (x_units, vol_units) in [(-55.0, 1.5), (-35.0, 5.0), (-15.0, 12.0)] {
+                    let v = area(vol_units);
+                    water
+                        .add_falling(engine_water::Parcel {
+                            position: Vec2::new(units(x_units) as f32, units(44.0) as f32),
+                            velocity: Vec2::new(0.0, units(-32.3) as f32),
+                            volume: v,
+                            duration: 0.087,
+                            horizontal_bounds: None,
+                        })
+                        .unwrap();
+                    scheduled += v;
+                }
+                // Three upward splash droplets rising through their apex and
+                // descending back into the receiving basin.
+                for (x_units, vx_units, vy_units, vol_units) in [
+                    (12.0, -4.0, 34.0, 2.0),
+                    (32.0, 3.0, 44.0, 5.0),
+                    (54.0, 5.0, 54.0, 10.0),
+                ] {
+                    let v = area(vol_units);
+                    water
+                        .add_falling(engine_water::Parcel {
+                            position: Vec2::new(units(x_units) as f32, units(-12.0) as f32),
+                            velocity: Vec2::new(units(vx_units) as f32, units(vy_units) as f32),
+                            volume: v,
+                            duration: 0.087,
+                            horizontal_bounds: None,
+                        })
+                        .unwrap();
+                    scheduled += v;
+                }
+                (
+                    FixtureKind::Basin {
+                        water,
+                        scheduled,
+                        camera: Camera2::new(
+                            RenderPoint::new(0.0, units(10.0) as f32),
+                            units(88.0) as f32,
+                        ),
+                        unit,
+                    },
+                    None,
+                    false,
+                )
+            }
+            ComparisonCase::DeepAquariumDrain => {
+                let fixture = RetainedDrainFixture::with_profile(177.5, profile);
+                let scheduled = fixture.water.stats().injected;
+                (FixtureKind::Aquarium { fixture, scheduled }, None, false)
+            }
+            ComparisonCase::ChangingWetSupport => (
+                FixtureKind::DigitRain {
+                    fixture: Box::new(DigitRainFixture::with_profile(8, 7, true, profile)),
+                    rain_ticks: 90,
+                    switch_digit_at: Some((90, 1)),
+                },
+                Some(7),
+                true,
+            ),
+        };
+        Self {
+            case,
+            profile,
+            kind,
+            tick: 0,
+            seed,
+            has_drips,
+        }
+    }
+
+    pub fn case(&self) -> ComparisonCase {
+        self.case
+    }
+
+    pub fn profile(&self) -> WaterProfile {
+        self.profile
+    }
+
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    pub fn water(&self) -> &WaterWorld {
+        match &self.kind {
+            FixtureKind::Basin { water, .. } => water,
+            FixtureKind::DigitRain { fixture, .. } => &fixture.water,
+            FixtureKind::Outfall { fixture, .. } => &fixture.water,
+            FixtureKind::Aquarium { fixture, .. } => &fixture.water,
+        }
+    }
+
+    pub fn unit(&self) -> f64 {
+        match &self.kind {
+            FixtureKind::Basin { unit, .. } => *unit,
+            FixtureKind::DigitRain { .. } | FixtureKind::Outfall { .. } => scene_unit(),
+            FixtureKind::Aquarium { .. } => {
+                f64::from(crate::layout::Layout::new(800.0 / 480.0).room_unit())
+            }
+        }
+    }
+
+    pub fn frozen_config(&self) -> FrozenConfig {
+        let water = self.water();
+        let cfg = water.config();
+        let mut min_dx = f64::INFINITY;
+        let mut max_dx = 0.0_f64;
+        let mut total_columns = 0usize;
+        for pool in water.pools() {
+            let spec = pool.spec();
+            min_dx = min_dx.min(spec.column_width);
+            max_dx = max_dx.max(spec.column_width);
+            total_columns += spec.bed.len();
+        }
+        FrozenConfig {
+            case: self.case.id(),
+            profile: self.profile.id(),
+            seed: self.seed,
+            dt_s: COMPARISON_DT,
+            substep_limit_s: SUBSTEP,
+            total_ticks: self.case.total_ticks(),
+            pool_count: water.pools().len(),
+            total_columns,
+            column_width_range_m: [min_dx, max_dx],
+            gravity: cfg.gravity,
+            damping: cfg.damping,
+            impact_response: cfg.impact_response,
+            max_speed: cfg.max_speed,
+            max_parcels: cfg.max_parcels,
+            reserved_release_parcels: cfg.reserved_release_parcels,
+            mix_spills: cfg.mix_spills,
+            retain_spill_shapes: cfg.retain_spill_shapes,
+            has_drips: self.has_drips,
+        }
+    }
+
+    pub fn step(&mut self) -> TickSample {
+        self.tick += 1;
+        match &mut self.kind {
+            FixtureKind::Basin { water, .. } => {
+                water.step(COMPARISON_DT).unwrap();
+            }
+            FixtureKind::DigitRain {
+                fixture,
+                rain_ticks,
+                switch_digit_at,
+            } => {
+                if let Some((at, digit)) = *switch_digit_at
+                    && self.tick == at
+                {
+                    fixture.set_digit(digit).unwrap();
+                }
+                fixture.step(self.tick <= *rain_ticks);
+            }
+            FixtureKind::Outfall {
+                fixture,
+                feed_ticks,
+                scheduled,
+            } => {
+                let before = fixture.water.stats().injected;
+                fixture.step(COMPARISON_DT, self.tick <= *feed_ticks);
+                *scheduled += (fixture.water.stats().injected - before).max(0.0);
+            }
+            FixtureKind::Aquarium { fixture, .. } => {
+                fixture.step(COMPARISON_DT);
+            }
+        }
+        self.sample()
+    }
+
+    pub fn production_frame(&self) -> RenderFrame {
+        match &self.kind {
+            FixtureKind::Basin {
+                water,
+                camera,
+                unit,
+                ..
+            } => {
+                let mut frame = production_bed_frame(
+                    water,
+                    *unit,
+                    f64::from(camera.center.x) / *unit,
+                    f64::from(camera.center.y) / *unit,
+                    f64::from(camera.height) / *unit,
+                );
+                frame.camera = *camera;
+                frame
+            }
+            FixtureKind::DigitRain { fixture, .. } => fixture.frame(),
+            FixtureKind::Outfall { fixture, .. } => fixture.frame(),
+            FixtureKind::Aquarium { fixture, .. } => fixture.frame(),
+        }
+    }
+
+    /// Raw solver geometry frame using the exact same camera and supports as
+    /// `production_frame()`, without trapezoidal edge smoothing or renderer
+    /// drop/ribbon heuristics. Subpixel wet columns (< `PRODUCTION_MIN_VISIBLE_DEPTH`)
+    /// are painted in amber so subpixel liquid stays visibly distinct from drainage.
+    pub fn raw_frame(&self) -> RenderFrame {
+        let production = self.production_frame();
+        raw_water_frame(self.water(), production.camera, self.unit() as f32)
+    }
+
+    pub fn sample(&self) -> TickSample {
+        let scheduled = match &self.kind {
+            FixtureKind::Basin { scheduled, .. }
+            | FixtureKind::Outfall { scheduled, .. }
+            | FixtureKind::Aquarium { scheduled, .. } => *scheduled,
+            FixtureKind::DigitRain { fixture, .. } => fixture.scheduled_volume(),
+        };
+        let source_limited = match &self.kind {
+            FixtureKind::DigitRain { fixture, .. } => fixture.source_limited_ticks(),
+            _ => 0,
+        };
+        let digit_pool_start = match &self.kind {
+            FixtureKind::DigitRain { .. } => Some(2),
+            _ => None,
+        };
+        let rendered_primitives = count_primitives(&self.production_frame());
+        let raw_primitives = count_primitives(&self.raw_frame());
+        measure_world(
+            self.water(),
+            self.tick,
+            COMPARISON_DT,
+            self.unit() as f32,
+            scheduled,
+            source_limited,
+            digit_pool_start,
+            raw_primitives,
+            rendered_primitives,
+        )
+    }
+
+    pub fn run_all(case: ComparisonCase, profile: WaterProfile) -> CaseRun {
+        let mut runner = Self::new(case, profile);
+        let config = runner.frozen_config();
+        let total = case.total_ticks();
+        let mut trace = Vec::with_capacity(total as usize);
+        for _ in 0..total {
+            trace.push(runner.step());
+        }
+        let summary = summarize(config, case.late_window(), &trace);
+        CaseRun { summary, trace }
+    }
+}
+
+pub fn count_primitives(frame: &RenderFrame) -> usize {
+    frame
+        .layers
+        .iter()
+        .map(|layer| layer.primitives.len())
+        .sum()
+}
+
+/// Renders raw represented water geometry directly from `WaterWorld`:
+/// - Unsmoothed flat-top column rectangles (blue for visible depth, amber for
+///   wet subpixel films `< PRODUCTION_MIN_VISIBLE_DEPTH`).
+/// - Raw `SpillRibbon` quads in cyan outline + fill.
+/// - Detached parcels as square centroid markers with velocity vector arrows
+///   (`position -> position + velocity * duration`).
+pub fn raw_water_frame(water: &WaterWorld, camera: Camera2, unit: f32) -> RenderFrame {
+    let mut frame = RenderFrame::new(camera);
+    let bed_color = RenderColor::rgb(0.28, 0.38, 0.44);
+    let raw_col_fill = RenderColor::rgba(0.10, 0.56, 0.88, 0.90);
+    let raw_col_edge = RenderColor::rgb(0.68, 0.94, 1.0);
+    let subpixel_fill = RenderColor::rgb(0.96, 0.72, 0.20);
+    let ribbon_fill = RenderColor::rgba(0.18, 0.76, 0.94, 0.72);
+    let ribbon_edge = RenderColor::rgb(0.85, 0.98, 1.0);
+    let parcel_fill = RenderColor::rgb(0.98, 0.42, 0.34);
+    let velocity_color = RenderColor::rgb(1.0, 0.88, 0.32);
+
+    let line_width = (0.6 * unit).max(0.05);
+    let min_subpixel_height = (0.45 * unit) as f64;
+
+    for pool in water.pools() {
+        if !pool.enabled() {
+            continue;
+        }
+        for c in pool.columns() {
+            let thickness = 4.0 * f64::from(unit) * c.bed_slope().hypot(1.0);
+            frame.push_primitive(
+                -1,
+                RenderPrimitive::Polygon(RenderPolygon::filled(
+                    vec![
+                        RenderPoint::new(c.left as f32, (c.bed_edges[0] - thickness) as f32),
+                        RenderPoint::new(
+                            (c.left + c.width) as f32,
+                            (c.bed_edges[1] - thickness) as f32,
+                        ),
+                        RenderPoint::new((c.left + c.width) as f32, c.bed_edges[1] as f32),
+                        RenderPoint::new(c.left as f32, c.bed_edges[0] as f32),
+                    ],
+                    bed_color,
+                )),
+            );
+            if c.volume <= 0.0 {
+                continue;
+            }
+            let depth = c.surface - c.bed;
+            let is_subpixel = depth < PRODUCTION_MIN_VISIBLE_DEPTH;
+            let top = if is_subpixel {
+                c.bed + depth.max(min_subpixel_height)
+            } else {
+                c.surface
+            };
+            let fill = if is_subpixel {
+                subpixel_fill
+            } else {
+                raw_col_fill
+            };
+            let rect = vec![
+                RenderPoint::new(c.left as f32, c.bed as f32),
+                RenderPoint::new((c.left + c.width) as f32, c.bed as f32),
+                RenderPoint::new((c.left + c.width) as f32, top as f32),
+                RenderPoint::new(c.left as f32, top as f32),
+            ];
+            frame.push_primitive(
+                1,
+                RenderPrimitive::Polygon(RenderPolygon {
+                    points: rect,
+                    fill: Some(engine_common::Fill::new(fill)),
+                    stroke: Some(Stroke::new(raw_col_edge, line_width * 0.6)),
+                }),
+            );
+        }
+    }
+
+    for (index, parcel) in water.parcels().iter().enumerate() {
+        if let Some(ribbon) = water.spill_ribbon(index) {
+            for quad in ribbon.quads() {
+                let points = quad
+                    .iter()
+                    .map(|p| RenderPoint::new(p.x, p.y))
+                    .collect::<Vec<_>>();
+                frame.push_primitive(
+                    2,
+                    RenderPrimitive::Polygon(RenderPolygon {
+                        points,
+                        fill: Some(engine_common::Fill::new(ribbon_fill)),
+                        stroke: Some(Stroke::new(ribbon_edge, line_width * 0.6)),
+                    }),
+                );
+            }
+            continue;
+        }
+        let half = ((parcel.volume as f32).sqrt() * 0.5).max(0.5 * unit);
+        let p = parcel.position;
+        frame.push_primitive(
+            2,
+            RenderPrimitive::Polygon(RenderPolygon::filled(
+                vec![
+                    RenderPoint::new(p.x - half, p.y - half),
+                    RenderPoint::new(p.x + half, p.y - half),
+                    RenderPoint::new(p.x + half, p.y + half),
+                    RenderPoint::new(p.x - half, p.y + half),
+                ],
+                parcel_fill,
+            )),
+        );
+        let tip = p + parcel.velocity * parcel.duration as f32;
+        frame.push_primitive(
+            3,
+            RenderPrimitive::Line(RenderLine::new(
+                RenderPoint::new(p.x, p.y),
+                RenderPoint::new(tip.x, tip.y),
+                Stroke::new(velocity_color, line_width),
+            )),
+        );
+    }
+
+    frame
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn measure_world(
+    water: &WaterWorld,
+    tick: u64,
+    dt: f64,
+    unit: f32,
+    scheduled: f64,
+    source_limited_ticks: u64,
+    digit_pool_start: Option<usize>,
+    raw_primitives: usize,
+    rendered_primitives: usize,
+) -> TickSample {
+    let stats = water.stats();
+    let mut wet_columns = 0usize;
+    let mut subpixel_wet_columns = 0usize;
+    let mut subpixel_volume = 0.0_f64;
+    let mut depth_sum = 0.0_f64;
+    let mut peak_wave_amplitude = 0.0_f64;
+    let mut sq_amp_sum = 0.0_f64;
+    let mut amp_count = 0usize;
+    let mut sq_rough_sum = 0.0_f64;
+    let mut rough_count = 0usize;
+    let mut max_column_jump = 0.0_f64;
+    let mut max_face_speed = 0.0_f64;
+
+    let mut digit_wet = 0usize;
+    let mut digit_depth_sum = 0.0_f64;
+    let mut digit_sq_rough = 0.0_f64;
+    let mut digit_rough_count = 0usize;
+    let mut digit_peak_amp = 0.0_f64;
+
+    for (pool_idx, pool) in water.pools().iter().enumerate() {
+        if !pool.enabled() {
+            continue;
+        }
+        let is_digit = digit_pool_start.is_some_and(|start| pool_idx >= start);
+        let cols: Vec<_> = pool.columns().collect();
+        for c in &cols {
+            if c.volume > 0.0 {
+                let d = (c.surface - c.bed).max(0.0);
+                wet_columns += 1;
+                depth_sum += d;
+                if d < PRODUCTION_MIN_VISIBLE_DEPTH {
+                    subpixel_wet_columns += 1;
+                    subpixel_volume += c.volume;
+                }
+                max_face_speed = max_face_speed.max(c.velocity.abs());
+                if is_digit {
+                    digit_wet += 1;
+                    digit_depth_sum += d;
+                }
+            }
+        }
+        // Contiguous wet same-bed runs (matching pool surface continuity).
+        let mut run_start = 0usize;
+        while run_start < cols.len() {
+            if cols[run_start].volume <= 0.0 {
+                run_start += 1;
+                continue;
+            }
+            let bed = cols[run_start].bed;
+            let mut run_end = run_start + 1;
+            while run_end < cols.len()
+                && cols[run_end].volume > 0.0
+                && (cols[run_end].bed - bed).abs() <= 1e-9
+            {
+                run_end += 1;
+            }
+            let run = &cols[run_start..run_end];
+            if run.len() >= 2 {
+                let mean_surface = run.iter().map(|c| c.surface).sum::<f64>() / run.len() as f64;
+                for c in run {
+                    let dev = (c.surface - mean_surface).abs();
+                    peak_wave_amplitude = peak_wave_amplitude.max(dev);
+                    sq_amp_sum += dev * dev;
+                    amp_count += 1;
+                    if is_digit {
+                        digit_peak_amp = digit_peak_amp.max(dev);
+                    }
+                }
+                for pair in run.windows(2) {
+                    let jump = (pair[1].surface - pair[0].surface).abs();
+                    max_column_jump = max_column_jump.max(jump);
+                }
+                if run.len() == 2 {
+                    let jump = (run[1].surface - run[0].surface).abs();
+                    sq_rough_sum += jump * jump;
+                    rough_count += 1;
+                    if is_digit {
+                        digit_sq_rough += jump * jump;
+                        digit_rough_count += 1;
+                    }
+                } else {
+                    for tri in run.windows(3) {
+                        let curv =
+                            0.5 * (tri[0].surface - 2.0 * tri[1].surface + tri[2].surface).abs();
+                        sq_rough_sum += curv * curv;
+                        rough_count += 1;
+                        if is_digit {
+                            digit_sq_rough += curv * curv;
+                            digit_rough_count += 1;
+                        }
+                    }
+                }
+            }
+            run_start = run_end;
+        }
+    }
+
+    let mut attached_streams = 0usize;
+    let mut released_sheets = 0usize;
+    let mut batched_drips = 0usize;
+    let mut detached_compact_rendered = 0usize;
+    let mut detached_streak_rendered = 0usize;
+    let mut detached_culled_rendered = 0usize;
+
+    for (index, parcel) in water.parcels().iter().enumerate() {
+        let source = water.spill_source(index);
+        if matches!(source, Some(SpillSource::Drip { .. })) {
+            batched_drips += 1;
+        }
+        if water.spill_ribbon(index).is_some() {
+            match source {
+                Some(SpillSource::Release { .. }) => released_sheets += 1,
+                _ => attached_streams += 1,
+            }
+            continue;
+        }
+        // Mirror `render::meltdown::render_water_colors` exact detached branch.
+        let travel = parcel.velocity.length() * parcel.duration as f32;
+        if (parcel.volume as f32) < 0.05 * unit * travel.max(0.5 * unit) {
+            detached_culled_rendered += 1;
+        } else if travel < (parcel.volume as f32).sqrt() {
+            detached_compact_rendered += 1;
+        } else {
+            detached_streak_rendered += 1;
+        }
+    }
+
+    let mean_wet_depth = if wet_columns > 0 {
+        depth_sum / wet_columns as f64
+    } else {
+        0.0
+    };
+    let rms_wave_amplitude = if amp_count > 0 {
+        (sq_amp_sum / amp_count as f64).sqrt()
+    } else {
+        0.0
+    };
+    let short_scale_roughness = if rough_count > 0 {
+        (sq_rough_sum / rough_count as f64).sqrt()
+    } else {
+        0.0
+    };
+    let relative_amplitude = if mean_wet_depth > 1e-9 {
+        peak_wave_amplitude / mean_wet_depth
+    } else {
+        0.0
+    };
+    let digit_ledge_mean_depth = if digit_wet > 0 {
+        digit_depth_sum / digit_wet as f64
+    } else {
+        0.0
+    };
+    let digit_ledge_roughness = if digit_rough_count > 0 {
+        (digit_sq_rough / digit_rough_count as f64).sqrt()
+    } else {
+        0.0
+    };
+    let accounted = stats.pooled + stats.in_flight + stats.drained + stats.reclaimed;
+    let conservation_error = (stats.injected - accounted).abs();
+
+    TickSample {
+        tick,
+        time_s: tick as f64 * dt,
+        wet_columns,
+        subpixel_wet_columns,
+        subpixel_volume,
+        mean_wet_depth,
+        peak_wave_amplitude,
+        rms_wave_amplitude,
+        relative_amplitude,
+        short_scale_roughness,
+        max_column_jump,
+        max_face_speed,
+        digit_ledge_wet_columns: digit_wet,
+        digit_ledge_mean_depth,
+        digit_ledge_roughness,
+        digit_ledge_amplitude: digit_peak_amp,
+        parcels: stats.parcels,
+        attached_streams,
+        released_sheets,
+        batched_drips,
+        detached_compact_rendered,
+        detached_streak_rendered,
+        detached_culled_rendered,
+        scheduled,
+        admitted: stats.injected,
+        pooled: stats.pooled,
+        in_flight: stats.in_flight,
+        drained: stats.drained,
+        reclaimed: stats.reclaimed,
+        conservation_error,
+        capacity_limited_ticks: stats.capacity_limited_ticks,
+        source_limited_ticks,
+        drip_parcels_emitted: stats.drip_parcels_emitted,
+        impact_transfers: stats.impact_transfers,
+        substeps: (dt / SUBSTEP).ceil().max(1.0) as usize,
+        raw_primitives,
+        rendered_primitives,
+    }
+}
+
+fn summarize(config: FrozenConfig, late_window: (u64, u64), trace: &[TickSample]) -> CaseSummary {
+    let mut peak_wave_amplitude = 0.0_f64;
+    let mut peak_wave_tick = 0u64;
+    let mut peak_short_scale_roughness = 0.0_f64;
+    let mut max_conservation_error = 0.0_f64;
+    let mut max_parcels = 0usize;
+    let mut max_raw_primitives = 0usize;
+    let mut max_rendered_primitives = 0usize;
+
+    let mut late_count = 0usize;
+    let mut late_amp = 0.0_f64;
+    let mut late_rel_amp = 0.0_f64;
+    let mut late_rough = 0.0_f64;
+    let mut late_depth = 0.0_f64;
+    let mut late_digit_rough = 0.0_f64;
+    let mut late_digit_depth = 0.0_f64;
+
+    let mut total_detached_compact_samples = 0u64;
+    let mut total_detached_streak_samples = 0u64;
+    let mut total_detached_culled_samples = 0u64;
+    let mut total_attached_stream_samples = 0u64;
+    let mut total_released_sheet_samples = 0u64;
+    let mut total_batched_drip_samples = 0u64;
+
+    for s in trace {
+        if s.peak_wave_amplitude > peak_wave_amplitude {
+            peak_wave_amplitude = s.peak_wave_amplitude;
+            peak_wave_tick = s.tick;
+        }
+        peak_short_scale_roughness = peak_short_scale_roughness.max(s.short_scale_roughness);
+        max_conservation_error = max_conservation_error.max(s.conservation_error);
+        max_parcels = max_parcels.max(s.parcels);
+        max_raw_primitives = max_raw_primitives.max(s.raw_primitives);
+        max_rendered_primitives = max_rendered_primitives.max(s.rendered_primitives);
+
+        total_detached_compact_samples += s.detached_compact_rendered as u64;
+        total_detached_streak_samples += s.detached_streak_rendered as u64;
+        total_detached_culled_samples += s.detached_culled_rendered as u64;
+        total_attached_stream_samples += s.attached_streams as u64;
+        total_released_sheet_samples += s.released_sheets as u64;
+        total_batched_drip_samples += s.batched_drips as u64;
+
+        if s.tick >= late_window.0 && s.tick <= late_window.1 {
+            late_count += 1;
+            late_amp += s.peak_wave_amplitude;
+            late_rel_amp += s.relative_amplitude;
+            late_rough += s.short_scale_roughness;
+            late_depth += s.mean_wet_depth;
+            late_digit_rough += s.digit_ledge_roughness;
+            late_digit_depth += s.digit_ledge_mean_depth;
+        }
+    }
+    let inv_late = if late_count > 0 {
+        1.0 / late_count as f64
+    } else {
+        0.0
+    };
+    let last = trace.last().copied().unwrap_or_default();
+    CaseSummary {
+        config,
+        peak_wave_amplitude,
+        peak_wave_tick,
+        peak_short_scale_roughness,
+        late_mean_wave_amplitude: late_amp * inv_late,
+        late_mean_relative_amplitude: late_rel_amp * inv_late,
+        late_mean_short_scale_roughness: late_rough * inv_late,
+        late_mean_wet_depth: late_depth * inv_late,
+        late_mean_digit_roughness: late_digit_rough * inv_late,
+        late_mean_digit_depth: late_digit_depth * inv_late,
+        max_conservation_error,
+        final_scheduled: last.scheduled,
+        final_admitted: last.admitted,
+        final_pooled: last.pooled,
+        final_in_flight: last.in_flight,
+        final_drained: last.drained,
+        final_reclaimed: last.reclaimed,
+        final_subpixel_volume: last.subpixel_volume,
+        max_parcels,
+        total_detached_compact_samples,
+        total_detached_streak_samples,
+        total_detached_culled_samples,
+        total_attached_stream_samples,
+        total_released_sheet_samples,
+        total_batched_drip_samples,
+        max_raw_primitives,
+        max_rendered_primitives,
+        final_capacity_limited_ticks: last.capacity_limited_ticks,
+        final_source_limited_ticks: last.source_limited_ticks,
+        final_drip_parcels_emitted: last.drip_parcels_emitted,
+        final_impact_transfers: last.impact_transfers,
+    }
+}
+
+pub fn trace_to_csv(trace: &[TickSample]) -> String {
+    use std::fmt::Write;
+    let mut out = String::from(
+        "tick,time_s,wet_columns,subpixel_wet_columns,subpixel_volume,mean_wet_depth,peak_wave_amplitude,rms_wave_amplitude,relative_amplitude,short_scale_roughness,max_column_jump,max_face_speed,digit_ledge_wet_columns,digit_ledge_mean_depth,digit_ledge_roughness,digit_ledge_amplitude,parcels,attached_streams,released_sheets,batched_drips,detached_compact_rendered,detached_streak_rendered,detached_culled_rendered,scheduled,admitted,pooled,in_flight,drained,reclaimed,conservation_error,capacity_limited_ticks,source_limited_ticks,drip_parcels_emitted,impact_transfers,substeps,raw_primitives,rendered_primitives\n",
+    );
+    for s in trace {
+        writeln!(
+            out,
+            "{},{:.6},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{},{:.6},{:.6},{:.6},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.9},{},{},{},{},{},{},{}",
+            s.tick,
+            s.time_s,
+            s.wet_columns,
+            s.subpixel_wet_columns,
+            s.subpixel_volume,
+            s.mean_wet_depth,
+            s.peak_wave_amplitude,
+            s.rms_wave_amplitude,
+            s.relative_amplitude,
+            s.short_scale_roughness,
+            s.max_column_jump,
+            s.max_face_speed,
+            s.digit_ledge_wet_columns,
+            s.digit_ledge_mean_depth,
+            s.digit_ledge_roughness,
+            s.digit_ledge_amplitude,
+            s.parcels,
+            s.attached_streams,
+            s.released_sheets,
+            s.batched_drips,
+            s.detached_compact_rendered,
+            s.detached_streak_rendered,
+            s.detached_culled_rendered,
+            s.scheduled,
+            s.admitted,
+            s.pooled,
+            s.in_flight,
+            s.drained,
+            s.reclaimed,
+            s.conservation_error,
+            s.capacity_limited_ticks,
+            s.source_limited_ticks,
+            s.drip_parcels_emitted,
+            s.impact_transfers,
+            s.substeps,
+            s.raw_primitives,
+            s.rendered_primitives,
+        )
+        .unwrap();
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comparison_fixtures_are_deterministic_conservative_and_separate_forcing() {
+        let mut summaries = std::collections::HashMap::new();
+        for case in ComparisonCase::ALL {
+            let run_a = ComparisonRunner::run_all(case, WaterProfile::BaselineV1);
+            let run_b = ComparisonRunner::run_all(case, WaterProfile::BaselineV1);
+            assert_eq!(run_a.trace.len(), case.total_ticks() as usize);
+            assert_eq!(
+                trace_to_csv(&run_a.trace),
+                trace_to_csv(&run_b.trace),
+                "deterministic replay for {}",
+                case.id()
+            );
+            for sample in &run_a.trace {
+                let bound =
+                    COMPARISON_CONTRACT.max_relative_conservation_error * sample.admitted.max(1.0);
+                assert!(
+                    sample.conservation_error <= bound,
+                    "{} tick {} conservation error {} > {bound}",
+                    case.id(),
+                    sample.tick,
+                    sample.conservation_error
+                );
+                assert!(
+                    sample.scheduled + 1e-6 >= sample.admitted,
+                    "{} tick {} admitted {} > scheduled {}",
+                    case.id(),
+                    sample.tick,
+                    sample.admitted,
+                    sample.scheduled
+                );
+            }
+            summaries.insert(case, run_a.summary);
+        }
+
+        // Disturbance-free, small-impact, and large-impact basins are clearly ordered.
+        let still = &summaries[&ComparisonCase::BasinStill];
+        let small = &summaries[&ComparisonCase::BasinSmallImpulse];
+        let large = &summaries[&ComparisonCase::BasinLargeImpulse];
+        assert!(still.peak_wave_amplitude <= COMPARISON_CONTRACT.still_water_tolerance_m);
+        assert!(still.peak_short_scale_roughness <= COMPARISON_CONTRACT.still_water_tolerance_m);
+        assert!(small.peak_wave_amplitude > 0.01);
+        assert!(large.peak_wave_amplitude > small.peak_wave_amplitude * 2.0);
+        assert!(large.peak_short_scale_roughness > small.peak_short_scale_roughness);
+
+        // Baseline isolated rain + upward splash exhibits the renderer's
+        // compact-vs-streak switch (`speed * duration < volume.sqrt()`).
+        let drops = &summaries[&ComparisonCase::IsolatedRainAndSplash];
+        assert!(drops.total_detached_compact_samples > 0);
+        assert!(drops.total_detached_streak_samples > 0);
+
+        // Steady outfall builds attached ribbons and drains substantially after shutoff.
+        let outfall = &summaries[&ComparisonCase::OutfallShutoff];
+        assert!(outfall.total_attached_stream_samples > 0);
+
+        // Deep aquarium produces released sheets and drains without reclamation.
+        let aquarium = &summaries[&ComparisonCase::DeepAquariumDrain];
+        assert!(aquarium.total_released_sheet_samples > 0);
+        assert!(aquarium.final_drained > 0.0);
+        assert_eq!(aquarium.final_reclaimed, 0.0);
+
+        // Changing wet support (`8 -> 1` at tick 90) releases wet ledge columns
+        // conservatively into detached parcels (set_pool_supports pushes None spills).
+        let support = &summaries[&ComparisonCase::ChangingWetSupport];
+        assert!(support.final_admitted > 0.0);
+        assert_eq!(support.final_reclaimed, 0.0);
+        assert!(support.max_parcels > 0);
+        assert!(support.total_detached_compact_samples + support.total_detached_streak_samples > 0);
+    }
+
+    #[test]
+    fn baseline_and_candidate_profiles_preserve_defaults_in_fixture_slice() {
+        for case in [
+            ComparisonCase::BasinSmallImpulse,
+            ComparisonCase::IsolatedRainAndSplash,
+        ] {
+            let base = ComparisonRunner::run_all(case, WaterProfile::BaselineV1);
+            let cand = ComparisonRunner::run_all(case, WaterProfile::CandidateV1);
+            assert_eq!(base.summary.config.profile, "baseline-v1");
+            assert_eq!(cand.summary.config.profile, "candidate-v1");
+            assert_eq!(trace_to_csv(&base.trace), trace_to_csv(&cand.trace));
+        }
+    }
+}

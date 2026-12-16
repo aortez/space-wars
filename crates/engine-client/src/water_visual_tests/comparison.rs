@@ -1,0 +1,366 @@
+//! Repeatable baseline and candidate water comparison captures (#442).
+//!
+//! Runs the frozen `ComparisonCase` fixtures through both raw-geometry and
+//! production raster/vector renderers, plus live Clock Rain, Aquarium, and
+//! Meltdown sequences. Assertions always run in CI; setting
+//! `SPACEWARS_WATER_COMPARISON_ARTIFACTS` writes JSON/CSV traces, PNG/SVG
+//! captures, and a side-by-side HTML viewer outside the repository.
+
+use super::*;
+use engine_common::RenderFrame;
+use scenario_clock::water_fixture::comparison::{
+    COMPARISON_CONTRACT, ComparisonCase, ComparisonRunner, WaterProfile, trace_to_csv,
+};
+use serde_json::json;
+use std::fmt::Write as _;
+
+const VIEWPORT: Viewport = Viewport::new(800.0, 480.0);
+
+fn pixel_diff_count(a: &SharedPixelBuffer<Rgb8Pixel>, b: &SharedPixelBuffer<Rgb8Pixel>) -> usize {
+    a.as_slice()
+        .iter()
+        .zip(b.as_slice())
+        .filter(|(a, b)| a != b)
+        .count()
+}
+
+fn water_pixel_count(image: &SharedPixelBuffer<Rgb8Pixel>) -> usize {
+    image.as_slice().iter().filter(|p| is_water(**p)).count()
+}
+
+fn validate_vector(frame: &RenderFrame, viewport: Viewport, label: &str) -> usize {
+    let vector = render::scene_primitives_from_frames(std::slice::from_ref(frame), viewport);
+    assert!(!vector.is_empty(), "{label}: empty vector output");
+    assert!(
+        vector.len() <= 5000,
+        "{label}: vector primitive count {} exceeded bound",
+        vector.len()
+    );
+    assert!(
+        vector
+            .iter()
+            .all(|p| !p.commands.contains("NaN") && !p.commands.contains("inf")),
+        "{label}: non-finite vector path"
+    );
+    vector.len()
+}
+
+#[test]
+fn water_comparison_fixtures_capture_raw_rendered_and_live_clock_baselines() {
+    let output =
+        std::env::var_os("SPACEWARS_WATER_COMPARISON_ARTIFACTS").map(std::path::PathBuf::from);
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let profile = WaterProfile::BaselineV1;
+    let mut html = String::from(
+        "<!doctype html><meta charset=\"utf-8\"><title>Water Comparison Baseline (#442)</title>\
+         <style>body{background:#101728;color:#eef2f7;font:14px system-ui;margin:20px}\
+         h1,h2,h3{margin:16px 0 8px}table{border-collapse:collapse;margin:10px 0;font-size:13px}\
+         th,td{border:1px solid #2b3850;padding:4px 8px;text-align:right}\
+         th:first-child,td:first-child{text-align:left}\
+         .row{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:14px}\
+         figure{margin:0;background:#172136;padding:8px;border-radius:6px}\
+         figcaption{font-size:12px;color:#b8c7dc;margin-bottom:4px}\
+         img{display:block;width:360px;height:auto;border:1px solid #2b3850}\
+         a{color:#7cd8ff}</style>\
+         <h1>Water Comparison Baseline (#442)</h1>\
+         <p>Profile: <code>baseline-v1</code> · Paired raw solver geometry vs production renderer captures at 800×480.</p>",
+    );
+
+    let mut case_reports = Vec::new();
+    writeln!(
+        html,
+        "<h2>Fixture Metrics Summary</h2><table><tr>\
+         <th>Case</th><th>Peak amp (m)</th><th>Peak rough (m)</th>\
+         <th>Late amp (m)</th><th>Late rel amp</th><th>Late rough (m)</th>\
+         <th>Late depth (m)</th><th>Digit rough (m)</th>\
+         <th>Attached</th><th>Sheets</th><th>Compact</th><th>Streak</th>\
+         <th>Scheduled</th><th>Admitted</th><th>Drained</th><th>Cons err</th></tr>"
+    )
+    .unwrap();
+
+    for case in ComparisonCase::ALL {
+        let mut runner = ComparisonRunner::new(case, profile);
+        let config = runner.frozen_config();
+        let captures = case.capture_ticks();
+        let total = case.total_ticks();
+        let mut trace = Vec::with_capacity(total as usize);
+        let mut capture_records = Vec::new();
+
+        writeln!(
+            html,
+            "<h2>{} (<code>{}</code>)</h2><div class=\"row\">",
+            case.title(),
+            case.id()
+        )
+        .unwrap();
+
+        for tick in 1..=total {
+            let sample = runner.step();
+            let bound =
+                COMPARISON_CONTRACT.max_relative_conservation_error * sample.admitted.max(1.0);
+            assert!(
+                sample.conservation_error <= bound,
+                "{} tick {tick}: conservation error {}",
+                case.id(),
+                sample.conservation_error
+            );
+            trace.push(sample);
+
+            if !captures.contains(&tick) {
+                continue;
+            }
+            let raw_frame = runner.raw_frame();
+            let prod_frame = runner.production_frame();
+            let raw_vec =
+                validate_vector(&raw_frame, VIEWPORT, &format!("{} t{tick} raw", case.id()));
+            let prod_vec = validate_vector(
+                &prod_frame,
+                VIEWPORT,
+                &format!("{} t{tick} prod", case.id()),
+            );
+            let raw_pixels = raster(&raw_frame, VIEWPORT);
+            let prod_pixels = raster(&prod_frame, VIEWPORT);
+            let render_diff_pixels = pixel_diff_count(&raw_pixels, &prod_pixels);
+            let prod_water_pixels = water_pixel_count(&prod_pixels);
+            if sample.pooled + sample.in_flight > 0.5 {
+                assert!(
+                    prod_water_pixels > 20,
+                    "{} t{tick}: expected visible water pixels, got {prod_water_pixels}",
+                    case.id()
+                );
+            }
+
+            if let Some(dir) = &output {
+                let raw_png = format!("{}-t{tick:03}-raw.png", case.id());
+                let prod_png = format!("{}-t{tick:03}-prod.png", case.id());
+                let prod_svg = format!("{}-t{tick:03}-prod.svg", case.id());
+                write_png(&dir.join(&raw_png), &raw_pixels);
+                write_png(&dir.join(&prod_png), &prod_pixels);
+                std::fs::write(dir.join(&prod_svg), svg(&prod_frame, VIEWPORT)).unwrap();
+                writeln!(
+                    html,
+                    "<figure><figcaption>t={tick} ({:.2}s) RAW · amp={:.3}m rough={:.3}m subpx={}</figcaption><img src=\"{raw_png}\"></figure>\
+                     <figure><figcaption>t={tick} ({:.2}s) PROD (<a href=\"{prod_svg}\">SVG</a>) · compact={} streak={} diff={}px</figcaption><img src=\"{prod_png}\"></figure>",
+                    sample.time_s,
+                    sample.peak_wave_amplitude,
+                    sample.short_scale_roughness,
+                    sample.subpixel_wet_columns,
+                    sample.time_s,
+                    sample.detached_compact_rendered,
+                    sample.detached_streak_rendered,
+                    render_diff_pixels,
+                )
+                .unwrap();
+            }
+
+            capture_records.push(json!({
+                "tick": tick,
+                "time_s": sample.time_s,
+                "raw_vector_primitives": raw_vec,
+                "prod_vector_primitives": prod_vec,
+                "render_diff_pixels": render_diff_pixels,
+                "prod_water_pixels": prod_water_pixels,
+                "peak_wave_amplitude": sample.peak_wave_amplitude,
+                "short_scale_roughness": sample.short_scale_roughness,
+                "detached_compact_rendered": sample.detached_compact_rendered,
+                "detached_streak_rendered": sample.detached_streak_rendered,
+                "attached_streams": sample.attached_streams,
+                "released_sheets": sample.released_sheets,
+            }));
+        }
+        writeln!(html, "</div>").unwrap();
+
+        let run = ComparisonRunner::run_all(case, profile);
+        let s = &run.summary;
+        assert_eq!(run.trace.len(), trace.len());
+        if let Some(dir) = &output {
+            std::fs::write(dir.join(format!("{}.csv", case.id())), trace_to_csv(&trace)).unwrap();
+        }
+        writeln!(
+            html,
+            "<tr><td>{}</td><td>{:.4}</td><td>{:.4}</td><td>{:.4}</td><td>{:.4}</td><td>{:.4}</td><td>{:.4}</td><td>{:.4}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{:.2}</td><td>{:.2}</td><td>{:.2}</td><td>{:.2e}</td></tr>",
+            case.id(),
+            s.peak_wave_amplitude,
+            s.peak_short_scale_roughness,
+            s.late_mean_wave_amplitude,
+            s.late_mean_relative_amplitude,
+            s.late_mean_short_scale_roughness,
+            s.late_mean_wet_depth,
+            s.late_mean_digit_roughness,
+            s.total_attached_stream_samples,
+            s.total_released_sheet_samples,
+            s.total_detached_compact_samples,
+            s.total_detached_streak_samples,
+            s.final_scheduled,
+            s.final_admitted,
+            s.final_drained,
+            s.max_conservation_error,
+        )
+        .unwrap();
+        case_reports.push(json!({
+            "case": case.id(),
+            "title": case.title(),
+            "config": config,
+            "summary": s,
+            "captures": capture_records,
+        }));
+    }
+    writeln!(html, "</table>").unwrap();
+
+    // Live Clock integration baselines: Rain (Heavy), Aquarium, and Meltdown at 800×480.
+    let mut clock_reports = Vec::new();
+    writeln!(html, "<h2>Live Clock Integration Baselines (800×480)</h2>").unwrap();
+    let clock_cases: [(ClockEventKind, &[u64]); 3] = [
+        (ClockEventKind::Rain, &[180, 600, 1260, 1800]),
+        (ClockEventKind::Aquarium, &[240, 600, 1100, 1400]),
+        (ClockEventKind::Meltdown, &[120, 300, 540, 840]),
+    ];
+    for (kind, sample_ticks) in clock_cases {
+        let config = ClockConfig {
+            aspect_ratio: VIEWPORT.width / VIEWPORT.height,
+            time_format: engine_common::ClockTimeFormat::TwentyFourHour,
+            event_profile: ClockEventProfile::Off,
+            rain_amount: ClockRainAmount::Heavy,
+            ..ClockConfig::default()
+        };
+        let mut state = ClockScenario::init(config, 7);
+        let reading = ClockReading::new(8, 8, 0).unwrap();
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(reading),
+                ClockAction::preview_event(kind),
+            ],
+            Duration::ZERO,
+        );
+        let max_tick = *sample_ticks.last().unwrap();
+        let mut snapshots = Vec::new();
+        writeln!(html, "<h3>Clock: {}</h3><div class=\"row\">", kind.as_str()).unwrap();
+        for tick in 1..=max_tick {
+            ClockScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+            if !sample_ticks.contains(&tick) {
+                continue;
+            }
+            let frame = ClockScenario::render_frame(&state);
+            let vec_count = validate_vector(
+                &frame,
+                VIEWPORT,
+                &format!("clock-{} t{tick}", kind.as_str()),
+            );
+            let pixels = raster(&frame, VIEWPORT);
+            let ledger = match kind {
+                ClockEventKind::Rain => {
+                    let s = state.rain_state().expect("active rain state");
+                    let accounted = s.pooled_microunits
+                        + s.in_flight_microunits
+                        + s.drained_microunits
+                        + s.reclaimed_microunits;
+                    assert!(
+                        s.injected_microunits.abs_diff(accounted) <= 10,
+                        "clock rain ledger drift: injected={} accounted={accounted}",
+                        s.injected_microunits
+                    );
+                    json!({
+                        "scheduled_u": s.scheduled_microunits,
+                        "injected_u": s.injected_microunits,
+                        "pooled_u": s.pooled_microunits,
+                        "in_flight_u": s.in_flight_microunits,
+                        "drained_u": s.drained_microunits,
+                        "reclaimed_u": s.reclaimed_microunits,
+                        "parcels": s.parcels,
+                        "source_limited_ticks": s.source_limited_ticks,
+                        "water_limited_ticks": s.water_limited_ticks,
+                    })
+                }
+                ClockEventKind::Aquarium => {
+                    let s = state.aquarium_state().expect("active aquarium state");
+                    let accounted = s.pooled_microunits
+                        + s.in_flight_microunits
+                        + s.drained_microunits
+                        + s.reclaimed_microunits;
+                    assert!(
+                        s.injected_microunits.abs_diff(accounted) <= 10,
+                        "clock aquarium ledger drift: injected={} accounted={accounted}",
+                        s.injected_microunits
+                    );
+                    json!({
+                        "injected_u": s.injected_microunits,
+                        "pooled_u": s.pooled_microunits,
+                        "in_flight_u": s.in_flight_microunits,
+                        "drained_u": s.drained_microunits,
+                        "reclaimed_u": s.reclaimed_microunits,
+                        "parcels": s.water_parcels,
+                        "water_limited_ticks": s.water_limited_ticks,
+                    })
+                }
+                ClockEventKind::Meltdown => {
+                    let s = state.meltdown_state().expect("active meltdown state");
+                    let accounted = s.solid_microunits
+                        + s.pooled_microunits
+                        + s.spilling_microunits
+                        + s.drained_microunits
+                        + s.reclaimed_microunits;
+                    assert!(
+                        s.initial_microunits.abs_diff(accounted) <= 20,
+                        "clock meltdown ledger drift: initial={} accounted={accounted}",
+                        s.initial_microunits
+                    );
+                    json!({
+                        "initial_u": s.initial_microunits,
+                        "solid_u": s.solid_microunits,
+                        "pooled_u": s.pooled_microunits,
+                        "spilling_u": s.spilling_microunits,
+                        "drained_u": s.drained_microunits,
+                        "reclaimed_u": s.reclaimed_microunits,
+                        "parcels": s.spill_parcels,
+                        "capacity_limited_ticks": s.capacity_limited_ticks,
+                    })
+                }
+                _ => unreachable!(),
+            };
+
+            if let Some(dir) = &output {
+                let png = format!("clock-{}-t{tick:04}.png", kind.as_str());
+                write_png(&dir.join(&png), &pixels);
+                writeln!(
+                    html,
+                    "<figure><figcaption>{} t={tick} ({:.1}s) · vec={vec_count}</figcaption><img src=\"{png}\"></figure>",
+                    kind.as_str(),
+                    tick as f64 / 60.0,
+                )
+                .unwrap();
+            }
+            snapshots.push(json!({
+                "tick": tick,
+                "vector_primitives": vec_count,
+                "ledger": ledger,
+            }));
+        }
+        writeln!(html, "</div>").unwrap();
+        clock_reports.push(json!({
+            "event": kind.as_str(),
+            "seed": 7,
+            "viewport": [VIEWPORT.width, VIEWPORT.height],
+            "snapshots": snapshots,
+        }));
+    }
+
+    if let Some(dir) = &output {
+        let report = json!({
+            "issue": 442,
+            "profile": profile.id(),
+            "contract": COMPARISON_CONTRACT,
+            "cases": case_reports,
+            "clock_baselines": clock_reports,
+        });
+        std::fs::write(
+            dir.join("summary.json"),
+            serde_json::to_string_pretty(&report).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("index.html"), html).unwrap();
+    }
+}
