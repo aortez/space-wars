@@ -636,3 +636,67 @@ fn scripted_2d_duck_clears_calibration_edge_case_seeds() {
         "expected at least one standing 2D climb to verify push_delta debug_arc parity"
     );
 }
+
+#[test]
+fn low_ceiling_pit_requires_short_hop_in_graph_and_scripted_duck_clears_both_ways() {
+    let layout = Layout::new(800.0 / 480.0);
+    let width = layout.bounds_max.x - layout.bounds_min.x;
+    let r = 15.0 / 11.0;
+    let t = r * 1.4;
+    // Full-width low ceiling (`bottom = 4.1r`) directly above a `6.5r` floor pit.
+    // A full `4.5r` jump clips the ceiling; only a `cut_time` short hop clears it.
+    let pit_l = width * 0.5 - 3.25 * r;
+    let pit_r = width * 0.5 + 3.25 * r;
+    let course = Course {
+        surfaces: vec![
+            Surface::column(0.0, pit_l, 0.0),
+            Surface::column(pit_r, width, 0.0),
+            Surface::slab(0.0, width, 4.1 * r, 4.1 * r + t),
+        ],
+        pattern: ClockDuckCoursePattern::Forks,
+        attempts: 0,
+        fallback: false,
+        portals: Some(Portals {
+            entrance: Portal {
+                surface: 0,
+                x: width * 0.14,
+            },
+            exit: Portal {
+                surface: 1,
+                x: width * 0.86,
+            },
+        }),
+        waypoints: vec![Waypoint {
+            surface: 1,
+            x: width * 0.72,
+        }],
+    };
+    let caps = conservative_2d(width, r);
+    let graph = Graph::build(&course, r, caps);
+    let short_hop_edge = graph
+        .edges
+        .iter()
+        .find(|e| e.from == 0 && e.to == 1 && e.plan.cut_time.is_some());
+    assert!(
+        short_hop_edge.is_some(),
+        "graph must find a short-hop edge (`cut_time: Some`) under a 4.1r ceiling"
+    );
+
+    // Scripted duck must execute the short hop and exit cleanly from both sides.
+    for direction in [1.0_f32, -1.0] {
+        let mut duck = TestDuck::new_course(layout, 7, Some(ClockDuckCoursePattern::Forks));
+        duck.terrain.course = Some(course.clone());
+        duck.face(direction);
+        for _ in 0..DUCK_TICKS {
+            duck.step();
+            if duck.outcome.is_some() {
+                break;
+            }
+        }
+        assert_eq!(
+            duck.outcome,
+            Some(ClockDuckOutcome::Exited),
+            "scripted duck should clear low-ceiling pit via short hop (dir={direction})"
+        );
+    }
+}

@@ -150,10 +150,20 @@ fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
         let record = job.run_generation().unwrap();
         // The global leader is the fittest kept genome across all islands.
         let leader = *job.state.fitness.iter().max().unwrap();
+        let incumbent_leads = champion.as_ref().is_some_and(|held| {
+            job.state
+                .fitness
+                .iter()
+                .zip(&job.state.population)
+                .any(|(&fit, genome)| fit == leader && *genome == held.genome)
+        });
         match (&record.robust, &champion) {
             (None, Some(held)) => {
                 unchecked += 1;
-                assert!(leader <= held.fitness);
+                assert!(
+                    leader <= held.fitness || incumbent_leads,
+                    "challenger beating champion must run robust check"
+                );
                 assert_eq!(&record.champion, held);
             }
             (Some(check), held) => {
@@ -762,6 +772,81 @@ fn curriculum_graduation_rebaselines_champion_and_advances_next_generation_tier(
     assert!(g2.config.auto_curriculum);
     let saved = Trainer::read_replay(dir, Some(2)).unwrap().0;
     assert_eq!(saved.summary(), g2.summary());
+}
+
+#[test]
+fn graduation_retry_runs_robust_check_despite_higher_tiebreaker_benchmark() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let config = TrainerConfig {
+        population: 2,
+        tournament: 2,
+        generations: 2,
+        cases_per_generation: 2,
+        workers: 1,
+        ..TrainerConfig::curriculum_2d()
+    };
+    let mut job = Trainer::new(config.clone(), dir.into()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    let challenger = Arc::new(C3Genome::random(999, 0));
+    assert_ne!(challenger.id(), g1.champion.genome);
+
+    // Incumbent already hit the 2/2 mixed graduation threshold with faster ticks
+    // but did not graduate yet; a slower distinct challenger that also hits 2/2
+    // must still run a robust check so it can earn a pure-tier graduation exam.
+    let benchmark = Fitness {
+        worse: Score {
+            exits: 2,
+            ticks: 18_000,
+            ..Default::default()
+        },
+        better: Score {
+            exits: 2,
+            ticks: 18_000,
+            ..Default::default()
+        },
+    };
+    let slower_challenger = Fitness {
+        worse: Score {
+            exits: 2,
+            ticks: 16_000,
+            ..Default::default()
+        },
+        better: Score {
+            exits: 2,
+            ticks: 16_000,
+            ..Default::default()
+        },
+    };
+    assert!(slower_challenger < benchmark);
+    let (check, visits) = job
+        .robust_check(
+            &config,
+            2,
+            Some(0),
+            &challenger,
+            slower_challenger,
+            Some(benchmark),
+        )
+        .unwrap();
+    assert!(
+        check.is_some() && visits > 0,
+        "distinct leader meeting grad_threshold must still run robust_check"
+    );
+
+    // On the top tier (no graduation possible), the same slower challenger stays skipped.
+    let max_tier = (config.task.tier_count() - 1) as u8;
+    let (top_check, top_visits) = job
+        .robust_check(
+            &config,
+            2,
+            Some(max_tier),
+            &challenger,
+            slower_challenger,
+            Some(benchmark),
+        )
+        .unwrap();
+    assert!(top_check.is_none() && top_visits == 0);
 }
 
 #[test]

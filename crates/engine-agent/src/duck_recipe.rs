@@ -37,7 +37,15 @@ use std::{cmp::Ordering, ops::Add};
 /// waypoint ahead -> exit back toward entrance`) so one-way ducks cannot exit
 /// or collect free worse-door milestones without reading the goal. Version 13
 /// adds variable jump height via early jump release cut (`JUMP_CUT_VELOCITY_SCALE`).
-pub const RECIPE: &str = "clock_duck_arrival_v13";
+/// Version 14 keeps all 16 MGU gate biases inside sigmoid's active slope
+/// (`[-0.5, -3.8]`), focuses Tier 2 `forks` on 2-story wall-vs-pit branching,
+/// stratifies multi-slot curriculum review (`tier - 1` guaranteed), and
+/// unblocks graduation exams from stale champion tiebreakers. Version 15 adds
+/// short-hop arcs to the 2D reachability graph and scripted duck (`cut_time`
+/// early jump release), lowers the overhead bridge on pit-branch `forks`
+/// (`3.9–4.4r` clearance) so controlled short hops clear cleanly where full
+/// jumps bonk, and tightens `parkour-2d` mid-tier island landings.
+pub const RECIPE: &str = "clock_duck_arrival_v15";
 pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
 pub const PATTERNS: [ClockDuckCoursePattern; 10] = ClockDuckCoursePattern::ALL;
 
@@ -339,20 +347,10 @@ fn curriculum_courses(
         return Err(EvolutionError("Choose at least one training case".into()));
     }
     let tier = tier.min((ClockDuckCoursePattern::CURRICULUM_2D.len() - 1) as u8);
-    let review_slots = if tier == 0 || count < 2 {
-        0
-    } else {
-        (count / 4).max(1).min(count - 1)
-    };
-    let primary_slots = count - review_slots;
     Ok((0..count)
         .map(|slot| {
             let mut case = DuckCase::seeded(case_seed(seed, generation, first + slot, set));
-            let chosen_tier = if slot < primary_slots {
-                tier
-            } else {
-                (case.seed % u64::from(tier)) as u8
-            };
+            let chosen_tier = creature_task::curriculum_slot_tier(tier, count, slot, case.seed);
             case.pattern = ClockDuckCoursePattern::from_tier_2d(chosen_tier)
                 .expect("clamped 2D curriculum tier");
             mirrored(case)

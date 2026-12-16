@@ -15,7 +15,6 @@ use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask,
     brain_controls::{CreatureControls, CreatureDecision},
 };
-use engine_core::Vec2;
 use serde::{Deserialize, Serialize};
 use spacewars_ai::{
     c3::{
@@ -42,6 +41,11 @@ mod tests;
 const TICKS_PER_SECOND: f64 = 60.0;
 const MOVE_ACTIVE_MILLI: i16 = 100;
 const UNTRAINED_SEED_MIX: u64 = 0x9E37_79B9_7F4A_7C15;
+const SURFACE_GRAVITY_M_S2: f32 = 18.0;
+/// Minimum jump height shaved (in body lengths) by an early-release velocity cut
+/// to count a takeoff as a purposeful partial jump (~0.95 m on Clock Duck,
+/// ~0.32 m on Spaceling — roughly 15–18% of full jump height).
+const PARTIAL_JUMP_SHAVED_BL: f32 = 0.35;
 
 /// Course set selection for [`analyze_runs`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +132,12 @@ pub struct VisitTelemetry {
     pub goal_far_ticks: u64,
     pub horizontal_travel_bl: f64,
     pub vertical_travel_bl: f64,
+    pub ground_jumps: u64,
+    pub partial_jumps: u64,
+    pub ceiling_bonks: u64,
+    /// Pure-apex vertical rises (in body lengths) for uninterrupted jumps
+    /// (excluding ceiling bonks, ledge grabs, and mid-ascent landings).
+    pub pure_apex_rises_bl: Vec<f64>,
     pub controls: Option<ControlTelemetry>,
 }
 
@@ -227,6 +237,24 @@ pub struct BehaviorProfile {
     pub vel_goal_aligned_fraction: f64,
     pub mean_horizontal_travel_bl: f64,
     pub mean_vertical_travel_bl: f64,
+    /// Ground/coyote jump takeoffs observed across the evaluated visits.
+    #[serde(default)]
+    pub ground_jumps: u64,
+    /// Share of ground jump takeoffs cut short via early release (`>= 0.35` body lengths shaved).
+    #[serde(default)]
+    pub partial_jump_fraction: f64,
+    /// Share of ground jump takeoffs interrupted by an overhead ceiling bonk.
+    #[serde(default)]
+    pub ceiling_bonk_fraction: f64,
+    /// 10th percentile pure-apex vertical rise (in body lengths) across uninterrupted jumps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apex_rise_bl_p10: Option<f64>,
+    /// Median pure-apex vertical rise (in body lengths) across uninterrupted jumps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apex_rise_bl_p50: Option<f64>,
+    /// 90th percentile pure-apex vertical rise (in body lengths) across uninterrupted jumps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apex_rise_bl_p90: Option<f64>,
     pub controls: Option<ControlProfile>,
 }
 
@@ -341,7 +369,7 @@ pub struct LayerMetrics {
 }
 
 /// Five-number summary + mean for a scalar metric across a population.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScalarSpread {
     pub min: f64,
     pub q1: f64,
@@ -367,6 +395,10 @@ pub struct PopulationSpread {
     pub jump_fraction: ScalarSpread,
     pub jump_press_hz: ScalarSpread,
     pub grounded_jump_fraction: ScalarSpread,
+    #[serde(default)]
+    pub partial_jump_fraction: ScalarSpread,
+    #[serde(default)]
+    pub ceiling_bonk_fraction: ScalarSpread,
     pub dive_fraction: ScalarSpread,
     pub airborne_fraction: ScalarSpread,
     pub ledge_fraction: ScalarSpread,
@@ -724,7 +756,10 @@ pub fn run_profiled_reference(
 
     let mut controls = DuckControls::default();
     let mut invalid_decisions = 0_u32;
-    let mut state = RolloutAccumulator::new(policy != Reference::Scripted);
+    let mut state = RolloutAccumulator::new(
+        policy != Reference::Scripted,
+        case.task() == CreatureTask::SpacelingPlanet,
+    );
 
     let mut episode = episode;
     let progress = loop {
@@ -787,7 +822,10 @@ fn run_profiled(
 ) -> Result<(Visit, VisitTelemetry), EvolutionError> {
     let mut controls = DuckControls::default();
     let mut invalid_decisions = 0_u32;
-    let mut state = RolloutAccumulator::new(reference != Some(Reference::Scripted));
+    let mut state = RolloutAccumulator::new(
+        reference != Some(Reference::Scripted),
+        case.task() == CreatureTask::SpacelingPlanet,
+    );
     let progress = loop {
         let active = episode.controls_active();
         let sample = if active { episode.tick_sample() } else { None };
@@ -826,27 +864,143 @@ fn run_profiled(
     ))
 }
 
+struct ActiveJump {
+    takeoff_alt: f32,
+    max_alt: f32,
+    body_len: f32,
+    cut_shaved_bl: f32,
+    cut_applied: bool,
+    ceiling_bonked: bool,
+    ledge_caught: bool,
+    reached_apex: bool,
+}
+
 struct RolloutAccumulator {
     telemetry: VisitTelemetry,
-    prev_pos: Option<Vec2>,
+    radial_up: bool,
+    prev_sample: Option<CreatureTickSample>,
+    prev_controls: Option<DuckControls>,
+    active_jump: Option<ActiveJump>,
     last_move_sign: i8,
     prev_jump: bool,
 }
 
 impl RolloutAccumulator {
-    fn new(track_controls: bool) -> Self {
+    fn new(track_controls: bool, radial_up: bool) -> Self {
         Self {
             telemetry: VisitTelemetry {
                 controls: track_controls.then(ControlTelemetry::default),
                 ..VisitTelemetry::default()
             },
-            prev_pos: None,
+            radial_up,
+            prev_sample: None,
+            prev_controls: None,
+            active_jump: None,
             last_move_sign: 0,
             prev_jump: false,
         }
     }
 
+    fn altitude_and_vy(&self, sample: CreatureTickSample) -> (f32, f32) {
+        if self.radial_up {
+            let r = sample.position.length();
+            if r > 1e-4 {
+                let up = sample.position / r;
+                (r, sample.velocity.dot(up))
+            } else {
+                (0.0, sample.velocity.y)
+            }
+        } else {
+            (sample.position.y, sample.velocity.y)
+        }
+    }
+
+    fn flush_jump(&mut self) {
+        let Some(jump) = self.active_jump.take() else {
+            return;
+        };
+        let t = &mut self.telemetry;
+        t.ground_jumps += 1;
+        if jump.cut_shaved_bl >= PARTIAL_JUMP_SHAVED_BL {
+            t.partial_jumps += 1;
+        }
+        if jump.ceiling_bonked {
+            t.ceiling_bonks += 1;
+        }
+        if jump.reached_apex && !jump.ceiling_bonked && !jump.ledge_caught {
+            let rise_bl = ((jump.max_alt - jump.takeoff_alt).max(0.0) / jump.body_len) as f64;
+            t.pure_apex_rises_bl.push(rise_bl);
+        }
+    }
+
     fn record(&mut self, sample: CreatureTickSample, controls: Option<DuckControls>) {
+        let body_len_f32 = (2.0 * sample.radius).max(1e-4);
+        let body_len = f64::from(body_len_f32);
+        let (cur_alt, cur_vy) = self.altitude_and_vy(sample);
+
+        if let Some(prev) = self.prev_sample {
+            let (prev_alt, prev_vy) = self.altitude_and_vy(prev);
+            self.telemetry.horizontal_travel_bl +=
+                f64::from((sample.position.x - prev.position.x).abs()) / body_len;
+            self.telemetry.vertical_travel_bl +=
+                f64::from((sample.position.y - prev.position.y).abs()) / body_len;
+
+            if let Some(jump) = self.active_jump.as_mut() {
+                jump.max_alt = jump.max_alt.max(cur_alt);
+                if sample.ledge_attached {
+                    jump.ledge_caught = true;
+                } else if !sample.grounded && prev_vy > 2.2 && cur_vy <= 0.15 {
+                    // Under 18 m/s² gravity, a 0.5 jump cut from >2.2 m/s leaves >=0.8 m/s,
+                    // so a single-tick slam to <=0.15 m/s while airborne is an overhead bonk.
+                    jump.ceiling_bonked = true;
+                } else if !jump.cut_applied
+                    && !sample.grounded
+                    && prev_vy > 1.2
+                    && cur_vy > 0.15
+                    && cur_vy < prev_vy * 0.65
+                    && (prev_vy - cur_vy) > 0.75
+                    && self.prev_controls.is_none_or(|c| !c.jump)
+                {
+                    let shaved_m = 0.75 * prev_vy * prev_vy / (2.0 * SURFACE_GRAVITY_M_S2);
+                    jump.cut_shaved_bl = shaved_m / jump.body_len;
+                    jump.cut_applied = true;
+                }
+                if prev_vy > 0.0
+                    && cur_vy <= 0.0
+                    && !sample.grounded
+                    && !sample.ledge_attached
+                    && !jump.ceiling_bonked
+                {
+                    jump.reached_apex = true;
+                }
+                if (sample.grounded && cur_vy <= 0.5) || sample.ledge_attached {
+                    self.flush_jump();
+                }
+            }
+
+            if self.active_jump.is_none()
+                && !prev.ledge_attached
+                && !sample.ledge_attached
+                && cur_vy > 2.0 * body_len_f32
+                && (cur_vy - prev_vy) > 2.0 * body_len_f32
+            {
+                self.active_jump = Some(ActiveJump {
+                    takeoff_alt: prev_alt,
+                    max_alt: prev_alt.max(cur_alt),
+                    body_len: body_len_f32,
+                    cut_shaved_bl: 0.0,
+                    cut_applied: false,
+                    ceiling_bonked: false,
+                    ledge_caught: false,
+                    reached_apex: false,
+                });
+            }
+        }
+        self.prev_sample = Some(sample);
+        if let Some(ctrl) = controls {
+            self.prev_controls = Some(ctrl);
+        }
+
         let t = &mut self.telemetry;
         t.active_ticks += 1;
         if !sample.grounded {
@@ -855,7 +1009,6 @@ impl RolloutAccumulator {
         if sample.ledge_attached {
             t.ledge_ticks += 1;
         }
-        let body_len = (2.0 * sample.radius).max(1e-4) as f64;
         t.speed_x_bl_sum += f64::from(sample.velocity.x.abs()) / body_len;
         let dx_goal = sample.goal.x - sample.position.x;
         let goal_far = dx_goal.abs() > sample.radius;
@@ -865,11 +1018,6 @@ impl RolloutAccumulator {
                 t.vel_goal_aligned_ticks += 1;
             }
         }
-        if let Some(prev) = self.prev_pos {
-            t.horizontal_travel_bl += f64::from((sample.position.x - prev.x).abs()) / body_len;
-            t.vertical_travel_bl += f64::from((sample.position.y - prev.y).abs()) / body_len;
-        }
-        self.prev_pos = Some(sample.position);
 
         if let (Some(ctrl), Some(c)) = (controls, t.controls.as_mut()) {
             c.decisions += 1;
@@ -920,7 +1068,8 @@ impl RolloutAccumulator {
         }
     }
 
-    fn finish(self) -> VisitTelemetry {
+    fn finish(mut self) -> VisitTelemetry {
+        self.flush_jump();
         self.telemetry
     }
 }
@@ -950,6 +1099,10 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
     let mut goal_far_ticks = 0_u64;
     let mut horiz_travel_sum = 0.0_f64;
     let mut vert_travel_sum = 0.0_f64;
+    let mut ground_jumps = 0_u64;
+    let mut partial_jumps = 0_u64;
+    let mut ceiling_bonks = 0_u64;
+    let mut pure_apex_rises_bl = Vec::new();
 
     let mut any_controls = false;
     let mut decisions = 0_u64;
@@ -1018,6 +1171,10 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
             goal_far_ticks += t.goal_far_ticks;
             horiz_travel_sum += t.horizontal_travel_bl;
             vert_travel_sum += t.vertical_travel_bl;
+            ground_jumps += t.ground_jumps;
+            partial_jumps += t.partial_jumps;
+            ceiling_bonks += t.ceiling_bonks;
+            pure_apex_rises_bl.extend_from_slice(&t.pure_apex_rises_bl);
 
             if let Some(c) = &t.controls {
                 any_controls = true;
@@ -1064,6 +1221,17 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
         grounded_jump_fraction: ratio(grounded_jump_presses as f64, jump_presses as f64),
     });
 
+    let (apex_rise_bl_p10, apex_rise_bl_p50, apex_rise_bl_p90) = if pure_apex_rises_bl.is_empty() {
+        (None, None, None)
+    } else {
+        pure_apex_rises_bl.sort_by(f64::total_cmp);
+        (
+            Some(percentile_sorted(&pure_apex_rises_bl, 0.10)),
+            Some(percentile_sorted(&pure_apex_rises_bl, 0.50)),
+            Some(percentile_sorted(&pure_apex_rises_bl, 0.90)),
+        )
+    };
+
     BehaviorProfile {
         episodes,
         pairs: pairs.len(),
@@ -1093,6 +1261,12 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
         vel_goal_aligned_fraction: ratio(vel_goal_aligned as f64, goal_far_ticks as f64),
         mean_horizontal_travel_bl: ratio(horiz_travel_sum, episodes as f64),
         mean_vertical_travel_bl: ratio(vert_travel_sum, episodes as f64),
+        ground_jumps,
+        partial_jump_fraction: ratio(partial_jumps as f64, ground_jumps as f64),
+        ceiling_bonk_fraction: ratio(ceiling_bonks as f64, ground_jumps as f64),
+        apex_rise_bl_p10,
+        apex_rise_bl_p50,
+        apex_rise_bl_p90,
         controls,
     }
 }
@@ -2369,6 +2543,8 @@ fn summarize_population_spread(
         jump_fraction: ctrl_or_zero(|c| c.jump_fraction),
         jump_press_hz: ctrl_or_zero(|c| c.jump_press_hz),
         grounded_jump_fraction: ctrl_or_zero(|c| c.grounded_jump_fraction),
+        partial_jump_fraction: extract(|b| b.partial_jump_fraction),
+        ceiling_bonk_fraction: extract(|b| b.ceiling_bonk_fraction),
         dive_fraction: ctrl_or_zero(|c| c.dive_fraction),
         airborne_fraction: extract(|b| b.airborne_fraction),
         ledge_fraction: extract(|b| b.ledge_fraction),

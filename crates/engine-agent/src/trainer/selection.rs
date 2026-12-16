@@ -10,7 +10,8 @@ const STAGNATION_WINDOW: u32 = 5;
 /// Generations over which mutation eases back after stagnation ends.
 const RECOVERY_WINDOW: u32 = 3;
 /// Generations between simultaneous ring migrations across islands.
-pub const MIGRATION_INTERVAL: u32 = 25;
+/// Spaced far enough apart that island demes actually diverge before sharing leaders.
+pub const MIGRATION_INTERVAL: u32 = 100;
 
 /// Exponential moving average decay for mutation-arm credit updates.
 const PORTFOLIO_ALPHA: f64 = 0.15;

@@ -240,9 +240,12 @@ impl C3Genome {
                 let limit = (3.0 / fan_in as f32).sqrt();
                 let count = shape.iter().product::<usize>();
                 let values = if name == "rec_gate.bias" {
+                    // Span fast (~0.02 s) to ~0.5 s resting half-lives at 60 Hz
+                    // while staying in sigmoid's active slope so sensory events
+                    // can still gate slow units open or latch them closed.
                     let denom = count.saturating_sub(1).max(1) as f32;
                     (0..count)
-                        .map(|i| -0.5 - 5.0 * (i as f32 / denom))
+                        .map(|i| -0.5 - 3.3 * (i as f32 / denom))
                         .collect()
                 } else if shape.len() == 1 {
                     vec![0.0; count]

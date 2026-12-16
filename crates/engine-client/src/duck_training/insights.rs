@@ -542,9 +542,29 @@ impl InsightsState {
 
         // Population health, spread, diversity & saturation alert.
         let ps = &run.population_spread;
+        let jump_precision = run.champion.as_ref().map_or_else(String::new, |c| {
+            if c.ground_jumps == 0 {
+                "\nChamp jumps: none".into()
+            } else {
+                let rise = match (c.apex_rise_bl_p10, c.apex_rise_bl_p50, c.apex_rise_bl_p90) {
+                    (Some(p10), Some(p50), Some(p90)) => {
+                        format!(" · Rise {p10:.1}/{p50:.1}/{p90:.1} bl")
+                    }
+                    _ => String::new(),
+                };
+                format!(
+                    "\nChamp jumps ({}): {:.0}% partial · {:.0}% bonk{rise} (pool med {:.0}% / {:.0}%)",
+                    c.ground_jumps,
+                    c.partial_jump_fraction * 100.0,
+                    c.ceiling_bonk_fraction * 100.0,
+                    ps.partial_jump_fraction.median * 100.0,
+                    ps.ceiling_bonk_fraction.median * 100.0,
+                )
+            }
+        });
         w.set_duck_insights_pop(
             format!(
-                "Kept pool ({}/{} evaluated): {} exiting, {} both doors\nExits Q1 {:.0}% · Med {:.0}% · Q3 {:.0}% · Max {:.0}%\nRun {:.0}% · Jump {:.2}/s ({:.0}% grnd) · Dive {:.0}% · Ledge {:.1}% · Goal {:.0}%",
+                "Kept pool ({}/{} evaluated): {} exiting, {} both doors\nExits Q1 {:.0}% · Med {:.0}% · Q3 {:.0}% · Max {:.0}%\nRun {:.0}% · Jump {:.2}/s ({:.0}% grnd) · Dive {:.0}% · Ledge {:.1}% · Goal {:.0}%{jump_precision}",
                 ps.evaluated_count,
                 ps.total_population,
                 ps.exiting_members,
@@ -622,6 +642,14 @@ impl InsightsState {
                 format!("High falls ({:.0}% median)", ps.fall_rate.median * 100.0),
                 1,
             )
+        } else if ps.ceiling_bonk_fraction.median >= 0.40 {
+            (
+                format!(
+                    "High ceiling bonks ({:.0}% median)",
+                    ps.ceiling_bonk_fraction.median * 100.0
+                ),
+                1,
+            )
         } else {
             (String::new(), 0)
         };
@@ -639,15 +667,22 @@ impl InsightsState {
                 }
                 let b = &e.behavior;
                 let (jmp, run_f, dive_f) = match &b.controls {
-                    Some(c) => (
-                        format!(
-                            "{:.1}/s ({:.0}%g)",
-                            c.jump_press_hz,
-                            c.grounded_jump_fraction * 100.0
-                        ),
-                        format!("{:.0}%", c.run_fraction * 100.0),
-                        format!("{:.0}%", c.dive_fraction * 100.0),
-                    ),
+                    Some(c) => {
+                        let partial = if b.ground_jumps > 0 {
+                            format!(", {:.0}%p", b.partial_jump_fraction * 100.0)
+                        } else {
+                            String::new()
+                        };
+                        (
+                            format!(
+                                "{:.1}/s ({:.0}%g{partial})",
+                                c.jump_press_hz,
+                                c.grounded_jump_fraction * 100.0
+                            ),
+                            format!("{:.0}%", c.run_fraction * 100.0),
+                            format!("{:.0}%", c.dive_fraction * 100.0),
+                        )
+                    }
                     None => ("—".into(), "—".into(), "—".into()),
                 };
                 let row_can_watch = watch_ready

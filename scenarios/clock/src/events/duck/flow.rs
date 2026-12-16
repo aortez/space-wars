@@ -231,6 +231,7 @@ fn trajectory(
         climb: false,
         drop: false,
         walk: false,
+        cut_time: None,
         next_target: None,
     };
     safe(course, result, radius, caps).then_some(result)

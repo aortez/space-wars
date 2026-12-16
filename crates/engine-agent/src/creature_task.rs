@@ -544,6 +544,30 @@ pub fn curriculum_graduation_cases(
         .collect())
 }
 
+/// Picks the curriculum tier for `slot` in a `count`-case batch at active `tier`.
+/// For `tier >= 2` and `count >= 6`, reserves two stratified review slots —
+/// always including `tier - 1` plus an earlier tier from `0..tier - 1` — so
+/// harder tiers cannot catastrophically forget preceding skills.
+pub(crate) fn curriculum_slot_tier(tier: u8, count: usize, slot: usize, seed: u64) -> u8 {
+    let review_slots = if tier == 0 || count < 2 {
+        0
+    } else if tier >= 2 && count >= 6 {
+        (count / 3).max(2).min(count - 2)
+    } else {
+        (count / 4).max(1).min(count - 1)
+    };
+    let primary_slots = count - review_slots;
+    if slot < primary_slots {
+        tier
+    } else if slot == primary_slots && review_slots >= 2 {
+        tier - 1
+    } else if review_slots >= 2 && tier >= 2 {
+        (seed % u64::from(tier - 1)) as u8
+    } else {
+        (seed % u64::from(tier)) as u8
+    }
+}
+
 fn curriculum_courses(
     task: CreatureTask,
     seed: u64,
@@ -558,20 +582,10 @@ fn curriculum_courses(
     }
     let max_tier = (task.tier_count() - 1) as u8;
     let tier = tier.min(max_tier);
-    let review_slots = if tier == 0 || count < 2 {
-        0
-    } else {
-        (count / 4).max(1).min(count - 1)
-    };
-    let primary_slots = count - review_slots;
     Ok((0..count)
         .map(|slot| {
             let s = case_seed(task, seed, generation, first + slot, set);
-            let chosen_tier = if slot < primary_slots {
-                tier
-            } else {
-                (s % u64::from(tier)) as u8
-            };
+            let chosen_tier = curriculum_slot_tier(tier, count, slot, s);
             let pattern =
                 CoursePattern::from_task_tier(task, chosen_tier).expect("clamped curriculum tier");
             mirrored(build_case(s, pattern))

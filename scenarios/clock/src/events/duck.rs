@@ -851,6 +851,7 @@ impl DuckEvent {
         self.observe_automatic_ledge();
         if ledge_driven {
             self.paddling = false;
+            self.controller.disarm_jump_cut();
             if let Some(player) = &mut self.player {
                 player.jump_pending = false;
                 player.jump_cut_armed = false;
@@ -982,6 +983,12 @@ impl DuckEvent {
             self.paddling |= !grounded
                 && self.water_report.submerged_fraction >= player_control::SWIM_MIN_IMMERSION
                 && (player.jump_held || player.diving);
+        } else {
+            delta.y += self.controller.jump_cut_delta(
+                observed,
+                self.water_report.submerged_fraction,
+                jumped_this_tick,
+            );
         }
         delta.x *= screen;
         world.apply_velocity_delta(DUCK_BODY, delta, true);

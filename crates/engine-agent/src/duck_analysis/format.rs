@@ -311,18 +311,19 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
         let _ = writeln!(out);
         let _ = writeln!(
             out,
-            "| Gen | Genome | Exit% | L/R% | Both% | Fall% | Med s | GoalPush | Run% | Jump% | JmpHz (Grnd%) | Dive% | Air% |"
+            "| Gen | Genome | Exit% | L/R% | Both% | Fall% | Med s | GoalPush | Run% | Jump% | JmpHz (Grnd%) | Part% | Bonk% | Dive% | Air% |"
         );
         let _ = writeln!(
             out,
-            "|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|"
+            "|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|"
         );
         for pt in &run.archive_arc {
             let b = &pt.behavior;
             let (gp, run_f, jmp_f, jmp_hz, dive_f) = ctrl_cols(b);
+            let (part_f, bonk_f, _) = jump_precision_cols(b);
             let _ = writeln!(
                 out,
-                "| {} | `{}` | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | `{}` | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 pt.generation,
                 short_id(&pt.genome_id),
                 pct(b.exit_rate),
@@ -335,6 +336,8 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
                 run_f,
                 jmp_f,
                 jmp_hz,
+                part_f,
+                bonk_f,
                 dive_f,
                 pct(b.airborne_fraction),
             );
@@ -361,6 +364,8 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
     write_spread_pct(out, "Jump held", &ps.jump_fraction);
     write_spread_num(out, "Jump presses / sec", &ps.jump_press_hz, 2);
     write_spread_pct(out, "Grounded jump share", &ps.grounded_jump_fraction);
+    write_spread_pct(out, "Partial jump share", &ps.partial_jump_fraction);
+    write_spread_pct(out, "Ceiling bonk share", &ps.ceiling_bonk_fraction);
     write_spread_pct(out, "Dive held", &ps.dive_fraction);
     write_spread_pct(out, "Airborne time", &ps.airborne_fraction);
     write_spread_pct(out, "Ledge hang time", &ps.ledge_fraction);
@@ -414,18 +419,19 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
         let _ = writeln!(out);
         let _ = writeln!(
             out,
-            "| Role | Rank | Genome | Exit% | L/R% | Fall% | Med s | GoalPush | Run% | Jump% | JmpHz (Grnd%) | Dive% | Ledge% |"
+            "| Role | Rank | Genome | Exit% | L/R% | Fall% | Med s | GoalPush | Run% | Jump% | JmpHz (Grnd%) | Part% | Bonk% | Dive% | Ledge% |"
         );
         let _ = writeln!(
             out,
-            "|---|---:|---|---:|---|---:|---:|---:|---:|---:|---|---:|---:|"
+            "|---|---:|---|---:|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|"
         );
         for e in &arch.entries {
             let b = &e.behavior;
             let (gp, run_f, jmp_f, jmp_hz, dive_f) = ctrl_cols(b);
+            let (part_f, bonk_f, _) = jump_precision_cols(b);
             let _ = writeln!(
                 out,
-                "| `{}` | #{} | `{}` | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| `{}` | #{} | `{}` | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 e.role,
                 e.rank,
                 short_id(&e.genome_id),
@@ -438,6 +444,8 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
                 run_f,
                 jmp_f,
                 jmp_hz,
+                part_f,
+                bonk_f,
                 dive_f,
                 pct(b.ledge_fraction),
             );
@@ -496,16 +504,17 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
 fn write_behavior_header(out: &mut String) {
     let _ = writeln!(
         out,
-        "| Policy | Exit% | L/R% | Both% | Fall% | Med s | GoalPush | Vel->Goal | Abs Move | L/R Move | Flip/s | Run% | Jump% | JmpHz (Grnd%) | Dive% | Air% | Ledge% |"
+        "| Policy | Exit% | L/R% | Both% | Fall% | Med s | GoalPush | Vel->Goal | Abs Move | L/R Move | Flip/s | Run% | Jump% | JmpHz (Grnd%) | Part% | Bonk% | Rise (bl p10/50/90) | Dive% | Air% | Ledge% |"
     );
     let _ = writeln!(
         out,
-        "|---|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---:|---:|"
+        "|---|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---:|---|---:|---:|---:|"
     );
 }
 
 fn write_behavior_row(out: &mut String, label: &str, b: &BehaviorProfile) {
     let (gp, run_f, jmp_f, jmp_hz, dive_f) = ctrl_cols(b);
+    let (part_f, bonk_f, rise_bl) = jump_precision_cols(b);
     let (abs_mv, lr_mv, flip_hz) = match &b.controls {
         Some(c) => (
             format!("{:.2}", c.mean_abs_move),
@@ -519,7 +528,7 @@ fn write_behavior_row(out: &mut String, label: &str, b: &BehaviorProfile) {
     };
     let _ = writeln!(
         out,
-        "| {} | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+        "| {} | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
         label,
         pct(b.exit_rate),
         pct(b.left_door_exit_rate),
@@ -535,6 +544,9 @@ fn write_behavior_row(out: &mut String, label: &str, b: &BehaviorProfile) {
         run_f,
         jmp_f,
         jmp_hz,
+        part_f,
+        bonk_f,
+        rise_bl,
         dive_f,
         pct(b.airborne_fraction),
         pct(b.ledge_fraction),
@@ -706,6 +718,21 @@ fn write_layer_table(out: &mut String, layers: &[LayerMetrics]) {
         );
     }
     let _ = writeln!(out);
+}
+
+fn jump_precision_cols(b: &BehaviorProfile) -> (String, String, String) {
+    if b.ground_jumps == 0 {
+        return ("—".into(), "—".into(), "—".into());
+    }
+    let rise = match (b.apex_rise_bl_p10, b.apex_rise_bl_p50, b.apex_rise_bl_p90) {
+        (Some(p10), Some(p50), Some(p90)) => format!("{p10:.1}/{p50:.1}/{p90:.1}"),
+        _ => "—".into(),
+    };
+    (
+        pct(b.partial_jump_fraction),
+        pct(b.ceiling_bonk_fraction),
+        rise,
+    )
 }
 
 fn ctrl_cols(b: &BehaviorProfile) -> (String, String, String, String, String) {
