@@ -58,18 +58,15 @@ In a test with a deliberately broken tip, the visitor moved the
 
 ![A stranded spaceling takes the end of a loose segment, backs up and leaves it on the floor](../screenshots/clock/tanks-1024x768-stranded-wood-zoom.png)
 
-The close-up follows an earlier run at 1024×768 with seed 9715, steady lamps and
-the reading held at 12:39:50. Preview Tanks, Evergreen, Snow, Snow and
-Falling in order, waiting 20 seconds after Evergreen and each storm.
-The bars broke branches off the trees. The visitor found its own piece and moved it
-3.93 m. The client test `tanks_a_stranded_spaceling_hauls_wood_after_falling`
-replays the sequence and saves the strip when `SPACEWARS_TANKS_ARTIFACTS`
-names a directory.
-
-With the physical pack the same sequence sent the visitor about 95 m
-across the room. It landed halfway with 23% charge left, recharged on
-the floor, then landed beside the wood with about 10% left. The hand
-still did the whole four-meter pull on foot.
+The close-up shows an earlier visit after two storms. Meltwater moves
+the floor panels and changes which branches end up in the open.
+To see a pull independently of the weather, use 1024×768, seed 9715,
+steady lamps, automatic events off and the reading held at 12:28:50.
+Preview Tanks. When the fight ends, preview Evergreen. Ten seconds
+later, preview Falling. The trees have grown in and the bars knock
+branches loose. The visitor pulled a 220 kg segment 3.925 m in this
+replay. The client test `tanks_a_stranded_spaceling_hauls_wood_after_falling`
+saves the strip when `SPACEWARS_TANKS_ARTIFACTS` names a directory.
 
 ### Cutting and flying a load
 
@@ -92,17 +89,18 @@ the pack fires. It steers with walk and jump in the suit's gravity frame,
 slows over the target and lets the boots take the landing. The hand
 stays closed until touchdown. A slipping grip drops a moving body.
 
-Run the same sequence at 10:00:50. The visitor cut 75 kg from a 220 kg
-segment, flew the offcut about four meters and left it 13 cm short of
-the mark. The 145 kg tip stayed behind. Set `SPACEWARS_TANKS_ARTIFACTS`
+Run the same sequence at 20:10:50. The visitor cut 75 kg from a 210 kg
+segment, flew the offcut 3.873 m and left it 13 cm short of the mark.
+The 135 kg tip stayed behind. Set `SPACEWARS_TANKS_ARTIFACTS`
 to a directory outside the checkout and run
 `tanks_a_stranded_spaceling_flies_a_cut_piece_after_falling` for a
 close-up.
 
-At 23:59:50 the old pull stalled after moving the log about a millimeter.
-Cutting let the pilot carry a piece 3.875 m. Across 24 readings with
-this seed, the visitor tried 12 deliveries. All three flights and six
-of the seven pulls succeeded. Two approaches ended before pickup.
+For a visit with meltwater, use 14:09:50. Let Evergreen finish, then
+preview Snow twice and finally Falling. Wait 20 seconds after Evergreen
+and after each storm. With both water profiles the pilot found a 170 kg
+segment and flew a 75 kg piece about 3.88 m. It picked up wood on
+opposite sides of the room in the two runs.
 
 In Spacewars, the same controller flies the two-meter hatch
 beam clear of the door on a rotating planet in

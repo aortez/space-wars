@@ -1108,9 +1108,9 @@ fn tanks_the_hills_leave_a_spaceling_stranded_on_the_clock() {
 /// The fight leaves a visitor. Falling breaks an evergreen and leaves a
 /// clear route away from the debris. No branch or pilot is placed by hand.
 fn wood_after_falling(viewport: Viewport, reading: [u8; 3]) -> scenario_clock::ClockState {
-    use ClockEventKind::{Evergreen, Falling, Snow, Tanks};
+    use ClockEventKind::{Evergreen, Falling, Tanks};
     let mut state = face_fight_at(viewport, 9715, reading);
-    for kind in [Tanks, Evergreen, Snow, Snow, Falling] {
+    for kind in [Tanks, Evergreen, Falling] {
         if kind != Tanks {
             ClockScenario::step(
                 &mut state,
@@ -1119,6 +1119,15 @@ fn wood_after_falling(viewport: Viewport, reading: [u8; 3]) -> scenario_clock::C
             );
         }
         assert_eq!(state.event_kind(), Some(kind));
+        if kind == Evergreen {
+            // Drop the bars at the end of the ten-second grow-in. Waiting
+            // for meltwater changes which branches reach the open floor.
+            for _ in 0..10 * scenario_clock::FIXED_HZ {
+                step(&mut state);
+            }
+            assert_eq!(state.snow_state().unwrap().melted, 0);
+            continue;
+        }
         for _ in 0..3600 {
             step(&mut state);
             if state.event_kind().is_none() {
@@ -1126,11 +1135,6 @@ fn wood_after_falling(viewport: Viewport, reading: [u8; 3]) -> scenario_clock::C
             }
         }
         assert!(state.event_kind().is_none());
-        if matches!(kind, Evergreen | Snow) {
-            for _ in 0..1200 {
-                step(&mut state);
-            }
-        }
     }
 
     state
@@ -1143,7 +1147,7 @@ fn tanks_a_stranded_spaceling_flies_a_cut_piece_after_falling() {
     let camera = Camera::new();
     let viewport = Viewport::new(1024., 768.);
     camera.window.set_size(PhysicalSize::new(1024, 768));
-    let mut state = wood_after_falling(viewport, [10, 0, 50]);
+    let mut state = wood_after_falling(viewport, [20, 10, 50]);
     let mut shots = Vec::new();
     let mut source: Option<(u64, f32, f32)> = None;
     let mut center = 0.;
@@ -1187,7 +1191,8 @@ fn tanks_a_stranded_spaceling_flies_a_cut_piece_after_falling() {
         } else {
             source = Some((trip.entity, load.mass, load.motion.position.y));
             // Frame the whole route, allowing for the half piece toward the pilot.
-            center = (trip.from_milli + trip.goal_milli) as f32 / 2000. - 0.25;
+            let way = (trip.goal_milli - trip.from_milli).signum() as f32;
+            center = (trip.from_milli + trip.goal_milli) as f32 / 2000. + way * 0.25;
         }
         let mut frame = ClockScenario::render_frame(&state);
         frame.camera.center.x = center;
@@ -1217,7 +1222,7 @@ fn tanks_a_stranded_spaceling_hauls_wood_after_falling() {
     let camera = Camera::new();
     let viewport = Viewport::new(1024., 768.);
     camera.window.set_size(PhysicalSize::new(1024, 768));
-    let mut state = wood_after_falling(viewport, [12, 39, 50]);
+    let mut state = wood_after_falling(viewport, [12, 28, 50]);
     // Take three shots of the same patch of floor, at pickup,
     // halfway back and as the visitor leaves by jetpack.
     let mut shots = Vec::new();
