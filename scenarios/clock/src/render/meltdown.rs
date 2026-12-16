@@ -1,7 +1,7 @@
 //! Meltdown uses bounded convex primitives in both render paths.
 use super::*;
 use crate::events::meltdown::{Lengths, MeltdownEvent};
-use engine_water::{Column, Parcel};
+use engine_water::{Column, Parcel, ParcelForm};
 
 mod slopes;
 mod solids;
@@ -247,7 +247,46 @@ pub(super) fn render_water_colors(
     // The ribbons represent water still in flight. Their area is the transported
     // volume: accelerating water stretches and thins rather than retaining a
     // pool-height rectangle down the entire cliff.
+    let use_authoritative_forms = water.config().stream_breakup.is_some();
     for (index, parcel) in water.parcels().iter().enumerate() {
+        if use_authoritative_forms {
+            match water.parcel_form(index) {
+                Some(ParcelForm::Stream(spill) | ParcelForm::Sheet(spill)) => {
+                    for (piece, &quad) in spill.quads().iter().enumerate() {
+                        let points = clip_channel(quad, parcel.horizontal_bounds);
+                        solids::render(frame, points, water.solid_boxes(), layer, color);
+                        if !spill.has_surface(piece) {
+                            continue;
+                        }
+                        let (a, b, c, d) = if spill.surface_side == 1 {
+                            (quad[3], quad[2], quad[1], quad[0])
+                        } else {
+                            (quad[0], quad[1], quad[2], quad[3])
+                        };
+                        let inset = |outer: Vec2, inner: Vec2| {
+                            let lip = 1.2 * unit;
+                            outer
+                                + (inner - outer)
+                                    * (lip / (inner - outer).length().max(lip)).min(0.24)
+                        };
+                        let points = clip_channel(
+                            [inset(a, d), inset(b, c), b, a],
+                            parcel.horizontal_bounds,
+                        );
+                        solids::render(frame, points, water.solid_boxes(), layer, edge_color);
+                    }
+                }
+                Some(ParcelForm::Droplet(drop)) => {
+                    if drop.half_width < 0.05 * unit {
+                        continue;
+                    }
+                    let points = clip_channel(drop.outline(), parcel.horizontal_bounds);
+                    solids::render(frame, points, water.solid_boxes(), layer, color);
+                }
+                None => {}
+            }
+            continue;
+        }
         if let Some(spill) = water.spill_ribbon(index) {
             for (piece, &quad) in spill.quads().iter().enumerate() {
                 let points = clip_channel(quad, parcel.horizontal_bounds);

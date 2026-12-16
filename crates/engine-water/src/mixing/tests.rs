@@ -27,6 +27,7 @@ fn metadata(p: Parcel, pool: usize) -> Option<Spill> {
         tick: 10,
         tail: section,
         head: section,
+        breakup_age: 0.0,
     })
 }
 
@@ -444,6 +445,7 @@ fn junction_links_material_continuity_not_collision_frame_numbers() {
                 flow: 120.0,
                 material_offset: None,
             },
+            breakup_age: 0.0,
         };
         let a = parcel(-0.5, 0.0, 60.0, 1.0);
         let b = parcel(0.5, 0.0, -60.0, 1.0);

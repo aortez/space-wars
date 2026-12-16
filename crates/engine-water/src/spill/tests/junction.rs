@@ -21,6 +21,7 @@ fn compressed_junction_with_wide_shared_faces_uses_compact_fallback() {
             position: Vec2::new(1.75, -0.28),
             ..tail
         },
+        breakup_age: 0.0,
     };
     let parcel = Parcel {
         position: Vec2::new(0.875, -0.14),

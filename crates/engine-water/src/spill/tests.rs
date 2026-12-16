@@ -138,6 +138,7 @@ fn moving_outlet_slices_keep_the_exposed_surface_smooth_and_preserve_area() {
                 upstream_end: None,
                 tail,
                 head,
+                breakup_age: 0.0,
             };
             let parcel = Parcel {
                 position: (tail.position + head.position) * 0.5,
@@ -194,6 +195,7 @@ fn converging_outlet_faces_do_not_extrude_a_long_underside_spike() {
             velocity: Vec2::new(200.0, -20.0),
             ..tail
         },
+        breakup_age: 0.0,
     };
     let parcel = Parcel {
         position: Vec2::new(2.5, -0.5),
@@ -228,6 +230,7 @@ fn compressed_junction_does_not_turn_into_a_wide_spike() {
             position: Vec2::new(0.0, -0.001),
             ..tail
         },
+        breakup_age: 0.0,
     };
     let parcel = Parcel {
         position: Vec2::ZERO,

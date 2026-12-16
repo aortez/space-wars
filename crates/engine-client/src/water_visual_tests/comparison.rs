@@ -573,3 +573,189 @@ fn water_443_pool_settling_compares_baseline_and_candidate_profiles() {
         std::fs::write(dir.join("index.html"), html).unwrap();
     }
 }
+
+#[test]
+fn water_444_droplets_and_stream_breakup_compares_baseline_and_candidate_profiles() {
+    let output = std::env::var_os("SPACEWARS_WATER_444_ARTIFACTS").map(std::path::PathBuf::from);
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let cases = [
+        ComparisonCase::IsolatedRainAndSplash,
+        ComparisonCase::OutfallShutoff,
+        ComparisonCase::DigitRainTail,
+        ComparisonCase::ChangingWetSupport,
+        ComparisonCase::DeepAquariumDrain,
+        ComparisonCase::ClockFloorWave,
+    ];
+
+    let mut html = String::from(
+        "<!doctype html><meta charset=\"utf-8\"><title>Water Droplets & Stream Breakup (#444): BaselineV1 vs CandidateV1</title>\
+         <style>body{background:#101728;color:#eef2f7;font:14px system-ui;margin:20px}\
+         h1,h2{margin:16px 0 8px}table{border-collapse:collapse;margin:10px 0;font-size:13px}\
+         th,td{border:1px solid #2b3850;padding:4px 8px;text-align:right}\
+         th:first-child,td:first-child{text-align:left}\
+         .pair{display:grid;grid-template-columns:repeat(2,minmax(320px,1fr));gap:10px;margin-bottom:14px}\
+         figure{margin:0;background:#172136;padding:8px;border-radius:6px}\
+         figcaption{font-size:12px;color:#b8c7dc;margin-bottom:4px}\
+         img{display:block;width:100%;max-width:480px;height:auto;border:1px solid #2b3850}</style>\
+         <h1>Water Droplets & Stream Breakup (#444): BaselineV1 vs CandidateV1</h1>\
+         <p>Side-by-side raw solver geometry (cyan=stream, teal=sheet, red=droplet) and production raster captures at 800×480.</p>\
+         <h2>Flow Topology Summary</h2><table><tr>\
+         <th>Case</th><th>Streams</th><th>Sheets</th><th>Compact</th><th>Streaks</th>\
+         <th>Breakups (drops)</th><th>Drained</th><th>Cons err (cand)</th></tr>",
+    );
+
+    let mut sections = String::new();
+    let mut reports = Vec::new();
+
+    for case in cases {
+        let mut base = ComparisonRunner::new(case, WaterProfile::BaselineV1);
+        let mut cand = ComparisonRunner::new(case, WaterProfile::CandidateV1);
+        let captures = case.capture_ticks();
+        let total = case.total_ticks();
+        let mut base_trace = Vec::with_capacity(total as usize);
+        let mut cand_trace = Vec::with_capacity(total as usize);
+
+        writeln!(
+            sections,
+            "<h2>{} (<code>{}</code>)</h2>",
+            case.title(),
+            case.id()
+        )
+        .unwrap();
+
+        for tick in 1..=total {
+            let bs = base.step();
+            let cs = cand.step();
+            let bound = COMPARISON_CONTRACT.max_relative_conservation_error * cs.admitted.max(1.0);
+            assert!(
+                cs.conservation_error <= bound,
+                "{} candidate tick {tick}: conservation error {}",
+                case.id(),
+                cs.conservation_error
+            );
+            assert_eq!(
+                cs.detached_streak_rendered,
+                0,
+                "{} candidate tick {tick}: detached streaks must be zero",
+                case.id()
+            );
+            base_trace.push(bs);
+            cand_trace.push(cs);
+
+            if !captures.contains(&tick) {
+                continue;
+            }
+            let base_raw = base.raw_frame();
+            let cand_raw = cand.raw_frame();
+            let base_prod = base.production_frame();
+            let cand_prod = cand.production_frame();
+            validate_vector(
+                &cand_raw,
+                VIEWPORT,
+                &format!("{} t{tick} cand raw", case.id()),
+            );
+            validate_vector(
+                &cand_prod,
+                VIEWPORT,
+                &format!("{} t{tick} cand prod", case.id()),
+            );
+
+            let base_prod_px = raster(&base_prod, VIEWPORT);
+            let cand_prod_px = raster(&cand_prod, VIEWPORT);
+            let diff_px = pixel_diff_count(&base_prod_px, &cand_prod_px);
+
+            if let Some(dir) = &output {
+                let base_raw_px = raster(&base_raw, VIEWPORT);
+                let cand_raw_px = raster(&cand_raw, VIEWPORT);
+                let b_raw_png = format!("{}-t{tick:03}-base-raw.png", case.id());
+                let c_raw_png = format!("{}-t{tick:03}-cand-raw.png", case.id());
+                let b_prod_png = format!("{}-t{tick:03}-base-prod.png", case.id());
+                let c_prod_png = format!("{}-t{tick:03}-cand-prod.png", case.id());
+                write_png(&dir.join(&b_raw_png), &base_raw_px);
+                write_png(&dir.join(&c_raw_png), &cand_raw_px);
+                write_png(&dir.join(&b_prod_png), &base_prod_px);
+                write_png(&dir.join(&c_prod_png), &cand_prod_px);
+                writeln!(
+                    sections,
+                    "<div class=\"pair\">\
+                     <figure><figcaption>t={tick} ({:.2}s) BASELINE PROD · stream={} sheet={} compact={} streak={}</figcaption><img src=\"{b_prod_png}\"></figure>\
+                     <figure><figcaption>t={tick} ({:.2}s) CANDIDATE PROD · stream={} sheet={} compact={} streak={} brk={} (diff={diff_px}px)</figcaption><img src=\"{c_prod_png}\"></figure>\
+                     <figure><figcaption>t={tick} ({:.2}s) BASELINE RAW</figcaption><img src=\"{b_raw_png}\"></figure>\
+                     <figure><figcaption>t={tick} ({:.2}s) CANDIDATE RAW</figcaption><img src=\"{c_raw_png}\"></figure>\
+                     </div>",
+                    bs.time_s,
+                    bs.attached_streams,
+                    bs.released_sheets,
+                    bs.detached_compact_rendered,
+                    bs.detached_streak_rendered,
+                    cs.time_s,
+                    cs.attached_streams,
+                    cs.released_sheets,
+                    cs.detached_compact_rendered,
+                    cs.detached_streak_rendered,
+                    cs.stream_breakups,
+                    bs.time_s,
+                    cs.time_s,
+                )
+                .unwrap();
+            }
+        }
+
+        let b_run = ComparisonRunner::run_all(case, WaterProfile::BaselineV1);
+        let c_run = ComparisonRunner::run_all(case, WaterProfile::CandidateV1);
+        let bs = &b_run.summary;
+        let cs = &c_run.summary;
+
+        writeln!(
+            html,
+            "<tr><td>{}</td><td>{} → {}</td><td>{} → {}</td><td>{} → {}</td><td>{} → {}</td>\
+             <td>{} ({})</td><td>{:.2} → {:.2}</td><td>{:.2e}</td></tr>",
+            case.id(),
+            bs.total_attached_stream_samples,
+            cs.total_attached_stream_samples,
+            bs.total_released_sheet_samples,
+            cs.total_released_sheet_samples,
+            bs.total_detached_compact_samples,
+            cs.total_detached_compact_samples,
+            bs.total_detached_streak_samples,
+            cs.total_detached_streak_samples,
+            cs.final_stream_breakups,
+            cs.final_stream_breakup_drops,
+            bs.final_drained,
+            cs.final_drained,
+            cs.max_conservation_error,
+        )
+        .unwrap();
+
+        if let Some(dir) = &output {
+            std::fs::write(
+                dir.join(format!("{}-base.csv", case.id())),
+                trace_to_csv(&base_trace),
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join(format!("{}-cand.csv", case.id())),
+                trace_to_csv(&cand_trace),
+            )
+            .unwrap();
+        }
+        reports.push(json!({
+            "case": case.id(),
+            "baseline": bs,
+            "candidate": cs,
+        }));
+    }
+
+    writeln!(html, "</table>{sections}").unwrap();
+    if let Some(dir) = &output {
+        std::fs::write(
+            dir.join("summary.json"),
+            serde_json::to_string_pretty(&json!({ "issue": 444, "cases": reports })).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("index.html"), html).unwrap();
+    }
+}

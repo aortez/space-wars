@@ -153,6 +153,8 @@ pub(crate) struct Spill {
     pub upstream_end: Option<[u64; 2]>,
     pub tail: Section,
     pub head: Section,
+    /// Accumulated physical seconds spent below the capillary thinning threshold (#444).
+    pub breakup_age: f64,
 }
 
 impl Spill {
@@ -170,6 +172,7 @@ impl Spill {
             upstream_end: None,
             tail: section,
             head: section,
+            breakup_age: 0.0,
         }
     }
 
