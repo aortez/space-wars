@@ -417,8 +417,8 @@ fn settling_mechanical_energy_stays_bounded_and_pause_replay_is_bit_exact() {
         let pool = &world.pools()[0];
         let g = world.gravity();
         let dx = pool.spec().column_width;
-        let mean_h = pool.columns().map(|c| c.surface - c.bed).sum::<f64>()
-            / pool.spec().bed.len() as f64;
+        let mean_h =
+            pool.columns().map(|c| c.surface - c.bed).sum::<f64>() / pool.spec().bed.len() as f64;
         // Gravitational potential energy above flat equilibrium + face kinetic energy.
         let pe: f64 = pool
             .columns()
@@ -455,9 +455,7 @@ fn settling_mechanical_energy_stays_bounded_and_pause_replay_is_bit_exact() {
             } else {
                 -0.10
             };
-            world
-                .add_to_pool(0, i as f64 + 0.5, 1.2 + bump)
-                .unwrap();
+            world.add_to_pool(0, i as f64 + 0.5, 1.2 + bump).unwrap();
         }
         let e0 = pool_energy(&world);
         let mut e_max = e0;

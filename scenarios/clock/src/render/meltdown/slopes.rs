@@ -37,8 +37,10 @@ fn pieces(c: Column, previous: Option<Column>, next: Option<Column>) -> [[Vec2; 
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render(
     frame: &mut RenderFrame,
+    highlights: &mut Vec<RenderPrimitive>,
     c: Column,
     previous: Option<Column>,
     next: Option<Column>,
@@ -55,10 +57,9 @@ pub(super) fn render(
         let mut highlight = points;
         highlight[0].y = quad[3].y - ((quad[3].y - quad[0].y) * 0.24).min(1.2 * unit);
         highlight[1].y = quad[2].y - ((quad[2].y - quad[1].y) * 0.24).min(1.2 * unit);
-        frame.push_primitive(
-            layer,
-            RenderPrimitive::Polygon(RenderPolygon::filled(highlight, colors[1])),
-        );
+        highlights.push(RenderPrimitive::Polygon(RenderPolygon::filled(
+            highlight, colors[1],
+        )));
     }
 }
 
