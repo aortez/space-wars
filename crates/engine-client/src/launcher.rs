@@ -321,6 +321,10 @@ impl Launcher {
             "automatic_launch",
         );
         launch.scenario = scenario.into();
+        if scenario == "chess" {
+            launch.seed = crate::match_world::fresh_seed(launch.seed);
+            effective.chess.autostart_watch = true;
+        }
         if activity.repeat_matches {
             launch.seed = crate::match_world::fresh_seed(launch.seed);
             effective.spacewars.player_1_controller =

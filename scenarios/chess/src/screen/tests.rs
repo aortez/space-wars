@@ -150,6 +150,8 @@ fn every_line_and_label_fits_the_narrowest_panel() {
         "Check",
         "Claiming a draw",
         "Computer's turn",
+        "Duck's turn",
+        "Crow's turn",
         "Pick a piece",
         "Pick the move",
         "Not saved",
@@ -414,11 +416,11 @@ fn the_status_says_what_to_do_next_and_why_nothing_happened() {
     tap_square(state, square("e7"));
     assert_eq!(lines(state)[2], Some("No claim moves"));
 
-    // The computer's turn, and a game over.
+    // The computer's turn (Crow plays Black in 1P), and a game over.
     let state = &mut table(START, "e2e4", COMPUTER_PLAYS_BLACK, View::default());
     assert_eq!(
         lines(state),
-        [Some("Black to move"), Some("Computer's turn"), None]
+        [Some("Black to move"), Some("Crow's turn"), None]
     );
     press(state, Button::Confirm);
     assert_eq!(lines(state)[2], Some("Not your turn"));
@@ -655,7 +657,7 @@ fn the_menu_says_what_each_page_and_row_is() {
             .collect()
     };
     let state = &mut opened(Players::HOT_SEAT, View::default());
-    assert_eq!(words(state), ["Chess", "New Game", "Watch Computers"]);
+    assert_eq!(words(state), ["Chess", "New Game", "Watch Duck vs Crow"]);
     press(state, Button::Confirm);
     let new_game = [
         "New Game",
@@ -700,13 +702,15 @@ fn the_menu_says_what_each_page_and_row_is() {
     }
     let two_players = ["New Game", "Two players", "Time: Off", "Start", "Back"];
     assert_eq!(words(state), two_players);
-    for button in [Button::Back, Button::Down, Button::Confirm, Button::Left] {
+    for button in [Button::Back, Button::Down, Button::Confirm, Button::Right] {
         press(state, button);
     }
     let watch = [
-        "Watch Computers",
-        "White: Easy",
-        "Black: Normal",
+        "Watch Duck vs Crow",
+        "Duck min: 3k",
+        "Duck max: 100k",
+        "Crow min: 1k",
+        "Crow max: 100k",
         "Start",
         "Back",
     ];
@@ -714,14 +718,14 @@ fn the_menu_says_what_each_page_and_row_is() {
     // Over a game, the first page offers the way back to it.
     let state = &mut hot_seat(START, "");
     tap_action(state, ActionKind::Menu);
-    let entry = ["Chess", "New Game", "Watch Computers", "Back to game"];
+    let entry = ["Chess", "New Game", "Watch Duck vs Crow", "Back to game"];
     assert_eq!(words(state), entry);
 
     // With an unfinished game saved, the first page offers to continue it,
     // and a new game asks before it replaces it.
     let saved = Checkpoint::new(GameId(7), Players::HOT_SEAT, 1, &game(START, "e2e4"));
     let state = &mut found(Found::Kept(saved.unwrap()));
-    let entry = ["Chess", "Continue Game", "New Game", "Watch Computers"];
+    let entry = ["Chess", "Continue Game", "New Game", "Watch Duck vs Crow"];
     assert_eq!(words(state), entry);
     tap_row(state, Row::NewGame);
     tap_row(state, Row::Start);
@@ -740,7 +744,7 @@ fn the_menu_says_what_each_page_and_row_is() {
     let entry = [
         "Chess",
         "New Game",
-        "Watch Computers",
+        "Watch Duck vs Crow",
         "Retry saving",
         "Back to game",
     ];
@@ -769,8 +773,10 @@ fn every_title_and_row_of_the_menu_fits_its_card() {
         Row::Side,
         Row::Level,
         Row::Time,
-        Row::White,
-        Row::Black,
+        Row::DuckMin,
+        Row::DuckMax,
+        Row::CrowMin,
+        Row::CrowMax,
         Row::Start,
         Row::Replace,
         Row::Retry,
@@ -781,14 +787,17 @@ fn every_title_and_row_of_the_menu_fits_its_card() {
         for side in [Color::White, Color::Black] {
             for level in Level::ALL {
                 for time in TIMES {
-                    setups.push(Setup {
-                        mode,
-                        side,
-                        level,
-                        time,
-                        white: level,
-                        black: level,
-                    });
+                    for stop in engine_common::ChessStrengthStop::ALL {
+                        let range = engine_common::ChessStrengthRange::new(stop, stop);
+                        setups.push(Setup {
+                            mode,
+                            side,
+                            level,
+                            time,
+                            duck: range,
+                            crow: range,
+                        });
+                    }
                 }
             }
         }
@@ -1041,4 +1050,85 @@ fn the_same_state_draws_the_same_frame() {
     let again = &mut hot_seat(START, "e2e4");
     tap_square(again, square("e7"));
     assert_eq!(draw(again), frame);
+}
+
+#[test]
+fn duck_and_crow_avatars_render_in_watch_and_one_player_modes_without_overlap() {
+    use engine_common::{ChessSettings, ChessStrengthRange, ChessStrengthStop};
+
+    let watch_settings = ChessSettings {
+        duck: ChessStrengthRange::new(ChessStrengthStop::Nodes10k, ChessStrengthStop::Nodes10k),
+        crow: ChessStrengthRange::new(ChessStrengthStop::Nodes30k, ChessStrengthStop::Nodes30k),
+        autostart_watch: true,
+    };
+
+    for view in VIEWS {
+        // Watch (Duck vs Crow): both labels appear and everything fits cleanly.
+        let watch = ChessScenario::init(
+            ChessConfig {
+                view,
+                watch_settings,
+                start_watch: true,
+                ..ChessConfig::default()
+            },
+            crate::tests::SEED,
+        );
+        let frame = draw(&watch);
+        let duck_label = text(&frame, "Duck 10k");
+        let crow_label = text(&frame, "Crow 30k");
+        let layout = watch.layout();
+        let stage = layout
+            .avatar_stage(false, Some(ActionKind::Menu))
+            .expect("avatar stage fits on standard views");
+        assert!(
+            crate::layout::contains(stage, duck_label.position),
+            "{view:?}: duck label {:?} outside stage {:?}",
+            duck_label.position,
+            stage
+        );
+        assert!(
+            crate::layout::contains(stage, crow_label.position),
+            "{view:?}: crow label {:?} outside stage {:?}",
+            crow_label.position,
+            stage
+        );
+        assert!(duck_label.position.x < crow_label.position.x);
+
+        // 1-Player vs Black computer: Crow only.
+        let vs_black = table(START, "", COMPUTER_PLAYS_BLACK, view);
+        let frame = draw(&vs_black);
+        text(&frame, "Crow Normal");
+        assert!(
+            texts(&frame)
+                .iter()
+                .all(|shown| !shown.text.starts_with("Duck"))
+        );
+
+        // 1-Player vs White computer: Duck only.
+        let vs_white = table(
+            START,
+            "",
+            Players {
+                white: Player::Computer(Level::Hard),
+                black: Player::Human,
+            },
+            view,
+        );
+        let frame = draw(&vs_white);
+        text(&frame, "Duck Hard");
+        assert!(
+            texts(&frame)
+                .iter()
+                .all(|shown| !shown.text.starts_with("Crow"))
+        );
+
+        // 2-Player hot-seat: no bird avatars.
+        let two_player = table(START, "", Players::HOT_SEAT, view);
+        let frame = draw(&two_player);
+        assert!(
+            texts(&frame).iter().all(|shown| {
+                !shown.text.starts_with("Duck") && !shown.text.starts_with("Crow")
+            })
+        );
+    }
 }

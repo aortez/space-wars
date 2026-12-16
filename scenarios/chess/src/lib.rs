@@ -44,6 +44,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod birds;
 pub mod computer;
 pub mod controls;
 pub mod kept;
@@ -66,9 +67,10 @@ use engine_chess_board::Presentation;
 use engine_chess_save::{Checkpoint, Found, GameId};
 pub use engine_chess_save::{Clocks, TimeControl};
 use engine_common::{
-    Action, Observation, PointerPhase, RenderFrame, Scenario, StepResult, TickModel,
+    Action, ChessSettings, Observation, PointerPhase, RenderFrame, Scenario, StepResult, TickModel,
 };
 
+use birds::{Bird, MatchBirds};
 use computer::Turn;
 pub use computer::{MOVE_INTERVAL, SEARCH_QUOTA};
 use controls::{Chosen, Context, Controls, Focus, Modal};
@@ -108,6 +110,11 @@ pub struct ChessConfig {
     pub menu: bool,
     /// What the host found saved as the scenario began.
     pub kept: Found,
+    /// Configured Duck and Crow strength ranges for Watch / Auto-start matches.
+    pub watch_settings: ChessSettings,
+    /// When true (used by Auto-start), bypasses the menu and immediately opens
+    /// a continuous Duck vs Crow match using `watch_settings`.
+    pub start_watch: bool,
 }
 
 impl Default for ChessConfig {
@@ -118,6 +125,8 @@ impl Default for ChessConfig {
             view: View::default(),
             menu: false,
             kept: Found::Empty,
+            watch_settings: ChessSettings::default(),
+            start_watch: false,
         }
     }
 }
@@ -218,6 +227,14 @@ pub struct ChessState {
     /// menu starts, and those two computers play again.
     draws: u64,
     kept: Kept,
+    /// Duck and Crow avatars + per-game drawn strengths and animations.
+    birds: MatchBirds,
+    /// Active strength-range settings for Watch / Auto-start games, if the
+    /// current game was started from Duck/Crow strength ranges.
+    watch_settings: Option<ChessSettings>,
+    /// Alternates which bird plays White on consecutive Watch / Auto-start
+    /// games.
+    next_watch_white: Option<Bird>,
 }
 
 impl ChessState {
@@ -232,7 +249,8 @@ impl ChessState {
             players: config.players,
             layout: &layout,
         });
-        Self {
+        let watch = config.watch_settings.normalized();
+        let mut state = Self {
             game,
             players: config.players,
             layout,
@@ -244,10 +262,28 @@ impl ChessState {
             result_shown: Duration::ZERO,
             station: None,
             request: None,
-            menu: Menu::new(config.menu, kept.saved()),
+            menu: Menu::new(config.menu && !config.start_watch, kept.saved(), watch),
             draws: session,
             kept,
+            birds: MatchBirds::for_players(config.players),
+            watch_settings: None,
+            next_watch_white: None,
+        };
+        if config.start_watch {
+            state.start_watch_game(watch);
         }
+        state
+    }
+
+    /// Active Duck/Crow avatars and animations for the current game.
+    pub fn birds(&self) -> &MatchBirds {
+        &self.birds
+    }
+
+    /// Returns updated Watch strength-range settings whenever the player edits
+    /// Duck/Crow min or max in the Watch menu, so the client can persist them.
+    pub fn take_watch_settings_changed(&mut self) -> Option<ChessSettings> {
+        self.menu.take_watch_changed()
     }
 
     pub fn game(&self) -> &Game {
@@ -446,6 +482,38 @@ impl ChessState {
         self.result_shown = Duration::ZERO;
         self.menu.close();
         self.kept.leave();
+        self.birds = MatchBirds::for_players(players);
+        self.watch_settings = None;
+    }
+
+    /// Starts a new Watch / Auto-start Duck vs Crow game, drawing each bird's
+    /// strength randomly within its configured `[min, max]` range and
+    /// alternating who plays White across consecutive matches.
+    pub fn start_watch_game(&mut self, settings: ChessSettings) {
+        let settings = settings.normalized();
+        let session = self.draw();
+        let seed = self.draw();
+        let white_bird = self.next_watch_white.unwrap_or_else(|| {
+            if self.draw() & 1 == 0 {
+                Bird::Duck
+            } else {
+                Bird::Crow
+            }
+        });
+        self.next_watch_white = Some(white_bird.other());
+        let duck_stop = settings.duck.pick(self.draw());
+        let crow_stop = settings.crow.pick(self.draw());
+        let (white_stop, black_stop) = match white_bird {
+            Bird::Duck => (duck_stop, crow_stop),
+            Bird::Crow => (crow_stop, duck_stop),
+        };
+        let players = Players {
+            white: Player::Computer(computer::level_for_stop(white_stop)),
+            black: Player::Computer(computer::level_for_stop(black_stop)),
+        };
+        self.put(Game::new(session, Position::initial()), players, seed, None);
+        self.birds = MatchBirds::watch(white_bird, duck_stop, crow_stop);
+        self.watch_settings = Some(settings);
     }
 
     /// Carries out an action chosen other than with the controls, such as
@@ -470,9 +538,14 @@ impl ChessState {
         action: GameAction,
     ) -> Result<Transition, ActionError> {
         let accepted = self.game.apply(revision, player, action);
-        if let (Ok(_), Some(clocks), GameAction::Move(_)) = (accepted, &mut self.clocks, action) {
-            let increment = clocks.control.increment;
-            *clocks.left_mut(player) += increment;
+        if accepted.is_ok() {
+            if let (Some(clocks), GameAction::Move(_)) = (&mut self.clocks, action) {
+                let increment = clocks.control.increment;
+                *clocks.left_mut(player) += increment;
+            }
+            if matches!(action, GameAction::Move(_)) {
+                self.birds.on_move(player);
+            }
         }
         self.sync();
         accepted
@@ -556,7 +629,11 @@ impl ChessState {
                     && self.station.as_ref().is_none_or(|s| s.running)
                     && self.seat().is_none_or(|c| c == mover) =>
             {
-                Turn::begin(&self.game, level, self.seed)
+                if let Some(settings) = self.birds.search_settings(mover) {
+                    Turn::begin_with_settings(&self.game, settings, self.seed)
+                } else {
+                    Turn::begin(&self.game, level, self.seed)
+                }
             }
             _ => None,
         };
@@ -639,6 +716,7 @@ impl ChessState {
             }
             Pick::Close => self.menu.close(),
             Pick::Play(players, time) => self.new_game(players, time),
+            Pick::Watch(settings) => self.start_watch_game(settings),
             Pick::Continue => {
                 if let Found::Kept(kept) = self.kept.found().clone() {
                     let session = self.draw();
@@ -722,12 +800,22 @@ impl ChessState {
             },
             elapsed,
         );
+        self.birds.tick(
+            elapsed,
+            self.game.position().side_to_move(),
+            self.game.outcome(),
+            self.turn.is_some(),
+        );
         // Two computers show the result of their game for a while, then play
-        // again with the same levels. No turn is left in a game that is over.
+        // again (redrawing random Duck/Crow strengths when watching a range).
         if self.next_game_in().is_some() {
             self.result_shown += elapsed;
             if self.result_shown >= RESULT_HOLD {
-                self.new_game(self.players, None);
+                if let Some(settings) = self.watch_settings {
+                    self.start_watch_game(settings);
+                } else {
+                    self.new_game(self.players, None);
+                }
             }
         }
         if self.station.as_ref().is_some_and(|s| !s.running) {

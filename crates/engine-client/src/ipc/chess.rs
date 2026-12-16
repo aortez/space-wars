@@ -243,7 +243,10 @@ mod tests {
         let watching = ui_state_of(&answer(reader));
         assert_eq!(
             ids(&watching)[..2],
-            ["gameplay.chess.white.previous", "gameplay.chess.white.next"]
+            [
+                "gameplay.chess.duck-min.previous",
+                "gameplay.chess.duck-min.next"
+            ]
         );
         assert_eq!(watching.revision, shown.revision + 1);
 

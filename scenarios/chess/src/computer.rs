@@ -23,8 +23,9 @@ mod tests;
 use std::fmt;
 use std::time::Duration;
 
-use engine_chess::search::{Decision, Level, SearchJob};
+use engine_chess::search::{Decision, Level, SearchJob, Settings};
 use engine_chess::{Game, Revision};
+use engine_common::ChessStrengthStop;
 use engine_common::background::{Background, Steps};
 
 /// The least time from the move before, or from the start of the game, to
@@ -39,6 +40,52 @@ pub const MOVE_INTERVAL: Duration = Duration::from_secs(1);
 /// Normal's searches end within the first quota. Hard's million positions
 /// take 63 quotas, a little over a second, on any machine that keeps up.
 pub const SEARCH_QUOTA: u64 = 16_000;
+
+/// Maps a discrete watch strength stop onto calibrated search settings matching
+/// Clock's 1k–100k curve and Chess's 1M Hard level.
+pub fn search_settings(stop: ChessStrengthStop) -> Settings {
+    match stop {
+        ChessStrengthStop::Nodes1k => Settings {
+            nodes: 1_000,
+            margin: 40,
+            ..Level::Normal.settings()
+        },
+        ChessStrengthStop::Nodes3k => Settings {
+            nodes: 3_000,
+            margin: 35,
+            ..Level::Normal.settings()
+        },
+        ChessStrengthStop::Nodes10k => Level::Normal.settings(),
+        ChessStrengthStop::Nodes30k => Settings {
+            nodes: 30_000,
+            margin: 25,
+            ..Level::Normal.settings()
+        },
+        ChessStrengthStop::Nodes100k => Settings {
+            nodes: 100_000,
+            margin: 20,
+            ..Level::Normal.settings()
+        },
+        ChessStrengthStop::Nodes300k => Settings {
+            nodes: 300_000,
+            margin: 14,
+            table_bits: 18,
+            ..Level::Normal.settings()
+        },
+        ChessStrengthStop::Nodes1m => Level::Hard.settings(),
+    }
+}
+
+/// Coarse `Level` corresponding to a discrete search-budget stop.
+pub const fn level_for_stop(stop: ChessStrengthStop) -> Level {
+    match stop {
+        ChessStrengthStop::Nodes1k | ChessStrengthStop::Nodes3k => Level::Easy,
+        ChessStrengthStop::Nodes10k
+        | ChessStrengthStop::Nodes30k
+        | ChessStrengthStop::Nodes100k => Level::Normal,
+        ChessStrengthStop::Nodes300k | ChessStrengthStop::Nodes1m => Level::Hard,
+    }
+}
 
 /// A turn of a side the computer plays: the search for its action, and how
 /// long the turn has lasted.
@@ -55,8 +102,14 @@ impl Turn {
     /// hard as `level` allows, with the game's `seed`. Returns `None` if
     /// the game is over.
     pub(crate) fn begin(game: &Game, level: Level, seed: u64) -> Option<Self> {
+        Self::begin_with_settings(game, level.settings(), seed)
+    }
+
+    /// Begins the turn of the player to move in `game` using explicit search
+    /// `settings`. Returns `None` if the game is over.
+    pub(crate) fn begin_with_settings(game: &Game, settings: Settings, seed: u64) -> Option<Self> {
         let revision = game.revision();
-        let job = SearchJob::new(game, level.settings(), search_seed(seed, revision.actions))?;
+        let job = SearchJob::new(game, settings, search_seed(seed, revision.actions))?;
         Some(Self {
             revision,
             search: Background::start(Search(job), SEARCH_QUOTA),

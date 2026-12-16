@@ -141,21 +141,41 @@ fn watch_sets_up_two_computers_that_play_each_other() {
     assert_eq!(page(state), Some(Page::Watch));
     assert_eq!(
         state.menu().rows(),
-        [Row::White, Row::Black, Row::Start, Row::Back]
+        [
+            Row::DuckMin,
+            Row::DuckMax,
+            Row::CrowMin,
+            Row::CrowMax,
+            Row::Start,
+            Row::Back,
+        ]
     );
-    press(state, Button::Left);
-    press(state, Button::Down);
+    // Raise Duck min from 1k -> 3k and lower Crow max from 100k -> 30k.
     press(state, Button::Right);
+    assert_eq!(
+        state.menu().setup().duck.min,
+        engine_common::ChessStrengthStop::Nodes3k
+    );
+    reach_row(state, Row::CrowMax);
+    press(state, Button::Left);
+    assert_eq!(
+        state.menu().setup().crow.max,
+        engine_common::ChessStrengthStop::Nodes30k
+    );
     reach_row(state, Row::Start);
     press(state, Button::Confirm);
     assert_eq!(page(state), None);
-    assert_eq!(
-        state.players(),
-        Players {
-            white: Player::Computer(Level::Easy),
-            black: Player::Computer(Level::Hard),
-        }
-    );
+    assert!(matches!(state.players().white, Player::Computer(_)));
+    assert!(matches!(state.players().black, Player::Computer(_)));
+    assert_eq!(state.birds().slots().len(), 2);
+    let duck = state.birds().slots()[0];
+    let crow = state.birds().slots()[1];
+    assert!(duck.stop.unwrap() >= engine_common::ChessStrengthStop::Nodes3k);
+    assert!(duck.stop.unwrap() <= engine_common::ChessStrengthStop::Nodes100k);
+    assert!(crow.stop.unwrap() >= engine_common::ChessStrengthStop::Nodes1k);
+    assert!(crow.stop.unwrap() <= engine_common::ChessStrengthStop::Nodes30k);
+    assert!(state.take_watch_settings_changed().is_some());
+    assert!(state.take_watch_settings_changed().is_none());
     ticks_to_act(state);
     ticks_to_act(state);
     assert_eq!(state.game().moves().len(), 2);
@@ -379,22 +399,22 @@ fn buttons_held_as_the_menu_opens_or_closes_wait_to_be_let_go() {
     assert_eq!(state.menu().focus(), Row::Watch);
     keep(state, &[Button::Down, Button::Confirm], 60);
     assert_eq!(page(state), Some(Page::Watch));
-    assert_eq!(state.menu().focus(), Row::White);
+    assert_eq!(state.menu().focus(), Row::DuckMin);
     hold(state, &[]);
     press(state, Button::Down);
-    assert_eq!(state.menu().focus(), Row::Black);
+    assert_eq!(state.menu().focus(), Row::DuckMax);
 
     // After an interruption, a button already down does nothing until it is
     // let go and pressed again.
     hold(state, &[Button::Down]);
-    assert_eq!(state.menu().focus(), Row::Start);
+    assert_eq!(state.menu().focus(), Row::CrowMin);
     step(state, &[ChessAction::Interrupt.encode()]);
     keep(state, &[Button::Down, Button::Confirm], 60);
-    assert_eq!(state.menu().focus(), Row::Start);
+    assert_eq!(state.menu().focus(), Row::CrowMin);
     assert_eq!(page(state), Some(Page::Watch));
     hold(state, &[]);
     hold(state, &[Button::Down]);
-    assert_eq!(state.menu().focus(), Row::Back);
+    assert_eq!(state.menu().focus(), Row::CrowMax);
 }
 
 #[test]
@@ -455,4 +475,104 @@ fn a_held_direction_runs_down_the_rows_and_stops_at_the_last() {
     let right = [Button::Right];
     keep(state, &right, ticks(REPEAT_DELAY));
     assert_eq!(state.menu().setup().level, Level::Easy);
+}
+
+#[test]
+fn watch_range_rows_keep_min_at_or_below_max_and_mark_settings_dirty() {
+    use engine_common::{ChessSettings, ChessStrengthRange, ChessStrengthStop};
+
+    let initial = ChessSettings {
+        duck: ChessStrengthRange::new(ChessStrengthStop::Nodes10k, ChessStrengthStop::Nodes10k),
+        crow: ChessStrengthRange::new(ChessStrengthStop::Nodes30k, ChessStrengthStop::Nodes30k),
+        autostart_watch: false,
+    };
+    let config = ChessConfig {
+        menu: true,
+        watch_settings: initial,
+        ..ChessConfig::default()
+    };
+    let state = &mut ChessScenario::init(config, SEED);
+    hold(state, &[]);
+    assert_eq!(state.take_watch_settings_changed(), None);
+
+    tap_row(state, Row::Watch);
+    // Raising Duck min above Duck max pushes Duck max up to match.
+    reach_row(state, Row::DuckMin);
+    press(state, Button::Right);
+    assert_eq!(
+        state.menu().setup().duck,
+        ChessStrengthRange::new(ChessStrengthStop::Nodes30k, ChessStrengthStop::Nodes30k)
+    );
+    let saved = state.take_watch_settings_changed().expect("watch dirty");
+    assert_eq!(saved.duck.min, ChessStrengthStop::Nodes30k);
+    assert_eq!(saved.duck.max, ChessStrengthStop::Nodes30k);
+    assert_eq!(state.take_watch_settings_changed(), None);
+
+    // Lowering Crow max below Crow min pulls Crow min down to match.
+    reach_row(state, Row::CrowMax);
+    press(state, Button::Left);
+    assert_eq!(
+        state.menu().setup().crow,
+        ChessStrengthRange::new(ChessStrengthStop::Nodes10k, ChessStrengthStop::Nodes10k)
+    );
+    let saved = state.take_watch_settings_changed().expect("watch dirty");
+    assert_eq!(saved.crow.min, ChessStrengthStop::Nodes10k);
+    assert_eq!(saved.crow.max, ChessStrengthStop::Nodes10k);
+}
+
+#[test]
+fn start_watch_opens_directly_into_alternating_duck_vs_crow_games() {
+    use engine_chess_board::birds::Bird;
+    use engine_common::{ChessSettings, ChessStrengthRange, ChessStrengthStop};
+
+    let watch = ChessSettings {
+        duck: ChessStrengthRange::new(ChessStrengthStop::Nodes3k, ChessStrengthStop::Nodes30k),
+        crow: ChessStrengthRange::new(ChessStrengthStop::Nodes1k, ChessStrengthStop::Nodes10k),
+        autostart_watch: true,
+    };
+    let config = ChessConfig {
+        menu: true,
+        watch_settings: watch,
+        start_watch: true,
+        ..ChessConfig::default()
+    };
+    let state = &mut ChessScenario::init(config, SEED);
+    assert_eq!(page(state), None, "start_watch skips the menu");
+    let first_slots = state.birds().slots().to_vec();
+    assert_eq!(first_slots.len(), 2);
+    assert_eq!(first_slots[0].bird, Bird::Duck);
+    assert_eq!(first_slots[1].bird, Bird::Crow);
+    assert_ne!(first_slots[0].color, first_slots[1].color);
+    assert!(
+        first_slots[0].stop.unwrap() >= ChessStrengthStop::Nodes3k
+            && first_slots[0].stop.unwrap() <= ChessStrengthStop::Nodes30k
+    );
+    assert!(
+        first_slots[1].stop.unwrap() >= ChessStrengthStop::Nodes1k
+            && first_slots[1].stop.unwrap() <= ChessStrengthStop::Nodes10k
+    );
+    let first_white = state.birds().of(Color::White).unwrap().bird;
+
+    // End the first watch game and wait out RESULT_HOLD to trigger the next.
+    state
+        .play(
+            state.game().revision(),
+            Color::White,
+            engine_chess::Action::Resign,
+        )
+        .unwrap();
+    assert!(state.game().outcome().is_some());
+    wait(state, ticks(crate::RESULT_HOLD) + 2);
+    assert!(state.game().outcome().is_none());
+    let second_white = state.birds().of(Color::White).unwrap().bird;
+    assert_eq!(second_white, first_white.other());
+    let second_slots = state.birds().slots();
+    assert!(
+        second_slots[0].stop.unwrap() >= ChessStrengthStop::Nodes3k
+            && second_slots[0].stop.unwrap() <= ChessStrengthStop::Nodes30k
+    );
+    assert!(
+        second_slots[1].stop.unwrap() >= ChessStrengthStop::Nodes1k
+            && second_slots[1].stop.unwrap() <= ChessStrengthStop::Nodes10k
+    );
 }

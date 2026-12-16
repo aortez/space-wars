@@ -29,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod birds;
 mod draw;
 pub mod fixture;
 mod mask;

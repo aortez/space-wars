@@ -379,6 +379,49 @@ impl Layout {
         self.actions[kind.index()]
     }
 
+    /// The open area reserved for the Duck and/or Crow avatars beside (or
+    /// below) the board, clear of status lines, clocks, and action buttons.
+    pub fn avatar_stage(
+        &self,
+        has_clocks: bool,
+        highest_action: Option<ActionKind>,
+    ) -> Option<RenderRect> {
+        match self.arrangement {
+            Arrangement::Beside => {
+                let left = self.status.min.x;
+                let right = self.status.max.x;
+                let top = if has_clocks {
+                    self.clocks[0].min.y.min(self.clocks[1].min.y) - self.margin
+                } else {
+                    self.status.min.y - self.margin
+                };
+                let bottom = highest_action
+                    .map_or(self.margin, |kind| self.action(kind).max.y + self.margin);
+                let width = right - left;
+                let height = top - bottom;
+                (width >= 90.0 && height >= 48.0).then(|| rect(left, bottom, width, height))
+            }
+            Arrangement::Below => {
+                if !has_clocks {
+                    // Untimed games leave the right half of the status band open
+                    // (where timed clocks otherwise stand).
+                    let left = self.status.min.x + self.status.width() * 0.48;
+                    let width = self.status.max.x - left;
+                    let height = self.status.height();
+                    (width >= 100.0 && height >= 48.0)
+                        .then(|| rect(left, self.status.min.y, width, height))
+                } else {
+                    let bottom = self.margin;
+                    let top = self.actions[0].min.y - self.margin;
+                    let height = top - bottom;
+                    let width = self.area.width();
+                    (width >= 120.0 && height >= 44.0)
+                        .then(|| rect(self.area.min.x, bottom, width, height))
+                }
+            }
+        }
+    }
+
     pub fn dialog(&self) -> Dialog {
         self.dialog
     }

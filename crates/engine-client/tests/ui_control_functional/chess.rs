@@ -102,7 +102,7 @@ fn chess_starts_plays_and_resigns_through_its_controls_smoke() {
         assert_eq!(moved["last_move"], "e2e4");
         assert_eq!(
             moved["black"],
-            json!({"player": "computer", "level": "easy"})
+            json!({"player": "computer", "level": "easy", "bird": "crow"})
         );
         let answered = until(h, "actions", json!(2));
 
