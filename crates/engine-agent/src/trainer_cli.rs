@@ -244,6 +244,8 @@ pub(super) enum AnalyzeSuiteArg {
     Classic1d,
     #[value(name = "spaceling-flat")]
     SpacelingFlat,
+    #[value(name = "spaceling-planet")]
+    SpacelingPlanet,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -256,6 +258,7 @@ pub(super) enum OutputFormat {
 pub(super) enum Recipe {
     DuckClock,
     SpacelingFlat,
+    SpacelingPlanet,
 }
 
 impl Recipe {
@@ -263,6 +266,7 @@ impl Recipe {
         match self {
             Self::DuckClock => CreatureTask::ClockDuck,
             Self::SpacelingFlat => CreatureTask::SpacelingFlat,
+            Self::SpacelingPlanet => CreatureTask::SpacelingPlanet,
         }
     }
 }
@@ -270,7 +274,7 @@ impl Recipe {
 fn pattern(value: &str) -> Result<CoursePattern, String> {
     CoursePattern::parse_slug(value).ok_or_else(|| {
         format!(
-            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, flat-gaps, steps-boulders, platforms-jetpack or rough-shove."
+            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, flat-gaps, steps-boulders, platforms-jetpack, rough-shove, planet-loop, planet-ridges, planet-jetpack or planet-shove."
         )
     })
 }
@@ -488,6 +492,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let mut config = match recipe {
                 Recipe::DuckClock => TrainerConfig::default(),
                 Recipe::SpacelingFlat => TrainerConfig::spaceling_flat(),
+                Recipe::SpacelingPlanet => TrainerConfig::spaceling_planet(),
             };
             if let Some(seed) = seed {
                 config.seed = seed;
@@ -536,6 +541,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let mut default_config = match recipe {
                 Recipe::DuckClock => TrainerConfig::curriculum_2d(),
                 Recipe::SpacelingFlat => TrainerConfig::spaceling_flat(),
+                Recipe::SpacelingPlanet => TrainerConfig::spaceling_planet(),
             };
             default_config.generations = 9999;
             if let Some(seed) = seed {
@@ -678,6 +684,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     AnalyzeSuiteArg::Curriculum2d => AnalysisSuite::Curriculum2d,
                     AnalyzeSuiteArg::Classic1d => AnalysisSuite::Classic1d,
                     AnalyzeSuiteArg::SpacelingFlat => AnalysisSuite::SpacelingFlat,
+                    AnalyzeSuiteArg::SpacelingPlanet => AnalysisSuite::SpacelingPlanet,
                 },
             };
             let config = AnalysisConfig {

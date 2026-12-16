@@ -693,7 +693,7 @@ pub fn evaluate_held_out_for_task(
     let patterns = pattern.map_or_else(
         || match task {
             CreatureTask::ClockDuck => PATTERNS.into_iter().map(CoursePattern::ClockDuck).collect(),
-            CreatureTask::SpacelingFlat => task.curriculum_tiers(),
+            CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => task.curriculum_tiers(),
         },
         |p| vec![p],
     );

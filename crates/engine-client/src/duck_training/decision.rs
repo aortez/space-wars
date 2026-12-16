@@ -190,7 +190,7 @@ impl Decision {
         let posture = if self.ledge_attached {
             match self.task {
                 CreatureTask::ClockDuck => "Ledge",
-                CreatureTask::SpacelingFlat => "Knocked",
+                CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => "Knocked",
             }
         } else if self.grounded {
             "Ground"

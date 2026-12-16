@@ -24,6 +24,7 @@ use engine_rapier::{
     },
 };
 
+pub mod planet_training;
 mod render;
 mod shelter;
 pub mod training;

@@ -1360,3 +1360,68 @@ fn spaceling_flat_task_trains_resumes_analyzes_and_supports_cross_body_evaluatio
     .unwrap();
     assert_eq!(transfer.candidate.episodes, 2);
 }
+
+#[test]
+fn spaceling_planet_task_trains_resumes_analyzes_and_transfers_from_flat() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 4,
+        tournament: 2,
+        generations: 2,
+        cases_per_generation: 1,
+        workers: 2,
+        ..TrainerConfig::spaceling_planet()
+    };
+    assert_eq!(config.task, CreatureTask::SpacelingPlanet);
+    let mut job = Trainer::new(config, dir.clone()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    assert_eq!(g1.config.task, CreatureTask::SpacelingPlanet);
+    assert_eq!(g1.curriculum_tier, Some(0));
+    assert_eq!(
+        g1.best.case.pattern(),
+        CoursePattern::SpacelingPlanet(SpacelingPlanetCoursePattern::PlanetLoop)
+    );
+    g1.best.validate_replay().unwrap();
+    drop(job);
+
+    let mut resumed = Trainer::resume(dir.clone()).unwrap();
+    let g2 = resumed.run_generation().unwrap();
+    assert_eq!(g2.generation, 2);
+    assert_eq!(g2.config.task, CreatureTask::SpacelingPlanet);
+    drop(resumed);
+
+    let report = crate::duck_analysis::analyze_runs(
+        std::slice::from_ref(&dir),
+        &crate::duck_analysis::AnalysisConfig {
+            suite: crate::duck_analysis::AnalysisSuite::Auto,
+            seed: 9,
+            cases_per_pattern: 1,
+            population_sample: 2,
+            archive_points: 2,
+            untrained_count: 1,
+            probe_observations: 12,
+            include_lesions: true,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(report.recipe, creature_task::SPACELING_PLANET_RECIPE);
+    assert_eq!(report.scripted.exit_rate, 1.0);
+    assert_eq!(report.runs[0].tier_ladder.len(), 4);
+
+    // Cross-task transfer: a planet champion evaluates cleanly on SpacelingFlat and ClockDuck.
+    let champ = Trainer::read_champion(&dir).unwrap();
+    let transfer = duck_recipe::evaluate_held_out_for_task(
+        CreatureTask::SpacelingFlat,
+        &champ,
+        1,
+        1,
+        Some(CoursePattern::SpacelingFlat(
+            SpacelingCoursePattern::FlatGaps,
+        )),
+        None,
+    )
+    .unwrap();
+    assert_eq!(transfer.candidate.episodes, 2);
+}

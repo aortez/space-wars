@@ -176,6 +176,7 @@ impl InsightsState {
             match task {
                 CreatureTask::ClockDuck => AnalysisSuite::Curriculum2d,
                 CreatureTask::SpacelingFlat => AnalysisSuite::SpacelingFlat,
+                CreatureTask::SpacelingPlanet => AnalysisSuite::SpacelingPlanet,
             }
         } else {
             AnalysisSuite::Auto
