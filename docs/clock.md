@@ -7711,7 +7711,7 @@ captures, run wait and screenshot in the same SSH session; do not manually race
 the animation or sleep a guessed duration. A screenshot captures the next
 available rendered frame, not an exact simulation tick.
 
-`clock state` uses schema version **35** and reports scenario-instance revision,
+`clock state` uses schema version **36** and reports scenario-instance revision,
 event ID, lifecycle (`idle`, `active`, `cooldown`), active event kind, event-local
 phase (`falling`, `reforming`, `cycling`, `melting`, `draining`, `opening`, `running`,
 `exiting`, `resetting`, `presenting`, `sliding`, `raining`, `snowing`, `settling`, `clearing`, `warning`, `exploding`), pause state, profile, schedule, current
@@ -7804,11 +7804,12 @@ to the chess board while there is one, and `chess_run` the run's match in
 hand, its last departure and its last refusal, between visits as well
 ([Seeing the board in the real client](#seeing-the-board-in-the-real-client)).
 `chess_run` and the visit's time and ending default to null or zero when
-reading older payloads. Use matching client/CLI builds: requests
-of schema 31 and older are rejected. The internal Clock action payload is version 16;
-event ordinals 0–9 are unchanged; Cell Swap is 10. Configure contains a
-little-endian u32 switch mask (bits 0–16, one for each event; a bit that names
-no event is refused),
+reading older payloads. Use matching client and CLI builds. Version 36
+adds the `cutting` and `carrying` wood stages. Clock requests and replies
+must use the current schema. The internal Clock action payload is version 16.
+Event ordinals 0–9 are unchanged. Cell Swap is 10, Snow is 17 and
+Evergreen is 18. Configure contains a little-endian u32 switch mask
+(bits 0–18, one per event, with unknown bits rejected),
 validated recipe and rain-amount bytes, a `show_date` byte (0/1),
 font ID, rotation (0/1) and nonempty four-bit font-pool bytes, a crow-water-tolerance
 byte (0 Varied, 1 Shy, 2 Hardy), a lamps byte (0 Steady, 1 Lively), a theme byte
@@ -7844,7 +7845,7 @@ arena's counts, claims, run totals and last step, and `clock events` shows each
 event's refusal.
 
 `clock message TEXT` requires a paused active Clock. Its raw request includes
-schema version 35, `message`, `expected_scenario_revision`, and `expected_message`.
+schema version 36, `message`, `expected_scenario_revision`, and `expected_message`.
 The CLI fetches both guards automatically; `--expect-scenario-revision` can pin
 the instance explicitly. Only the message is changed, using the latest values
 for other settings. Invalid text, a changed instance/message, an unpaused or
@@ -7861,8 +7862,10 @@ a pending trigger. `clock wait` binds to the current instance by default and
 fails if it changes. `--timeout` bounds the entire CLI operation. Structured
 failures retain the current Clock state when available, including on timeout.
 Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
-tick. A raw `clock trigger` request must include schema version 35, `event`
-(`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`, `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`, `tanks`, or `chess`), `expected_scenario_revision`, and
+tick. A raw `clock trigger` request must include schema version 36, `event`
+(`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`,
+`explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`,
+`tanks`, `chess`, `snow` or `evergreen`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
 
 ## Verification

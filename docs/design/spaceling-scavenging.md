@@ -45,24 +45,23 @@ stop along the way. The visitor lands there, recharges on the floor and
 takes off again. It sets a goal four meters from the wood, lands two
 meters from it and walks up to the exposed end. When it cannot fly a
 piece away, it grips the log, backs up and slows down before opening
-its hand. Either way, the delivered piece must stay within 35 cm of
-the goal, nearly still on the floor, for
-half a second after release. The visitor pauses, then flies away. In an
-early trial it walked back through the delivery and pushed it toward the
-tree again.
+its hand. Either way, the piece must rest on the floor within 35 cm of
+the goal for half a second after release. The visitor pauses, then flies
+away. In an early trial it walked back through the delivery and pushed
+it toward the tree again.
 
 Each visitor makes at most one attempt. A lost grip, a stalled pull, a
 knockdown or a new event ends the attempt. A visitor fleeing a crow
-lets go before takeoff. The piece stays where physics
-leaves it. In a test with a deliberately broken tip, the visitor moved the
+lets go before takeoff. The piece stays where physics leaves it.
+In a test with a deliberately broken tip, the visitor moved the
 260 kg segment with its foliage still attached.
 
 ![A stranded spaceling takes the end of a loose segment, backs up and leaves it on the floor](../screenshots/clock/tanks-1024x768-stranded-wood-zoom.png)
 
 The close-up follows an earlier run at 1024×768 with seed 9715, steady lamps and
 the reading held at 12:39:50. Preview Tanks, Evergreen, Snow, Snow and
-Falling in order, waiting 20 seconds after Evergreen and each storm. The bars broke
-branches off the trees. The visitor found its own piece and moved it
+Falling in order, waiting 20 seconds after Evergreen and each storm.
+The bars broke branches off the trees. The visitor found its own piece and moved it
 3.93 m. The client test `tanks_a_stranded_spaceling_hauls_wood_after_falling`
 replays the sequence and saves the strip when `SPACEWARS_TANKS_ARTIFACTS`
 names a directory.
@@ -98,7 +97,14 @@ segment, flew the offcut about four meters and left it 13 cm short of
 the mark. The 145 kg tip stayed behind. Set `SPACEWARS_TANKS_ARTIFACTS`
 to a directory outside the checkout and run
 `tanks_a_stranded_spaceling_flies_a_cut_piece_after_falling` for a
-close-up. In Spacewars, the same controller flies the two-meter hatch
+close-up.
+
+At 23:59:50 the old pull stalled after moving the log about a millimeter.
+Cutting let the pilot carry a piece 3.875 m. Across 24 readings with
+this seed, the visitor tried 12 deliveries. All three flights and six
+of the seven pulls succeeded. Two approaches ended before pickup.
+
+In Spacewars, the same controller flies the two-meter hatch
 beam clear of the door on a rotating planet in
 `carry_the_beam_away_from_the_hatch_on_a_rotating_planet`.
 
