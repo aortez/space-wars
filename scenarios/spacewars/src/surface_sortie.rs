@@ -57,6 +57,7 @@ mod motion;
 mod outpost;
 pub mod pilot;
 pub mod pod_righting;
+mod polar;
 mod profiles;
 pub mod projectile_diagnostics;
 mod query_footprint;

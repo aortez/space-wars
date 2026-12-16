@@ -19,6 +19,7 @@ mod clock_settings_table;
 mod controller_assignments;
 mod controller_controls;
 mod controller_profile;
+mod creature_brain_host;
 #[cfg(test)]
 mod crow_visual_tests;
 mod device_info;

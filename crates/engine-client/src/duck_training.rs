@@ -334,6 +334,7 @@ struct View {
     paired_nav: Option<inspector::PairedNav>,
     inspect_active: Arc<AtomicBool>,
     brain_lesion: C3Lesion,
+    brain_save_notice: Option<String>,
     best_lens_challenge: bool,
     pending_challenge_adopt: bool,
     last_follow: bool,
@@ -1089,6 +1090,7 @@ impl View {
             paired_nav: None,
             inspect_active: Arc::new(AtomicBool::new(false)),
             brain_lesion: C3Lesion::None,
+            brain_save_notice: None,
             best_lens_challenge: false,
             pending_challenge_adopt: false,
             last_follow: true,
@@ -1143,6 +1145,7 @@ impl View {
         self.paired_nav = None;
         self.inspect_active.store(false, Ordering::Relaxed);
         self.brain_lesion = C3Lesion::None;
+        self.brain_save_notice = None;
         self.best_lens_challenge = false;
         self.pending_challenge_adopt = false;
         self.last_follow = true;
@@ -4217,5 +4220,46 @@ mod tests {
             view.close_inspector(&w);
             assert_eq!(w.get_training_preview_mode(), 2);
         }
+    }
+
+    #[test]
+    fn brain_inspector_save_exports_champion_to_creature_brain_library() {
+        let root = tempfile::tempdir().unwrap();
+        let run_dir = root.path().join("duck-clock").join("run-save-test");
+        let mut config = TrainerConfig::spaceling_flat();
+        config.population = 4;
+        config.cases_per_generation = 1;
+        config.generations = 1;
+        config.seed = 13;
+        let mut trainer = Trainer::new(config.clone(), run_dir.clone()).unwrap();
+        trainer.run_generation().unwrap();
+        let expected_id = Trainer::read_champion(&run_dir).unwrap().id().to_owned();
+
+        let (w, mut view) = make_test_view();
+        view.local_root = root.path().join("duck-clock");
+        view.config = config;
+        view.id = "run-save-test".into();
+        view.completed = 1;
+        view.last_champion_gen = Some(1);
+        view.source = Some(RunSource::Local(run_dir));
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_duck_job(true);
+        w.set_duck_inspect(1);
+
+        view.brain_command(&w, "training.duck.brain.save").unwrap();
+        let lib_dir = engine_agent::creature_brains::library_dir(root.path());
+        let catalog = engine_agent::creature_brains::list(&lib_dir);
+        assert!(catalog.warnings.is_empty());
+        assert_eq!(catalog.entries.len(), 1);
+        assert_eq!(catalog.entries[0].genome_id, expected_id);
+        assert_eq!(catalog.entries[0].origin.task, CreatureTask::SpacelingFlat);
+        assert_eq!(catalog.entries[0].origin.generation, Some(1));
+        assert!(
+            view.brain_save_notice
+                .as_deref()
+                .is_some_and(|s| s.contains(&catalog.entries[0].slug))
+        );
     }
 }

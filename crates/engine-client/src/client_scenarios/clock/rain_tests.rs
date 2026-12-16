@@ -80,6 +80,7 @@ fn rain_is_visible_in_both_render_paths_and_leaves_the_clock_face_readable() {
             last_emitted: Cell::new(None),
             benchmark: None,
             stations: Default::default(),
+            duck_brain: None,
         };
         let mut renderer = crate::raster::RasterRenderer::new();
         let normal_pixels = renderer

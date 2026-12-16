@@ -1,7 +1,12 @@
 use crate::input::SurfaceKeys;
+use std::sync::Arc;
 use std::time::Duration;
 
-use engine_common::{Action, RenderFrame, Scenario, Settings, StepResult, TickModel};
+use engine_agent::creature_brains::LiveCreatureDriver;
+use engine_common::{
+    Action, RenderFrame, Scenario, Settings, StepResult, TickModel, brain_controls::BodyProfile,
+};
+use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
 use scenario_spacewars::PlayerId;
 use scenario_spacewars::surface_sortie::{
     PilotLocation, SurfaceMiningAction, SurfaceMotionPreset, SurfaceSortieAction,
@@ -95,12 +100,34 @@ pub(super) const EXPEDITION_REGISTRATION: ScenarioRegistration = ScenarioRegistr
     ..REGISTRATION
 };
 
+struct SurfaceOnFootBrain {
+    driver: LiveCreatureDriver,
+    sensor: Arc<PolarSensor>,
+    obs: CreatureObservation,
+    was_on_foot: bool,
+    decisions: u64,
+}
+
+impl SurfaceOnFootBrain {
+    fn new(driver: LiveCreatureDriver, state: &SurfaceSortieState) -> Option<Self> {
+        let sensor = state.pilot_creature_sensor_shared().ok()?;
+        Some(Self {
+            driver,
+            sensor,
+            obs: CreatureObservation::default(),
+            was_on_foot: false,
+            decisions: 0,
+        })
+    }
+}
+
 struct SurfaceSortieClientScenario {
     state: SurfaceSortieState,
     cameras: Vec<camera::PlayerCamera>,
     starfield: Option<starfield::Pinpoints>,
     tank_control_lab: bool,
     tour: Option<Box<return_trip::HatchTour>>,
+    on_foot_brains: Vec<Option<SurfaceOnFootBrain>>,
 }
 
 pub(super) const TERRAIN_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -743,9 +770,13 @@ fn create_material(
     _mode: ScenarioStartMode,
     _asset: &ScenarioAsset,
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    Ok(Box::new(SurfaceSortieClientScenario::new(
-        SurfaceSortieScenario::init_material(seed, settings.surface_expedition.players.count()),
-    )))
+    Ok(Box::new(
+        SurfaceSortieClientScenario::new(SurfaceSortieScenario::init_material(
+            seed,
+            settings.surface_expedition.players.count(),
+        ))
+        .with_settings_brains(settings),
+    ))
 }
 
 fn create_expedition(
@@ -755,33 +786,45 @@ fn create_expedition(
     _mode: ScenarioStartMode,
     _asset: &ScenarioAsset,
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    Ok(Box::new(SurfaceSortieClientScenario::new(
-        SurfaceSortieScenario::init_expedition(seed, settings.surface_expedition.players.count()),
-    )))
+    Ok(Box::new(
+        SurfaceSortieClientScenario::new(SurfaceSortieScenario::init_expedition(
+            seed,
+            settings.surface_expedition.players.count(),
+        ))
+        .with_settings_brains(settings),
+    ))
 }
 
 fn create(
     seed: u64,
-    _settings: &Settings,
+    settings: &Settings,
     _viewport: Viewport,
     _mode: ScenarioStartMode,
     _asset: &ScenarioAsset,
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    Ok(Box::new(SurfaceSortieClientScenario::new(
-        SurfaceSortieScenario::init(SurfaceMotionPreset::default(), seed),
-    )))
+    Ok(Box::new(
+        SurfaceSortieClientScenario::new(SurfaceSortieScenario::init(
+            SurfaceMotionPreset::default(),
+            seed,
+        ))
+        .with_settings_brains(settings),
+    ))
 }
 
 fn create_orbit(
     seed: u64,
-    _settings: &Settings,
+    settings: &Settings,
     _viewport: Viewport,
     _mode: ScenarioStartMode,
     _asset: &ScenarioAsset,
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    Ok(Box::new(SurfaceSortieClientScenario::new(
-        SurfaceSortieScenario::init(SurfaceMotionPreset::Orbit, seed),
-    )))
+    Ok(Box::new(
+        SurfaceSortieClientScenario::new(SurfaceSortieScenario::init(
+            SurfaceMotionPreset::Orbit,
+            seed,
+        ))
+        .with_settings_brains(settings),
+    ))
 }
 
 fn create_generated(
@@ -798,14 +841,18 @@ fn create_generated(
 
 fn create_world(
     seed: u64,
-    _settings: &Settings,
+    settings: &Settings,
     _viewport: Viewport,
     _mode: ScenarioStartMode,
     _asset: &ScenarioAsset,
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
-    Ok(Box::new(SurfaceSortieClientScenario::new(
-        SurfaceSortieScenario::init(SurfaceMotionPreset::GeneratedSurfaceV1, seed),
-    )))
+    Ok(Box::new(
+        SurfaceSortieClientScenario::new(SurfaceSortieScenario::init(
+            SurfaceMotionPreset::GeneratedSurfaceV1,
+            seed,
+        ))
+        .with_settings_brains(settings),
+    ))
 }
 
 impl ClientScenario for SurfaceSortieClientScenario {
@@ -850,12 +897,16 @@ impl ClientScenario for SurfaceSortieClientScenario {
     }
     fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
         let automatic;
+        let brain_actions;
         let actions = if self.tour.is_some() && !dt.is_zero() {
             let Some(action) = self.tour_action(actions) else {
                 return StepResult::default();
             };
             automatic = [action];
             &automatic[..]
+        } else if !dt.is_zero() && self.on_foot_brains.iter().any(Option::is_some) {
+            brain_actions = self.merge_on_foot_brain_actions(actions);
+            &brain_actions[..]
         } else {
             actions
         };
@@ -908,6 +959,13 @@ impl ClientScenario for SurfaceSortieClientScenario {
                 pilot.balance, pilot.grounded(), pilot.contacts, pilot.needs_get_up(),
                 pilot.get_up_attempts, pilot.get_up_result, pilot.motion, pilot.up, pilot.support,
             ));
+            if let Some(Some(brain)) = self.on_foot_brains.get(player) {
+                text.push_str(&format!(
+                    "spaceling_p{seat}_brain={}\nspaceling_p{seat}_brain_decisions={}\n",
+                    brain.driver.slug(),
+                    brain.decisions,
+                ));
+            }
         }
         text
     }
@@ -933,13 +991,106 @@ impl SurfaceSortieClientScenario {
                 ))
             })
             .collect();
+        let player_count = state.player_count();
         Self {
             state,
             cameras,
             starfield: None,
             tank_control_lab: false,
             tour: None,
+            on_foot_brains: (0..player_count).map(|_| None).collect(),
         }
+    }
+
+    fn with_settings_brains(self, settings: &Settings) -> Self {
+        let driver = crate::creature_brain_host::resolve_live_driver(
+            settings.creature_brains.surface_pilot_brain.as_deref(),
+            crate::creature_brain_host::ENV_SURFACE_PILOT_BRAIN,
+            BodyProfile::spaceling(),
+        );
+        self.with_on_foot_brain(driver)
+    }
+
+    fn with_on_foot_brain(mut self, driver: Option<LiveCreatureDriver>) -> Self {
+        if let Some(template) = driver {
+            self.on_foot_brains = (0..self.state.player_count())
+                .map(|_| SurfaceOnFootBrain::new(template.clone(), &self.state))
+                .collect();
+        }
+        self
+    }
+
+    fn merge_on_foot_brain_actions(&mut self, incoming: &[Action]) -> Vec<Action> {
+        let mut merged: Vec<Action> =
+            Vec::with_capacity(incoming.len() + self.on_foot_brains.len());
+        let mut human_active = vec![false; self.on_foot_brains.len()];
+        for action in incoming {
+            if let Some((owner, decoded)) = SurfaceSortieAction::decode(action) {
+                let idx = owner.index();
+                if idx < human_active.len()
+                    && (decoded.horizontal != 0.0
+                        || decoded.primary_held
+                        || decoded.interact_held
+                        || decoded.brake_held)
+                {
+                    human_active[idx] = true;
+                }
+            }
+        }
+        let mut brain_seats = vec![false; self.on_foot_brains.len()];
+        let mut injected = Vec::new();
+        for (player, slot) in self.on_foot_brains.iter_mut().enumerate() {
+            let Some(brain) = slot.as_mut() else {
+                continue;
+            };
+            if self.state.location(player) != PilotLocation::OnFoot {
+                if brain.was_on_foot {
+                    brain.driver.reset();
+                    brain.was_on_foot = false;
+                }
+                continue;
+            }
+            brain.was_on_foot = true;
+            if human_active[player] {
+                continue;
+            }
+            let Some(owner) = PlayerId::from_index(player) else {
+                continue;
+            };
+            if self
+                .state
+                .pilot_creature_observation_into(
+                    player,
+                    &brain.sensor,
+                    None,
+                    brain.driver.last_controls(),
+                    &mut brain.obs,
+                )
+                .is_ok()
+            {
+                let controls = brain.driver.decide(&brain.obs);
+                brain.decisions += 1;
+                brain_seats[player] = true;
+                injected.push(
+                    SurfaceSortieAction {
+                        horizontal: f32::from(controls.move_milli) / 1000.0,
+                        primary_held: controls.jump,
+                        ..SurfaceSortieAction::default()
+                    }
+                    .encode(owner),
+                );
+            }
+        }
+        for action in incoming {
+            if let Some((owner, _)) = SurfaceSortieAction::decode(action)
+                && brain_seats.get(owner.index()).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            merged.push(action.clone());
+        }
+        merged.extend(injected);
+        merged
     }
 
     fn controls(&self) -> SortieControls {
@@ -2820,5 +2971,59 @@ mod tests {
                 "missing on-foot actor: {suit_pixels}"
             );
         }
+    }
+
+    #[test]
+    fn neural_brain_drives_on_foot_surface_expedition_pilot_and_yields_to_human() {
+        let mut state = SurfaceSortieScenario::init(SurfaceMotionPreset::default(), 0);
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+        // Settle the ship and disembark pilot 0 onto the planet surface.
+        for _ in 0..120 {
+            SurfaceSortieScenario::step(&mut state, &[], dt);
+        }
+        SurfaceSortieScenario::step(
+            &mut state,
+            &[SurfaceSortieAction {
+                interact_held: true,
+                ..SurfaceSortieAction::default()
+            }
+            .encode(PlayerId::PLAYER_1)],
+            dt,
+        );
+        assert_eq!(state.location(0), PilotLocation::OnFoot);
+        for _ in 0..30 {
+            SurfaceSortieScenario::step(&mut state, &[], dt);
+        }
+
+        let genome = Arc::new(spacewars_ai::c3::C3Genome::random(23, 0));
+        let driver = LiveCreatureDriver::from_genome(
+            "sortie-sp",
+            "Sortie SP",
+            genome,
+            BodyProfile::spaceling(),
+        )
+        .unwrap();
+        let mut scenario = SurfaceSortieClientScenario::new(state).with_on_foot_brain(Some(driver));
+        for _ in 0..30 {
+            scenario.step(&[], dt);
+        }
+        let diag = scenario.runtime_diagnostics();
+        assert!(diag.contains("spaceling_p1_brain=sortie-sp"), "{diag}");
+        assert!(diag.contains("spaceling_p1_brain_decisions=30"), "{diag}");
+
+        // Non-neutral human movement yields cleanly without incrementing brain decisions.
+        scenario.step(
+            &[SurfaceSortieAction {
+                horizontal: 1.0,
+                ..SurfaceSortieAction::default()
+            }
+            .encode(PlayerId::PLAYER_1)],
+            dt,
+        );
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("spaceling_p1_brain_decisions=30")
+        );
     }
 }

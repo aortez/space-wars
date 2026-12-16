@@ -31,6 +31,7 @@ fn showers(viewport: Viewport, seed: u64) -> [ClockClientScenario; 2] {
             last_emitted: Cell::new(None),
             benchmark: None,
             stations: Default::default(),
+            duck_brain: None,
         }
     })
 }

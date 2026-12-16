@@ -163,8 +163,22 @@ pub struct Settings {
     pub combat_breaks: CombatBreakSettings,
     pub material_combat: MaterialCombatSettings,
     pub pizza: PizzaSettings,
+    pub creature_brains: CreatureBrainSettings,
     pub runtime: RuntimeSettings,
     pub last_scenario: Option<String>,
+}
+
+/// Optional saved C3 creature brain slugs bound to live scenarios (`None` uses
+/// the built-in scripted controller or human input).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CreatureBrainSettings {
+    /// C3 brain slug (or JSON path) driving automatic Clock duck visits.
+    pub clock_duck_brain: Option<String>,
+    /// C3 brain slug (or JSON path) driving Spaceling Lab in autonomous mode.
+    pub spaceling_lab_brain: Option<String>,
+    /// C3 brain slug (or JSON path) driving on-foot pilots in Spacewars surface scenarios.
+    pub surface_pilot_brain: Option<String>,
 }
 
 /// Device-wide launcher presentation, independent of launch and simulation settings.

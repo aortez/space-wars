@@ -10,8 +10,18 @@ use engine_gravity::{
 };
 use engine_rapier::{
     rover::{BumpSpec, PlanetAssembly, PlanetSpec},
-    spaceling::{SpacelingAssembly, SpacelingControl, SpacelingSnapshot, SpacelingSpec},
-    world::{ColliderId, PhysicsId, PhysicsWorld, PhysicsWorldConfig},
+    spaceling::{
+        SpacelingAssembly, SpacelingBalance, SpacelingControl, SpacelingSnapshot, SpacelingSpec,
+    },
+    world::{
+        ColliderId, PhysicsId, PhysicsWorld, PhysicsWorldConfig,
+        polar::{
+            PolarSensor,
+            policy::{
+                CreatureBody, CreatureContext, CreatureLandmark, CreatureObservation, ObjectKind,
+            },
+        },
+    },
 };
 
 mod render;
@@ -92,6 +102,8 @@ pub struct SpacelingLabState {
     scavenge_held: bool,
     builder_held: bool,
     builder: Option<shelter::Builder>,
+    /// Optional world-space waypoint rendered when a live C3 neural brain drives the lab.
+    pub brain_goal: Option<Vec2>,
     spaceling: SpacelingAssembly,
     physics: PhysicsWorld,
     gravity_solver: GravitySolver,
@@ -274,6 +286,125 @@ impl SpacelingLabState {
             .snapshot(&self.physics)
             .expect("lab retains its spaceling")
     }
+
+    pub fn is_planet_mode(&self) -> bool {
+        matches!(self.ground, Ground::Planet(_))
+    }
+
+    pub fn creature_sensor_shared(&self) -> Result<std::sync::Arc<PolarSensor>, &'static str> {
+        PolarSensor::shared_for_body_length(2.0 * self.spaceling_spec.half_height())
+    }
+
+    /// Computes a live navigation target for an autonomous C3 brain in Spaceling Lab.
+    /// On the rotating planet, advances a surface beacon 60° around the rim each time
+    /// the spaceling reaches it; on the shelter bank, guides toward the dry shelter refuge.
+    pub fn advance_brain_goal(&mut self, planet_beacon_angle: &mut f32) -> Vec2 {
+        let snap = self.spaceling_snapshot();
+        let goal = match &self.ground {
+            Ground::Planet(_) => {
+                let radius = self.planet.radius + self.spaceling_spec.half_height() + 0.2;
+                let world_angle = self.planet.angle + *planet_beacon_angle;
+                let mut pos =
+                    self.planet.center + Vec2::new(world_angle.cos(), world_angle.sin()) * radius;
+                if snap.motion.position.distance_to(pos) <= 1.8 {
+                    *planet_beacon_angle = (*planet_beacon_angle - std::f32::consts::FRAC_PI_3)
+                        .rem_euclid(std::f32::consts::TAU);
+                    let next_angle = self.planet.angle + *planet_beacon_angle;
+                    pos =
+                        self.planet.center + Vec2::new(next_angle.cos(), next_angle.sin()) * radius;
+                }
+                pos
+            }
+            Ground::Bank(_) => Vec2::new(0.0, 0.8),
+        };
+        self.brain_goal = Some(goal);
+        goal
+    }
+
+    /// Emits a `creature_polar_v2` observation for the live lab spaceling,
+    /// rotated automatically to the local gravity-aligned upright frame.
+    pub fn creature_observation_into(
+        &self,
+        sensor: &PolarSensor,
+        goal: Vec2,
+        previous: engine_common::brain_controls::CreatureControls,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
+        let snap = self
+            .spaceling
+            .snapshot(&self.physics)
+            .ok_or("spaceling missing")?;
+        let gravity = if self.gravity.length_squared() > 1e-6 {
+            self.gravity
+        } else {
+            match &self.ground {
+                Ground::Planet(_) => {
+                    let radial = (self.planet.center - snap.motion.position).normalized();
+                    radial * self.config.gravity_acceleration
+                }
+                Ground::Bank(_) => shelter::GRAVITY,
+            }
+        };
+        let gravity_mag = gravity.length().max(1.0);
+        let height = 2.0 * self.spaceling_spec.half_height();
+        let jump_height =
+            (self.spaceling_spec.jump_speed * self.spaceling_spec.jump_speed) / (2.0 * gravity_mag);
+        let body = CreatureBody {
+            id: self.spaceling.body(),
+            body_length: height,
+            width: 2.0 * self.spaceling_spec.radius,
+            height,
+            top_speed: self.spaceling_spec.walk_speed,
+            jump_height,
+            gravity,
+            health_fraction: match snap.balance {
+                SpacelingBalance::Balanced => 1.0,
+                SpacelingBalance::Recovering => 0.65,
+                SpacelingBalance::KnockedDown => 0.25,
+            },
+            support: snap.support,
+            grip_fraction: self.spaceling.jetpack().map_or(1.0, |p| p.charge),
+            can_run: false,
+            can_dive: false,
+        };
+        let goal_velocity = match &self.ground {
+            Ground::Planet(_) => {
+                let offset = goal - self.planet.center;
+                Vec2::new(-offset.y, offset.x) * self.config.planet_angular_velocity
+            }
+            Ground::Bank(_) => Vec2::ZERO,
+        };
+        let context = CreatureContext {
+            goal,
+            goal_velocity,
+            remaining_seconds: 30.0,
+            previous_move: f32::from(previous.move_milli) / 1000.0,
+            previous_jump: previous.jump,
+            previous_run: false,
+            previous_dive: false,
+        };
+        let landmarks = [CreatureLandmark {
+            kind: ObjectKind::ClockExit,
+            position: goal,
+            velocity: goal_velocity,
+            radius: 0.75,
+        }];
+        let is_planet = matches!(self.ground, Ground::Planet(_));
+        body.observe_with_landmarks_into(
+            &self.physics,
+            sensor,
+            context,
+            &landmarks,
+            |id| {
+                if is_planet && id.entity == PLANET_ID {
+                    ObjectKind::Planet
+                } else {
+                    ObjectKind::OtherSolid
+                }
+            },
+            out,
+        )
+    }
 }
 
 /// Versioned, held-state controls. The last valid action in a tick wins.
@@ -440,6 +571,7 @@ impl SpacelingLabState {
             scavenge_held: false,
             builder_held: false,
             builder: None,
+            brain_goal: None,
             spaceling,
             physics,
             gravity_solver: GravitySolver::new(),

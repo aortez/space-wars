@@ -22,7 +22,7 @@ const ACTIONS: [&str; 12] = [
 /// numbers while Steer shows.
 pub(super) const SETTINGS_FOCUS: i32 = 20;
 
-const BRAIN_ACTIONS: [(&str, &str); 15] = [
+const BRAIN_ACTIONS: [(&str, &str); 16] = [
     ("training.duck.brain.move", "Inspect move output"),
     ("training.duck.brain.jump", "Inspect jump output"),
     ("training.duck.brain.run", "Inspect run output"),
@@ -47,6 +47,10 @@ const BRAIN_ACTIONS: [(&str, &str); 15] = [
     ),
     ("training.duck.brain.archive_next", "Next archived champion"),
     ("training.duck.brain.lesion", "Cycle live brain lesion"),
+    (
+        "training.duck.brain.save",
+        "Save inspected brain to C3 library",
+    ),
 ];
 
 fn enabled(w: &MainWindow, id: &str) -> bool {
@@ -131,7 +135,8 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
         }
         "training.duck.brain.step_back"
         | "training.duck.brain.next_event"
-        | "training.duck.brain.lesion" => {
+        | "training.duck.brain.lesion"
+        | "training.duck.brain.save" => {
             !w.get_duck_steering()
                 && !w.get_duck_insights()
                 && !runs_open
@@ -399,6 +404,7 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
         64 => return "training.duck.runs.compare.4",
         65 => return "training.duck.runs.compare.5",
         66 => return "training.duck.brain.lesion",
+        67 => return "training.duck.brain.save",
         _ => {}
     }
     let focus = focus as usize;
@@ -530,7 +536,7 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
             } else if w.get_duck_inspect() >= 0 {
                 (
                     &[10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-                    &[20, 21, 66, 22, 23, 24, 25],
+                    &[20, 21, 66, 22, 23, 24, 25, 67],
                 )
             } else {
                 (&replay_rail, &score_content)
