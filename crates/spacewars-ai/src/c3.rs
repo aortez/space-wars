@@ -187,27 +187,109 @@ pub struct ActionTrace {
     pub gate: [f32; RECURRENT_UNITS],
 }
 
-/// DirtSim's split of a perturbation budget over layers: one for each layer
-/// in order while the budget lasts, the rest by layer size rounded down, and
-/// what rounding leaves to the largest layers.
+/// Reference fan-in (`fusion2`, `actor`, `query`) where per-tensor mutation
+/// sigma equals the caller's configured `sigma` unchanged.
+const REFERENCE_FAN_IN: f32 = 64.0;
+const MIN_TENSOR_SIGMA_SCALE: f32 = 0.35;
+const MAX_TENSOR_SIGMA_SCALE: f32 = 2.0;
+
+/// Fan-in-normalized step multiplier derived from a tensor's shape so wide
+/// projections (`rays_fc`, `fan_in = 512` -> `0.35x`) do not inflate with noise
+/// while narrow layers (`object_fc1`, `fan_in = 16` -> `2.0x`) move at the same
+/// relative share of their Xavier init RMS. Biases keep `1.0x`.
+fn tensor_sigma_scale(name: &str, shape: &[usize]) -> f32 {
+    if name.ends_with(".bias") || shape.len() < 2 {
+        return 1.0;
+    }
+    let fan_in: usize = shape[1..].iter().product();
+    if fan_in == 0 {
+        return 1.0;
+    }
+    (REFERENCE_FAN_IN / fan_in as f32)
+        .sqrt()
+        .clamp(MIN_TENSOR_SIGMA_SCALE, MAX_TENSOR_SIGMA_SCALE)
+}
+
+/// Splits a perturbation budget across logical layers: one per non-empty layer
+/// while the budget lasts, then the rest weighted by `sqrt(layer_size)` (capped
+/// at each layer's capacity) so compact decision, recurrent, and spatial layers
+/// (`actor`, `conv1`, `object_fc1`, `rec_*`) keep evolving alongside wide dense
+/// projections (`rays_fc`, `fusion1`) instead of being starved 60:1.
 fn layer_budgets(sizes: &[usize], budget: usize) -> Vec<usize> {
+    let total_cap: usize = sizes.iter().sum();
+    let target = budget.min(total_cap);
     let mut shares = vec![0; sizes.len()];
-    let floor = budget.min(sizes.len());
-    shares[..floor].fill(1);
-    let remaining = budget - floor;
-    let total: usize = sizes.iter().sum();
-    if remaining == 0 || total == 0 {
+    let mut left = target;
+    for (share, &size) in shares.iter_mut().zip(sizes) {
+        if left == 0 {
+            break;
+        }
+        if size > 0 {
+            *share = 1;
+            left -= 1;
+        }
+    }
+    if left == 0 {
         return shares;
     }
-    for (share, size) in shares.iter_mut().zip(sizes) {
-        *share += remaining * size / total;
+    let weights: Vec<f64> = sizes
+        .iter()
+        .zip(&shares)
+        .map(|(&size, &share)| {
+            if size > share {
+                (size as f64).sqrt()
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let weight_sum: f64 = weights.iter().sum();
+    if weight_sum <= 0.0 {
+        return shares;
     }
-    // Rounding down leaves less than one per layer.
-    let leftover = budget - shares.iter().sum::<usize>();
-    let mut largest: Vec<usize> = (0..sizes.len()).collect();
-    largest.sort_by_key(|&i| std::cmp::Reverse(sizes[i]));
-    for i in largest.into_iter().take(leftover) {
-        shares[i] += 1;
+    let mut remainders: Vec<(f64, usize, usize)> = Vec::with_capacity(sizes.len());
+    let mut assigned = 0usize;
+    for (i, (&size, &w)) in sizes.iter().zip(&weights).enumerate() {
+        let room = size - shares[i];
+        if room == 0 || w <= 0.0 {
+            continue;
+        }
+        let exact = left as f64 * (w / weight_sum);
+        let add = (exact.floor() as usize).min(room);
+        shares[i] += add;
+        assigned += add;
+        if shares[i] < size {
+            remainders.push((exact - add as f64, size, i));
+        }
+    }
+    let mut extra = left - assigned;
+    remainders.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    for &(_, _, i) in &remainders {
+        if extra == 0 {
+            break;
+        }
+        if shares[i] < sizes[i] {
+            shares[i] += 1;
+            extra -= 1;
+        }
+    }
+    // If any layers capped out, spill remaining budget to the largest layers with room.
+    if extra > 0 {
+        let mut by_size: Vec<usize> = (0..sizes.len()).collect();
+        by_size.sort_by_key(|&i| std::cmp::Reverse(sizes[i]));
+        for i in by_size {
+            if extra == 0 {
+                break;
+            }
+            let room = sizes[i] - shares[i];
+            let add = room.min(extra);
+            shares[i] += add;
+            extra -= add;
+        }
     }
     shares
 }
@@ -297,11 +379,11 @@ impl C3Genome {
         }
     }
 
-    /// DirtSim's mutation. `resets` weights anywhere are redrawn from
-    /// N(0, 2σ), then `perturbations` distinct weights get N(0, σ) added.
-    /// Each layer, its weights with its biases, gets one perturbation while
-    /// they last and the rest go by layer size, so the small layers keep
-    /// changing but are not swamped.
+    /// Layer-balanced mutation. `resets` weights are redrawn from
+    /// `N(0, 2 * local_sigma)` across layers weighted by `sqrt(layer_size)`,
+    /// then `perturbations` distinct weights get `N(0, local_sigma)` added
+    /// using `sqrt(layer_size)` layer budgets and fan-in-normalized step size
+    /// (`local_sigma = sigma * tensor_sigma_scale`).
     pub fn mutated(
         &self,
         draws: &mut EvolutionDraws,
@@ -313,15 +395,21 @@ impl C3Genome {
             return Err(ModelError("invalid C3 mutation sigma".into()));
         }
         let mut file = self.file.clone();
-        let mut layers: Vec<(&str, usize)> = Vec::new();
+        let mut layers: Vec<(&str, usize, usize)> = Vec::new();
+        let mut scales: Vec<f32> = Vec::with_capacity(self.parameter_count());
+        let mut offset = 0usize;
         for (name, tensor) in &self.file.weights {
             let layer = name.split('.').next().unwrap_or(name);
+            let len = tensor.values.len();
+            let scale = tensor_sigma_scale(name, &tensor.shape);
+            scales.extend(std::iter::repeat_n(scale, len));
             match layers.last_mut() {
-                Some((last, size)) if *last == layer => *size += tensor.values.len(),
-                _ => layers.push((layer, tensor.values.len())),
+                Some((last, _, size)) if *last == layer => *size += len,
+                _ => layers.push((layer, offset, len)),
             }
+            offset += len;
         }
-        let sizes: Vec<usize> = layers.iter().map(|(_, size)| *size).collect();
+        let sizes: Vec<usize> = layers.iter().map(|(_, _, size)| *size).collect();
         let mut values: Vec<&mut f32> = file
             .weights
             .values_mut()
@@ -329,23 +417,47 @@ impl C3Genome {
             .collect();
         let resets = resets.min(values.len());
         let perturbations = perturbations.min(values.len() - resets);
-        for index in draws.distinct(values.len(), resets) {
-            *values[index] = (draws.normal() * 2. * sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
-        }
-        let mut offset = 0;
-        for (size, budget) in sizes.iter().zip(layer_budgets(&sizes, perturbations)) {
-            for index in draws.distinct(*size, budget) {
-                let value = &mut *values[offset + index];
-                *value = (*value + draws.normal() * sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+        if resets > 0 && !layers.is_empty() {
+            let layer_weights: Vec<usize> = sizes
+                .iter()
+                .map(|&s| ((s as f64).sqrt().round() as usize).max(1))
+                .collect();
+            let total_weight: usize = layer_weights.iter().sum();
+            for _ in 0..resets {
+                let mut pick = draws.index(total_weight);
+                let mut chosen = layers.len() - 1;
+                for (i, &w) in layer_weights.iter().enumerate() {
+                    if pick < w {
+                        chosen = i;
+                        break;
+                    }
+                    pick -= w;
+                }
+                let (_, layer_offset, layer_size) = layers[chosen];
+                let idx = layer_offset + draws.index(layer_size);
+                let local_sigma = sigma * scales[idx];
+                *values[idx] =
+                    (draws.normal() * 2. * local_sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
             }
-            offset += size;
+        }
+        for (&(_, layer_offset, layer_size), budget) in
+            layers.iter().zip(layer_budgets(&sizes, perturbations))
+        {
+            for index in draws.distinct(layer_size, budget) {
+                let idx = layer_offset + index;
+                let local_sigma = sigma * scales[idx];
+                let value = &mut *values[idx];
+                *value = (*value + draws.normal() * local_sigma)
+                    .clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+            }
         }
         Ok(Self::from_file(file))
     }
 
     /// Focuses mutation onto one uniformly chosen logical layer (its weights
-    /// and biases together) so evolution can adjust a decision head or single
-    /// sensory pathway without perturbing working layers elsewhere.
+    /// and biases together) with fan-in-normalized step sizes so evolution can
+    /// adjust a decision head or single sensory pathway without perturbing
+    /// working layers elsewhere.
     pub fn mutated_single_layer(
         &self,
         draws: &mut EvolutionDraws,
@@ -358,10 +470,13 @@ impl C3Genome {
         }
         let mut file = self.file.clone();
         let mut layers: Vec<(&str, usize, usize)> = Vec::new();
+        let mut scales: Vec<f32> = Vec::with_capacity(self.parameter_count());
         let mut offset = 0usize;
         for (name, tensor) in &self.file.weights {
             let layer = name.split('.').next().unwrap_or(name);
             let len = tensor.values.len();
+            let scale = tensor_sigma_scale(name, &tensor.shape);
+            scales.extend(std::iter::repeat_n(scale, len));
             match layers.last_mut() {
                 Some((last, _, size)) if *last == layer => *size += len,
                 _ => layers.push((layer, offset, len)),
@@ -380,12 +495,60 @@ impl C3Genome {
         let resets = resets.min(layer_size);
         let perturbations = perturbations.min(layer_size);
         for index in draws.distinct(layer_size, resets) {
-            *values[layer_offset + index] =
-                (draws.normal() * 2. * sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+            let idx = layer_offset + index;
+            let local_sigma = sigma * scales[idx];
+            *values[idx] =
+                (draws.normal() * 2. * local_sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
         }
         for index in draws.distinct(layer_size, perturbations) {
-            let value = &mut *values[layer_offset + index];
-            *value = (*value + draws.normal() * sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+            let idx = layer_offset + index;
+            let local_sigma = sigma * scales[idx];
+            let value = &mut *values[idx];
+            *value =
+                (*value + draws.normal() * local_sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+        }
+        Ok(Self::from_file(file))
+    }
+
+    /// Surgically mutates a single uniformly chosen output row of `actor`
+    /// (`Move`, `Jump`, `Run`, or `Dive` — 64 weights + 1 bias) without
+    /// altering any other output row or upstream vision/memory layer.
+    /// Half of draws perform a polarity/re-centering escape (negating the row
+    /// weights and bias at dampened scale plus noise) so deeply saturated
+    /// binary heads (e.g. `Dive` stuck at 99.9% ON) can cross zero in one step.
+    pub fn mutated_actor_row(
+        &self,
+        draws: &mut EvolutionDraws,
+        sigma: f32,
+    ) -> Result<Self, ModelError> {
+        if !(0.0..=PARAMETER_LIMIT).contains(&sigma) {
+            return Err(ModelError("invalid C3 mutation sigma".into()));
+        }
+        let mut file = self.file.clone();
+        let Some(bias_tensor) = file.weights.get("actor.bias") else {
+            return Ok(Self::from_file(file));
+        };
+        let rows = bias_tensor.values.len();
+        if rows == 0 {
+            return Ok(Self::from_file(file));
+        }
+        let row = draws.index(rows);
+        let flip_escape = draws.index(2) == 0;
+        if let Some(weight_tensor) = file.weights.get_mut("actor.weight") {
+            let cols = weight_tensor.shape.get(1).copied().unwrap_or(0);
+            let row_slice = &mut weight_tensor.values[row * cols..(row + 1) * cols];
+            let weight_sigma = sigma * if flip_escape { 2.0 } else { 2.5 };
+            for w in row_slice {
+                let base = if flip_escape { -*w * 0.5 } else { *w };
+                *w =
+                    (base + draws.normal() * weight_sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+            }
+        }
+        if let Some(bias_tensor) = file.weights.get_mut("actor.bias") {
+            let bias_sigma = sigma * if flip_escape { 4.0 } else { 3.0 };
+            let b = &mut bias_tensor.values[row];
+            let base = if flip_escape { -*b * 0.5 } else { *b };
+            *b = (base + draws.normal() * bias_sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
         }
         Ok(Self::from_file(file))
     }
