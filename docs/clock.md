@@ -2438,9 +2438,11 @@ each event twice, first from its digit and then from the floor below it.
   equal weight, so they do not estimate how often a pilot needs rescue in
   ordinary play.
 
-The following two strips track the pilot in seed 9715. From left to right
-it stands near its flag, kicks upward, treads water, takes off and lands.
-Regenerate them with `SPACEWARS_TANKS_ARTIFACTS=<dir> cargo test --locked
+The following two strips track the pilot in seed 9715. The current replay
+starts Aquarium as soon as the hills have gone. The water can reach the
+visitor before it finishes planting its flag. The pilot kicks upward and
+treads water. As the pool drains, the pack brakes the descent to a dry ledge.
+Regenerate the strips with `SPACEWARS_TANKS_ARTIFACTS=<dir> cargo test --locked
 --profile ci -p engine-client tanks_a_stranded_spaceling_surfaces`.
 
 | Screen | Aquarium close-ups |

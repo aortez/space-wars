@@ -1028,6 +1028,8 @@ fn tanks_the_hills_leave_a_spaceling_stranded_on_the_clock() {
         }
         assert!(state.tanks_state().is_some());
         assert_eq!(spaceling(&state).unwrap().phase, Phase::Flying);
+        let pilot = spaceling(&state).unwrap();
+        assert!(pilot.jetpack_active && pilot.energy_milli < 1000);
         let mut strip = vec![shot_from(&state, -0.2)];
         // On the digit it lands on, it plants its flag.
         until(&mut state, Phase::Planting, 12 * 60);
@@ -1156,6 +1158,7 @@ fn tanks_a_stranded_spaceling_hauls_wood_after_falling() {
                 trip.stage == Stage::Delivered
                     && visitor.phase == Phase::Flying
                     && visitor.phase_tick >= 4
+                    && visitor.jetpack_active
             }
         };
         if !capture {
@@ -1353,7 +1356,12 @@ fn tanks_a_stranded_spaceling_moves_out_of_the_runoff() {
                     assert_eq!(pilot.perch, Some([2, 5, 3]));
                     2.4
                 }
-                1 if pilot.phase == Phase::Flying && pilot.phase_tick == 21 => 0.5,
+                1 if pilot.phase == Phase::Flying
+                    && pilot.phase_tick >= 21
+                    && pilot.jetpack_active =>
+                {
+                    0.5
+                }
                 2 if pilot.phase == Phase::Sheltering && pilot.phase_tick == 60 => {
                     assert_eq!(pilot.perch, Some([2, 0, 3]));
                     2.4
@@ -1402,7 +1410,9 @@ fn tanks_a_stranded_spaceling_surfaces_and_lands_as_the_aquarium_drains() {
             let feet = on_screen(state, size, pilot(state).position_milli);
             (pixels, [feet[0], feet[1] - patch.1 as f32 * 0.1])
         };
-        let mut shots = vec![shot(&state)];
+        // The hills can be gone before the pilot reaches its digit.
+        // Keep the original flood timing and follow the actual landing.
+        let mut shots = Vec::new();
         ClockScenario::step(
             &mut state,
             &[ClockAction::preview_event(ClockEventKind::Aquarium)],
@@ -1412,6 +1422,10 @@ fn tanks_a_stranded_spaceling_surfaces_and_lands_as_the_aquarium_drains() {
             step(&mut state);
             let visitor = pilot(&state);
             match shots.len() {
+                0 if visitor.phase == Phase::Planting && visitor.phase_tick == 24 => {
+                    assert!(visitor.perch.is_some() && !visitor.jetpack_active);
+                    shots.push(shot(&state));
+                }
                 1 if visitor.breath_used_ticks >= 30 => {
                     assert_eq!(visitor.phase, Phase::Swimming);
                     shots.push(shot(&state));
@@ -1420,7 +1434,12 @@ fn tanks_a_stranded_spaceling_surfaces_and_lands_as_the_aquarium_drains() {
                     shots.push(shot(&state));
                     camera.keep(&name, &shots[2].0);
                 }
-                3 if visitor.phase == Phase::Flying && visitor.phase_tick == 10 => {
+                // While the water drains the pilot can coast for a while
+                // before firing the pack to brake above the new ledge.
+                3 if visitor.phase == Phase::Flying
+                    && visitor.phase_tick >= 30
+                    && visitor.jetpack_active =>
+                {
                     shots.push(shot(&state));
                 }
                 4 if visitor.phase == Phase::Standing && visitor.perch.is_some() => {
