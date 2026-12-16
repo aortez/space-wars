@@ -427,9 +427,9 @@ impl Duck {
             // Once it is in and clear of the door, the door closes behind it.
             Task::Bringing if open || self.inside() >= self.doorway() => self.place,
             Task::Bringing => self.outside,
-            Task::Lowering | Task::Lifting | Task::Fetching => self.place,
+            Task::Fetching => self.place,
             Task::Retiring | Task::Seated => self.seat,
-            Task::Turning | Task::Gone => self.stand,
+            Task::Lowering | Task::Lifting | Task::Turning | Task::Gone => self.stand,
             Task::Taking if open => self.outside,
             Task::Taking => {
                 // No nearer the edge than leaves its case clear of the door.

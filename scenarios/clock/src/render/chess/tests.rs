@@ -142,7 +142,11 @@ fn clock(aspect_ratio: f32) -> ClockState {
 
 #[test]
 fn the_duck_is_drawn_where_its_body_is_in_front_of_what_it_carries_and_plays_at() {
-    for (aspect, side) in [(800.0 / 480.0, Side::Left), (1280.0 / 720.0, Side::Right)] {
+    for (aspect, side) in [
+        (800.0 / 480.0, Side::Left),
+        (1024.0 / 768.0, Side::Left),
+        (1280.0 / 720.0, Side::Left),
+    ] {
         let plain = clock(aspect);
         let mut state = clock(aspect);
         state.admit_chess_visit().expect("a visit");
@@ -151,6 +155,7 @@ fn the_duck_is_drawn_where_its_body_is_in_front_of_what_it_carries_and_plays_at(
         let without = |state: &ClockState, layer: i32| rectangles(&render_unlit(state), layer);
         let cells = without(&plain, ACTIVE_CELL_LAYER);
         let floor = without(&plain, ARENA_LAYER);
+        let compact = Layout::new(aspect).compact_chess_face().is_some();
 
         // Before its door has begun to open, the duck is beyond the edge
         // of the view with the case, and the frame is as it always is.
@@ -160,7 +165,15 @@ fn the_duck_is_drawn_where_its_body_is_in_front_of_what_it_carries_and_plays_at(
         let beyond = |x: f32| x <= view.bounds_min.x || x >= view.bounds_max.x;
         let added = |state: &ClockState, layer: i32, plain: &[(Vec2, Vec2)]| {
             let all = rectangles(&render_unlit(state), layer);
-            assert_eq!(all[..plain.len()], *plain, "the visit draws after the rest");
+            if !compact || layer != ACTIVE_CELL_LAYER {
+                assert_eq!(all[..plain.len()], *plain, "the visit draws after the rest");
+            } else {
+                assert_eq!(
+                    all.len() - plain.len(),
+                    57,
+                    "lifted face keeps its exact cell count before the duck"
+                );
+            }
             all[plain.len()..].to_vec()
         };
         let ducks = added(&state, ACTIVE_CELL_LAYER, &cells);
@@ -245,7 +258,11 @@ fn the_ducks_door_is_drawn_open_only_while_it_is() {
 
 #[test]
 fn the_crow_is_drawn_where_its_body_is_in_front_of_the_board_and_over_no_square() {
-    for (aspect, side) in [(800.0 / 480.0, Side::Right), (1280.0 / 720.0, Side::Left)] {
+    for (aspect, side) in [
+        (800.0 / 480.0, Side::Right),
+        (1024.0 / 768.0, Side::Right),
+        (1280.0 / 720.0, Side::Right),
+    ] {
         let plain = clock(aspect);
         let mut state = clock(aspect);
         state.admit_chess_visit().expect("a visit");
@@ -272,10 +289,17 @@ fn the_crow_is_drawn_where_its_body_is_in_front_of_the_board_and_over_no_square(
         assert!(seen_by_plants(&plain).is_empty());
         assert_eq!(seen_by_plants(&state), crows);
 
-        // Flying in, it is drawn about its feet, as wide as its body and no
-        // taller than its raised wing.
-        for _ in 0..60 {
+        // Flying in, once fully inside the view, it is drawn about its feet,
+        // as wide as its body and no taller than its raised wing.
+        for _ in 0..120 {
             ClockScenario::step(&mut state, &[], TICK);
+            let flying = state.chess_visit().unwrap().crow();
+            if flying.task() == crow::Task::Coming {
+                let box_ = bounds(&added(&state));
+                if !beyond(box_.min.x) && !beyond(box_.max.x) {
+                    break;
+                }
+            }
         }
         let flying = state.chess_visit().unwrap().crow();
         assert_eq!(flying.task(), crow::Task::Coming);
@@ -396,4 +420,86 @@ fn the_crow_is_drawn_leaning_bowed_and_hopping_as_the_visit_has_it() {
     assert!(close(highest, 2.0 * pixel));
     let (_, wing) = drawn(&bench.crow)[0];
     assert!(wing.y > upright.max.y + highest, "{wing:?}");
+}
+
+#[test]
+fn hyperpixel_chess_visit_glides_digits_into_compact_header_and_back_while_cabinet_stays_put() {
+    // HyperPixel (800x480) smoothly lifts & compacts the digits into a top band
+    // during a chess visit, keeps them clear of the board and canopy, publishes
+    // matching digit surfaces, and smoothly glides them back once the visit ends.
+    let mut state = clock(800.0 / 480.0);
+    let plain = rectangles(&render_unlit(&state), ACTIVE_CELL_LAYER);
+    let plain_bounds = bounds(&plain);
+    state.admit_chess_visit().expect("a visit");
+    let stage = *state.chess_visit().unwrap().stage();
+
+    // Midway through the glide, the face is partially lifted and smaller.
+    for _ in 0..22 {
+        ClockScenario::step(&mut state, &[], TICK);
+    }
+    let mid_cells = &rectangles(&render_unlit(&state), ACTIVE_CELL_LAYER)[..plain.len()];
+    let mid_bounds = bounds(mid_cells);
+    assert!(mid_bounds.min.y > plain_bounds.min.y);
+    assert!(mid_bounds.height() < plain_bounds.height());
+
+    // Settled before the board opens: compact header strictly between board and canopy.
+    for _ in 0..30 {
+        ClockScenario::step(&mut state, &[], TICK);
+    }
+    let layout = Layout::new(800.0 / 480.0);
+    let compact_cells = &rectangles(&render_unlit(&state), ACTIVE_CELL_LAYER)[..plain.len()];
+    let compact_bounds = bounds(compact_cells);
+    assert!(
+        compact_bounds.min.y > stage.board.max.y,
+        "digits must clear the board: {compact_bounds:?} vs {:?}",
+        stage.board
+    );
+    assert!(
+        compact_bounds.max.y < layout.canopy_y,
+        "digits must stay below canopy: {compact_bounds:?} vs {}",
+        layout.canopy_y
+    );
+    // Published digit surfaces match the lifted compact face layout.
+    let published = state.digit_surfaces();
+    assert!(!published.is_empty());
+    let expected_pitch = layout.compact_chess_face().unwrap().pitch;
+    assert!(
+        published
+            .iter()
+            .all(|s| (s.scale - expected_pitch).abs() < 1e-3 && s.origin.y > stage.board.max.y),
+        "published surfaces must track the compact header"
+    );
+
+    // Pack up and step until the visit ends and the face glides back to center.
+    assert!(state.pack_chess_visit(crate::chess::Ending::Next));
+    for _ in 0..4_000 {
+        ClockScenario::step(&mut state, &[], TICK);
+        if state.chess_visit().is_none() {
+            break;
+        }
+    }
+    assert!(state.chess_visit().is_none());
+    for _ in 0..60 {
+        ClockScenario::step(&mut state, &[], TICK);
+    }
+    let restored = rectangles(&render_unlit(&state), ACTIVE_CELL_LAYER);
+    assert_eq!(restored.len(), plain.len());
+    let restored_bounds = bounds(&restored);
+    assert!(
+        close(restored_bounds.min.y, plain_bounds.min.y)
+            && close(restored_bounds.max.y, plain_bounds.max.y)
+            && close(restored_bounds.width(), plain_bounds.width()),
+        "digits should return to their centered bounds: {restored_bounds:?} vs {plain_bounds:?}"
+    );
+
+    // 4:3 cabinet (1024x768) does not move or shrink its digits during chess.
+    let mut cabinet = clock(1024.0 / 768.0);
+    let cabinet_plain = rectangles(&render_unlit(&cabinet), ACTIVE_CELL_LAYER);
+    cabinet.admit_chess_visit().expect("a visit");
+    for _ in 0..60 {
+        ClockScenario::step(&mut cabinet, &[], TICK);
+    }
+    let cabinet_cells =
+        &rectangles(&render_unlit(&cabinet), ACTIVE_CELL_LAYER)[..cabinet_plain.len()];
+    assert_eq!(cabinet_cells, cabinet_plain.as_slice());
 }

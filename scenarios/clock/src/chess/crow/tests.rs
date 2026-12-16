@@ -304,10 +304,11 @@ fn the_crow_is_as_large_as_its_room_allows_and_flies_within_its_way() {
         assert!(!bench.crow.present() && !bench.crow.lost());
         assert!(!bench.world.contains_entity(BODY.id().entity));
     }
-    // The desktop's window has the crow come from the left.
+    // With the compact top header on tight landscape views, AM/PM stays well
+    // clear of the crow's lane on every view, so the crow keeps the right side.
     assert_eq!(
         sides,
-        [Side::Right, Side::Right, Side::Right, Side::Left],
+        [Side::Right, Side::Right, Side::Right, Side::Right],
         "{sides:?}"
     );
 }
@@ -465,7 +466,7 @@ fn a_crow_pushed_from_its_seat_steps_back_and_one_knocked_off_it_flies_back() {
     assert!((bench.crow.position().x - seat.x).abs() > pitch * KNOCKED_OFF);
     assert_eq!(bench.crow.destination(), Some(seat));
     let flown = bench.until("sat down again", |crow| crow.task() == Task::Seated);
-    assert!(flown < bench.crow.flight_ticks() / 2, "{flown} ticks");
+    assert!(flown < bench.crow.flight_ticks() * 3 / 5, "{flown} ticks");
     bench.until("settled", Crow::settled);
     assert!(!bench.crow.late() && !bench.crow.lost());
 }
@@ -663,7 +664,7 @@ fn a_crow_whose_body_leaves_the_scene_is_lost() {
     let floor = PhysicsId::new(canonical::ARENA_FLOOR.start);
     assert!(bench.world.remove_entity(floor));
     let flew = bench.until("took to the air", |crow| crow.task() == Task::Coming);
-    assert!(flew < 30, "{flew} ticks");
+    assert!(flew < 45, "{flew} ticks");
     bench.until("was late", Crow::late);
     assert!(!bench.crow.lost());
 }

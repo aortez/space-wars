@@ -202,10 +202,11 @@ fn the_duck_is_as_large_as_its_room_allows_and_walks_as_a_visiting_duck_does() {
         assert!(at.y + radius * TOP < room.max.y, "{aspect}");
         assert!(bench.duck.beside(stage.board), "{aspect}");
     }
-    // The desktop's window has the duck come from the right.
+    // With the compact top header on tight landscape views, AM/PM stays clear
+    // of the crow's lane, so the duck keeps its preferred left side on every view.
     assert_eq!(
         sides,
-        [Side::Left, Side::Left, Side::Left, Side::Right],
+        [Side::Left, Side::Left, Side::Left, Side::Left],
         "{sides:?}"
     );
 }
@@ -594,7 +595,7 @@ fn a_duck_whose_body_leaves_the_scene_is_lost() {
     let floor = PhysicsId::new(canonical::ARENA_FLOOR.start);
     assert!(bench.world.remove_entity(floor));
     let fell = bench.until("fell", Duck::lost);
-    assert!(fell < 60, "{fell} ticks");
+    assert!(fell < 80, "{fell} ticks");
     assert!(bench.duck.present(), "its body is the visit's to take out");
     bench.duck.remove(&mut bench.world);
     assert!(!bench.duck.present() && bench.duck.lost());

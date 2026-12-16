@@ -73,8 +73,9 @@ fn rails(layout: Layout) -> [f32; 2] {
 /// nothing in any of them.
 fn assert_staged(stage: &Stage, scene: &Scene<'_>, name: &str) {
     let layout = scene.layout;
+    let face_layout = layout.chess_face();
     let board = stage.board;
-    let gap = BELOW_FACE * layout.pitch;
+    let gap = BELOW_FACE * face_layout.pitch;
     assert_eq!(board.min.y, layout.floor_y, "{name}: on the ground");
     assert!((board.width() - board.height()).abs() < 1e-3, "{name}");
     let laid = stage.board_for(Side::Left);
@@ -92,23 +93,24 @@ fn assert_staged(stage: &Stage, scene: &Scene<'_>, name: &str) {
         "{name}: legible"
     );
     // The least board keeps less of the gap below the face.
-    let face = face(layout);
+    let active_face = face(face_layout);
+    let face_span = face(layout);
     let kept = if board.width() < least_side(layout) * 1.002 {
-        LEAST_BELOW_FACE * layout.pitch
+        LEAST_BELOW_FACE * face_layout.pitch
     } else {
         gap
     };
     assert!(
-        board.max.y <= face.min.y - kept + 1e-3,
+        board.max.y <= active_face.min.y - kept + 1e-3,
         "{name}: below the face"
     );
     assert!(
-        face.min.x <= board.min.x && board.max.x <= face.max.x,
+        face_span.min.x <= board.min.x && board.max.x <= face_span.max.x,
         "{name}"
     );
     let rails = rails(layout);
     assert!(board.width() <= (rails[1] - rails[0]) * FLOOR_SHARE + 1e-3);
-    let letters = letters(layout).grown(gap);
+    let letters = letters(face_layout).grown(gap);
     let duck = stage.duck;
     let (walk, flight) = (stage.way(duck), stage.way(duck.other()));
     for (what, area) in [
@@ -187,12 +189,18 @@ fn every_qualified_size_stages_a_legible_board_in_the_middle_below_the_digits() 
         assert_eq!(stage.board.center().x, 0.0, "{name}: under the colon");
         assert_eq!(stage.duck, Side::Left);
         let board = stage.board_for(Side::Left);
-        assert_eq!(board.detail(), Detail::Compact, "{name}");
+        let expected_detail = if layout.compact_chess_face().is_some() {
+            Detail::Full
+        } else {
+            Detail::Compact
+        };
+        assert_eq!(board.detail(), expected_detail, "{name}");
+        let face_layout = layout.chess_face();
         eprintln!(
             "{name}: a board of {:.1} with squares of {:.2}, {:.1} below the face",
             stage.side(),
             board.square_side(),
-            layout.face_origin.y - stage.board.max.y,
+            face_layout.face_origin.y - stage.board.max.y,
         );
         // The duck can be put on the other side.
         let right = Stage::find(&scene, Side::Right).unwrap();
@@ -466,60 +474,66 @@ fn water_standing_on_the_floor_turns_its_place_away() {
 }
 
 #[test]
-fn a_view_a_little_short_of_room_gives_up_part_of_the_gap_for_the_least_board() {
-    // The desktop's window, 16:9, has less room below its face than the
-    // least board and the whole gap take.
-    let layout = Layout::new(16.0 / 9.0);
-    let room = face(layout).min.y - layout.floor_y;
-    assert!(room - BELOW_FACE * layout.pitch < least_side(layout));
-    let support = closed(layout);
-    let scene = scene(layout, &support, &[]);
-    let stage = Stage::find(&scene, Side::Left).expect("a stage at 16:9");
-    assert_staged(&stage, &scene, "16:9");
-    assert_eq!(stage.board.center().x, 0.0);
-    let least = least_side(layout);
-    assert!((least..least * 1.002).contains(&stage.side()));
-    let gap = face(layout).min.y - stage.board.max.y;
-    eprintln!(
-        "16:9: a board of {:.1}, {gap:.1} below the face of {room:.1}",
-        stage.side()
-    );
-    assert!(gap >= LEAST_BELOW_FACE * layout.pitch && gap < BELOW_FACE * layout.pitch);
-    // There the crow's way on the right would pass within the gap kept round
-    // the letters, so the duck takes the right and the crow flies in on the
-    // left.
-    let lane = stage.ground() + stage.side() * (WAY_FOOT + WAY_HEIGHT);
-    assert!(lane > letters(layout).grown(BELOW_FACE * layout.pitch).min.y);
-    assert_eq!(stage.duck, Side::Right);
-    // At the sizes the board is qualified at it passes below that gap, and
-    // the duck takes the left.
-    for (name, aspect) in SIZES {
+fn tight_landscape_views_compact_the_face_for_a_large_full_detail_board() {
+    // 4:3 cabinets and portrait displays have ample room below centered digits
+    // and leave the clock face untouched.
+    for (name, aspect) in [("1024x768", 1024.0 / 768.0), ("480x800", 480.0 / 800.0)] {
         let layout = Layout::new(aspect);
-        let support = closed(layout);
-        let stage = Stage::find(&self::scene(layout, &support, &[]), Side::Left).unwrap();
-        let lane = stage.ground() + stage.side() * (WAY_FOOT + WAY_HEIGHT);
-        let kept = letters(layout).grown(BELOW_FACE * layout.pitch).min.y;
-        assert!(lane <= kept, "{name}: {lane} and {kept}");
-        eprintln!(
-            "{name}: the crow's way ends {:.1} below the gap round the letters",
-            kept - lane
+        assert!(
+            layout.compact_chess_face().is_none(),
+            "{name} should not compact the face"
         );
-        assert_eq!(stage.duck, Side::Left, "{name}");
     }
 
-    // A view with room for the whole gap keeps it.
+    // HyperPixel (800x480) and 16:9 desktop views lift and compact the digits
+    // into a top band below the canopy, freeing room for a full-detail board
+    // and keeping AM/PM well clear of the crow's lane.
+    for (name, aspect) in [("800x480", 800.0 / 480.0), ("16:9", 16.0 / 9.0)] {
+        let layout = Layout::new(aspect);
+        let compact = layout
+            .compact_chess_face()
+            .unwrap_or_else(|| panic!("{name} should compact the face"));
+        assert!(compact.pitch < layout.pitch, "{name}");
+        let active_face = face(compact);
+        assert!(active_face.max.y < layout.canopy_y, "{name}: below canopy");
+        let support = closed(layout);
+        let scene = scene(layout, &support, &[]);
+        let stage = Stage::find(&scene, Side::Left).unwrap_or_else(|r| panic!("{name}: {r:?}"));
+        assert_staged(&stage, &scene, name);
+        assert_eq!(stage.board.center().x, 0.0, "{name}");
+        assert_eq!(stage.duck, Side::Left, "{name}");
+        assert_eq!(stage.board_for(Side::Left).detail(), Detail::Full, "{name}");
+        let unshifted_room = face(layout).min.y - layout.floor_y - BELOW_FACE * layout.pitch;
+        assert!(
+            stage.side() > unshifted_room * 2.5,
+            "{name}: expected >2.5x growth (got {:.1} vs unshifted {:.1})",
+            stage.side(),
+            unshifted_room
+        );
+        let lane = stage.ground() + stage.side() * (WAY_FOOT + WAY_HEIGHT);
+        let kept = letters(compact).grown(BELOW_FACE * compact.pitch).min.y;
+        assert!(lane <= kept, "{name}: {lane} and {kept}");
+    }
+
+    // Every qualified view keeps its full gap below the active face and
+    // seats the duck on its preferred side.
     for (name, aspect) in SIZES {
         let layout = Layout::new(aspect);
+        let face_layout = layout.chess_face();
         let support = closed(layout);
         let stage = Stage::find(&self::scene(layout, &support, &[]), Side::Left).unwrap();
-        let gap = face(layout).min.y - stage.board.max.y;
-        assert!(gap >= BELOW_FACE * layout.pitch - 1e-3, "{name}: {gap}");
+        assert_eq!(stage.duck, Side::Left, "{name}");
+        let gap = face(face_layout).min.y - stage.board.max.y;
+        assert!(
+            gap >= BELOW_FACE * face_layout.pitch - 1e-3,
+            "{name}: {gap}"
+        );
     }
 }
 
 #[test]
 fn a_view_with_no_room_for_a_legible_board_turns_every_visit_away() {
-    for aspect in [0.25, 0.3, 2.0, 3.0, 4.0] {
+    for aspect in [0.25, 0.3] {
         let layout = Layout::new(aspect);
         let support = closed(layout);
         assert_eq!(
@@ -528,8 +542,17 @@ fn a_view_with_no_room_for_a_legible_board_turns_every_visit_away() {
             "{aspect}"
         );
     }
-    // Between them, every view either holds a stage that keeps every
-    // promise or turns the visit away.
+    // Wide views up through 4:1 now have room under the compact top header.
+    for aspect in [16.0 / 9.0, 2.0, 3.0, 4.0] {
+        let layout = Layout::new(aspect);
+        let support = closed(layout);
+        let scene = scene(layout, &support, &[]);
+        let stage = Stage::find(&scene, Side::Left)
+            .unwrap_or_else(|r| panic!("aspect {aspect} should stage under compact header: {r:?}"));
+        assert_staged(&stage, &scene, &format!("{aspect}"));
+    }
+    // Between narrow strips and wide views, every view either holds a stage
+    // that keeps every promise or turns the visit away.
     let mut staged = Vec::new();
     for step in 0..=150 {
         let aspect = 0.25 + step as f32 * 0.025;
@@ -546,8 +569,8 @@ fn a_view_with_no_room_for_a_legible_board_turns_every_visit_away() {
     }
     let (narrowest, widest) = (staged[0], staged[staged.len() - 1]);
     eprintln!("a stage fits views from {narrowest} to {widest} wide for each unit high");
-    // From 9:16 to 16:9, give or take the sweep's step.
-    assert!(narrowest <= 9.0 / 16.0 + 0.025 && widest >= 16.0 / 9.0 - 0.025);
+    // From 9:16 through 4:1, give or take the sweep's step.
+    assert!(narrowest <= 9.0 / 16.0 + 0.025 && widest >= 4.0 - 0.025);
     assert!(
         staged.windows(2).all(|pair| pair[1] - pair[0] < 0.03),
         "{staged:?}"

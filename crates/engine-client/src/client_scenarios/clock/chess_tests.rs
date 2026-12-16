@@ -18,7 +18,7 @@ use slint::{Rgb8Pixel, SharedPixelBuffer};
 /// shapes the open door adds to a closed rail. With a fixed rail thickness
 /// the door cuts extra grain marks in portrait and at 16:9.
 const VIEWPORTS: [(&str, Viewport, usize); 4] = [
-    ("800x480", Viewport::new(800.0, 480.0), 14),
+    ("800x480", Viewport::new(800.0, 480.0), 15),
     ("1024x768", Viewport::new(1024.0, 768.0), 14),
     ("480x800", Viewport::new(480.0, 800.0), 16),
     ("1280x720", Viewport::new(1280.0, 720.0), 16),
@@ -302,10 +302,18 @@ impl Places {
         }
     }
 
-    fn all(&self) -> Vec<Pixels> {
+    fn all(&self, viewport: Viewport) -> Vec<Pixels> {
         let mut all = vec![self.shown, self.duck];
         all.extend(self.crow);
         all.extend(self.door);
+        if scenario_clock::chess_uses_compact_face(viewport.aspect_ratio()) {
+            // Tight landscape views smoothly lift and compact the digits and
+            // AM/PM label within the wall band between canopy and floor.
+            let frame = frame_width(viewport);
+            let canopy = viewport.height * 0.08;
+            let floor = viewport.height * 0.92;
+            all.push([frame, canopy, viewport.width - frame, floor]);
+        }
         all
     }
 
@@ -411,8 +419,17 @@ fn a_chess_visit_draws_its_board_and_its_birds_below_the_digits_on_both_render_p
         let stage = *visit.stage();
         let laid = stage.board_for(visit.side(Color::White));
         let board = pixels_of(stage.board.rect(), viewport);
-        // The board stands below the face, in the lower half of the view.
-        assert!(board[1] > viewport.height * 0.5, "{name}: {board:?}");
+        // On displays without compact header shifting, the board stays in the
+        // lower half below the centered digits; on tight landscape displays the
+        // lifted compact header lets the board grow taller into the middle band.
+        if scenario_clock::chess_uses_compact_face(viewport.aspect_ratio()) {
+            assert!(
+                board[3] - board[1] > viewport.height * 0.45,
+                "{name}: compact header should allow a large board: {board:?}"
+            );
+        } else {
+            assert!(board[1] > viewport.height * 0.5, "{name}: {board:?}");
+        }
 
         let mut ticks = 0;
         let mut packed = false;
@@ -506,7 +523,7 @@ fn a_chess_visit_draws_its_board_and_its_birds_below_the_digits_on_both_render_p
             }
             let (_, before) = plain_drawn.as_ref().unwrap();
             let places = Places::of(visit, exhibition, viewport);
-            let (shown, ducks, allowed) = (places.shown, places.duck, places.all());
+            let (shown, ducks, allowed) = (places.shown, places.duck, places.all(viewport));
             let frame_width = frame_width(viewport);
             // The frame's rail at the edge of the view the crow flies in
             // over, but for the pixels along its inner edge.
@@ -650,13 +667,19 @@ fn a_chess_visit_draws_its_board_and_its_birds_below_the_digits_on_both_render_p
             assert!(*own > 0.9 && *others < 0.1, "{name}: {leaned:?}");
         }
 
-        // Once the birds have gone with the board, the view is as it would
-        // have been.
+        // Once the birds have gone with the board and any compact-header glide
+        // has returned to center, the view is as it would have been.
         while visited.state.chess_visit().is_some() {
             assert!(ticks < 6_000, "{name}: the visit never left");
             plain.step(&[], TICK);
             visited.step(&[], TICK);
             ticks += 1;
+        }
+        if scenario_clock::chess_uses_compact_face(viewport.aspect_ratio()) {
+            for _ in 0..45 {
+                plain.step(&[], TICK);
+                visited.step(&[], TICK);
+            }
         }
         let frames = visited.render_frames(RenderBackend::Raster, viewport);
         assert_eq!(frames, plain.render_frames(RenderBackend::Raster, viewport));
@@ -894,12 +917,14 @@ fn a_chess_visit_to_a_crowded_board_a_mate_and_a_draw_draws_on_both_render_paths
                             pixels,
                         );
                     }
-                    // Only the visit's own places change.
+                    // Only the visit's own places (and lifted compact face band
+                    // on tight views) change.
+                    let allowed = places.all(viewport);
                     assert_eq!(
-                        stray(pixels, before, &places.all(), EDGE),
+                        stray(pixels, before, &allowed, EDGE),
                         None,
                         "{what}: a pixel changed outside {:?}",
-                        places.all()
+                        allowed
                     );
                     for bird in [Bird::Crow, Bird::Duck] {
                         if let Some(area) = places.beside(bird) {
@@ -989,13 +1014,19 @@ fn a_chess_visit_to_a_crowded_board_a_mate_and_a_draw_draws_on_both_render_paths
                 Fixture::None => unreachable!(),
             }
 
-            // Once the birds have gone with the board, the view is as it
-            // would have been.
+            // Once the birds have gone with the board and any compact-header
+            // glide has settled back to center, the view is as it would have been.
             while visited.state.chess_visit().is_some() {
                 assert!(ticks < 9_000, "{name}: the visit never left");
                 plain.step(&[], TICK);
                 visited.step(&[], TICK);
                 ticks += 1;
+            }
+            if scenario_clock::chess_uses_compact_face(viewport.aspect_ratio()) {
+                for _ in 0..45 {
+                    plain.step(&[], TICK);
+                    visited.step(&[], TICK);
+                }
             }
             let frames = visited.render_frames(RenderBackend::Raster, viewport);
             assert_eq!(
@@ -1019,7 +1050,7 @@ fn a_chess_visit_to_a_crowded_board_a_mate_and_a_draw_draws_on_both_render_paths
 fn a_view_with_no_room_for_a_legible_board_turns_chess_away_and_says_so() {
     use scenario_clock::{ActivityOutlook, ActivityRequest, ActivityResult, ClockActivity};
     let chess = ClockActivity::Event(engine_common::ClockEventKind::Chess);
-    for viewport in [Viewport::new(2560.0, 1080.0), Viewport::new(1080.0, 2340.0)] {
+    for viewport in [Viewport::new(400.0, 1600.0), Viewport::new(1080.0, 2340.0)] {
         let name = format!("{}x{}", viewport.width, viewport.height);
         let mut plain = clock(viewport);
         let mut refused = clock(viewport);
