@@ -476,8 +476,8 @@ pub(crate) struct Stranded {
     pub phase: Phase,
     /// The age it began its phase at.
     pub since: u64,
-    /// Its body, which stands and walks as the physics crate's spaceling
-    /// does, and which its jetpack and its beam carry past everything.
+    /// The same physical suit walks, flies, swims and lands. Only the
+    /// rescue beam takes it through solid objects.
     spaceling: SpacelingAssembly,
     /// What its body is told at the next step.
     control: SpacelingControl,
