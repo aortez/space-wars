@@ -3381,7 +3381,7 @@ mod tests {
         for id in [
             "launcher.settings.back",
             "launcher.settings.clock.crow.next",
-            "launcher.settings.clock.duck",
+            "launcher.settings.clock.duck.next",
             "launcher.settings.clock.event-profile.previous",
             "launcher.settings.clock.events",
             "launcher.settings.clock.fonts",

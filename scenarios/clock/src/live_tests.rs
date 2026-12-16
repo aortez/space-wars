@@ -37,6 +37,8 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
                         rain_amount: ClockRainAmount::ALL[bits % ClockRainAmount::ALL.len()],
                         crow_water_tolerance: ClockCrowWaterTolerance::ALL
                             [bits % ClockCrowWaterTolerance::ALL.len()],
+                        duck_brains: ClockDuckBrainMode::ALL
+                            [(bits >> 2) % ClockDuckBrainMode::ALL.len()],
                         lamps: ClockLampMode::ALL[(bits >> 3) % ClockLampMode::ALL.len()],
                         theme: ClockThemeChoice::ALL[(bits >> 4) % ClockThemeChoice::ALL.len()],
                         marquee_message: "Hi, it's 12:34!".parse().unwrap(),
@@ -199,6 +201,7 @@ fn live_settings_preserve_falling_physics_and_reform_to_the_new_format() {
         marquee_preset: ClockMarqueePreset::default(),
         rain_amount: ClockRainAmount::Varied,
         crow_water_tolerance: ClockCrowWaterTolerance::Varied,
+        duck_brains: ClockDuckBrainMode::Scripted,
         lamps: ClockLampMode::Steady,
         theme: ClockThemeChoice::Christmas,
         marquee_message: ClockMarqueeMessage::default(),

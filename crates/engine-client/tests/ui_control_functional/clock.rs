@@ -2174,7 +2174,6 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             "falling",
             "color-cycle",
             "meltdown",
-            "duck",
             "explosion",
             "aquarium",
             "cell-swap",
@@ -2197,6 +2196,10 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         );
         for choice in ["Shy", "Hardy", "Off"] {
             page = harness.change_clock_setting("pause.clock.crow.next", choice, &page);
+        }
+        assert_eq!(control_value(&page, "pause.clock.duck.next"), Some("Mix"));
+        for choice in ["Neural", "Scripted", "Off"] {
+            page = harness.change_clock_setting("pause.clock.duck.next", choice, &page);
         }
         page = harness.change_clock_setting("pause.clock.rain.previous", "Off", &page);
         // Look: the time, the date, the theme and the lamps.
@@ -2256,6 +2259,10 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved.clock, configured.settings);
         assert!(configured.settings.show_date);
+        assert_eq!(
+            configured.settings.duck_brains,
+            engine_common::ClockDuckBrainMode::Scripted
+        );
         assert_eq!(
             configured.settings.lamps,
             engine_common::ClockLampMode::Steady
@@ -2642,7 +2649,12 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
         let state = harness.activate_launcher_clock("launcher.settings.clock.digit-slide", &state);
         // This real-time UI smoke checks timed-event cadence. Resident-actor
         // scheduling/composition is covered at exact ticks in headless tests.
-        let state = harness.activate_launcher_clock("launcher.settings.clock.duck", &state);
+        let state =
+            harness.activate_launcher_clock("launcher.settings.clock.duck.previous", &state);
+        assert_eq!(
+            control_value(&state, "launcher.settings.clock.duck.next"),
+            Some("Off")
+        );
         // Resident admissions consume a global ID but never occupy the active
         // timed slot. Keep exact-ID waits scoped to the timed catalog.
         let state =
@@ -2791,7 +2803,6 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             "launcher.settings.clock.falling",
             "launcher.settings.clock.color-cycle",
             "launcher.settings.clock.meltdown",
-            "launcher.settings.clock.duck",
             "launcher.settings.clock.explosion",
             "launcher.settings.clock.aquarium",
             "launcher.settings.clock.cell-swap",
@@ -2809,9 +2820,10 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             state = harness.activate_guarded(id, &state);
             assert_eq!(control_value(&state, id), Some("Off"));
         }
-        // Crow, Marquee and Rain are Off a step back from their first choice.
+        // Crow, Duck, Marquee and Rain are Off a step back from their first choice.
         for (id, first) in [
             ("crow", "Varied"),
+            ("duck", "Mix"),
             ("marquee", "Random"),
             ("rain", "Varied"),
         ] {
@@ -2892,7 +2904,7 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             "launcher.settings.clock.falling",
             "launcher.settings.clock.color-cycle",
             "launcher.settings.clock.meltdown",
-            "launcher.settings.clock.duck",
+            "launcher.settings.clock.duck.next",
             "launcher.settings.clock.crow.next",
             "launcher.settings.clock.explosion",
             "launcher.settings.clock.marquee.next",
@@ -3227,9 +3239,10 @@ fn duck_runs_jumps_exits_and_supports_live_controls_and_cleanup() {
         let state = harness.activate_guarded("launcher.settings", &state);
         let state = harness
             .activate_launcher_clock("launcher.settings.clock.event-profile.previous", &state);
-        let state = harness.activate_launcher_clock("launcher.settings.clock.duck", &state);
+        let state =
+            harness.activate_launcher_clock("launcher.settings.clock.duck.previous", &state);
         assert_eq!(
-            control_value(&state, "launcher.settings.clock.duck"),
+            control_value(&state, "launcher.settings.clock.duck.next"),
             Some("Off")
         );
         harness.capture_screenshot("clock-duck-launcher.png");

@@ -378,6 +378,8 @@ pub struct ClockSettings {
     pub rain_amount: ClockRainAmount,
     /// Chosen once at admission; live setting changes affect the next crow.
     pub crow_water_tolerance: ClockCrowWaterTolerance,
+    /// Chosen once per visit; live setting changes affect the next duck.
+    pub duck_brains: ClockDuckBrainMode,
     /// Whether the corner lamps act on what they see, whatever the event
     /// profile; lively in old settings.
     pub lamps: ClockLampMode,
@@ -473,6 +475,39 @@ impl ClockCrowWaterTolerance {
             Self::Varied => "Varied",
             Self::Shy => "Shy",
             Self::Hardy => "Hardy",
+        }
+    }
+}
+
+/// How Clock duck visits choose between trained neural brains and scripted
+/// (`Careful` / `Flowing`) ducks. `Mix` blends all installed brains with
+/// scripted visits and falls back cleanly to scripted when no brains exist.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[repr(u8)]
+pub enum ClockDuckBrainMode {
+    #[default]
+    Mix = 0,
+    Neural = 1,
+    Scripted = 2,
+}
+
+impl ClockDuckBrainMode {
+    pub const ALL: [Self; 3] = [Self::Mix, Self::Neural, Self::Scripted];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mix => "Mix",
+            Self::Neural => "Neural",
+            Self::Scripted => "Scripted",
+        }
+    }
+
+    pub const fn roster_spec(self) -> Option<&'static str> {
+        match self {
+            Self::Mix => Some("mix"),
+            Self::Neural => Some("neural"),
+            Self::Scripted => None,
         }
     }
 }
