@@ -1359,7 +1359,11 @@ impl Stranded {
                         let [left, right] = self.floor_span();
                         let way = if self.rng.random_bool(0.5) { 1.0 } else { -1.0 };
                         let length = self.rng.random_range(WALK) * scale;
-                        let x = (self.feet.x + way * length).clamp(left, right);
+                        let mut step = way * length;
+                        if self.crosses_delivery(world, step) {
+                            step = -step;
+                        }
+                        let x = (self.feet.x + step).clamp(left, right);
                         self.place = Place::Floor(Vec2::new(x, self.feet.y));
                         self.headway = (self.age, self.feet.x);
                         self.enter(Phase::Walking);

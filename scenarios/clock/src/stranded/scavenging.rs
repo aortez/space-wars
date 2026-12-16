@@ -118,6 +118,24 @@ impl Stranded {
         Some((trip.wood, trip.hand?, progress))
     }
 
+    /// When the digits are out of reach the pilot may leave on foot.
+    /// Check the actual piece, since it can move after the hand opens.
+    pub(super) fn crosses_delivery(&self, world: &PhysicsWorld, step: f32) -> bool {
+        let Some((low, high)) = self
+            .trip
+            .filter(|t| t.stage == Stage::Delivered)
+            .and_then(|t| world.body_solid_bounds(t.wood))
+        else {
+            return false;
+        };
+        let suit = self.spaceling.spec();
+        let offset = (low.x + high.x) * 0.5 - self.feet.x;
+        high.y > self.feet.y
+            && low.y < self.feet.y + 2. * suit.half_height()
+            && offset * step > 0.
+            && offset.abs() <= step.abs() + suit.radius + (high.x - low.x) * 0.5
+    }
+
     /// Prefer hauling toward the middle. Leave room beyond the drop for
     /// the pilot's feet. Check a strip just above the floor up to a little
     /// over helmet height, ignoring the two bodies that will use it.
@@ -385,8 +403,7 @@ impl Stranded {
                 }
                 if trip.resting >= REST_TICKS {
                     trip.stage = Stage::Delivered;
-                    // Leave by jetpack after the pause. A walk back through the
-                    // drop would shove the delivery straight back to the tree.
+                    // Try to leave by jetpack before resuming floor walks.
                     self.walks = 0;
                     self.pause_on_floor();
                 } else if self.age - self.since > SETTLE_TICKS {

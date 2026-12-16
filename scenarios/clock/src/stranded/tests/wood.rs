@@ -15,9 +15,8 @@ fn until_trip(state: &mut ClockState, stage: Stage, limit: u64) -> ClockWoodTrip
     panic!("wanted {stage:?}, got {:?}", spaceling(state).diagnostics());
 }
 
-#[test]
-fn in_portrait_the_pilot_can_fly_a_piece_of_a_fallen_branch() {
-    let mut state = stranded_at(9. / 16., 9715, [21, 12, 50], false);
+fn portrait_delivery(reading: [u8; 3], hauling: Stage) {
+    let mut state = stranded_at(9. / 16., 9715, reading, false);
     act(
         &mut state,
         ClockAction::preview_event(ClockEventKind::Evergreen),
@@ -29,12 +28,36 @@ fn in_portrait_the_pilot_can_fly_a_piece_of_a_fallen_branch() {
         &mut state,
         ClockAction::preview_event(ClockEventKind::Falling),
     );
-    let load = until_trip(&mut state, Stage::Carrying, 30 * SECOND);
-    assert!(load.cut_from.is_some());
-    let drop = until_trip(&mut state, Stage::Delivered, 6 * SECOND);
+    let load = until_trip(&mut state, hauling, 30 * SECOND);
+    assert_eq!(load.cut_from.is_some(), hauling == Stage::Carrying);
+    let drop = until_trip(&mut state, Stage::Delivered, 10 * SECOND);
     assert_eq!(load.entity, drop.entity);
     assert!(drop.at_milli.abs_diff(drop.goal_milli) < 350);
     no_hand_joint(&state);
+
+    // No digit is within reach. Follow the first stroll after the pause
+    // and check the real wood, since the trip records the moment of delivery.
+    until_phase(&mut state, Phase::Walking, 20 * SECOND);
+    let start = spaceling(&state).feet.x;
+    until_phase(&mut state, Phase::Standing, 15 * SECOND);
+    assert!((spaceling(&state).feet.x - start).abs() > 1.);
+    let wood = BodyId::new(PhysicsId::new(drop.entity), BodyRole::PRIMARY);
+    let world = state.arena.world().unwrap();
+    let x = world.motion(wood).unwrap().position.x;
+    assert!(
+        (x * 1000. - drop.goal_milli as f32).abs() < 350.,
+        "{x} after {drop:?}"
+    );
+}
+
+#[test]
+fn in_portrait_the_pilot_can_fly_a_piece_of_a_fallen_branch() {
+    portrait_delivery([21, 12, 50], Stage::Carrying);
+}
+
+#[test]
+fn in_portrait_the_pilot_walks_away_from_a_delivered_log() {
+    portrait_delivery([18, 40, 50], Stage::Pulling);
 }
 
 fn pulling() -> (ClockState, BodyId) {

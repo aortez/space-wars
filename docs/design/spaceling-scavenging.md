@@ -46,9 +46,11 @@ takes off again. It sets a goal four meters from the wood, lands two
 meters from it and walks up to the exposed end. When it cannot fly a
 piece away, it grips the log, backs up and slows down before opening
 its hand. Either way, the piece must rest on the floor within 35 cm of
-the goal for half a second after release. The visitor pauses, then flies
-away. In an early trial it walked back through the delivery and pushed
-it toward the tree again.
+the goal for half a second after release. The visitor pauses, then tries
+to fly away. Where the digits are too high it may need to walk instead.
+Before a stroll it checks where the wood is now and turns away if its
+path would take it through the delivery. In a portrait trial it once
+pushed the piece 15 m back across the floor.
 
 Each visitor makes at most one attempt. A lost grip, a stalled pull, a
 knockdown or a new event ends the attempt. A visitor fleeing a crow
