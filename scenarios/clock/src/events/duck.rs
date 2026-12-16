@@ -233,6 +233,9 @@ impl DuckEvent {
         self.clear_ledge_command();
         self.stop_automatic_ledge();
         self.stop_flap_detour();
+        if !self.ledge_attached() {
+            self.energy = 1.0;
+        }
         let exit_at_tick = (self.tick + PLAYER_EXIT_DELAY_TICKS).clamp(
             OPENING_TICKS + PLAYER_EXIT_DELAY_TICKS,
             OPENING_TICKS + EXIT_DELAY_TICKS,
@@ -284,6 +287,9 @@ impl DuckEvent {
         self.clear_ledge_command();
         self.stop_automatic_ledge();
         self.stop_flap_detour();
+        if !self.ledge_attached() {
+            self.energy = 1.0;
+        }
         // Keep an open exit open. Otherwise give the player a short delay before
         // its normal opening animation, without changing the current phase.
         let exit_at_tick = (self.tick + PLAYER_EXIT_DELAY_TICKS).clamp(
