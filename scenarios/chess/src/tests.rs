@@ -67,6 +67,7 @@ pub(crate) fn table(fen: &str, moves: &str, players: Players, view: View) -> Che
         view,
         menu: false,
         kept: Found::Empty,
+        ..ChessConfig::default()
     };
     let mut state = ChessState::new(config, 1);
     state.start(game(fen, moves), players, SEED);

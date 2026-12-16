@@ -39,7 +39,7 @@ fn every_target() -> Vec<Target> {
 #[test]
 fn an_activation_carries_its_target_in_two_bytes() {
     let every = every_target();
-    assert_eq!(every.len(), 26 + 8 + 64 + 3 + 2 + 4);
+    assert_eq!(every.len(), 28 + 10 + 64 + 3 + 2 + 4);
     for target in every {
         let action = ChessAction::Activate(target).encode();
         assert_eq!(
@@ -53,7 +53,7 @@ fn an_activation_carries_its_target_in_two_bytes() {
     for (kind, index) in [
         (0, 0),
         (7, 0),
-        (1, 26),
+        (1, 28),
         (2, start),
         (3, 64),
         (4, 3),
@@ -415,7 +415,7 @@ fn a_target_off_the_screen_does_nothing() {
         (first_page, Target::Square(square("e2"))),
         (first_page, Target::Action(ActionKind::Menu)),
         (first_page, Target::Row(Row::Start)),
-        (new_game, Target::Previous(Row::White)),
+        (new_game, Target::Previous(Row::DuckMin)),
         (board, Target::Row(Row::NewGame)),
         (board, Target::Dialog(DialogButton::Resign)),
         (board, Target::Promotion(0)),

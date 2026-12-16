@@ -346,6 +346,12 @@ pub trait ClientScenario {
         None
     }
 
+    /// Returns updated Chess Watch strength-range settings whenever the user
+    /// adjusts Duck/Crow bounds in Chess's Watch menu.
+    fn take_chess_settings(&mut self) -> Option<engine_common::ChessSettings> {
+        None
+    }
+
     fn clock_state(&self) -> Option<spacewars_control::ClockState> {
         None
     }

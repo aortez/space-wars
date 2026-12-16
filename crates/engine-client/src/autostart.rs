@@ -24,7 +24,7 @@ pub(crate) enum ActivityTarget {
     ClockTraining,
 }
 
-const ACTIVITIES: [Activity; 3] = [
+const ACTIVITIES: [Activity; 4] = [
     Activity {
         id: "clock",
         label: "Clock",
@@ -36,6 +36,12 @@ const ACTIVITIES: [Activity; 3] = [
         label: "Spacewars bots",
         target: ActivityTarget::Scenario("spacewars"),
         repeat_matches: true,
+    },
+    Activity {
+        id: "chess-bots",
+        label: "Chess (Duck vs Crow)",
+        target: ActivityTarget::Scenario("chess"),
+        repeat_matches: false,
     },
     Activity {
         id: "clock-training",
@@ -324,7 +330,10 @@ pub(crate) fn install(
                     state.repeats += 1;
                 }
                 state.result_remaining = RESULT_DELAY;
-                if window.get_autostart_activity() != "clock" {
+                if !matches!(
+                    window.get_autostart_activity().as_str(),
+                    "clock" | "chess-bots"
+                ) {
                     caption = "Autoplay · Start/Esc for menu".into();
                 }
             }
@@ -529,5 +538,13 @@ mod tests {
                 .unwrap();
         assert_eq!(settings.spacewars_match.time_limit_seconds, 0);
         assert_eq!(settings.autostart.delay_seconds, 5);
+    }
+
+    #[test]
+    fn chess_duck_vs_crow_is_available_as_an_autostart_activity() {
+        let chess = activity("chess-bots").expect("chess-bots activity registered");
+        assert_eq!(chess.label, "Chess (Duck vs Crow)");
+        assert!(matches!(chess.target, ActivityTarget::Scenario("chess")));
+        assert!(!chess.repeat_matches);
     }
 }

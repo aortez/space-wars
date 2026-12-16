@@ -196,6 +196,62 @@ fn screens(view: View) -> Vec<(&'static str, ChessState)> {
     };
     screens.push(("computer", table(START, "e2e4", computer, view)));
 
+    // Watch (Duck vs Crow) mid-game with Duck hopping after moving, and a
+    // finished game with Duck winning and Crow bowing.
+    let watch_settings = engine_common::ChessSettings {
+        duck: engine_common::ChessStrengthRange::new(
+            engine_common::ChessStrengthStop::Nodes10k,
+            engine_common::ChessStrengthStop::Nodes10k,
+        ),
+        crow: engine_common::ChessStrengthRange::new(
+            engine_common::ChessStrengthStop::Nodes30k,
+            engine_common::ChessStrengthStop::Nodes30k,
+        ),
+        autostart_watch: true,
+    };
+    let mut watch = ChessScenario::init(
+        ChessConfig {
+            view,
+            watch_settings,
+            start_watch: true,
+            ..ChessConfig::default()
+        },
+        2,
+    );
+    let _ = watch.play(
+        watch.game().revision(),
+        Color::White,
+        GameAction::Move(mv("e2e4")),
+    );
+    for _ in 0..8 {
+        step(&mut watch, &[]);
+    }
+    screens.push(("watch-birds", watch));
+
+    let mut watch_won = ChessScenario::init(
+        ChessConfig {
+            view,
+            watch_settings,
+            start_watch: true,
+            ..ChessConfig::default()
+        },
+        2,
+    );
+    for text in ["f2f3", "e7e5", "g2g4", "d8h4"] {
+        let mover = watch_won.game().position().side_to_move();
+        watch_won
+            .play(
+                watch_won.game().revision(),
+                mover,
+                GameAction::Move(mv(text)),
+            )
+            .unwrap();
+    }
+    for _ in 0..8 {
+        step(&mut watch_won, &[]);
+    }
+    screens.push(("watch-birds-won", watch_won));
+
     // A timed game with Black to move under ten seconds, and one that Black
     // has run out of time in.
     let clocks = Clocks {

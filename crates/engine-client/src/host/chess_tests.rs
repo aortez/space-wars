@@ -114,7 +114,14 @@ impl Session {
     }
 
     fn with_asset(asset: &ScenarioAsset) -> Self {
-        let settings = Settings::default();
+        Self::with_settings_and_asset(Settings::default(), asset)
+    }
+
+    fn with_settings(settings: Settings) -> Self {
+        Self::with_settings_and_asset(settings, &ScenarioAsset::None)
+    }
+
+    fn with_settings_and_asset(settings: Settings, asset: &ScenarioAsset) -> Self {
         let gamepads = Rc::new(RefCell::new(GamepadInput::default()));
         let viewport = SCREENS[0];
         Self {
@@ -479,15 +486,11 @@ fn chess_starts_by_name_or_from_the_launcher_after_the_first_six() {
 #[test]
 fn the_menu_chooses_games_with_the_keyboard_each_controller_taps_and_the_api() {
     let against = |white, black| Players { white, black };
-    let (human, easy, normal, hard) = (
-        Player::Human,
-        Player::Computer(Level::Easy),
-        Player::Computer(Level::Normal),
-        Player::Computer(Level::Hard),
-    );
+    let (human, normal) = (Player::Human, Player::Computer(Level::Normal));
     // Each way of playing sets up a game of its own.
     type Setup = fn(&mut Session, Device);
-    let cases: [(Device, Setup, Players); 5] = [
+    type Check = fn(&ChessState, Device, Viewport);
+    let cases: [(Device, Setup, Check); 5] = [
         (
             Device::Keyboard,
             |session, device| {
@@ -496,17 +499,36 @@ fn the_menu_chooses_games_with_the_keyboard_each_controller_taps_and_the_api() {
                 session.change(device, Row::Level, true);
                 session.choose(device, Row::Start);
             },
-            against(hard, human),
+            |chess, device, viewport| {
+                assert_eq!(
+                    chess.players(),
+                    Players {
+                        white: Player::Computer(Level::Hard),
+                        black: Player::Human,
+                    },
+                    "{device:?} {viewport:?}"
+                );
+            },
         ),
         (
             Device::DPad(0),
             |session, device| {
                 session.choose(device, Row::Watch);
-                session.change(device, Row::White, false);
-                session.change(device, Row::Black, true);
+                session.change(device, Row::DuckMin, true);
+                session.change(device, Row::CrowMax, false);
                 session.choose(device, Row::Start);
             },
-            against(easy, hard),
+            |chess, device, viewport| {
+                assert!(
+                    matches!(chess.players().white, Player::Computer(_))
+                        && matches!(chess.players().black, Player::Computer(_)),
+                    "{device:?} {viewport:?}"
+                );
+                let slots = chess.birds().slots();
+                assert_eq!(slots.len(), 2, "{device:?} {viewport:?}");
+                assert!(slots[0].stop.unwrap() >= engine_common::ChessStrengthStop::Nodes3k);
+                assert!(slots[1].stop.unwrap() <= engine_common::ChessStrengthStop::Nodes30k);
+            },
         ),
         (
             Device::Stick(1),
@@ -515,7 +537,13 @@ fn the_menu_chooses_games_with_the_keyboard_each_controller_taps_and_the_api() {
                 session.change(device, Row::Mode, true);
                 session.choose(device, Row::Start);
             },
-            Players::HOT_SEAT,
+            |chess, device, viewport| {
+                assert_eq!(
+                    chess.players(),
+                    Players::HOT_SEAT,
+                    "{device:?} {viewport:?}"
+                );
+            },
         ),
         (
             Device::Taps,
@@ -524,20 +552,39 @@ fn the_menu_chooses_games_with_the_keyboard_each_controller_taps_and_the_api() {
                 session.change(device, Row::Level, false);
                 session.choose(device, Row::Start);
             },
-            against(human, easy),
+            |chess, device, viewport| {
+                assert_eq!(
+                    chess.players(),
+                    Players {
+                        white: Player::Human,
+                        black: Player::Computer(Level::Easy),
+                    },
+                    "{device:?} {viewport:?}"
+                );
+            },
         ),
         (
             Device::Api,
             |session, device| {
                 session.choose(device, Row::Watch);
-                session.change(device, Row::White, true);
-                session.change(device, Row::Black, false);
+                session.change(device, Row::DuckMax, false);
+                session.change(device, Row::CrowMin, true);
                 session.choose(device, Row::Start);
             },
-            against(hard, easy),
+            |chess, device, viewport| {
+                assert!(
+                    matches!(chess.players().white, Player::Computer(_))
+                        && matches!(chess.players().black, Player::Computer(_)),
+                    "{device:?} {viewport:?}"
+                );
+                let slots = chess.birds().slots();
+                assert_eq!(slots.len(), 2, "{device:?} {viewport:?}");
+                assert!(slots[0].stop.unwrap() <= engine_common::ChessStrengthStop::Nodes30k);
+                assert!(slots[1].stop.unwrap() >= engine_common::ChessStrengthStop::Nodes3k);
+            },
         ),
     ];
-    for (device, set_up, players) in cases {
+    for (device, set_up, check) in cases {
         for viewport in SCREENS {
             let mut session = Session::new();
             session.viewport = viewport;
@@ -547,7 +594,7 @@ fn the_menu_chooses_games_with_the_keyboard_each_controller_taps_and_the_api() {
             set_up(&mut session, device);
             let chess = session.chess();
             assert_eq!(chess.menu().page(), None, "{device:?} {viewport:?}");
-            assert_eq!(chess.players(), players, "{device:?} {viewport:?}");
+            check(chess, device, viewport);
             assert_eq!(chess.game().position(), &Position::initial());
             // The panel's Menu opens the menu over the game, and its row
             // goes back to it.
@@ -940,7 +987,7 @@ fn chess_names_its_screens_controls_for_the_control_api() {
         controls,
         [
             control("new-game", "New Game"),
-            control("watch", "Watch Computers")
+            control("watch", "Watch Duck vs Crow")
         ]
     );
     assert_eq!(selected, "gameplay.chess.new-game");
@@ -971,10 +1018,12 @@ fn chess_names_its_screens_controls_for_the_control_api() {
     session.choose(Device::Api, Row::Watch);
     let (controls, _) = named(&mut session);
     assert_eq!(
-        controls[..4],
-        choice("white", "White: Normal")
+        controls[..8],
+        choice("duck-min", "Duck min: 1k")
             .into_iter()
-            .chain(choice("black", "Black: Normal"))
+            .chain(choice("duck-max", "Duck max: 100k"))
+            .chain(choice("crow-min", "Crow min: 1k"))
+            .chain(choice("crow-max", "Crow max: 100k"))
             .collect::<Vec<_>>()
     );
 
@@ -1146,8 +1195,10 @@ fn chess_publishes_its_game_and_its_menu_for_the_control_api() {
                 "side": "white",
                 "level": "normal",
                 "time": "off",
-                "white": "normal",
-                "black": "normal",
+                "duck_min": "1k",
+                "duck_max": "100k",
+                "crow_min": "1k",
+                "crow_max": "100k",
             },
             "kept": "none",
             "kept_on_board": false,
@@ -1160,12 +1211,14 @@ fn chess_publishes_its_game_and_its_menu_for_the_control_api() {
 
     // The pages of the menu, and what they choose.
     session.choose(Device::Keyboard, Row::Watch);
-    session.change(Device::Keyboard, Row::White, true);
-    session.change(Device::Keyboard, Row::Black, false);
+    session.change(Device::Keyboard, Row::DuckMin, true);
+    session.change(Device::Keyboard, Row::CrowMax, false);
     let status = session.status();
     assert_eq!(status["menu"], "watch");
-    assert_eq!(status["setup"]["white"], "hard");
-    assert_eq!(status["setup"]["black"], "easy");
+    assert_eq!(status["setup"]["duck_min"], "3k");
+    assert_eq!(status["setup"]["duck_max"], "100k");
+    assert_eq!(status["setup"]["crow_min"], "1k");
+    assert_eq!(status["setup"]["crow_max"], "30k");
     session.key(GameKey::Back);
     assert_eq!(session.status()["menu"], "entry");
     session.choose(Device::Keyboard, Row::NewGame);
@@ -1187,13 +1240,15 @@ fn chess_publishes_its_game_and_its_menu_for_the_control_api() {
             "side": "black",
             "level": "easy",
             "time": "off",
-            "white": "hard",
-            "black": "easy",
+            "duck_min": "3k",
+            "duck_max": "100k",
+            "crow_min": "1k",
+            "crow_max": "30k",
         })
     );
     assert_eq!(
         status["white"],
-        json!({"player": "computer", "level": "easy"})
+        json!({"player": "computer", "level": "easy", "bird": "duck"})
     );
     assert_eq!(status["black"], json!({"player": "human"}));
     assert_eq!(status["kept"], "unfinished");
@@ -1569,4 +1624,48 @@ fn black_station_taps_land_on_the_rotated_board_in_every_projection() {
             assert!(!tmp.path().join(engine_chess_save::FILE_NAME).exists());
         }
     }
+}
+
+#[test]
+fn autostart_chess_launches_directly_into_watch_mode_and_persists_range_edits() {
+    use engine_common::{ChessSettings, ChessStrengthRange, ChessStrengthStop};
+
+    let mut settings = Settings::default();
+    settings.chess = ChessSettings {
+        duck: ChessStrengthRange::new(ChessStrengthStop::Nodes10k, ChessStrengthStop::Nodes10k),
+        crow: ChessStrengthRange::new(ChessStrengthStop::Nodes30k, ChessStrengthStop::Nodes30k),
+        autostart_watch: true,
+    };
+    let mut session = Session::with_settings(settings);
+    let status = session.status();
+    assert_eq!(status["menu"], json!(null));
+    let white_bird = status["white"]["bird"].as_str().unwrap();
+    let black_bird = status["black"]["bird"].as_str().unwrap();
+    assert!(
+        (white_bird == "duck" && black_bird == "crow")
+            || (white_bird == "crow" && black_bird == "duck")
+    );
+    if white_bird == "duck" {
+        assert_eq!(status["white"]["strength"], "10k");
+        assert_eq!(status["black"]["strength"], "30k");
+    } else {
+        assert_eq!(status["white"]["strength"], "30k");
+        assert_eq!(status["black"]["strength"], "10k");
+    }
+
+    // Editing Watch strength ranges in the menu invokes the persistence sink.
+    let saved = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink_saved = std::sync::Arc::clone(&saved);
+    session.controls.set_chess_settings_sink(move |chess| {
+        sink_saved.lock().unwrap().push(chess);
+    });
+    session.tick();
+    session.act(Device::Keyboard, ActionKind::Menu);
+    session.choose(Device::Keyboard, Row::Watch);
+    session.change(Device::Keyboard, Row::DuckMax, true);
+    let recorded = saved.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].duck.min, ChessStrengthStop::Nodes10k);
+    assert_eq!(recorded[0].duck.max, ChessStrengthStop::Nodes30k);
+    assert!(!recorded[0].autostart_watch);
 }

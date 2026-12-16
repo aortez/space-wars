@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use engine_chess::Color;
 use engine_chess_save::{TimeControl, station::Preset};
-use engine_common::RenderPoint;
+use engine_common::{ChessSettings, ChessStrengthRange, RenderPoint};
 
 use crate::keys::{Button, Buttons, Keys};
 use crate::layout::{Card, Layout, Toward, contains};
@@ -104,20 +104,22 @@ pub struct Setup {
     pub level: Level,
     /// How a new game for people is timed, if it is.
     pub time: Option<TimeControl>,
-    /// The computers' levels in a game to watch.
-    pub white: Level,
-    pub black: Level,
+    /// Duck's strength range in Watch / Auto-start games.
+    pub duck: ChessStrengthRange,
+    /// Crow's strength range in Watch / Auto-start games.
+    pub crow: ChessStrengthRange,
 }
 
 impl Default for Setup {
     fn default() -> Self {
+        let watch = ChessSettings::default();
         Self {
             mode: Mode::OnePlayer,
             side: Color::White,
             level: Level::Normal,
             time: None,
-            white: Level::Normal,
-            black: Level::Normal,
+            duck: watch.duck,
+            crow: watch.crow,
         }
     }
 }
@@ -139,11 +141,12 @@ impl Setup {
         }
     }
 
-    /// Who plays a game to watch.
-    pub fn watched(self) -> Players {
-        Players {
-            white: Player::Computer(self.white),
-            black: Player::Computer(self.black),
+    /// Configured Duck and Crow strength ranges for Watch / Auto-start games.
+    pub fn watch_settings(self) -> ChessSettings {
+        ChessSettings {
+            duck: self.duck.normalized(),
+            crow: self.crow.normalized(),
+            autostart_watch: false,
         }
     }
 }
@@ -167,10 +170,14 @@ pub enum Row {
     Level,
     /// Chooses [`Setup::time`].
     Time,
-    /// Chooses [`Setup::white`].
-    White,
-    /// Chooses [`Setup::black`].
-    Black,
+    /// Chooses Duck's minimum strength in Watch mode.
+    DuckMin,
+    /// Chooses Duck's maximum strength in Watch mode.
+    DuckMax,
+    /// Chooses Crow's minimum strength in Watch mode.
+    CrowMin,
+    /// Chooses Crow's maximum strength in Watch mode.
+    CrowMax,
     /// Starts the game that the page sets up.
     Start,
     /// Starts the new game in place of the saved one.
@@ -195,7 +202,7 @@ pub enum Row {
 
 impl Row {
     /// Every row, in the order of the enum.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 28] = [
         Self::Continue,
         Self::NewGame,
         Self::Watch,
@@ -204,8 +211,10 @@ impl Row {
         Self::Side,
         Self::Level,
         Self::Time,
-        Self::White,
-        Self::Black,
+        Self::DuckMin,
+        Self::DuckMax,
+        Self::CrowMin,
+        Self::CrowMax,
         Self::Start,
         Self::Replace,
         Self::Retry,
@@ -232,8 +241,10 @@ impl Row {
                 | Self::Side
                 | Self::Level
                 | Self::Time
-                | Self::White
-                | Self::Black
+                | Self::DuckMin
+                | Self::DuckMax
+                | Self::CrowMin
+                | Self::CrowMax
                 | Self::Opponent
                 | Self::StationPlayer
         )
@@ -248,6 +259,8 @@ pub(crate) enum Pick {
     Close,
     /// A new game, played by these players and timed so, if it is.
     Play(Players, Option<TimeControl>),
+    /// A new Duck vs Crow watch game with randomly drawn strengths in range.
+    Watch(ChessSettings),
     /// The saved game, back on the board.
     Continue,
     /// Another try at writing the saved game, and back to the game.
@@ -313,6 +326,7 @@ pub struct Menu {
     over_game: bool,
     saved: Saved,
     setup: Setup,
+    watch_dirty: bool,
     keys: Keys,
 }
 
@@ -320,7 +334,8 @@ impl Menu {
     /// A menu that is closed or, if `open`, open on its first page over a
     /// game that it cannot go back to. Every button held as it opens must be
     /// let go before it acts.
-    pub(crate) fn new(open: bool, saved: Saved) -> Self {
+    pub(crate) fn new(open: bool, saved: Saved, watch: ChessSettings) -> Self {
+        let watch = watch.normalized();
         let mut menu = Self {
             stations: Stations::default(),
             opponent: 0,
@@ -330,13 +345,27 @@ impl Menu {
             focus: Row::NewGame,
             over_game: false,
             saved,
-            setup: Setup::default(),
+            setup: Setup {
+                duck: watch.duck,
+                crow: watch.crow,
+                ..Setup::default()
+            },
+            watch_dirty: false,
             keys: Keys::new(),
         };
         if open {
             menu.show(Page::Entry, None);
         }
         menu
+    }
+
+    pub(crate) fn take_watch_changed(&mut self) -> Option<ChessSettings> {
+        if self.watch_dirty {
+            self.watch_dirty = false;
+            Some(self.setup.watch_settings())
+        } else {
+            None
+        }
     }
 
     /// The page shown, while the menu is open.
@@ -431,7 +460,14 @@ impl Menu {
                 }
                 rows
             }
-            Some(Page::Watch) => vec![Row::White, Row::Black, Row::Start, Row::Back],
+            Some(Page::Watch) => vec![
+                Row::DuckMin,
+                Row::DuckMax,
+                Row::CrowMin,
+                Row::CrowMax,
+                Row::Start,
+                Row::Back,
+            ],
             Some(Page::Replace) => vec![Row::Replace, Row::Back],
         }
     }
@@ -662,7 +698,7 @@ impl Menu {
             Row::BackToGame => return Some(Pick::Close),
             Row::Retry => return Some(Pick::Retry),
             Row::Start if self.page == Some(Page::Watch) => {
-                return Some(Pick::Play(self.setup.watched(), None));
+                return Some(Pick::Watch(self.setup.watch_settings()));
             }
             // The question opens on Back, so that a second press keeps the
             // saved game.
@@ -745,8 +781,22 @@ impl Menu {
             Row::Side => setup.side = setup.side.opposite(),
             Row::Level => setup.level = turn(&Level::ALL, setup.level, forward),
             Row::Time => setup.time = turn(&TIMES, setup.time, forward),
-            Row::White => setup.white = turn(&Level::ALL, setup.white, forward),
-            Row::Black => setup.black = turn(&Level::ALL, setup.black, forward),
+            Row::DuckMin => {
+                setup.duck = setup.duck.step_min(forward);
+                self.watch_dirty = true;
+            }
+            Row::DuckMax => {
+                setup.duck = setup.duck.step_max(forward);
+                self.watch_dirty = true;
+            }
+            Row::CrowMin => {
+                setup.crow = setup.crow.step_min(forward);
+                self.watch_dirty = true;
+            }
+            Row::CrowMax => {
+                setup.crow = setup.crow.step_max(forward);
+                self.watch_dirty = true;
+            }
             _ => {}
         }
     }

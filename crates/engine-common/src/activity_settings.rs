@@ -120,3 +120,238 @@ fn idle_seconds<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
         Seconds::Invalid(_) => AutostartSettings::default().delay_seconds,
     })
 }
+
+/// Discrete search-budget stops for Duck and Crow in standalone Chess Watch /
+/// Auto-start matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ChessStrengthStop {
+    #[serde(rename = "1k")]
+    Nodes1k,
+    #[serde(rename = "3k")]
+    Nodes3k,
+    #[serde(rename = "10k")]
+    Nodes10k,
+    #[serde(rename = "30k")]
+    Nodes30k,
+    #[serde(rename = "100k")]
+    Nodes100k,
+    #[serde(rename = "300k")]
+    Nodes300k,
+    #[serde(rename = "1m")]
+    Nodes1m,
+}
+
+impl ChessStrengthStop {
+    pub const ALL: [Self; 7] = [
+        Self::Nodes1k,
+        Self::Nodes3k,
+        Self::Nodes10k,
+        Self::Nodes30k,
+        Self::Nodes100k,
+        Self::Nodes300k,
+        Self::Nodes1m,
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Nodes1k => 0,
+            Self::Nodes3k => 1,
+            Self::Nodes10k => 2,
+            Self::Nodes30k => 3,
+            Self::Nodes100k => 4,
+            Self::Nodes300k => 5,
+            Self::Nodes1m => 6,
+        }
+    }
+
+    pub const fn from_index(index: usize) -> Self {
+        Self::ALL[if index < Self::ALL.len() {
+            index
+        } else {
+            Self::ALL.len() - 1
+        }]
+    }
+
+    pub const fn nodes(self) -> u64 {
+        match self {
+            Self::Nodes1k => 1_000,
+            Self::Nodes3k => 3_000,
+            Self::Nodes10k => 10_000,
+            Self::Nodes30k => 30_000,
+            Self::Nodes100k => 100_000,
+            Self::Nodes300k => 300_000,
+            Self::Nodes1m => 1_000_000,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Nodes1k => "1k",
+            Self::Nodes3k => "3k",
+            Self::Nodes10k => "10k",
+            Self::Nodes30k => "30k",
+            Self::Nodes100k => "100k",
+            Self::Nodes300k => "300k",
+            Self::Nodes1m => "1M",
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Nodes1k => "1k",
+            Self::Nodes3k => "3k",
+            Self::Nodes10k => "10k",
+            Self::Nodes30k => "30k",
+            Self::Nodes100k => "100k",
+            Self::Nodes300k => "300k",
+            Self::Nodes1m => "1m",
+        }
+    }
+
+    pub fn step(self, forward: bool) -> Self {
+        let index = self.index();
+        let next = if forward {
+            (index + 1) % Self::ALL.len()
+        } else {
+            (index + Self::ALL.len() - 1) % Self::ALL.len()
+        };
+        Self::ALL[next]
+    }
+}
+
+/// Inclusive strength range for one bird in watched Chess matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChessStrengthRange {
+    #[serde(deserialize_with = "strength_min")]
+    pub min: ChessStrengthStop,
+    #[serde(deserialize_with = "strength_max")]
+    pub max: ChessStrengthStop,
+}
+
+impl Default for ChessStrengthRange {
+    fn default() -> Self {
+        Self {
+            min: ChessStrengthStop::Nodes1k,
+            max: ChessStrengthStop::Nodes100k,
+        }
+    }
+}
+
+impl ChessStrengthRange {
+    pub const fn new(min: ChessStrengthStop, max: ChessStrengthStop) -> Self {
+        if min.index() <= max.index() {
+            Self { min, max }
+        } else {
+            Self { min: max, max: min }
+        }
+    }
+
+    pub const fn normalized(self) -> Self {
+        Self::new(self.min, self.max)
+    }
+
+    /// Steps the minimum bound, sliding `max` up if `min` crosses it.
+    pub fn step_min(self, forward: bool) -> Self {
+        let min = self.min.step(forward);
+        let max = if min > self.max { min } else { self.max };
+        Self { min, max }
+    }
+
+    /// Steps the maximum bound, pulling `min` down if `max` crosses it.
+    pub fn step_max(self, forward: bool) -> Self {
+        let max = self.max.step(forward);
+        let min = if max < self.min { max } else { self.min };
+        Self { min, max }
+    }
+
+    /// Selects a stop uniformly from `[min, max]` using `draw`.
+    pub fn pick(self, draw: u64) -> ChessStrengthStop {
+        let range = self.normalized();
+        let span = range.max.index() - range.min.index() + 1;
+        let offset = (draw as usize) % span;
+        ChessStrengthStop::from_index(range.min.index() + offset)
+    }
+}
+
+/// Persistent preferences for standalone Chess Watch / Auto-start matches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChessSettings {
+    pub duck: ChessStrengthRange,
+    pub crow: ChessStrengthRange,
+    /// Ephemeral launch flag set by Auto-start so Chess opens straight into a
+    /// live Duck vs Crow watch match without mutating saved preferences.
+    #[serde(skip)]
+    pub autostart_watch: bool,
+}
+
+impl ChessSettings {
+    pub const fn normalized(self) -> Self {
+        Self {
+            duck: self.duck.normalized(),
+            crow: self.crow.normalized(),
+            autostart_watch: self.autostart_watch,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StrengthField {
+    Valid(ChessStrengthStop),
+    Invalid(IgnoredAny),
+}
+
+fn strength_min<'de, D: Deserializer<'de>>(d: D) -> Result<ChessStrengthStop, D::Error> {
+    Ok(match StrengthField::deserialize(d)? {
+        StrengthField::Valid(stop) => stop,
+        StrengthField::Invalid(_) => ChessStrengthRange::default().min,
+    })
+}
+
+fn strength_max<'de, D: Deserializer<'de>>(d: D) -> Result<ChessStrengthStop, D::Error> {
+    Ok(match StrengthField::deserialize(d)? {
+        StrengthField::Valid(stop) => stop,
+        StrengthField::Invalid(_) => ChessStrengthRange::default().max,
+    })
+}
+
+#[test]
+fn chess_settings_default_normalize_and_round_trip() {
+    let default = ChessSettings::default();
+    assert_eq!(default.duck.min, ChessStrengthStop::Nodes1k);
+    assert_eq!(default.duck.max, ChessStrengthStop::Nodes100k);
+    assert_eq!(default.crow, default.duck);
+    assert!(!default.autostart_watch);
+
+    let inverted: ChessSettings =
+        toml::from_str("[duck]\nmin = '300k'\nmax = '3k'\n[crow]\nmin = 'bogus'\nmax = '1m'\n")
+            .unwrap();
+    let normalized = inverted.normalized();
+    assert_eq!(normalized.duck.min, ChessStrengthStop::Nodes3k);
+    assert_eq!(normalized.duck.max, ChessStrengthStop::Nodes300k);
+    assert_eq!(normalized.crow.min, ChessStrengthStop::Nodes1k);
+    assert_eq!(normalized.crow.max, ChessStrengthStop::Nodes1m);
+
+    let encoded = toml::to_string(&normalized).unwrap();
+    assert!(!encoded.contains("autostart_watch"));
+    assert_eq!(
+        toml::from_str::<ChessSettings>(&encoded)
+            .unwrap()
+            .normalized(),
+        normalized
+    );
+
+    // Pick always stays within [min, max] and covers every stop in the range.
+    let range = ChessStrengthRange::new(ChessStrengthStop::Nodes3k, ChessStrengthStop::Nodes30k);
+    let picked: Vec<_> = (0..3).map(|d| range.pick(d)).collect();
+    assert_eq!(
+        picked,
+        vec![
+            ChessStrengthStop::Nodes3k,
+            ChessStrengthStop::Nodes10k,
+            ChessStrengthStop::Nodes30k
+        ]
+    );
+}

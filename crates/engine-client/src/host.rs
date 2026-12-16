@@ -84,6 +84,14 @@ impl Default for ScenarioLoopOptions {
 
 pub type SharedScenarioControls = Rc<RefCell<ScenarioControls>>;
 
+struct ChessSettingsSink(Rc<dyn Fn(engine_common::ChessSettings)>);
+
+impl std::fmt::Debug for ChessSettingsSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ChessSettingsSink(..)")
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ScenarioControls {
     pub(crate) stations: crate::station_controls::Link,
@@ -94,6 +102,7 @@ pub struct ScenarioControls {
     chess_status: Option<client_scenarios::ChessStatus>,
     nes_status: Option<crate::stations::nes::Status>,
     chess_controls: Option<client_scenarios::ChessControls>,
+    chess_settings_sink: Option<ChessSettingsSink>,
     /// The number of the last activation of chess's controls asked for.
     chess_asked: u64,
     /// The last activation of chess's controls that the host has answered.
@@ -205,6 +214,19 @@ impl ScenarioControls {
 
     pub(crate) fn chess_controls(&self) -> Option<&client_scenarios::ChessControls> {
         self.chess_controls.as_ref()
+    }
+
+    pub(crate) fn set_chess_settings_sink(
+        &mut self,
+        sink: impl Fn(engine_common::ChessSettings) + 'static,
+    ) {
+        self.chess_settings_sink = Some(ChessSettingsSink(Rc::new(sink)));
+    }
+
+    pub(crate) fn persist_chess_settings(&self, updated: engine_common::ChessSettings) {
+        if let Some(sink) = &self.chess_settings_sink {
+            (sink.0)(updated);
+        }
     }
 
     fn publish_chess(&mut self, scenario: &HostedScenario, revision: u64, paused: bool) {
@@ -1159,6 +1181,9 @@ pub fn start_scenario_loop(
         // The activity pages say what each choice would do now.
         crate::clock_menu::publish_activities(&window, controls.borrow().clock_activities());
         controls.borrow_mut().publish_pizza_status(&scenario, scenario_revision, paused, &window);
+        if let Some(updated) = step_result.chess_settings {
+            settings.chess = updated;
+        }
         controls.borrow_mut().publish_chess(&scenario, scenario_revision, paused);
         let clock_settings = controls.borrow().clock_state.as_ref().map(|clock| clock.settings);
         publish_runtime_clock_settings(
@@ -1388,45 +1413,29 @@ struct HostStepResult {
     clock_settings_applied: bool,
     /// How the Clock answered the activity chosen in its menu.
     clock_activity: Option<scenario_clock::ActivityResult>,
+    /// Updated Chess Watch strength-range settings persisted on this step.
+    chess_settings: Option<engine_common::ChessSettings>,
 }
 
 impl HostStepResult {
     fn updates(updates: usize) -> Self {
         Self {
             updates,
-            return_to_launcher: false,
-            scenario_replaced: false,
-            ingame_controls_visible: None,
-            scenario_error_text: None,
-            new_seed: None,
-            clock_settings_applied: false,
-            clock_activity: None,
+            ..Self::default()
         }
     }
 
     fn return_to_launcher() -> Self {
         Self {
-            updates: 0,
             return_to_launcher: true,
-            scenario_replaced: false,
-            ingame_controls_visible: None,
-            scenario_error_text: None,
-            new_seed: None,
-            clock_settings_applied: false,
-            clock_activity: None,
+            ..Self::default()
         }
     }
 
     fn set_ingame_controls_visible(visible: bool) -> Self {
         Self {
-            updates: 0,
-            return_to_launcher: false,
-            scenario_replaced: false,
             ingame_controls_visible: Some(visible),
-            scenario_error_text: None,
-            new_seed: None,
-            clock_settings_applied: false,
-            clock_activity: None,
+            ..Self::default()
         }
     }
 
@@ -1463,7 +1472,7 @@ fn step_scenario(
     viewport: Viewport,
     input_projections: &[render::FrameProjection],
 ) -> HostStepResult {
-    let result = step_scenario_inner(
+    let mut result = step_scenario_inner(
         scenario,
         scenario_name,
         seed,
@@ -1480,6 +1489,11 @@ fn step_scenario(
         viewport,
         input_projections,
     );
+    if let Some(updated) = scenario.inner.take_chess_settings() {
+        let normalized = updated.normalized();
+        controls.persist_chess_settings(normalized);
+        result.chess_settings = Some(normalized);
+    }
     scenario.set_realtime_paused(*paused || result.return_to_launcher);
     if result.return_to_launcher {
         scenario.shutdown_realtime();

@@ -83,7 +83,7 @@ the lines there are stand one under another:
 | Line | What it says |
 | --- | --- |
 | The turn or the result | White to move, Black to move, White wins, Black wins, Draw |
-| What explains it | Check, Claiming a draw, Computer's turn, Checkmate, White resigned, Black resigned, White timed out, Black timed out, Stalemate, Too few pieces, Repetition, 75-move rule, Threefold claim, 50-move claim, Too few to mate |
+| What explains it | Check, Claiming a draw, Duck's turn, Crow's turn, Computer's turn, Checkmate, White resigned, Black resigned, White timed out, Black timed out, Stalemate, Too few pieces, Repetition, 75-move rule, Threefold claim, 50-move claim, Too few to mate |
 | A notice, in amber | Not your piece, Can't go there, No legal moves, No claim moves, Not your turn, Game is over |
 | Or what to do next | Pick a piece, Pick the move |
 | Or, as two computers show their result, when they play again | Next game in 10, down to Next game in 1 |
@@ -185,9 +185,9 @@ the menu closes.
 
 | Page | Rows |
 | --- | --- |
-| Chess | Continue Game while the kept game is unfinished and not in play, New Game, Watch Computers, Retry saving while the kept game cannot be written, and Back to game when the menu was opened over a game |
+| Chess | Continue Game while the kept game is unfinished and not in play, New Game, Watch Duck vs Crow, Retry saving while the kept game cannot be written, and Back to game when the menu was opened over a game |
 | New Game | One player or Two players. For one player, Play as White or Black, and Computer: Easy, Normal or Hard. Then Time: Off, 3m + 2s, 5m + 3s, 10m + 5s or 15m + 10s, and Start and Back |
-| Watch Computers | White and Black, each Easy, Normal or Hard. Then Start and Back |
+| Watch Duck vs Crow | Duck min, Duck max, Crow min and Crow max, each chosen from `1k`, `3k`, `10k`, `30k`, `100k`, `300k` and `1M` (default `1k`–`100k`). Then Start and Back |
 | Replace saved game? | Under the title, why it asks: It is not finished, or It cannot be read. Then Replace and Back |
 
 The menu takes the same buttons and taps as the board. Up and Down move the
@@ -234,7 +234,7 @@ A new game for people takes the kept game's place. While that game is
 unfinished, or the save that the client found cannot be read, Start asks
 first. The page "Replace saved game?" says why, and opens on Back, which
 goes back to Start. Replace starts the new game. Over the kept game itself,
-Start asks too, since the new game would replace it. Watch Computers never
+Start asks too, since the new game would replace it. Watch Duck vs Crow never
 asks.
 
 When the kept game cannot be written, the status's last line says "Not
@@ -301,9 +301,14 @@ turn took and pays for a whole turn again.
 
 The launcher offers Chess after its six earlier main scenarios, without Show
 all, and `engine-client --scenario chess` starts it by name. Either way,
-chess opens on its menu. Chess is not one of auto-start's activities, which
-are still the Clock, Spacewars bots and Clock training. Each time chess
-opens, the client draws a new number for the games that its menu starts,
+chess opens on its menu. **App Settings → Auto-start** also offers **Chess
+(Duck vs Crow)** (`chess-bots`), which launches directly into continuous Duck
+vs Crow watch matches, drawing each bird's search budget from the saved
+`[chess]` strength ranges and alternating who plays White after each 10-second
+result hold. Duck and Crow pixel avatars stand on a wooden perch beside (or
+below) the board in Watch / Auto-start matches and as the computer opponent in
+1-Player games (Duck for White, Crow for Black), hopping on moves and wins.
+Each time chess opens, the client draws a new number for the games that its menu starts,
 whatever `--seed` says, so that the computers play other games each time,
 and logs it with "opened chess on its menu". Each game put on the board
 after that, by the menu or as two computers play again, is logged with
@@ -378,7 +383,7 @@ JSON object, as of the host's last update, paused or not. Its `version` is
 | --- | --- |
 | `scenario_revision`, `paused` | The host's number for this chess, and whether play is paused |
 | `game`, `actions`, `seed` | The game on the board: its number, the actions it has accepted, and the seed that plays it the same way again |
-| `white`, `black` | Who plays each side: `{"player": "human"}`, or `{"player": "computer", "level": "easy"}`, with `normal` or `hard` for the other levels |
+| `white`, `black` | Who plays each side: `{"player": "human"}`, or `{"player": "computer", "level": "easy", "bird": "duck"}` (with optional `"strength": "10k"` for Watch / Auto-start drawn stops) |
 | `position`, `side_to_move`, `move_number`, `check` | The position as FEN, the side to move, the number of the move to come, and whether the side to move is in check |
 | `last_move` | The last move played, as `e2e4` or `e7e8q` |
 | `search` | While the computer is to move, `thinking`, or `chosen` once its move waits only for the interval |
@@ -386,7 +391,7 @@ JSON object, as of the host's last update, paused or not. Its `version` is
 | `result` | How the game ended, in the words of the Clock's chess: `{"winner": "white", "by": "checkmate"}`, with no winner for a draw. A loss on time is `timeout`, and the draw against a side that could never checkmate is `timeout-vs-insufficient-material` |
 | `next_game_in_ms` | While two computers show their result, the time before they play again |
 | `menu` | The menu's page while it is open: `entry`, `new-game`, `watch` or `replace` |
-| `setup` | What the menu's pages have chosen: `mode`, `one-player` or `two-players`, the person's `side`, the computer's `level`, the `time`, `off` or a preset as `5+3`, and the levels of `white` and `black` in a game to watch |
+| `setup` | What the menu's pages have chosen: `mode`, `one-player` or `two-players`, the person's `side`, the computer's `level`, the `time`, `off` or a preset as `5+3`, and `duck_min`, `duck_max`, `crow_min`, `crow_max` for Watch Duck vs Crow |
 | `kept`, `kept_on_board` | The game kept for people, `none`, `unfinished`, `finished` or `unreadable`, and whether it is the game on the board |
 | `save` | The kept game's file: `off` without a config directory, `saved`, `saving` while a write is under way, or `failed` until a write succeeds |
 
@@ -410,7 +415,7 @@ waits for that. Each control is named after `gameplay.chess.`:
 | Where | Controls |
 | --- | --- |
 | The menu's rows | `continue`, `new-game`, `watch`, `retry`, `back-to-game`, `start`, `replace` and `back`, as the page shows them |
-| The menu's choices | `mode`, `side`, `level`, `time`, `white` and `black`, each as `.previous` and `.next`, with the choice as their value |
+| The menu's choices | `mode`, `side`, `level`, `time`, `duck-min`, `duck-max`, `crow-min` and `crow-max`, each as `.previous` and `.next`, with the choice as their value |
 | Station games | `station-new`, `station-game`, `invite`, `invitation`, `accept`, `decline`, `cancel-invite`, `resume-station`, `close-station` and `retry-station` |
 | Station choices | `opponent` and `station-player` each have `.previous` and `.next`. Colour and time use `side` and `time` |
 | The board | `square.a1` to `square.h8`, with the piece on the square as the value, such as `White pawn`, or `White pawn, picked up` |

@@ -531,6 +531,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings_writer = settings_writer::SettingsWriter::new(settings_path.clone())?;
     let _settings_status = settings_writer::install_status(&window, settings_writer.clone());
     let scenario_controls = host::new_scenario_controls();
+    {
+        let chess_settings = Arc::clone(&settings);
+        let chess_writer = settings_writer.clone();
+        scenario_controls
+            .borrow_mut()
+            .set_chess_settings_sink(move |updated| {
+                let snapshot = {
+                    let mut current = chess_settings.write().unwrap();
+                    current.chess = updated.normalized();
+                    current.clone()
+                };
+                chess_writer.save(snapshot);
+            });
+    }
     let (input, gamepad_input) = input::new_shared_input();
     let _control_server = ipc::start_control_server(
         &window,

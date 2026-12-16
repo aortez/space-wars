@@ -10,7 +10,8 @@
 use std::time::Duration;
 
 use engine_chess::{Color, DrawReason, Outcome, Piece, Square};
-use engine_chess_board::{Board, draw_piece};
+use engine_chess_board::birds::{Bird, CrowPose, DuckPose, draw_crow, draw_duck};
+use engine_chess_board::{Board, FRAME_COLOR, draw_piece};
 use engine_common::{
     Camera2, RenderColor, RenderFrame, RenderPoint, RenderPolygon, RenderPrimitive, RenderRect,
     RenderText, TextAnchor,
@@ -54,6 +55,10 @@ const EDGE: RenderColor = RenderColor::rgb(0.55, 0.58, 0.64);
 /// The others stand on the board's light colour, as on its light squares.
 const OFFER_CHOSEN: RenderColor = RenderColor::rgb(0.70, 0.86, 0.98);
 pub const CURSOR: RenderColor = RenderColor::rgb(0.25, 0.70, 1.00);
+/// Active turn highlight on a bird's perch, matching `engine_chess_board`.
+const TURN_ACCENT: RenderColor = RenderColor::rgb(0.96, 0.72, 0.22);
+/// Subtle highlight line along the top of the birds' wooden perch.
+const PERCH_EDGE: RenderColor = RenderColor::rgb(0.42, 0.31, 0.21);
 /// Darkens the board while a choice or the menu is open over it.
 const VEIL: RenderColor = RenderColor::rgba(0.0, 0.0, 0.0, 0.5);
 
@@ -209,7 +214,11 @@ pub fn status(state: &ChessState) -> [Option<Line>; 3] {
     } else if position.is_check() {
         Some("Check")
     } else if state.players().of(mover) != Player::Human {
-        Some("Computer's turn")
+        Some(match state.birds().of(mover).map(|slot| slot.bird) {
+            Some(Bird::Duck) => "Duck's turn",
+            Some(Bird::Crow) => "Crow's turn",
+            None => "Computer's turn",
+        })
     } else {
         None
     };
@@ -252,7 +261,7 @@ pub fn title(page: Page) -> &'static str {
         Page::SavedStation => "Station Game",
         Page::ReplaceStation => "Replace station game?",
         Page::NewGame => "New Game",
-        Page::Watch => "Watch Computers",
+        Page::Watch => "Watch Duck vs Crow",
         Page::Replace => "Replace saved game?",
     }
 }
@@ -287,7 +296,7 @@ pub fn row_label(row: Row, setup: Setup) -> String {
         Row::RetryStation => "Retry saving".into(),
         Row::Continue => "Continue Game".into(),
         Row::NewGame => "New Game".into(),
-        Row::Watch => "Watch Computers".into(),
+        Row::Watch => "Watch Duck vs Crow".into(),
         Row::BackToGame => "Back to game".into(),
         Row::Mode => match setup.mode {
             Mode::OnePlayer => "One player",
@@ -308,8 +317,10 @@ pub fn row_label(row: Row, setup: Setup) -> String {
                 control.increment.as_secs()
             ),
         },
-        Row::White => format!("White: {}", level_name(setup.white)),
-        Row::Black => format!("Black: {}", level_name(setup.black)),
+        Row::DuckMin => format!("Duck min: {}", setup.duck.min.label()),
+        Row::DuckMax => format!("Duck max: {}", setup.duck.max.label()),
+        Row::CrowMin => format!("Crow min: {}", setup.crow.min.label()),
+        Row::CrowMax => format!("Crow max: {}", setup.crow.max.label()),
         Row::Start => "Start".into(),
         Row::Replace => "Replace".into(),
         Row::Retry => "Retry saving".into(),
@@ -511,6 +522,12 @@ pub fn frame(state: &ChessState) -> RenderFrame {
             painter.pointer(MARK_LAYER, layout.pointer(color), TEXT);
         }
     }
+    if !state.birds().is_empty()
+        && let Some(stage) =
+            layout.avatar_stage(state.clocks().is_some(), controls.offers().kinds().next())
+    {
+        draw_birds(&mut painter, state, stage);
+    }
     for kind in controls.offers().kinds() {
         let on = kind == ActionKind::ClaimDraw && controls.claiming();
         let color = if on { BUTTON_ON } else { BUTTON };
@@ -562,6 +579,145 @@ pub fn frame(state: &ChessState) -> RenderFrame {
         }
     }
     painter.frame
+}
+
+/// Draws the Duck and/or Crow avatars standing on a wooden perch inside
+/// `stage`, with piece-color badges, strength labels, and a turn indicator.
+fn draw_birds(painter: &mut Painter, state: &ChessState, stage: RenderRect) {
+    let slots = state.birds().slots();
+    if slots.is_empty() {
+        return;
+    }
+    let count = slots.len();
+    let slot_width = stage.width() / count as f32;
+    let label_size = (painter.text_size * 0.78).clamp(11.0, 16.0);
+    let label_band = label_size * 1.45;
+    let perch_h = (stage.height() * 0.045).clamp(4.0, 7.0);
+    let headroom = 1.32; // room above upright head for hops and crow wing
+    let max_h_from_stage = ((stage.height() - label_band - perch_h) / headroom).max(0.0);
+    let max_h_from_width = if count == 2 {
+        slot_width * 0.50
+    } else {
+        slot_width * 0.42
+    };
+    let bird_h = max_h_from_stage.min(max_h_from_width).min(78.0);
+    if bird_h < 18.0 {
+        return;
+    }
+    let content_h = label_band + perch_h + bird_h * headroom;
+    let base_y = stage.min.y + ((stage.height() - content_h) * 0.5).max(0.0);
+    let perch_min_y = base_y + label_band;
+    let perch_max_y = perch_min_y + perch_h;
+
+    // Warm wooden perch plank matching the board's frame.
+    let perch = RenderRect {
+        min: RenderPoint::new(stage.min.x, perch_min_y),
+        max: RenderPoint::new(stage.max.x, perch_max_y),
+    };
+    painter.fill(MARK_LAYER, perch, FRAME_COLOR);
+    painter.fill(
+        MARK_LAYER,
+        RenderRect {
+            min: RenderPoint::new(stage.min.x, perch_max_y - 1.5),
+            max: RenderPoint::new(stage.max.x, perch_max_y),
+        },
+        PERCH_EDGE,
+    );
+
+    let outcome = state.game().outcome();
+    let side_to_move = state.game().position().side_to_move();
+    let saved_text_size = painter.text_size;
+
+    for (index, slot) in slots.iter().enumerate() {
+        let slot_left = stage.min.x + index as f32 * slot_width;
+        let center_x = slot_left + slot_width * 0.5;
+        let facing_right = if count == 2 {
+            // Duck (left) faces right toward Crow; Crow (right) faces left.
+            index == 0
+        } else {
+            // Single computer opponent faces left toward the board.
+            false
+        };
+        let active_turn = outcome.is_none() && side_to_move == slot.color;
+        let winner = outcome.and_then(crate::birds::outcome_winner) == Some(slot.color);
+
+        // Subtle golden turn/winner highlight strip on the perch under this bird.
+        if active_turn || winner {
+            let pad = (slot_width * 0.08).min(8.0);
+            painter.fill(
+                MARK_LAYER,
+                RenderRect {
+                    min: RenderPoint::new(slot_left + pad, perch_max_y - 2.5),
+                    max: RenderPoint::new(slot_left + slot_width - pad, perch_max_y),
+                },
+                TURN_ACCENT,
+            );
+        }
+
+        let foot = RenderPoint::new(center_x, perch_max_y);
+        match slot.bird {
+            Bird::Duck => draw_duck(
+                &mut painter.frame,
+                MARK_LAYER,
+                &DuckPose {
+                    foot,
+                    height: bird_h * 0.92,
+                    facing_right,
+                    lean: slot.lean,
+                    hop: slot.hop,
+                },
+            ),
+            Bird::Crow => draw_crow(
+                &mut painter.frame,
+                MARK_LAYER,
+                &CrowPose {
+                    foot,
+                    height: bird_h,
+                    facing_right,
+                    pecking: slot.pecking,
+                    wing: slot.wing,
+                    lean: slot.lean,
+                    hop: slot.hop,
+                },
+            ),
+        }
+
+        // Piece-color pip + bird name/strength label below the perch.
+        let label = slot.label();
+        let pip_size = (label_size * 0.68).clamp(7.0, 11.0);
+        let pip_gap = 5.0;
+        let max_text_w = (slot_width - pip_size - pip_gap - 6.0).max(20.0);
+        let fitted = label_size.min(max_text_w / (0.62 * label.chars().count().max(1) as f32));
+        let text_w = label.chars().count() as f32 * 0.58 * fitted;
+        let total_w = pip_size + pip_gap + text_w;
+        let start_x = center_x - total_w * 0.5;
+        let row_y = base_y + label_band * 0.48;
+
+        let pip_rect = RenderRect {
+            min: RenderPoint::new(start_x, row_y - pip_size * 0.5),
+            max: RenderPoint::new(start_x + pip_size, row_y + pip_size * 0.5),
+        };
+        let pip_color = match slot.color {
+            Color::White => WHITE_CLOCK,
+            Color::Black => BLACK_CLOCK,
+        };
+        painter.fill(MARK_LAYER, expand(pip_rect, 1.0), EDGE);
+        painter.fill(MARK_LAYER, pip_rect, pip_color);
+
+        painter.text_size = fitted;
+        let label_color = if active_turn || winner {
+            TEXT
+        } else {
+            SOFT_TEXT
+        };
+        painter.text(
+            RenderPoint::new(start_x + pip_size + pip_gap + text_w * 0.5, row_y),
+            &label,
+            label_color,
+            TextAnchor::Center,
+        );
+    }
+    painter.text_size = saved_text_size;
 }
 
 /// The menu's page on its card: the title, then the rows, with the cursor's

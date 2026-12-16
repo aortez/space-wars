@@ -210,6 +210,12 @@ pub(crate) struct SideStatus {
     /// The computer's level: `easy`, `normal` or `hard`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<&'static str>,
+    /// Avatar bird for computer sides (`duck` or `crow`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bird: Option<&'static str>,
+    /// Drawn watch search-budget stop (e.g. `10k`, `100k`), when watching a range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strength: Option<&'static str>,
 }
 
 /// A timed game's clocks, in milliseconds.
@@ -239,9 +245,11 @@ pub(crate) struct SetupStatus {
     /// How a new game for people is timed: `off`, or its minutes and the
     /// seconds each move adds, as `5+3`.
     pub time: String,
-    /// The computers' levels in a game to watch.
-    pub white: &'static str,
-    pub black: &'static str,
+    /// Duck and Crow strength range bounds in Watch / Auto-start mode.
+    pub duck_min: &'static str,
+    pub duck_max: &'static str,
+    pub crow_min: &'static str,
+    pub crow_max: &'static str,
 }
 
 /// The version of [`ChessStatus`].
@@ -277,8 +285,8 @@ impl ChessStatus {
             game: revision.session,
             actions: revision.actions,
             seed: state.seed(),
-            white: SideStatus::of(players.white),
-            black: SideStatus::of(players.black),
+            white: SideStatus::of(players.white, state.birds().of(Color::White)),
+            black: SideStatus::of(players.black, state.birds().of(Color::Black)),
             position: position.to_string(),
             side_to_move: color(position.side_to_move()),
             move_number: position.fullmove_number(),
@@ -315,8 +323,10 @@ impl ChessStatus {
                 side: color(setup.side),
                 level: level(setup.level),
                 time: time(setup.time),
-                white: level(setup.white),
-                black: level(setup.black),
+                duck_min: setup.duck.min.slug(),
+                duck_max: setup.duck.max.slug(),
+                crow_min: setup.crow.min.slug(),
+                crow_max: setup.crow.max.slug(),
             },
             kept,
             kept_on_board: state.is_kept(),
@@ -327,15 +337,24 @@ impl ChessStatus {
 }
 
 impl SideStatus {
-    fn of(player: Player) -> Self {
+    fn of(player: Player, bird: Option<&scenario_chess::birds::BirdSlot>) -> Self {
+        let bird_slug = bird.map(|slot| match slot.bird {
+            scenario_chess::birds::Bird::Duck => "duck",
+            scenario_chess::birds::Bird::Crow => "crow",
+        });
+        let strength = bird.and_then(|slot| slot.stop).map(|stop| stop.slug());
         match player {
             Player::Human => Self {
                 player: "human",
                 level: None,
+                bird: None,
+                strength: None,
             },
             Player::Computer(chosen) => Self {
                 player: "computer",
                 level: Some(level(chosen)),
+                bird: bird_slug,
+                strength,
             },
         }
     }
@@ -402,7 +421,7 @@ fn millis(time: Duration) -> u64 {
 
 fn create(
     seed: u64,
-    _settings: &Settings,
+    settings: &Settings,
     viewport: Viewport,
     _mode: ScenarioStartMode,
     asset: &ScenarioAsset,
@@ -411,17 +430,28 @@ fn create(
         ScenarioAsset::Chess(directory) => Saving::open(directory),
         _ => (None, Found::Empty),
     };
+    let watch_settings = settings.chess.normalized();
+    let start_watch = watch_settings.autostart_watch;
     let config = ChessConfig {
         view: view(viewport),
-        menu: true,
+        menu: !start_watch,
         kept,
+        watch_settings: engine_common::ChessSettings {
+            autostart_watch: false,
+            ..watch_settings
+        },
+        start_watch,
         ..ChessConfig::default()
     };
     // The games that the menu starts draw their numbers and seeds in turn
     // from this one, which differs each time chess opens, so that the
     // computers play other games each time.
     let draws = crate::match_world::fresh_seed(seed);
-    tracing::info!(draws, "opened chess on its menu.");
+    if start_watch {
+        tracing::info!(draws, "auto-started chess (Duck vs Crow).");
+    } else {
+        tracing::info!(draws, "opened chess on its menu.");
+    }
     let state = ChessScenario::init(config, draws);
     let on_board = state.game().revision().session;
     Ok(Box::new(ChessClientScenario {
@@ -595,6 +625,10 @@ impl ClientScenario for ChessClientScenario {
 
     fn chess_controls(&self) -> Option<ChessControls> {
         Some(ChessControls::of(&self.state))
+    }
+
+    fn take_chess_settings(&mut self) -> Option<engine_common::ChessSettings> {
+        self.state.take_watch_settings_changed()
     }
 
     fn set_viewport(&mut self, viewport: Viewport) {

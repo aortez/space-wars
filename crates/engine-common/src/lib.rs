@@ -20,7 +20,10 @@ mod clock_font;
 mod clock_message;
 mod controller;
 mod dirt_settings;
-pub use activity_settings::{AutostartSettings, MatchSettings, Starfield};
+pub use activity_settings::{
+    AutostartSettings, ChessSettings, ChessStrengthRange, ChessStrengthStop, MatchSettings,
+    Starfield,
+};
 pub use clock_arena::{
     ClockArenaAccounting, ClockArenaClaim, ClockArenaLimits, ClockArenaOwner, ClockArenaPopulation,
     ClockArenaRemap, ClockArenaState, ClockArenaStep, ClockArenaUnavailable, ClockBranchRecovery,
@@ -157,6 +160,7 @@ pub struct Settings {
     pub launch: LaunchSettings,
     pub launcher: LauncherSettings,
     pub clock: ClockSettings,
+    pub chess: ChessSettings,
     pub nes: NesSettings,
     pub spacewars: SpacewarsSettings,
     pub surface_expedition: SurfaceExpeditionSettings,
