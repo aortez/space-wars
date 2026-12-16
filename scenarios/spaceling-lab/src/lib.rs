@@ -9,6 +9,7 @@ use engine_gravity::{
     GravitySourcePolicy,
 };
 use engine_rapier::{
+    navigation::{ArrivalCriteria, NavigationGoal},
     rover::{BumpSpec, PlanetAssembly, PlanetSpec},
     spaceling::{
         SpacelingAssembly, SpacelingBalance, SpacelingControl, SpacelingSnapshot, SpacelingSpec,
@@ -77,6 +78,22 @@ enum Ground {
     Bank(Box<shelter::Trial>),
 }
 
+/// The live driver's next point on the surface. Its id changes only on capture.
+pub struct PlanetBeacon {
+    number: u64,
+    angle: f32,
+}
+
+impl Default for PlanetBeacon {
+    fn default() -> Self {
+        Self {
+            number: 1,
+            // Start 60 degrees clockwise from the spawn point.
+            angle: std::f32::consts::FRAC_PI_2 - std::f32::consts::FRAC_PI_3,
+        }
+    }
+}
+
 pub struct SpacelingLabState {
     pub config: SpacelingLabConfig,
     pub tick: u64,
@@ -123,6 +140,12 @@ impl SpacelingLabState {
             t.layout,
             shelter::Layout::Scavenge | shelter::Layout::OutOfSight
         ))
+    }
+
+    /// The builder's current request for a precise approach, if any.
+    /// The planner still owns the grip and the choice of material.
+    pub fn builder_goal(&self) -> Option<NavigationGoal> {
+        self.builder?.regrip_goal(self)
     }
 
     /// The same builder decisions and shower that the player sees, for
@@ -230,7 +253,7 @@ impl SpacelingLabState {
             self.counterweight_held = action.counterweight_held;
             self.scavenge_held = action.scavenge_held;
             self.shove_held = action.shove_held;
-            if action.walk != 0. || action.jump_held || action.grip_held {
+            if action.takes_control() {
                 self.builder = None;
             } else if toggle_builder && let Ground::Bank(trial) = &self.ground {
                 self.builder = self
@@ -299,26 +322,34 @@ impl SpacelingLabState {
     /// Computes a live navigation target for an autonomous C3 brain in Spaceling Lab.
     /// On the rotating planet, advances a surface beacon 60° around the rim each time
     /// the spaceling reaches it; on the shelter bank, guides toward the dry shelter refuge.
-    pub fn advance_brain_goal(&mut self, planet_beacon_angle: &mut f32) -> Vec2 {
-        let snap = self.spaceling_snapshot();
+    pub fn advance_brain_goal(&mut self, beacon: &mut PlanetBeacon) -> NavigationGoal {
         let goal = match &self.ground {
             Ground::Planet(_) => {
-                let radius = self.planet.radius + self.spaceling_spec.half_height() + 0.2;
-                let world_angle = self.planet.angle + *planet_beacon_angle;
-                let mut pos =
-                    self.planet.center + Vec2::new(world_angle.cos(), world_angle.sin()) * radius;
-                if snap.motion.position.distance_to(pos) <= 1.8 {
-                    *planet_beacon_angle = (*planet_beacon_angle - std::f32::consts::FRAC_PI_3)
+                let waypoint = |beacon: &PlanetBeacon| {
+                    let a = self.planet.angle + beacon.angle;
+                    let radius = self.planet.radius + self.spaceling_spec.half_height() + 0.2;
+                    let position = self.planet.center + Vec2::new(a.cos(), a.sin()) * radius;
+                    let offset = position - self.planet.center;
+                    let velocity =
+                        Vec2::new(-offset.y, offset.x) * self.config.planet_angular_velocity;
+                    NavigationGoal {
+                        arrival: Some(ArrivalCriteria::within(1.8)),
+                        ..NavigationGoal::target(beacon.number, position, velocity)
+                    }
+                };
+                let current = waypoint(beacon);
+                if current.qualifies(self.spaceling_snapshot().navigation_sample(self.facing)) {
+                    beacon.number += 1;
+                    beacon.angle = (beacon.angle - std::f32::consts::FRAC_PI_3)
                         .rem_euclid(std::f32::consts::TAU);
-                    let next_angle = self.planet.angle + *planet_beacon_angle;
-                    pos =
-                        self.planet.center + Vec2::new(next_angle.cos(), next_angle.sin()) * radius;
+                    waypoint(beacon)
+                } else {
+                    current
                 }
-                pos
             }
-            Ground::Bank(_) => Vec2::new(0.0, 0.8),
+            Ground::Bank(_) => NavigationGoal::target(0, Vec2::new(0.0, 0.8), Vec2::ZERO),
         };
-        self.brain_goal = Some(goal);
+        self.brain_goal = Some(goal.position);
         goal
     }
 
@@ -327,7 +358,7 @@ impl SpacelingLabState {
     pub fn creature_observation_into(
         &self,
         sensor: &PolarSensor,
-        goal: Vec2,
+        goal: NavigationGoal,
         previous: engine_common::brain_controls::CreatureControls,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
@@ -368,16 +399,8 @@ impl SpacelingLabState {
             can_run: false,
             can_dive: false,
         };
-        let goal_velocity = match &self.ground {
-            Ground::Planet(_) => {
-                let offset = goal - self.planet.center;
-                Vec2::new(-offset.y, offset.x) * self.config.planet_angular_velocity
-            }
-            Ground::Bank(_) => Vec2::ZERO,
-        };
         let context = CreatureContext {
             goal,
-            goal_velocity,
             remaining_seconds: 30.0,
             previous_move: f32::from(previous.move_milli) / 1000.0,
             previous_jump: previous.jump,
@@ -386,8 +409,8 @@ impl SpacelingLabState {
         };
         let landmarks = [CreatureLandmark {
             kind: ObjectKind::ClockExit,
-            position: goal,
-            velocity: goal_velocity,
+            position: goal.position,
+            velocity: goal.velocity,
             radius: 0.75,
         }];
         let is_planet = matches!(self.ground, Ground::Planet(_));
@@ -422,6 +445,11 @@ pub struct SpacelingLabAction {
 }
 
 impl SpacelingLabAction {
+    /// The same inputs give the player control from either automatic driver.
+    pub fn takes_control(self) -> bool {
+        self.walk != 0. || self.jump_held || self.grip_held
+    }
+
     pub fn control(walk: f32, jump_held: bool) -> Action {
         Self::with_shove(walk, jump_held, false)
     }

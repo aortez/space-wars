@@ -7,7 +7,7 @@ use engine_common::{
 };
 use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
 use scenario_spaceling_lab::{
-    SpacelingLabAction, SpacelingLabConfig, SpacelingLabScenario, SpacelingLabState,
+    PlanetBeacon, SpacelingLabAction, SpacelingLabConfig, SpacelingLabScenario, SpacelingLabState,
 };
 
 use super::{
@@ -39,7 +39,7 @@ struct SpacelingBrainHost {
     sensor: Arc<PolarSensor>,
     obs: CreatureObservation,
     active: bool,
-    beacon_angle: f32,
+    beacon: PlanetBeacon,
     builder_was_held: bool,
     decisions: u64,
 }
@@ -52,8 +52,7 @@ impl SpacelingBrainHost {
             sensor,
             obs: CreatureObservation::default(),
             active: true,
-            // Place the first target beacon 60° clockwise from the 12 o'clock spawn.
-            beacon_angle: std::f32::consts::FRAC_PI_2 - std::f32::consts::FRAC_PI_3,
+            beacon: PlanetBeacon::default(),
             builder_was_held: false,
             decisions: 0,
         })
@@ -103,7 +102,12 @@ impl ClientScenario for SpacelingLabClientScenario {
         if let Some(brain) = &mut self.brain {
             let toggle_edge = incoming.builder_held && !brain.builder_was_held;
             brain.builder_was_held = incoming.builder_held;
-            if incoming.walk != 0.0 || incoming.jump_held || incoming.grip_held {
+            // The beacon driver must yield before producing movement. The
+            // scenario would otherwise see its controls as a human takeover
+            // and cancel the builder on the same tick that it starts.
+            let builder_requested =
+                incoming.scavenge_held || (incoming.builder_held && !self.state.is_planet_mode());
+            if incoming.takes_control() || builder_requested {
                 brain.active = false;
                 self.state.brain_goal = None;
             } else if toggle_edge && self.state.is_planet_mode() {
@@ -114,8 +118,9 @@ impl ClientScenario for SpacelingLabClientScenario {
                     self.state.brain_goal = None;
                 }
             }
-            if brain.active {
-                let goal = self.state.advance_brain_goal(&mut brain.beacon_angle);
+            // A fresh trial must not inherit a command for the previous world.
+            if brain.active && !incoming.switch_held && !incoming.counterweight_held {
+                let goal = self.state.advance_brain_goal(&mut brain.beacon);
                 if self
                     .state
                     .creature_observation_into(
@@ -135,7 +140,17 @@ impl ClientScenario for SpacelingLabClientScenario {
                 return SpacelingLabScenario::step(&mut self.state, &encoded, dt);
             }
         }
-        SpacelingLabScenario::step(&mut self.state, actions, dt)
+        let previous_tick = self.state.tick;
+        let result = SpacelingLabScenario::step(&mut self.state, actions, dt);
+        // The Lab owns the button edges. Only a fresh trial can restart the
+        // tick counter, including a restart of the same counterweight layout.
+        if self.state.tick <= previous_tick
+            && let Some(brain) = &mut self.brain
+        {
+            brain.driver.reset();
+            brain.beacon = PlanetBeacon::default();
+        }
+        result
     }
 
     fn map_input(&self, input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
@@ -614,18 +629,119 @@ mod tests {
         assert_eq!(captured, [true; 3]);
     }
 
-    #[test]
-    fn neural_brain_drives_spaceling_lab_planet_and_yields_to_human_input() {
+    fn lab_with_brain() -> SpacelingLabClientScenario {
         let state = SpacelingLabScenario::init(SpacelingLabConfig::default(), 0);
         let genome = Arc::new(spacewars_ai::c3::C3Genome::random(42, 0));
         let driver =
             LiveCreatureDriver::from_genome("test-sp", "Test SP", genome, BodyProfile::spaceling())
                 .unwrap();
         let brain = SpacelingBrainHost::new(driver, &state).unwrap();
-        let mut lab = SpacelingLabClientScenario {
+        SpacelingLabClientScenario {
             state,
             brain: Some(brain),
+        }
+    }
+
+    #[test]
+    fn a_new_lab_trial_starts_with_fresh_brain_memory_and_beacon() {
+        let mut lab = lab_with_brain();
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+        let brain = lab.brain.as_mut().unwrap();
+        let fresh = brain.driver.clone();
+
+        // Capture a beacon before handing the planet to the live driver.
+        let walk = [SpacelingLabAction::control(1., false)];
+        for _ in 0..600 {
+            SpacelingLabScenario::step(&mut lab.state, &walk, dt);
+            if lab.state.advance_brain_goal(&mut brain.beacon).id == 2 {
+                break;
+            }
+        }
+        assert_eq!(lab.state.advance_brain_goal(&mut brain.beacon).id, 2);
+        for _ in 0..12 {
+            lab.step(&[], dt);
+        }
+
+        let switch = SpacelingLabAction {
+            switch_held: true,
+            ..Default::default()
         };
+        let weight = SpacelingLabAction {
+            counterweight_held: true,
+            ..Default::default()
+        };
+        // Include a restart of the same bank layout, then return to the planet.
+        for action in [switch, weight, weight, switch] {
+            let decisions = lab.brain.as_ref().unwrap().decisions;
+            for tick in 1..=2 {
+                lab.step(&[action.encode()], dt);
+                assert_eq!(lab.state.tick, tick);
+                assert!(lab.state.brain_goal.is_none());
+                let brain = lab.brain.as_ref().unwrap();
+                assert_eq!(brain.decisions, decisions);
+                assert_eq!(brain.driver.last_controls(), fresh.last_controls());
+            }
+            let mut expected = fresh.clone();
+            for i in 1..=5 {
+                lab.step(&[], dt);
+                let brain = lab.brain.as_ref().unwrap();
+                assert_eq!(brain.decisions, decisions + i);
+                assert_eq!(brain.driver.last_controls(), expected.decide(&brain.obs));
+            }
+        }
+        assert!(lab.state.is_planet_mode());
+        let brain = lab.brain.as_mut().unwrap();
+        assert_eq!(
+            lab.state.advance_brain_goal(&mut brain.beacon),
+            lab.state.advance_brain_goal(&mut PlanetBeacon::default())
+        );
+    }
+
+    #[test]
+    fn the_builder_can_take_over_from_a_live_beacon_brain() {
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+        for scavenge in [true, false] {
+            let mut lab = lab_with_brain();
+            lab.step(&[], dt);
+            assert!(lab.state.brain_goal.is_some());
+            if !scavenge {
+                lab.step(
+                    &[SpacelingLabAction {
+                        counterweight_held: true,
+                        ..Default::default()
+                    }
+                    .encode()],
+                    dt,
+                );
+            }
+            let decisions = lab.brain.as_ref().unwrap().decisions;
+            lab.step(
+                &[SpacelingLabAction {
+                    scavenge_held: scavenge,
+                    builder_held: !scavenge,
+                    ..Default::default()
+                }
+                .encode()],
+                dt,
+            );
+            for _ in 0..1800 {
+                lab.step(&[SpacelingLabAction::control(0., false)], dt);
+            }
+            assert_eq!(lab.brain.as_ref().unwrap().decisions, decisions);
+            assert!(
+                lab.runtime_diagnostics().contains("shelter_stage=Dry"),
+                "{}",
+                lab.runtime_diagnostics()
+            );
+            assert!(lab.state.brain_goal.is_none());
+            lab.step(&[SpacelingLabAction::control(0.2, false)], dt);
+            assert!(lab.runtime_diagnostics().contains("shelter_stage=Manual"));
+        }
+    }
+
+    #[test]
+    fn neural_brain_drives_spaceling_lab_planet_and_yields_to_human_input() {
+        let mut lab = lab_with_brain();
         let dt = Duration::from_secs_f64(1.0 / 60.0);
         for _ in 0..30 {
             lab.step(&[], dt);

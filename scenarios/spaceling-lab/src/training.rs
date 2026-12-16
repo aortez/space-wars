@@ -9,7 +9,10 @@ use engine_common::{
 use engine_core::Vec2;
 use engine_rapier::{
     SURFACE_GRAVITY,
-    spaceling::{SpacelingAssembly, SpacelingBalance, SpacelingControl, SpacelingSpec},
+    navigation::{ArrivalCriteria, NavigationGoal},
+    spaceling::{
+        SpacelingAssembly, SpacelingBalance, SpacelingControl, SpacelingSpec, turn_with_walk,
+    },
     world::{
         BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
         PhysicsWorld, PhysicsWorldConfig,
@@ -230,6 +233,16 @@ impl SpacelingEpisode {
         }
     }
 
+    /// A crossing requires entering the capture circle, at any speed.
+    pub fn navigation_goal(&self) -> NavigationGoal {
+        let position = self.goal();
+        let velocity = Vec2::ZERO;
+        NavigationGoal {
+            arrival: Some(ArrivalCriteria::within(GOAL_CAPTURE_RADIUS)),
+            ..NavigationGoal::target(u64::from(self.progress.crossings), position, velocity)
+        }
+    }
+
     pub fn tick_sample(&self) -> Option<SpacelingTickSample> {
         let snap = self.spaceling.snapshot(&self.physics)?;
         let pack = self.spaceling.jetpack();
@@ -276,8 +289,7 @@ impl SpacelingEpisode {
         };
         let remaining_seconds = VISIT_TICKS.saturating_sub(self.progress.tick) as f32 * DT;
         let context = CreatureContext {
-            goal: self.goal(),
-            goal_velocity: Vec2::ZERO,
+            goal: self.navigation_goal(),
             remaining_seconds,
             previous_move: f32::from(self.controls.move_milli) / 1000.0,
             previous_jump: self.controls.jump,
@@ -339,9 +351,7 @@ impl SpacelingEpisode {
         self.controls = applied;
 
         let walk = f32::from(applied.move_milli) / 1000.0;
-        if walk.abs() > 0.05 {
-            self.facing = walk.signum();
-        }
+        turn_with_walk(&mut self.facing, walk);
 
         // Apply seeded Tier 3 shove impulse once when safely grounded on the target segment.
         self.maybe_apply_shove();
@@ -367,7 +377,7 @@ impl SpacelingEpisode {
                 }
             }
             self.was_grounded = grounded;
-            self.update_progress(snap.motion.position, grounded);
+            self.update_progress(snap);
         }
 
         if self.progress.outcome.is_none() && self.progress.tick >= VISIT_TICKS {
@@ -417,12 +427,15 @@ impl SpacelingEpisode {
         }
     }
 
-    fn update_progress(&mut self, pos: Vec2, grounded: bool) {
+    fn update_progress(&mut self, snap: engine_rapier::spaceling::SpacelingSnapshot) {
+        let pos = snap.motion.position;
+        let grounded = snap.grounded();
         if pos.y < FALL_Y {
             self.progress.outcome = Some(ClockDuckOutcome::Fell);
             return;
         }
-        let goal = self.goal();
+        let request = self.navigation_goal();
+        let goal = request.position;
         let leg_dir = (goal.x - self.leg_start_x).signum();
         let leg_span = (goal.x - self.leg_start_x).abs().max(1.0);
         let frac = (((pos.x - self.leg_start_x) * leg_dir) / leg_span).clamp(0.0, 1.0);
@@ -450,7 +463,7 @@ impl SpacelingEpisode {
         }
 
         // Check goal / exit capture.
-        if (pos - goal).length() <= GOAL_CAPTURE_RADIUS {
+        if request.qualifies(snap.navigation_sample(self.facing)) {
             if self.progress.crossings == 0 {
                 self.progress.crossings = 1;
                 self.progress.crossing_milli = 0;

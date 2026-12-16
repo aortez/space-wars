@@ -77,6 +77,14 @@ monolithic learned brain can own the full declared set directly; it does not
 need a handwritten strategic layer. A hybrid names its dependencies and the
 information exchanged between them.
 
+Flight, Clock Duck and the on-foot pilots share a
+[navigation request](general-trainer.md#navigation-requests). It describes
+where to go and how to recognize arrival. In Spaceling Lab, starting the
+shelter builder pauses the free-roaming beacon brain before its next movement
+command. The builder drives the approach and presses Grip after checking the
+actual target. Walking, jumping or gripping by hand takes control from either
+driver.
+
 | Producer | Example output | Control authority |
 | --- | --- | --- |
 | Strategy component | A destination and requested behavior. | Supplies a typed task; does not also write flight controls. |

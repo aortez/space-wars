@@ -62,6 +62,45 @@ fn capture(state: &mut SurfaceSortieState) {
 }
 
 #[test]
+fn the_pilot_tracks_a_surface_waypoint_and_a_planners_independent_velocity() {
+    use engine_rapier::world::polar::policy::CreatureObservation;
+
+    let mut state = at_terminal();
+    let terminal = state.pilot_on_foot_goal(0).unwrap();
+    let planet = &state.world.planets[state.outposts[0].planet];
+    assert_eq!(terminal.position, state.outposts[0].position(planet));
+    assert_eq!(
+        terminal.velocity,
+        planet_surface_velocity(planet, terminal.position)
+    );
+    assert!(terminal.arrival.is_none());
+
+    let sensor = state.pilot_creature_sensor_shared().unwrap();
+    let observe = |goal| {
+        let mut obs = CreatureObservation::default();
+        state
+            .pilot_creature_observation_into(0, &sensor, goal, Default::default(), &mut obs)
+            .unwrap();
+        obs.self_goal
+    };
+    let baseline = observe(None);
+    assert_eq!(baseline, observe(Some(terminal)));
+    let mut moving = terminal;
+    moving.velocity += Vec2::X;
+    let custom = observe(Some(moving));
+    assert_eq!(baseline[..2], custom[..2]);
+    assert_ne!(baseline[2..4], custom[2..4]);
+    assert_eq!(baseline[4..], custom[4..]);
+
+    idle(&mut state, 1);
+    assert_eq!(state.pilot_on_foot_goal(0).unwrap().id, terminal.id);
+    capture(&mut state);
+    let hatch = state.pilot_on_foot_goal(0).unwrap();
+    assert_ne!(hatch.id, terminal.id);
+    assert_eq!(hatch.position, state.access_position(0));
+}
+
+#[test]
 fn outpost_capture_and_repair_replay_identically_and_do_not_advance_without_steps() {
     let mut a = SurfaceSortieScenario::init(SurfaceMotionPreset::default(), 7);
     let mut b = SurfaceSortieScenario::init(SurfaceMotionPreset::default(), 7);

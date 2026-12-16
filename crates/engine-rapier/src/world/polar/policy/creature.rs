@@ -1,4 +1,5 @@
 use super::*;
+use crate::navigation::NavigationGoal;
 
 /// The first sixteen columns are the shared motion block. Distances and speeds
 /// in that block use the local sensor scales. Body dimensions and jump height
@@ -44,8 +45,9 @@ pub const CREATURE_OBJECT_WIDTH: usize = OBJECT_MOTION_START + 11;
 /// Goal and applied controls supplied by the controller host at decision time.
 #[derive(Debug, Clone, Copy)]
 pub struct CreatureContext {
-    pub goal: Vec2,
-    pub goal_velocity: Vec2,
+    /// v2 exposes only the target point and its velocity to the network.
+    pub goal: NavigationGoal,
+    /// The enclosing task's clock. A change of waypoint does not restart it.
     pub remaining_seconds: f32,
     pub previous_move: f32,
     pub previous_jump: bool,
@@ -134,9 +136,8 @@ impl CreatureBody {
             || ![self.top_speed, self.jump_height, context.remaining_seconds]
                 .into_iter()
                 .all(|v| v.is_finite() && v >= 0.)
-            || ![self.gravity, context.goal, context.goal_velocity]
-                .into_iter()
-                .all(finite_vec2)
+            || !finite_vec2(self.gravity)
+            || !context.goal.valid()
             || !landmarks.iter().all(|l| {
                 finite_vec2(l.position)
                     && finite_vec2(l.velocity)
@@ -165,8 +166,8 @@ impl CreatureBody {
             gravity: self.gravity,
             frame_velocity: self.support.map_or(Vec2::ZERO, |c| c.velocity),
             frame_spin: self.support.map_or(0.0, |c| c.angular_velocity),
-            goal: context.goal,
-            goal_velocity: context.goal_velocity,
+            goal: context.goal.position,
+            goal_velocity: context.goal.velocity,
         });
         let mut self_goal = [0.0; CREATURE_SELF_FEATURES.len()];
         self_goal[..shared.len()].copy_from_slice(&shared);

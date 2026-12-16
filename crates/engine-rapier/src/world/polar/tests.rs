@@ -38,8 +38,11 @@ fn creature_reads_the_same_course_at_two_body_sizes_and_gravity_directions() {
             &world,
             &sensor,
             CreatureContext {
-                goal: origin + (Vec2::X * 3. * length).rotate_radians(angle),
-                goal_velocity: Vec2::ZERO,
+                goal: crate::navigation::NavigationGoal::target(
+                    0,
+                    origin + (Vec2::X * 3. * length).rotate_radians(angle),
+                    Vec2::ZERO,
+                ),
                 remaining_seconds: 15.,
                 previous_move: -0.5,
                 previous_jump: true,

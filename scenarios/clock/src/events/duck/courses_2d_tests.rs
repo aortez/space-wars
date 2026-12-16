@@ -272,8 +272,7 @@ fn magic_portals_appear_as_landmarks_without_blocking_polar_rays() {
         .duck_polar_observation(
             &sensor,
             engine_rapier::world::polar::policy::CreatureContext {
-                goal,
-                goal_velocity: Vec2::ZERO,
+                goal: engine_rapier::navigation::NavigationGoal::target(0, goal, Vec2::ZERO),
                 remaining_seconds: 60.0,
                 previous_move: 0.0,
                 previous_jump: false,
@@ -311,8 +310,7 @@ fn magic_portals_appear_as_landmarks_without_blocking_polar_rays() {
         .duck_polar_observation(
             &sensor,
             engine_rapier::world::polar::policy::CreatureContext {
-                goal,
-                goal_velocity: Vec2::ZERO,
+                goal: engine_rapier::navigation::NavigationGoal::target(0, goal, Vec2::ZERO),
                 remaining_seconds: 60.0,
                 previous_move: 0.0,
                 previous_jump: false,

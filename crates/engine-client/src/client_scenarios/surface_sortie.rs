@@ -19,7 +19,7 @@ use spacewars_ai::{
     BrainReset,
     combat_pilot::RulePilotV4,
     flight_pilot::RulePilotV2,
-    flight_stack::{FlightStack, FlightStackDriver, GoalOutcome, NavigationGoal, flight_actions},
+    flight_stack::{FlightStack, FlightStackDriver, GoalOutcome, flight_actions, flight_goal},
     jetpack_crossing::JetpackCrossingPilot,
     recovery_pilot::RulePilotV3,
     tactical_capture::TacticalCapturePilot,
@@ -399,7 +399,7 @@ impl ClientScenario for LearnedFlightClientScenario {
             return self.sortie.step(&[], dt);
         }
         let mut actions = human_pilot_actions(actions);
-        let goal = NavigationGoal::stationary(self.goal_id, self.goals[self.goal]);
+        let goal = flight_goal(self.goal_id, self.goals[self.goal], engine_core::Vec2::ZERO);
         match self.driver.decide(&self.stack, &self.sortie.state, goal) {
             Ok(decision) => {
                 actions.extend(flight_actions(decision.action, PlayerId::PLAYER_2));
@@ -427,7 +427,9 @@ impl ClientScenario for LearnedFlightClientScenario {
                         progress.elapsed_ticks,
                         progress.errors.position,
                         progress.dwell_ticks,
-                        goal.arrival.dwell_ticks
+                        goal.arrival
+                            .expect("flight goal has a dwell requirement")
+                            .dwell_ticks
                     ),
                 };
             }

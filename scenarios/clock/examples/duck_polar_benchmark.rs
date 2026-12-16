@@ -33,8 +33,7 @@ fn main() -> Result<(), &'static str> {
         ClockScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
         if tick > 60 && tick % 6 == 0 {
             let context = CreatureContext {
-                goal: Vec2::ZERO,
-                goal_velocity: Vec2::ZERO,
+                goal: engine_rapier::navigation::NavigationGoal::target(0, Vec2::ZERO, Vec2::ZERO),
                 remaining_seconds: 35. - tick as f32 / 60.,
                 previous_move: 0.,
                 previous_jump: false,

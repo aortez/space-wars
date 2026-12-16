@@ -11,7 +11,7 @@
 use scenario_spacewars::surface_sortie::flight_environment::{
     FlightAction, FlightEnvironment, FlightTrace,
 };
-use spacewars_ai::flight_stack::{FlightStack, NavigationGoal};
+use spacewars_ai::flight_stack::FlightStack;
 
 #[path = "support/flight_stack_replay.rs"]
 mod flight_stack_replay;
@@ -30,12 +30,13 @@ fn runtime_driver_reproduces_the_archived_v3_grounded_closed_loop_trace() {
         .take_while(|step| step.action == Some(FlightAction::default()))
         .count() as u32;
     assert!(settle > 0, "the case begins with a settle on the ground");
-    let goal = |env: &FlightEnvironment| NavigationGoal {
-        id: 7,
-        position: env.frame().target_position,
-        velocity: env.frame().target_velocity,
-        arrival: trace.task.arrival,
-        deadline_ticks: trace.task.deadline_ticks - settle,
+    let goal = |env: &FlightEnvironment| {
+        trace.task.arrival.goal(
+            7,
+            env.frame().target_position,
+            env.frame().target_velocity,
+            trace.task.deadline_ticks - settle,
+        )
     };
     flight_stack_replay::drive_archived_trace(&trace, &stack, goal);
 }

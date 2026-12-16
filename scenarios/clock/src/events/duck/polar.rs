@@ -1,8 +1,38 @@
 use super::*;
+use engine_rapier::navigation::NavigationGoal;
 use engine_rapier::world::polar::{
     PolarSensor,
     policy::{CreatureBody, CreatureContext, CreatureLandmark, CreatureObservation, ObjectKind},
 };
+
+impl DuckEvent {
+    /// Course order, independent of which edge the duck entered from.
+    pub(super) fn wall_targets(&self) -> [Vec2; 3] {
+        let at = |x| self.render_position(Vec2::new(x, self.layout.floor_y + self.radius));
+        [
+            at(3. * self.radius),
+            at(self.width - 3. * self.radius),
+            at(self.width + 2. * self.radius),
+        ]
+    }
+
+    /// The episode can ask for a return leg. Live visits use their own exit timer.
+    /// Wall zones and the platform side of a portal remain visit rules.
+    pub(super) fn navigation_goal(&self, returning: bool) -> NavigationGoal {
+        if let Some(target) = self.portal_goal_world() {
+            return NavigationGoal::target(self.active_waypoint() as u64, target, Vec2::ZERO);
+        }
+        let [entrance, far, exit] = self.wall_targets();
+        let (leg, point) = if self.exit_visible() {
+            (2, exit)
+        } else if returning {
+            (1, entrance)
+        } else {
+            (0, far)
+        };
+        NavigationGoal::target(leg, point, Vec2::ZERO)
+    }
+}
 
 impl crate::ClockState {
     /// Prepare once for this visit, whose diameter depends on the case's aspect ratio.
@@ -144,17 +174,8 @@ impl crate::ClockState {
 
     /// Live world-space navigation target for an external duck brain on the
     /// current Clock visit (active 2D waypoint/portal or 1D exit/far wall).
-    pub fn duck_live_goal(&self) -> Option<Vec2> {
-        let duck = self.duck_visit.as_ref()?;
-        if let Some(target) = duck.portal_goal_world() {
-            return Some(target);
-        }
-        let target_x = if duck.exit_visible() {
-            duck.width + 2. * duck.radius
-        } else {
-            duck.width - 3. * duck.radius
-        };
-        Some(duck.render_position(Vec2::new(target_x, duck.layout.floor_y + duck.radius)))
+    pub fn duck_live_goal(&self) -> Option<NavigationGoal> {
+        Some(self.duck_visit.as_ref()?.navigation_goal(false))
     }
 
     /// Applies ordinary creature controls to a brain-controlled live duck visit.

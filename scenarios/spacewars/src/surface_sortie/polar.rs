@@ -6,6 +6,7 @@
 
 use super::*;
 use engine_common::brain_controls::CreatureControls;
+use engine_rapier::navigation::NavigationGoal;
 use engine_rapier::world::polar::{
     PolarSensor,
     policy::{CreatureBody, CreatureContext, CreatureLandmark, CreatureObservation, ObjectKind},
@@ -23,33 +24,46 @@ impl SurfaceSortieState {
         PolarSensor::shared_for_body_length(2.0 * spec.half_height())
     }
 
-    /// Natural on-foot surface waypoint for `player`:
+    /// Natural on-foot surface waypoint for `player`. Capture, claiming and
+    /// boarding each use the scenario's own interaction checks.
     /// 1. Unowned outpost terminal on the current planet (`surface-sortie`).
     /// 2. Enemy flag on the current planet (`surface-expedition` / `spacewars-terrain`).
     /// 3. Landed ship hatch once the planet is owned and the ship is settled.
     /// 4. Current position while raising a neutral flag.
-    pub fn pilot_on_foot_goal(&self, player: usize) -> Option<Vec2> {
+    pub fn pilot_on_foot_goal(&self, player: usize) -> Option<NavigationGoal> {
         let pilot = self.pilots.get(player)?;
         let body = pilot.body()?;
-        let snap = body.snapshot(&self.world.physics.world)?;
         let planet_index = pilot.planet;
         let planet = self.world.planets.get(planet_index)?;
+        // Local to this pilot's visit, independent of the planet's rotation.
+        const HOLD: u64 = 0;
+        const HATCH: u64 = 1;
+        const FLAG: u64 = 2;
+        const OUTPOST: u64 = 3;
+        let goal = |id, position| {
+            Some(NavigationGoal::target(
+                id,
+                position,
+                planet_surface_velocity(planet, position),
+            ))
+        };
 
-        if let Some(outpost) = self
+        if let Some((i, outpost)) = self
             .outposts
             .iter()
-            .find(|o| o.planet == planet_index && o.owner != Some(pilot.owner))
+            .enumerate()
+            .find(|(_, o)| o.planet == planet_index && o.owner != Some(pilot.owner))
         {
-            return Some(outpost.position(planet));
+            return goal(OUTPOST + i as u64, outpost.position(planet));
         }
         if let Some(claim) = self.claim_observation(player, planet_index) {
             if let Some(flag) = claim.flag
                 && claim.owner != Some(pilot.owner)
             {
-                return Some(flag.position);
+                return goal(FLAG, flag.position);
             }
             if claim.owner == Some(pilot.owner) && self.vehicle_settled(player) {
-                return Some(self.access_position(player));
+                return goal(HATCH, self.access_position(player));
             }
         } else if self
             .outposts
@@ -57,9 +71,12 @@ impl SurfaceSortieState {
             .any(|o| o.planet == planet_index && o.owner == Some(pilot.owner))
             && self.vehicle_settled(player)
         {
-            return Some(self.access_position(player));
+            return goal(HATCH, self.access_position(player));
         }
-        Some(snap.motion.position)
+        goal(
+            HOLD,
+            body.snapshot(&self.world.physics.world)?.motion.position,
+        )
     }
 
     /// Emits a gravity-aligned `creature_polar_v2` observation for an on-foot
@@ -68,7 +85,7 @@ impl SurfaceSortieState {
         &self,
         player: usize,
         sensor: &PolarSensor,
-        goal_override: Option<Vec2>,
+        goal_override: Option<NavigationGoal>,
         previous: CreatureControls,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
@@ -94,8 +111,7 @@ impl SurfaceSortieState {
         let jump_height = (spec.jump_speed * spec.jump_speed) / (2.0 * gravity_mag);
         let goal = goal_override
             .or_else(|| self.pilot_on_foot_goal(player))
-            .unwrap_or(snap.motion.position);
-        let goal_velocity = planet_surface_velocity(planet, goal);
+            .ok_or("pilot waypoint unavailable")?;
 
         let creature = CreatureBody {
             id: body.body(),
@@ -117,7 +133,6 @@ impl SurfaceSortieState {
         };
         let context = CreatureContext {
             goal,
-            goal_velocity,
             remaining_seconds: 30.0,
             previous_move: f32::from(previous.move_milli) / 1000.0,
             previous_jump: previous.jump,
@@ -126,8 +141,8 @@ impl SurfaceSortieState {
         };
         let landmarks = [CreatureLandmark {
             kind: ObjectKind::ClockExit,
-            position: goal,
-            velocity: goal_velocity,
+            position: goal.position,
+            velocity: goal.velocity,
             radius: 0.9,
         }];
         let planet_entity = self.world.physics.planet_body(pilot.planet).entity;

@@ -74,8 +74,7 @@ fn duck_polar_senses_use_world_goals_and_only_visible_doors() {
         state.duck_visit.as_mut().unwrap().face(direction);
         let sensor = state.duck_polar_sensor().unwrap();
         let context = CreatureContext {
-            goal: Vec2::ZERO,
-            goal_velocity: Vec2::ZERO,
+            goal: engine_rapier::navigation::NavigationGoal::target(0, Vec2::ZERO, Vec2::ZERO),
             remaining_seconds: 20.,
             previous_move: 0.,
             previous_jump: false,

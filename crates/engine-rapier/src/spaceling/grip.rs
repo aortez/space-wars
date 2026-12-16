@@ -227,9 +227,7 @@ impl SpacelingAssembly {
             }
             return;
         }
-        if walk.abs() > 0.01 {
-            *facing = walk.signum();
-        }
+        turn_with_walk(facing, walk);
         if toggle && let Some((collider, point)) = self.grip_target(world, *facing, eligible) {
             self.close_grip(world, collider, point, *facing);
         }

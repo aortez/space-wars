@@ -1,12 +1,14 @@
 //! Retrieve a loose counterweight, then line it up on this bank's shelf.
 //! Only the piece the hand actually caught gets measured for placement.
 use super::*;
+use engine_rapier::navigation::Facing;
 use engine_rapier::spaceling::grip::HAND_OFFSET;
 
 // Bring the grip close enough to set down the wood on the flat, before
 // either the pilot or the load goes over the lip during a pull.
 const SITE: f32 = SHELF - 0.65;
 pub(super) const MARGIN: f32 = 0.08;
+const GRIP_TOLERANCE: f32 = 0.01;
 
 impl Builder {
     pub(super) fn plan(
@@ -32,7 +34,7 @@ impl Builder {
         } else if let Some((id, point)) = state.target()
             && id.entity != branch.body.entity
             && point.x >= SITE
-            && (point.x - suit.motion.position.x - HAND_OFFSET).abs() <= 0.01
+            && (point.x - suit.motion.position.x - HAND_OFFSET).abs() <= GRIP_TOLERANCE
         {
             // At the shelf with a relaxed arm (within a centimeter) the
             // hand can make the original straight push without a run-up.
@@ -95,6 +97,9 @@ impl Builder {
         state: &SpacelingLabState,
         suit: &SpacelingSnapshot,
     ) -> SpacelingLabAction {
+        if self.stage == Stage::Regrip {
+            return self.regrip_weight(state, suit);
+        }
         let mut input = SpacelingLabAction::default();
         let now = state.tick;
         let target = self
@@ -183,20 +188,98 @@ impl Builder {
                     self.start(Stage::Regrip, now);
                 }
             }
-            Stage::Regrip => {
-                if gap > HAND_OFFSET + 0.01 || state.facing < 0. {
-                    input.walk = ((gap - HAND_OFFSET) * 2.).clamp(0.04, 0.27);
-                } else if still {
-                    if state.target().is_some_and(|(hit, _)| selected(hit)) {
-                        input.grip_held = true;
-                        self.start(Stage::Load, now);
-                    } else {
-                        self.start(Stage::Stopped, now);
-                    }
-                }
-            }
             _ => unreachable!(),
         }
         input
     }
+
+    /// Approach the left end with a relaxed arm. The shelf sets our height.
+    /// Re-read the sliding log each tick, retaining the same request id.
+    pub(crate) fn regrip_goal(&self, state: &SpacelingLabState) -> Option<NavigationGoal> {
+        if self.stage != Stage::Regrip {
+            return None;
+        }
+        let target = self.fetch?.target()?;
+        let wood = state
+            .wood()
+            .iter()
+            .find(|w| w.body.entity.value() == target)?;
+        let (_, end) = state
+            .spaceling
+            .visible_material(&state.physics, |id| id.entity.value() == target)
+            .into_iter()
+            .next()?;
+        let velocity = state.physics.velocity_at_point(wood.body, end)?;
+        Some(NavigationGoal {
+            id: self.since,
+            position: Vec2::new(
+                end.x - HAND_OFFSET,
+                HEIGHT + RISE + state.spaceling_spec.half_height(),
+            ),
+            velocity: Vec2::X * velocity.x,
+            arrival: Some(ArrivalCriteria {
+                max_speed: Some(0.1),
+                require_grounded: true,
+                require_balanced: true,
+                facing: Some(Facing {
+                    direction: Vec2::X,
+                    min_dot: 0.9,
+                }),
+                ..ArrivalCriteria::within(GRIP_TOLERANCE)
+            }),
+            // The builder's stage timer already bounds the entire maneuver.
+            deadline_ticks: None,
+        })
+    }
+
+    fn regrip_weight(
+        &mut self,
+        state: &SpacelingLabState,
+        suit: &SpacelingSnapshot,
+    ) -> SpacelingLabAction {
+        let mut input = SpacelingLabAction::default();
+        let Some(goal) = self.regrip_goal(state) else {
+            self.start(Stage::Stopped, state.tick);
+            return input;
+        };
+        if goal.qualifies(suit.navigation_sample(state.facing)) {
+            // Arrival never grants a grip. The hand must still see the right piece.
+            let target = self.fetch.and_then(|job| job.target());
+            if state
+                .target()
+                .is_some_and(|(hit, _)| Some(hit.entity.value()) == target)
+            {
+                input.grip_held = true;
+                self.start(Stage::Load, state.tick);
+            } else {
+                self.start(Stage::Stopped, state.tick);
+            }
+        } else {
+            input.walk = alignment_walk(goal.position - suit.motion.position, state.facing);
+        }
+        input
+    }
+}
+
+// Contact with the shelf can put the boots a millimeter below the nominal
+// floor. Stop steering inside the same circle used to authorize the grip.
+fn alignment_walk(offset: Vec2, facing: f32) -> f32 {
+    let outside = offset.length() > GRIP_TOLERANCE;
+    if outside && offset.x < 0. {
+        -0.08
+    } else if (outside && offset.x > 0.) || facing < 0. {
+        (offset.x * 2.).clamp(0.04, 0.27)
+    } else {
+        0.
+    }
+}
+
+#[test]
+fn alignment_keeps_steering_until_inside_the_arrival_circle() {
+    let offset = Vec2::new(0.00995, 0.0015);
+    assert!(offset.x < GRIP_TOLERANCE && offset.length() > GRIP_TOLERANCE);
+    assert!(alignment_walk(offset, 1.) > 0.);
+    assert!(alignment_walk(-offset, -1.) < 0.);
+    assert_eq!(alignment_walk(offset * 0.9, 1.), 0.);
+    assert!(alignment_walk(Vec2::ZERO, -1.) > 0.);
 }

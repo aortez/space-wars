@@ -17,9 +17,7 @@ impl SurfacePilot {
         let toggle = input.brake_held && !self.brake_was_held && !input.interact_held;
         self.brake_was_held = self.input.brake_held;
         let Occupancy::OnFoot(body) = &mut self.occupancy else {
-            if input.horizontal.abs() > 0.01 {
-                self.facing = input.horizontal.signum();
-            }
+            engine_rapier::spaceling::turn_with_walk(&mut self.facing, input.horizontal);
             return;
         };
         let physics = &mut world.physics;

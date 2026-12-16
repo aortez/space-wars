@@ -115,6 +115,39 @@ culling and exact 2D SAT for axis-aligned cuboids, median full observation on
 the workstation dropped to ~30 µs (`ci` profile) and ~19 µs (`release`). The
 timer excludes scenario stepping, sensor construction, inference and rendering.
 
+### Navigation requests
+
+The planner gives a driver a [`NavigationGoal`](../../crates/engine-rapier/src/navigation.rs).
+Supply the destination in world meters and the velocity of that point in m/s.
+On a rotating surface, update both each tick and keep the same attempt ID.
+Issue a new ID to change destinations or retry. The visit clock in
+`CreatureContext` keeps running across waypoints.
+
+| Situation | Arrival rule |
+| --- | --- |
+| Duck wall or portal, pilot boarding | Leave `arrival` empty. The host checks the actual crossing or interaction. |
+| Lab waypoint | `ArrivalCriteria::within(radius)` accepts one sample inside the circle at any speed. |
+| [Taking a fresh grip](../../scenarios/spaceling-lab/src/shelter/builder/supply.rs) | Track a standing spot beside the visible end of the log. Approach slowly relative to it, grounded, balanced and facing it. The builder checks the hand's actual target before pressing Grip. |
+| [Retained flight policy](../../crates/spacewars-ai/src/flight_stack.rs) | Require distance, relative speed, spin, positive dwell and a deadline of at most 1,800 ticks. Reject requirements the policy cannot represent. Its 35 self fields keep their original scales and order. |
+
+Speed and spin limits are optional. A limit of zero requires an exact match.
+Facing uses a world-space unit vector and a minimum dot product. Use the suit's
+actual orientation and grip side, since a pilot can walk backward. For a timed
+approach, call `GoalProgress::observe` once per simulation tick. Dwell counts
+consecutive intervals with both endpoints in tolerance. Arrival on the deadline
+counts. Omit the deadline for an open-ended attempt.
+
+The [creature encoder](../../crates/engine-rapier/src/world/polar/policy/creature.rs)
+continues to project only the destination and velocity from the request into
+`creature_polar_v2`. Its 31 self fields cannot distinguish a pass from a stop at
+the same point. Introduce a new schema when a recipe varies these requirements
+within a run. Pair optional inputs with presence bits and test a close-range
+offset in the gravity-aligned frame, divided by the requested radius and
+clamped to ±1 with a positive denominator floor. Keep long-range information
+too. At the current scale of 37.5 body lengths, a 0.4 m offset for a 0.9 m
+pilot encodes as 0.012, and a centimeter as 0.00030. Evaluate actual pickup,
+delivery and balance alongside waypoint crossings.
+
 ## Evolving the polar network
 
 Use C3's polar convolution, ray encoder, masked attention over objects and

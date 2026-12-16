@@ -26,7 +26,7 @@ use scenario_spacewars::surface_sortie::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use spacewars_ai::flight_stack::{
-    FlightStack, FlightStackDriver, FlightStackError, HOLD_TICKS, NavigationGoal, STACK_ID,
+    FlightStack, FlightStackDriver, FlightStackError, HOLD_TICKS, STACK_ID,
 };
 use spacewars_ai::guidance::{Binding, Controller, Features, Policy, Request, Target};
 use spacewars_ai::shortest_heading_error;
@@ -283,13 +283,12 @@ fn run_learned(
         // The goal is where the environment's target is now, as a host
         // issues it each tick: a transfer goal rides its planet's orbit and
         // spin, a moving goal its planet's frame.
-        let goal = NavigationGoal {
-            id: row.index as u64 + 1,
-            position: env.frame().target_position,
-            velocity: env.frame().target_velocity,
-            arrival: row.task.arrival,
-            deadline_ticks: row.task.deadline_ticks,
-        };
+        let goal = row.task.arrival.goal(
+            row.index as u64 + 1,
+            env.frame().target_position,
+            env.frame().target_velocity,
+            row.task.deadline_ticks,
+        );
         let decision = match driver.decide(stack, env.state(), goal) {
             Ok(decision) => decision,
             Err(FlightStackError::Ended(outcome)) => {

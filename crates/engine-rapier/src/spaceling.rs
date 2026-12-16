@@ -1,5 +1,6 @@
 //! Contact-based arcade character mechanics. No terrain or gravity ownership.
 
+use crate::navigation::NavigationSample;
 use engine_core::Vec2;
 
 use crate::world::{
@@ -163,6 +164,14 @@ pub struct SpacelingControl {
     pub jump_held: bool,
 }
 
+/// Turn an empty-handed suit with the walk input. A grip keeps its own
+/// side so the pilot can walk backward without turning away from the load.
+pub fn turn_with_walk(facing: &mut f32, walk: f32) {
+    if walk.abs() > 0.01 {
+        *facing = walk.signum();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpacelingSnapshot {
     pub motion: BodyMotion,
@@ -182,6 +191,19 @@ pub struct SpacelingSnapshot {
 }
 
 impl SpacelingSnapshot {
+    /// Facing follows the suit and hand, including when backing up or upside down.
+    pub fn navigation_sample(self, facing: f32) -> NavigationSample {
+        NavigationSample {
+            position: self.motion.position,
+            velocity: self.motion.linear_velocity,
+            spin: self.motion.angular_velocity,
+            grounded: self.grounded(),
+            balanced: self.balance == SpacelingBalance::Balanced,
+            facing: (facing.is_finite() && facing != 0.)
+                .then(|| Vec2::from_radians(self.motion.angle) * facing.signum()),
+        }
+    }
+
     pub fn grounded(self) -> bool {
         self.support.is_some()
     }
