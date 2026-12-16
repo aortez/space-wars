@@ -380,3 +380,136 @@ fn sample_indices_preserves_endpoints_and_handles_all_option() {
     assert_eq!(s.last().copied(), Some(49));
     assert_eq!(s.len(), 5);
 }
+
+#[test]
+fn jump_precision_telemetry_distinguishes_full_jumps_short_hops_and_ceiling_bonks() {
+    let case = CreatureCase::ClockDuck(
+        duck_recipe::qualification_cases(1, 1, &[ClockDuckCoursePattern::Steps])[0][0],
+    );
+
+    // 1. Hold Jump across the full ascent -> full jump (~2.2 bl rise), 0% partial.
+    let mut tick = 0_u32;
+    let (_, full_t) = run_profiled(
+        CreatureEpisode::new(case, EpisodeDriver::External).unwrap(),
+        case,
+        None,
+        |_| {
+            tick += 1;
+            let jump = (10..=80).contains(&tick);
+            Ok(CreatureDecision {
+                controls: DuckControls {
+                    jump,
+                    ..DuckControls::default()
+                },
+                invalid: false,
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(full_t.ground_jumps, 1, "expected exactly one full jump");
+    assert_eq!(
+        full_t.partial_jumps, 0,
+        "full hold must not count as partial"
+    );
+    assert_eq!(full_t.ceiling_bonks, 0, "open-sky jump must not bonk");
+    assert_eq!(full_t.pure_apex_rises_bl.len(), 1);
+    let full_rise = full_t.pure_apex_rises_bl[0];
+    assert!(
+        (2.0..=2.5).contains(&full_rise),
+        "expected ~2.25 bl full rise, got {full_rise:.2}"
+    );
+
+    // 2. Release Jump after 4 ticks -> early-release short hop (<1.2 bl rise), 100% partial.
+    let mut tick = 0_u32;
+    let (_, short_t) = run_profiled(
+        CreatureEpisode::new(case, EpisodeDriver::External).unwrap(),
+        case,
+        None,
+        |_| {
+            tick += 1;
+            let jump = (10..14).contains(&tick);
+            Ok(CreatureDecision {
+                controls: DuckControls {
+                    jump,
+                    ..DuckControls::default()
+                },
+                invalid: false,
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(short_t.ground_jumps, 1, "expected exactly one short hop");
+    assert_eq!(
+        short_t.partial_jumps, 1,
+        "4-tick release must count as partial"
+    );
+    assert_eq!(short_t.ceiling_bonks, 0);
+    assert_eq!(short_t.pure_apex_rises_bl.len(), 1);
+    let short_rise = short_t.pure_apex_rises_bl[0];
+    assert!(
+        short_rise > 0.5 && short_rise < full_rise * 0.65,
+        "short hop rise ({short_rise:.2} bl) must be well below full rise ({full_rise:.2} bl)"
+    );
+
+    // 3. Overhead ceiling bonk (synthetic velocity slam while airborne and holding Jump)
+    //    records ceiling_bonks without polluting partial_jumps or pure_apex_rises_bl.
+    let mut acc = RolloutAccumulator::new(true, false);
+    let base = CreatureTickSample {
+        position: engine_core::Vec2::new(10.0, 2.0),
+        velocity: engine_core::Vec2::ZERO,
+        goal: engine_core::Vec2::new(50.0, 2.0),
+        radius: 1.364,
+        grounded: true,
+        ledge_attached: false,
+    };
+    let hold_jump = Some(DuckControls {
+        jump: true,
+        ..DuckControls::default()
+    });
+    acc.record(base, hold_jump);
+    acc.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(10.0, 2.25),
+            velocity: engine_core::Vec2::new(0.0, 14.5),
+            grounded: false,
+            ..base
+        },
+        hold_jump,
+    );
+    acc.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(10.0, 4.0),
+            velocity: engine_core::Vec2::new(0.0, 10.0),
+            grounded: false,
+            ..base
+        },
+        hold_jump,
+    );
+    // Slam into underside of a low ceiling while still holding Jump.
+    acc.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(10.0, 4.1),
+            velocity: engine_core::Vec2::new(0.0, -0.2),
+            grounded: false,
+            ..base
+        },
+        hold_jump,
+    );
+    acc.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(10.0, 2.0),
+            velocity: engine_core::Vec2::ZERO,
+            grounded: true,
+            ..base
+        },
+        Some(DuckControls::default()),
+    );
+    let bonk_t = acc.finish();
+    assert_eq!(bonk_t.ground_jumps, 1);
+    assert_eq!(bonk_t.partial_jumps, 0);
+    assert_eq!(bonk_t.ceiling_bonks, 1);
+    assert!(
+        bonk_t.pure_apex_rises_bl.is_empty(),
+        "ceiling bonks must be excluded from pure apex rises"
+    );
+}

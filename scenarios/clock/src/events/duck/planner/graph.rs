@@ -196,6 +196,7 @@ fn try_walk(
         climb: false,
         drop: false,
         walk: true,
+        cut_time: None,
         next_target: None,
     })
 }
@@ -259,6 +260,55 @@ fn push_stop_dist(v: f32, radius: f32, capabilities: Capabilities) -> f32 {
     v * v / (2.0 * brake_acc) + v * DT * 2.0 + radius * 0.35
 }
 
+/// Vertical displacement `y(t) - takeoff.y` for a jump launched at `launch`
+/// under `gravity`, with optional early jump release at `cut_time` scaling
+/// ascending speed by `JUMP_CUT_VELOCITY_SCALE`.
+pub(crate) fn jump_vertical(time: f32, launch: f32, gravity: f32, cut_time: Option<f32>) -> f32 {
+    if let Some(t_cut) = cut_time
+        && time > t_cut
+    {
+        let y_cut = launch * t_cut - 0.5 * gravity * t_cut * t_cut;
+        let v_cut = (launch - gravity * t_cut).max(0.0);
+        let v_after = v_cut * crate::events::duck::player_control::JUMP_CUT_VELOCITY_SCALE;
+        let dt = time - t_cut;
+        y_cut + v_after * dt - 0.5 * gravity * dt * dt
+    } else {
+        launch * time - 0.5 * gravity * time * time
+    }
+}
+
+/// Descending landing time to reach height delta `rise` under optional early
+/// jump release `cut_time`, returning `None` if the cut apex falls short.
+fn jump_flight(rise: f32, launch: f32, gravity: f32, cut_time: Option<f32>) -> Option<f32> {
+    if let Some(t_cut) = cut_time {
+        let y_cut = launch * t_cut - 0.5 * gravity * t_cut * t_cut;
+        let v_cut = launch - gravity * t_cut;
+        if v_cut <= 0.0 {
+            return None;
+        }
+        let v_after = v_cut * crate::events::duck::player_control::JUMP_CUT_VELOCITY_SCALE;
+        let apex = y_cut + v_after * v_after / (2.0 * gravity);
+        if rise > apex * 0.88 {
+            return None;
+        }
+        let disc = v_after * v_after - 2.0 * gravity * (rise - y_cut);
+        if disc <= 0.0 {
+            return None;
+        }
+        Some(t_cut + (v_after + disc.sqrt()) / gravity)
+    } else {
+        let apex = launch * launch / (2.0 * gravity);
+        if rise > apex * 0.88 {
+            return None;
+        }
+        let disc = launch * launch - 2.0 * gravity * rise;
+        if disc <= 0.0 {
+            return None;
+        }
+        Some((launch + disc.sqrt()) / gravity)
+    }
+}
+
 /// Trajectory sampler matching real player/brain `push_delta` airborne dynamics
 /// (constant speed for running/drop jumps; exponential `push_delta` ramp for
 /// standing jumps and climbs). Shared by graph clearance and 2D debug arcs.
@@ -282,7 +332,7 @@ pub fn sample_push(plan: Plan, radius: f32, capabilities: Capabilities, fraction
         if plan.walk {
             plan.takeoff.y
         } else {
-            plan.takeoff.y + launch * t - 0.5 * gravity * t * t
+            plan.takeoff.y + jump_vertical(t, launch, gravity, plan.cut_time)
         },
     )
 }
@@ -409,6 +459,7 @@ fn try_drop(
             climb: false,
             drop: true,
             walk: false,
+            cut_time: None,
             next_target: None,
         };
         if clear_arc_push(course, plan, radius, capabilities) {
@@ -436,19 +487,8 @@ fn try_jump(
     let (to_left, to_right) = to.inside(radius)?;
     let gravity = 8.0 * capabilities.height / capabilities.flight.powi(2);
     let launch = 4.0 * capabilities.height / capabilities.flight;
-    let disc = launch * launch - 2.0 * gravity * rise;
-    if disc <= 0.0 {
-        return None;
-    }
-    let flight = (launch + disc.sqrt()) / gravity;
-    if !flight.is_finite() || flight > 2.0 / capabilities.pace(radius) {
-        return None;
-    }
+    let t_up = launch / gravity;
     let a_rate = air_rate(radius, capabilities);
-    let gain = push_air_gain(a_rate, flight);
-    if gain <= DT {
-        return None;
-    }
     let max_air_push = capabilities.speed * SPRINT * 0.82;
     let to_edge = if dir > 0.0 { to.start } else { to.end };
     let near = if dir > 0.0 { to_left } else { to_right };
@@ -466,44 +506,66 @@ fn try_jump(
             count += 1;
         }
     }
-    for &takeoff_x in &takeoffs[..count] {
-        if !walk_clear(course, from_idx, takeoff_x, takeoff_x, radius) {
+    // Try full jump first; only try early-release short hops when a valid full
+    // jump candidate actually failed overhead/wall arc clearance.
+    let mut full_arc_blocked = false;
+    for cut_time in [None, Some(t_up * 0.18), Some(t_up * 0.08)] {
+        let Some(flight) = jump_flight(rise, launch, gravity, cut_time) else {
+            continue;
+        };
+        if !flight.is_finite() || flight > 2.0 / capabilities.pace(radius) {
             continue;
         }
-        for landing_x in [near, (near + middle) * 0.5, middle] {
-            let distance = (landing_x - takeoff_x) * dir;
-            if distance <= radius * 0.5 {
+        let gain = push_air_gain(a_rate, flight);
+        if gain <= DT {
+            continue;
+        }
+        for &takeoff_x in &takeoffs[..count] {
+            if !walk_clear(course, from_idx, takeoff_x, takeoff_x, radius) {
                 continue;
             }
-            let air_target = distance / gain;
-            if air_target > max_air_push {
-                continue;
+            for landing_x in [near, (near + middle) * 0.5, middle] {
+                let distance = (landing_x - takeoff_x) * dir;
+                if distance <= radius * 0.5 {
+                    continue;
+                }
+                let air_target = distance / gain;
+                if air_target > max_air_push {
+                    continue;
+                }
+                let v_land = push_air_vel(a_rate, air_target, flight);
+                let stop = push_stop_dist(v_land, radius, capabilities);
+                if (far - landing_x) * dir < stop {
+                    continue;
+                }
+                if !walk_clear(course, to_idx, landing_x, landing_x, radius) {
+                    continue;
+                }
+                let plan = Plan {
+                    source: from_idx,
+                    target: to_idx,
+                    takeoff: Vec2::new(takeoff_x, from.height),
+                    landing: Vec2::new(landing_x, to.height),
+                    flight,
+                    cruise: air_target,
+                    running: false,
+                    edge: false,
+                    climb: false,
+                    drop: false,
+                    walk: false,
+                    cut_time,
+                    next_target: None,
+                };
+                if clear_arc_push(course, plan, radius, capabilities) {
+                    return Some(plan);
+                }
+                if cut_time.is_none() {
+                    full_arc_blocked = true;
+                }
             }
-            let v_land = push_air_vel(a_rate, air_target, flight);
-            let stop = push_stop_dist(v_land, radius, capabilities);
-            if (far - landing_x) * dir < stop {
-                continue;
-            }
-            if !walk_clear(course, to_idx, landing_x, landing_x, radius) {
-                continue;
-            }
-            let plan = Plan {
-                source: from_idx,
-                target: to_idx,
-                takeoff: Vec2::new(takeoff_x, from.height),
-                landing: Vec2::new(landing_x, to.height),
-                flight,
-                cruise: air_target,
-                running: false,
-                edge: false,
-                climb: false,
-                drop: false,
-                walk: false,
-                next_target: None,
-            };
-            if clear_arc_push(course, plan, radius, capabilities) {
-                return Some(plan);
-            }
+        }
+        if cut_time.is_none() && !full_arc_blocked {
+            break;
         }
     }
     None
@@ -529,14 +591,7 @@ fn try_edge_jump(
     let to_edge = if dir > 0.0 { to.start } else { to.end };
     let gravity = 8.0 * capabilities.height / capabilities.flight.powi(2);
     let launch = 4.0 * capabilities.height / capabilities.flight;
-    let disc = launch * launch - 2.0 * gravity * rise;
-    if disc <= 0.0 {
-        return None;
-    }
-    let flight = (launch + disc.sqrt()) / gravity;
-    if !flight.is_finite() || flight > 2.0 / capabilities.pace(radius) {
-        return None;
-    }
+    let t_up = launch / gravity;
     let near = if dir > 0.0 { to_left } else { to_right };
     let (far, back) = if dir > 0.0 {
         (to_right, from_left)
@@ -553,49 +608,67 @@ fn try_edge_jump(
             count += 1;
         }
     }
-    for &takeoff_x in &takeoffs[..count] {
-        let span = (near - takeoff_x) * dir;
-        if span <= radius * 1.5 {
+    // Try full jump first; only try early-release short hops when a valid full
+    // jump candidate actually failed overhead/wall arc clearance.
+    let mut full_arc_blocked = false;
+    for cut_time in [None, Some(t_up * 0.18), Some(t_up * 0.08)] {
+        let Some(flight) = jump_flight(rise, launch, gravity, cut_time) else {
             continue;
-        }
-        let cruise = (span + radius * 0.5) / (flight - DT);
-        if cruise <= capabilities.speed * 0.25 || cruise > capabilities.speed * SPRINT * 0.85 {
-            continue;
-        }
-        let landing_x = takeoff_x + dir * cruise * flight;
-        let stop = push_stop_dist(cruise, radius, capabilities);
-        let need_run = push_run_up(cruise, radius, capabilities);
-        if (far - landing_x) * dir < stop || (takeoff_x - back) * dir < need_run {
-            continue;
-        }
-        let run_start = takeoff_x - dir * need_run;
-        if !walk_clear(course, from_idx, run_start, takeoff_x, radius)
-            || !walk_clear(
-                course,
-                to_idx,
-                landing_x,
-                landing_x + dir * stop.min(radius * 3.0),
-                radius,
-            )
-        {
-            continue;
-        }
-        let plan = Plan {
-            source: from_idx,
-            target: to_idx,
-            takeoff: Vec2::new(takeoff_x, from.height),
-            landing: Vec2::new(landing_x, to.height),
-            flight,
-            cruise,
-            running: true,
-            edge: true,
-            climb: false,
-            drop: false,
-            walk: false,
-            next_target: None,
         };
-        if clear_arc_push(course, plan, radius, capabilities) {
-            return Some(plan);
+        if !flight.is_finite() || flight > 2.0 / capabilities.pace(radius) {
+            continue;
+        }
+        for &takeoff_x in &takeoffs[..count] {
+            let span = (near - takeoff_x) * dir;
+            if span <= radius * 1.5 {
+                continue;
+            }
+            let cruise = (span + radius * 0.5) / (flight - DT);
+            if cruise <= capabilities.speed * 0.25 || cruise > capabilities.speed * SPRINT * 0.85 {
+                continue;
+            }
+            let landing_x = takeoff_x + dir * cruise * flight;
+            let stop = push_stop_dist(cruise, radius, capabilities);
+            let need_run = push_run_up(cruise, radius, capabilities);
+            if (far - landing_x) * dir < stop || (takeoff_x - back) * dir < need_run {
+                continue;
+            }
+            let run_start = takeoff_x - dir * need_run;
+            if !walk_clear(course, from_idx, run_start, takeoff_x, radius)
+                || !walk_clear(
+                    course,
+                    to_idx,
+                    landing_x,
+                    landing_x + dir * stop.min(radius * 3.0),
+                    radius,
+                )
+            {
+                continue;
+            }
+            let plan = Plan {
+                source: from_idx,
+                target: to_idx,
+                takeoff: Vec2::new(takeoff_x, from.height),
+                landing: Vec2::new(landing_x, to.height),
+                flight,
+                cruise,
+                running: true,
+                edge: true,
+                climb: false,
+                drop: false,
+                walk: false,
+                cut_time,
+                next_target: None,
+            };
+            if clear_arc_push(course, plan, radius, capabilities) {
+                return Some(plan);
+            }
+            if cut_time.is_none() {
+                full_arc_blocked = true;
+            }
+        }
+        if cut_time.is_none() && !full_arc_blocked {
+            break;
         }
     }
     None
@@ -698,6 +771,7 @@ fn try_climb(
                 climb: true,
                 drop: false,
                 walk: false,
+                cut_time: None,
                 next_target: None,
             };
             if clear_arc_push(course, plan, radius, capabilities) {
@@ -740,6 +814,7 @@ fn try_climb(
                 climb: true,
                 drop: false,
                 walk: false,
+                cut_time: None,
                 next_target: None,
             };
             if clear_arc_push(course, plan, radius, capabilities) {

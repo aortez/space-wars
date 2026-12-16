@@ -140,6 +140,9 @@ pub struct Plan {
     pub drop: bool,
     /// A direct walk/step across adjacent equal-height slabs (no jump).
     pub walk: bool,
+    /// Optional elapsed seconds after launch at which Jump is released to
+    /// trigger `JUMP_CUT_VELOCITY_SCALE` (`0.5`) for a low-headroom short hop.
+    pub cut_time: Option<f32>,
     pub next_target: Option<usize>,
 }
 
@@ -169,7 +172,7 @@ impl Plan {
             if self.walk {
                 self.takeoff.y
             } else {
-                self.takeoff.y + launch * time - 0.5 * gravity * time * time
+                self.takeoff.y + graph::jump_vertical(time, launch, gravity, self.cut_time)
             },
         )
     }
@@ -262,6 +265,7 @@ pub fn plan(
             climb: false,
             drop: false,
             walk: false,
+            cut_time: None,
             next_target: None,
         };
         if clear_arc(course, result, radius, capabilities) {
@@ -415,6 +419,7 @@ pub fn edge_jump(
         climb: false,
         drop: false,
         walk: false,
+        cut_time: None,
         next_target: None,
     };
     if clear_arc(course, plan, radius, capabilities) {
@@ -494,6 +499,7 @@ pub fn climb(
             climb: true,
             drop: false,
             walk: false,
+            cut_time: None,
             next_target: None,
         };
         if clear_arc(course, plan, radius, capabilities) {

@@ -435,6 +435,7 @@ pub(super) struct Navigator {
     pub rejected: u32,
     pub reason: Option<planner::Rejection>,
     airborne: bool,
+    jump_cut_armed: bool,
     retry: u32,
     last_portal_target: Option<(usize, f32)>,
 }
@@ -491,6 +492,7 @@ impl Controller {
         self.navigator.plan = None;
         self.navigator.flight_tick = None;
         self.navigator.airborne = false;
+        self.navigator.jump_cut_armed = false;
         self.navigator.retry = 0;
         self.navigator.reason = None;
     }
@@ -663,6 +665,45 @@ impl Controller {
         })
     }
 
+    /// Executes the same one-shot upward velocity cut as `PlayerControl::jump_cut_delta`
+    /// when a planned short-hop arc reaches its scheduled release time `plan.cut_time`.
+    pub(super) fn jump_cut_delta(
+        &mut self,
+        observed: Observation,
+        submerged: f64,
+        jumped_this_tick: bool,
+    ) -> f32 {
+        if jumped_this_tick {
+            self.navigator.jump_cut_armed = submerged < super::player_control::SWIM_MIN_IMMERSION
+                && self.navigator.plan.and_then(|p| p.cut_time).is_some();
+            return 0.0;
+        }
+        if !self.navigator.jump_cut_armed {
+            return 0.0;
+        }
+        if submerged >= super::player_control::SWIM_MIN_IMMERSION || observed.velocity.y <= 0.0 {
+            self.navigator.jump_cut_armed = false;
+            return 0.0;
+        }
+        if let (Some(plan), Some(tick)) = (self.navigator.plan, self.navigator.flight_tick)
+            && let Some(cut_time) = plan.cut_time
+        {
+            let cut_ticks = (cut_time / DT).round().max(1.0) as u32;
+            if tick >= cut_ticks {
+                self.navigator.jump_cut_armed = false;
+                return -observed.velocity.y
+                    * (1.0 - super::player_control::JUMP_CUT_VELOCITY_SCALE);
+            }
+        } else {
+            self.navigator.jump_cut_armed = false;
+        }
+        0.0
+    }
+
+    pub(super) fn disarm_jump_cut(&mut self) {
+        self.navigator.jump_cut_armed = false;
+    }
+
     pub fn decide_course(&mut self, observed: Observation, context: CourseContext<'_>) -> Command {
         let CourseContext {
             course,
@@ -758,6 +799,7 @@ impl Controller {
                 self.navigator.plan = None;
                 self.navigator.flight_tick = None;
                 self.navigator.airborne = false;
+                self.navigator.jump_cut_armed = false;
                 // One grounded frame separates landing confirmation from the
                 // next takeoff. The next decision uses the actual support.
                 return if plan.running {

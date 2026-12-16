@@ -40,8 +40,12 @@ use std::{cmp::Ordering, ops::Add};
 /// Version 14 keeps all 16 MGU gate biases inside sigmoid's active slope
 /// (`[-0.5, -3.8]`), focuses Tier 2 `forks` on 2-story wall-vs-pit branching,
 /// stratifies multi-slot curriculum review (`tier - 1` guaranteed), and
-/// unblocks graduation exams from stale champion tiebreakers.
-pub const RECIPE: &str = "clock_duck_arrival_v14";
+/// unblocks graduation exams from stale champion tiebreakers. Version 15 adds
+/// short-hop arcs to the 2D reachability graph and scripted duck (`cut_time`
+/// early jump release), lowers the overhead bridge on pit-branch `forks`
+/// (`3.9–4.4r` clearance) so controlled short hops clear cleanly where full
+/// jumps bonk, and tightens `parkour-2d` mid-tier island landings.
+pub const RECIPE: &str = "clock_duck_arrival_v15";
 pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
 pub const PATTERNS: [ClockDuckCoursePattern; 10] = ClockDuckCoursePattern::ALL;
 

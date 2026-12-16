@@ -86,9 +86,11 @@ generation, the scripted duck, and evolutionary scoring:
   - `Drop`: controlled walk/roll off an edge of `u` onto lower `v`
     (`v.height < u.height`), checking takeoff speeds up to `0.85 * speed` for a
     clear ballistic landing inside `v.inside(radius)`.
-  - `Jump`: standing jump (`plan`) with overhead clearance.
-  - `EdgeJump`: running/sprint edge jump (`edge_jump`) with overhead clearance
-    and run-up/stop margins.
+  - `Jump`: standing jump (`plan`) with overhead clearance, falling back to
+    early-release short-hop arcs (`cut_time` applying `JUMP_CUT_VELOCITY_SCALE`)
+    when an overhead slab clips the full-height arc.
+  - `EdgeJump`: running/sprint edge jump (`edge_jump`) with overhead clearance,
+    early-release short-hop fallback under low ceilings, and run-up/stop margins.
   - `Climb`: ledge-catch and climb (`climb`) with overhead and landing
     clearance.
 - **Generation validation.** Dijkstra/BFS guarantees `entrance -> wp[0] -> ... -> exit`
@@ -115,7 +117,7 @@ On 2D portal courses, each visit runs:
    on `wp.surface`), preventing ceiling-underside tagging.
 3. After the final waypoint, open the exit portal and point `goal` at it.
 
-Scoring preserves the six-term lexicographic `Score` layout (`clock_duck_arrival_v14`)
+Scoring preserves the six-term lexicographic `Score` layout (`clock_duck_arrival_v15`)
 so the existing UI plot, score table, and both-doors fitness ranking work across
 both legacy 1D and new 2D courses:
 
@@ -137,8 +139,8 @@ without altering duck physics:
 | --- | --- | --- | --- | --- |
 | 0 | `steps` | Solid floor + low stepped tiers (`1.6–3r`), 1–2 levels | None | 1 elevated ahead → round-trip portal exit |
 | 1 | `overhangs` | Solid floor + 2-story floating slabs (`~15r`), `5.5–6.5r` climbs | None | 2 (forced switchback + drop) → portal exit |
-| 2 | `forks` | 2 stories, high/low branches (~50% vertical divider wall, ~50% crossable short floor pit) | ~50% (short) | 2 → portal exit |
-| 3 | `parkour-2d` | 2–3 stories + overhangs + forks + sprint long gaps + drops over pits | Common | 2 → portal exit |
+| 2 | `forks` | 2 stories, high/low branches (~50% vertical divider wall, ~50% low-headroom `3.9–4.4r` bridge over a `5.5–8r` floor pit favoring short hops) | ~50% (short) | 2 → portal exit |
+| 3 | `parkour-2d` | 2–3 stories + overhangs + forks + sprint long gaps + tighter island landings & drops over pits | Common | 2 → portal exit |
 | 4 | `dense-2d` | Staggered `7–13.5r` bar/pillar grid across 4 stories (`~24–28r` tall) | Mixed | 3 → portal exit |
 
 ### Auto-curriculum progression
