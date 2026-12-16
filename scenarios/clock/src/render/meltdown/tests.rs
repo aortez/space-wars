@@ -217,3 +217,178 @@ fn reformation_is_bottom_up_monotone_and_complete_before_cleanup() {
         assert_eq!(lengths.reform_progress(third, 8), 0.0, "{aspect}");
     }
 }
+
+fn is_convex_polygon(pts: &[Vec2]) -> bool {
+    let n = pts.len();
+    if n < 3 {
+        return false;
+    }
+    let mut sign = 0.0_f32;
+    for i in 0..n {
+        let a = pts[(i + 1) % n] - pts[i];
+        let b = pts[(i + 2) % n] - pts[(i + 1) % n];
+        let cross = a.x * b.y - a.y * b.x;
+        if cross.abs() > 1e-4 {
+            if sign == 0.0 {
+                sign = cross.signum();
+            } else if cross.signum() != sign {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn point_in_convex_ccw(point: Vec2, poly: &[Vec2]) -> bool {
+    let n = poly.len();
+    (0..n).all(|i| {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x) >= -1e-4
+    })
+}
+
+#[test]
+fn droplet_highlight_stays_strictly_inside_convex_outline_across_orientations_and_apex() {
+    for volume in [0.05, 0.5, 4.0, 20.0] {
+        for velocity in [
+            Vec2::ZERO,
+            Vec2::new(0.0, 0.0001),
+            Vec2::new(0.0, -35.0),
+            Vec2::new(12.0, 18.0),
+            Vec2::new(-18.0, -24.0),
+            Vec2::new(20.0, 0.0),
+        ] {
+            let drop = DropletShape::from_parcel(
+                Parcel {
+                    position: Vec2::new(3.0, -2.0),
+                    velocity,
+                    volume,
+                    duration: 1.0 / 60.0,
+                    horizontal_bounds: None,
+                },
+                18.0,
+                1.65,
+            );
+            let outline = drop.outline();
+            let cap = droplet_highlight(drop);
+            assert!(is_convex_polygon(&outline));
+            assert!(is_convex_polygon(&cap));
+            assert!((area(&outline) - volume).abs() <= volume * 1e-4);
+            assert!(area(&cap) > 0.0 && area(&cap) < area(&outline) * 0.35);
+            for p in cap {
+                assert!(
+                    point_in_convex_ccw(p, &outline),
+                    "highlight vertex {p:?} escaped droplet outline for vel={velocity:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rendered_water_area_matches_visible_volume_and_keeps_dry_gaps_clear() {
+    use engine_water::{Boundary, PoolSpec, WaterConfig, WaterProfile, WaterWorld};
+
+    // Two pools separated by a dry gap + a stepped bed + narrow-channel drop +
+    // released wet sheet + continuous stream.
+    let mut world = WaterWorld::new(
+        WaterProfile::CandidateV1.apply(WaterConfig {
+            exit_y: -40.0,
+            max_parcels: 128,
+            reserved_release_parcels: 16,
+            ..WaterConfig::default()
+        }),
+        vec![
+            PoolSpec {
+                left: -12.0,
+                column_width: 2.0,
+                bed: vec![0.0, 0.0, 1.5, 0.0, 0.0],
+                boundaries: [Boundary::Closed, Boundary::Spill { lip: 0.0 }],
+            },
+            PoolSpec {
+                left: 6.0,
+                column_width: 2.0,
+                bed: vec![-12.0; 4],
+                boundaries: [Boundary::Closed; 2],
+            },
+            PoolSpec {
+                left: 2.0,
+                column_width: 2.0,
+                bed: vec![6.0; 2],
+                boundaries: [Boundary::Closed; 2],
+            },
+        ],
+    )
+    .unwrap();
+    // Wet columns on both sides of the dry step at column 2 (bed=1.5), leaving
+    // column 2 dry and [ -2..6 ] dry gap between pools 0 and 1.
+    world.add_to_pool(0, -11.0, 2.0).unwrap();
+    world.add_to_pool(0, -9.0, 1.8).unwrap();
+    world.add_to_pool(0, -5.0, 2.2).unwrap();
+    world.add_to_pool(0, -3.0, 2.4).unwrap();
+    world.add_to_pool(1, 7.0, 3.0).unwrap();
+    world.add_to_pool(1, 9.0, 3.2).unwrap();
+    world.add_to_pool(2, 3.0, 1.6).unwrap();
+    world.add_to_pool(2, 5.0, 1.4).unwrap();
+    // Release pool 2 into wet sheets and inject a narrow-channel splash drop.
+    world.set_pool_supports(&[true, true, false]).unwrap();
+    world
+        .add_falling(Parcel {
+            position: Vec2::new(10.0, 2.0),
+            velocity: Vec2::new(0.5, 0.0),
+            volume: 0.8,
+            duration: 1.0 / 60.0,
+            horizontal_bounds: Some([8.0, 12.0]),
+        })
+        .unwrap();
+
+    for _ in 0..20 {
+        world.step(1.0 / 60.0).unwrap();
+    }
+
+    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::new(0.0, 0.0), 40.0));
+    render_water(&mut frame, &world, 0.2, ACTIVE_CELL_LAYER, 1.0);
+
+    let mut rendered_base_area = 0.0;
+    let mut highlight_count = 0usize;
+    for layer in &frame.layers {
+        for prim in &layer.primitives {
+            let RenderPrimitive::Polygon(poly) = prim else {
+                continue;
+            };
+            let pts: Vec<Vec2> = poly.points.iter().map(|p| Vec2::new(p.x, p.y)).collect();
+            assert!(pts.len() >= 3 && pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+            assert!(is_convex_polygon(&pts), "non-convex water polygon: {pts:?}");
+            let a = area(&pts);
+            assert!(a > 0.0, "degenerate zero-area polygon");
+            let fill = poly.fill.as_ref().unwrap().color;
+            if fill == WATER_COLOR {
+                rendered_base_area += a;
+                // Dry raised step (column 2: x in [-8, -6], y <= 1.5) must stay uncovered.
+                let cx = pts.iter().map(|p| p.x).sum::<f32>() / pts.len() as f32;
+                let cy = pts.iter().map(|p| p.y).sum::<f32>() / pts.len() as f32;
+                assert!(
+                    !((-7.8..-6.2).contains(&cx) && (0.0..1.4).contains(&cy)),
+                    "rendered polygon bridged dry step at ({cx}, {cy})"
+                );
+            } else if fill == WATER_EDGE {
+                highlight_count += 1;
+            }
+        }
+    }
+
+    let visible_pooled: f64 = world
+        .pools()
+        .iter()
+        .flat_map(|p| p.columns())
+        .filter(|c| visible(*c))
+        .map(|c| c.volume)
+        .sum();
+    let expected_area = visible_pooled + world.stats().in_flight;
+    assert!(
+        (rendered_base_area - expected_area).abs() <= expected_area * 0.02 + 0.05,
+        "rendered base area {rendered_base_area:.4} diverged from visible physical volume {expected_area:.4}"
+    );
+    assert!(highlight_count > 0, "expected exposed-surface highlights");
+}

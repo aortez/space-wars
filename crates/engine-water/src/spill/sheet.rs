@@ -9,6 +9,7 @@ pub(crate) struct Sheet {
     count: usize,
     origin: Vec2,
     volume: f64,
+    exposed_top: bool,
 }
 
 impl Sheet {
@@ -23,6 +24,7 @@ impl Sheet {
         ];
         sheet.count = 1;
         sheet.volume = column.volume;
+        sheet.exposed_top = true;
         sheet.anchored(column.water_centroid())
     }
 
@@ -32,6 +34,7 @@ impl Sheet {
             count: 0,
             origin: Vec2::ZERO,
             volume: 0.0,
+            exposed_top: false,
         }
     }
 
@@ -57,7 +60,7 @@ impl Sheet {
         for quad in &self.quads[..self.count] {
             ribbon.push(
                 quad.map(|p| parcel.position + (p - self.origin) * scale),
-                false,
+                self.exposed_top,
             );
         }
         ribbon

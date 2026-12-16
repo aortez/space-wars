@@ -759,3 +759,162 @@ fn water_444_droplets_and_stream_breakup_compares_baseline_and_candidate_profile
         std::fs::write(dir.join("index.html"), html).unwrap();
     }
 }
+
+#[test]
+fn water_445_rendering_consistency_across_layouts_and_renderers() {
+    let output = std::env::var_os("SPACEWARS_WATER_445_ARTIFACTS").map(std::path::PathBuf::from);
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    // Cover all three supported cabinet/display layouts: HyperPixel landscape,
+    // Picade 4:3, and HyperPixel portrait.
+    let viewports = [
+        ("800x480", Viewport::new(800.0, 480.0)),
+        ("1024x768", Viewport::new(1024.0, 768.0)),
+        ("480x800", Viewport::new(480.0, 800.0)),
+    ];
+    let cases = [
+        (ComparisonCase::BasinLargeImpulse, 90u64),
+        (ComparisonCase::IsolatedRainAndSplash, 48u64),
+        (ComparisonCase::OutfallShutoff, 270u64),
+        (ComparisonCase::ChangingWetSupport, 110u64),
+        (ComparisonCase::ClockFloorWave, 180u64),
+        (ComparisonCase::DeepAquariumDrain, 120u64),
+    ];
+
+    let mut html = String::from(
+        "<!doctype html><meta charset=\"utf-8\"><title>Water Rendering Consistency (#445)</title>\
+         <style>body{background:#101728;color:#eef2f7;font:14px system-ui;margin:20px}\
+         h1,h2{margin:16px 0 8px}table{border-collapse:collapse;margin:10px 0;font-size:13px}\
+         th,td{border:1px solid #2b3850;padding:4px 8px;text-align:right}\
+         th:first-child,td:first-child{text-align:left}\
+         .row{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:14px}\
+         figure{margin:0;background:#172136;padding:8px;border-radius:6px}\
+         figcaption{font-size:12px;color:#b8c7dc;margin-bottom:4px}\
+         img{display:block;max-width:360px;max-height:360px;height:auto;border:1px solid #2b3850}</style>\
+         <h1>Water Rendering Consistency (#445)</h1>\
+         <p>CandidateV1 authoritative forms across GPU-vector and software-raster paths at 800×480, 1024×768, and 480×800.</p>\
+         <table><tr><th>Case</th><th>Layout</th><th>Vector prims</th><th>Raster water px</th>\
+         <th>Raster area (m²)</th><th>Visible phys vol (m²)</th><th>Ratio</th><th>Subpixel vol (m²)</th></tr>",
+    );
+    let mut sections = String::new();
+
+    for (case, target_tick) in cases {
+        let mut runner = ComparisonRunner::new(case, WaterProfile::CandidateV1);
+        let mut sample = runner.sample();
+        for _ in 0..target_tick {
+            sample = runner.step();
+        }
+        let raw_frame = runner.raw_frame();
+        let prod_frame = runner.production_frame();
+        // Physical visible water area inside the world (excluding subpixel
+        // pool columns < PRODUCTION_MIN_VISIBLE_DEPTH which remain accounted
+        // in `subpixel_volume`, never equated with drainage).
+        let visible_phys_vol = (sample.pooled - sample.subpixel_volume).max(0.0) + sample.in_flight;
+
+        writeln!(
+            sections,
+            "<h2>{} t={target_tick} (<code>{}</code>)</h2><div class=\"row\">",
+            case.title(),
+            case.id()
+        )
+        .unwrap();
+
+        for (vp_name, vp) in viewports {
+            let label = format!("{} t{target_tick} {vp_name}", case.id());
+            validate_vector(&raw_frame, vp, &format!("{label} raw"));
+            let vec_count = validate_vector(&prod_frame, vp, &format!("{label} prod"));
+            let prod_px = raster(&prod_frame, vp);
+            let water_px = water_pixel_count(&prod_px);
+            assert!(
+                water_px > 20,
+                "{label}: expected visible rendered water pixels, got {water_px}"
+            );
+
+            // Convert raster pixel count to world area via camera world_per_pixel²
+            // and compare against the physical visible water volume clipped to this
+            // viewport's frustum (keeping view clipping separate from physical volume).
+            let world_per_px = f64::from(prod_frame.camera.height) / f64::from(vp.height);
+            let raster_area = water_px as f64 * world_per_px * world_per_px;
+            let half_h = f64::from(prod_frame.camera.height) * 0.5;
+            let half_w = half_h * (f64::from(vp.width) / f64::from(vp.height));
+            let view_left = f64::from(prod_frame.camera.center.x) - half_w;
+            let view_right = f64::from(prod_frame.camera.center.x) + half_w;
+            let view_bottom = f64::from(prod_frame.camera.center.y) - half_h;
+            let view_top = f64::from(prod_frame.camera.center.y) + half_h;
+            let mut in_view_vol = 0.0_f64;
+            for pool in runner.water().pools() {
+                if !pool.enabled() {
+                    continue;
+                }
+                for c in pool.columns() {
+                    if c.volume <= 0.0 || c.surface - c.bed < 0.25 {
+                        continue;
+                    }
+                    let x0 = c.left.max(view_left);
+                    let x1 = (c.left + c.width).min(view_right);
+                    let y0 = c.bed.max(view_bottom);
+                    let y1 = c.surface.min(view_top);
+                    if x1 > x0 && y1 > y0 {
+                        let frac_x = (x1 - x0) / c.width;
+                        let frac_y = (y1 - y0) / (c.surface - c.bed).max(1e-9);
+                        in_view_vol += c.volume * frac_x * frac_y;
+                    }
+                }
+            }
+            for p in runner.water().parcels() {
+                let x = f64::from(p.position.x);
+                let y = f64::from(p.position.y);
+                if (view_left..=view_right).contains(&x) && (view_bottom..=view_top).contains(&y) {
+                    in_view_vol += p.volume;
+                }
+            }
+            let ratio = if in_view_vol > 1e-6 {
+                raster_area / in_view_vol
+            } else {
+                1.0
+            };
+            if matches!(
+                case,
+                ComparisonCase::BasinLargeImpulse
+                    | ComparisonCase::IsolatedRainAndSplash
+                    | ComparisonCase::OutfallShutoff
+                    | ComparisonCase::ClockFloorWave
+            ) {
+                assert!(
+                    (0.88..=1.15).contains(&ratio),
+                    "{label}: raster area {raster_area:.3} m² vs in-view physical {in_view_vol:.3} m² (ratio {ratio:.3}, total vis {visible_phys_vol:.3})"
+                );
+            }
+
+            writeln!(
+                html,
+                "<tr><td>{}</td><td>{vp_name}</td><td>{vec_count}</td><td>{water_px}</td>\
+                 <td>{raster_area:.3}</td><td>{in_view_vol:.3}</td><td>{ratio:.3}</td>\
+                 <td>{:.3}</td></tr>",
+                case.id(),
+                sample.subpixel_volume,
+            )
+            .unwrap();
+
+            if let Some(dir) = &output {
+                let prod_png = format!("{}-t{target_tick:03}-{vp_name}-prod.png", case.id());
+                let prod_svg = format!("{}-t{target_tick:03}-{vp_name}-prod.svg", case.id());
+                write_png(&dir.join(&prod_png), &prod_px);
+                std::fs::write(dir.join(&prod_svg), svg(&prod_frame, vp)).unwrap();
+                writeln!(
+                    sections,
+                    "<figure><figcaption>{vp_name} · vec={vec_count} px={water_px} area={raster_area:.2}/{in_view_vol:.2}m² (ratio {ratio:.3}, <a href=\"{prod_svg}\">SVG</a>)</figcaption><img src=\"{prod_png}\"></figure>",
+                )
+                .unwrap();
+            }
+        }
+        writeln!(sections, "</div>").unwrap();
+    }
+
+    writeln!(html, "</table>{sections}").unwrap();
+    if let Some(dir) = &output {
+        std::fs::write(dir.join("index.html"), html).unwrap();
+    }
+}

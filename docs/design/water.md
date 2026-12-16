@@ -2445,7 +2445,7 @@ beyond its center before center contact triggers.
 | `digit-rain-tail` | `21,044 → 1,809` | `0 → 0` | `5,986 → 18,164` | `8,701 → 0` | `389 (218)` | `0.58 → 0.53` |
 | `changing-wet-support` | `9,697 → 1,181` | `0 → 1,088` | `1,700 → 9,748` | `7,977 → 0` | `186 (159)` | `0.49 → 0.47` |
 | `deep-aquarium-drain` | `16,674 → 3,970` | `4,638 → 17,349` | `0 → 0` | `0 → 0` | `0 (0)` | `467.07 → 467.19` |
-| `clock-floor-wave` | `7,344 → 3,716` | `0 → 0` | `6,288 → 9,967` | `0 → 0` | `231 (231)` | `89.64 → 89.30` |
+| `clock-floor-wave` | `7,344 → 7,407` | `0 → 0` | `6,288 → 6,276` | `0 → 0` | `0 (0)` | `89.64 → 89.30` |
 
 Notes:
 - `outfall-shutoff` produces **0 breakups** while fed (ticks `1..=120`) and
@@ -2455,8 +2455,10 @@ Notes:
   `attached_streams`; `ParcelForm::Sheet` now classifies both `Release` strips
   and deep mixed sheets accurately (`3,970 + 17,349 = 21,319` vs. baseline
   `21,312`), with `0` breakups.
-- `clock-floor-wave`'s 231 1-for-1 detachments permanently settle compressed
-  narrow-gap junction fallbacks so they cannot flicker back into ribbons.
+- `clock-floor-wave` keeps thick compressed opposing-outfall junctions inside
+  the solid drain jet as unhighlighted interior fill (`exposed = false`, `0`
+  breakups) rather than breaking them into highlighted open-air droplets;
+  thin collapsed junctions still detach permanently.
 
 ### Reproduction
 
@@ -2470,3 +2472,55 @@ SPACEWARS_WATER_444_ARTIFACTS=/tmp/spacewars-water-444 \
 
 Side-by-side raw and production-rendered captures for this pass are retained
 locally outside the repository at `/home/data2/space-wars3-artifacts/water-444/`.
+
+## Consistent water rendering (#445)
+
+`scenarios/clock/src/render/meltdown.rs` and `crates/engine-water/src/spill/sheet.rs`
+unify pool edges, droplets, connected streams, and released sheets around the
+authoritative `ParcelForm` contract shared by both production render adapters
+(GPU vector paths via `scene_primitives_from_frames` and CPU software raster):
+
+- **Exposed-boundary highlights without internal seams or brightness jumps:**
+  - `render_droplet` draws `DropletShape::outline()` clipped by channel and
+    finite solid boxes, plus a strictly interior 5-vertex convex upper-rim
+    sheen (`droplet_highlight`, vertices within radius `0.88 < cos(pi/8)` of
+    the inscribed ellipse, gated on `drop.exposed && drop.half_width >= 0.6 * unit`).
+    This keeps falling drops bright and legible without inflating their
+    material footprint, varies smoothly through splash apexes (`v -> 0`), and
+    avoids brightness jumps when a waterfall separates into drops.
+  - Thick compressed opposing-outfall junctions inside a solid drain jet keep
+    `drop.exposed = false` so they fill the drain column cleanly without
+    drawing horizontal cyan seams inside the falling stream.
+  - `Sheet::column` sets `exposed_top = true` while mixed interior sheets
+    (`Sheet::new` / `append`) stay `exposed_top = false`, so wet digit strips
+    released by `set_pool_supports` or `moving_bed` keep their top surface
+    highlight seamlessly without internal highlight teeth.
+- **Strict convex polygon hygiene across renderers:** `clip_channel` collapses
+  consecutive coincident vertices (such as repeated triangle corners or grazing
+  channel cuts) and drops degenerate `< 3`-vertex slivers so neither GPU
+  tessellation nor CPU rasterization sees zero-length edges or inverted pieces.
+- **View clipping kept separate from physical volume:** subpixel pool films
+  (`< 0.25 m`, `PRODUCTION_MIN_VISIBLE_DEPTH`) and off-camera water remain
+  explicitly accounted in `pooled` / `subpixel_volume`, never equated with
+  drainage. Rendered base polygon area matches visible physical volume within
+  `< 2%` in geometry tests (`render::meltdown::tests`), and software raster
+  water-pixel area matches frustum-clipped visible physical volume within
+  `0.88–1.15×` across `800×480`, `1024×768`, and `480×800`
+  (`water_445_rendering_consistency_across_layouts_and_renderers`).
+- **Presentation limits:** No shader-only fluid blur or screen-space filter is
+  used; GPU and software paths consume the exact same convex polygons. Very
+  thin subpixel films (`< 0.25 m`) and droplets narrower than `0.05 * unit` are
+  intentionally skipped during drawing while remaining conserved in `WaterStats`.
+
+### Reproduction
+
+```sh
+cargo test -p scenario-clock --lib render::meltdown::tests
+SPACEWARS_WATER_445_ARTIFACTS=/tmp/spacewars-water-445 \
+  cargo test -p engine-client --bin engine-client -- \
+  --exact water_visual_tests::comparison::water_445_rendering_consistency_across_layouts_and_renderers
+```
+
+Multi-layout PNG/SVG captures (`800×480`, `1024×768`, `480×800`) for this pass
+are retained locally outside the repository at
+`/home/data2/space-wars3-artifacts/water-445/`.
