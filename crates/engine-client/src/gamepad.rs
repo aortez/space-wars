@@ -105,6 +105,7 @@ struct GamepadPump {
     mode_handoff: ModeHandoff,
     controllers: SharedControllers,
     controller_epoch: u64,
+    disconnect_banner: DisconnectBanner,
 }
 
 impl GamepadPump {
@@ -124,6 +125,7 @@ impl GamepadPump {
             mode_handoff: ModeHandoff::default(),
             controllers,
             controller_epoch: 0,
+            disconnect_banner: DisconnectBanner::default(),
         }
     }
 
@@ -179,22 +181,23 @@ impl GamepadPump {
                     if let Some(seat) = seat {
                         self.gamepads.borrow_mut().disconnect_seat(seat);
                         tracing::warn!(gamepad_id = id, player = seat + 1, "gamepad disconnected.");
-                        if !window.get_launcher_visible() {
-                            let was_playing =
-                                is_game_mode(window) && !window.get_autostart_running();
-                            if was_playing {
-                                self.input.borrow_mut().press(GameKey::ForcePause);
-                            }
+                        let in_launcher = window.get_launcher_visible();
+                        let was_playing =
+                            !in_launcher && is_game_mode(window) && !window.get_autostart_running();
+                        if was_playing {
+                            self.input.borrow_mut().press(GameKey::ForcePause);
+                        }
+                        self.disconnect_banner.on_disconnect(
+                            Instant::now(),
+                            in_launcher,
+                            was_playing,
+                        );
+                        if self.disconnect_banner.is_visible() {
+                            let labels = self.controllers.borrow().disconnected_player_labels();
                             window.set_controller_disconnected_visible(true);
-                            window.set_controller_disconnected_text(SharedString::from(format!(
-                                "P{} controller disconnected — {}",
-                                seat + 1,
-                                if was_playing {
-                                    "game paused; keyboard or touch remains available."
-                                } else {
-                                    "keyboard or touch remains available."
-                                }
-                            )));
+                            window.set_controller_disconnected_text(SharedString::from(
+                                self.disconnect_banner.message(&labels),
+                            ));
                         }
                     }
                     self.refresh_connection_ui(window);
@@ -244,6 +247,7 @@ impl GamepadPump {
         self.observe_mode(window);
         self.sample_gamepads(window);
         self.observe_mode(window);
+        self.sync_disconnect_banner(window, Instant::now());
         if is_ui_mode(window) && !self.controllers.borrow().captures_input() {
             self.update_ui_navigation(window);
         } else {
@@ -401,7 +405,7 @@ impl GamepadPump {
         }
     }
 
-    fn refresh_connection_ui(&self, window: &MainWindow) {
+    fn refresh_connection_ui(&mut self, window: &MainWindow) {
         let devices = self
             .gilrs
             .gamepads()
@@ -430,14 +434,116 @@ impl GamepadPump {
         };
         window.set_p1_input_binding(SharedString::from(binding(0)));
         window.set_p2_input_binding(SharedString::from(binding(1)));
-        if !self.controllers.borrow().has_disconnected_seat() {
-            window.set_controller_disconnected_visible(false);
-            window.set_controller_disconnected_text(SharedString::from(""));
-        } else if window.get_controller_disconnected_visible() {
-            window.set_controller_disconnected_text(format!(
-                "{} controller disconnected — slot reserved. Use System → Controllers to replace it; keyboard/touch still work.",
-                self.controllers.borrow().disconnected_player_labels(),
-            ).into());
+        self.sync_disconnect_banner(window, Instant::now());
+    }
+
+    fn sync_disconnect_banner(&mut self, window: &MainWindow, now: Instant) {
+        if self.disconnect_banner.is_visible() && !window.get_controller_disconnected_visible() {
+            // Dismissed directly by tapping the banner in the UI.
+            self.disconnect_banner.dismiss();
+        }
+        let has_disconnected = self.controllers.borrow().has_disconnected_seat();
+        let visible = self.disconnect_banner.update(
+            now,
+            has_disconnected,
+            window.get_launcher_visible(),
+            window.get_ingame_menu_visible(),
+        );
+        if !visible {
+            if window.get_controller_disconnected_visible() {
+                window.set_controller_disconnected_visible(false);
+            }
+            if !window.get_controller_disconnected_text().is_empty() {
+                window.set_controller_disconnected_text(SharedString::from(""));
+            }
+            return;
+        }
+        let labels = self.controllers.borrow().disconnected_player_labels();
+        let text = self.disconnect_banner.message(&labels);
+        if !window.get_controller_disconnected_visible() {
+            window.set_controller_disconnected_visible(true);
+        }
+        if window.get_controller_disconnected_text() != text.as_str() {
+            window.set_controller_disconnected_text(SharedString::from(text));
+        }
+    }
+}
+
+const DISCONNECT_BANNER_DURATION: Duration = Duration::from_secs(8);
+
+#[derive(Debug, Default)]
+struct DisconnectBanner {
+    visible: bool,
+    paused_game: bool,
+    saw_pause_menu: bool,
+    dismiss_at: Option<Instant>,
+}
+
+impl DisconnectBanner {
+    fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    fn on_disconnect(&mut self, now: Instant, in_launcher: bool, paused_game: bool) {
+        if in_launcher {
+            self.dismiss();
+            return;
+        }
+        self.visible = true;
+        self.paused_game = paused_game;
+        self.saw_pause_menu = false;
+        self.dismiss_at = (!paused_game).then_some(now + DISCONNECT_BANNER_DURATION);
+    }
+
+    fn dismiss(&mut self) {
+        self.visible = false;
+        self.paused_game = false;
+        self.saw_pause_menu = false;
+        self.dismiss_at = None;
+    }
+
+    fn update(
+        &mut self,
+        now: Instant,
+        has_disconnected_seat: bool,
+        in_launcher: bool,
+        in_pause_menu: bool,
+    ) -> bool {
+        if !self.visible {
+            return false;
+        }
+        if !has_disconnected_seat || in_launcher {
+            self.dismiss();
+            return false;
+        }
+        if in_pause_menu {
+            self.saw_pause_menu = true;
+            self.dismiss_at = None;
+            return true;
+        }
+        if self.paused_game && self.saw_pause_menu {
+            self.dismiss();
+            return false;
+        }
+        let deadline = *self
+            .dismiss_at
+            .get_or_insert(now + DISCONNECT_BANNER_DURATION);
+        if now >= deadline {
+            self.dismiss();
+            return false;
+        }
+        true
+    }
+
+    fn message(&self, labels: &str) -> String {
+        if self.paused_game {
+            format!(
+                "{labels} controller disconnected — paused. Tap to dismiss or use System → Controllers."
+            )
+        } else {
+            format!(
+                "{labels} controller disconnected — slot reserved. Tap to dismiss or use System → Controllers."
+            )
         }
     }
 }
@@ -1242,5 +1348,42 @@ mod tests {
             assert!(handoff.accepts_input(0));
             assert_eq!(handoff.filter(0, held.clone()), held);
         }
+    }
+
+    #[test]
+    fn disconnect_banner_auto_dismisses_on_clock_and_clears_on_resume_launcher_or_tap() {
+        let t0 = Instant::now();
+        let mut banner = DisconnectBanner::default();
+
+        // Passive screen (e.g. Clock auto-start): shows briefly, then auto-dismisses.
+        banner.on_disconnect(t0, false, false);
+        assert!(banner.is_visible());
+        assert!(banner.message("P1").contains("slot reserved"));
+        assert!(banner.update(
+            t0 + DISCONNECT_BANNER_DURATION - Duration::from_millis(1),
+            true,
+            false,
+            false,
+        ));
+        assert!(!banner.update(t0 + DISCONNECT_BANNER_DURATION, true, false, false));
+        assert!(!banner.is_visible());
+
+        // Active gameplay disconnect: stays visible while paused, clears on resume.
+        banner.on_disconnect(t0, false, true);
+        assert!(banner.message("P1").contains("paused"));
+        assert!(banner.update(t0 + Duration::from_millis(16), true, false, true));
+        assert!(banner.update(t0 + Duration::from_secs(60), true, false, true));
+        assert!(!banner.update(t0 + Duration::from_secs(61), true, false, false));
+
+        // Returning to launcher or reconnecting clears the banner immediately.
+        banner.on_disconnect(t0, false, false);
+        assert!(!banner.update(t0 + Duration::from_secs(1), true, true, false));
+        banner.on_disconnect(t0, false, false);
+        assert!(!banner.update(t0 + Duration::from_secs(1), false, false, false));
+
+        // Manual tap-to-dismiss clears it cleanly.
+        banner.on_disconnect(t0, false, true);
+        banner.dismiss();
+        assert!(!banner.update(t0 + Duration::from_millis(16), true, false, true));
     }
 }

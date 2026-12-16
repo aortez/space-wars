@@ -1889,7 +1889,10 @@ fn menu_lifecycles_match_full_repaints_and_preserve_root_state() {
         ui.set_p2_status("Pod Rebuild: 30%".into());
         ui.set_p2_status_fraction(0.3);
         ui.set_spacewars_message_text("Player 1 wins!".into());
-        ui.set_controller_disconnected_text("Player 2 controller disconnected".into());
+        ui.set_controller_disconnected_text(
+            "P1 controller disconnected — slot reserved. Tap to dismiss or use System → Controllers."
+                .into(),
+        );
         ui.set_launcher_busy_title("Opening Clock".into());
         ui.set_launcher_busy_detail("Preparing scenario".into());
         ui.show().unwrap();
