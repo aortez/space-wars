@@ -1,4 +1,91 @@
 use super::*;
+use crate::{
+    navigation::{ArrivalCriteria, NavigationGoal},
+    spaceling::{grip::MAX_FORCE, jetpack::Carry},
+    tree::LooseWood,
+};
+
+#[test]
+fn carrying_a_half_log_uses_the_same_grip_in_both_gravity_frames() {
+    for (angle, side, speed) in [(0., 1., 0.), (1.2, -1., 1.8)] {
+        let up = Vec2::Y.rotate_radians(angle);
+        let out = right(up) * side;
+        let velocity = out * speed;
+        let (mut world, mut pilot) = floor_fixture(angle, velocity);
+        let height = pilot.spec().half_height();
+        assert!(world.set_pose(pilot.body(), up * height, angle, true));
+        assert!(world.set_velocity(pilot.body(), velocity, 0., true));
+        let wood = LooseWood {
+            body: BodyId::new(PhysicsId::new(3), BodyRole::PRIMARY),
+            half: Vec2::new(0.25, 0.25),
+            rounded: false,
+        };
+        let center = up * 0.25 + out * 0.75;
+        assert!(wood.insert(
+            &mut world,
+            BodySpec {
+                position: center,
+                angle,
+                linear_velocity: velocity,
+                ..Default::default()
+            }
+        ));
+        let mass = world.body_mass(wood.body).unwrap();
+        let gravity = -up * crate::SURFACE_GRAVITY;
+        assert!(Carry::can_lift(mass, gravity.length()));
+        assert!(!Carry::can_lift(2. * mass, gravity.length()));
+        let face = ColliderId::new(wood.body.entity, ColliderRole::PRIMARY, 0);
+        let mut goal = NavigationGoal {
+            id: 1,
+            position: up * height - out * 3.8,
+            velocity,
+            arrival: Some(ArrivalCriteria {
+                max_speed: Some(0.65),
+                require_grounded: true,
+                require_balanced: true,
+                ..ArrivalCriteria::within(0.18)
+            }),
+            deadline_ticks: None,
+        };
+        let mut flight = Carry::default();
+        let mut lifted = false;
+        let mut burned = false;
+        let mut landed = false;
+        for i in 0..420 {
+            let suit = pilot.snapshot(&world).unwrap();
+            let mut control = SpacelingControl::default();
+            if i == 60 {
+                assert!(pilot.equip_jetpack(0.15));
+                assert!(pilot.try_grip(&mut world, face, side));
+            } else if i > 60 {
+                let grip = pilot.grip(&world).expect("same grip through touchdown");
+                assert_eq!((grip.collider, grip.side), (face, side));
+                assert!(grip.force <= MAX_FORCE + 1e-4);
+                let pack = pilot.jetpack().unwrap();
+                burned |= pack.active;
+                let load = world.motion(wood.body).unwrap();
+                lifted |= !suit.grounded() && load.position.dot(up) > 1.25;
+                if lifted && goal.qualifies(suit.navigation_sample(side)) {
+                    assert_eq!(suit.support.unwrap().collider.entity, FLOOR);
+                    assert_eq!(suit.jumps, 1);
+                    assert!(burned && (0.1..0.5).contains(&suit.energy));
+                    assert!(pilot.release_grip(&mut world));
+                    assert_eq!(world.motion(wood.body), Some(load));
+                    landed = true;
+                    break;
+                }
+                control = flight.control(&suit, pack, goal, DT);
+                if i < 160 {
+                    assert!(suit.grounded() && !flight.launched());
+                }
+            }
+            world.apply_velocity_delta(wood.body, gravity * DT, true);
+            tick(&mut world, &mut pilot, control, gravity);
+            goal.position += velocity * DT;
+        }
+        assert!(landed, "angle {angle}, {:?}", pilot.snapshot(&world));
+    }
+}
 
 #[test]
 fn jetpack_charge_is_finite_consumed_by_lift_and_recharged_only_after_landing() {

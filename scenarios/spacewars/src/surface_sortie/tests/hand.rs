@@ -18,6 +18,108 @@ fn press(state: &mut SurfaceSortieState, down: bool, walk: f32, interact: bool, 
 }
 
 #[test]
+fn carry_the_beam_away_from_the_hatch_on_a_rotating_planet() {
+    use engine_rapier::{
+        navigation::{ArrivalCriteria, NavigationGoal},
+        spaceling::jetpack::Carry,
+    };
+
+    // The hatch beam has the same mass as a Clock offcut, but the hand
+    // grips one end of a two-meter lever instead of a short block.
+    let mut state = SurfaceSortieScenario::init_hatch_trial(42, HatchTrial::Beam).unwrap();
+    assert!(state.boarding_access(0)[0].is_none());
+    let beam = state.world.terrain.wood.values().next().unwrap().body;
+    let mass = state.world.physics.world.body_mass(beam).unwrap();
+    assert!(Carry::can_lift(mass, engine_rapier::SURFACE_GRAVITY));
+    press(&mut state, true, 0., false, 1);
+    let planet = state.planet_motion(0);
+    assert_ne!(planet.angular_velocity, 0.);
+    let suit = state.spaceling_snapshot(0).unwrap();
+    let right = Vec2::new(suit.up.y, -suit.up.x);
+    let landing = state
+        .world
+        .physics
+        .material_ground_ray(
+            0,
+            suit.motion.position + right * 4. + suit.up * 2.,
+            -suit.up,
+            5.,
+        )
+        .unwrap();
+    let destination = landing.point + landing.normal * SurfaceSortieState::spec().half_height();
+    let local = (destination - planet.position).rotate_radians(-planet.angle);
+    let radius =
+        (state.world.physics.world.motion(beam).unwrap().position - planet.position).length();
+    let solid = ColliderId::new(beam.entity, ColliderRole::PRIMARY, 0);
+    let mut carry = Carry::default();
+    let mut lifted = false;
+    let mut thrust = false;
+    for t in 0..360 {
+        let surface = state.planet_motion(0);
+        let position = surface.position + local.rotate_radians(surface.angle);
+        let goal = NavigationGoal {
+            id: 1,
+            position,
+            velocity: motion::point_velocity(surface, position),
+            arrival: Some(ArrivalCriteria {
+                require_grounded: true,
+                require_balanced: true,
+                max_speed: Some(0.65),
+                ..ArrivalCriteria::within(0.18)
+            }),
+            deadline_ticks: None,
+        };
+        let suit = state.spaceling_snapshot(0).unwrap();
+        let pack = state.pilots[0].body().unwrap().jetpack().unwrap();
+        let wood = state.world.physics.world.motion(beam).unwrap();
+        let height = (wood.position - surface.position).length() - radius;
+        let hand = state.hand(0);
+        assert!(
+            matches!(hand, Some(SurfaceHand::Holding {object, ..}) if object == beam.entity.value()),
+            "tick {t}, hand {hand:?}"
+        );
+        lifted |= !suit.grounded()
+            && height > 0.75
+            && state
+                .world
+                .physics
+                .world
+                .surface_contacts(solid)
+                .next()
+                .is_none();
+        thrust |= pack.active;
+        if lifted && goal.qualifies(suit.navigation_sample(state.pilots[0].facing)) {
+            assert!(thrust);
+            press(&mut state, true, 0., false, 1);
+            idle(&mut state, 90);
+            assert!(!matches!(state.hand(0), Some(SurfaceHand::Holding { .. })));
+            assert!(state.boarding_access(0)[0].is_some());
+            assert_eq!(state.world.physics.world.body_mass(beam), Some(mass));
+            assert!(
+                state
+                    .world
+                    .physics
+                    .world
+                    .surface_contacts(solid)
+                    .next()
+                    .is_some()
+            );
+            return;
+        }
+        let input = carry.control(&suit, pack, goal, 1. / 60.);
+        tick(
+            &mut state,
+            SurfaceSortieAction {
+                horizontal: input.walk,
+                primary_held: input.jump_held,
+                ..Default::default()
+            },
+        );
+    }
+    panic!("did not land with the beam");
+}
+
+#[test]
 fn the_practice_hatch_needs_a_tug_even_after_the_hand_closes() {
     let mut start = SurfaceSortieScenario::init_grip_trial(42).unwrap();
     idle(&mut start, 120);

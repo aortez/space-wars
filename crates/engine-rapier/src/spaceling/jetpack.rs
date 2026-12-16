@@ -1,6 +1,9 @@
 //! Optional physical lift and a finite charge supply. Disabled in historical fixtures.
 use super::*;
 
+mod carry;
+pub use carry::Carry;
+
 pub const THRUST: f32 = 40.0;
 /// Full-tank equivalent jetpack burn duration. Sized so a ground launch
 /// (`JUMP_TAKEOFF_ENERGY = 0.12`) followed by continuous lift still provides
