@@ -365,6 +365,8 @@ impl AquariumEvent {
             live[fish.species.index()] += 1;
         }
         ClockAquariumState {
+            water_profile: crate::floor::responsive::reported_water_profile(self.water.config()),
+            stream_breakups: s.stream_breakups,
             seed: self.seed,
             admitted: self.school.admitted,
             live_by_species: live,

@@ -375,3 +375,38 @@ fn candidate_profile_replays_deterministically_across_rates_and_keeps_storage_st
     assert!((r60_a.1 - r120.1).abs() < 0.02);
     assert!((r60_a.2 - r120.2).abs() < 0.01);
 }
+
+#[test]
+fn deep_draining_tank_avoids_capillary_dispersive_overshoot() {
+    // Portrait Aquarium scale: 180 m deep over 64 x 1.06 m columns draining
+    // through an open lip. Airy deep-water attenuation must keep capillary
+    // restoring strictly sub-gravity so no dispersive undular bore climbs
+    // above the initial tank surface.
+    let mut world = WaterWorld::new(
+        WaterProfile::CandidateV1.apply(WaterConfig {
+            exit_y: -20.0,
+            max_parcels: 512,
+            ..WaterConfig::default()
+        }),
+        vec![PoolSpec {
+            left: 0.0,
+            column_width: 1.06,
+            bed: vec![0.0; 64],
+            boundaries: [Boundary::Closed, Boundary::Spill { lip: 0.0 }],
+        }],
+    )
+    .unwrap();
+    let initial_depth = 180.0;
+    fill_uniform(&mut world, 0, initial_depth);
+    let mut max_surface = initial_depth;
+    for _ in 0..90 {
+        world.step(1.0 / 60.0).unwrap();
+        for c in world.pools()[0].columns() {
+            max_surface = max_surface.max(c.surface);
+        }
+    }
+    assert!(
+        max_surface <= initial_depth + 0.25,
+        "deep draining tank developed capillary undular-bore overshoot: max={max_surface:.3} > {initial_depth:.3}"
+    );
+}

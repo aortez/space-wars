@@ -777,3 +777,46 @@ fn split_respects_solid_boxes_channel_bounds_and_keeps_storage_stable() {
     assert_eq!(world.spills.as_ptr(), spill_ptr);
     assert_conserved(&world);
 }
+
+#[test]
+fn thin_trickle_coalesces_instead_of_multiplying_parcels_into_capacity_starvation() {
+    // Thin sustained trickle from two opposing open lips (Meltdown opening
+    // regime): short single-tick slices must coalesce rather than splitting
+    // 1->3 into subpixel dust and crowding out moving-bed / outlet capacity.
+    let mut world = WaterWorld::new(
+        WaterProfile::CandidateV1.apply(WaterConfig {
+            exit_y: -40.0,
+            max_parcels: 120,
+            ..WaterConfig::default()
+        }),
+        vec![
+            PoolSpec {
+                left: -20.0,
+                column_width: 1.0,
+                bed: vec![0.0; 18],
+                boundaries: [Boundary::Closed, Boundary::Spill { lip: 0.0 }],
+            },
+            PoolSpec {
+                left: 2.0,
+                column_width: 1.0,
+                bed: vec![0.0; 18],
+                boundaries: [Boundary::Spill { lip: 0.0 }, Boundary::Closed],
+            },
+        ],
+    )
+    .unwrap();
+    for tick in 0..180 {
+        if tick % 3 == 0 {
+            world.add_to_pool(0, -2.5, 0.04).unwrap();
+            world.add_to_pool(1, 2.5, 0.04).unwrap();
+        }
+        world.step(1.0 / 60.0).unwrap();
+        assert_conserved(&world);
+        assert_eq!(
+            world.stats().capacity_limited_ticks,
+            0,
+            "thin trickle breakup must not starve parcel capacity at tick {tick}: parcels={}",
+            world.parcels().len()
+        );
+    }
+}

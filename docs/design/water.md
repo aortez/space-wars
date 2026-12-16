@@ -2291,12 +2291,12 @@ from cascading 2-column digit ledges, checks continuous sloped beds, and adds
 | `basin-still` | `0.0000 → 0.0000` | 100.0% | `0.0000 → 0.0000` | `0.0000 → 0.0000` | 0.0% | `0.00 → 0.00` | `0.00e+00` |
 | `basin-small-impulse` | `0.1081 → 0.1084` | 100.3% | `0.0236 → 0.0069` | `0.0173 → 0.0002` | −98.7% | `0.00 → 0.00` | `1.42e-14` |
 | `basin-large-impulse` | `0.6529 → 0.6529` | 100.0% | `0.1120 → 0.0393` | `0.0484 → 0.0012` | −97.5% | `0.00 → 0.00` | `1.42e-14` |
-| `digit-rain-tail` | `0.4502 → 0.4356` | 96.8% | `0.2099 → 0.2066` | `0.0543 → 0.0292` | −46.2% | `0.58 → 0.54` | `7.11e-15` |
-| `outfall-shutoff` | `1.9970 → 1.6768` | 84.0% | `1.6137 → 1.3938` | `0.2108 → 0.1027` | −51.3% | `0.00 → 0.00` | `8.53e-14` |
+| `digit-rain-tail` | `0.4502 → 0.4356` | 96.8% | `0.2099 → 0.2066` | `0.0543 → 0.0292` | −46.2% | `0.58 → 0.55` | `7.11e-15` |
+| `outfall-shutoff` | `1.9970 → 1.6769` | 84.0% | `1.6137 → 1.3937` | `0.2108 → 0.1029` | −51.2% | `0.00 → 0.00` | `8.53e-14` |
 | `isolated-rain-and-splash` | `0.4399 → 0.4401` | 100.0% | `0.1571 → 0.0592` | `0.0871 → 0.0102` | −88.3% | `0.00 → 0.00` | `2.84e-14` |
-| `deep-aquarium-drain` | `14.2834 → 14.0862` | 98.6% | `10.1399 → 10.1348` | `0.0353 → 0.0325` | −7.9% | `467.07 → 467.19` | `2.36e-11` |
-| `changing-wet-support` | `0.4502 → 0.4958` | 110.1% | `0.3286 → 0.2909` | `0.0955 → 0.0605` | −36.6% | `0.49 → 0.48` | `3.55e-15` |
-| `clock-floor-wave` | `5.6149 → 5.4451` | 97.0% | `2.3212 → 2.3132` | `0.1245 → 0.0173` | −86.1% | `89.64 → 89.30` | `5.68e-14` |
+| `deep-aquarium-drain` | `14.2834 → 14.3402` | 100.4% | `10.1399 → 10.1339` | `0.0353 → 0.0318` | −10.0% | `467.07 → 467.33` | `2.36e-11` |
+| `changing-wet-support` | `0.4502 → 0.4958` | 110.1% | `0.3286 → 0.2909` | `0.0955 → 0.0605` | −36.6% | `0.49 → 0.47` | `3.55e-15` |
+| `clock-floor-wave` | `5.6149 → 5.5746` | 99.3% | `2.3212 → 2.3140` | `0.1245 → 0.0174` | −86.0% | `89.64 → 89.25` | `5.68e-14` |
 
 Notes on `digit-rain-tail`: during ticks `180..300`, `DripConfig { max_delay: 0.6 }`
 still cascades ~128 fresh drips down the 7 rows of digit `8` onto the 0.12 m
@@ -2442,10 +2442,10 @@ beyond its center before center contact triggers.
 | `basin-small-impulse` | `0 → 0` | `0 → 0` | `0 → 22` | `22 → 0` | `0 (0)` | `0.00 → 0.00` |
 | `isolated-rain-and-splash` | `0 → 0` | `0 → 0` | `115 → 351` | `236 → 0` | `0 (0)` | `0.00 → 0.00` |
 | `outfall-shutoff` | `16,363 → 16,036` | `0 → 0` | `0 → 38` | `0 → 0` | `30 (8)` | `0.00 → 0.00` |
-| `digit-rain-tail` | `21,044 → 1,809` | `0 → 0` | `5,986 → 18,164` | `8,701 → 0` | `389 (218)` | `0.58 → 0.53` |
-| `changing-wet-support` | `9,697 → 1,181` | `0 → 1,088` | `1,700 → 9,748` | `7,977 → 0` | `186 (159)` | `0.49 → 0.47` |
-| `deep-aquarium-drain` | `16,674 → 3,970` | `4,638 → 17,349` | `0 → 0` | `0 → 0` | `0 (0)` | `467.07 → 467.19` |
-| `clock-floor-wave` | `7,344 → 7,407` | `0 → 0` | `6,288 → 6,276` | `0 → 0` | `0 (0)` | `89.64 → 89.30` |
+| `digit-rain-tail` | `21,044 → 2,773` | `0 → 0` | `5,986 → 16,676` | `8,701 → 0` | `378 (44)` | `0.58 → 0.55` |
+| `changing-wet-support` | `9,697 → 1,697` | `0 → 1,088` | `1,700 → 9,533` | `7,977 → 0` | `184 (26)` | `0.49 → 0.47` |
+| `deep-aquarium-drain` | `16,674 → 3,970` | `4,638 → 17,349` | `0 → 0` | `0 → 0` | `0 (0)` | `467.07 → 467.33` |
+| `clock-floor-wave` | `7,344 → 7,408` | `0 → 0` | `6,288 → 6,275` | `0 → 0` | `0 (0)` | `89.64 → 89.25` |
 
 Notes:
 - `outfall-shutoff` produces **0 breakups** while fed (ticks `1..=120`) and
@@ -2524,3 +2524,90 @@ SPACEWARS_WATER_445_ARTIFACTS=/tmp/spacewars-water-445 \
 Multi-layout PNG/SVG captures (`800×480`, `1024×768`, `480×800`) for this pass
 are retained locally outside the repository at
 `/home/data2/space-wars3-artifacts/water-445/`.
+
+## Clock water adoption (#446)
+
+`scenarios/clock/src/floor/responsive.rs` now selects `WATER_PROFILE = WaterProfile::CandidateV1`
+inside the shared `floor::responsive::water_config(layout)` factory so every live Clock water path
+and default water fixture shares the same tuned calming and droplet/breakup physics without
+per-scene hidden physics rules. Historical `WaterProfile::BaselineV1` remains explicitly selectable
+in `ComparisonRunner`, `WaterFixture::with_profile`, `DigitRainFixture::with_profile`, and
+`RetainedDrainFixture::with_profile` for reproducible A/B comparisons.
+
+### Constructor and path inventory
+
+| Path | Constructor / entry point | Profile source |
+| --- | --- | --- |
+| Live Clock Rain | `scenarios/clock/src/rain/surfaces.rs` (`DigitSurfaces::new`) | `floor::responsive::water_config(layout)` (`CandidateV1`) |
+| Live Clock Aquarium (standalone & shared) | `scenarios/clock/src/events/aquarium.rs` (`AquariumEvent::build`) | `floor::responsive::water_config(layout)` (`CandidateV1`) |
+| Live Clock Meltdown (normal & water labs) | `scenarios/clock/src/events/meltdown.rs` (`MeltdownEvent::new`, `lab_water_world`) | `floor::responsive::water_config(layout)` (`CandidateV1`) |
+| Clock Snow / Evergreen meltwater | `scenarios/clock/src/events/snow.rs` (`SnowEvent::build`) | `floor::responsive::water_config(layout)` (`CandidateV1`) |
+| Responsive floor & Clock animal/stage pools | `floor.rs`, `rain/physics.rs`, `duck/*`, `crow/*`, `evergreen/*`, `tanks/*`, `chess/*` | `floor::responsive::water_config(layout)` (`CandidateV1`) |
+| Clock water fixtures (default) | `water_fixture.rs` (`bed_water`, `WaterFixture::new`, `DigitRainFixture`, `RetainedDrainFixture`, `DrainFixture`, `ImpactFixture`, `ResponsiveFloorFixture`, `OpposedFixture`) | `WATER_PROFILE` (`CandidateV1`) |
+| Historical A/B comparison tooling | `water_fixture/comparison.rs` (`ComparisonRunner`, ablation tests) | Explicit `WaterProfile::BaselineV1` vs `CandidateV1` |
+| Separate soil/erosion & shelter experiments | `#341` (`engine-soil`, `scenarios/spaceling-lab/src/shelter.rs`) | Independent (`WaterConfig::default()`); untouched by #446 |
+
+### Live adoption refinements discovered by full Clock integration
+
+1. **Rain canopy birth geometry (`scenarios/clock/src/rain.rs`):** `emit_rain()` now sizes vertical
+   canopy clearance (`source_depth = drop.half_length`) and horizontal wall margin
+   (`x_margin = drop.half_width`) from `DropletShape::from_parcel(...)` instead of the legacy
+   `speed * duration * 0.5` streak formula. Drops now enter cleanly right under the canopy without
+   clipping, while scheduled vs. admitted budgets, bounded catch-up, and `release_slots` remain
+   unchanged.
+2. **Airy deep-water capillary attenuation (`crates/engine-water/src/settling.rs`):** Full Clock
+   portrait Aquarium (`9:16`, ~185 m deep over 1.06 m columns) revealed that applying unattenuated
+   depth-averaged capillary pressure across a deep tank column multiplied capillary force by
+   `h / dx` into a +3.7 m dispersive undular bore during drainage. Limiting capillary participation
+   to a surface layer of thickness `2.5 * dx` (`sigma_eff = sigma * min(1, 2.5 * dx / h)`, matching
+   the Airy deep-water dispersion cutoff `tanh(kh)/(kh)`) eliminated the bore completely
+   (`max_surf = 71.22 m`, matching `BaselineV1`), improved `deep-aquarium-drain` roughness
+   reduction to `−10.0%` and `clock-floor-wave` peak retention to `99.3%`, and adds zero divisions
+   on the shallow fast path (`h <= 2.5 * dx`).
+3. **Thin-trickle breakup headroom (`crates/engine-water/src/flow.rs`):** Full Meltdown sweeps
+   revealed that splitting short single-tick floor trickle slices (`L ~ 0.35 m < 2 * l_cap`) 1→3
+   multiplied invisible subpixel specks into Meltdown's 417-parcel ceiling and caused
+   `floor_motion_deferrals`. Restricting 1→k splitting to genuinely stretched ligaments
+   (`L >= 3.5 * w && L >= 2.0 * l_cap`) with an explicit flow headroom reserve
+   `(pools.len() * 2).max(8)` — matching `splash.rs`'s `FLOW_RESERVE` — sends short thin slices
+   through conservative coalescence (`max(4.5 * w, 0.75 * l_cap)`), keeping Meltdown at zero
+   `capacity_limited_ticks` and zero `floor_motion_deferrals` across all 96 sweep runs.
+4. **Honest live diagnostics (`engine-common`, `spacewars-control`, `scenario-clock`):** Added
+   additive `#[serde(default)]` `water_profile: ClockWaterProfile` and `stream_breakups: u64`
+   fields to `ClockRainState`, `ClockAquariumState`, and `ClockMeltdownState`, populated honestly
+   from `WaterWorld::config()` and `WaterStats::stream_breakups` (legacy JSON payloads without
+   these fields deserialize as `BaselineV1` / `0`).
+
+### Animal coupling and one-way limits
+
+Rechecked every Clock actor consuming water state under `CandidateV1` across the full 1,061-test
+`scenario-clock` suite:
+
+- **Passive floating duck (`rain/physics.rs`) and controlled duck (`events/duck.rs`,
+  `stranded/swimming.rs`):** Consume live `WaterWorld::pools()` heights and horizontal velocities
+  for buoyancy, paddling, and swimming. Coupling remains one-way in Rain/Aquarium/Meltdown (water
+  lifts and drags the actor; the actor does not displace floor pools outside the displacement lab).
+- **Crow (`crow/environment.rs`):** Read-only `water.sample()` for wet feet and swept parcel
+  queries for spray avoidance; neither consumes nor redirects water.
+- **Aquarium fish (`events/aquarium/navigation.rs`):** Read-only `water.sample()` clearance grid
+  around rendered glyph cells and retained courses; fish are steering agents, not displacers.
+- **Stranded visitor (`stranded/tests/shelter.rs`):** Preserves swimming, dry-perch return, and
+  runoff shelter behaviors; three seeded Tanks+Rain shelter tests (`seeds 1, 396, 1522`) were
+  re-seeded for the updated compact Rain canopy emission coordinates with all behavioral
+  assertions untouched.
+
+### Verification and reproduction
+
+```sh
+cargo test --profile ci -p engine-water -p spacewars-control -p spacewars-cli
+cargo test --profile ci -p scenario-clock
+SPACEWARS_WATER_446_ARTIFACTS=/tmp/spacewars-water-446 \
+  cargo test --profile ci -p engine-client --bin engine-client -- \
+  water_visual_tests
+```
+
+Live Clock Rain, Aquarium, and Meltdown captures across `800×480`, `1024×768`, and `480×800`
+(including digit updates, pause determinism, mid-event resize, and repeated `Rain -> Meltdown ->
+Aquarium` teardown back to the bare dry Clock) are retained locally outside the repository at
+`/home/data2/space-wars3-artifacts/water-446/`. Real Pi 4 / Picade and Pi 5 / HyperPixel
+whole-frame timing and device qualification remain for #447.

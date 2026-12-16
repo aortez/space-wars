@@ -74,12 +74,24 @@ fn water_edge_lab() {
                         .iter()
                         .enumerate()
                         .map(|(i, parcel)| {
-                            let ribbon = water
-                                .spill_ribbon(i)
-                                .expect("steady outfall stays connected");
-                            let area: f64 = ribbon.quads().iter().map(|q| area(q)).sum();
-                            assert!((area - parcel.volume).abs() < parcel.volume * 2e-4);
-                            area
+                            let form_area: f64 = match water
+                                .parcel_form(i)
+                                .expect("every falling parcel has an authoritative form")
+                            {
+                                engine_water::ParcelForm::Stream(ribbon)
+                                | engine_water::ParcelForm::Sheet(ribbon) => {
+                                    ribbon.quads().iter().map(|q| area(q)).sum()
+                                }
+                                engine_water::ParcelForm::Droplet(drop) => {
+                                    assert!(
+                                        depth < 5.0,
+                                        "thick steady outfall (depth={depth}) stays connected"
+                                    );
+                                    area(&drop.outline())
+                                }
+                            };
+                            assert!((form_area - parcel.volume).abs() < parcel.volume * 2e-4);
+                            form_area
                         })
                         .sum();
                     assert!((rendered - stats.in_flight).abs() < stats.in_flight * 2e-4);

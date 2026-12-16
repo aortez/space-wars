@@ -236,7 +236,10 @@ impl WaterWorld {
         let disconnected_threshold = thin_threshold * 1.35;
 
         let cap = self.config.max_parcels - self.config.reserved_release_parcels;
-        let mut free_slots = cap.saturating_sub(self.parcels.len());
+        // Optional 1->k splits must leave ordinary pool outfalls and moving-floor
+        // releases headroom, just as optional drain splashes do.
+        let split_reserve = (self.pools.len() * 2).max(8);
+        let mut free_slots = cap.saturating_sub(self.parcels.len() + split_reserve);
         self.breakup_scratch.clear();
 
         let initial_len = self.parcels.len();
@@ -296,12 +299,14 @@ impl WaterWorld {
             self.spills[i] = Some(spill);
 
             // Rayleigh-Plateau drop spacing ~ 4.5 * w in 2D.
-            // - A long stretched slice (`L >= 3.5 * w`) splits into 1..=max_split_drops
-            //   finite drops within free non-reserved capacity.
-            // - Short consecutive slices from the same outlet (`L < 3.5 * w`, normal
-            //   at 60/120 Hz) coalesce up to ~4.5 * w below so separated drops have
-            //   clean air gaps and timestep-independent drop size.
-            if length >= 3.5 * thickness {
+            // - A genuinely long stretched ligament (`L >= 3.5 * w` and
+            //   `L >= 2.0 * l_cap`) splits into 1..=max_split_drops finite
+            //   drops within non-reserved headroom.
+            // - Shorter slices (`L < 2.0 * l_cap`, including ordinary 60/120 Hz
+            //   thin trickle slices) coalesce along the same outlet up to
+            //   `max(4.5 * w, 0.75 * l_cap)` so separated drops keep clean air
+            //   gaps and thin trickles never multiply into subpixel mist.
+            if length >= 3.5 * thickness && length >= 2.0 * l_cap {
                 let desired = ((length / (3.5 * thickness.max(1e-6))).round() as usize)
                     .clamp(1, cfg.max_split_drops);
                 let mut count = 1 + (desired - 1).min(free_slots);
@@ -430,7 +435,8 @@ impl WaterWorld {
                     } else {
                         acc_vol.sqrt()
                     };
-                    if acc_len >= 4.5 * mean_w {
+                    let target_len = (4.5 * mean_w).max(0.75 * l_cap);
+                    if acc_len >= target_len {
                         break;
                     }
                 }
@@ -440,7 +446,8 @@ impl WaterWorld {
                 } else {
                     acc_vol.sqrt()
                 };
-                let reached_wavelength = acc_len >= 4.5 * mean_w;
+                let target_len = (4.5 * mean_w).max(0.75 * l_cap);
+                let reached_wavelength = acc_len >= target_len;
                 let trailing_stub = upstream_stopped && end == run_end;
                 // Wait for a full Rayleigh-Plateau wavelength while the stream
                 // still feeds upstream; round the final trailing stub once shut off.

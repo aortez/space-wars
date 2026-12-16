@@ -918,3 +918,257 @@ fn water_445_rendering_consistency_across_layouts_and_renderers() {
         std::fs::write(dir.join("index.html"), html).unwrap();
     }
 }
+
+/// Live Clock water adoption verification (#446): confirms that live Clock Rain,
+/// Aquarium, and Meltdown all run on `CandidateV1`, preserve exact material and
+/// water ledgers through digit updates, pause, resize, and repeated event
+/// transitions, and render consistently across both production adapters on
+/// 800×480, 1024×768, and 480×800.
+#[test]
+fn water_446_live_clock_adoption_verifies_scenes_ledgers_and_transitions() {
+    let output = std::env::var_os("SPACEWARS_WATER_446_ARTIFACTS").map(std::path::PathBuf::from);
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let layouts: [(&str, Viewport); 3] = [
+        ("800x480", Viewport::new(800.0, 480.0)),
+        ("1024x768", Viewport::new(1024.0, 768.0)),
+        ("480x800", Viewport::new(480.0, 800.0)),
+    ];
+    let scenes: [(ClockEventKind, &[u64]); 3] = [
+        (ClockEventKind::Rain, &[180, 600, 1260, 1800]),
+        (ClockEventKind::Aquarium, &[240, 1400, 3240, 3480]),
+        (ClockEventKind::Meltdown, &[120, 300, 540, 840]),
+    ];
+
+    let mut html = String::from(
+        "<!doctype html><meta charset=\"utf-8\"><title>Clock Water Adoption (#446)</title>\
+         <style>body{background:#101728;color:#eef2f7;font:14px system-ui;margin:20px}\
+         h1,h2{margin:16px 0 8px}table{border-collapse:collapse;margin:10px 0;font-size:13px}\
+         th,td{border:1px solid #2b3850;padding:4px 8px;text-align:right}\
+         th:first-child,td:first-child{text-align:left}\
+         .row{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:14px}\
+         figure{margin:0;background:#172136;padding:8px;border-radius:6px}\
+         figcaption{font-size:12px;color:#b8c7dc;margin-bottom:4px}\
+         img{display:block;max-width:360px;max-height:360px;height:auto;border:1px solid #2b3850}</style>\
+         <h1>Clock Water Adoption (#446)</h1>\
+         <p>Live Clock Rain (Heavy), Aquarium, and Meltdown running on adopted CandidateV1 across 800×480, 1024×768, and 480×800.</p>\
+         <table><tr><th>Scene</th><th>Layout</th><th>Tick</th><th>Profile</th><th>Breakups</th>\
+         <th>Parcels</th><th>Vector prims</th><th>Water px</th></tr>",
+    );
+    let mut sections = String::new();
+
+    for (kind, sample_ticks) in scenes {
+        for (vp_name, vp) in layouts {
+            let config = ClockConfig {
+                aspect_ratio: vp.width / vp.height,
+                time_format: engine_common::ClockTimeFormat::TwentyFourHour,
+                event_profile: ClockEventProfile::Off,
+                rain_amount: ClockRainAmount::Heavy,
+                ..ClockConfig::default()
+            };
+            let mut state = ClockScenario::init(config, 7);
+            ClockScenario::step(
+                &mut state,
+                &[
+                    ClockAction::set_reading(ClockReading::new(8, 8, 0).unwrap()),
+                    ClockAction::preview_event(kind),
+                ],
+                Duration::ZERO,
+            );
+            let max_tick = *sample_ticks.last().unwrap();
+            writeln!(
+                sections,
+                "<h2>Clock {} — {vp_name}</h2><div class=\"row\">",
+                kind.as_str()
+            )
+            .unwrap();
+
+            for tick in 1..=max_tick {
+                let actions = if kind == ClockEventKind::Rain && tick == 500 {
+                    vec![ClockAction::set_reading(
+                        ClockReading::new(11, 11, 0).unwrap(),
+                    )]
+                } else {
+                    Vec::new()
+                };
+                ClockScenario::step(&mut state, &actions, Duration::from_nanos(16_666_667));
+                if !sample_ticks.contains(&tick) {
+                    continue;
+                }
+                let label = format!("clock-{}-{vp_name}-t{tick:04}", kind.as_str());
+                let frame = ClockScenario::render_frame(&state);
+                // Pause (zero-dt step) must leave both rendered frame and ledgers identical.
+                ClockScenario::step(&mut state, &[], Duration::ZERO);
+                assert_eq!(
+                    frame,
+                    ClockScenario::render_frame(&state),
+                    "{label}: paused step altered rendered frame"
+                );
+                let vec_count = validate_vector(&frame, vp, &label);
+                let pixels = raster(&frame, vp);
+                let water_px = water_pixel_count(&pixels);
+
+                let (profile, breakups, parcels) = match kind {
+                    ClockEventKind::Rain => {
+                        let s = state.rain_state().expect("active rain state");
+                        let accounted = s.pooled_microunits
+                            + s.in_flight_microunits
+                            + s.drained_microunits
+                            + s.reclaimed_microunits;
+                        assert_eq!(
+                            s.water_profile,
+                            engine_common::ClockWaterProfile::CandidateV1
+                        );
+                        assert!(
+                            s.injected_microunits.abs_diff(accounted) <= 8,
+                            "{label}: rain ledger drift {} vs {accounted}",
+                            s.injected_microunits
+                        );
+                        assert!(s.scheduled_microunits + 8 >= s.injected_microunits);
+                        assert_eq!(
+                            s.reclaimed_microunits, 0,
+                            "{label}: unexpected active reclamation"
+                        );
+                        assert_eq!(s.floor_motion_deferrals, 0);
+                        assert_eq!(s.water_limited_ticks, 0);
+                        (s.water_profile, s.stream_breakups, s.parcels)
+                    }
+                    ClockEventKind::Aquarium => {
+                        let s = state.aquarium_state().expect("active aquarium state");
+                        let accounted = s.pooled_microunits
+                            + s.in_flight_microunits
+                            + s.drained_microunits
+                            + s.reclaimed_microunits;
+                        assert_eq!(
+                            s.water_profile,
+                            engine_common::ClockWaterProfile::CandidateV1
+                        );
+                        assert!(
+                            s.injected_microunits.abs_diff(accounted) <= 8,
+                            "{label}: aquarium ledger drift {} vs {accounted}",
+                            s.injected_microunits
+                        );
+                        assert_eq!(
+                            s.reclaimed_microunits, 0,
+                            "{label}: unexpected active reclamation"
+                        );
+                        assert_eq!(s.water_limited_ticks, 0);
+                        (s.water_profile, s.stream_breakups, s.water_parcels)
+                    }
+                    ClockEventKind::Meltdown => {
+                        let s = state.meltdown_state().expect("active meltdown state");
+                        let accounted = s.solid_microunits
+                            + s.pooled_microunits
+                            + s.spilling_microunits
+                            + s.drained_microunits
+                            + s.reclaimed_microunits;
+                        assert_eq!(
+                            s.water_profile,
+                            engine_common::ClockWaterProfile::CandidateV1
+                        );
+                        assert!(
+                            s.initial_microunits.abs_diff(accounted) <= 12,
+                            "{label}: meltdown ledger drift {} vs {accounted}",
+                            s.initial_microunits
+                        );
+                        assert_eq!(s.floor_motion_deferrals, 0);
+                        assert_eq!(s.capacity_limited_ticks, 0);
+                        (s.water_profile, s.stream_breakups, s.spill_parcels)
+                    }
+                    _ => unreachable!(),
+                };
+                assert!(
+                    water_px > 20,
+                    "{label}: expected visible rendered water pixels, got {water_px}"
+                );
+                writeln!(
+                    html,
+                    "<tr><td>{}</td><td>{vp_name}</td><td>{tick}</td><td>{profile:?}</td>\
+                     <td>{breakups}</td><td>{parcels}</td><td>{vec_count}</td><td>{water_px}</td></tr>",
+                    kind.as_str()
+                )
+                .unwrap();
+                if let Some(dir) = &output {
+                    let png_name = format!("{label}.png");
+                    let svg_name = format!("{label}.svg");
+                    write_png(&dir.join(&png_name), &pixels);
+                    std::fs::write(dir.join(&svg_name), svg(&frame, vp)).unwrap();
+                    writeln!(
+                        sections,
+                        "<figure><figcaption>t={tick} · breakups={breakups} parcels={parcels} vec={vec_count} (<a href=\"{svg_name}\">SVG</a>)</figcaption><img src=\"{png_name}\"></figure>"
+                    )
+                    .unwrap();
+                }
+            }
+            writeln!(sections, "</div>").unwrap();
+        }
+    }
+
+    // Repeated transitions, resize mid-event, and teardown back to bare dry Clock.
+    let base_cfg = ClockConfig {
+        aspect_ratio: 800.0 / 480.0,
+        time_format: engine_common::ClockTimeFormat::TwentyFourHour,
+        event_profile: ClockEventProfile::Off,
+        rain_amount: ClockRainAmount::Heavy,
+        ..ClockConfig::default()
+    };
+    let mut state = ClockScenario::init(base_cfg, 19);
+    let reading = ClockReading::new(12, 34, 0).unwrap();
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(reading)],
+        Duration::ZERO,
+    );
+    for (kind, aspect) in [
+        (ClockEventKind::Rain, 1024.0 / 768.0),
+        (ClockEventKind::Meltdown, 480.0 / 800.0),
+        (ClockEventKind::Aquarium, 800.0 / 480.0),
+    ] {
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(kind)],
+            Duration::ZERO,
+        );
+        for tick in 1..=240 {
+            if tick == 120 {
+                state.set_aspect_ratio(aspect);
+            }
+            ClockScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+        }
+        let vp = Viewport::new(800.0, (800.0 / aspect).round());
+        validate_vector(
+            &ClockScenario::render_frame(&state),
+            vp,
+            &format!("transition-{}", kind.as_str()),
+        );
+    }
+    // Let the final Aquarium run all the way to natural completion and verify clean teardown.
+    let remaining = state.event_duration_ticks(ClockEventKind::Aquarium);
+    for _ in 0..remaining {
+        ClockScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+    }
+    assert!(
+        state.event_kind().is_none(),
+        "aquarium did not finish cleanly"
+    );
+    assert_eq!(state.floor_mode(), engine_common::ClockFloorMode::Closed);
+    assert_eq!((state.body_count(), state.collider_count()), (0, 0));
+    let mut dry = ClockScenario::init(base_cfg, 19);
+    ClockScenario::step(
+        &mut dry,
+        &[ClockAction::set_reading(reading)],
+        Duration::ZERO,
+    );
+    assert_eq!(
+        ClockScenario::render_frame(&state),
+        ClockScenario::render_frame(&dry),
+        "teardown after Rain -> Meltdown -> Aquarium must match bare dry Clock"
+    );
+
+    writeln!(html, "</table>{sections}").unwrap();
+    if let Some(dir) = &output {
+        std::fs::write(dir.join("index.html"), html).unwrap();
+    }
+}

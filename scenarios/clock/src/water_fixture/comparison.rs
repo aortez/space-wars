@@ -1609,7 +1609,7 @@ mod tests {
                     impact_response: 0.25,
                     lateral_viscosity: nu,
                     surface_tension: sigma,
-                    ..bed_water()
+                    ..WaterProfile::BaselineV1.apply(bed_water())
                 },
                 vec![PoolSpec {
                     left: units(-62.5),
@@ -1664,7 +1664,7 @@ mod tests {
                     impact_response: 0.12,
                     lateral_viscosity: nu,
                     surface_tension: sigma,
-                    ..bed_water()
+                    ..WaterProfile::BaselineV1.apply(bed_water())
                 },
                 vec![PoolSpec {
                     left: 0.0,
