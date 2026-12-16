@@ -292,7 +292,6 @@ pub struct VideoSettings {
     pub width: u32,
     pub height: u32,
     pub fullscreen: bool,
-    pub vsync: bool,
     /// Show the host's submitted-frame and simulation-update rates in every scenario.
     pub show_fps: bool,
 }
@@ -303,7 +302,6 @@ impl Default for VideoSettings {
             width: 1280,
             height: 720,
             fullscreen: false,
-            vsync: true,
             show_fps: false,
         }
     }

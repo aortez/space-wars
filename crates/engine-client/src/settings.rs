@@ -996,6 +996,24 @@ enabled = true
     }
 
     #[test]
+    fn legacy_video_vsync_key_is_ignored_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(
+            &path,
+            "[video]\nwidth = 800\nheight = 480\nvsync = false\nfullscreen = false\n",
+        )
+        .unwrap();
+
+        let loaded = load_settings(&path).unwrap();
+
+        assert_eq!(loaded.settings.video.width, 800);
+        assert_eq!(loaded.settings.video.height, 480);
+        assert!(!loaded.settings.video.fullscreen);
+        assert!(!path.with_file_name("settings.toml.bad").exists());
+    }
+
+    #[test]
     fn combat_breaks_default_in_old_settings_and_roundtrip_off_and_custom_values() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
