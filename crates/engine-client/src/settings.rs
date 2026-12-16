@@ -304,8 +304,8 @@ mod tests {
     use std::sync::Mutex;
 
     use engine_common::{
-        AudioSettings, ClockTimeFormat, LaunchSettings, NesSettings, RendererSetting,
-        SpacewarsController, SpacewarsSettings, VideoSettings,
+        AudioSettings, ClockTimeFormat, LaunchSettings, NesSettings, SpacewarsController,
+        SpacewarsSettings, VideoSettings,
     };
 
     use super::*;
@@ -411,7 +411,6 @@ player_health_percent = 200
         assert!(loaded.settings.autostart.enabled);
         assert_eq!(loaded.settings.autostart.activity, "spacewars-bots");
         assert_eq!(loaded.settings.launch.seed, 12616578969279246616);
-        assert_eq!(loaded.settings.launch.raster_scale, 2.0);
         assert_eq!(
             loaded.settings.spacewars.player_1_controller,
             SpacewarsController::PlannerBot
@@ -897,8 +896,6 @@ enabled = true
         assert!(!loaded.settings.video.fullscreen);
         assert_eq!(loaded.settings.launch.scenario, "spacewars");
         assert_eq!(loaded.settings.launch.seed, 0);
-        assert_eq!(loaded.settings.launch.renderer, RendererSetting::Vector);
-        assert_eq!(loaded.settings.launch.raster_scale, 1.0);
         assert_eq!(loaded.settings.spacewars, SpacewarsSettings::default());
         assert_eq!(
             loaded.settings.clock.time_format,
@@ -975,12 +972,27 @@ enabled = true
         assert_eq!(loaded.status, LoadStatus::Migrated);
         assert_eq!(loaded.settings.launch.scenario, "spacewars");
         assert_eq!(loaded.settings.launch.seed, 0);
-        assert_eq!(loaded.settings.launch.renderer, RendererSetting::Vector);
-        assert_eq!(loaded.settings.launch.raster_scale, 1.0);
         assert!(
             !path.with_file_name("settings.toml.bad").exists(),
             "launch field validation should not trigger malformed-file recovery"
         );
+    }
+
+    #[test]
+    fn legacy_renderer_and_raster_scale_keys_are_ignored_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(
+            &path,
+            "[launch]\nscenario = \"clock\"\nseed = 42\nrenderer = \"vector\"\nraster_scale = 2.0\n",
+        )
+        .unwrap();
+
+        let loaded = load_settings(&path).unwrap();
+
+        assert_eq!(loaded.settings.launch.scenario, "clock");
+        assert_eq!(loaded.settings.launch.seed, 42);
+        assert!(!path.with_file_name("settings.toml.bad").exists());
     }
 
     #[test]
@@ -1063,8 +1075,6 @@ enabled = true
             launch: LaunchSettings {
                 scenario: "spacewars".into(),
                 seed: 42,
-                renderer: RendererSetting::Raster,
-                raster_scale: 2.0,
             },
             nes: NesSettings {
                 selected_rom_id: Some("0123456789abcdef".into()),
@@ -1092,8 +1102,6 @@ enabled = true
         assert!(reloaded.settings.audio.muted);
         assert_eq!(reloaded.settings.launch.scenario, "spacewars");
         assert_eq!(reloaded.settings.launch.seed, 42);
-        assert_eq!(reloaded.settings.launch.renderer, RendererSetting::Raster);
-        assert_eq!(reloaded.settings.launch.raster_scale, 2.0);
         assert_eq!(
             reloaded.settings.nes.selected_rom_id.as_deref(),
             Some("0123456789abcdef")

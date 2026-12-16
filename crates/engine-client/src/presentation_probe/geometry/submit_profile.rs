@@ -2,7 +2,6 @@
 //! Stage clocks do not measure GPU-active time and add no intermediate GL waits.
 use super::{Context, Error, Stamp, live_retained, save_png};
 use crate::{
-    client_scenarios::RenderBackend,
     gpu_scene::{
         CompositePresenter, Mode, presentation,
         streaming::{self, Policy as StreamPolicy},
@@ -199,7 +198,7 @@ pub(super) fn run(
                 // the destinations; all measured blocks start with an empty cache.
                 {
                     let s = live_retained::scenario(v, fixture)?;
-                    let frames = s.render_frames(RenderBackend::Raster, v);
+                    let frames = s.render_frames(v);
                     let plan =
                         presentation::build_with_retained(&frames, v, s.frame_layout(), 1., false)?;
                     renderer.draw_with_mode(&plan, Mode::Triangles)?;
@@ -220,7 +219,7 @@ pub(super) fn run(
                     s.step(&[], STEP);
                     let total = Stamp::now()?;
                     let began = Instant::now();
-                    let frames = s.render_frames(RenderBackend::Raster, v);
+                    let frames = s.render_frames(v);
                     let source = began.elapsed();
                     let began = Instant::now();
                     let plan =
@@ -350,7 +349,7 @@ fn validate(
             let mut s = live_retained::scenario(v, fixture)?;
             for tick in 0..24 {
                 s.step(&[], STEP);
-                let frames = s.render_frames(RenderBackend::Raster, v);
+                let frames = s.render_frames(v);
                 let mut plan =
                     presentation::build_with_retained(&frames, v, s.frame_layout(), 1., true)?;
                 if tick == 13 {

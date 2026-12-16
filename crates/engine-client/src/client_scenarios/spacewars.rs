@@ -8,7 +8,7 @@ use scenario_spacewars::{ShipForm, SpacewarsBenchmarkCounts, SpacewarsScenario, 
 
 use super::{
     BenchmarkCounts, BenchmarkStepMetrics, CenterPanelState, ClientScenario, PlayerPanelState,
-    RenderBackend, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration,
+    ScenarioAsset, ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration,
     ScenarioStartMode,
 };
 use crate::input::{ClientInput, GameKey};
@@ -151,20 +151,13 @@ impl ClientScenario for SpacewarsClientScenario {
         actions
     }
 
-    fn render_frames(&self, renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
         if self.state.is_terrain_fixture() {
             return vec![SpacewarsScenario::render_terrain_fixture(&self.state)];
         }
         let player_view_aspect_ratio =
             render::frame_viewports(viewport, 4, FrameLayout::SpacewarsLocalPlay)[0].aspect_ratio();
-        if renderer == RenderBackend::Raster {
-            SpacewarsScenario::render_raster_local_play_frames(
-                &self.state,
-                player_view_aspect_ratio,
-            )
-        } else {
-            SpacewarsScenario::render_local_play_frames(&self.state, player_view_aspect_ratio)
-        }
+        SpacewarsScenario::render_raster_local_play_frames(&self.state, player_view_aspect_ratio)
     }
 
     fn frame_layout(&self) -> FrameLayout {

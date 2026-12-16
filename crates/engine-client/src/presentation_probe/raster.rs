@@ -49,7 +49,7 @@ pub(super) fn run(
             scenario.step(&[], Duration::from_nanos(16_666_667));
             current_tick += 1;
         }
-        let frames = scenario.render_frames(host::RenderBackend::Raster, viewport);
+        let frames = scenario.render_frames(viewport);
         let layout = scenario.frame_layout();
         assert_eq!(layout, scene::FrameLayout::PlayerViewsWithMinimaps);
         let rows = scene::raster_text_overlay(&frames, viewport, layout);
@@ -162,7 +162,7 @@ pub(super) fn run(
                         drop(black_box(if *variant == "unculled" {
                             scenario.render_frames_reference(viewport).unwrap()
                         } else {
-                            scenario.render_frames(host::RenderBackend::Raster, viewport)
+                            scenario.render_frames(viewport)
                         }));
                         let scene_elapsed = started.elapsed();
                         let started = Instant::now();

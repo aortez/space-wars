@@ -1,6 +1,6 @@
 use super::{
-    ClientScenario, RenderBackend, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError,
-    ScenarioRegistration, ScenarioStartMode,
+    ClientScenario, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration,
+    ScenarioStartMode,
 };
 use crate::{
     input::{ClientInput, GameKey},
@@ -76,7 +76,7 @@ impl ClientScenario for ScorchedClient {
         }
         actions
     }
-    fn render_frames(&self, _renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
         let mut frame = ScorchedScenario::render_frame(&self.state);
         // Keep both tanks and every world-space button visible in narrow windows.
         frame.camera.height = frame
@@ -308,8 +308,8 @@ mod tests {
                 ),
             };
             for viewport in [Viewport::new(800.0, 480.0), Viewport::new(800.0, 1280.0)] {
-                let frames = scene.render_frames(RenderBackend::Vector, viewport);
-                assert_eq!(frames, scene.render_frames(RenderBackend::Raster, viewport));
+                let frames = scene.render_frames(viewport);
+                assert_eq!(frames, scene.render_frames(viewport));
                 let overlay =
                     crate::render::raster_text_overlay(&frames, viewport, scene.frame_layout());
                 for label in [

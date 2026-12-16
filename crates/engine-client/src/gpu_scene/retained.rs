@@ -973,7 +973,7 @@ mod tests {
     #[cfg(feature = "pi-kiosk-gpu")]
     #[ignore = "manual cold-cache admission profile on production replay frames"]
     fn profile_cold_admissions() {
-        use crate::client_scenarios::{self, RenderBackend, ScenarioAsset, ScenarioStartMode};
+        use crate::client_scenarios::{self, ScenarioAsset, ScenarioStartMode};
         use crate::render::Viewport;
         use engine_common::{Settings, SpacewarsController};
         use std::time::{Duration, Instant};
@@ -999,7 +999,7 @@ mod tests {
             for _ in 0..=tick {
                 scenario.step(&[], Duration::from_nanos(16_666_667));
             }
-            let frames = scenario.render_frames(RenderBackend::Raster, viewport);
+            let frames = scenario.render_frames(viewport);
             let plan = super::super::presentation::build_with_retained(
                 &frames,
                 viewport,

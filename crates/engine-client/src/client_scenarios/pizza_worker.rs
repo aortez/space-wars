@@ -15,7 +15,7 @@ use scenario_pizza::{PizzaScenario, PizzaState};
 
 use super::pizza::{REGISTRATION, status_of, step_with_lab};
 use super::simulation_worker::{Boundary, Simulation, SimulationWorker, lock};
-use super::{ClientScenario, RenderBackend, ScenarioRegistration};
+use super::{ClientScenario, ScenarioRegistration};
 use crate::host::{PizzaStatus, fixed_step_duration};
 use crate::input::ClientInput;
 use crate::pizza_lab::Recorder;
@@ -78,7 +78,7 @@ impl ClientScenario for PizzaWorkerClientScenario {
         input.pizza_hand_actions()
     }
 
-    fn render_frames(&self, _renderer: RenderBackend, _viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, _viewport: Viewport) -> Vec<RenderFrame> {
         vec![RenderFrame::clone(&self.worker.frame())]
     }
 

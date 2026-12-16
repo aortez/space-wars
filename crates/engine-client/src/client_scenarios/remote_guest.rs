@@ -21,9 +21,8 @@ use crate::stations::remote::{
 };
 
 use super::{
-    CenterPanelState, ClientScenario, LauncherCategory, PlayerPanelState, RenderBackend,
-    ScenarioAsset, ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration,
-    ScenarioStartMode,
+    CenterPanelState, ClientScenario, LauncherCategory, PlayerPanelState, ScenarioAsset,
+    ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration, ScenarioStartMode,
 };
 
 pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -214,7 +213,7 @@ impl ClientScenario for RemoteGuestClientScenario {
         Vec::new()
     }
 
-    fn render_frames(&self, _renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
         self.handle.with_snapshot(|snap| {
             if snap.frames.is_empty() {
                 return waiting_frame(&self.offer.host_name, &self.offer.scenario_name, viewport);

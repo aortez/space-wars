@@ -1,7 +1,7 @@
 //! Scripted acceptance fixture; commands come from the shared scenario fixture.
 use super::{
-    ClientScenario, RenderBackend, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError,
-    ScenarioRegistration, ScenarioStartMode,
+    ClientScenario, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration,
+    ScenarioStartMode,
 };
 use crate::{
     input::ClientInput,
@@ -191,7 +191,7 @@ impl ClientScenario for PlanetaryTanks {
     fn map_input(&self, _: &mut ClientInput, _: bool) -> Vec<Action> {
         Vec::new()
     }
-    fn render_frames(&self, _: RenderBackend, _: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, _: Viewport) -> Vec<RenderFrame> {
         if self.comparison {
             // Three equally scaled cameras, left to right: pilot, tank, ship.
             // The frozen initial fixture retains real positions and geometry.
@@ -254,14 +254,14 @@ mod tests {
         for angular in [false, true] {
             let mut client = make_comparison(42, angular);
             let before = client.runtime_diagnostics();
-            let frames = client.render_frames(RenderBackend::Vector, Viewport::new(1024.0, 768.0));
+            let frames = client.render_frames(Viewport::new(1024.0, 768.0));
             assert_eq!(frames.len(), 3);
             assert!(
                 frames
                     .iter()
                     .all(|f| f.camera == engine_common::Camera2::new(f.camera.center, 32.0))
             );
-            let raster = client.render_frames(RenderBackend::Raster, Viewport::new(1024.0, 768.0));
+            let raster = client.render_frames(Viewport::new(1024.0, 768.0));
             assert_eq!(frames, raster);
             assert_ne!(frames[0].camera.center, frames[1].camera.center);
             assert_ne!(frames[1].camera.center, frames[2].camera.center);

@@ -38,7 +38,7 @@ fn seamless_player_entry_preserves_both_render_adapters_and_opens_into_the_live_
                 scene.step(&[], Duration::from_nanos(16_666_667));
             }
             let id = scene.state.event_id();
-            let before = scene.render_frames(RenderBackend::Raster, viewport);
+            let before = scene.render_frames(viewport);
             let before_pixels = raster(&before[0], viewport);
             // Exercise the actual client input translation, not only the
             // scenario action. Reading/physics remain paused at the join point.
@@ -60,7 +60,7 @@ fn seamless_player_entry_preserves_both_render_adapters_and_opens_into_the_live_
             scene.step(&actions, Duration::ZERO);
             assert_eq!(scene.state.event_kind(), Some(kind));
             assert_eq!(scene.state.event_id(), id);
-            let after = scene.render_frames(RenderBackend::Raster, viewport);
+            let after = scene.render_frames(viewport);
             assert!(
                 raster(&after[0], viewport).as_slice() == before_pixels.as_slice(),
                 "no scene reset, terrain pop or material jump: {name} / {device} / {elapsed}"
@@ -83,8 +83,8 @@ fn seamless_player_entry_preserves_both_render_adapters_and_opens_into_the_live_
             for tick in 1..=90 {
                 scene.step(&[], Duration::from_nanos(16_666_667));
                 if [40, 90].contains(&tick) {
-                    let frames = scene.render_frames(RenderBackend::Raster, viewport);
-                    assert_eq!(frames, scene.render_frames(RenderBackend::Vector, viewport));
+                    let frames = scene.render_frames(viewport);
+                    assert_eq!(frames, scene.render_frames(viewport));
                     let pixels = raster(&frames[0], viewport);
                     assert!(
                         pixels

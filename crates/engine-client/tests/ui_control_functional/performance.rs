@@ -16,20 +16,10 @@ fn fps_counter_is_shared_by_scene_and_native_video_lifecycles() {
         harness.capture_screenshot("app-settings.png");
         let mut launcher = harness.activate_guarded("sound.back", &preferences);
 
-        // Clock uses CPU raster images, Falling uses the realtime NES worker,
-        // and Spacewars exercises the scene/vector path with its own HUD.
+        // Clock and Spacewars use raster scene presentation while Falling uses
+        // the realtime NES video worker.
         for scenario in ["clock", "falling", "spacewars"] {
             launcher = harness.activate_until_scenario(scenario, launcher);
-            if scenario == "spacewars" {
-                let settings = harness.activate_guarded("launcher.settings", &launcher);
-                assert_eq!(
-                    control_value(&settings, "launcher.settings.renderer.next"),
-                    Some("raster")
-                );
-                let settings =
-                    harness.activate_guarded("launcher.settings.renderer.next", &settings);
-                launcher = harness.activate_guarded("launcher.settings.back", &settings);
-            }
             harness.activate_guarded("launcher.start", &launcher);
             let gameplay = harness.wait_for(
                 UiStatePredicate {
@@ -50,10 +40,8 @@ fn fps_counter_is_shared_by_scene_and_native_video_lifecycles() {
             assert!(
                 status["performance_overlay_details"].contains(if scenario == "falling" {
                     "video -> desktop"
-                } else if scenario == "clock" {
-                    "raster -> desktop"
                 } else {
-                    "vector -> desktop"
+                    "raster -> desktop"
                 })
             );
             assert_eq!(status["fps_source"], "submitted-frames");

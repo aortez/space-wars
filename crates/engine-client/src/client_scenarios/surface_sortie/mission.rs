@@ -728,12 +728,11 @@ impl ClientScenario for MaterialMissionClientScenario {
     fn map_input(&self, input: &mut ClientInput, benchmark: bool) -> Vec<Action> {
         human_seat_actions(&self.sortie.map_input(input, benchmark), &self.bots)
     }
-    fn render_frames(&self, _renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
         self.frames(viewport)
     }
     fn render_frames_pooled(
         &self,
-        _renderer: RenderBackend,
         viewport: Viewport,
         points: &mut engine_common::RenderPointPool,
     ) -> Option<Vec<RenderFrame>> {
@@ -802,7 +801,6 @@ impl ClientScenario for MaterialMissionClientScenario {
     }
     fn render_guest_views(
         &mut self,
-        _renderer: RenderBackend,
         targets: &[crate::stations::remote::GuestViewTarget],
     ) -> Option<Vec<(u64, Vec<RenderFrame>)>> {
         let mut out = Vec::with_capacity(targets.len());
@@ -1394,7 +1392,7 @@ mod tests {
                     line == format!("mission_learned_transfer_p{}={learned}", seat + 1)
                 }));
             }
-            let frames = client.render_frames(RenderBackend::Vector, Viewport::new(800.0, 480.0));
+            let frames = client.render_frames(Viewport::new(800.0, 480.0));
             for seat in 0..2 {
                 let bot = controllers[seat] != Human;
                 assert_eq!(client.pilots[seat].telemetry() != &before[seat], bot);
@@ -1763,7 +1761,7 @@ mod tests {
                 );
             }
             assert_eq!(host.sortie.state.combat_telemetry(1).shells_fired, 0);
-            let frames = host.render_frames(RenderBackend::Raster, Viewport::new(800.0, 480.0));
+            let frames = host.render_frames(Viewport::new(800.0, 480.0));
             assert_eq!(
                 super::hud::has_bot_diagnostic(&frames, 1),
                 super::hud::bot_diagnostics_enabled()
@@ -1966,23 +1964,20 @@ fn remote_seats_use_per_station_views_identical_actions_and_bot_takeover() {
     // spectator view (empty seats) has 5 frames (2 cameras + 2 minimaps + HUD).
     remote_run.configure_remote_seats(vec![], [Some("Guest · P1".into()), None, None, None]);
     let guest_views = remote_run
-        .render_guest_views(
-            RenderBackend::Raster,
-            &[
-                GuestViewTarget {
-                    guest_id: 1,
-                    station: "Guest".into(),
-                    seats: vec![0],
-                    viewport: (800, 480),
-                },
-                GuestViewTarget {
-                    guest_id: 2,
-                    station: "Watcher".into(),
-                    seats: vec![],
-                    viewport: (480, 800),
-                },
-            ],
-        )
+        .render_guest_views(&[
+            GuestViewTarget {
+                guest_id: 1,
+                station: "Guest".into(),
+                seats: vec![0],
+                viewport: (800, 480),
+            },
+            GuestViewTarget {
+                guest_id: 2,
+                station: "Watcher".into(),
+                seats: vec![],
+                viewport: (480, 800),
+            },
+        ])
         .unwrap();
     assert_eq!(guest_views.len(), 2);
     assert_eq!(guest_views[0].1.len(), 3);
@@ -2167,23 +2162,20 @@ fn three_station_four_seat_match_drives_all_four_seats_renders_per_station_views
 
     // GuestA (2 seats) gets 5 frames; GuestB (1 seat) gets 3 frames.
     let guest_views = host
-        .render_guest_views(
-            RenderBackend::Raster,
-            &[
-                GuestViewTarget {
-                    guest_id: 1,
-                    station: "GuestA".into(),
-                    seats: vec![2, 3],
-                    viewport: (1024, 768),
-                },
-                GuestViewTarget {
-                    guest_id: 2,
-                    station: "GuestB".into(),
-                    seats: vec![1],
-                    viewport: (800, 480),
-                },
-            ],
-        )
+        .render_guest_views(&[
+            GuestViewTarget {
+                guest_id: 1,
+                station: "GuestA".into(),
+                seats: vec![2, 3],
+                viewport: (1024, 768),
+            },
+            GuestViewTarget {
+                guest_id: 2,
+                station: "GuestB".into(),
+                seats: vec![1],
+                viewport: (800, 480),
+            },
+        ])
         .unwrap();
     assert_eq!(guest_views.len(), 2);
     assert_eq!(guest_views[0].1.len(), 5);

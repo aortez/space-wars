@@ -4,8 +4,8 @@ use engine_common::{Action, RenderFrame, Scenario, Settings, StepResult, TickMod
 use scenario_pizza::{PizzaBounds, PizzaConfig, PizzaScenario, PizzaState};
 
 use super::{
-    BenchmarkCounts, BenchmarkStepMetrics, ClientScenario, RenderBackend, ScenarioAsset,
-    ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration, ScenarioStartMode,
+    BenchmarkCounts, BenchmarkStepMetrics, ClientScenario, ScenarioAsset, ScenarioCapabilities,
+    ScenarioCreateError, ScenarioRegistration, ScenarioStartMode,
 };
 use crate::input::ClientInput;
 use crate::render::{FrameLayout, Viewport};
@@ -169,7 +169,7 @@ impl ClientScenario for PizzaClientScenario {
         input.pizza_hand_actions()
     }
 
-    fn render_frames(&self, _renderer: RenderBackend, _viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, _viewport: Viewport) -> Vec<RenderFrame> {
         vec![PizzaScenario::render_frame(&self.state)]
     }
 

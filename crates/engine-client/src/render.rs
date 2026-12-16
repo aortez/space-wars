@@ -1,22 +1,19 @@
-//! Slint presentation adapter for scenario render frames.
+//! Slint layout, projection, and text-overlay adapter for scenario render frames.
 //!
-//! This is deliberately an engine-client boundary: scenarios emit
-//! `engine_common::RenderFrame`; this module decides how to present that frame
-//! in Slint. The first backend batches adjacent vector primitives into Slint
-//! `Path` items so the proof path does not allocate one UI item per triangle.
+//! Scenarios emit `engine_common::RenderFrame`; geometry is drawn by the direct
+//! GPU scene adapter (on Pi GPU builds) or `crate::raster::RasterRenderer`,
+//! while world text labels are overlaid through Slint's native text items.
 
-use std::fmt::Write as _;
 use std::time::Duration;
 
 use engine_common::{
     Camera2, Fill, PointerAction, PointerPhase, RenderCircle, RenderColor, RenderFrame, RenderLine,
     RenderPoint, RenderPolygon, RenderPrimitive, RenderText, Stroke, TextAnchor,
 };
-use slint::{Brush, Color, SharedString};
+use slint::{Brush, Color};
 
-use crate::{PrimitiveKind, ScenePrimitive};
+use crate::ScenePrimitive;
 
-const TRANSPARENT: RenderColor = RenderColor::CLEAR;
 const DEFAULT_VIEWPORT_WIDTH: f32 = 1280.0;
 const DEFAULT_VIEWPORT_HEIGHT: f32 = 720.0;
 const SPACEWARS_MINIMAP_HEIGHT_RATIO: f32 = 0.3;
@@ -62,7 +59,7 @@ impl FrameLayout {
     }
 }
 
-/// Logical-pixel layout shared by the raster/vector maps and the surface HUD.
+/// Logical-pixel layout shared by the raster/GPU maps and the surface HUD.
 /// Vitals sit beside the map, never above it; P2 mirrors the outside corner.
 pub(crate) struct PlayerHudLayout {
     pub radar: Viewport,
@@ -103,27 +100,6 @@ pub(crate) fn player_hud_layout(pane: Viewport, player: usize) -> PlayerHudLayou
             64.0,
         ),
     }
-}
-
-pub struct VectorPresentation {
-    pub main_primitives: Vec<ScenePrimitive>,
-    pub minimaps: Vec<VectorMinimap>,
-}
-
-impl VectorPresentation {
-    pub fn scene_item_count(&self) -> usize {
-        self.main_primitives.len()
-            + self
-                .minimaps
-                .iter()
-                .map(|minimap| minimap.primitives.len())
-                .sum::<usize>()
-    }
-}
-
-pub struct VectorMinimap {
-    pub viewport: Viewport,
-    pub primitives: Vec<ScenePrimitive>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -195,56 +171,6 @@ impl Viewport {
             self
         }
     }
-}
-
-/// Convert scenario frames into ordered Slint scene primitives.
-#[cfg(test)]
-pub fn scene_primitives_from_frames(
-    frames: &[RenderFrame],
-    viewport: Viewport,
-) -> Vec<ScenePrimitive> {
-    scene_presentation_from_frames_with_layout(frames, viewport, FrameLayout::EqualHorizontal)
-        .main_primitives
-}
-
-/// Convert scenario frames into Slint scene primitives and grouped minimaps.
-pub fn scene_presentation_from_frames_with_layout(
-    frames: &[RenderFrame],
-    viewport: Viewport,
-    layout: FrameLayout,
-) -> VectorPresentation {
-    let viewport = viewport.with_default_if_empty();
-    let mut presentation = VectorPresentation {
-        main_primitives: Vec::new(),
-        minimaps: Vec::new(),
-    };
-    for (index, (frame, frame_viewport)) in frames
-        .iter()
-        .zip(frame_viewports(viewport, frames.len(), layout))
-        .enumerate()
-    {
-        let is_minimap = layout.is_minimap(frames.len(), index);
-        if is_minimap {
-            let minimum_object_diameter = (layout == FrameLayout::SpacewarsLocalPlay
-                && (2..4).contains(&index))
-            .then_some(MIN_SPACEWARS_OVERVIEW_OBJECT_DIAMETER);
-            let local_viewport = Viewport::new(frame_viewport.width, frame_viewport.height);
-            presentation.minimaps.push(VectorMinimap {
-                viewport: frame_viewport,
-                primitives: scene_primitives_from_frame_with_minimum_size(
-                    frame,
-                    local_viewport,
-                    minimum_object_diameter,
-                ),
-            });
-        } else {
-            presentation
-                .main_primitives
-                .extend(scene_primitives_from_frame(frame, frame_viewport));
-        }
-    }
-
-    presentation
 }
 
 pub(crate) fn frame_viewports(
@@ -324,9 +250,9 @@ pub(crate) fn frame_viewports(
     }
 }
 
-/// Text is a Slint overlay above raster geometry in ordinary scenario views.
-/// Spacewars has a native HUD and deliberately omits raster world labels; do
-/// not flatten its translucent/clipped minimap groups into this overlay.
+/// Text is a Slint overlay above raster/GPU geometry in ordinary scenario views.
+/// Spacewars has a native HUD and deliberately omits world labels; do not
+/// flatten its translucent/clipped minimap groups into this overlay.
 pub(crate) fn raster_text_overlay(
     frames: &[RenderFrame],
     viewport: Viewport,
@@ -396,62 +322,6 @@ pub(crate) fn unproject_pointer(
             .viewport_to_world(normalized, viewport.aspect_ratio()),
         phase,
     })
-}
-
-/// Convert a scenario frame into ordered Slint scene primitives.
-pub fn scene_primitives_from_frame(frame: &RenderFrame, viewport: Viewport) -> Vec<ScenePrimitive> {
-    scene_primitives_from_frame_with_minimum_size(frame, viewport, None)
-}
-
-fn scene_primitives_from_frame_with_minimum_size(
-    frame: &RenderFrame,
-    viewport: Viewport,
-    minimum_object_diameter: Option<f32>,
-) -> Vec<ScenePrimitive> {
-    let viewport = viewport.with_default_if_empty();
-    let mut output = Vec::new();
-    let mut batch = PathBatch::default();
-
-    for layer in frame.ordered_layers() {
-        for primitive in &layer.primitives {
-            if minimum_object_diameter.is_some_and(|minimum| {
-                !spacewars_overview_primitive_visible(
-                    frame.camera,
-                    viewport,
-                    layer.z,
-                    primitive,
-                    minimum,
-                )
-            }) {
-                continue;
-            }
-
-            match primitive {
-                RenderPrimitive::Circle(circle) => {
-                    if let Some(fragment) = circle_fragment(circle, frame.camera, viewport) {
-                        batch.push(fragment, viewport, &mut output);
-                    }
-                }
-                RenderPrimitive::Line(line) => {
-                    if let Some(fragment) = line_fragment(line, frame.camera, viewport) {
-                        batch.push(fragment, viewport, &mut output);
-                    }
-                }
-                RenderPrimitive::Polygon(polygon) => {
-                    if let Some(fragment) = polygon_fragment(polygon, frame.camera, viewport) {
-                        batch.push(fragment, viewport, &mut output);
-                    }
-                }
-                RenderPrimitive::Text(text) => {
-                    batch.flush(viewport, &mut output);
-                    output.push(text_primitive(text, frame.camera, viewport));
-                }
-            }
-        }
-        batch.flush(viewport, &mut output);
-    }
-
-    output
 }
 
 pub(crate) fn spacewars_overview_primitive_visible(
@@ -595,143 +465,6 @@ fn rotated_triangle(center: RenderPoint, radius: f32, angle: f32) -> Vec<RenderP
         .collect()
 }
 
-#[derive(Debug, Clone, Default)]
-struct PathBatch {
-    style: Option<PathStyle>,
-    commands: String,
-}
-
-impl PathBatch {
-    fn push(
-        &mut self,
-        fragment: PathFragment,
-        viewport: Viewport,
-        output: &mut Vec<ScenePrimitive>,
-    ) {
-        if self.style != Some(fragment.style) {
-            self.flush(viewport, output);
-            self.style = Some(fragment.style);
-        }
-
-        if !self.commands.is_empty() {
-            self.commands.push(' ');
-        }
-        self.commands.push_str(&fragment.commands);
-    }
-
-    fn flush(&mut self, viewport: Viewport, output: &mut Vec<ScenePrimitive>) {
-        let Some(style) = self.style.take() else {
-            return;
-        };
-        if self.commands.is_empty() {
-            return;
-        }
-
-        output.push(path_primitive(
-            std::mem::take(&mut self.commands),
-            style,
-            viewport,
-        ));
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct PathStyle {
-    fill: RenderColor,
-    stroke: RenderColor,
-    stroke_width: f32,
-}
-
-impl PathStyle {
-    fn new(fill: Option<Fill>, stroke: Option<Stroke>) -> Self {
-        let stroke_width = stroke.map(|stroke| stroke.width).unwrap_or(0.0).max(0.0);
-        Self {
-            fill: fill.map(|fill| fill.color).unwrap_or(TRANSPARENT),
-            stroke: stroke.map(|stroke| stroke.color).unwrap_or(TRANSPARENT),
-            stroke_width,
-        }
-    }
-}
-
-struct PathFragment {
-    style: PathStyle,
-    commands: String,
-}
-
-fn circle_fragment(
-    circle: &RenderCircle,
-    camera: Camera2,
-    viewport: Viewport,
-) -> Option<PathFragment> {
-    if circle.radius <= 0.0 {
-        return None;
-    }
-
-    let center = project_point(camera, viewport, circle.center);
-    let radius = circle.radius * viewport.height / camera.height;
-    let mut commands = String::new();
-    write!(
-        commands,
-        "M {} {} A {} {} 0 1 0 {} {} A {} {} 0 1 0 {} {} Z",
-        fmt(center.x + radius),
-        fmt(center.y),
-        fmt(radius),
-        fmt(radius),
-        fmt(center.x - radius),
-        fmt(center.y),
-        fmt(radius),
-        fmt(radius),
-        fmt(center.x + radius),
-        fmt(center.y)
-    )
-    .expect("writing to String cannot fail");
-
-    Some(PathFragment {
-        style: PathStyle::new(circle.fill, circle.stroke),
-        commands,
-    })
-}
-
-fn line_fragment(line: &RenderLine, camera: Camera2, viewport: Viewport) -> Option<PathFragment> {
-    if line.stroke.width <= 0.0 {
-        return None;
-    }
-
-    let start = project_point(camera, viewport, line.start);
-    let end = project_point(camera, viewport, line.end);
-    Some(PathFragment {
-        style: PathStyle::new(None, Some(line.stroke)),
-        commands: format!(
-            "M {} {} L {} {}",
-            fmt(start.x),
-            fmt(start.y),
-            fmt(end.x),
-            fmt(end.y)
-        ),
-    })
-}
-
-fn polygon_fragment(
-    polygon: &RenderPolygon,
-    camera: Camera2,
-    viewport: Viewport,
-) -> Option<PathFragment> {
-    let (first, rest) = polygon.points.split_first()?;
-    let first = project_point(camera, viewport, *first);
-    let mut commands = format!("M {} {}", fmt(first.x), fmt(first.y));
-    for point in rest {
-        let projected = project_point(camera, viewport, *point);
-        write!(commands, " L {} {}", fmt(projected.x), fmt(projected.y))
-            .expect("writing to String cannot fail");
-    }
-    commands.push_str(" Z");
-
-    Some(PathFragment {
-        style: PathStyle::new(polygon.fill, polygon.stroke),
-        commands,
-    })
-}
-
 fn text_primitive(text: &RenderText, camera: Camera2, viewport: Viewport) -> ScenePrimitive {
     let projected = project_point(camera, viewport, text.position);
     let (x, y) = match text.anchor {
@@ -743,17 +476,10 @@ fn text_primitive(text: &RenderText, camera: Camera2, viewport: Viewport) -> Sce
     };
 
     ScenePrimitive {
-        kind: PrimitiveKind::Text,
         x: viewport.x,
         y: viewport.y,
         width: viewport.width,
         height: viewport.height,
-        viewbox_width: viewport.width,
-        viewbox_height: viewport.height,
-        commands: SharedString::default(),
-        fill: transparent_brush(),
-        stroke: transparent_brush(),
-        stroke_width: 0.0,
         text: text.text.as_str().into(),
         color: brush(text.color),
         font_size: text.size,
@@ -762,28 +488,11 @@ fn text_primitive(text: &RenderText, camera: Camera2, viewport: Viewport) -> Sce
     }
 }
 
-fn path_primitive(commands: String, style: PathStyle, viewport: Viewport) -> ScenePrimitive {
-    ScenePrimitive {
-        kind: PrimitiveKind::Path,
-        x: viewport.x,
-        y: viewport.y,
-        width: viewport.width,
-        height: viewport.height,
-        viewbox_width: viewport.width,
-        viewbox_height: viewport.height,
-        commands: commands.into(),
-        fill: brush(style.fill),
-        stroke: brush(style.stroke),
-        stroke_width: style.stroke_width,
-        text: SharedString::default(),
-        color: transparent_brush(),
-        font_size: 0.0,
-        text_x: 0.0,
-        text_y: 0.0,
-    }
-}
-
-fn project_point(camera: Camera2, viewport: Viewport, point: RenderPoint) -> RenderPoint {
+pub(crate) fn project_point(
+    camera: Camera2,
+    viewport: Viewport,
+    point: RenderPoint,
+) -> RenderPoint {
     let normalized = camera.world_to_viewport(point, viewport.aspect_ratio());
     RenderPoint::new(
         normalized.x * viewport.width,
@@ -800,18 +509,9 @@ fn brush(color: RenderColor) -> Brush {
     ))
 }
 
-fn transparent_brush() -> Brush {
-    brush(TRANSPARENT)
-}
-
-fn fmt(value: f32) -> String {
-    format!("{value:.3}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_common::{Fill, RenderLayer};
 
     const EPS: f32 = 1.0e-4;
 
@@ -834,7 +534,6 @@ mod tests {
         let overlay = raster_text_overlay(&frames, viewport, FrameLayout::EqualHorizontal);
         assert_eq!(overlay.len(), 2);
         for item in &overlay {
-            assert_eq!(item.kind, PrimitiveKind::Text);
             assert_eq!(item.text.as_str(), "grounded");
             assert_eq!(item.font_size, 16.0);
             assert_eq!(item.width, 640.0);
@@ -850,18 +549,6 @@ mod tests {
             (actual - expected).abs() <= EPS,
             "actual {actual} expected {expected}"
         );
-    }
-
-    fn triangle_at(x: f32, color: RenderColor) -> RenderPrimitive {
-        RenderPrimitive::Polygon(RenderPolygon {
-            points: vec![
-                RenderPoint::new(x, 10.0),
-                RenderPoint::new(x - 5.0, -10.0),
-                RenderPoint::new(x + 5.0, -10.0),
-            ],
-            fill: Some(Fill::new(color)),
-            stroke: None,
-        })
     }
 
     #[test]
@@ -941,100 +628,29 @@ mod tests {
     }
 
     #[test]
-    fn multiple_frames_are_laid_out_as_equal_horizontal_viewports() {
-        let mut left = RenderFrame::new(Camera2::new(RenderPoint::ZERO, 100.0));
-        left.push_primitive(0, triangle_at(0.0, RenderColor::RED));
-        let mut right = RenderFrame::new(Camera2::new(RenderPoint::ZERO, 100.0));
-        right.push_primitive(0, triangle_at(0.0, RenderColor::GREEN));
-
-        let primitives = scene_primitives_from_frames(&[left, right], Viewport::new(200.0, 100.0));
-
-        assert_eq!(primitives.len(), 2);
-        assert_close(primitives[0].x, 0.0);
-        assert_close(primitives[0].y, 0.0);
-        assert_close(primitives[0].width, 100.0);
-        assert_close(primitives[0].height, 100.0);
-        assert_close(primitives[1].x, 100.0);
-        assert_close(primitives[1].y, 0.0);
-        assert_close(primitives[1].width, 100.0);
-        assert_close(primitives[1].height, 100.0);
-    }
-
-    #[test]
-    fn single_player_overview_keeps_the_main_camera_full_size_and_groups_only_the_map() {
-        let frames = [
-            frame_with_triangle(RenderColor::RED),
-            frame_with_triangle(RenderColor::BLUE),
-        ];
-        for viewport in [
-            Viewport::new(1280.0, 720.0),
-            Viewport::with_origin(12.0, 20.0, 720.0, 1280.0),
-        ] {
-            let layout = FrameLayout::PlayerViewsWithMinimaps;
-            let panes = frame_viewports(viewport, 2, layout);
-            assert_eq!(panes[0], viewport);
-            let presentation =
-                scene_presentation_from_frames_with_layout(&frames, viewport, layout);
-            assert_eq!(presentation.main_primitives.len(), 1);
-            assert_eq!(presentation.minimaps.len(), 1);
-            let minimap = &presentation.minimaps[0];
-            assert_eq!(minimap.viewport, panes[1]);
-            assert_eq!(minimap.viewport.width, minimap.viewport.height);
-            assert!(minimap.viewport.x >= viewport.x);
-            assert!(minimap.viewport.x + minimap.viewport.width <= viewport.x + viewport.width);
-            assert!(minimap.viewport.y > viewport.y + viewport.height * 0.75);
-            assert!(minimap.viewport.y + minimap.viewport.height < viewport.y + viewport.height);
-            assert_eq!(minimap.primitives[0].x, 0.0);
-            assert_eq!(minimap.primitives[0].y, 0.0);
-            assert_eq!(minimap.primitives[0].width, panes[1].width);
-        }
-    }
-
-    #[test]
     fn spacewars_local_play_layout_uses_full_height_views_and_floating_minimaps() {
-        let frames = [
-            frame_with_triangle(RenderColor::RED),
-            frame_with_triangle(RenderColor::GREEN),
-            frame_with_triangle(RenderColor::BLUE),
-            frame_with_triangle(RenderColor::YELLOW),
-        ];
-
-        let presentation = scene_presentation_from_frames_with_layout(
-            &frames,
+        let viewports = frame_viewports(
             Viewport::new(1000.0, 700.0),
+            4,
             FrameLayout::SpacewarsLocalPlay,
         );
-
-        assert_eq!(presentation.main_primitives.len(), 2);
-        assert_eq!(presentation.minimaps.len(), 2);
-        assert_close(presentation.main_primitives[0].x, 0.0);
-        assert_close(presentation.main_primitives[0].y, 0.0);
-        assert_close(presentation.main_primitives[0].width, 500.0);
-        assert_close(presentation.main_primitives[0].height, 700.0);
-        assert_close(presentation.main_primitives[1].x, 500.0);
-        assert_close(presentation.main_primitives[1].y, 0.0);
-        assert_close(presentation.main_primitives[1].width, 500.0);
-        assert_close(presentation.main_primitives[1].height, 700.0);
-
-        let left = &presentation.minimaps[0];
-        assert_close(left.viewport.x, 14.0);
-        assert_close(left.viewport.y, 486.0);
-        assert_close(left.viewport.width, 200.0);
-        assert_close(left.viewport.height, 200.0);
-        assert_close(left.primitives[0].x, 0.0);
-        assert_close(left.primitives[0].y, 0.0);
-        assert_close(left.primitives[0].width, 200.0);
-        assert_close(left.primitives[0].height, 200.0);
-
-        let right = &presentation.minimaps[1];
-        assert_close(right.viewport.x, 786.0);
-        assert_close(right.viewport.y, 486.0);
-        assert_close(right.viewport.width, 200.0);
-        assert_close(right.viewport.height, 200.0);
-        assert_close(right.primitives[0].x, 0.0);
-        assert_close(right.primitives[0].y, 0.0);
-        assert_close(right.primitives[0].width, 200.0);
-        assert_close(right.primitives[0].height, 200.0);
+        assert_eq!(viewports.len(), 4);
+        assert_close(viewports[0].x, 0.0);
+        assert_close(viewports[0].y, 0.0);
+        assert_close(viewports[0].width, 500.0);
+        assert_close(viewports[0].height, 700.0);
+        assert_close(viewports[1].x, 500.0);
+        assert_close(viewports[1].y, 0.0);
+        assert_close(viewports[1].width, 500.0);
+        assert_close(viewports[1].height, 700.0);
+        assert_close(viewports[2].x, 14.0);
+        assert_close(viewports[2].y, 486.0);
+        assert_close(viewports[2].width, 200.0);
+        assert_close(viewports[2].height, 200.0);
+        assert_close(viewports[3].x, 786.0);
+        assert_close(viewports[3].y, 486.0);
+        assert_close(viewports[3].width, 200.0);
+        assert_close(viewports[3].height, 200.0);
     }
 
     #[test]
@@ -1073,134 +689,5 @@ mod tests {
             &tiny_debris,
             MIN_SPACEWARS_OVERVIEW_OBJECT_DIAMETER,
         ));
-    }
-
-    #[test]
-    fn spacewars_layout_applies_debris_cutoff_only_to_overviews() {
-        let mut player = RenderFrame::new(Camera2::new(RenderPoint::ZERO, 100.0));
-        player.push_primitive(
-            SPACEWARS_DEBRIS_LAYER,
-            RenderPrimitive::Circle(RenderCircle::filled(
-                RenderPoint::ZERO,
-                0.1,
-                RenderColor::RED,
-            )),
-        );
-        let mut tiny_overview = RenderFrame::new(Camera2::new(RenderPoint::ZERO, 100.0));
-        tiny_overview.push_primitive(
-            SPACEWARS_DEBRIS_LAYER,
-            RenderPrimitive::Circle(RenderCircle::filled(
-                RenderPoint::ZERO,
-                0.1,
-                RenderColor::GREEN,
-            )),
-        );
-        let mut visible_overview = RenderFrame::new(Camera2::new(RenderPoint::ZERO, 100.0));
-        visible_overview.push_primitive(
-            SPACEWARS_DEBRIS_LAYER,
-            RenderPrimitive::Circle(RenderCircle::filled(
-                RenderPoint::ZERO,
-                1.0,
-                RenderColor::BLUE,
-            )),
-        );
-        let frames = [
-            player,
-            RenderFrame::new(Camera2::new(RenderPoint::ZERO, 100.0)),
-            tiny_overview,
-            visible_overview,
-        ];
-
-        let presentation = scene_presentation_from_frames_with_layout(
-            &frames,
-            Viewport::new(1000.0, 700.0),
-            FrameLayout::SpacewarsLocalPlay,
-        );
-
-        assert_eq!(presentation.main_primitives.len(), 1);
-        assert_eq!(
-            presentation.main_primitives[0].fill,
-            brush(RenderColor::RED)
-        );
-        assert!(presentation.minimaps[0].primitives.is_empty());
-        assert_eq!(presentation.minimaps[1].primitives.len(), 1);
-        assert_eq!(
-            presentation.minimaps[1].primitives[0].fill,
-            brush(RenderColor::BLUE)
-        );
-    }
-
-    fn frame_with_triangle(color: RenderColor) -> RenderFrame {
-        let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, 100.0));
-        frame.push_primitive(0, triangle_at(0.0, color));
-        frame
-    }
-
-    #[test]
-    fn adjacent_same_style_polygons_are_batched() {
-        let mut frame = RenderFrame::default();
-        frame.push_primitive(0, triangle_at(-20.0, RenderColor::RED));
-        frame.push_primitive(0, triangle_at(20.0, RenderColor::RED));
-
-        let primitives = scene_primitives_from_frame(&frame, Viewport::new(1280.0, 720.0));
-
-        assert_eq!(primitives.len(), 1);
-        assert_eq!(primitives[0].kind, PrimitiveKind::Path);
-        assert_eq!(primitives[0].commands.matches('M').count(), 2);
-    }
-
-    #[test]
-    fn style_change_splits_path_batches() {
-        let mut frame = RenderFrame::default();
-        frame.push_primitive(0, triangle_at(-20.0, RenderColor::RED));
-        frame.push_primitive(0, triangle_at(20.0, RenderColor::GREEN));
-
-        let primitives = scene_primitives_from_frame(&frame, Viewport::new(1280.0, 720.0));
-
-        assert_eq!(primitives.len(), 2);
-        assert!(
-            primitives
-                .iter()
-                .all(|primitive| primitive.kind == PrimitiveKind::Path)
-        );
-    }
-
-    #[test]
-    fn text_flushes_pending_path_batch_to_preserve_order() {
-        let mut frame = RenderFrame::default();
-        frame.push_primitive(0, triangle_at(-20.0, RenderColor::RED));
-        frame.push_primitive(
-            0,
-            RenderPrimitive::Text(RenderText::new(RenderPoint::ZERO, "middle")),
-        );
-        frame.push_primitive(0, triangle_at(20.0, RenderColor::RED));
-
-        let primitives = scene_primitives_from_frame(&frame, Viewport::new(1280.0, 720.0));
-
-        assert_eq!(
-            primitives
-                .iter()
-                .map(|primitive| primitive.kind)
-                .collect::<Vec<_>>(),
-            [
-                PrimitiveKind::Path,
-                PrimitiveKind::Text,
-                PrimitiveKind::Path
-            ]
-        );
-    }
-
-    #[test]
-    fn layer_order_controls_scene_order() {
-        let mut frame = RenderFrame::default();
-        frame.push_layer(RenderLayer::new(10).with_primitive(triangle_at(10.0, RenderColor::RED)));
-        frame.push_layer(RenderLayer::new(-1).with_primitive(RenderPrimitive::Text(
-            RenderText::new(RenderPoint::ZERO, "first"),
-        )));
-
-        let primitives = scene_primitives_from_frame(&frame, Viewport::new(1280.0, 720.0));
-
-        assert_eq!(primitives[0].kind, PrimitiveKind::Text);
-        assert_eq!(primitives[1].kind, PrimitiveKind::Path);
     }
 }

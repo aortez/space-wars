@@ -175,15 +175,8 @@ fn garden_lab_pause_step_and_renderers_smoke() {
     run_functional_test_with_seed("garden-smoke", "winit-femtovg", 42, |h| {
         let ready = h.wait_until_ready();
         let mut state = h.activate_until_scenario("garden-lab", ready);
-        for renderer in ["vector", "raster"] {
+        for renderer in ["raster"] {
             state = h.activate_guarded("launcher.settings", &state);
-            if control_value(&state, "launcher.settings.renderer.next") != Some(renderer) {
-                state = h.activate_guarded("launcher.settings.renderer.next", &state);
-            }
-            assert_eq!(
-                control_value(&state, "launcher.settings.renderer.next"),
-                Some(renderer)
-            );
             h.activate_guarded("launcher.settings.start", &state);
             state = h.wait_for(
                 UiStatePredicate {
@@ -230,15 +223,8 @@ fn garden_lab_controls_lifecycle_and_both_renderers() {
     run_functional_test_with_seed("garden-lab", "winit-femtovg", 42, |h| {
         let ready = h.wait_until_ready();
         let mut s = h.activate_until_scenario("garden-lab", ready);
-        for renderer in ["vector", "raster"] {
+        for renderer in ["raster"] {
             s = h.activate_guarded("launcher.settings", &s);
-            if control_value(&s, "launcher.settings.renderer.next") != Some(renderer) {
-                s = h.activate_guarded("launcher.settings.renderer.next", &s);
-            }
-            assert_eq!(
-                control_value(&s, "launcher.settings.renderer.next"),
-                Some(renderer)
-            );
             s = h.activate_guarded("launcher.settings.back", &s);
             h.capture_screenshot(&format!("garden-{renderer}-launcher.png"));
             h.activate_guarded("launcher.start", &s);
@@ -694,15 +680,8 @@ fn garden_lab_moss_surfaces_light_motion_and_support_loss_in_both_renderers() {
     run_functional_test_with_seed("garden-moss", "winit-femtovg", 42, |h| {
         let ready = h.wait_until_ready();
         let mut s = h.activate_until_scenario("garden-lab", ready);
-        for renderer in ["vector", "raster"] {
+        for renderer in ["raster"] {
             s = h.activate_guarded("launcher.settings", &s);
-            if control_value(&s, "launcher.settings.renderer.next") != Some(renderer) {
-                s = h.activate_guarded("launcher.settings.renderer.next", &s);
-            }
-            assert_eq!(
-                control_value(&s, "launcher.settings.renderer.next"),
-                Some(renderer)
-            );
             s = h.activate_guarded("launcher.settings.back", &s);
             h.activate_guarded("launcher.start", &s);
             s = h.wait_for(
@@ -888,15 +867,8 @@ fn garden_lab_tree_bed_grows_cuts_and_returns_in_both_renderers() {
     run_functional_test_with_seed("garden-tree", "winit-femtovg", 42, |h| {
         let ready = h.wait_until_ready();
         let mut s = h.activate_until_scenario("garden-lab", ready);
-        for renderer in ["vector", "raster"] {
+        for renderer in ["raster"] {
             s = h.activate_guarded("launcher.settings", &s);
-            if control_value(&s, "launcher.settings.renderer.next") != Some(renderer) {
-                s = h.activate_guarded("launcher.settings.renderer.next", &s);
-            }
-            assert_eq!(
-                control_value(&s, "launcher.settings.renderer.next"),
-                Some(renderer)
-            );
             s = h.activate_guarded("launcher.settings.back", &s);
             h.activate_guarded("launcher.start", &s);
             s = h.wait_for(

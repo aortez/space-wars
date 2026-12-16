@@ -3072,7 +3072,7 @@ pub enum ClockEventProfile {
     Demo,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LaunchSettings {
     #[serde(
@@ -3085,13 +3085,6 @@ pub struct LaunchSettings {
         deserialize_with = "deserialize_launch_seed"
     )]
     pub seed: u64,
-    #[serde(default = "default_launch_renderer")]
-    pub renderer: RendererSetting,
-    #[serde(
-        default = "default_launch_raster_scale",
-        deserialize_with = "deserialize_launch_raster_scale"
-    )]
-    pub raster_scale: f32,
 }
 
 impl Default for LaunchSettings {
@@ -3099,8 +3092,6 @@ impl Default for LaunchSettings {
         Self {
             scenario: "spacewars".into(),
             seed: 0,
-            renderer: RendererSetting::Vector,
-            raster_scale: 1.0,
         }
     }
 }
@@ -3111,110 +3102,6 @@ fn default_launch_scenario() -> String {
 
 const fn default_launch_seed() -> u64 {
     0
-}
-
-const fn default_launch_renderer() -> RendererSetting {
-    RendererSetting::Vector
-}
-
-const fn default_launch_raster_scale() -> f32 {
-    1.0
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RendererSetting {
-    #[default]
-    Vector,
-    Raster,
-}
-
-impl<'de> Deserialize<'de> for RendererSetting {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        deserializer.deserialize_any(RendererSettingVisitor)
-    }
-}
-
-struct RendererSettingVisitor;
-
-impl<'de> Visitor<'de> for RendererSettingVisitor {
-    type Value = RendererSetting;
-
-    fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter.write_str("a renderer name")
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-    where
-        E: serde::de::Error,
-    {
-        Ok(match value {
-            "vector" => RendererSetting::Vector,
-            "raster" => RendererSetting::Raster,
-            _ => default_launch_renderer(),
-        })
-    }
-
-    fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
-    where
-        E: serde::de::Error,
-    {
-        self.visit_str(value.as_str())
-    }
-
-    fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E>
-    where
-        E: serde::de::Error,
-    {
-        Ok(default_launch_renderer())
-    }
-
-    fn visit_i64<E>(self, _value: i64) -> Result<Self::Value, E>
-    where
-        E: serde::de::Error,
-    {
-        Ok(default_launch_renderer())
-    }
-
-    fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E>
-    where
-        E: serde::de::Error,
-    {
-        Ok(default_launch_renderer())
-    }
-
-    fn visit_f64<E>(self, _value: f64) -> Result<Self::Value, E>
-    where
-        E: serde::de::Error,
-    {
-        Ok(default_launch_renderer())
-    }
-
-    fn visit_unit<E>(self) -> Result<Self::Value, E>
-    where
-        E: serde::de::Error,
-    {
-        Ok(default_launch_renderer())
-    }
-
-    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-    where
-        A: SeqAccess<'de>,
-    {
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
-        Ok(default_launch_renderer())
-    }
-
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-        Ok(default_launch_renderer())
-    }
 }
 
 fn deserialize_launch_scenario<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -3385,91 +3272,6 @@ impl<'de> Visitor<'de> for LaunchSeedVisitor {
     {
         while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
         Ok(default_launch_seed())
-    }
-}
-
-fn deserialize_launch_raster_scale<'de, D>(deserializer: D) -> Result<f32, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    deserializer.deserialize_any(LaunchRasterScaleVisitor)
-}
-
-struct LaunchRasterScaleVisitor;
-
-impl<'de> Visitor<'de> for LaunchRasterScaleVisitor {
-    type Value = f32;
-
-    fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter.write_str("a raster scale number")
-    }
-
-    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
-    where
-        E: serde::de::Error,
-    {
-        Ok(value as f32)
-    }
-
-    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
-    where
-        E: serde::de::Error,
-    {
-        Ok(value as f32)
-    }
-
-    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
-    where
-        E: serde::de::Error,
-    {
-        Ok(value as f32)
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-    where
-        E: serde::de::Error,
-    {
-        Ok(value
-            .trim()
-            .parse()
-            .unwrap_or_else(|_| default_launch_raster_scale()))
-    }
-
-    fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
-    where
-        E: serde::de::Error,
-    {
-        self.visit_str(value.as_str())
-    }
-
-    fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E>
-    where
-        E: serde::de::Error,
-    {
-        Ok(default_launch_raster_scale())
-    }
-
-    fn visit_unit<E>(self) -> Result<Self::Value, E>
-    where
-        E: serde::de::Error,
-    {
-        Ok(default_launch_raster_scale())
-    }
-
-    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-    where
-        A: SeqAccess<'de>,
-    {
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
-        Ok(default_launch_raster_scale())
-    }
-
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-        Ok(default_launch_raster_scale())
     }
 }
 

@@ -2,7 +2,6 @@
 //! alive until it completes; source/simulation/projection and GL are untimed.
 use super::{Context, Error, Stamp, live_retained};
 use crate::{
-    client_scenarios::RenderBackend,
     gpu_scene::{
         presentation,
         scalable::{BuildProfile, Builder},
@@ -35,7 +34,7 @@ pub(super) fn run(
     for fixture in live_retained::FIXTURES {
         let mut s = live_retained::scenario(v, fixture)?;
         s.step(&[], Duration::from_nanos(16_666_667));
-        let frames = s.render_frames(RenderBackend::Raster, v);
+        let frames = s.render_frames(v);
         let plan = presentation::build_with_retained(&frames, v, s.frame_layout(), 1., true)?;
         let mut seen = BTreeSet::new();
         let definitions: Vec<_> = plan

@@ -8,8 +8,8 @@ use engine_nes::{AudioOutput, FrameInput, NES_PALETTE_RGB565};
 use scenario_nes::{NesAction, NesScenarioConfig, NesScenarioError, NesScenarioState};
 
 use super::{
-    ClientScenario, RenderBackend, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError,
-    ScenarioRegistration, ScenarioStartMode,
+    ClientScenario, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration,
+    ScenarioStartMode,
 };
 use crate::input::ClientInput;
 use crate::nes_audio::CpalAudioOutput;
@@ -169,7 +169,7 @@ impl ClientScenario for NativeNesClientScenario {
         ])]
     }
 
-    fn render_frames(&self, _renderer: RenderBackend, _viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, _viewport: Viewport) -> Vec<RenderFrame> {
         Vec::new()
     }
 

@@ -39,7 +39,7 @@ fn projected(mut plan: Plan) -> Plan {
 
 #[test]
 fn reserved_storage_preserves_live_scenes_and_changing_viewports() {
-    use crate::client_scenarios::{self, RenderBackend, ScenarioStartMode};
+    use crate::client_scenarios::{self, ScenarioStartMode};
     let viewport = Viewport::new(1024., 768.);
     let mut scratch = scratch::Scratch::default();
     for id in ["clock", "pizza", "spacewars"] {
@@ -54,7 +54,7 @@ fn reserved_storage_preserves_live_scenes_and_changing_viewports() {
             .unwrap();
         for tick in 0..=240 {
             if [0, 120, 240].contains(&tick) {
-                let frames = scenario.render_frames(RenderBackend::Raster, viewport);
+                let frames = scenario.render_frames(viewport);
                 let before = frames.clone();
                 for v in [viewport, Viewport::new(801., 481.)] {
                     compare(&frames, v, scenario.frame_layout());

@@ -2,7 +2,7 @@
 mod comparison;
 mod splash;
 use crate::{
-    render::{self, Viewport},
+    render::Viewport,
     thruster_visual_tests::{raster, svg, write_png},
 };
 use engine_common::{
@@ -54,19 +54,15 @@ fn drain_wall_lab_keeps_rendered_water_outside_the_panels() {
                 continue;
             }
             let frame = fixture.frame();
-            let vector =
-                render::scene_primitives_from_frames(std::slice::from_ref(&frame), viewport);
-            assert!(vector.len() < 1500);
-            assert!(
-                vector
-                    .iter()
-                    .all(|p| !p.commands.contains("NaN") && !p.commands.contains("inf"))
-            );
+            let count = crate::raster::primitive_count(std::slice::from_ref(&frame));
+            assert!(count < 1500);
+            let export = svg(&frame, viewport);
+            assert!(!export.contains("NaN") && !export.contains("inf"));
             let pixels = raster(&frame, viewport);
             if let Some(output) = &output {
                 let name = format!("drain-mirror-{mirrored}-tick-{tick}");
                 write_png(&output.join(format!("{name}.png")), &pixels);
-                std::fs::write(output.join(format!("{name}.svg")), svg(&frame, viewport)).unwrap();
+                std::fs::write(output.join(format!("{name}.svg")), export).unwrap();
             }
             // Camera is 120 room units tall, centered at (0,-25). The
             // rasterizer fills inclusive floor/ceil x spans, reaching up to 1.5
@@ -116,13 +112,10 @@ fn responsive_floor_lab_captures_load_opening_and_passive_hull_exit() {
         }
         let mut frame = fixture.frame();
         frame.camera = Camera2::new(RenderPoint::new(0.0, units(-10.0)), units(110.0));
-        let vector = render::scene_primitives_from_frames(std::slice::from_ref(&frame), viewport);
-        assert!(vector.len() < 1500);
-        assert!(
-            vector
-                .iter()
-                .all(|p| !p.commands.contains("NaN") && !p.commands.contains("inf"))
-        );
+        let count = crate::raster::primitive_count(std::slice::from_ref(&frame));
+        assert!(count < 1500);
+        let export = svg(&frame, viewport);
+        assert!(!export.contains("NaN") && !export.contains("inf"));
         let pixels = raster(&frame, viewport);
         if tick <= 240 {
             assert!(pixels.as_slice().iter().filter(|p| is_water(**p)).count() > 100);
@@ -191,8 +184,6 @@ fn water_impact_response_changes_visible_surface_without_extra_water_or_draw_ite
         );
         for (fixture, name) in [(&control, "control"), (&response, "response")] {
             let frame = fixture.frame();
-            let vector =
-                render::scene_primitives_from_frames(std::slice::from_ref(&frame), viewport);
             let items = frame
                 .layers
                 .iter()
@@ -203,13 +194,8 @@ fn water_impact_response_changes_visible_surface_without_extra_water_or_draw_ite
                 75 + fixture.water.stats().parcels * 2,
                 "25 support + 50 water primitives + incoming compact drop (body + rim highlight); no overlays"
             );
-            // The adapter may batch adjacent flat rectangles, unlike waves.
-            assert!(!vector.is_empty() && vector.len() <= items);
-            assert!(
-                vector
-                    .iter()
-                    .all(|p| !p.commands.contains("NaN") && !p.commands.contains("inf"))
-            );
+            let export = svg(&frame, viewport);
+            assert!(!export.contains("NaN") && !export.contains("inf"));
             if let Some(output) = &output {
                 let name = format!("water-impact-{name}-tick-{tick}");
                 write_png(
@@ -357,13 +343,9 @@ fn digit_rain_lab_captures_production_renderers() {
         }
         let frame = fixture.frame();
         let pixels = raster(&frame, viewport);
-        let vector = render::scene_primitives_from_frames(std::slice::from_ref(&frame), viewport);
-        assert!(
-            vector
-                .iter()
-                .all(|p| !p.commands.contains("NaN") && !p.commands.contains("inf"))
-        );
-        assert!(vector.len() <= 2400);
+        let export = svg(&frame, viewport);
+        assert!(!export.contains("NaN") && !export.contains("inf"));
+        assert!(crate::raster::primitive_count(std::slice::from_ref(&frame)) <= 2400);
         // Water in the otherwise empty vertical interval between the middle
         // and bottom bars. This runs in CI, not only during artifact export.
         if tick < 480 {
@@ -461,13 +443,9 @@ fn four_digit_rain_lab_captures_share_the_bounded_renderer_path() {
         if ![240, 361, 420].contains(&tick) {
             continue;
         }
-        let vector = render::scene_primitives_from_frames(std::slice::from_ref(&frame), viewport);
-        assert!(
-            vector
-                .iter()
-                .all(|p| !p.commands.contains("NaN") && !p.commands.contains("inf"))
-        );
-        assert!(vector.len() <= 3600);
+        let export = svg(&frame, viewport);
+        assert!(!export.contains("NaN") && !export.contains("inf"));
+        assert!(crate::raster::primitive_count(std::slice::from_ref(&frame)) <= 3600);
         // Rain reaches all four lanes. Retirement is intentionally intermittent;
         // a released drop need not already be below every digit one tick later.
         let mut total = 0;
@@ -561,14 +539,9 @@ fn live_clock_rain_captures_wet_digits_and_a_time_correction_on_both_layouts() {
             }
             let frame = ClockScenario::render_frame(&state);
             let pixels = raster(&frame, viewport);
-            let vector =
-                render::scene_primitives_from_frames(std::slice::from_ref(&frame), viewport);
-            assert!(
-                vector
-                    .iter()
-                    .all(|p| !p.commands.contains("NaN") && !p.commands.contains("inf"))
-            );
-            assert!(vector.len() <= 3600);
+            let export = svg(&frame, viewport);
+            assert!(!export.contains("NaN") && !export.contains("inf"));
+            assert!(crate::raster::primitive_count(std::slice::from_ref(&frame)) <= 6000);
             ClockScenario::step(
                 &mut dry,
                 &[ClockAction::set_reading(reading)],
@@ -619,16 +592,9 @@ fn water_edge_lab_captures_production_renderers() {
                     let frame = fixture.frame();
                     let viewport = Viewport::new(1200.0, 660.0);
                     let pixels = raster(&frame, viewport);
-                    let vector = render::scene_primitives_from_frames(
-                        std::slice::from_ref(&frame),
-                        viewport,
-                    );
-                    assert!(
-                        vector
-                            .iter()
-                            .all(|p| !p.commands.contains("NaN") && !p.commands.contains("inf"))
-                    );
-                    assert!(vector.len() <= 1200);
+                    let export = svg(&frame, viewport);
+                    assert!(!export.contains("NaN") && !export.contains("inf"));
+                    assert!(crate::raster::primitive_count(std::slice::from_ref(&frame)) <= 1200);
                     assert!(pixels.as_slice().iter().any(|p| p.b > 180 && p.g > 100));
                     if matches!(profile, Profile::Ledge) && tick <= 60 {
                         // A near-lip scan in actual output pixels. Leave one

@@ -163,11 +163,6 @@ impl Launcher {
             selections.launch.seed = crate::match_world::fresh_seed(selections.launch.seed);
         }
         let benchmark = mode == StartMode::Benchmark;
-        selections.launch.renderer = crate::renderer_policy::resolve(
-            selections.launch.renderer,
-            window.get_raster_only(),
-            "manual_launch",
-        );
         if benchmark
             && !host::scenario_registration(&selections.launch.scenario)
                 .is_some_and(|registration| registration.capabilities.benchmark)
@@ -217,17 +212,6 @@ impl Launcher {
         let mut candidate = self.settings.read().unwrap().clone();
         let mut launch = crate::launch_from_settings(&candidate);
         launch.scenario = request.scenario_id().to_owned();
-        if let Ok(renderer) = crate::renderer_from_label(window.get_launcher_renderer().as_str()) {
-            launch.renderer = renderer;
-        }
-        if let Ok(scale) = window.get_launcher_raster_scale_text().parse::<f32>() {
-            launch.raster_scale = crate::normalize_raster_scale(scale);
-        }
-        launch.renderer = crate::renderer_policy::resolve(
-            launch.renderer,
-            window.get_raster_only(),
-            "lobby_launch",
-        );
         let mut remote_seats: [Option<host::RemoteSeatSpec>;
             scenario_spacewars::MAX_SPACEWARS_SEATS] = std::array::from_fn(|_| None);
         let mut remote_auto_join = false;
@@ -315,11 +299,6 @@ impl Launcher {
         window.set_launcher_error_text("".into());
         let mut effective = self.settings.read().unwrap().clone();
         let mut launch = crate::launch_from_settings(&effective);
-        launch.renderer = crate::renderer_policy::resolve(
-            launch.renderer,
-            window.get_raster_only(),
-            "automatic_launch",
-        );
         launch.scenario = scenario.into();
         if scenario == "chess" {
             launch.seed = crate::match_world::fresh_seed(launch.seed);
@@ -376,8 +355,6 @@ impl Launcher {
         tracing::info!(
             scenario = launch.scenario,
             seed = launch.seed,
-            renderer = launch.renderer.label(),
-            raster_scale = launch.raster_scale,
             automatic,
             benchmark,
             save_needed,
@@ -543,7 +520,6 @@ impl Launcher {
         window.set_launcher_busy(false);
         tracing::info!(
             scenario = pending.launch.scenario,
-            renderer = pending.launch.renderer.label(),
             automatic = pending.automatic,
             outcome,
             elapsed_ms = pending.started_at.elapsed().as_millis() as u64,
@@ -703,61 +679,6 @@ mod tests {
     }
 
     #[test]
-    fn raster_only_clock_survives_settings_return_and_stale_vector_selection() {
-        let harness = Harness::new(Arc::new(|_| Ok(())));
-        let window = &harness.window;
-        window.set_raster_only(true);
-        {
-            let mut settings = harness.launcher.settings.write().unwrap();
-            settings.launch.scenario = "clock".into();
-            settings.launch.renderer = engine_common::RendererSetting::Vector;
-            settings.clock.event_profile = engine_common::ClockEventProfile::Off;
-        }
-        harness.show_menu();
-        assert_eq!(window.get_launcher_renderer(), "raster");
-        window.set_launcher_settings_visible(true);
-        // The Clock lists Renderer on its top page.
-        let launcher = crate::clock_menu::Menu::Launcher;
-        crate::clock_menu::show(
-            window,
-            launcher,
-            crate::clock_menu::Page::Top,
-            Some("renderer"),
-        );
-        assert_eq!(
-            crate::clock_menu::selected(window, launcher),
-            "launcher.settings.renderer"
-        );
-        for action in [UiAction::Left, UiAction::Right, UiAction::Confirm] {
-            window.invoke_ui_action(action.code());
-            assert_eq!(window.get_launcher_renderer(), "raster");
-        }
-
-        // A stale UI field must also be resolved before saving or starting.
-        window.set_launcher_renderer("vector".into());
-        window.invoke_launcher_start_game();
-        harness.wait_for(|| !window.get_launcher_busy());
-        assert_clock_is_raster(window);
-        assert_eq!(
-            harness.launcher.settings.read().unwrap().launch.renderer,
-            engine_common::RendererSetting::Raster
-        );
-
-        harness
-            .launcher
-            .render_timer
-            .borrow_mut()
-            .take()
-            .unwrap()
-            .stop();
-        harness.show_menu();
-        assert_eq!(window.get_launcher_renderer(), "raster");
-        window.invoke_launcher_start_game();
-        harness.wait_for(|| !window.get_launcher_busy());
-        assert_clock_is_raster(window);
-    }
-
-    #[test]
     fn clock_settings_start_on_their_top_page_after_a_change_of_scenario_or_a_run() {
         use crate::clock_menu::{self, Page};
         let harness = Harness::new(Arc::new(|_| Ok(())));
@@ -793,13 +714,6 @@ mod tests {
 
     fn assert_clock_is_raster(window: &MainWindow) {
         assert!(window.get_launcher_error_text().is_empty());
-        assert_eq!(window.get_launcher_renderer(), "raster");
-        assert!(
-            window
-                .get_runtime_diagnostics()
-                .lines()
-                .any(|line| line == "renderer=raster")
-        );
         assert!(window.get_raster_visible());
         let pixels = window.get_raster_frame().to_rgb8().unwrap();
         // Verify actual Clock content, not just a responsive host or HUD.
@@ -814,13 +728,10 @@ mod tests {
     }
 
     #[test]
-    fn automatic_clock_resolves_saved_vector_without_saving_autostart_overrides() {
+    fn automatic_clock_launches_raster_without_saving_autostart_overrides() {
         let harness = Harness::new(Arc::new(|_| {
             panic!("automatic launch must not save settings")
         }));
-        harness.window.set_raster_only(true);
-        harness.launcher.settings.write().unwrap().launch.renderer =
-            engine_common::RendererSetting::Vector;
         harness
             .launcher
             .start_automatic(&crate::autostart::Activity {
@@ -834,13 +745,11 @@ mod tests {
     }
 
     #[test]
-    fn direct_clock_launch_has_a_final_renderer_guard() {
+    fn direct_clock_launch_renders_raster_frame() {
         let harness = Harness::new(Arc::new(|_| Ok(())));
-        harness.window.set_raster_only(true);
         let settings = harness.launcher.settings.read().unwrap().clone();
         let mut launch = crate::launch_from_settings(&settings);
         launch.scenario = "clock".into();
-        launch.renderer = host::RenderBackend::Vector;
         let timer = crate::start_scenario_from_launch(
             &harness.window,
             &launch,

@@ -49,17 +49,8 @@ fn managed_floor_is_visible_in_renderer_inputs_and_reported_in_clock_state() {
                 preview(&mut scenario, event);
             }
             assert_eq!(scenario.clock_state().unwrap().floor, mode);
-            let frames = scenario.render_frames(RenderBackend::Raster, viewport);
-            assert_eq!(
-                frames,
-                scenario.render_frames(RenderBackend::Vector, viewport)
-            );
-            let presentation = crate::render::scene_presentation_from_frames_with_layout(
-                &frames,
-                viewport,
-                scenario.frame_layout(),
-            );
-            assert!(!presentation.main_primitives.is_empty());
+            let frames = scenario.render_frames(viewport);
+            assert!(crate::raster::primitive_count(&frames) > 0);
             let pixels = renderer
                 .image_from_frames_with_layout(
                     &frames,

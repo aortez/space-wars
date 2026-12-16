@@ -154,9 +154,6 @@ pub(crate) struct UiInventoryContext {
     pub(crate) launch_available: bool,
     pub(crate) launcher_error: Option<String>,
     pub(crate) scenario_error: Option<String>,
-    pub(crate) renderer: String,
-    pub(crate) raster_only: bool,
-    pub(crate) raster_scale: String,
     pub(crate) match_length: String,
     pub(crate) match_starfield: String,
     pub(crate) combat_break_interval: String,
@@ -199,7 +196,7 @@ pub(crate) struct UiInventory {
 }
 
 pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContext) -> UiInventory {
-    let mut inventory = match screen {
+    let inventory = match screen {
         UiScreen::LauncherUpdates | UiScreen::PauseUpdates => UiInventory {
             selected_control: context.updates_selected.clone(),
             controls: {
@@ -422,13 +419,6 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
         },
         UiScreen::GameOver => game_over_inventory(context),
     };
-    if context.raster_only {
-        for control in &mut inventory.controls {
-            if control.id.starts_with("launcher.settings.renderer.") {
-                control.enabled = false;
-            }
-        }
-    }
     inventory
 }
 
@@ -588,8 +578,6 @@ fn launcher_main_inventory(context: &UiInventoryContext) -> UiInventory {
 pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'static str] {
     match seat_count {
         3 => &[
-            "launcher.settings.renderer",
-            "launcher.settings.raster-scale",
             "launcher.settings.match.mode",
             "launcher.settings.match.player-1",
             "launcher.settings.match.side-1",
@@ -607,8 +595,6 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.back",
         ],
         4 => &[
-            "launcher.settings.renderer",
-            "launcher.settings.raster-scale",
             "launcher.settings.match.mode",
             "launcher.settings.match.player-1",
             "launcher.settings.match.side-1",
@@ -628,8 +614,6 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.back",
         ],
         _ => &[
-            "launcher.settings.renderer",
-            "launcher.settings.raster-scale",
             "launcher.settings.match.mode",
             "launcher.settings.match.player-1",
             "launcher.settings.match.player-2",
@@ -656,11 +640,8 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
             } else {
                 "Off"
             };
-            let raster_value = format!("{}×", context.raster_scale);
             for &id in ids {
                 let value = match id {
-                    "launcher.settings.renderer" => context.renderer.as_str(),
-                    "launcher.settings.raster-scale" => raster_value.as_str(),
                     "launcher.settings.match.mode" => context.spacewars_match_mode.as_str(),
                     "launcher.settings.match.player-1" => context.spacewars_player_1.as_str(),
                     "launcher.settings.match.side-1" => context.spacewars_sides[0].as_str(),
@@ -694,16 +675,6 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
         "spacewars-classic" => {
             push_choice(
                 &mut controls,
-                "launcher.settings.renderer",
-                &context.renderer,
-            );
-            push_choice(
-                &mut controls,
-                "launcher.settings.raster-scale",
-                &format!("{}×", context.raster_scale),
-            );
-            push_choice(
-                &mut controls,
                 "launcher.settings.spacewars.preset",
                 &context.spacewars_preset,
             );
@@ -728,8 +699,6 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
                 &context.spacewars_player_2,
             );
             &[
-                "launcher.settings.renderer",
-                "launcher.settings.raster-scale",
                 "launcher.settings.spacewars.preset",
                 "launcher.settings.spacewars.planets",
                 "launcher.settings.spacewars.asteroids",
@@ -739,16 +708,6 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
             ]
         }
         "spacewars-terrain-combat" | "spacewars-terrain-duel" => {
-            push_choice(
-                &mut controls,
-                "launcher.settings.renderer",
-                &context.renderer,
-            );
-            push_choice(
-                &mut controls,
-                "launcher.settings.raster-scale",
-                &format!("{}×", context.raster_scale),
-            );
             push_choice(
                 &mut controls,
                 "launcher.settings.combat.break-interval",
@@ -784,8 +743,6 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
                 },
             );
             &[
-                "launcher.settings.renderer",
-                "launcher.settings.raster-scale",
                 "launcher.settings.combat.break-interval",
                 "launcher.settings.combat.break-duration",
                 "launcher.settings.combat.mission",
@@ -799,16 +756,6 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
         | "spacewars-terrain-travel-duel"
         | "spacewars-terrain-arena"
         | "spacewars-terrain-arena-duel" => {
-            push_choice(
-                &mut controls,
-                "launcher.settings.renderer",
-                &context.renderer,
-            );
-            push_choice(
-                &mut controls,
-                "launcher.settings.raster-scale",
-                &format!("{}×", context.raster_scale),
-            );
             push_choice(
                 &mut controls,
                 "launcher.settings.travel.asteroid-interval",
@@ -829,8 +776,6 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
                 },
             );
             &[
-                "launcher.settings.renderer",
-                "launcher.settings.raster-scale",
                 "launcher.settings.travel.asteroid-interval",
                 "launcher.settings.travel.asteroid-strength",
                 "launcher.settings.travel.loose-dirt",
@@ -838,16 +783,6 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
             ]
         }
         "pizza" => {
-            push_choice(
-                &mut controls,
-                "launcher.settings.renderer",
-                &context.renderer,
-            );
-            push_choice(
-                &mut controls,
-                "launcher.settings.raster-scale",
-                &format!("{}×", context.raster_scale),
-            );
             push_choice(
                 &mut controls,
                 "launcher.settings.pizza.desired-balls",
@@ -873,8 +808,6 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
                 &context.pizza_live_ball_limit,
             );
             &[
-                "launcher.settings.renderer",
-                "launcher.settings.raster-scale",
                 "launcher.settings.pizza.desired-balls",
                 "launcher.settings.pizza.spawn-rate",
                 "launcher.settings.pizza.automatic-events",
@@ -889,22 +822,10 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
         | "spacewars-surface-round" => {
             push_choice(
                 &mut controls,
-                "launcher.settings.renderer",
-                &context.renderer,
-            );
-            push_choice(
-                &mut controls,
-                "launcher.settings.raster-scale",
-                &format!("{}×", context.raster_scale),
-            );
-            push_choice(
-                &mut controls,
                 "launcher.settings.expedition.players",
                 &context.expedition_players,
             );
             &[
-                "launcher.settings.renderer",
-                "launcher.settings.raster-scale",
                 "launcher.settings.expedition.players",
                 "launcher.settings.back",
             ]
@@ -927,23 +848,7 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
                 "launcher.settings.back",
             ]
         }
-        _ => {
-            push_choice(
-                &mut controls,
-                "launcher.settings.renderer",
-                &context.renderer,
-            );
-            push_choice(
-                &mut controls,
-                "launcher.settings.raster-scale",
-                &format!("{}×", context.raster_scale),
-            );
-            &[
-                "launcher.settings.renderer",
-                "launcher.settings.raster-scale",
-                "launcher.settings.back",
-            ]
-        }
+        _ => &["launcher.settings.back"],
     };
 
     controls.push(UiControl::new("launcher.settings.back", "Back", true));
@@ -1187,8 +1092,6 @@ mod tests {
         UiInventoryContext {
             selected_scenario: scenario.into(),
             launch_available: true,
-            renderer: "raster".into(),
-            raster_scale: "2.0".into(),
             combat_break_interval: "15".into(),
             combat_break_duration: "4".into(),
             combat_mission: "Dogfight".into(),
@@ -1227,32 +1130,6 @@ mod tests {
             .iter()
             .map(|control| control.id.as_str())
             .collect()
-    }
-
-    /// The Clock's renderer rows come from its pages, which
-    /// `ipc::tests::every_clock_control_is_listed_on_its_page_and_activates_as_its_input_does`
-    /// covers.
-    #[test]
-    fn raster_only_inventory_disables_renderer_but_not_scale_or_launch() {
-        for scenario in ["pizza", "spacewars-classic", "rover-lab"] {
-            let mut context = context(scenario);
-            context.raster_only = true;
-            let inventory = inventory_for_screen(UiScreen::LauncherSettings, &context);
-            let renderer_controls: Vec<_> = inventory
-                .controls
-                .iter()
-                .filter(|control| control.id.starts_with("launcher.settings.renderer."))
-                .collect();
-            assert_eq!(renderer_controls.len(), 2, "{scenario}");
-            assert!(renderer_controls.iter().all(|control| !control.enabled));
-            assert!(
-                inventory
-                    .controls
-                    .iter()
-                    .filter(|control| !control.id.starts_with("launcher.settings.renderer."))
-                    .all(|control| control.enabled)
-            );
-        }
     }
 
     #[test]
@@ -1481,34 +1358,34 @@ mod tests {
     #[test]
     fn settings_inventory_matches_each_scenario() {
         let cases = [
-            ("spacewars", 26, "launcher.settings.match.player-2"),
+            ("spacewars", 22, "launcher.settings.match.player-2"),
             (
                 "spacewars-classic",
-                16,
+                12,
                 "launcher.settings.spacewars.player-2",
             ),
-            ("pizza", 14, "launcher.settings.pizza.live-ball-limit"),
-            ("rover-lab", 6, "launcher.settings.raster-scale"),
+            ("pizza", 10, "launcher.settings.pizza.live-ball-limit"),
+            ("rover-lab", 2, "launcher.settings.back"),
             (
                 "spacewars-surface-blocks",
-                8,
+                4,
                 "launcher.settings.expedition.players",
             ),
             (
                 "spacewars-surface-contour",
-                8,
+                4,
                 "launcher.settings.expedition.players",
             ),
             (
                 "spacewars-surface-round",
-                8,
+                4,
                 "launcher.settings.expedition.players",
             ),
             ("falling", 2, "launcher.settings.back"),
             ("nes", 6, "launcher.settings.nes.cartridge"),
             (
                 "surface-expedition",
-                8,
+                4,
                 "launcher.settings.expedition.players",
             ),
         ];
@@ -1520,11 +1397,11 @@ mod tests {
                 | "spacewars-terrain"
                 | "spacewars-surface-blocks"
                 | "spacewars-surface-contour"
-                | "spacewars-surface-round" => 2,
-                "spacewars" => 4,
-                "spacewars-classic" => 6,
-                "pizza" => 5,
-                "rover-lab" => 1,
+                | "spacewars-surface-round" => 0,
+                "spacewars" => 2,
+                "spacewars-classic" => 4,
+                "pizza" => 3,
+                "rover-lab" => 0,
                 "falling" => 0,
                 "nes" => 0,
                 _ => unreachable!(),
@@ -1589,8 +1466,10 @@ mod tests {
                 .and_then(|control| control.value.as_deref())
         };
 
-        assert_eq!(value("launcher.settings.renderer.previous"), Some("raster"));
-        assert_eq!(value("launcher.settings.raster-scale.next"), Some("2.0×"));
+        assert_eq!(
+            value("launcher.settings.spacewars.preset.previous"),
+            Some("Small Duel")
+        );
         assert_eq!(
             value("launcher.settings.spacewars.player-health.next"),
             Some("125%")

@@ -83,20 +83,18 @@ mod tests {
                 .unwrap();
             assert_eq!(scenario.registration().id, registration.id);
             scenario.step(&[], Duration::from_nanos(16_666_667));
-            for renderer in [RenderBackend::Vector, RenderBackend::Raster] {
-                let frames = scenario.render_frames(renderer, viewport);
-                let primitives: Vec<_> = frames
+            let frames = scenario.render_frames(viewport);
+            let primitives: Vec<_> = frames
+                .iter()
+                .flat_map(|f| &f.layers)
+                .flat_map(|l| &l.primitives)
+                .collect();
+            assert!(
+                primitives
                     .iter()
-                    .flat_map(|f| &f.layers)
-                    .flat_map(|l| &l.primitives)
-                    .collect();
-                assert!(
-                    primitives
-                        .iter()
-                        .any(|p| matches!(p,RenderPrimitive::Text(t) if t.text.contains(label)))
-                );
-                assert!(primitives.iter().any(|p| matches!(p,RenderPrimitive::Polygon(p) if p.fill.is_none() && p.stroke.is_some())));
-            }
+                    .any(|p| matches!(p, RenderPrimitive::Text(t) if t.text.contains(label)))
+            );
+            assert!(primitives.iter().any(|p| matches!(p, RenderPrimitive::Polygon(p) if p.fill.is_none() && p.stroke.is_some())));
         }
     }
 }

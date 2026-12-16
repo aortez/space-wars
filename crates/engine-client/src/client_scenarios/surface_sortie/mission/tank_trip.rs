@@ -219,7 +219,7 @@ pub(crate) fn visit(
         },
     );
     let portrait = Viewport::new(480., 800.);
-    let frames = game.render_frames(RenderBackend::Raster, portrait);
+    let frames = game.render_frames(portrait);
     for (seat, tank) in tanks(game).iter().enumerate() {
         let p = state(game).observation(seat);
         assert_eq!(tank.command.drive, 1.);

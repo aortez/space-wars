@@ -29,20 +29,18 @@ fn water_pixel_count(image: &SharedPixelBuffer<Rgb8Pixel>) -> usize {
 }
 
 fn validate_vector(frame: &RenderFrame, viewport: Viewport, label: &str) -> usize {
-    let vector = render::scene_primitives_from_frames(std::slice::from_ref(frame), viewport);
-    assert!(!vector.is_empty(), "{label}: empty vector output");
+    let count = crate::raster::primitive_count(std::slice::from_ref(frame));
+    assert!(count > 0, "{label}: empty scene output");
     assert!(
-        vector.len() <= 5000,
-        "{label}: vector primitive count {} exceeded bound",
-        vector.len()
+        count <= 6000,
+        "{label}: scene primitive count {count} exceeded bound",
     );
+    let export = svg(frame, viewport);
     assert!(
-        vector
-            .iter()
-            .all(|p| !p.commands.contains("NaN") && !p.commands.contains("inf")),
-        "{label}: non-finite vector path"
+        !export.contains("NaN") && !export.contains("inf"),
+        "{label}: non-finite scene geometry"
     );
-    vector.len()
+    count
 }
 
 #[test]

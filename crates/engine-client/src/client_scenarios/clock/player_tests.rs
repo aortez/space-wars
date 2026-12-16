@@ -128,18 +128,14 @@ fn player_duck_is_observable_and_renders_through_both_production_adapters() {
             3
         );
         assert!(current.body_count <= 9 && current.collider_count <= 9);
-        let frames = scenario.render_frames(RenderBackend::Raster, viewport);
-        assert_eq!(
-            frames,
-            scenario.render_frames(RenderBackend::Vector, viewport)
-        );
+        let frames = scenario.render_frames(viewport);
         let pixels = raster(&frames[0], viewport);
         let vector = svg(&frames[0], viewport);
         assert!(!vector.contains("NaN") && !vector.contains("inf"));
         // Text is composited by Slint over the raster image. The geometry-only
-        // SVG exporter omits text, so inspect the production adapter directly.
+        // SVG exporter omits text, so inspect the text overlay directly.
         assert!(
-            crate::render::scene_primitives_from_frames(&frames, viewport)
+            crate::render::raster_text_overlay(&frames, viewport, scenario.frame_layout())
                 .iter()
                 .any(|item| item.text == "P1 DUCK")
         );
@@ -199,21 +195,14 @@ fn visual_events_leave_the_player_and_course_visible_in_all_layouts() {
                 composed.state.player_duck_state(),
                 baseline.state.player_duck_state()
             );
-            let frames = composed.render_frames(RenderBackend::Raster, viewport);
-            assert_eq!(
-                frames,
-                composed.render_frames(RenderBackend::Vector, viewport)
-            );
+            let frames = composed.render_frames(viewport);
             assert!(
-                crate::render::scene_primitives_from_frames(&frames, viewport)
+                crate::render::raster_text_overlay(&frames, viewport, composed.frame_layout())
                     .iter()
                     .any(|item| item.text == "P1 DUCK")
             );
             let pixels = raster(&frames[0], viewport);
-            let reference = raster(
-                &baseline.render_frames(RenderBackend::Raster, viewport)[0],
-                viewport,
-            );
+            let reference = raster(&baseline.render_frames(viewport)[0], viewport);
             let lower = (pixels.width() * (pixels.height() * 3 / 4)) as usize;
             for (offset, (actual, expected)) in pixels.as_slice()[lower..]
                 .iter()
@@ -309,8 +298,8 @@ fn rain_and_player_share_a_visible_course_in_all_layouts() {
             assert_eq!(state.player_duck.unwrap().session_id, current.session_id);
             assert!(state.rain.unwrap().duck_course);
             assert!(state.body_count <= 9);
-            let frames = scene.render_frames(RenderBackend::Raster, viewport);
-            assert_eq!(frames, scene.render_frames(RenderBackend::Vector, viewport));
+            let frames = scene.render_frames(viewport);
+            assert_eq!(frames, scene.render_frames(viewport));
             let pixels = raster(&frames[0], viewport);
             assert!(
                 pixels
@@ -336,7 +325,7 @@ fn rain_and_player_share_a_visible_course_in_all_layouts() {
         }
         assert!(scene.state.player_duck_state().is_none());
         assert!(scene.state.rain_state().unwrap().duck_course);
-        let frames = scene.render_frames(RenderBackend::Raster, viewport);
+        let frames = scene.render_frames(viewport);
         if let Some(output) = &output {
             write_png(
                 &output.join(format!("rain-course-{name}-after-exit.png")),
@@ -430,8 +419,8 @@ fn player_joins_live_rain_and_keeps_visible_panels_through_cleanup_in_all_layout
                 assert!(rain.duck_joined && !rain.duck_course);
                 assert_eq!(rain.duck_phase, ClockRainDuckPhase::HandedOff);
             }
-            let frames = scene.render_frames(RenderBackend::Raster, viewport);
-            assert_eq!(frames, scene.render_frames(RenderBackend::Vector, viewport));
+            let frames = scene.render_frames(viewport);
+            assert_eq!(frames, scene.render_frames(viewport));
             let pixels = raster(&frames[0], viewport);
             assert!(
                 pixels

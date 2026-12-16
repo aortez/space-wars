@@ -142,26 +142,17 @@ pub(crate) fn install(
 }
 
 /// Changes the launcher's row named `id` by `delta`: a Clock setting, which
-/// the pages keep until Start saves it, or the renderer or its scale.
+/// the pages keep until Start saves it.
 fn adjust_launcher_row(window: &MainWindow, id: &str, delta: i32) {
     let Some(settings) = clock_menu::settings(window) else {
         return;
     };
-    match id {
-        "renderer" => crate::cycle_renderer(window, delta),
-        "raster-scale" => crate::cycle_raster_scale(window, delta),
-        _ => {
-            if let Some(setting) = clock_settings_table::find(id) {
-                publish_settings(
-                    window,
-                    clock_settings_table::stepped(setting, settings, delta),
-                );
-            }
-            return;
-        }
+    if let Some(setting) = clock_settings_table::find(id) {
+        publish_settings(
+            window,
+            clock_settings_table::stepped(setting, settings, delta),
+        );
     }
-    // The rows show the renderer's new value.
-    clock_menu::publish(window, &settings);
 }
 
 pub(crate) fn log_settings_change(previous: ClockSettings, next: ClockSettings, source: &str) {
@@ -263,8 +254,7 @@ mod tests {
     }
 
     /// In the launcher, a row's ‹ and › step its setting as the settings table
-    /// does, and the pages keep it for Start to save. Renderer and Raster
-    /// Scale step the launcher's own choices, which their rows then show.
+    /// does, and the pages keep it for Start to save.
     #[test]
     fn launcher_rows_step_their_settings_and_keep_them_on_the_pages() {
         slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
@@ -283,28 +273,5 @@ mod tests {
                 }
             }
         }
-        window.set_launcher_renderer("raster".into());
-        window.set_launcher_raster_scale_text("1.0".into());
-        publish_settings(&window, ClockSettings::default());
-        adjust_launcher_row(&window, "renderer", 1);
-        adjust_launcher_row(&window, "raster-scale", -1);
-        let shown = window
-            .get_clock_menu_launcher()
-            .top
-            .iter()
-            .map(|row| (row.id.to_string(), row.value.to_string()))
-            .collect::<Vec<_>>();
-        assert!(
-            shown.contains(&("renderer".into(), "vector".into())),
-            "{shown:?}"
-        );
-        assert!(
-            shown.contains(&("raster-scale".into(), "3.0×".into())),
-            "{shown:?}"
-        );
-        assert_eq!(
-            clock_menu::settings(&window),
-            Some(ClockSettings::default())
-        );
     }
 }

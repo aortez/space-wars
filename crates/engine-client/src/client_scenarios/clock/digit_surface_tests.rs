@@ -1,5 +1,4 @@
 use super::*;
-use crate::client_scenarios::RenderBackend;
 use crate::thruster_visual_tests::{raster, write_png};
 use engine_common::{
     ClockEventKind, ClockEventProfile, ClockSurfaceChangeKind, ClockSurfaceSource,
@@ -169,12 +168,8 @@ fn raster_frames_put_markers_on_the_lit_cells_they_ride() {
             let pixel = pixels.as_slice()[y as usize * pixels.width() as usize + x as usize];
             0.299 * f32::from(pixel.r) + 0.587 * f32::from(pixel.g) + 0.114 * f32::from(pixel.b)
         };
-        let render = |scenario: &ClockClientScenario| {
-            raster(
-                &scenario.render_frames(RenderBackend::Raster, viewport)[0],
-                viewport,
-            )
-        };
+        let render =
+            |scenario: &ClockClientScenario| raster(&scenario.render_frames(viewport)[0], viewport);
         // The dimmest lit pixel at rest, where every marker starts.
         let face = scenario.state.digit_surfaces();
         let pixels = render(&scenario);

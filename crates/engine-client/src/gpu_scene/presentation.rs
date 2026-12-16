@@ -221,7 +221,7 @@ mod tests {
     #[test]
     #[ignore = "production replay visibility audit; run explicitly with --nocapture"]
     fn audit_viewport_work() {
-        use crate::client_scenarios::{self, RenderBackend, ScenarioAsset, ScenarioStartMode};
+        use crate::client_scenarios::{self, ScenarioAsset, ScenarioStartMode};
         use crate::gpu_scene::mesh::MeshBuilder;
         use engine_common::{Settings, SpacewarsController};
         let viewport = Viewport::new(1024., 768.);
@@ -252,7 +252,7 @@ mod tests {
                 if tick != start && tick != start + 64 {
                     continue;
                 }
-                let frames = scenario.render_frames(RenderBackend::Raster, viewport);
+                let frames = scenario.render_frames(viewport);
                 let plan =
                     build_with_retained(&frames, viewport, scenario.frame_layout(), 1., true)
                         .unwrap();
@@ -308,7 +308,7 @@ mod tests {
     #[cfg(feature = "pi-kiosk-gpu")]
     #[test]
     fn close_up_seed_zero_terrain_hints_survive_projection() {
-        use crate::client_scenarios::{self, RenderBackend, ScenarioAsset, ScenarioStartMode};
+        use crate::client_scenarios::{self, ScenarioAsset, ScenarioStartMode};
         use engine_common::{Settings, SpacewarsController};
         let viewport = Viewport::new(1024., 768.);
         let mut settings = Settings::default();
@@ -327,7 +327,7 @@ mod tests {
         for _ in 0..180 {
             scenario.step(&[], std::time::Duration::from_nanos(16_666_667));
         }
-        let frames = scenario.render_frames(RenderBackend::Raster, viewport);
+        let frames = scenario.render_frames(viewport);
         let plan =
             build_with_retained(&frames, viewport, scenario.frame_layout(), 1.0, true).unwrap();
         assert_eq!(frames[0].camera.height, 44.);

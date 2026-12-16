@@ -31,10 +31,8 @@ fn source_point_pool_preserves_frames_and_hints_through_edits_zoom_and_replaceme
                 Viewport::new(641., 361.),
                 Viewport::new(361., 641.),
             ] {
-                let reference = scenario.render_frames(RenderBackend::Raster, viewport);
-                let pooled = scenario
-                    .render_frames_pooled(RenderBackend::Raster, viewport, &mut pool)
-                    .unwrap();
+                let reference = scenario.render_frames(viewport);
+                let pooled = scenario.render_frames_pooled(viewport, &mut pool).unwrap();
                 assert_eq!(reference, pooled);
                 for (a, b) in reference.iter().zip(&pooled) {
                     assert_eq!(a.geometry_hints.len(), b.geometry_hints.len());
@@ -125,11 +123,8 @@ fn chunk_culling_matches_reference_pixels_across_surfaces_edits_and_resizes() {
                     Viewport::new(117.0, 321.0),
                 ] {
                     let full = scenario.render_frames_reference(viewport).unwrap();
-                    let culled = scenario.render_frames(RenderBackend::Raster, viewport);
-                    assert_eq!(
-                        culled,
-                        scenario.render_frames(RenderBackend::Vector, viewport)
-                    );
+                    let culled = scenario.render_frames(viewport);
+                    assert_eq!(culled, scenario.render_frames(viewport));
                     assert_eq!(&full[players..], &culled[players..], "minimaps changed");
                     assert_eq!(
                         crate::render::raster_text_overlay(
@@ -144,27 +139,23 @@ fn chunk_culling_matches_reference_pixels_across_surfaces_edits_and_resizes() {
                         )
                     );
                     removed_primitives += primitive_count(&full) - primitive_count(&culled);
-                    for scale in [crate::MIN_RASTER_SCALE, 1.0, 2.0, 3.0] {
-                        let internal =
-                            Viewport::new(viewport.width * scale, viewport.height * scale);
-                        let options = RasterOptions::for_scale(scale);
-                        let a = full_raster.image_from_frames_with_layout(
-                            &full,
-                            internal,
-                            scenario.frame_layout(),
-                            options,
-                        );
-                        let b = culled_raster.image_from_frames_with_layout(
-                            &culled,
-                            internal,
-                            scenario.frame_layout(),
-                            options,
-                        );
-                        assert!(
-                            a.to_rgb8().unwrap().as_slice() == b.to_rgb8().unwrap().as_slice(),
-                            "pixels changed: surface={surface:?}, case={case}, edited={edited}, viewport={viewport:?}, scale={scale}"
-                        );
-                    }
+                    let options = RasterOptions::default();
+                    let a = full_raster.image_from_frames_with_layout(
+                        &full,
+                        viewport,
+                        scenario.frame_layout(),
+                        options,
+                    );
+                    let b = culled_raster.image_from_frames_with_layout(
+                        &culled,
+                        viewport,
+                        scenario.frame_layout(),
+                        options,
+                    );
+                    assert!(
+                        a.to_rgb8().unwrap().as_slice() == b.to_rgb8().unwrap().as_slice(),
+                        "pixels changed: surface={surface:?}, case={case}, edited={edited}, viewport={viewport:?}"
+                    );
                 }
             }
         }

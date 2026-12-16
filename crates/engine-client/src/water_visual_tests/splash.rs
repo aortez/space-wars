@@ -100,14 +100,10 @@ fn live_clock_drain_splashes_render_and_clean_up() {
                 captures += 1;
                 let frame = ClockScenario::render_frame(&state);
                 let pixels = raster(&frame, viewport);
-                let vector =
-                    render::scene_primitives_from_frames(std::slice::from_ref(&frame), viewport);
-                assert!(!vector.is_empty() && vector.len() <= 3600);
-                assert!(
-                    vector
-                        .iter()
-                        .all(|p| !p.commands.contains("NaN") && !p.commands.contains("inf"))
-                );
+                let count = crate::raster::primitive_count(std::slice::from_ref(&frame));
+                assert!(count > 0 && count <= 6000);
+                let export = svg(&frame, viewport);
+                assert!(!export.contains("NaN") && !export.contains("inf"));
                 assert!(
                     pixels
                         .as_slice()
@@ -220,14 +216,11 @@ fn drain_splash_lab_renders_and_exports_comparisons() {
                                 super::units((110.0_f32).max(80.0 * height / width)),
                             );
                             let viewport = Viewport::new(width, height);
-                            let vector = render::scene_primitives_from_frames(
-                                std::slice::from_ref(&frame),
-                                viewport,
+                            assert!(
+                                crate::raster::primitive_count(std::slice::from_ref(&frame)) < 2000
                             );
-                            assert!(vector.len() < 2000);
-                            assert!(vector.iter().all(
-                                |p| !p.commands.contains("NaN") && !p.commands.contains("inf")
-                            ));
+                            let export = svg(&frame, viewport);
+                            assert!(!export.contains("NaN") && !export.contains("inf"));
                             let pixels = raster(&frame, viewport);
                             let units_per_pixel = frame.camera.height / height;
                             for (i, pixel) in pixels.as_slice().iter().enumerate() {
@@ -353,13 +346,7 @@ fn drain_splash_lab_profile() {
                             options,
                         ));
                         let raster = start.elapsed().as_secs_f64() * 1e6;
-                        let start = Instant::now();
-                        black_box(render::scene_primitives_from_frames(
-                            std::slice::from_ref(&frame),
-                            viewport,
-                        ));
-                        let vector = start.elapsed().as_secs_f64() * 1e6;
-                        timings.push([step, scene, raster, vector]);
+                        timings.push([step, scene, raster, 0.0]);
                         peak = peak.max(fixture.water.stats().parcels);
                     }
                     let mean: [f64; 4] = std::array::from_fn(|i| {

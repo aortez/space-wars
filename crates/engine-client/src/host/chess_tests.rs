@@ -96,7 +96,6 @@ struct Session {
     benchmark: bool,
     accumulator: Duration,
     viewport: Viewport,
-    backend: RenderBackend,
 }
 
 impl Session {
@@ -142,7 +141,6 @@ impl Session {
             benchmark: false,
             accumulator: Duration::ZERO,
             viewport,
-            backend: RenderBackend::Vector,
         }
     }
 
@@ -193,7 +191,7 @@ impl Session {
     /// pointer lands on, then an update.
     fn tick(&mut self) {
         self.scenario.set_viewport(self.viewport);
-        let frames = self.scenario.render_frames(self.backend, self.viewport);
+        let frames = self.scenario.render_frames(self.viewport);
         let projections =
             render::frame_projections(&frames, self.viewport, self.scenario.frame_layout());
         let tick_model = self.scenario.tick_model();
@@ -1407,20 +1405,18 @@ fn keys_and_both_controllers_map_onto_the_chess_buttons() {
 #[test]
 fn the_keyboard_each_controller_taps_and_the_api_play_every_kind_of_move() {
     let expected = game(EVERY_KIND, EVERY_KIND_MOVES);
-    for (device, backend) in [
-        (Device::Keyboard, RenderBackend::Vector),
-        (Device::DPad(0), RenderBackend::Vector),
-        (Device::Stick(1), RenderBackend::Vector),
-        (Device::Taps, RenderBackend::Vector),
-        (Device::Taps, RenderBackend::Raster),
-        (Device::Api, RenderBackend::Vector),
+    for device in [
+        Device::Keyboard,
+        Device::DPad(0),
+        Device::Stick(1),
+        Device::Taps,
+        Device::Api,
     ] {
         let mut session = Session::new();
-        session.backend = backend;
         session.start(EVERY_KIND, "");
         // Each move follows the last while it is still crossing the board.
         session.play(device, EVERY_KIND_MOVES);
-        assert_eq!(session.chess().game(), &expected, "{device:?} {backend:?}");
+        assert_eq!(session.chess().game(), &expected, "{device:?}");
     }
 }
 
@@ -1578,51 +1574,48 @@ fn a_button_held_as_play_resumes_acts_once_let_go() {
 #[test]
 fn black_station_taps_land_on_the_rotated_board_in_every_projection() {
     use engine_chess_save::station::{Entry, Match, Play, Preset, Seat, Side, Terms, Turn};
-    for backend in [RenderBackend::Raster, RenderBackend::Vector] {
-        for viewport in SCREENS {
-            let tmp = tempfile::tempdir().unwrap();
-            let mut game = Match::new(
-                Terms {
-                    game: 77,
-                    seed: 81,
-                    white: Seat::Human,
-                    black: Seat::Human,
-                    time: Preset::Off,
+    for viewport in SCREENS {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut game = Match::new(
+            Terms {
+                game: 77,
+                seed: 81,
+                white: Seat::Human,
+                black: Seat::Human,
+                time: Preset::Off,
+            },
+            Side::Black,
+            "Other".into(),
+        )
+        .unwrap();
+        game.receive(&Turn {
+            before: game.tip(),
+            entry: Entry {
+                actor: Side::White,
+                play: Play::Move {
+                    text: "e2e4".into(),
                 },
-                Side::Black,
-                "Other".into(),
-            )
-            .unwrap();
-            game.receive(&Turn {
-                before: game.tip(),
-                entry: Entry {
-                    actor: Side::White,
-                    play: Play::Move {
-                        text: "e2e4".into(),
-                    },
-                    elapsed_ms: None,
-                },
-            })
-            .unwrap();
-            game.save(tmp.path()).unwrap();
-            let mut s = Session::keeping_in(tmp.path());
-            s.viewport = viewport;
-            s.backend = backend;
-            s.tick();
-            s.activate(Target::Row(Row::StationGame));
-            s.activate(Target::Row(Row::ResumeStation));
-            s.tick();
-            assert_eq!(s.chess().seat(), Some(Color::Black));
-            assert_eq!(s.chess().controls().cursor(), square("e7"));
-            s.pick(Device::Taps, square("e7"));
-            assert_eq!(s.chess().controls().selection(), Some(square("e7")));
-            s.pick(Device::Taps, square("e5"));
-            s.tick();
-            assert_eq!(s.status()["last_move"], "e7e5");
-            assert_eq!(s.status()["station"]["pending"], true);
-            assert_eq!(s.status()["station"]["apart"], true);
-            assert!(!tmp.path().join(engine_chess_save::FILE_NAME).exists());
-        }
+                elapsed_ms: None,
+            },
+        })
+        .unwrap();
+        game.save(tmp.path()).unwrap();
+        let mut s = Session::keeping_in(tmp.path());
+        s.viewport = viewport;
+        s.tick();
+        s.activate(Target::Row(Row::StationGame));
+        s.activate(Target::Row(Row::ResumeStation));
+        s.tick();
+        assert_eq!(s.chess().seat(), Some(Color::Black));
+        assert_eq!(s.chess().controls().cursor(), square("e7"));
+        s.pick(Device::Taps, square("e7"));
+        assert_eq!(s.chess().controls().selection(), Some(square("e7")));
+        s.pick(Device::Taps, square("e5"));
+        s.tick();
+        assert_eq!(s.status()["last_move"], "e7e5");
+        assert_eq!(s.status()["station"]["pending"], true);
+        assert_eq!(s.status()["station"]["apart"], true);
+        assert!(!tmp.path().join(engine_chess_save::FILE_NAME).exists());
     }
 }
 

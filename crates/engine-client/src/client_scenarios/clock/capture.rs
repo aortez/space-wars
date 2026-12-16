@@ -3,20 +3,13 @@
 
 use super::*;
 
-/// The scene's frames and the raster's pixels of them. The Clock draws the
-/// same frames for every backend, so the vector path's presentation is only
-/// built, and must not be empty.
+/// The scene's frames and the raster's pixels of them.
 pub(super) fn render(
     scenario: &ClockClientScenario,
     viewport: Viewport,
 ) -> (Vec<RenderFrame>, slint::SharedPixelBuffer<slint::Rgb8Pixel>) {
-    let frames = scenario.render_frames(RenderBackend::Raster, viewport);
-    let presentation = crate::render::scene_presentation_from_frames_with_layout(
-        &frames,
-        viewport,
-        scenario.frame_layout(),
-    );
-    assert!(!presentation.main_primitives.is_empty());
+    let frames = scenario.render_frames(viewport);
+    assert!(crate::raster::primitive_count(&frames) > 0);
     let pixels = crate::raster::RasterRenderer::new()
         .image_from_frames_with_layout(
             &frames,

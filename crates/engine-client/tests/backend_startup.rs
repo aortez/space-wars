@@ -50,8 +50,7 @@ fn failed_backend_selection_preserves_settings_and_does_not_start_ipc() {
     let socket = directory.path().join("control.sock");
     let mut settings = engine_common::Settings::default();
     // This valid TOML needs launch normalization/writeback on successful startup.
-    settings.launch.raster_scale = 99.0;
-    settings.launch.renderer = engine_common::RendererSetting::Vector;
+    settings.launch.scenario = "human-lab".into();
     let original = toml::to_string(&settings).unwrap();
     fs::write(&path, &original).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_engine-client"))

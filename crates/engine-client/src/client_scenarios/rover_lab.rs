@@ -4,8 +4,8 @@ use engine_common::{Action, RenderFrame, Scenario, Settings, StepResult, TickMod
 use scenario_rover_lab::{RoverLabAction, RoverLabConfig, RoverLabScenario, RoverLabState};
 
 use super::{
-    ClientScenario, RenderBackend, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError,
-    ScenarioRegistration, ScenarioStartMode,
+    ClientScenario, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration,
+    ScenarioStartMode,
 };
 use crate::input::{ClientInput, GameKey};
 use crate::render::{FrameLayout, Viewport};
@@ -61,7 +61,7 @@ impl ClientScenario for RoverLabClientScenario {
         vec![RoverLabAction::drive(throttle, brake, jump_held)]
     }
 
-    fn render_frames(&self, _renderer: RenderBackend, _viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, _viewport: Viewport) -> Vec<RenderFrame> {
         vec![RoverLabScenario::render_frame(&self.state)]
     }
 

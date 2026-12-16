@@ -85,7 +85,6 @@ fn attached_workflows_preserve_launcher_running_and_paused_sessions() {
 #[ignore = "requires an explicit display; CI runs this test under Xvfb"]
 fn attached_workflows_preserve_automatic_clock_and_recover_failed_checks() {
     let mut settings = engine_common::Settings::default();
-    settings.launch.renderer = engine_common::RendererSetting::Raster;
     settings.autostart.enabled = true;
     settings.autostart.activity = "clock".into();
     settings.autostart.delay_seconds = 5;

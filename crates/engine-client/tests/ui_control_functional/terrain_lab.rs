@@ -24,14 +24,14 @@ pub(super) fn run_terrain_lifecycle(scenario: &'static str) {
     run_functional_test_with_backend(scenario, "winit-femtovg", |harness| {
         let ready = harness.wait_until_ready();
         let mut state = harness.activate_until_scenario(scenario, ready);
-        for renderer in ["vector", "raster"] {
+        for renderer in ["first", "raster"] {
             state = harness.activate_guarded("launcher.settings", &state);
             if matches!(
                 scenario,
                 "spacewars-terrain-combat" | "spacewars-terrain-duel"
             ) {
                 let loose = "launcher.settings.combat.loose-dirt.next";
-                if renderer == "vector" {
+                if renderer == "first" {
                     assert_eq!(control_value(&state, loose), Some("Off"));
                     let choices = [
                         "Off",
@@ -64,7 +64,7 @@ pub(super) fn run_terrain_lifecycle(scenario: &'static str) {
                 let mission = "launcher.settings.combat.mission.next";
                 let asteroids = "launcher.settings.combat.asteroid-interval.next";
                 let strength = "launcher.settings.combat.asteroid-strength.next";
-                if renderer == "vector" {
+                if renderer == "first" {
                     assert_eq!(control_value(&state, asteroids), Some("Off"));
                     for expected in ["8", "3"] {
                         state = harness.activate_guarded(asteroids, &state);
@@ -113,7 +113,7 @@ pub(super) fn run_terrain_lifecycle(scenario: &'static str) {
                     control_value(&state, "launcher.settings.combat.mission.next"),
                     None
                 );
-                if renderer == "vector" {
+                if renderer == "first" {
                     assert_eq!(control_value(&state, asteroids), Some("Off"));
                     state = harness.activate_guarded(asteroids, &state);
                     assert_eq!(control_value(&state, asteroids), Some("8"));
@@ -138,13 +138,6 @@ pub(super) fn run_terrain_lifecycle(scenario: &'static str) {
                 state = harness.activate_guarded(players, &state);
                 assert_eq!(control_value(&state, players), Some("1"));
             }
-            if control_value(&state, "launcher.settings.renderer.next") != Some(renderer) {
-                state = harness.activate_guarded("launcher.settings.renderer.next", &state);
-            }
-            assert_eq!(
-                control_value(&state, "launcher.settings.renderer.next"),
-                Some(renderer)
-            );
             state = harness.activate_guarded("launcher.settings.back", &state);
             let revision = state.revision;
             harness.activate_guarded("launcher.start", &state);

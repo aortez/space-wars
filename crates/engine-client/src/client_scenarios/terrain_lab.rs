@@ -7,8 +7,8 @@ use scenario_terrain_lab::{
 };
 
 use super::{
-    ClientScenario, RenderBackend, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError,
-    ScenarioRegistration, ScenarioStartMode,
+    ClientScenario, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration,
+    ScenarioStartMode,
 };
 use crate::input::{ClientInput, GameKey};
 use crate::render::{FrameLayout, Viewport};
@@ -63,7 +63,7 @@ impl ClientScenario for TerrainLabClientScenario {
             tool_controls(input),
         ]
     }
-    fn render_frames(&self, _renderer: RenderBackend, _viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, _viewport: Viewport) -> Vec<RenderFrame> {
         vec![TerrainLabScenario::render_frame(&self.state)]
     }
     fn frame_layout(&self) -> FrameLayout {

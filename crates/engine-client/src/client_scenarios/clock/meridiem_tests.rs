@@ -77,17 +77,8 @@ fn meridiem_events_reach_both_render_paths_and_recover_latest_time_pixels() {
                     if ![0, 60, recovery, recovery + 45, duration - 1, duration].contains(&tick) {
                         continue;
                     }
-                    let frames = scenario.render_frames(RenderBackend::Raster, viewport);
-                    assert_eq!(
-                        frames,
-                        scenario.render_frames(RenderBackend::Vector, viewport)
-                    );
-                    let presentation = crate::render::scene_presentation_from_frames_with_layout(
-                        &frames,
-                        viewport,
-                        scenario.frame_layout(),
-                    );
-                    assert!(!presentation.main_primitives.is_empty());
+                    let frames = scenario.render_frames(viewport);
+                    assert!(crate::raster::primitive_count(&frames) > 0);
                     assert!(
                         frames[0]
                             .layers

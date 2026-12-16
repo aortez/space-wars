@@ -4,7 +4,6 @@ use super::{
     Context, Control, Error, HISTORY, Stamp, decisions, encode, live_retained, presenter, save_png,
 };
 use crate::{
-    client_scenarios::RenderBackend,
     gpu_scene::{
         CompositePresenter, Mode, PlanMode,
         mesh::MeshBuilder,
@@ -333,7 +332,7 @@ pub(super) fn run(
         let history: Vec<_> = (0..HISTORY)
             .map(|_| {
                 scenario.step(&[], Duration::from_nanos(16_666_667));
-                scenario.render_frames(RenderBackend::Raster, viewport)
+                scenario.render_frames(viewport)
             })
             .collect();
         let build = |frames: &[_], v| {

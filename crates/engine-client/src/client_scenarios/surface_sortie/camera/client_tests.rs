@@ -1,8 +1,6 @@
 use super::*;
 use crate::{
-    client_scenarios::{
-        ClientScenario, RenderBackend, surface_sortie::SurfaceSortieClientScenario,
-    },
+    client_scenarios::{ClientScenario, surface_sortie::SurfaceSortieClientScenario},
     raster::{RasterOptions, RasterRenderer},
     render::{self, Viewport},
 };
@@ -43,8 +41,8 @@ fn camera_render_cadence_does_not_change_physics_or_camera_history() {
             2
         };
         for _ in 0..count {
-            let frames = shown.render_frames(RenderBackend::Raster, viewport);
-            assert_eq!(frames, shown.render_frames(RenderBackend::Vector, viewport));
+            let frames = shown.render_frames(viewport);
+            assert_eq!(frames, shown.render_frames(viewport));
         }
         assert_eq!(shown.cameras, hidden.cameras);
     }
@@ -52,7 +50,7 @@ fn camera_render_cadence_does_not_change_physics_or_camera_history() {
         SurfaceSortieScenario::observe(&shown.state).payload,
         SurfaceSortieScenario::observe(&reference).payload
     );
-    let before = shown.render_frames(RenderBackend::Raster, viewport);
+    let before = shown.render_frames(viewport);
     shown.step(
         &[SurfaceSortieAction {
             primary_held: true,
@@ -61,7 +59,7 @@ fn camera_render_cadence_does_not_change_physics_or_camera_history() {
         .encode(PlayerId::PLAYER_1)],
         Duration::ZERO,
     );
-    assert_eq!(before, shown.render_frames(RenderBackend::Raster, viewport));
+    assert_eq!(before, shown.render_frames(viewport));
     let fresh = SurfaceSortieClientScenario::new(SurfaceSortieScenario::init_material(42, 1));
     let target = SurfaceSortieScenario::camera_target(&fresh.state, 0, false);
     assert_eq!(fresh.cameras[0], PlayerCamera::new(target));
@@ -84,12 +82,9 @@ fn camera_transition_uses_displayed_view_for_culling_maps_and_pointer_projection
     for tick in 0..=90 {
         if [0, 12, 30, 90].contains(&tick) {
             for viewport in [Viewport::new(320.0, 240.0), Viewport::new(160.0, 320.0)] {
-                let frames = scenario.render_frames(RenderBackend::Raster, viewport);
+                let frames = scenario.render_frames(viewport);
                 let reference = scenario.render_frames_reference(viewport).unwrap();
-                assert_eq!(
-                    frames,
-                    scenario.render_frames(RenderBackend::Vector, viewport)
-                );
+                assert_eq!(frames, scenario.render_frames(viewport));
                 assert_eq!(frames[0].camera, reference[0].camera);
                 let layout = scenario.frame_layout();
                 let projections = render::frame_projections(&frames, viewport, layout);
@@ -170,13 +165,11 @@ fn camera_transition_fixture_lands_exits_boards_and_takes_off() {
                 window
                     .window()
                     .set_size(slint::LogicalSize::new(viewport.width, viewport.height));
-                let frames = scenario.render_frames(RenderBackend::Raster, viewport);
+                let frames = scenario.render_frames(viewport);
                 crate::host::present_frames(
                     window,
                     frames,
                     scenario.frame_layout(),
-                    RenderBackend::Raster,
-                    2.0,
                     &mut RasterRenderer::new(),
                 );
                 let pixels = window.window().take_snapshot().unwrap();

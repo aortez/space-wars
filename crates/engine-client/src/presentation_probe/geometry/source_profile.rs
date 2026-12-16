@@ -2,7 +2,7 @@
 //! states. Simulation steps are outside each timing; no prerecorded source data.
 use super::{Context, Error, Stamp, live_retained, save_png};
 use crate::{
-    client_scenarios::{ClientScenario, RenderBackend},
+    client_scenarios::ClientScenario,
     gpu_scene::{
         CompositePresenter, Mode, PlanMode,
         presentation::{self, scratch::Scratch},
@@ -26,9 +26,9 @@ fn frames(
 ) -> Result<Vec<RenderFrame>, Error> {
     match pool {
         Some(pool) => s
-            .render_frames_pooled(RenderBackend::Raster, v, pool)
+            .render_frames_pooled(v, pool)
             .ok_or_else(|| "fixture has no pooled producer".into()),
-        None => Ok(s.render_frames(RenderBackend::Raster, v)),
+        None => Ok(s.render_frames(v)),
     }
 }
 

@@ -6,23 +6,23 @@ fn normal_spacewars_all_player_choices_persist_across_restart_and_both_renderers
     run_functional_test_with_backend("spacewars-player-choices", "winit-femtovg", |harness| {
         let mut state = harness.wait_until_ready();
         assert_launcher_main(&state);
-        for (p1, p2, renderer) in [
-            ("human", "human", "vector"),
-            ("human", "legacy bot", "raster"),
-            ("legacy bot", "legacy bot", "vector"),
-            ("legacy bot", "human", "raster"),
-            ("planner bot", "legacy bot", "raster"),
-            ("legacy bot", "planner bot", "vector"),
-            ("planner bot", "planner bot", "raster"),
-            ("value v13", "planner bot", "vector"),
-            ("planner bot", "value v13", "raster"),
-            ("value v13", "value v13", "raster"),
-            ("recovery v1", "human", "vector"),
-            ("value v13", "recovery v1", "raster"),
-            ("recovery v1", "recovery v1", "raster"),
-            ("mission v12", "planner bot", "vector"),
-            ("planner bot", "mission v12", "raster"),
-            ("mission v12", "mission v12", "raster"),
+        for (p1, p2) in [
+            ("human", "human"),
+            ("human", "legacy bot"),
+            ("legacy bot", "legacy bot"),
+            ("legacy bot", "human"),
+            ("planner bot", "legacy bot"),
+            ("legacy bot", "planner bot"),
+            ("planner bot", "planner bot"),
+            ("value v13", "planner bot"),
+            ("planner bot", "value v13"),
+            ("value v13", "value v13"),
+            ("recovery v1", "human"),
+            ("value v13", "recovery v1"),
+            ("recovery v1", "recovery v1"),
+            ("mission v12", "planner bot"),
+            ("planner bot", "mission v12"),
+            ("mission v12", "mission v12"),
         ] {
             state = harness.activate_guarded("launcher.settings", &state);
             assert_eq!(
@@ -39,7 +39,6 @@ fn normal_spacewars_all_player_choices_persist_across_restart_and_both_renderers
             for (control, expected) in [
                 ("launcher.settings.match.player-1.next", p1),
                 ("launcher.settings.match.player-2.next", p2),
-                ("launcher.settings.renderer.next", renderer),
             ] {
                 let mut visited = std::collections::BTreeSet::new();
                 while control_value(&state, control) != Some(expected) {
@@ -74,7 +73,7 @@ fn normal_spacewars_all_player_choices_persist_across_restart_and_both_renderers
                 }
                 assert_eq!(control_value(&state, control), Some(expected));
             }
-            let settings_name = format!("settings-{p1}-{p2}-{renderer}.png");
+            let settings_name = format!("settings-{p1}-{p2}.png");
             harness.capture_screenshot(&settings_name);
             let revision = state.revision;
             harness.activate_guarded("launcher.settings.start", &state);
@@ -86,11 +85,7 @@ fn normal_spacewars_all_player_choices_persist_across_restart_and_both_renderers
                 },
                 TRANSITION_TIMEOUT,
             );
-            terrain_lab::wait_for_terrain_frame(
-                harness,
-                &format!("play-{p1}-{p2}-{renderer}.png"),
-                20_000,
-            );
+            terrain_lab::wait_for_terrain_frame(harness, &format!("play-{p1}-{p2}.png"), 20_000);
             assert_recovery_profiles(harness, p1, p2);
             let first_instance = state.scenario_revision;
             harness.pause_guarded(&state);
@@ -105,7 +100,7 @@ fn normal_spacewars_all_player_choices_persist_across_restart_and_both_renderers
             assert!(!control_ids(&state).contains(&"pause.benchmark"));
             state = harness.activate_guarded("pause.controls", &state);
             assert_eq!(state.screen, UiScreen::PauseControls);
-            harness.capture_screenshot(&format!("controls-{renderer}.png"));
+            harness.capture_screenshot("controls.png");
             state = harness.activate_guarded("pause.controls.back", &state);
             harness.activate_guarded("pause.restart", &state);
             state = harness.wait_for(

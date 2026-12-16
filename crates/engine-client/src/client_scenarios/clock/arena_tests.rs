@@ -1,5 +1,4 @@
 use super::*;
-use crate::client_scenarios::RenderBackend;
 use crate::thruster_visual_tests::{raster, svg, write_png};
 use engine_common::{ClockArenaOwner, ClockArenaRemap, ClockArenaUnavailable, ClockEventProfile};
 use engine_core::Vec2;
@@ -73,42 +72,36 @@ fn both_adapters_draw_the_fixture_where_it_rests() {
             })
             .collect();
         assert_eq!(balls.len(), 5);
-        let frames = fixture.render_frames(RenderBackend::Raster, viewport);
-        assert_eq!(
-            frames,
-            fixture.render_frames(RenderBackend::Vector, viewport)
-        );
-        // The vector adapter draws the balls in a color the plain run does not
-        // have, as one path with a circle for each.
-        let fills = |scenario: &ClockClientScenario| -> Vec<(slint::Color, String)> {
-            crate::render::scene_primitives_from_frames(
-                &scenario.render_frames(RenderBackend::Vector, viewport),
-                viewport,
-            )
-            .into_iter()
-            .filter_map(|shape| match shape.fill {
-                slint::Brush::SolidColor(color) => Some((color, shape.commands.to_string())),
-                _ => None,
-            })
-            .collect()
+        let frames = fixture.render_frames(viewport);
+        // The fixture draws the balls as filled circles in a color the plain run does not have.
+        let circle_fills = |scenario: &ClockClientScenario| -> Vec<engine_common::RenderColor> {
+            scenario
+                .render_frames(viewport)
+                .into_iter()
+                .flat_map(|frame| frame.layers)
+                .flat_map(|layer| layer.primitives)
+                .filter_map(|primitive| match primitive {
+                    engine_common::RenderPrimitive::Circle(circle) => {
+                        circle.fill.map(|fill| fill.color)
+                    }
+                    _ => None,
+                })
+                .collect()
         };
-        let plain_colors: Vec<_> = fills(&plain).into_iter().map(|(color, _)| color).collect();
-        let added: Vec<_> = fills(&fixture)
+        let plain_colors = circle_fills(&plain);
+        let added: Vec<_> = circle_fills(&fixture)
             .into_iter()
-            .filter(|(color, _)| !plain_colors.contains(color))
+            .filter(|color| !plain_colors.contains(color))
             .collect();
-        assert_eq!(added.len(), 1, "{viewport:?}");
-        assert_eq!(added[0].1.matches('M').count(), balls.len(), "{viewport:?}");
+        assert_eq!(added.len(), balls.len(), "{viewport:?}");
+        assert!(added.iter().all(|color| *color == added[0]), "{viewport:?}");
         // The raster adapter paints every pixel whose center lies within a
         // ball. It rounds each row of a disc outward to whole pixels, which can
         // paint a pixel centered up to about a pixel and a half beyond a ball,
         // never two.
         let (pixels, background) = (
             raster(&frames[0], viewport),
-            raster(
-                &plain.render_frames(RenderBackend::Raster, viewport)[0],
-                viewport,
-            ),
+            raster(&plain.render_frames(viewport)[0], viewport),
         );
         let width = pixels.width() as usize;
         let mut discs = vec![(0, 0); balls.len()];
@@ -257,15 +250,8 @@ fn both_adapters_draw_the_evergreen_at_grade_and_hide_buried_roots() {
     ] {
         let run = settled(viewport, FixtureStart::Evergreen);
         let plain = settled(viewport, FixtureStart::None);
-        let frames = run.render_frames(RenderBackend::Raster, viewport);
-        assert_eq!(frames, run.render_frames(RenderBackend::Vector, viewport));
-        let paths = |frames: &[engine_common::RenderFrame]| {
-            crate::render::scene_primitives_from_frames(frames, viewport)
-                .into_iter()
-                .map(|shape| shape.commands.matches('M').count())
-                .sum::<usize>()
-        };
-        let background = plain.render_frames(RenderBackend::Vector, viewport);
+        let frames = run.render_frames(viewport);
+        let background = plain.render_frames(viewport);
         let tree = run.state.evergreen().unwrap();
         let shoots = tree
             .biology
@@ -273,7 +259,10 @@ fn both_adapters_draw_the_evergreen_at_grade_and_hide_buried_roots() {
             .iter()
             .filter(|t| t.role == engine_core::plants::Role::Shoot)
             .count();
-        assert!(paths(&frames) >= paths(&background) + tree.wood.len() + shoots + 1);
+        assert!(
+            crate::raster::primitive_count(&frames)
+                >= crate::raster::primitive_count(&background) + tree.wood.len() + shoots + 1
+        );
         let pixels = raster(&frames[0], viewport);
         let bare = raster(&background[0], viewport);
         let scale = viewport.height / scenario_clock::room_height(viewport.aspect_ratio());
@@ -348,8 +337,8 @@ fn both_adapters_draw_snow_from_first_flakes_through_recovery() {
                 ClockScenario::step(&mut run.state, &[], Duration::from_nanos(16_666_667));
                 tick += 1;
             }
-            let frames = run.render_frames(RenderBackend::Raster, viewport);
-            let vector = run.render_frames(RenderBackend::Vector, viewport);
+            let frames = run.render_frames(viewport);
+            let vector = run.render_frames(viewport);
             assert_eq!(frames, vector);
             let pixels = raster(&frames[0], viewport);
             let paths = svg(&vector[0], viewport);
@@ -391,8 +380,8 @@ fn both_adapters_draw_the_evergreen_growing_and_staying() {
                 ClockScenario::step(&mut run.state, &[], Duration::from_nanos(16_666_667));
                 tick += 1;
             }
-            let frames = run.render_frames(RenderBackend::Raster, viewport);
-            assert_eq!(frames, run.render_frames(RenderBackend::Vector, viewport));
+            let frames = run.render_frames(viewport);
+            assert_eq!(frames, run.render_frames(viewport));
             let trees = run.state.evergreens();
             let count = match (target, name) {
                 (60, _) => 1,
@@ -467,7 +456,7 @@ fn both_adapters_draw_a_crow_resting_on_the_snowy_tree() {
             && crow.phase_tick == 70
         {
             let (frames, pixels) = super::capture::render(&run, viewport);
-            assert_eq!(frames, run.render_frames(RenderBackend::Vector, viewport));
+            assert_eq!(frames, run.render_frames(viewport));
             assert!(
                 run.state
                     .evergreens()

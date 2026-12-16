@@ -119,15 +119,8 @@ fn run_planetary_tank_fixtures(scenarios: &[&str], milestones: &[(usize, &str)])
         run_functional_test_with_seed("planetary-tanks", "winit-femtovg", 42, |h| {
             let ready = h.wait_until_ready();
             let mut launcher = h.activate_until_scenario(scenario, ready);
-            for renderer in ["vector", "raster"] {
-                let mut settings = h.activate_guarded("launcher.settings", &launcher);
-                if control_value(&settings, "launcher.settings.renderer.next") != Some(renderer) {
-                    settings = h.activate_guarded("launcher.settings.renderer.next", &settings);
-                }
-                assert_eq!(
-                    control_value(&settings, "launcher.settings.renderer.next"),
-                    Some(renderer)
-                );
+            for renderer in ["raster"] {
+                let settings = h.activate_guarded("launcher.settings", &launcher);
                 launcher = h.activate_guarded("launcher.settings.back", &settings);
                 h.activate_guarded("launcher.start", &launcher);
                 let gameplay = h.wait_for(

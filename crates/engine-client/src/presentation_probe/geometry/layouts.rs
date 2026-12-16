@@ -2,7 +2,7 @@
 //! Analytic interior probes supplement the coarse whole-image raster comparison.
 use super::{Context, Error, Stamp};
 use crate::{
-    client_scenarios::{self, RenderBackend, ScenarioStartMode},
+    client_scenarios::{self, ScenarioStartMode},
     gpu_scene::{CompositePresenter, presentation, target_counts},
     presentation_probe::{Options, geometry},
     raster::{RasterOptions, RasterRenderer},
@@ -110,7 +110,7 @@ fn fixtures(v: Viewport) -> Result<Vec<Fixture>, Error> {
             scenario.step(&[], Duration::from_nanos(16_666_667));
             tick += 1;
         }
-        let mut frames = scenario.render_frames(RenderBackend::Raster, v);
+        let mut frames = scenario.render_frames(v);
         for f in &mut frames {
             for l in &mut f.layers {
                 l.primitives

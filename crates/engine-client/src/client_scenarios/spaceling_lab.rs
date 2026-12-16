@@ -11,8 +11,8 @@ use scenario_spaceling_lab::{
 };
 
 use super::{
-    ClientScenario, RenderBackend, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError,
-    ScenarioRegistration, ScenarioStartMode,
+    ClientScenario, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration,
+    ScenarioStartMode,
 };
 use crate::input::ClientInput;
 use crate::render::{FrameLayout, Viewport};
@@ -170,7 +170,7 @@ impl ClientScenario for SpacelingLabClientScenario {
         ]
     }
 
-    fn render_frames(&self, _renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
         let mut frame = SpacelingLabScenario::render_frame(&self.state);
         // Keep the whole shelf and both gauges in view on narrower displays.
         if self.state.is_scavenging_trial() {
@@ -316,22 +316,19 @@ mod tests {
         let mut lab = REGISTRATION
             .create(0, &Settings::default(), viewport, ScenarioStartMode::Normal)
             .unwrap();
-        let initial = lab.render_frames(RenderBackend::Vector, viewport);
-        assert_eq!(initial, lab.render_frames(RenderBackend::Raster, viewport));
+        let initial = lab.render_frames(viewport);
+        assert_eq!(initial, lab.render_frames(viewport));
         for _ in 0..60 {
             lab.step(
                 &[SpacelingLabAction::control(1.0, false)],
                 Duration::from_secs_f64(1.0 / 60.0),
             );
         }
-        assert_ne!(initial, lab.render_frames(RenderBackend::Vector, viewport));
+        assert_ne!(initial, lab.render_frames(viewport));
         let fresh = REGISTRATION
             .create(0, &Settings::default(), viewport, ScenarioStartMode::Normal)
             .unwrap();
-        assert_eq!(
-            initial,
-            fresh.render_frames(RenderBackend::Vector, viewport)
-        );
+        assert_eq!(initial, fresh.render_frames(viewport));
         assert!(
             REGISTRATION
                 .create(
@@ -360,8 +357,8 @@ mod tests {
                 lab.step(&lab.map_input(&mut input, false), dt);
             }
             assert_eq!(lab.state.tick, 60);
-            let frames = lab.render_frames(RenderBackend::Vector, viewport);
-            assert_eq!(frames, lab.render_frames(RenderBackend::Raster, viewport));
+            let frames = lab.render_frames(viewport);
+            assert_eq!(frames, lab.render_frames(viewport));
             let overlay = crate::render::raster_text_overlay(&frames, viewport, lab.frame_layout());
             assert!(overlay.iter().any(|line| line.text == title));
             if title == "RAIN SHELTER" {
@@ -400,8 +397,8 @@ mod tests {
             for _ in 0..30 {
                 lab.step(&lab.map_input(&mut input, false), dt);
             }
-            let frames = lab.render_frames(RenderBackend::Vector, viewport);
-            assert_eq!(frames, lab.render_frames(RenderBackend::Raster, viewport));
+            let frames = lab.render_frames(viewport);
+            assert_eq!(frames, lab.render_frames(viewport));
             let overlay = crate::render::raster_text_overlay(&frames, viewport, lab.frame_layout());
             assert!(overlay.iter().any(|line| line.text == title));
             assert!(overlay.iter().any(|line| line.text.starts_with("J / RB")));
@@ -445,8 +442,8 @@ mod tests {
                 lab.step(&lab.map_input(&mut input, false), dt);
             }
             assert_eq!(lab.state.tick, 30);
-            let frames = lab.render_frames(RenderBackend::Vector, viewport);
-            assert_eq!(frames, lab.render_frames(RenderBackend::Raster, viewport));
+            let frames = lab.render_frames(viewport);
+            assert_eq!(frames, lab.render_frames(viewport));
             let overlay = crate::render::raster_text_overlay(&frames, viewport, lab.frame_layout());
             for label in ["COUNTERWEIGHT", "Half log", "Branch center"] {
                 assert!(overlay.iter().any(|line| line.text.starts_with(label)));
@@ -490,8 +487,8 @@ mod tests {
                 Viewport::new(800., 600.),
                 Viewport::new(480., 800.),
             ] {
-                let frames = lab.render_frames(RenderBackend::Vector, viewport);
-                assert_eq!(frames, lab.render_frames(RenderBackend::Raster, viewport));
+                let frames = lab.render_frames(viewport);
+                assert_eq!(frames, lab.render_frames(viewport));
                 let camera = frames[0].camera;
                 assert!(camera.visible_width(viewport.aspect_ratio()) >= 11.59);
                 let overlay =
@@ -528,8 +525,8 @@ mod tests {
             lab.step(&[], dt);
         }
         for prompt in ["to grip", "to release", "to grip"] {
-            let frames = lab.render_frames(RenderBackend::Vector, viewport);
-            assert_eq!(frames, lab.render_frames(RenderBackend::Raster, viewport));
+            let frames = lab.render_frames(viewport);
+            assert_eq!(frames, lab.render_frames(viewport));
             let overlay = crate::render::raster_text_overlay(&frames, viewport, lab.frame_layout());
             assert!(
                 overlay
@@ -575,10 +572,8 @@ mod tests {
             if captured[index] {
                 continue;
             }
-            let frames = lab.render_frames(RenderBackend::Vector, viewport);
-            assert_eq!(frames, lab.render_frames(RenderBackend::Raster, viewport));
-            let scene = crate::render::scene_primitives_from_frames(&frames, viewport);
-            assert!(scene.len() > 20);
+            let frames = lab.render_frames(viewport);
+            assert!(crate::raster::primitive_count(&frames) > 20);
             let overlay = crate::render::raster_text_overlay(&frames, viewport, lab.frame_layout());
             let label = ["KNOCKED DOWN", "RECOVERING", "BALANCED"][index];
             assert!(
@@ -753,8 +748,8 @@ mod tests {
         assert!(diag.contains("spaceling_brain_decisions=30"));
         // Rendering includes the brain goal beacon without panicking on either backend.
         let viewport = Viewport::new(800.0, 480.0);
-        let frames = lab.render_frames(RenderBackend::Vector, viewport);
-        assert_eq!(frames, lab.render_frames(RenderBackend::Raster, viewport));
+        let frames = lab.render_frames(viewport);
+        assert_eq!(frames, lab.render_frames(viewport));
 
         // Human movement immediately pauses autonomous brain control.
         lab.step(&[SpacelingLabAction::control(1.0, false)], dt);

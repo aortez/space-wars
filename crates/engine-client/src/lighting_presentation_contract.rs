@@ -1,7 +1,7 @@
 //! Generic probes through the real vector/raster consumers; no Clock admission.
 use crate::{
     raster::{RasterOptions, RasterRenderer},
-    render::{self, FrameLayout, Viewport},
+    render::{FrameLayout, Viewport},
 };
 use engine_common::{
     Camera2, RenderCircle, RenderColor, RenderFrame, RenderLayer, RenderPoint, RenderPrimitive,
@@ -137,11 +137,6 @@ fn lighting_presentation_contract_consumers_cameras_cadence_pause_and_scale() {
                     for _ in 0..repeats {
                         let frames = [frame.clone()];
                         let viewport = Viewport::new(64.0, 48.0);
-                        let _vector = render::scene_presentation_from_frames_with_layout(
-                            &frames,
-                            viewport,
-                            FrameLayout::EqualHorizontal,
-                        );
                         let _image = raster.image_from_frames_with_layout(
                             &frames,
                             viewport,

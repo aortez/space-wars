@@ -947,7 +947,7 @@ fn handle_request(
             {
                 request
                     .response
-                    .error("gpu-scene requires an active raster scene at 1x; paths reference is Clock-only");
+                    .error("gpu-scene requires an active scene; paths reference is Clock-only");
             } else {
                 match crate::gpu_scene::request(window, mode) {
                     Ok(()) => request.response.ok(format!(
@@ -1168,10 +1168,8 @@ fn handle_request(
 
 #[cfg(unix)]
 fn gpu_scene_source_supported(mode: crate::gpu_scene::Mode, diagnostics: &str) -> bool {
-    diagnostics.lines().any(|line| line == "renderer=raster")
-        && diagnostics.lines().any(|line| line == "raster_scale=1.00")
-        && (mode != crate::gpu_scene::Mode::Paths
-            || diagnostics.lines().any(|line| line == "scenario=clock"))
+    mode != crate::gpu_scene::Mode::Paths
+        || diagnostics.lines().any(|line| line == "scenario=clock")
 }
 
 #[cfg(unix)]
@@ -1765,9 +1763,6 @@ fn ui_state(
             launch_available: selected_scenario != "nes" || window.get_launcher_nes_rom_supported(),
             launcher_error: non_empty(window.get_launcher_error_text().as_str()),
             scenario_error: non_empty(window.get_scenario_error_text().as_str()),
-            renderer: window.get_launcher_renderer().to_string(),
-            raster_only: window.get_raster_only(),
-            raster_scale: window.get_launcher_raster_scale_text().to_string(),
             match_length: window.get_launcher_match_length().to_string(),
             match_starfield: window.get_launcher_match_starfield().to_string(),
             combat_break_interval: window.get_launcher_combat_break_interval().to_string(),
@@ -2874,24 +2869,16 @@ mod tests {
     }
 
     #[test]
-    fn gpu_scene_allows_split_raster_scenes_but_not_vector_or_scaled_sources() {
+    fn gpu_scene_allows_scenes_and_restricts_paths_reference_to_clock() {
         use crate::gpu_scene::Mode;
         for scenario in ["spacewars", "clock", "pizza"] {
-            let source = format!("scenario={scenario}\nrenderer=raster\nraster_scale=1.00");
+            let source = format!("scenario={scenario}");
             assert!(gpu_scene_source_supported(Mode::Triangles, &source));
             assert!(gpu_scene_source_supported(Mode::Circles, &source));
             assert_eq!(
                 gpu_scene_source_supported(Mode::Paths, &source),
                 scenario == "clock"
             );
-            assert!(!gpu_scene_source_supported(
-                Mode::Triangles,
-                &source.replace("renderer=raster", "renderer=vector")
-            ));
-            assert!(!gpu_scene_source_supported(
-                Mode::Triangles,
-                &source.replace("1.00", "2.00")
-            ));
         }
     }
 
@@ -3404,8 +3391,6 @@ mod tests {
             "launcher.settings.clock.show-date",
             "launcher.settings.clock.theme.next",
             "launcher.settings.clock.time-format.next",
-            "launcher.settings.raster-scale.next",
-            "launcher.settings.renderer.next",
             "launcher.settings.start",
             "pause.clock",
             "pause.clock.crow.next",
@@ -3442,21 +3427,6 @@ mod tests {
             "pause.sound",
         ] {
             assert!(listed.iter().any(|listed| listed == id), "{id}");
-        }
-
-        // A display that draws only raster fixes the renderer, but not its
-        // scale or anything else.
-        window.set_raster_only(true);
-        clock_menu::publish(&window, &ClockSettings::default());
-        open(Menu::Launcher, Page::Top);
-        let state = ui_state(&window, &host::new_scenario_controls(), &mut tracker).unwrap();
-        for control in &state.controls {
-            assert_eq!(
-                control.enabled,
-                !control.id.starts_with("launcher.settings.renderer."),
-                "{}",
-                control.id
-            );
         }
     }
 }
