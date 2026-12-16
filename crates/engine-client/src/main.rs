@@ -4675,6 +4675,56 @@ mod tests {
     }
 
     #[test]
+    fn apply_video_settings_honors_windowed_size_and_skips_zero_or_fullscreen() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, PlatformError, WindowAdapter};
+
+        struct TestPlatform;
+
+        impl Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer)
+                    as Rc<dyn WindowAdapter>)
+            }
+        }
+
+        slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+        let window = MainWindow::new().unwrap();
+        let mut settings = Settings::default();
+        let mut args = base_args();
+
+        for (width, height) in [(800, 480), (1024, 768), (480, 800)] {
+            settings.video.width = width;
+            settings.video.height = height;
+            settings.video.fullscreen = false;
+            apply_video_settings(&window, &args, &settings);
+            assert!(!window.get_app_full_screen());
+            assert_eq!(window.get_initial_width(), width as f32);
+            assert_eq!(window.get_initial_height(), height as f32);
+            assert_eq!(
+                window.window().size(),
+                slint::PhysicalSize::new(width, height)
+            );
+        }
+
+        // Zero dimensions keep the existing window size rather than collapsing it.
+        settings.video.width = 0;
+        settings.video.height = 480;
+        apply_video_settings(&window, &args, &settings);
+        assert_eq!(window.get_initial_width(), 480.0);
+        assert_eq!(window.get_initial_height(), 800.0);
+
+        // Fullscreen mode sets the fullscreen flag without overriding windowed dimensions.
+        settings.video.width = 640;
+        settings.video.height = 360;
+        args.fullscreen = true;
+        apply_video_settings(&window, &args, &settings);
+        assert!(window.get_app_full_screen());
+        assert_eq!(window.get_initial_width(), 480.0);
+        assert_eq!(window.get_initial_height(), 800.0);
+    }
+
+    #[test]
     fn kiosk_mode_does_not_force_desktop_slint_backend() {
         let mut args = base_args();
         assert_eq!(forced_slint_backend_for_env(&args, false), Some("winit"));
