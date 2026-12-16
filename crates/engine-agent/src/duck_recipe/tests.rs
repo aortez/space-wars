@@ -231,7 +231,7 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
         // The first crossing, with the controls sampled every `cadence` ticks.
         // The duck runs from the start, to have its speed before it jumps, and
         // presses Jump from tick 85 on.
-        let run = |cadence: u64, pulse: u64| {
+        let run = |cadence: u64, period: u64, pulse: u64| {
             let mut visit =
                 scenario_clock::duck_training::DuckEpisode::new(case, DuckDriver::External)
                     .unwrap();
@@ -243,7 +243,7 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
                 if tick.is_multiple_of(cadence) {
                     held = DuckControls {
                         move_milli: if entrance_right { -1000 } else { 1000 },
-                        jump: tick >= 85 && tick % 15 < pulse,
+                        jump: tick >= 85 && (tick - 85) % period < pulse,
                         run: true,
                         dive: false,
                     };
@@ -256,22 +256,25 @@ fn sampled_jump_inputs_reach_narrow_landings_from_both_doors() {
         };
         // At the far wall every gap of the crossing lies behind the duck.
         let crossed = |p: DuckProgress| p.outcome.is_none() && p.crossings == 1;
-        // A six-tick button hold on this narrow obstacle can reach the farther
-        // platform when sampled every third tick. Rounding its edges to the
-        // next twelfth tick, six at the duck's full pace, misses the landing.
-        let sampled = run(3, 6);
-        assert_eq!(run(1, 6), sampled);
-        assert!(crossed(sampled), "{sampled:?}");
-        assert_eq!(run(12, 6).outcome, Some(ClockDuckOutcome::Fell));
-        let every_decision = run(u64::from(DECISION_TICKS), 1);
-        let historical_20hz = run(3, 1);
-        for result in [every_decision, historical_20hz] {
+        // A full-ascent jump hold (48 ticks of a 54-tick rhythm) clears this
+        // course at 1-tick (`DECISION_TICKS`) and 3-tick (20 Hz) cadence, while
+        // coarse 12-tick sampling misses the narrow landing and a 1-tick tap
+        // short-hops into the gap.
+        let full_decision = run(u64::from(DECISION_TICKS), 54, 48);
+        let historical_20hz = run(3, 54, 48);
+        for result in [full_decision, historical_20hz] {
             assert!(
                 crossed(result),
-                "{entrance_right}: {every_decision:?}, {historical_20hz:?}"
+                "{entrance_right}: {full_decision:?}, {historical_20hz:?}"
             );
             assert!(result.landings > 0 && result.cleared > 0);
         }
+        assert_eq!(run(12, 54, 48).outcome, Some(ClockDuckOutcome::Fell));
+        assert_eq!(
+            run(u64::from(DECISION_TICKS), 15, 1).outcome,
+            Some(ClockDuckOutcome::Fell),
+            "a 1-tick tap must cut the jump short instead of clearing a full gap"
+        );
     }
 }
 

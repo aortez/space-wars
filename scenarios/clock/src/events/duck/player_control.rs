@@ -10,6 +10,11 @@ pub(super) const SWIM_COOLDOWN_TICKS: u32 = 18;
 pub(super) const SWIM_MIN_IMMERSION: f64 = 0.2;
 /// How long a dive can be held, in ticks at the duck's full pace.
 pub(super) const DIVE_TICKS: u32 = 4 * 60;
+/// Factor applied once to upward velocity when Jump is released while ascending
+/// from a ground jump. Halving upward velocity quarters the remaining rise,
+/// giving pace-invariant variable jump height from a ~31% short hop (1-tick tap)
+/// smoothly up to full height when held to apex.
+pub(super) const JUMP_CUT_VELOCITY_SCALE: f32 = 0.5;
 // A stroke must overcome the fully submerged hull's buoyancy. Its duration
 // and downward speed are bounded; releasing restores ordinary flotation.
 const DIVE_GRAVITY_FRACTION: f32 = 2.5;
@@ -19,6 +24,7 @@ pub(super) struct PlayerControl {
     pub move_milli: i16,
     pub jump_held: bool,
     pub jump_pending: bool,
+    pub jump_cut_armed: bool,
     pub run_held: bool,
     pub dive_held: bool,
     pub facing: f32,
@@ -45,6 +51,7 @@ impl PlayerControl {
             move_milli: 0,
             jump_held: false,
             jump_pending: false,
+            jump_cut_armed: false,
             run_held: false,
             dive_held: false,
             facing,
@@ -55,6 +62,33 @@ impl PlayerControl {
             dive_recharging: false,
             diving: false,
         }
+    }
+
+    /// Applies a one-shot upward velocity cut when Jump is released while
+    /// ascending from a ground jump, keeping the armed flag synced with ground,
+    /// water, and apex transitions.
+    pub fn jump_cut_delta(
+        &mut self,
+        observed: Observation,
+        submerged: f64,
+        jumped_this_tick: bool,
+    ) -> f32 {
+        if jumped_this_tick {
+            self.jump_cut_armed = submerged < SWIM_MIN_IMMERSION;
+            return 0.0;
+        }
+        if !self.jump_cut_armed {
+            return 0.0;
+        }
+        if submerged >= SWIM_MIN_IMMERSION || observed.velocity.y <= 0.0 {
+            self.jump_cut_armed = false;
+            return 0.0;
+        }
+        if !self.jump_held {
+            self.jump_cut_armed = false;
+            return -observed.velocity.y * (1.0 - JUMP_CUT_VELOCITY_SCALE);
+        }
+        0.0
     }
 
     pub fn water_delta(

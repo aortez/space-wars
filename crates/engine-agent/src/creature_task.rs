@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use spacewars_ai::c3::{CreatureObservation, PolarSensor};
 use std::sync::Arc;
 
-pub const CLOCK_DUCK_RECIPE: &str = "clock_duck_arrival_v12";
+pub const CLOCK_DUCK_RECIPE: &str = crate::duck_recipe::RECIPE;
 pub const SPACELING_FLAT_RECIPE: &str = "spaceling_flat_arrival_v1";
 pub const SPACELING_PLANET_RECIPE: &str = "spaceling_planet_arrival_v1";
 pub const SHARED_SCORE_ID: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";

@@ -16,7 +16,7 @@ fn entrance(aspect: f32, direction: f32) -> TestDuck {
 fn catch_flap(duck: &mut TestDuck) {
     let mut trace = Vec::new();
     for _ in 0..65 {
-        let jump = duck.jumps == 0 && duck.grounded();
+        let jump = duck.jumps > 0 || duck.grounded();
         let steer = if duck.position().unwrap().x > duck.radius * 5.6 {
             (-duck.direction * 300.0) as i16
         } else {
@@ -37,6 +37,7 @@ fn catch_flap(duck: &mut TestDuck) {
             ));
         }
         if duck.diagnostics().ledge.phase == Phase::Hanging {
+            duck.set_player_input(0, false, false, false);
             return;
         }
     }
@@ -180,7 +181,7 @@ fn an_occupied_landing_refuses_the_initial_catch() {
     duck.arena.world_mut().unwrap().step(DT);
     let mut refused = false;
     for _ in 0..65 {
-        let jump = duck.jumps == 0 && duck.grounded();
+        let jump = duck.jumps > 0 || duck.grounded();
         let steer = if duck.position().unwrap().x > r * 5.6 {
             -300
         } else {
@@ -443,7 +444,7 @@ fn a_course_near_miss_uses_the_same_shared_climb_in_both_directions() {
         }
         // A second and two thirds at the duck's full pace.
         for _ in 0..duck.movement.ticks(100) {
-            let jump = duck.jumps == 0 && duck.grounded() && duck.position().unwrap().x > r * 9.5;
+            let jump = duck.jumps > 0 || (duck.grounded() && duck.position().unwrap().x > r * 9.5);
             duck.set_player_input((direction * 700.0) as i16, jump, false, false);
             duck.set_ledge_command(LedgeCommand::Catch);
             duck.step();
@@ -519,7 +520,7 @@ fn ledge_scene_fixtures_replay_and_render_with_pause_and_teardown() {
                 for _ in 0..65 {
                     let duck = state.duck_visit.as_mut().unwrap();
                     let world = state.arena.world().unwrap();
-                    let jump = duck.jumps == 0 && duck.grounded(world);
+                    let jump = duck.jumps > 0 || duck.grounded(world);
                     let steer = if duck.position(world).unwrap().x > duck.radius * 5.6 {
                         (-direction * 300.0) as i16
                     } else {
@@ -538,6 +539,11 @@ fn ledge_scene_fixtures_replay_and_render_with_pause_and_teardown() {
                         capture(&mut state, &mut frames, "reaching");
                     }
                     if ledge.phase == Phase::Hanging {
+                        state
+                            .duck_visit
+                            .as_mut()
+                            .unwrap()
+                            .set_player_input(0, false, false, false);
                         break;
                     }
                 }
