@@ -256,13 +256,6 @@ fn remote_watching_spacewars_fits_800x480_1024x768_and_480x800_on_both_backends(
     choose(&mut host, "stations.accept.");
     status(&host, "Connected · Host · First · Second");
 
-    // Configure Second (GPU) to use vector renderer so both raster & vector are covered.
-    let g2_launcher = return_from_stations_to_launcher(&mut guest_gpu);
-    let _g2_settings = guest_gpu.activate_guarded("launcher.settings", &g2_launcher);
-    let g2_settings = cycle_setting_to(&mut guest_gpu, "launcher.settings.renderer.next", "vector");
-    guest_gpu.activate_guarded("launcher.settings.back", &g2_settings);
-    open_stations_from_launcher(&mut guest_gpu);
-
     // Host launches Space-Wars with two bots (spectator host, no local human seat).
     let launcher = return_from_stations_to_launcher(&mut host);
     let selected = host.activate_until_scenario("spacewars", launcher);
@@ -289,7 +282,7 @@ fn remote_watching_spacewars_fits_800x480_1024x768_and_480x800_on_both_backends(
 
     for (g, shot, w, h) in [
         (&mut guest_sw, "remote-800x480-raster.png", 800u32, 480u32),
-        (&mut guest_gpu, "remote-1024x768-gpu-vector.png", 1024, 768),
+        (&mut guest_gpu, "remote-1024x768-gpu.png", 1024, 768),
     ] {
         let offer = wait(g, |s| {
             s.controls.iter().any(|c| c.id == "stations.remote.join")
@@ -1243,13 +1236,6 @@ fn multiplayer_lobby_cabinet_bots_complete_round_scoreboard_and_rematch_across_r
         "winit-femtovg",
         guest2_settings,
     );
-    // Switch Second (FemtoVG GPU) to the vector renderer so both raster & vector are covered.
-    let g2_st = wait(&guest2, |s| s.screen == UiScreen::LauncherStations);
-    let g2_launcher = guest2.activate("stations.back", Some(g2_st.screen), None);
-    let _g2_settings = guest2.activate_guarded("launcher.settings", &g2_launcher);
-    let g2_settings = cycle_setting_to(&mut guest2, "launcher.settings.renderer.next", "vector");
-    let g2_back = guest2.activate_guarded("launcher.settings.back", &g2_settings);
-    guest2.activate_guarded("launcher.multiplayer", &g2_back);
     wait(&guest2, |s| s.screen == UiScreen::LauncherStations);
 
     join(&mut guest1, "Host");
@@ -1313,7 +1299,7 @@ fn multiplayer_lobby_cabinet_bots_complete_round_scoreboard_and_rematch_across_r
         Some("Value v13")
     );
 
-    // Start the match -> both guests auto-join (Guest 2 on FemtoVG + vector renderer).
+    // Start the match -> both guests auto-join (Guest 1 on software, Guest 2 on FemtoVG).
     host.activate("stations.lobby.start", Some(host_state.screen), None);
     host.wait_for(
         UiStatePredicate {
@@ -1323,9 +1309,7 @@ fn multiplayer_lobby_cabinet_bots_complete_round_scoreboard_and_rematch_across_r
         },
         TRANSITION_TIMEOUT,
     );
-    for (guest, expected_seat, expected_renderer) in
-        [(&mut guest1, "p2", "raster"), (&mut guest2, "p3", "vector")]
-    {
+    for (guest, expected_seat) in [(&mut guest1, "p2"), (&mut guest2, "p3")] {
         guest.wait_for(
             UiStatePredicate {
                 screen: Some(UiScreen::Gameplay),
@@ -1337,7 +1321,6 @@ fn multiplayer_lobby_cabinet_bots_complete_round_scoreboard_and_rematch_across_r
         wait_status(guest, |s| {
             status_field(s, "remote_connected") == Some("true")
                 && status_field(s, "remote_seats") == Some(expected_seat)
-                && status_field(s, "renderer") == Some(expected_renderer)
                 && status_field(s, "remote_decode_errors") == Some("0")
                 && status_field(s, "remote_frames_presented")
                     .and_then(|v| v.parse::<u64>().ok())

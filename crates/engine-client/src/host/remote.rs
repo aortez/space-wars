@@ -7,7 +7,7 @@ use engine_common::{RenderFrame, Settings, SpacewarsController};
 use scenario_spacewars::{MAX_SPACEWARS_SEATS, surface_sortie::match_rules::MatchOutcome};
 
 use crate::MainWindow;
-use crate::client_scenarios::{CenterPanelState, PlayerPanelState, RenderBackend};
+use crate::client_scenarios::{CenterPanelState, PlayerPanelState};
 use crate::input::{ClientInput, SharedInput};
 use crate::render::FrameLayout;
 use crate::scoreboard::RoundResult;
@@ -591,7 +591,6 @@ impl RemoteHostBridge {
     pub(crate) fn publish_frames(
         &mut self,
         scenario: &mut HostedScenario,
-        renderer: RenderBackend,
         host_frames: &[RenderFrame],
     ) {
         let Some(host) = &self.broadcaster else {
@@ -609,7 +608,7 @@ impl RemoteHostBridge {
             }
         }
         let targets = host.view_targets();
-        if let Some(per_guest) = scenario.inner.render_guest_views(renderer, &targets) {
+        if let Some(per_guest) = scenario.inner.render_guest_views(&targets) {
             if !per_guest.is_empty() {
                 host.submit_frames(HostFrameSubmission::PerGuest(per_guest));
             }
@@ -620,11 +619,7 @@ impl RemoteHostBridge {
 
     /// Polls worker-backed scenarios for newly built guest views when the host
     /// screen itself did not redraw this tick (e.g. guest joined while paused).
-    pub(crate) fn poll_worker_guest_views(
-        &self,
-        scenario: &mut HostedScenario,
-        renderer: RenderBackend,
-    ) {
+    pub(crate) fn poll_worker_guest_views(&self, scenario: &mut HostedScenario) {
         let Some(host) = &self.broadcaster else {
             return;
         };
@@ -632,7 +627,7 @@ impl RemoteHostBridge {
             return;
         }
         let targets = host.view_targets();
-        if let Some(per_guest) = scenario.inner.render_guest_views(renderer, &targets)
+        if let Some(per_guest) = scenario.inner.render_guest_views(&targets)
             && !per_guest.is_empty()
         {
             host.submit_frames(HostFrameSubmission::PerGuest(per_guest));

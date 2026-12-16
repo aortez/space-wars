@@ -3,7 +3,7 @@
 //! frames, hint validation, projection, tessellation, uploads and completion are in.
 use super::{Context, Error, Stamp, save_png};
 use crate::{
-    client_scenarios::{self, ClientScenario, RenderBackend, ScenarioAsset, ScenarioStartMode},
+    client_scenarios::{self, ClientScenario, ScenarioAsset, ScenarioStartMode},
     gpu_scene::{CompositePresenter, Mode, presentation},
     presentation_probe::{Options, geometry},
     render::Viewport,
@@ -210,7 +210,7 @@ pub(super) fn run(
             let mut s = scenario(v, fixture)?;
             for tick in 0..24 {
                 s.step(&[], Duration::from_nanos(16_666_667));
-                let frames = s.render_frames(RenderBackend::Raster, v);
+                let frames = s.render_frames(v);
                 let plan =
                     presentation::build_with_retained(&frames, v, s.frame_layout(), 1.0, true)?;
                 reused += plan
@@ -341,7 +341,7 @@ pub(super) fn run(
     // This disposable source is not shared with any measured scenario.
     {
         let s = scenario(viewport, FIXTURES[0])?;
-        let frames = s.render_frames(RenderBackend::Raster, viewport);
+        let frames = s.render_frames(viewport);
         let plan =
             presentation::build_with_retained(&frames, viewport, s.frame_layout(), 1.0, false)?;
         renderer.draw_with_mode(&plan, Mode::Triangles)?;
@@ -376,7 +376,7 @@ pub(super) fn run(
                     s.step(&[], Duration::from_nanos(16_666_667));
                     let total = Stamp::now()?;
                     let began = Instant::now();
-                    let frames = s.render_frames(RenderBackend::Raster, viewport);
+                    let frames = s.render_frames(viewport);
                     let source = began.elapsed();
                     let began = Instant::now();
                     let plan = presentation::build_with_retained(
@@ -520,7 +520,7 @@ pub(super) fn run(
 
 fn validate_resident_bindings(context: &Context, viewport: Viewport) -> Result<(), Error> {
     let s = scenario(viewport, FIXTURES[0])?;
-    let frames = s.render_frames(RenderBackend::Raster, viewport);
+    let frames = s.render_frames(viewport);
     let plan = presentation::build_with_retained(&frames, viewport, s.frame_layout(), 1., true)?;
     let g = &context.gl;
     let mut samplers = Vec::new();

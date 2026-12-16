@@ -754,7 +754,7 @@ mod tests {
     #[test]
     fn production_clock_fixtures_prepare_without_changing_inputs() {
         use crate::client_scenarios::{
-            self, BenchmarkConfiguration, ClockBenchmarkCase, ClockBenchmarkConfig, RenderBackend,
+            self, BenchmarkConfiguration, ClockBenchmarkCase, ClockBenchmarkConfig,
             ScenarioStartMode,
         };
         for viewport in [Viewport::new(1024.0, 768.0), Viewport::new(800.0, 480.0)] {
@@ -777,7 +777,7 @@ mod tests {
                     .unwrap();
                 for tick in 0..=600 {
                     if [0, 120, 360, 600].contains(&tick) {
-                        let frames = scenario.render_frames(RenderBackend::Raster, viewport);
+                        let frames = scenario.render_frames(viewport);
                         let before = frames.clone();
                         let scene = build(&frames, viewport, scenario.frame_layout(), 1.0).unwrap();
                         assert!(!scene.draws.is_empty(), "{case:?} at {tick}");

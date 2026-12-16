@@ -50,12 +50,9 @@ fn snapshot(h: &mut FunctionalHarness, predicate: impl Fn(&Value) -> bool) -> Va
 fn physics(v: &Value) -> Value {
     json!({"case":v["case"],"steps":v["steps"],"summary":v["summary"],"remaining":v["remaining"],"events":v["events"],"impacts":v["impacts"],"separations":v["separations"],"weight":v["weight"],"gravity_impulse":v["gravity_impulse"],"load_changes":v["load_changes"],"pair":v["pair"],"capacity":v["capacity"],"failure":v["failure"],"paired_failure":v["paired_failure"],"split":v["split"],"branch":v["branch"],"shell":v["shell"]})
 }
-fn launch(h: &mut FunctionalHarness, mut s: UiState, renderer: &str) -> UiState {
+fn launch(h: &mut FunctionalHarness, mut s: UiState, _renderer: &str) -> UiState {
     s = h.activate_until_scenario("material-lab", s);
     s = h.activate_guarded("launcher.settings", &s);
-    if control_value(&s, "launcher.settings.renderer.next") != Some(renderer) {
-        s = h.activate_guarded("launcher.settings.renderer.next", &s);
-    }
     h.activate_guarded("launcher.settings.start", &s);
     h.wait_for(
         UiStatePredicate {

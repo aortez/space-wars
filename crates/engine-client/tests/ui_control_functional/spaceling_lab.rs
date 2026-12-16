@@ -109,7 +109,7 @@ fn lab_lifecycle_with_players(
     run_functional_test(test_name, |harness| {
         let ready = harness.wait_until_ready();
         let mut state = harness.activate_until_scenario(scenario, ready);
-        for renderer in ["vector", "raster"] {
+        for renderer in ["raster"] {
             state = harness.activate_guarded("launcher.settings", &state);
             if matches!(scenario, "surface-expedition" | "spacewars-terrain") {
                 let expected = players.to_string();
@@ -124,13 +124,6 @@ fn lab_lifecycle_with_players(
                     Some(expected.as_str())
                 );
             }
-            if control_value(&state, "launcher.settings.renderer.next") != Some(renderer) {
-                state = harness.activate_guarded("launcher.settings.renderer.next", &state);
-            }
-            assert_eq!(
-                control_value(&state, "launcher.settings.renderer.next"),
-                Some(renderer)
-            );
             state = harness.activate_guarded("launcher.settings.back", &state);
             let revision = state.revision;
             harness.activate_guarded("launcher.start", &state);

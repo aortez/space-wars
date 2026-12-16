@@ -1,8 +1,8 @@
 //! Complete encoder attribution on the same moving history as the stroke probe.
 //! Nested clocks are diagnostics, not a replacement for uninstrumented controls.
 use super::{
-    Context, Control, Error, HISTORY, PlanMode, RenderBackend, Stamp, Validation, Viewport,
-    decisions, encode, live_retained, modes, presentation,
+    Context, Control, Error, HISTORY, PlanMode, Stamp, Validation, Viewport, decisions, encode,
+    live_retained, modes, presentation,
 };
 use crate::{
     gpu_scene::{
@@ -264,7 +264,7 @@ pub(super) fn run(
         let history: Vec<_> = (0..HISTORY)
             .map(|_| {
                 scenario.step(&[], Duration::from_nanos(16_666_667));
-                scenario.render_frames(RenderBackend::Raster, viewport)
+                scenario.render_frames(viewport)
             })
             .collect();
         let build = |frames: &[_], v| {

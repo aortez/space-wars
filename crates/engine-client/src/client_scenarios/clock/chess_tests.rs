@@ -471,13 +471,9 @@ fn a_chess_visit_draws_its_board_and_its_birds_below_the_digits_on_both_render_p
             let exhibition = visited.state.chess();
             let duck = visit.duck();
             let crow = visit.crow();
-            let frames = visited.render_frames(RenderBackend::Raster, viewport);
-            assert_eq!(
-                frames,
-                visited.render_frames(RenderBackend::Vector, viewport),
-                "{name} {moment}"
-            );
-            let background = plain.render_frames(RenderBackend::Raster, viewport);
+            let frames = visited.render_frames(viewport);
+            assert_eq!(frames, visited.render_frames(viewport), "{name} {moment}");
+            let background = plain.render_frames(viewport);
             let added = primitives(&frames[0]) - primitives(&background[0]);
             let door = duck.door_area();
             // The crow's wing is a shape of its own, while it is spread.
@@ -681,8 +677,8 @@ fn a_chess_visit_draws_its_board_and_its_birds_below_the_digits_on_both_render_p
                 visited.step(&[], TICK);
             }
         }
-        let frames = visited.render_frames(RenderBackend::Raster, viewport);
-        assert_eq!(frames, plain.render_frames(RenderBackend::Raster, viewport));
+        let frames = visited.render_frames(viewport);
+        assert_eq!(frames, plain.render_frames(viewport));
         let played = visited.state.chess().current().unwrap().game();
         assert_eq!(played.moves().len(), 2, "{name}");
     }
@@ -854,12 +850,8 @@ fn a_chess_visit_to_a_crowded_board_a_mate_and_a_draw_draws_on_both_render_paths
                 let visit = visited.state.chess_visit().expect("a visit");
                 let exhibition = visited.state.chess();
                 let what = format!("{name} {moment}");
-                let frames = visited.render_frames(RenderBackend::Raster, viewport);
-                assert_eq!(
-                    frames,
-                    visited.render_frames(RenderBackend::Vector, viewport),
-                    "{what}"
-                );
+                let frames = visited.render_frames(viewport);
+                assert_eq!(frames, visited.render_frames(viewport), "{what}");
                 // The GPU scene, which the cabinets draw through, prepares
                 // the same frame.
                 let scene = plan::build(&frames, viewport, visited.frame_layout(), 1.0).unwrap();
@@ -893,7 +885,7 @@ fn a_chess_visit_to_a_crowded_board_a_mate_and_a_draw_draws_on_both_render_paths
                         Bird::Crow => assert!(visit.crow().bowed(), "{what}"),
                     }
                 }
-                let background = plain.render_frames(RenderBackend::Raster, viewport);
+                let background = plain.render_frames(viewport);
                 // The date line, which the client draws as text over the
                 // scene, stays as it is.
                 let texts =
@@ -1028,12 +1020,8 @@ fn a_chess_visit_to_a_crowded_board_a_mate_and_a_draw_draws_on_both_render_paths
                     visited.step(&[], TICK);
                 }
             }
-            let frames = visited.render_frames(RenderBackend::Raster, viewport);
-            assert_eq!(
-                frames,
-                plain.render_frames(RenderBackend::Raster, viewport),
-                "{name}"
-            );
+            let frames = visited.render_frames(viewport);
+            assert_eq!(frames, plain.render_frames(viewport), "{name}");
         }
     }
 }
@@ -1093,8 +1081,8 @@ fn a_view_with_no_room_for_a_legible_board_turns_chess_away_and_says_so() {
         );
         assert!(refused.state.chess_visit().is_none(), "{name}");
         assert_eq!(
-            refused.render_frames(RenderBackend::Raster, viewport),
-            plain.render_frames(RenderBackend::Raster, viewport),
+            refused.render_frames(viewport),
+            plain.render_frames(viewport),
             "{name}"
         );
     }
@@ -1127,12 +1115,8 @@ fn a_window_smaller_than_any_cabinets_shows_the_visit_only_smaller() {
         while shrunk.state.chess_visit().is_some() {
             assert!(ticks < 6_000, "{name}: the visit never left");
             if ticks % 120 == 0 {
-                let frames = shrunk.render_frames(RenderBackend::Raster, small);
-                assert_eq!(
-                    frames,
-                    full.render_frames(RenderBackend::Raster, view),
-                    "{name} {ticks}"
-                );
+                let frames = shrunk.render_frames(small);
+                assert_eq!(frames, full.render_frames(view), "{name} {ticks}");
                 for (path, pixels) in captures(&frames[0], small) {
                     assert_eq!(
                         (pixels.width(), pixels.height()),

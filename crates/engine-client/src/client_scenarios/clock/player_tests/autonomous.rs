@@ -72,8 +72,8 @@ fn automatic_duck_rain_and_recovery_render_in_all_layouts() {
                 None
             };
             let Some(stage) = capture else { continue };
-            let frames = scene.render_frames(RenderBackend::Raster, viewport);
-            assert_eq!(frames, scene.render_frames(RenderBackend::Vector, viewport));
+            let frames = scene.render_frames(viewport);
+            assert_eq!(frames, scene.render_frames(viewport));
             let pixels = raster(&frames[0], viewport);
             let vector = svg(&frames[0], viewport);
             assert!(!vector.contains("NaN") && !vector.contains("inf"));
@@ -89,7 +89,7 @@ fn automatic_duck_rain_and_recovery_render_in_all_layouts() {
             let frozen = scene.state.duck_state();
             scene.step(&[], Duration::ZERO);
             assert_eq!(scene.state.duck_state(), frozen);
-            assert_eq!(scene.render_frames(RenderBackend::Raster, viewport), frames);
+            assert_eq!(scene.render_frames(viewport), frames);
             if let Some(output) = &output {
                 let file = format!("automatic-rain-{device}-{stage}");
                 write_png(&output.join(format!("{file}.png")), &pixels);

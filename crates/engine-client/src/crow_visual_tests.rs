@@ -148,7 +148,9 @@ fn crow_visits_of_up_to_four_render_on_both_paths() {
         let paths = |frame| {
             let vector = svg(frame, viewport);
             assert!(!vector.contains("NaN") && !vector.contains("inf"));
-            vector.matches("<path").count()
+            vector.matches("<polygon").count()
+                + vector.matches("<circle").count()
+                + vector.matches("<line").count()
         };
         crow_paths.push(paths(&frame) - paths(&bare));
         crow_pixels.push(changed_pixels(

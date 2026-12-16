@@ -80,7 +80,7 @@ fn automatic_duck_takeover_is_visually_continuous_through_both_render_adapters()
             for _ in 0..elapsed {
                 scene.step(&[], Duration::from_nanos(16_666_667));
             }
-            let before = scene.render_frames(RenderBackend::Raster, viewport);
+            let before = scene.render_frames(viewport);
             let before_pixels = raster(&before[0], viewport);
             // Exercise client action mapping, but retain the fixture's fixed
             // reading rather than sampling the workstation clock mid-capture.
@@ -98,19 +98,19 @@ fn automatic_duck_takeover_is_visually_continuous_through_both_render_adapters()
                 .collect();
             assert_eq!(actions.len(), 1);
             scene.step(&actions, Duration::ZERO);
-            let after = scene.render_frames(RenderBackend::Raster, viewport);
-            assert_eq!(after, scene.render_frames(RenderBackend::Vector, viewport));
+            let after = scene.render_frames(viewport);
+            assert_eq!(after, scene.render_frames(viewport));
             assert!(
                 before_pixels.as_slice() == raster(&after[0], viewport).as_slice(),
                 "no duck/course/door jump on {device} at {elapsed}"
             );
             assert!(
-                crate::render::scene_primitives_from_frames(&after, viewport)
+                crate::render::raster_text_overlay(&after, viewport, scene.frame_layout())
                     .iter()
                     .any(|item| item.text == "P1 DUCK")
             );
             scene.step(&[], Duration::from_nanos(16_666_667));
-            let advanced = scene.render_frames(RenderBackend::Raster, viewport);
+            let advanced = scene.render_frames(viewport);
             for (stage, frames) in [("before", before), ("owned", after), ("after-1", advanced)] {
                 let vector = svg(&frames[0], viewport);
                 assert!(!vector.contains("NaN") && !vector.contains("inf"));

@@ -210,7 +210,7 @@ pub(super) fn run(
         for _ in 0..HISTORY {
             scenario.step(&[], Duration::from_nanos(16_666_667));
             plans.push(presentation::build_reusing(
-                &scenario.render_frames(RenderBackend::Raster, viewport),
+                &scenario.render_frames(viewport),
                 viewport,
                 layout,
                 1.,

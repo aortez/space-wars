@@ -102,7 +102,6 @@ fn christmas_dresses_the_face_and_lights_its_bulbs_in_the_rasters_pixels() {
 
 #[test]
 fn christmas_lights_reach_each_crown_on_a_december_night() {
-    use crate::client_scenarios::RenderBackend;
     use engine_common::ClockEventKind;
 
     for viewport in VIEWPORTS.into_iter().chain([Viewport::new(1280., 720.)]) {
@@ -124,7 +123,7 @@ fn christmas_lights_reach_each_crown_on_a_december_night() {
                 tick += 1;
             }
             let (frames, pixels) = render(&clock, viewport);
-            assert_eq!(frames, clock.render_frames(RenderBackend::Vector, viewport));
+            assert_eq!(frames, clock.render_frames(viewport));
             save(&pixels, &format!("theme-{size}-grove-{tick}.png"));
             let scale = viewport.height / scenario_clock::room_height(viewport.aspect_ratio());
             let trees = clock.state.evergreens();

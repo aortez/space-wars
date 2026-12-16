@@ -5,8 +5,7 @@
 //! do now, or why it can't happen, and a press asks the Clock to make it. The
 //! settings are a top page and the two it opens, Look and Events, and two
 //! menus show them. In the pause menu they can also play each event from its
-//! row. The Clock's Scenario Settings, in the launcher, also choose the
-//! renderer on their top page. The settings' rows come from the settings
+//! row. The settings' rows come from the settings
 //! table, so a setting added there appears on its page in both menus, with
 //! nothing to change here.
 //!
@@ -82,8 +81,8 @@ impl Menu {
     /// Back. The pause menu's first page and More keep the names the pause
     /// menu's controls have in every scenario, and Settings is `pause.clock`.
     /// The activities' rows are named after their page: `pause.play.`,
-    /// `pause.invite.` and `pause.events.`. In the launcher, Renderer, Raster
-    /// Scale and Back keep the names they have in every scenario's settings.
+    /// `pause.invite.` and `pause.events.`. In the launcher, Back keeps the
+    /// name it has in every scenario's settings.
     fn control(self, page: Page, id: &str) -> String {
         match (self, page, id) {
             (Self::Pause, Page::Activities, "settings") => "pause.clock".into(),
@@ -94,9 +93,7 @@ impl Menu {
             (Self::Pause, Page::More, "back") => "pause.more.back".into(),
             (Self::Pause, Page::More, _) => format!("pause.{id}"),
             (Self::Pause, _, _) => format!("pause.clock.{id}"),
-            (Self::Launcher, _, "renderer" | "raster-scale" | "back") => {
-                format!("launcher.settings.{id}")
-            }
+            (Self::Launcher, _, "back") => "launcher.settings.back".into(),
             (Self::Launcher, _, _) => format!("launcher.settings.clock.{id}"),
         }
     }
@@ -211,8 +208,8 @@ impl Page {
 
 /// Shows every page's rows for `settings` in both menus, and keeps the
 /// settings with the rows for [`settings`] to read back. The activity pages
-/// keep what they show. The launcher's top page takes its renderer rows from
-/// the window, and its Clock card a line about the time and the events.
+/// keep what they show, and the Clock card shows a line about the time and the
+/// events.
 pub(crate) fn publish(window: &MainWindow, settings: &ClockSettings) {
     let model = |rows| -> ModelRc<SettingsListRow> {
         ModelRc::new(PageRows {
@@ -229,12 +226,7 @@ pub(crate) fn publish(window: &MainWindow, settings: &ClockSettings) {
         ..activities
     };
     window.set_clock_menu_pause(pages(Menu::Pause, window.get_clock_menu_pause()));
-    let mut top = rows(Menu::Launcher, Page::Top, settings);
-    top.extend(renderer_rows(window));
-    window.set_clock_menu_launcher(ClockMenuPages {
-        top: model(top),
-        ..pages(Menu::Launcher, ClockMenuPages::default())
-    });
+    window.set_clock_menu_launcher(pages(Menu::Launcher, ClockMenuPages::default()));
     window.set_clock_menu_summary(
         format!(
             "{}  ·  local time  ·  {} events",
@@ -707,32 +699,6 @@ fn fonts_summary(settings: &ClockSettings) -> String {
     } else {
         font.to_owned()
     }
-}
-
-/// The renderer and its scale, which the launcher's settings choose for every
-/// scenario, as rows after the Clock's own on its top page. A display that can
-/// draw only raster fixes the renderer.
-fn renderer_rows(window: &MainWindow) -> Vec<SettingsListRow> {
-    let fixed = window.get_raster_only();
-    let mut rows = Rows::default();
-    rows.push(
-        "renderer",
-        if fixed { "Renderer (fixed)" } else { "Renderer" },
-        &window.get_launcher_renderer(),
-        "Raster draws each frame as an image, on any screen. Vector draws the shapes themselves, and needs a GPU.",
-        SettingsRowKind::Choice,
-        false,
-    );
-    rows.rows[0].enabled = !fixed;
-    rows.push(
-        "raster-scale",
-        "Raster Scale",
-        &format!("{}×", window.get_launcher_raster_scale_text()),
-        "Draws raster frames this many times the screen's size, then fits them to it: smoother, but slower.",
-        SettingsRowKind::Choice,
-        false,
-    );
-    rows.rows
 }
 
 /// What the activities' rows list for each page: each activity in the page's

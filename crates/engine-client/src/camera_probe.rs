@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn sweep_keeps_all_renderers_and_minimaps_consistent_without_changing_simulation() {
         std::thread::spawn(|| {
-            use crate::client_scenarios::{self, RenderBackend, ScenarioAsset, ScenarioStartMode};
+            use crate::client_scenarios::{self, ScenarioAsset, ScenarioStartMode};
             use crate::render::Viewport;
             use engine_common::{RenderPrimitive, Settings};
             use std::time::Duration;
@@ -166,10 +166,10 @@ mod tests {
                 if ![1, 120, 240, 360, 480].contains(&tick) {
                     continue;
                 }
-                let frames = shown.render_frames(RenderBackend::Raster, viewport);
+                let frames = shown.render_frames(viewport);
                 // Pause and repeated rendering cannot advance the sweep.
-                assert_eq!(frames, shown.render_frames(RenderBackend::Raster, viewport));
-                let vector = shown.render_frames(RenderBackend::Vector, viewport);
+                assert_eq!(frames, shown.render_frames(viewport));
+                let vector = shown.render_frames(viewport);
                 let reference = shown.render_frames_reference(viewport).unwrap();
                 for ((raster, vector), reference) in frames.iter().zip(&vector).zip(&reference) {
                     assert_eq!(raster.camera, vector.camera);
@@ -219,8 +219,8 @@ mod tests {
             // Identical normal frames prove rendering changed neither physics
             // nor camera smoothing; no GPU feature or GL context is required.
             assert_eq!(
-                shown.render_frames(RenderBackend::Raster, viewport),
-                hidden.render_frames(RenderBackend::Raster, viewport)
+                shown.render_frames(viewport),
+                hidden.render_frames(viewport)
             );
         })
         .join()

@@ -23,7 +23,7 @@ use engine_common::{Action, RenderFrame, RenderPointPool, StepResult, TickModel}
 use super::super::{SortieControls, human_seat_actions};
 use super::MaterialMissionClientScenario;
 use crate::client_scenarios::simulation_worker::{Boundary, Simulation, SimulationWorker, lock};
-use crate::client_scenarios::{ClientScenario, RenderBackend, ScenarioRegistration};
+use crate::client_scenarios::{ClientScenario, ScenarioRegistration};
 use crate::gpu_scene::source_control::LIMIT_BYTES;
 use crate::host::fixed_step_duration;
 use crate::input::{ClientInput, SurfaceKeys};
@@ -125,7 +125,7 @@ impl ClientScenario for MatchWorkerClientScenario {
     /// its updates keep in step with the screen. When the screen has already
     /// taken it, such as when it is first shown or after a resize, the worker
     /// builds another between updates, and this waits for it.
-    fn render_frames(&self, _renderer: RenderBackend, _viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, _viewport: Viewport) -> Vec<RenderFrame> {
         if let Some(frames) = self.take_frames() {
             self.worker.picture_taken();
             return frames;
@@ -231,7 +231,6 @@ impl ClientScenario for MatchWorkerClientScenario {
 
     fn render_guest_views(
         &mut self,
-        _renderer: RenderBackend,
         targets: &[GuestViewTarget],
     ) -> Option<Vec<(u64, Vec<RenderFrame>)>> {
         if self.guest_targets != targets {
@@ -831,7 +830,7 @@ mod tests {
         for _ in 0..30 {
             direct.step(&[], DT);
         }
-        let shown = scenario.render_frames(RenderBackend::Raster, VIEWPORT);
+        let shown = scenario.render_frames(VIEWPORT);
         assert_eq!(
             format!("{shown:?}"),
             format!("{:?}", direct.frames(VIEWPORT))
@@ -960,26 +959,14 @@ mod tests {
             SurfaceSortieAction::decode(action).is_none_or(|(owner, _)| owner == PlayerId::PLAYER_1)
         }));
         let first = scenario.simulation_worker_frame().unwrap();
-        assert!(
-            !scenario
-                .render_frames(RenderBackend::Raster, VIEWPORT)
-                .is_empty()
-        );
+        assert!(!scenario.render_frames(VIEWPORT).is_empty());
         // A second request between updates waits for a fresh build.
-        assert!(
-            !scenario
-                .render_frames(RenderBackend::Raster, VIEWPORT)
-                .is_empty()
-        );
+        assert!(!scenario.render_frames(VIEWPORT).is_empty());
         scenario.worker().advance(1);
         assert_eq!(scenario.simulation_worker_frame(), Some(first + 1));
         scenario.set_viewport(Viewport::new(640.0, 480.0));
         assert_eq!(scenario.simulation_worker_frame(), Some(first + 1));
-        assert!(
-            !scenario
-                .render_frames(RenderBackend::Raster, VIEWPORT)
-                .is_empty()
-        );
+        assert!(!scenario.render_frames(VIEWPORT).is_empty());
         assert!(!scenario.is_game_over());
         assert_eq!(scenario.game_over_message(), None);
         scenario.shutdown_realtime();
@@ -988,10 +975,10 @@ mod tests {
     #[test]
     fn spent_pictures_return_to_the_worker_which_reuses_their_storage() {
         let mut scenario = manual_adapter(&Settings::default());
-        let first = scenario.render_frames(RenderBackend::Raster, VIEWPORT);
+        let first = scenario.render_frames(VIEWPORT);
         assert!(scenario.recycle_frames(first).is_none());
         scenario.worker().advance(1);
-        let second = scenario.render_frames(RenderBackend::Raster, VIEWPORT);
+        let second = scenario.render_frames(VIEWPORT);
         let mut direct = new_match(&Settings::default());
         direct.step(&[], DT);
         assert_eq!(
@@ -1017,16 +1004,8 @@ mod tests {
         );
         // A stopped worker still answers the host without waiting: first
         // with the picture it built, then with none.
-        assert!(
-            !scenario
-                .render_frames(RenderBackend::Raster, VIEWPORT)
-                .is_empty()
-        );
-        assert!(
-            scenario
-                .render_frames(RenderBackend::Raster, VIEWPORT)
-                .is_empty()
-        );
+        assert!(!scenario.render_frames(VIEWPORT).is_empty());
+        assert!(scenario.render_frames(VIEWPORT).is_empty());
         scenario.set_realtime_paused(true);
         assert!(scenario.runtime_diagnostics().contains("match_tick=0\n"));
     }
@@ -1084,15 +1063,9 @@ mod tests {
                               targets: &[GuestViewTarget]| {
             let generation = scenario.simulation_worker_frame();
             if generation != *presented_gen {
-                assert!(
-                    !scenario
-                        .render_frames(RenderBackend::Raster, VIEWPORT)
-                        .is_empty()
-                );
+                assert!(!scenario.render_frames(VIEWPORT).is_empty());
                 *presented_gen = generation;
-                scenario
-                    .render_guest_views(RenderBackend::Raster, targets)
-                    .unwrap_or_default()
+                scenario.render_guest_views(targets).unwrap_or_default()
             } else {
                 Vec::new()
             }

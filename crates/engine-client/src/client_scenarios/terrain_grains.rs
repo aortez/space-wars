@@ -1,6 +1,6 @@
 use super::{
-    ClientScenario, RenderBackend, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError,
-    ScenarioRegistration, ScenarioStartMode,
+    ClientScenario, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration,
+    ScenarioStartMode,
 };
 use crate::{
     input::{ClientInput, GameKey},
@@ -57,7 +57,7 @@ impl ClientScenario for GranularClient {
     fn map_input(&self, input: &mut ClientInput, _benchmark: bool) -> Vec<Action> {
         vec![GranularLabAction::Controls(controls(input)).encode()]
     }
-    fn render_frames(&self, _renderer: RenderBackend, _viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, _viewport: Viewport) -> Vec<RenderFrame> {
         vec![GranularLabScenario::render_frame(&self.state)]
     }
     fn frame_layout(&self) -> FrameLayout {

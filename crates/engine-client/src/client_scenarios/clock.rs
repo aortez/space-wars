@@ -18,8 +18,8 @@ use scenario_clock::{
 };
 
 use super::{
-    ClientScenario, RenderBackend, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError,
-    ScenarioRegistration, ScenarioStartMode,
+    ClientScenario, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration,
+    ScenarioStartMode,
 };
 use crate::input::ClientInput;
 use crate::render::{FrameLayout, Viewport};
@@ -1011,7 +1011,7 @@ impl ClientScenario for ClockClientScenario {
         })
     }
 
-    fn render_frames(&self, _renderer: RenderBackend, _viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, _viewport: Viewport) -> Vec<RenderFrame> {
         vec![ClockScenario::render_frame(&self.state)]
     }
 
@@ -1348,30 +1348,17 @@ mod tests {
             )
             .unwrap();
             scenario.step(&[ClockAction::next_event()], Duration::ZERO);
-            let frames = scenario.render_frames(RenderBackend::Raster, viewport);
-            let vector = crate::render::scene_presentation_from_frames_with_layout(
-                &frames,
-                viewport,
-                scenario.frame_layout(),
-            );
+            let frames = scenario.render_frames(viewport);
             let raster =
                 crate::render::raster_text_overlay(&frames, viewport, scenario.frame_layout());
             assert_eq!(raster.len(), 1);
             assert_eq!(raster[0].text, "Falling");
             assert_eq!(raster[0].font_size, 18.0);
             assert!(raster[0].text_x >= 0.0 && raster[0].text_y >= 0.0);
-            assert_eq!(
-                vector
-                    .main_primitives
-                    .iter()
-                    .filter(|p| p.kind == crate::PrimitiveKind::Text)
-                    .collect::<Vec<_>>(),
-                raster.iter().collect::<Vec<_>>()
-            );
             for _ in 0..120 {
                 scenario.step(&[], Duration::from_nanos(16_666_667));
             }
-            let frames = scenario.render_frames(RenderBackend::Raster, viewport);
+            let frames = scenario.render_frames(viewport);
             assert!(
                 crate::render::raster_text_overlay(&frames, viewport, scenario.frame_layout())
                     .is_empty()
@@ -1446,17 +1433,8 @@ mod tests {
                 if ![1, 12, 24, 36, 48].contains(&tick) {
                     continue;
                 }
-                let frames = scenario.render_frames(RenderBackend::Raster, viewport);
-                assert_eq!(
-                    frames,
-                    scenario.render_frames(RenderBackend::Vector, viewport)
-                );
-                let presentation = crate::render::scene_presentation_from_frames_with_layout(
-                    &frames,
-                    viewport,
-                    scenario.frame_layout(),
-                );
-                assert!(!presentation.main_primitives.is_empty());
+                let frames = scenario.render_frames(viewport);
+                assert!(crate::raster::primitive_count(&frames) > 0);
                 let pixels = renderer
                     .image_from_frames_with_layout(
                         &frames,
@@ -1550,17 +1528,8 @@ mod tests {
                     if ![0, 180, 360, 600, scenario_clock::MARQUEE_TICKS].contains(&tick) {
                         continue;
                     }
-                    let frames = scenario.render_frames(RenderBackend::Raster, viewport);
-                    assert_eq!(
-                        frames,
-                        scenario.render_frames(RenderBackend::Vector, viewport)
-                    );
-                    let presentation = crate::render::scene_presentation_from_frames_with_layout(
-                        &frames,
-                        viewport,
-                        scenario.frame_layout(),
-                    );
-                    assert!(!presentation.main_primitives.is_empty());
+                    let frames = scenario.render_frames(viewport);
+                    assert!(crate::raster::primitive_count(&frames) > 0);
                     let image = renderer.image_from_frames_with_layout(
                         &frames,
                         viewport,
@@ -1723,11 +1692,8 @@ mod tests {
                     {
                         continue;
                     }
-                    let frames = scenario.render_frames(RenderBackend::Raster, viewport);
-                    assert_eq!(
-                        frames,
-                        scenario.render_frames(RenderBackend::Vector, viewport)
-                    );
+                    let frames = scenario.render_frames(viewport);
+                    assert_eq!(frames, scenario.render_frames(viewport));
                     assert!(
                         frames[0]
                             .layers
@@ -1737,12 +1703,7 @@ mod tests {
                             // Includes the wooden surround and cell halos.
                             < 900
                     );
-                    let presentation = crate::render::scene_presentation_from_frames_with_layout(
-                        &frames,
-                        viewport,
-                        scenario.frame_layout(),
-                    );
-                    assert!(!presentation.main_primitives.is_empty());
+                    assert!(crate::raster::primitive_count(&frames) > 0);
                     let image = renderer.image_from_frames_with_layout(
                         &frames,
                         viewport,
@@ -1933,11 +1894,8 @@ mod tests {
                 stations: ClockStationBridge::default(),
                 duck_brain: None,
             };
-            let frames = scenario.render_frames(RenderBackend::Raster, viewport);
-            assert_eq!(
-                frames,
-                scenario.render_frames(RenderBackend::Vector, viewport)
-            );
+            let frames = scenario.render_frames(viewport);
+            assert_eq!(frames, scenario.render_frames(viewport));
             let mut renderer = crate::raster::RasterRenderer::new();
             let image = renderer.image_from_frames_with_layout(
                 &frames,
@@ -2101,11 +2059,8 @@ mod tests {
                 if !capture_tick {
                     continue;
                 }
-                let frames = scenario.render_frames(RenderBackend::Raster, viewport);
-                assert_eq!(
-                    frames,
-                    scenario.render_frames(RenderBackend::Vector, viewport)
-                );
+                let frames = scenario.render_frames(viewport);
+                assert_eq!(frames, scenario.render_frames(viewport));
                 assert!(
                     frames[0]
                         .layers
@@ -2123,12 +2078,7 @@ mod tests {
                         <= if water_lab == scenario_clock::ClockWaterLab::Off { 2000 } else { 1400 },
                     "bounded cells, columns, spill parcels and reforming face at tick {tick} {viewport:?}"
                 );
-                let presentation = crate::render::scene_presentation_from_frames_with_layout(
-                    &frames,
-                    viewport,
-                    scenario.frame_layout(),
-                );
-                assert!(!presentation.main_primitives.is_empty());
+                assert!(crate::raster::primitive_count(&frames) > 0);
                 let image = renderer.image_from_frames_with_layout(
                     &frames,
                     viewport,

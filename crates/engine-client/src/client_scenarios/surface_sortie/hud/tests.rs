@@ -201,30 +201,20 @@ fn overlay_has_one_shared_clock_no_vitals_panels_and_optional_diagnostics() {
     assert!(frames[4].layers.iter().flat_map(|l| &l.primitives).any(
         |p| matches!(p, RenderPrimitive::Text(t) if t.text == "AI: Testing optional diagnostics")
     ));
-    let presentation = render::scene_presentation_from_frames_with_layout(
-        &frames,
-        viewport,
-        FrameLayout::PlayerViewsWithMinimaps,
-    );
-    assert_eq!(presentation.minimaps.len(), 2);
     assert_eq!(
         render::frame_projections(&frames, viewport, FrameLayout::PlayerViewsWithMinimaps).len(),
         2
     );
     let rows = render::raster_text_overlay(&frames, viewport, FrameLayout::PlayerViewsWithMinimaps);
-    let vector_rows: Vec<_> = presentation
-        .main_primitives
-        .into_iter()
-        .filter(|p| p.kind == crate::PrimitiveKind::Text)
-        .collect();
-    assert_eq!(rows, vector_rows);
+    assert!(
+        rows.iter()
+            .any(|row| row.text.as_str() == "AI: Testing optional diagnostics")
+    );
 }
 
 #[test]
 fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
-    use crate::{
-        MainWindow, client_scenarios::ClientScenario, host::RenderBackend, raster::RasterRenderer,
-    };
+    use crate::{MainWindow, client_scenarios::ClientScenario, raster::RasterRenderer};
     use scenario_spacewars::{
         PlayerId,
         surface_sortie::{SurfaceSortieAction, SurfaceSortieScenario},
@@ -371,28 +361,21 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
                 .set_size(slint::LogicalSize::new(viewport.width, viewport.height));
             window.set_performance_overlay_enabled(matches!(name, "on-foot" | "flight"));
             assert_eq!(
-                scenario.render_frames(RenderBackend::Raster, viewport),
-                scenario.render_frames(RenderBackend::Vector, viewport)
+                scenario.render_frames(viewport),
+                scenario.render_frames(viewport)
             );
-            for (backend, scale, suffix) in [
-                (RenderBackend::Raster, 1.0, "raster-1x"),
-                (RenderBackend::Raster, 2.0, "raster-2x"),
-            ] {
-                let frames = scenario.render_frames(backend, viewport);
-                crate::host::present_frames(
-                    &window,
-                    frames,
-                    scenario.frame_layout(),
-                    backend,
-                    scale,
-                    &mut RasterRenderer::new(),
-                );
-                let pixels = snapshot(&format!("{profile}-{name}-{suffix}"));
-                assert_eq!(
-                    (pixels.width(), pixels.height()),
-                    (viewport.width as u32, viewport.height as u32)
-                );
-            }
+            let frames = scenario.render_frames(viewport);
+            crate::host::present_frames(
+                &window,
+                frames,
+                scenario.frame_layout(),
+                &mut RasterRenderer::new(),
+            );
+            let pixels = snapshot(&format!("{profile}-{name}-raster-1x"));
+            assert_eq!(
+                (pixels.width(), pixels.height()),
+                (viewport.width as u32, viewport.height as u32)
+            );
         }
     };
     capture("on-foot", &sortie);
@@ -408,15 +391,13 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
             .set_size(slint::LogicalSize::new(viewport.width, viewport.height));
         // A prescribed blocked prompt exercises dense/critical UI without
         // waiting for a random match to happen to produce a blocked rebuild.
-        let mut frames = sortie.render_frames(RenderBackend::Raster, viewport);
+        let mut frames = sortie.render_frames(viewport);
         *frames.last_mut().unwrap() =
             compose(&[readout(0), readout(1)], Some("Time 02:06"), viewport);
         crate::host::present_frames(
             &window,
             frames,
             sortie.frame_layout(),
-            RenderBackend::Raster,
-            1.0,
             &mut RasterRenderer::new(),
         );
         snapshot(&format!("{profile}-blocked-fixture"));
@@ -454,10 +435,7 @@ fn hud_visual_fixture_captures_production_ui_at_device_sizes() {
 /// Ordinary match production runs without a build action from the pilot.
 fn assembly_pictures(mut picture: impl FnMut(&str, &dyn crate::client_scenarios::ClientScenario)) {
     use super::super::mission::base_trip::{keyboard, pause, start, state};
-    use crate::{
-        client_scenarios::ClientScenario, host::RenderBackend,
-        input::GameKey::P1Reverse as Transfer,
-    };
+    use crate::{client_scenarios::ClientScenario, input::GameKey::P1Reverse as Transfer};
     use engine_common::{DirtMode, Settings};
     use scenario_spacewars::{
         surface_sortie::{LandingPhase, PilotLocation, TankProduction, TankRecipe},
@@ -505,7 +483,7 @@ fn assembly_pictures(mut picture: impl FnMut(&str, &dyn crate::client_scenarios:
     let id = job.id;
     let mut capture = |name, client: &dyn ClientScenario| {
         let portrait = Viewport::new(480., 800.);
-        let camera = client.render_frames(RenderBackend::Raster, portrait)[0].camera;
+        let camera = client.render_frames(portrait)[0].camera;
         let chassis = state(client).tank_snapshot(id).unwrap().assembly.chassis;
         let hud = state(client).player_hud(0);
         assert_eq!(hud.production_detail.as_deref(), Some("P1 · armor 100%"));

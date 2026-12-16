@@ -6,12 +6,6 @@ use std::collections::BTreeMap;
 
 #[test]
 #[ignore = "requires an explicit display and real client"]
-fn grass_vector_admission_controls_smoke() {
-    grass_admission_smoke("clock-grass-smoke-vector", "vector");
-}
-
-#[test]
-#[ignore = "requires an explicit display and real client"]
 fn grass_raster_admission_controls_smoke() {
     grass_admission_smoke("clock-grass-smoke-raster", "raster");
 }
@@ -21,13 +15,6 @@ fn grass_admission_smoke(name: &'static str, renderer: &'static str) {
         let ready = h.wait_until_ready();
         let state = h.activate_until_scenario("clock", ready);
         let mut page = h.activate_guarded("launcher.settings", &state);
-        if control_value(&page, "launcher.settings.renderer.next") != Some(renderer) {
-            page = h.activate_guarded("launcher.settings.renderer.next", &page);
-        }
-        assert_eq!(
-            control_value(&page, "launcher.settings.renderer.next"),
-            Some(renderer)
-        );
         page = h.activate_launcher_clock("launcher.settings.clock.event-profile.previous", &page);
         h.activate_guarded("launcher.settings.start", &page);
         h.wait_clock_screen(UiScreen::Gameplay, page.revision);
@@ -103,11 +90,6 @@ fn grass_admission_smoke(name: &'static str, renderer: &'static str) {
 
 #[test]
 #[ignore = "requires an explicit display and a real five-minute normal-speed sequence"]
-fn grass_vector_normal_speed_progress_and_persistent_controls() {
-    grass_progress("clock-grass-progress-vector", "vector");
-}
-#[test]
-#[ignore = "requires an explicit display and a real five-minute normal-speed sequence"]
 fn grass_raster_normal_speed_progress_and_persistent_controls() {
     grass_progress("clock-grass-progress-raster", "raster");
 }
@@ -116,13 +98,6 @@ fn grass_progress(name: &'static str, renderer: &'static str) {
         let ready = h.wait_until_ready();
         let state = h.activate_until_scenario("clock", ready);
         let mut page = h.activate_guarded("launcher.settings", &state);
-        if control_value(&page, "launcher.settings.renderer.next") != Some(renderer) {
-            page = h.activate_guarded("launcher.settings.renderer.next", &page);
-        }
-        assert_eq!(
-            control_value(&page, "launcher.settings.renderer.next"),
-            Some(renderer)
-        );
         page = h.activate_launcher_clock("launcher.settings.clock.event-profile.previous", &page);
         h.activate_guarded("launcher.settings.start", &page);
         h.wait_clock_screen(UiScreen::Gameplay, page.revision);
@@ -326,11 +301,6 @@ fn grass_progress(name: &'static str, renderer: &'static str) {
 
 #[test]
 #[ignore = "requires an explicit display and a normal-speed shortage sequence"]
-fn grass_vector_shortage_and_retirement() {
-    grass_shortage("clock-grass-shortage-vector", "vector");
-}
-#[test]
-#[ignore = "requires an explicit display and a normal-speed shortage sequence"]
 fn grass_raster_shortage_and_retirement() {
     grass_shortage("clock-grass-shortage-raster", "raster");
 }
@@ -339,13 +309,6 @@ fn grass_shortage(name: &'static str, renderer: &'static str) {
         let ready = h.wait_until_ready();
         let state = h.activate_until_scenario("clock", ready);
         let mut page = h.activate_guarded("launcher.settings", &state);
-        if control_value(&page, "launcher.settings.renderer.next") != Some(renderer) {
-            page = h.activate_guarded("launcher.settings.renderer.next", &page);
-        }
-        assert_eq!(
-            control_value(&page, "launcher.settings.renderer.next"),
-            Some(renderer)
-        );
         page = h.activate_launcher_clock("launcher.settings.clock.event-profile.previous", &page);
         h.activate_guarded("launcher.settings.start", &page);
         h.wait_clock_screen(UiScreen::Gameplay, page.revision);
@@ -3563,11 +3526,6 @@ fn arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run() 
 
 #[test]
 #[ignore = "requires display and the complete ordinary-speed sunlight/aftermath sequence"]
-fn ceiling_opening_vector_normal_speed_and_aftermath() {
-    ceiling_sequence("clock-ceiling-vector", "vector");
-}
-#[test]
-#[ignore = "requires display and the complete ordinary-speed sunlight/aftermath sequence"]
 fn ceiling_opening_raster_normal_speed_and_aftermath() {
     ceiling_sequence("clock-ceiling-raster", "raster");
 }
@@ -3577,13 +3535,6 @@ fn ceiling_sequence(name: &'static str, renderer: &'static str) {
         let ready = h.wait_until_ready();
         let page = h.activate_until_scenario("clock", ready);
         let mut page = h.activate_guarded("launcher.settings", &page);
-        if control_value(&page, "launcher.settings.renderer.next") != Some(renderer) {
-            page = h.activate_guarded("launcher.settings.renderer.next", &page);
-        }
-        assert_eq!(
-            control_value(&page, "launcher.settings.renderer.next"),
-            Some(renderer)
-        );
         page = h.activate_launcher_clock("launcher.settings.clock.event-profile.previous", &page);
         h.activate_guarded("launcher.settings.start", &page);
         h.wait_clock_screen(UiScreen::Gameplay, page.revision);
@@ -3774,11 +3725,6 @@ fn ceiling_sequence(name: &'static str, renderer: &'static str) {
 
 #[test]
 #[ignore = "requires display and same-pose moving-blocker captures"]
-fn ceiling_opening_vector_moving_blocker_evidence() {
-    ceiling_moving_blocker("clock-ceiling-moving-vector", "vector");
-}
-#[test]
-#[ignore = "requires display and same-pose moving-blocker captures"]
 fn ceiling_opening_raster_moving_blocker_evidence() {
     ceiling_moving_blocker("clock-ceiling-moving-raster", "raster");
 }
@@ -3802,13 +3748,6 @@ fn ceiling_moving_blocker(name: &'static str, renderer: &'static str) {
         let ready = h.wait_until_ready();
         let page = h.activate_until_scenario("clock", ready);
         let mut page = h.activate_guarded("launcher.settings", &page);
-        if control_value(&page, "launcher.settings.renderer.next") != Some(renderer) {
-            page = h.activate_guarded("launcher.settings.renderer.next", &page);
-        }
-        assert_eq!(
-            control_value(&page, "launcher.settings.renderer.next"),
-            Some(renderer)
-        );
         page = h.activate_launcher_clock("launcher.settings.clock.event-profile.previous", &page);
         h.activate_guarded("launcher.settings.start", &page);
         h.wait_clock_screen(UiScreen::Gameplay, page.revision);

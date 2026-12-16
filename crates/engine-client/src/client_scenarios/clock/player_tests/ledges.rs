@@ -197,12 +197,12 @@ fn hanging_player_pause_disconnect_and_stale_inputs_preserve_ownership_and_neutr
     let mut controls = Controls::new(2, viewport);
     controls.catch(&mut scene);
     let before = scene.state.player_duck_state().unwrap();
-    let frame = scene.render_frames(RenderBackend::Raster, viewport);
+    let frame = scene.render_frames(viewport);
     for _ in 0..120 {
         scene.step(&[], Duration::ZERO);
     }
     assert_eq!(scene.state.player_duck_state().unwrap(), before);
-    assert_eq!(scene.render_frames(RenderBackend::Raster, viewport), frame);
+    assert_eq!(scene.render_frames(viewport), frame);
     controls.input.borrow_mut().clear();
     for _ in 0..60 {
         controls.tick(&mut scene);
@@ -247,8 +247,8 @@ fn capture(scene: &ClockClientScenario, viewport: Viewport, stage: &str) {
     };
     let output = std::path::PathBuf::from(output);
     std::fs::create_dir_all(&output).unwrap();
-    let frames = scene.render_frames(RenderBackend::Raster, viewport);
-    assert_eq!(frames, scene.render_frames(RenderBackend::Vector, viewport));
+    let frames = scene.render_frames(viewport);
+    assert_eq!(frames, scene.render_frames(viewport));
     crate::thruster_visual_tests::write_png(
         &output.join(format!(
             "player-ledge-{}x{}-{stage}.png",

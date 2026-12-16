@@ -3,8 +3,7 @@
 //! validation and empty-hook calibration are outside throughput samples.
 use super::{Context, Control, Error, HISTORY, Stamp, encode, live_retained};
 use crate::{
-    client_scenarios::RenderBackend,
-    gpu_scene::{
+    client_scenarios::gpu_scene::{
         PlanMode,
         mesh::MeshBuilder,
         presentation::{self, Plan},
@@ -317,7 +316,7 @@ pub(super) fn run(
         for _ in 0..HISTORY {
             scenario.step(&[], Duration::from_nanos(16_666_667));
             plans.push(presentation::build_reusing(
-                &scenario.render_frames(RenderBackend::Raster, viewport),
+                &scenario.render_frames(viewport),
                 viewport,
                 layout,
                 1.,

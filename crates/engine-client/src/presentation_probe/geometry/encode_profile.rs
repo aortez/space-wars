@@ -2,8 +2,7 @@
 //! Simulation/source/projection run outside timing; no GL drawing or uploads.
 use super::{Context, Error, Stamp, live_retained};
 use crate::{
-    client_scenarios::RenderBackend,
-    gpu_scene::{
+    client_scenarios::gpu_scene::{
         encode_profile::EncodeProfile,
         mesh::MeshBuilder,
         presentation,
@@ -72,7 +71,7 @@ pub(super) fn run(
                 let (mut vertices, mut indices, mut bytes) = (0_u64, 0_u64, 0_u64);
                 for tick in 0..STARTUP + options.presentation_frames {
                     s.step(&[], Duration::from_nanos(16_666_667));
-                    let frames = s.render_frames(RenderBackend::Raster, v);
+                    let frames = s.render_frames(v);
                     let plan =
                         presentation::build_with_retained(&frames, v, s.frame_layout(), 1., true)?;
                     cache.begin_frame();
@@ -194,7 +193,7 @@ fn validate(v: Viewport) -> Result<(), Error> {
         );
         for _ in 0..72 {
             s.step(&[], Duration::from_nanos(16_666_667));
-            let frames = s.render_frames(RenderBackend::Raster, v);
+            let frames = s.render_frames(v);
             let plan = presentation::build_with_retained(&frames, v, s.frame_layout(), 1., true)?;
             plain.begin_frame();
             detailed.begin_frame();

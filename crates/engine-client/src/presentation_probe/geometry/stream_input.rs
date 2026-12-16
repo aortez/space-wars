@@ -2,8 +2,7 @@
 //! timings. Definitions stay alive with this sequence, unlike live producer GC.
 use super::{Error, live_retained, terrain};
 use crate::{
-    client_scenarios::RenderBackend,
-    gpu_scene::{
+    client_scenarios::gpu_scene::{
         plan::Shape,
         presentation::{self, Clip, Pass, Plan},
     },
@@ -63,7 +62,7 @@ pub(super) fn prepare(
         };
         let mut plan = if let Some(s) = &mut replay {
             s.step(&[], Duration::from_nanos(16_666_667));
-            let frames = s.render_frames(RenderBackend::Raster, viewport);
+            let frames = s.render_frames(viewport);
             presentation::build_with_retained(&frames, viewport, s.frame_layout(), 1., true)?
         } else {
             let scene = terrain.as_mut().unwrap().generate(step, viewport)?;

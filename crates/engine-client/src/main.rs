@@ -85,8 +85,8 @@ use engine_common::{
     MAX_SPACEWARS_PLAYER_HEALTH_PERCENT, MAX_SPACEWARS_PLAYER_VIEW_HEIGHT,
     MAX_SPACEWARS_UNIVERSE_RADIUS, MIN_PIZZA_BALL_SPAWN_RATE,
     MIN_SPACEWARS_ASTEROID_PROBABILITY_PER_SEC, MIN_SPACEWARS_PLAYER_HEALTH_PERCENT,
-    MIN_SPACEWARS_PLAYER_VIEW_HEIGHT, MIN_SPACEWARS_UNIVERSE_RADIUS, PizzaSettings,
-    RendererSetting, Settings, SpacewarsController, SpacewarsSettings,
+    MIN_SPACEWARS_PLAYER_VIEW_HEIGHT, MIN_SPACEWARS_UNIVERSE_RADIUS, PizzaSettings, Settings,
+    SpacewarsController, SpacewarsSettings,
 };
 #[cfg(test)]
 use engine_core::SpacewarsConfig;
@@ -101,9 +101,6 @@ use tracing_subscriber::EnvFilter;
 
 slint::include_modules!();
 
-const MIN_RASTER_SCALE: f32 = 0.1;
-const MAX_RASTER_SCALE: f32 = 3.0;
-const DEFAULT_RASTER_SCALE: f32 = 1.0;
 const PRESET_CUSTOM: &str = "Custom";
 const PRESET_ORIGINAL: &str = "Original";
 const PRESET_SMALL_DUEL: &str = "Small Duel";
@@ -229,13 +226,13 @@ struct Args {
     #[arg(long, requires = "training_remote")]
     training_read_only: bool,
 
-    /// Presentation renderer to use for game frames.
-    #[arg(long, value_enum)]
-    renderer: Option<RendererArg>,
+    /// Legacy compatibility flag; only `raster` is supported.
+    #[arg(long, hide = true, value_parser = parse_legacy_renderer)]
+    renderer: Option<()>,
 
-    /// Internal resolution scale for --renderer raster.
-    #[arg(long)]
-    raster_scale: Option<f32>,
+    /// Legacy compatibility flag; only `1.0` scale is supported.
+    #[arg(long, hide = true, value_parser = parse_legacy_raster_scale)]
+    raster_scale: Option<()>,
 
     /// Request fullscreen presentation for this run.
     #[arg(long, conflicts_with = "windowed")]
@@ -254,11 +251,29 @@ struct Args {
     touch_test: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, ValueEnum)]
-enum RendererArg {
-    #[default]
-    Vector,
-    Raster,
+fn parse_legacy_renderer(value: &str) -> Result<(), String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "raster" => Ok(()),
+        "vector" => Err(
+            "vector renderer has been removed; engine-client always uses raster/GPU presentation"
+                .into(),
+        ),
+        _ => Err(format!(
+            "Unknown renderer {value:?}; engine-client always uses raster/GPU presentation"
+        )),
+    }
+}
+
+fn parse_legacy_raster_scale(value: &str) -> Result<(), String> {
+    let parsed = value
+        .trim()
+        .parse::<f32>()
+        .map_err(|_| format!("Invalid raster scale {value:?}"))?;
+    if parsed.is_finite() && (parsed - 1.0).abs() <= 1.0e-4 {
+        Ok(())
+    } else {
+        Err("--raster-scale has been removed; scenes always render at native 1x resolution".into())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
@@ -313,24 +328,6 @@ impl From<PizzaBenchmarkWorkloadArg> for PizzaBenchmarkWorkload {
     }
 }
 
-impl From<RendererArg> for host::RenderBackend {
-    fn from(value: RendererArg) -> Self {
-        match value {
-            RendererArg::Vector => Self::Vector,
-            RendererArg::Raster => Self::Raster,
-        }
-    }
-}
-
-impl From<RendererSetting> for host::RenderBackend {
-    fn from(value: RendererSetting) -> Self {
-        match value {
-            RendererSetting::Vector => Self::Vector,
-            RendererSetting::Raster => Self::Raster,
-        }
-    }
-}
-
 impl Args {
     fn uses_debug_render(&self) -> bool {
         self.debug_render || self.debug_triangles != 0
@@ -380,8 +377,6 @@ fn parse_clock_benchmark_recipe(value: &str) -> Result<engine_common::ClockMarqu
 struct EffectiveLaunch {
     scenario: String,
     seed: u64,
-    renderer: host::RenderBackend,
-    raster_scale: f32,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -425,7 +420,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     needs_writeback |= normalize_launch_settings(&mut loaded);
     needs_writeback |= normalize_spacewars_settings(&mut loaded);
     needs_writeback |= normalize_pizza_settings(&mut loaded);
-    let mut effective_launch = effective_launch_options(&args, &loaded);
+    let effective_launch = effective_launch_options(&args, &loaded);
     let config_directory = settings_path
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -467,8 +462,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         last_scenario = ?loaded.last_scenario,
         launch_scenario = %loaded.launch.scenario,
         launch_seed = loaded.launch.seed,
-        launch_renderer = ?loaded.launch.renderer,
-        launch_raster_scale = loaded.launch.raster_scale,
         crash_behavior = ?loaded.runtime.crash_behavior,
         "loaded settings."
     );
@@ -481,8 +474,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(
         scenario = %effective_launch.scenario,
         seed = effective_launch.seed,
-        renderer = ?effective_launch.renderer,
-        raster_scale = effective_launch.raster_scale,
         dev = args.dev,
         crash_behavior = ?effective_crash_behavior,
         "engine-client starting."
@@ -499,8 +490,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 args.benchmark_height as f32,
             ),
             report_path: args.benchmark_report.clone(),
-            renderer: effective_launch.renderer,
-            raster_scale: effective_launch.raster_scale,
             configuration: args.benchmark_configuration(),
             settings: loaded.clone(),
         })?;
@@ -509,10 +498,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let launch_directly = should_launch_directly(&args);
     // Select an explicit presentation renderer and successfully create its
-    // window before applying capability restrictions or writing preferences.
-    // A failed GPU experiment must not change saved rendering preferences.
+    // window before saving startup settings.
     // Headless conversion returned above and never opens a graphics device.
-    let raster_only = select_slint_backend(&args)?;
+    select_slint_backend(&args)?;
     let window = MainWindow::new()?;
     let startup_required = updates::startup_required();
     window.set_install_fenced(startup_required);
@@ -520,15 +508,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         window.set_launcher_visible(true);
     }
     renderer_policy::initialize(&window)?;
-    needs_writeback |= renderer_policy::normalize_settings(&mut loaded, raster_only);
-    effective_launch.renderer =
-        renderer_policy::resolve(effective_launch.renderer, raster_only, "startup_options");
     let settings = Arc::new(RwLock::new(loaded));
     if !startup_required {
         save_startup_settings_if_needed(&settings, &settings_path, needs_writeback)?;
     }
 
-    window.set_raster_only(raster_only);
     let settings_writer = settings_writer::SettingsWriter::new(settings_path.clone())?;
     let _settings_status = settings_writer::install_status(&window, settings_writer.clone());
     let scenario_controls = host::new_scenario_controls();
@@ -653,12 +637,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let current_settings = settings.read().unwrap().clone();
             let mut launch = launch_from_settings(&current_settings);
             launch.scenario = "remote".into();
-            if let Ok(renderer) = renderer_from_label(w.get_launcher_renderer().as_str()) {
-                launch.renderer = renderer;
-            }
-            if let Ok(scale) = w.get_launcher_raster_scale_text().parse::<f32>() {
-                launch.raster_scale = normalize_raster_scale(scale);
-            }
             if let Some(old_timer) = render_timer.borrow_mut().take() {
                 old_timer.stop();
             }
@@ -786,11 +764,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 window.set_touch_test_visible(true);
             } else if args.uses_debug_render() {
-                *render_timer.borrow_mut() = Some(host::start_debug_render_loop(
-                    window,
-                    args.debug_triangles,
-                    effective_launch.renderer,
-                ));
+                *render_timer.borrow_mut() =
+                    Some(host::start_debug_render_loop(window, args.debug_triangles));
             } else if launch_directly {
                 let scenario_settings = settings.read().unwrap().clone();
                 let launch_result = resolve_launch_asset(
@@ -872,13 +847,6 @@ fn effective_launch_options(args: &Args, settings: &Settings) -> EffectiveLaunch
     EffectiveLaunch {
         scenario,
         seed: args.seed.unwrap_or(settings.launch.seed),
-        renderer: args
-            .renderer
-            .map(host::RenderBackend::from)
-            .unwrap_or_else(|| settings.launch.renderer.into()),
-        raster_scale: normalize_raster_scale(
-            args.raster_scale.unwrap_or(settings.launch.raster_scale),
-        ),
     }
 }
 
@@ -907,17 +875,6 @@ fn normalize_launch_settings(settings: &mut Settings) -> bool {
             "invalid saved launch scenario; falling back to spacewars."
         );
         settings.launch.scenario = "spacewars".into();
-        changed = true;
-    }
-
-    let raster_scale = normalize_raster_scale(settings.launch.raster_scale);
-    if raster_scale != settings.launch.raster_scale {
-        tracing::warn!(
-            raster_scale = settings.launch.raster_scale,
-            normalized = raster_scale,
-            "invalid saved raster scale; using normalized value."
-        );
-        settings.launch.raster_scale = raster_scale;
         changed = true;
     }
 
@@ -963,14 +920,6 @@ fn normalize_pizza_settings(settings: &mut Settings) -> bool {
     true
 }
 
-fn normalize_raster_scale(value: f32) -> f32 {
-    if value.is_finite() {
-        value.clamp(MIN_RASTER_SCALE, MAX_RASTER_SCALE)
-    } else {
-        DEFAULT_RASTER_SCALE
-    }
-}
-
 fn should_launch_directly(args: &Args) -> bool {
     args.uses_debug_render() || args.uses_benchmark() || args.requests_direct_launch()
 }
@@ -989,7 +938,6 @@ fn show_launcher(
     // generated callback before exposing the launcher again.
     window.on_native_video_ready(|| {});
     window.set_primitives(ModelRc::new(VecModel::from(Vec::<ScenePrimitive>::new())));
-    window.set_vector_minimaps_visible(false);
     window.set_raster_visible(false);
     window.set_native_video_visible(false);
     window.set_spacewars_ui_visible(false);
@@ -1004,14 +952,7 @@ fn show_launcher(
     window.set_scenario_error_text(SharedString::from(""));
     clear_runtime_diagnostics(window);
     window.set_launcher_seed_text(SharedString::from(launch.seed.to_string()));
-    let renderer =
-        renderer_policy::resolve(launch.renderer, window.get_raster_only(), "show_launcher");
-    window.set_launcher_renderer(SharedString::from(renderer_label(renderer)));
-    tracing::info!(scenario = launch.scenario, renderer = renderer.label(),
-        saved_renderer = ?settings.launch.renderer, "showing launcher.");
-    window.set_launcher_raster_scale_text(SharedString::from(format_raster_scale(
-        launch.raster_scale,
-    )));
+    tracing::info!(scenario = launch.scenario, "showing launcher.");
     window.set_launcher_expedition_players(SharedString::from(
         settings.surface_expedition.players.count().to_string(),
     ));
@@ -1410,9 +1351,6 @@ fn install_ingame_menu_callbacks(
         settings.launch.scenario = "spacewars".into();
         settings.last_scenario = Some("spacewars".into());
         settings.launch.seed = window.get_launcher_seed_text().parse().unwrap();
-        settings.launch.renderer =
-            renderer_setting(renderer_from_label(window.get_launcher_renderer().as_str()).unwrap());
-        settings.launch.raster_scale = window.get_launcher_raster_scale_text().parse().unwrap();
         let snapshot = settings.clone();
         drop(settings);
         let _ = world_writer.save(snapshot);
@@ -1897,21 +1835,21 @@ fn launcher_settings_item_count(window: &MainWindow) -> i32 {
 pub(crate) fn launcher_settings_item_count_for(scenario: &str) -> i32 {
     match scenario {
         "spacewars" => ui_inventory::material_match_setting_ids(2).len() as i32,
-        "spacewars-classic" => 8,
-        "pizza" => 7,
-        "spacewars-terrain-combat" | "spacewars-terrain-duel" => 9,
+        "spacewars-classic" => 6,
+        "pizza" => 5,
+        "spacewars-terrain-combat" | "spacewars-terrain-duel" => 7,
         "spacewars-terrain-travel"
         | "spacewars-terrain-travel-duel"
         | "spacewars-terrain-arena"
-        | "spacewars-terrain-arena-duel" => 6,
+        | "spacewars-terrain-arena-duel" => 4,
         "falling" => 1,
         "nes" => 3,
         "surface-expedition"
         | "spacewars-terrain"
         | "spacewars-surface-blocks"
         | "spacewars-surface-contour"
-        | "spacewars-surface-round" => 4,
-        _ => 3,
+        | "spacewars-surface-round" => 2,
+        _ => 1,
     }
 }
 
@@ -1928,21 +1866,13 @@ fn adjust_launcher_setting(window: &MainWindow, delta: i32) {
         }
         return;
     }
-    if focus == 0 {
-        cycle_renderer(window, delta);
-        return;
-    }
-    if focus == 1 {
-        cycle_raster_scale(window, delta);
-        return;
-    }
 
     let loose_focus = match window.get_launcher_scenario().as_str() {
-        "spacewars-terrain-combat" | "spacewars-terrain-duel" => Some(7),
+        "spacewars-terrain-combat" | "spacewars-terrain-duel" => Some(5),
         "spacewars-terrain-travel"
         | "spacewars-terrain-travel-duel"
         | "spacewars-terrain-arena"
-        | "spacewars-terrain-arena-duel" => Some(4),
+        | "spacewars-terrain-arena-duel" => Some(2),
         _ => None,
     };
     if loose_focus == Some(focus) {
@@ -1967,7 +1897,7 @@ fn adjust_launcher_setting(window: &MainWindow, delta: i32) {
         | "spacewars-surface-blocks"
         | "spacewars-surface-contour"
         | "spacewars-surface-round"
-            if focus == 2 =>
+            if focus == 0 =>
         {
             let next = cycle_label(
                 window.get_launcher_expedition_players().as_str(),
@@ -1977,27 +1907,27 @@ fn adjust_launcher_setting(window: &MainWindow, delta: i32) {
             window.set_launcher_expedition_players(SharedString::from(next));
         }
         "spacewars-terrain-combat" | "spacewars-terrain-duel" => match focus {
-            2 => window.set_launcher_combat_break_interval(SharedString::from(cycle_label(
+            0 => window.set_launcher_combat_break_interval(SharedString::from(cycle_label(
                 window.get_launcher_combat_break_interval().as_str(),
                 &["Off", "8", "15", "30"],
                 delta,
             ))),
-            3 => window.set_launcher_combat_break_duration(SharedString::from(cycle_label(
+            1 => window.set_launcher_combat_break_duration(SharedString::from(cycle_label(
                 window.get_launcher_combat_break_duration().as_str(),
                 &["2", "4", "6", "8"],
                 delta,
             ))),
-            4 => window.set_launcher_combat_mission(SharedString::from(cycle_label(
+            2 => window.set_launcher_combat_mission(SharedString::from(cycle_label(
                 window.get_launcher_combat_mission().as_str(),
                 &["Dogfight", "Capture"],
                 delta,
             ))),
-            5 => window.set_launcher_combat_asteroid_interval(SharedString::from(cycle_label(
+            3 => window.set_launcher_combat_asteroid_interval(SharedString::from(cycle_label(
                 window.get_launcher_combat_asteroid_interval().as_str(),
                 &["Off", "8", "3", "1"],
                 delta,
             ))),
-            6 => window.set_launcher_combat_asteroid_strength(SharedString::from(cycle_label(
+            4 => window.set_launcher_combat_asteroid_strength(SharedString::from(cycle_label(
                 window.get_launcher_combat_asteroid_strength().as_str(),
                 &["Light", "Mixed", "Heavy"],
                 delta,
@@ -2008,12 +1938,12 @@ fn adjust_launcher_setting(window: &MainWindow, delta: i32) {
         | "spacewars-terrain-travel-duel"
         | "spacewars-terrain-arena"
         | "spacewars-terrain-arena-duel" => match focus {
-            2 => window.set_launcher_combat_asteroid_interval(SharedString::from(cycle_label(
+            0 => window.set_launcher_combat_asteroid_interval(SharedString::from(cycle_label(
                 window.get_launcher_combat_asteroid_interval().as_str(),
                 &["Off", "8", "3", "1"],
                 delta,
             ))),
-            3 => window.set_launcher_combat_asteroid_strength(SharedString::from(cycle_label(
+            1 => window.set_launcher_combat_asteroid_strength(SharedString::from(cycle_label(
                 window.get_launcher_combat_asteroid_strength().as_str(),
                 &["Light", "Mixed", "Heavy"],
                 delta,
@@ -2025,34 +1955,6 @@ fn adjust_launcher_setting(window: &MainWindow, delta: i32) {
         "pizza" => adjust_pizza_launcher_setting(window, focus, delta),
         _ => {}
     }
-}
-
-/// Steps the launcher's renderer, unless the display can draw only raster.
-pub(crate) fn cycle_renderer(window: &MainWindow, delta: i32) {
-    if window.get_raster_only() {
-        return;
-    }
-    let previous = window.get_launcher_renderer();
-    let next = cycle_label(previous.as_str(), &["vector", "raster"], delta);
-    window.set_launcher_renderer(SharedString::from(next));
-    if previous != next {
-        tracing::info!(
-            source = "scenario_settings",
-            old_renderer = previous.as_str(),
-            new_renderer = next,
-            "renderer selection changed."
-        );
-    }
-}
-
-/// Steps the scale the launcher's raster renderer draws at.
-pub(crate) fn cycle_raster_scale(window: &MainWindow, delta: i32) {
-    let next = cycle_label(
-        window.get_launcher_raster_scale_text().as_str(),
-        &["1.0", "1.5", "2.0", "3.0"],
-        delta,
-    );
-    window.set_launcher_raster_scale_text(SharedString::from(next));
 }
 
 fn seat_controller_choices(
@@ -2339,7 +2241,7 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
 
 fn adjust_spacewars_launcher_setting(window: &MainWindow, focus: i32, delta: i32) {
     match focus {
-        2 => {
+        0 => {
             let next = cycle_label(
                 window.get_launcher_spacewars_preset().as_str(),
                 &[
@@ -2353,7 +2255,7 @@ fn adjust_spacewars_launcher_setting(window: &MainWindow, focus: i32, delta: i32
             window.set_launcher_spacewars_preset(SharedString::from(next));
             window.invoke_launcher_apply_preset();
         }
-        3 => {
+        1 => {
             let next = cycle_label(
                 window.get_launcher_use_planets().as_str(),
                 &["on", "off"],
@@ -2362,7 +2264,7 @@ fn adjust_spacewars_launcher_setting(window: &MainWindow, focus: i32, delta: i32
             window.set_launcher_use_planets(SharedString::from(next));
             window.set_launcher_spacewars_preset(SharedString::from(PRESET_CUSTOM));
         }
-        4 => {
+        2 => {
             let next = cycle_label(
                 window.get_launcher_asteroids_enabled().as_str(),
                 &["on", "off"],
@@ -2371,7 +2273,7 @@ fn adjust_spacewars_launcher_setting(window: &MainWindow, focus: i32, delta: i32
             window.set_launcher_asteroids_enabled(SharedString::from(next));
             window.set_launcher_spacewars_preset(SharedString::from(PRESET_CUSTOM));
         }
-        5 => {
+        3 => {
             let current = window
                 .get_launcher_player_health_text()
                 .parse::<i32>()
@@ -2383,7 +2285,7 @@ fn adjust_spacewars_launcher_setting(window: &MainWindow, focus: i32, delta: i32
             window.set_launcher_player_health_text(SharedString::from(next.to_string()));
             window.set_launcher_spacewars_preset(SharedString::from(PRESET_CUSTOM));
         }
-        6 => {
+        4 => {
             let choices = seat_controller_choices(window, &["human", "legacy bot"], 1, 2);
             let next = cycle_owned_label(
                 window.get_launcher_p2_controller().as_str(),
@@ -2406,7 +2308,7 @@ fn pizza_limit_from_window(window: &MainWindow) -> u32 {
 
 fn adjust_pizza_launcher_setting(window: &MainWindow, focus: i32, delta: i32) {
     match focus {
-        5 => {
+        3 => {
             let current = pizza_limit_from_window(window);
             let choices = [100, 250, 500, 1_000, 2_500, 5_000];
             let next = if delta > 0 {
@@ -2428,9 +2330,9 @@ fn adjust_pizza_launcher_setting(window: &MainWindow, focus: i32, delta: i32) {
                 .unwrap_or(24);
             window.set_launcher_pizza_desired_balls_text(desired.min(next).to_string().into());
         }
-        4 => window
+        2 => window
             .set_launcher_pizza_automatic_events(!window.get_launcher_pizza_automatic_events()),
-        2 => {
+        0 => {
             let current = window
                 .get_launcher_pizza_desired_balls_text()
                 .parse::<i32>()
@@ -2439,7 +2341,7 @@ fn adjust_pizza_launcher_setting(window: &MainWindow, focus: i32, delta: i32) {
                 (current + delta.signum() * 25).clamp(0, pizza_limit_from_window(window) as i32);
             window.set_launcher_pizza_desired_balls_text(SharedString::from(next.to_string()));
         }
-        3 => {
+        1 => {
             let current = window
                 .get_launcher_pizza_spawn_rate_text()
                 .parse::<f32>()
@@ -2503,8 +2405,6 @@ fn handle_return_to_launcher(
     // running selection; the catalog resolves hidden scenarios to Space-Wars.
     launch.scenario = window.get_launcher_scenario().to_string();
     launch.seed = window.get_launcher_seed_text().parse().unwrap();
-    launch.renderer = renderer_from_label(window.get_launcher_renderer().as_str()).unwrap();
-    launch.raster_scale = window.get_launcher_raster_scale_text().parse().unwrap();
     show_launcher(&window, &launch, settings, settings_writer, rom_catalog);
     if return_to_lobby {
         window.set_stations_visible(true);
@@ -2646,8 +2546,6 @@ struct LauncherSelections {
 
 fn apply_launcher_selections(settings: &mut Settings, selections: &LauncherSelections) -> bool {
     let launch = &selections.launch;
-    let renderer = renderer_setting(launch.renderer);
-    let raster_scale = normalize_raster_scale(launch.raster_scale);
     let spacewars = selections.spacewars.normalized();
     let pizza = selections.pizza.normalized();
     let clock = selections.clock;
@@ -2664,16 +2562,6 @@ fn apply_launcher_selections(settings: &mut Settings, selections: &LauncherSelec
     }
     if settings.launch.seed != launch.seed {
         settings.launch.seed = launch.seed;
-        changed = true;
-    }
-    if settings.launch.renderer != renderer {
-        tracing::info!(source = "launcher", old_renderer = ?settings.launch.renderer,
-            new_renderer = ?renderer, "applying renderer setting.");
-        settings.launch.renderer = renderer;
-        changed = true;
-    }
-    if settings.launch.raster_scale != raster_scale {
-        settings.launch.raster_scale = raster_scale;
         changed = true;
     }
     if settings.last_scenario.as_deref() != Some(launch.scenario.as_str()) {
@@ -2717,8 +2605,6 @@ fn launch_from_settings(settings: &Settings) -> EffectiveLaunch {
     EffectiveLaunch {
         scenario: settings.launch.scenario.clone(),
         seed: settings.launch.seed,
-        renderer: settings.launch.renderer.into(),
-        raster_scale: normalize_raster_scale(settings.launch.raster_scale),
     }
 }
 
@@ -3068,8 +2954,6 @@ fn launch_options_from_window(window: &MainWindow) -> Result<EffectiveLaunch, St
     launch_options_from_values(
         window.get_launcher_scenario().as_str(),
         window.get_launcher_seed_text().as_str(),
-        window.get_launcher_renderer().as_str(),
-        window.get_launcher_raster_scale_text().as_str(),
     )
 }
 
@@ -3107,12 +2991,7 @@ fn pizza_setup_from_window(window: &MainWindow) -> Result<PizzaSettings, String>
     )
 }
 
-fn launch_options_from_values(
-    scenario: &str,
-    seed: &str,
-    renderer: &str,
-    raster_scale: &str,
-) -> Result<EffectiveLaunch, String> {
+fn launch_options_from_values(scenario: &str, seed: &str) -> Result<EffectiveLaunch, String> {
     let scenario = scenario.trim();
     if !host::is_known_scenario(scenario) {
         return Err(format!("Unknown scenario {scenario:?}."));
@@ -3122,18 +3001,10 @@ fn launch_options_from_values(
         .trim()
         .parse::<u64>()
         .map_err(|_| "Seed must be a non-negative integer.".to_string())?;
-    let renderer = renderer_from_label(renderer)?;
-    let raster_scale = raster_scale
-        .trim()
-        .parse::<f32>()
-        .map(normalize_raster_scale)
-        .map_err(|_| "Raster scale must be a number.".to_string())?;
 
     Ok(EffectiveLaunch {
         scenario: scenario.into(),
         seed,
-        renderer,
-        raster_scale,
     })
 }
 
@@ -3316,8 +3187,6 @@ fn start_scenario_from_launch(
     remote_auto_join: bool,
 ) -> Result<Timer, host::HostError> {
     controls.borrow_mut().clear();
-    let renderer =
-        renderer_policy::resolve(launch.renderer, window.get_raster_only(), "scenario_start");
     window.set_launcher_scenario(SharedString::from(launch.scenario.clone()));
     apply_scenario_metadata(window, launch.scenario.as_str());
     let timer = host::start_scenario_loop(
@@ -3327,8 +3196,6 @@ fn start_scenario_from_launch(
         host::ScenarioLoopOptions {
             start_benchmark,
             benchmark_configuration,
-            renderer,
-            raster_scale: launch.raster_scale,
             controls: Some(controls),
             input: Some(input),
             settings,
@@ -3338,45 +3205,13 @@ fn start_scenario_from_launch(
         },
     )?;
     window.set_launcher_seed_text(SharedString::from(launch.seed.to_string()));
-    window.set_launcher_renderer(SharedString::from(renderer_label(renderer)));
     tracing::info!(
         scenario = launch.scenario,
         seed = launch.seed,
-        renderer = renderer.label(),
-        raster_scale = launch.raster_scale,
         benchmark = start_benchmark,
         "scenario started."
     );
-    window.set_launcher_raster_scale_text(SharedString::from(format_raster_scale(
-        launch.raster_scale,
-    )));
     Ok(timer)
-}
-
-fn renderer_from_label(label: &str) -> Result<host::RenderBackend, String> {
-    match label.trim().to_ascii_lowercase().as_str() {
-        "vector" => Ok(host::RenderBackend::Vector),
-        "raster" => Ok(host::RenderBackend::Raster),
-        _ => Err(format!("Unknown renderer {label:?}.")),
-    }
-}
-
-fn renderer_label(renderer: host::RenderBackend) -> &'static str {
-    match renderer {
-        host::RenderBackend::Vector => "vector",
-        host::RenderBackend::Raster => "raster",
-    }
-}
-
-fn renderer_setting(renderer: host::RenderBackend) -> RendererSetting {
-    match renderer {
-        host::RenderBackend::Vector => RendererSetting::Vector,
-        host::RenderBackend::Raster => RendererSetting::Raster,
-    }
-}
-
-fn format_raster_scale(value: f32) -> String {
-    format!("{:.1}", normalize_raster_scale(value))
 }
 
 fn format_float_setting(value: f32) -> String {
@@ -3399,7 +3234,7 @@ fn bool_from_label(label: &str) -> Result<bool, String> {
     }
 }
 
-fn select_slint_backend(_args: &Args) -> Result<bool, Box<dyn std::error::Error>> {
+fn select_slint_backend(_args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "pi-kiosk")]
     {
         let backend = env::var("SLINT_BACKEND");
@@ -3418,7 +3253,7 @@ fn select_slint_backend(_args: &Args) -> Result<bool, Box<dyn std::error::Error>
             presentation = selected.name(),
             "selected kiosk presentation renderer."
         );
-        Ok(selected.raster_only())
+        Ok(())
     }
     #[cfg(not(feature = "pi-kiosk"))]
     {
@@ -3429,7 +3264,7 @@ fn select_slint_backend(_args: &Args) -> Result<bool, Box<dyn std::error::Error>
             selector
         };
         selector.select()?;
-        Ok(false)
+        Ok(())
     }
 }
 
@@ -3746,15 +3581,11 @@ mod tests {
         let mut settings = Settings::default();
         settings.launch.scenario = "null".into();
         settings.launch.seed = 77;
-        settings.launch.renderer = RendererSetting::Raster;
-        settings.launch.raster_scale = 2.0;
 
         let launch = effective_launch_options(&base_args(), &settings);
 
         assert_eq!(launch.scenario, "null");
         assert_eq!(launch.seed, 77);
-        assert_eq!(launch.renderer, host::RenderBackend::Raster);
-        assert_eq!(launch.raster_scale, 2.0);
     }
 
     #[test]
@@ -3762,20 +3593,23 @@ mod tests {
         let mut settings = Settings::default();
         settings.launch.scenario = "null".into();
         settings.launch.seed = 77;
-        settings.launch.renderer = RendererSetting::Vector;
-        settings.launch.raster_scale = 1.0;
         let mut args = base_args();
         args.scenario = Some("spacewars".into());
         args.seed = Some(99);
-        args.renderer = Some(RendererArg::Raster);
-        args.raster_scale = Some(2.5);
 
         let launch = effective_launch_options(&args, &settings);
 
         assert_eq!(launch.scenario, "spacewars");
         assert_eq!(launch.seed, 99);
-        assert_eq!(launch.renderer, host::RenderBackend::Raster);
-        assert_eq!(launch.raster_scale, 2.5);
+    }
+
+    #[test]
+    fn legacy_renderer_and_raster_scale_flags_keep_compat_for_raster_1x_only() {
+        assert!(Args::try_parse_from(["engine-client", "--renderer", "raster"]).is_ok());
+        assert!(Args::try_parse_from(["engine-client", "--raster-scale", "1.0"]).is_ok());
+        assert!(Args::try_parse_from(["engine-client", "--raster-scale", "1"]).is_ok());
+        assert!(Args::try_parse_from(["engine-client", "--renderer", "vector"]).is_err());
+        assert!(Args::try_parse_from(["engine-client", "--raster-scale", "2.0"]).is_err());
     }
 
     #[test]
@@ -4494,8 +4328,6 @@ mod tests {
         let launch = EffectiveLaunch {
             scenario: "nes".into(),
             seed: 0,
-            renderer: host::RenderBackend::Vector,
-            raster_scale: 1.0,
         };
 
         let asset =
@@ -4516,8 +4348,6 @@ mod tests {
         let launch = EffectiveLaunch {
             scenario: "chess".into(),
             seed: 0,
-            renderer: host::RenderBackend::Vector,
-            raster_scale: 1.0,
         };
 
         let asset =
@@ -4543,20 +4373,16 @@ mod tests {
 
     #[test]
     fn launcher_values_parse_to_effective_launch() {
-        let launch = launch_options_from_values("spacewars", "123", "raster", "2.0").unwrap();
+        let launch = launch_options_from_values("spacewars", "123").unwrap();
 
         assert_eq!(launch.scenario, "spacewars");
         assert_eq!(launch.seed, 123);
-        assert_eq!(launch.renderer, host::RenderBackend::Raster);
-        assert_eq!(launch.raster_scale, 2.0);
     }
 
     #[test]
     fn launcher_values_report_invalid_input() {
-        assert!(launch_options_from_values("bogus", "0", "vector", "1.0").is_err());
-        assert!(launch_options_from_values("spacewars", "-1", "vector", "1.0").is_err());
-        assert!(launch_options_from_values("spacewars", "0", "unknown", "1.0").is_err());
-        assert!(launch_options_from_values("spacewars", "0", "vector", "wide").is_err());
+        assert!(launch_options_from_values("bogus", "0").is_err());
+        assert!(launch_options_from_values("spacewars", "-1").is_err());
     }
 
     #[test]
@@ -4720,8 +4546,6 @@ mod tests {
 
         let mut args = base_args();
         args.seed = Some(42);
-        args.renderer = Some(RendererArg::Raster);
-        args.raster_scale = Some(2.0);
         assert!(!should_launch_directly(&args));
     }
 
@@ -4751,9 +4575,9 @@ mod tests {
         let window = MainWindow::new().unwrap();
         // The same row in match, combat and travel must cycle in both directions.
         for (scenario, focus) in [
-            ("spacewars", 10),
-            ("spacewars-terrain-combat", 7),
-            ("spacewars-terrain-travel", 4),
+            ("spacewars", 8),
+            ("spacewars-terrain-combat", 5),
+            ("spacewars-terrain-travel", 2),
         ] {
             window.set_launcher_scenario(scenario.into());
             window.set_launcher_settings_focus_index(focus);
@@ -4886,8 +4710,6 @@ mod tests {
             launch: EffectiveLaunch {
                 scenario: "spacewars".into(),
                 seed: 123,
-                renderer: host::RenderBackend::Raster,
-                raster_scale: 2.0,
             },
             nes_rom_id: Some("abc123".into()),
             remote_seats: std::array::from_fn(|_| None),
@@ -4957,8 +4779,6 @@ mod tests {
         let stored = settings.read().unwrap();
         assert_eq!(stored.launch.scenario, "spacewars");
         assert_eq!(stored.launch.seed, 123);
-        assert_eq!(stored.launch.renderer, RendererSetting::Raster);
-        assert_eq!(stored.launch.raster_scale, 2.0);
         assert_eq!(stored.spacewars, selections.spacewars);
         assert_eq!(stored.pizza, selections.pizza);
         assert_eq!(stored.clock, selections.clock);
@@ -4969,8 +4789,6 @@ mod tests {
         let reloaded = settings::load_settings(&path).unwrap();
         assert_eq!(reloaded.status, settings::LoadStatus::Existing);
         assert_eq!(reloaded.settings.launch.seed, 123);
-        assert_eq!(reloaded.settings.launch.renderer, RendererSetting::Raster);
-        assert_eq!(reloaded.settings.launch.raster_scale, 2.0);
         assert_eq!(reloaded.settings.spacewars, selections.spacewars);
         assert_eq!(
             reloaded.settings.surface_expedition,
@@ -5158,8 +4976,6 @@ mod tests {
         settings.launch.scenario = "human-lab".into();
         settings.last_scenario = Some("human-lab".into());
         settings.launch.seed = 77;
-        settings.launch.renderer = RendererSetting::Raster;
-        settings.launch.raster_scale = 2.0;
         let mut expected = settings.clone();
         expected.launch.scenario = "spaceling-lab".into();
         expected.last_scenario = Some("spaceling-lab".into());
@@ -5178,14 +4994,8 @@ mod tests {
     fn launch_settings_normalization_recovers_invalid_saved_values() {
         let mut settings = Settings::default();
         settings.launch.scenario.clear();
-        settings.launch.raster_scale = 99.0;
 
         assert!(normalize_launch_settings(&mut settings));
         assert_eq!(settings.launch.scenario, "spacewars");
-        assert_eq!(settings.launch.raster_scale, MAX_RASTER_SCALE);
-
-        settings.launch.raster_scale = f32::NAN;
-        assert!(normalize_launch_settings(&mut settings));
-        assert_eq!(settings.launch.raster_scale, DEFAULT_RASTER_SCALE);
     }
 }

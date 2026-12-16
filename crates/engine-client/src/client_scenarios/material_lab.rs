@@ -1,6 +1,6 @@
 use super::{
-    ClientScenario, RenderBackend, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError,
-    ScenarioRegistration, ScenarioStartMode,
+    ClientScenario, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration,
+    ScenarioStartMode,
 };
 use crate::{
     input::{ClientInput, GameKey},
@@ -226,7 +226,7 @@ impl ClientScenario for MaterialLabClientScenario {
             .map(|i| Action::scenario(COMMAND_KIND, vec![i as u8]))
             .collect()
     }
-    fn render_frames(&self, _renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
         let mut f = MaterialLabScenario::render_frame(&self.state);
         let message: String = self.message.chars().take(110).collect();
         scenario_material_lab::render_controls(&mut f, CONTROLS[self.selected], &message);

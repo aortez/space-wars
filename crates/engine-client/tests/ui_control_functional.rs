@@ -175,10 +175,6 @@ fn launcher_navigation_uses_the_public_control_api() {
         assert_eq!(
             control_ids(&state),
             [
-                "launcher.settings.renderer.previous",
-                "launcher.settings.renderer.next",
-                "launcher.settings.raster-scale.previous",
-                "launcher.settings.raster-scale.next",
                 "launcher.settings.match.mode.previous",
                 "launcher.settings.match.mode.next",
                 "launcher.settings.match.player-1.previous",
@@ -205,12 +201,12 @@ fn launcher_navigation_uses_the_public_control_api() {
         );
         assert_eq!(state.actions, UiAction::ALL);
 
-        let renderer_before = control_value(&state, "launcher.settings.renderer.next");
-        let adjusted = harness.activate_guarded("launcher.settings.renderer.next", &state);
+        let length_before = control_value(&state, "launcher.settings.match.length.next");
+        let adjusted = harness.activate_guarded("launcher.settings.match.length.next", &state);
         assert!(adjusted.revision > state.revision);
         assert_ne!(
-            control_value(&adjusted, "launcher.settings.renderer.next"),
-            renderer_before
+            control_value(&adjusted, "launcher.settings.match.length.next"),
+            length_before
         );
         state = harness.activate_guarded("launcher.settings.back", &adjusted);
         assert_eq!(state.screen, UiScreen::LauncherMain);
@@ -744,10 +740,6 @@ fn launch(
         run_directory.join("config").display().to_string(),
         "--seed".into(),
         seed.to_string(),
-        "--renderer".into(),
-        "raster".into(),
-        "--raster-scale".into(),
-        "1.0".into(),
     ];
     let mut command = Command::new(stations::client_executable(test_name));
     command

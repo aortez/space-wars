@@ -166,28 +166,18 @@ pub(crate) fn request(window: &MainWindow, mode: Mode) -> Result<(), String> {
 /// Apply the supported profile once per scenario, never every frame. An
 /// explicit CLI override or a rendering failure therefore stays in effect for
 /// the rest of that session. New scenarios start from a known configuration.
-pub(crate) fn start_session(
-    window: &MainWindow,
-    renderer: crate::host::RenderBackend,
-    raster_scale: f32,
-    native_video: bool,
-) -> Result<(), String> {
+pub(crate) fn start_session(window: &MainWindow, native_video: bool) -> Result<(), String> {
     end_session();
     #[cfg(all(target_os = "linux", feature = "pi-kiosk-gpu"))]
     {
         let gpu_active = i_slint_backend_linuxkms::profiling::overlay_summary()
             .is_some_and(|summary| summary.renderer == "femtovg");
-        if crate::renderer_policy::direct_scene_default(
-            gpu_active,
-            renderer,
-            raster_scale,
-            native_video,
-        ) {
+        if crate::renderer_policy::direct_scene_default(gpu_active, native_video) {
             gpu::request_default(window)?;
         }
     }
     #[cfg(not(all(target_os = "linux", feature = "pi-kiosk-gpu")))]
-    let _ = (window, renderer, raster_scale, native_video);
+    let _ = (window, native_video);
     Ok(())
 }
 
@@ -280,17 +270,12 @@ pub(crate) fn end_session() {
     gpu::end_session();
 }
 
-pub(crate) fn stage(
-    frames: &[RenderFrame],
-    viewport: Viewport,
-    layout: FrameLayout,
-    scale: f32,
-) -> bool {
+pub(crate) fn stage(frames: &[RenderFrame], viewport: Viewport, layout: FrameLayout) -> bool {
     #[cfg(all(target_os = "linux", feature = "pi-kiosk-gpu"))]
-    return gpu::stage(frames, viewport, layout, scale);
+    return gpu::stage(frames, viewport, layout, 1.0);
     #[cfg(not(all(target_os = "linux", feature = "pi-kiosk-gpu")))]
     {
-        let _ = (frames, viewport, layout, scale);
+        let _ = (frames, viewport, layout);
         false
     }
 }

@@ -144,18 +144,7 @@ fn direct_extra_and_hidden_launches_do_not_depend_on_the_picker_filter() {
         run_functional_test("launcher-direct-selection", |h| {
             let launcher = h.wait_until_ready();
             assert_eq!(control_value(&launcher, TOGGLE), Some("Off"));
-            restart(
-                h,
-                &launcher,
-                &[
-                    "--scenario",
-                    scenario,
-                    "--seed",
-                    "4242",
-                    "--renderer",
-                    "raster",
-                ],
-            );
+            restart(h, &launcher, &["--scenario", scenario, "--seed", "4242"]);
             let gameplay = h.wait_for(
                 UiStatePredicate {
                     screen: Some(UiScreen::Gameplay),

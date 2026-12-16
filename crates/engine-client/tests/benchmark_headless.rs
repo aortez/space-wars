@@ -1,16 +1,11 @@
 //! Exercise the public binary without any display, input device, or timing gate.
 use std::{collections::BTreeMap, fs, process::Command};
 
-fn run(case: &str, renderer: &str, warmup: u64) -> Vec<BTreeMap<String, String>> {
-    run_with(case, renderer, warmup, &[])
+fn run(case: &str, warmup: u64) -> Vec<BTreeMap<String, String>> {
+    run_with(case, warmup, &[])
 }
 
-fn run_with(
-    case: &str,
-    renderer: &str,
-    warmup: u64,
-    extra: &[&str],
-) -> Vec<BTreeMap<String, String>> {
+fn run_with(case: &str, warmup: u64, extra: &[&str]) -> Vec<BTreeMap<String, String>> {
     let run = tempfile::tempdir().unwrap();
     let config = run.path().join("config");
     fs::create_dir(&config).unwrap();
@@ -32,12 +27,8 @@ fn run_with(
             "64",
             "--benchmark-seconds",
             "4",
-            "--raster-scale",
-            "1.5",
             "--clock-benchmark-case",
             case,
-            "--renderer",
-            renderer,
             "--benchmark-warmup-seconds",
             &warmup.to_string(),
         ])
@@ -78,55 +69,49 @@ fn run_with(
 
 #[test]
 fn clock_csv_reports_real_dimensions_resources_and_cpu_only_work() {
-    for renderer in ["vector", "raster"] {
-        let rows = run("digit-slide", renderer, 0);
-        for row in &rows {
-            assert_eq!(row["benchmark_version"], "4");
-            assert_eq!(row["seed"], "7");
-            assert_eq!(row["viewport_width"], "80");
-            assert_eq!(
-                row["internal_width"],
-                if renderer == "raster" { "120" } else { "80" }
-            );
-            assert_eq!(
-                row["internal_height"],
-                if renderer == "raster" { "96" } else { "64" }
-            );
-            assert_eq!(row["clock_case"], "digit-slide");
-            assert_eq!(row["clock_theme"], "normal");
-            assert_eq!(row["spacewars_case"], "");
-            // Only a Tanks fight prices contacts.
-            for field in [
-                "avg_capture_ms",
-                "avg_contact_bind_ms",
-                "avg_contact_price_ms",
-            ] {
-                assert_eq!(row[field], "0.000");
-            }
-            assert_eq!(row["frames"], "60");
-            assert_eq!(row["updates"], "60");
-            assert_eq!(row["max_bodies"], "0");
-            assert_eq!(row["max_colliders"], "0");
-            assert!(row["max_scene_items"].parse::<usize>().unwrap() > 0);
-            for field in [
-                "avg_step_ms",
-                "avg_render_ms",
-                "avg_present_ms",
-                "p95_total_ms",
-            ] {
-                let value = row[field].parse::<f64>().unwrap();
-                assert!(value.is_finite() && value >= 0.0);
-            }
+    let rows = run("digit-slide", 0);
+    for row in &rows {
+        assert_eq!(row["benchmark_version"], "4");
+        assert_eq!(row["seed"], "7");
+        assert_eq!(row["viewport_width"], "80");
+        assert_eq!(row["internal_width"], "80");
+        assert_eq!(row["internal_height"], "64");
+        assert_eq!(row["renderer"], "raster");
+        assert_eq!(row["raster_scale"], "1.00");
+        assert_eq!(row["clock_case"], "digit-slide");
+        assert_eq!(row["clock_theme"], "normal");
+        assert_eq!(row["spacewars_case"], "");
+        // Only a Tanks fight prices contacts.
+        for field in [
+            "avg_capture_ms",
+            "avg_contact_bind_ms",
+            "avg_contact_price_ms",
+        ] {
+            assert_eq!(row[field], "0.000");
         }
-        assert!(rows.iter().any(|r| r["event_active_frames"] != "0"));
-        assert!(rows.iter().any(|r| r["event_active_frames"] == "0"));
+        assert_eq!(row["frames"], "60");
+        assert_eq!(row["updates"], "60");
+        assert_eq!(row["max_bodies"], "0");
+        assert_eq!(row["max_colliders"], "0");
+        assert!(row["max_scene_items"].parse::<usize>().unwrap() > 0);
+        for field in [
+            "avg_step_ms",
+            "avg_render_ms",
+            "avg_present_ms",
+            "p95_total_ms",
+        ] {
+            let value = row[field].parse::<f64>().unwrap();
+            assert!(value.is_finite() && value >= 0.0);
+        }
     }
+    assert!(rows.iter().any(|r| r["event_active_frames"] != "0"));
+    assert!(rows.iter().any(|r| r["event_active_frames"] == "0"));
 }
 
 #[test]
 fn warmup_does_not_shift_the_measured_workload() {
-    let cold = run("falling", "vector", 0);
-    let warm = run("falling", "vector", 2);
+    let cold = run("falling", 0);
+    let warm = run("falling", 2);
     for (a, b) in cold.iter().zip(&warm) {
         for field in [
             "second",
@@ -145,56 +130,49 @@ fn warmup_does_not_shift_the_measured_workload() {
 
 #[test]
 fn rain_fixture_uses_the_public_headless_runner_without_saved_settings() {
-    for renderer in ["raster", "vector"] {
-        let rows = run("rain", renderer, 0);
-        assert!(
-            rows.iter()
-                .all(|r| r["clock_case"] == "rain" && r["event_active_frames"] == "60")
-        );
-        assert!(
-            rows.iter()
-                // Live digit collectors add up to 320 wet columns (fill/edge)
-                // and 512 parcels (up to four ribbon primitives apiece).
-                // Include the bounded clock face, duck and arena too.
-                .all(|r| r["max_scene_items"].parse::<usize>().unwrap() <= 3000),
-            "rain exceeded its bounded scene budget: {renderer}, {rows:?}"
-        );
-        assert!(
-            rows.last().unwrap()["max_scene_items"]
-                .parse::<usize>()
-                .unwrap()
-                > rows[0]["max_scene_items"].parse::<usize>().unwrap()
-        );
-    }
+    let rows = run("rain", 0);
+    assert!(
+        rows.iter()
+            .all(|r| r["clock_case"] == "rain" && r["event_active_frames"] == "60")
+    );
+    assert!(
+        rows.iter()
+            // Live digit collectors add up to 320 wet columns (fill/edge)
+            // and 512 parcels (up to four ribbon primitives apiece).
+            // Include the bounded clock face, duck and arena too.
+            .all(|r| r["max_scene_items"].parse::<usize>().unwrap() <= 3000),
+        "rain exceeded its bounded scene budget: {rows:?}"
+    );
+    assert!(
+        rows.last().unwrap()["max_scene_items"]
+            .parse::<usize>()
+            .unwrap()
+            > rows[0]["max_scene_items"].parse::<usize>().unwrap()
+    );
 }
 
 #[test]
 fn a_theme_runs_the_same_fixture_under_its_own_look() {
-    for renderer in ["raster", "vector"] {
-        let [normal, christmas, turning] = ["normal", "christmas", "turning"]
-            .map(|theme| run_with("idle", renderer, 0, &["--clock-benchmark-theme", theme]));
-        for (rows, theme) in [
-            (&normal, "normal"),
-            (&christmas, "christmas"),
-            (&turning, "turning"),
-        ] {
-            assert!(rows.iter().all(|r| r["clock_theme"] == theme), "{rows:?}");
-        }
-        let most = |rows: &[BTreeMap<String, String>]| -> Vec<usize> {
-            rows.iter()
-                .map(|r| r["max_scene_items"].parse().unwrap())
-                .collect()
-        };
-        // Christmas hangs its string of lights on every frame. A fade draws
-        // the same string, only fainter, so Turning draws as much.
-        for (normal, christmas) in most(&normal).into_iter().zip(most(&christmas)) {
-            assert!(
-                christmas > normal,
-                "{renderer}: {christmas} against {normal}"
-            );
-        }
-        assert_eq!(most(&turning), most(&christmas), "{renderer}");
+    let [normal, christmas, turning] = ["normal", "christmas", "turning"]
+        .map(|theme| run_with("idle", 0, &["--clock-benchmark-theme", theme]));
+    for (rows, theme) in [
+        (&normal, "normal"),
+        (&christmas, "christmas"),
+        (&turning, "turning"),
+    ] {
+        assert!(rows.iter().all(|r| r["clock_theme"] == theme), "{rows:?}");
     }
+    let most = |rows: &[BTreeMap<String, String>]| -> Vec<usize> {
+        rows.iter()
+            .map(|r| r["max_scene_items"].parse().unwrap())
+            .collect()
+    };
+    // Christmas hangs its string of lights on every frame. A fade draws
+    // the same string, only fainter, so Turning draws as much.
+    for (normal, christmas) in most(&normal).into_iter().zip(most(&christmas)) {
+        assert!(christmas > normal, "{christmas} against {normal}");
+    }
+    assert_eq!(most(&turning), most(&christmas));
 }
 
 #[test]
@@ -208,6 +186,8 @@ fn invalid_benchmark_arguments_are_rejected_without_a_display() {
         vec!["--benchmark-seconds", "0"],
         vec!["--benchmark-warmup-seconds", "121"],
         vec!["--benchmark", "--benchmark-headless"],
+        vec!["--renderer", "vector"],
+        vec!["--raster-scale", "2.0"],
     ] {
         let result = Command::new(env!("CARGO_BIN_EXE_engine-client"))
             .args(args)

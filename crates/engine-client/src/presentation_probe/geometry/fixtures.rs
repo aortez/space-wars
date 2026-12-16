@@ -1,7 +1,6 @@
 use crate::{
     client_scenarios::{
-        self, BenchmarkConfiguration, ClockBenchmarkCase, ClockBenchmarkConfig, RenderBackend,
-        ScenarioStartMode,
+        self, BenchmarkConfiguration, ClockBenchmarkCase, ClockBenchmarkConfig, ScenarioStartMode,
     },
     gpu_scene::{
         plan,
@@ -227,7 +226,7 @@ pub(super) fn build(name: &str, viewport: Viewport) -> Result<Fixture, Box<dyn s
         for _ in 0..tick {
             scenario.step(&[], Duration::from_nanos(16_666_667));
         }
-        scenario.render_frames(RenderBackend::Raster, viewport)
+        scenario.render_frames(viewport)
     };
     // Both renderers here draw scene geometry only. Slint text/UI is explicitly
     // excluded, rather than compared against a reference containing extra text.

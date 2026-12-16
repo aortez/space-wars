@@ -18,7 +18,6 @@
     "clock::explosion_controls_pause_recovery_and_restart_preserve_settings",
     "clock::falling_digits_recover_and_survive_pause_restart_and_relaunch",
     "clock::grass_raster_admission_controls_smoke",
-    "clock::grass_vector_admission_controls_smoke",
     "clock::live_clock_controls_preserve_events_preview_and_persist_across_restart_and_relaunch",
     "clock::marquee_message_guards_validation_and_save_failure_retry",
     "clock::marquee_preview_settings_and_recovery_smoke",
@@ -115,14 +114,6 @@
       "reason": "Complete 300-second unpaused sunlight hold, closing, five-minute aftermath and moss succession at 1x, then a later opening reseeding over the retained mat; existing grass admission/pause/disable/restart smoke covers bounded ceiling controls on PRs."
     },
     {
-      "test": "clock::ceiling_opening_vector_moving_blocker_evidence",
-      "reason": "Normal-speed moving-solid crossing with frozen same-pose screenshots and fresh exposure; bounded grass admission/control smoke remains on PRs."
-    },
-    {
-      "test": "clock::ceiling_opening_vector_normal_speed_and_aftermath",
-      "reason": "Complete 300-second unpaused sunlight hold, closing, five-minute aftermath and moss succession at 1x, then a later opening reseeding over the retained mat; existing grass admission/pause/disable/restart smoke covers bounded ceiling controls on PRs."
-    },
-    {
       "test": "clock::chess_a_player_who_would_join_sends_the_birds_home_through_the_real_client",
       "reason": "About 16 seconds of waiting for a visit to set up and go; unit tests cover a player's join on PRs, and the chess Play, pause, refusal and Next smoke stays on PRs."
     },
@@ -144,14 +135,6 @@
     },
     {
       "test": "clock::grass_raster_shortage_and_retirement",
-      "reason": "Full normal-speed resource shortage, dieback and retirement sequence; default-room admission/pause/disable/restart smoke stays on PRs."
-    },
-    {
-      "test": "clock::grass_vector_normal_speed_progress_and_persistent_controls",
-      "reason": "Full five-minute 1x favorable establishment and root/runner history, plus support transitions and persistence; default-room admission/control smoke stays on PRs."
-    },
-    {
-      "test": "clock::grass_vector_shortage_and_retirement",
       "reason": "Full normal-speed resource shortage, dieback and retirement sequence; default-room admission/pause/disable/restart smoke stays on PRs."
     },
     {

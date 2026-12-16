@@ -20,11 +20,11 @@ use slint::{
 };
 
 use crate::MainWindow;
+pub use crate::client_scenarios::BenchmarkConfiguration;
 use crate::client_scenarios::{
     self, BenchmarkCounts, BenchmarkStepMetrics, CenterPanelState, ClientScenario, ScenarioAsset,
     ScenarioCreateError, ScenarioRegistration, ScenarioStartMode,
 };
-pub use crate::client_scenarios::{BenchmarkConfiguration, RenderBackend};
 #[cfg(test)]
 use crate::input;
 use crate::input::{ClientInput, SharedInput};
@@ -55,8 +55,6 @@ static NEXT_SCENARIO_REVISION: AtomicU64 = AtomicU64::new(1);
 pub struct ScenarioLoopOptions {
     pub start_benchmark: bool,
     pub benchmark_configuration: BenchmarkConfiguration,
-    pub renderer: RenderBackend,
-    pub raster_scale: f32,
     pub controls: Option<SharedScenarioControls>,
     pub input: Option<SharedInput>,
     pub settings: Settings,
@@ -70,8 +68,6 @@ impl Default for ScenarioLoopOptions {
         Self {
             start_benchmark: false,
             benchmark_configuration: BenchmarkConfiguration::default(),
-            renderer: RenderBackend::default(),
-            raster_scale: 1.0,
             controls: None,
             input: None,
             settings: Settings::default(),
@@ -546,8 +542,6 @@ pub struct BenchmarkOptions {
     pub warmup_seconds: u64,
     pub viewport: Viewport,
     pub report_path: Option<PathBuf>,
-    pub renderer: RenderBackend,
-    pub raster_scale: f32,
     pub configuration: BenchmarkConfiguration,
     pub settings: Settings,
 }
@@ -630,11 +624,7 @@ pub fn scenario_registration(name: &str) -> Option<&'static ScenarioRegistration
     client_scenarios::registration(name)
 }
 
-pub fn start_debug_render_loop(
-    window: &MainWindow,
-    stress_triangles: usize,
-    renderer: RenderBackend,
-) -> Timer {
+pub fn start_debug_render_loop(window: &MainWindow, stress_triangles: usize) -> Timer {
     set_center_panel(window, None);
     window.set_scenario_pointer_enabled(false);
 
@@ -654,10 +644,10 @@ pub fn start_debug_render_loop(
 
         let convert_start = Instant::now();
         let frame = render::debug_frame(start.elapsed(), stress_triangles);
-        let scene_item_count = present_frame(&window, frame, renderer, &mut raster_renderer);
+        let scene_item_count = present_frame(&window, frame, &mut raster_renderer);
         if performance.record_frame(Instant::now(), 1, 0) {
             window.set_performance_overlay_text(performance.overlay_text(false, false).into());
-            performance.publish_overlay_details(&window, false, false, renderer, false);
+            performance.publish_overlay_details(&window, false, false, false);
         }
 
         frame_count += 1;
@@ -666,7 +656,6 @@ pub fn start_debug_render_loop(
                 stress_triangles,
                 scene_item_count,
                 convert_ms = convert_start.elapsed().as_secs_f64() * 1000.0,
-                renderer = renderer.label(),
                 "debug render frame presented."
             );
         }
@@ -824,8 +813,6 @@ pub fn start_scenario_loop(
     let ScenarioLoopOptions {
         start_benchmark,
         benchmark_configuration,
-        renderer,
-        raster_scale,
         controls,
         input,
         mut settings,
@@ -866,16 +853,11 @@ pub fn start_scenario_loop(
         &asset,
     )?;
     scenario.set_viewport(initial_viewport);
-    crate::gpu_scene::start_session(
-        window,
-        renderer,
-        raster_scale,
-        scenario.registration().capabilities.native_video,
-    )
-    .map_err(|detail| HostError::Presentation {
-        name: scenario_name.clone(),
-        detail,
-    })?;
+    crate::gpu_scene::start_session(window, scenario.registration().capabilities.native_video)
+        .map_err(|detail| HostError::Presentation {
+            name: scenario_name.clone(),
+            detail,
+        })?;
     let tick_model = scenario.tick_model();
     let fixed_dt = fixed_step_duration(tick_model);
     let input = input.unwrap_or_else(|| Rc::new(RefCell::new(ClientInput::default())));
@@ -953,8 +935,6 @@ pub fn start_scenario_loop(
         paused,
         initial_game_over,
         benchmark_active,
-        renderer,
-        raster_scale,
         &performance,
         &input_diagnostics,
     )));
@@ -975,7 +955,7 @@ pub fn start_scenario_loop(
             }
         });
     }
-    let initial_frames = scenario.render_frames(renderer, initial_viewport);
+    let initial_frames = scenario.render_frames(initial_viewport);
     window.set_compact_hud_visible(
         scenario.frame_layout() == render::FrameLayout::PlayerViewsWithMinimaps,
     );
@@ -1011,8 +991,6 @@ pub fn start_scenario_loop(
             window,
             initial_frames,
             scenario.frame_layout(),
-            renderer,
-            raster_scale,
             &mut raster_renderer,
             |frames| scenario.recycle_frames(frames),
         );
@@ -1073,7 +1051,7 @@ pub fn start_scenario_loop(
         let viewport = Viewport::from_window(window.window());
         scenario.set_viewport(viewport);
         if viewport != projection_viewport {
-            let projection_frames = scenario.render_frames(renderer, viewport);
+            let projection_frames = scenario.render_frames(viewport);
             input_projections =
                 render::frame_projections(&projection_frames, viewport, scenario.frame_layout());
             projection_viewport = viewport;
@@ -1144,8 +1122,6 @@ pub fn start_scenario_loop(
             presented_worker_frame = None;
             let presentation = crate::gpu_scene::start_session(
                 &window,
-                renderer,
-                raster_scale,
                 scenario.registration().capabilities.native_video,
             )
             .and_then(|()| replace_realtime_presenter(
@@ -1291,22 +1267,20 @@ pub fn start_scenario_loop(
         } else if !worker_frame_on_screen(worker_frame, presented_worker_frame) {
             let scene_started = Instant::now();
             let scene_trace = crate::frame_trace::Scope::new(crate::frame_trace::Stage::HostScene);
-            let frames = scenario.render_frames(renderer, viewport);
+            let frames = scenario.render_frames(viewport);
             let primitives = raster::primitive_count(&frames);
             input_projections =
                 render::frame_projections(&frames, viewport, scenario.frame_layout());
             projection_viewport = viewport;
             let scene_cpu = scene_started.elapsed();
             drop(scene_trace);
-            remote_host.publish_frames(&mut scenario, renderer, &frames);
+            remote_host.publish_frames(&mut scenario, &frames);
             let prepare_started = Instant::now();
             let publish_trace = crate::frame_trace::Scope::new(crate::frame_trace::Stage::HostPublish);
             present_and_recycle_frames(
                 &window,
                 frames,
                 scenario.frame_layout(),
-                renderer,
-                raster_scale,
                 &mut raster_renderer,
                 |frames| scenario.recycle_frames(frames),
             );
@@ -1314,15 +1288,12 @@ pub fn start_scenario_loop(
             submitted_frames = 1;
             presented_worker_frame = worker_frame;
             if !paused {
-                let internal = if renderer == RenderBackend::Raster {
-                    scaled_viewport(viewport, raster_scale)
-                } else { viewport };
                 performance.cpu_profile.record(profiling::FrameSample {
                     interval: elapsed,
                     step: step_cpu,
                     scene: scene_cpu,
                     prepare: prepare_started.elapsed(),
-                    raster: if renderer == RenderBackend::Raster && !crate::gpu_scene::requested() {
+                    raster: if !crate::gpu_scene::requested() {
                         raster_renderer.last_timings()
                     } else {
                         raster::RasterTimings::default()
@@ -1330,10 +1301,10 @@ pub fn start_scenario_loop(
                     total: now.elapsed(),
                     updates,
                 }, [viewport.width as u32, viewport.height as u32,
-                    internal.width.ceil() as u32, internal.height.ceil() as u32], primitives);
+                    viewport.width.ceil() as u32, viewport.height.ceil() as u32], primitives);
             }
         } else if remote_host.has_attached_guests() {
-            remote_host.poll_worker_guest_views(&mut scenario, renderer);
+            remote_host.poll_worker_guest_views(&mut scenario);
         }
         // Sample submissions, not host polls: NES/Falling can submit several
         // frames between ticks, or none (including duplicate/paused polls).
@@ -1365,8 +1336,6 @@ pub fn start_scenario_loop(
                 paused,
                 game_over,
                 benchmark_active,
-                renderer,
-                raster_scale,
                 &performance,
                 &input_diagnostics,
             )));
@@ -1379,7 +1348,7 @@ pub fn start_scenario_loop(
                 window.set_runtime_diagnostics(format!("{}\n{remote_details}", window.get_runtime_diagnostics()).into());
             }
             window.set_performance_overlay_text(performance.overlay_text(paused, game_over).into());
-            performance.publish_overlay_details(&window, paused, game_over, renderer,
+            performance.publish_overlay_details(&window, paused, game_over,
                 scenario.registration().capabilities.native_video);
             last_diagnostics_revision = diagnostics_revision;
             last_diagnostics_scenario_revision = scenario_revision;
@@ -2142,7 +2111,6 @@ impl PerformanceStats {
         window: &MainWindow,
         paused: bool,
         game_over: bool,
-        renderer: RenderBackend,
         native_video: bool,
     ) {
         let details = if !window.get_performance_overlay_enabled() || paused || game_over {
@@ -2156,7 +2124,7 @@ impl PerformanceStats {
                 } else if crate::gpu_scene::applied() {
                     "direct geometry"
                 } else {
-                    renderer.label()
+                    "raster"
                 },
                 &performance_overlay::Presentation::current(),
             )
@@ -2192,14 +2160,11 @@ fn runtime_diagnostics_text(
     paused: bool,
     game_over: bool,
     benchmark_active: bool,
-    renderer: RenderBackend,
-    raster_scale: f32,
     performance: &PerformanceStats,
     input_diagnostics: &str,
 ) -> String {
     format!(
-        "scenario={scenario_name}\nscenario_revision={scenario_revision}\npaused={paused}\ngame_over={game_over}\nbenchmark_active={benchmark_active}\nrenderer={}\nraster_scale={raster_scale:.2}\n{}\n{input_diagnostics}",
-        renderer.label(),
+        "scenario={scenario_name}\nscenario_revision={scenario_revision}\npaused={paused}\ngame_over={game_over}\nbenchmark_active={benchmark_active}\n{}\n{input_diagnostics}",
         performance.diagnostics_text(),
     )
 }
@@ -2247,15 +2212,12 @@ pub(crate) fn fixed_step_duration(tick_model: TickModel) -> Option<Duration> {
 fn present_frame(
     window: &MainWindow,
     frame: RenderFrame,
-    renderer: RenderBackend,
     raster_renderer: &mut raster::RasterRenderer,
 ) -> usize {
     present_frames(
         window,
         vec![frame],
         render::FrameLayout::EqualHorizontal,
-        renderer,
-        1.0,
         raster_renderer,
     )
 }
@@ -2264,86 +2226,62 @@ pub(crate) fn present_frames(
     window: &MainWindow,
     frames: Vec<RenderFrame>,
     layout: render::FrameLayout,
-    renderer: RenderBackend,
-    raster_scale: f32,
     raster_renderer: &mut raster::RasterRenderer,
 ) -> usize {
     present_and_recycle_frames(
         window,
         frames,
         layout,
-        renderer,
-        raster_scale,
         raster_renderer,
         crate::gpu_scene::source_control::recycle,
     )
 }
 
-/// Presents `frames`. The GPU scene then hands them to `recycle`; the other
-/// presentations drop them.
+/// Presents `frames`. The GPU scene then hands them to `recycle`; the software
+/// rasterizer drops them.
 fn present_and_recycle_frames(
     window: &MainWindow,
     frames: Vec<RenderFrame>,
     layout: render::FrameLayout,
-    renderer: RenderBackend,
-    raster_scale: f32,
     raster_renderer: &mut raster::RasterRenderer,
     recycle: impl FnOnce(Vec<RenderFrame>),
 ) -> usize {
     window.set_compact_hud_visible(layout == render::FrameLayout::PlayerViewsWithMinimaps);
     let viewport = Viewport::from_window(window.window());
     window.set_native_video_visible(false);
-    let scene_item_count = match renderer {
-        RenderBackend::Vector => {
-            crate::gpu_scene::end_session();
-            let presentation =
-                render::scene_presentation_from_frames_with_layout(&frames, viewport, layout);
-            let scene_item_count = presentation.scene_item_count();
-            window.set_raster_visible(false);
-            set_vector_presentation(window, presentation);
-            scene_item_count
-        }
-        RenderBackend::Raster => {
-            let primitive_count = raster::primitive_count(&frames);
-            if crate::gpu_scene::stage(&frames, viewport, layout, raster_scale) {
-                let overlay_trace =
-                    crate::frame_trace::Scope::new(crate::frame_trace::Stage::SceneOverlay);
-                update_scene_primitives(
-                    window,
-                    render::raster_text_overlay(&frames, viewport, layout),
-                );
-                window.set_vector_minimaps_visible(false);
-                window.set_raster_visible(true);
-                window.window().request_redraw();
-                drop(overlay_trace);
-                // Make the existing end-of-function cleanup separately measurable.
-                let _source_drop =
-                    crate::frame_trace::Scope::new(crate::frame_trace::Stage::SourceDrop);
-                recycle(frames);
-                return primitive_count;
-            }
-            let image = raster_renderer.image_from_frames_with_layout(
-                &frames,
-                scaled_viewport(viewport, raster_scale),
-                layout,
-                raster::RasterOptions::for_scale(raster_scale),
-            );
-            update_scene_primitives(
-                window,
-                render::raster_text_overlay(&frames, viewport, layout),
-            );
-            window.set_vector_minimaps_visible(false);
-            raster::texture_upload::present(window, image);
-            window.set_raster_visible(true);
-            primitive_count
-        }
-    };
+    let primitive_count = raster::primitive_count(&frames);
+    if crate::gpu_scene::stage(&frames, viewport, layout) {
+        let overlay_trace = crate::frame_trace::Scope::new(crate::frame_trace::Stage::SceneOverlay);
+        update_scene_primitives(
+            window,
+            render::raster_text_overlay(&frames, viewport, layout),
+        );
+        window.set_raster_visible(true);
+        window.window().request_redraw();
+        drop(overlay_trace);
+        // Make the existing end-of-function cleanup separately measurable.
+        let _source_drop = crate::frame_trace::Scope::new(crate::frame_trace::Stage::SourceDrop);
+        recycle(frames);
+        return primitive_count;
+    }
+    let image = raster_renderer.image_from_frames_with_layout(
+        &frames,
+        viewport,
+        layout,
+        raster::RasterOptions::default(),
+    );
+    update_scene_primitives(
+        window,
+        render::raster_text_overlay(&frames, viewport, layout),
+    );
+    raster::texture_upload::present(window, image);
+    window.set_raster_visible(true);
     window.window().request_redraw();
-    scene_item_count
+    primitive_count
 }
 
-/// Keep scene items and their layout caches alive between frames. Only changed
-/// rows notify Slint; both vector scenes and raster text overlays use this model.
+/// Keep text overlay items and their layout caches alive between frames. Only
+/// changed rows notify Slint.
 pub(crate) fn update_scene_primitives(window: &MainWindow, rows: Vec<crate::ScenePrimitive>) {
     let current = window.get_primitives();
     let Some(model) = current
@@ -2375,7 +2313,6 @@ fn present_native_video(
     let presentation = renderer.present(frame)?;
     let crop = presentation.source_crop;
     window.set_primitives(ModelRc::new(VecModel::from(Vec::new())));
-    window.set_vector_minimaps_visible(false);
     window.set_raster_visible(false);
     window.set_native_video_frame(presentation.image);
     window.set_native_video_crop_x(native_video::slint_dimension(crop.x)?);
@@ -2393,31 +2330,6 @@ fn present_native_video(
         );
     }
     Ok(presentation.frame_id)
-}
-
-fn set_vector_presentation(window: &MainWindow, presentation: render::VectorPresentation) {
-    update_scene_primitives(window, presentation.main_primitives);
-    window.set_minimap_opacity(render::SPACEWARS_MINIMAP_OPACITY);
-
-    let mut minimaps = presentation.minimaps.into_iter();
-    // Clear the unused group when switching from two player maps to one (or none).
-    window.set_p2_minimap_size(0.0);
-    window.set_p2_minimap_primitives(ModelRc::default());
-    let Some(player_1) = minimaps.next() else {
-        window.set_vector_minimaps_visible(false);
-        return;
-    };
-    window.set_p1_minimap_x(player_1.viewport.x);
-    window.set_p1_minimap_y(player_1.viewport.y);
-    window.set_p1_minimap_size(player_1.viewport.width);
-    window.set_p1_minimap_primitives(ModelRc::new(VecModel::from(player_1.primitives)));
-    if let Some(player_2) = minimaps.next() {
-        window.set_p2_minimap_x(player_2.viewport.x);
-        window.set_p2_minimap_y(player_2.viewport.y);
-        window.set_p2_minimap_size(player_2.viewport.width);
-        window.set_p2_minimap_primitives(ModelRc::new(VecModel::from(player_2.primitives)));
-    }
-    window.set_vector_minimaps_visible(true);
 }
 
 pub fn run_benchmark(options: BenchmarkOptions) -> Result<(), Box<dyn std::error::Error>> {
@@ -2489,8 +2401,6 @@ pub fn run_benchmark(options: BenchmarkOptions) -> Result<(), Box<dyn std::error
         let row = BenchmarkRow::from_sample(
             &options.scenario,
             second,
-            options.renderer,
-            options.raster_scale,
             sample,
             scenario.benchmark_counts(),
         );
@@ -2568,15 +2478,13 @@ fn benchmark_frame(
     sample.event_active_frames += u32::from(counts.clock_event_active);
 
     let render_started = Instant::now();
-    let frames = scenario.render_frames(options.renderer, options.viewport);
+    let frames = scenario.render_frames(options.viewport);
     sample.render_time += render_started.elapsed();
 
     let present_started = Instant::now();
     let presentation = present_frames_for_benchmark(
         &frames,
         scenario.frame_layout(),
-        options.renderer,
-        options.raster_scale,
         raster_renderer,
         options.viewport,
     );
@@ -2595,36 +2503,20 @@ fn benchmark_frame(
 fn present_frames_for_benchmark(
     frames: &[RenderFrame],
     layout: render::FrameLayout,
-    renderer: RenderBackend,
-    raster_scale: f32,
     raster_renderer: &mut raster::RasterRenderer,
     viewport: Viewport,
 ) -> PresentationStats {
-    match renderer {
-        RenderBackend::Vector => {
-            let presentation =
-                render::scene_presentation_from_frames_with_layout(frames, viewport, layout);
-            let scene_item_count = presentation.scene_item_count();
-            black_box(presentation);
-            PresentationStats {
-                scene_items: scene_item_count,
-                raster_timings: raster::RasterTimings::default(),
-            }
-        }
-        RenderBackend::Raster => {
-            let primitive_count = raster::primitive_count(frames);
-            let result = raster_renderer.image_from_frames_with_layout_timed(
-                frames,
-                scaled_viewport(viewport, raster_scale),
-                layout,
-                raster::RasterOptions::for_scale(raster_scale),
-            );
-            black_box(result.image);
-            PresentationStats {
-                scene_items: primitive_count,
-                raster_timings: result.timings,
-            }
-        }
+    let primitive_count = raster::primitive_count(frames);
+    let result = raster_renderer.image_from_frames_with_layout_timed(
+        frames,
+        viewport,
+        layout,
+        raster::RasterOptions::default(),
+    );
+    black_box(result.image);
+    PresentationStats {
+        scene_items: primitive_count,
+        raster_timings: result.timings,
     }
 }
 
@@ -2632,14 +2524,6 @@ fn present_frames_for_benchmark(
 struct PresentationStats {
     scene_items: usize,
     raster_timings: raster::RasterTimings,
-}
-
-fn scaled_viewport(viewport: Viewport, raster_scale: f32) -> Viewport {
-    let scale = raster_scale.clamp(0.1, 3.0);
-    Viewport::new(
-        (viewport.width * scale).max(1.0),
-        (viewport.height * scale).max(1.0),
-    )
 }
 
 #[derive(Debug, Default)]
@@ -2762,8 +2646,6 @@ impl BenchmarkRow {
     fn from_sample(
         scenario: &str,
         second: u64,
-        renderer: RenderBackend,
-        raster_scale: f32,
         sample: BenchmarkSample,
         counts: BenchmarkCounts,
     ) -> Self {
@@ -2775,8 +2657,8 @@ impl BenchmarkRow {
             max_colliders: sample.max_colliders,
             max_scene_items: sample.max_scene_items,
             event_active_frames: sample.event_active_frames,
-            renderer: renderer.label(),
-            raster_scale,
+            renderer: "raster",
+            raster_scale: 1.0,
             second,
             frames: sample.frames,
             updates: sample.updates,
@@ -2922,11 +2804,7 @@ fn write_benchmark_row(
     row: &BenchmarkRow,
     options: &BenchmarkOptions,
 ) -> io::Result<()> {
-    let internal = if options.renderer == RenderBackend::Raster {
-        scaled_viewport(options.viewport, options.raster_scale)
-    } else {
-        options.viewport
-    };
+    let internal = options.viewport;
     write!(
         writer,
         "4,{},{},{},{},{},{},{},{},{},{},{},{},{},{},",
@@ -3178,26 +3056,21 @@ impl HostedScenario {
 
     #[cfg(test)]
     pub(crate) fn render_frame(&self) -> RenderFrame {
-        self.render_frames(RenderBackend::Vector, BENCHMARK_VIEWPORT)
+        self.render_frames(BENCHMARK_VIEWPORT)
             .into_iter()
             .next()
             .unwrap_or_default()
     }
 
-    pub(crate) fn render_frames(
-        &self,
-        renderer: RenderBackend,
-        viewport: Viewport,
-    ) -> Vec<RenderFrame> {
-        if renderer == RenderBackend::Raster
-            && crate::gpu_scene::requested()
+    pub(crate) fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
+        if crate::gpu_scene::requested()
             && let Some(frames) = crate::gpu_scene::source_control::render(|points| {
-                self.inner.render_frames_pooled(renderer, viewport, points)
+                self.inner.render_frames_pooled(viewport, points)
             })
         {
             return frames;
         }
-        self.inner.render_frames(renderer, viewport)
+        self.inner.render_frames(viewport)
     }
 
     /// Hands back a picture the GPU scene has drawn: to the scenario, whose
@@ -3716,77 +3589,41 @@ mod tests {
     }
 
     #[test]
-    fn vector_scene_publication_retains_model_across_changes_and_empty_frames() {
+    fn scene_overlay_publication_retains_model_across_changes_and_empty_frames() {
         let window = render_test_window();
-        let path = crate::ScenePrimitive {
-            commands: "M 0 0 L 10 0 L 10 10 Z".into(),
+        let label = crate::ScenePrimitive {
+            text: "Clock".into(),
             width: 100.0,
             height: 80.0,
+            font_size: 16.0,
             ..Default::default()
         };
-        let text = crate::ScenePrimitive {
-            kind: crate::PrimitiveKind::Text,
-            text: "Clock".into(),
-            ..path.clone()
+        let other = crate::ScenePrimitive {
+            text: "12:00".into(),
+            ..label.clone()
         };
         let moved = crate::ScenePrimitive {
             x: 20.0,
-            commands: "M 1 1 L 20 1 L 20 20 Z".into(),
-            ..path.clone()
+            text: "Moved".into(),
+            ..label.clone()
         };
         let frames = [
-            vec![path.clone(), text.clone()],
-            vec![path.clone(), text.clone()], // Unchanged frame.
-            vec![moved, text.clone(), path.clone()], // Change and grow.
-            vec![text, path.clone()],         // Reorder, change kind, and shrink.
+            vec![label.clone(), other.clone()],
+            vec![label.clone(), other.clone()], // Unchanged frame.
+            vec![moved, other.clone(), label.clone()], // Change and grow.
+            vec![other, label.clone()],         // Reorder and shrink.
             vec![],
-            vec![path],
+            vec![label],
         ];
         let mut retained_model = None;
         for rows in frames {
-            set_vector_presentation(
-                &window,
-                render::VectorPresentation {
-                    main_primitives: rows.clone(),
-                    minimaps: Vec::new(),
-                },
-            );
+            update_scene_primitives(&window, rows.clone());
             let model = window.get_primitives();
             if let Some(previous) = &retained_model {
                 assert_eq!(&model, previous, "do not replace the scene's UI model");
             }
             assert_eq!(model.iter().collect::<Vec<_>>(), rows);
             retained_model = Some(model);
-        }
-    }
-
-    #[test]
-    fn vector_minimap_groups_switch_between_two_one_and_none_without_stale_maps() {
-        let window = render_test_window();
-        for count in [2, 1, 0, 2] {
-            let presentation = render::VectorPresentation {
-                main_primitives: Vec::new(),
-                minimaps: (0..count)
-                    .map(|index| render::VectorMinimap {
-                        viewport: Viewport::with_origin(index as f32 * 100.0, 10.0, 80.0, 80.0),
-                        primitives: vec![crate::ScenePrimitive::default()],
-                    })
-                    .collect(),
-            };
-            set_vector_presentation(&window, presentation);
-            assert_eq!(window.get_vector_minimaps_visible(), count > 0);
-            if count > 0 {
-                assert_eq!(window.get_p1_minimap_size(), 80.0);
-                assert_eq!(window.get_p1_minimap_primitives().row_count(), 1);
-            }
-            assert_eq!(
-                window.get_p2_minimap_size(),
-                if count == 2 { 80.0 } else { 0.0 }
-            );
-            assert_eq!(
-                window.get_p2_minimap_primitives().row_count(),
-                usize::from(count == 2)
-            );
         }
     }
 
@@ -3921,11 +3758,7 @@ mod tests {
                 Vec::new()
             }
 
-            fn render_frames(
-                &self,
-                _renderer: RenderBackend,
-                _viewport: Viewport,
-            ) -> Vec<RenderFrame> {
+            fn render_frames(&self, _viewport: Viewport) -> Vec<RenderFrame> {
                 Vec::new()
             }
 
@@ -4045,12 +3878,10 @@ mod tests {
                 false,
                 false,
                 true,
-                RenderBackend::Raster,
-                2.0,
                 &stats,
                 "No active rule-bot diagnostics.",
             ),
-            "scenario=pizza\nscenario_revision=17\npaused=false\ngame_over=false\nbenchmark_active=true\nrenderer=raster\nraster_scale=2.00\nperformance_target=variable\nfps=1.0\nups=3.0\nframes_total=1\nupdates_total=3\nfps_source=submitted-frames\nNo active rule-bot diagnostics."
+            "scenario=pizza\nscenario_revision=17\npaused=false\ngame_over=false\nbenchmark_active=true\nperformance_target=variable\nfps=1.0\nups=3.0\nframes_total=1\nupdates_total=3\nfps_source=submitted-frames\nNo active rule-bot diagnostics."
         );
     }
 
@@ -4095,7 +3926,7 @@ mod tests {
     }
 
     #[test]
-    fn falling_hosts_a_complete_native_frame_without_vector_fallback() {
+    fn falling_hosts_a_complete_native_frame_without_scene_fallback() {
         let scenario = hosted_scenario("falling", 0).unwrap();
         let consumer = scenario.realtime_video_consumer().unwrap();
         let descriptor = consumer.descriptor();
@@ -4115,11 +3946,7 @@ mod tests {
         let mut pixels = vec![0; descriptor.pixel_count()];
         let initial = consumer.try_copy_latest(&mut pixels).unwrap().unwrap();
         assert!(initial.frame_id > 0);
-        assert!(
-            scenario
-                .render_frames(RenderBackend::Vector, TEST_VIEWPORT)
-                .is_empty()
-        );
+        assert!(scenario.render_frames(TEST_VIEWPORT).is_empty());
     }
 
     #[test]
@@ -4375,7 +4202,7 @@ mod tests {
             ScenarioStartMode::Normal,
         )
         .unwrap();
-        let frames = scenario.render_frames(RenderBackend::Vector, TEST_VIEWPORT);
+        let frames = scenario.render_frames(TEST_VIEWPORT);
         let projections =
             render::frame_projections(&frames, TEST_VIEWPORT, scenario.frame_layout());
         let mut input = ClientInput::default();
@@ -4413,7 +4240,7 @@ mod tests {
             ScenarioStartMode::Normal,
         )
         .unwrap();
-        let frames = scenario.render_frames(RenderBackend::Vector, TEST_VIEWPORT);
+        let frames = scenario.render_frames(TEST_VIEWPORT);
         let projections =
             render::frame_projections(&frames, TEST_VIEWPORT, scenario.frame_layout());
         let mut input = ClientInput::default();
@@ -4426,7 +4253,7 @@ mod tests {
         scenario.step(&actions, dt);
         let drill_label = |scenario: &HostedScenario| {
             scenario
-                .render_frames(RenderBackend::Vector, TEST_VIEWPORT)
+                .render_frames(TEST_VIEWPORT)
                 .into_iter()
                 .flat_map(|frame| frame.layers)
                 .flat_map(|layer| layer.primitives)
@@ -4494,7 +4321,7 @@ mod tests {
             .encode()],
             Duration::ZERO,
         );
-        let frames = scenario.render_frames(RenderBackend::Vector, TEST_VIEWPORT);
+        let frames = scenario.render_frames(TEST_VIEWPORT);
         let projections =
             render::frame_projections(&frames, TEST_VIEWPORT, scenario.frame_layout());
         let mut input = ClientInput::default();
@@ -4573,7 +4400,7 @@ mod tests {
             ScenarioStartMode::Normal,
         )
         .unwrap();
-        let initial = scenario.render_frames(RenderBackend::Vector, TEST_VIEWPORT);
+        let initial = scenario.render_frames(TEST_VIEWPORT);
         assert_eq!(initial.len(), 5);
         assert_eq!(
             scenario.frame_layout(),
@@ -4584,7 +4411,7 @@ mod tests {
         for _ in 0..60 {
             scenario.step(&[], Duration::from_nanos(16_666_667));
         }
-        let advanced = scenario.render_frames(RenderBackend::Vector, TEST_VIEWPORT);
+        let advanced = scenario.render_frames(TEST_VIEWPORT);
         assert_ne!(initial, advanced);
         let mut input = ClientInput::default();
         let mut accumulator = Duration::ZERO;
@@ -4609,10 +4436,7 @@ mod tests {
             TEST_VIEWPORT,
             &[],
         );
-        assert_eq!(
-            scenario.render_frames(RenderBackend::Vector, TEST_VIEWPORT),
-            advanced
-        );
+        assert_eq!(scenario.render_frames(TEST_VIEWPORT), advanced);
         controls.request_restart();
         let result = step_scenario(
             &mut scenario,
@@ -4635,10 +4459,7 @@ mod tests {
         assert!(!paused);
         assert!(!benchmark_active);
         assert!(!scenario.is_game_over());
-        assert_eq!(
-            scenario.render_frames(RenderBackend::Vector, TEST_VIEWPORT),
-            initial
-        );
+        assert_eq!(scenario.render_frames(TEST_VIEWPORT), initial);
     }
 
     #[test]
@@ -4662,7 +4483,7 @@ mod tests {
         let mut benchmark_active = false;
         let dt = Duration::from_nanos(16_666_667);
         for _ in 0..3 {
-            let old_world = scenario.render_frames(RenderBackend::Vector, TEST_VIEWPORT);
+            let old_world = scenario.render_frames(TEST_VIEWPORT);
             for _ in 0..120 {
                 scenario.step(&[], dt);
             }
@@ -4709,11 +4530,8 @@ mod tests {
                     ScenarioStartMode::Normal,
                 )
                 .unwrap();
-                let frames = scenario.render_frames(RenderBackend::Vector, TEST_VIEWPORT);
-                assert_eq!(
-                    frames,
-                    expected.render_frames(RenderBackend::Vector, TEST_VIEWPORT)
-                );
+                let frames = scenario.render_frames(TEST_VIEWPORT);
+                assert_eq!(frames, expected.render_frames(TEST_VIEWPORT));
                 assert_ne!(frames, old_world);
                 // Compare subsequent motion too, so stale human input or bot policy
                 // from the preceding world cannot hide behind an initial frame.
@@ -4726,8 +4544,8 @@ mod tests {
                     expected.step(&expected_actions, dt);
                 }
                 assert_eq!(
-                    scenario.render_frames(RenderBackend::Vector, TEST_VIEWPORT),
-                    expected.render_frames(RenderBackend::Vector, TEST_VIEWPORT),
+                    scenario.render_frames(TEST_VIEWPORT),
+                    expected.render_frames(TEST_VIEWPORT),
                 );
             }
         }
@@ -4764,7 +4582,7 @@ mod tests {
     fn spacewars_scenario_renders_original_style_local_play_frames_for_client() {
         let scenario = hosted_scenario("spacewars-classic", 0).unwrap();
         let viewport = Viewport::new(1000.0, 700.0);
-        let frames = scenario.render_frames(RenderBackend::Vector, viewport);
+        let frames = scenario.render_frames(viewport);
 
         let state = spacewars_state(&scenario);
 
@@ -5332,8 +5150,8 @@ mod tests {
             );
             for _ in 0..120 {
                 assert_eq!(
-                    scenario.render_frames(RenderBackend::Raster, TEST_VIEWPORT),
-                    expected.render_frames(RenderBackend::Raster, TEST_VIEWPORT),
+                    scenario.render_frames(TEST_VIEWPORT),
+                    expected.render_frames(TEST_VIEWPORT),
                 );
                 scenario.step(&[], dt);
                 expected.step(&[], dt);

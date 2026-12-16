@@ -68,8 +68,8 @@ fn every_tool_and_zoom_level_keeps_the_hud_visible_in_both_renderers() {
             TerrainView::Detail,
         ] {
             lab.state.set_view(view);
-            let frames = lab.render_frames(RenderBackend::Vector, viewport);
-            assert_eq!(frames, lab.render_frames(RenderBackend::Raster, viewport));
+            let frames = lab.render_frames(viewport);
+            assert_eq!(frames, lab.render_frames(viewport));
             let frame = &frames[0];
             let preview_count = lab
                 .state

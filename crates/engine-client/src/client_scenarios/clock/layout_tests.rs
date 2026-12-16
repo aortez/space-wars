@@ -120,11 +120,8 @@ fn centered_clock_and_wooden_floor_render_across_formats_and_layouts() {
                         scenario.step(&[], Duration::from_nanos(16_666_667));
                     }
                 }
-                let frames = scenario.render_frames(RenderBackend::Raster, viewport);
-                assert_eq!(
-                    frames,
-                    scenario.render_frames(RenderBackend::Vector, viewport)
-                );
+                let frames = scenario.render_frames(viewport);
+                assert_eq!(frames, scenario.render_frames(viewport));
                 let pixels = raster(&frames[0], viewport);
                 let vector = svg(&frames[0], viewport);
                 assert!(!vector.contains("NaN") && !vector.contains("inf"));

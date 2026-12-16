@@ -329,9 +329,7 @@ fn pizza_worker_host_forwards_input_and_pauses_between_updates() {
     ));
 
     // Pointer input reaches the worker's next update; pausing cancels it.
-    let frames = s
-        .scenario
-        .render_frames(RenderBackend::Vector, BENCHMARK_VIEWPORT);
+    let frames = s.scenario.render_frames(BENCHMARK_VIEWPORT);
     let projections =
         render::frame_projections(&frames, BENCHMARK_VIEWPORT, s.scenario.frame_layout());
     s.input

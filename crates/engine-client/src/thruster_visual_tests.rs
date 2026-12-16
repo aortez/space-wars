@@ -4,11 +4,11 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use engine_common::RenderFrame;
+use engine_common::{RenderColor, RenderFrame, RenderPrimitive};
 use scenario_spacewars::thrusters::fixture::{self, Case};
-use slint::{Brush, Rgb8Pixel, SharedPixelBuffer};
+use slint::{Rgb8Pixel, SharedPixelBuffer};
 
-use crate::raster::{RasterOptions, RasterRenderer};
+use crate::raster::{self, RasterOptions, RasterRenderer};
 use crate::render::{self, FrameLayout, Viewport};
 
 pub(crate) fn raster(frame: &RenderFrame, viewport: Viewport) -> SharedPixelBuffer<Rgb8Pixel> {
@@ -79,29 +79,15 @@ fn landing_gear_visual_fixture_exports_stowed_transition_and_landed_views() {
                 } else {
                     assert!(changed >= 3, "gear invisible: {profile} {scale} {case:?}");
                 }
-                let vector = render::scene_primitives_from_frames(
-                    std::slice::from_ref(&snapshot.frame),
-                    viewport,
-                );
-                assert!(
-                    vector
-                        .iter()
-                        .all(|p| !p.commands.contains("NaN") && !p.commands.contains("inf"))
-                );
-                let bare_count = render::scene_primitives_from_frames(
-                    std::slice::from_ref(&snapshot.bare),
-                    viewport,
-                )
-                .len();
-                assert_eq!(vector.len() > bare_count, snapshot.extension > 0.0);
+                let frame_count = raster::primitive_count(std::slice::from_ref(&snapshot.frame));
+                let bare_count = raster::primitive_count(std::slice::from_ref(&snapshot.bare));
+                assert_eq!(frame_count > bare_count, snapshot.extension > 0.0);
+                let export = svg(&snapshot.frame, viewport);
+                assert!(!export.contains("NaN") && !export.contains("inf"));
                 let name = format!("{profile}-{scale}x-{}", case.name());
                 if let Some(directory) = &output {
                     write_png(&directory.join(format!("{name}.png")), &pixels);
-                    std::fs::write(
-                        directory.join(format!("{name}.svg")),
-                        svg(&snapshot.frame, viewport),
-                    )
-                    .unwrap();
+                    std::fs::write(directory.join(format!("{name}.svg")), export).unwrap();
                 }
                 writeln!(html, "<figure><figcaption>{} · {:.0}% · <a href=\"{name}.svg\">SVG</a></figcaption><img width=\"{width}\" height=\"{height}\" src=\"{name}.png\"></figure>", case.name(), snapshot.extension * 100.0).unwrap();
             }
@@ -167,31 +153,16 @@ fn missile_visual_fixture_covers_loaded_reloading_and_flying_rounds() {
                     changed >= 3,
                     "invisible ammunition: {profile} {scale} {case:?}"
                 );
-                let vector = render::scene_primitives_from_frames(
-                    std::slice::from_ref(&snapshot.frame),
-                    viewport,
-                );
                 assert!(
-                    vector.len()
-                        > render::scene_primitives_from_frames(
-                            std::slice::from_ref(&snapshot.bare),
-                            viewport,
-                        )
-                        .len()
+                    raster::primitive_count(std::slice::from_ref(&snapshot.frame))
+                        > raster::primitive_count(std::slice::from_ref(&snapshot.bare))
                 );
-                assert!(
-                    vector
-                        .iter()
-                        .all(|p| !p.commands.contains("NaN") && !p.commands.contains("inf"))
-                );
+                let export = svg(&snapshot.frame, viewport);
+                assert!(!export.contains("NaN") && !export.contains("inf"));
                 let name = format!("{profile}-{scale}x-{}", case.name());
                 if let Some(directory) = &output {
                     write_png(&directory.join(format!("{name}.png")), &pixels);
-                    std::fs::write(
-                        directory.join(format!("{name}.svg")),
-                        svg(&snapshot.frame, viewport),
-                    )
-                    .unwrap();
+                    std::fs::write(directory.join(format!("{name}.svg")), export).unwrap();
                 }
                 writeln!(html, "<figure><figcaption>{} · {changed} changed pixels · <a href=\"{name}.svg\">SVG</a></figcaption><img width=\"{width}\" height=\"{height}\" src=\"{name}.png\"></figure>", case.name()).unwrap();
                 metadata.push(serde_json::json!({
@@ -277,34 +248,18 @@ fn thruster_visual_fixture_is_readable_in_both_render_paths_and_exports_captures
                         "normal flight wake must be more than a flickering pixel: {profile} {scale}: {changed}"
                     );
                 }
-                let vector = render::scene_primitives_from_frames(
-                    std::slice::from_ref(&snapshot.frame),
-                    viewport,
-                );
-                assert!(!vector.is_empty());
-                assert!(
-                    vector
-                        .iter()
-                        .all(|p| !p.commands.contains("NaN") && !p.commands.contains("inf"))
-                );
-                let unlit_vector = render::scene_primitives_from_frames(
-                    std::slice::from_ref(&snapshot.unlit),
-                    viewport,
-                );
+                let count = raster::primitive_count(std::slice::from_ref(&snapshot.frame));
+                assert!(count > 0);
+                let export = svg(&snapshot.frame, viewport);
+                assert!(!export.contains("NaN") && !export.contains("inf"));
+                let unlit_count = raster::primitive_count(std::slice::from_ref(&snapshot.unlit));
                 if case != Case::Idle {
-                    assert!(
-                        vector.len() > unlit_vector.len(),
-                        "effect missing from vector presentation"
-                    );
+                    assert!(count > unlit_count, "effect missing from scene frame");
                 }
                 let name = format!("{profile}-{scale}x-{}", case.name());
                 if let Some(directory) = &output {
                     write_png(&directory.join(format!("{name}.png")), &pixels);
-                    std::fs::write(
-                        directory.join(format!("{name}.svg")),
-                        svg(&snapshot.frame, viewport),
-                    )
-                    .unwrap();
+                    std::fs::write(directory.join(format!("{name}.svg")), export).unwrap();
                 }
                 writeln!(html, "<figure><figcaption>{} · {changed} changed pixels · <a href=\"{name}.svg\">SVG</a></figcaption><img src=\"{name}.png\"></figure>", case.name()).unwrap();
                 metadata.push(serde_json::json!({
@@ -372,48 +327,98 @@ pub(crate) fn write_png(path: &Path, pixels: &SharedPixelBuffer<Rgb8Pixel>) {
 }
 
 pub(crate) fn svg(frame: &RenderFrame, viewport: Viewport) -> String {
-    // Export the actual vector adapter's paths rather than independently
-    // reimplementing projection/tessellation for the inspection artifact.
+    let scale = viewport.height / frame.camera.height.max(f32::EPSILON);
     let mut out = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\"><rect width=\"100%\" height=\"100%\" fill=\"#050514\"/>",
         viewport.width, viewport.height, viewport.width, viewport.height
     );
-    for primitive in render::scene_primitives_from_frames(std::slice::from_ref(frame), viewport) {
-        if primitive.commands.is_empty() {
-            continue;
+    for layer in frame.ordered_layers() {
+        for primitive in &layer.primitives {
+            match primitive {
+                RenderPrimitive::Circle(circle) => {
+                    let center = render::project_point(frame.camera, viewport, circle.center);
+                    let radius = circle.radius * scale;
+                    if radius <= 0.0 || !radius.is_finite() {
+                        continue;
+                    }
+                    let stroke_width = circle.stroke.map_or(0.0, |stroke| stroke.width * scale);
+                    writeln!(
+                        out,
+                        "<circle cx=\"{:.2}\" cy=\"{:.2}\" r=\"{:.2}\" {} {} stroke-width=\"{:.2}\"/>",
+                        center.x,
+                        center.y,
+                        radius,
+                        svg_paint("fill", circle.fill.map(|fill| fill.color)),
+                        svg_paint("stroke", circle.stroke.map(|stroke| stroke.color)),
+                        stroke_width
+                    )
+                    .unwrap();
+                }
+                RenderPrimitive::Line(line) => {
+                    let start = render::project_point(frame.camera, viewport, line.start);
+                    let end = render::project_point(frame.camera, viewport, line.end);
+                    let stroke_width = (line.stroke.width * scale).max(0.5);
+                    writeln!(
+                        out,
+                        "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" {} stroke-width=\"{:.2}\"/>",
+                        start.x,
+                        start.y,
+                        end.x,
+                        end.y,
+                        svg_paint("stroke", Some(line.stroke.color)),
+                        stroke_width
+                    )
+                    .unwrap();
+                }
+                RenderPrimitive::Polygon(polygon) => {
+                    if polygon.points.len() < 2 {
+                        continue;
+                    }
+                    let mut pts = String::new();
+                    for (index, point) in polygon.points.iter().enumerate() {
+                        let screen = render::project_point(frame.camera, viewport, *point);
+                        if index > 0 {
+                            pts.push(' ');
+                        }
+                        write!(pts, "{:.2},{:.2}", screen.x, screen.y).unwrap();
+                    }
+                    let stroke_width = polygon.stroke.map_or(0.0, |stroke| stroke.width * scale);
+                    writeln!(
+                        out,
+                        "<polygon points=\"{pts}\" {} {} stroke-width=\"{:.2}\"/>",
+                        svg_paint("fill", polygon.fill.map(|fill| fill.color)),
+                        svg_paint("stroke", polygon.stroke.map(|stroke| stroke.color)),
+                        stroke_width
+                    )
+                    .unwrap();
+                }
+                RenderPrimitive::Text(_) => {}
+            }
         }
-        writeln!(
-            out,
-            "<path d=\"{}\" {} {} stroke-width=\"{}\"/>",
-            primitive.commands,
-            svg_paint("fill", &primitive.fill),
-            svg_paint("stroke", &primitive.stroke),
-            primitive.stroke_width
-        )
-        .unwrap();
     }
     out.push_str("</svg>");
     out
 }
 
-fn svg_paint(attribute: &str, brush: &Brush) -> String {
-    let Brush::SolidColor(color) = brush else {
-        panic!("fixture uses only solid colors")
+fn svg_paint(attribute: &str, color: Option<RenderColor>) -> String {
+    let Some(color) = color else {
+        return format!("{attribute}=\"none\"");
     };
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     format!(
         "{attribute}=\"#{:02x}{:02x}{:02x}\" {attribute}-opacity=\"{:.4}\"",
-        color.red(),
-        color.green(),
-        color.blue(),
-        color.alpha() as f32 / 255.0
+        byte(color.r),
+        byte(color.g),
+        byte(color.b),
+        byte(color.a) as f32 / 255.0
     )
 }
 
 #[test]
 fn vector_export_preserves_color_and_opacity_without_css_color_extensions() {
-    let brush = Brush::SolidColor(slint::Color::from_argb_u8(128, 12, 34, 56));
+    let color = RenderColor::rgba(12.0 / 255.0, 34.0 / 255.0, 56.0 / 255.0, 128.0 / 255.0);
     assert_eq!(
-        svg_paint("fill", &brush),
+        svg_paint("fill", Some(color)),
         "fill=\"#0c2238\" fill-opacity=\"0.5020\""
     );
 }

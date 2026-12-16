@@ -41,8 +41,8 @@ pub(super) use mission::{
 };
 
 use super::{
-    ClientScenario, RenderBackend, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError,
-    ScenarioRegistration, ScenarioStartMode,
+    ClientScenario, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration,
+    ScenarioStartMode,
 };
 use crate::{
     input::ClientInput,
@@ -259,8 +259,8 @@ impl ClientScenario for MaterialJetpackClientScenario {
     fn map_input(&self, input: &mut ClientInput, benchmark: bool) -> Vec<Action> {
         human_pilot_actions(&self.sortie.map_input(input, benchmark))
     }
-    fn render_frames(&self, renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
-        let mut frames = self.sortie.render_frames(renderer, viewport);
+    fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
+        let mut frames = self.sortie.render_frames(viewport);
         pilot_hud(&mut frames, self.brain.label());
         frames
     }
@@ -445,8 +445,8 @@ impl ClientScenario for LearnedFlightClientScenario {
     fn map_input(&self, input: &mut ClientInput, benchmark: bool) -> Vec<Action> {
         human_pilot_actions(&self.sortie.map_input(input, benchmark))
     }
-    fn render_frames(&self, renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
-        let mut frames = self.sortie.render_frames(renderer, viewport);
+    fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
+        let mut frames = self.sortie.render_frames(viewport);
         pilot_hud(&mut frames, &self.status.label);
         frames
     }
@@ -596,8 +596,8 @@ impl ClientScenario for MaterialPilotClientScenario {
     fn map_input(&self, input: &mut ClientInput, benchmark: bool) -> Vec<Action> {
         human_pilot_actions(&self.sortie.map_input(input, benchmark))
     }
-    fn render_frames(&self, renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
-        let mut frames = self.sortie.render_frames(renderer, viewport);
+    fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
+        let mut frames = self.sortie.render_frames(viewport);
         pilot_hud(&mut frames, self.brain.label());
         frames
     }
@@ -676,8 +676,8 @@ impl ClientScenario for MaterialCombatClientScenario {
         }
         human_pilot_actions(&self.sortie.map_input(input, benchmark))
     }
-    fn render_frames(&self, renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
-        let mut frames = self.sortie.render_frames(renderer, viewport);
+    fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
+        let mut frames = self.sortie.render_frames(viewport);
         if let Some(tactical) = &self.tactical {
             let seat = if self.p1_brain.is_some() { 0 } else { 1 };
             pilot_hud_for(&mut frames, seat, tactical.label());
@@ -747,8 +747,8 @@ impl ClientScenario for MaterialRecoveryClientScenario {
     fn map_input(&self, input: &mut ClientInput, benchmark: bool) -> Vec<Action> {
         human_pilot_actions(&self.sortie.map_input(input, benchmark))
     }
-    fn render_frames(&self, renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
-        let mut frames = self.sortie.render_frames(renderer, viewport);
+    fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
+        let mut frames = self.sortie.render_frames(viewport);
         pilot_hud(&mut frames, self.brain.label());
         frames
     }
@@ -931,7 +931,7 @@ impl ClientScenario for SurfaceSortieClientScenario {
     fn map_input(&self, input: &mut ClientInput, _benchmark: bool) -> Vec<Action> {
         self.controls().actions(input, &self.surface_keys())
     }
-    fn render_frames(&self, _renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
         self.frames_for_view(viewport, true)
     }
     fn render_frames_reference(&self, viewport: Viewport) -> Option<Vec<RenderFrame>> {
@@ -939,7 +939,6 @@ impl ClientScenario for SurfaceSortieClientScenario {
     }
     fn render_frames_pooled(
         &self,
-        _renderer: RenderBackend,
         viewport: Viewport,
         points: &mut engine_common::RenderPointPool,
     ) -> Option<Vec<RenderFrame>> {
@@ -1149,13 +1148,7 @@ impl SurfaceSortieClientScenario {
         };
         let count = visible.len().max(1);
         let aspect = viewport.aspect_ratio() / count as f32;
-        // Scene construction is independent of the selected raster scale. Use
-        // its smallest supported size for conservative stroke/rounding padding;
-        // both presentation backends then consume the same drawing commands.
-        let pane = engine_common::RenderPoint::new(
-            viewport.width / count as f32 * crate::MIN_RASTER_SCALE,
-            viewport.height * crate::MIN_RASTER_SCALE,
-        );
+        let pane = engine_common::RenderPoint::new(viewport.width / count as f32, viewport.height);
         let mut frames = Vec::with_capacity(count * 2 + 1);
         for &viewer in &visible {
             let viewed = self.state.spectate_target(viewer).unwrap_or(viewer);
@@ -1495,11 +1488,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             manual[..1]
         );
-        assert!(
-            !host
-                .render_frames(RenderBackend::Raster, viewport)
-                .is_empty()
-        );
+        assert!(!host.render_frames(viewport).is_empty());
         let fresh = create();
         let fresh = fresh
             .as_any()
@@ -1549,7 +1538,7 @@ mod tests {
         let before = host.status.clone();
         host.step(&[], Duration::ZERO);
         assert_eq!(host.status, before);
-        let frames = host.render_frames(RenderBackend::Raster, Viewport::new(800.0, 480.0));
+        let frames = host.render_frames(Viewport::new(800.0, 480.0));
         assert_eq!(
             hud::has_bot_diagnostic(&frames, 1),
             hud::bot_diagnostics_enabled()
@@ -1607,7 +1596,7 @@ mod tests {
             );
             assert_eq!(host.sortie.state.combat_telemetry(seat).shells_fired, 0);
             assert_eq!(host.sortie.state.combat_telemetry(seat).laser_hit_ticks, 0);
-            let frames = host.render_frames(RenderBackend::Raster, Viewport::new(800.0, 480.0));
+            let frames = host.render_frames(Viewport::new(800.0, 480.0));
             assert_eq!(
                 hud::has_bot_diagnostic(&frames, seat),
                 hud::bot_diagnostics_enabled()
@@ -1700,7 +1689,7 @@ mod tests {
         assert_eq!(host.sortie.state.observation(0).tick, 0);
         host.step(&actions, Duration::from_nanos(16_666_667));
         assert_eq!(host.sortie.state.observation(0).tick, 1);
-        let frames = host.render_frames(RenderBackend::Vector, Viewport::new(800.0, 480.0));
+        let frames = host.render_frames(Viewport::new(800.0, 480.0));
         assert_eq!(frames.len(), 5);
     }
 
@@ -1766,7 +1755,7 @@ mod tests {
         let before = host.brain.telemetry().clone();
         host.step(&[], Duration::ZERO);
         assert_eq!(host.brain.telemetry(), &before);
-        let frames = host.render_frames(RenderBackend::Raster, Viewport::new(800.0, 480.0));
+        let frames = host.render_frames(Viewport::new(800.0, 480.0));
         assert_eq!(host.brain.label(), "recovered / flying again");
         assert_eq!(
             hud::has_bot_diagnostic(&frames, 1),
@@ -1898,7 +1887,7 @@ mod tests {
             "{:?}",
             host.brain.telemetry()
         );
-        let frames = host.render_frames(RenderBackend::Raster, Viewport::new(800.0, 480.0));
+        let frames = host.render_frames(Viewport::new(800.0, 480.0));
         assert_eq!(frames.len(), 5);
         assert_eq!(
             hud::has_bot_diagnostic(&frames, 1),
@@ -1973,12 +1962,7 @@ mod tests {
         );
         scenario.step(&actions, Duration::from_secs_f64(1.0 / 60.0));
         assert_eq!(scenario.registration().id, "spacewars-terrain");
-        assert_eq!(
-            scenario
-                .render_frames(RenderBackend::Raster, Viewport::new(800.0, 480.0))
-                .len(),
-            5
-        );
+        assert_eq!(scenario.render_frames(Viewport::new(800.0, 480.0)).len(), 5);
         pads.borrow_mut().disconnect_seat(1);
         let released = scenario.map_input(&mut input, false);
         assert!(
@@ -2193,7 +2177,7 @@ mod tests {
                 Viewport::new(800.0, 480.0),
                 Viewport::new(800.0, 1280.0),
             ] {
-                let frames = scenario.render_frames(RenderBackend::Vector, viewport);
+                let frames = scenario.render_frames(viewport);
                 assert_eq!(frames.len(), 5);
                 assert_ne!(frames[0].camera.center, frames[1].camera.center);
                 let layout = scenario.frame_layout();
@@ -2221,15 +2205,11 @@ mod tests {
                             < 0.001
                     );
                 }
-                let presentation = crate::render::scene_presentation_from_frames_with_layout(
-                    &frames, viewport, layout,
-                );
-                assert_eq!(presentation.minimaps.len(), 2);
+                assert_eq!(frames.len(), 5);
                 assert!(
-                    presentation
-                        .minimaps
+                    frames[2..4]
                         .iter()
-                        .all(|map| !map.primitives.is_empty())
+                        .all(|map| crate::raster::primitive_count(std::slice::from_ref(map)) > 0)
                 );
                 let overlay = crate::render::raster_text_overlay(&frames, viewport, layout);
                 for player in 0..2 {
@@ -2335,11 +2315,8 @@ mod tests {
             }
             assert_eq!(scenario.state.observation(0), replay.state.observation(0));
             for viewport in [Viewport::new(1280.0, 720.0), Viewport::new(1280.0, 1400.0)] {
-                let frames = scenario.render_frames(RenderBackend::Vector, viewport);
-                assert_eq!(
-                    frames,
-                    scenario.render_frames(RenderBackend::Raster, viewport)
-                );
+                let frames = scenario.render_frames(viewport);
+                assert_eq!(frames, scenario.render_frames(viewport));
                 let overlay =
                     crate::render::raster_text_overlay(&frames, viewport, scenario.frame_layout());
                 assert!(
@@ -2468,11 +2445,8 @@ mod tests {
             );
             assert!(observation.outpost.as_ref().unwrap().repaired_health > 0.0);
             for viewport in [viewport, Viewport::new(1280.0, 1400.0)] {
-                let frames = scenario.render_frames(RenderBackend::Vector, viewport);
-                assert_eq!(
-                    frames,
-                    scenario.render_frames(RenderBackend::Raster, viewport)
-                );
+                let frames = scenario.render_frames(viewport);
+                assert_eq!(frames, scenario.render_frames(viewport));
                 let overlay =
                     crate::render::raster_text_overlay(&frames, viewport, scenario.frame_layout());
                 assert!(
@@ -2568,17 +2542,10 @@ mod tests {
                     Viewport::new(800.0, 480.0),
                     Viewport::new(800.0, 1280.0),
                 ] {
-                    let frames = scenario.render_frames(RenderBackend::Vector, viewport);
-                    assert_eq!(
-                        frames,
-                        scenario.render_frames(RenderBackend::Raster, viewport)
-                    );
+                    let frames = scenario.render_frames(viewport);
                     let layout = scenario.frame_layout();
                     let panes = crate::render::frame_viewports(viewport, frames.len(), layout);
-                    let presentation = crate::render::scene_presentation_from_frames_with_layout(
-                        &frames, viewport, layout,
-                    );
-                    assert_eq!(presentation.minimaps.len(), players);
+                    assert_eq!(frames.len(), players * 2 + 1);
                     let overlay = crate::render::raster_text_overlay(&frames, viewport, layout);
                     assert_eq!(
                         overlay.iter().any(|p| p.text == "Raising your flag"),
@@ -2752,17 +2719,8 @@ mod tests {
                 Viewport::new(800.0, 480.0),
                 Viewport::new(800.0, 1280.0),
             ] {
-                let frames = scenario.render_frames(RenderBackend::Raster, viewport);
-                assert_eq!(
-                    frames,
-                    scenario.render_frames(RenderBackend::Vector, viewport)
-                );
-                let presentation = crate::render::scene_presentation_from_frames_with_layout(
-                    &frames,
-                    viewport,
-                    scenario.frame_layout(),
-                );
-                assert_eq!(presentation.minimaps.len(), 2);
+                let frames = scenario.render_frames(viewport);
+                assert_eq!(frames.len(), 5);
                 let labels =
                     crate::render::raster_text_overlay(&frames, viewport, scenario.frame_layout());
                 assert!(labels.iter().any(|p| p.text.starts_with(if stage == "pod" {
@@ -2834,7 +2792,7 @@ mod tests {
             let mut scenario = registration
                 .create(0, &Settings::default(), viewport, ScenarioStartMode::Normal)
                 .unwrap();
-            let initial = scenario.render_frames(RenderBackend::Vector, viewport);
+            let initial = scenario.render_frames(viewport);
             for tick in 0..90 {
                 scenario.step(
                     &[SurfaceSortieAction {
@@ -2849,11 +2807,8 @@ mod tests {
                     check_render(&*scenario, Viewport::new(1280.0, 1400.0), "aboard-portrait");
                 }
             }
-            let frames = scenario.render_frames(RenderBackend::Vector, viewport);
-            assert_eq!(
-                frames,
-                scenario.render_frames(RenderBackend::Raster, viewport)
-            );
+            let frames = scenario.render_frames(viewport);
+            assert_eq!(frames, scenario.render_frames(viewport));
             assert_ne!(frames, initial);
             check_render(&*scenario, viewport, "on-foot");
             check_render(
@@ -2873,24 +2828,16 @@ mod tests {
             let fresh = registration
                 .create(0, &Settings::default(), viewport, ScenarioStartMode::Normal)
                 .unwrap();
-            assert_eq!(
-                initial,
-                fresh.render_frames(RenderBackend::Vector, viewport)
-            );
+            assert_eq!(initial, fresh.render_frames(viewport));
         }
     }
 
     fn check_render(scenario: &dyn ClientScenario, viewport: Viewport, name: &str) {
         use crate::raster::{RasterOptions, RasterRenderer};
-        let frames = scenario.render_frames(RenderBackend::Vector, viewport);
-        let presentation = crate::render::scene_presentation_from_frames_with_layout(
-            &frames,
-            viewport,
-            scenario.frame_layout(),
-        );
-        assert!(!presentation.main_primitives.is_empty());
-        assert_eq!(presentation.minimaps.len(), 1);
-        assert!(!presentation.minimaps[0].primitives.is_empty());
+        let frames = scenario.render_frames(viewport);
+        assert_eq!(frames.len(), 3);
+        assert!(crate::raster::primitive_count(&frames[..1]) > 0);
+        assert!(crate::raster::primitive_count(&frames[1..2]) > 0);
         let overlay =
             crate::render::raster_text_overlay(&frames, viewport, scenario.frame_layout());
         let label = if name.starts_with("on-foot") {

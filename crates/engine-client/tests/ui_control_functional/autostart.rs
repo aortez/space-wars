@@ -6,8 +6,6 @@ fn run(
     test: impl FnOnce(&mut FunctionalHarness),
 ) {
     let mut settings = settings;
-    settings.launch.renderer = engine_common::RendererSetting::Raster;
-    settings.launch.raster_scale = 2.0;
     settings.video.width = 800;
     settings.video.height = 480;
     let mut h =

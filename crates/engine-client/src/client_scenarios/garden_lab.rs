@@ -4,8 +4,8 @@ use engine_common::{Action, RenderFrame, Scenario, Settings, StepResult, TickMod
 use scenario_garden_lab::{Command, GardenLabScenario, GardenLabState};
 
 use super::{
-    ClientScenario, RenderBackend, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError,
-    ScenarioRegistration, ScenarioStartMode,
+    ClientScenario, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError, ScenarioRegistration,
+    ScenarioStartMode,
 };
 use crate::input::{ClientInput, GameKey};
 use crate::render::{FrameLayout, Viewport};
@@ -83,7 +83,7 @@ impl ClientScenario for GardenLabClientScenario {
         .collect()
     }
 
-    fn render_frames(&self, _renderer: RenderBackend, _viewport: Viewport) -> Vec<RenderFrame> {
+    fn render_frames(&self, _viewport: Viewport) -> Vec<RenderFrame> {
         vec![GardenLabScenario::render_frame(&self.state)]
     }
 
@@ -652,12 +652,8 @@ mod tests {
                     ),
                     _ => {}
                 }
-                let vector = crate::render::scene_primitives_from_frames(
-                    std::slice::from_ref(&frame),
-                    viewport,
-                );
-                assert!(vector.iter().all(|p| !p.commands.contains("NaN")));
                 let export = svg(&frame, viewport);
+                assert!(!export.contains("NaN"));
                 if name == "growth" {
                     assert!(
                         export.contains("#40ff4d"),

@@ -95,7 +95,7 @@ impl Pinpoints {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{MATCH_REGISTRATION, RenderBackend, ScenarioStartMode, Settings, Viewport};
+    use super::super::{MATCH_REGISTRATION, ScenarioStartMode, Settings, Viewport};
     use super::*;
     use engine_common::Camera2;
 
@@ -138,7 +138,7 @@ mod tests {
             MATCH_REGISTRATION
                 .create(7, &settings, viewport, ScenarioStartMode::Normal)
                 .unwrap()
-                .render_frames(RenderBackend::Raster, viewport)
+                .render_frames(viewport)
         };
         let off = views(Starfield::Off);
         assert_eq!(off.len(), 5);

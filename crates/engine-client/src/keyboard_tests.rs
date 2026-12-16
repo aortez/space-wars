@@ -1318,8 +1318,7 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     assert_eq!(activated.get(), Some(2));
     click(&window, 400.0, 426.0);
     assert_eq!(backs.get(), 2);
-    // Scenario Settings show the same pages, without Play. Their top page
-    // adds Renderer and Raster Scale, which step as any choice does.
+    // Scenario Settings show the same pages, without Play.
     window.set_ingame_menu_visible(false);
     window.set_ingame_clock_visible(false);
     window.set_launcher_visible(true);
@@ -1327,13 +1326,7 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     clock_menu::reset(&window, Menu::Launcher);
     let focus = || window.get_launcher_settings_focus_index();
     key(&window, Key::UpArrow);
-    assert_eq!((page(), focus()), (Page::Top, 4));
-    key(&window, Key::UpArrow);
-    key(&window, Key::LeftArrow);
-    assert_eq!(adjusted.get(), Some((3, -1)));
-    key(&window, Key::UpArrow);
-    key(&window, Key::Return);
-    assert_eq!(adjusted.get(), Some((2, 1)));
+    assert_eq!((page(), focus()), (Page::Top, 2));
     // A on an event flips its switch.
     window.set_launcher_settings_focus_index(1);
     key(&window, Key::Return);
@@ -1354,19 +1347,21 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     key(&window, Key::F1);
     assert!(!window.get_launcher_settings_visible());
     assert!(window.get_launcher_controls_visible());
-    // At 800×480 the top page's rows, their ‹ and ›, Back and Start Game
-    // take taps.
+    // At 800×480 the top page's rows, Back and Start Game take taps, and Look's
+    // choice rows take ‹ and › taps.
     window.set_launcher_controls_visible(false);
     window.set_launcher_settings_visible(true);
-    click(&window, 200.0, 196.0);
+    click(&window, 200.0, 244.0);
     assert_eq!(activated.get(), Some(1));
-    click(&window, 257.0, 244.0);
-    assert_eq!(adjusted.get(), Some((2, -1)));
-    click(&window, 720.0, 292.0);
-    assert_eq!(adjusted.get(), Some((3, 1)));
-    click(&window, 666.0, 388.0);
+    clock_menu::show(&window, Menu::Launcher, Page::Look, None);
+    click(&window, 257.0, 124.0);
+    assert_eq!(adjusted.get(), Some((0, -1)));
+    click(&window, 720.0, 220.0);
+    assert_eq!(adjusted.get(), Some((2, 1)));
+    clock_menu::show(&window, Menu::Launcher, Page::Top, None);
+    click(&window, 666.0, 340.0);
     assert_eq!(starts.get(), 2);
-    click(&window, 119.0, 388.0);
+    click(&window, 119.0, 340.0);
     assert_eq!(backs.get(), 3);
 }
 
@@ -1691,8 +1686,6 @@ fn keyboard_return_to_launcher_releases_input_before_invoking_ui_callback() {
         "clock",
         4242,
         host::ScenarioLoopOptions {
-            renderer: host::RenderBackend::Raster,
-            raster_scale: 2.0,
             input: Some(Rc::clone(&input)),
             controls: Some(Rc::clone(&controls)),
             ..Default::default()
@@ -1740,7 +1733,6 @@ fn calendar_date_live_control_reaches_host_and_persists_without_restarting() {
         "clock",
         4242,
         host::ScenarioLoopOptions {
-            renderer: host::RenderBackend::Raster,
             controls: Some(Rc::clone(&controls)),
             settings: initial,
             ..Default::default()
@@ -1787,7 +1779,6 @@ fn calendar_date_live_control_reaches_host_and_persists_without_restarting() {
         "clock",
         4242,
         host::ScenarioLoopOptions {
-            renderer: host::RenderBackend::Raster,
             controls: Some(Rc::clone(&controls)),
             settings: reloaded,
             ..Default::default()
@@ -1851,7 +1842,6 @@ fn clock_menu_play_resumes_once_an_event_starts_and_says_why_one_cannot() {
         "clock",
         4242,
         host::ScenarioLoopOptions {
-            renderer: host::RenderBackend::Raster,
             controls: Some(Rc::clone(&controls)),
             settings: initial,
             ..Default::default()
@@ -1940,7 +1930,6 @@ fn clock_activity_pages_choose_by_tap_and_key_through_the_host() {
         "clock",
         4242,
         host::ScenarioLoopOptions {
-            renderer: host::RenderBackend::Raster,
             controls: Some(Rc::clone(&controls)),
             settings: initial,
             ..Default::default()
@@ -2057,7 +2046,6 @@ fn a_controller_held_through_the_clock_menu_moves_the_duck_only_once_let_go() {
         "clock",
         4242,
         host::ScenarioLoopOptions {
-            renderer: host::RenderBackend::Raster,
             controls: Some(Rc::clone(&controls)),
             input: Some(Rc::clone(&input)),
             settings: initial,

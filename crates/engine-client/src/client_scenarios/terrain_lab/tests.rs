@@ -121,8 +121,8 @@ fn mining_updates_the_beam_and_recovery_hud_in_both_renderers() {
         lab.step(&actions, Duration::from_secs_f64(1.0 / 60.0));
     }
     assert!(lab.state.recovered.rock_cells + lab.state.recovered.ore_cells > 0);
-    let frames = lab.render_frames(RenderBackend::Vector, viewport);
-    assert_eq!(frames, lab.render_frames(RenderBackend::Raster, viewport));
+    let frames = lab.render_frames(viewport);
+    assert_eq!(frames, lab.render_frames(viewport));
     let overlay = crate::render::raster_text_overlay(&frames, viewport, lab.frame_layout());
     assert!(
         overlay
@@ -136,12 +136,6 @@ fn mining_updates_the_beam_and_recovery_hud_in_both_renderers() {
             lab.state.recovered_area(scenario_terrain_lab::ORE),
             lab.state.fragments().len(),
         )));
-    let scene = crate::render::scene_primitives_from_frames(&frames, viewport);
-    assert!(
-        scene
-            .iter()
-            .any(|primitive| primitive.text.starts_with("Recovered:"))
-    );
     let mut renderer = RasterRenderer::new();
     let image = renderer.image_from_frames_with_layout(
         &frames,
@@ -270,10 +264,8 @@ fn launcher_factory_and_both_renderers_show_a_real_hole() {
             name != "intact",
         );
         lab.step(&[action], Duration::from_secs_f64(1.0 / 60.0));
-        let frames = lab.render_frames(RenderBackend::Vector, viewport);
-        assert_eq!(frames, lab.render_frames(RenderBackend::Raster, viewport));
-        let scene = crate::render::scene_primitives_from_frames(&frames, viewport);
-        assert!(scene.len() > 40);
+        let frames = lab.render_frames(viewport);
+        assert!(crate::raster::primitive_count(&frames) > 40);
         let overlay = crate::render::raster_text_overlay(&frames, viewport, lab.frame_layout());
         assert!(
             overlay

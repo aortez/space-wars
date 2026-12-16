@@ -47,7 +47,7 @@ pub(super) fn fixture(
     for _ in 0..120 {
         scenario.step(&[], Duration::from_nanos(16_666_667));
     }
-    let frames = scenario.render_frames(host::RenderBackend::Raster, viewport);
+    let frames = scenario.render_frames(viewport);
     let rows = render::raster_text_overlay(&frames, viewport, scenario.frame_layout());
     assert!(!rows.is_empty());
     let image = crate::raster::RasterRenderer::new().image_from_frames_with_layout(

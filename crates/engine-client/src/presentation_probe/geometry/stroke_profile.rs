@@ -3,8 +3,7 @@
 //! detailed per-piece clocks are excluded from both plain controls.
 use super::{Context, Error, Stamp, live_retained, save_png};
 use crate::{
-    client_scenarios::RenderBackend,
-    gpu_scene::{
+    client_scenarios::gpu_scene::{
         CompositePresenter, Mode, PlanMode,
         encode_profile::EncodeProfile,
         mesh::MeshBuilder,
@@ -324,7 +323,7 @@ pub(super) fn run(
         let history: Vec<_> = (0..HISTORY)
             .map(|_| {
                 scenario.step(&[], Duration::from_nanos(16_666_667));
-                scenario.render_frames(RenderBackend::Raster, viewport)
+                scenario.render_frames(viewport)
             })
             .collect();
         if history.first().unwrap()[0].camera == history.last().unwrap()[0].camera

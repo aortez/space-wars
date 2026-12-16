@@ -45,22 +45,6 @@ pub(crate) use pizza_worker::PizzaWorkerClientScenario;
 pub(crate) use spacewars::SpacewarsClientScenario;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum RenderBackend {
-    #[default]
-    Vector,
-    Raster,
-}
-
-impl RenderBackend {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Vector => "vector",
-            Self::Raster => "raster",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BenchmarkConfiguration {
     pub pizza: PizzaBenchmarkConfig,
     pub clock: ClockBenchmarkConfig,
@@ -304,12 +288,11 @@ pub trait ClientScenario {
     fn tick_model(&self) -> TickModel;
     fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult;
     fn map_input(&self, input: &mut ClientInput, benchmark_active: bool) -> Vec<Action>;
-    fn render_frames(&self, renderer: RenderBackend, viewport: Viewport) -> Vec<RenderFrame>;
+    fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame>;
     /// Opt-in allocation reuse, with exactly the ordinary owned frame contents.
     /// None leaves this adapter on its existing producer and avoids recycling.
     fn render_frames_pooled(
         &self,
-        _renderer: RenderBackend,
         _viewport: Viewport,
         _points: &mut engine_common::RenderPointPool,
     ) -> Option<Vec<RenderFrame>> {
@@ -514,7 +497,6 @@ pub trait ClientScenario {
     /// scenario has per-player views. Returns `None` for shared-view scenarios.
     fn render_guest_views(
         &mut self,
-        _renderer: RenderBackend,
         _targets: &[crate::stations::remote::GuestViewTarget],
     ) -> Option<Vec<(u64, Vec<RenderFrame>)>> {
         None

@@ -61,8 +61,8 @@ fn meltdown_shares_player_blocks_water_and_floor_in_production_adapters() {
                     if elapsed >= refill {
                         assert_eq!(scene.state.body_count(), base);
                     }
-                    let frames = scene.render_frames(RenderBackend::Raster, viewport);
-                    assert_eq!(frames, scene.render_frames(RenderBackend::Vector, viewport));
+                    let frames = scene.render_frames(viewport);
+                    assert_eq!(frames, scene.render_frames(viewport));
                     let pixels = raster(&frames[0], viewport);
                     let vector = svg(&frames[0], viewport);
                     assert!(!vector.contains("NaN") && !vector.contains("inf"));

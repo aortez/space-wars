@@ -908,16 +908,7 @@ fn clock_calendar_date_renders_in_band_through_native_text_overlay() {
             let frames = [frame];
             let overlay =
                 crate::render::raster_text_overlay(&frames, viewport, FrameLayout::EqualHorizontal);
-            let vector = crate::render::scene_presentation_from_frames_with_layout(
-                &frames,
-                viewport,
-                FrameLayout::EqualHorizontal,
-            );
-            let text = overlay
-                .iter()
-                .find(|p| p.text == "WEDNESDAY · SEPTEMBER 30")
-                .unwrap();
-            assert!(vector.main_primitives.iter().any(|p| p == text));
+            assert!(overlay.iter().any(|p| p.text == "WEDNESDAY · SEPTEMBER 30"));
             let pixels = crate::thruster_visual_tests::raster(&frames[0], viewport);
             ui.set_raster_visible(true);
             ui.set_raster_frame(Image::from_rgb8(pixels));
@@ -1238,7 +1229,7 @@ fn clock_settings_pages_render_at_each_size() {
             Duration::ZERO,
         );
         let activities = state.activities();
-        // Focus on Events, or the launcher's Renderer, on Theme, on Cell Swap
+        // Focus on Events on the top page, on Theme, on Cell Swap
         // under its heading, on Crow under its own, and on Rain at the end of
         // the Events page, on the first row of the pause menu's first page
         // and More, where they open, and on the first choice of each activity
@@ -1247,12 +1238,8 @@ fn clock_settings_pages_render_at_each_size() {
         for (menu, page, focus, name) in [Menu::Pause, Menu::Launcher]
             .into_iter()
             .flat_map(|menu| {
-                let top = match menu {
-                    Menu::Pause => "events",
-                    Menu::Launcher => "renderer",
-                };
                 [
-                    (Page::Top, top, "top"),
+                    (Page::Top, "events", "top"),
                     (Page::Look, "theme", "look"),
                     (Page::Events, "cell-swap", "events"),
                     (Page::Events, "crow", "events-visitors"),
@@ -1600,7 +1587,7 @@ fn the_theme_control_and_what_auto_does_show_on_both_settings_pages() {
 
 #[test]
 fn retained_text_updates_match_replaced_models_and_full_repaints() {
-    use crate::{PrimitiveKind, ScenePrimitive, host::update_scene_primitives};
+    use crate::{ScenePrimitive, host::update_scene_primitives};
     use slint::{Color, ModelRc, VecModel};
     let windows = Rc::new(RefCell::new(Vec::new()));
     slint::platform::set_platform(Box::new(TestPlatform(windows.clone()))).unwrap();
@@ -1618,7 +1605,6 @@ fn retained_text_updates_match_replaced_models_and_full_repaints() {
             SharedPixelBuffer::<Rgb8Pixel>::new(width, height),
         ];
         let first = ScenePrimitive {
-            kind: PrimitiveKind::Text,
             width: width as f32 / 2.0,
             height: height as f32,
             text: "Walking back to ship".into(),
@@ -1858,8 +1844,8 @@ fn menu_lifecycles_match_full_repaints_and_preserve_root_state() {
         ui.set_raster_visible(true);
         ui.set_raster_frame(Image::from_rgb8(frame.clone()));
         crate::clock_menu::publish(ui, &clock);
-        // On the Clock's top page, Back in the pause menu and Renderer in the
-        // launcher. Theme on Look, and Cell Swap on Events.
+        // On the Clock's top page, Back in both menus. Theme on Look, and Cell
+        // Swap on Events.
         ui.set_launcher_settings_focus_index(2);
         ui.set_ingame_clock_focus_index(2);
         ui.set_scenario_controls_help("Move with the joystick. A selects. B goes back.".into());
@@ -2279,10 +2265,10 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
 
         // 1. Spacewars Settings across 2, 3, and 4 seats (scrollable body + fixed bottom bar).
         for (tag, seats, mode, focus) in [
-            ("settings-1v1", 2, "1v1", 2),
-            ("settings-3p-ffa", 3, "3P FFA", 8),
-            ("settings-2v2-top", 4, "2v2 Teams", 2),
-            ("settings-2v2-bottom", 4, "2v2 Teams", 16),
+            ("settings-1v1", 2, "1v1", 0),
+            ("settings-3p-ffa", 3, "3P FFA", 6),
+            ("settings-2v2-top", 4, "2v2 Teams", 0),
+            ("settings-2v2-bottom", 4, "2v2 Teams", 14),
         ] {
             reset_panels(&ui);
             ui.set_launcher_visible(true);

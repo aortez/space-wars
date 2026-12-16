@@ -3,8 +3,7 @@
 //! it is not a long live-match, latency, text/UI or scanout benchmark.
 use super::{Context, Error, Stamp, live_retained, save_png};
 use crate::{
-    client_scenarios::RenderBackend,
-    gpu_scene::{
+    client_scenarios::gpu_scene::{
         CompositePresenter, Mode, PlanMode,
         presentation::{self, Plan, scratch::Scratch},
         streaming::Policy,
@@ -160,7 +159,7 @@ pub(super) fn run(
         let history: Vec<_> = (0..HISTORY)
             .map(|_| {
                 scenario.step(&[], Duration::from_nanos(16_666_667));
-                scenario.render_frames(RenderBackend::Raster, v)
+                scenario.render_frames(v)
             })
             .collect();
         if history.first().unwrap()[0].camera == history.last().unwrap()[0].camera

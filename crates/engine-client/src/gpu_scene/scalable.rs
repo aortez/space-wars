@@ -1282,7 +1282,7 @@ mod tests {
     #[cfg(feature = "pi-kiosk-gpu")]
     #[ignore = "manual geometry-domain audit of the real zoom replay"]
     fn audit_zoom_outline_domains() {
-        use crate::client_scenarios::{self, RenderBackend, ScenarioAsset, ScenarioStartMode};
+        use crate::client_scenarios::{self, ScenarioAsset, ScenarioStartMode};
         use crate::render::Viewport;
         use engine_common::{Settings, SpacewarsController};
         use std::time::Duration;
@@ -1305,7 +1305,7 @@ mod tests {
             if ![1500, 1560, 1636].contains(&tick) {
                 continue;
             }
-            let frames = scenario.render_frames(RenderBackend::Raster, viewport);
+            let frames = scenario.render_frames(viewport);
             let plan = super::super::presentation::build_with_retained(
                 &frames,
                 viewport,
