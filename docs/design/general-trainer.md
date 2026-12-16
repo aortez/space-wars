@@ -841,8 +841,8 @@ still allowing Back to return to the normal Space Wars launcher.
 Build on the target when its system libraries differ from the workstation,
 with the toolchain that `rust-toolchain.toml` pins and CI uses, via
 [deploy/build-garden.sh](../../deploy/build-garden.sh) (which runs
-`cargo +1.89.0 build --locked --release -p engine-client -p spacewars-cli -p engine-agent`
-into `target-189` and enables non-FMA `+avx2,+popcnt` on AVX2 x86-64 hosts or
+`cargo +1.100.1 build --locked --release -p engine-client -p spacewars-cli -p engine-agent`
+into `target-garden` and enables non-FMA `+avx2,+popcnt` on AVX2 x86-64 hosts or
 `+avx2,+popcnt,+avx512f,+avx512vl,+avx512dq,+avx512bw` on AVX-512 hosts like
 Framework without `+fma` or `target-cpu=native` so IEEE-754 multiply/add
 rounding stays bit-exact with portable x86-64 SSE2 builds; pass `--avx2` to cap

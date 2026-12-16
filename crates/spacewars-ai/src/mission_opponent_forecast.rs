@@ -176,7 +176,7 @@ impl ResponseState {
                 .minimum_nominal_clearance
                 .min(self.motion.position.distance_to(center) - radius - 65.0);
         }
-        if tick > 0 && tick % 60 == 0 {
+        if tick > 0 && tick.is_multiple_of(60) {
             f.samples.push(OpponentSample {
                 after_ticks: tick,
                 motion: self.motion,

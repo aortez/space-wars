@@ -346,7 +346,7 @@ fn encoding_is_bounded_and_lays_out_slots_then_arcs() {
                 .all(|v| v.is_finite() && v.abs() <= 1.0)
         );
         let (slots, arcs) = encoded.inputs.split_at(BODY_SLOTS * BODY_VALUES);
-        for (slot, values) in slots.chunks_exact(BODY_VALUES).enumerate() {
+        for (slot, values) in slots.as_chunks::<BODY_VALUES>().0.iter().enumerate() {
             let Some(record) = p.bodies.get(slot) else {
                 assert!(values.iter().all(|v| *v == 0.0));
                 continue;
@@ -358,7 +358,7 @@ fn encoding_is_bounded_and_lays_out_slots_then_arcs() {
             assert!(values[7] > 0.0 && values[7] < 1.0);
             assert!(values[8].abs() < 1.0 && values[9].abs() < 1.0);
         }
-        for (index, values) in arcs.chunks_exact(ARC_VALUES).enumerate() {
+        for (index, values) in arcs.as_chunks::<ARC_VALUES>().0.iter().enumerate() {
             let center = unit((index as f32 + 0.5) * ARC);
             assert_eq!(&values[6..], &[center.x, center.y]);
             assert_eq!(values[1], p.arcs[index].fill);

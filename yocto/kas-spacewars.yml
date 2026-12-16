@@ -44,7 +44,7 @@ repos:
   meta-rust-bin:
     url: "https://github.com/rust-embedded/meta-rust-bin.git"
     branch: master
-    commit: eaea247f32f247ab525112d2fbc16e16a553d880
+    commit: d55042d8e8e14d7c2ab7b30518a0d618b53719b0
 
   meta-pi-base:
     url: "https://github.com/aortez/sparkle-duck-shared.git"
@@ -114,10 +114,11 @@ local_conf_header:
     # The compiler that CI builds and tests with, from meta-rust-bin's prebuilt
     # cross toolchain. Rust 1.94.0 and 1.94.1 miscompile optimized code: a
     # comparison reduced from the Clock duck trainer's score comes out false at
-    # opt-level 2 and above, on AArch64 too. The OTA image policy in
-    # .github/ci/ota_image_policy.py names the same version.
-    PREFERRED_VERSION_rust-bin-cross-aarch64 = "1.89.0"
-    PREFERRED_VERSION_cargo-bin-cross-aarch64 = "1.89.0"
+    # opt-level 2 and above, on AArch64 too. Rust 1.100.1 (LLVM 23.1.5) avoids
+    # that regression. The OTA image policy in .github/ci/ota_image_policy.py
+    # names the same version.
+    PREFERRED_VERSION_rust-bin-cross-aarch64 = "1.100.1"
+    PREFERRED_VERSION_cargo-bin-cross-aarch64 = "1.100.1"
 
     # Scarthgap's BSP still defaults to 6.6.63, whose SD shutdown races the card
     # poll and can hang a reboot from the Pi 4's SD slot. Upstream fixed it in

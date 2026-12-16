@@ -177,13 +177,20 @@ impl RecoverShipTask {
         if attempt.finished_tick.is_some() {
             return;
         }
-        if p.planet.index != attempt.planet || p.actor.is_none() {
+        let Some(actor) = p.actor else {
+            self.block(
+                "rebuild ground rejoin lost its retained planet or actor",
+                p.tick,
+            );
+            return;
+        };
+        if p.planet.index != attempt.planet {
             self.block(
                 "rebuild ground rejoin lost its retained planet or actor",
                 p.tick,
             );
         } else if p.tick > attempt.deadline_tick
-            || (p.actor.unwrap().position - p.planet.motion.position)
+            || (actor.position - p.planet.motion.position)
                 .rotate_radians(-p.planet.motion.angle)
                 .distance_to(attempt.origin)
                 > 6.0

@@ -195,10 +195,10 @@ fn lab_lifecycle_with_players(
 }
 
 fn assert_raster_pair_visible(path: &Path) {
-    let mut decoder = png::Decoder::new(File::open(path).unwrap());
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(File::open(path).unwrap()));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().unwrap();
-    let mut buffer = vec![0; reader.output_buffer_size()];
+    let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
     let frame = reader.next_frame(&mut buffer).unwrap();
     let channels = match frame.color_type {
         png::ColorType::Rgb => 3,
@@ -247,10 +247,10 @@ fn assert_raster_expedition_visible(path: &Path) {
 }
 
 fn assert_raster_surface_visible(path: &Path, has_outpost: bool) {
-    let mut decoder = png::Decoder::new(File::open(path).unwrap());
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(File::open(path).unwrap()));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().unwrap();
-    let mut buffer = vec![0; reader.output_buffer_size()];
+    let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
     let frame = reader.next_frame(&mut buffer).unwrap();
     let channels = match frame.color_type {
         png::ColorType::Rgb => 3,
@@ -334,10 +334,10 @@ fn assert_raster_surface_visible(path: &Path, has_outpost: bool) {
 }
 
 fn assert_raster_pilot_visible(path: &Path, at_hatch: bool) {
-    let mut decoder = png::Decoder::new(File::open(path).unwrap());
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(File::open(path).unwrap()));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().unwrap();
-    let mut buffer = vec![0; reader.output_buffer_size()];
+    let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
     let frame = reader.next_frame(&mut buffer).unwrap();
     let channels = match frame.color_type {
         png::ColorType::Rgb => 3,

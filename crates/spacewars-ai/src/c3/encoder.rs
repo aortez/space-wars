@@ -91,15 +91,19 @@ impl CompiledEncoder {
         }
         let mut conv1_weight = [[[[0.0_f32; 3]; 3]; 2]; 8];
         let mut conv1_coord_bias = [[0.0_f32; 12]; 8];
-        for ch in 0..8 {
+        for (ch, (w_dst, bias_dst)) in conv1_weight
+            .iter_mut()
+            .zip(conv1_coord_bias.iter_mut())
+            .enumerate()
+        {
             let filter = &conv1_w.values[ch * 36..(ch + 1) * 36];
-            for ic in 0..2 {
-                for kr in 0..3 {
+            for (ic, ic_dst) in w_dst.iter_mut().enumerate() {
+                for (kr, kr_dst) in ic_dst.iter_mut().enumerate() {
                     let base = ic * 9 + kr * 3;
-                    conv1_weight[ch][ic][kr] = [filter[base], filter[base + 1], filter[base + 2]];
+                    *kr_dst = [filter[base], filter[base + 1], filter[base + 2]];
                 }
             }
-            for r in 0_usize..12 {
+            for (r, r_dst) in bias_dst.iter_mut().enumerate() {
                 let mut offset = 0.0_f32;
                 for ic in 2_usize..4 {
                     for kr in 0_usize..3 {
@@ -113,7 +117,7 @@ impl CompiledEncoder {
                         offset += filter[base + 2] * edge;
                     }
                 }
-                conv1_coord_bias[ch][r] = offset;
+                *r_dst = offset;
             }
         }
         let conv1_bias: [f32; 8] = conv1_b

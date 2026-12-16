@@ -58,7 +58,7 @@ jobs:
         run: python3 .github/ci/ota_test_selection.py select --output "$RUNNER_TEMP/ota-selection.json"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: '1.89.0'
+          toolchain: '1.100.1'
           components: clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -178,7 +178,7 @@ jobs:
           ref: ${{ inputs.source || github.sha }}
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: '1.89.0'
+          toolchain: '1.100.1'
           components: clippy, rustfmt
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
@@ -209,7 +209,7 @@ jobs:
           ref: ${{ inputs.source || github.sha }}
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: '1.89.0'
+          toolchain: '1.100.1'
       - name: Install pinned test runner
         uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2
         with:
@@ -345,7 +345,7 @@ jobs:
       # rust-toolchain.toml makes cargo, which starts nextest, need this toolchain.
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: '1.89.0'
+          toolchain: '1.100.1'
       - name: Install pinned test runner
         uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2
         with:
@@ -397,7 +397,7 @@ jobs:
       # rust-toolchain.toml makes cargo, which starts nextest, need this toolchain.
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: '1.89.0'
+          toolchain: '1.100.1'
       - name: Install pinned test runner
         uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2
         with:
@@ -453,7 +453,7 @@ jobs:
       # rust-toolchain.toml makes cargo, which starts nextest, need this toolchain.
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: '1.89.0'
+          toolchain: '1.100.1'
       - name: Install pinned test runner
         uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2
         with:
@@ -516,7 +516,7 @@ jobs:
           ref: ${{ inputs.source || github.sha }}
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: '1.89.0'
+          toolchain: '1.100.1'
       - name: Restore Rust dependencies
         id: rust-cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -595,7 +595,7 @@ jobs:
           ref: ${{ inputs.source || github.sha }}
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: '1.89.0'
+          toolchain: '1.100.1'
       - name: Install pinned test runner
         uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2
         with:
@@ -674,7 +674,7 @@ jobs:
       # rust-toolchain.toml makes cargo, which starts nextest, need this toolchain.
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: '1.89.0'
+          toolchain: '1.100.1'
       - name: Install pinned test runner
         uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2
         with:
@@ -722,7 +722,7 @@ jobs:
           ref: ${{ inputs.source || github.sha }}
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: '1.89.0'
+          toolchain: '1.100.1'
           components: clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
         with:
@@ -747,7 +747,7 @@ jobs:
           ref: ${{ inputs.source || github.sha }}
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: '1.89.0'
+          toolchain: '1.100.1'
       - name: Verify navigation-v1 baseline
         run: cargo run --locked --release -p engine-agent -- --suite navigation-v1 --verify
       - name: Verify strategy-v1 baseline
@@ -763,7 +763,7 @@ jobs:
           ref: ${{ inputs.source || github.sha }}
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: '1.89.0'
+          toolchain: '1.100.1'
       - name: Test core and scenarios
         run: cargo test --locked -p engine-nes -p scenario-falling -p scenario-nes --all-targets
       - name: Check Windows client
@@ -779,7 +779,7 @@ jobs:
           ref: ${{ inputs.source || github.sha }}
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: '1.89.0'
+          toolchain: '1.100.1'
           targets: aarch64-unknown-linux-gnu
       - name: Install AArch64 linker
         run: sudo apt-get update && sudo apt-get install --yes gcc-aarch64-linux-gnu
@@ -808,7 +808,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:RELEASE_SHA) { throw 'Wrong checkout' }
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: '1.89.0'
+          toolchain: '1.100.1'
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
         with:

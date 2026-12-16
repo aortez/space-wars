@@ -1207,10 +1207,10 @@ impl FunctionalHarness {
             let bytes = fs::read(&path).unwrap_or_else(|error| {
                 panic!("could not read screenshot {}: {error}", path.display())
             });
-            let mut reader = png::Decoder::new(bytes.as_slice())
+            let mut reader = png::Decoder::new(std::io::Cursor::new(bytes.as_slice()))
                 .read_info()
                 .unwrap_or_else(|error| panic!("invalid PNG {}: {error}", path.display()));
-            let mut pixels = vec![0; reader.output_buffer_size()];
+            let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
             let info = reader
                 .next_frame(&mut pixels)
                 .unwrap_or_else(|error| panic!("could not decode {}: {error}", path.display()));

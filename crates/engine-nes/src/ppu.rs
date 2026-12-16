@@ -1327,7 +1327,7 @@ impl Ppu {
             scanline + 1
         };
         let mut selected = 0;
-        for sprite in self.oam.chunks_exact(4) {
+        for sprite in self.oam.as_chunks::<4>().0 {
             let top = u16::from(sprite[0]) + 1;
             if target_scanline < top || target_scanline >= top + 16 {
                 continue;
@@ -1542,7 +1542,7 @@ pub fn write_rgb888(indices: &[u8], output: &mut [u8]) -> bool {
     if indices.len() != FRAME_PIXELS || output.len() != FRAME_PIXELS * 3 {
         return false;
     }
-    for (index, pixel) in indices.iter().zip(output.chunks_exact_mut(3)) {
+    for (index, pixel) in indices.iter().zip(output.as_chunks_mut::<3>().0) {
         pixel.copy_from_slice(&rgb565_to_rgb888(
             NES_PALETTE_RGB565[usize::from(index & 0x3f)],
         ));

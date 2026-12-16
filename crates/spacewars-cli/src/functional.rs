@@ -414,11 +414,16 @@ mod unix {
             .request_before(&format!("screenshot\n{path_text}\n"), deadline)
             .map_err(message)?;
         let file = File::open(path).map_err(message)?;
-        let mut reader = png::Decoder::new(file).read_info().map_err(message)?;
-        if reader.output_buffer_size() > 64 * 1024 * 1024 {
+        let mut reader = png::Decoder::new(std::io::BufReader::new(file))
+            .read_info()
+            .map_err(message)?;
+        let Some(output_size) = reader.output_buffer_size() else {
+            return Err("Screenshot exceeds the 64 MiB decoded limit".into());
+        };
+        if output_size > 64 * 1024 * 1024 {
             return Err("Screenshot exceeds the 64 MiB decoded limit".into());
         }
-        let mut bytes = vec![0; reader.output_buffer_size()];
+        let mut bytes = vec![0; output_size];
         let frame = reader.next_frame(&mut bytes).map_err(message)?;
         if frame.width == 0
             || frame.height == 0

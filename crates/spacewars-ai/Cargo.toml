@@ -30,4 +30,4 @@ flate2 = { version = "1.1.9", default-features = false, features = ["rust_backen
 scenario-clock = { workspace = true }
 scenario-pizza = { workspace = true }
 scenario-scorched-earth = { workspace = true }
-zstd = { version = "=0.13.3", default-features = false }
+zstd = { version = "=0.14.5", default-features = false }

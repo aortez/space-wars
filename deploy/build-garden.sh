@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the Garden training host binaries (`engine-client`, `spacewars-cli`,
-# `engine-agent`) with the repo's pinned Rust toolchain into `target-189`.
+# `engine-agent`) with the repo's pinned Rust toolchain into `target-garden`.
 #
 # On x86_64 hosts with AVX-512 (F/VL/DQ/BW + AVX2 + POPCNT, e.g. Zen 5),
 # enables `-C target-feature=+avx2,+popcnt,+avx512f,+avx512vl,+avx512dq,+avx512bw`;
@@ -78,9 +78,9 @@ toolchain=${SPACEWARS_TOOLCHAIN:-}
 if [ -z "$toolchain" ] && [ -r rust-toolchain.toml ]; then
     toolchain=$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -n 1)
 fi
-toolchain=${toolchain:-1.89.0}
+toolchain=${toolchain:-1.100.1}
 
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repo_root/target-189}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repo_root/target-garden}"
 
 cpu_has() {
     [ -r /proc/cpuinfo ] && grep -qw -- "$1" /proc/cpuinfo

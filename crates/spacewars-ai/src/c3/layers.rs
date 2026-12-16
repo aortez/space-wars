@@ -215,11 +215,13 @@ impl PackedLinear {
         debug_assert_eq!(x.len(), self.in_dim);
         debug_assert_eq!(out.len(), self.out_dim);
         for (block_idx, (out_chunk, bias_chunk)) in out
-            .chunks_exact_mut(16)
-            .zip(self.bias.chunks_exact(16))
+            .as_chunks_mut::<16>()
+            .0
+            .iter_mut()
+            .zip(self.bias.as_chunks::<16>().0)
             .enumerate()
         {
-            let mut acc: [f32; 16] = bias_chunk.try_into().unwrap();
+            let mut acc = *bias_chunk;
             let block = &self.blocks[block_idx * self.in_dim..(block_idx + 1) * self.in_dim];
             for (&xj, w) in x.iter().zip(block) {
                 for k in 0..16 {
@@ -227,10 +229,9 @@ impl PackedLinear {
                 }
             }
             if activation {
-                let dst: &mut [f32; 16] = out_chunk.try_into().unwrap();
-                fast_tanh_16_into(&acc, dst);
+                fast_tanh_16_into(&acc, out_chunk);
             } else {
-                out_chunk.copy_from_slice(&acc);
+                *out_chunk = acc;
             }
         }
     }
@@ -354,8 +355,7 @@ impl DenseLinear {
 #[inline]
 pub(super) fn all_finite(values: &[f32]) -> bool {
     let mut acc = [0.0_f32; 16];
-    let chunks = values.chunks_exact(16);
-    let rem = chunks.remainder();
+    let (chunks, rem) = values.as_chunks::<16>();
     for chunk in chunks {
         for (a, &v) in acc.iter_mut().zip(chunk) {
             *a += v * 0.0;

@@ -210,8 +210,8 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
             let filter = &w.values[c * ch * 9..][..ch * 9];
             for (r, sums) in plane.chunks_exact_mut(ow).enumerate() {
                 sums.fill(b.values[c]);
-                for (ic, kernel) in filter.chunks_exact(9).enumerate() {
-                    for (kr, weights) in kernel.chunks_exact(3).enumerate() {
+                for (ic, kernel) in filter.as_chunks::<9>().0.iter().enumerate() {
+                    for (kr, weights) in kernel.as_chunks::<3>().0.iter().enumerate() {
                         let Some(y) = (r * 2 + kr).checked_sub(1).filter(|&y| y < h) else {
                             continue;
                         };
@@ -254,8 +254,8 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
     obs.geometry.nearest = [1.0, 0.12, 0.08, -0.09, 0.02, -0.01];
     for obj_i in [0, 5, 19, 23, 31] {
         obs.objects[obj_i][0] = 1.0;
-        for j in 1..18 {
-            obs.objects[obj_i][j] = ((obj_i * 19 + j) as f32 * 0.23).sin();
+        for (j, slot) in obs.objects[obj_i].iter_mut().enumerate().skip(1) {
+            *slot = ((obj_i * 19 + j) as f32 * 0.23).sin();
         }
     }
 

@@ -84,7 +84,7 @@ fn recapture(position: &Position, square: Square, side: Color, occupied: u64, pr
     let cheapest = PieceKind::ALL.into_iter().find_map(|kind| {
         let alike = ours & position.by_kind[kind.index()];
         // The lowest square of the set.
-        (alike != 0).then(|| (kind, alike & alike.wrapping_neg()))
+        (alike != 0).then(|| (kind, alike.isolate_lowest_one()))
     });
     let Some((kind, from)) = cheapest else {
         return 0;

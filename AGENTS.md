@@ -72,7 +72,7 @@ development workstation, which other work keeps busy.
 
 - Long runs run headlessly on `framework` under `spacewars-trainer.service`
   (`engine-agent serve --auto-start` inside a cgroup v2 slice whose `cpu.max`
-  quota the trainer polls dynamically). Build `+1.89.0` with
+  quota the trainer polls dynamically). Build with the pinned Rust toolchain via
   `deploy/build-garden.sh` and deploy to `framework` rather than training on
   the workstation.
   [Headless remote training host](docs/design/general-trainer.md#headless-remote-training-host)
