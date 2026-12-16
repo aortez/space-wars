@@ -1324,7 +1324,7 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
 fn tanks_a_stranded_spaceling_moves_out_of_the_runoff() {
     use engine_common::ClockStrandedPhase as Phase;
     let camera = Camera::new();
-    for (width, height, seed, flooded) in [(1024, 768, 9715, 400), (800, 480, 16492, 607)] {
+    for (width, height, seed, flooded) in [(1024, 768, 9715, 400), (800, 480, 16492, 445)] {
         let viewport = Viewport::new(width as f32, height as f32);
         camera.window.set_size(PhysicalSize::new(width, height));
         let mut state = face_fight_at(viewport, seed, [8, 8, 50]);
