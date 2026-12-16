@@ -263,8 +263,12 @@ impl Builder {
                     }
                 } else if p.x < back.x && feet < top.y {
                     // Jump vertically until our boots clear the near end.
-                    input.jump_held = still;
+                    input.jump_held =
+                        still || (!suit.grounded() && suit.motion.linear_velocity.y > 0.0);
                 } else if p.x < edge + radius {
+                    if !suit.grounded() && suit.motion.linear_velocity.y > 0.0 {
+                        input.jump_held = true;
+                    }
                     input.walk = 1.;
                 } else if vx > 0. {
                     input.walk = -0.35;
@@ -289,6 +293,9 @@ impl Builder {
             }
             Stage::Climb => {
                 // Use the bough itself as a step, then drop down behind it.
+                if !suit.grounded() && suit.motion.linear_velocity.y > 0.0 {
+                    input.jump_held = true;
+                }
                 if p.x < back.x - 0.4 {
                     if still {
                         self.start(Stage::Reach, now);

@@ -869,6 +869,17 @@ impl GroundNavigationTask {
             self.jump_tick = Some(p.tick);
             self.telemetry.jumps += 1;
             self.telemetry.goal = GroundGoal::Jump;
+        } else if self.was_jumping
+            && self
+                .jump_tick
+                .is_some_and(|t| p.tick > t && p.tick - t < 30)
+            && actor.velocity.dot(p.actor_up) > 0.0
+            && o.jetpack.as_ref().is_none_or(|j| !j.burning)
+        {
+            // Hold Jump through ascent so ordinary ground hops reach full height;
+            // when a jetpack is equipped, release as soon as lift engages so
+            // ground traversal conserves fuel.
+            action.primary_held = true;
         }
         action
     }

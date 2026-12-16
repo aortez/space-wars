@@ -542,6 +542,12 @@ impl SpacelingEpisode {
                 jump = true;
                 self.script_jump_cooldown = 4;
             }
+        } else if self.spaceling.jetpack().is_none() {
+            // Without a jetpack, hold Jump through ascent so gap/boulder jumps
+            // reach full ballistic height instead of cutting short.
+            if vel.y > 0.0 && self.progress.tick > 5 {
+                jump = true;
+            }
         } else if let Some(pack) = self.spaceling.jetpack()
             && pack.charge > 0.04
             && (self.progress.tick > 5)

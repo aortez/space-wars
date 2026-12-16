@@ -1271,8 +1271,10 @@ impl Survivors {
                     );
                 }
             }
-            // A jump takes a fresh press, so it lets go between jumps.
-            let jump = hopping && !survivor.hopped;
+            // A jump takes a fresh press, so it lets go between jumps; hold
+            // through ascent so fleeing survivors clear full-height obstacles.
+            let jump = hopping && !survivor.hopped
+                || survivor.hopped && snapshot.motion.linear_velocity.y > 0.0;
             survivor.hopped = jump;
             spaceling.apply_control(
                 world,

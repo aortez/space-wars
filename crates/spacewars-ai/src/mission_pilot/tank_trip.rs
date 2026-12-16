@@ -118,13 +118,16 @@ impl TankTrip {
                     approach(p, p.boarding_hatches, None, input);
                     // The first clear hatch can put us on the far side of the
                     // tank. Jump over it instead of walking into its wheel.
-                    if let Some(actor) = p.actor
-                        && p.supported_planet.is_some()
-                    {
+                    if let Some(actor) = p.actor {
                         let right = Vec2::new(p.actor_up.y, -p.actor_up.x);
                         let ahead =
                             (tank.motion.position - actor.position).dot(right) * input.horizontal;
-                        input.primary_held = (0.0..4.0).contains(&ahead) && input.horizontal != 0.0;
+                        if p.supported_planet.is_some() {
+                            input.primary_held =
+                                (0.0..4.0).contains(&ahead) && input.horizontal != 0.0;
+                        } else if actor.velocity.dot(p.actor_up) > 0.0 && ahead > -1.5 {
+                            input.primary_held = true;
+                        }
                     }
                 } else {
                     self.stage = Stage::Approach;

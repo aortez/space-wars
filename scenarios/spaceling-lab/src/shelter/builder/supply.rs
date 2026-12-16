@@ -147,6 +147,9 @@ impl Builder {
             }
             Stage::Cross => {
                 // A pull leaves us on the wrong side to load the roof.
+                if !suit.grounded() && suit.motion.linear_velocity.y > 0.0 {
+                    input.jump_held = true;
+                }
                 if p.y - state.spaceling_spec.half_height() > high.y {
                     input.walk = -0.50;
                 }
