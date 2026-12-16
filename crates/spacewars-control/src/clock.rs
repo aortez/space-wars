@@ -1036,7 +1036,8 @@ mod tests {
     #[test]
     fn rain_diagnostics_settings_and_named_trigger_round_trip() {
         use engine_common::{
-            ClockRainAmount, ClockRainDuckPhase, ClockRainState, ClockRainStrike, ClockStrikeTarget,
+            ClockRainAmount, ClockRainDuckPhase, ClockRainState, ClockRainStrike,
+            ClockStrikeTarget, ClockWaterProfile,
         };
         let mut state = clock_state();
         state.event_kind = Some(ClockEventKind::Rain);
@@ -1044,6 +1045,8 @@ mod tests {
         state.phase = Some("raining".into());
         state.settings.rain_amount = ClockRainAmount::Varied;
         state.rain = Some(ClockRainState {
+            water_profile: ClockWaterProfile::CandidateV1,
+            stream_breakups: 14,
             duck_course: false,
             duck_joined: false,
             seed: 42,
@@ -1104,6 +1107,8 @@ mod tests {
         assert_eq!(ClockEventKind::Rain as u8, 6);
         let mut value = serde_json::to_value(&state).unwrap();
         for field in [
+            "water_profile",
+            "stream_breakups",
             "drain_splash_bursts",
             "drain_splash_microunits",
             "drain_splash_suppressed",
@@ -1128,6 +1133,8 @@ mod tests {
             .unwrap()
             .rain
             .unwrap();
+        assert_eq!(older.water_profile, ClockWaterProfile::BaselineV1);
+        assert_eq!(older.stream_breakups, 0);
         assert_eq!(older.surface_digits, [None; 4]);
         assert_eq!(older.surface_water_microunits, 0);
         assert_eq!(older.drip_parcels_emitted, 0);
@@ -1292,6 +1299,8 @@ mod tests {
         state.event_kind = Some(ClockEventKind::Meltdown);
         state.phase = Some("draining".into());
         state.meltdown = Some(engine_common::ClockMeltdownState {
+            water_profile: engine_common::ClockWaterProfile::CandidateV1,
+            stream_breakups: 9,
             initial_cells: 70,
             initial_microunits: 70_000_000,
             solid_microunits: 0,
@@ -1323,6 +1332,8 @@ mod tests {
         let mut legacy = serde_json::to_value(&state).unwrap();
         let material = legacy["meltdown"].as_object_mut().unwrap();
         for field in [
+            "water_profile",
+            "stream_breakups",
             "initial_microunits",
             "solid_microunits",
             "spilling_microunits",
@@ -1341,6 +1352,11 @@ mod tests {
         }
         let restored: ClockState = serde_json::from_value(legacy).unwrap();
         let material = restored.meltdown.unwrap();
+        assert_eq!(
+            material.water_profile,
+            engine_common::ClockWaterProfile::BaselineV1
+        );
+        assert_eq!(material.stream_breakups, 0);
         assert_eq!(material.initial_microunits, 0);
         assert_eq!(material.solid_microunits, 0);
         assert_eq!(material.spilling_microunits, 0);

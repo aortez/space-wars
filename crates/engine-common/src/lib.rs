@@ -535,8 +535,24 @@ pub enum ClockRainDuckPhase {
     HandedOff,
 }
 
+/// Versioned Clock water physics profile reported in live event diagnostics.
+/// Older pre-#446 payloads omit this field and deserialize as `BaselineV1`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockWaterProfile {
+    #[default]
+    BaselineV1,
+    CandidateV1,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockRainState {
+    /// Physical water profile active in this event's `WaterWorld`.
+    #[serde(default)]
+    pub water_profile: ClockWaterProfile,
+    /// Conservative connected-stream breakup transitions recorded in this event.
+    #[serde(default)]
+    pub stream_breakups: u64,
     /// Rain uses a stable visiting duck's course instead of its responsive floor
     /// and passive duck. The course outlives the visiting actor until Rain ends.
     #[serde(default)]
@@ -1127,6 +1143,12 @@ pub struct ClockGrassTissue {
 /// the shared height-column solver; glyphs obstruct fish without displacing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockAquariumState {
+    /// Physical water profile active in this event's `WaterWorld`.
+    #[serde(default)]
+    pub water_profile: ClockWaterProfile,
+    /// Conservative connected-stream breakup transitions recorded in this event.
+    #[serde(default)]
+    pub stream_breakups: u64,
     pub seed: u64,
     pub admitted: u32,
     /// Neon tetras, zebra danios, corydoras, in that order.
@@ -2118,6 +2140,12 @@ impl ClockCrowPhase {
 /// rounded solid/water aggregates can differ from the initial volume by three units.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockMeltdownState {
+    /// Physical water profile active in this event's `WaterWorld`.
+    #[serde(default)]
+    pub water_profile: ClockWaterProfile,
+    /// Conservative connected-stream breakup transitions recorded in this event.
+    #[serde(default)]
+    pub stream_breakups: u64,
     pub initial_cells: usize,
     /// Initial material volume; cell counts alone cannot describe mixed sizes.
     #[serde(default)]

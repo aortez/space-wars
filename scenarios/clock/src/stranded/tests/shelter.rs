@@ -83,7 +83,7 @@ fn wait_in_place(state: &mut ClockState) -> (u64, bool) {
 fn the_visitor_flies_from_a_flooding_perch_to_dry_cover() {
     // At 08:08, on the right side of the zero after the colon, the
     // roof sheds its water onto the pilot. The other side stays dry.
-    let mut state = shower(ClockFont::Classic, 9715, [8, 8, 50]);
+    let mut state = shower(ClockFont::Classic, 1, [8, 8, 50]);
     let first = spaceling(&state).place.block().unwrap();
     let flights = spaceling(&state).flights;
     assert_eq!(first.key, [2, 5, 3]);
@@ -179,12 +179,8 @@ fn shallow_water_alone_does_not_send_it_across_digits() {
 
 #[test]
 fn it_will_cross_a_long_gap_if_the_water_persists() {
-    let mut state = shower_with_amount(
-        ClockFont::Classic,
-        32265,
-        [20, 8, 50],
-        ClockRainAmount::Heavy,
-    );
+    let mut state =
+        shower_with_amount(ClockFont::Classic, 396, [20, 8, 50], ClockRainAmount::Heavy);
     assert_eq!(spaceling(&state).diagnostics().perch, Some([2, 5, 3]));
     let mut wet = 0;
     for _ in 0..RAINING_TICKS {
@@ -221,7 +217,7 @@ fn a_dry_landing_is_not_enough_when_runoff_is_on_its_way() {
 fn a_new_shower_finds_it_under_cover_and_it_can_move_again() {
     // The second shower sends it back to the ledge that flooded in the
     // first. Both the move and the memory of runoff reset between them.
-    let mut state = shower(ClockFont::Classic, 577, [20, 50, 50]);
+    let mut state = shower(ClockFont::Classic, 1522, [20, 50, 50]);
     let start = spaceling(&state).diagnostics();
     assert_eq!(start.perch, Some([3, 0, 3]));
     while state.event_kind().is_some() {
@@ -249,7 +245,7 @@ fn a_new_shower_finds_it_under_cover_and_it_can_move_again() {
 
 #[test]
 fn a_change_of_time_can_take_the_roof_without_using_the_runoff_flight() {
-    let mut state = shower(ClockFont::Classic, 9715, [8, 8, 50]);
+    let mut state = shower(ClockFont::Classic, 1, [8, 8, 50]);
     let here = spaceling(&state).place.block().unwrap();
     assert_eq!(here.key, [2, 5, 3]);
     assert!(here.covered);

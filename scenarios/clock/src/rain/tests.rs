@@ -23,11 +23,21 @@ fn rain_emits_below_the_canopy_and_above_the_centered_digits_without_extra_physi
             event.tick = RAINING_TICKS;
             event.emit_rain();
             assert!(!event.water.parcels().is_empty());
-            for drop in event.water.parcels() {
-                let half_height = (drop.velocity.length() * drop.duration as f32 * 0.5)
-                    .max((drop.volume as f32).sqrt());
-                assert!(drop.position.y + half_height <= layout.canopy_y + 1e-4);
-                assert!(drop.position.y - half_height > -layout.face_origin.y);
+            assert_eq!(
+                event.diagnostics().water_profile,
+                engine_common::ClockWaterProfile::CandidateV1
+            );
+            for (index, drop) in event.water.parcels().iter().enumerate() {
+                let engine_water::ParcelForm::Droplet(shape) =
+                    event.water.parcel_form(index).expect("emitted rain drop")
+                else {
+                    panic!("emitted raindrop must be an authoritative compact droplet");
+                };
+                let [min, max] = shape.aabb();
+                assert!(max.y <= layout.canopy_y + 1e-4);
+                assert!(min.y > -layout.face_origin.y);
+                assert!(min.x >= layout.bounds_min.x - 1e-4);
+                assert!(max.x <= layout.bounds_max.x + 1e-4);
                 assert_eq!(
                     drop.velocity,
                     Vec2::new(0.0, -(DROP_SPEED * layout.room_pace() * layout.room_unit()))

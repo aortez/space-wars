@@ -132,6 +132,7 @@ impl Pool {
             0.0
         };
         let cap_cfl_num = MAX_CAPILLARY_CFL * dx.powi(4) / (dt * dt);
+        let max_cap_depth = 2.5 * dx;
         let vel_out = &mut self.velocity[..=n];
         let flux_out = &mut self.flux[..=n];
 
@@ -152,9 +153,18 @@ impl Pool {
             if use_capillary && wet[face] && cont {
                 let mean_depth = 0.5 * ((left - barrier) + (right - barrier));
                 if mean_depth > 0.0 {
-                    // Avoid division on the common path where sigma fits inside capillary CFL.
-                    let sigma = if config.surface_tension * mean_depth <= cap_cfl_num {
+                    // Airy deep-water depth cutoff: surface tension acts within
+                    // a ~2.5*dx surface layer rather than accelerating an entire
+                    // deep tank column into a dispersive undular bore, while
+                    // keeping shallow pools (h <= 2.5*dx) at full shallow-water
+                    // strength with zero extra division on the common fast path.
+                    let sigma_eff = if mean_depth <= max_cap_depth {
                         config.surface_tension
+                    } else {
+                        config.surface_tension * (max_cap_depth / mean_depth)
+                    };
+                    let sigma = if sigma_eff * mean_depth <= cap_cfl_num {
+                        sigma_eff
                     } else {
                         cap_cfl_num / mean_depth.max(1e-6)
                     };
