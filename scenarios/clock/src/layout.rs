@@ -16,6 +16,18 @@ pub(crate) const DIGIT_ORIGINS: [f32; 4] = [0.0, 7.0, 17.0, 24.0];
 /// The cabinet's display, 4:3, on which what Clock made for the room's old
 /// pull has the speeds and times written for it.
 pub(crate) const CABINET_ASPECT: f32 = 4.0 / 3.0;
+/// Below-face clearance (in room units, after the standard gap) under which a
+/// chess visit lifts and compacts the clock face into a top header band so the
+/// board stays large and readable on short landscape screens such as HyperPixel
+/// (800x480) and 16:9 displays, while leaving 4:3 cabinets and portrait alone.
+const CHESS_COMPACT_THRESHOLD_UNITS: f32 = 105.0;
+/// Face scale when compacted into the top header band during a chess visit.
+const CHESS_COMPACT_SCALE: f32 = 0.55;
+/// Gap kept between the canopy underside and the top of the compact face, in
+/// compact face pitches.
+const CHESS_COMPACT_TOP_MARGIN_PITCHES: f32 = 0.75;
+/// Standard clearance below the face, matching `chess::stage::BELOW_FACE`.
+const CHESS_FACE_CLEARANCE_PITCHES: f32 = 0.25;
 
 /// The rendered cells and their colliders use the same geometry, in meters.
 #[derive(Debug, Clone, Copy)]
@@ -134,6 +146,60 @@ impl Layout {
 
     pub fn drain_half_width(self) -> f32 {
         self.pitch * 0.85
+    }
+
+    /// Compact top-band face layout used during a chess visit on displays where
+    /// the centered face leaves too little vertical room for a readable board.
+    /// Returns `None` on displays with ample below-face height (e.g. 4:3 and
+    /// portrait).
+    pub fn compact_chess_face(self) -> Option<Self> {
+        let below = self.face_origin.y - self.floor_y - CHESS_FACE_CLEARANCE_PITCHES * self.pitch;
+        if below >= CHESS_COMPACT_THRESHOLD_UNITS * self.room_unit() {
+            return None;
+        }
+        let pitch = self.pitch * CHESS_COMPACT_SCALE;
+        let top = self.canopy_y - CHESS_COMPACT_TOP_MARGIN_PITCHES * pitch;
+        let face_origin = RenderPoint::new(
+            -FACE_WIDTH_UNITS * pitch * 0.5,
+            top - FACE_HEIGHT_UNITS * pitch,
+        );
+        Some(Self {
+            pitch,
+            face_origin,
+            ..self
+        })
+    }
+
+    /// The face layout active during a chess visit: compacted into the top band
+    /// when below-face room is tight, otherwise unchanged.
+    pub fn chess_face(self) -> Self {
+        self.compact_chess_face().unwrap_or(self)
+    }
+
+    /// Smoothly interpolates the face pitch and vertical center toward `target`
+    /// while keeping the room bounds, floor, canopy, and horizontal centering.
+    pub fn lerp_face(self, target: Self, blend: f32) -> Self {
+        let t = blend.clamp(0.0, 1.0);
+        if t <= 0.0 {
+            return self;
+        }
+        if t >= 1.0 {
+            return target;
+        }
+        let ease = t * t * (3.0 - 2.0 * t);
+        let pitch = self.pitch + (target.pitch - self.pitch) * ease;
+        let from_center_y = self.face_origin.y + FACE_HEIGHT_UNITS * self.pitch * 0.5;
+        let to_center_y = target.face_origin.y + FACE_HEIGHT_UNITS * target.pitch * 0.5;
+        let center_y = from_center_y + (to_center_y - from_center_y) * ease;
+        let face_origin = RenderPoint::new(
+            -FACE_WIDTH_UNITS * pitch * 0.5,
+            center_y - FACE_HEIGHT_UNITS * pitch * 0.5,
+        );
+        Self {
+            pitch,
+            face_origin,
+            ..self
+        }
     }
 }
 

@@ -620,12 +620,13 @@ impl SurfaceLedger {
 /// active event's pieces in the event's own order.
 pub(crate) fn publish(state: &ClockState) -> Vec<DigitSurface> {
     let layout = Layout::new(state.aspect_ratio());
+    let face_layout = state.face_layout(layout);
     let mut poses = Vec::with_capacity(state.surfaces.accounting().live);
     for slot in 0..DIGIT_SLOT_COUNT {
         for (cell, id) in state.surfaces.face(slot) {
             let pose = match &state.active_event {
                 Some(event) => event.face_pose(layout, slot, cell),
-                None => SurfacePose::anchored(layout, slot, cell),
+                None => SurfacePose::anchored(face_layout, slot, cell),
             };
             poses.push((id, pose));
         }

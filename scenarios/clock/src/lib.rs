@@ -181,6 +181,12 @@ pub fn room_height(aspect_ratio: f32) -> f32 {
     Layout::new(aspect_ratio).room_height()
 }
 
+/// Whether a chess visit on a display of `aspect_ratio` lifts and compacts the
+/// clock digits into a top header band to make room for a larger board.
+pub fn chess_uses_compact_face(aspect_ratio: f32) -> bool {
+    Layout::new(aspect_ratio).compact_chess_face().is_some()
+}
+
 pub const CLOCK_ACTION_VERSION: u16 = 16;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
@@ -648,7 +654,7 @@ pub struct ClockState {
     published: Vec<DigitSurface>,
     // Cache key `(sequence, aspect_bits, held_mask)` for the last settled
     // anchored face so idle steps skip rebuilding unchanged `DigitSurface`s.
-    published_anchored: Option<(u64, u32, u8)>,
+    published_anchored: Option<(u64, u32, u8, u32)>,
     schedule: EventSchedule,
     active_event: Option<ActiveEvent>,
     floor: floor::FloorManager,
@@ -694,6 +700,9 @@ pub struct ClockState {
     // The visit to the board, from its admission until its birds and its
     // board have gone.
     chess_visit: Option<chess::Visit>,
+    /// Smooth 0..=1 glide progress lifting and compacting the clock face into
+    /// a top header band during a chess visit on tight landscape views.
+    chess_face_blend: f32,
     // The last visit to the board to have gone, and how it ended.
     chess_departure: Option<engine_common::ClockChessDeparture>,
     // The last visit to the board asked for that was turned away, and why.
@@ -1266,10 +1275,12 @@ impl ClockState {
         self.surfaces.reconcile(&self.segments, source);
         if self.active_event.is_none() {
             let aspect_bits = self.aspect_ratio().to_bits();
+            let blend_bits = self.chess_face_blend.to_bits();
             let key = (
                 self.surfaces.accounting().sequence,
                 aspect_bits,
                 self.surfaces.held_mask(),
+                blend_bits,
             );
             if self.published_anchored == Some(key) {
                 return;
@@ -1280,6 +1291,7 @@ impl ClockState {
                 self.surfaces.accounting().sequence,
                 aspect_bits,
                 self.surfaces.held_mask(),
+                blend_bits,
             ));
             return;
         }
@@ -1318,6 +1330,7 @@ impl ClockState {
         self.chess_invite_pending_until = None;
         self.finish_crow_visit();
         self.finish_chess_visit(Some(chess::Ending::Resized));
+        self.chess_face_blend = 0.0;
         self.clear_stranded();
         if self.active_event.is_some() {
             self.finish_event();
@@ -1581,6 +1594,18 @@ impl ClockState {
     /// departure.
     pub fn chess_visit(&self) -> Option<&chess::Visit> {
         self.chess_visit.as_ref()
+    }
+
+    /// The face layout used to render and publish anchored clock digits,
+    /// lifted and compacted into the top band during a chess visit on tight
+    /// views.
+    pub(crate) fn face_layout(&self, layout: Layout) -> Layout {
+        if self.chess_face_blend <= 0.0 || self.active_event.is_some() {
+            return layout;
+        }
+        layout.compact_chess_face().map_or(layout, |compact| {
+            layout.lerp_face(compact, self.chess_face_blend)
+        })
     }
 
     /// Play at the board, while the birds play there.
@@ -2881,6 +2906,7 @@ impl ClockState {
         if !ceiling::compatible_event(kind) {
             self.cancel_ceiling();
         }
+        self.chess_face_blend = 0.0;
         let seed = self.schedule.start(kind);
         if kind == ClockEventKind::Grass && self.config.events.grass && self.ceiling.start(seed) {
             self.plan_ceiling_material();
@@ -3360,6 +3386,15 @@ impl ClockState {
                 self.finish_chess_visit(None);
             }
         }
+        const CHESS_FACE_GLIDE_TICKS: f32 = 45.0;
+        let step = 1.0 / CHESS_FACE_GLIDE_TICKS;
+        if self.chess_visit.is_some() && layout.compact_chess_face().is_some() {
+            self.chess_face_blend = (self.chess_face_blend + step).min(1.0);
+        } else if self.active_event.is_some() {
+            self.chess_face_blend = 0.0;
+        } else if self.chess_face_blend > 0.0 {
+            self.chess_face_blend = (self.chess_face_blend - step).max(0.0);
+        }
         let (view, facts) = self.lamp_sight(&layout);
         self.lamps.perceive(
             &Self::scene_worlds(&self.arena, self.active_event.as_ref()),
@@ -3774,6 +3809,7 @@ impl Scenario for ClockScenario {
                 config.chess_fixture,
             ),
             chess_visit: None,
+            chess_face_blend: 0.0,
             chess_departure: None,
             chess_refused: None,
             stranded: stranded::Scene::default(),

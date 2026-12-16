@@ -375,7 +375,8 @@ fn compose(state: &ClockState) -> RenderFrame {
         render_player_and_course(&mut frame, state, layout);
         return frame;
     }
-    render_segments(&mut frame, state, layout);
+    let face = state.face_layout(layout);
+    render_segments(&mut frame, state, face);
     if let Some(crate::events::ActiveEvent::Rain(event)) = &state.active_event {
         rain::render(&mut frame, event);
     }
@@ -385,8 +386,8 @@ fn compose(state: &ClockState) -> RenderFrame {
     if let Some(crate::events::ActiveEvent::Snow(event)) = &state.active_event {
         snow::render(&mut frame, event, layout);
     }
-    render_colon(&mut frame, state, layout);
-    render_meridiem(&mut frame, state, layout);
+    render_colon(&mut frame, state, face);
+    render_meridiem(&mut frame, state, face);
     if let Some(crate::events::ActiveEvent::Aquarium(event)) = &state.active_event {
         aquarium::residents(&mut frame, event);
     }
@@ -583,9 +584,10 @@ pub(crate) fn plant_face_polygons(state: &ClockState) -> Vec<Vec<Vec2>> {
         render_marquee_face(&mut frame, state, layout, event);
         marquee::render(&mut frame, event, layout, state.palette());
     } else {
-        render_segments(&mut frame, state, layout);
-        render_colon(&mut frame, state, layout);
-        render_meridiem(&mut frame, state, layout);
+        let face = state.face_layout(layout);
+        render_segments(&mut frame, state, face);
+        render_colon(&mut frame, state, face);
+        render_meridiem(&mut frame, state, face);
     }
     filled_polygons(frame, ACTIVE_CELL_LAYER)
 }
@@ -636,7 +638,7 @@ pub(crate) fn digit_cell_polygons(state: &ClockState) -> Vec<(Vec<Vec2>, f32)> {
             render_segments(&mut frame, state, layout);
             meltdown::render_solids(&mut frame, event, layout, state.appearance());
         }
-        _ => render_segments(&mut frame, state, layout),
+        _ => render_segments(&mut frame, state, state.face_layout(layout)),
     }
     filled_polygons_with_alpha(&frame, ACTIVE_CELL_LAYER)
 }

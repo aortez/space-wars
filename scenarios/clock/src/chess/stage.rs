@@ -246,16 +246,19 @@ impl Stage {
     /// duck at its `prefer` side where it can be. Changes nothing.
     pub(crate) fn find(scene: &Scene<'_>, prefer: Side) -> Result<Self, Refusal> {
         let layout = scene.layout;
+        let face_layout = layout.chess_face();
+        let compact = layout.compact_chess_face().is_some();
         let ground = layout.floor_y;
-        let gap = BELOW_FACE * layout.pitch;
-        let face = face(layout);
+        let gap = BELOW_FACE * face_layout.pitch;
+        let active_face = face(face_layout);
+        let face_span = face(layout);
         let rails = [
             layout.bounds_min.x + layout.frame_width,
             layout.bounds_max.x - layout.frame_width,
         ];
-        let room = face.min.y - ground;
+        let room = active_face.min.y - ground;
         let most = (rails[1] - rails[0]) * FLOOR_SHARE;
-        let mut side = (room - gap).min(most);
+        let mut max_side = (room - gap).min(most);
         let legible = |side: f32| {
             let square = Area::new(Vec2::new(0.0, 0.0), Vec2::new(side, side));
             Board::fit(
@@ -264,100 +267,126 @@ impl Stage {
                 Orientation::WhiteAtBottom,
             )
         };
-        if let Err(short) = legible(side) {
-            // The least board, where giving up some of the gap makes room.
-            let least = short.needed * LEAST_MARGIN;
-            let fits = least <= (room - LEAST_BELOW_FACE * layout.pitch).min(most);
-            if !fits {
-                return Err(Refusal::TooSmall);
+        let least = match legible(max_side) {
+            Ok(_) => None,
+            Err(short) => {
+                // The least board, where giving up some of the gap makes room.
+                let least = short.needed * LEAST_MARGIN;
+                let fits = least <= (room - LEAST_BELOW_FACE * face_layout.pitch).min(most);
+                if !fits {
+                    return Err(Refusal::TooSmall);
+                }
+                max_side = least;
+                Some(least)
             }
-            side = least;
-        }
-        if !side.is_finite() || side > face.width() {
+        };
+        if !max_side.is_finite() || max_side > face_span.width() {
             return Err(Refusal::TooSmall);
         }
-        let letters = letters(layout).grown(gap);
-        let step = side * STEP;
-        // The board's middle stays below the face, so that the board does.
-        let reach = ((face.width() - side) * 0.5 / step).floor() as i32;
-        for index in 0..=2 * reach {
-            // In the middle first, then a step to the left, a step to the
-            // right, and so on outward.
-            let steps = (index + 1) / 2 * if index % 2 == 1 { -1 } else { 1 };
-            let middle = face.center().x + steps as f32 * step;
-            let board = Area::new(
-                Vec2::new(middle - side * 0.5, ground),
-                Vec2::new(middle + side * 0.5, ground + side),
-            );
-            if board.overlaps(letters)
-                || Board::fit(
-                    board.rect(),
-                    layout.room_height(),
-                    Orientation::WhiteAtBottom,
-                )
-                .is_err()
-                || !scene.stands(board)
-            {
-                continue;
+        let letters = letters(face_layout).grown(gap);
+        let above = active_face.grown(gap);
+        // On tight views the lifted compact header lets the board grow up to
+        // `FLOOR_SHARE` on an open floor; if a center plant or obstacle blocks
+        // that full width, step down through smaller legible sizes so the
+        // visit can still set up beside it.
+        let mut candidates = vec![max_side];
+        if compact && least.is_none() {
+            let unshifted = (layout.face_origin.y - ground - BELOW_FACE * layout.pitch).min(most);
+            for scale in [0.75, 0.55] {
+                let candidate = max_side * scale;
+                if candidate < max_side && legible(candidate).is_ok() {
+                    candidates.push(candidate);
+                }
             }
-            let width = side * ROOM_WIDTH;
-            let height = side * ROOM_HEIGHT;
-            let rooms = [
-                Area::new(
-                    Vec2::new(board.min.x - width, ground),
-                    Vec2::new(board.min.x, ground + height),
-                ),
-                Area::new(
-                    Vec2::new(board.max.x, ground),
-                    Vec2::new(board.max.x + width, ground + height),
-                ),
-            ];
-            if rooms[0].min.x < rails[0]
-                || rooms[1].max.x > rails[1]
-                || rooms
-                    .iter()
-                    .any(|room| room.overlaps(letters) || !scene.stands(*room))
+            if unshifted > 0.0
+                && unshifted < *candidates.last().unwrap()
+                && legible(unshifted).is_ok()
             {
-                continue;
+                candidates.push(unshifted);
             }
-            let above = face.grown(gap);
-            for duck in [prefer, prefer.other()] {
-                let walk = match duck {
-                    Side::Left => Area::new(
-                        Vec2::new(rails[0], ground),
-                        Vec2::new(rooms[0].min.x, ground + height),
-                    ),
-                    Side::Right => Area::new(
-                        Vec2::new(rooms[1].max.x, ground),
-                        Vec2::new(rails[1], ground + height),
-                    ),
-                };
-                let (left, right) = match duck.other() {
-                    Side::Left => (rails[0], board.min.x),
-                    Side::Right => (board.max.x, rails[1]),
-                };
-                let lane = ground + side * WAY_FOOT;
-                let flight = Area::new(
-                    Vec2::new(left, lane),
-                    Vec2::new(right, lane + side * WAY_HEIGHT),
+        }
+        for side in candidates {
+            let step = side * STEP;
+            // The board's middle stays within the room's face span.
+            let reach = ((face_span.width() - side) * 0.5 / step).floor() as i32;
+            for index in 0..=2 * reach {
+                // In the middle first, then a step to the left, a step to the
+                // right, and so on outward.
+                let steps = (index + 1) / 2 * if index % 2 == 1 { -1 } else { 1 };
+                let middle = face_span.center().x + steps as f32 * step;
+                let board = Area::new(
+                    Vec2::new(middle - side * 0.5, ground),
+                    Vec2::new(middle + side * 0.5, ground + side),
                 );
-                let open = |way: Area| {
-                    way.width() <= 0.0 || !(way.overlaps(letters) || way.overlaps(above))
-                };
-                if open(walk)
-                    && open(flight)
-                    && (walk.width() <= 0.0 || scene.stands(walk))
-                    && (flight.width() <= 0.0 || scene.clear(flight))
+                if board.overlaps(letters)
+                    || Board::fit(
+                        board.rect(),
+                        layout.room_height(),
+                        Orientation::WhiteAtBottom,
+                    )
+                    .is_err()
+                    || !scene.stands(board)
                 {
-                    let mut ways = [walk; 2];
-                    ways[duck.other() as usize] = flight;
-                    return Ok(Self {
-                        board,
-                        duck,
-                        rooms,
-                        ways,
-                        view_height: layout.room_height(),
-                    });
+                    continue;
+                }
+                let width = side * ROOM_WIDTH;
+                let height = side * ROOM_HEIGHT;
+                let rooms = [
+                    Area::new(
+                        Vec2::new(board.min.x - width, ground),
+                        Vec2::new(board.min.x, ground + height),
+                    ),
+                    Area::new(
+                        Vec2::new(board.max.x, ground),
+                        Vec2::new(board.max.x + width, ground + height),
+                    ),
+                ];
+                if rooms[0].min.x < rails[0]
+                    || rooms[1].max.x > rails[1]
+                    || rooms
+                        .iter()
+                        .any(|room| room.overlaps(letters) || !scene.stands(*room))
+                {
+                    continue;
+                }
+                for duck in [prefer, prefer.other()] {
+                    let walk = match duck {
+                        Side::Left => Area::new(
+                            Vec2::new(rails[0], ground),
+                            Vec2::new(rooms[0].min.x, ground + height),
+                        ),
+                        Side::Right => Area::new(
+                            Vec2::new(rooms[1].max.x, ground),
+                            Vec2::new(rails[1], ground + height),
+                        ),
+                    };
+                    let (left, right) = match duck.other() {
+                        Side::Left => (rails[0], board.min.x),
+                        Side::Right => (board.max.x, rails[1]),
+                    };
+                    let lane = ground + side * WAY_FOOT;
+                    let flight = Area::new(
+                        Vec2::new(left, lane),
+                        Vec2::new(right, lane + side * WAY_HEIGHT),
+                    );
+                    let open = |way: Area| {
+                        way.width() <= 0.0 || !(way.overlaps(letters) || way.overlaps(above))
+                    };
+                    if open(walk)
+                        && open(flight)
+                        && (walk.width() <= 0.0 || scene.stands(walk))
+                        && (flight.width() <= 0.0 || scene.clear(flight))
+                    {
+                        let mut ways = [walk; 2];
+                        ways[duck.other() as usize] = flight;
+                        return Ok(Self {
+                            board,
+                            duck,
+                            rooms,
+                            ways,
+                            view_height: layout.room_height(),
+                        });
+                    }
                 }
             }
         }
