@@ -19,7 +19,15 @@ const PORTFOLIO_ALPHA: f64 = 0.15;
 const PORTFOLIO_TEMPERATURE: f64 = 0.12;
 /// Minimum share reserved for every arm so neither fine tuning nor heavy
 /// exploration is ever starved on any landscape shift.
-pub const MIN_ARM_SHARE: f64 = 0.12;
+pub const MIN_ARM_SHARE: f64 = 0.08;
+/// Maximum share allowed for [`MutationArm::Fine`] during `Phase::Plateau`
+/// so local-optimum noise cannot starve basin escapes.
+const PLATEAU_FINE_CAP: f64 = 0.35;
+/// Maximum share allowed for [`MutationArm::Fine`] during `Phase::Stuck`.
+const STUCK_FINE_CAP: f64 = 0.15;
+/// Minimum share guaranteed to each escape arm (`Explore`, `Layer`, `Head`)
+/// during `Phase::Stuck`.
+const STUCK_ESCAPE_FLOOR: f64 = 0.16;
 
 /// Partition `population` slots evenly across `islands` contiguous demes,
 /// clamped so every island has at least two slots when possible.
@@ -205,10 +213,19 @@ pub enum MutationArm {
     Explore,
     /// Focused mutation inside a single uniformly chosen logical layer.
     Layer,
+    /// Surgical mutation of a single `actor` output row (`Move`/`Jump`/`Run`/`Dive`)
+    /// to flip saturated discrete heads without perturbing vision or memory.
+    Head,
 }
 
 impl MutationArm {
-    pub const ALL: [Self; 4] = [Self::Fine, Self::Base, Self::Explore, Self::Layer];
+    pub const ALL: [Self; 5] = [
+        Self::Fine,
+        Self::Base,
+        Self::Explore,
+        Self::Layer,
+        Self::Head,
+    ];
 
     pub const fn index(self) -> usize {
         match self {
@@ -216,6 +233,7 @@ impl MutationArm {
             Self::Base => 1,
             Self::Explore => 2,
             Self::Layer => 3,
+            Self::Head => 4,
         }
     }
 
@@ -225,6 +243,7 @@ impl MutationArm {
             Self::Base => "base",
             Self::Explore => "explore",
             Self::Layer => "layer",
+            Self::Head => "head",
         }
     }
 }
@@ -233,6 +252,7 @@ impl MutationArm {
 pub(super) enum MutationScope {
     AllLayers,
     SingleLayer,
+    ActorRow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -249,10 +269,10 @@ pub(super) fn arm_spec(arm: MutationArm, baseline: Mutation, phase: Phase) -> Mu
         return MutationSpec {
             arm,
             mutation: baseline,
-            scope: if arm == MutationArm::Layer {
-                MutationScope::SingleLayer
-            } else {
-                MutationScope::AllLayers
+            scope: match arm {
+                MutationArm::Layer => MutationScope::SingleLayer,
+                MutationArm::Head => MutationScope::ActorRow,
+                _ => MutationScope::AllLayers,
             },
         };
     }
@@ -330,6 +350,22 @@ pub(super) fn arm_spec(arm: MutationArm, baseline: Mutation, phase: Phase) -> Mu
                 scope: MutationScope::SingleLayer,
             }
         }
+        MutationArm::Head => {
+            let sigma = if phase == Phase::Stuck {
+                scale_sigma(baseline.sigma, 1.5, 0.02)
+            } else {
+                baseline.sigma
+            };
+            MutationSpec {
+                arm,
+                mutation: Mutation {
+                    perturbations: 65,
+                    resets: 0,
+                    sigma,
+                },
+                scope: MutationScope::ActorRow,
+            }
+        }
     }
 }
 
@@ -366,16 +402,16 @@ pub struct MutationStats {
 }
 
 /// Adaptive multi-scale mutation portfolio using EMA credit and bounded
-/// softmax with a per-arm floor so every regime keeps live measurements.
+/// softmax with a per-arm floor and stagnation-aware escape floors.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MutationPortfolio {
-    ema: [f64; 4],
+    ema: [f64; 5],
 }
 
 impl Default for MutationPortfolio {
     fn default() -> Self {
-        Self { ema: [0.25; 4] }
+        Self { ema: [0.20; 5] }
     }
 }
 
@@ -384,29 +420,99 @@ impl MutationPortfolio {
         *self = Self::default();
     }
 
-    /// Current target child share for each [`MutationArm::ALL`], summing to `1.0`
-    /// with every arm guaranteed at least [`MIN_ARM_SHARE`].
-    pub fn shares(&self) -> [f64; 4] {
+    /// Raw EMA-driven target child share for each [`MutationArm::ALL`], summing
+    /// to `1.0` with every arm guaranteed at least [`MIN_ARM_SHARE`].
+    pub fn shares(&self) -> [f64; 5] {
         let max_ema = self.ema.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let exps: [f64; 4] =
+        let exps: [f64; 5] =
             std::array::from_fn(|i| ((self.ema[i] - max_ema) / PORTFOLIO_TEMPERATURE).exp());
         let sum: f64 = exps.iter().sum();
-        let adaptive_pool = 1.0 - 4.0 * MIN_ARM_SHARE;
+        let adaptive_pool = 1.0 - 5.0 * MIN_ARM_SHARE;
         std::array::from_fn(|i| {
-            let prob = if sum > 0.0 { exps[i] / sum } else { 0.25 };
+            let prob = if sum > 0.0 { exps[i] / sum } else { 0.20 };
             MIN_ARM_SHARE + adaptive_pool * prob
         })
     }
 
+    /// Phase-adjusted target shares. During `Phase::Plateau` and `Phase::Stuck`,
+    /// caps `Fine` so safe local-optimum noise cannot starve `Explore`, `Layer`,
+    /// and `Head` escape arms.
+    pub fn shares_for_phase(&self, phase: Phase) -> [f64; 5] {
+        let mut s = self.shares();
+        let fine_idx = MutationArm::Fine.index();
+        let cap = match phase {
+            Phase::Plateau => Some(PLATEAU_FINE_CAP),
+            Phase::Stuck => Some(STUCK_FINE_CAP),
+            Phase::Normal | Phase::Recovery => None,
+        };
+        if let Some(cap) = cap
+            && s[fine_idx] > cap
+        {
+            let excess = s[fine_idx] - cap;
+            s[fine_idx] = cap;
+            let other_sum: f64 = s
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != fine_idx)
+                .map(|(_, &v)| v)
+                .sum();
+            for (i, v) in s.iter_mut().enumerate() {
+                if i != fine_idx {
+                    *v += excess
+                        * if other_sum > 0.0 {
+                            *v / other_sum
+                        } else {
+                            0.25
+                        };
+                }
+            }
+        }
+        if phase == Phase::Stuck {
+            let escape_idxs = [
+                MutationArm::Explore.index(),
+                MutationArm::Layer.index(),
+                MutationArm::Head.index(),
+            ];
+            let mut deficit = 0.0;
+            for idx in escape_idxs {
+                if s[idx] < STUCK_ESCAPE_FLOOR {
+                    deficit += STUCK_ESCAPE_FLOOR - s[idx];
+                    s[idx] = STUCK_ESCAPE_FLOOR;
+                }
+            }
+            if deficit > 0.0 {
+                let donors = [MutationArm::Fine.index(), MutationArm::Base.index()];
+                let available: f64 = donors
+                    .iter()
+                    .map(|&i| (s[i] - MIN_ARM_SHARE).max(0.0))
+                    .sum();
+                if available > 0.0 {
+                    let take_ratio = (deficit / available).min(1.0);
+                    for i in donors {
+                        let slack = (s[i] - MIN_ARM_SHARE).max(0.0);
+                        s[i] -= slack * take_ratio;
+                    }
+                }
+                let total: f64 = s.iter().sum();
+                if total > 0.0 {
+                    for v in &mut s {
+                        *v /= total;
+                    }
+                }
+            }
+        }
+        s
+    }
+
     /// Assigns an arm to each of `total_children` slots deterministically,
     /// evenly interleaved so every island receives a balanced mix of arms.
-    pub fn assign_children(&self, total_children: usize) -> Vec<MutationArm> {
+    pub fn assign_children(&self, total_children: usize, phase: Phase) -> Vec<MutationArm> {
         if total_children == 0 {
             return Vec::new();
         }
-        let shares = self.shares();
-        let mut counts = [0usize; 4];
-        let mut remainders = [(0.0_f64, 0usize); 4];
+        let shares = self.shares_for_phase(phase);
+        let mut counts = [0usize; 5];
+        let mut remainders = [(0.0_f64, 0usize); 5];
         let mut assigned_total = 0usize;
         for (i, &share) in shares.iter().enumerate() {
             let exact = share * total_children as f64;
@@ -426,7 +532,7 @@ impl MutationPortfolio {
         }
         // Smooth weighted interleaving across child slots so every island slice
         // receives proportional coverage of each active arm.
-        let mut placed = [0usize; 4];
+        let mut placed = [0usize; 5];
         let mut plan = Vec::with_capacity(total_children);
         for _ in 0..total_children {
             let mut best_arm = 0usize;
@@ -448,7 +554,7 @@ impl MutationPortfolio {
     }
 
     /// Updates arm credit EMAs from this generation's measured child outcomes.
-    pub fn observe(&mut self, arm_stats: &[ArmStats; 4], leader_arm: Option<MutationArm>) {
+    pub fn observe(&mut self, arm_stats: &[ArmStats; 5], leader_arm: Option<MutationArm>) {
         for (i, arm) in MutationArm::ALL.into_iter().enumerate() {
             let stat = &arm_stats[i];
             if stat.children == 0 {
@@ -464,7 +570,7 @@ impl MutationPortfolio {
 
     /// Share-weighted effective mutation summary across the portfolio arms.
     pub fn effective_mutation(&self, baseline: Mutation, phase: Phase) -> Mutation {
-        let shares = self.shares();
+        let shares = self.shares_for_phase(phase);
         let (mut pert, mut resets, mut sigma) = (0.0_f64, 0.0_f64, 0.0_f64);
         for (i, arm) in MutationArm::ALL.into_iter().enumerate() {
             let m = arm_spec(arm, baseline, phase).mutation;
@@ -622,10 +728,10 @@ mod tests {
     }
 
     #[test]
-    fn mutation_portfolio_adapts_shares_to_winning_arm_and_respects_floor() {
+    fn mutation_portfolio_adapts_shares_to_winning_arm_and_caps_fine_when_stuck() {
         let mut portfolio = MutationPortfolio::default();
         let initial = portfolio.shares();
-        assert!(initial.iter().all(|&s| (s - 0.25).abs() < 1e-9));
+        assert!(initial.iter().all(|&s| (s - 0.20).abs() < 1e-9));
 
         // Feed 20 generations where `Fine` consistently beats parents and survives,
         // while `Explore` fails to beat parents.
@@ -633,36 +739,43 @@ mod tests {
             let stats = [
                 ArmStats {
                     arm: MutationArm::Fine,
-                    children: 12,
+                    children: 10,
                     beat_parent: 6,
-                    survived: 10,
-                    share: 0.25,
+                    survived: 9,
+                    share: 0.20,
                 },
                 ArmStats {
                     arm: MutationArm::Base,
-                    children: 12,
+                    children: 10,
                     beat_parent: 2,
                     survived: 5,
-                    share: 0.25,
+                    share: 0.20,
                 },
                 ArmStats {
                     arm: MutationArm::Explore,
-                    children: 13,
+                    children: 10,
                     beat_parent: 0,
                     survived: 1,
-                    share: 0.25,
+                    share: 0.20,
                 },
                 ArmStats {
                     arm: MutationArm::Layer,
-                    children: 13,
-                    beat_parent: 3,
-                    survived: 6,
-                    share: 0.25,
+                    children: 10,
+                    beat_parent: 2,
+                    survived: 4,
+                    share: 0.20,
+                },
+                ArmStats {
+                    arm: MutationArm::Head,
+                    children: 10,
+                    beat_parent: 0,
+                    survived: 1,
+                    share: 0.20,
                 },
             ];
             portfolio.observe(&stats, Some(MutationArm::Fine));
         }
-        let adapted = portfolio.shares();
+        let adapted = portfolio.shares_for_phase(Phase::Normal);
         assert!(adapted[MutationArm::Fine.index()] > 0.45, "{adapted:?}");
         assert!(
             adapted[MutationArm::Explore.index()] >= MIN_ARM_SHARE - 1e-9,
@@ -670,12 +783,27 @@ mod tests {
         );
         assert!((adapted.iter().sum::<f64>() - 1.0).abs() < 1e-9);
 
+        // When Stuck, `Fine` is capped and escape arms (`Explore`, `Layer`, `Head`) are protected.
+        let stuck = portfolio.shares_for_phase(Phase::Stuck);
+        assert!(
+            stuck[MutationArm::Fine.index()] <= STUCK_FINE_CAP + 1e-9,
+            "{stuck:?}"
+        );
+        for escape in [MutationArm::Explore, MutationArm::Layer, MutationArm::Head] {
+            assert!(
+                stuck[escape.index()] >= STUCK_ESCAPE_FLOOR - 1e-9,
+                "{escape:?}: {stuck:?}"
+            );
+        }
+        assert!((stuck.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+
         // Interleaved assignment spreads every active arm across all 5 islands of 10.
-        let plan = portfolio.assign_children(50);
+        let plan = portfolio.assign_children(50, Phase::Stuck);
         assert_eq!(plan.len(), 50);
         for island in plan.chunks_exact(10) {
             assert!(island.contains(&MutationArm::Fine));
             assert!(island.contains(&MutationArm::Explore));
+            assert!(island.contains(&MutationArm::Head));
         }
     }
 

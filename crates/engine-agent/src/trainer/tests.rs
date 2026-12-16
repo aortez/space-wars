@@ -219,12 +219,12 @@ fn adaptive_portfolio_scales_mutation_only_when_enabled() {
         phase.update(None);
     }
     assert_eq!(phase.phase(), Phase::Stuck);
-    let fixed = TrainerConfig::default();
-    assert!(!fixed.adaptive_mutation);
-    assert_eq!(fixed.islands, 2);
-    let adaptive = TrainerConfig {
-        adaptive_mutation: true,
-        ..fixed.clone()
+    let adaptive = TrainerConfig::default();
+    assert!(adaptive.adaptive_mutation);
+    assert_eq!(adaptive.islands, 2);
+    let fixed = TrainerConfig {
+        adaptive_mutation: false,
+        ..adaptive.clone()
     };
     let portfolio = selection::MutationPortfolio::default();
     let effective = portfolio.effective_mutation(adaptive.mutation(), phase.phase());
@@ -1155,7 +1155,7 @@ fn validated_champion_is_pinned_and_islands_record_portfolio_telemetry() {
     let g2 = job.run_generation().unwrap();
     let ms2 = g2.mutation_stats.as_ref().expect("gen 2 mutation_stats");
     assert_eq!(ms2.islands, 3);
-    assert_eq!(ms2.arms.len(), 4);
+    assert_eq!(ms2.arms.len(), MutationArm::ALL.len());
     assert_eq!(
         ms2.arms.iter().map(|a| a.children).sum::<u32>(),
         config.population as u32
