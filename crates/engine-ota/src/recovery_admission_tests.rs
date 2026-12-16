@@ -379,7 +379,7 @@ async fn signed_candidate_needs_current_evidence_and_durable_commit_before_write
         Err(Error::Recovery(RecoveryError::Busy))
     ));
     drop(journal);
-    let recovered = RecoveryStore::open(&path).unwrap();
+    let recovered = crate::test_support::reopen_recovery(&path);
     assert_eq!(recovered.record().transaction().unwrap().id, id);
     assert_ne!(fs::read(path.join("state.json")).unwrap(), before);
 }

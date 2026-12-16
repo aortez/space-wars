@@ -234,7 +234,7 @@ async fn supervised_attempt_is_durable_single_use_and_does_not_qualify_ordinary_
         panic!("wrong action")
     };
     drop(store);
-    let mut store = RecoveryStore::open(&path).unwrap();
+    let mut store = crate::test_support::reopen_recovery(&path);
     assert_eq!(
         store.record().image_history().highest_attempted_generation,
         1

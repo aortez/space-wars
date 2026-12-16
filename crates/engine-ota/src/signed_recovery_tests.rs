@@ -283,7 +283,7 @@ async fn signed_ext4_health_failure_survives_restart_and_a_new_feed() {
         );
         assert!(recovery.advance(|r| r.trial_prepared(id, &normal)).is_err());
         drop(recovery);
-        let mut recovery = RecoveryStore::open(&recovery_path).unwrap();
+        let mut recovery = crate::test_support::reopen_recovery(&recovery_path);
         let mut backend = BootFixture {
             boot: BootObservation {
                 boot_id: "22222222-2222-2222-2222-222222222222".into(),
@@ -330,7 +330,7 @@ async fn signed_ext4_health_failure_survives_restart_and_a_new_feed() {
         assert_eq!(backend.selector_changes, 0);
         assert_eq!(recovery.record().good(), &good);
         drop(recovery);
-        let mut recovery = RecoveryStore::open(&recovery_path).unwrap();
+        let mut recovery = crate::test_support::reopen_recovery(&recovery_path);
         backend.boot = BootObservation {
             boot_id: "33333333-3333-3333-3333-333333333333".into(),
             uptime_ms: 20_000,

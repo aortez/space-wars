@@ -20,6 +20,30 @@ use url::Url;
 pub const NOW: &str = "2026-10-14T12:00:00Z";
 pub const EXPIRES: &str = "2026-10-21T12:00:00Z";
 
+/// A parallel test can fork while a fixture holds a journal lock. The child
+/// keeps the lock alive until exec, even after the fixture closes its handle.
+/// Only use this for uncontended opens that return Busy before doing any work.
+#[cfg(test)]
+pub fn open_uncontended<T>(mut open: impl FnMut() -> Result<T>) -> Result<T> {
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match open() {
+            Err(Error::Busy) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(test)]
+#[track_caller]
+pub fn reopen_recovery(path: &std::path::Path) -> RecoveryStore {
+    open_uncontended(|| RecoveryStore::open(path)).unwrap()
+}
+
 pub fn time() -> Option<UsableTime> {
     Some(UsableTime(NOW.parse().unwrap()))
 }

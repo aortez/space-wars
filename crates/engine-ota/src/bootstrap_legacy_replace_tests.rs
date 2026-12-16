@@ -189,8 +189,7 @@ fn every_directory_and_file_boundary_resumes_without_replacing_preserved_origina
     for (index, stage) in events {
         let fixture = Prepared::new();
         fixture.stop(index, stage);
-        fixture
-            .run(&mut |_, _| Ok(()))
+        crate::test_support::open_uncontended(|| fixture.run(&mut |_, _| Ok(())))
             .unwrap_or_else(|e| panic!("{index} {stage:?}: {e}"));
         fixture.assert_finished();
     }

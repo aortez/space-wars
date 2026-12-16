@@ -89,11 +89,14 @@ impl Retirement {
     }
 
     pub fn open(&self) -> TrialStore {
-        TrialStore::completion_under(
-            File::open(self.migration.fixture.temp.path()).unwrap(),
-            File::open(self.migration.fixture.temp.path().join("data")).unwrap(),
-            self.migration.fixture.owner,
-        )
+        let fixture = &self.migration.fixture;
+        crate::test_support::open_uncontended(|| {
+            TrialStore::completion_under(
+                File::open(fixture.temp.path())?,
+                File::open(fixture.temp.path().join("data"))?,
+                fixture.owner,
+            )
+        })
         .unwrap()
         .unwrap()
     }

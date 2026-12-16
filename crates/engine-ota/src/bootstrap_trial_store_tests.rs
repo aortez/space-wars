@@ -153,7 +153,9 @@ impl Fixture {
     }
 
     pub(crate) fn open(&self) -> TrialStore {
-        self.try_open().unwrap().unwrap()
+        crate::test_support::open_uncontended(|| self.try_open())
+            .unwrap()
+            .unwrap()
     }
     pub(in crate::bootstrap) fn try_open(&self) -> Result<Option<TrialStore>> {
         TrialStore::under(

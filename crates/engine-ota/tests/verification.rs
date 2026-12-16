@@ -80,7 +80,7 @@ async fn persisted_recovery_quarantine_allows_only_a_freshly_verified_bounded_re
     drop(trust);
     // Simulate service restart while still on the good root. The interrupted
     // write is quarantined, and reopening either store cannot erase its floor.
-    let mut recovery = RecoveryStore::open(&recovery_path).unwrap();
+    let mut recovery = reopen_recovery(&recovery_path);
     recovery.advance(|state| state.reconcile(&boot)).unwrap();
     let mut trust = TrustStore::open(&trust_path).unwrap();
     assert!(matches!(
