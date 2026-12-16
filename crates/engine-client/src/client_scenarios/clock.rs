@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use chrono::{Datelike, Local, Timelike};
 use engine_agent::creature_brains::LiveCreatureDriver;
 use engine_common::{
-    Action, RenderFrame, Scenario, Settings, StepResult, TickModel, brain_controls::BodyProfile,
+    Action, CreatureTask, RenderFrame, Scenario, Settings, StepResult, TickModel,
+    brain_controls::BodyProfile,
 };
 use engine_rapier::world::polar::{
     PolarSensor,
@@ -21,6 +22,7 @@ use super::{
     ClientScenario, RenderBackend, ScenarioAsset, ScenarioCapabilities, ScenarioCreateError,
     ScenarioRegistration, ScenarioStartMode,
 };
+use crate::creature_brain_host::LiveBrainRoster;
 use crate::input::ClientInput;
 use crate::render::{FrameLayout, Viewport};
 use crate::stations::clock::{Packet as ClockPacket, scarf_for_station};
@@ -659,7 +661,10 @@ impl ClockStationBridge {
 }
 
 struct ClockDuckBrainHost {
-    driver: LiveCreatureDriver,
+    roster: LiveBrainRoster,
+    seed: u64,
+    visit_index: u64,
+    active: Option<usize>,
     sensor: Option<Arc<PolarSensor>>,
     obs: CreatureObservation,
     last_visit_tick: Option<u64>,
@@ -667,9 +672,17 @@ struct ClockDuckBrainHost {
 }
 
 impl ClockDuckBrainHost {
+    #[cfg(test)]
     fn new(driver: LiveCreatureDriver) -> Self {
+        Self::from_roster(LiveBrainRoster::single(driver), 0)
+    }
+
+    fn from_roster(roster: LiveBrainRoster, seed: u64) -> Self {
         Self {
-            driver,
+            roster,
+            seed,
+            visit_index: 0,
+            active: None,
             sensor: None,
             obs: CreatureObservation::default(),
             last_visit_tick: None,
@@ -677,12 +690,27 @@ impl ClockDuckBrainHost {
         }
     }
 
+    fn active_label(&self) -> &str {
+        if let Some(idx) = self.active {
+            return self.roster.drivers()[idx].slug();
+        }
+        if self.last_visit_tick.is_some() {
+            return "scripted";
+        }
+        self.roster
+            .drivers()
+            .first()
+            .map_or("scripted", LiveCreatureDriver::slug)
+    }
+
     fn update(&mut self, state: &mut ClockState) {
         if !state.has_duck_visit() {
             if self.last_visit_tick.is_some() {
+                if let Some(idx) = self.active.take() {
+                    self.roster.drivers_mut()[idx].reset();
+                }
                 self.last_visit_tick = None;
                 self.sensor = None;
-                self.driver.reset();
             }
             return;
         }
@@ -696,13 +724,24 @@ impl ClockDuckBrainHost {
                 .zip(self.last_visit_tick)
                 .is_some_and(|(now, prev)| now < prev);
         if is_new_visit {
-            self.driver.reset();
+            if let Some(idx) = self.active.take() {
+                self.roster.drivers_mut()[idx].reset();
+            }
             self.sensor = None;
+            self.active = self.roster.select_visit(self.seed, self.visit_index);
+            self.visit_index = self.visit_index.wrapping_add(1);
+            if let Some(idx) = self.active {
+                self.roster.drivers_mut()[idx].reset();
+            }
         }
+        self.last_visit_tick = visit_tick;
+        let Some(active_idx) = self.active else {
+            // Scripted slot in `"mix"` mode: let the native Careful/Flowing duck run.
+            return;
+        };
         if !state.duck_brain_controls_active() {
             state.claim_duck_for_brain();
         }
-        self.last_visit_tick = visit_tick;
         if !state.duck_brain_controls_active() {
             return;
         }
@@ -712,7 +751,8 @@ impl ClockDuckBrainHost {
         let (Some(sensor), Some(goal)) = (&self.sensor, state.duck_live_goal()) else {
             return;
         };
-        let prev = self.driver.last_controls();
+        let driver = &mut self.roster.drivers_mut()[active_idx];
+        let prev = driver.last_controls();
         let remaining_seconds = scenario_clock::duck_training::VISIT_TICKS
             .saturating_sub(visit_tick.unwrap_or(0)) as f32
             / 60.0;
@@ -728,7 +768,7 @@ impl ClockDuckBrainHost {
             .duck_polar_observation_into(sensor, context, &mut self.obs)
             .is_ok()
         {
-            let controls = self.driver.decide(&self.obs);
+            let controls = driver.decide(&self.obs);
             if state.set_brain_duck_controls(controls) {
                 self.decisions += 1;
             }
@@ -885,12 +925,13 @@ fn live(
     }
     let now = ClockTime::now(&time);
     ClockScenario::step(&mut state, &[now.action()], Duration::ZERO);
-    let duck_brain = crate::creature_brain_host::resolve_live_driver(
+    let duck_brain = crate::creature_brain_host::resolve_live_roster(
         settings.creature_brains.clock_duck_brain.as_deref(),
         crate::creature_brain_host::ENV_CLOCK_DUCK_BRAIN,
+        CreatureTask::ClockDuck,
         BodyProfile::duck(),
     )
-    .map(ClockDuckBrainHost::new);
+    .map(|roster| ClockDuckBrainHost::from_roster(roster, seed));
     ClockClientScenario {
         state,
         time,
@@ -951,8 +992,9 @@ impl ClientScenario for ClockClientScenario {
         let mut diag = self.stations.diagnostics(&self.state);
         if let Some(brain) = &self.duck_brain {
             diag.push_str(&format!(
-                "\nclock_duck_brain={}\nclock_duck_brain_decisions={}",
-                brain.driver.slug(),
+                "\nclock_duck_brain={}\nclock_duck_roster={}\nclock_duck_brain_decisions={}",
+                brain.active_label(),
+                brain.roster.drivers().len(),
                 brain.decisions,
             ));
         }
@@ -2215,6 +2257,101 @@ mod tests {
             scenario.duck_brain.as_ref().unwrap().decisions,
             decisions_before,
             "brain must stand aside while human owns the duck"
+        );
+    }
+
+    #[test]
+    fn clock_duck_mix_roster_rotates_between_neural_brains_and_scripted_ducks() {
+        let viewport = Viewport::new(800.0, 480.0);
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        let mut scenario = live(23, &settings, viewport, TimeSource::Host);
+        let d1 = LiveCreatureDriver::from_genome(
+            "duck-alpha",
+            "Duck Alpha",
+            Arc::new(spacewars_ai::c3::C3Genome::random(11, 0)),
+            BodyProfile::duck(),
+        )
+        .unwrap();
+        let d2 = LiveCreatureDriver::from_genome(
+            "duck-beta",
+            "Duck Beta",
+            Arc::new(spacewars_ai::c3::C3Genome::random(12, 0)),
+            BodyProfile::duck(),
+        )
+        .unwrap();
+        let roster = LiveBrainRoster::from_drivers(vec![d1, d2], true).unwrap();
+        scenario.duck_brain = Some(ClockDuckBrainHost::from_roster(roster, 0));
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+
+        let end_visit = |scenario: &mut ClockClientScenario| {
+            // Take over and dismiss to end the visit cleanly through normal reset.
+            if scenario.state.player_duck_session().is_none() {
+                scenario.step(&[ClockAction::toggle_player_duck(1)], dt);
+            }
+            scenario.step(&[ClockAction::toggle_player_duck(1)], dt);
+            for _ in 0..300 {
+                scenario.step(&[], dt);
+                if !scenario.state.has_duck_visit() {
+                    break;
+                }
+            }
+            assert!(!scenario.state.has_duck_visit(), "duck visit should finish");
+        };
+
+        // Visit 0 -> duck-alpha
+        scenario.trigger_clock_event(engine_common::ClockEventKind::Duck);
+        for _ in 0..90 {
+            scenario.step(&[], dt);
+        }
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("clock_duck_brain=duck-alpha")
+        );
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("clock_duck_roster=2")
+        );
+        assert!(scenario.state.duck_brain_controls_active());
+        let decisions_v0 = scenario.duck_brain.as_ref().unwrap().decisions;
+        assert!(decisions_v0 > 0);
+        end_visit(&mut scenario);
+
+        // Visit 1 -> duck-beta
+        scenario.trigger_clock_event(engine_common::ClockEventKind::Duck);
+        for _ in 0..90 {
+            scenario.step(&[], dt);
+        }
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("clock_duck_brain=duck-beta"),
+            "{}",
+            scenario.runtime_diagnostics()
+        );
+        assert!(scenario.state.duck_brain_controls_active());
+        let decisions_v1 = scenario.duck_brain.as_ref().unwrap().decisions;
+        assert!(decisions_v1 > decisions_v0);
+        end_visit(&mut scenario);
+
+        // Visit 2 -> scripted slot (Careful / Flowing), brain does NOT claim the duck
+        scenario.trigger_clock_event(engine_common::ClockEventKind::Duck);
+        for _ in 0..90 {
+            scenario.step(&[], dt);
+        }
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("clock_duck_brain=scripted"),
+            "{}",
+            scenario.runtime_diagnostics()
+        );
+        assert!(!scenario.state.duck_brain_controls_active());
+        assert_eq!(
+            scenario.duck_brain.as_ref().unwrap().decisions,
+            decisions_v1
         );
     }
 }

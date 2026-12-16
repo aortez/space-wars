@@ -1,17 +1,72 @@
 //! Client host bridge to the named C3 creature brain library.
 //!
-//! Resolves configured brain slugs or JSON paths for live scenarios (Clock,
-//! Spaceling Lab, Spacewars Surface Expedition) from either saved `Settings`
-//! or explicit environment overrides (`SPACEWARS_CLOCK_DUCK_BRAIN`,
+//! Resolves configured brain slugs, JSON/zstd paths, built-in brains, or
+//! multi-brain rosters (`"mix"`, `"roster"`, `"builtin"`) for live scenarios
+//! (Clock, Spaceling Lab, Spacewars Surface Expedition) from either saved
+//! `Settings` or explicit environment overrides (`SPACEWARS_CLOCK_DUCK_BRAIN`,
 //! `SPACEWARS_SPACELING_BRAIN`, `SPACEWARS_SURFACE_PILOT_BRAIN`).
 
 use engine_agent::creature_brains::{self, CreatureBrainEntry, LiveCreatureDriver};
-use engine_common::brain_controls::BodyProfile;
+use engine_common::{CreatureTask, brain_controls::BodyProfile};
 use std::path::{Path, PathBuf};
 
 pub(crate) const ENV_CLOCK_DUCK_BRAIN: &str = "SPACEWARS_CLOCK_DUCK_BRAIN";
 pub(crate) const ENV_SPACELING_BRAIN: &str = "SPACEWARS_SPACELING_BRAIN";
 pub(crate) const ENV_SURFACE_PILOT_BRAIN: &str = "SPACEWARS_SURFACE_PILOT_BRAIN";
+
+/// Number of scripted personality slots (`Careful` and `Flowing`) mixed into
+/// the visitor rotation when `"mix"` mode is active.
+const SCRIPTED_MIX_SLOTS: usize = 2;
+
+/// Resolved live neural brain roster for a scenario (`"mix"`, `"roster"`,
+/// `"builtin"`, or a single pinned slug / file path).
+pub(crate) struct LiveBrainRoster {
+    drivers: Vec<LiveCreatureDriver>,
+    include_scripted: bool,
+}
+
+impl LiveBrainRoster {
+    pub(crate) fn single(driver: LiveCreatureDriver) -> Self {
+        Self {
+            drivers: vec![driver],
+            include_scripted: false,
+        }
+    }
+
+    pub(crate) fn from_drivers(
+        drivers: Vec<LiveCreatureDriver>,
+        include_scripted: bool,
+    ) -> Option<Self> {
+        (!drivers.is_empty()).then_some(Self {
+            drivers,
+            include_scripted,
+        })
+    }
+
+    pub(crate) fn drivers(&self) -> &[LiveCreatureDriver] {
+        &self.drivers
+    }
+
+    pub(crate) fn drivers_mut(&mut self) -> &mut [LiveCreatureDriver] {
+        &mut self.drivers
+    }
+
+    /// Deterministically selects which neural driver (or `None` for a scripted
+    /// personality in `"mix"` mode) owns visit `visit_index`.
+    pub(crate) fn select_visit(&self, seed: u64, visit_index: u64) -> Option<usize> {
+        let neural = self.drivers.len();
+        if neural == 0 {
+            return None;
+        }
+        let total = if self.include_scripted {
+            neural + SCRIPTED_MIX_SLOTS
+        } else {
+            neural
+        };
+        let slot = (seed.wrapping_add(visit_index) as usize) % total;
+        (slot < neural).then_some(slot)
+    }
+}
 
 pub(crate) fn library_dir() -> Option<PathBuf> {
     crate::settings::config_dir()
@@ -30,18 +85,11 @@ pub(crate) fn load_driver_from_dir(
     LiveCreatureDriver::from_entry(&entry, body).map_err(|e| e.to_string())
 }
 
-/// Resolves an optional live C3 brain driver, giving precedence to `env_var`
-/// over `settings_spec` (`""`, `"none"`, or `"off"` explicitly disables the brain).
-pub(crate) fn resolve_live_driver(
-    settings_spec: Option<&str>,
-    env_var: &str,
-    body: BodyProfile<'static>,
-) -> Option<LiveCreatureDriver> {
-    let env_val = std::env::var(env_var).ok();
-    let raw = match env_val.as_deref() {
-        Some(value) => Some(value),
-        None => settings_spec,
-    }?;
+fn effective_spec<'a>(
+    settings_spec: Option<&'a str>,
+    env_override: Option<&'a str>,
+) -> Option<&'a str> {
+    let raw = env_override.or(settings_spec)?;
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case("none")
@@ -49,6 +97,39 @@ pub(crate) fn resolve_live_driver(
         || trimmed.eq_ignore_ascii_case("scripted")
     {
         return None;
+    }
+    Some(trimmed)
+}
+
+/// Resolves an optional live C3 brain driver, giving precedence to `env_var`
+/// over `settings_spec` (`""`, `"none"`, `"off"`, or `"scripted"` explicitly
+/// disables the brain).
+pub(crate) fn resolve_live_driver(
+    settings_spec: Option<&str>,
+    env_var: &str,
+    body: BodyProfile<'static>,
+) -> Option<LiveCreatureDriver> {
+    let env_val = std::env::var(env_var).ok();
+    let trimmed = effective_spec(settings_spec, env_val.as_deref())?;
+    if trimmed.starts_with(creature_brains::BUILTIN_PREFIX) {
+        return match creature_brains::load_builtin(trimmed)
+            .and_then(|entry| LiveCreatureDriver::from_entry(&entry, body))
+        {
+            Ok(driver) => {
+                tracing::info!(
+                    slug = driver.slug(),
+                    label = driver.label(),
+                    genome_id = &driver.genome_id()[..12.min(driver.genome_id().len())],
+                    profile = body.profile,
+                    "bound built-in C3 creature brain"
+                );
+                Some(driver)
+            }
+            Err(error) => {
+                tracing::warn!(spec = trimmed, %error, "failed to load built-in C3 creature brain");
+                None
+            }
+        };
     }
     let Some(lib_dir) = library_dir() else {
         tracing::warn!(
@@ -72,5 +153,163 @@ pub(crate) fn resolve_live_driver(
             tracing::warn!(spec = trimmed, %error, "failed to load live C3 creature brain");
             None
         }
+    }
+}
+
+/// Resolves a live C3 brain roster for scenarios supporting multi-brain
+/// rotation (`"mix"`, `"roster"` / `"neural"` / `"all"`, `"builtin"`, or any
+/// single brain specifier accepted by [`resolve_live_driver`]).
+pub(crate) fn resolve_live_roster(
+    settings_spec: Option<&str>,
+    env_var: &str,
+    task: CreatureTask,
+    body: BodyProfile<'static>,
+) -> Option<LiveBrainRoster> {
+    let env_val = std::env::var(env_var).ok();
+    let lib_dir = library_dir();
+    resolve_live_roster_with_dir(
+        lib_dir.as_deref(),
+        settings_spec,
+        env_val.as_deref(),
+        task,
+        body,
+    )
+}
+
+pub(crate) fn resolve_live_roster_with_dir(
+    lib_dir: Option<&Path>,
+    settings_spec: Option<&str>,
+    env_override: Option<&str>,
+    task: CreatureTask,
+    body: BodyProfile<'static>,
+) -> Option<LiveBrainRoster> {
+    let trimmed = effective_spec(settings_spec, env_override)?;
+    if trimmed.eq_ignore_ascii_case("mix") {
+        let drivers = creature_brains::load_roster(lib_dir, Some(task), body);
+        if drivers.is_empty() {
+            tracing::info!(
+                task = task.slug(),
+                "creature brain mix requested with no available brains; using scripted visits"
+            );
+            return None;
+        }
+        tracing::info!(
+            task = task.slug(),
+            brains = drivers.len(),
+            "bound live C3 creature brain mix roster"
+        );
+        return LiveBrainRoster::from_drivers(drivers, true);
+    }
+    if trimmed.eq_ignore_ascii_case("roster")
+        || trimmed.eq_ignore_ascii_case("neural")
+        || trimmed.eq_ignore_ascii_case("all")
+    {
+        let drivers = creature_brains::load_roster(lib_dir, Some(task), body);
+        if drivers.is_empty() {
+            tracing::warn!(
+                task = task.slug(),
+                spec = trimmed,
+                "creature brain roster requested but no compatible brains were found"
+            );
+            return None;
+        }
+        tracing::info!(
+            task = task.slug(),
+            brains = drivers.len(),
+            "bound live C3 creature brain roster"
+        );
+        return LiveBrainRoster::from_drivers(drivers, false);
+    }
+    if trimmed.eq_ignore_ascii_case("builtin") {
+        let drivers = creature_brains::load_builtin_roster(Some(task), body);
+        if drivers.is_empty() {
+            tracing::warn!(
+                task = task.slug(),
+                "built-in creature brain requested but none are bundled for this task"
+            );
+            return None;
+        }
+        tracing::info!(
+            task = task.slug(),
+            brains = drivers.len(),
+            "bound built-in C3 creature brain roster"
+        );
+        return LiveBrainRoster::from_drivers(drivers, false);
+    }
+    if trimmed.starts_with(creature_brains::BUILTIN_PREFIX) {
+        return creature_brains::load_builtin(trimmed)
+            .and_then(|entry| LiveCreatureDriver::from_entry(&entry, body))
+            .ok()
+            .map(LiveBrainRoster::single);
+    }
+    let dir = lib_dir?;
+    load_driver_from_dir(dir, trimmed, body)
+        .ok()
+        .map(LiveBrainRoster::single)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_agent::creature_brains::{CreatureBrainEntry, CreatureBrainOrigin};
+    use spacewars_ai::c3::C3Genome;
+
+    #[test]
+    fn roster_resolution_supports_mix_roster_single_and_scripted() {
+        let dir = tempfile::tempdir().unwrap();
+        for (slug, seed) in [("duck-a", 11_u64), ("duck-b", 12)] {
+            let entry = CreatureBrainEntry::new(
+                slug,
+                CreatureBrainOrigin {
+                    name: slug.into(),
+                    task: CreatureTask::ClockDuck,
+                    source_run_id: None,
+                    generation: Some(10),
+                    recipe: None,
+                    notes: None,
+                },
+                C3Genome::random(seed, 0),
+            )
+            .unwrap();
+            creature_brains::save_compressed(dir.path(), &entry, false).unwrap();
+        }
+        let mix = resolve_live_roster_with_dir(
+            Some(dir.path()),
+            Some("mix"),
+            None,
+            CreatureTask::ClockDuck,
+            BodyProfile::duck(),
+        )
+        .expect("mix roster");
+        assert_eq!(mix.drivers().len(), 2);
+        // 2 neural + 2 scripted slots => 4-visit cycle hits both brains and scripted slots.
+        let cycle: Vec<Option<usize>> = (0..4).map(|v| mix.select_visit(0, v)).collect();
+        assert_eq!(cycle, vec![Some(0), Some(1), None, None]);
+
+        let neural_only = resolve_live_roster_with_dir(
+            Some(dir.path()),
+            Some("roster"),
+            None,
+            CreatureTask::ClockDuck,
+            BodyProfile::duck(),
+        )
+        .expect("neural-only roster");
+        assert_eq!(
+            (0..4)
+                .map(|v| neural_only.select_visit(0, v))
+                .collect::<Vec<_>>(),
+            vec![Some(0), Some(1), Some(0), Some(1)]
+        );
+
+        assert!(
+            resolve_live_roster_with_dir(
+                Some(dir.path()),
+                Some("mix"),
+                Some("scripted"),
+                CreatureTask::ClockDuck,
+                BodyProfile::duck(),
+            )
+            .is_none()
+        );
     }
 }

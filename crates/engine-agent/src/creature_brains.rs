@@ -21,8 +21,9 @@ use spacewars_ai::{
     model::MAX_MODEL_BYTES,
 };
 use std::{
+    collections::BTreeMap,
     env, fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -35,6 +36,25 @@ const MAX_NAME_LEN: usize = 128;
 const MAX_RUN_ID_LEN: usize = 128;
 const MAX_RECIPE_LEN: usize = 128;
 const MAX_NOTES_LEN: usize = 512;
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+const ZSTD_LEVEL: i32 = 11;
+
+/// A curated C3 creature brain bundled directly into the binary as a
+/// zstd-compressed, SHA-256-verified [`CreatureBrainEntry`] (`.json.zst`).
+#[derive(Clone, Copy)]
+pub struct BuiltinBrain {
+    pub slug: &'static str,
+    pub task: CreatureTask,
+    pub bytes: &'static [u8],
+}
+
+/// Curated creature brains shipped inside the binary (`include_bytes!`).
+/// Add promoted `.json.zst` champions under
+/// `crates/engine-agent/fixtures/creature-brains/` via `deploy/pull-brain.sh`.
+pub const BUILTIN_BRAINS: &[BuiltinBrain] = &[];
+
+/// Prefix for explicitly selecting a bundled built-in brain (`builtin:<slug>`).
+pub const BUILTIN_PREFIX: &str = "builtin:";
 
 fn error(e: impl std::fmt::Display) -> EvolutionError {
     EvolutionError(e.to_string())
@@ -291,25 +311,25 @@ impl CreatureBrainEntry {
     }
 }
 
-/// Saves a validated C3 brain entry atomically with a SHA-256 checksum.
-pub fn save(
-    root: &Path,
+fn is_compressed_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| name.ends_with(".json.zst"))
+}
+
+fn entry_slug_from_path(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    name.strip_suffix(".json.zst")
+        .or_else(|| name.strip_suffix(".json"))
+}
+
+/// Serializes and signs a validated [`CreatureBrainEntry`] as JSON, optionally
+/// compressing it with zstd (`.json.zst`).
+pub fn encode_entry_bytes(
     entry: &CreatureBrainEntry,
-    overwrite: bool,
-) -> Result<PathBuf, EvolutionError> {
+    compressed: bool,
+) -> Result<Vec<u8>, EvolutionError> {
     entry.validate()?;
-    fs::create_dir_all(root).map_err(error)?;
-    let path = root.join(format!("{}.json", entry.slug));
-    if !overwrite && path.try_exists().map_err(error)? {
-        let existing = load_file(&path)?;
-        if existing.genome_id == entry.genome_id && existing.origin == entry.origin {
-            return Ok(path);
-        }
-        return Err(error(format!(
-            "brain '{}' already exists; pass --overwrite or choose a different name",
-            entry.slug
-        )));
-    }
     let payload = serde_json::to_vec(entry).map_err(error)?;
     let bytes = serde_json::to_vec(&Envelope {
         sha256: sha256_hex(&payload),
@@ -319,25 +339,194 @@ pub fn save(
     if bytes.len() > MAX_ENTRY_BYTES {
         return Err(error("creature brain artifact exceeds size limit"));
     }
-    let mut tmp = tempfile::NamedTempFile::new_in(root).map_err(error)?;
+    if compressed {
+        zstd::bulk::compress(&bytes, ZSTD_LEVEL).map_err(error)
+    } else {
+        Ok(bytes)
+    }
+}
+
+/// Decodes and verifies a signed [`CreatureBrainEntry`] from raw JSON or
+/// zstd-compressed JSON bytes (enforcing the uncompressed size cap).
+pub fn decode_entry_bytes(raw: &[u8]) -> Result<CreatureBrainEntry, EvolutionError> {
+    let owned;
+    let json_bytes: &[u8] = if raw.starts_with(&ZSTD_MAGIC) {
+        let decoder = zstd::stream::read::Decoder::new(raw).map_err(error)?;
+        let mut buf = Vec::new();
+        decoder
+            .take((MAX_ENTRY_BYTES + 1) as u64)
+            .read_to_end(&mut buf)
+            .map_err(error)?;
+        if buf.len() > MAX_ENTRY_BYTES {
+            return Err(error("decompressed creature brain exceeds size limit"));
+        }
+        owned = buf;
+        &owned
+    } else {
+        raw
+    };
+    let envelope: Envelope = serde_json::from_slice(json_bytes).map_err(error)?;
+    let canonical = serde_json::to_vec(&envelope.entry).map_err(error)?;
+    if sha256_hex(&canonical) != envelope.sha256 {
+        return Err(error("creature brain checksum mismatch"));
+    }
+    envelope.entry.validate()?;
+    Ok(envelope.entry)
+}
+
+/// Returns all validated built-in brains compiled into the binary.
+pub fn builtin_entries() -> Vec<CreatureBrainEntry> {
+    BUILTIN_BRAINS
+        .iter()
+        .filter_map(|builtin| {
+            let entry = decode_entry_bytes(builtin.bytes).ok()?;
+            (entry.slug == builtin.slug && entry.origin.task == builtin.task).then_some(entry)
+        })
+        .collect()
+}
+
+/// Loads a single built-in brain by exact `slug` (with or without `builtin:` prefix).
+pub fn load_builtin(slug: &str) -> Result<CreatureBrainEntry, EvolutionError> {
+    let trimmed = slug.trim();
+    let slug = trimmed.strip_prefix(BUILTIN_PREFIX).unwrap_or(trimmed);
+    let builtin = BUILTIN_BRAINS
+        .iter()
+        .find(|b| b.slug == slug)
+        .ok_or_else(|| error(format!("built-in creature brain '{slug}' not found")))?;
+    let entry = decode_entry_bytes(builtin.bytes)?;
+    if entry.slug != builtin.slug {
+        return Err(error("built-in creature brain slug mismatch"));
+    }
+    Ok(entry)
+}
+
+/// Loads all compatible [`LiveCreatureDriver`]s from the built-in registry
+/// (optionally filtered to `task`), sorted deterministically by slug.
+pub fn load_builtin_roster(
+    task: Option<CreatureTask>,
+    body: BodyProfile<'static>,
+) -> Vec<LiveCreatureDriver> {
+    let mut entries: Vec<_> = builtin_entries()
+        .into_iter()
+        .filter(|e| task.is_none_or(|t| e.origin.task == t))
+        .collect();
+    entries.sort_by(|a, b| a.slug.cmp(&b.slug));
+    entries
+        .iter()
+        .filter_map(|entry| LiveCreatureDriver::from_entry(entry, body).ok())
+        .collect()
+}
+
+/// Loads all compatible [`LiveCreatureDriver`]s from both the built-in registry
+/// and an optional local library directory `root` (local slugs override built-ins),
+/// optionally filtered to `task`, in deterministic slug order.
+pub fn load_roster(
+    root: Option<&Path>,
+    task: Option<CreatureTask>,
+    body: BodyProfile<'static>,
+) -> Vec<LiveCreatureDriver> {
+    let mut by_slug: BTreeMap<String, CreatureBrainEntry> = BTreeMap::new();
+    for entry in builtin_entries() {
+        if task.is_none_or(|t| entry.origin.task == t) {
+            by_slug.insert(entry.slug.clone(), entry);
+        }
+    }
+    if let Some(dir) = root {
+        for entry in list(dir).entries {
+            if task.is_none_or(|t| entry.origin.task == t) {
+                by_slug.insert(entry.slug.clone(), entry);
+            }
+        }
+    }
+    by_slug
+        .values()
+        .filter_map(|entry| LiveCreatureDriver::from_entry(entry, body).ok())
+        .collect()
+}
+
+/// Saves a validated C3 brain entry atomically with a SHA-256 checksum as `<slug>.json`.
+pub fn save(
+    root: &Path,
+    entry: &CreatureBrainEntry,
+    overwrite: bool,
+) -> Result<PathBuf, EvolutionError> {
+    save_in_dir(root, entry, false, overwrite)
+}
+
+/// Saves a validated C3 brain entry atomically as zstd-compressed `<slug>.json.zst`.
+pub fn save_compressed(
+    root: &Path,
+    entry: &CreatureBrainEntry,
+    overwrite: bool,
+) -> Result<PathBuf, EvolutionError> {
+    save_in_dir(root, entry, true, overwrite)
+}
+
+fn save_in_dir(
+    root: &Path,
+    entry: &CreatureBrainEntry,
+    compressed: bool,
+    overwrite: bool,
+) -> Result<PathBuf, EvolutionError> {
+    let ext = if compressed { "json.zst" } else { "json" };
+    let path = root.join(format!("{}.{ext}", entry.slug));
+    save_to_path(&path, entry, overwrite)
+}
+
+/// Saves a validated C3 brain entry atomically to an explicit `.json` or `.json.zst` path.
+pub fn save_to_path(
+    path: &Path,
+    entry: &CreatureBrainEntry,
+    overwrite: bool,
+) -> Result<PathBuf, EvolutionError> {
+    let Some(stem) = entry_slug_from_path(path) else {
+        return Err(error(
+            "creature brain output path must end in .json or .json.zst",
+        ));
+    };
+    if stem != entry.slug {
+        return Err(error(format!(
+            "output filename stem '{stem}' disagrees with entry slug '{}'",
+            entry.slug
+        )));
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(error)?;
+    if !overwrite && path.try_exists().map_err(error)? {
+        let existing = load_file(path)?;
+        if existing.genome_id == entry.genome_id && existing.origin == entry.origin {
+            return Ok(path.to_path_buf());
+        }
+        return Err(error(format!(
+            "brain '{}' already exists at {}; pass --overwrite or choose a different name",
+            entry.slug,
+            path.display()
+        )));
+    }
+    let compressed = is_compressed_path(path);
+    let bytes = encode_entry_bytes(entry, compressed)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(error)?;
     tmp.write_all(&bytes).map_err(error)?;
     tmp.as_file().sync_all().map_err(error)?;
     if overwrite {
-        tmp.persist(&path).map_err(|e| error(e.error))?;
-    } else if let Err(e) = tmp.persist_noclobber(&path) {
+        tmp.persist(path).map_err(|e| error(e.error))?;
+    } else if let Err(e) = tmp.persist_noclobber(path) {
         if e.error.kind() != std::io::ErrorKind::AlreadyExists {
             return Err(error(e.error));
         }
-        let existing = load_file(&path)?;
+        let existing = load_file(path)?;
         if existing.genome_id != entry.genome_id {
             return Err(error(format!("brain '{}' already exists", entry.slug)));
         }
     }
     #[cfg(unix)]
-    fs::File::open(root)
+    fs::File::open(parent)
         .and_then(|f| f.sync_all())
         .map_err(error)?;
-    Ok(path)
+    Ok(path.to_path_buf())
 }
 
 /// Saves a brain under a unique slug derived from `origin.name`.
@@ -360,8 +549,16 @@ pub fn save_unique(
             let prefix = base[..base.len().min(prefix_len)].trim_end_matches('-');
             format!("{prefix}{tail}")
         };
-        let path = root.join(format!("{candidate}.json"));
-        if path.try_exists().map_err(error)? {
+        let json_path = root.join(format!("{candidate}.json"));
+        let zst_path = root.join(format!("{candidate}.json.zst"));
+        let existing_path = if zst_path.try_exists().map_err(error)? {
+            Some(zst_path)
+        } else if json_path.try_exists().map_err(error)? {
+            Some(json_path)
+        } else {
+            None
+        };
+        if let Some(path) = existing_path {
             if let Ok(existing) = load_file(&path)
                 && existing.genome_id == genome.id()
             {
@@ -380,15 +577,13 @@ pub fn save_unique(
     Err(error("creature brain library is full"))
 }
 
-/// Promotes the latest champion (or a specific genome file/ID) from a saved
-/// training run directory into the named C3 brain library.
-pub fn promote_from_run(
+/// Builds a validated [`CreatureBrainEntry`] from a saved training run
+/// directory without writing it to disk.
+pub fn build_entry_from_run(
     run_dir: &Path,
-    library_root: &Path,
     name: &str,
     genome_spec: Option<&str>,
     notes: Option<String>,
-    overwrite: bool,
 ) -> Result<CreatureBrainEntry, EvolutionError> {
     let slug = slug_from_name(name)?;
     let config = Trainer::read_config(run_dir).map_err(error)?;
@@ -437,7 +632,20 @@ pub fn promote_from_run(
         recipe: Some(crate::creature_task::recipe_id(config.task).to_owned()),
         notes: notes.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()),
     };
-    let entry = CreatureBrainEntry::new(slug, origin, genome)?;
+    CreatureBrainEntry::new(slug, origin, genome)
+}
+
+/// Promotes the latest champion (or a specific genome file/ID) from a saved
+/// training run directory into the named C3 brain library.
+pub fn promote_from_run(
+    run_dir: &Path,
+    library_root: &Path,
+    name: &str,
+    genome_spec: Option<&str>,
+    notes: Option<String>,
+    overwrite: bool,
+) -> Result<CreatureBrainEntry, EvolutionError> {
+    let entry = build_entry_from_run(run_dir, name, genome_spec, notes)?;
     save(library_root, &entry, overwrite)?;
     Ok(entry)
 }
@@ -458,12 +666,16 @@ pub fn list(root: &Path) -> Catalog {
     };
     let mut paths: Vec<PathBuf> = read_dir
         .filter_map(|res| res.ok().map(|entry| entry.path()))
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+        .filter(|path| entry_slug_from_path(path).is_some())
         .collect();
     paths.sort();
     for path in paths.into_iter().take(MAX_ENTRIES) {
         match load_file(&path) {
-            Ok(entry) => catalog.entries.push(entry),
+            Ok(entry) => {
+                if !catalog.entries.iter().any(|e| e.slug == entry.slug) {
+                    catalog.entries.push(entry);
+                }
+            }
             Err(e) => {
                 let name = path
                     .file_name()
@@ -476,23 +688,33 @@ pub fn list(root: &Path) -> Catalog {
     catalog
 }
 
-/// Loads a single saved C3 brain by exact `slug`, exact `genome_id`, or unique
-/// `genome_id` prefix (at least 8 hex characters).
+/// Loads a single saved C3 brain by `builtin:<slug>`, exact `slug`, exact
+/// `genome_id`, or unique `genome_id` prefix (at least 8 hex characters).
 pub fn load(root: &Path, slug_or_id: &str) -> Result<CreatureBrainEntry, EvolutionError> {
     let trimmed = slug_or_id.trim();
     if trimmed.is_empty() {
         return Err(error("brain identifier must not be empty"));
     }
+    if trimmed.starts_with(BUILTIN_PREFIX) {
+        return load_builtin(trimmed);
+    }
     if validate_slug(trimmed).is_ok() {
-        let direct = root.join(format!("{trimmed}.json"));
-        if direct.try_exists().map_err(error)? {
-            return load_file(&direct);
+        for ext in ["json.zst", "json"] {
+            let direct = root.join(format!("{trimmed}.{ext}"));
+            if direct.try_exists().map_err(error)? {
+                return load_file(&direct);
+            }
         }
     }
-    let catalog = list(root);
-    let mut matches: Vec<CreatureBrainEntry> = catalog
-        .entries
-        .into_iter()
+    let mut by_slug: BTreeMap<String, CreatureBrainEntry> = BTreeMap::new();
+    for entry in builtin_entries() {
+        by_slug.insert(entry.slug.clone(), entry);
+    }
+    for entry in list(root).entries {
+        by_slug.insert(entry.slug.clone(), entry);
+    }
+    let mut matches: Vec<CreatureBrainEntry> = by_slug
+        .into_values()
         .filter(|entry| {
             entry.slug == trimmed
                 || entry.genome_id == trimmed
@@ -513,12 +735,16 @@ pub fn load(root: &Path, slug_or_id: &str) -> Result<CreatureBrainEntry, Evoluti
     }
 }
 
-/// Resolves a brain specifier that may be either a saved library slug/ID in
-/// `root` or a direct path to a signed library entry / raw `C3Genome` JSON file.
+/// Resolves a brain specifier that may be `builtin:<slug>`, a saved library
+/// slug/ID in `root`, or a direct path to a signed `.json`/`.json.zst` entry or
+/// raw `C3Genome` JSON file.
 pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, EvolutionError> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
         return Err(error("brain specifier must not be empty"));
+    }
+    if trimmed.starts_with(BUILTIN_PREFIX) {
+        return load_builtin(trimmed);
     }
     let path = Path::new(trimmed);
     if path.is_file() {
@@ -527,7 +753,9 @@ pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, Evolutio
         }
         let bytes = read_bounded(path, MAX_MODEL_BYTES)?;
         let genome = C3Genome::from_json(&bytes).map_err(error)?;
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("brain");
+        let stem = entry_slug_from_path(path)
+            .or_else(|| path.file_stem().and_then(|s| s.to_str()))
+            .unwrap_or("brain");
         let slug = slug_from_name(stem).unwrap_or_else(|_| "brain".into());
         return CreatureBrainEntry::new(
             slug,
@@ -545,22 +773,30 @@ pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, Evolutio
     load(root, trimmed)
 }
 
-/// Deletes a saved C3 brain by exact `slug`.
+/// Deletes a saved C3 brain by exact `slug` (`.json` or `.json.zst`).
 pub fn delete(root: &Path, slug: &str) -> Result<(), EvolutionError> {
     validate_slug(slug)?;
-    let path = root.join(format!("{slug}.json"));
-    if !path.try_exists().map_err(error)? {
+    let mut removed = false;
+    for ext in ["json.zst", "json"] {
+        let path = root.join(format!("{slug}.{ext}"));
+        if !path.try_exists().map_err(error)? {
+            continue;
+        }
+        if !path
+            .symlink_metadata()
+            .map_err(error)?
+            .file_type()
+            .is_file()
+        {
+            return Err(error("creature brain entry must be a regular file"));
+        }
+        fs::remove_file(&path).map_err(error)?;
+        removed = true;
+    }
+    if !removed {
         return Err(error(format!("creature brain '{slug}' does not exist")));
     }
-    if !path
-        .symlink_metadata()
-        .map_err(error)?
-        .file_type()
-        .is_file()
-    {
-        return Err(error("creature brain entry must be a regular file"));
-    }
-    fs::remove_file(&path).map_err(error)
+    Ok(())
 }
 
 fn load_file(path: &Path) -> Result<CreatureBrainEntry, EvolutionError> {
@@ -573,16 +809,11 @@ fn load_file(path: &Path) -> Result<CreatureBrainEntry, EvolutionError> {
         return Err(error("creature brain artifact must be a regular file"));
     }
     let bytes = read_bounded(path, MAX_ENTRY_BYTES)?;
-    let envelope: Envelope = serde_json::from_slice(&bytes).map_err(error)?;
-    let canonical = serde_json::to_vec(&envelope.entry).map_err(error)?;
-    if sha256_hex(&canonical) != envelope.sha256 {
-        return Err(error("creature brain checksum mismatch"));
-    }
-    envelope.entry.validate()?;
-    if path.file_stem().and_then(|s| s.to_str()) != Some(envelope.entry.slug.as_str()) {
+    let entry = decode_entry_bytes(&bytes)?;
+    if entry_slug_from_path(path) != Some(entry.slug.as_str()) {
         return Err(error("creature brain filename disagrees with entry slug"));
     }
-    Ok(envelope.entry)
+    Ok(entry)
 }
 
 /// Live stateful C3 neural driver shared by Clock, Spaceling Lab, and Spacewars.
@@ -841,5 +1072,85 @@ mod tests {
         assert!(!c2.run && !c2.dive);
         a.reset();
         assert_eq!(a.decide(&obs), c1);
+    }
+
+    #[test]
+    fn compressed_zst_round_trip_and_roster_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let g1 = sample_genome(17);
+        let g2 = sample_genome(23);
+        let duck_entry = CreatureBrainEntry::new(
+            "duck-alpha",
+            CreatureBrainOrigin {
+                name: "Duck Alpha".into(),
+                task: CreatureTask::ClockDuck,
+                source_run_id: Some("run-a".into()),
+                generation: Some(120),
+                recipe: Some(crate::creature_task::recipe_id(CreatureTask::ClockDuck).into()),
+                notes: None,
+            },
+            g1.clone(),
+        )
+        .unwrap();
+        let spaceling_entry = CreatureBrainEntry::new(
+            "spaceling-beta",
+            CreatureBrainOrigin {
+                name: "Spaceling Beta".into(),
+                task: CreatureTask::SpacelingFlat,
+                source_run_id: Some("run-b".into()),
+                generation: Some(80),
+                recipe: Some(crate::creature_task::recipe_id(CreatureTask::SpacelingFlat).into()),
+                notes: None,
+            },
+            g2.clone(),
+        )
+        .unwrap();
+
+        let zst_path = save_compressed(dir.path(), &duck_entry, false).unwrap();
+        assert!(zst_path.to_string_lossy().ends_with("duck-alpha.json.zst"));
+        let raw_json = encode_entry_bytes(&duck_entry, false).unwrap();
+        let zst_len = fs::metadata(&zst_path).unwrap().len() as usize;
+        assert!(
+            zst_len < raw_json.len() / 2,
+            "expected zstd to compress C3 genome by >2x: zst={zst_len} json={}",
+            raw_json.len()
+        );
+        save(dir.path(), &spaceling_entry, false).unwrap();
+
+        // Both .json and .json.zst appear in list/load/load_spec.
+        let catalog = list(dir.path());
+        assert!(catalog.warnings.is_empty(), "{:?}", catalog.warnings);
+        assert_eq!(catalog.entries.len(), 2);
+        assert_eq!(load(dir.path(), "duck-alpha").unwrap().genome_id, g1.id());
+        assert_eq!(
+            load_spec(dir.path(), zst_path.to_str().unwrap())
+                .unwrap()
+                .genome_id,
+            g1.id()
+        );
+
+        // Task-filtered roster loads only ClockDuck brains for Clock, or all when None.
+        let duck_roster = load_roster(
+            Some(dir.path()),
+            Some(CreatureTask::ClockDuck),
+            BodyProfile::duck(),
+        );
+        assert_eq!(duck_roster.len(), 1);
+        assert_eq!(duck_roster[0].slug(), "duck-alpha");
+        let full_roster = load_roster(Some(dir.path()), None, BodyProfile::duck());
+        assert_eq!(full_roster.len(), 2);
+
+        // Deleting by slug removes the .json.zst file cleanly.
+        delete(dir.path(), "duck-alpha").unwrap();
+        assert!(!zst_path.exists());
+    }
+
+    #[test]
+    fn bundled_builtin_brains_validate_and_decode() {
+        for builtin in BUILTIN_BRAINS {
+            let entry = load_builtin(builtin.slug).expect("valid builtin brain");
+            assert_eq!(entry.slug, builtin.slug);
+            assert_eq!(entry.origin.task, builtin.task);
+        }
     }
 }

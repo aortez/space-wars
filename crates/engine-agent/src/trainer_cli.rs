@@ -201,6 +201,13 @@ pub(super) enum BrainCommand {
         /// Override the C3 brain library directory. Defaults to `<config-dir>/training/creature-brains`.
         #[arg(long)]
         library: Option<PathBuf>,
+        /// Write directly to an explicit `.json` or `.json.zst` file (or `-` for stdout)
+        /// instead of the library directory.
+        #[arg(long, value_name = "PATH")]
+        out: Option<PathBuf>,
+        /// Write zstd-compressed `.json.zst` (implied when `--out` ends with `.json.zst`).
+        #[arg(long)]
+        compress: bool,
         /// Optional notes describing this brain.
         #[arg(long)]
         notes: Option<String>,
@@ -730,21 +737,46 @@ fn run_brain_command(action: BrainCommand) -> Result<(), Box<dyn std::error::Err
             name,
             genome,
             library,
+            out,
+            compress,
             notes,
             overwrite,
         } => {
+            let entry =
+                creature_brains::build_entry_from_run(&run_dir, &name, genome.as_deref(), notes)?;
+            if let Some(out_path) = out {
+                if out_path.as_os_str() == "-" {
+                    let bytes = creature_brains::encode_entry_bytes(&entry, compress)?;
+                    let mut stdout = io::stdout().lock();
+                    stdout.write_all(&bytes)?;
+                    return Ok(());
+                }
+                let saved = creature_brains::save_to_path(&out_path, &entry, overwrite)?;
+                let mut stdout = io::stdout().lock();
+                writeln!(
+                    stdout,
+                    "Saved C3 brain '{}' (slug={}, task={}, gen={}, genome={}) -> {}",
+                    entry.origin.name,
+                    entry.slug,
+                    entry.origin.task.slug(),
+                    entry
+                        .origin
+                        .generation
+                        .map_or_else(|| "-".into(), |g| g.to_string()),
+                    &entry.genome_id[..12.min(entry.genome_id.len())],
+                    saved.display(),
+                )?;
+                return Ok(());
+            }
             let lib_dir = resolve_brain_library(library)?;
-            let entry = creature_brains::promote_from_run(
-                &run_dir,
-                &lib_dir,
-                &name,
-                genome.as_deref(),
-                notes,
-                overwrite,
-            )?;
-            let mut out = io::stdout().lock();
+            let saved = if compress {
+                creature_brains::save_compressed(&lib_dir, &entry, overwrite)?
+            } else {
+                creature_brains::save(&lib_dir, &entry, overwrite)?
+            };
+            let mut stdout = io::stdout().lock();
             writeln!(
-                out,
+                stdout,
                 "Saved C3 brain '{}' (slug={}, task={}, gen={}, genome={}) -> {}",
                 entry.origin.name,
                 entry.slug,
@@ -754,7 +786,7 @@ fn run_brain_command(action: BrainCommand) -> Result<(), Box<dyn std::error::Err
                     .generation
                     .map_or_else(|| "-".into(), |g| g.to_string()),
                 &entry.genome_id[..12.min(entry.genome_id.len())],
-                lib_dir.join(format!("{}.json", entry.slug)).display(),
+                saved.display(),
             )?;
             Ok(())
         }
@@ -820,7 +852,7 @@ fn run_brain_command(action: BrainCommand) -> Result<(), Box<dyn std::error::Err
         }
         BrainCommand::Show { brain, library } => {
             let lib_dir = resolve_brain_library(library)?;
-            let entry = creature_brains::load(&lib_dir, &brain)?;
+            let entry = creature_brains::load_spec(&lib_dir, &brain)?;
             #[derive(serde::Serialize)]
             struct BrainDetails<'a> {
                 slug: &'a str,
