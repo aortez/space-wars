@@ -14,6 +14,7 @@ use engine_gravity::{
 };
 use engine_rapier::{
     SURFACE_GRAVITY,
+    navigation::{ArrivalCriteria, NavigationGoal},
     rover::PlanetAssembly,
     spaceling::{SpacelingAssembly, SpacelingBalance, SpacelingControl, SpacelingSpec},
     world::{
@@ -172,6 +173,17 @@ impl SpacelingPlanetEpisode {
         )
     }
 
+    /// A crossing requires entering the capture circle, at any speed.
+    pub fn navigation_goal(&self) -> NavigationGoal {
+        let position = self.goal();
+        let offset = position - self.course.planet.center;
+        let velocity = Vec2::new(-offset.y, offset.x) * self.course.omega;
+        NavigationGoal {
+            arrival: Some(ArrivalCriteria::within(GOAL_CAPTURE_RADIUS)),
+            ..NavigationGoal::target(u64::from(self.progress.crossings), position, velocity)
+        }
+    }
+
     pub fn tick_sample(&self) -> Option<SpacelingTickSample> {
         let snap = self.spaceling.snapshot(&self.physics)?;
         let pack = self.spaceling.jetpack();
@@ -217,13 +229,9 @@ impl SpacelingPlanetEpisode {
             can_run: false,
             can_dive: false,
         };
-        let goal = self.goal();
-        let goal_r = goal - self.course.planet.center;
-        let goal_velocity = Vec2::new(-goal_r.y, goal_r.x) * self.course.omega;
         let remaining_seconds = VISIT_TICKS.saturating_sub(self.progress.tick) as f32 * DT;
         let context = CreatureContext {
-            goal,
-            goal_velocity,
+            goal: self.navigation_goal(),
             remaining_seconds,
             previous_move: f32::from(self.controls.move_milli) / 1000.0,
             previous_jump: self.controls.jump,
@@ -442,7 +450,10 @@ impl SpacelingPlanetEpisode {
                     break;
                 }
             }
-            if pos.distance_to(self.goal()) <= GOAL_CAPTURE_RADIUS {
+            if self
+                .navigation_goal()
+                .qualifies(snap.navigation_sample(self.facing))
+            {
                 let remaining = bumps_len.saturating_sub(self.furthest_bump) as u32;
                 self.progress.cleared += remaining;
                 self.progress.crossings = 1;
@@ -470,7 +481,10 @@ impl SpacelingPlanetEpisode {
                     break;
                 }
             }
-            if pos.distance_to(self.goal()) <= GOAL_CAPTURE_RADIUS {
+            if self
+                .navigation_goal()
+                .qualifies(snap.navigation_sample(self.facing))
+            {
                 self.progress.cleared += self.furthest_bump as u32;
                 self.progress.crossings = 2;
                 self.progress.crossing_cleared = 0;

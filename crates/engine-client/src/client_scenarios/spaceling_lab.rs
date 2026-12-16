@@ -7,7 +7,7 @@ use engine_common::{
 };
 use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
 use scenario_spaceling_lab::{
-    SpacelingLabAction, SpacelingLabConfig, SpacelingLabScenario, SpacelingLabState,
+    PlanetBeacon, SpacelingLabAction, SpacelingLabConfig, SpacelingLabScenario, SpacelingLabState,
 };
 
 use super::{
@@ -39,7 +39,7 @@ struct SpacelingBrainHost {
     sensor: Arc<PolarSensor>,
     obs: CreatureObservation,
     active: bool,
-    beacon_angle: f32,
+    beacon: PlanetBeacon,
     builder_was_held: bool,
     decisions: u64,
 }
@@ -52,8 +52,7 @@ impl SpacelingBrainHost {
             sensor,
             obs: CreatureObservation::default(),
             active: true,
-            // Place the first target beacon 60° clockwise from the 12 o'clock spawn.
-            beacon_angle: std::f32::consts::FRAC_PI_2 - std::f32::consts::FRAC_PI_3,
+            beacon: PlanetBeacon::default(),
             builder_was_held: false,
             decisions: 0,
         })
@@ -115,7 +114,7 @@ impl ClientScenario for SpacelingLabClientScenario {
                 }
             }
             if brain.active {
-                let goal = self.state.advance_brain_goal(&mut brain.beacon_angle);
+                let goal = self.state.advance_brain_goal(&mut brain.beacon);
                 if self
                     .state
                     .creature_observation_into(

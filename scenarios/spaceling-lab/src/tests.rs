@@ -169,6 +169,29 @@ fn repeated_actions_reproduce_observations_and_render_frames() {
 }
 
 #[test]
+fn a_rotating_beacon_moves_without_starting_a_new_attempt_until_capture() {
+    let mut state = SpacelingLabScenario::init(Default::default(), 0);
+    let mut beacon = PlanetBeacon::default();
+    let first = state.advance_brain_goal(&mut beacon);
+    for _ in 0..600 {
+        step(&mut state, 1., false);
+        let next = state.advance_brain_goal(&mut beacon);
+        if next.id != first.id {
+            assert_eq!(next.id, first.id + 1);
+            assert_eq!(state.advance_brain_goal(&mut beacon), next);
+            return;
+        }
+        assert_ne!(first.position, next.position);
+        let offset = next.position - state.planet.center;
+        assert_eq!(
+            next.velocity,
+            Vec2::new(-offset.y, offset.x) * state.config.planet_angular_velocity
+        );
+    }
+    panic!("a walking pilot never captured the first beacon");
+}
+
+#[test]
 fn spaceling_can_walk_around_both_bumps_and_whole_planet() {
     for direction in [-1.0, 1.0] {
         let mut state = SpacelingLabScenario::init(SpacelingLabConfig::default(), 0);

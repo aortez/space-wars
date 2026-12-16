@@ -7,7 +7,6 @@ use engine_agent::creature_brains::LiveCreatureDriver;
 use engine_common::{
     Action, RenderFrame, Scenario, Settings, StepResult, TickModel, brain_controls::BodyProfile,
 };
-use engine_core::Vec2;
 use engine_rapier::world::polar::{
     PolarSensor,
     policy::{CreatureContext, CreatureObservation},
@@ -719,7 +718,6 @@ impl ClockDuckBrainHost {
             / 60.0;
         let context = CreatureContext {
             goal,
-            goal_velocity: Vec2::ZERO,
             remaining_seconds,
             previous_move: f32::from(prev.move_milli) / 1000.0,
             previous_jump: prev.jump,

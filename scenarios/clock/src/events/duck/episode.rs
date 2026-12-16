@@ -4,6 +4,7 @@ use crate::{ClockAction, ClockConfig, ClockReading, ClockScenario, ClockState};
 use engine_common::{
     ClockDuckCoursePattern, ClockEventKind, ClockEventProfile, RenderFrame, Scenario,
 };
+use engine_rapier::navigation::NavigationGoal;
 use engine_rapier::world::polar::{
     PolarSensor,
     policy::{CreatureContext, CreatureObservation},
@@ -241,7 +242,7 @@ impl DuckEpisode {
         let duck = self.state.duck_visit.as_ref()?;
         let world = self.state.arena.held(Owner::Visit)?;
         let motion = world.motion(DUCK_BODY)?;
-        let goal = self.goal()?;
+        let goal = self.navigation_goal()?.position;
         Some(DuckTickSample {
             position: motion.position,
             velocity: motion.linear_velocity,
@@ -259,15 +260,12 @@ impl DuckEpisode {
             .duck_visit
             .as_ref()
             .expect("episode retains its terminal visit");
-        let target = |x| duck.render_position(Vec2::new(x, duck.layout.floor_y + duck.radius));
-        let mut walls = [
-            target(3. * duck.radius),
-            target(duck.width - 3. * duck.radius),
-        ];
+        let [entrance, far, exit] = duck.wall_targets();
+        let mut walls = [entrance, far];
         if duck.direction < 0. {
             walls.swap(0, 1);
         }
-        (walls, target(duck.width + 2. * duck.radius))
+        (walls, exit)
     }
 
     pub fn sensor(&self) -> Result<PolarSensor, &'static str> {
@@ -281,18 +279,9 @@ impl DuckEpisode {
     /// The goal is the wall opposite the one touched last until the exit
     /// opens, and then the exit (1D courses), or the active 2D waypoint / open
     /// magic exit portal (2D portal courses).
-    fn goal(&self) -> Option<Vec2> {
+    pub fn navigation_goal(&self) -> Option<NavigationGoal> {
         let duck = self.state.duck_visit.as_ref()?;
-        if let Some(target) = duck.portal_goal_world() {
-            return Some(target);
-        }
-        let (walls, exit) = self.goals();
-        let right = (self.last_wall == Wall::Entrance) == (duck.direction > 0.);
-        Some(if duck.exit_visible() {
-            exit
-        } else {
-            walls[usize::from(right)]
-        })
+        Some(duck.navigation_goal(self.last_wall == Wall::Far))
     }
 
     pub fn observation(&self, sensor: &PolarSensor) -> Result<CreatureObservation, &'static str> {
@@ -307,12 +296,11 @@ impl DuckEpisode {
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
         let duck = self.state.duck_visit.as_ref().ok_or("duck visit ended")?;
-        let goal = self.goal().ok_or("duck visit ended")?;
+        let goal = self.navigation_goal().ok_or("duck visit ended")?;
         self.state.duck_polar_observation_into(
             sensor,
             CreatureContext {
                 goal,
-                goal_velocity: Vec2::ZERO,
                 remaining_seconds: VISIT_TICKS.saturating_sub(duck.tick) as f32 / 60.,
                 previous_move: f32::from(self.controls.move_milli) / 1000.,
                 previous_jump: self.controls.jump,
@@ -633,7 +621,7 @@ mod tests {
                 if let Some((x, width, exit)) = duck_x(&episode) {
                     assert!(!exit, "the exit opened without a lap");
                     assert!(x < width, "the duck passed the closed far end");
-                    assert_ne!(episode.goal(), Some(goal_exit));
+                    assert_ne!(episode.navigation_goal().unwrap().position, goal_exit);
                 }
                 if progress.outcome.is_some() {
                     break progress;
@@ -648,7 +636,10 @@ mod tests {
             carry_a_lap(&mut episode);
             let (_, _, exit) = duck_x(&episode).unwrap();
             assert!(exit, "the exit stayed shut after a lap");
-            assert_eq!(episode.goal(), Some(goal_exit));
+            let exit_request = episode.navigation_goal().unwrap();
+            assert_eq!(exit_request.position, goal_exit);
+            assert!(exit_request.arrival.is_none());
+            assert_eq!(episode.state.duck_live_goal(), Some(exit_request));
             let open = |episode: &DuckEpisode| {
                 let duck = episode.state.duck_visit.as_ref();
                 duck.is_some_and(|duck| duck.door_openness().1 >= 1.0)
@@ -661,6 +652,7 @@ mod tests {
             // the entrance wall. The duck can still leave.
             place(&mut episode, true, 3.0 * radius);
             let counted = episode.step(DuckControls::default());
+            assert_eq!(episode.navigation_goal().unwrap(), exit_request);
             assert_eq!(counted.crossings, 3);
             for inset in [6.0, 2.5] {
                 place(&mut episode, false, inset * radius);
