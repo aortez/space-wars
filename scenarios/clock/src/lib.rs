@@ -1929,6 +1929,7 @@ impl ClockState {
                     });
             }
             self.chess_pack_notified = false;
+            self.chess_face_blend = 0.0;
             self.chess_departure = Some(visit.departure(self.simulation_tick(), cut_short));
             self.arena.release(arena::Owner::Chess);
             self.schedule.finish(ClockEventKind::Chess);
@@ -3388,7 +3389,12 @@ impl ClockState {
         }
         const CHESS_FACE_GLIDE_TICKS: f32 = 45.0;
         let step = 1.0 / CHESS_FACE_GLIDE_TICKS;
-        if self.chess_visit.is_some() && layout.compact_chess_face().is_some() {
+        let compact_chess_face = self
+            .chess_visit
+            .as_ref()
+            .is_some_and(|visit| !matches!(visit.phase(), chess::Phase::Leaving))
+            && layout.compact_chess_face().is_some();
+        if compact_chess_face {
             self.chess_face_blend = (self.chess_face_blend + step).min(1.0);
         } else if self.active_event.is_some() {
             self.chess_face_blend = 0.0;
