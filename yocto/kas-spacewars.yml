@@ -111,10 +111,13 @@ local_conf_header:
     INHERIT += "rm_work"
     INHERIT:remove = "create-spdx"
 
-    # Match the repo's current local Rust toolchain closely enough for locked
-    # dependency builds while using meta-rust-bin's prebuilt cross toolchain.
-    PREFERRED_VERSION_rust-bin-cross-aarch64 = "1.94.0"
-    PREFERRED_VERSION_cargo-bin-cross-aarch64 = "1.94.0"
+    # The compiler that CI builds and tests with, from meta-rust-bin's prebuilt
+    # cross toolchain. Rust 1.94.0 and 1.94.1 miscompile optimized code: a
+    # comparison reduced from the Clock duck trainer's score comes out false at
+    # opt-level 2 and above, on AArch64 too. The OTA image policy in
+    # .github/ci/ota_image_policy.py names the same version.
+    PREFERRED_VERSION_rust-bin-cross-aarch64 = "1.89.0"
+    PREFERRED_VERSION_cargo-bin-cross-aarch64 = "1.89.0"
 
     # Scarthgap's BSP still defaults to 6.6.63, whose SD shutdown races the card
     # poll and can hang a reboot from the Pi 4's SD slot. Upstream fixed it in
