@@ -205,6 +205,24 @@ impl PlanetaryWaterWorld {
         self.ledger.total_volume
     }
 
+    /// Appends another planet's polar water surface to this world without
+    /// disturbing existing planets, droplets, or volume accounting, returning
+    /// the new planet's index.
+    pub fn add_planet(&mut self, spec: PlanetWaterSpec) -> Result<usize, PlanetaryWaterError> {
+        if self.planets.len() >= MAX_PLANETS {
+            return Err(PlanetaryWaterError::TooManyPlanets);
+        }
+        let planet = PolarPlanet::new(spec)?;
+        let index = self.planets.len();
+        self.planets.push(planet);
+        self.poses_start_scratch.push(PlanetPose::default());
+        self.poses_end_scratch.push(PlanetPose::default());
+        self.max_capture_scratch.push(0.0);
+        self.droplet_grid.mark_dirty();
+        self.refresh_ledger();
+        Ok(index)
+    }
+
     /// Updates a planet's target rigid pose (position, linear velocity,
     /// rotation, spin) for the upcoming `step`, interpolating continuously
     /// from its previous stepped pose across substeps.

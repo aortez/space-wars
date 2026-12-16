@@ -134,6 +134,13 @@ pub(super) fn frame_with_storage(
         }
     }
     terrain::render_loose(&mut frame, &state.world, view);
+    crate::planetary_water::live::render_in_world_on_layer(
+        &state.world,
+        camera,
+        viewport.map_or(480.0, |v| v.y),
+        PLANET_LAYER + 2,
+        &mut frame,
+    );
     if let Some(mining) = &observation.mining
         && (mining.held || !state.is_grip_trial())
         && let Some((start, end)) = mining.beam

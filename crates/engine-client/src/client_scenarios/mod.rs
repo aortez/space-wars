@@ -27,6 +27,7 @@ mod scorched_earth;
 mod simulation_worker;
 mod spaceling_lab;
 mod spacewars;
+mod spacewars_water;
 mod surface_sortie;
 mod terrain_grains;
 mod terrain_lab;
@@ -614,6 +615,7 @@ static SCENARIOS: &[ScenarioRegistration] = &[
     surface_sortie::WORLD_REGISTRATION,
     surface_sortie::EXPEDITION_REGISTRATION,
     spacewars::TERRAIN_REGISTRATION,
+    spacewars_water::REGISTRATION,
     surface_sortie::GRIP_REGISTRATION,
     surface_sortie::RETURN_REGISTRATION,
     surface_sortie::TANK_CONTROL_REGISTRATION,
@@ -732,6 +734,7 @@ mod tests {
                 "surface-sortie-world",
                 "surface-expedition",
                 "spacewars-terrain",
+                "spacewars-water",
                 "spacewars-grip",
                 "spacewars-return",
                 "spacewars-tank-control",

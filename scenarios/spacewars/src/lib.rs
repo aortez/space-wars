@@ -24,6 +24,7 @@ pub mod terrain_art;
 pub mod thrusters;
 pub mod weapons;
 pub use contact_charges::{ContactDiagnostics, ContactHit};
+pub use planetary_water::{PlanetaryWaterDiagnostics, water_fixture_controls};
 pub use terrain::{
     TerrainDiagnostics, TerrainMotionAnomaly, TerrainMotionBody, TerrainMotionFrame,
     TerrainMotionPeaks, TerrainMotionStage, fixture_controls as terrain_fixture_controls,
@@ -565,6 +566,7 @@ pub struct SpacewarsState {
     pub player_view_heights: Vec<f32>,
     pub last_step_metrics: SpacewarsStepMetrics,
     terrain: terrain::TerrainState,
+    planetary_water: Option<planetary_water::live::SpacewarsWater>,
     physics: physics::SpacewarsPhysics,
     gravity_solver: GravitySolver,
     gravity_participants: Vec<GravityParticipant>,
@@ -1523,6 +1525,7 @@ impl Scenario for SpacewarsScenario {
             last_step_metrics: SpacewarsStepMetrics::default(),
             physics,
             terrain: terrain::TerrainState::default(),
+            planetary_water: None,
             gravity_solver: GravitySolver::new(),
             gravity_participants: Vec::new(),
             shot_hits: BTreeMap::new(),
@@ -1593,6 +1596,7 @@ impl SpacewarsScenario {
         for action in actions.iter().filter_map(SpacewarsAction::decode) {
             state.apply_action(action);
         }
+        planetary_water::live::apply_fixture_controls(state, actions);
 
         let dt = dt.as_secs_f32();
         if !experimental {
@@ -1604,7 +1608,10 @@ impl SpacewarsScenario {
             update_spaceports(state, dt);
             reconcile_rover_deployments(state, dt);
         }
-        if !experimental && state.sun.is_none() && state.terrain.fixture {
+        if !experimental
+            && state.sun.is_none()
+            && (state.terrain.fixture || state.is_water_fixture())
+        {
             for planet in &mut state.planets {
                 planet.wrapper_angle += planet.wrapper_omega * dt;
             }
@@ -1710,6 +1717,7 @@ impl SpacewarsScenario {
         };
         let gravity_time = gravity_started.elapsed();
         motion_diagnostics_time += terrain::capture_motion(state, TerrainMotionStage::AfterGravity);
+        planetary_water::live::step_and_apply_forces(state, surface_pilots, dt, passive_pilots);
 
         let mut thruster_outputs = [thrusters::ThrusterOutput::default(); MAX_SPACEWARS_SEATS];
         for pilot in surface_pilots.iter_mut().filter(|_| !passive_pilots) {
@@ -1811,7 +1819,7 @@ impl SpacewarsScenario {
         remove_finished_debris(state);
         update_particles(state, dt);
         spawn_random_asteroid(state, dt);
-        if !experimental && !state.terrain.fixture {
+        if !experimental && !state.terrain.fixture && !state.is_water_fixture() {
             update_game_over(state);
         }
 
@@ -6842,6 +6850,7 @@ fn render_state_with_camera(
     }
 
     terrain::render_loose(&mut frame, state, None);
+    planetary_water::live::render_in_world(state, camera, &mut frame);
 
     for rover in &state.rovers {
         let Some(snapshot) = state.physics.rover_snapshot(rover) else {

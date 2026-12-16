@@ -1121,3 +1121,27 @@ fn secondary_splash_capacity_counts_released_parent_slot() {
     );
     assert!((world.total_volume() - expected).abs() < 1e-9);
 }
+
+#[test]
+fn add_planet_preserves_existing_oceans_and_droplets() {
+    let mut world = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig::default(),
+        vec![spacewars_planet(Vec2::ZERO, 60.0, 64)],
+    )
+    .unwrap();
+    let v0 = world.fill_to_surface_radius(0, 64.0).unwrap();
+    world
+        .spawn_droplet(Vec2::new(75.0, 0.0), Vec2::ZERO, 2.0, Some(0))
+        .unwrap();
+
+    let moon_idx = world
+        .add_planet(spacewars_planet(Vec2::new(180.0, 0.0), 20.0, 64))
+        .unwrap();
+    assert_eq!(moon_idx, 1);
+    let v1 = world.fill_to_surface_radius(moon_idx, 22.0).unwrap();
+
+    assert!((world.planets()[0].total_volume() - v0).abs() < 1e-9);
+    assert!((world.planets()[1].total_volume() - v1).abs() < 1e-9);
+    assert_eq!(world.droplets().len(), 1);
+    assert!((world.total_volume() - (v0 + v1 + 2.0)).abs() < 1e-9);
+}
