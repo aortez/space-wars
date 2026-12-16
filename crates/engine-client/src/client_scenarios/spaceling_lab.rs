@@ -140,7 +140,17 @@ impl ClientScenario for SpacelingLabClientScenario {
                 return SpacelingLabScenario::step(&mut self.state, &encoded, dt);
             }
         }
-        SpacelingLabScenario::step(&mut self.state, actions, dt)
+        let previous_tick = self.state.tick;
+        let result = SpacelingLabScenario::step(&mut self.state, actions, dt);
+        // The Lab owns the button edges. Only a fresh trial can restart the
+        // tick counter, including a restart of the same counterweight layout.
+        if self.state.tick <= previous_tick
+            && let Some(brain) = &mut self.brain
+        {
+            brain.driver.reset();
+            brain.beacon = PlanetBeacon::default();
+        }
+        result
     }
 
     fn map_input(&self, input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
@@ -630,6 +640,61 @@ mod tests {
             state,
             brain: Some(brain),
         }
+    }
+
+    #[test]
+    fn a_new_lab_trial_starts_with_fresh_brain_memory_and_beacon() {
+        let mut lab = lab_with_brain();
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+        let brain = lab.brain.as_mut().unwrap();
+        let fresh = brain.driver.clone();
+
+        // Capture a beacon before handing the planet to the live driver.
+        let walk = [SpacelingLabAction::control(1., false)];
+        for _ in 0..600 {
+            SpacelingLabScenario::step(&mut lab.state, &walk, dt);
+            if lab.state.advance_brain_goal(&mut brain.beacon).id == 2 {
+                break;
+            }
+        }
+        assert_eq!(lab.state.advance_brain_goal(&mut brain.beacon).id, 2);
+        for _ in 0..12 {
+            lab.step(&[], dt);
+        }
+
+        let switch = SpacelingLabAction {
+            switch_held: true,
+            ..Default::default()
+        };
+        let weight = SpacelingLabAction {
+            counterweight_held: true,
+            ..Default::default()
+        };
+        // Include a restart of the same bank layout, then return to the planet.
+        for action in [switch, weight, weight, switch] {
+            let decisions = lab.brain.as_ref().unwrap().decisions;
+            for tick in 1..=2 {
+                lab.step(&[action.encode()], dt);
+                assert_eq!(lab.state.tick, tick);
+                assert!(lab.state.brain_goal.is_none());
+                let brain = lab.brain.as_ref().unwrap();
+                assert_eq!(brain.decisions, decisions);
+                assert_eq!(brain.driver.last_controls(), fresh.last_controls());
+            }
+            let mut expected = fresh.clone();
+            for i in 1..=5 {
+                lab.step(&[], dt);
+                let brain = lab.brain.as_ref().unwrap();
+                assert_eq!(brain.decisions, decisions + i);
+                assert_eq!(brain.driver.last_controls(), expected.decide(&brain.obs));
+            }
+        }
+        assert!(lab.state.is_planet_mode());
+        let brain = lab.brain.as_mut().unwrap();
+        assert_eq!(
+            lab.state.advance_brain_goal(&mut brain.beacon),
+            lab.state.advance_brain_goal(&mut PlanetBeacon::default())
+        );
     }
 
     #[test]
