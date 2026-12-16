@@ -72,6 +72,182 @@ fn no_hand_joint(state: &ClockState) {
     );
 }
 
+// Put the same loose, leafy tip down with its bare end toward the open
+// floor. The visitor chooses its route and performs every action itself.
+fn bare_end_in_reach() -> (ClockState, BodyId) {
+    let mut state = stranded(4. / 3., 42);
+    state.admit_evergreen().unwrap();
+    for _ in 0..30 {
+        tick(&mut state);
+    }
+    let wood = state.break_branch([6, 3]);
+    let floor = spaceling(&state).layout.floor_y;
+    let world = state.arena.world_mut().unwrap();
+    assert!(world.set_pose(
+        wood,
+        Vec2::new(8., floor + 0.26),
+        -std::f32::consts::FRAC_PI_2,
+        true
+    ));
+    assert!(world.set_velocity(wood, Vec2::ZERO, 0., true));
+    (state, wood)
+}
+
+fn carrying() -> (ClockState, BodyId, BodyId) {
+    let (mut state, log) = bare_end_in_reach();
+    let cut = until_trip(&mut state, Stage::Cutting, 30 * SECOND);
+    assert_eq!(cut.entity, log.entity.value());
+    let mass = state.arena.world().unwrap().body_mass(log).unwrap();
+    for _ in 0..SECOND - 1 {
+        tick(&mut state);
+        assert_eq!(
+            spaceling(&state).diagnostics().wood_trip.unwrap().stage,
+            Stage::Cutting
+        );
+    }
+    let load = until_trip(&mut state, Stage::Carrying, 2 * SECOND);
+    assert_eq!(load.cut_from, Some(log.entity.value()));
+    let wood = BodyId::new(PhysicsId::new(load.entity), BodyRole::PRIMARY);
+    assert_ne!(wood, log);
+    let world = state.arena.world().unwrap();
+    let carried = world.body_mass(wood).unwrap();
+    assert!((carried - 0.075).abs() < 1e-5);
+    assert!((world.body_mass(log).unwrap() + carried - mass).abs() < 1e-5);
+    assert_eq!(
+        spaceling(&state)
+            .spaceling
+            .grip(world)
+            .unwrap()
+            .collider
+            .entity,
+        wood.entity
+    );
+    (state, log, wood)
+}
+
+#[test]
+fn a_half_log_leaves_the_floor_in_the_hand_and_lands_before_release() {
+    let (mut state, log, wood) = carrying();
+    let floor = spaceling(&state).layout.floor_y;
+    let mut lifted = false;
+    let mut together = false;
+    for _ in 0..6 * SECOND {
+        tick(&mut state);
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        let suit = pilot.spaceling.snapshot(world).unwrap();
+        let load = world.motion(wood).unwrap();
+        let trip = pilot.diagnostics().wood_trip.unwrap();
+        assert_eq!(trip.entity, wood.entity.value());
+        assert_eq!(trip.at_milli, (load.position.x * 1000.).round() as i32);
+        if trip.stage == Stage::Settling {
+            assert!(together && suit.grounded());
+            no_hand_joint(&state);
+            break;
+        }
+        assert_eq!(trip.stage, Stage::Carrying);
+        assert_eq!(world.body_kind(wood), Some(BodyKind::Dynamic));
+        assert_eq!(world.body_kind(body()), Some(BodyKind::Dynamic));
+        let grip = pilot.spaceling.grip(world).unwrap();
+        assert_eq!(grip.collider.entity, wood.entity);
+        assert_eq!(pilot.hand(), Some(grip.point));
+        assert_eq!(pilot.facing, grip.side);
+        let (low, _) = world.body_solid_bounds(wood).unwrap();
+        lifted |= !suit.grounded() && low.y > floor + 0.75 && pilot.jet().is_some();
+        together |= lifted && suit.grounded() && pilot.phase == Phase::Standing;
+    }
+    let delivered = until_trip(&mut state, Stage::Delivered, 3 * SECOND);
+    assert!(lifted && together);
+    assert_eq!(delivered.entity, wood.entity.value());
+    assert_eq!(delivered.goal_milli.abs_diff(delivered.from_milli), 4000);
+    assert!(delivered.at_milli.abs_diff(delivered.goal_milli) < 350);
+    state.clear_stranded();
+    no_hand_joint(&state);
+    let world = state.arena.world().unwrap();
+    assert!(world.contains_body(log) && world.contains_body(wood));
+    assert!(
+        world
+            .motion(log)
+            .unwrap()
+            .position
+            .distance_to(world.motion(wood).unwrap().position)
+            > 4.
+    );
+    state.grove.clear();
+    state.arena.release(Owner::Evergreen);
+    assert!(
+        state
+            .arena
+            .world()
+            .is_none_or(|w| !w.contains_body(log) && !w.contains_body(wood))
+    );
+}
+
+#[test]
+fn interrupting_a_cut_leaves_the_original_log_whole() {
+    let (mut state, log) = bare_end_in_reach();
+    until_trip(&mut state, Stage::Cutting, 30 * SECOND);
+    let mass = state.arena.world().unwrap().body_mass(log);
+    for _ in 0..SECOND - 1 {
+        tick(&mut state);
+    }
+    act(&mut state, ClockAction::preview_event(ClockEventKind::Rain));
+    tick(&mut state);
+    let trip = spaceling(&state).diagnostics().wood_trip.unwrap();
+    assert_eq!(trip.stage, Stage::Abandoned);
+    assert!(trip.cut_from.is_none());
+    assert_eq!(state.arena.world().unwrap().body_mass(log), mass);
+    no_hand_joint(&state);
+}
+
+fn airborne() -> (ClockState, BodyId, BodyId) {
+    let (mut state, log, wood) = carrying();
+    let floor = spaceling(&state).layout.floor_y;
+    for _ in 0..3 * SECOND {
+        tick(&mut state);
+        let load = state.arena.world().unwrap().motion(wood).unwrap();
+        if load.position.y > floor + 1. && load.linear_velocity.length() > 1. {
+            return (state, log, wood);
+        }
+    }
+    panic!("load never cleared the floor");
+}
+
+#[test]
+fn a_slip_in_flight_leaves_the_pilot_to_land_empty_handed() {
+    use engine_rapier::spaceling::grip::GripLoss;
+    let (mut state, _, wood) = airborne();
+    let world = state.arena.world_mut().unwrap();
+    assert!(world.set_velocity(wood, Vec2::X * 12., 0., true));
+    let lost = until_trip(&mut state, Stage::Abandoned, SECOND);
+    let pilot = spaceling(&state);
+    assert_eq!(pilot.spaceling.grip_loss(), Some(GripLoss::Slipped));
+    assert!(pilot.hand().is_none());
+    no_hand_joint(&state);
+    until_phase(&mut state, Phase::Standing, flight::TRIP_TICKS);
+    assert_eq!(spaceling(&state).diagnostics().wood_trip, Some(lost));
+    assert!(state.arena.world().unwrap().contains_body(wood));
+}
+
+#[test]
+fn an_interruption_in_flight_drops_the_offcut_with_its_own_momentum() {
+    let (mut state, log, wood) = airborne();
+    let before = state.arena.world().unwrap().motion(wood).unwrap();
+    act(&mut state, ClockAction::preview_event(ClockEventKind::Rain));
+    no_hand_joint(&state);
+    let pilot = spaceling(&state);
+    assert!(pilot.hand().is_none());
+    assert_eq!(
+        pilot.diagnostics().wood_trip.unwrap().stage,
+        Stage::Abandoned
+    );
+    let world = state.arena.world().unwrap();
+    assert_eq!(world.motion(wood), Some(before));
+    assert!(world.contains_body(log));
+    tick(&mut state);
+    assert_ne!(state.arena.world().unwrap().motion(wood), Some(before));
+}
+
 #[test]
 fn the_same_wood_stays_where_it_was_delivered_after_takeoff() {
     let (mut state, wood) = pulling();
@@ -101,11 +277,8 @@ fn the_same_wood_stays_where_it_was_delivered_after_takeoff() {
     no_hand_joint(&state);
 }
 
-#[test]
-fn a_blockage_after_pickup_ends_the_attempt() {
-    let (mut state, wood) = pulling();
+fn obstruction(state: &mut ClockState, position: Vec2) {
     let id = PhysicsId::new(canonical::TEST_OBSTACLES.start);
-    let position = spaceling(&state).feet + Vec2::new(1., 0.5);
     assert!(state.arena.world_mut().unwrap().insert_body(
         BodyId::new(id, BodyRole::PRIMARY),
         BodySpec {
@@ -119,6 +292,27 @@ fn a_blockage_after_pickup_ends_the_attempt() {
             0.5
         )],
     ));
+}
+
+#[test]
+fn a_low_ceiling_keeps_the_whole_log_on_the_ground() {
+    let (mut state, wood) = bare_end_in_reach();
+    let floor = spaceling(&state).layout.floor_y;
+    let mass = state.arena.world().unwrap().body_mass(wood);
+    obstruction(&mut state, Vec2::new(4., floor + 2.));
+    let trip = until_trip(&mut state, Stage::Pulling, 30 * SECOND);
+    assert_eq!(trip.entity, wood.entity.value());
+    assert!(trip.cut_from.is_none());
+    until_trip(&mut state, Stage::Delivered, 10 * SECOND);
+    assert_eq!(state.arena.world().unwrap().body_mass(wood), mass);
+    no_hand_joint(&state);
+}
+
+#[test]
+fn a_blockage_after_pickup_ends_the_attempt() {
+    let (mut state, wood) = pulling();
+    let position = spaceling(&state).feet + Vec2::new(1., 0.5);
+    obstruction(&mut state, position);
     until_trip(&mut state, Stage::Abandoned, 4 * SECOND);
     assert!(state.arena.world().unwrap().motion(wood).is_some());
     assert_eq!(spaceling(&state).phase, Phase::Standing);

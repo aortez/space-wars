@@ -1,15 +1,21 @@
-//! One delivery on a quiet floor. Only the spaceling travels by jetpack.
-//! The wood stays in the grove and the hand does all the hauling.
+//! One delivery on a quiet floor. Crosscut and fly a light piece when
+//! there's room, or pull the log on foot. The grove owns both pieces.
 use super::*;
+use crate::evergreen::Evergreen;
 use engine_common::{ClockWoodStage as Stage, ClockWoodTrip};
+use engine_rapier::spaceling::{grip::HAND_OFFSET, jetpack::Carry};
 
 // Walk slowly enough to keep the hand on a heavy tip and ease off
 // over the last part of the pull. All distances are in meters.
 const PACE: f32 = 0.25;
 const HAUL: f32 = 4.0;
+// Leave space for the pilot beyond the drop and for floor contact slop.
+const ROOM_BEYOND: f32 = 1.5;
+const FLOOR_GAP: f32 = 0.03;
 const TOLERANCE: f32 = 0.35;
 const REST_TICKS: u64 = SECOND / 2;
 const APPROACH_TICKS: u64 = 3 * SECOND;
+const CUT_TICKS: u64 = SECOND;
 const SETTLE_TICKS: u64 = 3 * SECOND;
 // Include the crossing and a possible recharge on the way to the wood.
 const LIMIT: u64 = 30 * SECOND;
@@ -18,6 +24,7 @@ const LIMIT: u64 = 30 * SECOND;
 pub(super) struct Trip {
     stage: Stage,
     wood: BodyId,
+    cut_from: Option<BodyId>,
     from: f32,
     goal: f32,
     landing: Vec2,
@@ -38,11 +45,54 @@ impl Trip {
         ClockWoodTrip {
             stage: self.stage,
             entity: self.wood.entity.value(),
+            cut_from: self.cut_from.map(|b| b.entity.value()),
             from_milli: mm(self.from),
             goal_milli: mm(self.goal),
             at_milli: mm(self.at),
         }
     }
+
+    fn way(&self) -> f32 {
+        (self.goal - self.from).signum()
+    }
+
+    fn can_cut(
+        &self,
+        world: &PhysicsWorld,
+        grove: &[Evergreen],
+        floor: f32,
+        motion: BodyMotion,
+    ) -> bool {
+        // The bare end must be toward the pilot. A solid above the
+        // walking route can still make it too low for a loaded crossing.
+        let tip = Vec2::Y.rotate_radians(motion.angle);
+        let end = self.at + self.way() * (HAUL + ROOM_BEYOND);
+        self.cut_from.is_none()
+            && tip.x * self.way() < -0.98
+            && resting(world, self.wood, motion)
+            && grove
+                .iter()
+                .find_map(|tree| tree.offcut_mass(world, self.wood))
+                .is_some_and(|mass| Carry::can_lift(mass, world.gravity().length()))
+            && lane_clear(world, self.wood, self.at, end, floor, Carry::RISE + 1.5)
+    }
+}
+
+fn lane_clear(
+    world: &PhysicsWorld,
+    wood: BodyId,
+    from: f32,
+    end: f32,
+    floor: f32,
+    height: f32,
+) -> bool {
+    world.current_cuboid_is_clear(
+        Vec2::new((from + end) * 0.5, floor + height * 0.5),
+        0.,
+        Vec2::new((end - from).abs() * 0.5, height * 0.5 - FLOOR_GAP),
+        CollisionGroups::ALL,
+        &[body().entity, wood.entity],
+    )
 }
 
 fn solid(body: BodyId) -> ColliderId {
@@ -60,6 +110,12 @@ fn resting(world: &PhysicsWorld, wood: BodyId, motion: BodyMotion) -> bool {
 impl Stranded {
     pub(crate) fn hand(&self) -> Option<Vec2> {
         self.trip?.hand
+    }
+
+    pub(crate) fn cutting(&self) -> Option<(BodyId, Vec2, f32)> {
+        let trip = self.trip.filter(|t| t.stage == Stage::Cutting)?;
+        let progress = (self.age - self.since) as f32 / CUT_TICKS as f32;
+        Some((trip.wood, trip.hand?, progress))
     }
 
     /// Prefer hauling toward the middle. Leave room beyond the drop for
@@ -81,7 +137,7 @@ impl Stranded {
         let inward = if from < 0. { 1. } else { -1. };
         for way in [inward, -inward] {
             let goal = from + way * HAUL;
-            let end = goal + way * 1.5;
+            let end = goal + way * ROOM_BEYOND;
             let landing = Vec2::new(from + way * 2., floor);
             if (left..=right).contains(&end)
                 && around
@@ -89,13 +145,7 @@ impl Stranded {
                     .iter()
                     .flatten()
                     .all(|bird| bird.distance_to(landing) > BIRD_CLEAR * self.layout.pitch)
-                && world.current_cuboid_is_clear(
-                    Vec2::new((from + end) * 0.5, floor + 0.57),
-                    0.,
-                    Vec2::new((end - from).abs() * 0.5, 0.54),
-                    CollisionGroups::ALL,
-                    &[body().entity, wood.entity],
-                )
+                && lane_clear(world, wood, from, end, floor, 1.14)
             {
                 return Some((wood, from, goal, landing));
             }
@@ -141,6 +191,7 @@ impl Stranded {
         self.trip = Some(Trip {
             stage: Stage::Approaching,
             wood,
+            cut_from: None,
             from,
             goal,
             landing,
@@ -153,6 +204,54 @@ impl Stranded {
         true
     }
 
+    /// Called once the visitor has read the scene and the grove may be
+    /// edited. An interruption on the last tick still cancels the cut.
+    pub(crate) fn finish_cut(&mut self, world: &mut PhysicsWorld, grove: &mut [Evergreen]) {
+        let Some(trip) = self.trip.as_mut().filter(|t| t.stage == Stage::Cutting) else {
+            return;
+        };
+        if self.age - self.since < CUT_TICKS {
+            return;
+        }
+        let log = trip.wood;
+        let way = trip.way();
+        let piece = world
+            .motion(log)
+            .filter(|&m| trip.can_cut(world, grove, self.layout.floor_y, m))
+            .and_then(|_| grove.iter_mut().find_map(|tree| tree.split_log(world, log)));
+        let Some(piece) = piece else {
+            return self.abandon_wood(world);
+        };
+        let from = world.motion(piece.body).unwrap().position.x;
+        trip.cut_from = Some(log);
+        trip.wood = piece.body;
+        trip.from = from;
+        trip.at = from;
+        trip.goal = from + way * HAUL;
+        trip.hand = None;
+        // Wait for fresh contacts and a fresh reach check on the new piece.
+        trip.stage = Stage::Approaching;
+        self.enter(Phase::Standing);
+    }
+
+    /// Flights skip the walking controller. Read back the actual grip and
+    /// wood pose every step, including when the hand slips in the air.
+    pub(super) fn track_load(&mut self, world: &mut PhysicsWorld) {
+        if let Some(trip) = self.trip.as_mut().filter(|t| t.stage == Stage::Carrying) {
+            if let Some(grip) = self.spaceling.grip(world)
+                && grip.collider == solid(trip.wood)
+                && let Some(motion) = world.motion(trip.wood)
+                && self.age - trip.started < LIMIT
+            {
+                trip.at = motion.position.x;
+                trip.hand = Some(grip.point);
+                self.facing = grip.side;
+            } else {
+                self.abandon_wood(world);
+            }
+        }
+    }
+
     pub(super) fn abandon_wood(&mut self, world: &mut PhysicsWorld) {
         if let Some(trip) = &mut self.trip
             && trip.active()
@@ -160,6 +259,9 @@ impl Stranded {
             trip.stage = Stage::Abandoned;
             trip.hand = None;
             self.spaceling.release_grip(world);
+            if let Some(flight) = &mut self.flight {
+                flight.carry = None;
+            }
             if matches!(self.phase, Phase::Walking | Phase::Standing) {
                 self.pause_on_floor();
             }
@@ -170,6 +272,7 @@ impl Stranded {
         &mut self,
         world: &mut PhysicsWorld,
         snapshot: SpacelingSnapshot,
+        around: Surroundings<'_>,
     ) -> bool {
         let Some(trip) = self.trip.as_mut().filter(|t| t.active()) else {
             return false;
@@ -179,7 +282,7 @@ impl Stranded {
             return true;
         };
         trip.at = motion.position.x;
-        let way = (trip.goal - trip.from).signum();
+        let way = trip.way();
         self.facing = -way;
         if self.age - trip.started >= LIMIT {
             self.abandon_wood(world);
@@ -206,16 +309,50 @@ impl Stranded {
                     }
                     return true;
                 }
+                let target = solid(trip.wood);
                 if snapshot.grounded()
-                    && self
-                        .spaceling
-                        .try_grip(world, solid(trip.wood), self.facing)
+                    && let Some(point) = self.spaceling.grip_point(world, target, self.facing)
+                    && trip.can_cut(world, around.grove, self.layout.floor_y, motion)
                 {
-                    trip.stage = Stage::Pulling;
-                    trip.progress = (self.age, trip.at);
+                    trip.hand = Some(point);
+                    trip.stage = Stage::Cutting;
+                    self.enter(Phase::Standing);
+                } else if snapshot.grounded() && self.spaceling.try_grip(world, target, self.facing)
+                {
                     trip.hand = self.spaceling.grip(world).map(|g| g.point);
+                    if trip.cut_from.is_some() {
+                        trip.stage = Stage::Carrying;
+                        // Put the boots beyond the delivery mark so the
+                        // trailing hand can lower the load beside the suit.
+                        let x = trip.goal + way * (HAND_OFFSET + self.spaceling.spec().radius);
+                        let to = Place::Floor(Vec2::new(x, self.layout.floor_y));
+                        self.start_flight(to, Some(Carry::default()));
+                    } else {
+                        trip.stage = Stage::Pulling;
+                        trip.progress = (self.age, trip.at);
+                    }
                 } else {
                     self.control.walk = self.facing * PACE;
+                }
+            }
+            Stage::Cutting => {
+                trip.hand = self
+                    .spaceling
+                    .grip_point(world, solid(trip.wood), self.facing);
+                if trip.hand.is_none() || !snapshot.grounded() || !resting(world, trip.wood, motion)
+                {
+                    self.abandon_wood(world);
+                }
+            }
+            Stage::Carrying => {
+                // The normal flight controller accepted a real landing.
+                if !snapshot.grounded() || (trip.at - trip.goal).abs() > TOLERANCE {
+                    self.abandon_wood(world);
+                } else {
+                    self.spaceling.release_grip(world);
+                    trip.hand = None;
+                    trip.stage = Stage::Settling;
+                    self.enter(Phase::Standing);
                 }
             }
             Stage::Pulling => {

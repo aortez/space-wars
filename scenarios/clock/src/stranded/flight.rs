@@ -21,10 +21,11 @@ pub(super) struct Flight {
     /// Which side to climb on when the destination itself is overhead.
     side: f32,
     pub(super) launched: bool,
+    pub(super) carry: Option<jetpack::Carry>,
 }
 
 impl Flight {
-    fn new(pilot: &Stranded, place: Place) -> Self {
+    fn new(pilot: &Stranded, place: Place, carry: Option<jetpack::Carry>) -> Self {
         let hover = matches!(place, Place::Air(_));
         let goal = NavigationGoal {
             id: u64::from(pilot.flights),
@@ -42,6 +43,7 @@ impl Flight {
             goal,
             side: (pilot.feet.x - goal.position.x).signum(),
             launched: false,
+            carry,
         }
     }
 
@@ -54,6 +56,9 @@ impl Flight {
     fn on_target(&self, pilot: &Stranded, suit: SpacelingSnapshot) -> bool {
         match pilot.place {
             Place::Block(block) => pilot.perch == Some(block) && suit.grounded(),
+            Place::Floor(_) if self.carry.is_some() => suit
+                .support
+                .is_some_and(|s| canonical::ARENA_FLOOR.contains(&s.collider.entity.value())),
             Place::Floor(_) => suit.grounded(),
             Place::Air(_) => !suit.grounded(),
             Place::Water(_) => false,
@@ -73,6 +78,11 @@ impl Flight {
         }
         let spec = pilot.spaceling.spec();
         let pack = pilot.spaceling.jetpack().expect("the visitor's jetpack");
+        if let Some(carry) = &mut self.carry {
+            let input = carry.control(&suit, pack, self.goal, DT);
+            self.launched = carry.launched();
+            return input;
+        }
         let up = suit.up;
         let right = Vec2::new(up.y, -up.x);
         let offset = self.goal.position - suit.motion.position;
@@ -247,12 +257,17 @@ impl Stranded {
     }
 
     pub(super) fn fly(&mut self, to: Place) {
+        self.start_flight(to, None);
+    }
+
+    pub(super) fn start_flight(&mut self, to: Place, carry: Option<jetpack::Carry>) {
         let across = to.feet().x - self.feet.x;
-        if across.abs() > f32::EPSILON {
+        // A loaded pilot backs away, still facing the occupied hand.
+        if carry.is_none() && across.abs() > f32::EPSILON {
             self.facing = across.signum();
         }
         self.flights += 1;
-        self.flight = Some(Flight::new(self, to));
+        self.flight = Some(Flight::new(self, to, carry));
         self.place = to;
         self.enter(Phase::Flying);
     }

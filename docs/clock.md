@@ -2345,16 +2345,21 @@ once and takes the flag, and a restart begins with neither.
 
 **Fallen wood.** Between events, a visitor can make one trip to a loose
 evergreen segment resting on the closed floor. On a long crossing, it
-can land partway across the room to recharge. It lands near the log, grips
-the wood and walks backwards toward a clear spot four meters away. Once
-it lets go, the same piece must rest near the goal for half a second.
-A stalled pull, knockdown or new event ends the attempt. The piece stays
-in the world. See [the first delivery](design/spaceling-scavenging.md#first-clock-delivery)
-for a close-up and a replay.
+can land partway across the room to recharge. If the bare end is within
+reach, a half log is light enough to lift and there is room overhead, the
+pilot spends a second cutting the log in two. The tip keeps the needles
+and cones. The pilot grips the bare half, jumps, flies it four meters
+and opens its hand after landing. Otherwise it pulls the intact log on
+foot. Either delivery requires the wood to rest within 35 cm of the goal
+for half a second. A slip, stalled pull, knockdown or new event ends the
+attempt. The pieces stay in the room. See [the two deliveries](design/spaceling-scavenging.md#first-clock-delivery)
+for replays.
 
 The optional `stranded.spaceling.wood_trip` in `clock state` identifies
-the wood by `entity`. Its `stage` is `approaching`, `pulling`, `settling`,
-`delivered` or `abandoned`. The three horizontal positions `from_milli`,
+the wood by `entity`. Its `stage` is `approaching`, `cutting`, `pulling`,
+`carrying`, `settling`, `delivered` or `abandoned`. After a cut, `cut_from`
+names the original log and `entity` follows the new piece. The pilot
+checks its reach again before pickup. The three horizontal positions `from_milli`,
 `goal_milli` and `at_milli` give the start, target and last observation
 in millimeters. The last observation stops updating when the trip ends.
 
@@ -7366,7 +7371,7 @@ The arena still steps once per moving frame. A pause advances neither timer.
 **Limits.** The fixture uses a single tree. A second admission returns
 `residents`, even after death. An occupied site returns `placement`.
 The same arena claim covers the entire grove in the event. It reserves
-294 bodies, 294 colliders and 393 joints, with up to 192 extra needle
+582 bodies, 582 colliders and 393 joints, with up to 192 extra needle
 colliders during snow. A resize translates the trees and fallen wood
 together. A tree that falls entirely below the room leaves on its own.
 The last one out releases the claim.
@@ -7374,12 +7379,13 @@ The last one out releases the claim.
 | Work | Limit per tree |
 | --- | --- |
 | Wood, including shed and detached segments | 96 bodies over the stay, with at most 96 hinges |
+| Loose offcuts | At most one per segment, up to 96 extra bodies without hinges or tissue |
 | Roots | 35 cells in the ball, at most 35 anchors |
 | Shoots and cones together | 64, including retained foliage on shed wood |
 | Tissue | 195 across all pieces, with the conifer policy's own 160 limit |
-| Arena reservation | 98 bodies, 98 colliders and 131 joints |
+| Arena reservation | 194 bodies, 194 colliders and 131 joints |
 | Light per biological second | 64 living needle tips and 64 candidate sites, in batches of up to 64 |
-| Immersion per moving frame with water | One box query per solid, at most 97 |
+| Immersion per moving frame with water | One box query per solid, at most 193 |
 
 **Reproduction.** Run the focused physics and biology tests, then the
 render checks and the idle measurement. Set `SPACEWARS_CLOCK_ARTIFACTS`

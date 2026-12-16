@@ -1178,6 +1178,7 @@ impl Stranded {
             self.smoke();
         }
         self.breathe(around);
+        self.track_load(world);
         let flying = self.flight.is_some();
         self.check_flight(world, snapshot, around, flag.is_some());
         self.react(world, around);
@@ -1238,7 +1239,7 @@ impl Stranded {
         {
             return self.dodge(world, around);
         }
-        if self.tend_wood(world, snapshot) {
+        if self.tend_wood(world, snapshot, around) {
             return;
         }
         match self.phase {

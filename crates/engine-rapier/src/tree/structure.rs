@@ -96,6 +96,50 @@ pub struct Shape {
     pub sail: f32,
 }
 
+impl Shape {
+    /// Crosscut a free segment halfway along its length. Return the bare
+    /// base and the tip, still in the same tree frame. Shoots and cones
+    /// grow at the tip, so all their mass and sail stay there.
+    pub fn crosscut(self) -> (Self, Self) {
+        let length = self.length * 0.5;
+        let offset = Vec2::Y * (length * 0.5);
+        let shift = offset.rotate_radians(self.rest.1);
+        let mass = engine_material::WOOD.density * self.width * self.width * length;
+        let inertia = mass * (length * length + self.width * self.width) / 12.;
+        let base = Self {
+            length,
+            width: self.width,
+            rest: (self.rest.0 - shift, self.rest.1),
+            mass: ColliderMassProperties {
+                center: Vec2::ZERO,
+                mass,
+                inertia,
+            },
+            sail: 0.,
+        };
+
+        // Subtract the uniform piece about the original center of mass.
+        // The remainder's center need not lie inside the shortened box.
+        let old = self.mass;
+        let remaining = old.mass - mass;
+        let center = (old.center * old.mass + offset * mass) / remaining;
+        let tip = Self {
+            length,
+            rest: (self.rest.0 + shift, self.rest.1),
+            mass: ColliderMassProperties {
+                center: center - offset,
+                mass: remaining,
+                inertia: old.inertia
+                    - inertia
+                    - mass * (offset + old.center).length_squared()
+                    - remaining * (center - old.center).length_squared(),
+            },
+            ..self
+        };
+        (base, tip)
+    }
+}
+
 /// A wood segment's box and inertia, including the shoots and cones on it.
 /// The host places its meter cells in the resting tree's coordinate frame.
 pub fn wood_shape(

@@ -1905,7 +1905,9 @@ impl ClockStrandedDeparture {
 #[serde(rename_all = "kebab-case")]
 pub enum ClockWoodStage {
     Approaching,
+    Cutting,
     Pulling,
+    Carrying,
     Settling,
     Delivered,
     Abandoned,
@@ -1915,6 +1917,10 @@ pub enum ClockWoodStage {
 pub struct ClockWoodTrip {
     pub stage: ClockWoodStage,
     pub entity: u64,
+    /// After a crosscut, the original log. The entity above now names the
+    /// bare piece in transit. Both remain physical parts of the grove.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_from: Option<u64>,
     /// The wood's original, intended and last seen center along the floor, in mm.
     pub from_milli: i32,
     pub goal_milli: i32,

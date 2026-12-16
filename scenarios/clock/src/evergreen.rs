@@ -14,11 +14,12 @@ use engine_core::{
         tree::{self, Conifer, Tree},
     },
 };
-use engine_rapier::tree::Shape as WoodShape;
+use engine_rapier::tree::{LooseWood, Shape as WoodShape};
 use engine_rapier::world::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod biology;
+mod crosscut;
 mod physics;
 mod render;
 
@@ -33,9 +34,12 @@ pub const MAX_TREES: usize = START_RATES.len();
 const CROWN_HEIGHT: f32 = 16.;
 const CROWN_RADIUS: f32 = 7.;
 const BODIES_PER_TREE: usize = MAX_WOOD + 2;
+// Each original segment can give up one bare end. The separate range
+// keeps plant growth and the identities of subsequent trees independent.
+const WOOD_BODIES: usize = MAX_TREES * (BODIES_PER_TREE + MAX_WOOD);
 pub(crate) const BUDGET: Population = Population {
-    bodies: MAX_TREES * BODIES_PER_TREE,
-    colliders: MAX_TREES * BODIES_PER_TREE,
+    bodies: WOOD_BODIES,
+    colliders: WOOD_BODIES,
     joints: MAX_TREES * (MAX_WOOD + MAX_ROOTS),
 };
 
@@ -230,6 +234,7 @@ pub(crate) struct Evergreen {
     brain: Conifer,
     imported: Admitted,
     wood: BTreeMap<u64, Branch>,
+    offcuts: Vec<LooseWood>,
     recovery: Recovery,
     anchors: BTreeMap<u64, JointId>,
     pulled: BTreeSet<u64>,
@@ -498,6 +503,11 @@ impl Evergreen {
                         b.alive,
                     )
                 })
+                .chain(
+                    self.offcuts
+                        .iter()
+                        .map(|piece| part(piece.body, None, piece.half, false, false)),
+                )
                 .collect(),
             anchors: self
                 .anchors
@@ -527,7 +537,7 @@ impl Evergreen {
             age: self.initial_age + o.tick,
             living: o.tissues.iter().filter(|t| t.health > 0).count(),
             tissues: o.tissues.len(),
-            wood: self.wood.len(),
+            wood: self.wood.len() + self.offcuts.len(),
             recovery: self.recovery.counts(),
             live_wood: self.wood.values().filter(|b| b.alive).count(),
             anchors: self.anchors.len(),
@@ -617,6 +627,7 @@ impl Evergreen {
             brain: Conifer::default(),
             imported,
             wood: BTreeMap::new(),
+            offcuts: Vec::new(),
             recovery: Recovery::default(),
             anchors: BTreeMap::new(),
             pulled: BTreeSet::new(),

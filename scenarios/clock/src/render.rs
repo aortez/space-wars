@@ -342,8 +342,15 @@ fn compose(state: &ClockState) -> RenderFrame {
         chess::render(&mut frame, visit, &state.chess);
     }
     if let Some(world) = state.arena.world() {
+        let cut = state.stranded.spaceling.as_ref().and_then(|s| s.cutting());
         for tree in &state.grove {
-            tree.draw(world, &mut frame, state.config.grass_inspection, lights);
+            tree.draw(
+                world,
+                &mut frame,
+                state.config.grass_inspection,
+                lights,
+                cut,
+            );
         }
     }
     for fixture in state.arena_fixtures() {

@@ -43,9 +43,10 @@ The visitor chooses the nearest clear landing, preferring a route toward
 the middle of the room. A crossing beyond the pack's range needs a dry
 stop along the way. The visitor lands there, recharges on the floor and
 takes off again. It sets a goal four meters from the wood, lands two
-meters from it and walks up to the exposed end. It grips the solid
-wood, backs up and slows down before opening its hand. The original
-piece must stay within 35 cm of the goal, nearly still on the floor, for
+meters from it and walks up to the exposed end. When it cannot fly a
+piece away, it grips the log, backs up and slows down before opening
+its hand. Either way, the delivered piece must stay within 35 cm of
+the goal, nearly still on the floor, for
 half a second after release. The visitor pauses, then flies away. In an
 early trial it walked back through the delivery and pushed it toward the
 tree again.
@@ -60,7 +61,7 @@ leaves it. In a test with a deliberately broken tip, the visitor moved the
 
 The close-up follows an earlier run at 1024×768 with seed 9715, steady lamps and
 the reading held at 12:39:50. Preview Tanks, Evergreen, Snow, Snow and
-Falling in order, waiting 20 seconds after each storm. The bars broke
+Falling in order, waiting 20 seconds after Evergreen and each storm. The bars broke
 branches off the trees. The visitor found its own piece and moved it
 3.93 m. The client test `tanks_a_stranded_spaceling_hauls_wood_after_falling`
 replays the sequence and saves the strip when `SPACEWARS_TANKS_ARTIFACTS`
@@ -70,6 +71,36 @@ With the physical pack the same sequence sent the visitor about 95 m
 across the room. It landed halfway with 23% charge left, recharged on
 the floor, then landed beside the wood with about 10% left. The hand
 still did the whole four-meter pull on foot.
+
+### Cutting and flying a load
+
+At Clock gravity, even a bare 150 kg log weighs 2.7 kN. The hand can
+exert 2.2 kN. The pilot plans a lift only if the load's weight leaves
+at least a third of that force for acceleration. A 75 kg piece qualifies.
+
+The pilot checks for a free segment lying across a clear stretch of
+floor with its bare end toward the hand. It needs three meters of headroom.
+The cut takes one second within reach. An interruption leaves the log
+whole. At completion, the midpoint becomes two cut faces. The tip keeps
+its body, foliage and remaining mass. The bare half becomes a separate
+`LooseWood` body. Both inherit the original spin and the velocity at
+their own centers of mass.
+
+The visitor checks its reach again and grips the new piece. The shared
+`jetpack::Carry` controller waits for a steady stance and at least 70%
+charge. It taps jump and coasts briefly so the wood can catch up before
+the pack fires. It steers with walk and jump in the suit's gravity frame,
+slows over the target and lets the boots take the landing. The hand
+stays closed until touchdown. A slipping grip drops a moving body.
+
+Run the same sequence at 10:00:50. The visitor cut 75 kg from a 220 kg
+segment, flew the offcut about four meters and left it 13 cm short of
+the mark. The 145 kg tip stayed behind. Set `SPACEWARS_TANKS_ARTIFACTS`
+to a directory outside the checkout and run
+`tanks_a_stranded_spaceling_flies_a_cut_piece_after_falling` for a
+close-up. In Spacewars, the same controller flies the two-meter hatch
+beam clear of the door on a rotating planet in
+`carry_the_beam_away_from_the_hatch_on_a_rotating_planet`.
 
 ## What to try next
 
