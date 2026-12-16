@@ -859,12 +859,16 @@ impl GroundNavigationTask {
         } else {
             GroundGoal::Jump
         };
-        if p.supported_planet == Some(p.planet.index)
+        let wants_jump = p.supported_planet == Some(p.planet.index)
             && (jump_edge && error.abs() > 0.9 || stuck)
             && (error.abs() > 0.25 || overhead_step)
-            && !self.was_jumping
-            && self.jump_tick.is_none_or(|t| p.tick - t > 36)
-        {
+            && !self.was_jumping;
+        if wants_jump && p.actor_energy < engine_rapier::spaceling::JUMP_FULL_ENERGY {
+            // Catch breath while grounded so the next jump launches at full
+            // strength instead of chaining nerfed hops while walking.
+            action.horizontal = 0.0;
+            self.telemetry.goal = GroundGoal::Recharge;
+        } else if wants_jump && self.jump_tick.is_none_or(|t| p.tick - t > 36) {
             action.primary_held = true;
             self.jump_tick = Some(p.tick);
             self.telemetry.jumps += 1;

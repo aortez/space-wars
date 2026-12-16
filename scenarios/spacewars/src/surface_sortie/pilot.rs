@@ -124,6 +124,8 @@ pub struct PilotObservationV1 {
     pub supported_planet: Option<usize>,
     pub balanced: bool,
     pub relative_speed: f32,
+    /// Remaining regenerating organism energy in `[0.0, 1.0]` (1.0 when aboard).
+    pub actor_energy: f32,
     pub landing: LandingTelemetry,
     /// Normal exit floor. A blocked capsule can still leave this observable.
     pub hatch: Option<Vec2>,
@@ -264,6 +266,7 @@ impl SurfaceSortieState {
             supported_planet: self.pilot_support_planet(player),
             balanced: snapshot.is_some_and(|s| s.balance == SpacelingBalance::Balanced),
             relative_speed: snapshot.map_or(0.0, |s| s.relative_speed),
+            actor_energy: snapshot.map_or(1.0, |s| s.energy),
             landing: pilot.landing,
             hatch: self.material_access(player).map(|hit| hit.point),
             boarding_hatches: self
