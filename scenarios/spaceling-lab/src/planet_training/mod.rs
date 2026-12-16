@@ -16,7 +16,9 @@ use engine_rapier::{
     SURFACE_GRAVITY,
     navigation::{ArrivalCriteria, NavigationGoal},
     rover::PlanetAssembly,
-    spaceling::{SpacelingAssembly, SpacelingBalance, SpacelingControl, SpacelingSpec},
+    spaceling::{
+        SpacelingAssembly, SpacelingBalance, SpacelingControl, SpacelingSpec, turn_with_walk,
+    },
     world::{
         PhysicsId, PhysicsWorld, PhysicsWorldConfig,
         polar::{
@@ -295,9 +297,7 @@ impl SpacelingPlanetEpisode {
         self.controls = controls;
 
         let walk = f32::from(controls.move_milli) / 1000.0;
-        if walk.abs() > 0.05 {
-            self.facing = walk.signum();
-        }
+        turn_with_walk(&mut self.facing, walk);
 
         // Advance kinematic rotating planet and solve exact inverse-square radial gravity.
         self.planet_angle =

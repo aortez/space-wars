@@ -164,6 +164,14 @@ pub struct SpacelingControl {
     pub jump_held: bool,
 }
 
+/// Turn an empty-handed suit with the walk input. A grip keeps its own
+/// side so the pilot can walk backward without turning away from the load.
+pub fn turn_with_walk(facing: &mut f32, walk: f32) {
+    if walk.abs() > 0.01 {
+        *facing = walk.signum();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpacelingSnapshot {
     pub motion: BodyMotion,

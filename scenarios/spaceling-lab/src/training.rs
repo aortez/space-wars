@@ -10,7 +10,9 @@ use engine_core::Vec2;
 use engine_rapier::{
     SURFACE_GRAVITY,
     navigation::{ArrivalCriteria, NavigationGoal},
-    spaceling::{SpacelingAssembly, SpacelingBalance, SpacelingControl, SpacelingSpec},
+    spaceling::{
+        SpacelingAssembly, SpacelingBalance, SpacelingControl, SpacelingSpec, turn_with_walk,
+    },
     world::{
         BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
         PhysicsWorld, PhysicsWorldConfig,
@@ -349,9 +351,7 @@ impl SpacelingEpisode {
         self.controls = applied;
 
         let walk = f32::from(applied.move_milli) / 1000.0;
-        if walk.abs() > 0.05 {
-            self.facing = walk.signum();
-        }
+        turn_with_walk(&mut self.facing, walk);
 
         // Apply seeded Tier 3 shove impulse once when safely grounded on the target segment.
         self.maybe_apply_shove();

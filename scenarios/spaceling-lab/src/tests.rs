@@ -169,6 +169,40 @@ fn repeated_actions_reproduce_observations_and_render_frames() {
 }
 
 #[test]
+fn precision_steps_turn_the_live_and_training_suits_together() {
+    use crate::{
+        planet_training::{SpacelingPlanetCase, SpacelingPlanetEpisode},
+        training::{SpacelingCase, SpacelingDriver, SpacelingEpisode},
+    };
+    use engine_common::{
+        SpacelingCoursePattern, SpacelingPlanetCoursePattern, brain_controls::CreatureControls,
+    };
+
+    let mut lab = SpacelingLabScenario::init(Default::default(), 0);
+    let mut flat = SpacelingEpisode::new(
+        SpacelingCase::seeded(7, SpacelingCoursePattern::ALL[0], false),
+        SpacelingDriver::External,
+    )
+    .unwrap();
+    let mut planet = SpacelingPlanetEpisode::new(
+        SpacelingPlanetCase::seeded(7, SpacelingPlanetCoursePattern::ALL[0], false),
+        SpacelingDriver::External,
+    )
+    .unwrap();
+    // The builder can approach the last centimeter at 4% of walking speed.
+    for (move_milli, side) in [(-40, -1.), (0, -1.), (10, -1.), (11, 1.), (-10, 1.)] {
+        let controls = CreatureControls {
+            move_milli,
+            ..Default::default()
+        };
+        step(&mut lab, f32::from(move_milli) / 1000., false);
+        flat.step(controls);
+        planet.step(controls);
+        assert_eq!([lab.facing, flat.facing, planet.facing], [side; 3]);
+    }
+}
+
+#[test]
 fn a_rotating_beacon_moves_without_starting_a_new_attempt_until_capture() {
     let mut state = SpacelingLabScenario::init(Default::default(), 0);
     let mut beacon = PlanetBeacon::default();
