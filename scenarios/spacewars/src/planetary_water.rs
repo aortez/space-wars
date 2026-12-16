@@ -5,6 +5,9 @@
 //! `UniformSphere` multi-body gravity, radial buoyancy hulls, and `RenderFrame`
 //! drawing at Spacewars' meter/tonne/second world scale (`SURFACE_GRAVITY = 18 m/s²`).
 
+pub(crate) mod live;
+pub use live::{PlanetaryWaterDiagnostics, water_fixture_controls};
+
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use engine_common::{

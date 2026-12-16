@@ -1262,6 +1262,11 @@ impl SpacewarsPhysics {
         entry.assembly.snapshot(&self.world)
     }
 
+    pub(super) fn rover_bodies(&self, rover: &RoverState) -> Option<[PhysicsBodyId; 3]> {
+        let entry = self.rover_entry(rover)?;
+        Some(entry.assembly.bodies())
+    }
+
     pub fn rover_body_motions(&self, rover: &RoverState) -> Option<[BodyMotion; 3]> {
         let bodies = self.rover_entry(rover)?.assembly.bodies();
         Some([
