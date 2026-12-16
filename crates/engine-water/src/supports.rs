@@ -1,6 +1,9 @@
 //! Fixed geometry with switchable supports (e.g. disappearing platforms).
 //! No moving-solid collision or dynamic grid remeshing.
-use crate::{Parcel, SpillSource, WaterError, WaterWorld};
+use crate::{
+    Parcel, SpillSource, WaterError, WaterWorld,
+    spill::{Sheet, Spill},
+};
 
 impl WaterWorld {
     /// Atomically enable/disable the preallocated pools. Indices and geometry
@@ -37,20 +40,27 @@ impl WaterWorld {
                 *spill = None;
             }
         }
-        for (pool, &on) in self.pools.iter_mut().zip(enabled) {
+        let retain_sheets = self
+            .config
+            .stream_breakup
+            .is_some_and(|cfg| cfg.retain_released_sheets);
+        for (pool_index, (pool, &on)) in self.pools.iter_mut().zip(enabled).enumerate() {
             if pool.enabled == on {
                 continue;
             }
             for c in pool.columns() {
                 if c.volume > 0.0 {
-                    self.parcels.push(Parcel {
+                    let parcel = Parcel {
                         position: c.water_centroid(),
                         velocity: c.flow_velocity(),
                         volume: c.volume,
                         duration: 1.0 / 60.0,
                         horizontal_bounds: None,
-                    });
-                    self.spills.push(None);
+                    };
+                    let spill = retain_sheets
+                        .then(|| Spill::released(parcel, Sheet::column(c), pool_index, self.tick));
+                    self.parcels.push(parcel);
+                    self.spills.push(spill);
                 }
             }
             pool.volume.fill(0.0);

@@ -495,6 +495,7 @@ pub(crate) fn step(
             upstream_end: group.contiguous().then_some(group.upstream_last),
             tail,
             head,
+            breakup_age: 0.0,
         };
         if group.deep {
             spill.sheet = group.sheet.map(|s| s.anchored(position));

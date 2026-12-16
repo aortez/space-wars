@@ -15,7 +15,7 @@ use engine_common::{
 };
 use engine_core::Vec2;
 pub use engine_water::WaterProfile;
-use engine_water::{Boundary, PoolSpec, SUBSTEP, SpillSource, WaterConfig, WaterWorld};
+use engine_water::{Boundary, ParcelForm, PoolSpec, SUBSTEP, SpillSource, WaterConfig, WaterWorld};
 use serde::Serialize;
 
 /// Fixed caller step used across all comparison fixtures (60 Hz).
@@ -164,6 +164,7 @@ pub struct FrozenConfig {
     pub damping: f64,
     pub lateral_viscosity: f64,
     pub surface_tension: f64,
+    pub stream_breakup_enabled: bool,
     pub impact_response: f64,
     pub max_speed: f64,
     pub max_parcels: usize,
@@ -210,6 +211,8 @@ pub struct TickSample {
     pub source_limited_ticks: u64,
     pub drip_parcels_emitted: u64,
     pub impact_transfers: u64,
+    pub stream_breakups: u64,
+    pub stream_breakup_drops: u64,
     pub substeps: usize,
     pub raw_primitives: usize,
     pub rendered_primitives: usize,
@@ -249,6 +252,8 @@ pub struct CaseSummary {
     pub final_source_limited_ticks: u64,
     pub final_drip_parcels_emitted: u64,
     pub final_impact_transfers: u64,
+    pub final_stream_breakups: u64,
+    pub final_stream_breakup_drops: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -604,6 +609,7 @@ impl ComparisonRunner {
             damping: cfg.damping,
             lateral_viscosity: cfg.lateral_viscosity,
             surface_tension: cfg.surface_tension,
+            stream_breakup_enabled: cfg.stream_breakup.is_some(),
             impact_response: cfg.impact_response,
             max_speed: cfg.max_speed,
             max_parcels: cfg.max_parcels,
@@ -746,6 +752,8 @@ pub fn raw_water_frame(water: &WaterWorld, camera: Camera2, unit: f32) -> Render
     let subpixel_fill = RenderColor::rgb(0.96, 0.72, 0.20);
     let ribbon_fill = RenderColor::rgba(0.18, 0.76, 0.94, 0.72);
     let ribbon_edge = RenderColor::rgb(0.85, 0.98, 1.0);
+    let sheet_fill = RenderColor::rgba(0.16, 0.84, 0.66, 0.76);
+    let sheet_edge = RenderColor::rgb(0.75, 1.0, 0.92);
     let parcel_fill = RenderColor::rgb(0.98, 0.42, 0.34);
     let velocity_color = RenderColor::rgb(1.0, 0.88, 0.32);
 
@@ -805,7 +813,66 @@ pub fn raw_water_frame(water: &WaterWorld, camera: Camera2, unit: f32) -> Render
         }
     }
 
+    let use_authoritative = water.config().stream_breakup.is_some();
     for (index, parcel) in water.parcels().iter().enumerate() {
+        if use_authoritative {
+            match water.parcel_form(index) {
+                Some(ParcelForm::Stream(ribbon)) => {
+                    for quad in ribbon.quads() {
+                        let points = quad.iter().map(|p| RenderPoint::new(p.x, p.y)).collect();
+                        frame.push_primitive(
+                            2,
+                            RenderPrimitive::Polygon(RenderPolygon {
+                                points,
+                                fill: Some(engine_common::Fill::new(ribbon_fill)),
+                                stroke: Some(Stroke::new(ribbon_edge, line_width * 0.6)),
+                            }),
+                        );
+                    }
+                    continue;
+                }
+                Some(ParcelForm::Sheet(ribbon)) => {
+                    for quad in ribbon.quads() {
+                        let points = quad.iter().map(|p| RenderPoint::new(p.x, p.y)).collect();
+                        frame.push_primitive(
+                            2,
+                            RenderPrimitive::Polygon(RenderPolygon {
+                                points,
+                                fill: Some(engine_common::Fill::new(sheet_fill)),
+                                stroke: Some(Stroke::new(sheet_edge, line_width * 0.6)),
+                            }),
+                        );
+                    }
+                    continue;
+                }
+                Some(ParcelForm::Droplet(drop)) => {
+                    let points = drop
+                        .outline()
+                        .iter()
+                        .map(|p| RenderPoint::new(p.x, p.y))
+                        .collect();
+                    frame.push_primitive(
+                        2,
+                        RenderPrimitive::Polygon(RenderPolygon {
+                            points,
+                            fill: Some(engine_common::Fill::new(parcel_fill)),
+                            stroke: Some(Stroke::new(velocity_color, line_width * 0.4)),
+                        }),
+                    );
+                    let tip = drop.center + parcel.velocity * parcel.duration as f32;
+                    frame.push_primitive(
+                        3,
+                        RenderPrimitive::Line(RenderLine::new(
+                            RenderPoint::new(drop.center.x, drop.center.y),
+                            RenderPoint::new(tip.x, tip.y),
+                            Stroke::new(velocity_color, line_width),
+                        )),
+                    );
+                    continue;
+                }
+                None => continue,
+            }
+        }
         if let Some(ribbon) = water.spill_ribbon(index) {
             for quad in ribbon.quads() {
                 let points = quad
@@ -975,10 +1042,26 @@ pub fn measure_world(
     let mut detached_streak_rendered = 0usize;
     let mut detached_culled_rendered = 0usize;
 
+    let use_authoritative = water.config().stream_breakup.is_some();
     for (index, parcel) in water.parcels().iter().enumerate() {
         let source = water.spill_source(index);
         if matches!(source, Some(SpillSource::Drip { .. })) {
             batched_drips += 1;
+        }
+        if use_authoritative {
+            match water.parcel_form(index) {
+                Some(ParcelForm::Stream(_)) => attached_streams += 1,
+                Some(ParcelForm::Sheet(_)) => released_sheets += 1,
+                Some(ParcelForm::Droplet(drop)) => {
+                    if drop.half_width < 0.05 * unit {
+                        detached_culled_rendered += 1;
+                    } else {
+                        detached_compact_rendered += 1;
+                    }
+                }
+                None => {}
+            }
+            continue;
         }
         if water.spill_ribbon(index).is_some() {
             match source {
@@ -1072,6 +1155,8 @@ pub fn measure_world(
         source_limited_ticks,
         drip_parcels_emitted: stats.drip_parcels_emitted,
         impact_transfers: stats.impact_transfers,
+        stream_breakups: stats.stream_breakups,
+        stream_breakup_drops: stats.stream_breakup_drops,
         substeps: (dt / SUBSTEP).ceil().max(1.0) as usize,
         raw_primitives,
         rendered_primitives,
@@ -1171,18 +1256,20 @@ fn summarize(config: FrozenConfig, late_window: (u64, u64), trace: &[TickSample]
         final_source_limited_ticks: last.source_limited_ticks,
         final_drip_parcels_emitted: last.drip_parcels_emitted,
         final_impact_transfers: last.impact_transfers,
+        final_stream_breakups: last.stream_breakups,
+        final_stream_breakup_drops: last.stream_breakup_drops,
     }
 }
 
 pub fn trace_to_csv(trace: &[TickSample]) -> String {
     use std::fmt::Write;
     let mut out = String::from(
-        "tick,time_s,wet_columns,subpixel_wet_columns,subpixel_volume,mean_wet_depth,peak_wave_amplitude,rms_wave_amplitude,relative_amplitude,short_scale_roughness,floor_short_scale_roughness,max_column_jump,max_face_speed,digit_ledge_wet_columns,digit_ledge_mean_depth,digit_ledge_roughness,digit_ledge_amplitude,parcels,attached_streams,released_sheets,batched_drips,detached_compact_rendered,detached_streak_rendered,detached_culled_rendered,scheduled,admitted,pooled,in_flight,drained,reclaimed,conservation_error,capacity_limited_ticks,source_limited_ticks,drip_parcels_emitted,impact_transfers,substeps,raw_primitives,rendered_primitives\n",
+        "tick,time_s,wet_columns,subpixel_wet_columns,subpixel_volume,mean_wet_depth,peak_wave_amplitude,rms_wave_amplitude,relative_amplitude,short_scale_roughness,floor_short_scale_roughness,max_column_jump,max_face_speed,digit_ledge_wet_columns,digit_ledge_mean_depth,digit_ledge_roughness,digit_ledge_amplitude,parcels,attached_streams,released_sheets,batched_drips,detached_compact_rendered,detached_streak_rendered,detached_culled_rendered,scheduled,admitted,pooled,in_flight,drained,reclaimed,conservation_error,capacity_limited_ticks,source_limited_ticks,drip_parcels_emitted,impact_transfers,stream_breakups,stream_breakup_drops,substeps,raw_primitives,rendered_primitives\n",
     );
     for s in trace {
         writeln!(
             out,
-            "{},{:.6},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{},{:.6},{:.6},{:.6},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.9},{},{},{},{},{},{},{}",
+            "{},{:.6},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{},{:.6},{:.6},{:.6},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.9},{},{},{},{},{},{},{},{},{}",
             s.tick,
             s.time_s,
             s.wet_columns,
@@ -1218,6 +1305,8 @@ pub fn trace_to_csv(trace: &[TickSample]) -> String {
             s.source_limited_ticks,
             s.drip_parcels_emitted,
             s.impact_transfers,
+            s.stream_breakups,
+            s.stream_breakup_drops,
             s.substeps,
             s.raw_primitives,
             s.rendered_primitives,
@@ -1654,5 +1743,82 @@ mod tests {
             ((flr_drain_both - flr_drain_base) / flr_drain_base).abs() < 0.05,
             "visc+cap shifted open drain: {flr_drain_base:.3} -> {flr_drain_both:.3}"
         );
+    }
+
+    #[test]
+    fn candidate_profile_meets_444_droplet_and_stream_breakup_targets() {
+        for case in ComparisonCase::ALL {
+            let b = ComparisonRunner::run_all(case, WaterProfile::BaselineV1);
+            let c = ComparisonRunner::run_all(case, WaterProfile::CandidateV1);
+            eprintln!(
+                "{:<26} streams {:5}->{:5} | sheets {:5}->{:5} | compact {:5}->{:5} | streak {:5}->{:5} | breakups {:4} (drops {:4}) | drain {:6.2}->{:6.2}",
+                case.id(),
+                b.summary.total_attached_stream_samples,
+                c.summary.total_attached_stream_samples,
+                b.summary.total_released_sheet_samples,
+                c.summary.total_released_sheet_samples,
+                b.summary.total_detached_compact_samples,
+                c.summary.total_detached_compact_samples,
+                b.summary.total_detached_streak_samples,
+                c.summary.total_detached_streak_samples,
+                c.summary.final_stream_breakups,
+                c.summary.final_stream_breakup_drops,
+                b.summary.final_drained,
+                c.summary.final_drained,
+            );
+            // Under CandidateV1, detached parcels never pop into speed*duration streaks.
+            assert_eq!(
+                c.summary.total_detached_streak_samples,
+                0,
+                "{}: candidate must not emit detached speed*duration streaks",
+                case.id()
+            );
+        }
+
+        // Isolated rain and upward splash: 100% compact droplets across flight.
+        let iso = ComparisonRunner::run_all(
+            ComparisonCase::IsolatedRainAndSplash,
+            WaterProfile::CandidateV1,
+        );
+        assert!(iso.summary.total_detached_compact_samples > 0);
+        assert_eq!(iso.summary.total_detached_streak_samples, 0);
+        let compact_fraction = iso.summary.total_detached_compact_samples as f64
+            / (iso.summary.total_detached_compact_samples
+                + iso.summary.total_detached_streak_samples) as f64;
+        assert!(compact_fraction >= COMPARISON_CONTRACT.target_isolated_compact_fraction);
+
+        // Outfall shutoff: connected stream while fed (ticks 1..=120), then
+        // conservative breakup into finite drops as the outfall narrows.
+        let out =
+            ComparisonRunner::run_all(ComparisonCase::OutfallShutoff, WaterProfile::CandidateV1);
+        let fed_breakups = out.trace[119].stream_breakups;
+        assert_eq!(
+            fed_breakups, 0,
+            "actively fed waterfall must stay connected without spurious breakup"
+        );
+        assert!(out.summary.total_attached_stream_samples > 0);
+        assert!(
+            out.summary.final_stream_breakups > 0,
+            "narrowing shutoff stream should separate into drops"
+        );
+        assert!(out.summary.total_detached_compact_samples > 0);
+
+        // Changing wet support (`8 -> 1`): released wet digit strips keep Sheet form.
+        let sup = ComparisonRunner::run_all(
+            ComparisonCase::ChangingWetSupport,
+            WaterProfile::CandidateV1,
+        );
+        assert!(
+            sup.summary.total_released_sheet_samples > 0,
+            "released wet digit strips should retain Sheet form"
+        );
+        assert_eq!(sup.summary.final_reclaimed, 0.0);
+
+        // Deep aquarium: thick attached waterfalls and deep sheets stay intact.
+        let aq =
+            ComparisonRunner::run_all(ComparisonCase::DeepAquariumDrain, WaterProfile::CandidateV1);
+        assert!(aq.summary.total_attached_stream_samples > 0);
+        assert!(aq.summary.total_released_sheet_samples > 0);
+        assert_eq!(aq.summary.final_stream_breakups, 0);
     }
 }

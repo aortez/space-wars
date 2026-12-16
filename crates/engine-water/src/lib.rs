@@ -8,6 +8,8 @@ pub mod displacement;
 mod drips;
 pub use drips::DripConfig;
 mod channels;
+mod flow;
+pub use flow::{DropletShape, ParcelForm, StreamBreakupConfig};
 pub mod immersion;
 mod impact;
 mod mixing;
@@ -42,10 +44,12 @@ const MAX_AMOUNT: f64 = 1.0e12;
 /// Versioned physical parameter profile for reproducible A/B comparisons.
 ///
 /// `BaselineV1` preserves the pre-#362 solver configuration (`WaterConfig::default()`
-/// keeps both settling terms at zero so existing scenario defaults stay unchanged
-/// until #446 adopts the tuned profile). `CandidateV1` enables the #443
-/// scale-selective pool-settling terms (`lateral_viscosity` and `surface_tension`),
-/// scaled smoothly with caller gravity anchored at 18 m/s².
+/// keeps settling terms at zero and `stream_breakup: None` so existing scenario
+/// defaults stay unchanged until #446 adopts the tuned profile). `CandidateV1`
+/// enables the #443 scale-selective pool-settling terms (`lateral_viscosity`
+/// and `surface_tension`) and #444 compact droplets + conservative connected-stream
+/// breakup (`stream_breakup`), scaled smoothly with caller gravity anchored at
+/// 18 m/s².
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WaterProfile {
     BaselineV1,
@@ -69,6 +73,7 @@ impl WaterProfile {
             Self::BaselineV1 => WaterConfig {
                 lateral_viscosity: 0.0,
                 surface_tension: 0.0,
+                stream_breakup: None,
                 ..config
             },
             Self::CandidateV1 => {
@@ -78,6 +83,7 @@ impl WaterProfile {
                 WaterConfig {
                     lateral_viscosity: 2.2 * pace,
                     surface_tension: 4.0 * (config.gravity / 18.0),
+                    stream_breakup: Some(StreamBreakupConfig::default()),
                     ..config
                 }
             }
@@ -128,6 +134,10 @@ pub struct WaterConfig {
     /// `p_cap = -surface_tension * d²eta/dx²` across contiguous connected wet
     /// columns with continuous beds, CFL-bounded per substep.
     pub surface_tension: f64,
+    /// Optional compact droplet deformation and Rayleigh-Plateau capillary
+    /// connected-stream breakup (#444). Off (`None`) by default so existing
+    /// scenarios keep their original falling-water behavior until adopted.
+    pub stream_breakup: Option<StreamBreakupConfig>,
     /// Optional fraction of downward parcel speed redirected into local
     /// outward surface motion. Scaled by incoming/receiving liquid volume;
     /// also limited by the receiving surface's gravity/depth speed scale.
@@ -169,6 +179,7 @@ impl Default for WaterConfig {
             damping: 0.368,
             lateral_viscosity: 0.0,
             surface_tension: 0.0,
+            stream_breakup: None,
             impact_response: 0.0,
             // The bottom of that room, centered on the origin.
             exit_y: -51.1,
@@ -496,6 +507,10 @@ pub struct WaterStats {
     pub drip_parcels_emitted: u64,
     /// Collected parcels that imparted an optional wet-surface impulse.
     pub impact_transfers: u64,
+    /// Connected outfall slices separated into compact droplets (#444).
+    pub stream_breakups: u64,
+    /// Total compact droplets produced by connected-stream breakup (#444).
+    pub stream_breakup_drops: u64,
 }
 
 pub struct WaterWorld {
@@ -508,6 +523,8 @@ pub struct WaterWorld {
     spills: Vec<Option<Spill>>,
     heads: Vec<[Option<Section>; 2]>,
     origins: Vec<[Vec2; 2]>,
+    emitted_this_tick: Vec<[bool; 2]>,
+    breakup_scratch: Vec<usize>,
     tick: u64,
     mixing: mixing::Scratch,
     mix_stats: mixing::Stats,
@@ -518,6 +535,8 @@ pub struct WaterWorld {
     capacity_limited_ticks: u64,
     drip_parcels_emitted: u64,
     impact_transfers: u64,
+    stream_breakups: u64,
+    stream_breakup_drops: u64,
 }
 
 impl WaterWorld {
@@ -529,6 +548,7 @@ impl WaterWorld {
             || config.max_parcels > MAX_PARCELS
             || config.reserved_release_parcels >= config.max_parcels
             || config.splash.is_some_and(|s| !s.valid())
+            || config.stream_breakup.is_some_and(|s| !s.valid())
             || ![config.gravity, config.max_speed]
                 .iter()
                 .all(|v| v.is_finite() && *v > 0.0 && *v <= 1.0e6)
@@ -591,6 +611,8 @@ impl WaterWorld {
             solids: Vec::with_capacity(MAX_SOLID_BOXES),
             heads: vec![[None; 2]; specs.len()],
             origins: vec![[Vec2::ZERO; 2]; specs.len()],
+            emitted_this_tick: vec![[false; 2]; specs.len()],
+            breakup_scratch: Vec::with_capacity(config.max_parcels),
             pools: specs
                 .into_iter()
                 .map(|spec| {
@@ -631,6 +653,8 @@ impl WaterWorld {
             capacity_limited_ticks: 0,
             drip_parcels_emitted: 0,
             impact_transfers: 0,
+            stream_breakups: 0,
+            stream_breakup_drops: 0,
         })
     }
 
@@ -814,6 +838,7 @@ impl WaterWorld {
         let substeps = (dt / SUBSTEP).ceil() as usize;
         let subdt = dt / substeps as f64;
         let mut limited = false;
+        self.emitted_this_tick.fill([false; 2]);
         let first_emitted = self.parcels.len();
         for (pool_index, pool) in self.pools.iter_mut().enumerate() {
             if !pool.enabled {
@@ -839,6 +864,7 @@ impl WaterWorld {
             }
             for (edge, emission) in total.into_iter().enumerate() {
                 if emission.volume > 0.0 {
+                    self.emitted_this_tick[pool_index][edge] = !emission.batched;
                     let bounds = pool.outlet_channels[edge];
                     let dx = pool.spec.column_width;
                     let x = pool.spec.left
@@ -894,6 +920,7 @@ impl WaterWorld {
                         tick: self.tick,
                         tail,
                         head,
+                        breakup_age: 0.0,
                     };
                     // A parcel represents the entire emitted time interval, not
                     // a point born at the end of it. Place its center half a
@@ -1001,6 +1028,7 @@ impl WaterWorld {
             self.parcels.extend(drops);
             self.spills.extend([None; 3]);
         }
+        self.step_stream_breakup(dt);
         self.capacity_limited_ticks += u64::from(limited);
         Ok(())
     }
@@ -1160,6 +1188,8 @@ impl WaterWorld {
             mixing_pair_checks: self.mix_stats.checks,
             drip_parcels_emitted: self.drip_parcels_emitted,
             impact_transfers: self.impact_transfers,
+            stream_breakups: self.stream_breakups,
+            stream_breakup_drops: self.stream_breakup_drops,
         }
     }
 }

@@ -2340,5 +2340,133 @@ locally outside the repository at `/home/data2/space-wars3-artifacts/water-443/`
   (`alpha <= 0.25`) and capillary CFL cap (`0.015 * dx^4 / (h * dt^2)`) bound
   stability gracefully by limiting the effective per-substep operator rather
   than introducing implicit linear solves.
-- Droplet compact rendering and connected-stream breakup remain for #444/#445;
-  adopting `CandidateV1` in live Clock events remains for #446.
+- Droplet compact rendering and connected-stream breakup are implemented in #444
+  below; full shared-renderer polish remains for #445 and adopting `CandidateV1`
+  in live Clock events remains for #446.
+
+## Compact droplets and connected-stream breakup (#444)
+
+To stop isolated raindrops, upward splashes, and batched drips from popping
+into long thin streaks while allowing narrowing or shutoff outfalls to separate
+conservatively into finite drops, `engine-water` adds explicit falling-water
+roles, shared droplet geometry, and Rayleigh–Plateau capillary breakup in
+`crates/engine-water/src/flow.rs`.
+
+### Authoritative falling-water forms (`ParcelForm`)
+
+`WaterWorld::parcel_form(index)` exposes one authoritative form per in-flight
+parcel so simulation and rendering agree without inferring topology from
+`speed * duration` versus `volume`:
+
+- **`ParcelForm::Droplet(DropletShape)`** (explicit rain/splash sources,
+  drain spray, batched `DripConfig` drops, and drops separated from broken
+  streams): an area-preserving 8-vertex convex octagon centered at
+  `parcel.position`, aligned with velocity when moving and `(0, -1)` at rest.
+  Its elongation follows the smooth, bounded saturation law
+  $\alpha = 1 + (\alpha_{\max} - 1)\bigl(v / (v_{\text{ref}} + v)\bigr)^2$
+  with $v_{\text{ref}} = \max(\sqrt{2 g r},\, 1.0)$ and
+  $\alpha_{\max} = 1.65$. Semi-axes $a = r\sqrt{\alpha}$ and
+  $b = r/\sqrt{\alpha}$ preserve exact polygon area $2\sqrt{2}\,ab = V$ at
+  every speed and round smoothly ($\alpha \to 1$ quadratically) through splash
+  apexes ($v \to 0$).
+- **`ParcelForm::Stream(SpillRibbon)`** (connected continuous automatic
+  outfalls `SpillSource::Outlet` and non-sheet `SpillSource::Junction`):
+  preserves shared material cross-sections while the stream remains thick and
+  connected.
+- **`ParcelForm::Sheet(SpillRibbon)`** (moving-bed uncovered strips, deep
+  mixed sheets, and `set_pool_supports` wet-ledge releases when
+  `retain_released_sheets` is enabled): retains the broad column/sheet
+  footprint instead of collapsing a released strip into a dot or attaching it
+  to an unrelated stream.
+
+### Conservative Rayleigh–Plateau stream breakup (`StreamBreakupConfig`)
+
+`WaterConfig::stream_breakup` defaults to `None` (`BaselineV1`), leaving
+existing scenarios unchanged until #446. `WaterProfile::CandidateV1` enables
+`StreamBreakupConfig::default()` (`max_drop_aspect = 1.65`,
+`thinning_capillary_ratio = 0.55`, `breakup_time_scale = 3.5`,
+`max_split_drops = 3`, `retain_released_sheets = true`).
+
+On each step, connected non-sheet slices older than the current tick
+(`spill.tick < self.tick`) are evaluated from their represented cross-stream
+thickness $w = V / L$ (independent of caller timestep $\Delta t$):
+
+1. **Capillary thinning threshold:** Using capillary length
+   $l_{\text{cap}} = \sqrt{\sigma_{\text{ref}} / g}$ (0.471 m at
+   $\sigma = 4.0$, $g = 18.0$), slices thinner than
+   $0.55\,l_{\text{cap}}$ (or $1.35\times$ that once the upstream outlet stops
+   emitting) integrate physical thinning time `breakup_age += dt`; thicker
+   slices decay `breakup_age` back toward zero.
+2. **Pinch-off timescale:** When `breakup_age` reaches
+   $\tau_{\text{cap}} = 3.5\sqrt{w^3 / \sigma_{\text{ref}}}$ (also independent
+   of $\Delta t$), the slice separates monotonically (one-way transition to
+   `Droplet`, eliminating ribbon/drop flicker):
+   - **Short consecutive slices ($L < 3.5\,w$, normal at 60/120 Hz):**
+     Contiguous ready slices from the **same** `(pool, edge)` outlet with
+     consecutive emission ticks (`tick + 1`), identical `horizontal_bounds`,
+     and solid-clear segments coalesce up to one Rayleigh–Plateau wavelength
+     ($\approx 4.5\,w$) into a single finite droplet (or round the trailing
+     stub once the upstream source shuts off). Coalescence preserves volume,
+     centroid, and linear momentum exactly, is strictly dissipative in kinetic
+     energy ($\Delta K \le 0$), frees parcel slots, and produces consistent
+     drop size and air gaps across 30/60/120 Hz.
+   - **Long stretched slices ($L \ge 3.5\,w$):** Split along `[tail, head]`
+     into $k \in [1, \text{max\_split\_drops}]$ droplets using symmetric
+     zero-mean offsets $u_j = (j + 0.5)/k - 0.5$, reserving $k - 1$ slots from
+     non-reserved capacity `(max_parcels - reserved_release_parcels) - len`
+     before mutating topology and verifying solid, channel, pool, and exit-y
+     clearance. Splits preserve volume, centroid, and linear momentum exactly,
+     with kinetic-energy delta bounded by
+     $\frac{1}{24} V \|\mathbf{v}_{\text{head}} - \mathbf{v}_{\text{tail}}\|^2$.
+     Under capacity exhaustion or blocked clearance, a split degrades smoothly
+     down to 1 in-place detachment (`0` extra slots, never consuming
+     `reserved_release_parcels`).
+
+### Contact and collection audit
+
+`WaterWorld::catch` and `WaterWorld::collide` sweep parcel centers against pool
+columns, channel walls, and finite `SolidBox` panels, and `render::meltdown`
+clips the shared `DropletShape::outline()` and `SpillRibbon` quads against the
+same channels and solid boxes. Replacing speed-stretched detached ribbons with
+compact `DropletShape` brings visual footprints far closer to the swept center
+path, preventing fast small drops from visually overlapping ledges before
+contact. Supported approximation limits remain explicit: collection and solid
+contact are center-swept rather than finite-volume boundary-element droplet
+deformation, so a droplet rim can extend up to `half_width` ($\le \sqrt{V / (2\sqrt{2})}$)
+beyond its center before center contact triggers.
+
+### Before / after topology (`BaselineV1` → `CandidateV1`)
+
+| Case | Streams | Sheets | Compact | Streaks | Breakups (drops) | Drained |
+| --- | --- | --- | --- | --- | ---: | --- |
+| `basin-small-impulse` | `0 → 0` | `0 → 0` | `0 → 22` | `22 → 0` | `0 (0)` | `0.00 → 0.00` |
+| `isolated-rain-and-splash` | `0 → 0` | `0 → 0` | `115 → 351` | `236 → 0` | `0 (0)` | `0.00 → 0.00` |
+| `outfall-shutoff` | `16,363 → 16,036` | `0 → 0` | `0 → 38` | `0 → 0` | `30 (8)` | `0.00 → 0.00` |
+| `digit-rain-tail` | `21,044 → 1,809` | `0 → 0` | `5,986 → 18,164` | `8,701 → 0` | `389 (218)` | `0.58 → 0.53` |
+| `changing-wet-support` | `9,697 → 1,181` | `0 → 1,088` | `1,700 → 9,748` | `7,977 → 0` | `186 (159)` | `0.49 → 0.47` |
+| `deep-aquarium-drain` | `16,674 → 3,970` | `4,638 → 17,349` | `0 → 0` | `0 → 0` | `0 (0)` | `467.07 → 467.19` |
+| `clock-floor-wave` | `7,344 → 3,716` | `0 → 0` | `6,288 → 9,967` | `0 → 0` | `231 (231)` | `89.64 → 89.30` |
+
+Notes:
+- `outfall-shutoff` produces **0 breakups** while fed (ticks `1..=120`) and
+  coalesces 30 thinning post-shutoff slices into 8 separated droplets with
+  clear air gaps.
+- `deep-aquarium-drain` previously counted deep retained mixed sheets under
+  `attached_streams`; `ParcelForm::Sheet` now classifies both `Release` strips
+  and deep mixed sheets accurately (`3,970 + 17,349 = 21,319` vs. baseline
+  `21,312`), with `0` breakups.
+- `clock-floor-wave`'s 231 1-for-1 detachments permanently settle compressed
+  narrow-gap junction fallbacks so they cannot flicker back into ribbons.
+
+### Reproduction
+
+```sh
+cargo test -p engine-water flow::tests
+cargo test -p scenario-clock --lib water_fixture::comparison
+SPACEWARS_WATER_444_ARTIFACTS=/tmp/spacewars-water-444 \
+  cargo test -p engine-client --bin engine-client -- \
+  --exact water_visual_tests::comparison::water_444_droplets_and_stream_breakup_compares_baseline_and_candidate_profiles
+```
+
+Side-by-side raw and production-rendered captures for this pass are retained
+locally outside the repository at `/home/data2/space-wars3-artifacts/water-444/`.
