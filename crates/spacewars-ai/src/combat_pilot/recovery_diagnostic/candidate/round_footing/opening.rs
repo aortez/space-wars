@@ -84,7 +84,7 @@ fn compare(out: &Path, fork: &Run, initial_cells: u64) {
                         "balanced":p.balanced,"posture":o.posture,"claim":p.planet.claim,
                         "recovery":d.brains[0].recovery}),
                 );
-                if (tick - fork_tick) % 30 == 0 {
+                if (tick - fork_tick).is_multiple_of(30) {
                     line(
                         &mut probes,
                         &run.state.ground_posture_clearance_diagnostics(0),

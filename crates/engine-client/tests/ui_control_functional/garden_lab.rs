@@ -110,10 +110,10 @@ fn capture(h: &mut FunctionalHarness, renderer: &str, name: &str, v: &Value) -> 
     h.capture_screenshot(&format!("garden-{renderer}-{name}.png"))
 }
 fn color_pixels(path: &Path, matches: impl Fn(&[u8]) -> bool) -> usize {
-    let mut decoder = png::Decoder::new(File::open(path).unwrap());
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(File::open(path).unwrap()));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size()];
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
     let frame = reader.next_frame(&mut pixels).unwrap();
     let channels = match frame.color_type {
         png::ColorType::Rgba => 4,
@@ -604,10 +604,10 @@ fn garden_lab_controls_lifecycle_and_both_renderers() {
 
 // Match the marker to the selected cell, not just any magenta pixels in the HUD.
 fn assert_selected_target(path: &Path, tissue: &Value) {
-    let mut decoder = png::Decoder::new(File::open(path).unwrap());
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(File::open(path).unwrap()));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size()];
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
     let frame = reader.next_frame(&mut pixels).unwrap();
     let channels = match frame.color_type {
         png::ColorType::Rgba => 4,
@@ -643,10 +643,10 @@ fn near(p: &[u8], c: [u8; 3]) -> bool {
 /// Count matching pixels inside a world-space box, using the lab camera's
 /// fixed 22-unit view height. Keeps anti-aliased HUD text out of the count.
 fn region_pixels(path: &Path, [x0, x1, y0, y1]: [f64; 4], c: [u8; 3]) -> usize {
-    let mut decoder = png::Decoder::new(File::open(path).unwrap());
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(File::open(path).unwrap()));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size()];
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
     let frame = reader.next_frame(&mut pixels).unwrap();
     let channels = match frame.color_type {
         png::ColorType::Rgba => 4,

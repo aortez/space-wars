@@ -52,8 +52,8 @@ futures-lite = "2"
 jiff = { version = "0.2", features = ["serde"] }
 libc = "0.2"
 tokio = { version = "1", features = ["rt", "time", "net"] }
-nix = { version = "0.30.1", default-features = false, features = ["ioctl"] }
-zbus = { version = "=5.13.2", default-features = false, features = ["async-io"] }
+nix = { version = "0.31", default-features = false, features = ["ioctl"] }
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] }
 
 # Reuse engine-ota's signed-feed fixture for the two-journal admission tests.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

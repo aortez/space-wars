@@ -19,8 +19,13 @@ type Recording = [[u8; 2]; FRAMES];
 fn scripted_inputs() -> Recording {
     let mut frames = [[0; 2]; FRAMES];
     frames[30..34].fill([Buttons::START.bits(), 0]);
-    for (index, block) in frames[WARMUP..].chunks_exact_mut(60).enumerate() {
-        let (a, b) = if index % 2 == 0 {
+    for (index, block) in frames[WARMUP..]
+        .as_chunks_mut::<60>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let (a, b) = if index.is_multiple_of(2) {
             (Buttons::LEFT, Buttons::RIGHT)
         } else {
             (Buttons::RIGHT, Buttons::LEFT)

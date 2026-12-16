@@ -1647,10 +1647,10 @@ fn activity_menu_draws_what_it_lists_through_both_backends() {
 /// `path`: its only long straight runs of that color, give or take the little
 /// that a GPU's blending changes it.
 fn lit_rows(path: &Path) -> Option<(usize, usize)> {
-    let mut reader = png::Decoder::new(File::open(path).unwrap())
+    let mut reader = png::Decoder::new(std::io::BufReader::new(File::open(path).unwrap()))
         .read_info()
         .unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size()];
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
     let info = reader.next_frame(&mut pixels).unwrap();
     let lit = |pixel: &[u8]| {
         pixel[0].abs_diff(0x80) <= 12

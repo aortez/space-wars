@@ -40,7 +40,9 @@ pub(crate) fn lifted_to_v3(mut file: MotorPolicyFile) -> MotorPolicyFile {
         assert_eq!(tensor.shape[1], 18);
         tensor.values = tensor
             .values
-            .chunks_exact(18)
+            .as_chunks::<18>()
+            .0
+            .iter()
             .flat_map(|row| row.iter().copied().chain(std::iter::repeat_n(0.0, 4)))
             .collect();
         tensor.shape[1] = 22;
@@ -156,7 +158,9 @@ impl MotorPolicy {
             let first = if self.movement {
                 self.weights["residual1.weight"]
                     .values
-                    .chunks_exact(20)
+                    .as_chunks::<20>()
+                    .0
+                    .iter()
                     .zip(&self.weights["residual1.bias"].values)
                     .map(|(w, b)| {
                         let original = w[..18]

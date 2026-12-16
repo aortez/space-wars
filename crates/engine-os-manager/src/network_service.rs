@@ -480,7 +480,7 @@ fn handle(
         }
     }
     if waiting
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
             (count < CLIENTS / 2).then_some(count + 1)
         })
         .is_err()

@@ -29,10 +29,10 @@ fn compact_hud_renders_with_bottom_instruments_in_both_backends() {
         let capture = "raster.png";
         terrain_lab::wait_for_terrain_frame(h, capture, 3_000);
         let path = h.capture_screenshot(capture);
-        let mut reader = png::Decoder::new(File::open(&path).unwrap())
+        let mut reader = png::Decoder::new(std::io::BufReader::new(File::open(&path).unwrap()))
             .read_info()
             .unwrap();
-        let mut pixels = vec![0; reader.output_buffer_size()];
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut pixels).unwrap();
         assert_eq!((info.width, info.height), (width, height));
         // Long, colored meter fills beside the outside maps must be in

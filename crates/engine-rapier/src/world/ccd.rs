@@ -27,7 +27,7 @@ use rapier2d::parry::{
 pub(super) struct CompoundCcdDispatcher;
 
 macro_rules! delegate {
-    ($name:ident ($($arg:ident: $ty:ty),*) -> $result:ty) => {
+    ($name:ident ($($arg:ident: $ty:ty),* $(,)?) -> $result:ty) => {
         fn $name(&self, $($arg: $ty),*) -> Result<$result, Unsupported> {
             DefaultQueryDispatcher.$name($($arg),*)
         }
@@ -37,12 +37,21 @@ macro_rules! delegate {
 impl QueryDispatcher for CompoundCcdDispatcher {
     delegate!(intersection_test(pos12: &Pose, a: &dyn Shape, b: &dyn Shape) -> bool);
     delegate!(distance(pos12: &Pose, a: &dyn Shape, b: &dyn Shape) -> Real);
-    delegate!(contact(pos12: &Pose, a: &dyn Shape, b: &dyn Shape, prediction: Real)
-        -> Option<Contact>);
-    delegate!(closest_points(pos12: &Pose, a: &dyn Shape, b: &dyn Shape, max_dist: Real)
-        -> ClosestPoints);
-    delegate!(cast_shapes(pos12: &Pose, vel12: Vector, a: &dyn Shape, b: &dyn Shape,
-        options: ShapeCastOptions) -> Option<ShapeCastHit>);
+    delegate!(
+        contact(pos12: &Pose, a: &dyn Shape, b: &dyn Shape, prediction: Real) -> Option<Contact>
+    );
+    delegate!(
+        closest_points(pos12: &Pose, a: &dyn Shape, b: &dyn Shape, max_dist: Real) -> ClosestPoints
+    );
+    delegate!(
+        cast_shapes(
+            pos12: &Pose,
+            vel12: Vector,
+            a: &dyn Shape,
+            b: &dyn Shape,
+            options: ShapeCastOptions,
+        ) -> Option<ShapeCastHit>
+    );
 
     fn cast_shapes_nonlinear(
         &self,
@@ -97,13 +106,27 @@ impl QueryDispatcher for CompoundCcdDispatcher {
 impl<ManifoldData: Default + Clone, ContactData: Default + Copy>
     PersistentQueryDispatcher<ManifoldData, ContactData> for CompoundCcdDispatcher
 {
-    delegate!(contact_manifolds(pos12: &Pose, a: &dyn Shape, b: &dyn Shape,
-        prediction: Real, manifolds: &mut Vec<ContactManifold<ManifoldData, ContactData>>,
-        workspace: &mut Option<ContactManifoldsWorkspace>) -> ());
-    delegate!(contact_manifold_convex_convex(pos12: &Pose, a: &dyn Shape, b: &dyn Shape,
-        normal_constraints1: Option<&dyn NormalConstraints>,
-        normal_constraints2: Option<&dyn NormalConstraints>, prediction: Real,
-        manifold: &mut ContactManifold<ManifoldData, ContactData>) -> ());
+    delegate!(
+        contact_manifolds(
+            pos12: &Pose,
+            a: &dyn Shape,
+            b: &dyn Shape,
+            prediction: Real,
+            manifolds: &mut Vec<ContactManifold<ManifoldData, ContactData>>,
+            workspace: &mut Option<ContactManifoldsWorkspace>,
+        ) -> ()
+    );
+    delegate!(
+        contact_manifold_convex_convex(
+            pos12: &Pose,
+            a: &dyn Shape,
+            b: &dyn Shape,
+            normal_constraints1: Option<&dyn NormalConstraints>,
+            normal_constraints2: Option<&dyn NormalConstraints>,
+            prediction: Real,
+            manifold: &mut ContactManifold<ManifoldData, ContactData>,
+        ) -> ()
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

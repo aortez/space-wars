@@ -166,10 +166,14 @@ impl Server {
             let key = rustls::pki_types::PrivatePkcs8KeyDer::from(
                 include_bytes!("../tests/fixtures/download-localhost-key.pk8").to_vec(),
             );
-            let config = rustls::ServerConfig::builder()
-                .with_no_client_auth()
-                .with_single_cert(vec![cert], key.into())
-                .unwrap();
+            let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key.into())
+            .unwrap();
             TlsAcceptor::from(Arc::new(config))
         });
         let requests = Arc::new(Mutex::new(Vec::new()));

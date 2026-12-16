@@ -308,7 +308,7 @@ fn remote_watching_spacewars_fits_800x480_1024x768_and_480x800_on_both_backends(
         });
         assert_eq!(status_field(&diag, "remote_decode_errors"), Some("0"));
         let path = g.capture_screenshot(shot);
-        let decoder = png::Decoder::new(File::open(&path).unwrap());
+        let decoder = png::Decoder::new(std::io::BufReader::new(File::open(&path).unwrap()));
         let reader = decoder.read_info().unwrap();
         assert_eq!((reader.info().width, reader.info().height), (w, h));
     }
@@ -364,7 +364,7 @@ fn remote_watching_spacewars_fits_800x480_1024x768_and_480x800_on_both_backends(
     });
     assert_eq!(status_field(&diag, "remote_decode_errors"), Some("0"));
     let path = guest_portrait.capture_screenshot("remote-480x800-portrait-gpu.png");
-    let decoder = png::Decoder::new(File::open(&path).unwrap());
+    let decoder = png::Decoder::new(std::io::BufReader::new(File::open(&path).unwrap()));
     let reader = decoder.read_info().unwrap();
     assert_eq!((reader.info().width, reader.info().height), (480, 800));
 }

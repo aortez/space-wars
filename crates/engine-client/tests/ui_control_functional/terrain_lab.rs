@@ -191,10 +191,11 @@ pub(super) fn run_terrain_lifecycle(scenario: &'static str) {
                         .state;
                 }
                 let path = harness.capture_screenshot(&format!("{scenario}-{renderer}-impact.png"));
-                let mut reader = png::Decoder::new(File::open(path).unwrap())
-                    .read_info()
-                    .unwrap();
-                let mut buffer = vec![0; reader.output_buffer_size()];
+                let mut reader =
+                    png::Decoder::new(std::io::BufReader::new(File::open(path).unwrap()))
+                        .read_info()
+                        .unwrap();
+                let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
                 let info = reader.next_frame(&mut buffer).unwrap();
                 let grains = buffer[..info.buffer_size()]
                     .chunks_exact(4)
@@ -238,10 +239,11 @@ pub(super) fn run_terrain_lifecycle(scenario: &'static str) {
                     .unwrap()
                     .state;
                 let path = harness.capture_screenshot(&format!("{scenario}-{renderer}-grains.png"));
-                let mut reader = png::Decoder::new(File::open(path).unwrap())
-                    .read_info()
-                    .unwrap();
-                let mut buffer = vec![0; reader.output_buffer_size()];
+                let mut reader =
+                    png::Decoder::new(std::io::BufReader::new(File::open(path).unwrap()))
+                        .read_info()
+                        .unwrap();
+                let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
                 let info = reader.next_frame(&mut buffer).unwrap();
                 let grains = buffer[..info.buffer_size()]
                     .chunks_exact(4)
@@ -335,10 +337,10 @@ pub(super) fn wait_for_terrain_frame(
 }
 
 fn terrain_pixel_counts(path: &Path, centered_hud: bool) -> (usize, usize) {
-    let mut reader = png::Decoder::new(File::open(path).unwrap())
+    let mut reader = png::Decoder::new(std::io::BufReader::new(File::open(path).unwrap()))
         .read_info()
         .unwrap();
-    let mut buffer = vec![0; reader.output_buffer_size()];
+    let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
     let info = reader.next_frame(&mut buffer).unwrap();
     let pixels = &buffer[..info.buffer_size()];
     let terrain_pixels = pixels
