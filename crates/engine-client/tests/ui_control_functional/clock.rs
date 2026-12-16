@@ -2174,7 +2174,6 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             "falling",
             "color-cycle",
             "meltdown",
-            "duck",
             "explosion",
             "aquarium",
             "cell-swap",
@@ -2197,6 +2196,10 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         );
         for choice in ["Shy", "Hardy", "Off"] {
             page = harness.change_clock_setting("pause.clock.crow.next", choice, &page);
+        }
+        assert_eq!(control_value(&page, "pause.clock.duck.next"), Some("Mix"));
+        for choice in ["Neural", "Scripted", "Off"] {
+            page = harness.change_clock_setting("pause.clock.duck.next", choice, &page);
         }
         page = harness.change_clock_setting("pause.clock.rain.previous", "Off", &page);
         // Look: the time, the date, the theme and the lamps.
@@ -2256,6 +2259,10 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved.clock, configured.settings);
         assert!(configured.settings.show_date);
+        assert_eq!(
+            configured.settings.duck_brains,
+            engine_common::ClockDuckBrainMode::Scripted
+        );
         assert_eq!(
             configured.settings.lamps,
             engine_common::ClockLampMode::Steady
