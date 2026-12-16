@@ -154,6 +154,10 @@ inactive root slot on either kind of disk, so updates install on both. Boot
 with only one Space-Wars disk attached: every flashed disk has the same
 partition labels, and current images also share their partition UUIDs.
 
+Before mounting `/boot`, systemd runs `fsck.vfat` on the partition labeled
+`boot`. After a power cut this clears the dirty flag and repairs recoverable
+FAT errors before the device service can write to the partition.
+
 The flash script follows the DirtSim flow: it uses `bmaptool` when a
 `.wic.bmap` exists, otherwise falls back to `gzip | dd`, injects your SSH public
 key, writes `/boot/hostname.txt`, grows the `/data` partition, and preserves an

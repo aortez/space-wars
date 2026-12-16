@@ -87,7 +87,10 @@ setup_boot_mount() {
 [Unit]
 Description=Boot partition
 DefaultDependencies=no
-After=local-fs-pre.target
+# Check the same FAT volume before mounting it. After a power cut, a clean
+# unmount alone cannot clear the dirty bit that was already set at mount.
+Requires=systemd-fsck@dev-disk-by\x2dlabel-boot.service
+After=local-fs-pre.target systemd-fsck@dev-disk-by\x2dlabel-boot.service
 Before=local-fs.target
 
 [Mount]
@@ -121,6 +124,7 @@ ROOTFS_POSTPROCESS_COMMAND:append = " setup_spacewars_coredumps;"
 
 IMAGE_INSTALL:append = " \
     alsa-utils \
+    dosfstools \
     file \
     jq \
     nmon \
