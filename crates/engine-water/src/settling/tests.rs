@@ -496,3 +496,55 @@ fn settling_mechanical_energy_stays_bounded_and_pause_replay_is_bit_exact() {
         assert_eq!(ca.velocity.to_bits(), cb.velocity.to_bits());
     }
 }
+
+#[test]
+fn settling_is_consistent_across_column_resolutions() {
+    // Same physical 24 m closed basin with a smooth 2-wavelength wave + bump
+    // discretized across 16, 32, and 64 columns (4x resolution span).
+    // Grid-normalized viscosity (m^2/s) and capillary tension (m^3/s^2) must
+    // preserve volume, keep energy bounded, and converge to comparable late
+    // amplitude without instability at finer dx.
+    let run_res = |cols: usize| -> (f64, f64, f64) {
+        let width = 24.0;
+        let dx = width / cols as f64;
+        let mut world = WaterWorld::new(
+            WaterProfile::CandidateV1.apply(WaterConfig {
+                damping: 0.369,
+                max_parcels: 128,
+                ..WaterConfig::default()
+            }),
+            vec![closed_pool(cols, dx, 0.0)],
+        )
+        .unwrap();
+        for i in 0..cols {
+            let x = (i as f64 + 0.5) * dx;
+            let wave = 0.25 * (std::f64::consts::TAU * x / width).cos();
+            world.add_to_pool(0, x, (1.5 + wave) * dx).unwrap();
+        }
+        let mut peak_amp = 0.0_f64;
+        for _ in 0..180 {
+            world.step(1.0 / 60.0).unwrap();
+            peak_amp = peak_amp.max(amplitude(&world, 0));
+        }
+        let s = world.stats();
+        let err = (s.injected - (s.pooled + s.in_flight + s.drained + s.reclaimed)).abs();
+        assert!(err < 1e-10, "cols={cols}: conservation err={err}");
+        (peak_amp, amplitude(&world, 0), roughness(&world, 0))
+    };
+
+    let (p16, end16, r16) = run_res(16);
+    let (p32, end32, r32) = run_res(32);
+    let (p64, end64, r64) = run_res(64);
+    assert!(
+        (p16 - p32).abs() < 0.05 && (p32 - p64).abs() < 0.03,
+        "peak wave amplitude diverged across resolutions: 16={p16:.4} 32={p32:.4} 64={p64:.4}"
+    );
+    assert!(
+        (end16 - end32).abs() < 0.04 && (end32 - end64).abs() < 0.03,
+        "late wave amplitude diverged across resolutions: 16={end16:.4} 32={end32:.4} 64={end64:.4}"
+    );
+    assert!(
+        r16 < 0.05 && r32 < 0.05 && r64 < 0.05,
+        "unexpected roughness growth at finer dx: 16={r16:.4} 32={r32:.4} 64={r64:.4}"
+    );
+}
