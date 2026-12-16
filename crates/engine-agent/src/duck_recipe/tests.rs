@@ -404,6 +404,34 @@ fn curriculum_courses_mix_current_tier_with_earlier_review_tiers() {
             .count();
         assert_eq!(primary_count, 3, "tier {tier} should draw 75% primary");
         assert_eq!(review_count, 1, "tier {tier} should draw 25% review");
+
+        // Six-case curriculum batches stratify two review slots at Tier 2+ and
+        // always retain the immediately preceding tier so earlier skills never decay.
+        let six = curriculum_training_cases(7, 1, tier, 6).unwrap();
+        assert_eq!(six.len(), 6);
+        let six_primary = six.iter().filter(|[c, _]| c.pattern == primary).count();
+        let prev = ClockDuckCoursePattern::from_tier_2d(tier - 1).unwrap();
+        assert!(
+            six.iter().any(|[c, _]| c.pattern == prev),
+            "tier {tier} 6-case batch must always include preceding tier {prev:?}"
+        );
+        if tier >= 2 {
+            assert_eq!(
+                six_primary, 4,
+                "tier {tier} 6-case batch draws 4 primary + 2 review"
+            );
+            assert!(
+                six.iter()
+                    .any(|[c, _]| c.pattern.tier_2d().is_some_and(|t| t < tier - 1)),
+                "tier {tier} 6-case batch must also include an earlier tier < {}",
+                tier - 1
+            );
+        } else {
+            assert_eq!(
+                six_primary, 5,
+                "tier 1 6-case batch draws 5 primary + 1 review"
+            );
+        }
     }
 
     // Qualification suites work on 2D patterns as well.

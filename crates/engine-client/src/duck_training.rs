@@ -3059,20 +3059,20 @@ mod tests {
             "2D Auto · T0 Steps"
         );
         assert_eq!(
-            curriculum_badge(&auto_2d, Some(0), Some((0, 4, 2))),
-            "2D Auto · T0 Steps (2/3→T1)"
+            curriculum_badge(&auto_2d, Some(0), Some((0, 6, 2))),
+            "2D Auto · T0 Steps (2/5→T1)"
         );
         // Mismatched tier or case count suppresses stale exit progress.
         assert_eq!(
-            curriculum_badge(&auto_2d, Some(1), Some((0, 4, 3))),
+            curriculum_badge(&auto_2d, Some(1), Some((0, 6, 3))),
             "2D Auto · T1 Overhangs"
         );
         assert_eq!(
-            curriculum_badge(&auto_2d, Some(0), Some((0, 2, 2))),
+            curriculum_badge(&auto_2d, Some(0), Some((0, 4, 2))),
             "2D Auto · T0 Steps"
         );
         assert_eq!(
-            curriculum_badge(&auto_2d, Some(4), Some((4, 4, 4))),
+            curriculum_badge(&auto_2d, Some(4), Some((4, 6, 6))),
             "2D Auto · T4 Dense 2D (max)"
         );
     }

@@ -765,6 +765,81 @@ fn curriculum_graduation_rebaselines_champion_and_advances_next_generation_tier(
 }
 
 #[test]
+fn graduation_retry_runs_robust_check_despite_higher_tiebreaker_benchmark() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let config = TrainerConfig {
+        population: 2,
+        tournament: 2,
+        generations: 2,
+        cases_per_generation: 2,
+        workers: 1,
+        ..TrainerConfig::curriculum_2d()
+    };
+    let mut job = Trainer::new(config.clone(), dir.into()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    let challenger = Arc::new(C3Genome::random(999, 0));
+    assert_ne!(challenger.id(), g1.champion.genome);
+
+    // Incumbent already hit the 2/2 mixed graduation threshold with faster ticks
+    // but did not graduate yet; a slower distinct challenger that also hits 2/2
+    // must still run a robust check so it can earn a pure-tier graduation exam.
+    let benchmark = Fitness {
+        worse: Score {
+            exits: 2,
+            ticks: 18_000,
+            ..Default::default()
+        },
+        better: Score {
+            exits: 2,
+            ticks: 18_000,
+            ..Default::default()
+        },
+    };
+    let slower_challenger = Fitness {
+        worse: Score {
+            exits: 2,
+            ticks: 16_000,
+            ..Default::default()
+        },
+        better: Score {
+            exits: 2,
+            ticks: 16_000,
+            ..Default::default()
+        },
+    };
+    assert!(slower_challenger < benchmark);
+    let (check, visits) = job
+        .robust_check(
+            &config,
+            2,
+            Some(0),
+            &challenger,
+            slower_challenger,
+            Some(benchmark),
+        )
+        .unwrap();
+    assert!(
+        check.is_some() && visits > 0,
+        "distinct leader meeting grad_threshold must still run robust_check"
+    );
+
+    // On the top tier (no graduation possible), the same slower challenger stays skipped.
+    let max_tier = (config.task.tier_count() - 1) as u8;
+    let (top_check, top_visits) = job
+        .robust_check(
+            &config,
+            2,
+            Some(max_tier),
+            &challenger,
+            slower_challenger,
+            Some(benchmark),
+        )
+        .unwrap();
+    assert!(top_check.is_none() && top_visits == 0);
+}
+
+#[test]
 fn sparse_edit_after_graduation_preserves_tier_and_case_count_edit_rebaselines_before_graduation() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();

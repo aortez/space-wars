@@ -131,10 +131,14 @@ impl Default for TrainerConfig {
 impl TrainerConfig {
     /// Preset starting a progressive 2D curriculum run at Tier 0 (`Steps`),
     /// advancing automatically through Tier 4 (`Dense2d`) as exits reach 75%.
+    /// Uses six mirrored course pairs per generation so Tier 2+ always pairs
+    /// four primary courses with two stratified review slots (`tier - 1` plus
+    /// an earlier tier) while reducing single-generation selection noise.
     pub fn curriculum_2d() -> Self {
         Self {
             task: CreatureTask::ClockDuck,
             case_mix: vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)],
+            cases_per_generation: 6,
             auto_curriculum: true,
             ..Self::default()
         }
@@ -1170,7 +1174,7 @@ impl Trainer {
         checked += robust_checked;
         phase.update(robust.as_ref().map(|check| check.fitness));
         let leader_visits = &results[leader * cases.len()..][..cases.len()];
-        let (champion, mut best) = match &robust {
+        let (mut champion, mut best) = match &robust {
             Some(check) if check.promoted => (
                 Champion {
                     genome: check.genome.clone(),
@@ -1192,37 +1196,64 @@ impl Trainer {
                 )
             }
         };
-        // Check automatic 2D curriculum graduation: when a newly promoted (or newly
-        // re-baselined) champion hits >= 75% worse-door exits on its mixed robust
-        // check, confirm >= 75% (6/8) worse-door exits on a pure primary-tier exam
-        // so easier review courses cannot trigger premature tier advances.
+        // Check automatic 2D curriculum graduation: when any robust-checked
+        // leader (even one blocked from ordinary promotion by an older mixed-draw
+        // tiebreaker) or newly re-baselined champion hits >= 75% worse-door exits,
+        // confirm >= 75% (6/8) worse-door exits on a pure primary-tier exam so
+        // easier review courses cannot trigger premature tier advances.
         let max_tier = (config.task.tier_count() - 1) as u8;
         let grad_threshold = (config.cases_per_generation * 3).div_ceil(4) as u32;
         let exam_threshold = (GRADUATION_EXAM_CASES * 3).div_ceil(4) as u32;
-        let eligible_for_exam = robust.as_ref().is_some_and(|check| check.promoted) || eval_changed;
-        let (next_tier, next_override, curriculum_graduation) = if let Some(tier) = active_tier
-            && tier < max_tier
-            && eligible_for_exam
-            && champion.fitness.worse.exits >= grad_threshold
+        let exam_candidate = if let Some(check) = &robust
+            && check.fitness.worse.exits >= grad_threshold
         {
+            Some((
+                population[leader].clone(),
+                check.genome.clone(),
+                check.fitness,
+                generation,
+            ))
+        } else if eval_changed && champion.fitness.worse.exits >= grad_threshold {
             let champ_genome = if champion.genome == population[leader].id() {
                 population[leader].clone()
             } else {
                 Arc::new(store::load_genome(&self.dir, &champion.genome)?)
             };
+            Some((
+                champ_genome,
+                champion.genome.clone(),
+                champion.fitness,
+                champion.generation,
+            ))
+        } else {
+            None
+        };
+        let mut promoted_on_graduation = false;
+        let (next_tier, next_override, curriculum_graduation) = if let Some(tier) = active_tier
+            && tier < max_tier
+            && let Some((cand_genome, cand_id, cand_fitness, cand_gen)) = exam_candidate
+        {
             let (exam_fitness, exam_visits) =
-                self.graduation_exam(&config, generation, tier, &champ_genome)?;
+                self.graduation_exam(&config, generation, tier, &cand_genome)?;
             checked += exam_visits;
             if exam_fitness.worse.exits >= exam_threshold {
                 let next_t = tier + 1;
-                // Re-score the incumbent champion on fresh sets of the next tier so
+                if champion.genome != cand_id {
+                    champion = Champion {
+                        genome: cand_id,
+                        generation: cand_gen,
+                        fitness: cand_fitness,
+                    };
+                    promoted_on_graduation = true;
+                }
+                // Re-score the graduating champion on fresh sets of the next tier so
                 // subsequent generations compare apples-to-apples on Tier `next_t`,
                 // and move the champion's Best replay onto a primary-tier visit.
                 let (rebaselined, refreshed_best, extra) = self.rebaseline_champion(
                     &config,
                     generation,
                     Some(next_t),
-                    &champ_genome,
+                    &cand_genome,
                     champion.generation,
                     live,
                 )?;
@@ -1286,11 +1317,12 @@ impl Trainer {
 
         // Pin the validated robust champion inside its home island so noisy
         // single-generation draws never evict the best known policy.
-        let target_champion_island = if robust.as_ref().is_some_and(|check| check.promoted) {
-            leader_island.min(num_islands - 1)
-        } else {
-            self.state.champion_island.min(num_islands - 1)
-        };
+        let target_champion_island =
+            if robust.as_ref().is_some_and(|check| check.promoted) || promoted_on_graduation {
+                leader_island.min(num_islands - 1)
+            } else {
+                self.state.champion_island.min(num_islands - 1)
+            };
         let (champion_island, champion_pinned) = if let Some(isl) = island_survivors
             .iter()
             .position(|isl| isl.iter().any(|(g, _)| g.id() == champion.genome))
@@ -1439,7 +1471,16 @@ impl Trainer {
         fitness: Fitness,
         benchmark: Option<Fitness>,
     ) -> Result<(Option<RobustCheck>, usize), String> {
-        if benchmark.is_some_and(|best| fitness <= best) {
+        // When an incumbent already met the mixed graduation exit threshold on a
+        // prior draw without passing the pure-tier exam, still let distinct
+        // leaders that hit the same exit threshold run a robust check so a lucky
+        // tiebreaker cannot permanently block curriculum graduation.
+        let max_tier = (config.task.tier_count() - 1) as u8;
+        let grad_threshold = (config.cases_per_generation * 3).div_ceil(4) as u32;
+        let grad_retry_eligible = active_tier.is_some_and(|t| t < max_tier)
+            && benchmark.is_some_and(|best| best.worse.exits >= grad_threshold)
+            && fitness.worse.exits >= grad_threshold;
+        if benchmark.is_some_and(|best| fitness <= best) && !grad_retry_eligible {
             return Ok((None, 0));
         }
         // Never re-check the already-pinned incumbent champion against itself:

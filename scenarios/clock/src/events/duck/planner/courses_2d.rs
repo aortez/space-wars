@@ -584,9 +584,10 @@ fn build_tier1_overhangs(width: f32, radius: f32, rng: &mut StdRng) -> Candidate
     }
 }
 
-/// Tier 2 · Forks: 2–3 stories, high-road/low-road branching where a vertical
-/// divider wall blocks either the lower corridor or the upper bridge, plus
-/// rare (~28%) short floor pits.
+/// Tier 2 · Forks: 2 stories, high-road/low-road branching where either a
+/// vertical divider wall blocks one route (~50%) or a crossable short floor
+/// pit splits the lower corridor (~50%), bridging overhangs and pits cleanly
+/// before Tier 3's 3-story pit parkour.
 fn build_tier2_forks(width: f32, radius: f32, rng: &mut StdRng) -> Candidate {
     let r = radius;
     let t = r * SLAB_THICKNESS_RADII;
@@ -595,18 +596,19 @@ fn build_tier2_forks(width: f32, radius: f32, rng: &mut StdRng) -> Candidate {
 
     let h1 = r * rng.random_range(5.6..6.2);
     let h2 = h1 + r * rng.random_range(5.6..6.2);
-    let block_lower = rng.random_bool(0.55);
-    let add_pit = !block_lower && rng.random_bool(0.45); // ~20-28% overall
+    let block_lower = rng.random_bool(0.5);
+    let add_pit = !block_lower;
 
     let split_x = width * rng.random_range(0.45..0.55);
-    // Floor surfaces (split cleanly around any wall or rare pit).
+    // Floor surfaces (split cleanly around either a lower divider wall or a
+    // crossable floor pit).
     if block_lower {
         surfaces.push(Surface::column(0.0, split_x, 0.0));
         surfaces.push(Surface::column(split_x + wall_w, width, 0.0));
         // Vertical wall blocking the lower corridor under the bridge.
         surfaces.push(Surface::slab(split_x, split_x + wall_w, 0.0, h1 - t));
     } else if add_pit {
-        let pit_w = r * rng.random_range(7.0..11.5);
+        let pit_w = r * rng.random_range(7.0..10.5);
         surfaces.push(Surface::column(0.0, split_x - pit_w * 0.5, 0.0));
         surfaces.push(Surface::column(split_x + pit_w * 0.5, width, 0.0));
     } else {
@@ -665,22 +667,6 @@ fn build_tier2_forks(width: f32, radius: f32, rng: &mut StdRng) -> Candidate {
         h2,
     ));
 
-    // Optional 3rd story peak on ~40% of seeds.
-    let peak_idx = if rng.random_bool(0.4) {
-        let h3 = h2 + r * rng.random_range(5.4..6.0);
-        let pw = width * rng.random_range(0.18..0.24);
-        let px = if rng.random_bool(0.5) {
-            width * rng.random_range(0.16..0.26)
-        } else {
-            width * rng.random_range(0.58..0.68)
-        };
-        let idx = surfaces.len();
-        surfaces.push(Surface::slab(px, px + pw, h3 - t, h3));
-        Some(idx)
-    } else {
-        None
-    };
-
     // Flexible portal placement (floor-to-floor across fork, low-to-high, or high-to-low).
     let mode = rng.random_range(0..3);
     let (entrance, wp0, wp1, exit) = match mode {
@@ -694,8 +680,8 @@ fn build_tier2_forks(width: f32, radius: f32, rng: &mut StdRng) -> Candidate {
                 x: pick_x(surfaces[high_idx], width, r, rng),
             },
             Waypoint {
-                surface: peak_idx.unwrap_or(bridge_idx),
-                x: pick_x(surfaces[peak_idx.unwrap_or(bridge_idx)], width, r, rng),
+                surface: bridge_idx,
+                x: pick_x(surfaces[bridge_idx], width, r, rng),
             },
             Portal {
                 surface: right_floor,
@@ -716,14 +702,14 @@ fn build_tier2_forks(width: f32, radius: f32, rng: &mut StdRng) -> Candidate {
                 x: pick_x(surfaces[bridge_idx], width, r, rng),
             },
             Portal {
-                surface: peak_idx.unwrap_or(high_idx),
-                x: pick_x(surfaces[peak_idx.unwrap_or(high_idx)], width, r, rng),
+                surface: high_idx,
+                x: pick_x(surfaces[high_idx], width, r, rng),
             },
         ),
         _ => (
             Portal {
-                surface: peak_idx.unwrap_or(high_idx),
-                x: pick_x(surfaces[peak_idx.unwrap_or(high_idx)], width, r, rng),
+                surface: high_idx,
+                x: pick_x(surfaces[high_idx], width, r, rng),
             },
             Waypoint {
                 surface: left_floor,

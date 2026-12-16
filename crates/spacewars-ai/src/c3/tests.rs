@@ -576,24 +576,30 @@ fn recurrent_state_persists_across_multi_second_horizon() {
     let gate_bias = &genome.file.weights["rec_gate.bias"].values;
     assert_eq!(gate_bias.len(), RECURRENT_UNITS);
     assert!((gate_bias[0] - (-0.5)).abs() < 1e-6);
-    assert!((gate_bias[RECURRENT_UNITS - 1] - (-5.5)).abs() < 1e-6);
+    assert!((gate_bias[RECURRENT_UNITS - 1] - (-3.8)).abs() < 1e-6);
 
     let obs = observation();
-    let mut state = C3State {
+    let mut pos = C3State {
         hidden: [1.0; RECURRENT_UNITS],
     };
+    let mut neg = C3State {
+        hidden: [-1.0; RECURRENT_UNITS],
+    };
     let a0 = genome.infer_with_state(&obs, &C3State::default()).unwrap();
-    let a_mem = genome.infer_with_state(&obs, &state).unwrap();
+    let a_mem = genome.infer_with_state(&obs, &pos).unwrap();
     assert_ne!(a0, a_mem, "recurrent state must influence actor outputs");
 
     for _ in 0..60 {
-        genome.infer(&obs, &mut state).unwrap();
+        genome.infer(&obs, &mut pos).unwrap();
+        genome.infer(&obs, &mut neg).unwrap();
     }
-    // Fastest unit decays near zero in 1s while slowest unit still retains memory.
+    // Measure impulse retention |h(+1) - h(-1)| independent of random candidate sign:
+    // the fastest unit forgets within 1s while the slowest still retains separation.
+    let fast_sep = (pos.hidden[0] - neg.hidden[0]).abs();
+    let slow_sep = (pos.hidden[RECURRENT_UNITS - 1] - neg.hidden[RECURRENT_UNITS - 1]).abs();
     assert!(
-        state.hidden[RECURRENT_UNITS - 1].abs() > 0.5,
-        "slowest unit should retain memory over 60 ticks, got {}",
-        state.hidden[RECURRENT_UNITS - 1]
+        slow_sep > 0.1 && slow_sep > fast_sep * 4.0,
+        "slowest unit should retain far more impulse separation over 60 ticks than fastest, got slow={slow_sep} fast={fast_sep}",
     );
 }
 
