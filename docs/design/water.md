@@ -2609,5 +2609,39 @@ SPACEWARS_WATER_446_ARTIFACTS=/tmp/spacewars-water-446 \
 Live Clock Rain, Aquarium, and Meltdown captures across `800×480`, `1024×768`, and `480×800`
 (including digit updates, pause determinism, mid-event resize, and repeated `Rain -> Meltdown ->
 Aquarium` teardown back to the bare dry Clock) are retained locally outside the repository at
-`/home/data2/space-wars3-artifacts/water-446/`. Real Pi 4 / Picade and Pi 5 / HyperPixel
-whole-frame timing and device qualification remain for #447.
+`/home/data2/space-wars3-artifacts/water-446/`.
+
+## Water qualification (#447)
+
+See the [Clock water qualification report](../water-qualification.md) for the
+full `#362` completion-gate audit across all nine frozen same-forcing fixtures,
+live Clock Rain/Aquarium/Meltdown verification, mechanical-energy/rate/resolution
+checks, and paired Pi 4 (`sw-picade`, `1024×768`) hardware measurements.
+
+Key `#447` additions and remedies:
+
+- **Fill-color batching in water rendering (`scenarios/clock/src/render/meltdown.rs`,
+  `slopes.rs`, `solids.rs`):** Initial paired Pi 4 profiling caught a real
+  `rain` `vector` 1× regression (`+1.388 ms` mean, `+2.829 ms` active rain,
+  `worst_row_p95 16.78 → 20.25 ms`, peak items `1,428 → 2,073`) caused by
+  per-column and per-drop `[body_color, edge_color]` interleaving flushing
+  `PathBatch` on every raindrop. Grouping body fills before surface highlights
+  within pools and parcels preserves pool-behind-parcel layering and exact
+  raster pixels while collapsing water vector items to at most 4 contiguous
+  batches (`rain` `1024×768` peak items `2,073 → ~430`, `-79%`).
+- **Mechanical energy, pause replay, and column-resolution checks
+  (`crates/engine-water/src/settling/tests.rs`):** Added explicit closed-basin
+  mechanical-energy (`PE + KE <= 1.02 * E0`), faster dissipation, bit-exact
+  zero-`dt` pause replay, and 16/32/64-column resolution consistency tests.
+- **Pi 4 hardware verification (`sw-picade`, representative target):**
+  Isolated Cortex-A72 `engine-water` stepping at 128 columns adds
+  `+13.87–14.09 µs/step` (`25.18 → 39.28 µs/step`). In the post-remedy paired
+  matrix (`1024×768`, seed 7), software raster `1×`/`2×` stays within `−0.4%`
+  to `+2.6%` (`aquarium` `raster` 1× `−0.018 ms`, `rain` `raster` 1×
+  `+0.265 ms` with worst row p95 `14.74 ms`, `rain`/`meltdown` `raster` 2×
+  `−0.061`/`−0.078 ms`), `meltdown` and `aquarium` `vector` 1× run faster than
+  `BaselineV1` (`−5.4%` and `−6.2%`), and `rain` `vector` 1× improves from
+  `+1.388 ms` (`2,073` items) to `+0.684 ms` (`430` items), with the residual
+  active-rain SVG-string prep cost and its focused `render.rs` follow-up
+  remedy documented explicitly. Raw local artifacts stay outside Git at
+  `/home/data2/space-wars3-artifacts/water-447/`.

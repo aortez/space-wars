@@ -11,14 +11,35 @@ pub(super) fn render(
     layer: i32,
     color: RenderColor,
 ) {
+    emit(points, boxes, color, &mut |primitive| {
+        frame.push_primitive(layer, primitive);
+    });
+}
+
+pub(super) fn collect(
+    output: &mut Vec<RenderPrimitive>,
+    points: Vec<RenderPoint>,
+    boxes: &[SolidBox],
+    color: RenderColor,
+) {
+    emit(points, boxes, color, &mut |primitive| {
+        output.push(primitive);
+    });
+}
+
+fn emit(
+    points: Vec<RenderPoint>,
+    boxes: &[SolidBox],
+    color: RenderColor,
+    sink: &mut impl FnMut(RenderPrimitive),
+) {
     if points.len() < 3 {
         return;
     }
     let Some((solid, rest)) = boxes.split_first() else {
-        frame.push_primitive(
-            layer,
-            RenderPrimitive::Polygon(RenderPolygon::filled(points, color)),
-        );
+        sink(RenderPrimitive::Polygon(RenderPolygon::filled(
+            points, color,
+        )));
         return;
     };
     let planes = solid.planes();
@@ -28,7 +49,7 @@ pub(super) fn render(
     {
         // The usual case: the entire ribbon misses this panel. No splitting
         // or scratch allocation for open-air flight or the central drain jet.
-        render(frame, points, rest, layer, color);
+        emit(points, rest, color, sink);
         return;
     }
     let mut remaining = points;
@@ -37,7 +58,7 @@ pub(super) fn render(
             break;
         }
         let outside = clip(&remaining, normal, offset, true);
-        render(frame, outside, rest, layer, color);
+        emit(outside, rest, color, sink);
         remaining = clip(&remaining, normal, offset, false);
     }
     // What remains is inside all four planes, hence inside the solid.

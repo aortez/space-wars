@@ -159,6 +159,7 @@ fn droplet_highlight(drop: DropletShape) -> [Vec2; 5] {
 #[allow(clippy::too_many_arguments)]
 fn render_ribbon(
     frame: &mut RenderFrame,
+    highlights: &mut Vec<RenderPrimitive>,
     spill: SpillRibbon,
     bounds: Option<[f64; 2]>,
     solids: &[engine_water::SolidBox],
@@ -184,13 +185,14 @@ fn render_ribbon(
             outer + (inner - outer) * (lip / (inner - outer).length().max(lip)).min(0.24)
         };
         let points = clip_channel([inset(a, d), inset(b, c), b, a], bounds);
-        solids::render(frame, points, solids, layer, edge_color);
+        solids::collect(highlights, points, solids, edge_color);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_droplet(
     frame: &mut RenderFrame,
+    highlights: &mut Vec<RenderPrimitive>,
     drop: DropletShape,
     bounds: Option<[f64; 2]>,
     solids: &[engine_water::SolidBox],
@@ -208,7 +210,7 @@ fn render_droplet(
     // consistent brightness without inflating the drop silhouette.
     if drop.exposed && drop.half_width >= 0.6 * unit {
         let cap = clip_channel(droplet_highlight(drop), bounds);
-        solids::render(frame, cap, solids, layer, edge_color);
+        solids::collect(highlights, cap, solids, edge_color);
     }
 }
 
@@ -299,6 +301,10 @@ pub(super) fn render_water_colors(
     layer: i32,
     [color, edge_color]: [RenderColor; 2],
 ) {
+    // Group body fills before surface highlights within each stage (pools, then
+    // in-flight parcels) so adjacent same-style polygons stay contiguous for
+    // vector path batching without changing pool-behind-parcel layering.
+    let mut highlights = Vec::new();
     for pool in water.pools() {
         let mut columns = pool.columns().peekable();
         let mut previous = None;
@@ -307,6 +313,7 @@ pub(super) fn render_water_colors(
                 if visible(column) {
                     slopes::render(
                         frame,
+                        &mut highlights,
                         column,
                         previous,
                         columns.peek().copied(),
@@ -334,13 +341,16 @@ pub(super) fn render_water_colors(
                 let lip = 1.2 * f64::from(unit);
                 edge[0].y = (left - ((left - column.bed) * 0.24).min(lip)) as f32;
                 edge[1].y = (right - ((right - column.bed) * 0.24).min(lip)) as f32;
-                frame.push_primitive(
-                    layer,
-                    RenderPrimitive::Polygon(RenderPolygon::filled(edge.to_vec(), edge_color)),
-                );
+                highlights.push(RenderPrimitive::Polygon(RenderPolygon::filled(
+                    edge.to_vec(),
+                    edge_color,
+                )));
             }
             previous = Some(column);
         }
+    }
+    for highlight in highlights.drain(..) {
+        frame.push_primitive(layer, highlight);
     }
     // The ribbons represent water still in flight. Their area is the transported
     // volume: accelerating water stretches and thins rather than retaining a
@@ -352,6 +362,7 @@ pub(super) fn render_water_colors(
                 Some(ParcelForm::Stream(spill) | ParcelForm::Sheet(spill)) => {
                     render_ribbon(
                         frame,
+                        &mut highlights,
                         spill,
                         parcel.horizontal_bounds,
                         water.solid_boxes(),
@@ -363,6 +374,7 @@ pub(super) fn render_water_colors(
                 Some(ParcelForm::Droplet(drop)) => {
                     render_droplet(
                         frame,
+                        &mut highlights,
                         drop,
                         parcel.horizontal_bounds,
                         water.solid_boxes(),
@@ -378,6 +390,7 @@ pub(super) fn render_water_colors(
         if let Some(spill) = water.spill_ribbon(index) {
             render_ribbon(
                 frame,
+                &mut highlights,
                 spill,
                 parcel.horizontal_bounds,
                 water.solid_boxes(),
@@ -405,6 +418,9 @@ pub(super) fn render_water_colors(
             )
         };
         solids::render(frame, points, water.solid_boxes(), layer, color);
+    }
+    for highlight in highlights.drain(..) {
+        frame.push_primitive(layer, highlight);
     }
 }
 

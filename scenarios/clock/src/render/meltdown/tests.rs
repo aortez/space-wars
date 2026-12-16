@@ -392,3 +392,61 @@ fn rendered_water_area_matches_visible_volume_and_keeps_dry_gaps_clear() {
     );
     assert!(highlight_count > 0, "expected exposed-surface highlights");
 }
+
+#[test]
+fn render_water_groups_body_and_highlight_fills_into_at_most_four_contiguous_runs() {
+    use engine_water::{Boundary, PoolSpec, WaterConfig, WaterProfile, WaterWorld};
+
+    let mut world = WaterWorld::new(
+        WaterProfile::CandidateV1.apply(WaterConfig {
+            exit_y: -40.0,
+            max_parcels: 128,
+            ..WaterConfig::default()
+        }),
+        vec![PoolSpec {
+            left: -20.0,
+            column_width: 2.0,
+            bed: vec![0.0; 20],
+            boundaries: [Boundary::Closed; 2],
+        }],
+    )
+    .unwrap();
+    for i in 0..20 {
+        world.add_to_pool(0, -19.0 + i as f64 * 2.0, 4.0).unwrap();
+    }
+    for i in 0..30 {
+        world
+            .add_falling(Parcel {
+                position: Vec2::new(-15.0 + i as f32, 12.0),
+                velocity: Vec2::new(0.0, -8.0),
+                volume: 1.5,
+                duration: 1.0 / 60.0,
+                horizontal_bounds: None,
+            })
+            .unwrap();
+    }
+
+    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::new(0.0, 0.0), 40.0));
+    render_water(&mut frame, &world, 0.2, ACTIVE_CELL_LAYER, 1.0);
+
+    let fills: Vec<RenderColor> = frame
+        .layers
+        .iter()
+        .flat_map(|layer| &layer.primitives)
+        .filter_map(|p| match p {
+            RenderPrimitive::Polygon(poly) => poly.fill.map(|f| f.color),
+            _ => None,
+        })
+        .collect();
+    let mut color_runs = Vec::new();
+    for color in fills {
+        if color_runs.last().copied() != Some(color) {
+            color_runs.push(color);
+        }
+    }
+    assert_eq!(
+        color_runs,
+        vec![WATER_COLOR, WATER_EDGE, WATER_COLOR, WATER_EDGE],
+        "water polygons must group into [pool bodies, pool edges, parcel bodies, parcel highlights]"
+    );
+}
