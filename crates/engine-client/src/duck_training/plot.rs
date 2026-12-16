@@ -2,6 +2,7 @@
 //! `Mutation`, and raw `Terms`) plus the mini system-load sparkline. Drawn into
 //! an RGBA pixel buffer because the software renderer does not draw Slint paths.
 use super::Trend;
+use engine_agent::trainer::MutationArm;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 pub(super) const BEST: [u8; 3] = [0xb9, 0xc3, 0xcb];
@@ -28,7 +29,7 @@ const INSET: f32 = 5.;
 const POINTS: usize = 200;
 
 /// Minimum share floor for adaptive mutation arms (matches trainer `MIN_ARM_SHARE`).
-const MUTATION_FLOOR_PCT: f64 = 12.0;
+const MUTATION_FLOOR_PCT: f64 = 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChartView {
@@ -39,8 +40,8 @@ pub(super) enum ChartView {
     Doors,
     /// Population motor & skill rates over generations (`Skills` or `Motor`).
     Behavior,
-    /// Adaptive 4-arm mutation shares (`fine`, `base`, `explore`, `layer`) with
-    /// migration and champion-pin ticks.
+    /// Adaptive 5-arm mutation shares (`fine`, `base`, `explore`, `layer`, `head`)
+    /// with migration and champion-pin ticks.
     Mutation,
     /// Raw worse-door lexicographic score terms (`Exits`..`Tick score`).
     Terms,
@@ -601,8 +602,8 @@ pub(super) fn build_view(
         }
         ChartView::Mutation => {
             let any_mut = history.iter().any(|g| g.mutation_arms.is_some());
-            let colors = [GREEN, MEAN, CORAL, VIOLET];
-            let series: Vec<Series> = (0..4)
+            let colors: [[u8; 3]; MutationArm::ALL.len()] = [GREEN, MEAN, CORAL, VIOLET, CYAN];
+            let series: Vec<Series> = (0..MutationArm::ALL.len())
                 .map(|arm_idx| Series {
                     values: chunks
                         .iter()
@@ -890,6 +891,11 @@ pub(super) fn default_legend(
             LegendSpec {
                 label: "Layer",
                 color: VIOLET,
+                dot: false,
+            },
+            LegendSpec {
+                label: "Head",
+                color: CYAN,
                 dot: false,
             },
         ],
@@ -1688,7 +1694,7 @@ mod tests {
                         left_exit_fraction: 0.3,
                         right_exit_fraction: 0.55,
                     }),
-                    mutation_arms: Some([0.42, 0.28, 0.14, 0.16]),
+                    mutation_arms: Some([0.34, 0.26, 0.14, 0.16, 0.10]),
                     migrated: g == 25 || g == 50,
                     champion_pinned: g == 12,
                 }
@@ -1744,7 +1750,7 @@ mod tests {
         assert_eq!(motor.series.len(), 4);
         assert!(motor.maximum > 75.0);
 
-        // Mutation view plots 4 arm shares, 12% floor guide, and migration/pin bottom ticks.
+        // Mutation view plots 5 arm shares, 8% floor guide, and migration/pin bottom ticks.
         let mut_plot = build_view(
             &history,
             ChartView::Mutation,
@@ -1752,7 +1758,7 @@ mod tests {
             BehaviorGroup::Skills,
             400.,
         );
-        assert_eq!(mut_plot.series.len(), 4);
+        assert_eq!(mut_plot.series.len(), MutationArm::ALL.len());
         assert_eq!(mut_plot.guides.len(), 1);
         assert!((mut_plot.guides[0].value - MUTATION_FLOOR_PCT).abs() < 1e-6);
         assert_eq!(mut_plot.bottom_ticks.len(), 3);
