@@ -102,7 +102,12 @@ impl ClientScenario for SpacelingLabClientScenario {
         if let Some(brain) = &mut self.brain {
             let toggle_edge = incoming.builder_held && !brain.builder_was_held;
             brain.builder_was_held = incoming.builder_held;
-            if incoming.walk != 0.0 || incoming.jump_held || incoming.grip_held {
+            // The beacon driver must yield before producing movement. The
+            // scenario would otherwise see its controls as a human takeover
+            // and cancel the builder on the same tick that it starts.
+            let builder_requested =
+                incoming.scavenge_held || (incoming.builder_held && !self.state.is_planet_mode());
+            if incoming.takes_control() || builder_requested {
                 brain.active = false;
                 self.state.brain_goal = None;
             } else if toggle_edge && self.state.is_planet_mode() {
@@ -113,7 +118,8 @@ impl ClientScenario for SpacelingLabClientScenario {
                     self.state.brain_goal = None;
                 }
             }
-            if brain.active {
+            // A fresh trial must not inherit a command for the previous world.
+            if brain.active && !incoming.switch_held && !incoming.counterweight_held {
                 let goal = self.state.advance_brain_goal(&mut brain.beacon);
                 if self
                     .state
@@ -613,18 +619,64 @@ mod tests {
         assert_eq!(captured, [true; 3]);
     }
 
-    #[test]
-    fn neural_brain_drives_spaceling_lab_planet_and_yields_to_human_input() {
+    fn lab_with_brain() -> SpacelingLabClientScenario {
         let state = SpacelingLabScenario::init(SpacelingLabConfig::default(), 0);
         let genome = Arc::new(spacewars_ai::c3::C3Genome::random(42, 0));
         let driver =
             LiveCreatureDriver::from_genome("test-sp", "Test SP", genome, BodyProfile::spaceling())
                 .unwrap();
         let brain = SpacelingBrainHost::new(driver, &state).unwrap();
-        let mut lab = SpacelingLabClientScenario {
+        SpacelingLabClientScenario {
             state,
             brain: Some(brain),
-        };
+        }
+    }
+
+    #[test]
+    fn the_builder_can_take_over_from_a_live_beacon_brain() {
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+        for scavenge in [true, false] {
+            let mut lab = lab_with_brain();
+            lab.step(&[], dt);
+            assert!(lab.state.brain_goal.is_some());
+            if !scavenge {
+                lab.step(
+                    &[SpacelingLabAction {
+                        counterweight_held: true,
+                        ..Default::default()
+                    }
+                    .encode()],
+                    dt,
+                );
+            }
+            let decisions = lab.brain.as_ref().unwrap().decisions;
+            lab.step(
+                &[SpacelingLabAction {
+                    scavenge_held: scavenge,
+                    builder_held: !scavenge,
+                    ..Default::default()
+                }
+                .encode()],
+                dt,
+            );
+            for _ in 0..1800 {
+                lab.step(&[SpacelingLabAction::control(0., false)], dt);
+            }
+            assert_eq!(lab.brain.as_ref().unwrap().decisions, decisions);
+            assert!(
+                lab.runtime_diagnostics().contains("shelter_stage=Dry"),
+                "{}",
+                lab.runtime_diagnostics()
+            );
+            assert!(lab.state.brain_goal.is_none());
+            lab.step(&[SpacelingLabAction::control(0.2, false)], dt);
+            assert!(lab.runtime_diagnostics().contains("shelter_stage=Manual"));
+        }
+    }
+
+    #[test]
+    fn neural_brain_drives_spaceling_lab_planet_and_yields_to_human_input() {
+        let mut lab = lab_with_brain();
         let dt = Duration::from_secs_f64(1.0 / 60.0);
         for _ in 0..30 {
             lab.step(&[], dt);

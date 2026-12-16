@@ -1,5 +1,6 @@
 use super::*;
 use builder::Stage;
+use engine_rapier::navigation::NavigationSample;
 use engine_rapier::spaceling::{fetch::FetchStep, grip::GripMotion};
 
 fn search_button() -> SpacelingLabAction {
@@ -33,6 +34,64 @@ fn check_roof(state: &SpacelingLabState) {
     let [under, open] = bank.catches();
     assert!(under == 0 && open > 0);
     assert_eq!(bank.contact_ticks, 0);
+}
+
+#[test]
+fn a_precise_approach_uses_the_visible_log_and_leaves_the_grip_to_the_builder() {
+    let mut state = SpacelingLabScenario::init(Default::default(), 0);
+    hold(&mut state, search_button(), 25);
+    let log = SCATTERED[2].body.entity;
+    let mut approach = None;
+    while state.tick < 3 * CYCLE {
+        if let Some(goal) = state.builder_goal() {
+            assert_eq!(*approach.get_or_insert(goal.id), goal.id);
+            assert!(visible(&state).contains(&log.value()));
+            assert!(state.grip().is_none());
+            let suit = state.spaceling_snapshot();
+            let sample = suit.navigation_sample(state.facing);
+            if goal.qualifies(sample) {
+                for wrong in [
+                    suit.navigation_sample(-state.facing),
+                    NavigationSample {
+                        grounded: false,
+                        ..sample
+                    },
+                    NavigationSample {
+                        balanced: false,
+                        ..sample
+                    },
+                    NavigationSample {
+                        velocity: goal.velocity + Vec2::X,
+                        ..sample
+                    },
+                ] {
+                    assert!(!goal.qualifies(wrong));
+                }
+                // C3 sees the point and its velocity. The planner checks arrival.
+                let sensor = state.creature_sensor_shared().unwrap();
+                let observe = |goal| {
+                    let mut obs = CreatureObservation::default();
+                    state
+                        .creature_observation_into(&sensor, goal, Default::default(), &mut obs)
+                        .unwrap();
+                    obs.values().map(f32::to_bits).collect::<Vec<_>>()
+                };
+                let plain = NavigationGoal {
+                    deadline_ticks: Some(300),
+                    ..NavigationGoal::target(0, goal.position, goal.velocity)
+                };
+                assert_eq!(observe(goal), observe(plain));
+                assert_eq!(state.target().unwrap().0.entity, log);
+                walk(&mut state, 0., 1);
+                assert_eq!(state.builder.unwrap().stage, Stage::Load);
+                assert_eq!(state.grip().unwrap().collider.entity, log);
+                assert!(state.builder_goal().is_none());
+                return;
+            }
+        }
+        walk(&mut state, 0., 1);
+    }
+    panic!("the builder never reached the log");
 }
 
 #[test]

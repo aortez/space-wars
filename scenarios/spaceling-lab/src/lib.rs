@@ -142,6 +142,12 @@ impl SpacelingLabState {
         ))
     }
 
+    /// The builder's current request for a precise approach, if any.
+    /// The planner still owns the grip and the choice of material.
+    pub fn builder_goal(&self) -> Option<NavigationGoal> {
+        self.builder?.regrip_goal(self)
+    }
+
     /// The same builder decisions and shower that the player sees, for
     /// watching a visit through the client's status command.
     pub fn shelter_diagnostics(&self) -> String {
@@ -247,7 +253,7 @@ impl SpacelingLabState {
             self.counterweight_held = action.counterweight_held;
             self.scavenge_held = action.scavenge_held;
             self.shove_held = action.shove_held;
-            if action.walk != 0. || action.jump_held || action.grip_held {
+            if action.takes_control() {
                 self.builder = None;
             } else if toggle_builder && let Ground::Bank(trial) = &self.ground {
                 self.builder = self
@@ -439,6 +445,11 @@ pub struct SpacelingLabAction {
 }
 
 impl SpacelingLabAction {
+    /// The same inputs give the player control from either automatic driver.
+    pub fn takes_control(self) -> bool {
+        self.walk != 0. || self.jump_held || self.grip_held
+    }
+
     pub fn control(walk: f32, jump_held: bool) -> Action {
         Self::with_shove(walk, jump_held, false)
     }
