@@ -1508,11 +1508,11 @@ no room on the clock.
   units of it off its feet; the spaceling gets up. A quarter of a second after
   the shell lands, the spaceling flees away from the winner and out of view:
   off the side of the battlefield at a run, if its way there is clear and the
-  side lies within 2.5 s at a run, or else up past the top of the view on a
-  short jetpack hop, faster and faster, drifting away from the winner and
-  trailing smoke. It takes the hop only when nothing it meets lies in its way
-  up to the face, which it rises past in front of, as the shells fly. With no
-  clear way up, it runs for the side however far it lies.
+  side lies within 2.5 s at a run. Otherwise it checks for a clear climb
+  with enough time and charge to reach the side or the canopy. It jumps,
+  holds lift and steers away from the winner. A collision can interrupt
+  the escape. When flight is out of reach it can still take a longer run
+  if there is time, or wave for the beam.
 - **Rebuild.** Once up, the spaceling looks one way and the other until every
   piece of its tank has turned to dirt. The tank will stand again in the
   middle of its dirt across, far enough inside the battlefield's sides to
@@ -1588,9 +1588,9 @@ pod still sealed would be lifted out whole, and dirt still crawling home falls
 where it is. A spaceling, or a pod with its spaceling still in it, that
 leaves the view retires there, and nothing waits for it. The spacelings and
 pods meet the hills, the dirt, the floor and the winner, and pass the pieces,
-the face and one another. Climbing onto the winner, drawn to it or rising on
-its jetpack, a spaceling pushes nothing. The arena keeps room for both sides'
-spacelings and pods, in four bodies and four colliders.
+the face and one another. The pilot keeps those contacts on the jetpack.
+Climbing aboard and the beam move it with the winner. The arena keeps
+four bodies and four colliders for the two pilots and their pods.
 
 Started with `--seed 1003`, Clock's first event, if it is Tanks, throws its
 loser's spaceling clear whichever tank loses, and it waits for the rescue
@@ -2182,27 +2182,41 @@ block holds it when its cell rests whole at a place in the face, as the
 [digit surfaces](#following-the-digits-surfaces) say, with no lit cell
 directly over it. A cell counts where it is, which after a Cell Swap is not
 where it was lit. A digit with a cell that an event is moving, fading or has
-knocked loose has no such block until all of it is at rest again. Out of the
-rain the spaceling stands only on the topmost block of a column, as the crow
-perches. It brings one perch to the arena, a fixed square where the block it
-stands on or is going to is drawn, solid for whatever meets it but the birds,
-which bring perches of their own. The floor holds it while it is the
-ordinary floor: closed, or either bank while Falling holds its drain open,
-but not a duck's course, an event's own panels or a fight's hills.
+knocked loose has no such block until all of it is at rest again. In dry
+weather the spaceling prefers the top of a column. A lower ledge can
+give it a foothold when the top is beyond a single charge. It brings
+one perch to the arena, a solid square under the block it stands on.
+The perch stays there while it charges, then moves to the destination
+once the pilot pushes off. Losing the digit costs it that support. The
+birds bring perches of their own. It can rest on the closed floor, on
+either bank of an open drain and on Meltdown's moving bed.
 
-**Getting about.** A jetpack carries it from place to place: up from where
-its feet are, over an arc, and down onto where they will stand, at 28 units
-a second, in half a second at least and 3 s at most, trailing smoke. In
-flight, as in its beam, it passes in front of the face and whatever else is
-in the way, and pushes nothing. As its fight's hills begin to withdraw, its
-first flight lifts it off them onto the nearest block it can stand on top
-of. From then it stands on a block for 6–14 s, looking one way and the
-other, and flies on: to one of the eight nearest other blocks, or, four
-times in ten while the floor is there, down to the floor within 25 units
-across of where it stood. On the floor it takes one to three walks of 6–24
-units at a stroll, 0.45 of a spaceling's walk, standing 1.5–4 s between
-them, then flies back up. Its choices come from a stream of its own, seeded
-by its fight, so a stay replays alike.
+**Getting about.** Both the visitor and the escaping survivor use the
+same physical jetpack as Spaceling Lab and Spacewars. When the hills
+withdraw, the visitor starts with the velocity and energy it had in the
+fight. It steers with ordinary movement and jump inputs. The pack can
+accelerate upward at 40 m/s², climb at 9 m/s and steer at 10 m/s across,
+relative to its takeoff surface. Its flame and smoke follow actual thrust.
+
+A jump costs 12% of a full charge. A full reserve buys 3.4 seconds
+of continuous thrust, and standing still refills an empty suit in four
+seconds. The pilot budgets for launch, flight and braking. It can wait
+out a blocked route or recharge on a ledge before a long trip. In a
+tall room even the lowest ledge can be out of reach. The pilot keeps
+exploring the floor there.
+
+The pilot climbs beside a digit until its boots clear the edge, coasts
+under gravity and brakes for the first solid surface on the way down.
+A diversion back up costs extra energy to arrest the descent. A normal
+landing requires support, balance, a relative speed of at most 0.65 m/s
+and a position within 18 cm of the goal. The pilot can still be knocked
+down or killed in flight.
+
+The pilot stands on a block for 6–14 s before choosing among eight
+nearby tops. Four times in ten it tries the floor within 25 m across if
+there is a dry spot. It takes one to three walks of 6–24 m at 45% of
+walking speed, resting 1.5–4 s between them. A private random stream
+seeded by the fight makes the stay replayable.
 
 **Its flag.** Landing on top of a digit while no flag stands on the clock
 and no rain falls, it plants one over 0.8 s: a stick with a cloth in its
@@ -2219,7 +2233,7 @@ Some roofs drip. If water reaches 5 cm up its boots for half a second
 straight, it looks for a drier ledge on the same digit. A puddle can drain
 in the time it takes to cross to another digit. The pilot will try either
 neighbor only when the water reaches its waist and its boots have been wet
-for at least a second, or the flight time if that's longer.
+for at least a second and at least the time needed to cross at full speed.
 
 It will fly level or up, to a gap no taller than its own, clear of crows
 and the floor pools. It remembers where it has seen a centimeter of water
@@ -2234,12 +2248,13 @@ clears it stands another 2–4 s.
 
 **Swimming.** When a basin reaches its waist, the spaceling gives up its
 perch and starts swimming. Water over the visor also interrupts a jetpack
-flight. The same capsule it walks in gets lift and drag from the pool, as
+flight. The suit enters the pool with its current velocity and charge.
+The same capsule it walks in gets lift and drag from the pool, as
 a duck does. Fully submerged, the suit displaces its own weight. Kicking
 lifts the pilot, and as the visor comes clear it eases off and treads water.
 It paddles toward the nearest of the highest ledges clear of the crows.
 Half a second with the visor clear lets it light the jetpack again. It
-flies to a dry top as soon as one is available.
+flies to a dry top when one comes within reach.
 
 The suit holds 24 seconds of air. The pilot uses it while the visor is
 underwater and recovers four seconds per second above water. If it runs out,
@@ -2256,27 +2271,23 @@ later. The birds at the [chess board](#chess-board-405) wait for it to
 leave, so it never meets their crow. The magpie comes only with Coins, which
 the spaceling does not stay for.
 
-**Knocks.** Standing, walking or running, its body is a spaceling's among
-the arena's others, and what meets it pushes it, as a spider crossing its
-block does.
-Knocked down, it gets up as the physics crate's spaceling does. If it is not
-up within 2 s, or has no room to get up, its jetpack rights it and takes it
-back to where it stood, and one knocked off its block flies back onto it. A
-blow is the change in its velocity that nothing it does accounts for, as the
-physics crate's spaceling measures its own. One of 2.3 times what knocks it
-down or more kills it, about what a bar falling from the face onto it
-squarely gives; the physics decides, not a roll.
+**Knocks.** A pilot knocked down waits to settle and presses jump to
+stand. It can try again if something blocks it. After six seconds without
+recovering, it calls for the beam. Once back on its feet, it can fly back
+to a lost perch. The visitor measures a blow by the unexpected change in
+its velocity. A blow at least 2.3 times the knockdown threshold, adjusted
+for the room's pace, kills it.
 
-**Falling.** Falling's bars fall in its world, the run's arena, with walls
+**Falling.** Falling's bars and the spaceling share the arena, with walls
 of their own at the sides of the view, and the floor's drain opens under
-the middle. On a digit, or on the floor over the drain, it takes off on its
-jetpack as its block or the floor drops away, and hovers, passing in front
-of the bars as it does of everything in flight, until they have gone, when
-it lands where it next chooses. On either bank it stays on that bank: a walk
-stops as the bars begin to come down, and a fifth of a second later it looks
+the middle. As the digits break loose, the pilot climbs for half a
+second to clear nearby bars and heads for the outer edge of its bank.
+Bars can catch it in flight and can land on the bank before it does.
+On foot, it stops walking as the bars begin to come down and
+a fifth of a second later it looks
 up. It reckons where each lit cell of the bars will come down through its
 height within 3.3 s, from how the cell moves and the room's pull, and runs,
-at a spaceling's full walk rather than its stroll, for the nearest stretch
+at full walking speed for the nearest stretch
 of its bank that none will come down on, short of any bar lying on the floor
 in its way, past those coming down between before they do. It looks again
 every twentieth of a second as it runs, and stands once it is there or once
@@ -2301,11 +2312,13 @@ fall down the drain or out of view leave no dirt. An event it would not stay
 for alive starts it turning to dirt at once. Either way its stay ends as
 `died`.
 
-**Nowhere to stand.** While no digit is at rest and the floor is not the
-ordinary one, as when the reels turn over a duck's course, its jetpack lifts
-it 3 units above where it was and holds it there, bobbing, and it takes the
-first place that is there again. Its jetpack holds it so for at most 22 s,
-about twice as long as Falling lasts.
+**Nowhere to stand.** With no usable floor or ledge, the pilot aims
+3 m above its feet. It pulses the pack to hover and watches for a landing.
+A full reserve buys only a few seconds. With no landing in sight it
+calls for the beam at 6% energy. It also calls for help if an obstructed
+trip takes 12 seconds and it has no footing. A branch can keep the
+pilot off the exact mark even when it has landed safely. In that case
+it can rest where it stands.
 
 | While | The spaceling |
 | --- | --- |
@@ -2315,7 +2328,7 @@ about twice as long as Falling lasts.
 | Digit Slide | Leaves a digit that slides, at once, for another block. The other digits hold it as before, and the one that slid does again once it rests. |
 | Cell Swap or Slot Machine | Has no block to stand on while cells are on their way or the reels turn, so it goes down to the floor until they rest, or hovers where it is if the floor is not there either. |
 | Falling | Takes off from its digit as its block drops away, or runs from the bars on the floor, which may knock it down or kill it. With no room for the bars in the arena, they fall in a world of their own and it leaves in its beam as the event begins. |
-| Meltdown | Rides out the melt on its jetpack if it can, then lands when the digits or the floor return. |
+| Meltdown | Can rest on a moving panel, swim as the water rises and return to dry ground. |
 | Aquarium | Swims as the water rises, then takes off for a dry ledge as it drains. |
 | Explosion, Coins or Marquee | Leaves in its beam as the event begins. |
 | The next Tanks fight | Leaves in its beam as the hills rise. |
@@ -2323,15 +2336,16 @@ about twice as long as Falling lasts.
 **Leaving.** It leaves in a beam, as a spaceling the rescue beam finds does:
 a narrow beam in its team's color comes down on it over half a second, then
 lifts it 10 units over 1.5 s as it fades. The beam comes when an event it
-does not stay for begins (`event`), when it has had nowhere to stand for the
-22 s its jetpack holds it aloft (`no-place`), when its air runs out
+does not stay for begins (`event`), when it runs low in a hover or cannot
+reach a safe landing or get up (`no-place`), when its air runs out
 (`out-of-air`), and at the first change of the
 time once it has stayed 20 minutes (`time-up`), or 90 s after that if the
 time has not changed, as an unknown time does not. A resize ends its stay at
 once and takes the flag, and a restart begins with neither.
 
 **Fallen wood.** Between events, a visitor can make one trip to a loose
-evergreen segment resting on the closed floor. It lands nearby, grips
+evergreen segment resting on the closed floor. On a long crossing, it
+can land partway across the room to recharge. It lands near the log, grips
 the wood and walks backwards toward a clear spot four meters away. Once
 it lets go, the same piece must rest near the goal for half a second.
 A stalled pull, knockdown or new event ends the attempt. The piece stays
@@ -2363,19 +2377,28 @@ side (`slot`), its phase (`flying`, `hovering`, `standing`, `walking`,
 `dodging`, `planting`, `sheltering`, `swimming`, `getting-up`, `beamed-up` or `dead`),
 its age, where its feet are, the block it stands on or is going to (`perch`,
 as digit slot, column and row, and null away from the digits), its flags, flights,
-knockdowns and dodges, the air used (`breath_used_ticks` at 60 ticks per
+the charge left (`energy_milli` from 0 to 1000), whether the pack applied
+thrust this tick (`jetpack_active`), knockdowns and dodges, the air used
+(`breath_used_ticks` at 60 ticks per
 second), and why it is `leaving`. `flag`, while one stands,
 gives its block and its age. `accounting` counts the spacelings the run's
 fights have left behind and what became of them: `time_up`, `event`,
 `out_of_air` and `no_place` for those a beam lifted out, `cleared` by a resize,
-`lost` out of view, and `died` of a blow. Seven seconds into a stay, `spacewars-cli clock
-state` printed:
+`lost` out of view, and `died` of a blow. In one visit at 16:9, the minute turned from
+12:39 to 12:40 during the climb. The pilot aimed for a new ledge on
+the 4. The two flights below count that change of goal in midair.
+After the suit recharged, `spacewars-cli clock state` printed
 
 ```text
-Stranded spaceling: right tank's, from fight 1, standing, age=437 phase tick=222, position=[187733, 85079], facing right=true, perch=Some([2, 5, 7]), flags=1 flights=1 knockdowns=0 dodges=0 breath-used-ticks=0
-Stranded flag: right tank's, on block [2, 5, 7], age=222
+Stranded spaceling: right tank's, from fight 1, standing, age=390 phase tick=90, position=[22109, 1598], facing right=true, perch=Some([2, 3, 4]), flags=1 flights=2 energy=1000/1000 jetpack-active=false knockdowns=0 dodges=0 breath-used-ticks=0
+Stranded flag: right tank's, on block [2, 3, 4], age=90
 Stranded so far: 1 left behind; beamed out time-up=0 event=0 no-place=0 out-of-air=0; cleared=0 lost=0 died=0
 ```
+
+The jetpack tests check that the handoff keeps velocity and charge, a
+solid ceiling stops the climb, and a recharge needs a real foothold.
+They also cover a change of course during a dive, a vanishing digit,
+a hover that spends the last usable charge and a long trip to wood.
 
 `cargo test --locked -p scenario-clock stranded` covers the blocks a face
 gives it and those a Cell Swap leaves, the hills leaving it behind with its
@@ -2399,8 +2422,9 @@ comes to rest, where one left on its feet glides on. The fight's side is
 under `events::tanks`: the even draw among six endings, and the beam for a
 spaceling that is not on its feet when the winner goes up.
 
-**Flood trials.** In 96 local visits the fight left one pilot behind by
-design. Each of eight seeds (41–48) had its own fixed reading, from 10:00
+**Earlier flood trials.** These trials used the scripted flight path
+before the move to the physical pack. In 96 visits the fight left one
+pilot behind by design. Each of eight seeds (41–48) had its own fixed reading, from 10:00
 through 17:49 in steps of 67 minutes. At 4:3, 5:3 and 9:16 the pilot started
 each event twice, first from its digit and then from the floor below it.
 
@@ -2424,7 +2448,8 @@ Regenerate them with `SPACEWARS_TANKS_ARTIFACTS=<dir> cargo test --locked
 | 1024×768 | ![Pilot under water, then at the surface and back on a digit](screenshots/clock/tanks-1024x768-stranded-swim-zoom.png) |
 | 800×480 | ![The same swim and landing on the smaller screen](screenshots/clock/tanks-800x480-stranded-swim-zoom.png) |
 
-**A leaking roof.** At 08:08 the visitor shelters on the right of the
+**A leaking roof.** These timings and trial counts also predate the
+physical pack. At 08:08 the visitor shelters on the right of the
 zero after the colon. Water collects around its boots. It flies across the
 zero and lands under the left stroke, which stays dry. At 1024×768 it
 took off on tick 424 of the shower and landed on tick 467. In a replay
@@ -2621,6 +2646,10 @@ spaceling, Falling's loops averaged 0.8–1.0 ms more than with none.
 
 The run data stays local.
 
+**Earlier captures.** These pictures predate the physical jetpack.
+The same tests still follow the visitor through the events, although
+the landings and walks can differ.
+
 | | On a digit with its flag | Sheltering from the rain | Off the hills on its jetpack, planting its flag, walking the floor, sheltering, and in its beam, five or six times larger |
 | --- | --- | --- | --- |
 | 1024×768 | ![The clock with the hills gone, the spaceling a speck on top of the 2's lower left stroke beside its flag](screenshots/clock/tanks-1024x768-stranded-flag.png) | ![Rain falling on the clock and pooling on the floor around a rubber duck, the spaceling a speck sheltering in the 1, on top of its lower stroke under the upper one, its flag still on top of the 2](screenshots/clock/tanks-1024x768-stranded-rain.png) | ![The spaceling rising on its jetpack over the withdrawing hills, planting its flag on a digit block, walking the floor, standing on a block under another with rain water around it, then fading in its beam](screenshots/clock/tanks-1024x768-stranded-zoom.png) |
@@ -2645,7 +2674,7 @@ engine-client tanks_the_hills_leave_a_spaceling` regenerates all six.
 | 1024×768 | ![Falling's bars coming down across the clock, the drain open between the floor's two banks, the spaceling a speck running along the right bank](screenshots/clock/tanks-1024x768-stranded-dodge.png) | ![Falling's bars coming down onto both banks, the spaceling a speck under a bar on the left bank](screenshots/clock/tanks-1024x768-stranded-clobbered.png) | ![The clock whole again, a tuft of grass on the floor at the left](screenshots/clock/tanks-1024x768-stranded-grass.png) | ![The spaceling standing on the floor, running, standing clear as the bars come down; then running, under a bar as it comes down, lying dulled on the floor beside a bar, fading to the color of earth over a patch of dirt, and a green tuft of grass on the dirt](screenshots/clock/tanks-1024x768-stranded-falling-zoom.png) |
 | 800×480 | ![Falling's bars coming down across the clock, the drain open between the floor's two banks, the spaceling a speck on the right bank](screenshots/clock/tanks-800x480-stranded-dodge.png) | ![Falling's bars piled on both banks, the spaceling under those at the right](screenshots/clock/tanks-800x480-stranded-clobbered.png) | ![The clock whole again, a tuft of grass on the floor at the right](screenshots/clock/tanks-800x480-stranded-grass.png) | ![The spaceling standing on the floor, running, standing clear among the fallen bars; then running, under a bar as it comes down, lying dulled under the bars, fading to the color of earth over a patch of dirt, and a green tuft of grass on the dirt](screenshots/clock/tanks-800x480-stranded-falling-zoom.png) |
 
-In the run of seed 9715's fight, Falling began as the spaceling set out on
+In the original captures of seed 9715, Falling began as the spaceling set out on
 its sixth walk on the floor at 4:3 and its fourth at 5:3. The first picture
 shows it half a second into its run, and it came through untouched. In a run
 of the same fight, Falling began 1.25 s into its first walk at 4:3 and its
@@ -2656,6 +2685,10 @@ walk stopped, half a second into its run, and half a second after it stood
 clear, then the second run a fifth of a second into its run, at the blow,
 half a second after it, halfway through its turning to dirt, and the grass,
 each frame centered on the spaceling or on where it lay.
+
+With physical flight the replay starts Falling at the beginning of walk
+two at 4:3 and 1.25 s into walk eight at 5:3 for the escape. For the
+fatal encounters it starts 1.25 s into walks six and three respectively.
 `SPACEWARS_TANKS_ARTIFACTS=<dir> cargo test --locked --profile ci -p
 engine-client tanks_a_spaceling_left_on_the_clock` regenerates all eight.
 

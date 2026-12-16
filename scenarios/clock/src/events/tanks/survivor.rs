@@ -36,8 +36,8 @@ use super::*;
 use engine_common::ClockTanksSurvivor;
 use engine_rapier::{
     spaceling::{
-        SpacelingAssembly, SpacelingBalance, SpacelingBalanceSpec, SpacelingControl,
-        SpacelingGetUpResult, SpacelingSpec,
+        JUMP_TAKEOFF_ENERGY, SpacelingAssembly, SpacelingBalance, SpacelingBalanceSpec,
+        SpacelingControl, SpacelingGetUpResult, SpacelingSpec, jetpack,
     },
     terrain::RadialImpulse,
     world::{
@@ -206,12 +206,6 @@ const SHOVE_REACH: f32 = 10.0;
 /// in the duel's units, as Scorched Earth's bursts throw its own dirt.
 pub const PUSH_SPEED: f32 = 16.0;
 pub const PUSH_REACH: f32 = 3.5;
-/// A jetpack hop, in the duel's units: how fast a spaceling leaves the
-/// ground, how fast its jetpack speeds it up, and how fast it drifts away
-/// from the winner as it rises.
-const HOP_LIFT: f32 = 8.0;
-const HOP_THRUST: f32 = 60.0;
-const HOP_DRIFT: f32 = 4.0;
 /// How often a jetpack leaves a puff of smoke behind it.
 const JET_TRAIL_TICKS: u64 = 3;
 const DT: f32 = 1.0 / FIXED_HZ as f32;
@@ -578,21 +572,16 @@ fn take_way(world: &PhysicsWorld, from: Vec2, to: Vec2, top: f32, scale: f32) ->
     }
 }
 
-/// Where a spaceling is `ticks` into a jetpack hop from `from`, drifting
-/// `away` from the winner as it rises.
-fn hopping(from: Vec2, away: f32, ticks: u64, scale: f32) -> Vec2 {
-    let t = ticks as f32 / FIXED_HZ as f32;
-    from + Vec2::new(
-        away * HOP_DRIFT * t,
-        HOP_LIFT * t + 0.5 * HOP_THRUST * t * t,
-    ) * scale
-}
-
-/// How long a jetpack hop takes to rise `rise`, in the world's units.
-fn hop_ticks(rise: f32, scale: f32) -> u64 {
-    let rise = rise.max(0.0) / scale;
-    let seconds = ((HOP_LIFT * HOP_LIFT + 2.0 * HOP_THRUST * rise).sqrt() - HOP_LIFT) / HOP_THRUST;
-    (seconds * FIXED_HZ as f32).ceil() as u64
+/// Plan a diagonal exit, past the side or over the canopy. Allow for the
+/// acceleration from rest. Only the suit decides how far it actually travels.
+fn hop_ticks(layout: Layout, at: Vec2, away: f32, scale: f32) -> u64 {
+    let walker = spec(scale);
+    let rise = layout.canopy_y + walker.half_height() - at.y;
+    let across = layout.bounds_max.x - layout.frame_width + walker.radius - away * at.x;
+    let vertical = rise / jetpack::RISE_SPEED;
+    let horizontal =
+        across / jetpack::AIR_SPEED + 0.5 * jetpack::AIR_SPEED / jetpack::AIR_ACCELERATION;
+    (vertical.min(horizontal).max(0.) * FIXED_HZ as f32).ceil() as u64
 }
 
 /// How long a spaceling takes to run `distance` on the level, in the world's
@@ -643,9 +632,8 @@ fn dodge(
     })
 }
 
-/// Whether a jetpack hop from `at`, drifting `away` from the winner, has
-/// nothing a spaceling meets along its path up to `top`, below the face,
-/// which it rises past in front of.
+/// Look up and away for a clear way out of the hills. Once underway
+/// the suit can still hit anything moving into its path.
 fn sky_clear(
     world: &PhysicsWorld,
     at: Vec2,
@@ -654,30 +642,20 @@ fn sky_clear(
     scale: f32,
     spaceling: PhysicsId,
 ) -> bool {
-    const EVERY: u64 = 4;
-    let head = spec(scale).half_height();
-    let mut from = at;
-    let mut ticks = 0;
-    while from.y < top {
-        ticks += EVERY;
-        let to = hopping(at, away, ticks, scale);
-        let span = to - from;
-        let hit = world.cast_ray(
-            from,
-            span.normalized(),
-            RayCastOptions {
-                max_distance: span.length() + head,
-                collision_groups: wreck::GROUPS,
-                exclude_entity: Some(spaceling),
-                ..Default::default()
-            },
-        );
-        if hit.is_some_and(|hit| hit.point.y < top) {
-            return false;
-        }
-        from = to;
-    }
-    true
+    let direction = Vec2::new(away * jetpack::AIR_SPEED, jetpack::RISE_SPEED).normalized();
+    at.y >= top
+        || world
+            .cast_ray(
+                at,
+                direction,
+                RayCastOptions {
+                    max_distance: (top - at.y) / direction.y + spec(scale).half_height(),
+                    collision_groups: wreck::GROUPS,
+                    exclude_entity: Some(spaceling),
+                    ..Default::default()
+                },
+            )
+            .is_none_or(|hit| hit.point.y >= top)
 }
 
 /// For a spaceling rebuilding its tank: where it stands beside the tank's
@@ -767,8 +745,6 @@ pub struct Survivor {
     /// and once the tank is whole, its hull.
     pub pile: Option<Pile>,
     pub tank: Option<BodyId>,
-    /// For a spaceling rising out of view on its jetpack: where it took off.
-    pub hop: Option<BodyMotion>,
     /// Whether it has stood up since it got out.
     pub stood_up: bool,
     /// Whether it set out for the winner, so it runs on once back up.
@@ -987,7 +963,6 @@ impl Survivors {
             shot: None,
             pile: None,
             tank: None,
-            hop: None,
             stood_up: false,
             ran: false,
             headway: (tick, hatch.x),
@@ -1144,13 +1119,19 @@ impl Survivors {
             match survivor.phase {
                 Phase::BeamedUp | Phase::Fled | Phase::Lost => continue,
                 Phase::Hopping => {
-                    if let (Some(from), Some(shot)) = (survivor.hop, &survivor.shot) {
-                        world.set_next_kinematic_pose(
-                            spaceling.body(),
-                            hopping(from.position, shot.away, ticks, scale),
-                            from.angle,
-                        );
-                    }
+                    // Give a fresh press if a landing consumed the last
+                    // one, including a touchdown just after starting up.
+                    let grounded = spaceling.snapshot(world).unwrap().grounded();
+                    survivor.hopped = ticks > 1 && !(grounded && survivor.hopped);
+                    spaceling.apply_control(
+                        world,
+                        SpacelingControl {
+                            walk: survivor.facing,
+                            jump_held: survivor.hopped,
+                        },
+                        gravity,
+                        DT,
+                    );
                     continue;
                 }
                 Phase::Boarding => {
@@ -1410,16 +1391,23 @@ impl Survivors {
                 // it has risen out of view.
                 Phase::Hopping => {
                     let spaceling = survivor.spaceling.as_ref().expect("a spaceling hopping");
-                    let at = world
-                        .motion(spaceling.body())
-                        .expect("a spaceling hopping")
-                        .position;
+                    let suit = spaceling.snapshot(world).expect("a spaceling hopping");
+                    let at = suit.motion.position;
+                    self.knockdowns[survivor.slot] = suit.knockdowns;
                     survivor.position = at;
                     if out_of_view(layout, at, scale) || outside(at) {
                         world.remove_entity(spaceling.body().entity);
                         survivor.spaceling = None;
                         survivor.enter(Phase::Fled, tick);
-                    } else if (tick - survivor.since).is_multiple_of(JET_TRAIL_TICKS) {
+                    } else if suit.needs_get_up()
+                        || (suit.energy <= 0. && suit.motion.linear_velocity.dot(suit.up) <= 0.)
+                    {
+                        // A last puff may still carry it out. Ask for help
+                        // only once that upward momentum is gone.
+                        survivor.fall_back(Fallback::NoWay, tick);
+                    } else if spaceling.jetpack().is_some_and(|pack| pack.active)
+                        && (tick - survivor.since).is_multiple_of(JET_TRAIL_TICKS)
+                    {
                         let nozzle =
                             Vec2::new(-survivor.facing * 0.33, -0.9) * (SUIT_SCALE * scale);
                         self.puffs.push(Puff {
@@ -2023,9 +2011,8 @@ impl Survivors {
                     survivor.fall_back(Fallback::NoShot, tick);
                     return;
                 };
-                let feet = at.y - spec(scale).half_height();
                 let side = shot.away * (layout.bounds_max.x - layout.frame_width);
-                let escape = hop_ticks(layout.canopy_y - feet, scale)
+                let escape = hop_ticks(layout, at, shot.away, scale)
                     .min(2 * run_ticks((side - at.x).abs(), scale));
                 if tick + u64::from(flight) + REACTION_TICKS + escape + SHOT_SPARE_TICKS > deadline
                 {
@@ -2104,18 +2091,21 @@ impl Survivors {
         let runs = way_clear(world, feet, side, scale, body.entity)
             && tick + 2 * run + SHOT_SPARE_TICKS <= deadline;
         let top = super::field_top(layout);
-        let hop = hop_ticks(layout.canopy_y - feet.y, scale);
+        let hop = hop_ticks(layout, at, away, scale);
+        let lift = world.gravity().length() * hop as f32 * DT
+            + (jetpack::RISE_SPEED - walker.jump_speed).max(0.);
+        let charge = JUMP_TAKEOFF_ENERGY + lift / (jetpack::THRUST * jetpack::BURN_SECONDS);
         let hops = tick + hop + SHOT_SPARE_TICKS <= deadline
+            && spaceling.energy() >= charge
             && sky_clear(world, at, away, top, scale, body.entity);
         survivor.facing = away;
         if runs && (run <= FLEE_RUN_TICKS || !hops) {
             survivor.run(scale, at.x, tick);
             survivor.enter(Phase::Fleeing, tick);
         } else if hops {
-            let from = world.motion(body).expect("a spaceling out");
-            world.set_body_kind(body, BodyKind::KinematicPosition, true);
-            world.set_collision_groups(spaceling.collider(), CollisionGroups::NONE);
-            survivor.hop = Some(from);
+            survivor.walk(scale);
+            let suit = survivor.spaceling.as_mut().expect("a spaceling out");
+            assert!(suit.equip_jetpack(suit.energy()));
             survivor.enter(Phase::Hopping, tick);
         } else {
             let time = tick + hop.min(2 * run) + SHOT_SPARE_TICKS <= deadline;
@@ -2298,7 +2288,8 @@ impl Survivors {
             .out
             .iter_mut()
             .find(|survivor| survivor.phase == Phase::Stranded && survivor.spaceling.is_some())?;
-        let body = survivor.spaceling.take()?.body();
+        let pilot = survivor.spaceling.take()?;
+        let body = pilot.body();
         let motion = world.motion(body)?;
         world.remove_entity(body.entity);
         survivor.position = motion.position;
@@ -2308,6 +2299,7 @@ impl Survivors {
             facing: survivor.facing,
             scale: self.scale,
             fall,
+            energy: pilot.energy(),
             seed,
         })
     }

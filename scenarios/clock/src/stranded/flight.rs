@@ -1,0 +1,347 @@
+//! The Clock chooses the foothold. The suit flies there with ordinary walk
+//! and jump inputs, including cutting thrust to coast and braking to land.
+use super::*;
+use engine_rapier::{
+    navigation::{ArrivalCriteria, NavigationGoal},
+    spaceling::{JUMP_TAKEOFF_ENERGY, jetpack},
+};
+
+/// Space for the boots to clear the near edge while crossing onto a perch.
+const CLEARANCE: f32 = 0.65;
+/// Use less than the available acceleration to leave room for one more step.
+const BRAKING: f32 = 0.8;
+/// Keep enough energy to arrest a fall or meet a returning ledge.
+const RESERVE: f32 = 0.06;
+/// A stalled trip cannot keep the visitor pushing against a wall indefinitely.
+pub(super) const TRIP_TICKS: u64 = 12 * SECOND;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Flight {
+    goal: NavigationGoal,
+    /// Which side to climb on when the destination itself is overhead.
+    side: f32,
+    pub(super) launched: bool,
+}
+
+impl Flight {
+    fn new(pilot: &Stranded, place: Place) -> Self {
+        let hover = matches!(place, Place::Air(_));
+        let goal = NavigationGoal {
+            id: u64::from(pilot.flights),
+            position: place.feet() + Vec2::Y * pilot.spaceling.spec().half_height(),
+            velocity: Vec2::ZERO,
+            arrival: Some(ArrivalCriteria {
+                require_grounded: !hover,
+                require_balanced: true,
+                max_speed: Some(0.65),
+                ..ArrivalCriteria::within(0.18)
+            }),
+            deadline_ticks: Some(TRIP_TICKS as u32),
+        };
+        Self {
+            goal,
+            side: (pilot.feet.x - goal.position.x).signum(),
+            launched: false,
+        }
+    }
+
+    /// A lower bound for comparing a passing shower with a trip to another digit.
+    pub(super) fn crossing_ticks(offset: Vec2) -> u64 {
+        let seconds = (offset.x.abs() / jetpack::AIR_SPEED).max(offset.y / jetpack::RISE_SPEED);
+        (seconds * FIXED_HZ as f32).ceil() as u64
+    }
+
+    fn on_target(&self, pilot: &Stranded, suit: SpacelingSnapshot) -> bool {
+        match pilot.place {
+            Place::Block(block) => pilot.perch == Some(block) && suit.grounded(),
+            Place::Floor(_) => suit.grounded(),
+            Place::Air(_) => !suit.grounded(),
+            Place::Water(_) => false,
+        }
+    }
+
+    fn command(
+        &mut self,
+        pilot: &Stranded,
+        world: &PhysicsWorld,
+        suit: SpacelingSnapshot,
+    ) -> SpacelingControl {
+        // While tilted a fresh press means "get up". Release until the
+        // stabilizer has righted the suit and a press can relight the pack.
+        if suit.needs_get_up() && !pilot.control.jump_held {
+            return SpacelingControl::default();
+        }
+        let spec = pilot.spaceling.spec();
+        let pack = pilot.spaceling.jetpack().expect("the visitor's jetpack");
+        let up = suit.up;
+        let right = Vec2::new(up.y, -up.x);
+        let offset = self.goal.position - suit.motion.position;
+        let across = offset.dot(right);
+        let rise = offset.dot(up);
+        let velocity = suit.motion.linear_velocity - self.goal.velocity;
+        let climbing = velocity.dot(up);
+
+        if suit.grounded() {
+            // Rest on a fallen bar above the intended landing until
+            // it drops away. Jumping at it cannot get the suit through.
+            if self.launched && rise < -0.2 && across.abs() < 0.45 {
+                return SpacelingControl::default();
+            }
+            // Finish a landing underfoot, without another launch press.
+            if self.on_target(pilot, suit)
+                && rise.abs() < 0.2
+                && across.abs() < pilot.layout.pitch * CELL_HALF
+            {
+                return SpacelingControl {
+                    walk: (across * 3.0 / spec.walk_speed).clamp(-1., 1.),
+                    jump_held: false,
+                };
+            }
+        }
+        // A change of scene can replace the floor and briefly clear its
+        // contacts. Give the boots a step to find it before spending the
+        // last of a low charge. An actual fall needs thrust immediately.
+        let resting =
+            suit.grounded() || (!self.launched && pilot.age == pilot.since && climbing.abs() < 0.5);
+        if resting
+            && (suit.energy < pilot.departure_energy(offset).min(1.) || pilot.control.jump_held)
+        {
+            return SpacelingControl::default();
+        }
+
+        // Climb beside the square, then move over its top. A vertical approach
+        // directly below the destination would drive the helmet into its base.
+        let mut lateral = across;
+        if pilot.place.block().is_some() && rise > 0.05 {
+            lateral += self.side * (CELL_HALF * pilot.layout.pitch + spec.radius + 0.45);
+        }
+        let speed = (2. * BRAKING * jetpack::AIR_ACCELERATION * lateral.abs()).sqrt();
+        let desired = (lateral * 4.).clamp(-speed, speed);
+        let frame = (self.goal.velocity - pack.reference_velocity).dot(right);
+        let walk = ((desired + frame) / jetpack::AIR_SPEED).clamp(-1., 1.);
+
+        let above = across.abs() > 0.45 && !matches!(pilot.place, Place::Air(_));
+        // Cross loose wood and other low obstacles above head height.
+        // Start dropping back toward the floor as the landing draws near.
+        let clearance = match pilot.place {
+            Place::Floor(_) => (across.abs() * 0.4).clamp(CLEARANCE, 3.0),
+            _ => CLEARANCE,
+        };
+        let mut height = rise + if above { clearance } else { 0. };
+        // A falling bar or a tree may have filled the landing zone. Brake
+        // for the first solid surface under the boots, even on a floor trip.
+        if height < 0.
+            && climbing < 0.
+            && let Some(hit) = world.cast_ray(
+                suit.motion.position,
+                -up,
+                RayCastOptions {
+                    max_distance: spec.half_height() - height,
+                    exclude_entity: Some(pilot.spaceling.body().entity),
+                    ..Default::default()
+                },
+            )
+        {
+            height = spec.half_height() - hit.distance;
+        }
+        let burn = if !above
+            && !matches!(pilot.place, Place::Air(_))
+            && rise.abs() < 0.08
+            && climbing > -2.0
+        {
+            false
+        } else if height > 0. {
+            // Stop thrust when the remaining rise can be coasted under gravity.
+            climbing < (2. * pilot.fall * height).sqrt()
+        } else {
+            // The pack has to overcome gravity before it can slow a descent.
+            let brake = (jetpack::THRUST - pilot.fall) * BRAKING;
+            climbing < -(2. * brake * -height).sqrt()
+        };
+        // When the bars break loose, climb clear of the ones beside
+        // the takeoff block before dropping toward a bank.
+        let escape = pilot
+            .bars_since
+            .is_some_and(|since| pilot.age - since < SECOND / 2);
+        let launch = !self.launched || suit.grounded();
+        self.launched = true;
+        SpacelingControl {
+            walk,
+            jump_held: launch || escape || burn,
+        }
+    }
+}
+
+impl Stranded {
+    /// The motor spends energy on upward impulse, including fighting gravity
+    /// during a crossing. Budget for launch, braking and a small landing reserve.
+    pub(super) fn departure_energy(&self, offset: Vec2) -> f32 {
+        let crossing =
+            offset.x.abs() / jetpack::AIR_SPEED + jetpack::AIR_SPEED / jetpack::AIR_ACCELERATION;
+        let ascent = (offset.y + CLEARANCE).max(0.) / jetpack::RISE_SPEED;
+        let descent = (2. * (-offset.y).max(0.) / self.fall).sqrt()
+            * (jetpack::THRUST / (jetpack::THRUST - self.fall)).sqrt();
+        let seconds = crossing.max(ascent).max(descent);
+        JUMP_TAKEOFF_ENERGY
+            + RESERVE
+            + self.fall * seconds / (jetpack::THRUST * jetpack::BURN_SECONDS)
+    }
+
+    pub(super) fn reachable(&self, world: &PhysicsWorld, feet: Vec2) -> bool {
+        let mut offset = feet - self.feet;
+        if self.age > 0
+            && self.phase != Phase::Swimming
+            && !self.flight.is_some_and(|flight| flight.launched)
+        {
+            return self.departure_energy(offset) <= 1.;
+        }
+        // In flight or swimming there is no takeoff jump, and no
+        // opportunity to recharge. A diversion back UP must first arrest
+        // a descent. Include the height lost while doing so.
+        let mut brake = 0.;
+        if offset.y > 0. {
+            let velocity = world
+                .motion(self.spaceling.body())
+                .expect("visitor")
+                .linear_velocity;
+            let down = (-velocity.y).max(0.);
+            brake = down / (jetpack::THRUST - self.fall);
+            offset.y += 0.5 * down * brake;
+        }
+        self.departure_energy(offset) - JUMP_TAKEOFF_ENERGY + brake / jetpack::BURN_SECONDS
+            <= self.spaceling.energy()
+    }
+
+    /// A bough can occupy a digit even when the face is at rest. Check
+    /// the approach above it. Other visitors can supply the same surface.
+    pub(super) fn clear_perch(&self, world: &PhysicsWorld, block: &Block) -> bool {
+        let side = self.layout.pitch * CELL_HALF;
+        let spec = self.spaceling.spec();
+        let above = spec.half_height() + CLEARANCE / 2.;
+        world.current_cuboid_is_clear(
+            block.feet + Vec2::Y * (above + LANDING_GAP),
+            0.,
+            Vec2::new(side + spec.radius + CLEARANCE, above),
+            crate::arena::FRAME,
+            &[body().entity, perch()],
+        )
+    }
+
+    /// Optional trips can wait if a tree or an event has filled the
+    /// space between here and the landing. Allow some contact slop below
+    /// the boots and room to cross over the lip of the destination.
+    pub(super) fn clear_crossing(&self, world: &PhysicsWorld, to: Vec2) -> bool {
+        let spec = self.spaceling.spec();
+        let low = self.feet.y.min(to.y) + LANDING_GAP;
+        let high = self.feet.y.max(to.y) + 2. * spec.half_height() + CLEARANCE;
+        world.current_cuboid_is_clear(
+            Vec2::new((self.feet.x + to.x) * 0.5, (low + high) * 0.5),
+            0.,
+            Vec2::new(
+                (self.feet.x - to.x).abs() * 0.5 + spec.radius,
+                (high - low) * 0.5,
+            ),
+            CollisionGroups::ALL,
+            &[body().entity, perch()],
+        )
+    }
+
+    pub(super) fn fly(&mut self, to: Place) {
+        let across = to.feet().x - self.feet.x;
+        if across.abs() > f32::EPSILON {
+            self.facing = across.signum();
+        }
+        self.flights += 1;
+        self.flight = Some(Flight::new(self, to));
+        self.place = to;
+        self.enter(Phase::Flying);
+    }
+
+    pub(super) fn hover(&mut self, world: &mut PhysicsWorld) {
+        if self.spaceling.energy() <= RESERVE {
+            self.leave(world, Departure::NoPlace);
+        } else if !matches!(self.place, Place::Air(_)) {
+            self.fly(Place::Air(self.feet + Vec2::Y * HOVER_RISE));
+        }
+    }
+
+    pub(super) fn steer(&mut self, world: &PhysicsWorld) {
+        let Some(mut flight) = self.flight else {
+            return;
+        };
+        let suit = self.spaceling.snapshot(world).expect("visitor");
+        self.control = flight.command(self, world, suit);
+        self.flight = Some(flight);
+    }
+
+    pub(super) fn check_flight(
+        &mut self,
+        world: &mut PhysicsWorld,
+        suit: SpacelingSnapshot,
+        around: Surroundings<'_>,
+        flagged: bool,
+    ) {
+        let Some(mut flight) = self.flight else {
+            return;
+        };
+        if matches!(self.place, Place::Floor(_))
+            && let Some(support) = suit.support
+            && canonical::ARENA_FLOOR.contains(&support.collider.entity.value())
+            && (suit.motion.position.x - flight.goal.position.x).abs()
+                < CELL_HALF * self.layout.pitch
+        {
+            flight.goal.position.y = support.position.y + self.spaceling.spec().half_height();
+            flight.goal.velocity = support.velocity;
+            self.flight = Some(flight);
+        }
+        // An airborne suit can right a brief tilt. A real knockdown
+        // disables the pack and requires a recovery on support.
+        if suit.balance != SpacelingBalance::Balanced || (suit.grounded() && suit.needs_get_up()) {
+            self.flight = None;
+            self.abandon_wood(world);
+            self.knockdowns += 1;
+            self.pressed = None;
+            self.enter(Phase::GettingUp);
+        } else if self.phase == Phase::Flying
+            && flight.on_target(self, suit)
+            && flight.goal.qualifies(suit.navigation_sample(self.facing))
+        {
+            if !matches!(self.place, Place::Air(_)) {
+                self.flight = None;
+            }
+            self.settle(around.raining(), flagged);
+        } else if suit.energy <= RESERVE
+            && flight.launched
+            && !suit.grounded()
+            && flight.goal.position.y - suit.motion.position.y > CLEARANCE
+            && suit.motion.linear_velocity.dot(suit.up) <= 0.
+        {
+            // Stalled below the ledge, with only the landing reserve left.
+            self.leave(world, Departure::NoPlace);
+        } else if self.phase == Phase::Flying
+            && flight
+                .goal
+                .deadline_ticks
+                .is_some_and(|n| self.age - self.since >= u64::from(n))
+        {
+            self.abandon_wood(world);
+            self.flight = None;
+            // Snow and fallen branches can keep the boots off the exact
+            // mark. A sound footing is still better than calling the beam.
+            if suit.grounded()
+                && around.floor
+                && (self.feet.y - self.layout.floor_y).abs() < self.layout.pitch
+            {
+                self.pause_on_floor();
+            } else if suit.grounded()
+                && self.place.block().is_some()
+                && (self.feet.y - self.place.feet().y).abs() < 0.2
+                && (self.feet.x - self.place.feet().x).abs() < CELL_HALF * self.layout.pitch
+            {
+                self.settle(around.raining(), flagged);
+            } else {
+                self.leave(world, Departure::NoPlace);
+            }
+        }
+    }
+}

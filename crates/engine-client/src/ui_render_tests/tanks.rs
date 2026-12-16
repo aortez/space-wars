@@ -1030,7 +1030,7 @@ fn tanks_the_hills_leave_a_spaceling_stranded_on_the_clock() {
         assert_eq!(spaceling(&state).unwrap().phase, Phase::Flying);
         let mut strip = vec![shot_from(&state, -0.2)];
         // On the digit it lands on, it plants its flag.
-        until(&mut state, Phase::Planting, 4 * 60);
+        until(&mut state, Phase::Planting, 12 * 60);
         for _ in 0..30 {
             step(&mut state);
         }
@@ -1058,7 +1058,7 @@ fn tanks_the_hills_leave_a_spaceling_stranded_on_the_clock() {
             &[ClockAction::preview_event(ClockEventKind::Rain)],
             Duration::ZERO,
         );
-        until(&mut state, Phase::Sheltering, 4 * 60);
+        until(&mut state, Phase::Sheltering, 12 * 60);
         for _ in 0..14 * 60 {
             step(&mut state);
         }
@@ -1191,8 +1191,8 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
     // `fatal`th, a bar kills it.
     let seed = 9715;
     for (size, patch, scale, clear, fatal) in [
-        ((1024, 768), (72, 60), 5, 6, 2),
-        ((800, 480), (60, 48), 6, 8, 3),
+        ((1024, 768), (72, 60), 5, (2, 0), (6, 75)),
+        ((800, 480), (60, 48), 6, (8, 75), (3, 75)),
     ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         camera.window.set_size(PhysicalSize::new(size.0, size.1));
@@ -1204,15 +1204,19 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
         };
         // The fight's run until `ticks` into the spaceling's `walk`th walk
         // on the floor, when Falling begins.
-        let falling = |walk: usize, ticks: usize| {
+        let falling = |(walk, ticks): (usize, usize)| {
             let mut state = face_fight(viewport, seed);
             let (mut walks, mut walking) = (0, false);
-            while walks < walk {
+            for _ in 0..10 * 60 * 60 {
+                if walks == walk {
+                    break;
+                }
                 step(&mut state);
                 let now = spaceling(&state).is_some_and(|it| it.phase == Phase::Walking);
                 walks += usize::from(now && !walking);
                 walking = now;
             }
+            assert_eq!(walks, walk, "{name} {seed}: {:?}", spaceling(&state));
             for _ in 0..ticks {
                 step(&mut state);
             }
@@ -1249,9 +1253,9 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
         let feet = |state: &scenario_clock::ClockState| spaceling(state).unwrap().position_milli;
         let mut strip = Vec::new();
 
-        // With Falling 1.25 s into the `clear` walk, it stops to look up as
+        // When Falling interrupts the clear walk, it stops to look up as
         // the bars begin to come down, and runs clear of them along its bank.
-        let mut state = falling(clear, 75);
+        let mut state = falling(clear);
         steps(&mut state, 6);
         strip.push(shot(&state, feet(&state)));
         until(&mut state, Phase::Dodging, 30);
@@ -1274,7 +1278,7 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
         // With Falling 1.25 s into the `fatal` walk, it runs, and a bar comes
         // down on it and kills it. Its remains lie dulled, turn to dirt, and
         // grass grows from the dirt.
-        let mut state = falling(fatal, 75);
+        let mut state = falling(fatal);
         until(&mut state, Phase::Dodging, 30);
         steps(&mut state, 12);
         assert_eq!(spaceling(&state).unwrap().phase, Phase::Dodging, "{name}");

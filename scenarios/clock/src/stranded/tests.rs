@@ -12,6 +12,7 @@ use engine_common::{
 };
 use std::time::Duration;
 
+mod jetpack;
 mod wood;
 
 const DIGIT_SLIDE_ONLY: ClockEvents = ClockEvents {
@@ -154,9 +155,8 @@ fn until_phase(state: &mut ClockState, phase: Phase, limit: u64) {
 /// Sends the spaceling to `place` on its jetpack, and steps on until it has
 /// landed there.
 fn send(state: &mut ClockState, place: Place) {
-    let world = state.arena.held_mut(Owner::Stranded).unwrap();
-    state.stranded.spaceling.as_mut().unwrap().fly(world, place);
-    for _ in 0..FLIGHT_TICKS[1] + 2 {
+    state.stranded.spaceling.as_mut().unwrap().fly(place);
+    for _ in 0..flight::TRIP_TICKS + 2 {
         if spaceling(state).phase != Phase::Flying {
             break;
         }
@@ -295,10 +295,9 @@ fn the_hills_leave_a_spaceling_that_drew_no_beam_behind_on_the_clock() {
         .unwrap();
     assert_eq!(visitor.place, Place::Block(nearest));
     assert!(nearest.feet.y > from.y);
-    until_phase(&mut state, Phase::Planting, FLIGHT_TICKS[1] + 1);
-    assert_eq!(state.event_kind(), Some(ClockEventKind::Tanks));
+    until_phase(&mut state, Phase::Planting, flight::TRIP_TICKS + 1);
     let visitor = spaceling(&state);
-    assert_eq!(visitor.feet, nearest.feet);
+    assert!(visitor.feet.distance_to(nearest.feet) < 0.2);
     assert!(!visitor.puffs.is_empty(), "its jetpack's smoke");
     assert!(state.stranded.flag.is_none());
     until_phase(&mut state, Phase::Standing, PLANT_TICKS + 1);
@@ -704,7 +703,12 @@ fn a_bar_that_knocks_it_down_on_the_floor_leaves_it_to_get_up() {
     let knockdown = spec(visitor.scale).balance.knockdown_velocity_change;
     assert!((knockdown..LETHAL * knockdown).contains(&visitor.hardest));
     assert_eq!(visitor.knockdowns, 1);
-    until_phase(&mut state, Phase::Standing, 10 * 60);
+    let suit = visitor
+        .spaceling
+        .snapshot(state.arena.world().unwrap())
+        .unwrap();
+    assert_eq!(suit.balance, SpacelingBalance::Balanced);
+    assert!(suit.grounded());
     assert_eq!(state.stranded.accounting.died, 0);
 }
 
@@ -773,9 +777,9 @@ fn a_bar_that_comes_down_on_it_kills_it_and_it_turns_to_dirt_where_grass_takes_r
 
 #[test]
 fn killed_it_goes_limp_and_its_remains_come_to_rest_where_the_blow_leaves_them() {
-    // Seed 14's bar kills it with one blow, which would have sent it gliding
+    // Seed 14's bar knocks it down and kills it, which would have sent it gliding
     // along the floor with no grip but its controller's.
-    let mut state = falling_on_the_floor(14, -216.2);
+    let mut state = falling_on_the_floor(14, -216.1);
     until_phase(&mut state, Phase::Dead, 10 * 60);
     let world = state.arena.held(Owner::Stranded).unwrap();
     assert_eq!(
@@ -904,8 +908,8 @@ fn a_digit_that_changes_under_it_sends_it_to_another_place_and_takes_its_flag() 
     assert_ne!(next.surface, own.surface);
     assert!(blocks_of(&state).contains(&next));
     assert!(state.stranded.flag.is_none());
-    until_phase(&mut state, Phase::Planting, FLIGHT_TICKS[1] + 1);
-    assert_eq!(spaceling(&state).feet, next.feet);
+    until_phase(&mut state, Phase::Planting, flight::TRIP_TICKS + 1);
+    assert!(spaceling(&state).feet.distance_to(next.feet) < 0.2);
 }
 
 #[test]
@@ -919,6 +923,18 @@ fn a_digit_slide_moves_it_off_the_digit_that_slides_and_no_other() {
             .iter()
             .find(|block| block.key[0] == on && !block.covered)
             .unwrap();
+        if !spaceling(&state).reachable(state.arena.world().unwrap(), own.feet) {
+            // Cross the wide face in two flights, resting between them.
+            let middle = blocks_of(&state)
+                .into_iter()
+                .find(|block| {
+                    !block.covered
+                        && spaceling(&state).reachable(state.arena.world().unwrap(), block.feet)
+                        && spaceling(&state).departure_energy(own.feet - block.feet) < 1.
+                })
+                .unwrap();
+            send(&mut state, Place::Block(middle));
+        }
         send(&mut state, Place::Block(own));
         until_phase(&mut state, Phase::Standing, PLANT_TICKS + 2);
         spaceling_mut(&mut state).until = u64::MAX;
@@ -987,7 +1003,7 @@ fn it_shelters_from_the_rain_under_a_lit_block_of_a_digit() {
     assert!(cover.covered);
     assert_eq!(cover.headroom, 1);
     assert_eq!(cover.feet.distance_to(from), nearest);
-    until_phase(&mut state, Phase::Sheltering, FLIGHT_TICKS[1] + 1);
+    until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS + 1);
     let flags = spaceling(&state).flags;
     // It stays there as long as it rains, and plants nothing.
     let mut rained = 0;
@@ -1024,7 +1040,7 @@ fn with_no_block_to_shelter_under_it_waits_out_the_rain_on_top_of_a_block() {
     until_phase(
         &mut state,
         Phase::Standing,
-        FLIGHT_TICKS[1] + PLANT_TICKS + 2,
+        flight::TRIP_TICKS + PLANT_TICKS + 2,
     );
     while state.event_kind() == Some(ClockEventKind::Rain) {
         let visitor = spaceling(&state);
@@ -1085,7 +1101,7 @@ fn it_keeps_clear_of_a_crow_and_of_where_a_crow_is_going() {
         until_phase(
             &mut state,
             Phase::Standing,
-            FLIGHT_TICKS[1] + PLANT_TICKS + 2,
+            flight::TRIP_TICKS + PLANT_TICKS + 2,
         );
     }
     // Walking the floor, it goes by where it is as well as where it is
@@ -1113,7 +1129,7 @@ fn it_keeps_clear_of_a_crow_and_of_where_a_crow_is_going() {
     until_phase(
         &mut state,
         Phase::Standing,
-        FLIGHT_TICKS[1] + PLANT_TICKS + 2,
+        flight::TRIP_TICKS + PLANT_TICKS + 2,
     );
     // With nowhere clear of it, it stays where it is.
     let own = spaceling(&state).place;
@@ -1193,18 +1209,24 @@ fn a_ducks_course_sends_it_up_onto_the_digits_until_the_floor_is_back() {
 fn knocked_off_its_block_it_gets_up_and_flies_back() {
     let mut state = stranded(5.0 / 3.0, 42);
     until_phase(&mut state, Phase::Standing, 10 * 60);
+    // Use a low ledge. A fall from the top row can be lethal.
+    let low = blocks_of(&state)
+        .into_iter()
+        .filter(|b| b.feet.x > 0.)
+        .min_by(|a, b| a.feet.y.total_cmp(&b.feet.y))
+        .unwrap();
+    send(&mut state, Place::Block(low));
     spaceling_mut(&mut state).until = u64::MAX;
     let own = spaceling(&state).place;
     let scale = spaceling(&state).scale;
     // Something sends it tumbling off its block, down to the floor.
     let world = state.arena.held_mut(Owner::Stranded).unwrap();
-    assert!(world.set_velocity(body(), Vec2::new(14.0, 6.0) * scale, 18.0, true));
+    assert!(world.set_velocity(body(), Vec2::new(-6.0, 2.0) * scale, 18.0, true));
     until_phase(&mut state, Phase::GettingUp, 4 * 60);
     assert_eq!(spaceling(&state).knockdowns, 1);
     let flights = spaceling(&state).flights;
-    for _ in 0..(GET_UP_TICKS + FLIGHT_TICKS[1] + 4 * 60) {
-        tick(&mut state);
-    }
+    until_phase(&mut state, Phase::Flying, GET_UP_TICKS + 10);
+    until_phase(&mut state, Phase::Standing, flight::TRIP_TICKS);
     let visitor = spaceling(&state);
     assert_eq!((visitor.phase, visitor.place), (Phase::Standing, own));
     assert!(visitor.feet.distance_to(own.feet()) < 0.3 * scale);
@@ -1323,7 +1345,7 @@ fn a_fight_cut_short_leaves_a_spaceling_behind_only_once_its_hills_withdraw() {
     until_phase(
         &mut state,
         Phase::Standing,
-        FLIGHT_TICKS[1] + PLANT_TICKS + 2,
+        flight::TRIP_TICKS + PLANT_TICKS + 2,
     );
     assert!(spaceling(&state).place.block().is_some());
     assert_eq!(state.stranded.accounting.stranded, 1);
@@ -1394,14 +1416,14 @@ fn with_nowhere_to_stand_for_a_moment_it_hovers_until_a_place_is_back() {
         panic!("{:?}", visitor.place);
     };
     assert_eq!(aloft, stood + Vec2::Y * (HOVER_RISE * visitor.scale));
-    until_phase(&mut state, Phase::Hovering, FLIGHT_TICKS[1] + 1);
+    until_phase(&mut state, Phase::Hovering, flight::TRIP_TICKS + 1);
     let mut hovered = 0;
     while state.event_kind() == Some(ClockEventKind::SlotMachine) {
         let visitor = spaceling(&state);
         if visitor.phase == Phase::Hovering {
             hovered += 1;
-            assert!(visitor.feet.distance_to(aloft) <= 1.01 * HOVER_BOB * visitor.scale);
-            assert!(visitor.jet().is_some());
+            assert!(visitor.feet.distance_to(aloft) <= 0.3);
+            assert!(visitor.spaceling.energy() > 0.0);
         }
         assert!(visitor.leaving.is_none());
         tick(&mut state);
@@ -1415,16 +1437,19 @@ fn with_nowhere_to_stand_for_a_moment_it_hovers_until_a_place_is_back() {
     until_phase(
         &mut state,
         Phase::Standing,
-        FLIGHT_TICKS[1] + PLANT_TICKS + 2,
+        flight::TRIP_TICKS + PLANT_TICKS + 2,
     );
     assert_eq!(state.stranded.accounting.no_place, 0);
 }
 
 #[test]
-fn its_beam_comes_once_it_has_had_nowhere_to_stand_for_as_long_as_it_hovers() {
+fn it_pulses_the_pack_until_the_landing_reserve_calls_the_beam() {
     let mut state = stranded(5.0 / 3.0, 42);
-    until_phase(&mut state, Phase::Standing, 10 * 60);
-    // No digit and no floor, for good.
+    until_phase(&mut state, Phase::Standing, 10 * SECOND);
+    for _ in 0..4 * SECOND {
+        tick(&mut state);
+    }
+    assert_eq!(spaceling(&state).spaceling.energy(), 1.);
     let nowhere = Surroundings {
         surfaces: &[],
         floor: false,
@@ -1432,27 +1457,31 @@ fn its_beam_comes_once_it_has_had_nowhere_to_stand_for_as_long_as_it_hovers() {
     };
     let mut flag = None;
     let mut aloft = 0;
-    let hover = state.room_ticks(HOVER_TICKS);
-    loop {
-        let world = state.arena.held_mut(Owner::Stranded).unwrap();
-        let visitor = state.stranded.spaceling.as_mut().unwrap();
+    let (mut thrust, mut coast) = (false, false);
+    let world = state.arena.held_mut(Owner::Stranded).unwrap();
+    let visitor = state.stranded.spaceling.as_mut().unwrap();
+    for _ in 0..flight::TRIP_TICKS + BEAM_TICKS {
         visitor.drive(world, &[]);
+        world.step(DT);
         if let Some(gone) = visitor.step(world, nowhere, &mut flag) {
             assert_eq!(gone, Gone::Left(Departure::NoPlace));
-            break;
+            assert!(thrust && coast);
+            assert!((5 * SECOND..8 * SECOND).contains(&aloft), "{aloft}");
+            assert!((0.0..=0.061).contains(&visitor.spaceling.energy()));
+            return;
         }
-        if visitor.leaving.is_none() {
+        if visitor.phase == Phase::Hovering {
             aloft += 1;
-            assert!(matches!(visitor.phase, Phase::Flying | Phase::Hovering));
+            thrust |= visitor.jet().is_some();
+            coast |= visitor.jet().is_none();
         }
-        assert!(aloft < hover);
     }
-    // Its beam comes that long after it last had a place, a tick ago.
-    assert_eq!(aloft + 1, hover);
+    panic!("A full charge cannot hover indefinitely");
 }
+
 #[test]
 fn a_flood_lifts_it_off_its_digit_and_it_returns_when_a_dry_top_emerges() {
-    for aspect in [4. / 3., 5. / 3., 9. / 16.] {
+    for aspect in [4. / 3., 5. / 3., 16. / 9.] {
         let mut state = stranded(aspect, 42);
         until_phase(&mut state, Phase::Standing, 600);
         let before = spaceling(&state).flights;
@@ -1530,7 +1559,7 @@ fn the_beam_rescues_it_only_when_it_has_used_its_last_breath() {
 }
 
 #[test]
-fn it_can_wait_out_a_meltdown_above_the_water_on_its_pack() {
+fn it_can_wait_out_a_meltdown_on_the_moving_floor() {
     let mut state = stranded(5. / 3., 42);
     until_phase(&mut state, Phase::Standing, 600);
     send_to_floor(&mut state);
@@ -1538,12 +1567,22 @@ fn it_can_wait_out_a_meltdown_above_the_water_on_its_pack() {
         &mut state,
         ClockAction::preview_event(ClockEventKind::Meltdown),
     );
-    until_phase(&mut state, Phase::Hovering, 300);
+    let mut grounded = 0;
     while state.event_kind().is_some() {
         tick(&mut state);
-        assert_eq!(spaceling(&state).swim.breath_used, 0);
+        let pilot = spaceling(&state);
+        assert!(pilot.leaving.is_none());
+        if pilot
+            .spaceling
+            .snapshot(state.arena.world().unwrap())
+            .unwrap()
+            .grounded()
+        {
+            grounded += 1;
+        }
     }
-    until_phase(&mut state, Phase::Standing, 300);
+    assert!(grounded > SECOND);
+    until_phase(&mut state, Phase::Standing, flight::TRIP_TICKS);
     // The ordinary floor and the digits both make dry landings again.
     let visitor = spaceling(&state);
     assert!(visitor.holds(&blocks_of(&state), state.stranded_view()));

@@ -246,7 +246,7 @@ fn print_stranded(stranded: &engine_common::ClockStrandedState) {
             .map(|why| format!(", leaving ({})", why.as_str()))
             .unwrap_or_default();
         println!(
-            "Stranded spaceling: {} tank's, from fight {}, {}{leaving}, age={} phase tick={}, position={:?}, facing right={}, perch={:?}, flags={} flights={} knockdowns={} dodges={} breath-used-ticks={}",
+            "Stranded spaceling: {} tank's, from fight {}, {}{leaving}, age={} phase tick={}, position={:?}, facing right={}, perch={:?}, flags={} flights={} energy={}/1000 jetpack-active={} knockdowns={} dodges={} breath-used-ticks={}",
             side(spaceling.slot),
             spaceling.fight_id,
             spaceling.phase.as_str(),
@@ -257,6 +257,8 @@ fn print_stranded(stranded: &engine_common::ClockStrandedState) {
             spaceling.perch,
             spaceling.flags,
             spaceling.flights,
+            spaceling.energy_milli,
+            spaceling.jetpack_active,
             spaceling.knockdowns,
             spaceling.dodges,
             spaceling.breath_used_ticks

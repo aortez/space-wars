@@ -26,7 +26,30 @@ fn pulling() -> (ClockState, BodyId) {
     assert_eq!(approach.entity, wood.entity.value());
     assert_eq!(spaceling(&state).phase, Phase::Flying);
     assert!(spaceling(&state).hand().is_none());
-    until_trip(&mut state, Stage::Pulling, 6 * SECOND);
+    // This branch is across the room. The first leg ends on the
+    // floor where the suit recharges before crossing the other half.
+    let first = spaceling(&state).flights;
+    until_phase(&mut state, Phase::Standing, flight::TRIP_TICKS);
+    let rest = spaceling(&state).feet;
+    let charge = spaceling(&state).spaceling.energy();
+    for _ in 0..SECOND {
+        tick(&mut state);
+        let pilot = spaceling(&state);
+        let suit = pilot
+            .spaceling
+            .snapshot(state.arena.world().unwrap())
+            .unwrap();
+        assert!(canonical::ARENA_FLOOR.contains(&suit.support.unwrap().collider.entity.value()));
+        assert!(pilot.feet.distance_to(rest) < 0.2);
+        assert_eq!(
+            pilot.diagnostics().wood_trip.unwrap().stage,
+            Stage::Approaching
+        );
+        assert!(pilot.hand().is_none() && pilot.jet().is_none());
+    }
+    assert!(spaceling(&state).spaceling.energy() > charge + 0.2);
+    until_trip(&mut state, Stage::Pulling, flight::TRIP_TICKS);
+    assert_eq!(spaceling(&state).flights, first + 1);
     let visitor = spaceling(&state);
     assert_eq!(visitor.phase, Phase::Walking);
     let grip = visitor
@@ -68,7 +91,7 @@ fn the_same_wood_stays_where_it_was_delivered_after_takeoff() {
     assert_eq!(delivered.entity, wood.entity.value());
     assert!(delivered.at_milli.abs_diff(delivered.goal_milli) < 350);
     until_phase(&mut state, Phase::Flying, 5 * SECOND);
-    until_phase(&mut state, Phase::Standing, 6 * SECOND);
+    until_phase(&mut state, Phase::Standing, flight::TRIP_TICKS);
     assert_eq!(spaceling(&state).diagnostics().wood_trip, Some(delivered));
     let world = state.arena.world().unwrap();
     assert_eq!(world.body_mass(wood), Some(mass));
@@ -124,7 +147,7 @@ fn rain_takes_priority_even_between_ticks() {
         Stage::Abandoned
     );
     no_hand_joint(&state);
-    until_phase(&mut state, Phase::Sheltering, 6 * SECOND);
+    until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
 }
 
 #[test]
@@ -144,4 +167,26 @@ fn removing_either_owner_clears_the_grip() {
         spaceling(&state).diagnostics().wood_trip.unwrap().stage,
         Stage::Abandoned
     );
+}
+
+#[test]
+fn the_pilot_releases_the_wood_before_flying_away_from_a_crow() {
+    let (mut state, wood) = pulling();
+    let published = state.published.clone();
+    let view = Surroundings {
+        surfaces: &published,
+        birds: one_crow(Some(spaceling(&state).feet), None),
+        ..state.stranded_view()
+    };
+    let world = state.arena.held_mut(Owner::Stranded).unwrap();
+    let pilot = state.stranded.spaceling.as_mut().unwrap();
+    pilot.synchronize(world, view);
+    assert_eq!(pilot.phase, Phase::Flying);
+    assert_eq!(
+        pilot.diagnostics().wood_trip.unwrap().stage,
+        Stage::Abandoned
+    );
+    assert!(pilot.hand().is_none());
+    assert!(world.contains_body(wood));
+    no_hand_joint(&state);
 }

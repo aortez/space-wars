@@ -11,7 +11,8 @@ const TOLERANCE: f32 = 0.35;
 const REST_TICKS: u64 = SECOND / 2;
 const APPROACH_TICKS: u64 = 3 * SECOND;
 const SETTLE_TICKS: u64 = 3 * SECOND;
-const LIMIT: u64 = 16 * SECOND;
+// Include the crossing and a possible recharge on the way to the wood.
+const LIMIT: u64 = 30 * SECOND;
 
 #[derive(Clone, Copy)]
 pub(super) struct Trip {
@@ -19,6 +20,7 @@ pub(super) struct Trip {
     wood: BodyId,
     from: f32,
     goal: f32,
+    landing: Vec2,
     at: f32,
     started: u64,
     progress: (u64, f32),
@@ -118,12 +120,30 @@ impl Stranded {
         let Some((wood, from, goal, landing)) = choice else {
             return false;
         };
-        self.fly(world, Place::Floor(landing));
+        // Split a long crossing at a real patch of floor where the pilot
+        // can recharge. Only commit if both legs are within reach.
+        let first = if self.reachable(world, landing) {
+            landing
+        } else {
+            let Some(stop) = self.ground(world, (self.feet.x + landing.x) * 0.5) else {
+                return false;
+            };
+            if !self.reachable(world, stop)
+                || self.departure_energy(landing - stop) > 1.
+                || around.wet(stop)
+                || around.near_crow(stop, self.layout.pitch)
+            {
+                return false;
+            }
+            stop
+        };
+        self.fly(Place::Floor(first));
         self.trip = Some(Trip {
             stage: Stage::Approaching,
             wood,
             from,
             goal,
+            landing,
             at: from,
             started: self.age,
             progress: (self.age, from),
@@ -176,6 +196,11 @@ impl Stranded {
                     return true;
                 }
                 if self.phase == Phase::Standing {
+                    if self.place != Place::Floor(trip.landing) {
+                        let landing = trip.landing;
+                        self.fly(Place::Floor(landing));
+                        return true;
+                    }
                     if self.still >= STAND_TICKS && resting(world, trip.wood, motion) {
                         self.enter(Phase::Walking);
                     }

@@ -115,9 +115,7 @@ impl Stranded {
         let leave_digit = wet >= SECOND && reached(self.motion().position);
         let worth_trip = |block: &Block| match away(block) {
             0 => true,
-            1 if leave_digit => {
-                wet >= Flight::duration(block.feet.distance_to(self.feet), self.scale)
-            }
+            1 if leave_digit => wet >= Flight::crossing_ticks(block.feet - self.feet),
             _ => false,
         };
         // Don't descend into the runoff, or trade for a higher roof.

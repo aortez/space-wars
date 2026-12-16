@@ -42,7 +42,7 @@ fn shower_with_amount(
     }
     act(&mut state, ClockAction::preview_event(ClockEventKind::Rain));
     assert_eq!(state.event_kind(), Some(ClockEventKind::Rain));
-    until_phase(&mut state, Phase::Sheltering, FLIGHT_TICKS[1] + 1);
+    until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS + 1);
     state
 }
 
@@ -162,11 +162,11 @@ fn a_short_soaking_is_not_worth_a_long_flight() {
         .into_iter()
         .find(|b| b.key == [3, 5, 3])
         .unwrap();
-    let flight = Flight::new(pilot.feet, across.feet, pilot.angle, pilot.scale);
-    assert!(flight.ticks > SECOND);
+    let crossing = Flight::crossing_ticks(across.feet - pilot.feet);
+    assert!(crossing > SECOND);
     let (longest, waist) = wait_in_place(&mut state);
     assert!(waist);
-    assert!((SECOND..flight.ticks).contains(&longest));
+    assert!((SECOND..crossing).contains(&longest));
 }
 
 #[test]
@@ -187,11 +187,12 @@ fn it_will_cross_a_long_gap_if_the_water_persists() {
         tick(&mut state);
         wet = if wet_boot(&state) { wet + 1 } else { 0 };
         let pilot = spaceling(&state);
-        if let Some(flight) = pilot.flight {
+        if pilot.flight.is_some() {
+            let crossing = Flight::crossing_ticks(pilot.place.feet() - pilot.feet);
             assert_eq!(pilot.diagnostics().perch, Some([1, 5, 3]));
             assert!(wet_at(&state, pilot.motion().position));
-            assert!(flight.ticks > SECOND);
-            assert_eq!(wet, flight.ticks);
+            assert!(crossing > SECOND);
+            assert_eq!(wet, crossing);
             return;
         }
     }

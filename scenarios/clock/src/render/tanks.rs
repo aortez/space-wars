@@ -419,7 +419,10 @@ fn survivors(frame: &mut RenderFrame, event: &TanksEvent, world: &PhysicsWorld, 
                 .then_some(seconds),
             flag: (flag > 0.0).then(|| (flag, event.tick as f32 / FIXED_HZ as f32)),
             stride: running.then_some(seconds),
-            jet: hopping.then_some(seconds),
+            jet: spaceling
+                .jetpack()
+                .filter(|p| hopping && p.active)
+                .map(|p| p.burn_seconds),
             plant: None,
             swim: None,
         };

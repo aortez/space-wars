@@ -2544,36 +2544,45 @@ fn a_spaceling_the_parting_shell_knocks_over_gets_up_and_rises_out_of_view_on_it
     let down = knockdowns(&state, loser);
     until_phase(&mut state, loser, Phase::GettingUp, 10);
     assert_eq!(knockdowns(&state, loser), down + 1);
-    // Back on its feet, with the side too far to run for, it rises out of
-    // view on its jetpack, faster and faster, drifting away from the winner
-    // and leaving smoke behind it. It meets nothing on the way.
+    // Back on its feet with too far to run, it jumps and holds the pack
+    // on, rising toward the side away from the winner.
     until_phase(&mut state, loser, Phase::Hopping, 4 * 60);
     let away = parting_shot(&state, loser).away;
     let toward = (winner(&state).hull.position.x - survivor(&state, loser).position.x).signum();
     assert_eq!(away, -toward);
     assert_eq!(survivor(&state, loser).facing, away);
-    let body = survivor(&state, loser).spaceling.as_ref().unwrap().body();
-    assert_eq!(
-        state.arena.world().unwrap().body_kind(body),
-        Some(BodyKind::KinematicPosition)
-    );
-    let puffs = tanks(&state).survivors.puffs.len();
-    let mut was = survivor(&state, loser)
-        .hop
-        .expect("where it took off")
-        .position;
-    let mut rise = 0.0;
+    let suit = survivor(&state, loser).spaceling.as_ref().unwrap();
+    let body = suit.body();
+    let initial = suit.energy();
+    let start = survivor(&state, loser).position;
+    let mut burned = false;
+    let mut smoked = false;
     while survivor(&state, loser).phase == Phase::Hopping {
+        let world = state.arena.world().unwrap();
+        let suit = survivor(&state, loser).spaceling.as_ref().unwrap();
+        assert_eq!(world.body_kind(body), Some(BodyKind::Dynamic));
+        assert_eq!(suit.body(), body);
+        let pack = suit.jetpack().unwrap();
+        if pack.active {
+            assert!(pack.charge < initial);
+            assert!(pack.burn_seconds > 0.);
+            let rise = world.motion(body).unwrap().linear_velocity.y - pack.reference_velocity.y;
+            assert!(rise <= engine_rapier::spaceling::jetpack::RISE_SPEED + 0.01);
+            burned = true;
+        }
+        smoked |= !tanks(&state).survivors.puffs.is_empty();
         tick(&mut state);
-        let at = survivor(&state, loser).position;
-        assert!(at.y - was.y > rise && (at.x - was.x) * away > 0.0);
-        (was, rise) = (at, at.y - was.y);
     }
-    assert!(tanks(&state).survivors.puffs.len() > puffs);
-    // It is gone once it has risen out of view.
+    assert!(burned && smoked);
     assert_eq!(survivor(&state, loser).phase, Phase::Fled);
+    let end = survivor(&state, loser).position;
+    assert!(end.y > start.y && (end.x - start.x) * away > 0.);
     let layout = tanks(&state).layout;
-    assert!(was.y - survivor::spec(scale).half_height() > layout.canopy_y);
+    let spec = survivor::spec(scale);
+    assert!(
+        end.y - spec.half_height() > layout.canopy_y
+            || end.x.abs() - spec.radius > layout.bounds_max.x - layout.frame_width
+    );
     assert!(!survivors_remain(&state));
     let block = state.tanks_state().unwrap().survivors[loser].unwrap();
     assert_eq!(

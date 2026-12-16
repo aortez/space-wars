@@ -40,8 +40,10 @@ green, and a shed bough can still have several segments joined together.
 It leaves larger pieces alone.
 
 The visitor chooses the nearest clear landing, preferring a route toward
-the middle of the room. It sets a goal four meters from the wood, lands
-two meters from it and walks up to the exposed end. It grips the solid
+the middle of the room. A crossing beyond the pack's range needs a dry
+stop along the way. The visitor lands there, recharges on the floor and
+takes off again. It sets a goal four meters from the wood, lands two
+meters from it and walks up to the exposed end. It grips the solid
 wood, backs up and slows down before opening its hand. The original
 piece must stay within 35 cm of the goal, nearly still on the floor, for
 half a second after release. The visitor pauses, then flies away. In an
@@ -49,19 +51,25 @@ early trial it walked back through the delivery and pushed it toward the
 tree again.
 
 Each visitor makes at most one attempt. A lost grip, a stalled pull, a
-knockdown or a new event ends the attempt. The piece stays where physics
+knockdown or a new event ends the attempt. A visitor fleeing a crow
+lets go before takeoff. The piece stays where physics
 leaves it. In a test with a deliberately broken tip, the visitor moved the
 260 kg segment with its foliage still attached.
 
 ![A stranded spaceling takes the end of a loose segment, backs up and leaves it on the floor](../screenshots/clock/tanks-1024x768-stranded-wood-zoom.png)
 
-The close-up follows one run at 1024×768 with seed 9715, steady lamps and
+The close-up follows an earlier run at 1024×768 with seed 9715, steady lamps and
 the reading held at 12:39:50. Preview Tanks, Evergreen, Snow, Snow and
 Falling in order, waiting 20 seconds after each storm. The bars broke
 branches off the trees. The visitor found its own piece and moved it
 3.93 m. The client test `tanks_a_stranded_spaceling_hauls_wood_after_falling`
 replays the sequence and saves the strip when `SPACEWARS_TANKS_ARTIFACTS`
 names a directory.
+
+With the physical pack the same sequence sent the visitor about 95 m
+across the room. It landed halfway with 23% charge left, recharged on
+the floor, then landed beside the wood with about 10% left. The hand
+still did the whole four-meter pull on foot.
 
 ## What to try next
 
