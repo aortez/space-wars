@@ -91,6 +91,10 @@ pub struct DropletShape {
     pub half_width: f32,
     /// Exact unit-depth liquid volume represented (`area(outline()) == volume`).
     pub volume: f64,
+    /// True for open-air droplets (rain, splash, drips, separated stream drops)
+    /// that receive an exposed-rim highlight; false for interior compressed
+    /// drain-junction fallbacks inside a continuous falling jet.
+    pub exposed: bool,
 }
 
 impl DropletShape {
@@ -129,6 +133,7 @@ impl DropletShape {
             half_length,
             half_width,
             volume,
+            exposed: true,
         }
     }
 
@@ -197,22 +202,24 @@ impl WaterWorld {
             .config
             .stream_breakup
             .map_or(1.0, |cfg| cfg.max_drop_aspect);
+        let mut exposed = true;
         if let Some(spill) = self.spills[index] {
             if spill.sheet.is_some() {
                 if let Some(ribbon) = spill.ribbon(&parcel) {
                     return Some(ParcelForm::Sheet(ribbon));
                 }
-            } else if !matches!(spill.source, SpillSource::Drip { .. })
-                && let Some(ribbon) = spill.ribbon(&parcel)
-            {
-                return Some(ParcelForm::Stream(ribbon));
+            } else if !matches!(spill.source, SpillSource::Drip { .. }) {
+                if let Some(ribbon) = spill.ribbon(&parcel) {
+                    return Some(ParcelForm::Stream(ribbon));
+                }
+                if matches!(spill.source, SpillSource::Junction { .. }) {
+                    exposed = false;
+                }
             }
         }
-        Some(ParcelForm::Droplet(DropletShape::from_parcel(
-            parcel,
-            self.config.gravity,
-            max_aspect,
-        )))
+        let mut drop = DropletShape::from_parcel(parcel, self.config.gravity, max_aspect);
+        drop.exposed = exposed;
+        Some(ParcelForm::Droplet(drop))
     }
 
     /// Evaluates Rayleigh-Plateau capillary thinning and shutoff detachment for
@@ -246,15 +253,6 @@ impl WaterWorld {
                 continue;
             }
             let parcel = self.parcels[i];
-            if spill.ribbon(&parcel).is_none() {
-                // Collapsed/folded ribbon geometry: permanently detach into a
-                // compact drop in place so it cannot flicker back on later ticks.
-                self.spills[i] = None;
-                self.stream_breakups += 1;
-                self.stream_breakup_drops += 1;
-                continue;
-            }
-
             let along = spill.head.position - spill.tail.position;
             let length = f64::from(along.length());
             let thickness = if length > 1e-6 {
@@ -262,13 +260,26 @@ impl WaterWorld {
             } else {
                 parcel.volume.sqrt()
             };
-
             let upstream_stopped = self.upstream_stopped(spill.source);
             let limit = if upstream_stopped {
                 disconnected_threshold
             } else {
                 thin_threshold
             };
+            if spill.ribbon(&parcel).is_none() {
+                // Keep thick compressed opposing-outfall junctions as interior
+                // unhighlighted fill rather than detaching them into highlighted
+                // open-air droplets inside a solid drain jet.
+                if matches!(spill.source, SpillSource::Junction { .. }) && thickness >= limit {
+                    continue;
+                }
+                // Collapsed/folded thin ribbon geometry: permanently detach into a
+                // compact drop in place so it cannot flicker back on later ticks.
+                self.spills[i] = None;
+                self.stream_breakups += 1;
+                self.stream_breakup_drops += 1;
+                continue;
+            }
             if thickness < limit {
                 spill.breakup_age += dt;
             } else {

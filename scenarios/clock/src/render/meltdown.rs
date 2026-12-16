@@ -1,7 +1,7 @@
 //! Meltdown uses bounded convex primitives in both render paths.
 use super::*;
 use crate::events::meltdown::{Lengths, MeltdownEvent};
-use engine_water::{Column, Parcel, ParcelForm};
+use engine_water::{Column, DropletShape, Parcel, ParcelForm, SpillRibbon};
 
 mod slopes;
 mod solids;
@@ -105,13 +105,111 @@ fn clip_channel<const N: usize>(points: [Vec2; N], bounds: Option<[f64; 2]>) -> 
             }
         }
     }
-    if len > 0 && polygon[..len].iter().all(|p| p.x == polygon[0].x) {
+    if len < 3 || polygon[..len].iter().all(|p| p.x == polygon[0].x) {
         return Vec::new();
     }
-    polygon[..len]
-        .iter()
-        .map(|p| RenderPoint::new(p.x, p.y))
-        .collect()
+    // Collapse consecutive duplicate vertices (e.g. repeated triangle corners
+    // or grazing channel cuts) so GPU and software renderers never see
+    // zero-length edges.
+    let mut out = Vec::with_capacity(len);
+    for &p in &polygon[..len] {
+        if out.last().is_none_or(|prev: &RenderPoint| {
+            let dx = p.x - prev.x;
+            let dy = p.y - prev.y;
+            dx * dx + dy * dy > 1e-10
+        }) {
+            out.push(RenderPoint::new(p.x, p.y));
+        }
+    }
+    if let (Some(first), Some(last)) = (out.first(), out.last()) {
+        let dx = first.x - last.x;
+        let dy = first.y - last.y;
+        if dx * dx + dy * dy <= 1e-10 {
+            out.pop();
+        }
+    }
+    if out.len() < 3 {
+        return Vec::new();
+    }
+    out
+}
+
+/// Strictly interior 5-vertex convex highlight cap along the world-`+Y` upper
+/// rim of a compact droplet. All vertices lie within radius `0.88 < cos(pi/8)`
+/// of the droplet's inscribed ellipse, so the cap stays strictly inside
+/// `drop.outline()` (zero added material footprint) and varies smoothly through
+/// splash apexes (`velocity -> 0`).
+fn droplet_highlight(drop: DropletShape) -> [Vec2; 5] {
+    let along = drop.axis * drop.half_length;
+    let across = Vec2::new(-drop.axis.y, drop.axis.x) * drop.half_width;
+    let theta0 = across.y.atan2(along.y);
+    let point = |angle: f32, scale: f32| {
+        let (s, c) = angle.sin_cos();
+        drop.center + (along * c + across * s) * scale
+    };
+    [
+        point(theta0 + 0.65, 0.88),
+        point(theta0 + 0.55, 0.58),
+        point(theta0 - 0.55, 0.58),
+        point(theta0 - 0.65, 0.88),
+        point(theta0, 0.88),
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_ribbon(
+    frame: &mut RenderFrame,
+    spill: SpillRibbon,
+    bounds: Option<[f64; 2]>,
+    solids: &[engine_water::SolidBox],
+    unit: f32,
+    layer: i32,
+    [color, edge_color]: [RenderColor; 2],
+) {
+    for (piece, &quad) in spill.quads().iter().enumerate() {
+        let points = clip_channel(quad, bounds);
+        solids::render(frame, points, solids, layer, color);
+        if !spill.has_surface(piece) {
+            continue;
+        }
+        // Continue the pool's bright surface down exposed outer faces; keep the
+        // highlight strictly inside the represented water.
+        let (a, b, c, d) = if spill.surface_side == 1 {
+            (quad[3], quad[2], quad[1], quad[0])
+        } else {
+            (quad[0], quad[1], quad[2], quad[3])
+        };
+        let inset = |outer: Vec2, inner: Vec2| {
+            let lip = 1.2 * unit;
+            outer + (inner - outer) * (lip / (inner - outer).length().max(lip)).min(0.24)
+        };
+        let points = clip_channel([inset(a, d), inset(b, c), b, a], bounds);
+        solids::render(frame, points, solids, layer, edge_color);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_droplet(
+    frame: &mut RenderFrame,
+    drop: DropletShape,
+    bounds: Option<[f64; 2]>,
+    solids: &[engine_water::SolidBox],
+    unit: f32,
+    layer: i32,
+    [color, edge_color]: [RenderColor; 2],
+) {
+    if drop.half_width < 0.05 * unit {
+        return;
+    }
+    let points = clip_channel(drop.outline(), bounds);
+    solids::render(frame, points, solids, layer, color);
+    // Keep tiny drops crisp; add the bounded upper-rim sheen once the droplet
+    // spans more than ~1.2 room units so stream-to-drop transitions keep
+    // consistent brightness without inflating the drop silhouette.
+    if drop.exposed && drop.half_width >= 0.6 * unit {
+        let cap = clip_channel(droplet_highlight(drop), bounds);
+        solids::render(frame, cap, solids, layer, edge_color);
+    }
 }
 
 pub(super) fn render_reforming_face(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
@@ -252,72 +350,50 @@ pub(super) fn render_water_colors(
         if use_authoritative_forms {
             match water.parcel_form(index) {
                 Some(ParcelForm::Stream(spill) | ParcelForm::Sheet(spill)) => {
-                    for (piece, &quad) in spill.quads().iter().enumerate() {
-                        let points = clip_channel(quad, parcel.horizontal_bounds);
-                        solids::render(frame, points, water.solid_boxes(), layer, color);
-                        if !spill.has_surface(piece) {
-                            continue;
-                        }
-                        let (a, b, c, d) = if spill.surface_side == 1 {
-                            (quad[3], quad[2], quad[1], quad[0])
-                        } else {
-                            (quad[0], quad[1], quad[2], quad[3])
-                        };
-                        let inset = |outer: Vec2, inner: Vec2| {
-                            let lip = 1.2 * unit;
-                            outer
-                                + (inner - outer)
-                                    * (lip / (inner - outer).length().max(lip)).min(0.24)
-                        };
-                        let points = clip_channel(
-                            [inset(a, d), inset(b, c), b, a],
-                            parcel.horizontal_bounds,
-                        );
-                        solids::render(frame, points, water.solid_boxes(), layer, edge_color);
-                    }
+                    render_ribbon(
+                        frame,
+                        spill,
+                        parcel.horizontal_bounds,
+                        water.solid_boxes(),
+                        unit,
+                        layer,
+                        [color, edge_color],
+                    );
                 }
                 Some(ParcelForm::Droplet(drop)) => {
-                    if drop.half_width < 0.05 * unit {
-                        continue;
-                    }
-                    let points = clip_channel(drop.outline(), parcel.horizontal_bounds);
-                    solids::render(frame, points, water.solid_boxes(), layer, color);
+                    render_droplet(
+                        frame,
+                        drop,
+                        parcel.horizontal_bounds,
+                        water.solid_boxes(),
+                        unit,
+                        layer,
+                        [color, edge_color],
+                    );
                 }
                 None => {}
             }
             continue;
         }
         if let Some(spill) = water.spill_ribbon(index) {
-            for (piece, &quad) in spill.quads().iter().enumerate() {
-                let points = clip_channel(quad, parcel.horizontal_bounds);
-                solids::render(frame, points, water.solid_boxes(), layer, color);
-                if !spill.has_surface(piece) {
-                    continue;
-                }
-                // Continue the pool's bright surface down the same shared
-                // faces; keep the highlight inside the represented water.
-                let (a, b, c, d) = if spill.surface_side == 1 {
-                    (quad[3], quad[2], quad[1], quad[0])
-                } else {
-                    (quad[0], quad[1], quad[2], quad[3])
-                };
-                let inset = |outer: Vec2, inner: Vec2| {
-                    let lip = 1.2 * unit;
-                    outer + (inner - outer) * (lip / (inner - outer).length().max(lip)).min(0.24)
-                };
-                let points =
-                    clip_channel([inset(a, d), inset(b, c), b, a], parcel.horizontal_bounds);
-                solids::render(frame, points, water.solid_boxes(), layer, edge_color);
-            }
+            render_ribbon(
+                frame,
+                spill,
+                parcel.horizontal_bounds,
+                water.solid_boxes(),
+                unit,
+                layer,
+                [color, edge_color],
+            );
             continue;
         }
+        // Legacy BaselineV1 detached rendering (retained solely for #442-#444
+        // A/B comparisons until #446 adopts CandidateV1 across live Clock).
         if (parcel.volume as f32)
             < 0.05 * unit * (parcel.velocity.length() * parcel.duration as f32).max(0.5 * unit)
         {
             continue;
         }
-        // Compact parcels remain drops at the apex instead of becoming very
-        // wide ribbons as speed approaches zero. Both outlines preserve area.
         let points = if parcel.velocity.length() * (parcel.duration as f32)
             < (parcel.volume as f32).sqrt()
         {
