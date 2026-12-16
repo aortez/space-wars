@@ -1,4 +1,6 @@
 use super::*;
+use engine_rapier::navigation;
+pub use engine_rapier::navigation::ArrivalErrors;
 
 pub const FLIGHT_HZ: u32 = 60;
 pub const FLIGHT_DT: Duration = Duration::from_nanos(16_666_667);
@@ -46,6 +48,37 @@ pub struct ArrivalCriteria {
     pub velocity: f32,
     pub spin: f32,
     pub dwell_ticks: u32,
+}
+
+impl ArrivalCriteria {
+    /// A flight task always requires speed, spin and dwell. These four fields
+    /// also define the serialized task format used by recorded flights.
+    pub fn goal(
+        self,
+        id: u64,
+        position: Vec2,
+        velocity: Vec2,
+        deadline_ticks: u32,
+    ) -> navigation::NavigationGoal {
+        navigation::NavigationGoal {
+            id,
+            position,
+            velocity,
+            arrival: Some(navigation::ArrivalCriteria {
+                max_speed: Some(self.velocity),
+                max_spin: Some(self.spin),
+                dwell_ticks: self.dwell_ticks,
+                ..navigation::ArrivalCriteria::within(self.position)
+            }),
+            deadline_ticks: Some(deadline_ticks),
+        }
+    }
+
+    pub fn qualifies(self, errors: ArrivalErrors) -> bool {
+        errors.position <= self.position
+            && errors.velocity <= self.velocity
+            && errors.spin <= self.spin
+    }
 }
 
 impl Default for ArrivalCriteria {
@@ -238,23 +271,6 @@ impl FlightAction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct ArrivalErrors {
-    pub position: f32,
-    pub velocity: f32,
-    pub spin: f32,
-}
-
-impl ArrivalErrors {
-    /// Inside every arrival tolerance at one instant; the dwell counts
-    /// consecutive qualifying intervals.
-    pub fn qualifies(self, criteria: ArrivalCriteria) -> bool {
-        self.position <= criteria.position
-            && self.velocity <= criteria.velocity
-            && self.spin <= criteria.spin
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct FlightEvidence {
     pub collision: bool,
@@ -297,7 +313,7 @@ impl FlightProgress {
         task: &FlightTask,
     ) {
         self.elapsed_ticks += 1;
-        self.dwell_ticks = if before.qualifies(task.arrival) && after.qualifies(task.arrival) {
+        self.dwell_ticks = if task.arrival.qualifies(before) && task.arrival.qualifies(after) {
             self.dwell_ticks + 1
         } else {
             0
@@ -311,7 +327,7 @@ impl FlightProgress {
         } else if evidence.boundary_escape {
             Some(FlightOutcome::BoundaryEscape)
         } else if task.hold_failure.is_some()
-            && (!before.qualifies(task.arrival) || !after.qualifies(task.arrival))
+            && (!task.arrival.qualifies(before) || !task.arrival.qualifies(after))
         {
             Some(FlightOutcome::HoldBroken)
         } else if self.dwell_ticks >= task.arrival.dwell_ticks {

@@ -9,15 +9,15 @@
 //! waits on the stack.
 use crate::combat_pilot::CombatIntent;
 use crate::flight_stack::{
-    FlightStack, FlightStackDriver, FlightStackError, GoalOutcome, MAX_DEADLINE_TICKS,
-    NavigationGoal, StackDecision, flight_actions,
+    FlightStack, FlightStackDriver, FlightStackError, GoalOutcome, StackDecision, flight_actions,
+    flight_goal,
 };
 use crate::mission_pilot::{FlightLeg, LegKind};
 use engine_common::Action;
 use scenario_spacewars::{
     PlayerId,
     surface_sortie::{
-        SurfaceSortieState, flight::FlightControlMode, flight_environment::ArrivalCriteria,
+        SurfaceSortieState, flight::FlightControlMode,
         flight_policy_observation::FlightPolicyObservation,
     },
 };
@@ -165,13 +165,7 @@ impl LearnedTransferHost {
         let active = entry.active.as_ref()?;
         Some(entry.driver.observation(
             state,
-            NavigationGoal {
-                id: active.goal_id,
-                position: leg.goal,
-                velocity: leg.goal_velocity,
-                arrival: ArrivalCriteria::default(),
-                deadline_ticks: MAX_DEADLINE_TICKS,
-            },
+            flight_goal(active.goal_id, leg.goal, leg.goal_velocity),
         ))
     }
 
@@ -240,13 +234,7 @@ impl LearnedTransferHost {
         }
         let active = entry.active.as_mut().expect("an active leg");
         active.last_tick = leg.tick;
-        let goal = NavigationGoal {
-            id: active.goal_id,
-            position: leg.goal,
-            velocity: leg.goal_velocity,
-            arrival: ArrivalCriteria::default(),
-            deadline_ticks: MAX_DEADLINE_TICKS,
-        };
+        let goal = flight_goal(active.goal_id, leg.goal, leg.goal_velocity);
         match entry.driver.decide(&self.stack, state, goal) {
             Ok(decision) => {
                 let progress = decision.progress;

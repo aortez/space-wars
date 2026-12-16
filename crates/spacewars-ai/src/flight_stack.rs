@@ -10,19 +10,21 @@ use crate::learned_motor::{MotorPolicy, MotorPolicyFile};
 use crate::learned_navigation::{NavigationOutput, NavigationPolicy};
 use engine_common::Action;
 use engine_core::Vec2;
+use engine_rapier::navigation::NavigationSample;
+pub use engine_rapier::navigation::{GoalOutcome, GoalProgress, NavigationGoal};
 use engine_rapier::world::polar::PolarSensor;
 use scenario_spacewars::{
     PlayerId,
     surface_sortie::{
         SurfaceFlightAction, SurfaceSortieAction, SurfaceSortieState, SurfaceWingAction,
         flight_environment::{
-            ArrivalCriteria, ArrivalErrors, FlightAction, flight_sensor_config,
+            ArrivalCriteria, FlightAction, flight_sensor_config,
             motor::{self, MotorCommand},
         },
         flight_policy_observation::{FlightPolicyContext, FlightPolicyObservation},
     },
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fmt;
 
 pub const STACK_ID: &str = "learned_flight_stack_v1";
@@ -142,68 +144,66 @@ impl FlightStack {
     }
 }
 
-/// The planner's request: a world-frame center-of-mass destination and
-/// velocity, with the arrival rule and attempt deadline of the flight contract.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct NavigationGoal {
-    /// A new id starts a new attempt with a fresh clock, dwell and command.
-    pub id: u64,
-    pub position: Vec2,
-    pub velocity: Vec2,
-    pub arrival: ArrivalCriteria,
-    pub deadline_ticks: u32,
+/// Default arrival and deadline for the retained flight stack.
+pub fn flight_goal(id: u64, position: Vec2, velocity: Vec2) -> NavigationGoal {
+    ArrivalCriteria::default().goal(id, position, velocity, MAX_DEADLINE_TICKS)
 }
 
-impl NavigationGoal {
-    /// A stationary destination under the contract's default arrival rule
-    /// and the full thirty-second deadline.
-    pub fn stationary(id: u64, position: Vec2) -> Self {
-        Self {
-            id,
-            position,
-            velocity: Vec2::ZERO,
-            arrival: ArrivalCriteria::default(),
-            deadline_ticks: MAX_DEADLINE_TICKS,
-        }
-    }
+/// The retained policy only understands flight tolerances and a 30 s window.
+/// Reject any requirement that would be lost in its 35 self fields.
+struct FlightRequest {
+    goal: NavigationGoal,
+    arrival: ArrivalCriteria,
+    deadline_ticks: u32,
+}
 
-    fn validate(&self, max_speed: f32) -> Result<(), FlightStackError> {
-        let finite = |v: Vec2| v.x.is_finite() && v.y.is_finite();
-        let arrival = self.arrival;
-        if !finite(self.position)
-            || !finite(self.velocity)
-            || self.velocity.length() > max_speed
-            || ![arrival.position, arrival.velocity, arrival.spin]
-                .into_iter()
-                .all(f32::is_finite)
-            || arrival.position <= 0.0
-            || arrival.velocity <= 0.0
-            || arrival.spin < 0.0
-            || arrival.dwell_ticks == 0
-            || arrival.dwell_ticks > self.deadline_ticks
-            || self.deadline_ticks > MAX_DEADLINE_TICKS
+impl FlightRequest {
+    fn new(goal: NavigationGoal) -> Result<Self, FlightStackError> {
+        let bad = FlightStackError::Goal("invalid navigation goal");
+        let (Some(rule), Some(deadline_ticks)) = (goal.arrival, goal.deadline_ticks) else {
+            return Err(bad);
+        };
+        let (Some(velocity), Some(spin)) = (rule.max_speed, rule.max_spin) else {
+            return Err(bad);
+        };
+        if !goal.valid()
+            || deadline_ticks > MAX_DEADLINE_TICKS
+            || rule.radius <= 0.
+            || velocity <= 0.
+            || rule.dwell_ticks == 0
+            || rule.require_grounded
+            || rule.require_balanced
+            || rule.facing.is_some()
         {
-            return Err(FlightStackError::Goal("invalid navigation goal"));
+            return Err(bad);
         }
-        Ok(())
+        Ok(Self {
+            goal,
+            arrival: ArrivalCriteria {
+                position: rule.radius,
+                velocity,
+                spin,
+                dwell_ticks: rule.dwell_ticks,
+            },
+            deadline_ticks,
+        })
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GoalOutcome {
-    Arrived,
-    Deadline,
-}
-
-/// The attempt's clock and arrival state, judged the way the environment
-/// judges a task: physical center-of-mass errors and consecutive dwell.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-pub struct GoalProgress {
-    pub elapsed_ticks: u32,
-    pub dwell_ticks: u32,
-    pub errors: ArrivalErrors,
-    pub outcome: Option<GoalOutcome>,
+    fn context(
+        &self,
+        progress: GoalProgress,
+        previous_action: FlightAction,
+    ) -> FlightPolicyContext {
+        FlightPolicyContext {
+            target_position: self.goal.position,
+            target_velocity: self.goal.velocity,
+            arrival: self.arrival,
+            elapsed_ticks: progress.elapsed_ticks,
+            dwell_ticks: progress.dwell_ticks,
+            deadline_ticks: self.deadline_ticks,
+            previous_action,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -220,10 +220,7 @@ pub struct StackDecision {
 
 struct Attempt {
     goal_id: u64,
-    elapsed_ticks: u32,
-    dwell_ticks: u32,
-    qualified: bool,
-    outcome: Option<GoalOutcome>,
+    progress: GoalProgress,
     command: Option<MotorCommand>,
     command_ticks: u32,
 }
@@ -268,19 +265,14 @@ impl FlightStackDriver {
             .free_flight_observation(self.player)
             .ok_or(FlightStackError::Observation("flight state unavailable"))?;
         let attempt = self.attempt.as_ref().filter(|a| a.goal_id == goal.id);
-        let context = FlightPolicyContext {
-            target_position: goal.position,
-            target_velocity: goal.velocity,
-            arrival: goal.arrival,
-            elapsed_ticks: attempt.map_or(0, |a| a.elapsed_ticks),
-            dwell_ticks: attempt.map_or(0, |a| a.dwell_ticks),
-            deadline_ticks: goal.deadline_ticks,
-            previous_action: FlightAction {
+        let context = FlightRequest::new(goal)?.context(
+            attempt.map_or_else(GoalProgress::default, |a| a.progress),
+            FlightAction {
                 steering: own.applied[0],
                 thrust: own.applied[1],
                 brake: own.applied[2],
             },
-        };
+        );
         state
             .flight_policy_observation(self.player, &self.sensor, context)
             .map_err(FlightStackError::Observation)
@@ -295,7 +287,10 @@ impl FlightStackDriver {
         state: &SurfaceSortieState,
         goal: NavigationGoal,
     ) -> Result<StackDecision, FlightStackError> {
-        goal.validate(stack.navigation.max_speed())?;
+        let request = FlightRequest::new(goal)?;
+        if goal.velocity.length() > stack.navigation.max_speed() {
+            return Err(FlightStackError::Goal("invalid navigation goal"));
+        }
         let frame = state
             .flight_frame(self.player, goal.position, goal.velocity)
             .map_err(FlightStackError::Observation)?;
@@ -310,44 +305,36 @@ impl FlightStackDriver {
                     return Err(FlightStackError::Tick);
                 }
             }
-            if let Some(outcome) = self.attempt.as_ref().and_then(|a| a.outcome) {
+            if let Some(outcome) = self.attempt.as_ref().and_then(|a| a.progress.outcome) {
                 return Err(FlightStackError::Ended(outcome));
             }
         }
         let own = state
             .free_flight_observation(self.player)
             .ok_or(FlightStackError::Observation("flight state unavailable"))?;
-        let errors = frame.errors;
-        let qualifies = errors.qualifies(goal.arrival);
         if !continuing {
             self.attempt = Some(Attempt {
                 goal_id: goal.id,
-                elapsed_ticks: 0,
-                dwell_ticks: 0,
-                qualified: qualifies,
-                outcome: None,
+                progress: GoalProgress::default(),
                 command: None,
                 command_ticks: 0,
             });
             self.last = None;
         }
         let attempt = self.attempt.as_mut().expect("attempt exists");
-        if continuing {
-            attempt.elapsed_ticks += 1;
-            attempt.dwell_ticks = if attempt.qualified && qualifies {
-                attempt.dwell_ticks + 1
-            } else {
-                0
-            };
-            attempt.qualified = qualifies;
-            attempt.outcome = if attempt.dwell_ticks >= goal.arrival.dwell_ticks {
-                Some(GoalOutcome::Arrived)
-            } else if attempt.elapsed_ticks >= goal.deadline_ticks {
-                Some(GoalOutcome::Deadline)
-            } else {
-                None
-            };
-        }
+        attempt
+            .progress
+            .observe(
+                tick,
+                goal,
+                NavigationSample {
+                    position: frame.center_of_mass,
+                    velocity: frame.velocity,
+                    spin: frame.spin,
+                    ..Default::default()
+                },
+            )
+            .map_err(FlightStackError::Observation)?;
         // The controls the ship applied on the previous tick, as the
         // environment records its previous action.
         let previous_action = FlightAction {
@@ -358,15 +345,7 @@ impl FlightStackDriver {
         // The sensors sweep only on the ticks the navigation network decides;
         // the motor network's inputs come from the ship state alone.
         let navigation = if attempt.command.is_none() || attempt.command_ticks >= HOLD_TICKS {
-            let context = FlightPolicyContext {
-                target_position: goal.position,
-                target_velocity: goal.velocity,
-                arrival: goal.arrival,
-                elapsed_ticks: attempt.elapsed_ticks,
-                dwell_ticks: attempt.dwell_ticks,
-                deadline_ticks: goal.deadline_ticks,
-                previous_action,
-            };
+            let context = request.context(attempt.progress, previous_action);
             let observation = state
                 .flight_policy_observation(self.player, &self.sensor, context)
                 .map_err(FlightStackError::Observation)?;
@@ -410,12 +389,7 @@ impl FlightStackDriver {
         let decision = StackDecision {
             tick,
             goal_id: goal.id,
-            progress: GoalProgress {
-                elapsed_ticks: attempt.elapsed_ticks,
-                dwell_ticks: attempt.dwell_ticks,
-                errors,
-                outcome: attempt.outcome,
-            },
+            progress: attempt.progress,
             command,
             navigation,
             action,
@@ -457,12 +431,88 @@ mod tests {
 
     fn goal_of(env: &FlightEnvironment, id: u64) -> NavigationGoal {
         let task = &env.trace().task;
-        NavigationGoal {
+        task.arrival.goal(
             id,
-            position: env.frame().target_position,
-            velocity: task.goal_velocity,
-            arrival: task.arrival,
-            deadline_ticks: task.deadline_ticks,
+            env.frame().target_position,
+            task.goal_velocity,
+            task.deadline_ticks,
+        )
+    }
+
+    #[test]
+    fn flight_keeps_exact_limits_and_refuses_unrepresentable_arrivals() {
+        use engine_rapier::navigation::{ArrivalCriteria as Criteria, Facing};
+        let limits = ArrivalCriteria {
+            position: 0.37,
+            velocity: 1.5,
+            spin: 0.,
+            dwell_ticks: 19,
+        };
+        let goal = limits.goal(7, Vec2::X, Vec2::Y, 161);
+        let context = FlightRequest::new(goal)
+            .unwrap()
+            .context(GoalProgress::default(), FlightAction::default());
+        assert_eq!(context.target_position, goal.position);
+        assert_eq!(context.target_velocity, goal.velocity);
+        assert_eq!(context.arrival, limits);
+        assert_eq!(context.deadline_ticks, 161);
+        let criteria = goal.arrival.unwrap();
+        let rejected = |bad: NavigationGoal| {
+            assert!(bad.valid());
+            assert!(matches!(
+                FlightRequest::new(bad),
+                Err(FlightStackError::Goal(_))
+            ));
+        };
+        rejected(NavigationGoal {
+            arrival: None,
+            ..goal
+        });
+        rejected(NavigationGoal {
+            deadline_ticks: None,
+            ..goal
+        });
+        rejected(NavigationGoal {
+            deadline_ticks: Some(4050),
+            ..goal
+        });
+        for rule in [
+            Criteria {
+                max_speed: None,
+                ..criteria
+            },
+            Criteria {
+                max_speed: Some(0.),
+                ..criteria
+            },
+            Criteria {
+                max_spin: None,
+                ..criteria
+            },
+            Criteria {
+                require_grounded: true,
+                ..criteria
+            },
+            Criteria {
+                require_balanced: true,
+                ..criteria
+            },
+            Criteria {
+                facing: Some(Facing {
+                    direction: Vec2::X,
+                    min_dot: 0.9,
+                }),
+                ..criteria
+            },
+            Criteria {
+                dwell_ticks: 0,
+                ..criteria
+            },
+        ] {
+            rejected(NavigationGoal {
+                arrival: Some(rule),
+                ..goal
+            });
         }
     }
 
@@ -586,8 +636,8 @@ mod tests {
         let mut env = FlightEnvironment::new(FlightTask::default()).unwrap();
         let mut driver = FlightStackDriver::new(0).unwrap();
         let mut goal = goal_of(&env, 1);
-        goal.arrival.dwell_ticks = 5;
-        goal.deadline_ticks = 12;
+        goal.arrival.as_mut().unwrap().dwell_ticks = 5;
+        goal.deadline_ticks = Some(12);
         for expected in 0..=12 {
             let decision = driver.decide(&stack, env.state(), goal).unwrap();
             assert_eq!(decision.progress.elapsed_ticks, expected);
@@ -623,14 +673,14 @@ mod tests {
                 ..goal
             },
             NavigationGoal {
-                deadline_ticks: 1801,
+                deadline_ticks: Some(1801),
                 ..goal
             },
             NavigationGoal {
-                arrival: ArrivalCriteria {
+                arrival: Some(engine_rapier::navigation::ArrivalCriteria {
                     dwell_ticks: 0,
-                    ..goal.arrival
-                },
+                    ..goal.arrival.unwrap()
+                }),
                 ..goal
             },
         ] {
