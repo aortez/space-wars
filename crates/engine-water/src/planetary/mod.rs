@@ -115,6 +115,7 @@ impl PlanetaryWaterConfig {
             && self.quadratic_drag >= 0.0
             && self.angular_drag.is_finite()
             && self.angular_drag >= 0.0
+            && self.max_droplets >= 1
             && self.max_droplets <= MAX_PLANETARY_DROPLETS
     }
 }
@@ -141,7 +142,13 @@ pub struct PlanetaryWaterWorld {
     config: PlanetaryWaterConfig,
     planets: Vec<PolarPlanet>,
     droplets: Vec<PlanetaryDroplet>,
+    droplet_grid: droplets::DropletSpatialGrid,
     spawn_scratch: Vec<PlanetaryDroplet>,
+    shed_scratch: Vec<polar::ShedCandidate>,
+    splash_scratch: Vec<polar::SplashCandidate>,
+    poses_start_scratch: Vec<PlanetPose>,
+    poses_end_scratch: Vec<PlanetPose>,
+    max_capture_scratch: Vec<f64>,
     ledger: PlanetaryWaterLedger,
 }
 
@@ -156,13 +163,20 @@ impl PlanetaryWaterWorld {
         if specs.len() > MAX_PLANETS {
             return Err(PlanetaryWaterError::TooManyPlanets);
         }
-        let mut planets = Vec::with_capacity(specs.len());
+        let planet_count = specs.len();
+        let mut planets = Vec::with_capacity(planet_count);
         for spec in specs {
             planets.push(PolarPlanet::new(spec)?);
         }
         let mut world = Self {
             droplets: Vec::with_capacity(config.max_droplets),
+            droplet_grid: droplets::DropletSpatialGrid::new(planet_count),
             spawn_scratch: Vec::with_capacity(64),
+            shed_scratch: Vec::with_capacity(32),
+            splash_scratch: Vec::with_capacity(32),
+            poses_start_scratch: vec![PlanetPose::default(); planet_count],
+            poses_end_scratch: vec![PlanetPose::default(); planet_count],
+            max_capture_scratch: vec![0.0; planet_count],
             config,
             planets,
             ledger: PlanetaryWaterLedger::default(),
@@ -191,8 +205,9 @@ impl PlanetaryWaterWorld {
         self.ledger.total_volume
     }
 
-    /// Updates a planet's rigid pose (position, linear velocity, rotation, spin)
-    /// from the caller's physics/orbital simulation.
+    /// Updates a planet's target rigid pose (position, linear velocity,
+    /// rotation, spin) for the upcoming `step`, interpolating continuously
+    /// from its previous stepped pose across substeps.
     pub fn set_planet_pose(
         &mut self,
         planet: usize,
@@ -204,6 +219,10 @@ impl PlanetaryWaterWorld {
         let Some(target) = self.planets.get_mut(planet) else {
             return Err(PlanetaryWaterError::InvalidIndex);
         };
+        if !target.pose_updated {
+            target.prev_pose = target.pose;
+            target.pose_updated = true;
+        }
         target.pose = pose;
         Ok(())
     }
@@ -220,6 +239,7 @@ impl PlanetaryWaterWorld {
         planet: usize,
         new_bed: &[f64],
     ) -> Result<(), PlanetaryWaterError> {
+        let planet_count = self.planets.len();
         let Some(target) = self.planets.get_mut(planet) else {
             return Err(PlanetaryWaterError::InvalidIndex);
         };
@@ -232,11 +252,17 @@ impl PlanetaryWaterWorld {
         let released = target.apply_bed_radii(planet, new_bed, &mut self.spawn_scratch);
         self.ledger.breach_released += released;
         for droplet in self.spawn_scratch.drain(..) {
-            droplets::push_bounded(
+            let inserted = droplets::push_mandatory(
                 &mut self.droplets,
+                &mut self.droplet_grid,
                 self.config.max_droplets,
+                planet_count,
                 droplet,
                 &mut self.ledger,
+            );
+            debug_assert!(
+                inserted,
+                "valid config guarantees positive droplet capacity"
             );
         }
         self.refresh_ledger();
@@ -348,8 +374,17 @@ impl PlanetaryWaterWorld {
             source_planet,
             launch_grace: if source_planet.is_some() { 0.08 } else { 0.0 },
         };
-        self.push_droplet_bounded(droplet);
-        self.ledger.added += volume;
+        let inserted = droplets::push_mandatory(
+            &mut self.droplets,
+            &mut self.droplet_grid,
+            self.config.max_droplets,
+            self.planets.len(),
+            droplet,
+            &mut self.ledger,
+        );
+        if inserted {
+            self.ledger.added += volume;
+        }
         self.refresh_ledger();
         Ok(())
     }
@@ -366,19 +401,28 @@ impl PlanetaryWaterWorld {
         if !impulse.valid() {
             return Err(PlanetaryWaterError::InvalidAmount);
         }
+        let planet_count = self.planets.len();
         let Some(target) = self.planets.get_mut(planet) else {
             return Err(PlanetaryWaterError::InvalidIndex);
         };
-        self.spawn_scratch.clear();
-        let ejected = target.kick_splash(planet, impulse, &mut self.spawn_scratch);
-        for droplet in self.spawn_scratch.drain(..) {
-            droplets::push_bounded(
+        self.splash_scratch.clear();
+        let mut ejected = target.kick_splash(planet, impulse, &mut self.splash_scratch);
+        let mut returned = 0.0;
+        for candidate in self.splash_scratch.drain(..) {
+            let inserted = droplets::push_local_or_fair(
                 &mut self.droplets,
+                &mut self.droplet_grid,
                 self.config.max_droplets,
-                droplet,
+                planet_count,
+                candidate.droplet,
                 &mut self.ledger,
             );
+            if !inserted {
+                self.planets[planet].volume[candidate.fallback_col] += candidate.droplet.volume;
+                returned += candidate.droplet.volume;
+            }
         }
+        ejected = (ejected - returned).max(0.0);
         self.refresh_ledger();
         Ok(ejected)
     }
@@ -393,9 +437,12 @@ impl PlanetaryWaterWorld {
         let clamped = dt.min(MAX_STEP);
         let substeps = (clamped / SUBSTEP).ceil().max(1.0) as usize;
         let sub_dt = clamped / substeps as f64;
-        for _ in 0..substeps {
-            self.step_substep_builtin(sub_dt);
+        for sub_idx in 0..substeps {
+            let s0 = sub_idx as f64 / substeps as f64;
+            let s1 = (sub_idx + 1) as f64 / substeps as f64;
+            self.step_substep_builtin(sub_dt, s0, s1);
         }
+        self.commit_step_poses();
         self.refresh_ledger();
     }
 
@@ -412,9 +459,12 @@ impl PlanetaryWaterWorld {
         let clamped = dt.min(MAX_STEP);
         let substeps = (clamped / SUBSTEP).ceil().max(1.0) as usize;
         let sub_dt = clamped / substeps as f64;
-        for _ in 0..substeps {
-            self.step_substep(sub_dt, &mut gravity_at);
+        for sub_idx in 0..substeps {
+            let s0 = sub_idx as f64 / substeps as f64;
+            let s1 = (sub_idx + 1) as f64 / substeps as f64;
+            self.step_substep(sub_dt, s0, s1, &mut gravity_at);
         }
+        self.commit_step_poses();
         self.refresh_ledger();
     }
 
@@ -458,13 +508,45 @@ impl PlanetaryWaterWorld {
         render::build_arcs(&self.planets, camera_height, viewport_height)
     }
 
-    fn step_substep_builtin(&mut self, sub_dt: f64) {
+    fn fill_substep_poses(&mut self, s0: f64, s1: f64) {
+        self.poses_start_scratch.clear();
+        self.poses_end_scratch.clear();
+        for planet in &self.planets {
+            if planet.pose_updated {
+                self.poses_start_scratch
+                    .push(planet.prev_pose.lerp(planet.pose, s0));
+                self.poses_end_scratch
+                    .push(planet.prev_pose.lerp(planet.pose, s1));
+            } else {
+                self.poses_start_scratch.push(planet.pose);
+                self.poses_end_scratch.push(planet.pose);
+            }
+        }
+    }
+
+    fn commit_step_poses(&mut self) {
+        for planet in &mut self.planets {
+            planet.prev_pose = planet.pose;
+            planet.pose_updated = false;
+        }
+    }
+
+    fn step_substep_builtin(&mut self, sub_dt: f64, s0: f64, s1: f64) {
+        self.fill_substep_poses(s0, s1);
         self.step_planets(sub_dt);
+        self.max_capture_scratch.clear();
+        for planet in &self.planets {
+            self.max_capture_scratch.push(planet.max_capture_radius());
+        }
         // Evaluate spherical multi-body gravity directly from the planet list
         // without cloning it.
         droplets::step_droplets_builtin(
             &mut self.planets,
+            &self.poses_start_scratch,
+            &self.poses_end_scratch,
+            &self.max_capture_scratch,
             &mut self.droplets,
+            &mut self.droplet_grid,
             &mut self.spawn_scratch,
             self.config,
             sub_dt,
@@ -472,14 +554,23 @@ impl PlanetaryWaterWorld {
         );
     }
 
-    fn step_substep<F>(&mut self, sub_dt: f64, gravity_at: &mut F)
+    fn step_substep<F>(&mut self, sub_dt: f64, s0: f64, s1: f64, gravity_at: &mut F)
     where
         F: FnMut(Vec2) -> Vec2,
     {
+        self.fill_substep_poses(s0, s1);
         self.step_planets(sub_dt);
+        self.max_capture_scratch.clear();
+        for planet in &self.planets {
+            self.max_capture_scratch.push(planet.max_capture_radius());
+        }
         droplets::step_droplets_with_gravity(
             &mut self.planets,
+            &self.poses_start_scratch,
+            &self.poses_end_scratch,
+            &self.max_capture_scratch,
             &mut self.droplets,
+            &mut self.droplet_grid,
             &mut self.spawn_scratch,
             self.config,
             sub_dt,
@@ -489,34 +580,32 @@ impl PlanetaryWaterWorld {
     }
 
     fn step_planets(&mut self, sub_dt: f64) {
-        self.spawn_scratch.clear();
-        for (planet_idx, planet) in self.planets.iter_mut().enumerate() {
-            let shed = planet.shed_supercritical_spin(
+        let planet_count = self.planets.len();
+        for planet_idx in 0..planet_count {
+            let sub_pose = self.poses_end_scratch[planet_idx];
+            self.planets[planet_idx].plan_supercritical_shed(
                 planet_idx,
+                sub_pose,
                 sub_dt,
-                self.config.max_droplets > 0,
-                &mut self.spawn_scratch,
+                &mut self.shed_scratch,
             );
-            self.ledger.spin_released += shed;
-            planet.step_polar_substep(self.config, sub_dt);
+            for candidate in self.shed_scratch.drain(..) {
+                let inserted = droplets::push_local_or_fair(
+                    &mut self.droplets,
+                    &mut self.droplet_grid,
+                    self.config.max_droplets,
+                    planet_count,
+                    candidate.droplet,
+                    &mut self.ledger,
+                );
+                if inserted {
+                    let deducted = self.planets[planet_idx]
+                        .commit_shed_cluster(candidate.col_start, candidate.col_end);
+                    self.ledger.spin_released += deducted;
+                }
+            }
+            self.planets[planet_idx].step_polar_adaptive(self.config, sub_dt);
         }
-        for droplet in self.spawn_scratch.drain(..) {
-            droplets::push_bounded(
-                &mut self.droplets,
-                self.config.max_droplets,
-                droplet,
-                &mut self.ledger,
-            );
-        }
-    }
-
-    pub(super) fn push_droplet_bounded(&mut self, droplet: PlanetaryDroplet) {
-        droplets::push_bounded(
-            &mut self.droplets,
-            self.config.max_droplets,
-            droplet,
-            &mut self.ledger,
-        );
     }
 
     fn refresh_ledger(&mut self) {

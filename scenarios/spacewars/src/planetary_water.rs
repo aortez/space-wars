@@ -14,7 +14,7 @@ use engine_common::{
 use engine_core::Vec2;
 use engine_gravity::{GravityBackend, GravityConfig, GravityId, GravityParticipant};
 use engine_rapier::SURFACE_GRAVITY;
-use engine_terrain::{Brush, EditMode, Material, MaterialId, Terrain, TerrainEdit};
+use engine_terrain::{Brush, CellCoord, EditMode, Material, MaterialId, Terrain, TerrainEdit};
 use engine_water::planetary::{
     PlanetPose, PlanetWaterSpec, PlanetaryBodyQuery, PlanetaryImmersion, PlanetaryWaterConfig,
     PlanetaryWaterWorld, SplashImpulse,
@@ -32,7 +32,8 @@ const HEAVY_HULL_FILL: RenderColor = RenderColor::rgb(0.85, 0.36, 0.31);
 const ROCK_ID: MaterialId = MaterialId(1);
 
 /// Samples the outermost solid terrain surface radius along `columns` uniform
-/// angular sectors around a planet's local origin `(0, 0)`.
+/// angular sectors around a planet's local origin `(0, 0)` using exact 2D
+/// grid-cell DDA traversal so oblique ledges and thin walls are never skipped.
 ///
 /// Sectors where all terrain has been carved away to void return `0.0` (crust
 /// breach), allowing [`PlanetaryWaterWorld::update_bed_radii`] to release
@@ -44,36 +45,140 @@ pub fn sample_terrain_bed_radii(
 ) -> Vec<f64> {
     let n = columns.max(1);
     let dtheta = TAU / n as f64;
-    let cell = f64::from(terrain.cell_size()).max(0.25);
-    let half_w = f64::from(terrain.width()) * cell * 0.5;
-    let half_h = f64::from(terrain.height()) * cell * 0.5;
-    let max_r = half_w.hypot(half_h);
-    let step = (cell * 0.5).max(0.25);
+    let cell = f64::from(terrain.cell_size()).max(1e-6);
+    let width = terrain.width() as i32;
+    let height = terrain.height() as i32;
+    if width <= 0 || height <= 0 {
+        return vec![0.0; n];
+    }
+    let wf = width as f64;
+    let hf = height as f64;
+    let origin_x = wf * 0.5;
+    let origin_y = hf * 0.5;
 
     (0..n)
         .map(|col| {
             let theta = (col as f64 + 0.5) * dtheta;
             let (sin, cos) = theta.sin_cos();
-            // March inward from the field boundary so craters and outer ledges
-            // expose their exact open-sky surface radius.
-            let mut r = max_r;
-            while r >= 0.0 {
-                let p = Vec2::new((r * cos) as f32, (r * sin) as f32);
-                if let Some(coord) = terrain.local_to_cell(p)
-                    && terrain
-                        .cell(coord)
-                        .is_some_and(|c| c.material != MaterialId::VOID)
-                {
-                    return (r + 0.5 * step).max(min_core_radius);
+
+            // Distance (in grid cells) from the local origin to the grid border
+            // along the outward ray `(cos, sin)`.
+            let s_x = if cos > 1e-12 {
+                (wf - origin_x) / cos
+            } else if cos < -1e-12 {
+                -origin_x / cos
+            } else {
+                f64::INFINITY
+            };
+            let s_y = if sin > 1e-12 {
+                (hf - origin_y) / sin
+            } else if sin < -1e-12 {
+                -origin_y / sin
+            } else {
+                f64::INFINITY
+            };
+            let s_max = s_x.min(s_y);
+            if !s_max.is_finite() || s_max <= 0.0 {
+                return 0.0;
+            }
+
+            // March strictly inward from the grid boundary to the origin along
+            // `u = (-cos, -sin)` using Amanatides & Woo grid DDA.
+            let ux = -cos;
+            let uy = -sin;
+            let eps = (s_max * 1e-9).min(1e-6);
+            let start_x = origin_x + (s_max - eps) * cos;
+            let start_y = origin_y + (s_max - eps) * sin;
+            let mut ix = (start_x.floor() as i32).clamp(0, width - 1);
+            let mut iy = (start_y.floor() as i32).clamp(0, height - 1);
+
+            let step_x = if ux > 1e-12 {
+                1
+            } else if ux < -1e-12 {
+                -1
+            } else {
+                0
+            };
+            let step_y = if uy > 1e-12 {
+                1
+            } else if uy < -1e-12 {
+                -1
+            } else {
+                0
+            };
+
+            let t_delta_x = if step_x != 0 {
+                1.0 / ux.abs()
+            } else {
+                f64::INFINITY
+            };
+            let t_delta_y = if step_y != 0 {
+                1.0 / uy.abs()
+            } else {
+                f64::INFINITY
+            };
+
+            let mut t_max_x = if step_x > 0 {
+                ((ix + 1) as f64 - start_x) / ux
+            } else if step_x < 0 {
+                (ix as f64 - start_x) / ux
+            } else {
+                f64::INFINITY
+            };
+            let mut t_max_y = if step_y > 0 {
+                ((iy + 1) as f64 - start_y) / uy
+            } else if step_y < 0 {
+                (iy as f64 - start_y) / uy
+            } else {
+                f64::INFINITY
+            };
+
+            let mut t_enter = eps;
+            let max_steps = (width + height + 4) as usize;
+            for _ in 0..max_steps {
+                if ix < 0 || ix >= width || iy < 0 || iy >= height || t_enter > s_max + 1e-9 {
+                    break;
                 }
-                r -= step;
+                if terrain
+                    .cell(CellCoord::new(ix, iy))
+                    .is_some_and(|c| c.material != MaterialId::VOID)
+                {
+                    let hit_r = (s_max - t_enter).max(0.0) * cell;
+                    return hit_r.max(min_core_radius);
+                }
+                if t_max_x <= t_max_y {
+                    t_enter = eps + t_max_x;
+                    t_max_x += t_delta_x;
+                    ix += step_x;
+                } else {
+                    t_enter = eps + t_max_y;
+                    t_max_y += t_delta_y;
+                    iy += step_y;
+                }
             }
             0.0
         })
         .collect()
 }
 
-/// Steps `world` using [`engine_gravity::sample_acceleration`] over `sources`.
+/// Converts Spacewars' per-fixed-tick gravity scale (`crate::GRAVITY`) into an
+/// acceleration-scaled [`GravityConfig`] (m/s²) suitable for
+/// [`step_with_engine_gravity`].
+pub fn spacewars_gravity_config(fixed_dt: f32) -> GravityConfig {
+    let dt = if fixed_dt.is_finite() && fixed_dt > 1e-6 {
+        fixed_dt
+    } else {
+        1.0 / 60.0
+    };
+    GravityConfig {
+        backend: GravityBackend::Exact,
+        softening: crate::GRAVITY_SOFTENING,
+        interaction_scale: crate::GRAVITY / dt,
+    }
+}
+
+/// Steps `world` using [`engine_gravity::sample_acceleration`] over `sources`
+/// with an explicit acceleration-scaled [`GravityConfig`] (units: m/s²).
 pub fn step_with_engine_gravity(
     world: &mut PlanetaryWaterWorld,
     dt: f64,
@@ -85,12 +190,26 @@ pub fn step_with_engine_gravity(
     });
 }
 
+/// Steps `world` against live Spacewars gravity sources (whose masses follow
+/// Spacewars' per-fixed-tick `GRAVITY` convention, converting to m/s² via
+/// [`spacewars_gravity_config`]).
+pub fn step_with_spacewars_gravity(
+    world: &mut PlanetaryWaterWorld,
+    dt: f64,
+    sources: &[GravityParticipant],
+    fixed_dt: f32,
+) {
+    step_with_engine_gravity(world, dt, sources, spacewars_gravity_config(fixed_dt));
+}
+
 /// Renders all polar planet oceans, exposed surface rims, and compact
-/// multi-gravity droplets into `frame` at camera-aware orbital/surface LOD.
-pub fn render_planetary_water(
+/// multi-gravity droplets into `frame` at camera-aware orbital/surface LOD
+/// starting on `base_layer` (`base_layer` = fill, `+1` = rim, `+2` = droplets).
+pub fn render_planetary_water_on_layer(
     world: &PlanetaryWaterWorld,
     camera_height: f32,
     viewport_height: f32,
+    base_layer: i32,
     frame: &mut RenderFrame,
 ) {
     let arcs = world.render_arcs(f64::from(camera_height), f64::from(viewport_height));
@@ -104,13 +223,13 @@ pub fn render_planetary_water(
                 .map(|p| RenderPoint::new(p.x, p.y))
                 .collect();
             frame.push_primitive(
-                20,
+                base_layer,
                 RenderPrimitive::Polygon(RenderPolygon::filled(pts, WATER_FILL)),
             );
         }
         for pair in arc.rim.windows(2) {
             frame.push_primitive(
-                21,
+                base_layer + 1,
                 RenderPrimitive::Line(RenderLine::new(
                     RenderPoint::new(pair[0].x, pair[0].y),
                     RenderPoint::new(pair[1].x, pair[1].y),
@@ -124,7 +243,7 @@ pub fn render_planetary_water(
         let outline = shape.outline();
         let pts: Vec<RenderPoint> = outline.iter().map(|p| RenderPoint::new(p.x, p.y)).collect();
         frame.push_primitive(
-            22,
+            base_layer + 2,
             RenderPrimitive::Polygon(RenderPolygon {
                 points: pts,
                 fill: Some(Fill::new(DROPLET_FILL)),
@@ -132,6 +251,17 @@ pub fn render_planetary_water(
             }),
         );
     }
+}
+
+/// Renders all polar planet oceans, exposed surface rims, and compact
+/// multi-gravity droplets into `frame` at camera-aware orbital/surface LOD.
+pub fn render_planetary_water(
+    world: &PlanetaryWaterWorld,
+    camera_height: f32,
+    viewport_height: f32,
+    frame: &mut RenderFrame,
+) {
+    render_planetary_water_on_layer(world, camera_height, viewport_height, 20, frame);
 }
 
 /// Simple rigid circular hull integrated under Spacewars multi-body gravity +
@@ -543,6 +673,98 @@ mod tests {
         assert!(
             per_frame_ms < 2.0,
             "planetary water step too slow: {per_frame_ms:.3} ms/frame"
+        );
+    }
+
+    #[test]
+    fn terrain_bed_dda_detects_oblique_surviving_ledges_and_avoids_false_breaches() {
+        // Large crater carving near the rim leaves thin surviving corner ledges
+        // that fixed-step marching could skip over (N2).
+        let mut fixture = PlanetaryWaterFixture::new();
+        fixture.blast_crater(PlanetaryWaterFixture::DEFAULT_CRATER_ANGLE, 25);
+        let bed =
+            sample_terrain_bed_radii(&fixture.terrain, PlanetaryWaterFixture::PLANET_COLUMNS, 6.0);
+        assert!(
+            bed[49] > 55.0,
+            "expected DDA to catch surviving outer ledge at column 49, got {}",
+            bed[49]
+        );
+
+        let mut deep = PlanetaryWaterFixture::new();
+        deep.blast_crater(PlanetaryWaterFixture::DEFAULT_CRATER_ANGLE, 55);
+        let deep_bed =
+            sample_terrain_bed_radii(&deep.terrain, PlanetaryWaterFixture::PLANET_COLUMNS, 6.0);
+        // Verify every column returning 0.0 truly has no solid cell anywhere
+        // along its radial ray.
+        let dtheta = TAU / PlanetaryWaterFixture::PLANET_COLUMNS as f64;
+        for (col, &r) in deep_bed.iter().enumerate() {
+            if r > 0.0 {
+                continue;
+            }
+            let theta = (col as f64 + 0.5) * dtheta;
+            let (sin, cos) = theta.sin_cos();
+            for step in 0..=2400 {
+                let probe_r = step as f64 * 0.03;
+                let p = Vec2::new((probe_r * cos) as f32, (probe_r * sin) as f32);
+                if let Some(coord) = deep.terrain.local_to_cell(p) {
+                    assert!(
+                        deep.terrain
+                            .cell(coord)
+                            .is_none_or(|c| c.material == MaterialId::VOID),
+                        "column {col} falsely reported breach despite solid cell at r={probe_r:.3}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spacewars_gravity_adapter_matches_gameplay_surface_acceleration() {
+        let radius = 60.0_f32;
+        let fixed_dt = 1.0 / 60.0_f32;
+        let mass = crate::surface_mass(radius);
+        let sources = [GravityParticipant::spherical_source(
+            GravityId::new(1),
+            Vec2::ZERO,
+            mass,
+            radius,
+        )];
+        let probe_r = radius * crate::BODY_BOUNDS_RADIUS_SCALE + crate::SURFACE_PULL_HEIGHT;
+        let accel = engine_gravity::sample_acceleration(
+            Vec2::new(probe_r, 0.0),
+            &sources,
+            spacewars_gravity_config(fixed_dt),
+        );
+        assert!(
+            (accel.x + SURFACE_GRAVITY).abs() < 0.02 && accel.y.abs() < 1e-4,
+            "expected -{SURFACE_GRAVITY} m/s² surface gravity from Spacewars adapter, got {accel:?}"
+        );
+
+        let mut world = PlanetaryWaterWorld::new(
+            PlanetaryWaterConfig::default(),
+            vec![PlanetWaterSpec::uniform_circle(
+                PlanetPose::default(),
+                f64::from(radius),
+                64,
+                f64::from(SURFACE_GRAVITY),
+            )],
+        )
+        .unwrap();
+        world
+            .spawn_droplet(Vec2::new(probe_r + 10.0, 0.0), Vec2::ZERO, 1.0, None)
+            .unwrap();
+        step_with_spacewars_gravity(&mut world, f64::from(fixed_dt), &sources, fixed_dt);
+        let dv = -world.droplets()[0].velocity.x;
+        let expected_accel = -engine_gravity::sample_acceleration(
+            Vec2::new(probe_r + 10.0, 0.0),
+            &sources,
+            spacewars_gravity_config(fixed_dt),
+        )
+        .x;
+        let expected_dv = expected_accel * fixed_dt;
+        assert!(
+            (dv - expected_dv).abs() < 0.01,
+            "droplet velocity delta {dv:.4} did not match Spacewars gravity {expected_dv:.4}"
         );
     }
 }

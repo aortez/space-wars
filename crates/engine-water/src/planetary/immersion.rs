@@ -1,7 +1,7 @@
 //! Radial buoyancy, local ocean velocity, and hydrodynamic drag queries for
 //! ships, tanks, and spacelings immersed in planetary polar oceans (#1044).
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 use engine_core::Vec2;
 
@@ -10,6 +10,28 @@ use super::{
 };
 
 const WET_EPSILON: f64 = 1e-12;
+
+// 8-point Gauss-Legendre quadrature nodes and weights on [-1, 1] (exact through degree 15).
+const GL8_NODES: [f64; 8] = [
+    -0.960_289_856_497_536_3,
+    -0.796_666_477_413_626_7,
+    -0.525_532_409_916_329,
+    -0.183_434_642_495_649_8,
+    0.183_434_642_495_649_8,
+    0.525_532_409_916_329,
+    0.796_666_477_413_626_7,
+    0.960_289_856_497_536_3,
+];
+const GL8_WEIGHTS: [f64; 8] = [
+    0.101_228_536_290_376_26,
+    0.222_381_034_453_374_47,
+    0.313_706_645_877_887_3,
+    0.362_683_783_378_362,
+    0.362_683_783_378_362,
+    0.313_706_645_877_887_3,
+    0.222_381_034_453_374_47,
+    0.101_228_536_290_376_26,
+];
 
 /// Rigid circular/bounding hull query in world space.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,9 +60,10 @@ pub struct PlanetaryImmersion {
     pub water_velocity: Vec2,
     /// Upward radial buoyancy force `density * submerged_area * g_eff * radial_up`.
     pub buoyancy_force: Vec2,
-    /// Hydrodynamic drag opposing `(body.velocity - water_velocity)`.
+    /// Hydrodynamic drag integrated over the wetted region against the local
+    /// rigid-body velocity `v_body(p) - v_water(p)`.
     pub drag_force: Vec2,
-    /// Hydrodynamic angular drag torque opposing `(body.angular_velocity - planet.omega)`.
+    /// Hydrodynamic angular drag torque resisting local relative motion and spin.
     pub drag_torque: f32,
     pub wet_columns: usize,
 }
@@ -78,101 +101,214 @@ pub(super) fn query_planet(
     let body_area = PI * radius * radius;
     let dtheta = planet.dtheta();
     let n = planet.columns();
-
-    // Angular window of columns that could intersect the circle of `radius` at `body_r`.
-    let half_span = if body_r <= radius {
+    let covers_origin = body_r <= radius;
+    let alpha = if covers_origin {
         PI
     } else {
-        (radius / body_r).clamp(0.0, 1.0).asin() + dtheta
+        (radius / body_r).clamp(0.0, 1.0).asin()
     };
-    let steps = ((half_span / dtheta).ceil() as usize).min(n / 2);
+
+    let (col_count, start_offset) = if covers_origin {
+        (n, 0isize)
+    } else {
+        let steps = ((alpha / dtheta).ceil() as usize + 1).min(n / 2);
+        if steps * 2 + 1 >= n {
+            (n, 0isize)
+        } else {
+            (steps * 2 + 1, -(steps as isize))
+        }
+    };
     let center_col = planet.angle_to_column(body_angle);
 
-    let mut raw_circle_area = 0.0;
-    let mut raw_submerged = 0.0;
-    let mut cob_x = 0.0;
-    let mut cob_y = 0.0;
-    let mut weighted_tang_v = 0.0;
-    let mut weighted_r = 0.0;
+    let planet_cx = f64::from(planet.pose.center.x);
+    let planet_cy = f64::from(planet.pose.center.y);
+    let planet_vx = f64::from(planet.pose.velocity.x);
+    let planet_vy = f64::from(planet.pose.velocity.y);
+    let planet_angle = planet.pose.angle;
+    let planet_omega = planet.pose.omega;
+
+    let body_cx = f64::from(body.center.x);
+    let body_cy = f64::from(body.center.y);
+    let body_vx = f64::from(body.velocity.x);
+    let body_vy = f64::from(body.velocity.y);
+    let body_omega = f64::from(body.angular_velocity);
+
+    let mut raw_submerged = 0.0_f64;
+    let mut cob_x = 0.0_f64;
+    let mut cob_y = 0.0_f64;
+    let mut weighted_r = 0.0_f64;
+    let mut sum_vwx = 0.0_f64;
+    let mut sum_vwy = 0.0_f64;
+    let mut drag_fx = 0.0_f64;
+    let mut drag_fy = 0.0_f64;
+    let mut drag_torque_arm = 0.0_f64;
     let mut wet_columns = 0usize;
 
-    // Sample sub-slices across intersecting columns so even small hulls
-    // spanning 1-2 angular sectors integrate smooth, exact submerged area.
-    let sub_samples = 4usize;
-    let sub_dtheta = dtheta / sub_samples as f64;
-    let col_count = if steps * 2 + 1 >= n { n } else { steps * 2 + 1 };
-    let start_offset = if col_count == n {
-        0isize
-    } else {
-        -(steps as isize)
-    };
-
     for offset in 0..col_count {
-        let col =
-            (center_col as isize + start_offset + offset as isize).rem_euclid(n as isize) as usize;
+        let col = if col_count == n {
+            offset
+        } else {
+            (center_col as isize + start_offset + offset as isize).rem_euclid(n as isize) as usize
+        };
         let bed = planet.bed_radius[col];
         let surf = planet.surface_radius_at(col);
-        let col_wet = bed > 0.0 && planet.volume[col] > WET_EPSILON && surf > bed;
-        let col_start = col as f64 * dtheta;
+        if bed <= 0.0 || planet.volume[col] <= WET_EPSILON || surf <= bed {
+            continue;
+        }
+        // Fast radial rejection against this column's annular shell `[bed, surf]`.
+        if body_r - radius >= surf || body_r + radius <= bed {
+            continue;
+        }
+
+        // Exact angular overlap between sector `col` and the hull's angular
+        // span `[-alpha, +alpha]` around `body_angle`, guaranteeing full
+        // coverage even for hulls far narrower than one column.
+        let col_center_delta = wrap_angle_delta((col as f64 + 0.5) * dtheta, body_angle);
+        let col_lo = col_center_delta - 0.5 * dtheta;
+        let col_hi = col_center_delta + 0.5 * dtheta;
+        let (delta_lo, delta_hi) = if covers_origin {
+            (col_lo, col_hi)
+        } else {
+            (col_lo.max(-alpha), col_hi.min(alpha))
+        };
+        if delta_hi <= delta_lo + 1e-15 {
+            continue;
+        }
+
+        // Split `[delta_lo, delta_hi]` at exact Law-of-Cosines intersections
+        // with `bed` and `surf` so each quadrature sub-interval is smooth.
+        let mut knots = [0.0_f64; 6];
+        knots[0] = delta_lo;
+        knots[1] = delta_hi;
+        let mut knot_count = 2usize;
+        if body_r > 1e-9 {
+            for r_ring in [bed, surf] {
+                if r_ring <= 0.0 {
+                    continue;
+                }
+                let cos_x =
+                    (body_r * body_r + r_ring * r_ring - radius * radius) / (2.0 * body_r * r_ring);
+                if cos_x > -1.0 && cos_x < 1.0 {
+                    let x = cos_x.acos();
+                    for raw in [-x, x] {
+                        let candidate = col_center_delta + wrap_angle_delta(raw, col_center_delta);
+                        if candidate > delta_lo + 1e-12 && candidate < delta_hi - 1e-12 {
+                            knots[knot_count] = candidate;
+                            knot_count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        knots[..knot_count].sort_by(f64::total_cmp);
+
+        let col_tang_v = planet.column_tangential_velocity(col);
         let mut col_hit = false;
 
-        for s in 0..sub_samples {
-            let theta = col_start + (s as f64 + 0.5) * sub_dtheta;
-            let d = wrap_angle_delta(theta, body_angle);
-            let (sin_d, cos_d) = d.sin_cos();
-            let perp = body_r * sin_d;
-            let disc = radius * radius - perp * perp;
-            if disc <= 0.0 {
+        for seg in knots[..knot_count].windows(2) {
+            let a = seg[0];
+            let b = seg[1];
+            if b <= a + 1e-15 {
                 continue;
             }
-            let half_chord = disc.sqrt();
-            let r_lo_circle = (body_r * cos_d - half_chord).max(0.0);
-            let r_hi_circle = (body_r * cos_d + half_chord).max(0.0);
-            if r_hi_circle <= r_lo_circle {
-                continue;
-            }
-            let slice_circle =
-                0.5 * (r_hi_circle * r_hi_circle - r_lo_circle * r_lo_circle) * sub_dtheta;
-            raw_circle_area += slice_circle;
+            // When the hull does not cover the planet center, substitute
+            // `body_r * sin(d) = radius * sin(phi)` to remove the endpoint
+            // square-root singularity at `d = ±alpha` completely.
+            let (u_a, u_b) = if !covers_origin {
+                (
+                    (body_r * a.sin() / radius).clamp(-1.0, 1.0).asin(),
+                    (body_r * b.sin() / radius).clamp(-1.0, 1.0).asin(),
+                )
+            } else {
+                (a, b)
+            };
+            let mid = 0.5 * (u_a + u_b);
+            let half = 0.5 * (u_b - u_a);
+            for k in 0..8 {
+                let u = mid + half * GL8_NODES[k];
+                let weight_u = half * GL8_WEIGHTS[k];
+                let (d, cos_d, half_chord, weight) = if !covers_origin {
+                    let (sin_phi, cos_phi) = u.sin_cos();
+                    let sin_d = (radius / body_r) * sin_phi;
+                    let cos_d = (1.0 - sin_d * sin_d).max(1e-18).sqrt();
+                    let d = sin_d.asin();
+                    let half_chord = radius * cos_phi;
+                    let weight = weight_u * (radius * cos_phi) / (body_r * cos_d);
+                    (d, cos_d, half_chord, weight)
+                } else {
+                    let (sin_d, cos_d) = u.sin_cos();
+                    let perp = body_r * sin_d;
+                    let half_chord = (radius * radius - perp * perp).max(0.0).sqrt();
+                    (u, cos_d, half_chord, weight_u)
+                };
+                let r_lo_circle = (body_r * cos_d - half_chord).max(0.0);
+                let r_hi_circle = (body_r * cos_d + half_chord).max(0.0);
+                let r_lo = r_lo_circle.max(bed);
+                let r_hi = r_hi_circle.min(surf);
+                if r_hi <= r_lo {
+                    continue;
+                }
 
-            if !col_wet {
-                continue;
-            }
-            let r_lo = r_lo_circle.max(bed);
-            let r_hi = r_hi_circle.min(surf);
-            if r_hi <= r_lo {
-                continue;
-            }
-            let slice_sub = 0.5 * (r_hi * r_hi - r_lo * r_lo) * sub_dtheta;
-            raw_submerged += slice_sub;
-            col_hit = true;
+                let slice_sub = 0.5 * (r_hi * r_hi - r_lo * r_lo) * weight;
+                if slice_sub <= 0.0 {
+                    continue;
+                }
+                raw_submerged += slice_sub;
+                col_hit = true;
 
-            let r_mid = 0.5 * (r_lo + r_hi);
-            let p = planet.pose.world_point(r_mid, theta);
-            cob_x += f64::from(p.x) * slice_sub;
-            cob_y += f64::from(p.y) * slice_sub;
-            weighted_tang_v += planet.column_tangential_velocity(col) * slice_sub;
-            weighted_r += r_mid * slice_sub;
+                // Exact annular-wedge radial centroid `(2/3) * (r_hi³ - r_lo³) / (r_hi² - r_lo²)`.
+                let r_c = (2.0 / 3.0) * (r_hi * r_hi + r_hi * r_lo + r_lo * r_lo) / (r_hi + r_lo);
+                let theta = (body_angle + d).rem_euclid(TAU);
+                let (sin_w, cos_w) = (planet_angle + theta).sin_cos();
+                let px = planet_cx + r_c * cos_w;
+                let py = planet_cy + r_c * sin_w;
+
+                cob_x += px * slice_sub;
+                cob_y += py * slice_sub;
+                weighted_r += r_c * slice_sub;
+
+                // Evaluate both water velocity and rigid-body velocity at the
+                // same wetted material point `(px, py)` so rigid co-rotation
+                // experiences zero artificial drag.
+                let v_tang = planet_omega * r_c + col_tang_v;
+                let vwx = planet_vx - sin_w * v_tang;
+                let vwy = planet_vy + cos_w * v_tang;
+                sum_vwx += vwx * slice_sub;
+                sum_vwy += vwy * slice_sub;
+
+                let arm_x = px - body_cx;
+                let arm_y = py - body_cy;
+                let vbx = body_vx - body_omega * arm_y;
+                let vby = body_vy + body_omega * arm_x;
+                let rel_x = vbx - vwx;
+                let rel_y = vby - vwy;
+                let rel_speed = rel_x.hypot(rel_y);
+                let coeff = config.density
+                    * (config.linear_drag + config.quadratic_drag * rel_speed)
+                    * slice_sub;
+                let dfx = -coeff * rel_x;
+                let dfy = -coeff * rel_y;
+                drag_fx += dfx;
+                drag_fy += dfy;
+                drag_torque_arm += arm_x * dfy - arm_y * dfx;
+            }
         }
         if col_hit {
             wet_columns += 1;
         }
     }
 
-    if raw_submerged <= WET_EPSILON || raw_circle_area <= WET_EPSILON {
+    if raw_submerged <= WET_EPSILON {
         return PlanetaryImmersion::default();
     }
 
-    // Normalize against exact analytical circle area so full submersion matches
-    // `pi * r²` regardless of angular discretization.
-    let submerged_fraction = (raw_submerged / raw_circle_area).clamp(0.0, 1.0);
-    let submerged_area = body_area * submerged_fraction;
+    let submerged_area = raw_submerged.min(body_area);
+    let submerged_fraction = (submerged_area / body_area).clamp(0.0, 1.0);
     let center_of_buoyancy = Vec2::new(
         (cob_x / raw_submerged) as f32,
         (cob_y / raw_submerged) as f32,
     );
     let avg_r = weighted_r / raw_submerged;
-    let avg_tang_v = weighted_tang_v / raw_submerged;
 
     let radial_up = if body_r > 1e-6 {
         planet.pose.radial_dir(body_angle)
@@ -184,24 +320,20 @@ pub(super) fn query_planet(
         planet.surface_gravity(),
         avg_r.max(planet.min_bed_radius()),
     );
-    let effective_gravity = (g_r - planet.pose.omega * planet.pose.omega * avg_r).max(0.0);
+    let effective_gravity = (g_r - planet_omega * planet_omega * avg_r).max(0.0);
 
-    let water_velocity = planet.pose.surface_velocity(avg_r, body_angle)
-        + planet.pose.tangent_dir(body_angle) * avg_tang_v as f32;
-
+    let water_velocity = Vec2::new(
+        (sum_vwx / raw_submerged) as f32,
+        (sum_vwy / raw_submerged) as f32,
+    );
     let buoyancy_mag = config.density * submerged_area * effective_gravity;
     let buoyancy_force = radial_up * buoyancy_mag as f32;
+    let drag_force = Vec2::new(drag_fx as f32, drag_fy as f32);
 
-    let rel_vel = body.velocity - water_velocity;
-    let rel_speed = f64::from(rel_vel.length());
-    let drag_scale =
-        config.density * submerged_area * (config.linear_drag + config.quadratic_drag * rel_speed);
-    let drag_force = -rel_vel * drag_scale as f32;
-
-    let rel_omega = f64::from(body.angular_velocity) - planet.pose.omega;
-    let drag_torque =
-        -(config.density * submerged_area * radius * radius * config.angular_drag * rel_omega)
-            as f32;
+    let rel_omega = body_omega - planet_omega;
+    let drag_torque = (drag_torque_arm
+        - config.density * submerged_area * radius * radius * config.angular_drag * rel_omega)
+        as f32;
 
     PlanetaryImmersion {
         planet: Some(planet_idx),

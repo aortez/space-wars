@@ -81,12 +81,13 @@ pub(super) fn build_arcs(
 
         if wet.iter().all(|&w| w) {
             // Split a full 360° ocean into two clean 180° annular strips so the
-            // polygon is simple (no hole/seam cut) in every renderer.
+            // polygon is simple (no hole/seam cut) in every renderer, using
+            // identical wrap-aware boundary samples at both artificial cuts.
             let half = n / 2;
-            if let Some(a) = build_span_arc(planet_idx, planet, 0, half, stride) {
+            if let Some(a) = build_span_arc(planet_idx, planet, 0, half, stride, true) {
                 arcs.push(a);
             }
-            if let Some(b) = build_span_arc(planet_idx, planet, half, n - half, stride) {
+            if let Some(b) = build_span_arc(planet_idx, planet, half, n - half, stride, true) {
                 arcs.push(b);
             }
             continue;
@@ -108,7 +109,7 @@ pub(super) fn build_arcs(
                 len += 1;
                 offset += 1;
             }
-            if let Some(arc) = build_span_arc(planet_idx, planet, start, len, stride) {
+            if let Some(arc) = build_span_arc(planet_idx, planet, start, len, stride, false) {
                 arcs.push(arc);
             }
         }
@@ -122,6 +123,7 @@ fn build_span_arc(
     start_col: usize,
     col_len: usize,
     stride: usize,
+    wrap_endpoints: bool,
 ) -> Option<PolarWaterArc> {
     if col_len == 0 {
         return None;
@@ -149,15 +151,15 @@ fn build_span_arc(
     let mut inner = Vec::with_capacity(boundaries.len());
 
     for &b in &boundaries {
-        let local_angle = ((start_col + b) as f64) * dtheta;
-        let (r_surf, r_bed) = if b == 0 {
+        let local_angle = (((start_col + b) % n) as f64) * dtheta;
+        let (r_surf, r_bed) = if !wrap_endpoints && b == 0 {
             let c = start_col % n;
             (planet.surface_radius_at(c), planet.bed_radius[c])
-        } else if b == col_len {
+        } else if !wrap_endpoints && b == col_len {
             let c = (start_col + col_len - 1) % n;
             (planet.surface_radius_at(c), planet.bed_radius[c])
         } else {
-            let c_prev = (start_col + b - 1) % n;
+            let c_prev = (start_col + b + n - 1) % n;
             let c_next = (start_col + b) % n;
             (
                 0.5 * (planet.surface_radius_at(c_prev) + planet.surface_radius_at(c_next)),

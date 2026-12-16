@@ -538,3 +538,586 @@ fn polygon_area(pts: &[Vec2]) -> f64 {
     }
     0.5 * sum.abs()
 }
+
+fn analytic_circle_overlap_fraction(dist: f64, hull_r: f64, surf_r: f64) -> f64 {
+    if dist + hull_r <= surf_r {
+        1.0
+    } else if dist >= hull_r + surf_r {
+        0.0
+    } else {
+        let x = ((dist * dist + hull_r * hull_r - surf_r * surf_r) / (2.0 * dist * hull_r))
+            .clamp(-1.0, 1.0);
+        let y = ((dist * dist + surf_r * surf_r - hull_r * hull_r) / (2.0 * dist * surf_r))
+            .clamp(-1.0, 1.0);
+        let lens = hull_r * hull_r * x.acos() + surf_r * surf_r * y.acos()
+            - 0.5
+                * ((-dist + hull_r + surf_r)
+                    * (dist + hull_r - surf_r)
+                    * (dist - hull_r + surf_r)
+                    * (dist + hull_r + surf_r))
+                    .max(0.0)
+                    .sqrt();
+        (lens / (PI * hull_r * hull_r)).clamp(0.0, 1.0)
+    }
+}
+
+#[test]
+fn rejects_zero_droplet_capacity_and_preserves_sub_epsilon_secondary_splash() {
+    let bad = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig {
+            max_droplets: 0,
+            ..PlanetaryWaterConfig::default()
+        },
+        vec![spacewars_planet(Vec2::ZERO, 60.0, 64)],
+    );
+    assert_eq!(bad.unwrap_err(), PlanetaryWaterError::InvalidConfig);
+
+    // Tiny fast droplet whose secondary splash children would fall below
+    // DROPLET_EPSILON must deposit its full volume into the ocean with zero loss.
+    let mut world = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig::default(),
+        vec![spacewars_planet(Vec2::ZERO, 60.0, 64)],
+    )
+    .unwrap();
+    let ocean = world.fill_to_surface_radius(0, 62.0).unwrap();
+    let tiny = 1e-11_f64;
+    world
+        .spawn_droplet(Vec2::new(62.2, 0.0), Vec2::new(-30.0, 0.0), tiny, None)
+        .unwrap();
+    let expected = ocean + tiny;
+    for _ in 0..10 {
+        world.step(1.0 / 60.0);
+    }
+    assert_eq!(world.ledger().droplets_landed, 1);
+    assert!(
+        (world.total_volume() - expected).abs() < 1e-13,
+        "sub-epsilon secondary splash lost volume: {} vs {expected}",
+        world.total_volume()
+    );
+}
+
+#[test]
+fn capacity_saturation_never_causes_impossible_interplanetary_transfers() {
+    let make_world = |cap: usize| {
+        let p0 = PlanetWaterSpec::uniform_circle(
+            PlanetPose {
+                center: Vec2::new(0.0, 0.0),
+                velocity: Vec2::ZERO,
+                angle: 0.0,
+                omega: 0.45,
+            },
+            100.0,
+            1024,
+            18.0,
+        );
+        let p1 = PlanetWaterSpec::uniform_circle(
+            PlanetPose {
+                center: Vec2::new(500.0, 0.0),
+                velocity: Vec2::ZERO,
+                angle: 0.0,
+                omega: 0.45,
+            },
+            100.0,
+            1024,
+            18.0,
+        );
+        let mut world = PlanetaryWaterWorld::new(
+            PlanetaryWaterConfig {
+                max_droplets: cap,
+                ..PlanetaryWaterConfig::default()
+            },
+            vec![p0, p1],
+        )
+        .unwrap();
+        world.fill_to_surface_radius(0, 104.0).unwrap();
+        world.fill_to_surface_radius(1, 104.0).unwrap();
+        world
+    };
+
+    let mut w1024 = make_world(1024);
+    let mut w2048 = make_world(2048);
+    let init = w1024.total_volume();
+
+    for _ in 0..3 {
+        w1024.step(1.0 / 60.0);
+        w2048.step(1.0 / 60.0);
+    }
+
+    assert_eq!(w1024.ledger().inter_body_transfers, 0);
+    assert_eq!(w2048.ledger().inter_body_transfers, 0);
+    assert!((w1024.total_volume() - init).abs() < 1e-6);
+    assert!(
+        (w1024.planets()[0].total_volume() - w1024.planets()[1].total_volume()).abs() < 1e-6,
+        "planets diverged asymmetrically: {} vs {}",
+        w1024.planets()[0].total_volume(),
+        w1024.planets()[1].total_volume()
+    );
+
+    // Even when a tiny droplet pool is completely filled by Planet 0, Planet 1
+    // kicking a splash 500 m away must never merge across space or fake a transfer.
+    let mut tight = make_world(8);
+    let tight_init = tight.total_volume();
+    for _ in 0..20 {
+        tight.step(1.0 / 60.0);
+    }
+    assert_eq!(tight.ledger().inter_body_transfers, 0);
+    assert!((tight.total_volume() - tight_init).abs() < 1e-6);
+    assert!(tight.droplets().len() <= 8);
+}
+
+#[test]
+fn continuous_swept_capture_handles_fast_crossings_comoving_planets_and_rotating_ledges() {
+    // 1. Fast 60 m/s droplet crossing a single raised sector on a 15 m, 1024-col planet.
+    let mut bed = vec![15.0; 1024];
+    bed[256] = 17.5; // raised spire at θ ≈ π/2
+    let mut fast_world = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig::default(),
+        vec![PlanetWaterSpec {
+            pose: PlanetPose::default(),
+            bed_radius: bed.clone(),
+            reference_radius: 15.0,
+            surface_gravity: 18.0,
+            min_bed_radius: 2.0,
+        }],
+    )
+    .unwrap();
+    fast_world
+        .spawn_droplet(Vec2::new(-0.2, 16.5), Vec2::new(60.0, 0.0), 0.5, None)
+        .unwrap();
+    fast_world.step_with_gravity(1.0 / 60.0, |_| Vec2::ZERO);
+    assert_eq!(
+        fast_world.ledger().droplets_landed,
+        1,
+        "fast droplet tunneled past raised sector without capture"
+    );
+
+    // 2. Co-moving planet + droplet at 24 m/s with constant 0.2 m clearance
+    //    must NOT produce a false landing under end-pose-first stepping.
+    let mut pose = PlanetPose {
+        center: Vec2::ZERO,
+        velocity: Vec2::new(24.0, 0.0),
+        angle: 0.0,
+        omega: 0.0,
+    };
+    let mut comoving = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig::default(),
+        vec![PlanetWaterSpec::uniform_circle(pose, 60.0, 128, 18.0)],
+    )
+    .unwrap();
+    comoving.fill_to_surface_radius(0, 62.0).unwrap();
+    comoving
+        .spawn_droplet(Vec2::new(-62.2, 0.0), Vec2::new(24.0, 0.0), 0.5, None)
+        .unwrap();
+    let dt = 1.0 / 60.0;
+    for _ in 0..15 {
+        pose.center += pose.velocity * dt as f32;
+        comoving.set_planet_pose(0, pose).unwrap();
+        comoving.step_with_gravity(dt, |_| Vec2::ZERO);
+    }
+    assert_eq!(
+        comoving.ledger().droplets_landed,
+        0,
+        "co-moving droplet falsely captured despite constant 0.2 m clearance"
+    );
+
+    // 3. Raised sector rotating at 0.5 rad/s sweeping through a stationary droplet.
+    let mut rot_pose = PlanetPose {
+        center: Vec2::ZERO,
+        velocity: Vec2::ZERO,
+        angle: 0.0,
+        omega: 0.5,
+    };
+    let mut rot_world = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig::default(),
+        vec![PlanetWaterSpec {
+            pose: rot_pose,
+            bed_radius: bed,
+            reference_radius: 15.0,
+            surface_gravity: 18.0,
+            min_bed_radius: 2.0,
+        }],
+    )
+    .unwrap();
+    // Place stationary droplet just ahead (CCW) of sector 256 so rotating by
+    // 0.5 * (1/60) ≈ 0.00833 rad sweeps the raised spire right through it.
+    let spire_angle = rot_world.planets()[0].column_angle(256);
+    let drop_angle = spire_angle + 0.004;
+    rot_world
+        .spawn_droplet(
+            Vec2::new(
+                (16.5 * drop_angle.cos()) as f32,
+                (16.5 * drop_angle.sin()) as f32,
+            ),
+            Vec2::ZERO,
+            0.5,
+            None,
+        )
+        .unwrap();
+    rot_pose.angle += rot_pose.omega * dt;
+    rot_world.set_planet_pose(0, rot_pose).unwrap();
+    rot_world.step_with_gravity(dt, |_| Vec2::ZERO);
+    assert_eq!(
+        rot_world.ledger().droplets_landed,
+        1,
+        "rotating raised sector swept past stationary droplet without capturing it"
+    );
+}
+
+#[test]
+fn polar_solver_stays_stable_at_max_resolution_with_deep_crater() {
+    let n = MAX_POLAR_COLUMNS;
+    let mut bed = vec![15.0; n];
+    for slot in bed.iter_mut().take(64) {
+        *slot = 2.0;
+    }
+    let mut world = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig::default(),
+        vec![PlanetWaterSpec {
+            pose: PlanetPose::default(),
+            bed_radius: bed,
+            reference_radius: 15.0,
+            surface_gravity: 18.0,
+            min_bed_radius: 1.0,
+        }],
+    )
+    .unwrap();
+    let dtheta = TAU / n as f64;
+    let base_vol = world.fill_to_surface_radius(0, 15.01).unwrap();
+    let perturb = annular_volume(15.01, 15.01001, dtheta);
+    world.add_column_volume(0, 32, perturb).unwrap();
+    let expected_vol = base_vol + perturb;
+
+    for _ in 0..60 {
+        world.step(1.0 / 60.0);
+    }
+
+    assert!((world.total_volume() - expected_vol).abs() < 1e-9);
+    let planet = &world.planets()[0];
+    let max_dev = (0..n)
+        .map(|c| (planet.surface_radius_at(c) - 15.01).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(
+        max_dev < 0.005,
+        "polar solver amplified tiny disturbance at N=1024 deep crater: max_dev={max_dev}"
+    );
+}
+
+#[test]
+fn donor_limiting_is_symmetric_across_periodic_seam_and_all_columns() {
+    let n = 1024;
+    for source_col in [0usize, 512, n - 1] {
+        let mut world = PlanetaryWaterWorld::new(
+            PlanetaryWaterConfig {
+                damping: 0.0,
+                lateral_viscosity: 0.0,
+                surface_tension: 0.0,
+                ..PlanetaryWaterConfig::default()
+            },
+            vec![spacewars_planet(Vec2::ZERO, 60.0, n)],
+        )
+        .unwrap();
+        let initial = 10.0;
+        world.add_column_volume(0, source_col, initial).unwrap();
+        // Set equal and opposite outward velocities large enough to saturate
+        // donor scaling on both faces simultaneously.
+        let left_face = source_col;
+        let right_face = (source_col + 1) % n;
+        world.planets[0].velocity[left_face] = -80.0;
+        world.planets[0].velocity[right_face] = 80.0;
+        let cfg = world.config();
+        world.planets[0].step_polar_substep(cfg, 1.0 / 240.0);
+
+        let left_col = (source_col + n - 1) % n;
+        let right_col = (source_col + 1) % n;
+        let sent_left = world.planets()[0].volumes()[left_col];
+        let sent_right = world.planets()[0].volumes()[right_col];
+        assert!(sent_left > 0.0 && sent_right > 0.0);
+        assert!(
+            (sent_left - sent_right).abs() < 1e-12,
+            "asymmetric donor limiting at col {source_col}: left={sent_left} right={sent_right}"
+        );
+    }
+}
+
+#[test]
+fn repeated_droplet_impacts_conserve_tangential_momentum_without_amplification() {
+    let total_vol = 4.0_f64;
+    let tang_v = 10.0_f32;
+    let mut currents = Vec::new();
+    for splits in [1usize, 2, 4] {
+        let mut world = PlanetaryWaterWorld::new(
+            PlanetaryWaterConfig {
+                damping: 0.0,
+                lateral_viscosity: 0.0,
+                surface_tension: 0.0,
+                splash_fraction: 0.0,
+                ..PlanetaryWaterConfig::default()
+            },
+            vec![spacewars_planet(Vec2::ZERO, 60.0, 64)],
+        )
+        .unwrap();
+        let vol_each = total_vol / splits as f64;
+        for _ in 0..splits {
+            world
+                .spawn_droplet(
+                    Vec2::new(60.02, 0.0),
+                    Vec2::new(-10.0, tang_v),
+                    vol_each,
+                    None,
+                )
+                .unwrap();
+        }
+        world.step_with_gravity(1.0 / 240.0, |_| Vec2::ZERO);
+        assert_eq!(world.ledger().droplets_landed, splits as u64);
+        let col = world.planets()[0].angle_to_column(0.0);
+        let cur = world.planets()[0].column_tangential_velocity(col);
+        currents.push(cur);
+    }
+    for (idx, &cur) in currents.iter().enumerate() {
+        assert!(
+            (cur - f64::from(tang_v)).abs() < 0.05,
+            "split case {idx} failed tangential momentum conservation: {cur} != {tang_v} (all={currents:?})"
+        );
+    }
+
+    // Opposing equal-mass droplet cancels existing tangential current.
+    let mut opposed = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig {
+            damping: 0.0,
+            lateral_viscosity: 0.0,
+            surface_tension: 0.0,
+            splash_fraction: 0.0,
+            ..PlanetaryWaterConfig::default()
+        },
+        vec![spacewars_planet(Vec2::ZERO, 60.0, 64)],
+    )
+    .unwrap();
+    let angle = opposed.planets()[0].column_angle(0);
+    let r_dir = opposed.planets()[0].pose().radial_dir(angle);
+    let t_dir = opposed.planets()[0].pose().tangent_dir(angle);
+    let start = r_dir * 60.02;
+    opposed
+        .spawn_droplet(start, -r_dir * 10.0 + t_dir * 10.0, 2.0, None)
+        .unwrap();
+    opposed
+        .spawn_droplet(start, -r_dir * 10.0 - t_dir * 10.0, 2.0, None)
+        .unwrap();
+    opposed.step_with_gravity(1.0 / 240.0, |_| Vec2::ZERO);
+    let cur = opposed.planets()[0].column_tangential_velocity(0);
+    assert!(
+        cur.abs() < 0.05,
+        "opposing droplets failed to cancel tangential momentum: {cur}"
+    );
+}
+
+#[test]
+fn immersion_covers_small_submerged_hulls_and_matches_analytic_circle_overlap_at_every_phase() {
+    let cases = [
+        (60.0_f64, 128usize, 0.45_f64, -0.15_f64),
+        (60.0, 128, 1.8, -0.5),
+        (120.0, 128, 0.45, -1.0),
+        (120.0, 128, 1.8, -0.5),
+        (120.0, 1024, 0.45, -0.15),
+    ];
+    for (r, n, hull, offset) in cases {
+        let mut world = PlanetaryWaterWorld::new(
+            PlanetaryWaterConfig::default(),
+            vec![spacewars_planet(Vec2::ZERO, r, n)],
+        )
+        .unwrap();
+        let surf = r + 6.0;
+        world.fill_to_surface_radius(0, surf).unwrap();
+        let dist = surf + offset;
+        let expected = analytic_circle_overlap_fraction(dist, hull, surf);
+
+        for i in 0..256 {
+            world
+                .set_planet_pose(
+                    0,
+                    PlanetPose {
+                        angle: TAU * i as f64 / (256.0 * n as f64),
+                        ..PlanetPose::default()
+                    },
+                )
+                .unwrap();
+            let imm = world.immersion(PlanetaryBodyQuery {
+                center: Vec2::new(dist as f32, 0.0),
+                radius: hull as f32,
+                velocity: Vec2::ZERO,
+                angular_velocity: 0.0,
+            });
+            assert_eq!(
+                imm.planet,
+                Some(0),
+                "missed submerged hull at R={r} N={n} hull={hull} phase={i}"
+            );
+            assert!(
+                (imm.submerged_fraction - expected).abs() < 5e-4,
+                "immersion error at R={r} N={n} hull={hull} offset={offset} phase={i}: actual={} expected={}",
+                imm.submerged_fraction,
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn corotating_hull_experiences_zero_artificial_drag() {
+    let omega = 0.25_f64;
+    let pose = PlanetPose {
+        center: Vec2::new(12.0, -7.0),
+        velocity: Vec2::new(3.0, -2.0),
+        angle: 0.4,
+        omega,
+    };
+    let mut world = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig::default(),
+        vec![PlanetWaterSpec::uniform_circle(pose, 60.0, 128, 18.0)],
+    )
+    .unwrap();
+    world.fill_to_surface_radius(0, 64.0).unwrap();
+
+    let body_r = 64.5_f64;
+    let local_angle = 1.1_f64;
+    let center = pose.world_point(body_r, local_angle);
+    let body_vel = pose.surface_velocity(body_r, local_angle);
+
+    let imm = world.immersion(PlanetaryBodyQuery {
+        center,
+        radius: 2.0,
+        velocity: body_vel,
+        angular_velocity: omega as f32,
+    });
+    assert!(imm.submerged_fraction > 0.1 && imm.submerged_fraction < 0.9);
+    assert!(
+        imm.drag_force.length() < 1e-3,
+        "co-rotating hull experienced artificial drag force: {:?}",
+        imm.drag_force
+    );
+    assert!(
+        imm.drag_torque.abs() < 1e-3,
+        "co-rotating hull experienced artificial drag torque: {}",
+        imm.drag_torque
+    );
+}
+
+#[test]
+fn supercritical_spin_shedding_is_invariant_to_timestep_splitting() {
+    let make = || {
+        let mut w = PlanetaryWaterWorld::new(
+            PlanetaryWaterConfig::default(),
+            vec![PlanetWaterSpec::uniform_circle(
+                PlanetPose {
+                    omega: 0.43,
+                    ..PlanetPose::default()
+                },
+                100.0,
+                128,
+                18.0,
+            )],
+        )
+        .unwrap();
+        let init = w.fill_to_surface_radius(0, 104.0).unwrap();
+        (w, init)
+    };
+    let (mut w_exact, init) = make();
+    let (mut w_rounded, _) = make();
+    w_exact.step(1.0 / 60.0);
+    w_rounded.step(0.016_666_667);
+
+    let frac_exact = w_exact.ledger().spin_released / init;
+    let frac_rounded = w_rounded.ledger().spin_released / init;
+    assert!(frac_exact > 0.0);
+    assert!(
+        (frac_exact - frac_rounded).abs() < 1e-4,
+        "spin shedding depended strongly on substep rounding: {frac_exact} vs {frac_rounded}"
+    );
+}
+
+#[test]
+fn adjacent_crust_breaches_preserve_identical_pre_breach_tangential_velocity() {
+    let n = 64;
+    let mut world = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig::default(),
+        vec![spacewars_planet(Vec2::ZERO, 50.0, n)],
+    )
+    .unwrap();
+    world.fill_to_surface_radius(0, 53.0).unwrap();
+    world.planets[0].velocity.fill(1.75);
+
+    let mut breached = vec![50.0; n];
+    breached[10] = 0.0;
+    breached[11] = 0.0;
+    world.update_bed_radii(0, &breached).unwrap();
+    assert_eq!(world.droplets().len(), 2);
+    for (idx, drop) in world.droplets().iter().enumerate() {
+        let col = 10 + idx;
+        let t_dir = world.planets()[0]
+            .pose()
+            .tangent_dir(world.planets()[0].column_angle(col));
+        let tang = f64::from(drop.velocity.dot(t_dir));
+        assert!(
+            (tang - 1.75).abs() < 1e-4,
+            "breached column {col} lost pre-breach tangential velocity: {tang}"
+        );
+    }
+}
+
+#[test]
+fn full_ring_render_arcs_share_exact_endpoints_across_nonuniform_artificial_cuts() {
+    let n = 128;
+    let mut world = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig::default(),
+        vec![spacewars_planet(Vec2::ZERO, 60.0, n)],
+    )
+    .unwrap();
+    world.fill_to_surface_radius(0, 64.0).unwrap();
+    // Create a sharp 4 m step immediately after BOTH artificial cuts (col 0 and col n/2).
+    let dtheta = TAU / n as f64;
+    let bump = annular_volume(64.0, 68.0, dtheta);
+    world.add_column_volume(0, 0, bump).unwrap();
+    world.add_column_volume(0, n / 2, bump).unwrap();
+
+    for (cam_h, vp_h) in [(120.0, 720.0), (1800.0, 480.0)] {
+        let arcs = world.render_arcs(cam_h, vp_h);
+        assert_eq!(arcs.len(), 2);
+        let a = &arcs[0];
+        let b = &arcs[1];
+        // Cut at θ = π: end of Arc A == start of Arc B (rim and bed).
+        assert_eq!(a.rim.last().unwrap(), b.rim.first().unwrap());
+        let a_bed_end = a.polygon[a.rim.len()];
+        let b_bed_start = *b.polygon.last().unwrap();
+        assert_eq!(a_bed_end, b_bed_start);
+        // Cut at θ = 0: end of Arc B == start of Arc A (rim and bed).
+        assert_eq!(b.rim.last().unwrap(), a.rim.first().unwrap());
+        let b_bed_end = b.polygon[b.rim.len()];
+        let a_bed_start = *a.polygon.last().unwrap();
+        assert_eq!(b_bed_end, a_bed_start);
+    }
+}
+
+#[test]
+fn secondary_splash_capacity_counts_released_parent_slot() {
+    let mut world = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig {
+            max_droplets: 2,
+            ..PlanetaryWaterConfig::default()
+        },
+        vec![spacewars_planet(Vec2::ZERO, 60.0, 64)],
+    )
+    .unwrap();
+    let ocean = world.fill_to_surface_radius(0, 62.0).unwrap();
+    world
+        .spawn_droplet(Vec2::new(62.2, 0.0), Vec2::new(-30.0, 0.0), 2.0, None)
+        .unwrap();
+    let expected = ocean + 2.0;
+
+    world.step_with_gravity(1.0 / 60.0, |_| Vec2::ZERO);
+    assert_eq!(world.ledger().droplets_landed, 1);
+    assert_eq!(
+        world.droplets().len(),
+        2,
+        "secondary splash failed to reuse parent's released slot at capacity 2"
+    );
+    assert!((world.total_volume() - expected).abs() < 1e-9);
+}

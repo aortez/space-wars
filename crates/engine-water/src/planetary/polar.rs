@@ -10,14 +10,22 @@ use super::{
     PlanetaryWaterError, wrap_angle_delta,
 };
 
-/// Explicit 1D diffusion stability cap (`nu * dt / ds² <= 0.25`).
-const MAX_DIFFUSION_NUMBER: f64 = 0.25;
+/// Explicit 1D diffusion stability cap (`nu * dt / ds² <= 0.18`), leaving
+/// headroom for simultaneous hydrostatic and capillary restoring terms.
+const MAX_DIFFUSION_NUMBER: f64 = 0.18;
 /// Explicit capillary wave CFL cap (`sigma_eff <= 0.015 * ds^4 / (h * dt²)`).
 const MAX_CAPILLARY_CFL: f64 = 0.015;
+/// Target linear gravity-wave Courant number for adaptive polar substepping.
+const TARGET_WAVE_COURANT: f64 = 0.45;
+/// Hard cap on adaptive polar substeps per outer substep.
+const MAX_POLAR_SUBSTEPS: usize = 32;
 /// Fraction of tangential arc width traversable in one substep (`<= 0.45`).
 const MAX_COURANT_NUMBER: f64 = 0.45;
 /// Minimum positive volume retained for dry-barrier checks.
 const WET_EPSILON: f64 = 1e-12;
+/// Maximum angular clusters emitted per planet per substep during supercritical
+/// spin shedding so high-resolution spinning worlds stay fair and fast.
+const MAX_SHED_CLUSTERS_PER_SUBSTEP: usize = 16;
 
 /// Rigid-body pose and motion of a planet in world coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -92,6 +100,18 @@ impl PlanetPose {
         let world_angle = dy.atan2(dx);
         let local_angle = (world_angle - self.angle).rem_euclid(TAU);
         (r, local_angle)
+    }
+
+    /// Rigidly interpolates between two planet poses at fraction `t` in `[0, 1]`.
+    #[inline]
+    pub(super) fn lerp(self, other: Self, t: f64) -> Self {
+        let tf = t as f32;
+        Self {
+            center: self.center + (other.center - self.center) * tf,
+            velocity: self.velocity + (other.velocity - self.velocity) * tf,
+            angle: self.angle + wrap_angle_delta(other.angle, self.angle) * t,
+            omega: self.omega + (other.omega - self.omega) * t,
+        }
     }
 }
 
@@ -243,6 +263,8 @@ pub(super) fn radial_gravity(reference_radius: f64, surface_gravity: f64, r: f64
 #[derive(Debug, Clone)]
 pub struct PolarPlanet {
     pub(super) pose: PlanetPose,
+    pub(super) prev_pose: PlanetPose,
+    pub(super) pose_updated: bool,
     pub(super) bed_radius: Vec<f64>,
     pub(super) volume: Vec<f64>,
     pub(super) displaced: Vec<f64>,
@@ -257,9 +279,28 @@ pub struct PolarPlanet {
     surface_scratch: Vec<f64>,
     velocity_scratch: Vec<f64>,
     wet_face_scratch: Vec<bool>,
+    face_depth_scratch: Vec<f64>,
     curvature_scratch: Vec<f64>,
     flux_scratch: Vec<f64>,
     outflow_scratch: Vec<f64>,
+    scale_scratch: Vec<f64>,
+}
+
+/// Candidate coalesced droplet for supercritical spin shedding, paired with the
+/// column range it came from so unplaced volume stays in the ocean atomically.
+#[derive(Debug, Clone)]
+pub(super) struct ShedCandidate {
+    pub(super) droplet: PlanetaryDroplet,
+    pub(super) col_start: usize,
+    pub(super) col_end: usize,
+}
+
+/// Candidate splash droplet plus the column index it should return to if
+/// droplet capacity cannot accept it without an unphysical distant merge.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SplashCandidate {
+    pub(super) droplet: PlanetaryDroplet,
+    pub(super) fallback_col: usize,
 }
 
 impl PolarPlanet {
@@ -282,6 +323,8 @@ impl PolarPlanet {
             .collect();
         Ok(Self {
             pose: spec.pose,
+            prev_pose: spec.pose,
+            pose_updated: false,
             bed_radius,
             volume: vec![0.0; n],
             displaced: vec![0.0; n],
@@ -293,9 +336,11 @@ impl PolarPlanet {
             surface_scratch: vec![0.0; n],
             velocity_scratch: vec![0.0; n],
             wet_face_scratch: vec![false; n],
+            face_depth_scratch: vec![0.0; n],
             curvature_scratch: vec![0.0; n],
             flux_scratch: vec![0.0; n],
             outflow_scratch: vec![0.0; n],
+            scale_scratch: vec![1.0; n],
         })
     }
 
@@ -370,6 +415,21 @@ impl PolarPlanet {
         self.volume.iter().sum()
     }
 
+    pub(super) fn max_capture_radius(&self) -> f64 {
+        let mut max_r = 0.0_f64;
+        for col in 0..self.volume.len() {
+            let bed = self.bed_radius[col];
+            if bed <= 0.0 {
+                continue;
+            }
+            let r = self.surface_radius_at(col).max(bed);
+            if r > max_r {
+                max_r = r;
+            }
+        }
+        max_r
+    }
+
     pub(super) fn fill_to_surface_radius(&mut self, target_radius: f64) -> f64 {
         let mut added = 0.0;
         for col in 0..self.volume.len() {
@@ -419,6 +479,9 @@ impl PolarPlanet {
     ) -> f64 {
         let mut released_total = 0.0;
         let n = self.bed_radius.len();
+        // Snapshot pre-edit face velocities so adjacent breached columns read
+        // identical pre-breach currents regardless of iteration order.
+        self.velocity_scratch.copy_from_slice(&self.velocity);
         for (col, &raw_bed) in new_bed.iter().enumerate().take(n) {
             let next_bed = if raw_bed <= 0.0 {
                 0.0
@@ -432,7 +495,8 @@ impl PolarPlanet {
                 let mid_r = 0.5 * (old_bed + old_surf);
                 let angle = self.column_angle(col);
                 let pos = self.pose.world_point(mid_r, angle);
-                let tang_v = self.column_tangential_velocity(col);
+                let tang_v =
+                    0.5 * (self.velocity_scratch[col] + self.velocity_scratch[(col + 1) % n]);
                 let vel = self.pose.surface_velocity(mid_r, angle)
                     + self.pose.tangent_dir(angle) * tang_v as f32;
                 released_out.push(PlanetaryDroplet {
@@ -457,7 +521,7 @@ impl PolarPlanet {
         &mut self,
         planet_idx: usize,
         impulse: SplashImpulse,
-        out: &mut Vec<PlanetaryDroplet>,
+        out: &mut Vec<SplashCandidate>,
     ) -> f64 {
         let local_angle = impulse.local_angle;
         let half_arc = impulse.half_arc.min(std::f64::consts::PI);
@@ -469,6 +533,7 @@ impl PolarPlanet {
         let mut total_ejected = 0.0;
         let mut weighted_r = 0.0;
         let mut cols_hit: usize = 0;
+        let mut first_wet_col = self.angle_to_column(local_angle);
 
         for col in 0..n {
             let angle = self.column_angle(col);
@@ -491,6 +556,9 @@ impl PolarPlanet {
             self.volume[col] -= take;
             total_ejected += take;
             weighted_r += r_surf * take;
+            if cols_hit == 0 {
+                first_wet_col = col;
+            }
             cols_hit += 1;
 
             // Outward wave kick in the remaining ocean away from the impact center.
@@ -516,6 +584,14 @@ impl PolarPlanet {
                 2.0 * (idx as f64) / (drop_count - 1) as f64 - 1.0
             };
             let angle = (local_angle + frac * half_arc * 0.6).rem_euclid(TAU);
+            let fallback_col = {
+                let c = self.angle_to_column(angle);
+                if self.bed_radius[c] > 0.0 {
+                    c
+                } else {
+                    first_wet_col
+                }
+            };
             let r_dir = self.pose.radial_dir(angle);
             let t_dir = self.pose.tangent_dir(angle);
             let base_vel = self.pose.surface_velocity(launch_r, angle);
@@ -523,34 +599,42 @@ impl PolarPlanet {
             let vel = base_vel
                 + r_dir * (radial_speed * speed_scale) as f32
                 + t_dir * (frac * tangential_spread) as f32;
-            out.push(PlanetaryDroplet {
-                position: self.pose.world_point(launch_r, angle),
-                velocity: vel,
-                volume: drop_vol,
-                age: 0.0,
-                source_planet: Some(planet_idx),
-                launch_grace: 0.10,
+            out.push(SplashCandidate {
+                droplet: PlanetaryDroplet {
+                    position: self.pose.world_point(launch_r, angle),
+                    velocity: vel,
+                    volume: drop_vol,
+                    age: 0.0,
+                    source_planet: Some(planet_idx),
+                    launch_grace: 0.10,
+                },
+                fallback_col,
             });
         }
         total_ejected
     }
 
-    /// If a planet spins faster than gravity (`omega² * r > g_radial`), shed
-    /// excess surface water smoothly into ballistic droplets rather than
-    /// inverting hydrostatic pressure.
-    pub(super) fn shed_supercritical_spin(
+    /// Plans continuous, timestep-invariant supercritical spin shedding into
+    /// bounded angular clusters without mutating `self.volume` yet; callers
+    /// commit only the clusters accepted into droplet storage so overflow water
+    /// remains locally on the planet rather than forcing cross-planet merges.
+    pub(super) fn plan_supercritical_shed(
         &mut self,
         planet_idx: usize,
+        pose: PlanetPose,
         dt: f64,
-        allow_droplets: bool,
-        out: &mut Vec<PlanetaryDroplet>,
-    ) -> f64 {
-        if !allow_droplets || self.pose.omega.abs() <= 1e-9 {
-            return 0.0;
+        out: &mut Vec<ShedCandidate>,
+    ) {
+        out.clear();
+        if pose.omega.abs() <= 1e-9 || dt <= 0.0 {
+            return;
         }
-        let omega2 = self.pose.omega * self.pose.omega;
-        let mut shed_total = 0.0;
-        for col in 0..self.volume.len() {
+        let omega2 = pose.omega * pose.omega;
+        let n = self.volume.len();
+        self.outflow_scratch.fill(0.0);
+
+        let mut any_shed = false;
+        for col in 0..n {
             let vol = self.volume[col];
             let bed = self.bed_radius[col];
             if vol <= WET_EPSILON || bed <= 0.0 {
@@ -562,30 +646,144 @@ impl PolarPlanet {
             if excess_accel <= 0.0 {
                 continue;
             }
-            let shed_frac = (excess_accel * dt * 0.25).clamp(0.01, 0.25);
+            // Continuous exponential shedding fraction: invariant to substep
+            // splitting (`(1 - f)^k == exp(-rate * total_dt)`).
+            let rate = excess_accel * 0.25;
+            let shed_frac = (1.0 - (-rate * dt).exp()).min(0.25);
             let take = vol * shed_frac;
             if take <= WET_EPSILON {
                 continue;
             }
-            self.volume[col] -= take;
-            let angle = self.column_angle(col);
-            let r_launch = r_surf + 0.15;
-            let tang_v = self.column_tangential_velocity(col);
-            let radial_v = (excess_accel * dt).sqrt().max(0.5);
-            let vel = self.pose.surface_velocity(r_launch, angle)
-                + self.pose.tangent_dir(angle) * tang_v as f32
-                + self.pose.radial_dir(angle) * radial_v as f32;
-            out.push(PlanetaryDroplet {
-                position: self.pose.world_point(r_launch, angle),
-                velocity: vel,
-                volume: take,
-                age: 0.0,
-                source_planet: Some(planet_idx),
-                launch_grace: 0.10,
-            });
-            shed_total += take;
+            self.outflow_scratch[col] = take;
+            any_shed = true;
         }
-        shed_total
+
+        if !any_shed {
+            return;
+        }
+
+        let cluster_count = n.min(MAX_SHED_CLUSTERS_PER_SUBSTEP);
+        for cluster in 0..cluster_count {
+            let col_start = cluster * n / cluster_count;
+            let col_end = (cluster + 1) * n / cluster_count;
+            let mut sum_vol = 0.0_f64;
+            let mut sum_px = 0.0_f64;
+            let mut sum_py = 0.0_f64;
+            let mut sum_vx = 0.0_f64;
+            let mut sum_vy = 0.0_f64;
+            for col in col_start..col_end {
+                let take = self.outflow_scratch[col];
+                if take <= 0.0 {
+                    continue;
+                }
+                let bed = self.bed_radius[col];
+                let r_surf = self.surface_radius_at(col);
+                let depth = (r_surf - bed).max(0.1);
+                let g_r = radial_gravity(self.reference_radius, self.surface_gravity, r_surf);
+                let excess_accel = (omega2 * r_surf - g_r).max(0.0);
+                let angle = self.column_angle(col);
+                let r_launch = r_surf + 0.15;
+                let tang_v = self.column_tangential_velocity(col);
+                // Dimensionally consistent launch speed (`sqrt(2 a h)` in m/s),
+                // independent of substep duration.
+                let radial_v = (2.0 * excess_accel * depth).sqrt().clamp(0.5, 25.0);
+                let pos = pose.world_point(r_launch, angle);
+                let vel = pose.surface_velocity(r_launch, angle)
+                    + pose.tangent_dir(angle) * tang_v as f32
+                    + pose.radial_dir(angle) * radial_v as f32;
+                sum_vol += take;
+                sum_px += f64::from(pos.x) * take;
+                sum_py += f64::from(pos.y) * take;
+                sum_vx += f64::from(vel.x) * take;
+                sum_vy += f64::from(vel.y) * take;
+            }
+            if sum_vol <= WET_EPSILON {
+                continue;
+            }
+            out.push(ShedCandidate {
+                droplet: PlanetaryDroplet {
+                    position: Vec2::new((sum_px / sum_vol) as f32, (sum_py / sum_vol) as f32),
+                    velocity: Vec2::new((sum_vx / sum_vol) as f32, (sum_vy / sum_vol) as f32),
+                    volume: sum_vol,
+                    age: 0.0,
+                    source_planet: Some(planet_idx),
+                    launch_grace: 0.10,
+                },
+                col_start,
+                col_end,
+            });
+        }
+    }
+
+    pub(super) fn commit_shed_cluster(&mut self, col_start: usize, col_end: usize) -> f64 {
+        let mut deducted = 0.0;
+        for col in col_start..col_end {
+            let take = self.outflow_scratch[col].min(self.volume[col]);
+            if take > 0.0 {
+                self.volume[col] -= take;
+                deducted += take;
+            }
+        }
+        deducted
+    }
+
+    /// Advances the polar shallow-water solver over `dt`, automatically choosing
+    /// enough inner substeps so gravity waves, capillary dispersion, and lateral
+    /// viscosity all stay inside the combined explicit stability boundary even
+    /// at `MAX_POLAR_COLUMNS` with deep craters.
+    pub(super) fn step_polar_adaptive(&mut self, config: PlanetaryWaterConfig, dt: f64) {
+        let n = self.volume.len();
+        if n < 2 || dt <= 0.0 {
+            return;
+        }
+        let dtheta = self.dtheta;
+        let omega2 = self.pose.omega * self.pose.omega;
+
+        for i in 0..n {
+            self.surface_scratch[i] = surface_radius(
+                self.bed_radius[i],
+                self.volume[i] + self.displaced[i],
+                dtheta,
+            );
+        }
+
+        let mut max_rate = 0.0_f64;
+        for f in 0..n {
+            let left = (f + n - 1) % n;
+            let right = f;
+            let bed_l = self.bed_radius[left];
+            let bed_r = self.bed_radius[right];
+            if bed_l <= 0.0 || bed_r <= 0.0 {
+                continue;
+            }
+            let barrier = bed_l.max(bed_r);
+            let surf_l = self.surface_scratch[left];
+            let surf_r = self.surface_scratch[right];
+            let wet_l = self.volume[left] > WET_EPSILON && surf_l > barrier;
+            let wet_r = self.volume[right] > WET_EPSILON && surf_r > barrier;
+            if !wet_l && !wet_r {
+                continue;
+            }
+            let r_face = (0.5 * (surf_l + surf_r))
+                .max(barrier)
+                .max(self.min_bed_radius);
+            let ds = r_face * dtheta;
+            let h_face = (0.5 * ((surf_l - bed_l).max(0.0) + (surf_r - bed_r).max(0.0))).max(0.0);
+            let g_r = radial_gravity(self.reference_radius, self.surface_gravity, r_face);
+            let g_eff = (g_r - omega2 * r_face).max(0.0);
+            let wave_speed = (g_eff * h_face).sqrt();
+            let rate = (wave_speed + self.velocity[f].abs()) / ds;
+            if rate > max_rate {
+                max_rate = rate;
+            }
+        }
+
+        let substeps = ((max_rate * dt / TARGET_WAVE_COURANT).ceil().max(1.0) as usize)
+            .clamp(1, MAX_POLAR_SUBSTEPS);
+        let inner_dt = dt / substeps as f64;
+        for _ in 0..substeps {
+            self.step_polar_substep(config, inner_dt);
+        }
     }
 
     pub(super) fn step_polar_substep(&mut self, config: PlanetaryWaterConfig, dt: f64) {
@@ -610,7 +808,8 @@ impl PolarPlanet {
         //    the periodic ring (zero sweep-order bias).
         self.velocity_scratch.copy_from_slice(&self.velocity);
 
-        // 3. Identify connected wet interior faces around the periodic ring.
+        // 3. Identify connected wet interior faces and their connecting flow
+        //    depths around the periodic ring.
         //    Face `f` separates column `left = (f + n - 1) % n` and `right = f`.
         for f in 0..n {
             let left = (f + n - 1) % n;
@@ -619,13 +818,22 @@ impl PolarPlanet {
             let bed_r = self.bed_radius[right];
             if bed_l <= 0.0 || bed_r <= 0.0 {
                 self.wet_face_scratch[f] = false;
+                self.face_depth_scratch[f] = 0.0;
                 continue;
             }
             let barrier = bed_l.max(bed_r);
-            self.wet_face_scratch[f] = self.volume[left] > WET_EPSILON
+            let wet = self.volume[left] > WET_EPSILON
                 && self.volume[right] > WET_EPSILON
                 && self.surface_scratch[left] > barrier
                 && self.surface_scratch[right] > barrier;
+            self.wet_face_scratch[f] = wet;
+            self.face_depth_scratch[f] = if wet {
+                (0.5 * ((self.surface_scratch[left] - barrier)
+                    + (self.surface_scratch[right] - barrier)))
+                    .max(0.0)
+            } else {
+                0.0
+            };
         }
 
         // 4. Capillary radial-surface curvature on contiguous wet columns.
@@ -686,41 +894,70 @@ impl PolarPlanet {
             // Hydrostatic radial-head gradient.
             let mut v = self.velocity_scratch[f] - g_eff * (surf_r - surf_l) * inv_ds * dt;
 
+            // Combined Jury stability bound for simultaneous explicit lateral
+            // viscosity, hydrostatic gravity waves, and capillary dispersion:
+            //   inv_damp * (k_grav + k_cap) <= 2 * (1 + inv_damp * (1 - 4 * D)).
+            let h_face = self.face_depth_scratch[f]
+                .max(0.5 * ((surf_l - barrier).max(0.0) + (surf_r - barrier).max(0.0)))
+                .max(1e-6);
+            let prev_col = (left + n - 1) % n;
+            let next_col = (right + 1) % n;
+            let h_stencil = h_face
+                .max((surf_l - bed_l).max(0.0))
+                .max((surf_r - bed_r).max(0.0))
+                .max((self.surface_scratch[prev_col] - self.bed_radius[prev_col]).max(0.0))
+                .max((self.surface_scratch[next_col] - self.bed_radius[next_col]).max(0.0));
+            let k_grav = 4.0 * g_eff * h_face * dt * dt * inv_ds * inv_ds;
+            let max_d_for_grav =
+                ((1.0 + 1.0 / inv_damp - 0.6 * k_grav) * 0.25).clamp(0.0, MAX_DIFFUSION_NUMBER);
+            let nu_dt_ds2 = if config.lateral_viscosity > 0.0 && self.wet_face_scratch[f] {
+                (config.lateral_viscosity * dt * inv_ds * inv_ds).min(max_d_for_grav)
+            } else {
+                0.0
+            };
+
             // CFL-bounded capillary curvature pressure gradient with Airy
-            // deep-water depth cutoff (matches flat-world settling.rs).
+            // deep-water depth cutoff (matches flat-world settling.rs) and
+            // joint Jury headroom alongside gravity waves + viscosity.
             if use_capillary && self.wet_face_scratch[f] {
-                let h_face = (0.5 * ((surf_l - bed_l) + (surf_r - bed_r))).max(1e-6);
                 let max_cap_depth = 2.5 * ds;
-                let sigma_airy = if h_face <= max_cap_depth {
+                let sigma_airy = if h_stencil <= max_cap_depth {
                     config.surface_tension
                 } else {
-                    config.surface_tension * (max_cap_depth / h_face)
+                    config.surface_tension * (max_cap_depth / h_stencil)
                 };
-                let sigma_cap = MAX_CAPILLARY_CFL * ds.powi(4) / (h_face * dt * dt);
+                let beta = inv_damp * (1.0 - 4.0 * nu_dt_ds2);
+                let k_budget = (1.7 * (1.0 + beta) / inv_damp - k_grav).max(0.0);
+                let sigma_joint = k_budget * ds.powi(4) / (16.0 * h_stencil * dt * dt);
+                let sigma_cap =
+                    (MAX_CAPILLARY_CFL * ds.powi(4) / (h_stencil * dt * dt)).min(sigma_joint);
                 let sigma_eff = sigma_airy.min(sigma_cap);
                 let curv_grad =
                     (self.curvature_scratch[right] - self.curvature_scratch[left]) * inv_ds;
                 v += sigma_eff * curv_grad * dt;
             }
 
-            // CFL-bounded lateral kinematic viscosity across connected wet faces
-            // (zero-gradient at dry shorelines so spreading fronts are not choked).
-            if config.lateral_viscosity > 0.0 && self.wet_face_scratch[f] {
+            // Conservative depth-weighted lateral kinematic viscosity across
+            // connected wet faces: conductance is bounded by `min(h_f, h_nbr) / h_f`
+            // so energy `0.5 * sum(h_f * v_f^2)` is strictly non-increasing even
+            // across steep crater walls, while dry shorelines stay zero-gradient.
+            if nu_dt_ds2 > 0.0 {
                 let prev_f = (f + n - 1) % n;
                 let next_f = (f + 1) % n;
                 let v_here = self.velocity_scratch[f];
+                let h_here = self.face_depth_scratch[f].max(1e-6);
                 let diff_l = if self.wet_face_scratch[prev_f] {
-                    self.velocity_scratch[prev_f] - v_here
+                    let w_l = self.face_depth_scratch[prev_f].min(h_here) / h_here;
+                    w_l * (self.velocity_scratch[prev_f] - v_here)
                 } else {
                     0.0
                 };
                 let diff_r = if self.wet_face_scratch[next_f] {
-                    self.velocity_scratch[next_f] - v_here
+                    let w_r = self.face_depth_scratch[next_f].min(h_here) / h_here;
+                    w_r * (self.velocity_scratch[next_f] - v_here)
                 } else {
                     0.0
                 };
-                let nu_dt_ds2 =
-                    (config.lateral_viscosity * dt * inv_ds * inv_ds).min(MAX_DIFFUSION_NUMBER);
                 v += nu_dt_ds2 * (diff_l + diff_r);
             }
 
@@ -750,8 +987,18 @@ impl PolarPlanet {
             }
         }
 
-        // 6. Simultaneous donor-scaled flux update — unconditionally
-        //    nonnegative and strictly volume-conserving around the periodic ring.
+        // 6. Simultaneous donor-scaled flux update: compute every donor scale
+        //    from pre-transfer column volumes first so periodic symmetry holds
+        //    at every column including the 0 / n-1 seam.
+        for col in 0..n {
+            let out = self.outflow_scratch[col];
+            let avail = self.volume[col];
+            self.scale_scratch[col] = if out > avail && out > 0.0 {
+                (avail / out) * (1.0 - 1e-12)
+            } else {
+                1.0
+            };
+        }
         for f in 0..n {
             let q = self.flux_scratch[f];
             if q == 0.0 {
@@ -759,28 +1006,13 @@ impl PolarPlanet {
             }
             let left = (f + n - 1) % n;
             let right = f;
-            let q_scaled = if q > 0.0 {
-                let out = self.outflow_scratch[left];
-                let avail = self.volume[left];
-                if out > avail && out > 0.0 {
-                    q * (avail / out) * (1.0 - 1e-12)
-                } else {
-                    q
-                }
-            } else {
-                let out = self.outflow_scratch[right];
-                let avail = self.volume[right];
-                if out > avail && out > 0.0 {
-                    q * (avail / out) * (1.0 - 1e-12)
-                } else {
-                    q
-                }
-            };
+            let donor = if q > 0.0 { left } else { right };
+            let scale = self.scale_scratch[donor];
+            let q_scaled = q * scale;
             self.volume[left] -= q_scaled;
             self.volume[right] += q_scaled;
-            if q_scaled.abs() < q.abs() * 0.999 {
-                let ratio = q_scaled / q;
-                self.velocity[f] *= ratio;
+            if scale < 0.999 {
+                self.velocity[f] *= scale;
             }
         }
     }
