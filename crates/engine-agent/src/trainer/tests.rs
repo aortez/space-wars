@@ -150,10 +150,20 @@ fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
         let record = job.run_generation().unwrap();
         // The global leader is the fittest kept genome across all islands.
         let leader = *job.state.fitness.iter().max().unwrap();
+        let incumbent_leads = champion.as_ref().is_some_and(|held| {
+            job.state
+                .fitness
+                .iter()
+                .zip(&job.state.population)
+                .any(|(&fit, genome)| fit == leader && *genome == held.genome)
+        });
         match (&record.robust, &champion) {
             (None, Some(held)) => {
                 unchecked += 1;
-                assert!(leader <= held.fitness);
+                assert!(
+                    leader <= held.fitness || incumbent_leads,
+                    "challenger beating champion must run robust check"
+                );
                 assert_eq!(&record.champion, held);
             }
             (Some(check), held) => {
