@@ -6,8 +6,8 @@
 //! in the run's arena, as the crow is, one at a time. Its body is the fight's
 //! spaceling, at the fight's size and in the fight's fall, standing and
 //! walking as the physics crate's spaceling does on whatever holds it up. Its
-//! jetpack carries it from place to place, in front of the face and past
-//! whatever is in the way, and a beam carries it out the same way.
+//! jetpack uses the same energy, gravity and collisions as the suit in
+//! Spacewars. Only the rescue beam can lift it through an obstruction.
 //!
 //! It stands on the lit digit blocks that rest at their places in the face,
 //! as the face's surfaces say, on the topmost of a column as the crow
@@ -34,13 +34,10 @@
 //! take root.
 //!
 //! The beam comes for it at the start of an event it cannot stay for,
-//! when it has hovered too long, when it runs out of air underwater, or
+//! when it cannot land or recover, when it runs out of air underwater, or
 //! at the first change of time once it has stayed 20 minutes. A resize
 //! ends its stay at once.
-use std::{
-    f32::consts::{PI, SQRT_2},
-    ops::RangeInclusive,
-};
+use std::{f32::consts::SQRT_2, ops::RangeInclusive};
 
 use engine_common::{
     ClockEventKind, ClockStrandedAccounting, ClockStrandedFlag, ClockStrandedSpaceling,
@@ -50,8 +47,7 @@ pub(crate) use engine_common::{ClockStrandedDeparture as Departure, ClockStrande
 use engine_core::Vec2;
 use engine_rapier::{
     spaceling::{
-        SpacelingAssembly, SpacelingBalance, SpacelingControl, SpacelingGetUpResult,
-        SpacelingSnapshot, SpacelingSpec,
+        SpacelingAssembly, SpacelingBalance, SpacelingControl, SpacelingSnapshot, SpacelingSpec,
     },
     world::{
         BodyId, BodyKind, BodyMotion, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec,
@@ -73,6 +69,8 @@ use crate::{
     layout::Layout,
 };
 
+mod flight;
+use flight::Flight;
 mod shelter;
 mod swimming;
 #[cfg(test)]
@@ -90,34 +88,14 @@ const STAY_TICKS: u64 = 20 * 60 * SECOND;
 /// How long past that its beam waits for the time to change, as it never
 /// does while the time is unknown.
 const GRACE_TICKS: u64 = 90 * SECOND;
-/// How fast its jetpack carries it, in the fight's units a second, and the
-/// shortest and the longest a flight takes.
-const FLIGHT_SPEED: f32 = 28.0;
-const FLIGHT_TICKS: [u64; 2] = [SECOND / 2, 3 * SECOND];
-/// How high a flight arcs over the straight line to where it lands, in the
-/// fight's units: this, and more with the distance, up to the most.
-const ARC: f32 = 1.5;
-const ARC_PER_DISTANCE: f32 = 0.12;
-const ARC_MOST: f32 = 8.0;
-/// How long it takes to right itself as it takes off.
-const RIGHTING_TICKS: u64 = SECOND / 5;
-/// How far above where it lands its jetpack sets it down, in the fight's
-/// units.
+/// Contact allowance for remains lying on the ground.
 const LANDING_GAP: f32 = 0.02;
 /// How often its jetpack leaves a puff of smoke behind it, and how long a
 /// puff lasts.
 const JET_TRAIL_TICKS: u64 = 3;
 const PUFF_TICKS: u64 = SECOND;
-/// How far above where it stood it hovers with nowhere to stand, and how far
-/// and how often it bobs there, in the fight's units and seconds, and the
-/// longest its jetpack holds it aloft with nowhere to go before its beam
-/// comes: about twice as long as Falling lasts on the cabinet, which it
-/// hovers through when its block drops away, and as Falling's at another
-/// display's pace, `Layout::room_ticks`.
+/// How far to rise while waiting for a landing site, in meters.
 const HOVER_RISE: f32 = 3.0;
-const HOVER_BOB: f32 = 0.3;
-const HOVER_BOB_SECONDS: f32 = 1.2;
-const HOVER_TICKS: u64 = 22 * SECOND;
 /// How long it stands on a digit block before it moves on, and on the floor
 /// between its walks there.
 const BLOCK_STAY: RangeInclusive<u64> = 6 * SECOND..=14 * SECOND;
@@ -175,10 +153,9 @@ const BELOW_BLOCK: f32 = 0.25;
 const BEAM_DESCENT_TICKS: u64 = survivor::RESCUE_DESCENT_TICKS;
 const BEAM_TICKS: u64 = BEAM_UP_TICKS;
 const BEAM_RISE: f32 = 10.0;
-/// How long a spaceling knocked down tries to get up before its jetpack
-/// rights it, the least time between two of its requests to, and how long it
-/// stands still before it has found its feet.
-const GET_UP_TICKS: u64 = 2 * SECOND;
+/// Give the body time to fall, settle and try again if something blocks
+/// a recovery. The beam can lift a trapped pilot. The pack needs balance.
+const GET_UP_TICKS: u64 = 6 * SECOND;
 const PRESS_TICKS: u64 = SECOND / 2;
 const STAND_TICKS: u32 = FIXED_HZ / 5;
 /// A spaceling slower than this, in the fight's units a second, and turning
@@ -239,11 +216,6 @@ const fn body() -> BodyId {
 
 const fn perch() -> PhysicsId {
     PhysicsId::new(canonical::STRANDED_PERCHES.start)
-}
-
-/// An angle as the same turn within half a turn of upright.
-fn wrapped(angle: f32) -> f32 {
-    (angle + PI).rem_euclid(2.0 * PI) - PI
 }
 
 /// A lit digit block at rest at its place in the face, with nothing lit
@@ -365,49 +337,6 @@ impl Place {
     }
 }
 
-/// A jetpack flight, from where its feet were to where they will stand.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Flight {
-    from: Vec2,
-    to: Vec2,
-    /// How high it arcs over the straight line between them.
-    arc: f32,
-    /// The angle it took off at, which it rights itself from.
-    angle: f32,
-    ticks: u64,
-}
-
-impl Flight {
-    fn duration(distance: f32, scale: f32) -> u64 {
-        let ticks = (distance / (FLIGHT_SPEED * scale) * FIXED_HZ as f32).ceil() as u64;
-        ticks.clamp(FLIGHT_TICKS[0], FLIGHT_TICKS[1])
-    }
-
-    fn new(from: Vec2, to: Vec2, angle: f32, scale: f32) -> Self {
-        let distance = from.distance_to(to);
-        Self {
-            from,
-            to,
-            arc: (ARC * scale + ARC_PER_DISTANCE * distance).min(ARC_MOST * scale),
-            angle: wrapped(angle),
-            ticks: Self::duration(distance, scale),
-        }
-    }
-
-    /// Where its feet are `ticks` into the flight: up from where they were,
-    /// over the arc, and down onto where they will stand.
-    fn feet(&self, ticks: u64) -> Vec2 {
-        let u = (ticks as f32 / self.ticks as f32).min(1.0);
-        let ease = u * u * (3.0 - 2.0 * u);
-        self.from + (self.to - self.from) * ease + Vec2::Y * (self.arc * (PI * u).sin())
-    }
-
-    /// Its angle `ticks` into the flight, as it rights itself.
-    fn angle(&self, ticks: u64) -> f32 {
-        self.angle * (1.0 - ticks as f32 / RIGHTING_TICKS as f32).max(0.0)
-    }
-}
-
 /// The flag a stranded spaceling planted on a digit block.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Flag {
@@ -441,6 +370,9 @@ pub(crate) struct Surroundings<'a> {
     /// Whether the ordinary floor lies closed, with no visit's course in its
     /// place.
     pub floor: bool,
+    /// Snow's moving panels can support a landing while the trees grow
+    /// or the snow melts. A duck's course can replace them.
+    pub snow_panels: bool,
     /// While the ordinary floor's drain is open, with no visit's course in
     /// its place, the drain's half-width: it stands on either bank.
     pub drain: Option<f32>,
@@ -466,6 +398,12 @@ impl Surroundings<'_> {
 
     fn raining(&self) -> bool {
         self.event == Some(ClockEventKind::Rain)
+    }
+
+    fn floor_surface(&self, collider: ColliderId) -> bool {
+        let id = collider.entity.value();
+        canonical::ARENA_FLOOR.contains(&id)
+            || (self.snow_panels && canonical::RESPONSIVE_PANELS.contains(&id))
     }
 
     /// Whether Falling's bars are coming down where it is.
@@ -521,6 +459,8 @@ pub(crate) struct Strand {
     pub scale: f32,
     /// How fast the fight's bodies fall, in world units a second squared.
     pub fall: f32,
+    /// Energy remaining when the survivor leaves the hills.
+    pub energy: f32,
     /// The fight's seed.
     pub seed: u64,
 }
@@ -545,8 +485,8 @@ pub(crate) struct Stranded {
     pub phase: Phase,
     /// The age it began its phase at.
     pub since: u64,
-    /// Its body, which stands and walks as the physics crate's spaceling
-    /// does, and which its jetpack and its beam carry past everything.
+    /// The same physical suit walks, flies, swims and lands. Only the
+    /// rescue beam takes it through solid objects.
     spaceling: SpacelingAssembly,
     /// What its body is told at the next step.
     control: SpacelingControl,
@@ -572,8 +512,6 @@ pub(crate) struct Stranded {
     headway: (u64, f32),
     /// The age it next looks for a place clear of a crow at.
     wary: u64,
-    /// The age it last had somewhere to stand at, or to go.
-    placed: u64,
     /// The age of its last request to get up.
     pressed: Option<u64>,
     /// The ticks it has stood still for.
@@ -622,8 +560,15 @@ impl Stranded {
             position, angle, ..
         } = strand.motion;
         let feet = position - Vec2::Y.rotate_radians(angle) * spec.half_height();
-        let spaceling = SpacelingAssembly::insert(world, body().entity, position, angle, spec)
+        let mut spaceling = SpacelingAssembly::insert(world, body().entity, position, angle, spec)
             .expect("the room kept for a stranded spaceling");
+        assert!(spaceling.equip_jetpack(strand.energy));
+        assert!(world.set_velocity(
+            spaceling.body(),
+            strand.motion.linear_velocity,
+            strand.motion.angular_velocity,
+            true
+        ));
         let mut stranded = Self {
             layout,
             scale: strand.scale,
@@ -650,7 +595,6 @@ impl Stranded {
             walks: 0,
             headway: (0, feet.x),
             wary: 0,
-            placed: 0,
             pressed: None,
             still: 0,
             digits: around.digits,
@@ -670,14 +614,18 @@ impl Stranded {
         };
         let nearest = blocks(layout, around.surfaces)
             .into_iter()
-            .filter(|block| !block.covered)
+            .filter(|block| {
+                !block.covered
+                    && stranded.reachable(world, block.feet)
+                    && stranded.clear_perch(world, block)
+            })
             .min_by(|a, b| {
                 a.feet
                     .distance_to(feet)
                     .total_cmp(&b.feet.distance_to(feet))
             });
         match nearest {
-            Some(block) => stranded.fly(world, Place::Block(block)),
+            Some(block) => stranded.fly(Place::Block(block)),
             None => stranded.hover(world),
         }
         stranded
@@ -746,48 +694,8 @@ impl Stranded {
         }
     }
 
-    /// Its jetpack takes it to `to`, past everything on the way.
-    fn fly(&mut self, world: &mut PhysicsWorld, to: Place) {
-        self.ghost(world);
-        let across = to.feet().x - self.feet.x;
-        if across.abs() > f32::EPSILON {
-            self.facing = across.signum();
-        }
-        self.flight = Some(Flight::new(self.feet, to.feet(), self.angle, self.scale));
-        self.place = to;
-        self.flights += 1;
-        self.enter(Phase::Flying);
-    }
-
-    /// With nowhere to stand, its jetpack lifts it a little above where it
-    /// is and holds it there. Aloft already, it stays so, until it has been
-    /// without a place for as long as its jetpack holds it up, when its beam
-    /// comes.
-    fn hover(&mut self, world: &mut PhysicsWorld) {
-        if self.age - self.placed >= self.layout.room_ticks(HOVER_TICKS) {
-            self.leave(world, Departure::NoPlace);
-        } else if !matches!(self.place, Place::Air(_)) {
-            let aloft = self.feet + Vec2::Y * (HOVER_RISE * self.scale);
-            self.fly(world, Place::Air(aloft));
-        }
-    }
-
-    /// Where its feet are `ticks` into hovering about `at`, bobbing.
-    fn bobbing(&self, at: Vec2, ticks: u64) -> Vec2 {
-        let turn = 2.0 * PI * ticks as f32 * DT / HOVER_BOB_SECONDS;
-        at + Vec2::Y * (HOVER_BOB * self.scale * turn.sin())
-    }
-
     /// Its beam comes for it, `why`.
     fn leave(&mut self, world: &mut PhysicsWorld, why: Departure) {
-        self.ghost(world);
-        self.flight = None;
-        self.leaving = Some((why, self.feet));
-        self.enter(Phase::BeamedUp);
-    }
-
-    /// Its body goes where it is taken, and meets nothing on the way.
-    fn ghost(&mut self, world: &mut PhysicsWorld) {
         self.abandon_wood(world);
         let body = self.spaceling.body();
         assert!(
@@ -795,24 +703,9 @@ impl Stranded {
                 && world.set_collision_groups(self.spaceling.collider(), CollisionGroups::NONE),
             "a stranded spaceling's body"
         );
-    }
-
-    /// Its jetpack sets it down where it was going: its body is the
-    /// spaceling's again, on its feet there. In the air, with nowhere to
-    /// stand, the jetpack holds it there instead.
-    fn land(&mut self, world: &mut PhysicsWorld, raining: bool, flagged: bool) {
-        self.feet = self.place.feet();
-        self.angle = 0.0;
         self.flight = None;
-        if !matches!(self.place, Place::Air(_)) {
-            let spec = spec(self.scale);
-            let entity = self.spaceling.body().entity;
-            assert!(world.remove_entity(entity), "a stranded spaceling's body");
-            let middle = self.feet + Vec2::Y * (spec.half_height() + LANDING_GAP * self.scale);
-            self.spaceling = SpacelingAssembly::insert(world, entity, middle, 0.0, spec)
-                .expect("the room kept for a stranded spaceling");
-        }
-        self.settle(raining, flagged);
+        self.leaving = Some((why, self.feet));
+        self.enter(Phase::BeamedUp);
     }
 
     /// What it does where it has come to stand: out of the rain there, it
@@ -842,7 +735,7 @@ impl Stranded {
 
     /// The ground under `x` for its feet, where the floor is: none where
     /// nothing holds it up there.
-    fn ground(&self, world: &PhysicsWorld, x: f32) -> Option<Vec2> {
+    fn ground(&self, world: &PhysicsWorld, around: Surroundings<'_>, x: f32) -> Option<Vec2> {
         let above = GROUND_ABOVE * self.scale;
         let hit = world.cast_ray(
             Vec2::new(x, self.layout.floor_y + above),
@@ -853,7 +746,10 @@ impl Stranded {
                 ..Default::default()
             },
         )?;
-        (hit.distance > 1e-3 * self.scale).then_some(hit.point)
+        // A branch or loose fragment can roll away before arrival.
+        // The arena's slabs and moving panels are actual footholds.
+        (around.floor_surface(hit.collider) && hit.distance > 1e-3 * self.scale)
+            .then_some(hit.point)
     }
 
     fn pause_on_floor(&mut self) {
@@ -885,7 +781,16 @@ impl Stranded {
         blocks: &[Block],
         around: Surroundings<'_>,
     ) -> Option<Place> {
-        let clear = |at: Vec2| !around.near_crow(at, self.layout.pitch) && !around.wet(at);
+        let can_wait = self.holds(blocks, around)
+            && !around.raining()
+            && !around.near_crow(self.feet, self.layout.pitch)
+            && !self.off_place();
+        let clear = |pilot: &Self, at: Vec2| {
+            !around.near_crow(at, pilot.layout.pitch)
+                && !around.wet(at)
+                && pilot.reachable(world, at)
+                && (!can_wait || pilot.clear_crossing(world, at))
+        };
         let from = self.feet;
         let nearer = |a: &Block, b: &Block| {
             a.feet
@@ -897,7 +802,9 @@ impl Stranded {
         if around.raining()
             && let Some(cover) = blocks
                 .iter()
-                .filter(|block| block.covered && clear(block.feet))
+                .filter(|block| {
+                    block.covered && clear(self, block.feet) && self.clear_perch(world, block)
+                })
                 .min_by(|a, b| a.headroom.cmp(&b.headroom).then(nearer(a, b)))
         {
             return Some(Place::Block(*cover));
@@ -905,16 +812,44 @@ impl Stranded {
         let mut tops: Vec<Block> = blocks
             .iter()
             .copied()
-            .filter(|block| !block.covered && Some(block.surface) != own && clear(block.feet))
+            .filter(|block| {
+                !block.covered
+                    && Some(block.surface) != own
+                    && clear(self, block.feet)
+                    && self.clear_perch(world, block)
+            })
             .collect();
         tops.sort_by(nearer);
         tops.truncate(NEAR_BLOCKS);
         let on_floor = matches!(self.place, Place::Floor(_));
-        let down = if around.floor && !around.raining() && !on_floor {
-            let [left, right] = self.floor_span();
-            let drift = self.rng.random_range(-FLOOR_DRIFT..=FLOOR_DRIFT) * self.scale;
-            self.ground(world, (from.x + drift).clamp(left, right))
-                .filter(|spot| clear(*spot))
+        // On taller faces a covered ledge can be the only way back up
+        // from the floor. Rest there, then look for an exposed top again.
+        if on_floor
+            && tops.is_empty()
+            && let Some(ledge) = blocks
+                .iter()
+                .filter(|b| b.covered && clear(self, b.feet) && self.clear_perch(world, b))
+                .min_by(|a, b| nearer(a, b))
+        {
+            return Some(Place::Block(*ledge));
+        }
+        let down = if (around.floor
+            || around.drain.is_some()
+            || self.needs_panel(blocks, around)
+            || around.event == Some(ClockEventKind::Meltdown))
+            && !around.raining()
+            && !on_floor
+        {
+            let [left, right] = self.bank(around);
+            let x = if around.bars_falling() {
+                // Head for the outside of this bank, past the digits.
+                if from.x < 0. { left } else { right }
+            } else {
+                let drift = self.rng.random_range(-FLOOR_DRIFT..=FLOOR_DRIFT) * self.scale;
+                (from.x + drift).clamp(left, right)
+            };
+            self.ground(world, around, x)
+                .filter(|spot| clear(self, *spot))
         } else {
             None
         };
@@ -937,15 +872,26 @@ impl Stranded {
             Place::Block(own) => {
                 !around.bars_falling() && blocks.iter().any(|block| block.surface == own.surface)
             }
-            Place::Floor(spot) => self.floor_holds(around, spot.x),
+            Place::Floor(spot) => {
+                self.floor_holds(around, spot.x) || self.needs_panel(blocks, around)
+            }
             Place::Water(_) | Place::Air(_) => false,
         }
     }
 
-    /// Whether the floor holds it at `x`: the ordinary floor lying closed,
-    /// or either bank while its drain is open.
+    /// Prefer a digit to weathering a storm on a moving panel. In a tall
+    /// room even a full charge can leave every digit beyond the suit.
+    fn needs_panel(&self, blocks: &[Block], around: Surroundings<'_>) -> bool {
+        around.snow_panels
+            && blocks
+                .iter()
+                .all(|b| self.departure_energy(b.feet - self.feet) > 1.)
+    }
+
+    /// The closed floor, Meltdown's moving panels or either drain bank.
     fn floor_holds(&self, around: Surroundings<'_>, x: f32) -> bool {
         around.floor
+            || around.event == Some(ClockEventKind::Meltdown)
             || around
                 .drain
                 .is_some_and(|lip| x.abs() >= lip + spec(self.scale).radius)
@@ -973,9 +919,14 @@ impl Stranded {
     fn move_on(&mut self, world: &mut PhysicsWorld, blocks: &[Block], around: Surroundings<'_>) {
         match self.choose(world, blocks, around) {
             Some(place) if place == self.place => {
+                // Even the lowest lit ledge can be beyond a full charge
+                // in portrait. Keep exploring the floor in that case.
+                if matches!(place, Place::Floor(_)) && around.floor {
+                    self.walks = self.rng.random_range(WALKS);
+                }
                 self.until = self.age + self.rng.random_range(BLOCK_STAY);
             }
-            Some(place) => self.fly(world, place),
+            Some(place) => self.fly(place),
             None => self.hover(world),
         }
     }
@@ -1003,7 +954,11 @@ impl Stranded {
         match (self.phase, self.place) {
             (Phase::Flying | Phase::BeamedUp | Phase::Dead, _)
             | (_, Place::Water(_) | Place::Air(_)) => false,
-            (_, Place::Floor(spot)) => self.feet.y < spot.y - BELOW_BLOCK * pitch,
+            // The top of a fallen bar is temporary. Stepping off it
+            // onto the closed floor is not a fall through the drain.
+            (_, Place::Floor(spot)) => {
+                self.feet.y < spot.y.min(self.layout.floor_y) - BELOW_BLOCK * pitch
+            }
             (Phase::GettingUp, _) => false,
             (_, Place::Block(block)) => {
                 (self.feet.x - block.feet.x).abs() > OFF_BLOCK * pitch
@@ -1049,13 +1004,30 @@ impl Stranded {
             }
         }
         let blocks = blocks(self.layout, around.surfaces);
+        // Give it the launch press on the last step of a vanishing
+        // ledge, even if the face was published twice between steps.
+        // A pilot already waiting for charge loses that support.
+        if self.age > self.since
+            && self.flight.is_some_and(|flight| !flight.launched)
+            && self.perch.is_some_and(|old| {
+                around.bars_falling() || !blocks.iter().any(|block| block.surface == old.surface)
+            })
+        {
+            self.remove_perch(world);
+        }
         let drier = self.better_shelter(&blocks, around);
         if self.swim(world, around, &blocks) {
             return;
         }
         let held = self.holds(&blocks, around);
-        if held {
-            self.placed = self.age;
+        if self.phase == Phase::GettingUp {
+            // It cannot launch while down. Let it fall with the loss
+            // of its block and get up wherever it comes to rest.
+            if !held && self.place.block().is_some() {
+                self.remove_perch(world);
+                self.place = Place::Floor(self.feet);
+            }
+            return;
         }
         // A crow too near where it stands, or where it is going.
         let near = |at: Vec2| around.near_crow(at, self.layout.pitch);
@@ -1065,28 +1037,36 @@ impl Stranded {
         let covered = self.place.block().is_some_and(|block| block.covered);
         let exposed = around.raining()
             && !covered
-            && blocks
-                .iter()
-                .any(|block| block.covered && !near(block.feet) && !around.wet(block.feet));
+            && blocks.iter().any(|block| {
+                block.covered
+                    && self.reachable(world, block.feet)
+                    && !near(block.feet)
+                    && !around.wet(block.feet)
+                    && self.clear_perch(world, block)
+            });
         if held && !crowded && !exposed {
-            if self.off_place() {
-                self.fly(world, self.place);
+            if around.snow_panels && self.phase == Phase::Walking {
+                self.pause_on_floor();
+            } else if self.off_place() {
+                self.fly(self.place);
             } else if let Some(block) = drier {
                 self.shelter.moved = true;
-                self.fly(world, Place::Block(block));
+                self.fly(Place::Block(block));
             }
             return;
         }
+        // A diversion interrupts the job. Release a real grip before
+        // attempting a solo takeoff, even for a crow between events.
+        self.abandon_wood(world);
         self.wary = self.age + WARY_TICKS;
         match self.choose(world, &blocks, around) {
             Some(place) if place == self.place => {
                 if self.off_place() {
-                    self.fly(world, place);
+                    self.fly(place);
                 }
             }
             Some(place) => {
-                self.placed = self.age;
-                self.fly(world, place);
+                self.fly(place);
             }
             None => self.hover(world),
         }
@@ -1096,42 +1076,35 @@ impl Stranded {
     /// the block it stands on or is going to, and its body takes what its
     /// jetpack, its beam or its own legs do next.
     pub fn drive(&mut self, world: &mut PhysicsWorld, pools: &[engine_water::Pool]) {
-        self.bring_perch(world);
         let body = self.spaceling.body();
-        let ticks = self.age + 1 - self.since;
-        match (self.phase, self.flight, self.leaving) {
-            (Phase::Flying, Some(flight), _) => {
-                let angle = flight.angle(ticks);
-                let middle = self.middle(flight.feet(ticks), angle);
-                world.set_next_kinematic_pose(body, middle, angle);
-            }
-            (Phase::BeamedUp, _, Some((_, from))) => {
-                let feet = from + Vec2::Y * (BEAM_RISE * self.scale * Self::lifted(ticks));
-                world.set_next_kinematic_pose(body, self.middle(feet, self.angle), self.angle);
-            }
-            (Phase::Hovering, ..) => {
-                let feet = self.bobbing(self.place.feet(), ticks);
-                world.set_next_kinematic_pose(body, self.middle(feet, 0.0), 0.0);
-            }
-            _ => {
-                // The world pulls as its fight fell.
-                debug_assert_eq!(-world.gravity().y, self.fall);
-                // Dead, nothing holds it up or rights it.
-                if self.phase != Phase::Dead {
-                    self.spaceling.apply_control(
-                        world,
-                        self.control,
-                        Vec2::new(0.0, -self.fall),
-                        DT,
-                    );
-                }
-                if !pools.is_empty() {
-                    self.water_forces(world, pools);
-                }
-                self.expected = world
-                    .motion(body)
-                    .map(|motion| motion.linear_velocity - Vec2::new(0.0, self.fall * DT));
-            }
+        if let Some((_, from)) = self.leaving {
+            self.bring_perch(world);
+            let feet =
+                from + Vec2::Y * (BEAM_RISE * self.scale * Self::lifted(self.age + 1 - self.since));
+            world.set_next_kinematic_pose(body, self.middle(feet, self.angle), self.angle);
+            return;
+        }
+
+        debug_assert_eq!(-world.gravity().y, self.fall);
+        if self.phase != Phase::Dead {
+            self.steer(world);
+            self.spaceling
+                .apply_control(world, self.control, world.gravity(), DT);
+        }
+        // Keep the takeoff support through the actual launch press. The next
+        // step needs the destination collider so the boots can land on it.
+        self.bring_perch(world);
+        if !pools.is_empty() {
+            self.water_forces(world, pools);
+        }
+        self.expected = world
+            .motion(body)
+            .map(|motion| motion.linear_velocity + world.gravity() * DT);
+    }
+
+    fn remove_perch(&mut self, world: &mut PhysicsWorld) {
+        if self.perch.take().is_some() {
+            assert!(world.remove_entity(perch()), "a placed perch");
         }
     }
 
@@ -1139,6 +1112,9 @@ impl Stranded {
     /// is drawn, solid for whatever meets it but the birds, which have
     /// perches of their own.
     fn bring_perch(&mut self, world: &mut PhysicsWorld) {
+        if self.flight.is_some_and(|f| !f.launched) {
+            return;
+        }
         let wanted = match (self.leaving, self.phase) {
             (Some(_), _) | (None, Phase::Dead) => None,
             (None, _) => self.place.block(),
@@ -1146,9 +1122,7 @@ impl Stranded {
         if self.perch == wanted {
             return;
         }
-        if self.perch.take().is_some() {
-            assert!(world.remove_entity(perch()), "a placed perch");
-        }
+        self.remove_perch(world);
         if let Some(block) = wanted {
             let half = CELL_HALF * self.layout.pitch;
             let mut cell = ColliderSpec::cuboid(
@@ -1186,76 +1160,69 @@ impl Stranded {
         let age = self.age;
         self.puffs.retain(|puff| age - puff.tick < PUFF_TICKS);
         let ticks = self.age - self.since;
-        match (self.phase, self.flight, self.leaving) {
-            (Phase::BeamedUp, _, Some((why, from))) => {
-                self.feet = from + Vec2::Y * (BEAM_RISE * self.scale * Self::lifted(ticks));
-                return (ticks >= BEAM_TICKS).then_some(Gone::Left(why));
-            }
-            (Phase::Flying, Some(flight), _) => {
-                self.feet = flight.feet(ticks);
-                self.angle = flight.angle(ticks);
-                if ticks.is_multiple_of(JET_TRAIL_TICKS) {
-                    self.smoke();
-                }
-                if ticks >= flight.ticks {
-                    self.land(world, around.raining(), flag.is_some());
-                }
-            }
-            (Phase::Hovering, ..) => {
-                self.feet = self.bobbing(self.place.feet(), ticks);
-                self.angle = 0.0;
-                if ticks.is_multiple_of(JET_TRAIL_TICKS) {
-                    self.smoke();
-                }
-            }
-            _ => {
-                world.clear_body_forces(self.spaceling.body());
-                let snapshot = self
-                    .spaceling
-                    .snapshot(world)
-                    .expect("a stranded spaceling's body");
-                self.angle = snapshot.motion.angle;
-                self.feet = snapshot.motion.position
-                    - Vec2::Y.rotate_radians(self.angle) * spec(self.scale).half_height();
-                let blow = self.expected.take().map_or(0.0, |expected| {
-                    (snapshot.motion.linear_velocity - expected).length()
-                });
-                self.hardest = self.hardest.max(blow);
-                let beyond = LOST * self.scale;
-                let out = self.feet.y < self.layout.floor_y - beyond
-                    || self.feet.x.abs() > self.layout.bounds_max.x + beyond;
-                if self.phase == Phase::Dead {
-                    return self.lie(around, snapshot, out);
-                }
-                if out {
-                    return Some(Gone::Lost);
-                }
-                if blow
-                    >= LETHAL
-                        * self.layout.room_pace()
-                        * spec(self.scale).balance.knockdown_velocity_change
-                {
-                    // Limp, it takes the friction a body comes to rest by,
-                    // for its grip was its controller's.
-                    self.abandon_wood(world);
-                    self.spaceling.go_limp(world);
-                    self.flight = None;
-                    self.enter(Phase::Dead);
-                    return None;
-                }
-                self.breathe(around);
-                self.react(world, around);
-                if !matches!(
-                    self.phase,
-                    Phase::Swimming | Phase::Flying | Phase::Hovering | Phase::BeamedUp
-                ) {
-                    self.act(world, around, snapshot, flag);
-                }
-                return None;
-            }
+        if let Some((why, from)) = self.leaving {
+            self.feet = from + Vec2::Y * (BEAM_RISE * self.scale * Self::lifted(ticks));
+            return (ticks >= BEAM_TICKS).then_some(Gone::Left(why));
+        }
+        world.clear_body_forces(self.spaceling.body());
+        let snapshot = self
+            .spaceling
+            .snapshot(world)
+            .expect("a stranded spaceling's body");
+        self.angle = snapshot.motion.angle;
+        self.feet = snapshot.motion.position
+            - Vec2::Y.rotate_radians(self.angle) * spec(self.scale).half_height();
+        let blow = self.expected.take().map_or(0.0, |expected| {
+            (snapshot.motion.linear_velocity - expected).length()
+        });
+        self.hardest = self.hardest.max(blow);
+        let beyond = LOST * self.scale;
+        let out = self.feet.y < self.layout.floor_y - beyond
+            || self.feet.x.abs() > self.layout.bounds_max.x + beyond;
+        if self.phase == Phase::Dead {
+            return self.lie(around, snapshot, out);
+        }
+        if out {
+            return Some(Gone::Lost);
+        }
+        if blow
+            >= LETHAL * self.layout.room_pace() * spec(self.scale).balance.knockdown_velocity_change
+        {
+            // Limp, it takes the friction a body comes to rest by,
+            // for its grip was its controller's.
+            self.abandon_wood(world);
+            self.spaceling.go_limp(world);
+            self.flight = None;
+            self.enter(Phase::Dead);
+            return None;
+        }
+        if self.jet().is_some() && ticks.is_multiple_of(JET_TRAIL_TICKS) {
+            self.smoke();
         }
         self.breathe(around);
+        // Following the panel down on foot is not a fall through the
+        // drain. Keep the last real foothold in case contact is lost.
+        if around.snow_panels
+            && self.phase == Phase::Standing
+            && matches!(self.place, Place::Floor(_))
+            && snapshot
+                .support
+                .is_some_and(|s| around.floor_surface(s.collider))
+        {
+            self.place = Place::Floor(self.feet);
+        }
+        self.track_load(world);
+        let flying = self.flight.is_some();
+        self.check_flight(world, snapshot, around, flag.is_some());
         self.react(world, around);
+        if !flying
+            && !matches!(
+                self.phase,
+                Phase::Swimming | Phase::Flying | Phase::Hovering | Phase::BeamedUp
+            )
+        {
+            self.act(world, around, snapshot, flag);
+        }
         None
     }
 
@@ -1305,7 +1272,7 @@ impl Stranded {
         {
             return self.dodge(world, around);
         }
-        if self.tend_wood(world, snapshot) {
+        if self.tend_wood(world, snapshot, around) {
             return;
         }
         match self.phase {
@@ -1319,12 +1286,9 @@ impl Stranded {
                     }
                     self.until = self.age + self.rng.random_range(FLOOR_PAUSE);
                     self.enter(Phase::Standing);
-                } else if ticks >= GET_UP_TICKS
-                    || snapshot.get_up_result == SpacelingGetUpResult::Blocked
-                {
-                    // Its jetpack rights it, and takes it back to where it
-                    // stood.
-                    self.fly(world, self.place);
+                } else if ticks >= GET_UP_TICKS {
+                    // Lift requires balance. A trapped pilot needs its beam.
+                    self.leave(world, Departure::NoPlace);
                 } else {
                     let press = snapshot.needs_get_up()
                         && snapshot.contacts > 0
@@ -1395,7 +1359,11 @@ impl Stranded {
                         let [left, right] = self.floor_span();
                         let way = if self.rng.random_bool(0.5) { 1.0 } else { -1.0 };
                         let length = self.rng.random_range(WALK) * scale;
-                        let x = (self.feet.x + way * length).clamp(left, right);
+                        let mut step = way * length;
+                        if self.crosses_delivery(world, step) {
+                            step = -step;
+                        }
+                        let x = (self.feet.x + step).clamp(left, right);
                         self.place = Place::Floor(Vec2::new(x, self.feet.y));
                         self.headway = (self.age, self.feet.x);
                         self.enter(Phase::Walking);
@@ -1593,8 +1561,14 @@ impl Stranded {
     /// How long its jetpack has burned for, in seconds, while it flies or
     /// hovers.
     pub fn jet(&self) -> Option<f32> {
-        matches!(self.phase, Phase::Flying | Phase::Hovering)
-            .then(|| (self.age - self.since) as f32 * DT)
+        self.spaceling
+            .jetpack()
+            .filter(|p| {
+                p.active
+                    && self.leaving.is_none()
+                    && !matches!(self.phase, Phase::Dead | Phase::Swimming)
+            })
+            .map(|p| p.burn_seconds)
     }
 
     pub fn diagnostics(&self) -> ClockStrandedSpaceling {
@@ -1610,6 +1584,8 @@ impl Stranded {
             wood_trip: self.trip.map(|trip| trip.diagnostics()),
             flags: self.flags,
             flights: self.flights,
+            energy_milli: (self.spaceling.energy() * 1000.).round() as u16,
+            jetpack_active: self.jet().is_some(),
             knockdowns: self.knockdowns,
             dodges: self.dodges,
             breath_used_ticks: self.swim.breath_used,

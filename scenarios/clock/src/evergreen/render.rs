@@ -22,6 +22,41 @@ fn block(frame: &mut RenderFrame, pose: Frame, half: Vec2, color: Color) {
         color,
     )
 }
+
+const CUT_FACE: Color = Color::rgb(0.97, 0.75, 0.4);
+
+/// Work from the upper edge down the actual cross section. The bright
+/// line on the log becomes the exposed end of the loose piece.
+fn crosscut(frame: &mut RenderFrame, log: Frame, width: f32, hand: Vec2, progress: f32) {
+    let side = Vec2::X.rotate_radians(log.angle);
+    let up = side * side.y.signum();
+    let edge = log.at + up * (width * 0.5);
+    let tip = edge - up * (width * progress);
+    let mark = Frame {
+        at: (edge + tip) * 0.5,
+        ..log
+    };
+    block(
+        frame,
+        mark,
+        Vec2::new(width * progress * 0.5, 0.035),
+        CUT_FACE,
+    );
+
+    let reach = tip - hand;
+    let stroke = 0.08 + 0.06 * (progress * 5. * std::f32::consts::TAU).sin();
+    let blade = Frame {
+        at: (hand + tip + reach.normalized() * stroke) * 0.5,
+        angle: reach.y.atan2(reach.x),
+    };
+    block(
+        frame,
+        blade,
+        Vec2::new((reach.length() + stroke) * 0.5, 0.028),
+        Color::rgb(0.82, 0.89, 0.94),
+    );
+}
+
 impl Evergreen {
     fn draw_roots(&self, world: &PhysicsWorld, frame: &mut RenderFrame) {
         let ball = self.soil(world);
@@ -66,6 +101,7 @@ impl Evergreen {
         frame: &mut RenderFrame,
         inspect: bool,
         lights: f32,
+        cut: Option<(BodyId, Vec2, f32)>,
     ) {
         if inspect {
             self.draw_roots(world, frame);
@@ -100,6 +136,16 @@ impl Evergreen {
                 color,
             );
         }
+        for piece in &self.offcuts {
+            let pose = Frame::of(world, piece.body);
+            block(frame, pose, piece.half, Color::rgb(0.67, 0.41, 0.20));
+            // A pale cut face keeps the moving piece legible as it turns.
+            let end = Frame {
+                at: pose.point(Vec2::X * (piece.half.x - 0.035)),
+                ..pose
+            };
+            block(frame, end, Vec2::new(0.035, piece.half.y), CUT_FACE);
+        }
         let mut bulbs = Vec::new();
         for b in self.wood.values() {
             let pose = b.frame(world);
@@ -122,6 +168,11 @@ impl Evergreen {
                     bulbs.push(pose.point(cell(t.cell)));
                 }
             }
+        }
+        if let Some((id, hand, progress)) = cut
+            && let Some(b) = self.wood.values().find(|b| b.body == id)
+        {
+            crosscut(frame, Frame::of(world, id), b.shape.width, hand, progress);
         }
         if !bulbs.is_empty() {
             glow(frame, &bulbs, lights);

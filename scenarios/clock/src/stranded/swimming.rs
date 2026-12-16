@@ -87,17 +87,9 @@ impl Stranded {
             if !around.wet(self.visor()) && (flying || !around.wet(self.motion().position)) {
                 return false;
             }
-            if flying {
-                // Stop the kinematic flight where the water met it. Its
-                // programmed flight velocity is not a physical impulse.
-                let body = self.spaceling.body();
-                assert!(world.set_body_kind(body, BodyKind::Dynamic, true));
-                assert!(
-                    world.set_collision_groups(self.spaceling.collider(), CollisionGroups::ALL)
-                );
-                assert!(world.set_velocity(body, Vec2::ZERO, 0., true));
-                self.flight = None;
-            }
+            // Enter the pool with the velocity the suit actually had.
+            self.flight = None;
+            self.abandon_wood(world);
             self.swim.surfaced = 0;
             self.enter(Phase::Swimming);
         }
@@ -106,7 +98,6 @@ impl Stranded {
             return true;
         }
         self.place = Place::Water(self.feet);
-        self.placed = self.age;
         let clear = |b: &&Block| !around.near_crow(b.feet, self.layout.pitch);
         let nearest = |a: &Block, b: &Block| {
             a.feet
@@ -119,14 +110,32 @@ impl Stranded {
             if let Some(landing) = blocks
                 .iter()
                 .filter(clear)
-                .filter(|b| !b.covered && !around.wet(b.feet))
+                .filter(|b| {
+                    !b.covered
+                        && !around.wet(b.feet)
+                        && self.reachable(world, b.feet)
+                        && self.clear_perch(world, b)
+                })
                 .min_by(|a, b| nearest(a, b))
             {
-                self.fly(world, Place::Block(*landing));
+                self.fly(Place::Block(*landing));
                 return true;
             }
             if !around.wet(self.feet) && !around.wet(self.motion().position) {
-                self.move_on(world, &[], around);
+                // Meltwater may leave the pilot standing on the panel
+                // again. A flight back to the floor would chase its old
+                // height while the drain is opening.
+                if self.needs_panel(blocks, around)
+                    && self
+                        .spaceling
+                        .snapshot(world)
+                        .and_then(|s| s.support)
+                        .is_some_and(|s| around.floor_surface(s.collider))
+                {
+                    self.pause_on_floor();
+                } else {
+                    self.move_on(world, &[], around);
+                }
                 return true;
             }
         }

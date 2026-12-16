@@ -1999,6 +1999,8 @@ mod tests {
                 wood_trip: None,
                 flags: 0,
                 flights: 0,
+                energy_milli: 1000,
+                jetpack_active: false,
                 knockdowns: 0,
                 dodges: 0,
                 leaving: None,

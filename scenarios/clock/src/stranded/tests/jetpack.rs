@@ -1,0 +1,298 @@
+//! The pilot asks to fly. The same suit pays for the trip, collides and lands.
+use super::*;
+use engine_rapier::spaceling::jetpack::RISE_SPEED;
+
+#[test]
+fn the_handoff_keeps_the_incoming_velocity_and_partial_charge() {
+    let mut state = ready_with(5. / 3., 42, [12, 34, 5], false);
+    let layout = Layout::new(state.aspect_ratio());
+    let around = Surroundings {
+        surfaces: &state.published,
+        ..state.stranded_view()
+    };
+    let world = state.arena.claim_resident(Owner::Stranded, layout);
+    let strand = Strand {
+        motion: BodyMotion {
+            position: Vec2::new(30., layout.floor_y + 4.),
+            angle: 0.1,
+            linear_velocity: Vec2::new(1.25, -0.9),
+            angular_velocity: -0.15,
+        },
+        facing: 1.,
+        slot: 1,
+        fall: -world.gravity().y,
+        scale: 1.,
+        energy: 0.74,
+        seed: 42,
+    };
+    let pilot = Stranded::new(world, layout, strand, 1, around);
+    let suit = pilot.spaceling.snapshot(world).unwrap();
+    assert_eq!(suit.motion.linear_velocity, strand.motion.linear_velocity);
+    assert_eq!(suit.motion.angular_velocity, strand.motion.angular_velocity);
+    assert_eq!(suit.energy, strand.energy);
+    assert_eq!(pilot.spaceling.jetpack().unwrap().charge, strand.energy);
+    assert_eq!(pilot.diagnostics().energy_milli, 740);
+    assert!(!pilot.diagnostics().jetpack_active);
+}
+
+#[test]
+fn the_pilot_recharges_on_its_old_perch_and_lands_with_the_same_pack() {
+    let mut state = stranded(5. / 3., 42);
+    until_phase(&mut state, Phase::Standing, 10 * SECOND);
+    let pilot = spaceling_mut(&mut state);
+    let old = pilot.perch.unwrap();
+    let start = pilot.spaceling.jetpack().unwrap();
+    assert!(start.burn_seconds > 0.);
+    assert!(pilot.spaceling.set_energy(0.05));
+    pilot.fly(Place::Floor(Vec2::new(pilot.feet.x, pilot.layout.floor_y)));
+    for _ in 0..SECOND {
+        tick(&mut state);
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        let suit = pilot.spaceling.snapshot(world).unwrap();
+        assert_eq!(pilot.perch, Some(old));
+        assert_eq!(suit.support.unwrap().collider.entity, perch());
+        assert_eq!(
+            pilot.spaceling.jetpack().unwrap().burn_seconds,
+            start.burn_seconds
+        );
+        assert!(!pilot.diagnostics().jetpack_active);
+    }
+    let charged = spaceling(&state).spaceling.energy();
+    assert!((0.28..0.31).contains(&charged));
+    let mut lifted = false;
+    let mut coasted = false;
+    let mut previous = spaceling(&state).feet;
+    for _ in 0..flight::TRIP_TICKS {
+        tick(&mut state);
+        let world = state.arena.world().unwrap();
+        let pilot = spaceling(&state);
+        let suit = pilot.spaceling.snapshot(world).unwrap();
+        let pack = pilot.spaceling.jetpack().unwrap();
+        assert_eq!(world.body_kind(body()), Some(BodyKind::Dynamic));
+        assert_eq!(pack.active, pilot.diagnostics().jetpack_active);
+        assert_eq!(pack.active, pilot.jet().is_some());
+        assert!(pilot.feet.distance_to(previous) < 0.6);
+        previous = pilot.feet;
+        if pilot.phase == Phase::Standing {
+            assert!(lifted && coasted);
+            assert!(suit.grounded());
+            assert!(suit.energy < charged);
+            assert!(pack.burn_seconds > start.burn_seconds);
+            assert!(pilot.perch.is_none());
+            return;
+        }
+        if !suit.grounded() {
+            lifted |= pack.active;
+            coasted |= !pack.active && suit.motion.linear_velocity.y < -RISE_SPEED;
+        }
+    }
+    panic!("the pilot never landed");
+}
+
+#[test]
+fn a_solid_ceiling_stops_the_pack_and_removing_it_allows_the_climb() {
+    let mut state = stranded(5. / 3., 42);
+    until_phase(&mut state, Phase::Standing, 10 * SECOND);
+    let nowhere = Surroundings {
+        surfaces: &[],
+        floor: false,
+        ..state.stranded_view()
+    };
+    let mut flag = None;
+    let world = state.arena.held_mut(Owner::Stranded).unwrap();
+    let pilot = state.stranded.spaceling.as_mut().unwrap();
+    let ceiling = PhysicsId::new(canonical::TEST_OBSTACLES.start);
+    let bottom = pilot.feet.y + 2.;
+    assert!(world.insert_body(
+        BodyId::new(ceiling, BodyRole::PRIMARY),
+        BodySpec {
+            kind: BodyKind::Fixed,
+            position: Vec2::new(pilot.feet.x, bottom + 0.1),
+            ..Default::default()
+        },
+        &[ColliderSpec::cuboid(
+            ColliderId::new(ceiling, ColliderRole::PRIMARY, 0),
+            3.,
+            0.1
+        )],
+    ));
+    pilot.synchronize(world, nowhere);
+    // A second publication before physics advances still allows one
+    // push off the ledge, even as the last digit vanishes.
+    pilot.synchronize(world, nowhere);
+    assert!(pilot.perch.is_some());
+    let goal = pilot.place.feet();
+    assert!(goal.y > bottom);
+    let mut touched = false;
+    let before = pilot.spaceling.energy();
+    for _ in 0..SECOND / 2 {
+        pilot.drive(world, &[]);
+        world.step(DT);
+        assert_eq!(pilot.step(world, nowhere, &mut flag), None);
+        let suit = pilot.spaceling.snapshot(world).unwrap();
+        assert_eq!(world.body_kind(body()), Some(BodyKind::Dynamic));
+        // Contact is resolved on the following step. Even at maximum
+        // climb speed the helmet cannot cross the slab in one step.
+        let head = suit.motion.position.y + pilot.spaceling.spec().half_height();
+        assert!(head <= bottom + RISE_SPEED * DT);
+        touched |= world
+            .surface_contacts(pilot.spaceling.collider())
+            .any(|c| c.collider.entity == ceiling);
+    }
+    assert!(touched && pilot.spaceling.energy() < before);
+    assert!(world.remove_entity(ceiling));
+    for _ in 0..2 * SECOND {
+        pilot.drive(world, &[]);
+        world.step(DT);
+        assert_eq!(pilot.step(world, nowhere, &mut flag), None);
+        if pilot.phase == Phase::Hovering {
+            assert!(pilot.feet.distance_to(goal) < 0.2);
+            return;
+        }
+    }
+    panic!("did not clear the opening");
+}
+
+#[test]
+fn losing_a_departure_ledge_stops_the_recharge_even_if_the_landing_is_still_there() {
+    let mut state = stranded(5. / 3., 42);
+    until_phase(&mut state, Phase::Standing, 10 * SECOND);
+    let pilot = spaceling_mut(&mut state);
+    assert!(pilot.spaceling.set_energy(0.05));
+    let floor = Place::Floor(Vec2::new(pilot.feet.x, pilot.layout.floor_y));
+    pilot.fly(floor);
+    tick(&mut state);
+    let changed = Surroundings {
+        surfaces: &[],
+        ..state.stranded_view()
+    };
+    let world = state.arena.held_mut(Owner::Stranded).unwrap();
+    let pilot = state.stranded.spaceling.as_mut().unwrap();
+    assert!(pilot.perch.is_some());
+    let energy = pilot.spaceling.energy();
+    pilot.synchronize(world, changed);
+    assert_eq!(pilot.place, floor);
+    assert!(pilot.perch.is_none());
+    for _ in 0..3 {
+        pilot.drive(world, &[]);
+        world.step(DT);
+        assert_eq!(pilot.step(world, changed, &mut None), None);
+        assert!(!pilot.spaceling.snapshot(world).unwrap().grounded());
+    }
+    assert!(pilot.spaceling.energy() < energy);
+}
+
+#[test]
+fn out_of_reach_digits_leave_the_pilot_exploring_the_floor() {
+    let mut state = stranded(9. / 16., 42);
+    until_phase(&mut state, Phase::Walking, 25 * SECOND);
+    let flights = spaceling(&state).flights;
+    let mut min = spaceling(&state).feet.x;
+    let mut max = min;
+    for _ in 0..60 * SECOND {
+        tick(&mut state);
+        let pilot = spaceling(&state);
+        assert_eq!(pilot.flights, flights);
+        assert!(matches!(pilot.place, Place::Floor(_)));
+        assert!(pilot.leaving.is_none());
+        min = min.min(pilot.feet.x);
+        max = max.max(pilot.feet.x);
+    }
+    assert!(max - min > 4.);
+}
+
+#[test]
+fn a_reachable_digit_still_beats_waiting_on_the_snow_panels() {
+    let mut state = stranded(4. / 3., 42);
+    until_phase(&mut state, Phase::Standing, 10 * SECOND);
+    send_to_floor(&mut state);
+    act(&mut state, ClockAction::preview_event(ClockEventKind::Snow));
+    assert!(state.stranded_view().snow_panels);
+    let pilot = spaceling(&state);
+    assert!(pilot.place.block().is_some());
+    assert_eq!(pilot.phase, Phase::Flying);
+}
+
+#[test]
+fn below_the_digits_the_pilot_lands_recharges_and_rides_the_snow_panel_down() {
+    let mut state = stranded_at(9. / 16., 9715, [10, 0, 50], false);
+    let pilot = spaceling(&state);
+    assert!(matches!(pilot.place, Place::Floor(_)));
+    let charge = pilot.spaceling.energy();
+    let flights = pilot.flights;
+    act(
+        &mut state,
+        ClockAction::preview_event(ClockEventKind::Evergreen),
+    );
+    assert_eq!(state.event_kind(), Some(ClockEventKind::Evergreen));
+    let mut drop = 0_f32;
+    while state.event_kind().is_some() {
+        tick(&mut state);
+        let pilot = spaceling(&state);
+        assert!(pilot.leaving.is_none() && pilot.trip.is_none());
+        assert_eq!(pilot.flights, flights);
+        let suit = pilot
+            .spaceling
+            .snapshot(state.arena.world().unwrap())
+            .unwrap();
+        if let Some(support) = suit.support
+            && canonical::RESPONSIVE_PANELS.contains(&support.collider.entity.value())
+        {
+            drop = drop.max(pilot.layout.floor_y - support.position.y);
+        }
+    }
+    let pilot = spaceling(&state);
+    let suit = pilot
+        .spaceling
+        .snapshot(state.arena.world().unwrap())
+        .unwrap();
+    assert!(drop > 1., "{drop}");
+    assert!(suit.energy > charge && pilot.jet().is_none());
+    assert_eq!(pilot.phase, Phase::Standing);
+}
+
+#[test]
+fn turning_back_up_from_a_dive_needs_more_charge_than_the_climb_alone() {
+    let mut state = stranded(5. / 3., 42);
+    until_phase(&mut state, Phase::Standing, 10 * SECOND);
+    let pilot = spaceling_mut(&mut state);
+    assert!(pilot.spaceling.set_energy(0.72));
+    pilot.fly(Place::Floor(Vec2::new(pilot.feet.x, pilot.layout.floor_y)));
+    for _ in 0..flight::TRIP_TICKS {
+        tick(&mut state);
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        let suit = pilot.spaceling.snapshot(world).unwrap();
+        if suit.motion.linear_velocity.y < -20. {
+            // From rest the pilot could afford the climb even with a
+            // takeoff jump. It cannot also pay to reverse this descent.
+            let climb = Vec2::Y * 20.;
+            assert!(pilot.departure_energy(climb) < suit.energy);
+            assert!(!pilot.reachable(world, pilot.feet + climb));
+            assert!(pilot.reachable(world, pilot.place.feet()));
+            return;
+        }
+    }
+    panic!("the suit never coasted down to the floor");
+}
+
+#[test]
+fn a_vanishing_digit_cannot_hold_up_a_knocked_down_pilot() {
+    let mut state = stranded(5. / 3., 42);
+    until_phase(&mut state, Phase::Standing, 10 * SECOND);
+    let world = state.arena.held_mut(Owner::Stranded).unwrap();
+    assert!(world.set_velocity(body(), Vec2::new(-6., 2.), 18., true));
+    until_phase(&mut state, Phase::GettingUp, SECOND);
+    let changed = Surroundings {
+        surfaces: &[],
+        ..state.stranded_view()
+    };
+    let world = state.arena.held_mut(Owner::Stranded).unwrap();
+    let pilot = state.stranded.spaceling.as_mut().unwrap();
+    assert!(pilot.perch.is_some());
+    pilot.synchronize(world, changed);
+    pilot.drive(world, &[]);
+    assert!(pilot.perch.is_none());
+    assert!(!world.contains_body(BodyId::new(perch(), BodyRole::PRIMARY)));
+}

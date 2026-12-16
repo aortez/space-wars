@@ -7,7 +7,7 @@ use engine_rapier::tree::{self as structure, TreeBody, measure};
 fn collider(body: BodyId) -> ColliderId {
     ColliderId::new(body.entity, ColliderRole::PRIMARY, 0)
 }
-fn dynamic(position: Vec2) -> BodySpec {
+pub(super) fn dynamic(position: Vec2) -> BodySpec {
     BodySpec {
         kind: BodyKind::Dynamic,
         position,
@@ -19,7 +19,7 @@ fn dynamic(position: Vec2) -> BodySpec {
     }
 }
 impl Branch {
-    fn collider(&self) -> ColliderSpec {
+    pub(super) fn collider(&self) -> ColliderSpec {
         ColliderSpec {
             mass_properties: Some(self.shape.mass),
             ..ColliderSpec::cuboid(
@@ -343,6 +343,13 @@ impl Evergreen {
         }
     }
 
+    fn wood_bodies(&self) -> impl Iterator<Item = BodyId> + '_ {
+        self.wood
+            .values()
+            .map(|b| b.body)
+            .chain(self.offcuts.iter().map(|p| p.body))
+    }
+
     /// One immersion sample per solid. The root plate has no displaced
     /// volume of its own. Like the visiting duck this reads the event's
     /// completed pools and leaves the water simulation to their owner.
@@ -354,7 +361,8 @@ impl Evergreen {
         use engine_rapier::buoyancy::{BuoyancyConfig, BuoyantBody};
         self.wet = 0;
         let Some(water) = water else { return };
-        for body in std::iter::once(self.ball()).chain(self.wood.values().map(|b| b.body)) {
+        let mut wet = 0;
+        for body in std::iter::once(self.ball()).chain(self.wood_bodies()) {
             let report = BuoyantBody::apply_box_forces(
                 world,
                 body,
@@ -363,14 +371,15 @@ impl Evergreen {
                 f64::from(crate::events::duck::DT),
             );
             if report.is_some_and(|r| r.submerged_area > 0.) {
-                self.wet += 1;
+                wet += 1;
             }
         }
+        self.wet = wet;
     }
 
     pub(crate) fn remove(&self, world: &mut PhysicsWorld) {
-        for b in self.wood.values() {
-            world.remove_entity(b.body.entity);
+        for body in self.wood_bodies() {
+            world.remove_entity(body.entity);
         }
         world.remove_entity(self.plate().entity);
         world.remove_entity(self.ball().entity);
@@ -379,8 +388,8 @@ impl Evergreen {
     pub(crate) fn observe(&mut self, world: &mut PhysicsWorld, layout: Layout) -> bool {
         if self.wet != 0 {
             world.clear_body_forces(self.ball());
-            for b in self.wood.values() {
-                world.clear_body_forces(b.body);
+            for body in self.wood_bodies() {
+                world.clear_body_forces(body);
             }
         }
         for joint in world.severed_connections().to_vec() {
@@ -390,9 +399,20 @@ impl Evergreen {
         if self.loose_wood {
             self.settle_fragments(world, below);
         }
+        self.offcuts.retain(|piece| {
+            if world
+                .body_solid_bounds(piece.body)
+                .is_some_and(|(_, max)| max.y < below)
+            {
+                world.remove_entity(piece.body.entity);
+                return false;
+            }
+            true
+        });
         // Retire this tree only when the entire assembly has left the room.
         self.soil(world).at.y + HALF.length() < below
             && Frame::of(world, self.plate()).at.y + 7. < below
+            && self.offcuts.is_empty()
             && self.wood.values().all(|b| {
                 world
                     .body_solid_bounds(b.body)

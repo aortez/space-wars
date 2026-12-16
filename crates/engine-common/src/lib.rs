@@ -1866,7 +1866,7 @@ fn shy_crow_water_tolerance() -> ClockCrowWaterTolerance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClockStrandedPhase {
-    /// Carried by its jetpack to where it will stand.
+    /// Making a jetpack trip, including waiting to charge before launch.
     Flying,
     /// Held aloft by its jetpack, with nowhere to stand for the moment.
     Hovering,
@@ -1938,7 +1938,9 @@ impl ClockStrandedDeparture {
 #[serde(rename_all = "kebab-case")]
 pub enum ClockWoodStage {
     Approaching,
+    Cutting,
     Pulling,
+    Carrying,
     Settling,
     Delivered,
     Abandoned,
@@ -1948,6 +1950,10 @@ pub enum ClockWoodStage {
 pub struct ClockWoodTrip {
     pub stage: ClockWoodStage,
     pub entity: u64,
+    /// After a crosscut, the original log. The entity above now names the
+    /// bare piece in transit. Both remain physical parts of the grove.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_from: Option<u64>,
     /// The wood's original, intended and last seen center along the floor, in mm.
     pub from_milli: i32,
     pub goal_milli: i32,
@@ -1978,6 +1984,12 @@ pub struct ClockStrandedSpaceling {
     pub flags: u32,
     /// The times its jetpack has carried it to another place.
     pub flights: u32,
+    /// Energy shared by jumping and jetpack lift, from 0 to 1000.
+    #[serde(default)]
+    pub energy_milli: u16,
+    /// The jetpack delivered thrust on this step.
+    #[serde(default)]
+    pub jetpack_active: bool,
     /// The times something has knocked it down.
     pub knockdowns: u32,
     /// The times it has run from Falling's bars.

@@ -40,28 +40,80 @@ green, and a shed bough can still have several segments joined together.
 It leaves larger pieces alone.
 
 The visitor chooses the nearest clear landing, preferring a route toward
-the middle of the room. It sets a goal four meters from the wood, lands
-two meters from it and walks up to the exposed end. It grips the solid
-wood, backs up and slows down before opening its hand. The original
-piece must stay within 35 cm of the goal, nearly still on the floor, for
-half a second after release. The visitor pauses, then flies away. In an
-early trial it walked back through the delivery and pushed it toward the
-tree again.
+the middle of the room. A crossing beyond the pack's range needs a dry
+stop along the way. The visitor lands there, recharges on the floor and
+takes off again. It sets a goal four meters from the wood, lands two
+meters from it and walks up to the exposed end. When it cannot fly a
+piece away, it grips the log, backs up and slows down before opening
+its hand. Either way, the piece must rest on the floor within 35 cm of
+the goal for half a second after release. The visitor pauses, then tries
+to fly away. Where the digits are too high it may need to walk instead.
+Before a stroll it checks where the wood is now and turns away if its
+path would take it through the delivery. In a portrait trial it once
+pushed the piece 15 m back across the floor.
 
 Each visitor makes at most one attempt. A lost grip, a stalled pull, a
-knockdown or a new event ends the attempt. The piece stays where physics
-leaves it. In a test with a deliberately broken tip, the visitor moved the
+knockdown or a new event ends the attempt. A visitor fleeing a crow
+lets go before takeoff. The piece stays where physics leaves it.
+In a test with a deliberately broken tip, the visitor moved the
 260 kg segment with its foliage still attached.
 
 ![A stranded spaceling takes the end of a loose segment, backs up and leaves it on the floor](../screenshots/clock/tanks-1024x768-stranded-wood-zoom.png)
 
-The close-up follows one run at 1024×768 with seed 9715, steady lamps and
-the reading held at 12:39:50. Preview Tanks, Evergreen, Snow, Snow and
-Falling in order, waiting 20 seconds after each storm. The bars broke
-branches off the trees. The visitor found its own piece and moved it
-3.93 m. The client test `tanks_a_stranded_spaceling_hauls_wood_after_falling`
-replays the sequence and saves the strip when `SPACEWARS_TANKS_ARTIFACTS`
-names a directory.
+The close-up shows an earlier visit after two storms. Meltwater moves
+the floor panels and changes which branches end up in the open.
+To see a pull independently of the weather, use 1024×768, seed 9715,
+steady lamps, automatic events off and the reading held at 12:28:50.
+Preview Tanks. When the fight ends, preview Evergreen. Ten seconds
+later, preview Falling. The trees have grown in and the bars knock
+branches loose. The visitor pulled a 220 kg segment 3.925 m in this
+replay. The client test `tanks_a_stranded_spaceling_hauls_wood_after_falling`
+saves the strip when `SPACEWARS_TANKS_ARTIFACTS` names a directory.
+
+### Cutting and flying a load
+
+At Clock gravity, even a bare 150 kg log weighs 2.7 kN. The hand can
+exert 2.2 kN. The pilot plans a lift only if the load's weight leaves
+at least a third of that force for acceleration. A 75 kg piece qualifies.
+
+The pilot checks for a free segment lying across a clear stretch of
+floor with its bare end toward the hand. It needs three meters of headroom.
+The cut takes one second within reach. An interruption leaves the log
+whole. At completion, the midpoint becomes two cut faces. The tip keeps
+its body, foliage and remaining mass. The bare half becomes a separate
+`LooseWood` body. Both inherit the original spin and the velocity at
+their own centers of mass.
+
+The visitor checks its reach again and grips the new piece. The shared
+`jetpack::Carry` controller waits for a steady stance and at least 70%
+charge. It taps jump and coasts briefly so the wood can catch up before
+the pack fires. It steers with walk and jump in the suit's gravity frame,
+slows over the target and lets the boots take the landing. The hand
+stays closed until touchdown. A slipping grip drops a moving body.
+
+Run the same sequence at 20:10:50. The visitor cut 75 kg from a 210 kg
+segment, flew the offcut 3.873 m and left it 13 cm short of the mark.
+The 135 kg tip stayed behind. Set `SPACEWARS_TANKS_ARTIFACTS`
+to a directory outside the checkout and run
+`tanks_a_stranded_spaceling_flies_a_cut_piece_after_falling` for a
+close-up.
+
+On a tall face the pilot can run out of fuel hovering below the digits.
+When every digit is out of reach, it can land on a vacant snow panel
+and recharge. It follows the panel down as the drain opens. A duck
+occupying the course rules out that landing. In the same short replay
+at 9:16 and 21:12:50, the pilot landed during the grow-in and later
+carried a 75 kg piece 3.89 m.
+
+For a visit with meltwater, use 14:09:50. Let Evergreen finish, then
+preview Snow twice and finally Falling. Wait 20 seconds after Evergreen
+and after each storm. With both water profiles the pilot found a 170 kg
+segment and flew a 75 kg piece about 3.88 m. It picked up wood on
+opposite sides of the room in the two runs.
+
+In Spacewars, the same controller flies the two-meter hatch
+beam clear of the door on a rotating planet in
+`carry_the_beam_away_from_the_hatch_on_a_rotating_planet`.
 
 ## What to try next
 

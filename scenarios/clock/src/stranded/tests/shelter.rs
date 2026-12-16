@@ -42,7 +42,7 @@ fn shower_with_amount(
     }
     act(&mut state, ClockAction::preview_event(ClockEventKind::Rain));
     assert_eq!(state.event_kind(), Some(ClockEventKind::Rain));
-    until_phase(&mut state, Phase::Sheltering, FLIGHT_TICKS[1] + 1);
+    until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS + 1);
     state
 }
 
@@ -89,10 +89,18 @@ fn the_visitor_flies_from_a_flooding_perch_to_dry_cover() {
     assert_eq!(first.key, [2, 5, 3]);
 
     let mut wet_ticks = 0;
+    let mut wet_in_flight = 0;
+    let mut waiting_charge = None;
+    let mut thrust = false;
     let mut landed = false;
-    for _ in 0..RAINING_TICKS {
-        tick(&mut state);
-        if wet_boot(&state) {
+    // A slow approach can put the boots straight into a puddle on the
+    // very tick that shower() observes the landing.
+    for i in 0..=RAINING_TICKS {
+        if i > 0 {
+            tick(&mut state);
+        }
+        let wet = wet_boot(&state);
+        if wet {
             assert!(!landed);
             wet_ticks += 1;
             if wet_ticks == 1 {
@@ -120,17 +128,29 @@ fn the_visitor_flies_from_a_flooding_perch_to_dry_cover() {
         } else {
             assert!(!landed);
             assert_eq!(pilot.phase, Phase::Flying);
+            if pilot.flight.unwrap().launched {
+                thrust |= pilot.jet().is_some();
+                wet_in_flight += u64::from(wet);
+            } else {
+                // The decision comes after half a second. A depleted
+                // pilot must keep its footing to recharge before lift.
+                assert_eq!(pilot.perch, Some(first));
+                let charge = pilot.spaceling.energy();
+                if let Some(previous) = waiting_charge.replace(charge) {
+                    assert!(charge > previous);
+                }
+            }
         }
     }
-    assert!(landed);
-    assert!((SECOND / 2..SECOND).contains(&wet_ticks), "{wet_ticks}");
+    assert!(thrust && landed);
+    assert!(wet_in_flight < SECOND / 2, "{wet_in_flight}");
 }
 
 #[test]
 fn it_can_reach_a_neighbor_but_does_not_hop_back_when_the_landing_floods() {
     for (seed, time, first, last, floods) in [
-        (3243, [8, 8, 50], [1, 0, 3], [0, 0, 3], false),
-        (9715, [20, 50, 50], [3, 0, 3], [3, 5, 3], true),
+        (3243, [8, 18, 50], [1, 0, 3], [0, 0, 3], false),
+        (6889, [20, 8, 50], [2, 5, 3], [2, 0, 3], true),
     ] {
         let mut state = shower(ClockFont::Classic, seed, time);
         let flights = spaceling(&state).flights;
@@ -162,11 +182,11 @@ fn a_short_soaking_is_not_worth_a_long_flight() {
         .into_iter()
         .find(|b| b.key == [3, 5, 3])
         .unwrap();
-    let flight = Flight::new(pilot.feet, across.feet, pilot.angle, pilot.scale);
-    assert!(flight.ticks > SECOND);
+    let crossing = Flight::crossing_ticks(across.feet - pilot.feet);
+    assert!(crossing > SECOND);
     let (longest, waist) = wait_in_place(&mut state);
     assert!(waist);
-    assert!((SECOND..flight.ticks).contains(&longest));
+    assert!((SECOND..crossing).contains(&longest));
 }
 
 #[test]
@@ -182,18 +202,28 @@ fn it_will_cross_a_long_gap_if_the_water_persists() {
     let mut state =
         shower_with_amount(ClockFont::Classic, 396, [20, 8, 50], ClockRainAmount::Heavy);
     assert_eq!(spaceling(&state).diagnostics().perch, Some([2, 5, 3]));
+    let across = blocks_of(&state)
+        .into_iter()
+        .find(|b| b.key == [1, 5, 3])
+        .unwrap();
     let mut wet = 0;
     for _ in 0..RAINING_TICKS {
         tick(&mut state);
         wet = if wet_boot(&state) { wet + 1 } else { 0 };
         let pilot = spaceling(&state);
-        if let Some(flight) = pilot.flight {
-            assert_eq!(pilot.diagnostics().perch, Some([1, 5, 3]));
-            assert!(wet_at(&state, pilot.motion().position));
-            assert!(flight.ticks > SECOND);
-            assert_eq!(wet, flight.ticks);
-            return;
+        let crossing = Flight::crossing_ticks(across.feet - pilot.feet);
+        assert!(crossing > SECOND);
+        // The water can fall below the waist just as the wait expires.
+        // Leave on the first tick that satisfies both conditions.
+        if wet < crossing || !wet_at(&state, pilot.motion().position) {
+            assert!(pilot.flight.is_none());
+            continue;
         }
+        assert!(pilot.flight.is_some());
+        assert_eq!(pilot.place, Place::Block(across));
+        until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
+        assert_eq!(spaceling(&state).perch, Some(across));
+        return;
     }
     panic!("expected a flight");
 }

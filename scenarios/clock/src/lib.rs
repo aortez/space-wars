@@ -2441,6 +2441,13 @@ impl ClockState {
             floor: ordinary
                 && self.floor.mode() == engine_common::ClockFloorMode::Closed
                 && event != Some(ClockEventKind::Tanks),
+            // A storm leases a visit's panels even without a duck.
+            snow_panels: matches!(self.active_event, Some(ActiveEvent::Snow(_)))
+                && self
+                    .arena
+                    .vacant
+                    .as_ref()
+                    .is_some_and(|terrain| terrain.responsive_floor().is_some()),
             // An open drain leaves it a bank on either side.
             drain: (ordinary && self.floor.mode() == engine_common::ClockFloorMode::DrainOpen)
                 .then(|| Layout::new(self.aspect_ratio()).drain_half_width()),
@@ -2515,6 +2522,9 @@ impl ClockState {
             .expect("the stranded spaceling's claim keeps a world");
         if advance {
             let gone = self.stranded.step(world, around);
+            if let Some(pilot) = &mut self.stranded.spaceling {
+                pilot.finish_cut(world, &mut self.grove);
+            }
             if let Some(x) = self.stranded.take_burial() {
                 self.bury_stranded(x);
             }

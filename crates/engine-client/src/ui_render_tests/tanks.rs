@@ -1028,9 +1028,11 @@ fn tanks_the_hills_leave_a_spaceling_stranded_on_the_clock() {
         }
         assert!(state.tanks_state().is_some());
         assert_eq!(spaceling(&state).unwrap().phase, Phase::Flying);
+        let pilot = spaceling(&state).unwrap();
+        assert!(pilot.jetpack_active && pilot.energy_milli < 1000);
         let mut strip = vec![shot_from(&state, -0.2)];
         // On the digit it lands on, it plants its flag.
-        until(&mut state, Phase::Planting, 4 * 60);
+        until(&mut state, Phase::Planting, 12 * 60);
         for _ in 0..30 {
             step(&mut state);
         }
@@ -1058,7 +1060,7 @@ fn tanks_the_hills_leave_a_spaceling_stranded_on_the_clock() {
             &[ClockAction::preview_event(ClockEventKind::Rain)],
             Duration::ZERO,
         );
-        until(&mut state, Phase::Sheltering, 4 * 60);
+        until(&mut state, Phase::Sheltering, 12 * 60);
         for _ in 0..14 * 60 {
             step(&mut state);
         }
@@ -1105,16 +1107,10 @@ fn tanks_the_hills_leave_a_spaceling_stranded_on_the_clock() {
 
 /// The fight leaves a visitor. Falling breaks an evergreen and leaves a
 /// clear route away from the debris. No branch or pilot is placed by hand.
-#[test]
-fn tanks_a_stranded_spaceling_hauls_wood_after_falling() {
-    use ClockEventKind::{Evergreen, Falling, Snow, Tanks};
-    use engine_common::{ClockStrandedPhase as Phase, ClockWoodStage as Stage};
-
-    let camera = Camera::new();
-    let viewport = Viewport::new(1024., 768.);
-    camera.window.set_size(PhysicalSize::new(1024, 768));
-    let mut state = face_fight(viewport, 9715);
-    for kind in [Tanks, Evergreen, Snow, Snow, Falling] {
+fn wood_after_falling(viewport: Viewport, reading: [u8; 3]) -> scenario_clock::ClockState {
+    use ClockEventKind::{Evergreen, Falling, Tanks};
+    let mut state = face_fight_at(viewport, 9715, reading);
+    for kind in [Tanks, Evergreen, Falling] {
         if kind != Tanks {
             ClockScenario::step(
                 &mut state,
@@ -1123,6 +1119,15 @@ fn tanks_a_stranded_spaceling_hauls_wood_after_falling() {
             );
         }
         assert_eq!(state.event_kind(), Some(kind));
+        if kind == Evergreen {
+            // Drop the bars at the end of the ten-second grow-in. Waiting
+            // for meltwater changes which branches reach the open floor.
+            for _ in 0..10 * scenario_clock::FIXED_HZ {
+                step(&mut state);
+            }
+            assert_eq!(state.snow_state().unwrap().melted, 0);
+            continue;
+        }
         for _ in 0..3600 {
             step(&mut state);
             if state.event_kind().is_none() {
@@ -1130,13 +1135,94 @@ fn tanks_a_stranded_spaceling_hauls_wood_after_falling() {
             }
         }
         assert!(state.event_kind().is_none());
-        if matches!(kind, Evergreen | Snow) {
-            for _ in 0..1200 {
-                step(&mut state);
-            }
-        }
     }
 
+    state
+}
+
+#[test]
+fn tanks_a_stranded_spaceling_flies_a_cut_piece_after_falling() {
+    use engine_common::ClockWoodStage as Stage;
+
+    let camera = Camera::new();
+    let viewport = Viewport::new(1024., 768.);
+    camera.window.set_size(PhysicalSize::new(1024, 768));
+    let mut state = wood_after_falling(viewport, [20, 10, 50]);
+    let mut shots = Vec::new();
+    let mut source: Option<(u64, f32, f32)> = None;
+    let mut center = 0.;
+    for _ in 0..1800 {
+        step(&mut state);
+        let visitor = state.stranded_state().unwrap().spaceling.unwrap();
+        let Some(trip) = visitor.wood_trip else {
+            continue;
+        };
+        assert_ne!(trip.stage, Stage::Abandoned);
+        let capture = match shots.len() {
+            0 => trip.stage == Stage::Cutting && visitor.phase_tick >= 40,
+            1 => {
+                trip.stage == Stage::Carrying
+                    && visitor.jetpack_active
+                    && trip.at_milli.abs_diff(trip.from_milli) >= 1500
+            }
+            _ => trip.stage == Stage::Delivered,
+        };
+        if !capture {
+            continue;
+        }
+        let wood = state
+            .evergreens()
+            .into_iter()
+            .flat_map(|tree| tree.wood)
+            .collect::<Vec<_>>();
+        let part = |id| wood.iter().find(|b| b.body.entity.value() == id).unwrap();
+        let load = part(trip.entity);
+        if let Some((log, mass, y)) = source {
+            assert_eq!(trip.cut_from, Some(log));
+            assert_ne!(trip.entity, log);
+            assert!(load.tissue.is_none());
+            assert!((load.mass - 0.075).abs() < 1e-5);
+            assert!((load.mass + part(log).mass - mass).abs() < 1e-5);
+            if shots.len() == 1 {
+                assert!(load.motion.position.y > y + 0.75);
+            } else {
+                assert!(trip.at_milli.abs_diff(trip.goal_milli) < 350);
+            }
+        } else {
+            source = Some((trip.entity, load.mass, load.motion.position.y));
+            // Frame the whole route, allowing for the half piece toward the pilot.
+            let way = (trip.goal_milli - trip.from_milli).signum() as f32;
+            center = (trip.from_milli + trip.goal_milli) as f32 / 2000. + way * 0.25;
+        }
+        let mut frame = ClockScenario::render_frame(&state);
+        frame.camera.center.x = center;
+        frame.camera.center.y = -41.75;
+        frame.camera.height = 5.8;
+        shots.push(draw(&camera.ui, &camera.window, &frame, viewport, false));
+        if shots.len() == 3 {
+            break;
+        }
+    }
+    assert_eq!(shots.len(), 3);
+    camera.keep(
+        "1024x768-stranded-wood-flight-zoom",
+        &zoom(
+            &[&shots[0], &shots[1], &shots[2]],
+            [512., 400.],
+            (966, 410),
+            1,
+        ),
+    );
+}
+
+#[test]
+fn tanks_a_stranded_spaceling_hauls_wood_after_falling() {
+    use engine_common::{ClockStrandedPhase as Phase, ClockWoodStage as Stage};
+
+    let camera = Camera::new();
+    let viewport = Viewport::new(1024., 768.);
+    camera.window.set_size(PhysicalSize::new(1024, 768));
+    let mut state = wood_after_falling(viewport, [12, 28, 50]);
     // Take three shots of the same patch of floor, at pickup,
     // halfway back and as the visitor leaves by jetpack.
     let mut shots = Vec::new();
@@ -1156,6 +1242,7 @@ fn tanks_a_stranded_spaceling_hauls_wood_after_falling() {
                 trip.stage == Stage::Delivered
                     && visitor.phase == Phase::Flying
                     && visitor.phase_tick >= 4
+                    && visitor.jetpack_active
             }
         };
         if !capture {
@@ -1191,8 +1278,8 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
     // `fatal`th, a bar kills it.
     let seed = 9715;
     for (size, patch, scale, clear, fatal) in [
-        ((1024, 768), (72, 60), 5, 6, 2),
-        ((800, 480), (60, 48), 6, 8, 3),
+        ((1024, 768), (72, 60), 5, (2, 0), (6, 75)),
+        ((800, 480), (60, 48), 6, (8, 75), (3, 75)),
     ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         camera.window.set_size(PhysicalSize::new(size.0, size.1));
@@ -1204,15 +1291,19 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
         };
         // The fight's run until `ticks` into the spaceling's `walk`th walk
         // on the floor, when Falling begins.
-        let falling = |walk: usize, ticks: usize| {
+        let falling = |(walk, ticks): (usize, usize)| {
             let mut state = face_fight(viewport, seed);
             let (mut walks, mut walking) = (0, false);
-            while walks < walk {
+            for _ in 0..10 * 60 * 60 {
+                if walks == walk {
+                    break;
+                }
                 step(&mut state);
                 let now = spaceling(&state).is_some_and(|it| it.phase == Phase::Walking);
                 walks += usize::from(now && !walking);
                 walking = now;
             }
+            assert_eq!(walks, walk, "{name} {seed}: {:?}", spaceling(&state));
             for _ in 0..ticks {
                 step(&mut state);
             }
@@ -1249,9 +1340,9 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
         let feet = |state: &scenario_clock::ClockState| spaceling(state).unwrap().position_milli;
         let mut strip = Vec::new();
 
-        // With Falling 1.25 s into the `clear` walk, it stops to look up as
+        // When Falling interrupts the clear walk, it stops to look up as
         // the bars begin to come down, and runs clear of them along its bank.
-        let mut state = falling(clear, 75);
+        let mut state = falling(clear);
         steps(&mut state, 6);
         strip.push(shot(&state, feet(&state)));
         until(&mut state, Phase::Dodging, 30);
@@ -1274,7 +1365,7 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
         // With Falling 1.25 s into the `fatal` walk, it runs, and a bar comes
         // down on it and kills it. Its remains lie dulled, turn to dirt, and
         // grass grows from the dirt.
-        let mut state = falling(fatal, 75);
+        let mut state = falling(fatal);
         until(&mut state, Phase::Dodging, 30);
         steps(&mut state, 12);
         assert_eq!(spaceling(&state).unwrap().phase, Phase::Dodging, "{name}");
@@ -1349,7 +1440,12 @@ fn tanks_a_stranded_spaceling_moves_out_of_the_runoff() {
                     assert_eq!(pilot.perch, Some([2, 5, 3]));
                     2.4
                 }
-                1 if pilot.phase == Phase::Flying && pilot.phase_tick == 21 => 0.5,
+                1 if pilot.phase == Phase::Flying
+                    && pilot.phase_tick >= 21
+                    && pilot.jetpack_active =>
+                {
+                    0.5
+                }
                 2 if pilot.phase == Phase::Sheltering && pilot.phase_tick == 60 => {
                     assert_eq!(pilot.perch, Some([2, 0, 3]));
                     2.4
@@ -1398,7 +1494,9 @@ fn tanks_a_stranded_spaceling_surfaces_and_lands_as_the_aquarium_drains() {
             let feet = on_screen(state, size, pilot(state).position_milli);
             (pixels, [feet[0], feet[1] - patch.1 as f32 * 0.1])
         };
-        let mut shots = vec![shot(&state)];
+        // The hills can be gone before the pilot reaches its digit.
+        // Keep the original flood timing and follow the actual landing.
+        let mut shots = Vec::new();
         ClockScenario::step(
             &mut state,
             &[ClockAction::preview_event(ClockEventKind::Aquarium)],
@@ -1408,6 +1506,10 @@ fn tanks_a_stranded_spaceling_surfaces_and_lands_as_the_aquarium_drains() {
             step(&mut state);
             let visitor = pilot(&state);
             match shots.len() {
+                0 if visitor.phase == Phase::Planting && visitor.phase_tick == 24 => {
+                    assert!(visitor.perch.is_some() && !visitor.jetpack_active);
+                    shots.push(shot(&state));
+                }
                 1 if visitor.breath_used_ticks >= 30 => {
                     assert_eq!(visitor.phase, Phase::Swimming);
                     shots.push(shot(&state));
@@ -1416,7 +1518,12 @@ fn tanks_a_stranded_spaceling_surfaces_and_lands_as_the_aquarium_drains() {
                     shots.push(shot(&state));
                     camera.keep(&name, &shots[2].0);
                 }
-                3 if visitor.phase == Phase::Flying && visitor.phase_tick == 10 => {
+                // While the water drains the pilot can coast for a while
+                // before firing the pack to brake above the new ledge.
+                3 if visitor.phase == Phase::Flying
+                    && visitor.phase_tick >= 30
+                    && visitor.jetpack_active =>
+                {
                     shots.push(shot(&state));
                 }
                 4 if visitor.phase == Phase::Standing && visitor.perch.is_some() => {
