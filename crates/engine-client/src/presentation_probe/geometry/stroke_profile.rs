@@ -3,7 +3,7 @@
 //! detailed per-piece clocks are excluded from both plain controls.
 use super::{Context, Error, Stamp, live_retained, save_png};
 use crate::{
-    client_scenarios::gpu_scene::{
+    gpu_scene::{
         CompositePresenter, Mode, PlanMode,
         encode_profile::EncodeProfile,
         mesh::MeshBuilder,

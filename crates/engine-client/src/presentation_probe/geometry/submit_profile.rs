@@ -2,7 +2,7 @@
 //! Stage clocks do not measure GPU-active time and add no intermediate GL waits.
 use super::{Context, Error, Stamp, live_retained, save_png};
 use crate::{
-    client_scenarios::gpu_scene::{
+    gpu_scene::{
         CompositePresenter, Mode, presentation,
         streaming::{self, Policy as StreamPolicy},
         submit_profile::{NAMES, Profile, balanced_order},

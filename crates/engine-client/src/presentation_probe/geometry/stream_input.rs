@@ -2,7 +2,7 @@
 //! timings. Definitions stay alive with this sequence, unlike live producer GC.
 use super::{Error, live_retained, terrain};
 use crate::{
-    client_scenarios::gpu_scene::{
+    gpu_scene::{
         plan::Shape,
         presentation::{self, Clip, Pass, Plan},
     },

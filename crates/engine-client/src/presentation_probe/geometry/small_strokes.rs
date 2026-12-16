@@ -4,7 +4,7 @@ use super::{
     Context, Control, Error, HISTORY, Stamp, decisions, encode, live_retained, presenter, save_png,
 };
 use crate::{
-    client_scenarios::gpu_scene::{
+    gpu_scene::{
         CompositePresenter, Mode, PlanMode,
         mesh::MeshBuilder,
         presentation::{self, Clip, Pass, Plan},

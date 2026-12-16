@@ -3,7 +3,7 @@
 //! validation and empty-hook calibration are outside throughput samples.
 use super::{Context, Control, Error, HISTORY, Stamp, encode, live_retained};
 use crate::{
-    client_scenarios::gpu_scene::{
+    gpu_scene::{
         PlanMode,
         mesh::MeshBuilder,
         presentation::{self, Plan},

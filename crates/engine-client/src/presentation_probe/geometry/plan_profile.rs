@@ -3,7 +3,7 @@
 //! it is not a long live-match, latency, text/UI or scanout benchmark.
 use super::{Context, Error, Stamp, live_retained, save_png};
 use crate::{
-    client_scenarios::gpu_scene::{
+    gpu_scene::{
         CompositePresenter, Mode, PlanMode,
         presentation::{self, Plan, scratch::Scratch},
         streaming::Policy,

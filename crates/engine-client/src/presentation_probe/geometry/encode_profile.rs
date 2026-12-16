@@ -2,7 +2,7 @@
 //! Simulation/source/projection run outside timing; no GL drawing or uploads.
 use super::{Context, Error, Stamp, live_retained};
 use crate::{
-    client_scenarios::gpu_scene::{
+    gpu_scene::{
         encode_profile::EncodeProfile,
         mesh::MeshBuilder,
         presentation,
