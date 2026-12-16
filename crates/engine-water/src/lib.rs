@@ -12,6 +12,7 @@ pub mod immersion;
 mod impact;
 mod mixing;
 mod moving_bed;
+mod settling;
 mod slopes;
 mod solids;
 mod splash;
@@ -40,9 +41,11 @@ const MAX_AMOUNT: f64 = 1.0e12;
 
 /// Versioned physical parameter profile for reproducible A/B comparisons.
 ///
-/// `BaselineV1` preserves the pre-#362 solver configuration. `CandidateV1` is
-/// the versioned target profile tuned by #443/#444 (identical to `BaselineV1`
-/// until those model branches land so #442 changes no scenario defaults).
+/// `BaselineV1` preserves the pre-#362 solver configuration (`WaterConfig::default()`
+/// keeps both settling terms at zero so existing scenario defaults stay unchanged
+/// until #446 adopts the tuned profile). `CandidateV1` enables the #443
+/// scale-selective pool-settling terms (`lateral_viscosity` and `surface_tension`),
+/// scaled smoothly with caller gravity anchored at 18 m/s².
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WaterProfile {
     BaselineV1,
@@ -63,7 +66,21 @@ impl WaterProfile {
     /// `config` without altering bounds, capacities, or gravity.
     pub fn apply(self, config: WaterConfig) -> WaterConfig {
         match self {
-            Self::BaselineV1 | Self::CandidateV1 => config,
+            Self::BaselineV1 => WaterConfig {
+                lateral_viscosity: 0.0,
+                surface_tension: 0.0,
+                ..config
+            },
+            Self::CandidateV1 => {
+                // Scale time-dependent rates smoothly if a caller runs at a
+                // non-default gravity pace, anchored at world gravity 18 m/s².
+                let pace = (config.gravity / 18.0).sqrt();
+                WaterConfig {
+                    lateral_viscosity: 2.2 * pace,
+                    surface_tension: 4.0 * (config.gravity / 18.0),
+                    ..config
+                }
+            }
         }
     }
 }
@@ -102,6 +119,15 @@ pub struct WaterConfig {
     /// How fast pool surface velocities decay, per second: each substep
     /// divides a face's velocity by 1 + damping * dt.
     pub damping: f64,
+    /// Lateral kinematic viscosity (m²/s) diffusing face velocities across
+    /// connected wet interior faces (`nu * d²v/dx²`). Damps grid-scale (`2*dx`)
+    /// spikes strongly while leaving uniform bulk drainage intact. Zero keeps
+    /// the original inviscid flux path.
+    pub lateral_viscosity: f64,
+    /// Kinematic capillary surface tension (m³/s²), adding restoring pressure
+    /// `p_cap = -surface_tension * d²eta/dx²` across contiguous connected wet
+    /// columns with continuous beds, CFL-bounded per substep.
+    pub surface_tension: f64,
     /// Optional fraction of downward parcel speed redirected into local
     /// outward surface motion. Scaled by incoming/receiving liquid volume;
     /// also limited by the receiving surface's gravity/depth speed scale.
@@ -141,6 +167,8 @@ impl Default for WaterConfig {
             gravity: 18.0,
             // 0.8 a second at 85.2 m/s², slowed by 2.18.
             damping: 0.368,
+            lateral_viscosity: 0.0,
+            surface_tension: 0.0,
             impact_response: 0.0,
             // The bottom of that room, centered on the origin.
             exit_y: -51.1,
@@ -199,6 +227,10 @@ pub struct Pool {
     flux: Vec<f64>,
     donor_scale: Vec<f64>,
     displaced: Vec<f64>,
+    surface_scratch: Vec<f64>,
+    curvature_scratch: Vec<f64>,
+    velocity_scratch: Vec<f64>,
+    wet_face_scratch: Vec<bool>,
     displacement: displacement::Displacement,
     drip_config: Option<DripConfig>,
     outlet_credit: [drips::Credit; 2],
@@ -278,7 +310,9 @@ impl Pool {
         // Traverse equal-length slices directly. Besides expressing adjacent
         // columns, this avoids bounds checks on every indexed field access in
         // the hot solver loop when optional outlet logic changes codegen.
-        if self.slopes.is_some() {
+        if config.lateral_viscosity > 0.0 || config.surface_tension > 0.0 {
+            self.settling_interior_flux(config, dt, speed_limit);
+        } else if self.slopes.is_some() {
             self.slope_flux(config, dt, speed_limit);
         } else {
             for ((((velocity, flux), bed), volume), displaced) in self.velocity[1..n]
@@ -500,6 +534,10 @@ impl WaterWorld {
                 .all(|v| v.is_finite() && *v > 0.0 && *v <= 1.0e6)
             || !config.damping.is_finite()
             || config.damping < 0.0
+            || !config.lateral_viscosity.is_finite()
+            || !(0.0..=1.0e4).contains(&config.lateral_viscosity)
+            || !config.surface_tension.is_finite()
+            || !(0.0..=1.0e4).contains(&config.surface_tension)
             || !config.impact_response.is_finite()
             || !(0.0..=1.0).contains(&config.impact_response)
             || !finite_coordinate(config.exit_y)
@@ -567,6 +605,10 @@ impl WaterWorld {
                         flux: vec![0.0; n + 1],
                         donor_scale: vec![0.0; n],
                         displaced: vec![0.0; n],
+                        surface_scratch: vec![0.0; n],
+                        curvature_scratch: vec![0.0; n],
+                        velocity_scratch: vec![0.0; n + 1],
+                        wet_face_scratch: vec![false; n + 1],
                         displacement: displacement::Displacement::default(),
                         drip_config: None,
                         outlet_credit: [drips::Credit::default(); 2],

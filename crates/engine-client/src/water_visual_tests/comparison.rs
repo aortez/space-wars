@@ -364,3 +364,212 @@ fn water_comparison_fixtures_capture_raw_rendered_and_live_clock_baselines() {
         std::fs::write(dir.join("index.html"), html).unwrap();
     }
 }
+
+#[test]
+fn water_443_pool_settling_compares_baseline_and_candidate_profiles() {
+    let output = std::env::var_os("SPACEWARS_WATER_443_ARTIFACTS").map(std::path::PathBuf::from);
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let mut html = String::from(
+        "<!doctype html><meta charset=\"utf-8\"><title>Water Pool Settling (#443): BaselineV1 vs CandidateV1</title>\
+         <style>body{background:#101728;color:#eef2f7;font:14px system-ui;margin:20px}\
+         h1,h2,h3{margin:16px 0 8px}table{border-collapse:collapse;margin:10px 0;font-size:13px}\
+         th,td{border:1px solid #2b3850;padding:4px 8px;text-align:right}\
+         th:first-child,td:first-child{text-align:left}\
+         .pair{display:grid;grid-template-columns:repeat(2,minmax(320px,1fr));gap:10px;margin-bottom:14px}\
+         figure{margin:0;background:#172136;padding:8px;border-radius:6px}\
+         figcaption{font-size:12px;color:#b8c7dc;margin-bottom:4px}\
+         img{display:block;width:100%;max-width:480px;height:auto;border:1px solid #2b3850}\
+         .good{color:#7ef2a6}</style>\
+         <h1>Water Pool Settling (#443): BaselineV1 vs CandidateV1</h1>\
+         <p>Side-by-side raw solver geometry and production raster captures at 800×480.</p>\
+         <h2>Metrics Delta Summary</h2><table><tr>\
+         <th>Case</th><th>Peak amp (m)</th><th>Retained</th>\
+         <th>Late amp (m)</th><th>Late flr rough (m)</th><th>Rough delta</th>\
+         <th>Digit rough (m)</th><th>Drained</th><th>Cons err (cand)</th></tr>",
+    );
+
+    let mut case_sections = String::new();
+    let mut reports = Vec::new();
+
+    for case in ComparisonCase::ALL {
+        let mut base_runner = ComparisonRunner::new(case, WaterProfile::BaselineV1);
+        let mut cand_runner = ComparisonRunner::new(case, WaterProfile::CandidateV1);
+        let captures = case.capture_ticks();
+        let total = case.total_ticks();
+        let mut base_trace = Vec::with_capacity(total as usize);
+        let mut cand_trace = Vec::with_capacity(total as usize);
+
+        writeln!(
+            case_sections,
+            "<h2>{} (<code>{}</code>)</h2>",
+            case.title(),
+            case.id()
+        )
+        .unwrap();
+
+        let mut total_prod_diff_pixels = 0usize;
+        for tick in 1..=total {
+            let bs = base_runner.step();
+            let cs = cand_runner.step();
+            let bound = COMPARISON_CONTRACT.max_relative_conservation_error * cs.admitted.max(1.0);
+            assert!(
+                cs.conservation_error <= bound,
+                "{} candidate tick {tick}: conservation error {}",
+                case.id(),
+                cs.conservation_error
+            );
+            base_trace.push(bs);
+            cand_trace.push(cs);
+
+            if !captures.contains(&tick) {
+                continue;
+            }
+            let base_raw = base_runner.raw_frame();
+            let cand_raw = cand_runner.raw_frame();
+            let base_prod = base_runner.production_frame();
+            let cand_prod = cand_runner.production_frame();
+            validate_vector(
+                &cand_raw,
+                VIEWPORT,
+                &format!("{} t{tick} cand raw", case.id()),
+            );
+            validate_vector(
+                &cand_prod,
+                VIEWPORT,
+                &format!("{} t{tick} cand prod", case.id()),
+            );
+
+            let base_prod_px = raster(&base_prod, VIEWPORT);
+            let cand_prod_px = raster(&cand_prod, VIEWPORT);
+            let diff_px = pixel_diff_count(&base_prod_px, &cand_prod_px);
+            total_prod_diff_pixels += diff_px;
+
+            if case == ComparisonCase::BasinStill {
+                assert_eq!(
+                    diff_px, 0,
+                    "still basin must remain visually identical at t={tick}"
+                );
+            }
+
+            if let Some(dir) = &output {
+                let base_raw_px = raster(&base_raw, VIEWPORT);
+                let cand_raw_px = raster(&cand_raw, VIEWPORT);
+                let b_raw_png = format!("{}-t{tick:03}-base-raw.png", case.id());
+                let c_raw_png = format!("{}-t{tick:03}-cand-raw.png", case.id());
+                let b_prod_png = format!("{}-t{tick:03}-base-prod.png", case.id());
+                let c_prod_png = format!("{}-t{tick:03}-cand-prod.png", case.id());
+                write_png(&dir.join(&b_raw_png), &base_raw_px);
+                write_png(&dir.join(&c_raw_png), &cand_raw_px);
+                write_png(&dir.join(&b_prod_png), &base_prod_px);
+                write_png(&dir.join(&c_prod_png), &cand_prod_px);
+                writeln!(
+                    case_sections,
+                    "<div class=\"pair\">\
+                     <figure><figcaption>t={tick} ({:.2}s) BASELINE PROD · amp={:.3}m flrRough={:.4}m</figcaption><img src=\"{b_prod_png}\"></figure>\
+                     <figure><figcaption>t={tick} ({:.2}s) CANDIDATE PROD · amp={:.3}m flrRough={:.4}m (diff={diff_px}px)</figcaption><img src=\"{c_prod_png}\"></figure>\
+                     <figure><figcaption>t={tick} ({:.2}s) BASELINE RAW</figcaption><img src=\"{b_raw_png}\"></figure>\
+                     <figure><figcaption>t={tick} ({:.2}s) CANDIDATE RAW</figcaption><img src=\"{c_raw_png}\"></figure>\
+                     </div>",
+                    bs.time_s,
+                    bs.peak_wave_amplitude,
+                    bs.floor_short_scale_roughness,
+                    cs.time_s,
+                    cs.peak_wave_amplitude,
+                    cs.floor_short_scale_roughness,
+                    bs.time_s,
+                    cs.time_s,
+                )
+                .unwrap();
+            }
+        }
+
+        if matches!(
+            case,
+            ComparisonCase::BasinSmallImpulse
+                | ComparisonCase::BasinLargeImpulse
+                | ComparisonCase::ClockFloorWave
+        ) {
+            assert!(
+                total_prod_diff_pixels > 0,
+                "{}: expected visible rendering difference between baseline and candidate",
+                case.id()
+            );
+        }
+
+        let b_run = ComparisonRunner::run_all(case, WaterProfile::BaselineV1);
+        let c_run = ComparisonRunner::run_all(case, WaterProfile::CandidateV1);
+        let bs = &b_run.summary;
+        let cs = &c_run.summary;
+        let retain_pct = if bs.peak_wave_amplitude > 1e-9 {
+            100.0 * cs.peak_wave_amplitude / bs.peak_wave_amplitude
+        } else {
+            100.0
+        };
+        let rough_delta_pct = if bs.late_mean_floor_roughness > 1e-9 {
+            100.0 * (cs.late_mean_floor_roughness - bs.late_mean_floor_roughness)
+                / bs.late_mean_floor_roughness
+        } else {
+            0.0
+        };
+
+        writeln!(
+            html,
+            "<tr><td>{}</td><td>{:.4} → {:.4}</td><td>{:.1}%</td><td>{:.4} → {:.4}</td>\
+             <td>{:.4} → {:.4}</td><td class=\"good\">{:+.1}%</td>\
+             <td>{:.4} → {:.4}</td><td>{:.2} → {:.2}</td><td>{:.2e}</td></tr>",
+            case.id(),
+            bs.peak_wave_amplitude,
+            cs.peak_wave_amplitude,
+            retain_pct,
+            bs.late_mean_wave_amplitude,
+            cs.late_mean_wave_amplitude,
+            bs.late_mean_floor_roughness,
+            cs.late_mean_floor_roughness,
+            rough_delta_pct,
+            bs.late_mean_digit_roughness,
+            cs.late_mean_digit_roughness,
+            bs.final_drained,
+            cs.final_drained,
+            cs.max_conservation_error,
+        )
+        .unwrap();
+
+        if let Some(dir) = &output {
+            std::fs::write(
+                dir.join(format!("{}-base.csv", case.id())),
+                trace_to_csv(&base_trace),
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join(format!("{}-cand.csv", case.id())),
+                trace_to_csv(&cand_trace),
+            )
+            .unwrap();
+        }
+        reports.push(json!({
+            "case": case.id(),
+            "baseline": bs,
+            "candidate": cs,
+            "peak_retention_pct": retain_pct,
+            "floor_roughness_delta_pct": rough_delta_pct,
+        }));
+    }
+
+    writeln!(html, "</table>{case_sections}").unwrap();
+
+    if let Some(dir) = &output {
+        let report = json!({
+            "issue": 443,
+            "cases": reports,
+        });
+        std::fs::write(
+            dir.join("summary.json"),
+            serde_json::to_string_pretty(&report).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("index.html"), html).unwrap();
+    }
+}

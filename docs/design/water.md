@@ -2219,3 +2219,126 @@ Key baseline findings separated across solver vs. renderer:
   isolated rain and upward-splash droplets compact across flight (no popping
   into thin streaks), preserve connected `SpillRibbon` runoff while fed, and
   separate narrowing/shutoff outfalls conservatively into finite drops.
+
+## Scale-selective pool settling (#443)
+
+To calm persistent grid-scale sawtooth spikes without turning large impacts or
+draining pools syrupy, `engine-water` adds two opt-in, explicit, conservative,
+zero-allocation terms in `Pool::settling_interior_flux` (`crates/engine-water/src/settling.rs`):
+
+- **Lateral kinematic viscosity (`WaterConfig::lateral_viscosity`, $\nu$ in m²/s):**
+  diffuses face velocities symmetrically across connected wet interior faces
+  using a snapshot of previous-substep velocities (`velocity_scratch`):
+  $\Delta v_{\text{visc}, f} = \alpha_{\text{diff}} (\Delta v_L + \Delta v_R)$
+  with $\alpha_{\text{diff}} = \min(\nu\,\Delta t / \Delta x^2,\; 0.25)$ (strict
+  1D explicit diffusion stability cap). Because the discrete Laplacian scales
+  with $k^2$, Nyquist ($2\Delta x$) oscillations decay rapidly while broad basin
+  slosh ($k \ll \pi/\Delta x$) and uniform bulk drainage ($k = 0$) remain intact.
+  - At closed walls, below-lip outlets, and drip-held waiting lips
+    (`velocity_scratch[edge] == 0.0`), the boundary uses no-penetration ($v = 0$),
+    which also damps 2-column drip-held digit puddles cleanly.
+  - At actively spilling open lips (`velocity_scratch[edge] != 0.0`), the
+    boundary uses a stress-free Neumann condition ($\partial v/\partial x = 0$).
+    Dirichlet coupling to the lip's Torricelli outfall velocity was tested and
+    rejected because it pulled interior water forward (+14%–24% artificial drain
+    suction).
+- **Kinematic capillary surface tension (`WaterConfig::surface_tension`, $\sigma$ in m³/s²):**
+  computes discrete free-surface curvature
+  $\kappa_i = (\eta_{i-1} - 2\eta_i + \eta_{i+1}) / \Delta x^2$ on contiguous
+  connected wet runs with continuous beds
+  (`|bed_edges[f-1][1] - bed_edges[f][0]| <= 1e-9`) and adds restoring
+  acceleration $\sigma_{\text{eff}} (\kappa_f - \kappa_{f-1}) / \Delta x$ to
+  interior faces, with per-substep capillary CFL bound
+  $\sigma_{\text{eff}} = \min(\sigma,\; 0.015\,\Delta x^4 / (\bar{h}\,\Delta t^2))$.
+  Flat still water on flat, stepped, or sloped beds has $\kappa = 0$ identically;
+  dry faces and raised bed steps are never bridged.
+
+Both terms modify only interior face velocities before the existing upwind
+depth check, `speed_limit` clamp, and simultaneous `donor_scale` limiter, so
+volume conservation, nonnegativity, dry-barrier isolation, and zero per-step
+allocations hold unconditionally.
+
+### Profile tuning and controlled ablation
+
+`WaterConfig::default()` and `WaterProfile::BaselineV1` keep
+`lateral_viscosity = 0.0` and `surface_tension = 0.0` so existing scenarios do
+not change until #446 adopts the tuned profile. `WaterProfile::CandidateV1`
+sets `lateral_viscosity = 2.2 * sqrt(g / 18)` m²/s and
+`surface_tension = 4.0 * (g / 18)` m³/s².
+
+Controlled ablations on `BasinSmallImpulse`, `BasinLargeImpulse`, and an open
+22-column draining rain floor (`scenario_clock::water_fixture::comparison`)
+established:
+
+- **Lateral viscosity alone** (`nu = 2.2`, `sigma = 0.0`) delivers most of the
+  late-window short-scale roughness reduction (> 85% on closed basins, > 60% on
+  the open draining floor) while preserving open drainage within 5%.
+- **Adding capillary curvature** (`nu = 2.2`, `sigma = 4.0`) flattens remaining
+  short-wavelength peaks further without diminishing initial impact peaks.
+- **Depth-inverse shallow bottom drag** (`c / (h + h0)`) was tested and
+  rejected: it choked open shallow floor drainage and piled water against the
+  closed back wall instead of targeting short-scale surface roughness.
+
+### Before / after comparison (`BaselineV1` → `CandidateV1`)
+
+The #442 comparison harness now also separates `floor_short_scale_roughness`
+from cascading 2-column digit ledges, checks continuous sloped beds, and adds
+`clock-floor-wave` (two 64-column sloped Clock responsive floor pools at
+800×480 scale hit by ten staggered Meltdown-scale drops):
+
+| Case | Peak amp (m) | Peak retained | Late amp (m) | Late flr rough (m) | Flr rough delta | Drained | Max cons err (cand) |
+| --- | --- | ---: | --- | --- | ---: | --- | ---: |
+| `basin-still` | `0.0000 → 0.0000` | 100.0% | `0.0000 → 0.0000` | `0.0000 → 0.0000` | 0.0% | `0.00 → 0.00` | `0.00e+00` |
+| `basin-small-impulse` | `0.1081 → 0.1084` | 100.3% | `0.0236 → 0.0069` | `0.0173 → 0.0002` | −98.7% | `0.00 → 0.00` | `1.42e-14` |
+| `basin-large-impulse` | `0.6529 → 0.6529` | 100.0% | `0.1120 → 0.0393` | `0.0484 → 0.0012` | −97.5% | `0.00 → 0.00` | `1.42e-14` |
+| `digit-rain-tail` | `0.4502 → 0.4356` | 96.8% | `0.2099 → 0.2066` | `0.0543 → 0.0292` | −46.2% | `0.58 → 0.54` | `7.11e-15` |
+| `outfall-shutoff` | `1.9970 → 1.6768` | 84.0% | `1.6137 → 1.3938` | `0.2108 → 0.1027` | −51.3% | `0.00 → 0.00` | `8.53e-14` |
+| `isolated-rain-and-splash` | `0.4399 → 0.4401` | 100.0% | `0.1571 → 0.0592` | `0.0871 → 0.0102` | −88.3% | `0.00 → 0.00` | `2.84e-14` |
+| `deep-aquarium-drain` | `14.2834 → 14.0862` | 98.6% | `10.1399 → 10.1348` | `0.0353 → 0.0325` | −7.9% | `467.07 → 467.19` | `2.36e-11` |
+| `changing-wet-support` | `0.4502 → 0.4958` | 110.1% | `0.3286 → 0.2909` | `0.0955 → 0.0605` | −36.6% | `0.49 → 0.48` | `3.55e-15` |
+| `clock-floor-wave` | `5.6149 → 5.4451` | 97.0% | `2.3212 → 2.3132` | `0.1245 → 0.0173` | −86.1% | `89.64 → 89.30` | `5.68e-14` |
+
+Notes on `digit-rain-tail`: during ticks `180..300`, `DripConfig { max_delay: 0.6 }`
+still cascades ~128 fresh drips down the 7 rows of digit `8` onto the 0.12 m
+subpixel floor film and 2-column digit ledges, so ticks `180..300` are not a
+disturbance-free quiet tail; even under active cascading drips, floor roughness
+drops 46.2%, and on an undisturbed 2-column drip-held digit puddle
+(`engine_water::settling::tests`), late roughness drops > 75%.
+
+### CPU cost and reproduction
+
+Desktop simulation-only timing (`cargo run --release -p engine-water --example settling_benchmark`,
+6,000 measured 60 Hz steps after 600 warm-up ticks, 4 substeps/tick, zero
+allocations):
+
+| Columns | `baseline-v1` p50 / p95 (µs/step) | `candidate-v1` p50 / p95 (µs/step) | Delta (p50) |
+| ---: | ---: | ---: | ---: |
+| 32 | `0.93 / 0.98` | `1.96 / 2.10` | `+1.03 µs` |
+| 128 | `2.89 / 3.12` | `6.84 / 7.27` | `+3.96 µs` |
+| 512 | `11.69 / 12.86` | `28.70 / 30.42` | `+17.01 µs` |
+
+These are desktop simulation-only timings, not Pi 4/5 end-to-end profiles
+(#447 will profile full Clock Rain/Aquarium/Meltdown on Pi hardware).
+
+```sh
+cargo test -p engine-water
+cargo test -p scenario-clock --lib water_fixture::comparison
+SPACEWARS_WATER_443_ARTIFACTS=/tmp/spacewars-water-443 \
+  cargo test -p engine-client --bin engine-client -- \
+  --exact water_visual_tests::comparison::water_443_pool_settling_compares_baseline_and_candidate_profiles
+cargo run --release -p engine-water --example settling_benchmark
+```
+
+Side-by-side raw and production-rendered captures for this pass are retained
+locally outside the repository at `/home/data2/space-wars3-artifacts/water-443/`.
+
+### Numerical limits
+
+- This remains a 1D explicit height-column model, not a full Navier–Stokes,
+  dynamic contact-angle, or overturning-wave solver.
+- On very fine columns or very deep pools, the explicit diffusion cap
+  (`alpha <= 0.25`) and capillary CFL cap (`0.015 * dx^4 / (h * dt^2)`) bound
+  stability gracefully by limiting the effective per-substep operator rather
+  than introducing implicit linear solves.
+- Droplet compact rendering and connected-stream breakup remain for #444/#445;
+  adopting `CandidateV1` in live Clock events remains for #446.

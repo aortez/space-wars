@@ -65,10 +65,11 @@ pub enum ComparisonCase {
     IsolatedRainAndSplash,
     DeepAquariumDrain,
     ChangingWetSupport,
+    ClockFloorWave,
 }
 
 impl ComparisonCase {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::BasinStill,
         Self::BasinSmallImpulse,
         Self::BasinLargeImpulse,
@@ -77,6 +78,7 @@ impl ComparisonCase {
         Self::IsolatedRainAndSplash,
         Self::DeepAquariumDrain,
         Self::ChangingWetSupport,
+        Self::ClockFloorWave,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -89,6 +91,7 @@ impl ComparisonCase {
             Self::IsolatedRainAndSplash => "isolated-rain-and-splash",
             Self::DeepAquariumDrain => "deep-aquarium-drain",
             Self::ChangingWetSupport => "changing-wet-support",
+            Self::ClockFloorWave => "clock-floor-wave",
         }
     }
 
@@ -102,6 +105,7 @@ impl ComparisonCase {
             Self::IsolatedRainAndSplash => "Isolated rain and upward splash droplets",
             Self::DeepAquariumDrain => "Deep aquarium drainage (half-full tank)",
             Self::ChangingWetSupport => "Changing wet digit support (8 -> 1 release)",
+            Self::ClockFloorWave => "Clock-scale 64-col open floor wave burst",
         }
     }
 
@@ -113,6 +117,7 @@ impl ComparisonCase {
             Self::IsolatedRainAndSplash => 180,
             Self::DeepAquariumDrain => 180,
             Self::ChangingWetSupport => 210,
+            Self::ClockFloorWave => 240,
         }
     }
 
@@ -126,6 +131,7 @@ impl ComparisonCase {
             Self::IsolatedRainAndSplash => &[8, 24, 48, 72, 120],
             Self::DeepAquariumDrain => &[30, 75, 120, 180],
             Self::ChangingWetSupport => &[85, 92, 110, 150, 210],
+            Self::ClockFloorWave => &[30, 60, 120, 180, 240],
         }
     }
 
@@ -138,6 +144,7 @@ impl ComparisonCase {
             Self::IsolatedRainAndSplash => (90, 180),
             Self::DeepAquariumDrain => (120, 180),
             Self::ChangingWetSupport => (150, 210),
+            Self::ClockFloorWave => (150, 240),
         }
     }
 }
@@ -155,6 +162,8 @@ pub struct FrozenConfig {
     pub column_width_range_m: [f64; 2],
     pub gravity: f64,
     pub damping: f64,
+    pub lateral_viscosity: f64,
+    pub surface_tension: f64,
     pub impact_response: f64,
     pub max_speed: f64,
     pub max_parcels: usize,
@@ -176,6 +185,7 @@ pub struct TickSample {
     pub rms_wave_amplitude: f64,
     pub relative_amplitude: f64,
     pub short_scale_roughness: f64,
+    pub floor_short_scale_roughness: f64,
     pub max_column_jump: f64,
     pub max_face_speed: f64,
     pub digit_ledge_wet_columns: usize,
@@ -214,6 +224,7 @@ pub struct CaseSummary {
     pub late_mean_wave_amplitude: f64,
     pub late_mean_relative_amplitude: f64,
     pub late_mean_short_scale_roughness: f64,
+    pub late_mean_floor_roughness: f64,
     pub late_mean_wet_depth: f64,
     pub late_mean_digit_roughness: f64,
     pub late_mean_digit_depth: f64,
@@ -457,6 +468,74 @@ impl ComparisonRunner {
                 Some(7),
                 true,
             ),
+            ComparisonCase::ClockFloorWave => {
+                // Live Clock 800x480 responsive-floor scale: two 64-column
+                // pools (dx ~ 1.3 m) draining over a central gap, struck by
+                // deterministic Meltdown/Rain-scale impacts then settling.
+                let layout = crate::layout::Layout::new(800.0 / 480.0);
+                let floor_unit = f64::from(layout.room_unit());
+                let shape = crate::floor::responsive::FloorShape::clock(layout);
+                let mut water = WaterWorld::new(
+                    profile.apply(WaterConfig {
+                        impact_response: 0.12,
+                        max_parcels: BED_PARCELS,
+                        exit_y: f64::from(layout.bounds_min.y),
+                        ..crate::floor::responsive::water_config(layout)
+                    }),
+                    shape.pools_at(0.35).into(),
+                )
+                .unwrap();
+                shape.configure_at(&mut water, 0.35);
+                let mut scheduled = 0.0;
+                for side in 0..2 {
+                    let spec = water.pools()[side].spec().clone();
+                    for i in 0..spec.bed.len() {
+                        let vol = 4.5 * spec.column_width;
+                        water
+                            .add_to_pool(
+                                side,
+                                spec.left + (i as f64 + 0.5) * spec.column_width,
+                                vol,
+                            )
+                            .unwrap();
+                        scheduled += vol;
+                    }
+                }
+                // Ten staggered Meltdown-scale drops landing across both halves.
+                for (k, frac) in [
+                    -0.82_f64, -0.64, -0.47, -0.31, -0.18, 0.16, 0.34, 0.51, 0.68, 0.85,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let x = frac * shape.half_width;
+                    let y = shape.floor_y + 14.0 + (k % 4) as f64 * 8.0;
+                    let vol = 6.5;
+                    water
+                        .add_falling(engine_water::Parcel {
+                            position: Vec2::new(x as f32, y as f32),
+                            velocity: Vec2::new(0.0, -24.0),
+                            volume: vol,
+                            duration: 1.0 / 60.0,
+                            horizontal_bounds: None,
+                        })
+                        .unwrap();
+                    scheduled += vol;
+                }
+                (
+                    FixtureKind::Basin {
+                        water,
+                        scheduled,
+                        camera: Camera2::new(
+                            RenderPoint::new(0.0, (shape.floor_y + 18.0) as f32),
+                            64.0,
+                        ),
+                        unit: floor_unit,
+                    },
+                    None,
+                    false,
+                )
+            }
         };
         Self {
             case,
@@ -523,6 +602,8 @@ impl ComparisonRunner {
             column_width_range_m: [min_dx, max_dx],
             gravity: cfg.gravity,
             damping: cfg.damping,
+            lateral_viscosity: cfg.lateral_viscosity,
+            surface_tension: cfg.surface_tension,
             impact_response: cfg.impact_response,
             max_speed: cfg.max_speed,
             max_parcels: cfg.max_parcels,
@@ -792,6 +873,8 @@ pub fn measure_world(
     let mut amp_count = 0usize;
     let mut sq_rough_sum = 0.0_f64;
     let mut rough_count = 0usize;
+    let mut floor_sq_rough = 0.0_f64;
+    let mut floor_rough_count = 0usize;
     let mut max_column_jump = 0.0_f64;
     let mut max_face_speed = 0.0_f64;
 
@@ -823,18 +906,18 @@ pub fn measure_world(
                 }
             }
         }
-        // Contiguous wet same-bed runs (matching pool surface continuity).
+        // Contiguous wet runs with continuous beds (matching pool surface continuity
+        // on flat and sloped beds while splitting across discrete bed steps).
         let mut run_start = 0usize;
         while run_start < cols.len() {
             if cols[run_start].volume <= 0.0 {
                 run_start += 1;
                 continue;
             }
-            let bed = cols[run_start].bed;
             let mut run_end = run_start + 1;
             while run_end < cols.len()
                 && cols[run_end].volume > 0.0
-                && (cols[run_end].bed - bed).abs() <= 1e-9
+                && (cols[run_end - 1].bed_edges[1] - cols[run_end].bed_edges[0]).abs() <= 1e-9
             {
                 run_end += 1;
             }
@@ -861,6 +944,9 @@ pub fn measure_world(
                     if is_digit {
                         digit_sq_rough += jump * jump;
                         digit_rough_count += 1;
+                    } else {
+                        floor_sq_rough += jump * jump;
+                        floor_rough_count += 1;
                     }
                 } else {
                     for tri in run.windows(3) {
@@ -871,6 +957,9 @@ pub fn measure_world(
                         if is_digit {
                             digit_sq_rough += curv * curv;
                             digit_rough_count += 1;
+                        } else {
+                            floor_sq_rough += curv * curv;
+                            floor_rough_count += 1;
                         }
                     }
                 }
@@ -924,6 +1013,11 @@ pub fn measure_world(
     } else {
         0.0
     };
+    let floor_short_scale_roughness = if floor_rough_count > 0 {
+        (floor_sq_rough / floor_rough_count as f64).sqrt()
+    } else {
+        0.0
+    };
     let relative_amplitude = if mean_wet_depth > 1e-9 {
         peak_wave_amplitude / mean_wet_depth
     } else {
@@ -953,6 +1047,7 @@ pub fn measure_world(
         rms_wave_amplitude,
         relative_amplitude,
         short_scale_roughness,
+        floor_short_scale_roughness,
         max_column_jump,
         max_face_speed,
         digit_ledge_wet_columns: digit_wet,
@@ -996,6 +1091,7 @@ fn summarize(config: FrozenConfig, late_window: (u64, u64), trace: &[TickSample]
     let mut late_amp = 0.0_f64;
     let mut late_rel_amp = 0.0_f64;
     let mut late_rough = 0.0_f64;
+    let mut late_floor_rough = 0.0_f64;
     let mut late_depth = 0.0_f64;
     let mut late_digit_rough = 0.0_f64;
     let mut late_digit_depth = 0.0_f64;
@@ -1030,6 +1126,7 @@ fn summarize(config: FrozenConfig, late_window: (u64, u64), trace: &[TickSample]
             late_amp += s.peak_wave_amplitude;
             late_rel_amp += s.relative_amplitude;
             late_rough += s.short_scale_roughness;
+            late_floor_rough += s.floor_short_scale_roughness;
             late_depth += s.mean_wet_depth;
             late_digit_rough += s.digit_ledge_roughness;
             late_digit_depth += s.digit_ledge_mean_depth;
@@ -1049,6 +1146,7 @@ fn summarize(config: FrozenConfig, late_window: (u64, u64), trace: &[TickSample]
         late_mean_wave_amplitude: late_amp * inv_late,
         late_mean_relative_amplitude: late_rel_amp * inv_late,
         late_mean_short_scale_roughness: late_rough * inv_late,
+        late_mean_floor_roughness: late_floor_rough * inv_late,
         late_mean_wet_depth: late_depth * inv_late,
         late_mean_digit_roughness: late_digit_rough * inv_late,
         late_mean_digit_depth: late_digit_depth * inv_late,
@@ -1079,12 +1177,12 @@ fn summarize(config: FrozenConfig, late_window: (u64, u64), trace: &[TickSample]
 pub fn trace_to_csv(trace: &[TickSample]) -> String {
     use std::fmt::Write;
     let mut out = String::from(
-        "tick,time_s,wet_columns,subpixel_wet_columns,subpixel_volume,mean_wet_depth,peak_wave_amplitude,rms_wave_amplitude,relative_amplitude,short_scale_roughness,max_column_jump,max_face_speed,digit_ledge_wet_columns,digit_ledge_mean_depth,digit_ledge_roughness,digit_ledge_amplitude,parcels,attached_streams,released_sheets,batched_drips,detached_compact_rendered,detached_streak_rendered,detached_culled_rendered,scheduled,admitted,pooled,in_flight,drained,reclaimed,conservation_error,capacity_limited_ticks,source_limited_ticks,drip_parcels_emitted,impact_transfers,substeps,raw_primitives,rendered_primitives\n",
+        "tick,time_s,wet_columns,subpixel_wet_columns,subpixel_volume,mean_wet_depth,peak_wave_amplitude,rms_wave_amplitude,relative_amplitude,short_scale_roughness,floor_short_scale_roughness,max_column_jump,max_face_speed,digit_ledge_wet_columns,digit_ledge_mean_depth,digit_ledge_roughness,digit_ledge_amplitude,parcels,attached_streams,released_sheets,batched_drips,detached_compact_rendered,detached_streak_rendered,detached_culled_rendered,scheduled,admitted,pooled,in_flight,drained,reclaimed,conservation_error,capacity_limited_ticks,source_limited_ticks,drip_parcels_emitted,impact_transfers,substeps,raw_primitives,rendered_primitives\n",
     );
     for s in trace {
         writeln!(
             out,
-            "{},{:.6},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{},{:.6},{:.6},{:.6},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.9},{},{},{},{},{},{},{}",
+            "{},{:.6},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{},{:.6},{:.6},{:.6},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{:.6},{:.6},{:.9},{},{},{},{},{},{},{}",
             s.tick,
             s.time_s,
             s.wet_columns,
@@ -1095,6 +1193,7 @@ pub fn trace_to_csv(trace: &[TickSample]) -> String {
             s.rms_wave_amplitude,
             s.relative_amplitude,
             s.short_scale_roughness,
+            s.floor_short_scale_roughness,
             s.max_column_jump,
             s.max_face_speed,
             s.digit_ledge_wet_columns,
@@ -1203,16 +1302,357 @@ mod tests {
     }
 
     #[test]
-    fn baseline_and_candidate_profiles_preserve_defaults_in_fixture_slice() {
-        for case in [
-            ComparisonCase::BasinSmallImpulse,
-            ComparisonCase::IsolatedRainAndSplash,
-        ] {
+    fn candidate_profile_meets_443_pool_settling_targets_while_preserving_waves_and_drainage() {
+        for case in ComparisonCase::ALL {
             let base = ComparisonRunner::run_all(case, WaterProfile::BaselineV1);
             let cand = ComparisonRunner::run_all(case, WaterProfile::CandidateV1);
             assert_eq!(base.summary.config.profile, "baseline-v1");
             assert_eq!(cand.summary.config.profile, "candidate-v1");
-            assert_eq!(trace_to_csv(&base.trace), trace_to_csv(&cand.trace));
+            for s in &cand.trace {
+                let bound =
+                    COMPARISON_CONTRACT.max_relative_conservation_error * s.admitted.max(1.0);
+                assert!(
+                    s.conservation_error <= bound,
+                    "{} candidate tick {} conservation error {}",
+                    case.id(),
+                    s.tick,
+                    s.conservation_error
+                );
+            }
+            eprintln!(
+                "{:<26} peakAmp {:6.4}->{:6.4} ({:5.1}%) | lateAmp {:6.4}->{:6.4} | flrRgh {:6.4}->{:6.4} ({:5.1}%) | digRgh {:6.4}->{:6.4} | depth {:6.3}->{:6.3} | drain {:6.2}->{:6.2}",
+                case.id(),
+                base.summary.peak_wave_amplitude,
+                cand.summary.peak_wave_amplitude,
+                if base.summary.peak_wave_amplitude > 1e-9 {
+                    100.0 * cand.summary.peak_wave_amplitude / base.summary.peak_wave_amplitude
+                } else {
+                    100.0
+                },
+                base.summary.late_mean_wave_amplitude,
+                cand.summary.late_mean_wave_amplitude,
+                base.summary.late_mean_floor_roughness,
+                cand.summary.late_mean_floor_roughness,
+                if base.summary.late_mean_floor_roughness > 1e-9 {
+                    100.0
+                        * (1.0
+                            - cand.summary.late_mean_floor_roughness
+                                / base.summary.late_mean_floor_roughness)
+                } else {
+                    0.0
+                },
+                base.summary.late_mean_digit_roughness,
+                cand.summary.late_mean_digit_roughness,
+                base.summary.late_mean_wet_depth,
+                cand.summary.late_mean_wet_depth,
+                base.summary.final_drained,
+                cand.summary.final_drained,
+            );
         }
+
+        // Still water remains exact.
+        let still =
+            ComparisonRunner::run_all(ComparisonCase::BasinStill, WaterProfile::CandidateV1);
+        assert!(still.summary.peak_wave_amplitude <= COMPARISON_CONTRACT.still_water_tolerance_m);
+        assert!(
+            still.summary.peak_short_scale_roughness <= COMPARISON_CONTRACT.still_water_tolerance_m
+        );
+
+        // Small impulse: >= 50% late short-scale roughness reduction at identical remaining depth.
+        let small_b =
+            ComparisonRunner::run_all(ComparisonCase::BasinSmallImpulse, WaterProfile::BaselineV1);
+        let small_c =
+            ComparisonRunner::run_all(ComparisonCase::BasinSmallImpulse, WaterProfile::CandidateV1);
+        assert!(
+            (small_b.summary.late_mean_wet_depth - small_c.summary.late_mean_wet_depth).abs()
+                < 1e-6
+        );
+        let small_rough_reduction = 1.0
+            - small_c.summary.late_mean_short_scale_roughness
+                / small_b.summary.late_mean_short_scale_roughness;
+        assert!(
+            small_rough_reduction >= COMPARISON_CONTRACT.target_small_roughness_reduction,
+            "small-impulse roughness reduction {:.1}% < {:.1}%",
+            small_rough_reduction * 100.0,
+            COMPARISON_CONTRACT.target_small_roughness_reduction * 100.0
+        );
+
+        // Large impulse: retains >= 75% of initial peak wave amplitude while still calming late roughness.
+        let large_b =
+            ComparisonRunner::run_all(ComparisonCase::BasinLargeImpulse, WaterProfile::BaselineV1);
+        let large_c =
+            ComparisonRunner::run_all(ComparisonCase::BasinLargeImpulse, WaterProfile::CandidateV1);
+        let peak_retention =
+            large_c.summary.peak_wave_amplitude / large_b.summary.peak_wave_amplitude;
+        assert!(
+            peak_retention >= COMPARISON_CONTRACT.min_large_impact_peak_retention,
+            "large-impulse peak retention {:.1}% < {:.1}%",
+            peak_retention * 100.0,
+            COMPARISON_CONTRACT.min_large_impact_peak_retention * 100.0
+        );
+        assert!(
+            large_c.summary.late_mean_short_scale_roughness
+                < large_b.summary.late_mean_short_scale_roughness * 0.5,
+            "large-impulse late roughness should also drop sharply"
+        );
+
+        // Digit rain tail: even while delayed drip cascades continue down the
+        // 7-row digit during ticks 180..300, the floor pools calm substantially
+        // without artificially shifting drainage.
+        let digit_b =
+            ComparisonRunner::run_all(ComparisonCase::DigitRainTail, WaterProfile::BaselineV1);
+        let digit_c =
+            ComparisonRunner::run_all(ComparisonCase::DigitRainTail, WaterProfile::CandidateV1);
+        let floor_rough_reduction = 1.0
+            - digit_c.summary.late_mean_floor_roughness / digit_b.summary.late_mean_floor_roughness;
+        assert!(
+            floor_rough_reduction >= 0.40,
+            "digit-rain-tail floor roughness reduction {:.1}% < 40.0%",
+            floor_rough_reduction * 100.0,
+        );
+        let digit_drain_rel = ((digit_c.summary.final_drained - digit_b.summary.final_drained)
+            / digit_b.summary.final_drained.max(1e-6))
+        .abs();
+        assert!(
+            digit_drain_rel < 0.08,
+            "digit-rain-tail drainage shifted too much: base={:.3} cand={:.3} ({:.1}%)",
+            digit_b.summary.final_drained,
+            digit_c.summary.final_drained,
+            digit_drain_rel * 100.0
+        );
+
+        // Outfall shutoff: receiver pool also calms >= 50% in late roughness
+        // while keeping >= 75% of the initial impact peak.
+        let out_b =
+            ComparisonRunner::run_all(ComparisonCase::OutfallShutoff, WaterProfile::BaselineV1);
+        let out_c =
+            ComparisonRunner::run_all(ComparisonCase::OutfallShutoff, WaterProfile::CandidateV1);
+        let out_rough_reduction = 1.0
+            - out_c.summary.late_mean_short_scale_roughness
+                / out_b.summary.late_mean_short_scale_roughness;
+        assert!(
+            out_rough_reduction >= COMPARISON_CONTRACT.target_small_roughness_reduction,
+            "outfall-shutoff roughness reduction {:.1}% < {:.1}%",
+            out_rough_reduction * 100.0,
+            COMPARISON_CONTRACT.target_small_roughness_reduction * 100.0
+        );
+        assert!(
+            out_c.summary.peak_wave_amplitude
+                >= out_b.summary.peak_wave_amplitude
+                    * COMPARISON_CONTRACT.min_large_impact_peak_retention
+        );
+
+        // Isolated rain and splash: receiver pool calms sharply (>= 50%) while
+        // keeping impact peak height intact.
+        let iso_b = ComparisonRunner::run_all(
+            ComparisonCase::IsolatedRainAndSplash,
+            WaterProfile::BaselineV1,
+        );
+        let iso_c = ComparisonRunner::run_all(
+            ComparisonCase::IsolatedRainAndSplash,
+            WaterProfile::CandidateV1,
+        );
+        let iso_rough_reduction = 1.0
+            - iso_c.summary.late_mean_short_scale_roughness
+                / iso_b.summary.late_mean_short_scale_roughness;
+        assert!(
+            iso_rough_reduction >= COMPARISON_CONTRACT.target_small_roughness_reduction,
+            "isolated-rain-and-splash roughness reduction {:.1}% < {:.1}%",
+            iso_rough_reduction * 100.0,
+            COMPARISON_CONTRACT.target_small_roughness_reduction * 100.0
+        );
+        assert!(
+            iso_c.summary.peak_wave_amplitude
+                >= iso_b.summary.peak_wave_amplitude
+                    * COMPARISON_CONTRACT.min_large_impact_peak_retention
+        );
+
+        // Clock-scale 64-col open sloped floor: strong late roughness calming
+        // while keeping big waves and drainage nearly identical.
+        let flr_b =
+            ComparisonRunner::run_all(ComparisonCase::ClockFloorWave, WaterProfile::BaselineV1);
+        let flr_c =
+            ComparisonRunner::run_all(ComparisonCase::ClockFloorWave, WaterProfile::CandidateV1);
+        let flr_rough_reduction = 1.0
+            - flr_c.summary.late_mean_short_scale_roughness
+                / flr_b.summary.late_mean_short_scale_roughness;
+        assert!(
+            flr_rough_reduction >= COMPARISON_CONTRACT.target_small_roughness_reduction,
+            "clock-floor-wave roughness reduction {:.1}% < {:.1}%",
+            flr_rough_reduction * 100.0,
+            COMPARISON_CONTRACT.target_small_roughness_reduction * 100.0
+        );
+        assert!(
+            flr_c.summary.peak_wave_amplitude
+                >= flr_b.summary.peak_wave_amplitude
+                    * COMPARISON_CONTRACT.min_large_impact_peak_retention
+        );
+        let flr_drain_rel = ((flr_c.summary.final_drained - flr_b.summary.final_drained)
+            / flr_b.summary.final_drained.max(1e-6))
+        .abs();
+        assert!(
+            flr_drain_rel < 0.05,
+            "clock-floor-wave drain shifted by {:.1}%",
+            flr_drain_rel * 100.0
+        );
+
+        // Deep aquarium drainage remains within 5% of baseline with zero reclamation.
+        let aq_b =
+            ComparisonRunner::run_all(ComparisonCase::DeepAquariumDrain, WaterProfile::BaselineV1);
+        let aq_c =
+            ComparisonRunner::run_all(ComparisonCase::DeepAquariumDrain, WaterProfile::CandidateV1);
+        assert_eq!(aq_c.summary.final_reclaimed, 0.0);
+        let aq_rel = ((aq_c.summary.final_drained - aq_b.summary.final_drained)
+            / aq_b.summary.final_drained)
+            .abs();
+        assert!(
+            aq_rel < 0.05,
+            "aquarium drain shifted by {:.1}%",
+            aq_rel * 100.0
+        );
+    }
+
+    #[test]
+    fn controlled_ablation_proves_viscosity_and_capillary_both_contribute_without_choking_drain() {
+        let run_basin = |drop_vol: f64, vy: f64, nu: f64, sigma: f64| -> (f64, f64, f64) {
+            let mut water = WaterWorld::new(
+                WaterConfig {
+                    impact_response: 0.25,
+                    lateral_viscosity: nu,
+                    surface_tension: sigma,
+                    ..bed_water()
+                },
+                vec![PoolSpec {
+                    left: units(-62.5),
+                    column_width: units(5.0),
+                    bed: vec![0.0; 25],
+                    boundaries: [Boundary::Closed; 2],
+                }],
+            )
+            .unwrap();
+            for i in 0..25 {
+                water
+                    .add_to_pool(0, units(-60.0 + i as f64 * 5.0), area(30.0))
+                    .unwrap();
+            }
+            water
+                .add_falling(engine_water::Parcel {
+                    position: Vec2::new(0.0, units(28.0) as f32),
+                    velocity: Vec2::new(0.0, units(vy) as f32),
+                    volume: area(drop_vol),
+                    duration: 1.0 / 60.0,
+                    horizontal_bounds: None,
+                })
+                .unwrap();
+            let mut peak_amp = 0.0_f64;
+            let mut late_rgh = 0.0_f64;
+            let mut late_amp = 0.0_f64;
+            for tick in 1..=240 {
+                water.step(COMPARISON_DT).unwrap();
+                let s = measure_world(
+                    &water,
+                    tick,
+                    COMPARISON_DT,
+                    scene_unit() as f32,
+                    0.0,
+                    0,
+                    None,
+                    0,
+                    0,
+                );
+                peak_amp = peak_amp.max(s.peak_wave_amplitude);
+                if tick >= 150 {
+                    late_rgh += s.short_scale_roughness;
+                    late_amp += s.peak_wave_amplitude;
+                }
+            }
+            (peak_amp, late_amp / 91.0, late_rgh / 91.0)
+        };
+
+        let run_open_floor = |nu: f64, sigma: f64| -> (f64, f64) {
+            let mut water = WaterWorld::new(
+                WaterConfig {
+                    impact_response: 0.12,
+                    lateral_viscosity: nu,
+                    surface_tension: sigma,
+                    ..bed_water()
+                },
+                vec![PoolSpec {
+                    left: 0.0,
+                    column_width: units(3.0),
+                    bed: vec![0.0; 22],
+                    boundaries: [Boundary::Closed, Boundary::Spill { lip: 0.0 }],
+                }],
+            )
+            .unwrap();
+            for i in 0..22 {
+                water
+                    .add_to_pool(0, (i as f64 + 0.5) * units(3.0), units(3.0) * 0.45)
+                    .unwrap();
+            }
+            for tick in 1..=120 {
+                if tick % 4 == 0 {
+                    let col = (tick as usize * 7) % 20;
+                    water
+                        .add_falling(engine_water::Parcel {
+                            position: Vec2::new(
+                                ((col as f64 + 0.5) * units(3.0)) as f32,
+                                units(18.0) as f32,
+                            ),
+                            velocity: Vec2::new(0.0, units(-32.3) as f32),
+                            volume: area(2.0),
+                            duration: 0.087,
+                            horizontal_bounds: None,
+                        })
+                        .unwrap();
+                }
+                water.step(COMPARISON_DT).unwrap();
+            }
+            let mut floor_late_rgh = 0.0;
+            for tick in 121..=240 {
+                water.step(COMPARISON_DT).unwrap();
+                if tick >= 150 {
+                    let s = measure_world(
+                        &water,
+                        tick,
+                        COMPARISON_DT,
+                        scene_unit() as f32,
+                        0.0,
+                        0,
+                        None,
+                        0,
+                        0,
+                    );
+                    floor_late_rgh += s.short_scale_roughness;
+                }
+            }
+            (floor_late_rgh / 91.0, water.stats().drained)
+        };
+
+        let base_sm = run_basin(3.0, -32.3, 0.0, 0.0);
+        let visc_sm = run_basin(3.0, -32.3, 2.2, 0.0);
+        let both_sm = run_basin(3.0, -32.3, 2.2, 4.0);
+        let base_lg = run_basin(18.0, -83.0, 0.0, 0.0);
+        let both_lg = run_basin(18.0, -83.0, 2.2, 4.0);
+        let (flr_rgh_base, flr_drain_base) = run_open_floor(0.0, 0.0);
+        let (flr_rgh_visc, flr_drain_visc) = run_open_floor(2.2, 0.0);
+        let (flr_rgh_both, flr_drain_both) = run_open_floor(2.2, 4.0);
+
+        // Lateral viscosity provides the bulk of short-scale spike damping.
+        assert!(visc_sm.2 < base_sm.2 * 0.15);
+        // Capillary surface tension reduces late roughness further without killing impact peaks.
+        assert!(both_sm.2 < visc_sm.2);
+        assert!(both_lg.0 >= base_lg.0 * 0.90);
+        // Open draining floor stays calm and preserves bulk drainage (stress-free lip BC).
+        assert!(flr_rgh_visc < flr_rgh_base * 0.40);
+        assert!(flr_rgh_both < flr_rgh_base * 0.35);
+        assert!(
+            ((flr_drain_visc - flr_drain_base) / flr_drain_base).abs() < 0.05,
+            "visc shifted open drain: {flr_drain_base:.3} -> {flr_drain_visc:.3}"
+        );
+        assert!(
+            ((flr_drain_both - flr_drain_base) / flr_drain_base).abs() < 0.05,
+            "visc+cap shifted open drain: {flr_drain_base:.3} -> {flr_drain_both:.3}"
+        );
     }
 }
