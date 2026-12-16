@@ -4305,20 +4305,28 @@ export component MainWindow inherits Window {
     if root.controller-disconnected-visible && !root.launcher-visible: Rectangle {
         x: (parent.width - self.width) / 2;
         y: 20px;
-        width: root.width < 552px ? root.width - 32px : 520px;
-        height: 44px;
+        width: min(parent.width - 32px, 560px);
+        height: max(44px, disconnect-text.preferred-height + 16px);
         background: #42191ff2;
         border-color: #ff7184;
         border-width: 1px;
         border-radius: 4px;
 
-        Text {
+        TouchArea {
+            clicked => {
+                root.controller-disconnected-visible = false;
+                root.controller-disconnected-text = "";
+            }
+        }
+
+        disconnect-text := Text {
             x: 12px;
+            y: 8px;
             width: parent.width - 24px;
-            height: parent.height;
             text: root.controller-disconnected-text;
             color: #ffe7ea;
-            font-size: 14px;
+            font-size: 13px;
+            wrap: word-wrap;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -4326,7 +4334,7 @@ export component MainWindow inherits Window {
 
     if root.scenario-error-text != "" && !root.launcher-visible: Rectangle {
         x: root.width * 0.15;
-        y: root.controller-disconnected-visible ? 72px : 16px;
+        y: root.controller-disconnected-visible ? 92px : 16px;
         width: root.width * 0.70;
         height: 48px;
         background: #24080df0;
