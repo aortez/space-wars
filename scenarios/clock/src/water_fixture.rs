@@ -3,8 +3,9 @@
 use engine_common::{
     Camera2, RenderColor, RenderFrame, RenderPoint, RenderPolygon, RenderPrimitive,
 };
-use engine_water::{Boundary, PoolSpec, WaterConfig, WaterWorld};
+use engine_water::{Boundary, PoolSpec, WaterConfig, WaterProfile, WaterWorld};
 
+pub mod comparison;
 mod digit_rain;
 pub use digit_rain::DigitRainFixture;
 mod drain;
@@ -72,6 +73,15 @@ impl WaterFixture {
     /// A ledge, steps or a ramp holding water `depth` deep, in the cabinet's
     /// room units, over a collector.
     pub fn new(depth: f64, mirrored: bool, profile: Profile) -> Self {
+        Self::with_profile(depth, mirrored, profile, WaterProfile::BaselineV1)
+    }
+
+    pub fn with_profile(
+        depth: f64,
+        mirrored: bool,
+        profile: Profile,
+        water_profile: WaterProfile,
+    ) -> Self {
         assert!(depth.is_finite() && depth > 0.0 && depth <= 30.0);
         let depth = units(depth);
         let mut bed: Vec<f64> = match profile {
@@ -91,11 +101,11 @@ impl WaterFixture {
         let dx = units(40.0) / bed.len() as f64;
         let left = if mirrored { 0.0 } else { units(-40.0) };
         let mut water = WaterWorld::new(
-            WaterConfig {
+            water_profile.apply(WaterConfig {
                 exit_y: units(-100.0),
                 max_parcels: BED_PARCELS,
                 ..bed_water()
-            },
+            }),
             vec![
                 PoolSpec {
                     left,

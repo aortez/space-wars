@@ -21,25 +21,40 @@ pub struct RetainedDrainFixture {
 
 impl RetainedDrainFixture {
     pub fn new(depth: f64) -> Self {
-        Self::with_shapes(depth, true)
+        Self::with_profile(depth, WaterProfile::BaselineV1)
     }
 
-    fn with_shapes(depth: f64, retain_spill_shapes: bool) -> Self {
-        Self::with_budget(depth, retain_spill_shapes, AQUARIUM_PARCELS)
+    pub fn with_profile(depth: f64, profile: WaterProfile) -> Self {
+        Self::with_budget_and_profile(depth, true, AQUARIUM_PARCELS, profile)
     }
 
+    #[cfg(test)]
     fn with_budget(depth: f64, retain_spill_shapes: bool, max_parcels: usize) -> Self {
+        Self::with_budget_and_profile(
+            depth,
+            retain_spill_shapes,
+            max_parcels,
+            WaterProfile::BaselineV1,
+        )
+    }
+
+    fn with_budget_and_profile(
+        depth: f64,
+        retain_spill_shapes: bool,
+        max_parcels: usize,
+        profile: WaterProfile,
+    ) -> Self {
         assert!(depth.is_finite() && (0.0..=355.0).contains(&depth));
         let depth = depth * tank_unit();
         let mut shape = FloorShape::aquarium(Layout::new(800.0 / 480.0));
         shape.floor_y = 0.0;
         let mut water = WaterWorld::new(
-            WaterConfig {
+            profile.apply(WaterConfig {
                 exit_y: -200.0 * tank_unit(),
                 max_parcels,
                 retain_spill_shapes,
                 ..crate::floor::responsive::water_config(Layout::new(800.0 / 480.0))
-            },
+            }),
             shape.pools().into(),
         )
         .unwrap();

@@ -48,16 +48,20 @@ impl DigitRainFixture {
     /// A/B control: same seed, scheduled rain, geometry and budgets. Capacity
     /// backpressure can still change which source attempts are admitted.
     pub fn with_drips(digit: u8, seed: u64, drips: bool) -> Self {
-        Self::build(&[digit], seed, drips)
+        Self::build(&[digit], seed, drips, WaterProfile::BaselineV1)
+    }
+
+    pub fn with_profile(digit: u8, seed: u64, drips: bool, profile: WaterProfile) -> Self {
+        Self::build(&[digit], seed, drips, profile)
     }
 
     /// Four digits at the SAME rain intensity per digit and the same hard
     /// 512-parcel budget. Not the live Clock's layout/colon/meridiem policy.
     pub fn row(digits: [u8; 4], seed: u64, drips: bool) -> Self {
-        Self::build(&digits, seed, drips)
+        Self::build(&digits, seed, drips, WaterProfile::BaselineV1)
     }
 
-    fn build(digits: &[u8], seed: u64, drips: bool) -> Self {
+    fn build(digits: &[u8], seed: u64, drips: bool, profile: WaterProfile) -> Self {
         let half_width = 72.0 + (digits.len() - 1) as f32 * 42.0;
         let floor_columns = ((half_width - 6.0) / 3.0) as usize;
         let half_width = units32(half_width);
@@ -94,12 +98,12 @@ impl DigitRainFixture {
         }
         let cell_count = cells.len() * digits.len();
         let mut water = WaterWorld::new(
-            WaterConfig {
+            profile.apply(WaterConfig {
                 exit_y: units(-130.0),
                 max_parcels: PARCELS,
                 reserved_release_parcels: cell_count * 2,
                 ..bed_water()
-            },
+            }),
             specs,
         )
         .unwrap();

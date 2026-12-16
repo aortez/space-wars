@@ -2129,3 +2129,93 @@ floating liquid require a richer representation. Keep body coupling separate
 so those experiments need not change the Clock or rigid-body implementation.
 Pressure-based atmospheres, compressed/trapped gas and underwater/space pressure
 interactions are future work, not requirements for finishing the Clock events.
+
+## Settling and drop/stream comparison baseline (#442)
+
+Before changing pool settling (#443) or droplet/stream breakup (#444/#445),
+`scenario_clock::water_fixture::comparison` and
+`engine_client::water_visual_tests::comparison` establish frozen, repeatable
+baseline fixtures with synchronized physical traces and paired raw-geometry vs.
+production-rendered captures.
+
+`engine_water::WaterProfile` defines two versioned profiles: `baseline-v1`
+(original solver behavior) and `candidate-v1` (currently identical to
+`baseline-v1` so #442 alters no scenario defaults while locking the A/B
+contract for #443 and #444).
+
+### Reproduction
+
+```sh
+cargo test -p engine-water
+cargo test -p scenario-clock --lib water_fixture::comparison
+SPACEWARS_WATER_COMPARISON_ARTIFACTS=/tmp/spacewars-water-442 \
+  cargo test -p engine-client --bin engine-client -- \
+  --exact water_visual_tests::comparison::water_comparison_fixtures_capture_raw_rendered_and_live_clock_baselines
+```
+
+Setting `SPACEWARS_WATER_COMPARISON_ARTIFACTS` writes `summary.json`,
+per-case CSV traces, paired `<case>-t<tick>-raw.png` / `-prod.png` / `-prod.svg`
+captures, live Clock Rain/Aquarium/Meltdown captures at 800×480, and an
+`index.html` comparison viewer outside the repository (the workstation baseline
+for this pass is kept locally under
+`/home/data2/space-wars3-artifacts/water-442/`).
+
+### Current baseline behavior and limitations (`baseline-v1`)
+
+All 8 frozen cases step at fixed `dt = 1/60 s` (`SUBSTEP = 1/240 s`, 4 substeps
+per tick) at world gravity (`18 m/s²`, `damping = 0.369 s⁻¹`, `max_speed = 98.2 m/s`,
+supported column widths `0.64–1.07 m` and parcel caps `128–1100`):
+
+| Case | Peak amp (m) | Peak rough (m) | Late amp (m) | Late rough (m) | Late rel amp | Late depth (m) | Digit rough (m) | Attached | Sheets | Compact | Streak | Max cons err |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `basin-still` | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 1.2784 | 0.0000 | 0 | 0 | 0 | 0 | `0.00e+00` |
+| `basin-small-impulse` | 0.1081 | 0.0445 | 0.0236 | 0.0173 | 0.0184 | 1.2835 | 0.0000 | 0 | 0 | 0 | 22 | `1.42e-14` |
+| `basin-large-impulse` | 0.6529 | 0.1807 | 0.1120 | 0.0484 | 0.0855 | 1.3091 | 0.0000 | 0 | 0 | 17 | 0 | `1.42e-14` |
+| `digit-rain-tail` | 0.4502 | 0.1423 | 0.2099 | 0.0599 | 1.7310 | 0.1214 | 0.0723 | 21,044 | 0 | 5,986 | 8,701 | `7.11e-15` |
+| `outfall-shutoff` | 1.9970 | 0.8286 | 1.6137 | 0.2108 | 1.2857 | 1.2522 | 0.0000 | 16,363 | 0 | 0 | 0 | `7.82e-14` |
+| `isolated-rain-and-splash` | 0.4399 | 0.1383 | 0.1571 | 0.0871 | 0.1412 | 1.1126 | 0.0000 | 0 | 0 | 115 | 236 | `2.84e-14` |
+| `deep-aquarium-drain` | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 22.5777 | 0.0000 | 16,674 | 4,638 | 0 | 0 | `2.36e-11` |
+| `changing-wet-support` | 0.4502 | 0.1428 | 0.3286 | 0.0945 | 2.4668 | 0.1573 | 0.0369 | 9,697 | 0 | 1,700 | 7,977 | `3.55e-15` |
+
+Key baseline findings separated across solver vs. renderer:
+
+- **Uniform damping leaves persistent short-scale peaks:** `Pool::step` applies
+  uniform linear face drag (`1 / (1 + damping * dt)` with `damping = 0.369 s⁻¹`)
+  and no scale-selective lateral viscosity or curvature term. In
+  `basin-small-impulse`, 39% of peak short-scale roughness (`0.0173 m` vs.
+  `0.0445 m`) still rings 2.5–4.0 s after a single raindrop impact. In live
+  Clock Rain and Meltdown, this produces dense 1-column triangular spikes along
+  the floor pool and sharp alternating jumps across 2-column digit cells.
+- **Renderer drop-vs-streak switch drives the apparent size mismatch:**
+  Attached automatic outfalls and moving-bed retained releases render via
+  `WaterWorld::spill_ribbon`. Every other detached parcel—raindrops, upward
+  splashes, batched `DripConfig` drops, and `set_pool_supports` wet-digit
+  releases—falls through `render::meltdown::render_water_colors`, which switches
+  between `drop_outline` (octagon) and `ribbon` (tapered streak) purely on
+  `speed * duration < volume.sqrt()`. As a result, small or accelerating drops
+  pop into thin streaks while larger or apex-speed drops stay round
+  (`isolated-rain-and-splash`: 115 compact vs. 236 streak samples;
+  `digit-rain-tail`: 5,986 compact vs. 8,701 streak samples).
+- **Subpixel invisibility is distinct from drainage:** `render::meltdown::visible`
+  skips wet columns shallower than `0.25 m` (`PRODUCTION_MIN_VISIBLE_DEPTH`)
+  while their volume remains in `pooled`. The raw-geometry frame paints those
+  films in amber and the trace tracks `subpixel_wet_columns` and
+  `subpixel_volume` separately from `drained` and `reclaimed`.
+- **Drip batching is donor-held timing, not surface tension:** `DripConfig`
+  accumulates outflow credits while keeping waiting liquid inside the donor
+  column; continuous outfalls in `outfall-shutoff` remain attached ribbons
+  (16,363 attached samples, 0 separated drops) without a mid-air breakup rule.
+
+### Initial engineering targets (`COMPARISON_CONTRACT`)
+
+- **Conservation & equilibrium:** relative conservation error
+  `<= 1e-6` on every tick; `basin-still` wave amplitude and short-scale
+  roughness `<= 1e-9 m`; `basin-still < basin-small-impulse < basin-large-impulse`.
+- **Pool settling (#443):** reduce late-window short-scale roughness in
+  `basin-small-impulse` and `digit-rain-tail` by at least 50% at matched
+  remaining depth while retaining at least 75% of initial peak wave amplitude
+  in `basin-large-impulse` and preserving natural bulk drainage.
+- **Coherent drops and connected-stream breakup (#444/#445):** keep 100% of
+  isolated rain and upward-splash droplets compact across flight (no popping
+  into thin streaks), preserve connected `SpillRibbon` runoff while fed, and
+  separate narrowing/shutoff outfalls conservatively into finite drops.
