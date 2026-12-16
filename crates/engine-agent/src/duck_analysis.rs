@@ -264,7 +264,7 @@ pub struct BehaviorProfile {
 pub enum SensoryPathway {
     /// `self_goal[0..2]`: local goal vector `(goal_com_x, goal_com_y)`.
     Goal,
-    /// `self_goal[2..27]`: velocities, spin, gravity, timer, grounded, grip, body dimensions.
+    /// `self_goal[2..27]`: velocities, spin, gravity, timer, grounded, energy, body dimensions.
     BodyMotion,
     /// `self_goal[27..31]`: previous controls `(move, jump, run, dive)`.
     PrevControls,

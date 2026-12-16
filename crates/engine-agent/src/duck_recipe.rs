@@ -44,8 +44,12 @@ use std::{cmp::Ordering, ops::Add};
 /// short-hop arcs to the 2D reachability graph and scripted duck (`cut_time`
 /// early jump release), lowers the overhead bridge on pit-branch `forks`
 /// (`3.9–4.4r` clearance) so controlled short hops clear cleanly where full
-/// jumps bonk, and tightens `parkour-2d` mid-tier island landings.
-pub const RECIPE: &str = "clock_duck_arrival_v15";
+/// jumps bonk, and tightens `parkour-2d` mid-tier island landings. Version 16
+/// unifies organism energy across running, jumping, and ledge hanging
+/// (`energy_fraction` in `CreatureBody`, break-even walking, sprint/ledge
+/// drain, jump takeoff + ascent-hold cost with soft low-energy velocity
+/// fatigue, shared identically by human players, scripted duck, and brains).
+pub const RECIPE: &str = "clock_duck_arrival_v16";
 pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
 pub const PATTERNS: [ClockDuckCoursePattern; 10] = ClockDuckCoursePattern::ALL;
 

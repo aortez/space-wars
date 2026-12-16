@@ -127,7 +127,7 @@ impl SurfaceSortieState {
                 SpacelingBalance::KnockedDown => 0.25,
             },
             support: snap.support,
-            grip_fraction: body.jetpack().map_or(1.0, |p| p.charge),
+            energy_fraction: body.energy(),
             can_run: false,
             can_dive: false,
         };

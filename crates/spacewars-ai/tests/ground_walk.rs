@@ -79,12 +79,14 @@ fn sustained_outbound_walking_physically_counterclaims_and_returns_in_both_seats
         let mut results = Vec::new();
         for continuous in [false, true] {
             let mut state = source.clone();
+            let mut def = defense.clone();
             let mut task = GroundNavigationTask::with_flag_planning(context, None, true);
             task.set_continuous_walk(continuous);
             let mut changed_outbound = false;
             let mut claimed = None;
             let mut boarded = None;
             for tick in 0..90 * 60 {
+                let d = state.pilot_observation(1 - seat, def.site_request());
                 let o = state.recovery_task_observation(seat, None);
                 let p = &o.flight.pilot;
                 if claimed.is_none()
@@ -119,7 +121,10 @@ fn sustained_outbound_walking_physically_counterclaims_and_returns_in_both_seats
                         ..Default::default()
                     };
                 }
-                SurfaceSortieScenario::step(&mut state, &[action.encode(owner)], DT);
+                // Let the defender finish its takeoff instead of cutting engines
+                // mid-ascent and falling back onto the return route.
+                let actions = [action.encode(owner), def.intent(&d).encode(defender)];
+                SurfaceSortieScenario::step(&mut state, &actions, DT);
             }
             assert!(
                 claimed.is_some() && boarded.is_some(),

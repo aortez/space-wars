@@ -58,10 +58,10 @@ fn player_hold_catches_release_hangs_and_fresh_press_climbs_without_auto_hop() {
             );
             duck.set_player_input(0, false, false, false);
             for _ in 0..120 {
-                let grip = duck.grip_fraction();
+                let grip = duck.energy_fraction();
                 duck.step();
                 assert_eq!(duck.ledge_state().phase, Phase::Hanging);
-                assert!(duck.grip_fraction() < grip, "hanging spends grip");
+                assert!(duck.energy_fraction() < grip, "hanging spends grip");
                 assert_eq!(duck.ledge_anchor(), anchor);
                 assert_eq!(
                     duck.diagnostics().flaps[0].hold,
@@ -76,7 +76,7 @@ fn player_hold_catches_release_hangs_and_fresh_press_climbs_without_auto_hop() {
                     counts
                 );
             }
-            let grip = duck.grip_fraction();
+            let grip = duck.energy_fraction();
             duck.set_player_input(0, true, false, false);
             for _ in 0..150 {
                 duck.step();
@@ -85,7 +85,7 @@ fn player_hold_catches_release_hangs_and_fresh_press_climbs_without_auto_hop() {
                 }
             }
             assert_eq!(duck.ledge_state().climbs, 1);
-            assert_eq!(duck.grip_fraction(), grip, "climbing spends no grip");
+            assert_eq!(duck.energy_fraction(), grip, "climbing spends no grip");
             assert!(duck.grounded());
             for _ in 0..30 {
                 duck.step();
@@ -104,43 +104,53 @@ fn player_hold_catches_release_hangs_and_fresh_press_climbs_without_auto_hop() {
 fn player_grip_lasts_four_seconds_and_two_seconds_of_standing_refill_it() {
     for direction in [-1.0, 1.0] {
         let mut duck = ready(5.0 / 3.0, direction);
-        assert_eq!((duck.grip_fraction(), duck.grip_meter()), (1.0, None));
+        assert_eq!((duck.energy_fraction(), duck.energy_meter()), (1.0, None));
         jump_to_flap(&mut duck, true);
         assert_eq!(duck.ledge_state().phase, Phase::Hanging);
         duck.set_player_input(0, false, false, false);
-        // Every tick on the ledge since the catch has spent one tick of grip.
-        // The grip's ticks are at the duck's pace.
+        // Jumping up to the ledge spends takeoff + ascent energy from the
+        // unified pool, and each hang tick spends `1 / full` of it.
         let full = duck.full_grip();
         assert_eq!(full, duck.movement.ticks(ledge::GRIP_TICKS));
-        let left = (duck.grip_fraction() * full as f32).round() as u32;
-        assert!((full - duck.movement.ticks(30)..full).contains(&left));
+        let left = (duck.energy_fraction() * full as f32 - 1e-6).ceil() as u32;
+        assert!(
+            left > full / 2 && left < full,
+            "left={left} full={full} energy={}",
+            duck.energy_fraction()
+        );
         for _ in 1..left {
             duck.step();
             assert_eq!(duck.ledge_state().phase, Phase::Hanging);
         }
-        assert_eq!(duck.grip_meter(), Some(1.0 / full as f32));
+        let last_tick_meter = duck.energy_meter().expect("still holding last tick");
+        assert!(
+            last_tick_meter > 0.0 && last_tick_meter <= 1.0 / full as f32 + 1e-5,
+            "meter={last_tick_meter}"
+        );
         duck.step();
         assert!(!duck.ledge_attached());
         assert_eq!(duck.ledge_state().reason, Some(Reason::OutOfGrip));
         assert_eq!(duck.ledge_state().releases, 1);
-        assert_eq!(duck.grip_meter(), Some(0.0));
+        assert_eq!(duck.energy_meter(), Some(0.0));
         for _ in 0..duck.movement.ticks(120) {
             if duck.grounded() {
                 break;
             }
             duck.step();
-            assert_eq!(duck.grip_fraction(), 0.0, "falling refills nothing");
+            assert_eq!(duck.energy_fraction(), 0.0, "falling refills nothing");
         }
         assert!(duck.grounded(), "{:?}", duck.diagnostics());
         for tick in 1..=full.div_ceil(2) {
             duck.step();
             assert!(duck.grounded());
-            assert_eq!(
-                duck.grip_fraction(),
-                (2 * tick).min(full) as f32 / full as f32
+            let expected = (2 * tick).min(full) as f32 / full as f32;
+            assert!(
+                (duck.energy_fraction() - expected).abs() < 1e-4,
+                "tick={tick} got={} expected={expected}",
+                duck.energy_fraction()
             );
         }
-        assert_eq!((duck.grip_fraction(), duck.grip_meter()), (1.0, None));
+        assert_eq!((duck.energy_fraction(), duck.energy_meter()), (1.0, None));
     }
 }
 

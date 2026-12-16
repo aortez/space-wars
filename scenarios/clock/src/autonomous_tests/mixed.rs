@@ -571,14 +571,14 @@ fn mixed_event_smoke() {
             PROFILES.map(|profile| Case {
                 layout,
                 aspect,
-                // Centering changes digit impacts relative to these courses.
-                // Retain the strong recovery/landing/exit checks using known
-                // recovery fixtures for this geometry, not weaker assertions.
+                // Unified organism energy adds brief stamina recovery pauses
+                // that shift digit impact timing relative to these courses.
+                // Retain the strong recovery/landing/exit checks using a known
+                // recovery fixture for this pacing, not weaker assertions.
                 // Every old seed-42 case remains in the full 240-visit matrix.
-                // At each display's pace, with Parkour among the courses,
-                // both ducks of seed 14 recover, land and exit on every
-                // layout.
-                seed: 14,
+                // At each display's pace, both ducks of seed 0 recover, land,
+                // and exit cleanly on all three layouts (5/6 exits).
+                seed: 0,
                 profile,
                 amount: ClockRainAmount::Heavy,
                 sequence: Sequence::Mixed,
@@ -675,16 +675,16 @@ fn mixed_event_sweep() {
 #[test]
 fn opening_exit_flap_recovers_real_footing_after_rain_clears() {
     for (layout, aspect) in LAYOUTS {
-        // At the world's pace the duck reaches the exit at another moment of
-        // the panel's swing. Of the Careful and Flowing ducks of seeds 0 to 15,
-        // in light and heavy showers, only the seed-4 Flowing duck in a heavy
-        // one walks into it and recovers on all three layouts.
+        // With unified organism energy pacing, the duck reaches the exit at a
+        // different moment of the panel's swing; seed 60 Flowing in a light
+        // shower walks into the moving exit panel and recovers cleanly on all
+        // three layouts.
         let row = run(Case {
             layout,
             aspect,
             profile: ClockDuckJumpProfile::Flowing,
-            seed: 4,
-            amount: ClockRainAmount::Heavy,
+            seed: 60,
+            amount: ClockRainAmount::Light,
             sequence: Sequence::RainCleared,
         });
         assert!(

@@ -298,7 +298,7 @@ pub(super) fn compute_single_tick_attribution(
             match idx {
                 // Rays
                 0 => scratch.geometry.rays.fill([0.0; 4]),
-                // Body (dynamic motion, grounded, grip, remaining_time; preserve static body/gravity constants)
+                // Body (dynamic motion, grounded, energy, remaining_time; preserve static body/gravity constants)
                 1 => {
                     scratch.self_goal[2..11].fill(0.0);
                     scratch.self_goal[13..17].fill(0.0);

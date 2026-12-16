@@ -395,7 +395,7 @@ impl SpacelingLabState {
                 SpacelingBalance::KnockedDown => 0.25,
             },
             support: snap.support,
-            grip_fraction: self.spaceling.jetpack().map_or(1.0, |p| p.charge),
+            energy_fraction: self.spaceling.energy(),
             can_run: false,
             can_dive: false,
         };

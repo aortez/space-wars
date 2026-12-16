@@ -15,6 +15,23 @@ pub(super) const DIVE_TICKS: u32 = 4 * 60;
 /// giving pace-invariant variable jump height from a ~31% short hop (1-tick tap)
 /// smoothly up to full height when held to apex.
 pub(super) const JUMP_CUT_VELOCITY_SCALE: f32 = 0.5;
+/// Unified organism energy rates at the duck's full pace (`movement.pace == 1.0`):
+/// - Standing still on dry ground refills empty -> full in 2.0 s (`+0.50/s`).
+/// - Full walk (`Gait::Pace(1.0)` / `Gait::Run`) is break-even (`0.0/s`).
+/// - Running (`Gait::Sprint`) while grounded drains `-0.25/s` (~4.0 s sprint),
+///   degrading cleanly to walk speed when exhausted.
+/// - Ledge hanging drains `-0.25/s` (4.0 s from full -> `OutOfGrip`).
+/// - Jumping spends `0.15` upfront plus `0.12/s` while holding Jump through
+///   ascent (~`0.25` full jump, ~`0.16` short hop). Jumping below `0.25` energy
+///   smoothly scales launch velocity down to `0.65x` (`~42%` height).
+pub(super) const SPRINT_DRAIN_PER_SECOND: f32 = 0.25;
+pub(super) const JUMP_TAKEOFF_ENERGY: f32 = 0.12;
+/// Ascent-hold energy drain at full pace (`pace = 1.0`, where full rise takes
+/// `0.424 s`), spending `~0.08` across a full jump (`0.20` total with takeoff,
+/// ~5 consecutive full jumps before fatigue) at every aspect ratio and gravity.
+pub(super) const JUMP_HOLD_ENERGY_PER_SECOND: f32 = 0.19;
+pub(super) const JUMP_FULL_ENERGY: f32 = 0.20;
+pub(super) const JUMP_EXHAUSTED_VELOCITY_SCALE: f32 = 0.65;
 // A stroke must overcome the fully submerged hull's buoyancy. Its duration
 // and downward speed are bounded; releasing restores ordinary flotation.
 const DIVE_GRAVITY_FRACTION: f32 = 2.5;

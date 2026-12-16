@@ -27,6 +27,21 @@ const BALANCE_CONTACT_FADE_SECONDS: f32 = 0.15;
 /// remaining rise (~31% height on a 1-tick tap, smooth monotonic control up to
 /// full 1.78 m height when held to apex).
 pub const JUMP_CUT_VELOCITY_SCALE: f32 = 0.5;
+/// Seconds to regenerate organism energy from 0 to 1 while standing still and
+/// balanced on support (matches jetpack recharge). Walking tapers recovery
+/// down to break-even (`0.0/s`) at full walk speed.
+pub const ENERGY_RECHARGE_SECONDS: f32 = jetpack::RECHARGE_SECONDS;
+/// Energy consumed on a ground jump launch.
+pub const JUMP_TAKEOFF_ENERGY: f32 = 0.12;
+/// Additional energy drained per second while holding Jump through unboosted
+/// ascent (~0.08 across a full 0.44 s rise, ~0.20 total per full jump so short
+/// hops save ~40% energy and ~5 full jumps drain a full tank).
+pub const JUMP_HOLD_ENERGY_PER_SECOND: f32 = 0.18;
+/// Minimum energy required for a full-strength jump; below this, launch speed
+/// scales smoothly down to `JUMP_EXHAUSTED_VELOCITY_SCALE`.
+pub const JUMP_FULL_ENERGY: f32 = 0.20;
+/// Launch velocity multiplier when jumping at zero energy (`0.65^2 ≈ 42%` height).
+pub const JUMP_EXHAUSTED_VELOCITY_SCALE: f32 = 0.65;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpacelingSpec {
@@ -180,6 +195,9 @@ pub struct SpacelingSnapshot {
     pub relative_speed: f32,
     pub contacts: usize,
     pub jumps: u64,
+    /// Remaining regenerating organism energy in `[0.0, 1.0]`. Shared across
+    /// jumping and jetpack lift.
+    pub energy: f32,
     pub balance: SpacelingBalance,
     pub recovery_progress: f32,
     pub settled_seconds: f32,
@@ -225,6 +243,7 @@ pub struct SpacelingAssembly {
     jump_cut_armed: bool,
     pending_get_up: bool,
     jumps: u64,
+    energy: f32,
     balance: SpacelingBalance,
     settled_seconds: f32,
     recovery_seconds: f32,
@@ -296,6 +315,7 @@ impl SpacelingAssembly {
             jump_cut_armed: false,
             pending_get_up: false,
             jumps: 0,
+            energy: 1.0,
             balance: SpacelingBalance::Balanced,
             settled_seconds: 0.0,
             recovery_seconds: 0.0,
@@ -327,6 +347,20 @@ impl SpacelingAssembly {
 
     pub fn spec(&self) -> SpacelingSpec {
         self.spec
+    }
+
+    /// Remaining regenerating organism energy in `[0.0, 1.0]`.
+    pub fn energy(&self) -> f32 {
+        self.energy
+    }
+
+    /// Sets remaining organism energy in `[0.0, 1.0]`.
+    pub fn set_energy(&mut self, energy: f32) -> bool {
+        if !energy.is_finite() || !(0.0..=1.0).contains(&energy) {
+            return false;
+        }
+        self.energy = energy;
+        true
     }
 
     /// Changes how the spaceling moves and keeps its feet, as when it breaks
@@ -401,16 +435,25 @@ impl SpacelingAssembly {
         if self.held.is_some() || self.lost_grip.is_some() {
             self.check_grip(physics, &snapshot, control.walk, dt);
         }
+        let walk_cmd = if control.walk.is_finite() {
+            control.walk.abs().clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         if let Some(pack) = &mut self.jetpack {
             pack.active = false;
             if snapshot.grounded() && !control.jump_held {
                 pack.armed = false;
                 pack.reference_velocity = snapshot.support.unwrap().velocity;
-                if self.balance == SpacelingBalance::Balanced && snapshot.relative_speed.abs() < 1.0
-                {
-                    pack.charge = (pack.charge + dt / jetpack::RECHARGE_SECONDS).min(1.0);
-                }
             }
+        }
+        if snapshot.grounded() && !control.jump_held && self.balance == SpacelingBalance::Balanced {
+            // Standing still refills from empty in ENERGY_RECHARGE_SECONDS;
+            // walking linearly tapers recovery to break-even (0/s) at full walk.
+            let speed_effort =
+                (snapshot.relative_speed.abs() / self.spec.walk_speed).clamp(0.0, 1.0);
+            let effort = walk_cmd.max(speed_effort);
+            self.energy = (self.energy + (1.0 - effort) * dt / ENERGY_RECHARGE_SECONDS).min(1.0);
         }
         // A fresh press requests getting up while prone; a held request never
         // turns into an ordinary jump or repeated lift after recovery.
@@ -485,23 +528,21 @@ impl SpacelingAssembly {
             } else {
                 self.spec.ground_acceleration * if recovering { strength } else { 1.0 }
             }
+        } else if self
+            .jetpack
+            .as_ref()
+            .is_some_and(|pack| pack.armed && self.energy > 0.0)
+        {
+            jetpack::AIR_ACCELERATION
         } else {
-            if self
-                .jetpack
-                .as_ref()
-                .is_some_and(|pack| pack.armed && pack.charge > 0.0)
-            {
-                jetpack::AIR_ACCELERATION
-            } else {
-                self.spec.air_acceleration
-            }
+            self.spec.air_acceleration
         };
-        // Airborne braking requires an armed, charged jetpack.
+        // Airborne braking requires an armed, energized jetpack.
         let powered_steering = !snapshot.grounded()
             && self
                 .jetpack
                 .as_ref()
-                .is_some_and(|pack| pack.armed && pack.charge > 0.0);
+                .is_some_and(|pack| pack.armed && self.energy > 0.0);
         if snapshot.grounded() || (!recovering && (walk != 0.0 || powered_steering)) {
             let speed = if powered_steering {
                 jetpack::AIR_SPEED
@@ -531,11 +572,16 @@ impl SpacelingAssembly {
             let support_velocity = snapshot.support.unwrap().velocity;
             self.air_reference_velocity = support_velocity;
             let outward_speed = (motion.linear_velocity - support_velocity).dot(self.up);
+            let energy_strength = (self.energy / JUMP_FULL_ENERGY).clamp(0.0, 1.0);
+            let vel_scale = JUMP_EXHAUSTED_VELOCITY_SCALE
+                + (1.0 - JUMP_EXHAUSTED_VELOCITY_SCALE) * energy_strength;
+            let target_speed = self.spec.jump_speed * vel_scale;
             physics.apply_velocity_delta(
                 self.body,
-                self.up * (self.spec.jump_speed - outward_speed).max(0.0),
+                self.up * (target_speed - outward_speed).max(0.0),
                 true,
             );
+            self.energy = (self.energy - JUMP_TAKEOFF_ENERGY).max(0.0);
             self.jump_cut_armed = true;
             self.jumps += 1;
         } else if self.jump_cut_armed {
@@ -547,6 +593,8 @@ impl SpacelingAssembly {
                 let cut = outward_speed * (1.0 - JUMP_CUT_VELOCITY_SCALE);
                 physics.apply_velocity_delta(self.body, self.up * -cut, true);
                 self.jump_cut_armed = false;
+            } else {
+                self.energy = (self.energy - JUMP_HOLD_ENERGY_PER_SECOND * dt).max(0.0);
             }
         }
         if let Some(pack) = &mut self.jetpack {
@@ -562,11 +610,11 @@ impl SpacelingAssembly {
                 // A thrust limit, not a velocity clamp: impacts retain their momentum.
                 let impulse = (jetpack::RISE_SPEED + gravity.length() * dt - ascent)
                     .clamp(0.0, jetpack::THRUST * dt)
-                    .min(pack.charge * jetpack::THRUST * jetpack::BURN_SECONDS);
+                    .min(self.energy * jetpack::THRUST * jetpack::BURN_SECONDS);
                 if impulse > 0.0 {
                     physics.apply_velocity_delta(self.body, self.up * impulse, true);
                     let burn = impulse / jetpack::THRUST;
-                    pack.charge = (pack.charge - burn / jetpack::BURN_SECONDS).max(0.0);
+                    self.energy = (self.energy - burn / jetpack::BURN_SECONDS).max(0.0);
                     pack.burn_seconds += burn;
                     pack.active = true;
                     // Once the jetpack actively lifts, fuel burn duration governs
@@ -755,6 +803,7 @@ impl SpacelingAssembly {
             relative_speed: relative_velocity.dot(right(normal)),
             contacts,
             jumps: self.jumps,
+            energy: self.energy,
             balance: self.balance,
             recovery_progress: if self.balance == SpacelingBalance::Recovering {
                 (self.recovery_seconds / self.spec.balance.recovery_seconds).min(1.0)

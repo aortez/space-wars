@@ -197,7 +197,7 @@ impl SpacelingPlanetEpisode {
             grounded: snap.grounded(),
             knocked_down: snap.balance != SpacelingBalance::Balanced,
             jetpack_active: pack.is_some_and(|p| p.active),
-            jetpack_charge: pack.map_or(1.0, |p| p.charge),
+            jetpack_charge: self.spaceling.energy(),
         })
     }
 
@@ -227,7 +227,7 @@ impl SpacelingPlanetEpisode {
                 SpacelingBalance::KnockedDown => 0.25,
             },
             support: snap.support,
-            grip_fraction: self.spaceling.jetpack().map_or(1.0, |p| p.charge),
+            energy_fraction: self.spaceling.energy(),
             can_run: false,
             can_dive: false,
         };
@@ -533,16 +533,25 @@ impl SpacelingPlanetEpisode {
             -self.course.outbound_walk
         };
 
-        // Brief ground recharge if jetpack charge runs low.
-        if let Some(pack) = self.spaceling.jetpack() {
-            if snap.grounded() && pack.charge < 0.35 {
-                self.script_recharging = true;
-            } else if pack.charge > 0.72 {
-                self.script_recharging = false;
-            }
-            if self.script_recharging && snap.grounded() {
-                return CreatureControls::default();
-            }
+        // Brief ground recharge if unified energy runs low.
+        let energy = self.spaceling.energy();
+        let low_thresh = if self.spaceling.jetpack().is_some() {
+            0.35
+        } else {
+            0.25
+        };
+        let high_thresh = if self.spaceling.jetpack().is_some() {
+            0.72
+        } else {
+            0.60
+        };
+        if snap.grounded() && energy < low_thresh {
+            self.script_recharging = true;
+        } else if energy > high_thresh {
+            self.script_recharging = false;
+        }
+        if self.script_recharging && snap.grounded() {
+            return CreatureControls::default();
         }
 
         // Check nearest upcoming ridge along our travel direction.

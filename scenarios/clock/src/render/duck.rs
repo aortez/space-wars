@@ -284,7 +284,10 @@ fn render_actor(
             };
             (remaining, color)
         }),
-        event.grip_meter().map(|remaining| (remaining, YELLOW)),
+        event.energy_meter().map(|remaining| {
+            let color = if remaining < 0.20 { ORANGE } else { YELLOW };
+            (remaining, color)
+        }),
     ];
     for (row, (remaining, color)) in meters.into_iter().flatten().enumerate() {
         let min = position + Vec2::new(-radius * 1.5, radius * 2.5 + row as f32 * pixel * 2.0);

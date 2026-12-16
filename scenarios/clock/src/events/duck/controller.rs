@@ -118,10 +118,19 @@ impl Movement {
     /// The automatic duck's actuator: its speed moves toward the gait's speed
     /// at a fixed rate, on the ground and in the air. Its plans count on that.
     pub fn velocity_delta(&self, observed: Observation, command: &Command) -> Vec2 {
+        self.velocity_delta_scaled(observed, command, 1.0)
+    }
+
+    pub fn velocity_delta_scaled(
+        &self,
+        observed: Observation,
+        command: &Command,
+        jump_velocity_scale: f32,
+    ) -> Vec2 {
         let target = command.direction * self.speed(command.gait);
         Vec2::new(
             (target - observed.velocity.x).clamp(-self.speed_change(), self.speed_change()),
-            self.jump_delta(observed, command),
+            self.jump_delta_scaled(observed, command, jump_velocity_scale),
         )
     }
 
@@ -135,7 +144,12 @@ impl Movement {
     /// their strength and balance at the move's share of the gait's speed: a
     /// jump keeps its speed while a full push holds, loses about two thirds
     /// of it by landing without one, and steers slowly.
-    pub fn push_delta(&self, observed: Observation, command: &Command) -> Vec2 {
+    pub fn push_delta_scaled(
+        &self,
+        observed: Observation,
+        command: &Command,
+        jump_velocity_scale: f32,
+    ) -> Vec2 {
         let speed = self.speed(command.gait);
         let velocity = observed.velocity.x;
         let response = self.push_response();
@@ -147,7 +161,10 @@ impl Movement {
         } else {
             (command.direction * speed - velocity) * response * AIR_PUSH * DT
         };
-        Vec2::new(change, self.jump_delta(observed, command))
+        Vec2::new(
+            change,
+            self.jump_delta_scaled(observed, command, jump_velocity_scale),
+        )
     }
 
     /// The share of the gap to the gait's speed that a player's full push on
@@ -178,9 +195,15 @@ impl Movement {
         push > friction
     }
 
-    fn jump_delta(&self, observed: Observation, command: &Command) -> f32 {
+    fn jump_delta_scaled(
+        &self,
+        observed: Observation,
+        command: &Command,
+        jump_velocity_scale: f32,
+    ) -> f32 {
         if command.jump && observed.grounded {
-            (2.0 * self.gravity * self.jump_height).sqrt() - observed.velocity.y
+            (2.0 * self.gravity * self.jump_height).sqrt() * jump_velocity_scale
+                - observed.velocity.y
         } else {
             0.0
         }
@@ -249,6 +272,7 @@ pub(super) struct Controller {
     /// pacing forever without enough runway for 9 steady-speed samples.
     portal_calibration_ticks: u32,
     portal_fallback_caps: Option<Capabilities>,
+    energy: f32,
 }
 
 impl Controller {
@@ -274,7 +298,18 @@ impl Controller {
             jumped: 0,
             portal_calibration_ticks: 0,
             portal_fallback_caps: None,
+            energy: 1.0,
         }
+    }
+
+    pub(super) fn set_energy(&mut self, energy: f32) {
+        self.energy = energy.clamp(0.0, 1.0);
+    }
+
+    /// True while the scripted duck is actively holding Jump through a ground
+    /// jump's upward ascent (prior to apex or an early-release short-hop cut).
+    pub(super) fn holding_jump_ascent(&self) -> bool {
+        self.navigator.jump_ascent_active
     }
 
     fn observe_jump(&mut self, observed: Observation, radius: f32) {
@@ -318,6 +353,16 @@ impl Controller {
                 });
                 command.jump = true;
             }
+            return command;
+        }
+        // Catch breath after the warmup calibration hops before launching into
+        // the run so the automatic duck starts its crossing at full energy.
+        if self.speeds.count == 0
+            && self.accelerations.count == 0
+            && observed.grounded
+            && self.energy < 0.99
+        {
+            self.behavior = ClockDuckBehavior::WarmingUp;
             return command;
         }
 
@@ -436,6 +481,8 @@ pub(super) struct Navigator {
     pub reason: Option<planner::Rejection>,
     airborne: bool,
     jump_cut_armed: bool,
+    jump_ascent_active: bool,
+    recharging: bool,
     retry: u32,
     last_portal_target: Option<(usize, f32)>,
 }
@@ -493,6 +540,8 @@ impl Controller {
         self.navigator.flight_tick = None;
         self.navigator.airborne = false;
         self.navigator.jump_cut_armed = false;
+        self.navigator.jump_ascent_active = false;
+        self.navigator.recharging = false;
         self.navigator.retry = 0;
         self.navigator.reason = None;
     }
@@ -674,15 +723,18 @@ impl Controller {
         jumped_this_tick: bool,
     ) -> f32 {
         if jumped_this_tick {
-            self.navigator.jump_cut_armed = submerged < super::player_control::SWIM_MIN_IMMERSION
-                && self.navigator.plan.and_then(|p| p.cut_time).is_some();
-            return 0.0;
-        }
-        if !self.navigator.jump_cut_armed {
+            let dry = submerged < super::player_control::SWIM_MIN_IMMERSION;
+            self.navigator.jump_ascent_active = dry;
+            self.navigator.jump_cut_armed =
+                dry && self.navigator.plan.and_then(|p| p.cut_time).is_some();
             return 0.0;
         }
         if submerged >= super::player_control::SWIM_MIN_IMMERSION || observed.velocity.y <= 0.0 {
+            self.navigator.jump_ascent_active = false;
             self.navigator.jump_cut_armed = false;
+            return 0.0;
+        }
+        if !self.navigator.jump_cut_armed {
             return 0.0;
         }
         if let (Some(plan), Some(tick)) = (self.navigator.plan, self.navigator.flight_tick)
@@ -691,6 +743,7 @@ impl Controller {
             let cut_ticks = (cut_time / DT).round().max(1.0) as u32;
             if tick >= cut_ticks {
                 self.navigator.jump_cut_armed = false;
+                self.navigator.jump_ascent_active = false;
                 return -observed.velocity.y
                     * (1.0 - super::player_control::JUMP_CUT_VELOCITY_SCALE);
             }
@@ -702,6 +755,7 @@ impl Controller {
 
     pub(super) fn disarm_jump_cut(&mut self) {
         self.navigator.jump_cut_armed = false;
+        self.navigator.jump_ascent_active = false;
     }
 
     pub fn decide_course(&mut self, observed: Observation, context: CourseContext<'_>) -> Command {
@@ -800,6 +854,7 @@ impl Controller {
                 self.navigator.flight_tick = None;
                 self.navigator.airborne = false;
                 self.navigator.jump_cut_armed = false;
+                self.navigator.jump_ascent_active = false;
                 // One grounded frame separates landing confirmation from the
                 // next takeoff. The next decision uses the actual support.
                 return if plan.running {
@@ -991,7 +1046,9 @@ impl Controller {
                     source - 1
                 };
                 self.target_obstacle = Some(target);
-                let running = if self.profile == ClockDuckJumpProfile::Flowing {
+                let running = if self.profile == ClockDuckJumpProfile::Flowing
+                    && self.energy >= super::player_control::JUMP_FULL_ENERGY + 0.02
+                {
                     let plan = flow::plan(
                         course,
                         flow::Start {
@@ -1057,7 +1114,64 @@ impl Controller {
         self.direction = (plan.landing.x - plan.takeoff.x).signum();
         self.behavior = ClockDuckBehavior::Approaching;
         if plan.walk {
+            self.navigator.recharging = false;
             return pace(plan.landing.x, plan.cruise);
+        }
+        let energy_needed: f32 = if plan.drop {
+            0.0
+        } else if plan.climb {
+            0.48
+        } else if plan.edge || plan.cruise > capabilities.speed {
+            0.42
+        } else {
+            super::player_control::JUMP_FULL_ENERGY + 0.02
+        };
+        if observed.grounded && energy_needed > 0.0 {
+            let energy_target = (energy_needed + 0.08).min(0.60);
+            let remaining = (plan.takeoff.x - observed.position.x) * self.direction;
+            let recovery_cmd = || {
+                if !plan.edge && remaining > radius * 2.5 {
+                    // Easy jog toward takeoff recovers ~65% of standing regen
+                    // rate while keeping forward progress alive.
+                    pace(plan.takeoff.x, capabilities.speed * 0.35)
+                } else {
+                    Command {
+                        gait: Gait::Still,
+                        direction: self.direction,
+                        jump: false,
+                    }
+                }
+            };
+            if self.navigator.recharging {
+                if self.energy >= energy_target {
+                    self.navigator.recharging = false;
+                } else {
+                    self.behavior = ClockDuckBehavior::Approaching;
+                    return recovery_cmd();
+                }
+            } else if self.energy < energy_needed {
+                let stop_dist =
+                    observed.velocity.x.powi(2) / (2.0 * capabilities.acceleration * 0.5).max(1.0);
+                let safe_to_pause = if plan.edge {
+                    let run_dist = if is_portal {
+                        planner::graph::push_run_up(plan.cruise, radius, capabilities)
+                    } else {
+                        planner::run_up(plan.cruise, radius, capabilities)
+                    };
+                    observed.velocity.x.abs() < crawl * 1.5
+                        || (remaining > stop_dist + radius * 3.0
+                            && (remaining > run_dist + radius * 1.5
+                                || observed.velocity.x * self.direction
+                                    <= capabilities.speed * 1.05))
+                } else {
+                    !plan.running
+                };
+                if safe_to_pause {
+                    self.navigator.recharging = true;
+                    self.behavior = ClockDuckBehavior::Approaching;
+                    return recovery_cmd();
+                }
+            }
         }
         if plan.drop {
             let from = course.surfaces[plan.source];
@@ -1096,8 +1210,14 @@ impl Controller {
             }
             // Far from a slow drop edge, cross the slab at full run speed and
             // only settle into `plan.cruise` once inside the approach run-up.
-            if is_portal && remaining > run_dist + radius * 3.0 {
-                return pace(start, capabilities.speed);
+            // Cross long approach slabs at break-even run speed instead of
+            // draining sprint energy before entering the final run-up zone.
+            if remaining > run_dist + radius * 3.0 {
+                return if is_portal {
+                    pace(start, capabilities.speed)
+                } else {
+                    pace(plan.takeoff.x, capabilities.speed)
+                };
             }
             let can_back_up =
                 !is_portal || (observed.position.x - start) * self.direction > radius * 0.35;
@@ -1156,8 +1276,14 @@ impl Controller {
                     jump: true,
                 };
             }
-            if is_portal && remaining > run_dist + radius * 3.0 {
-                return pace(start, capabilities.speed);
+            // Cross long approach slabs at break-even run speed instead of
+            // draining sprint energy before entering the final run-up zone.
+            if remaining > run_dist + radius * 3.0 {
+                return if is_portal {
+                    pace(start, capabilities.speed)
+                } else {
+                    pace(plan.takeoff.x, capabilities.speed)
+                };
             }
             // Without room left to reach the cruise, or moving away from the
             // edge at more than a tenth of a radius a second at the duck's full

@@ -230,7 +230,7 @@ fn blocked_climbs_release_once_and_do_not_wait_forever() {
 fn a_spent_grip_cannot_catch_and_the_last_tick_of_one_lets_go() {
     for direction in [-1.0, 1.0] {
         let (mut duck, _) = near_miss(ASPECTS[0], direction, PROFILES[0]);
-        duck.ledge.grip_spent = duck.full_grip();
+        duck.energy = 0.0;
         for _ in 0..duck.movement.ticks(40) {
             duck.step();
             assert!(!duck.ledge_attached());
@@ -238,7 +238,7 @@ fn a_spent_grip_cannot_catch_and_the_last_tick_of_one_lets_go() {
         assert_eq!(duck.ledge_state().catches, 0);
 
         let (mut duck, _) = near_miss(ASPECTS[0], direction, PROFILES[0]);
-        duck.ledge.grip_spent = duck.full_grip() - 1;
+        duck.energy = 1.0 / duck.full_grip() as f32;
         for _ in 0..duck.movement.ticks(40) {
             duck.step();
             assert!(!duck.ledge_attached());
@@ -297,7 +297,8 @@ fn takeover_keeps_a_hang_or_committed_climb_and_stops_automatic_decisions() {
         assert_eq!(taken.linear_velocity, motion.linear_velocity);
         assert_eq!(duck.ledge_anchor(), anchor);
         assert_eq!(duck.ledge.automatic.stats.outcome, Some(Outcome::TakenOver));
-        for _ in 0..duck.movement.ticks(150) {
+        let wait_ticks = if climbing { 150 } else { 60 };
+        for _ in 0..duck.movement.ticks(wait_ticks) {
             duck.step();
         }
         assert!(!duck.ledge.automatic.stats.active);
