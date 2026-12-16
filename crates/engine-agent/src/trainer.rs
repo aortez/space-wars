@@ -108,7 +108,7 @@ impl Default for TrainerConfig {
             perturbations: 200,
             resets: 1,
             sigma: 0.05,
-            adaptive_mutation: false,
+            adaptive_mutation: true,
             tournament: 3,
             // The duck trains on Parkour, the courses with challenges. The
             // other patterns stay available to a run's mix.
@@ -1669,9 +1669,9 @@ impl Trainer {
             let first_child = result.len();
             let parent_ranges = selection::island_ranges(first_child, config.effective_islands());
             let arm_shares = if config.adaptive_mutation {
-                self.state.portfolio.shares()
+                self.state.portfolio.shares_for_phase(Phase::Normal)
             } else {
-                [0.0, 1.0, 0.0, 0.0]
+                [0.0, 1.0, 0.0, 0.0, 0.0]
             };
             return Ok(BreedPlan {
                 population: result,
@@ -1691,13 +1691,13 @@ impl Trainer {
         let phase_now = self.state.phase.phase();
         let (arm_shares, arm_plan, effective_mutation) = if config.adaptive_mutation {
             (
-                self.state.portfolio.shares(),
-                self.state.portfolio.assign_children(child_count),
+                self.state.portfolio.shares_for_phase(phase_now),
+                self.state.portfolio.assign_children(child_count, phase_now),
                 self.state.portfolio.effective_mutation(baseline, phase_now),
             )
         } else {
             (
-                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0, 0.0],
                 vec![MutationArm::Base; child_count],
                 baseline,
             )
@@ -1739,6 +1739,9 @@ impl Trainer {
                             spec.mutation.sigma,
                         )
                         .map_err(reason)?,
+                    selection::MutationScope::ActorRow => self.population[parent_slot]
+                        .mutated_actor_row(&mut draws, spec.mutation.sigma)
+                        .map_err(reason)?,
                 };
                 result.push(Arc::new(child_genome));
                 children.push(ChildOrigin {
@@ -1773,5 +1776,5 @@ struct BreedPlan {
     child_ranges: Vec<std::ops::Range<usize>>,
     children: Vec<ChildOrigin>,
     effective_mutation: Mutation,
-    arm_shares: [f64; 4],
+    arm_shares: [f64; 5],
 }

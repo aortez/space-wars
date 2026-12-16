@@ -26,10 +26,15 @@ fn saved_genome_reproduces_tournament_draws_and_mutation() {
 }
 
 #[test]
-fn mutation_spends_its_budget_on_every_layer_and_then_by_size() {
+fn mutation_spends_its_budget_on_every_layer_and_scales_by_sqrt_size_and_fan_in() {
     assert_eq!(layer_budgets(&[5, 7, 88], 2), [1, 1, 0]);
-    assert_eq!(layer_budgets(&[5, 7, 88], 10), [1, 1, 8]);
-    assert_eq!(layer_budgets(&[10, 30, 60], 13), [2, 4, 7]);
+    // sqrt weights: [2.236, 2.646, 9.381] -> small layers get more share than linear [1,1,8].
+    let small_split = layer_budgets(&[5, 7, 88], 10);
+    assert_eq!(small_split.iter().sum::<usize>(), 10);
+    assert!(
+        small_split[0] >= 2 && small_split[1] >= 2 && small_split[2] < 8,
+        "{small_split:?}"
+    );
     let parent = C3Genome::random(3, 0);
     let mut draws = EvolutionDraws::new(3, 1, 0, b"offspring");
     let child = parent.mutated(&mut draws, 200, 1, 0.05).unwrap();
@@ -46,10 +51,71 @@ fn mutation_spends_its_budget_on_every_layer_and_then_by_size() {
     }
     assert_eq!(changed.len(), 12);
     assert!(changed.values().all(|&n| n > 0), "{changed:?}");
+    // Compact actor/conv1 layers receive >= 6 perturbations under sqrt(N), vs 2 under linear.
+    assert!(changed["actor"] >= 6, "{changed:?}");
+    assert!(changed["conv1"] >= 6, "{changed:?}");
+    assert!(changed["rays_fc"] <= 46, "{changed:?}");
     // The reset can land on a perturbed weight.
     assert!(
         (200..=201).contains(&changed.values().sum::<usize>()),
         "{changed:?}"
+    );
+
+    // Fan-in sigma scaling gives wide rays_fc a smaller per-weight step than narrow object_fc1.
+    assert!(
+        tensor_sigma_scale("rays_fc.weight", &[32, 512])
+            < tensor_sigma_scale("actor.weight", &[4, 64])
+    );
+    assert!(
+        tensor_sigma_scale("object_fc1.weight", &[32, 16])
+            > tensor_sigma_scale("actor.weight", &[4, 64])
+    );
+    assert_eq!(tensor_sigma_scale("rays_fc.bias", &[32]), 1.0);
+}
+
+#[test]
+fn actor_row_mutation_flips_saturated_head_without_touching_other_outputs_or_trunk() {
+    let mut file = C3Genome::random(21, 0).file;
+    // Saturate the Dive head (row 3) deeply positive so it is stuck ON.
+    file.weights.get_mut("actor.bias").unwrap().values[3] = 2.0;
+    for w in &mut file.weights.get_mut("actor.weight").unwrap().values[3 * 64..4 * 64] {
+        *w = 0.25;
+    }
+    let saturated = C3Genome::from_file(file);
+    let obs = observation();
+    let baseline = saturated.infer(&obs, &mut C3State::default()).unwrap();
+    assert!(
+        baseline[3] > 0.9,
+        "Dive should start saturated ON: {baseline:?}"
+    );
+
+    let mut flipped_dive = false;
+    for child_idx in 0..48 {
+        let mut draws = EvolutionDraws::new(21, 1, child_idx, b"actor-row");
+        let child = saturated.mutated_actor_row(&mut draws, 0.05).unwrap();
+        // Every non-actor tensor is untouched.
+        for (name, tensor) in &child.file.weights {
+            if !name.starts_with("actor.") {
+                assert_eq!(tensor.values, saturated.file.weights[name].values, "{name}");
+            }
+        }
+        // Exactly 1 of the 4 outputs changed; the other 3 are bit-identical.
+        let out = child.infer(&obs, &mut C3State::default()).unwrap();
+        let diff_rows: Vec<usize> = (0..4)
+            .filter(|&r| out[r].to_bits() != baseline[r].to_bits())
+            .collect();
+        assert_eq!(
+            diff_rows.len(),
+            1,
+            "child {child_idx}: {out:?} vs {baseline:?}"
+        );
+        if diff_rows[0] == 3 && out[3] < 0.0 {
+            flipped_dive = true;
+        }
+    }
+    assert!(
+        flipped_dive,
+        "expected actor-row escape to flip deeply saturated Dive head below zero"
     );
 }
 

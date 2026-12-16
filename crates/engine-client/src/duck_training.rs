@@ -196,8 +196,9 @@ struct Trend {
     /// A robust check made the generation's leader champion.
     promoted: bool,
     behavior: Option<GenerationBehavior>,
-    /// Share of `[Fine, Base, Explore, Layer]` from `mutation_stats` when available.
-    mutation_arms: Option<[f32; 4]>,
+    /// Share of [`MutationArm::ALL`] (`[Fine, Base, Explore, Layer, Head]`) from
+    /// `mutation_stats` when available.
+    mutation_arms: Option<[f32; MutationArm::ALL.len()]>,
     migrated: bool,
     champion_pinned: bool,
 }
@@ -208,12 +209,15 @@ impl Trend {
             if ms.arms.is_empty() {
                 return None;
             }
-            let mut shares = [0.0_f32; 4];
+            let mut shares = [0.0_f32; MutationArm::ALL.len()];
             for a in &ms.arms {
-                shares[a.arm.index()] = a.share;
+                if let Some(slot) = shares.get_mut(a.arm.index()) {
+                    *slot = a.share;
+                }
             }
             if ms.arms.len() == 1 && ms.arms[0].arm == MutationArm::Base {
-                shares = [0.0, ms.arms[0].share, 0.0, 0.0];
+                shares = [0.0; MutationArm::ALL.len()];
+                shares[MutationArm::Base.index()] = ms.arms[0].share;
             }
             Some(shares)
         });
@@ -2845,9 +2849,39 @@ mod tests {
     use super::*;
     use engine_agent::{
         duck_recipe::{Fitness, Score},
-        trainer::{Champion, Phase},
+        trainer::{ArmStats, Champion, MutationStats, Phase},
     };
     use slint::{ComponentHandle, Model};
+
+    #[test]
+    fn trend_captures_all_mutation_arms_including_head() {
+        let mut summary = summary_with_worse(Score::default(), [[0, 4], [0, 4]]);
+        summary.mutation_stats = Some(MutationStats {
+            islands: 2,
+            migrated: true,
+            champion_pinned: true,
+            child_beat_parent_fraction: 0.4,
+            child_survived_fraction: 0.5,
+            leader_arm: Some(MutationArm::Head),
+            arms: MutationArm::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(i, arm)| ArmStats {
+                    arm,
+                    children: 10,
+                    beat_parent: 2,
+                    survived: 3,
+                    share: (i as f32 + 1.0) * 0.05,
+                })
+                .collect(),
+        });
+        let trend = Trend::new(&summary);
+        let shares = trend.mutation_arms.expect("all arm shares captured");
+        assert!((shares[MutationArm::Fine.index()] - 0.05).abs() < 1e-6);
+        assert!((shares[MutationArm::Head.index()] - 0.25).abs() < 1e-6);
+        assert!(trend.migrated);
+        assert!(trend.champion_pinned);
+    }
 
     fn summary_with_worse(worse: Score, door_exits: [[u32; 2]; 2]) -> GenerationSummary {
         let config = TrainerConfig::default();
