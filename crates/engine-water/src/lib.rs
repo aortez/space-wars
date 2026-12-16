@@ -14,6 +14,7 @@ pub mod immersion;
 mod impact;
 mod mixing;
 mod moving_bed;
+pub mod planetary;
 mod settling;
 mod slopes;
 mod solids;

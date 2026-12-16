@@ -1050,6 +1050,66 @@ fn source_base_scale(
     interaction_scale * softened.sqrt().recip() / softened
 }
 
+/// Evaluates the exact summed gravitational field at `position` due to every
+/// positive-mass source in `sources`, matching [`GravitySolver::solve`] with
+/// [`GravityBackend::Exact`] (including [`GravitySourceShape::UniformSphere`]
+/// interior/exterior continuity and `config.softening`).
+///
+/// The returned vector shares `config.interaction_scale`'s units: acceleration
+/// (`m/s²`) when `interaction_scale == G`, or per-step velocity delta when
+/// `interaction_scale == G * dt`.
+pub fn sample_acceleration(
+    position: Vec2,
+    sources: &[GravityParticipant],
+    config: GravityConfig,
+) -> Vec2 {
+    if !position.x.is_finite()
+        || !position.y.is_finite()
+        || !config.softening.is_finite()
+        || config.softening < 0.0
+        || !config.interaction_scale.is_finite()
+    {
+        return Vec2::ZERO;
+    }
+    let softening_squared = f64::from(config.softening).powi(2);
+    let interaction_scale = f64::from(config.interaction_scale);
+    let mut sum_x = 0.0_f64;
+    let mut sum_y = 0.0_f64;
+    for source in sources {
+        if !source.source_mass.is_finite() || source.source_mass <= 0.0 {
+            continue;
+        }
+        if !source.position.x.is_finite() || !source.position.y.is_finite() {
+            continue;
+        }
+        if let GravitySourceShape::UniformSphere { radius } = source.source_shape
+            && (!radius.is_finite() || radius <= 0.0)
+        {
+            continue;
+        }
+        let dx = f64::from(source.position.x) - f64::from(position.x);
+        let dy = f64::from(source.position.y) - f64::from(position.y);
+        let distance_without_softening = dx * dx + dy * dy;
+        if distance_without_softening == 0.0 {
+            continue;
+        }
+        let distance_squared = distance_without_softening + softening_squared;
+        let inverse_distance = distance_squared.sqrt().recip();
+        let point_scale = interaction_scale * inverse_distance / distance_squared;
+        let base_scale = source_base_scale(
+            source.source_shape,
+            distance_without_softening,
+            softening_squared,
+            interaction_scale,
+            point_scale,
+        );
+        let scale = base_scale * f64::from(source.source_mass);
+        sum_x += dx * scale;
+        sum_y += dy * scale;
+    }
+    Vec2::new(sum_x as f32, sum_y as f32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1384,5 +1444,39 @@ mod tests {
             compare_outputs(&[], &[]).unwrap(),
             GravityErrorMetrics::default()
         );
+    }
+
+    #[test]
+    fn sample_acceleration_matches_exact_solver_for_point_and_spherical_sources() {
+        let sources = [
+            GravityParticipant::direct_source(GravityId::new(1), Vec2::new(-120.0, 20.0), 400.0),
+            GravityParticipant::spherical_source(
+                GravityId::new(2),
+                Vec2::new(80.0, -15.0),
+                250.0,
+                50.0,
+            ),
+        ];
+        let config = GravityConfig {
+            softening: 0.5,
+            interaction_scale: 12.5,
+            backend: GravityBackend::Exact,
+        };
+        let mut solver = GravitySolver::new();
+        for probe in [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(100.0, -10.0), // inside spherical source radius 50
+            Vec2::new(80.0, 35.0),   // right on spherical surface
+            Vec2::new(-10.0, 90.0),
+        ] {
+            let mut participants = sources.to_vec();
+            participants.push(GravityParticipant::target(GravityId::new(99), probe, 1.0));
+            let expected = solver.solve(&participants, config).unwrap()[2].velocity_delta;
+            let sampled = sample_acceleration(probe, &sources, config);
+            assert!(
+                (sampled - expected).length() <= 1e-5,
+                "probe={probe:?} sampled={sampled:?} expected={expected:?}"
+            );
+        }
     }
 }
