@@ -6,6 +6,7 @@
 
 pub mod buoyancy;
 pub mod cannon;
+pub mod navigation;
 pub mod profile;
 pub mod rover;
 pub mod spaceling;
