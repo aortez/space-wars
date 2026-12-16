@@ -122,7 +122,20 @@ impl Stranded {
                 return true;
             }
             if !around.wet(self.feet) && !around.wet(self.motion().position) {
-                self.move_on(world, &[], around);
+                // Meltwater may leave the pilot standing on the panel
+                // again. A flight back to the floor would chase its old
+                // height while the drain is opening.
+                if self.needs_panel(blocks, around)
+                    && self
+                        .spaceling
+                        .snapshot(world)
+                        .and_then(|s| s.support)
+                        .is_some_and(|s| around.floor_surface(s.collider))
+                {
+                    self.pause_on_floor();
+                } else {
+                    self.move_on(world, &[], around);
+                }
                 return true;
             }
         }

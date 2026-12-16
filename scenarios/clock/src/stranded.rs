@@ -370,6 +370,9 @@ pub(crate) struct Surroundings<'a> {
     /// Whether the ordinary floor lies closed, with no visit's course in its
     /// place.
     pub floor: bool,
+    /// Snow's moving panels can support a landing while the trees grow
+    /// or the snow melts. A duck's course can replace them.
+    pub snow_panels: bool,
     /// While the ordinary floor's drain is open, with no visit's course in
     /// its place, the drain's half-width: it stands on either bank.
     pub drain: Option<f32>,
@@ -395,6 +398,12 @@ impl Surroundings<'_> {
 
     fn raining(&self) -> bool {
         self.event == Some(ClockEventKind::Rain)
+    }
+
+    fn floor_surface(&self, collider: ColliderId) -> bool {
+        let id = collider.entity.value();
+        canonical::ARENA_FLOOR.contains(&id)
+            || (self.snow_panels && canonical::RESPONSIVE_PANELS.contains(&id))
     }
 
     /// Whether Falling's bars are coming down where it is.
@@ -726,7 +735,7 @@ impl Stranded {
 
     /// The ground under `x` for its feet, where the floor is: none where
     /// nothing holds it up there.
-    fn ground(&self, world: &PhysicsWorld, x: f32) -> Option<Vec2> {
+    fn ground(&self, world: &PhysicsWorld, around: Surroundings<'_>, x: f32) -> Option<Vec2> {
         let above = GROUND_ABOVE * self.scale;
         let hit = world.cast_ray(
             Vec2::new(x, self.layout.floor_y + above),
@@ -739,8 +748,7 @@ impl Stranded {
         )?;
         // A branch or loose fragment can roll away before arrival.
         // The arena's slabs and moving panels are actual footholds.
-        (canonical::ARENA_FLOOR.contains(&hit.collider.entity.value())
-            && hit.distance > 1e-3 * self.scale)
+        (around.floor_surface(hit.collider) && hit.distance > 1e-3 * self.scale)
             .then_some(hit.point)
     }
 
@@ -827,6 +835,7 @@ impl Stranded {
         }
         let down = if (around.floor
             || around.drain.is_some()
+            || self.needs_panel(blocks, around)
             || around.event == Some(ClockEventKind::Meltdown))
             && !around.raining()
             && !on_floor
@@ -839,7 +848,8 @@ impl Stranded {
                 let drift = self.rng.random_range(-FLOOR_DRIFT..=FLOOR_DRIFT) * self.scale;
                 (from.x + drift).clamp(left, right)
             };
-            self.ground(world, x).filter(|spot| clear(self, *spot))
+            self.ground(world, around, x)
+                .filter(|spot| clear(self, *spot))
         } else {
             None
         };
@@ -862,13 +872,23 @@ impl Stranded {
             Place::Block(own) => {
                 !around.bars_falling() && blocks.iter().any(|block| block.surface == own.surface)
             }
-            Place::Floor(spot) => self.floor_holds(around, spot.x),
+            Place::Floor(spot) => {
+                self.floor_holds(around, spot.x) || self.needs_panel(blocks, around)
+            }
             Place::Water(_) | Place::Air(_) => false,
         }
     }
 
-    /// Whether the floor holds it at `x`: the ordinary floor lying closed,
-    /// or either bank while its drain is open.
+    /// Prefer a digit to weathering a storm on a moving panel. In a tall
+    /// room even a full charge can leave every digit beyond the suit.
+    fn needs_panel(&self, blocks: &[Block], around: Surroundings<'_>) -> bool {
+        around.snow_panels
+            && blocks
+                .iter()
+                .all(|b| self.departure_energy(b.feet - self.feet) > 1.)
+    }
+
+    /// The closed floor, Meltdown's moving panels or either drain bank.
     fn floor_holds(&self, around: Surroundings<'_>, x: f32) -> bool {
         around.floor
             || around.event == Some(ClockEventKind::Meltdown)
@@ -1025,7 +1045,9 @@ impl Stranded {
                     && self.clear_perch(world, block)
             });
         if held && !crowded && !exposed {
-            if self.off_place() {
+            if around.snow_panels && self.phase == Phase::Walking {
+                self.pause_on_floor();
+            } else if self.off_place() {
                 self.fly(self.place);
             } else if let Some(block) = drier {
                 self.shelter.moved = true;
@@ -1178,6 +1200,17 @@ impl Stranded {
             self.smoke();
         }
         self.breathe(around);
+        // Following the panel down on foot is not a fall through the
+        // drain. Keep the last real foothold in case contact is lost.
+        if around.snow_panels
+            && self.phase == Phase::Standing
+            && matches!(self.place, Place::Floor(_))
+            && snapshot
+                .support
+                .is_some_and(|s| around.floor_surface(s.collider))
+        {
+            self.place = Place::Floor(self.feet);
+        }
         self.track_load(world);
         let flying = self.flight.is_some();
         self.check_flight(world, snapshot, around, flag.is_some());

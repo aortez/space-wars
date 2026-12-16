@@ -175,7 +175,7 @@ impl Stranded {
         let first = if self.reachable(world, landing) {
             landing
         } else {
-            let Some(stop) = self.ground(world, (self.feet.x + landing.x) * 0.5) else {
+            let Some(stop) = self.ground(world, around, (self.feet.x + landing.x) * 0.5) else {
                 return false;
             };
             if !self.reachable(world, stop)

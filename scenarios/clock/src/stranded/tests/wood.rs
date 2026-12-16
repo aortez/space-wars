@@ -15,6 +15,28 @@ fn until_trip(state: &mut ClockState, stage: Stage, limit: u64) -> ClockWoodTrip
     panic!("wanted {stage:?}, got {:?}", spaceling(state).diagnostics());
 }
 
+#[test]
+fn in_portrait_the_pilot_can_fly_a_piece_of_a_fallen_branch() {
+    let mut state = stranded_at(9. / 16., 9715, [21, 12, 50], false);
+    act(
+        &mut state,
+        ClockAction::preview_event(ClockEventKind::Evergreen),
+    );
+    for _ in 0..crate::evergreen::GROW_TICKS {
+        tick(&mut state);
+    }
+    act(
+        &mut state,
+        ClockAction::preview_event(ClockEventKind::Falling),
+    );
+    let load = until_trip(&mut state, Stage::Carrying, 30 * SECOND);
+    assert!(load.cut_from.is_some());
+    let drop = until_trip(&mut state, Stage::Delivered, 6 * SECOND);
+    assert_eq!(load.entity, drop.entity);
+    assert!(drop.at_milli.abs_diff(drop.goal_milli) < 350);
+    no_hand_joint(&state);
+}
+
 fn pulling() -> (ClockState, BodyId) {
     let mut state = stranded(4. / 3., 42);
     state.admit_evergreen().unwrap();

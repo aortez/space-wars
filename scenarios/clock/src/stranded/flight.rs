@@ -301,7 +301,7 @@ impl Stranded {
         };
         if matches!(self.place, Place::Floor(_))
             && let Some(support) = suit.support
-            && canonical::ARENA_FLOOR.contains(&support.collider.entity.value())
+            && around.floor_surface(support.collider)
             && (suit.motion.position.x - flight.goal.position.x).abs()
                 < CELL_HALF * self.layout.pitch
         {

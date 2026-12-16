@@ -2324,6 +2324,7 @@ it can rest where it stands.
 | --- | --- |
 | Color Cycle, a crow, Grass or a spider | Carries on. |
 | Rain | Shelters. |
+| Evergreen or Snow | Prefers a digit. When even a full charge cannot reach one, it can land on a vacant floor panel, ride it down as the snow melts and recharge. It waits for the ordinary floor before moving wood. |
 | A duck, automatic or a player's | Leaves the floor for the digits until the course has gone. |
 | Digit Slide | Leaves a digit that slides, at once, for another block. The other digits hold it as before, and the one that slid does again once it rests. |
 | Cell Swap or Slot Machine | Has no block to stand on while cells are on their way or the reels turn, so it goes down to the floor until they rest, or hovers where it is if the floor is not there either. |

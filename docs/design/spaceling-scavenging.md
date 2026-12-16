@@ -96,6 +96,13 @@ to a directory outside the checkout and run
 `tanks_a_stranded_spaceling_flies_a_cut_piece_after_falling` for a
 close-up.
 
+On a tall face the pilot can run out of fuel hovering below the digits.
+When every digit is out of reach, it can land on a vacant snow panel
+and recharge. It follows the panel down as the drain opens. A duck
+occupying the course rules out that landing. In the same short replay
+at 9:16 and 21:12:50, the pilot landed during the grow-in and later
+carried a 75 kg piece 3.89 m.
+
 For a visit with meltwater, use 14:09:50. Let Evergreen finish, then
 preview Snow twice and finally Falling. Wait 20 seconds after Evergreen
 and after each storm. With both water profiles the pilot found a 170 kg

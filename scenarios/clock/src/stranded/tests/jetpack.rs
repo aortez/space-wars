@@ -203,6 +203,56 @@ fn out_of_reach_digits_leave_the_pilot_exploring_the_floor() {
 }
 
 #[test]
+fn a_reachable_digit_still_beats_waiting_on_the_snow_panels() {
+    let mut state = stranded(4. / 3., 42);
+    until_phase(&mut state, Phase::Standing, 10 * SECOND);
+    send_to_floor(&mut state);
+    act(&mut state, ClockAction::preview_event(ClockEventKind::Snow));
+    assert!(state.stranded_view().snow_panels);
+    let pilot = spaceling(&state);
+    assert!(pilot.place.block().is_some());
+    assert_eq!(pilot.phase, Phase::Flying);
+}
+
+#[test]
+fn below_the_digits_the_pilot_lands_recharges_and_rides_the_snow_panel_down() {
+    let mut state = stranded_at(9. / 16., 9715, [10, 0, 50], false);
+    let pilot = spaceling(&state);
+    assert!(matches!(pilot.place, Place::Floor(_)));
+    let charge = pilot.spaceling.energy();
+    let flights = pilot.flights;
+    act(
+        &mut state,
+        ClockAction::preview_event(ClockEventKind::Evergreen),
+    );
+    assert_eq!(state.event_kind(), Some(ClockEventKind::Evergreen));
+    let mut drop = 0_f32;
+    while state.event_kind().is_some() {
+        tick(&mut state);
+        let pilot = spaceling(&state);
+        assert!(pilot.leaving.is_none() && pilot.trip.is_none());
+        assert_eq!(pilot.flights, flights);
+        let suit = pilot
+            .spaceling
+            .snapshot(state.arena.world().unwrap())
+            .unwrap();
+        if let Some(support) = suit.support
+            && canonical::RESPONSIVE_PANELS.contains(&support.collider.entity.value())
+        {
+            drop = drop.max(pilot.layout.floor_y - support.position.y);
+        }
+    }
+    let pilot = spaceling(&state);
+    let suit = pilot
+        .spaceling
+        .snapshot(state.arena.world().unwrap())
+        .unwrap();
+    assert!(drop > 1., "{drop}");
+    assert!(suit.energy > charge && pilot.jet().is_none());
+    assert_eq!(pilot.phase, Phase::Standing);
+}
+
+#[test]
 fn turning_back_up_from_a_dive_needs_more_charge_than_the_climb_alone() {
     let mut state = stranded(5. / 3., 42);
     until_phase(&mut state, Phase::Standing, 10 * SECOND);
