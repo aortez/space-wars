@@ -3,8 +3,8 @@
 //! the same values in the same order wherever it is shown.
 
 use engine_common::{
-    ClockCrowWaterTolerance, ClockEventProfile, ClockLampMode, ClockMarqueePreset, ClockRainAmount,
-    ClockSettings, ClockThemeChoice, ClockTimeFormat,
+    ClockCrowWaterTolerance, ClockDuckBrainMode, ClockEventProfile, ClockLampMode,
+    ClockMarqueePreset, ClockRainAmount, ClockSettings, ClockThemeChoice, ClockTimeFormat,
 };
 
 use crate::ui_navigation;
@@ -228,14 +228,15 @@ pub(crate) static SETTINGS: [&dyn ClockSetting; 24] = [
         on: |settings| &mut settings.events.crow,
         value: |settings| &mut settings.crow_water_tolerance,
     },
-    &Switch {
+    &OffOr::<ClockDuckBrainMode> {
         about: about(
             "duck",
             "Duck",
             Visitors,
-            "A duck runs along the floor, jumping what's in its way.",
+            "A duck runs along the floor, jumping what's in its way. Mix blends trained brains with scripted ducks.",
         ),
         on: |settings| &mut settings.events.duck,
+        value: |settings| &mut settings.duck_brains,
     },
     &Switch {
         about: about(
@@ -449,6 +450,13 @@ impl Choices for ClockCrowWaterTolerance {
     }
 }
 
+impl Choices for ClockDuckBrainMode {
+    const ALL: &'static [Self] = &ClockDuckBrainMode::ALL;
+    fn label(self) -> &'static str {
+        ClockDuckBrainMode::label(self)
+    }
+}
+
 impl Choices for ClockLampMode {
     const ALL: &'static [Self] = &ClockLampMode::ALL;
     fn label(self) -> &'static str {
@@ -543,6 +551,7 @@ mod tests {
             ["Off", "Varied", "Light", "Medium", "Heavy"]
         );
         assert_eq!(labels("crow"), ["Off", "Varied", "Shy", "Hardy"]);
+        assert_eq!(labels("duck"), ["Off", "Mix", "Neural", "Scripted"]);
         assert_eq!(
             labels("marquee"),
             [
@@ -568,7 +577,6 @@ mod tests {
             "meltdown",
             "slot-machine",
             "chess",
-            "duck",
             "spider",
             "tanks",
             "aquarium",
@@ -607,6 +615,7 @@ mod tests {
         for (id, last) in [
             ("rain", "Heavy"),
             ("crow", "Hardy"),
+            ("duck", "Scripted"),
             ("marquee", "Text spin"),
         ] {
             let setting = find(id).unwrap();
@@ -673,6 +682,7 @@ mod tests {
                         "marquee" => rest.marquee_preset = start.marquee_preset,
                         "rain" => rest.rain_amount = start.rain_amount,
                         "crow" => rest.crow_water_tolerance = start.crow_water_tolerance,
+                        "duck" => rest.duck_brains = start.duck_brains,
                         _ => {}
                     }
                     assert_eq!(

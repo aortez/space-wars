@@ -2642,7 +2642,12 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
         let state = harness.activate_launcher_clock("launcher.settings.clock.digit-slide", &state);
         // This real-time UI smoke checks timed-event cadence. Resident-actor
         // scheduling/composition is covered at exact ticks in headless tests.
-        let state = harness.activate_launcher_clock("launcher.settings.clock.duck", &state);
+        let state =
+            harness.activate_launcher_clock("launcher.settings.clock.duck.previous", &state);
+        assert_eq!(
+            control_value(&state, "launcher.settings.clock.duck.next"),
+            Some("Off")
+        );
         // Resident admissions consume a global ID but never occupy the active
         // timed slot. Keep exact-ID waits scoped to the timed catalog.
         let state =
@@ -2791,7 +2796,6 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             "launcher.settings.clock.falling",
             "launcher.settings.clock.color-cycle",
             "launcher.settings.clock.meltdown",
-            "launcher.settings.clock.duck",
             "launcher.settings.clock.explosion",
             "launcher.settings.clock.aquarium",
             "launcher.settings.clock.cell-swap",
@@ -2809,9 +2813,10 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             state = harness.activate_guarded(id, &state);
             assert_eq!(control_value(&state, id), Some("Off"));
         }
-        // Crow, Marquee and Rain are Off a step back from their first choice.
+        // Crow, Duck, Marquee and Rain are Off a step back from their first choice.
         for (id, first) in [
             ("crow", "Varied"),
+            ("duck", "Mix"),
             ("marquee", "Random"),
             ("rain", "Varied"),
         ] {
@@ -2892,7 +2897,7 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             "launcher.settings.clock.falling",
             "launcher.settings.clock.color-cycle",
             "launcher.settings.clock.meltdown",
-            "launcher.settings.clock.duck",
+            "launcher.settings.clock.duck.next",
             "launcher.settings.clock.crow.next",
             "launcher.settings.clock.explosion",
             "launcher.settings.clock.marquee.next",
@@ -3227,9 +3232,10 @@ fn duck_runs_jumps_exits_and_supports_live_controls_and_cleanup() {
         let state = harness.activate_guarded("launcher.settings", &state);
         let state = harness
             .activate_launcher_clock("launcher.settings.clock.event-profile.previous", &state);
-        let state = harness.activate_launcher_clock("launcher.settings.clock.duck", &state);
+        let state =
+            harness.activate_launcher_clock("launcher.settings.clock.duck.previous", &state);
         assert_eq!(
-            control_value(&state, "launcher.settings.clock.duck"),
+            control_value(&state, "launcher.settings.clock.duck.next"),
             Some("Off")
         );
         harness.capture_screenshot("clock-duck-launcher.png");

@@ -4743,6 +4743,7 @@ mod tests {
                 marquee_message: "CUSTOM TEXT".parse().unwrap(),
                 rain_amount: engine_common::ClockRainAmount::Heavy,
                 crow_water_tolerance: engine_common::ClockCrowWaterTolerance::Hardy,
+                duck_brains: engine_common::ClockDuckBrainMode::Neural,
                 lamps: engine_common::ClockLampMode::Steady,
                 theme: engine_common::ClockThemeChoice::Christmas,
             },

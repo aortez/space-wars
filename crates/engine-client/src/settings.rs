@@ -724,6 +724,22 @@ enabled = true
     }
 
     #[test]
+    fn duck_brains_defaults_to_mix_for_old_settings_and_round_trips_all_choices() {
+        use engine_common::ClockDuckBrainMode;
+        let mut settings: Settings =
+            toml::from_str("[clock]\nevent_profile = 'off'\n[clock.events]\nduck = false\n")
+                .unwrap();
+        assert_eq!(settings.clock.duck_brains, ClockDuckBrainMode::Mix);
+        assert!(!settings.clock.events.duck);
+        for mode in ClockDuckBrainMode::ALL {
+            settings.clock.duck_brains = mode;
+            let saved = toml::to_string(&settings).unwrap();
+            let loaded: Settings = toml::from_str(&saved).unwrap();
+            assert_eq!(loaded.clock, settings.clock);
+        }
+    }
+
+    #[test]
     fn lamps_are_lively_in_old_settings_and_round_trip_both_modes() {
         use engine_common::ClockLampMode;
         let mut settings: Settings =

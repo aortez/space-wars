@@ -102,10 +102,10 @@ pub use digits::{
 
 pub use chess::RemoteRole as ClockChessRemoteRole;
 use engine_common::{
-    Action, ClockCrowWaterTolerance, ClockEventKind, ClockEventProfile, ClockEvents, ClockFont,
-    ClockFontPool, ClockFontSettings, ClockLampMode, ClockMarqueeMessage, ClockMarqueePreset,
-    ClockRainAmount, ClockSettings, ClockTheme, ClockThemeChoice, ClockTimeFormat, Observation,
-    RenderFrame, Scenario, StepResult, TickModel,
+    Action, ClockCrowWaterTolerance, ClockDuckBrainMode, ClockEventKind, ClockEventProfile,
+    ClockEvents, ClockFont, ClockFontPool, ClockFontSettings, ClockLampMode, ClockMarqueeMessage,
+    ClockMarqueePreset, ClockRainAmount, ClockSettings, ClockTheme, ClockThemeChoice,
+    ClockTimeFormat, Observation, RenderFrame, Scenario, StepResult, TickModel,
 };
 pub use events::cell_swap::{CELL_SWAP_FADE_TICKS, CELL_SWAP_MAX_TICKS, CELL_SWAP_TICKS};
 pub use events::digit_slide::DIGIT_SLIDE_TICKS;
@@ -187,7 +187,7 @@ pub fn chess_uses_compact_face(aspect_ratio: f32) -> bool {
     Layout::new(aspect_ratio).compact_chess_face().is_some()
 }
 
-pub const CLOCK_ACTION_VERSION: u16 = 16;
+pub const CLOCK_ACTION_VERSION: u16 = 17;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
 pub const CLOCK_ACTION_CONFIGURE: u32 = 4;
@@ -205,7 +205,7 @@ pub const CLOCK_OBSERVATION_VERSION: u16 = 2;
 const DEFAULT_ASPECT_RATIO: f32 = 800.0 / 480.0;
 const MIN_ASPECT_RATIO: f32 = 0.25;
 const MAX_ASPECT_RATIO: f32 = 4.0;
-const MAX_CONFIGURE_BYTES: usize = 17 + engine_common::MAX_CLOCK_MESSAGE_BYTES;
+const MAX_CONFIGURE_BYTES: usize = 18 + engine_common::MAX_CLOCK_MESSAGE_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockReading {
@@ -301,6 +301,7 @@ impl ClockAction {
         payload.push(settings.crow_water_tolerance as u8);
         payload.push(settings.lamps as u8);
         payload.push(settings.theme as u8);
+        payload.push(settings.duck_brains as u8);
         payload.extend_from_slice(settings.marquee_message.as_str().as_bytes());
         Action::scenario(CLOCK_ACTION_CONFIGURE, payload)
     }
@@ -375,7 +376,7 @@ impl ClockAction {
                 .into_iter()
                 .find(|kind| *kind as u8 == payload[2])
                 .map(Self::PreviewEvent),
-            (CLOCK_ACTION_CONFIGURE, 18..=MAX_CONFIGURE_BYTES)
+            (CLOCK_ACTION_CONFIGURE, 19..=MAX_CONFIGURE_BYTES)
                 if payload[10] <= 1 && payload[12] <= 1 =>
             {
                 let flags = u32::from_le_bytes(payload[4..8].try_into().ok()?);
@@ -425,10 +426,11 @@ impl ClockAction {
                     rain_amount: *ClockRainAmount::ALL.get(usize::from(payload[9]))?,
                     crow_water_tolerance: *ClockCrowWaterTolerance::ALL
                         .get(usize::from(payload[14]))?,
+                    duck_brains: *ClockDuckBrainMode::ALL.get(usize::from(payload[17]))?,
                     lamps: *ClockLampMode::ALL.get(usize::from(payload[15]))?,
                     theme: *ClockThemeChoice::ALL.get(usize::from(payload[16]))?,
                     show_date: payload[10] != 0,
-                    marquee_message: std::str::from_utf8(&payload[17..]).ok()?.parse().ok()?,
+                    marquee_message: std::str::from_utf8(&payload[18..]).ok()?.parse().ok()?,
                 }))
             }
             _ => None,
@@ -561,6 +563,7 @@ pub struct ClockConfig {
     pub marquee_message: ClockMarqueeMessage,
     pub rain_amount: ClockRainAmount,
     pub crow_water_tolerance: ClockCrowWaterTolerance,
+    pub duck_brains: ClockDuckBrainMode,
     pub lamps: ClockLampMode,
     /// The look the Clock wears (#455). The client passes the saved choice
     /// (#458); fixtures keep Normal unless they choose another.
@@ -593,6 +596,7 @@ impl Default for ClockConfig {
             marquee_message: ClockMarqueeMessage::default(),
             rain_amount: ClockRainAmount::default(),
             crow_water_tolerance: ClockCrowWaterTolerance::default(),
+            duck_brains: ClockDuckBrainMode::default(),
             lamps: ClockLampMode::default(),
             theme: ClockThemeChoice::Normal,
         }
@@ -625,6 +629,7 @@ impl ClockConfig {
             marquee_message: self.marquee_message,
             rain_amount: self.rain_amount,
             crow_water_tolerance: self.crow_water_tolerance,
+            duck_brains: self.duck_brains,
             lamps: self.lamps,
             theme: self.theme,
         }
@@ -1137,6 +1142,7 @@ impl ClockState {
             marquee_message: self.config.marquee_message,
             rain_amount: self.config.rain_amount,
             crow_water_tolerance: self.config.crow_water_tolerance,
+            duck_brains: self.config.duck_brains,
             lamps: self.config.lamps,
             theme: self.config.theme,
         }
@@ -1172,6 +1178,7 @@ impl ClockState {
         self.config.marquee_message = settings.marquee_message;
         self.config.rain_amount = settings.rain_amount;
         self.config.crow_water_tolerance = settings.crow_water_tolerance;
+        self.config.duck_brains = settings.duck_brains;
         self.config.lamps = settings.lamps;
         // Only the look follows a new theme, fading after the step's actions.
         self.config.theme = settings.theme;
