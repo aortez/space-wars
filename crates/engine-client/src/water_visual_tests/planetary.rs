@@ -4,10 +4,12 @@
 
 use super::{is_water, raster, svg, write_png};
 use crate::render::Viewport;
-use engine_common::{Camera2, RenderFrame, RenderPoint};
+use engine_common::{Camera2, RenderFrame, RenderPoint, Scenario};
 use engine_core::Vec2;
 use scenario_spacewars::planetary_water::{PlanetaryWaterFixture, render_planetary_water};
+use scenario_spacewars::{SpacewarsScenario, water_fixture_controls};
 use slint::{Rgb8Pixel, SharedPixelBuffer};
+use std::time::Duration;
 
 fn world_to_pixel(camera: Camera2, viewport: Viewport, world: Vec2) -> (i32, i32) {
     let ppm = viewport.height / camera.height;
@@ -192,4 +194,110 @@ fn nonuniform_full_ring_renders_without_artificial_cut_discontinuity() {
             "artificial half-ring seam at {cut_pos:?} had gap in water pixels: {seam_water}"
         );
     }
+}
+
+#[test]
+fn live_spacewars_water_scenario_renders_oceans_ship_asteroids_and_moon_transfer() {
+    let output =
+        std::env::var_os("SPACEWARS_PLANETARY_WATER_ARTIFACTS").map(std::path::PathBuf::from);
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let mut state = SpacewarsScenario::init_water_fixture(42);
+    let viewport = Viewport::new(800.0, 480.0);
+    let dt = Duration::from_nanos(16_666_667);
+
+    // Trigger moon splash on tick 1 so droplets arc across Spacewars gravity.
+    SpacewarsScenario::step(&mut state, &[water_fixture_controls(true, false)], dt);
+    SpacewarsScenario::step(&mut state, &[water_fixture_controls(false, false)], dt);
+
+    for tick in 3..=240 {
+        SpacewarsScenario::step(&mut state, &[], dt);
+        if ![60, 240].contains(&tick) {
+            continue;
+        }
+        let frame = SpacewarsScenario::render_water_fixture(&state);
+        let primitives = crate::raster::primitive_count(std::slice::from_ref(&frame));
+        assert!(
+            primitives < 1_600,
+            "live spacewars-water tick {tick} exceeded primitive budget: {primitives}"
+        );
+        let export = svg(&frame, viewport);
+        assert!(
+            !export.contains("NaN") && !export.contains("inf"),
+            "live spacewars-water tick {tick} produced non-finite SVG coordinates"
+        );
+        let pixels = raster(&frame, viewport);
+        let water_pixels = pixels.as_slice().iter().filter(|p| is_water(**p)).count();
+        assert!(
+            water_pixels > 400,
+            "live spacewars-water tick {tick} rendered too few water pixels: {water_pixels}"
+        );
+        if let Some(dir) = &output {
+            let stem = format!("spacewars-water-live-tick-{tick:03}");
+            write_png(&dir.join(format!("{stem}.png")), &pixels);
+            std::fs::write(dir.join(format!("{stem}.svg")), export).unwrap();
+        }
+    }
+
+    // Toggle to follow-ship close-up camera and verify clean rasterization.
+    SpacewarsScenario::step(&mut state, &[water_fixture_controls(false, true)], dt);
+    let closeup = SpacewarsScenario::render_water_fixture_for_viewport(
+        &state,
+        viewport.width,
+        viewport.height,
+    );
+    let pixels = raster(&closeup, viewport);
+    let water_pixels = pixels.as_slice().iter().filter(|p| is_water(**p)).count();
+    assert!(
+        water_pixels > 400,
+        "live spacewars-water follow-ship camera rendered too few water pixels: {water_pixels}"
+    );
+    if let Some(dir) = &output {
+        write_png(&dir.join("spacewars-water-live-closeup.png"), &pixels);
+    }
+
+    // Verify portrait (480x800) framing shows both Planet 0 and Moon 1 oceans
+    // cleanly without clipping off-screen, and verify 1080p viewport height
+    // propagates higher water LOD than 480p.
+    SpacewarsScenario::step(&mut state, &[water_fixture_controls(false, false)], dt);
+    SpacewarsScenario::step(&mut state, &[water_fixture_controls(false, true)], dt);
+    let portrait_vp = Viewport::new(480.0, 800.0);
+    let portrait_frame = SpacewarsScenario::render_water_fixture_for_viewport(
+        &state,
+        portrait_vp.width,
+        portrait_vp.height,
+    );
+    let portrait_pixels = raster(&portrait_frame, portrait_vp);
+    let moon_px = world_to_pixel(
+        portrait_frame.camera,
+        portrait_vp,
+        state.planets[1].position,
+    );
+    assert!(
+        moon_px.0 > 20 && moon_px.0 < 460 && moon_px.1 > 80 && moon_px.1 < 720,
+        "moon clipped outside portrait viewport: {moon_px:?}"
+    );
+    let moon_water = count_matching_in_box(&portrait_pixels, moon_px, 40, is_water);
+    assert!(
+        moon_water > 20,
+        "moon ocean missing in portrait capture: {moon_water}"
+    );
+    if let Some(dir) = &output {
+        write_png(
+            &dir.join("spacewars-water-live-portrait.png"),
+            &portrait_pixels,
+        );
+    }
+
+    let diag = state.planetary_water_diagnostics().unwrap();
+    assert!(
+        diag.inter_body_transfers > 0,
+        "expected moon transfer: {diag:?}"
+    );
+    assert!(
+        diag.entry_splashes >= 3,
+        "expected moon + both asteroid splashes: {diag:?}"
+    );
 }

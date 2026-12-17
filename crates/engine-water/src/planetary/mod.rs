@@ -205,6 +205,24 @@ impl PlanetaryWaterWorld {
         self.ledger.total_volume
     }
 
+    /// Appends another planet's polar water surface to this world without
+    /// disturbing existing planets, droplets, or volume accounting, returning
+    /// the new planet's index.
+    pub fn add_planet(&mut self, spec: PlanetWaterSpec) -> Result<usize, PlanetaryWaterError> {
+        if self.planets.len() >= MAX_PLANETS {
+            return Err(PlanetaryWaterError::TooManyPlanets);
+        }
+        let planet = PolarPlanet::new(spec)?;
+        let index = self.planets.len();
+        self.planets.push(planet);
+        self.poses_start_scratch.push(PlanetPose::default());
+        self.poses_end_scratch.push(PlanetPose::default());
+        self.max_capture_scratch.push(0.0);
+        self.droplet_grid.mark_dirty();
+        self.refresh_ledger();
+        Ok(index)
+    }
+
     /// Updates a planet's target rigid pose (position, linear velocity,
     /// rotation, spin) for the upcoming `step`, interpolating continuously
     /// from its previous stepped pose across substeps.
@@ -224,6 +242,27 @@ impl PlanetaryWaterWorld {
             target.pose_updated = true;
         }
         target.pose = pose;
+        Ok(())
+    }
+
+    /// Snaps both a planet's current pose and its substep start pose to `pose`
+    /// without scheduling motion across the next step. Useful for synchronizing
+    /// pre-step immersion frames before calling [`Self::set_planet_pose`] with
+    /// the post-step pose.
+    pub fn snap_planet_pose(
+        &mut self,
+        planet: usize,
+        pose: PlanetPose,
+    ) -> Result<(), PlanetaryWaterError> {
+        if !pose.valid() {
+            return Err(PlanetaryWaterError::InvalidPlanet);
+        }
+        let Some(target) = self.planets.get_mut(planet) else {
+            return Err(PlanetaryWaterError::InvalidIndex);
+        };
+        target.prev_pose = pose;
+        target.pose = pose;
+        target.pose_updated = false;
         Ok(())
     }
 
@@ -301,7 +340,12 @@ impl PlanetaryWaterWorld {
         planet: usize,
         target_surface_radius: f64,
     ) -> Result<f64, PlanetaryWaterError> {
-        if !target_surface_radius.is_finite() || target_surface_radius <= 0.0 {
+        let max_area = annular_volume(0.0, target_surface_radius, TAU);
+        if !target_surface_radius.is_finite()
+            || target_surface_radius <= 0.0
+            || !max_area.is_finite()
+            || max_area > MAX_AMOUNT
+        {
             return Err(PlanetaryWaterError::InvalidAmount);
         }
         let Some(target) = self.planets.get_mut(planet) else {
@@ -322,11 +366,14 @@ impl PlanetaryWaterWorld {
         half_arc: f64,
         target_surface_radius: f64,
     ) -> Result<f64, PlanetaryWaterError> {
+        let max_area = annular_volume(0.0, target_surface_radius, TAU);
         if !center_angle.is_finite()
             || !half_arc.is_finite()
             || half_arc <= 0.0
             || !target_surface_radius.is_finite()
             || target_surface_radius <= 0.0
+            || !max_area.is_finite()
+            || max_area > MAX_AMOUNT
         {
             return Err(PlanetaryWaterError::InvalidAmount);
         }

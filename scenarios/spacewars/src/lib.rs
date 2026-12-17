@@ -24,6 +24,7 @@ pub mod terrain_art;
 pub mod thrusters;
 pub mod weapons;
 pub use contact_charges::{ContactDiagnostics, ContactHit};
+pub use planetary_water::{PlanetaryWaterDiagnostics, water_fixture_controls};
 pub use terrain::{
     TerrainDiagnostics, TerrainMotionAnomaly, TerrainMotionBody, TerrainMotionFrame,
     TerrainMotionPeaks, TerrainMotionStage, fixture_controls as terrain_fixture_controls,
@@ -565,6 +566,7 @@ pub struct SpacewarsState {
     pub player_view_heights: Vec<f32>,
     pub last_step_metrics: SpacewarsStepMetrics,
     terrain: terrain::TerrainState,
+    planetary_water: Option<Box<planetary_water::live::SpacewarsWater>>,
     physics: physics::SpacewarsPhysics,
     gravity_solver: GravitySolver,
     gravity_participants: Vec<GravityParticipant>,
@@ -1523,6 +1525,7 @@ impl Scenario for SpacewarsScenario {
             last_step_metrics: SpacewarsStepMetrics::default(),
             physics,
             terrain: terrain::TerrainState::default(),
+            planetary_water: None,
             gravity_solver: GravitySolver::new(),
             gravity_participants: Vec::new(),
             shot_hits: BTreeMap::new(),
@@ -1593,6 +1596,7 @@ impl SpacewarsScenario {
         for action in actions.iter().filter_map(SpacewarsAction::decode) {
             state.apply_action(action);
         }
+        planetary_water::live::apply_fixture_controls(state, actions);
 
         let dt = dt.as_secs_f32();
         if !experimental {
@@ -1604,7 +1608,10 @@ impl SpacewarsScenario {
             update_spaceports(state, dt);
             reconcile_rover_deployments(state, dt);
         }
-        if !experimental && state.sun.is_none() && state.terrain.fixture {
+        if !experimental
+            && state.sun.is_none()
+            && (state.terrain.fixture || state.is_water_fixture())
+        {
             for planet in &mut state.planets {
                 planet.wrapper_angle += planet.wrapper_omega * dt;
             }
@@ -1710,6 +1717,7 @@ impl SpacewarsScenario {
         };
         let gravity_time = gravity_started.elapsed();
         motion_diagnostics_time += terrain::capture_motion(state, TerrainMotionStage::AfterGravity);
+        planetary_water::live::prepare_forces_before_physics(state, surface_pilots, dt);
 
         let mut thruster_outputs = [thrusters::ThrusterOutput::default(); MAX_SPACEWARS_SEATS];
         for pilot in surface_pilots.iter_mut().filter(|_| !passive_pilots) {
@@ -1735,6 +1743,7 @@ impl SpacewarsScenario {
             garrison.admit(state);
         }
         let rapier = state.physics.step(dt);
+        planetary_water::live::advance_after_physics(state, dt);
         terrain::loose::sample_impacts(state);
         motion_diagnostics_time += terrain::capture_motion(state, TerrainMotionStage::AfterPhysics);
         state
@@ -1811,7 +1820,7 @@ impl SpacewarsScenario {
         remove_finished_debris(state);
         update_particles(state, dt);
         spawn_random_asteroid(state, dt);
-        if !experimental && !state.terrain.fixture {
+        if !experimental && !state.terrain.fixture && !state.is_water_fixture() {
             update_game_over(state);
         }
 
@@ -2919,7 +2928,11 @@ fn asteroid_chip_fragments(
         fragment.spawn_tick = tick;
         // A chip weighs what its asteroid lost in shrinking as it shed it. Its
         // size alone would give it the mass of a whole body its size.
-        fragment.inertial_mass = Some(debris_mass(source.base_radius * ASTEROID_CHIP_RADIUS_STEP));
+        let chip_mass = match source.inertial_mass {
+            Some(mass) => mass * ASTEROID_CHIP_RADIUS_STEP,
+            None => debris_mass(source.base_radius * ASTEROID_CHIP_RADIUS_STEP),
+        };
+        fragment.inertial_mass = Some(chip_mass);
         fragments.push(fragment);
     }
 
@@ -4294,10 +4307,14 @@ fn debris_breakup_fragments(
     // asteroid's together weigh what it did before its death shrank it. Their
     // sizes alone would give each the mass of a whole body its size. A shell
     // without a set mass breaks into pieces weighed by their own sizes.
-    let mass = debris.inertial_mass.or_else(|| {
-        (debris.kind == DebrisKind::Asteroid)
-            .then(|| debris_mass(debris.breakup_radius.max(debris.radius)))
-    });
+    let mass = match (debris.kind, debris.inertial_mass) {
+        (DebrisKind::Asteroid, Some(mass)) => {
+            Some(mass * (debris.breakup_radius.max(debris.radius) / debris.base_radius))
+        }
+        (_, Some(mass)) => Some(mass),
+        (DebrisKind::Asteroid, None) => Some(debris_mass(debris.breakup_radius.max(debris.radius))),
+        (_, None) => None,
+    };
     if let Some(mass) = mass {
         let total: f32 = fragments.iter().map(|f| f.mass()).sum();
         for fragment in &mut fragments {
@@ -5905,13 +5922,13 @@ impl DebrisState {
     }
 
     /// What the body weighs now. A body weighed by its size wears away with
-    /// it, and so does the share a chip or a piece broke off with. A round
+    /// it, and so do chips, breakup pieces, and custom-mass asteroids. A round
     /// keeps its set mass.
     pub fn mass(self) -> f32 {
         match self.inertial_mass {
-            // The ratio first, so that a piece that hasn't worn weighs
-            // exactly its share.
-            Some(mass) if self.kind == DebrisKind::Fragment => {
+            // The ratio first, so that a piece or custom-mass asteroid that
+            // hasn't worn weighs exactly its share.
+            Some(mass) if matches!(self.kind, DebrisKind::Fragment | DebrisKind::Asteroid) => {
                 mass * (self.radius / self.base_radius)
             }
             Some(mass) => mass,
@@ -6767,6 +6784,15 @@ fn render_state_with_camera(
     camera: Camera2,
     options: RenderOptions,
 ) -> RenderFrame {
+    render_state_with_camera_and_viewport(state, camera, 480.0, options)
+}
+
+fn render_state_with_camera_and_viewport(
+    state: &SpacewarsState,
+    camera: Camera2,
+    viewport_height: f32,
+    options: RenderOptions,
+) -> RenderFrame {
     let radius = state.config.universe_radius as f32;
     let center = Vec2::new(radius, radius);
     let mut frame = RenderFrame::new(camera);
@@ -6842,6 +6868,12 @@ fn render_state_with_camera(
     }
 
     terrain::render_loose(&mut frame, state, None);
+    planetary_water::live::render_in_world_with_viewport(
+        state,
+        camera,
+        viewport_height,
+        &mut frame,
+    );
 
     for rover in &state.rovers {
         let Some(snapshot) = state.physics.rover_snapshot(rover) else {
@@ -11580,21 +11612,27 @@ mod tests {
     /// sized below radius 1, 6 times.
     #[test]
     fn an_asteroids_chips_and_fragments_together_weigh_what_it_did() {
-        for (radius, chips) in [
-            (DEBRIS_GRIT_RADIUS.0, 0),
-            (DEBRIS_GRIT_RADIUS.0, 1),
-            (DEBRIS_GRIT_RADIUS.1, 2),
-            (DEBRIS_BOULDER_RADIUS.1, 2),
+        for (radius, custom_mass, chips) in [
+            (DEBRIS_GRIT_RADIUS.0, None, 0),
+            (DEBRIS_GRIT_RADIUS.0, None, 1),
+            (DEBRIS_GRIT_RADIUS.1, None, 2),
+            (DEBRIS_BOULDER_RADIUS.1, None, 2),
+            // Custom-mass buoyant and dense fixture asteroids must conserve mass
+            // identically across chipping and breakup.
+            (3.2, Some(14.0), 2),
+            (1.6, Some(18.0), 2),
         ] {
             let mut state = init_deathmatch_no_asteroids();
-            state.debris.push(DebrisState::new(
+            let mut asteroid = DebrisState::new(
                 DebrisKind::Asteroid,
                 Vec2::new(100.0, 100.0),
                 Vec2::ZERO,
                 radius,
                 ASTEROID_DAMAGE_SCALAR,
                 Color::DIM_GREY,
-            ));
+            );
+            asteroid.inertial_mass = custom_mass;
+            state.debris.push(asteroid);
             let mass = state.debris[0].mass();
             let close = |weight: f32| (weight - mass).abs() < mass * 1.0e-5;
             let threshold = state.debris[0].asteroid_chip_damage_threshold();

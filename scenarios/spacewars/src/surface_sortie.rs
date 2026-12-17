@@ -239,7 +239,7 @@ impl SurfaceSortieAction {
 pub struct SurfaceSortieState {
     surface_comparison: Option<engine_terrain::TerrainSurface>,
     grip_trial: bool,
-    world: SpacewarsState,
+    pub(crate) world: SpacewarsState,
     motion_preset: SurfaceMotionPreset,
     generated_case: Option<compatibility::GeneratedSurfaceCase>,
     pilots: Vec<SurfacePilot>,
