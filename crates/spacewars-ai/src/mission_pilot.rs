@@ -1763,9 +1763,13 @@ impl MaterialMissionPilot {
     /// changes. The ship lifts off straight up, as a capture's departure
     /// does, since its feet on the ground can keep it from leaning over, and
     /// turns out of the gap as it rises, fully by 35 units up or the middle
-    /// of the gap. It may go back across the gap to keep off a tank, which
-    /// a pursuit's climb doesn't, having no such lift-off to hold the ship
-    /// off the ground.
+    /// of the gap. In a narrow gap, it caps its straight-up speed against the
+    /// opposite ground and holds the turn inside [`Self::steer`]'s alignment
+    /// cone while it still needs lift to reach the middle of the gap, so the
+    /// first tick off the ground cannot cut thrust and drop it back onto its
+    /// feet. It may go back across the gap to keep off a tank, which a
+    /// pursuit's climb doesn't, having no such lift-off to hold the ship off
+    /// the ground.
     fn launch_velocity(&mut self, o: &MissionObservationV1) -> Vec2 {
         let p = &o.local.combat.recovery.flight.pilot;
         let ship = p.ship.position;
@@ -1789,12 +1793,85 @@ impl MaterialMissionPilot {
             .filter(|planet| planet.index != p.planet.index)
             .map(|planet| ship.distance_to(planet.motion.position) - planet.radius)
             .fold(f32::INFINITY, f32::min);
-        let turned = if p.landing.supported_feet > 0 {
+        let half_gap = ((altitude + other_ground) * 0.5).min(35.0);
+        let climb = ((other_ground - 5.0).max(0.0) * 0.6).clamp(3.0, 18.0);
+        let lift = p.planet.motion.velocity + up * climb;
+        let out = velocity + direction * 18.0;
+        let target = if p.landing.supported_feet > 0 {
             0.0
         } else {
-            (altitude / ((altitude + other_ground) * 0.5).min(35.0)).clamp(0.0, 1.0)
+            (altitude / half_gap).clamp(0.0, 1.0)
         };
-        straight * (1.0 - turned) + (velocity + direction * 18.0) * turned
+        let climb_speed = (p.ship.velocity - p.planet.motion.velocity).dot(up);
+        let down_g = (-p.gravity.dot(up)).max(0.0);
+        let needs_lift = target > 0.0
+            && target < 0.999
+            && altitude + climb_speed * 0.5 - 0.125 * down_g < half_gap;
+        let turned = if needs_lift {
+            self.follow_launch_turn(o, lift, out, target)
+        } else {
+            target
+        };
+        lift * (1.0 - turned) + out * turned
+    }
+    /// Holds a gap launch's turn to what the ship's nose can follow without
+    /// cutting off thrust in [`Self::steer`]. In a narrow gap, jumping straight
+    /// to `target` on the first tick off the ground can put the required
+    /// acceleration outside `steer`'s alignment cone (`0.97`), cutting thrust at
+    /// lift-off and letting gravity pull the ship back onto its feet. When any
+    /// blend in `[0, target]` lies inside the cone, takes the farthest one
+    /// toward `target`; if the ship is already turned far away from the whole
+    /// arc, returns `target` so it rotates at full turn rate.
+    fn follow_launch_turn(
+        &self,
+        o: &MissionObservationV1,
+        lift: Vec2,
+        out: Vec2,
+        target: f32,
+    ) -> f32 {
+        const FOLLOW_COSINE: f32 = 0.974;
+        if target <= 0.0 {
+            return 0.0;
+        }
+        let f = &o.local.combat.recovery.flight;
+        let p = &f.pilot;
+        let nose = Vec2::Y.rotate_radians(p.ship.angle);
+        let relative = p.ship.velocity - p.planet.velocity_at(p.ship.position);
+        let braking = f.flight.limits.braking(relative);
+        let aligned = |t: f32| {
+            let desired = lift * (1.0 - t) + out * t;
+            let brake =
+                desired.length() < 10.0 || p.ship.velocity.length() > desired.length() + 4.0;
+            let acceleration = (desired - p.ship.velocity) * 2.0
+                - p.gravity
+                - if brake { braking } else { Vec2::ZERO };
+            acceleration.length_squared() <= 1e-6
+                || nose.dot(acceleration.normalized()) >= FOLLOW_COSINE
+        };
+        if aligned(target) {
+            return target;
+        }
+        const STEPS: usize = 16;
+        let mut last_ok = None;
+        for step in 0..STEPS {
+            let t = target * (step as f32 / STEPS as f32);
+            if aligned(t) {
+                last_ok = Some(t);
+            }
+        }
+        let Some(mut lo) = last_ok else {
+            return target;
+        };
+        let mut hi = (lo + target / STEPS as f32).min(target);
+        for _ in 0..8 {
+            let mid = (lo + hi) * 0.5;
+            if aligned(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
     }
     fn pursuit_climb_velocity(&self, o: &MissionObservationV1, index: usize) -> Vec2 {
         let (velocity, direction, _) = self.climb_direction(o, index);
