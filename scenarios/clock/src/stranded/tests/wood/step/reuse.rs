@@ -239,9 +239,8 @@ fn a_spider_can_hold_the_wood_through_a_glyph_change_without_reviving_the_old_le
     assert!(world.motion(wood).unwrap().position.y < block.feet.y - 5.);
 }
 
-#[test]
-fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
-    let mut state = first_shower(16. / 9., [3, 24, 0], advance_clock);
+fn build_on_running_clock(reading: [u8; 3]) -> (ClockState, Block, BodyId) {
+    let mut state = first_shower(16. / 9., reading, advance_clock);
     drop_tree(&mut state, advance_clock);
     let (site, wood) = (0..35 * SECOND)
         .find_map(|_| {
@@ -257,6 +256,12 @@ fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
             ))
         })
         .expect("delivery on the 2");
+    (state, site, wood)
+}
+
+#[test]
+fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
+    let (mut state, site, wood) = build_on_running_clock([3, 24, 0]);
     assert_eq!(site.key, [2, 3, 0]);
     for _ in 0..180 * SECOND {
         advance_clock(&mut state);

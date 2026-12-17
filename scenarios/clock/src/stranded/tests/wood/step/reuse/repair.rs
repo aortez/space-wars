@@ -162,3 +162,47 @@ fn a_distant_piece_can_be_replaced_with_a_second_crosscut() {
     let world = state.arena.world().unwrap();
     assert!((world.motion(old).unwrap().position.x - site.feet.x).abs() > 10.);
 }
+
+#[test]
+fn at_one_oclock_the_builder_crosses_over_the_fallen_step_to_grip_it() {
+    let (mut state, old, wood) = build_on_running_clock([12, 56, 20]);
+    let first = trip(&state);
+    let mut left = false;
+    let mut right = false;
+    for _ in 0..100 * SECOND {
+        advance_clock(&mut state);
+        let current = trip(&state);
+        if state.reading().unwrap().hour() == 12 {
+            assert_eq!(current, first);
+            continue;
+        }
+        assert_eq!(current.entity, first.entity);
+        let pilot = spaceling(&state);
+        if current.stage == Stage::Approaching && pilot.phase == Phase::Standing {
+            let world = state.arena.world().unwrap();
+            let dx = pilot.feet.x - world.motion(wood).unwrap().position.x;
+            left |= dx < -1.;
+            right |= left && dx > 1.;
+        }
+        if current.stage == Stage::Delivered && right {
+            let new = standing_on(&state, wood);
+            assert_eq!(new.key, old.key);
+            assert_ne!(new.surface, old.surface);
+            return;
+        }
+    }
+    panic!("no repair after the hour changed, got {:?}", trip(&state));
+}
+
+#[test]
+fn losing_the_target_during_the_search_cancels_it_even_between_ticks() {
+    let (mut state, _, wood) = away();
+    read(&mut state, [11, 30, 0]);
+    let search = until_trip(&mut state, Stage::Approaching, 20 * SECOND);
+    assert_eq!(search.entity, wood.entity.value());
+    let before = state.arena.world().unwrap().motion(wood);
+    read(&mut state, [11, 40, 0]);
+    assert_eq!(trip(&state).stage, Stage::Abandoned);
+    assert_eq!(state.arena.world().unwrap().motion(wood), before);
+    no_hand_joint(&state);
+}
