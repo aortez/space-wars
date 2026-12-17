@@ -196,7 +196,19 @@ impl BuoyantBody {
         config: BuoyancyConfig,
         dt: f64,
     ) -> Option<BuoyancyReport> {
-        Self::apply_hull_forces(world, self.body, &self.hull, water.pools(), config, dt)
+        self.apply_pool_forces(world, water.pools(), config, dt)
+    }
+
+    /// Measure only the pools this body can enter, excluding separate surfaces
+    /// such as runoff on the clock face.
+    pub fn apply_pool_forces(
+        &self,
+        world: &mut PhysicsWorld,
+        pools: &[engine_water::Pool],
+        config: BuoyancyConfig,
+        dt: f64,
+    ) -> Option<BuoyancyReport> {
+        Self::apply_hull_forces(world, self.body, &self.hull, pools, config, dt)
     }
 
     /// Apply the same lift and drag to an existing spaceling. Its spec and

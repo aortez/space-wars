@@ -39,7 +39,7 @@ impl DuckEvent {
     pub(super) fn decide_direct_flap_approach(
         &mut self,
         world: &PhysicsWorld,
-        water: Option<&WaterWorld>,
+        pools: &[Pool],
     ) -> Option<Command> {
         let still = || Command {
             gait: Gait::Still,
@@ -55,7 +55,7 @@ impl DuckEvent {
             if self.ledge.detour.age < settle || !self.grounded(world) {
                 return Some(still());
             }
-            let Some((plan, landing)) = self.plan_direct_flap(world, water) else {
+            let Some((plan, landing)) = self.plan_direct_flap(world, pools) else {
                 self.finish_flap_detour(Outcome::Unsafe);
                 return None;
             };
@@ -140,11 +140,7 @@ impl DuckEvent {
         }
     }
 
-    fn direct_support(
-        &mut self,
-        world: &PhysicsWorld,
-        water: Option<&WaterWorld>,
-    ) -> Option<Return> {
+    fn direct_support(&mut self, world: &PhysicsWorld, pools: &[Pool]) -> Option<Return> {
         let motion = world.motion(DUCK_BODY)?;
         let r = self.radius;
         let contact = world
@@ -191,16 +187,12 @@ impl DuckEvent {
         (center.x > min.x + r * 2.0
             && center.x < max.x - r * 2.0
             && landing.valid(self, world)
-            && landing.dry(water, r))
+            && landing.dry(pools, r))
         .then_some(landing)
     }
 
-    fn plan_direct_flap(
-        &mut self,
-        world: &PhysicsWorld,
-        water: Option<&WaterWorld>,
-    ) -> Option<(Plan, Return)> {
-        let landing = self.direct_support(world, water)?;
+    fn plan_direct_flap(&mut self, world: &PhysicsWorld, pools: &[Pool]) -> Option<(Plan, Return)> {
+        let landing = self.direct_support(world, pools)?;
         let panel = self.panel_at(0, 2.0 / 24.0);
         let half = panel.half_extents();
         // The upward cap near the hinge is reachable once the flap is almost
