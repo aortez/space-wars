@@ -1,6 +1,5 @@
 use super::*;
 use crate::spaceling::grip::GripLoss;
-use engine_core::Vec2;
 
 const DT: f32 = 1. / 60.;
 
@@ -130,4 +129,47 @@ fn turning_once_is_enough_to_rule_out_a_second_piece() {
     }
     assert_eq!(steps, 1);
     assert_eq!(task.step(), ClearanceStep::Blocked);
+}
+
+#[test]
+fn a_sighted_obstacle_is_rechecked_after_turning() {
+    for other in [None, reachable(13), reachable(23)] {
+        let mut task = Clearance::after_stall(13, 1., 8);
+        for _ in 0..40 {
+            let action = task.decide(reachable(13), false, true, 0., DT);
+            assert!(!action.toggle);
+            if action.walk > 0. {
+                break;
+            }
+        }
+        assert_eq!(task.step(), ClearanceStep::LookAhead);
+        assert_eq!(
+            task.decide(other, false, true, 0., DT),
+            ClearanceAction::default()
+        );
+        assert_eq!(task.step(), ClearanceStep::Blocked);
+    }
+}
+
+#[test]
+fn a_push_follows_through_only_while_the_arm_is_compressed() {
+    let mut task = Clearance::after_stall(13, 1., 8);
+    for _ in 0..40 {
+        if task.decide(reachable(13), false, true, 0., DT).walk > 0. {
+            break;
+        }
+    }
+    task.decide(reachable(8), false, true, 0., DT);
+    assert!(task.decide(reachable(8), false, true, 0., DT).toggle);
+    let moving = holding(8, GripMotion::Moving);
+    let push = |task: &mut Clearance, space, reach| {
+        task.advance(moving, false, true, space, Some(reach), DT)
+    };
+    assert!(push(&mut task, 0., RADIUS).walk > 0.);
+    assert!(push(&mut task, 2. * RADIUS, RADIUS).walk > 0.);
+    let mut pinned = task;
+    assert!(push(&mut task, 2. * RADIUS, HAND_OFFSET).toggle);
+    assert!(push(&mut pinned, HAND_OFFSET, RADIUS).toggle);
+    assert_eq!(task.step(), ClearanceStep::Return);
+    assert_eq!(pinned.step(), ClearanceStep::Return);
 }

@@ -177,3 +177,127 @@ fn a_moving_target_updates_its_position_but_a_replacement_needs_a_new_decision()
     assert_eq!(job.step(), FetchStep::TryAnother);
     assert!(job.sightings().any(|s| s.object == 9 && s.rejected));
 }
+
+fn held(object: u64, x: f32, motion: GripMotion) -> Option<HandObservation> {
+    Some(HandObservation::Holding {
+        object,
+        point: Vec2::new(x, 0.5),
+        side: x.signum(),
+        force: 1.,
+        motion,
+    })
+}
+
+#[test]
+fn only_a_nearby_piece_in_the_path_of_a_pull_justifies_a_detour() {
+    let (mut world, mut pilot) = floor_fixture(0., Vec2::ZERO);
+    settle(&mut world, &mut pilot);
+    let suit = pilot.snapshot(&world).unwrap();
+    // The load itself, wood behind, ahead or overhead, and a stalled push.
+    for (object, x, y, side) in [
+        (3, 0.2, 0.5, -1.),
+        (4, -0.2, 0.5, -1.),
+        (4, 0.6, 0.5, -1.),
+        (4, 0.2, 1.5, -1.),
+        (4, 0.2, 0.5, 1.),
+    ] {
+        let mut job = Fetch::new(1., -2.).with_load(3, 0.4 * side);
+        let action = job.decide(
+            &suit,
+            held(3, 0.4 * side, GripMotion::Stalled),
+            || vec![(object, Vec2::new(x, y))],
+            |p| p.x,
+            DT,
+        );
+        assert!(action.toggle);
+        assert!(job.clearance().is_none());
+        assert_eq!(job.step(), FetchStep::TryAnother);
+    }
+}
+
+#[test]
+fn a_piece_rejected_as_a_load_can_still_be_pushed_aside() {
+    let (mut world, mut pilot) = floor_fixture(0., Vec2::ZERO);
+    settle(&mut world, &mut pilot);
+    let suit = pilot.snapshot(&world).unwrap();
+    let trunk = Vec2::new(0.2, 0.5);
+    let log = Vec2::new(-0.4, 0.5);
+    let mut job = Fetch::new(1., -2.).with_load(4, trunk.x);
+    let step =
+        |job: &mut Fetch, hand| job.decide(&suit, hand, || vec![(3, log), (4, trunk)], |p| p.x, DT);
+    step(&mut job, held(4, trunk.x, GripMotion::Stalled));
+    assert_eq!(job.step(), FetchStep::TryAnother);
+    let reachable = Some(HandObservation::Reachable {
+        object: 3,
+        point: log,
+    });
+    for _ in 0..45 {
+        if step(&mut job, reachable).toggle {
+            break;
+        }
+    }
+    assert_eq!(job.step(), FetchStep::Grip);
+    assert_eq!(job.target(), Some(3));
+    assert!(job.sightings().any(|s| s.object == 4 && s.rejected));
+    assert!(step(&mut job, held(3, log.x, GripMotion::Stalled)).toggle);
+    assert_eq!(job.step(), FetchStep::ClearPath);
+    assert_eq!(job.clearance().unwrap().obstacle(), Some(4));
+}
+
+#[test]
+fn a_second_stall_cannot_start_another_detour_for_the_same_load() {
+    let (mut world, mut pilot) = floor_fixture(0., Vec2::ZERO);
+    settle(&mut world, &mut pilot);
+    let suit = pilot.snapshot(&world).unwrap();
+    for toward in [-1., 1.] {
+        let load = Vec2::new(-0.4 * toward, 0.5);
+        let obstacle = Vec2::new(0.2 * toward, 0.5);
+        let mut job = Fetch::new(toward, -2. * toward).with_load(3, load.x);
+        let step = |job: &mut Fetch, hand| {
+            job.decide(&suit, hand, || vec![(3, load), (4, obstacle)], |p| p.x, DT)
+        };
+        let initial = Some(HandObservation::Reachable {
+            object: 3,
+            point: load,
+        });
+        let other = Some(HandObservation::Reachable {
+            object: 4,
+            point: obstacle,
+        });
+        let stalled = held(3, load.x, GripMotion::Stalled);
+        assert!(step(&mut job, stalled).toggle);
+        assert_eq!(job.step(), FetchStep::ClearPath);
+        assert_eq!(job.clearance().unwrap().obstacle(), Some(4));
+        for _ in 0..40 {
+            if step(&mut job, initial).walk * toward > 0. {
+                break;
+            }
+        }
+        // If the obstruction rolled clear, go straight back for the load.
+        let mut rolled = job;
+        let farther = Some(HandObservation::Reachable {
+            object: 4,
+            point: Vec2::new(0.45 * toward, 0.5),
+        });
+        assert_eq!(step(&mut rolled, farther), FetchAction::default());
+        assert_eq!(rolled.step(), FetchStep::Approach);
+        assert_eq!(rolled.target(), Some(3));
+        assert!(step(&mut rolled, initial).toggle);
+
+        assert!(!step(&mut job, other).toggle);
+        assert!(step(&mut job, other).toggle);
+        assert!(step(&mut job, held(4, obstacle.x, GripMotion::Trying)).walk * toward > 0.);
+        // The near face has swung clear before the suit or the trunk's
+        // center has moved a suit width. Release while it can still roll.
+        assert!(!step(&mut job, held(4, 0.45 * toward, GripMotion::Trying)).toggle);
+        assert!(step(&mut job, held(4, 0.51 * toward, GripMotion::Trying)).toggle);
+        assert_eq!(job.target(), Some(3));
+        assert!(!step(&mut job, initial).toggle);
+        assert_eq!(job.step(), FetchStep::Approach);
+        assert!(step(&mut job, initial).toggle);
+        assert_eq!(job.step(), FetchStep::Grip);
+        assert!(step(&mut job, stalled).toggle);
+        assert_eq!(job.step(), FetchStep::TryAnother);
+        assert!(job.sightings().any(|p| p.object == 3 && p.rejected));
+    }
+}

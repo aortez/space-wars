@@ -13,7 +13,7 @@ pub use pull::{GripMotion, Haul};
 
 // Distances from the capsule center in meters. A little give after closing
 // the hand lets a branch snag briefly without dropping it immediately.
-const REACH: f32 = 0.65;
+pub(super) const REACH: f32 = 0.65;
 const SLIP: f32 = 0.76;
 /// Horizontal distance in meters from the center of the suit to a relaxed hand.
 pub const HAND_OFFSET: f32 = 0.40;

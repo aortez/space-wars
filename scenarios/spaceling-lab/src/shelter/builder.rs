@@ -1,7 +1,10 @@
 //! An optional pilot for this bank. Only the ordinary walk, jump and grip
 //! inputs cross back into the simulation. The gauges are for the observer.
 use super::*;
-use engine_rapier::spaceling::fetch::{Fetch, FetchStep};
+use engine_rapier::spaceling::{
+    clearance::ClearanceStep,
+    fetch::{Fetch, FetchStep},
+};
 
 mod supply;
 
@@ -49,7 +52,10 @@ impl Builder {
         Self {
             stage: match layout {
                 Layout::Bough => Stage::Enter,
-                Layout::Counterweight | Layout::Scavenge | Layout::OutOfSight => Stage::Plan,
+                Layout::Counterweight
+                | Layout::Scavenge
+                | Layout::OutOfSight
+                | Layout::BlockedPath => Stage::Plan,
             },
             since: tick,
             wet: 0,
@@ -78,6 +84,11 @@ impl Builder {
             out.push(job.step() as u8);
             out.extend(job.elapsed().to_le_bytes());
             out.extend(job.target().unwrap_or_default().to_le_bytes());
+            out.push(u8::from(job.clearance().is_some()));
+            if let Some(task) = job.clearance() {
+                out.push(task.step() as u8);
+                out.extend(task.obstacle().unwrap_or_default().to_le_bytes());
+            }
             out.push(job.sightings().count() as u8);
             for piece in job.sightings() {
                 out.extend(piece.object.to_le_bytes());
@@ -107,17 +118,7 @@ impl Builder {
             Stage::Settle => "Letting the wood settle",
             Stage::Stopped => "Stopped    Walk or grip to take over",
             Stage::Plan => "Checking how far the branch can reach",
-            Stage::Fetch => match self.fetch.unwrap().step() {
-                FetchStep::Search | FetchStep::SearchBack => "Looking for a counterweight",
-                FetchStep::Approach if self.fetch.unwrap().sightings().any(|s| s.rejected) => {
-                    "Going back for the other piece"
-                }
-                FetchStep::Approach => "Walking over to try a piece",
-                FetchStep::Grip => "Taking hold of the wood",
-                FetchStep::Haul => "Testing the load",
-                FetchStep::TryAnother => "No progress    Trying another piece",
-                FetchStep::Ready | FetchStep::Exhausted => unreachable!(),
-            },
+            Stage::Fetch => fetch_hint(self.fetch.as_ref().unwrap()),
             Stage::SetDown => "Setting the wood down to settle",
             Stage::Cross => "Jumping behind the wood",
             Stage::Nudge => "Nudging the wood to the edge",
@@ -353,5 +354,28 @@ impl Builder {
             Stage::Stopped => input.grip_held = holding && !state.grip_was_held,
         }
         input
+    }
+}
+
+fn fetch_hint(job: &Fetch) -> &'static str {
+    match job.step() {
+        FetchStep::Search | FetchStep::SearchBack => "Looking for a counterweight",
+        FetchStep::Approach if job.clearance().is_some() => "Going back for the same log",
+        FetchStep::Approach if job.sightings().any(|s| s.rejected) => {
+            "Going back for the other piece"
+        }
+        FetchStep::Approach => "Walking over to try a piece",
+        FetchStep::Grip => "Taking hold of the wood",
+        FetchStep::Haul => "Testing the load",
+        FetchStep::ClearPath => match job.clearance().unwrap().step() {
+            ClearanceStep::Recheck | ClearanceStep::LookAhead => {
+                "Pull stalled    Checking the path"
+            }
+            ClearanceStep::PushAside => "Pushing the obstruction aside",
+            ClearanceStep::Return => "Going back for the same log",
+            _ => unreachable!(),
+        },
+        FetchStep::TryAnother => "No progress    Trying another piece",
+        FetchStep::Ready | FetchStep::Exhausted => unreachable!(),
     }
 }

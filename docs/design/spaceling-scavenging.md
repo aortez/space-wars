@@ -191,10 +191,10 @@ from 67.
 
 ## What to try next
 
-Put a movable stick in the path. Can the visitor set down the wood, clear
-the stick and return to the same piece? Compare that with trying the
-other end, or finding a different piece. Then give the destination a
-purpose by choosing a spot under a digit where the visitor shelters.
+Give the Clock delivery a purpose. Pick a shelter site under a digit
+and see whether a piece of fallen wood can divert runoff there. If the
+route is blocked, try the [detour from Spaceling Lab](#returning-to-the-same-log).
+Compare the water that reaches the suit before and after delivery.
 
 ## When does a pile become shelter?
 
@@ -441,8 +441,8 @@ successful rock starts.
 
 In [Missing Counterweight](../spaceling-lab.md#missing-counterweight)
 the pilot starts without a weight at the lip of the shelf. The builder
-knows the work site, the limits of the bank and which branch forms the roof. It has to find a separate
-piece of wood that it can move.
+knows the work site, the limits of the bank and which branch forms the
+roof. It has to find a separate piece of wood that it can move.
 
 The [shared hand](../../crates/engine-rapier/src/spaceling/grip.rs)
 can reach 65 cm. A separate scan looks up to 2 m from eye level in both
@@ -456,10 +456,11 @@ The [retrieval task](../../crates/engine-rapier/src/spaceling/fetch.rs)
 remembers up to four pieces for one job. It stores positions along the
 ground so the memory can move with a planet. It tries the nearest piece,
 walks to the last sighting and checks the identity again with the hand.
-If the load stalls, slips or disappears, the pilot can try another.
-With nothing in view or memory, it searches to one end of the stretch
-and back. It can walk and press grip. Its caller takes over with the
-piece still in hand.
+When a pull stalls, the pilot checks for an obstruction behind it.
+If the path is clear, the detour fails, or the load slips or disappears,
+the pilot can try another piece. With nothing in view or memory, it
+searches to one end of the stretch and back. It can walk and press
+grip. Its caller takes over with the piece still in hand.
 
 In the first visit the pilot saw both the 987 kg trunk and the 75 kg
 half log. It tried the nearer trunk and the hand reported a stall. By
@@ -497,6 +498,47 @@ it beyond sight of the log. In 99 starts the pilot stalled on the trunk
 before trying the half log. All 300 ended with a dry standing test.
 These visits used the same bank geometry, weather and two sizes of wood.
 
+### Returning to the same log
+
+In the third search the pilot pulls the 75 kg half log about 1.8 m
+before backing into a 307 kg trunk. The pilot lets go of the log, turns
+and pushes the trunk. It rolls into a notch in the bank. The pilot
+returns to the half log and drags it across, with the trunk supporting
+its feet. The half log ends up supporting the roof.
+
+The [clearance controller](../../crates/engine-rapier/src/spaceling/clearance.rs)
+also handles the blocked hatch in Spacewars. During a fetch it gets one
+attempt per load. A stalled backward pull prompts a scan for another
+piece within reach and one suit width ahead in the direction of travel.
+A piece that was too heavy to haul can still yield to a shove. The hand
+has to confirm the same obstruction after turning. If it rolled clear,
+the pilot skips the shove. Otherwise the pilot follows the face it caught,
+since that face can swing clear while the trunk's center barely moves.
+
+The retrieval task remembers the original piece and where it was set
+down. It checks the grip again before pulling. If the piece is gone or
+the pull stalls again, the usual search can try another load. The pilot
+gets no information about the notch or where the trunk will settle.
+
+Replaying every walk, jump and grip with the builder off reproduced the
+motion of the suit and all three pieces every tick. We then omitted just
+the two button presses that catch and release the trunk. The pilot's
+body still pushed the trunk into the notch. The difference was where
+the pilot stopped. At 6.1 seconds the replayed pilot was about 56 cm
+farther forward, with the half log nearly a meter away. The returning
+hand missed it. In the last ten seconds the replayed suit got wet for
+2.95 seconds while the builder stayed dry.
+
+We varied the starting positions of the pilot and both loose pieces by
+up to 15 cm each. Two grids at three shower timings gave 747 distinct
+starts. Another 400 used millimeter offsets and varied the start tick
+throughout the shower cycle. All 1,147 ended with the pilot dry under
+the branch and able to walk out. In the last full cycle the bank gauge
+caught zero drops and the open gauge caught 94. In 17 starts the trunk
+rolled clear on its own. In the other 1,130 the pilot pushed it, and
+omitting just that grip left the suit wet every time. The notch and
+wood sizes stayed fixed throughout.
+
 ### Will it work on a moving planet?
 
 A [Spacewars match test](../../scenarios/spacewars/src/surface_sortie/tests/hand.rs)
@@ -504,9 +546,16 @@ uses the same task on the seed 42 planet. The pilot walks beyond sight
 of the beam blocking the hatch. The caller gives it a stretch of ground
 to search and a delivery point beside the pilot. The pilot finds the
 beam, brings it back more than 1.4 m along the moving surface and boards.
-Replaying the walk without a grip leaves the hatch blocked. This is an
-opt-in task. Regular matches keep their existing boarding behavior and
-Clock keeps its fallen-wood routine.
+Replaying the walk without a grip leaves the hatch blocked.
+
+In a second test the pilot already holds the beam and needs to move
+its near end half a meter. A log jams the pilot against the beam.
+The same retrieval task sets the beam down, pushes the log away,
+takes hold of the beam again and reaches the goal. After release the
+pilot can step back and board. Replaying the same walk and beam grips
+without gripping the second log leaves the hatch blocked. Both tests
+use coordinates fixed to the turning planet. Regular matches keep
+their existing boarding behavior and Clock keeps its fallen-wood routine.
 
 ## Starting over in Spacewars
 

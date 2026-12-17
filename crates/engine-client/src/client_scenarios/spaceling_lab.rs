@@ -30,7 +30,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         captures_gamepad_start: false,
         captures_gamepad_select: false,
     },
-    controls_help: "Use the d-pad or left stick to walk, the bottom face button to jump or get up, and B to shove. Tap down to grip or release. K or the west face button switches between the planet and the rain shelter trial. W or D-pad up starts or resets the counterweight trial. U or the left bumper starts the builder and cycles through two searches for missing wood. A cyan arrow marks its target and a red cross marks a piece it gave up on. J or the right bumper toggles the shelter builder. Walk, jump or grip to take over. Back up to drag. A/D or arrows walk, Space jumps or gets up, X shoves, S or down arrow grips or releases. Start or Esc pauses. R restarts. Strong impacts cause knockdown. Tap jump to get up once supported. Movement during recovery crawls at reduced speed. Cyan shows support; orange shows gravity.",
+    controls_help: "Use the d-pad or left stick to walk, the bottom face button to jump or get up, and B to shove. Tap down to grip or release. K or the west face button switches between the planet and the rain shelter trial. W or D-pad up starts or resets the counterweight trial. U or the left bumper starts the builder and cycles through three searches for missing wood. A cyan arrow marks its target and a red cross marks a piece it gave up on. J or the right bumper toggles the shelter builder. Walk, jump or grip to take over. Back up to drag. A/D or arrows walk, Space jumps or gets up, X shoves, S or down arrow grips or releases. Start or Esc pauses. R restarts. Strong impacts cause knockdown. Tap jump to get up once supported. Movement during recovery crawls at reduced speed. Cyan shows support; orange shows gravity.",
     create,
 };
 
@@ -464,7 +464,12 @@ mod tests {
         let pads = Rc::new(RefCell::new(GamepadInput::default()));
         let mut input = ClientInput::new(Rc::clone(&pads));
         let dt = Duration::from_secs_f64(1. / 60.);
-        for (keyboard, title) in [(true, "1 / 2"), (false, "2 / 2"), (true, "1 / 2")] {
+        for (keyboard, title) in [
+            (true, "1 / 3"),
+            (false, "2 / 3"),
+            (true, "3 / 3"),
+            (false, "1 / 3"),
+        ] {
             if keyboard {
                 input.press(GameKey::P1ZoomIn);
             } else {

@@ -16,6 +16,7 @@ pub(super) use builder::Builder;
 pub(super) const GRAVITY: Vec2 = Vec2::new(0., -engine_rapier::SURFACE_GRAVITY);
 pub(super) const HEIGHT: f32 = 1.2;
 pub(super) const WALL: f32 = 6.8;
+const HALF_WIDTH: f32 = 7.; // The floor extends under both walls.
 pub(super) const CEILING: f32 = 12.;
 pub(super) const WIDTH: f32 = 0.4;
 pub(super) const CYCLE: u64 = 10 * FIXED_HZ as u64;
@@ -26,8 +27,16 @@ const TOTAL: u64 = DROPS * SHOWER;
 pub(super) const HINGE: JointId = JointId::new(BOUGH[1].body.entity, JointRole::new(1));
 const VOLUME: f64 = 1e-6; // One milliliter in cubic meters.
 const JOINT_X: f32 = -1.1;
-const BANK: Vec2 = Vec2::new(3.5, HEIGHT / 2.);
-const BANK_CENTER: Vec2 = Vec2::new(-BANK.x, BANK.y);
+// The last search crosses a notch in the shelf. A loose section of trunk
+// can roll into it and leave a surface the pilot can drag the log over.
+pub(super) const NOTCH_LEFT: f32 = -2.80;
+pub(super) const NOTCH_RIGHT: f32 = -1.85;
+pub(super) const NOTCH_FLOOR: f32 = 0.75;
+// Left edge, right edge and height of each extra block of rock.
+pub(super) const NOTCH_ROCKS: [(f32, f32, f32); 2] = [
+    (-HALF_WIDTH, NOTCH_LEFT, HEIGHT + RISE),
+    (NOTCH_LEFT, NOTCH_RIGHT, NOTCH_FLOOR),
+];
 
 // Two bare, size-one segments from the same stock as the planet's log.
 // Their only joint is the wood hinge between them.
@@ -42,6 +51,7 @@ pub(super) enum Layout {
     Counterweight,
     Scavenge,
     OutOfSight,
+    BlockedPath,
 }
 
 // The planet's 1.6 m branch and half of its 1 m log. Neither piece has
@@ -86,6 +96,22 @@ const DISTANT: [wood::Sample; 3] = [
     },
 ];
 
+// The same half log, with a thicker offcut between the pilot and the lip.
+// Both pieces start on solid rock. Nothing holds the offcut in the notch.
+const BLOCKED: [wood::Sample; 3] = [
+    TIMBER[0],
+    wood::Sample {
+        name: "Trunk",
+        half: Vec2::new(0.40, 0.40),
+        along_surface: -3.75,
+        ..TIMBER[1]
+    },
+    wood::Sample {
+        along_surface: -6.0,
+        ..SCATTERED[2]
+    },
+];
+
 // The top step is a loading shelf. The bottom step keeps the pilot far
 // enough from the lip that an unweighted branch tips before it covers them.
 pub(super) const SHELF: f32 = -1.08;
@@ -111,6 +137,7 @@ impl Layout {
             Self::Counterweight => &TIMBER,
             Self::Scavenge => &SCATTERED,
             Self::OutOfSight => &DISTANT,
+            Self::BlockedPath => &BLOCKED,
         }
     }
 
@@ -120,6 +147,7 @@ impl Layout {
             Self::Counterweight => Vec2::new(-2.06, HEIGHT + 0.48 + RISE),
             Self::Scavenge => Vec2::new(-4.18, HEIGHT + 0.48 + RISE),
             Self::OutOfSight => Vec2::new(-1.73, HEIGHT + 0.48 + RISE),
+            Self::BlockedPath => Vec2::new(-5.25, HEIGHT + 0.48 + RISE),
         }
     }
 
@@ -157,20 +185,35 @@ impl Trial {
         // the rig above the rain source so repeated shoves can't eject
         // the pilot or the wood over either wall.
         let wall = Vec2::new(0.2, CEILING * 0.5);
+        let back = if layout == Layout::BlockedPath {
+            NOTCH_RIGHT
+        } else {
+            -HALF_WIDTH
+        };
+        let bank = Vec2::new(-back / 2., HEIGHT / 2.);
+        let bank_center = Vec2::new(-bank.x, bank.y);
         let mut terrain = vec![
-            part(0, Vec2::new(0., -0.5), Vec2::new(7., 0.5)),
-            part(1, BANK_CENTER, BANK),
+            part(0, Vec2::new(0., -0.5), Vec2::new(HALF_WIDTH, 0.5)),
+            part(1, bank_center, bank),
             part(2, Vec2::new(-WALL - wall.x, wall.y), wall),
             part(3, Vec2::new(WALL + wall.x, wall.y), wall),
             part(4, Vec2::new(0., CEILING + 0.2), Vec2::new(WALL, 0.2)),
         ];
-        let mut solids = vec![SolidBox::new(BANK_CENTER, BANK, 0.).unwrap()];
+        let mut solids = vec![SolidBox::new(bank_center, bank, 0.).unwrap()];
+        if layout == Layout::BlockedPath {
+            for (id, (left, right, top)) in (7..).zip(NOTCH_ROCKS) {
+                let half = Vec2::new((right - left) / 2., top / 2.);
+                let center = Vec2::new((left + right) / 2., half.y);
+                terrain.push(part(id, center, half));
+                solids.push(SolidBox::new(center, half, 0.).unwrap());
+            }
+        }
         if layout.weighted() {
             for (id, center, half) in [
                 (
                     SHELF_PART,
-                    Vec2::new((SHELF - 7.) / 2., HEIGHT + RISE / 2.),
-                    Vec2::new((7. + SHELF) / 2., RISE / 2.),
+                    Vec2::new((SHELF + back) / 2., HEIGHT + RISE / 2.),
+                    Vec2::new((SHELF - back) / 2., RISE / 2.),
                 ),
                 (
                     6,
