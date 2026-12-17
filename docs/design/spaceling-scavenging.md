@@ -348,6 +348,17 @@ wet boots. In heavy rain at the same delay, all 16 got wet and eight
 moved to other ledges. Every pilot in these replays was standing when
 the room finished draining.
 
+We then left 45 seconds between each drain and the next shower. Seven
+of the 17 pilots used the same piece in each of four light showers.
+Five had a fixed reading. The two running clocks started at 03:28:00
+and 03:28:10. Both pilots built on the leading zero. In the fourth
+shower both spent about 11 seconds on the wood before runoff reached
+their boots and they moved to another ledge.
+
+In a separate run with heavy rain first, four of the 16 usable pieces
+washed away. None of those pilots aimed for the missing wood when the
+next light shower began.
+
 ## When does a pile become shelter?
 
 In [Rain Shelter](../spaceling-lab.md#rain-shelter), one spaceling can
