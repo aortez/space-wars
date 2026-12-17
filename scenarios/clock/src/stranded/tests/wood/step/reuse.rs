@@ -182,6 +182,62 @@ fn aquarium_can_supply_the_ledge_and_a_resize_retires_it() {
 }
 
 #[test]
+fn a_spider_can_hold_the_wood_through_a_glyph_change_without_reviving_the_old_ledge() {
+    let (mut state, block, wood) = away();
+    let visit = |state: &mut ClockState| {
+        let before = state.arena.world().unwrap().motion(wood);
+        act(state, ClockAction::preview_event(ClockEventKind::Spider));
+        let world = state.arena.world().unwrap();
+        assert!(!world.contains_entity(block.ledge()));
+        assert_eq!(world.motion(wood), before);
+        tick(state);
+        let proxy = state
+            .spider
+            .as_ref()
+            .unwrap()
+            .proxy_for(block.surface)
+            .unwrap();
+        let world = state.arena.world().unwrap();
+        assert!(!world.contains_entity(block.ledge()));
+        assert!(ledges::supports(world, proxy, wood));
+    };
+    visit(&mut state);
+    assert!(state.remove_spider());
+    tick(&mut state);
+    assert!(ledges::supports(
+        state.arena.world().unwrap(),
+        block.ledge(),
+        wood
+    ));
+
+    visit(&mut state);
+    read(&mut state, [11, 30, 0]);
+    for _ in 0..SECOND {
+        tick(&mut state);
+    }
+    let replacement = blocks_of(&state)
+        .into_iter()
+        .find(|b| b.key == block.key)
+        .unwrap();
+    assert_ne!(replacement.surface, block.surface);
+    let proxy = state
+        .spider
+        .as_ref()
+        .unwrap()
+        .proxy_for(replacement.surface)
+        .unwrap();
+    assert!(ledges::supports(state.arena.world().unwrap(), proxy, wood));
+    assert!(state.stranded.ledges.is_empty());
+    assert!(state.remove_spider());
+    for _ in 0..SECOND {
+        tick(&mut state);
+    }
+    let world = state.arena.world().unwrap();
+    assert!(!world.contains_entity(block.ledge()));
+    assert!(world.motion(wood).unwrap().position.y < block.feet.y - 5.);
+}
+
+#[test]
 fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
     let mut state = first_shower(16. / 9., [3, 24, 0], advance_clock);
     drop_tree(&mut state, advance_clock);

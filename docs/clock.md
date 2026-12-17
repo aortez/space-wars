@@ -2189,10 +2189,11 @@ one perch to the arena, a solid square under the block it stands on.
 The perch stays there while it charges, then moves to the destination
 once the pilot pushes off. A piece of loose wood touching that perch
 can keep the square solid after takeoff. The grove supplies the square
-until the pilot comes back, the wood leaves or the cell goes. Aquarium
-can supply the same square when it shares the arena with a duck. The
-birds bring perches of their own. It can rest on the closed floor, on
-either bank of an open drain and on Meltdown's moving bed.
+until the pilot comes back, the wood leaves or the cell goes. During
+a spider visit the wood can rest on the spider's solid cells. Aquarium
+also supplies a solid face when it shares the arena with a duck. The
+birds bring perches of their own. The pilot can rest on the closed
+floor, on either bank of an open drain and on Meltdown's moving bed.
 
 **Getting about.** Both the visitor and the escaping survivor use the
 same physical jetpack as Spaceling Lab and Spacewars. When the hills
@@ -2396,8 +2397,11 @@ the approach, the pilot looks for other shelter.
 
 A change from 03:27 to 03:28 leaves a step on the 2 alone. At 03:30
 the 3 replaces every cell of the 2, including the bottom row that
-looks unchanged. The old support goes and the wood can fall. A resize
-also retires the support before the grove moves to fit the new view.
+looks unchanged. The old support goes and the wood can fall. If a
+spider is visiting, its new cell can catch the wood. The pilot still
+loses the old site. Once the spider leaves, that cell goes with it.
+A resize also retires the support before the grove moves to fit the
+new view.
 
 The optional `stranded.spaceling.wood_trip` in `clock state` identifies
 the wood by `entity`. Its `stage` is `approaching`, `cutting`, `pulling`,

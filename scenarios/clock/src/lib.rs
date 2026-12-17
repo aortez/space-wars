@@ -3285,9 +3285,8 @@ impl ClockState {
                 .expect("the stranded spaceling's claim keeps a world");
             spaceling.drive(world, Self::stranded_pools(self.active_event.as_ref()));
         }
-        if let Some(world) = self.arena.held_mut(arena::Owner::Evergreen) {
-            self.stranded.drive_ledges(world, layout);
-        }
+        self.stranded
+            .drive_ledges(&mut self.arena, layout, self.spider.as_ref());
         // The visit to the board checks its stage against the scene as it is
         // now. Then the board takes the shape it has now, its case or its
         // square, and the birds at it steer for the step.
@@ -3955,9 +3954,13 @@ impl Scenario for ClockScenario {
         state.settle_surfaces();
         // A stranded spaceling goes by the face as it now stands.
         state.update_stranded(false);
-        // A preview can start Rain between ticks. Timed steps already
-        // synchronized the wood after the physics step.
+        // A preview can add a solid face or start rain between ticks.
+        // Keep the arena and runoff up to date even while paused.
         if dt.is_zero() {
+            let layout = Layout::new(state.aspect_ratio());
+            state
+                .stranded
+                .drive_ledges(&mut state.arena, layout, state.spider.as_ref());
             state.sync_ledge_wood();
         }
         StepResult::default()

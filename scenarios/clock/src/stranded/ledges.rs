@@ -1,7 +1,10 @@
 //! A digit only needs one solid square, even when both a pilot and its
 //! work rest there. The wood can outlast the visit.
 use super::*;
-use crate::evergreen::Evergreen;
+use crate::{
+    arena::{ClockArena, Owner},
+    evergreen::Evergreen,
+};
 
 pub(super) fn supports(world: &PhysicsWorld, entity: PhysicsId, wood: BodyId) -> bool {
     let solid = ColliderId::new(wood.entity, ColliderRole::PRIMARY, 0);
@@ -89,7 +92,18 @@ impl Scene {
 
     /// Transfer support after the pilot has moved its perch and before
     /// the solver runs. Never move the wood or change its velocity.
-    pub(crate) fn drive_ledges(&self, world: &mut PhysicsWorld, layout: Layout) {
+    pub(crate) fn drive_ledges(
+        &self,
+        arena: &mut ClockArena,
+        layout: Layout,
+        spider: Option<&crate::spider::SpiderFixture>,
+    ) {
+        if self.ledges.is_empty() {
+            return;
+        }
+        let world = arena
+            .held_mut(Owner::Evergreen)
+            .expect("a ledge belongs to the grove");
         let here = self
             .spaceling
             .as_ref()
@@ -97,8 +111,10 @@ impl Scene {
             .map(|b| b.surface);
         for &block in &self.ledges {
             let id = block.ledge();
-            // Aquarium supplies its own full solid face in this arena.
+            // A shared Aquarium supplies the whole face. The spider
+            // supplies only the individual cells it has proxies for.
             if here == Some(block.surface)
+                || spider.is_some_and(|s| s.proxy_for(block.surface).is_some())
                 || world.contains_entity(PhysicsId::new(canonical::AQUARIUM_DIGITS.start))
             {
                 world.remove_entity(id);

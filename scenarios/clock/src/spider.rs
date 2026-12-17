@@ -355,6 +355,11 @@ pub(crate) struct SpiderFixture {
 }
 
 impl SpiderFixture {
+    /// The solid square already in the arena for this surface, if any.
+    pub(crate) fn proxy_for(&self, surface: SurfaceId) -> Option<PhysicsId> {
+        self.indices.get(&surface).copied().map(proxy_entity)
+    }
+
     /// The spider's radius, the same on every display.
     pub(crate) fn radius(_layout: Layout) -> f32 {
         RADIUS
