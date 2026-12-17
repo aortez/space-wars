@@ -1,5 +1,6 @@
 //! The surface pilot's one hand. Held debris stays in the terrain lifecycle.
 use super::*;
+use engine_rapier::spaceling::grip::HandAction;
 pub use engine_rapier::spaceling::grip::HandObservation as SurfaceHand;
 use engine_rapier::world::ColliderId;
 
@@ -8,6 +9,19 @@ fn handles(
     terrain: &terrain::TerrainState,
 ) -> impl Fn(ColliderId) -> bool {
     move |id| fragments.contains(&id.entity.value()) || terrain.wood.contains_key(&id.entity)
+}
+
+impl SurfaceSortieAction {
+    /// Map a hand task's controls while the pilot is on foot. The same
+    /// buttons have different meanings after boarding.
+    pub fn from_hand(input: HandAction) -> Self {
+        Self {
+            horizontal: input.walk,
+            primary_held: input.jump_held,
+            brake_held: input.toggle,
+            ..Default::default()
+        }
+    }
 }
 
 impl SurfacePilot {

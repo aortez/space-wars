@@ -87,6 +87,7 @@ impl Builder {
         }
         SpacelingLabAction {
             walk: action.walk,
+            jump_held: action.jump_held,
             grip_held: action.toggle,
             ..Default::default()
         }

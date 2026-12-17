@@ -27,7 +27,7 @@ backend. Text diagnostics are a Slint overlay in either mode.
 - Press **W**, **↑** or D-pad up to start or reset
   [Counterweight](#counterweight). **K** returns to the planet.
 - Press **U** or the left bumper to start [Missing Counterweight](#missing-counterweight).
-  Press again to alternate between its two searches.
+  Each press advances to the next of three searches.
 - At any bank, tap **J** or the right bumper to toggle the builder.
   Walking, jumping or gripping also returns control to you.
 - Gamepad B: apply a repeatable off-center test shove; release before repeating.
@@ -205,9 +205,9 @@ back toward the edge if needed and jumps across without touching the log.
 ## Missing Counterweight
 
 Press **U** or the **left bumper**. The builder starts on its own.
-Both visits begin with the same short roof and no log waiting at the lip.
-Each takes about 24 seconds. The cyan arrow shows the pilot's choice.
-The yellow ring shows what its hand can reach.
+Each search starts with the same short roof and no log waiting at the lip.
+The cyan arrow marks the wood the pilot wants. The yellow ring shows
+what the hand can reach. The first two visits take about 24 seconds each.
 
 1. **Try the nearest piece.** The thick trunk weighs almost a tonne.
    Watch the hand strain and the red cross appear. The smaller log is
@@ -216,6 +216,12 @@ The yellow ring shows what its hand can reach.
    the pilot's two-meter view. It walks along the bank until it sees
    wood. Pulling the log back leaves the pilot between the log and the
    drop. Watch it let go, jump behind the log and take a fresh grip.
+3. **Press a third time for a blocked path.** About four seconds in,
+   the pilot backs into a trunk. Watch the cyan arrow stay on the half
+   log as the pilot lets go and turns to push the trunk. It rolls into
+   a notch in the rock. The pilot goes back for the same log and walks
+   across on the trunk. This visit takes about 28 seconds. The next
+   press returns to the first search.
 
 Look for **Log braced against shelf** after release. The pilot steps
 away so its own body cannot prop up the roof. Once it reaches the step,
@@ -232,7 +238,9 @@ Try taking over mid-pull with **J** or the right bumper. You keep the
 grip. Tap again to hand the job back, or release with **S**. Press
 **K** to return to the planet or **W** to start with a log already
 lined up. The [scavenging notes](design/spaceling-scavenging.md#finding-a-missing-counterweight)
-compare both visits with the same walks and jumps made empty-handed.
+compare the first two visits with empty-handed walks. In the
+[third replay](design/spaceling-scavenging.md#returning-to-the-same-log),
+omitting just the grip on the trunk leaves the pilot wet.
 
 ## Planet diagnostics
 

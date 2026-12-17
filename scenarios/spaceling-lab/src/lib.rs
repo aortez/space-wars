@@ -138,7 +138,7 @@ impl SpacelingLabState {
     pub fn is_scavenging_trial(&self) -> bool {
         matches!(&self.ground, Ground::Bank(t) if matches!(
             t.layout,
-            shelter::Layout::Scavenge | shelter::Layout::OutOfSight
+            shelter::Layout::Scavenge | shelter::Layout::OutOfSight | shelter::Layout::BlockedPath
         ))
     }
 
@@ -168,6 +168,18 @@ impl SpacelingLabState {
                 job.sightings().count(),
                 job.sightings().filter(|s| s.rejected).count(),
             ));
+            if let Some(target) = job.target() {
+                result.push_str(&format!("shelter_target={target}\n"));
+            }
+            if job.step() == engine_rapier::spaceling::fetch::FetchStep::ClearPath
+                && let Some(task) = job.clearance()
+            {
+                result.push_str(&format!(
+                    "shelter_clearance={:?}\nshelter_obstacle={}\n",
+                    task.step(),
+                    task.obstacle().unwrap()
+                ));
+            }
         }
         result
     }
@@ -237,6 +249,9 @@ impl SpacelingLabState {
                 let layout = match &self.ground {
                     Ground::Bank(t) if t.layout == shelter::Layout::Scavenge => {
                         shelter::Layout::OutOfSight
+                    }
+                    Ground::Bank(t) if t.layout == shelter::Layout::OutOfSight => {
+                        shelter::Layout::BlockedPath
                     }
                     _ => shelter::Layout::Scavenge,
                 };
@@ -699,7 +714,7 @@ impl Scenario for SpacelingLabScenario {
     fn observe(state: &Self::State) -> Observation {
         let spaceling = state.spaceling_snapshot();
         let mut payload = vec![
-            9,
+            10,
             u8::from(state.switch_held),
             u8::from(state.counterweight_held),
             u8::from(state.scavenge_held),
@@ -711,6 +726,7 @@ impl Scenario for SpacelingLabScenario {
                     shelter::Layout::Counterweight => 2,
                     shelter::Layout::Scavenge => 3,
                     shelter::Layout::OutOfSight => 4,
+                    shelter::Layout::BlockedPath => 5,
                 },
             },
         ];

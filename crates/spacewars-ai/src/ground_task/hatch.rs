@@ -117,11 +117,7 @@ impl GroundNavigationTask {
             self.telemetry.clearance = Some(step);
         }
         self.telemetry.goal = GroundGoal::ClearHatch;
-        Some(SurfaceSortieAction {
-            horizontal: input.walk,
-            brake_held: input.toggle,
-            ..Default::default()
-        })
+        Some(SurfaceSortieAction::from_hand(input))
     }
 }
 

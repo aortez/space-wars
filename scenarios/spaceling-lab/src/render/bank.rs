@@ -2,8 +2,8 @@
 //! Follow the suit if it leaves that view, for example after a test shove.
 use super::*;
 use crate::shelter::{
-    CEILING, CYCLE, HEIGHT, Layout, LogSupport, RISE, SHELF, SHOWER, TOE, TOE_HEIGHT, Trial, WALL,
-    WIDTH,
+    CEILING, CYCLE, HEIGHT, Layout, LogSupport, NOTCH_FLOOR, NOTCH_LEFT, NOTCH_RIGHT, NOTCH_ROCKS,
+    RISE, SHELF, SHOWER, TOE, TOE_HEIGHT, Trial, WALL, WIDTH,
 };
 
 const REST_Y: f32 = 1.3;
@@ -44,10 +44,12 @@ pub(super) fn hint(
         .fold(0.0_f32, f32::max);
     if let Some(builder) = state.builder {
         if let Some(grip) = held
-            && builder
-                .fetch()
-                .is_some_and(|job| matches!(job.step(), FetchStep::Grip | FetchStep::Haul))
+            && let Some(job) = builder.fetch()
+            && matches!(job.step(), FetchStep::Grip | FetchStep::Haul)
         {
+            if job.clearance().is_some() {
+                return format!("Resuming the haul    {label}    {}", grip.motion.label());
+            }
             return format!(
                 "{label}    {}    {:.2} / {MAX_FORCE:.1} kN",
                 grip.motion.label(),
@@ -162,10 +164,34 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
         [(-16., -3.), (16., -3.), (16., 0.), (-16., 0.)],
         TERRAIN,
     );
+    let back = if trial.layout == Layout::BlockedPath {
+        for (left, right, top) in NOTCH_ROCKS {
+            polygon(
+                f,
+                -19,
+                [(left, 0.), (right, 0.), (right, top), (left, top)],
+                ROCK,
+            );
+        }
+        let top = HEIGHT + RISE;
+        let rim = [
+            Vec2::new(-WALL, top),
+            Vec2::new(NOTCH_LEFT, top),
+            Vec2::new(NOTCH_LEFT, NOTCH_FLOOR),
+            Vec2::new(NOTCH_RIGHT, NOTCH_FLOOR),
+            Vec2::new(NOTCH_RIGHT, top),
+        ];
+        for edge in rim.windows(2) {
+            line(f, -16, edge[0], edge[1], OUTLINE, 2.);
+        }
+        NOTCH_RIGHT
+    } else {
+        -WALL
+    };
     polygon(
         f,
         -19,
-        [(-WALL, 0.), (0., 0.), (0., HEIGHT), (-WALL, HEIGHT)],
+        [(back, 0.), (0., 0.), (0., HEIGHT), (back, HEIGHT)],
         ROCK,
     );
     polygon(
@@ -200,7 +226,7 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
     }
     let (left, lower) = if trial.layout.weighted() {
         for (x0, y0, x1, y1) in [
-            (-WALL, HEIGHT, SHELF, HEIGHT + RISE),
+            (back, HEIGHT, SHELF, HEIGHT + RISE),
             (0., 0., TOE, TOE_HEIGHT),
         ] {
             polygon(f, -18, [(x0, y0), (x0, y1), (x1, y1), (x1, y0)], ROCK);
@@ -320,8 +346,9 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
 pub(super) fn controls(frame: &mut RenderFrame, prompt: String, layout: Layout, building: bool) {
     let center = Vec2::new(frame.camera.center.x, frame.camera.center.y);
     let title = match (layout, building) {
-        (Layout::Scavenge, _) => "MISSING COUNTERWEIGHT    1 / 2",
-        (Layout::OutOfSight, _) => "MISSING COUNTERWEIGHT    2 / 2",
+        (Layout::Scavenge, _) => "MISSING COUNTERWEIGHT    1 / 3",
+        (Layout::OutOfSight, _) => "MISSING COUNTERWEIGHT    2 / 3",
+        (Layout::BlockedPath, _) => "MISSING COUNTERWEIGHT    3 / 3",
         (Layout::Counterweight, true) => "COUNTERWEIGHT BUILDER",
         (Layout::Counterweight, false) => "COUNTERWEIGHT",
         (Layout::Bough, true) => "SHELTER BUILDER",
@@ -335,7 +362,7 @@ pub(super) fn controls(frame: &mut RenderFrame, prompt: String, layout: Layout, 
     let last = match layout {
         Layout::Counterweight => "W / Up  retry",
         Layout::Bough => "W / Up  weights",
-        Layout::Scavenge | Layout::OutOfSight => "U / LB  next",
+        Layout::Scavenge | Layout::OutOfSight | Layout::BlockedPath => "U / LB  next",
     };
     // Leave room for the centers above the first visible raindrops.
     let top = if layout.weighted() { 3.75 } else { 3.53 };

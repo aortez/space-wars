@@ -403,7 +403,7 @@ fn a_press_lifts_the_stick_and_a_second_press_drops_it() {
     }
     assert!(height(&state) > WOOD[0].half.x);
     assert_eq!(state.grip().unwrap().motion, GripMotion::Holding);
-    assert_eq!(SpacelingLabScenario::observe(&state).payload[0], 9);
+    assert_eq!(SpacelingLabScenario::observe(&state).payload[0], 10);
     let start = state.physics.motion(stick).unwrap().position;
     for _ in 0..30 {
         step(&mut state, 1.0, false);

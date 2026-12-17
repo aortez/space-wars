@@ -2,7 +2,9 @@
 //! The host decides what material is useful and what to do on arrival. This
 //! task can see a surface and try a grip, but knows no masses or body poses.
 
-use super::grip::{GripMotion, HAND_OFFSET, HandObservation};
+use super::clearance::{Clearance, ClearanceStep};
+pub use super::grip::HandAction as FetchAction;
+use super::grip::{GripMotion, HAND_OFFSET, HandObservation, Haul, REACH};
 use super::{RADIUS, SpacelingSnapshot};
 use engine_core::Vec2;
 
@@ -17,13 +19,7 @@ pub enum FetchStep {
     TryAnother,
     Ready,
     Exhausted,
-}
-
-#[derive(Default, Debug, Clone, Copy, PartialEq)]
-pub struct FetchAction {
-    pub walk: f32,
-    /// Press grip for one tick. The host still owns button edges.
-    pub toggle: bool,
+    ClearPath,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -39,6 +35,8 @@ pub struct Fetch {
     limit: f32,
     seen: [Option<Sighting>; 4],
     target: Option<u64>,
+    // Keep the attempt through the retry. A second stall rejects this load.
+    clearance: Option<Clearance>,
     step: FetchStep,
     elapsed: f32,
 }
@@ -52,6 +50,7 @@ impl Fetch {
             limit,
             seen: [None; 4],
             target: None,
+            clearance: None,
             step: FetchStep::Search,
             elapsed: 0.,
         }
@@ -61,6 +60,7 @@ impl Fetch {
     /// eligible. The next reading must confirm the grip as for a fresh one.
     pub fn with_load(mut self, object: u64, along: f32) -> Self {
         self.observe(object, along);
+        self.clearance = None;
         self.target = Some(object);
         self.enter(FetchStep::Grip);
         self
@@ -72,6 +72,12 @@ impl Fetch {
 
     pub fn target(&self) -> Option<u64> {
         self.target
+    }
+
+    /// Retained until we change loads. Retry means we found the original
+    /// again. Clear means the obstruction rolled out of the way on its own.
+    pub fn clearance(&self) -> Option<&Clearance> {
+        self.clearance.as_ref()
     }
 
     pub fn elapsed(&self) -> f32 {
@@ -164,12 +170,16 @@ impl Fetch {
         hand: Option<HandObservation>,
         input: &mut FetchAction,
     ) {
-        let point = self
+        let Some(piece) = self
             .sightings()
             .find(|s| Some(s.object) == self.target)
-            .expect("approach starts with a sighting")
-            .along;
-        let offset = point - here;
+            .copied()
+        else {
+            // An existing hold can have started outside the search area.
+            self.reject();
+            return;
+        };
+        let offset = piece.along - here;
         let reachable = matches!(hand, Some(HandObservation::Reachable {object,..}) if Some(object) == self.target);
         // If the piece disappeared, go to the last sighting and check it.
         // Only a fresh hand reading can close the grip.
@@ -193,7 +203,9 @@ impl Fetch {
     fn haul(
         &mut self,
         hand: Option<HandObservation>,
+        scan: impl FnOnce() -> Vec<(u64, Vec2)>,
         along: impl Fn(Vec2) -> f32,
+        center: Vec2,
         toward: f32,
         input: &mut FetchAction,
     ) {
@@ -212,14 +224,41 @@ impl Fetch {
             self.reject();
             return;
         }
-        let remaining = (self.goal - along(point)) * toward;
+        let position = along(point);
+        let remaining = (self.goal - position) * toward;
         if remaining <= 0.06 {
             self.enter(FetchStep::Ready);
         } else if motion == GripMotion::Stalled || self.elapsed > 5. {
             input.toggle = true;
-            self.reject();
+            // A heavy load can stall on clear ground. Only interrupt a pull
+            // for a different visible piece within a suit width at our back.
+            // A piece rejected for hauling can still yield to a short shove.
+            if motion == GripMotion::Stalled
+                && side * toward < 0.
+                && self.clearance.is_none()
+                && let Some((other, _)) = scan().into_iter().find(|(id, p)| {
+                    let gap = (along(*p) - along(center)) * toward;
+                    *id != object
+                        && gap > 0.
+                        && gap <= 2. * RADIUS
+                        && p.distance_to(center) <= REACH
+                })
+            {
+                self.observe(object, position);
+                self.clearance = Some(Clearance::after_stall(object, toward, other));
+                self.enter(FetchStep::ClearPath);
+            } else {
+                self.reject();
+            }
         } else if self.elapsed >= 0.4 {
             self.step = FetchStep::Haul;
+            if self.clearance.is_some() && side * toward < 0. {
+                // The returning hand can be stretched or compressed. Ease
+                // into the load with the same reach limit as any second grip.
+                input.walk =
+                    Haul::retry().walk(motion, point.distance_to(center), self.goal - position);
+                return;
+            }
             // Pull gently until the load moves. Backing up too fast can
             // tear the hand loose before it reads a stall.
             let pace = if side * toward >= 0. {
@@ -233,9 +272,29 @@ impl Fetch {
         }
     }
 
-    /// One fresh observation per physics step. Only search and approach need
-    /// a scan. Map world points to the same local ground coordinates as the
-    /// goal so remembered positions travel with the ground. At Ready the hand
+    fn clear_path(
+        &mut self,
+        suit: &SpacelingSnapshot,
+        hand: Option<HandObservation>,
+        along: impl Fn(Vec2) -> f32,
+        dt: f32,
+    ) -> FetchAction {
+        let task = self.clearance.as_mut().expect("a stalled pull");
+        let action = task.clear_path(suit, hand, along, dt);
+        match task.step() {
+            // Resume our own approach. The grip has to be aligned and the
+            // hand must confirm the original load again before we close it.
+            ClearanceStep::Retry | ClearanceStep::Clear => self.enter(FetchStep::Approach),
+            ClearanceStep::Blocked => self.reject(),
+            _ => {}
+        }
+        action
+    }
+
+    /// One fresh observation per physics step. Scan while searching, on
+    /// approach and on a stalled pull. Only scanned material is eligible
+    /// for a clearing push. Map world points to the goal's local coordinates
+    /// so remembered positions travel with the ground. At Ready the hand
     /// still holds the selected piece for placement by the caller.
     pub fn decide(
         &mut self,
@@ -251,6 +310,9 @@ impl Fetch {
             return input;
         }
         self.elapsed += dt;
+        if self.step == ClearPath {
+            return self.clear_path(suit, hand, along, dt);
+        }
         if !suit.grounded() || suit.needs_get_up() {
             if self.elapsed > 5. {
                 input.toggle = matches!(hand, Some(HandObservation::Holding { .. }));
@@ -258,25 +320,28 @@ impl Fetch {
             }
             return input;
         }
-        let here = along(suit.motion.position);
         let toward = (self.goal - self.limit).signum();
-        let mut in_view = false;
-        if matches!(self.step, Search | SearchBack | Approach) {
-            for (object, point) in scan() {
-                in_view |= self.target == Some(object);
-                self.observe(object, along(point));
-            }
-        }
         match self.step {
-            Search | SearchBack => self.search(here, toward, &mut input),
-            Approach => self.approach(
-                here,
-                suit.relative_speed.abs() < 0.1,
-                in_view,
-                hand,
-                &mut input,
-            ),
-            Grip | Haul => self.haul(hand, along, toward, &mut input),
+            Search | SearchBack | Approach => {
+                let here = along(suit.motion.position);
+                let mut in_view = false;
+                for (object, point) in scan() {
+                    in_view |= self.target == Some(object);
+                    self.observe(object, along(point));
+                }
+                if self.step == Approach {
+                    self.approach(
+                        here,
+                        suit.relative_speed.abs() < 0.1,
+                        in_view,
+                        hand,
+                        &mut input,
+                    );
+                } else {
+                    self.search(here, toward, &mut input);
+                }
+            }
+            Grip | Haul => self.haul(hand, scan, along, suit.motion.position, toward, &mut input),
             TryAnother => {
                 // Leave a gap between grip presses. A loss remains on the
                 // suit's display for a second before it reports reach again.
@@ -286,11 +351,12 @@ impl Fetch {
                         self.enter(Exhausted);
                     } else {
                         self.target = None;
+                        self.clearance = None;
                         self.enter(Search);
                     }
                 }
             }
-            Ready | Exhausted => unreachable!(),
+            Ready | Exhausted | ClearPath => unreachable!(),
         }
         input
     }

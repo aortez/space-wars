@@ -566,6 +566,20 @@ fn player_two_can_grip_the_southern_crust_only_after_it_breaks_free() {
     assert!(s.hand(0).is_none());
 }
 
+// Keep the tangent at the start of the job fixed to the rotating ground.
+fn ground_coordinate(
+    state: &SurfaceSortieState,
+) -> impl Fn(&SurfaceSortieState, Vec2) -> f32 + use<> {
+    let suit = state.spaceling_snapshot(0).unwrap();
+    let right = Vec2::new(suit.up.y, -suit.up.x).rotate_radians(-state.planet_motion(0).angle);
+    move |s: &SurfaceSortieState, p: Vec2| {
+        let surface = s.planet_motion(0);
+        (p - surface.position)
+            .rotate_radians(-surface.angle)
+            .dot(right)
+    }
+}
+
 #[test]
 fn the_shelter_builders_fetch_task_retrieves_the_beam_in_a_match() {
     use engine_rapier::spaceling::fetch::{Fetch, FetchStep};
@@ -591,13 +605,7 @@ fn the_shelter_builders_fetch_task_retrieves_the_beam_in_a_match() {
     assert!(state.hand(0).is_none() && state.visible_material(0).is_empty());
     let mut untouched = state.clone();
     let suit = state.spaceling_snapshot(0).unwrap();
-    let right = Vec2::new(suit.up.y, -suit.up.x).rotate_radians(-state.planet_motion(0).angle);
-    let along = |s: &SurfaceSortieState, p: Vec2| {
-        let surface = s.planet_motion(0);
-        (p - surface.position)
-            .rotate_radians(-surface.angle)
-            .dot(right)
-    };
+    let along = ground_coordinate(&state);
     let site = along(&state, suit.motion.position);
     let beam_x =
         |s: &SurfaceSortieState| along(s, s.world.physics.world.motion(beam).unwrap().position);
@@ -615,8 +623,15 @@ fn the_shelter_builders_fetch_task_retrieves_the_beam_in_a_match() {
         if job.step() == FetchStep::Ready {
             break;
         }
-        press(&mut state, action.toggle, action.walk, false, 1);
-        press(&mut untouched, false, action.walk, false, 1);
+        let input = SurfaceSortieAction::from_hand(action);
+        tick(&mut state, input);
+        tick(
+            &mut untouched,
+            SurfaceSortieAction {
+                brake_held: false,
+                ..input
+            },
+        );
     }
     assert_eq!(job.step(), FetchStep::Ready);
     assert_eq!(job.target(), Some(beam.entity.value()));
@@ -631,4 +646,120 @@ fn the_shelter_builders_fetch_task_retrieves_the_beam_in_a_match() {
     assert_eq!(state.ship_readiness(0), TransferResult::Ready);
     press(&mut state, false, 0., true, 1);
     assert!(state.pilots[0].aboard_ship());
+}
+
+#[test]
+fn an_interrupted_fetch_clears_a_jammed_hatch_before_boarding() {
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    SurfaceSortieScenario::prepare_hatch_trial(&mut state, HatchTrial::Jammed).unwrap();
+    // A slight change in the resting angle can make the log catch.
+    // Require both maneuvers across the starts. The two-tick case in
+    // particular can go either way on different math libraries.
+    let lifted = [0, 2, 60].map(|delay| {
+        let mut trial = state.clone();
+        idle(&mut trial, delay);
+        interrupted_fetch(trial)
+    });
+    assert!(lifted.contains(&false), "no push alone: {lifted:?}");
+    assert!(lifted.contains(&true), "no lift: {lifted:?}");
+}
+
+fn interrupted_fetch(mut state: SurfaceSortieState) -> bool {
+    use engine_rapier::spaceling::{
+        clearance::ClearanceStep,
+        fetch::{Fetch, FetchStep},
+    };
+    assert_ne!(state.planet_motion(0).angular_velocity, 0.);
+    assert!(state.boarding_access(0)[0].is_none());
+
+    // The pilot has chosen the beam at the hatch. Move its near end half
+    // a meter along the ground. A second log is against the pilot's back.
+    let Some(SurfaceHand::Reachable {
+        object: beam,
+        point,
+    }) = state.hand(0)
+    else {
+        panic!("expected a reachable beam");
+    };
+    let along = ground_coordinate(&state);
+    let start = along(&state, point);
+    let goal = start + 0.5;
+    let mut job = Fetch::new(goal, start - 3.).with_load(beam, start);
+    press(&mut state, true, 0., false, 1);
+    let mut control = state.clone();
+    let mut holds = vec![];
+    let mut stalled = false;
+    let jumps = state.spaceling_snapshot(0).unwrap().jumps;
+    let mut skipped = 0;
+    let mut lift = false;
+    for _ in 0..420 {
+        let hand = state.hand(0);
+        if let Some(SurfaceHand::Holding { object, motion, .. }) = hand {
+            stalled |= object == beam && motion == GripMotion::Stalled;
+            if holds.last() != Some(&object) {
+                holds.push(object);
+            }
+        }
+        let action = job.decide(
+            &state.spaceling_snapshot(0).unwrap(),
+            hand,
+            || state.visible_material(0),
+            |p| along(&state, p),
+            1. / 60.,
+        );
+        assert_eq!(job.target(), Some(beam));
+        if job.step() == FetchStep::Ready {
+            break;
+        }
+        if action.jump_held {
+            assert_eq!(job.clearance().unwrap().step(), ClearanceStep::Lift);
+            assert!(matches!(hand, Some(SurfaceHand::Holding { object, .. }) if object != beam));
+            lift = true;
+        }
+        // Keep every walk, jump and beam press in the comparison.
+        let input = SurfaceSortieAction::from_hand(action);
+        let other = matches!(hand, Some(SurfaceHand::Reachable { object, .. } |
+            SurfaceHand::Holding { object, .. }) if object != beam);
+        skipped += u32::from(other && input.brake_held);
+        tick(
+            &mut control,
+            SurfaceSortieAction {
+                brake_held: input.brake_held && !other,
+                ..input
+            },
+        );
+        tick(&mut state, input);
+    }
+    assert!(stalled);
+    assert_eq!(skipped, 2);
+    assert_eq!(
+        state.spaceling_snapshot(0).unwrap().jumps - jumps,
+        u64::from(lift)
+    );
+    assert!(matches!(holds.as_slice(), [a, b, c] if *a == beam && a != b && c == a));
+    assert_eq!(job.step(), FetchStep::Ready);
+    assert!(
+        matches!(state.hand(0), Some(SurfaceHand::Holding { object, point, .. })
+        if object == beam && (along(&state, point) - goal).abs() < 0.1)
+    );
+    for s in [&mut state, &mut control] {
+        press(s, true, 0., false, 1);
+        idle(s, 30);
+    }
+    // Step back within boarding range after releasing the load.
+    for _ in 0..30 {
+        if state.ship_readiness(0) == TransferResult::Ready {
+            break;
+        }
+        press(&mut state, false, -0.2, false, 1);
+        press(&mut control, false, -0.2, false, 1);
+    }
+    idle(&mut state, 30);
+    idle(&mut control, 30);
+    assert!(control.boarding_access(0)[0].is_none());
+    assert!(state.boarding_access(0)[0].is_some());
+    assert_eq!(state.ship_readiness(0), TransferResult::Ready);
+    press(&mut state, false, 0., true, 1);
+    assert!(state.pilots[0].aboard_ship());
+    lift
 }

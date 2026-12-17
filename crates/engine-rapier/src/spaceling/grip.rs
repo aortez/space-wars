@@ -13,7 +13,7 @@ pub use pull::{GripMotion, Haul};
 
 // Distances from the capsule center in meters. A little give after closing
 // the hand lets a branch snag briefly without dropping it immediately.
-const REACH: f32 = 0.65;
+pub(super) const REACH: f32 = 0.65;
 const SLIP: f32 = 0.76;
 /// Horizontal distance in meters from the center of the suit to a relaxed hand.
 pub const HAND_OFFSET: f32 = 0.40;
@@ -49,6 +49,15 @@ pub struct GripSnapshot {
     pub force: f32,
     /// Movement along the requested walk direction relative to the footing.
     pub motion: GripMotion,
+}
+
+/// Ordinary player controls for moving material. The host owns button edges.
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub struct HandAction {
+    pub walk: f32,
+    pub jump_held: bool,
+    /// Press grip for one tick to catch or release.
+    pub toggle: bool,
 }
 
 /// One reachable point or one actual hold. Object numbers are stable entity
