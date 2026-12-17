@@ -57,6 +57,7 @@ pub(super) struct Trip {
     progress: (u64, f32),
     resting: u64,
     hand: Option<Vec2>,
+    first_foothold: Option<f32>,
 }
 
 impl Trip {
@@ -272,6 +273,7 @@ impl Stranded {
                     progress: (self.age, from),
                     resting: 0,
                     hand: None,
+                    first_foothold: None,
                 };
                 // A useful step can justify approaching from the other end.
                 // Otherwise keep the original inward route.
@@ -611,8 +613,9 @@ impl Stranded {
                             self.abandon_wood(world);
                             return true;
                         }
-                        // One short press, then steer over the step in the air.
+                        // Steer over the step after a short jump press.
                         trip.resting = 0;
+                        trip.first_foothold = Some(trip.at);
                         trip.stage = Stage::Climbing;
                         self.enter(Phase::Standing);
                         self.control.jump_held = true;

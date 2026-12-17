@@ -125,9 +125,8 @@ fn when_the_drain_takes_the_piece_and_no_log_fits_the_search_ends() {
     no_hand_joint(&state);
 }
 
-#[test]
-fn a_distant_piece_can_be_replaced_with_a_second_crosscut() {
-    let mut state = first_shower(4. / 3., [22, 18, 50], tick);
+fn second_collapse(aspect: f32, reading: [u8; 3]) -> (ClockState, Block, BodyId, ClockWoodTrip) {
+    let mut state = first_shower(aspect, reading, tick);
     drop_tree(&mut state, tick);
     let first = until_trip(&mut state, Stage::Delivered, 40 * SECOND);
     let old = BodyId::new(PhysicsId::new(first.entity), BodyRole::PRIMARY);
@@ -139,6 +138,12 @@ fn a_distant_piece_can_be_replaced_with_a_second_crosscut() {
     start(&mut state, ClockEventKind::Falling);
     let search = until_trip(&mut state, Stage::Approaching, 20 * SECOND);
     assert_eq!(search.entity, first.entity);
+    (state, site, old, first)
+}
+
+#[test]
+fn a_distant_piece_can_be_replaced_with_a_second_crosscut() {
+    let (mut state, site, old, first) = second_collapse(4. / 3., [22, 18, 50]);
     let cut = until_trip(&mut state, Stage::Cutting, 15 * SECOND);
     assert_ne!(Some(cut.entity), first.cut_from);
     assert_eq!(cut.step_on, first.step_on);
@@ -205,4 +210,34 @@ fn losing_the_target_during_the_search_cancels_it_even_between_ticks() {
     assert_eq!(trip(&state).stage, Stage::Abandoned);
     assert_eq!(state.arena.world().unwrap().motion(wood), before);
     no_hand_joint(&state);
+}
+
+#[test]
+fn a_step_that_rolls_underfoot_can_be_climbed_after_it_settles() {
+    let (mut state, site, wood, _) = second_collapse(16. / 9., [19, 5, 50]);
+    let first = until_trip(&mut state, Stage::Climbing, 20 * SECOND);
+    let suit = |state: &ClockState| {
+        spaceling(state)
+            .spaceling
+            .snapshot(state.arena.world().unwrap())
+            .unwrap()
+    };
+    let jumps = suit(&state).jumps;
+    let mut slipped = false;
+    for _ in 0..3 * SECOND {
+        tick(&mut state);
+        let now = suit(&state);
+        let current = trip(&state);
+        assert_eq!(current.entity, wood.entity.value());
+        if now.jumps == jumps + 1 && now.support.is_some_and(|s| s.collider.entity == perch()) {
+            slipped |= current.at_milli.abs_diff(first.at_milli) > 350;
+        }
+        if current.stage == Stage::Delivered {
+            assert!(slipped);
+            assert_eq!(now.jumps, jumps + 2);
+            assert_eq!(standing_on(&state, wood).key, site.key);
+            return;
+        }
+    }
+    panic!("could not regain the step, got {:?}", trip(&state));
 }

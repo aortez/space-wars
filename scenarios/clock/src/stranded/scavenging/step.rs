@@ -7,6 +7,9 @@ const WATCH_TICKS: u64 = 75 * SECOND;
 const LANDING_OFFSET: f32 = 0.4;
 /// Space for the pilot and the suspended load beyond the near edge.
 const EDGE_GAP: f32 = 1.1;
+// About 0.4 seconds in the air from a short tap at surface gravity.
+const CLIMB_SPEED: f32 = 2.;
+const CLIMB_REACH: f32 = 0.4 * CLIMB_SPEED;
 
 fn edge(site: Block, way: f32, pitch: f32) -> f32 {
     site.feet.x - way * (CELL_HALF * pitch + EDGE_GAP)
@@ -112,6 +115,20 @@ impl Trip {
         false
     }
 
+    fn level_top(&self, world: &PhysicsWorld, motion: BodyMotion) -> Option<Vec2> {
+        let (_, high) = world.body_solid_bounds(self.wood)?;
+        let top = world.cast_ray(
+            Vec2::new(motion.position.x, high.y + LANDING_GAP),
+            -Vec2::Y,
+            RayCastOptions {
+                max_distance: high.y - motion.position.y + LANDING_GAP,
+                exclude_entity: Some(body().entity),
+                ..Default::default()
+            },
+        )?;
+        (top.collider == solid(self.wood) && top.normal.y >= 0.98).then_some(top.point)
+    }
+
     pub(super) fn supported(&self, world: &PhysicsWorld, motion: BodyMotion) -> bool {
         (self.at - self.goal).abs() < TOLERANCE
             && if self.site.is_some() {
@@ -153,28 +170,17 @@ impl Stranded {
         if !still(motion) || !ledges::supports(world, support, trip.wood) {
             return None;
         }
-        let (_, high) = world.body_solid_bounds(trip.wood)?;
-        let top = world.cast_ray(
-            Vec2::new(motion.position.x, high.y + LANDING_GAP),
-            -Vec2::Y,
-            RayCastOptions {
-                max_distance: high.y - motion.position.y + LANDING_GAP,
-                exclude_entity: Some(body().entity),
-                ..Default::default()
-            },
-        )?;
-        if top.collider != solid(trip.wood)
-            || top.normal.y < 0.98
-            || (top.point.x - site.feet.x).abs() + self.spaceling.spec().radius
-                > CELL_HALF * self.layout.pitch
-            || around.wet(top.point)
+        let top = trip.level_top(world, motion)?;
+        if (top.x - site.feet.x).abs() + self.spaceling.spec().radius
+            > CELL_HALF * self.layout.pitch
+            || around.wet(top)
             || around
                 .rain_step
-                .is_some_and(|rain| site.wet_boot(rain, top.point, 0.))
+                .is_some_and(|rain| site.wet_boot(rain, top, 0.))
         {
             return None;
         }
-        Some((site, top.collider, top.point))
+        Some((site, solid(trip.wood), top))
     }
 
     pub(super) fn lift(&mut self, trip: Trip) {
@@ -204,7 +210,22 @@ impl Stranded {
             self.abandon_wood(world);
         } else if !suit.grounded() {
             let dx = trip.at - self.feet.x;
-            self.control.walk = (8. * dx).clamp(-2., 2.) / jetpack::AIR_SPEED;
+            self.control.walk = (8. * dx).clamp(-CLIMB_SPEED, CLIMB_SPEED) / jetpack::AIR_SPEED;
+        } else if self.still >= STAND_TICKS
+            && self.age - self.since <= SETTLE_TICKS - SECOND
+            && self.age - trip.started <= LIMIT - SECOND
+            && suit.support.is_some_and(|s| s.collider.entity == perch())
+            && trip
+                .first_foothold
+                .is_some_and(|x| (x - trip.at).abs() > self.spaceling.spec().radius)
+            && (trip.at - self.feet.x).abs() <= CLIMB_REACH
+            && trip.supported(world, motion)
+            && trip.level_top(world, motion).is_some()
+        {
+            // A tilted step can roll under the boots. Try the new
+            // foothold once if there's still time to land and balance.
+            trip.first_foothold = None;
+            self.control.jump_held = true;
         }
     }
 }
