@@ -20,18 +20,16 @@ fn until_trip(state: &mut ClockState, stage: Stage, limit: u64) -> ClockWoodTrip
 
 fn after_falling(aspect: f32, reading: [u8; 3]) -> ClockState {
     let mut state = stranded_at(aspect, 9715, reading, false);
-    act(
-        &mut state,
-        ClockAction::preview_event(ClockEventKind::Evergreen),
-    );
-    for _ in 0..crate::evergreen::GROW_TICKS {
-        tick(&mut state);
-    }
-    act(
-        &mut state,
-        ClockAction::preview_event(ClockEventKind::Falling),
-    );
+    drop_tree(&mut state);
     state
+}
+
+fn drop_tree(state: &mut ClockState) {
+    act(state, ClockAction::preview_event(ClockEventKind::Evergreen));
+    for _ in 0..crate::evergreen::GROW_TICKS {
+        tick(state);
+    }
+    act(state, ClockAction::preview_event(ClockEventKind::Falling));
 }
 
 fn portrait_delivery(reading: [u8; 3], hauling: Stage) {

@@ -3944,7 +3944,11 @@ impl Scenario for ClockScenario {
         state.settle_surfaces();
         // A stranded spaceling goes by the face as it now stands.
         state.update_stranded(false);
-        state.sync_ledge_wood();
+        // A preview can start Rain between ticks. Timed steps already
+        // synchronized the wood after the physics step.
+        if dt.is_zero() {
+            state.sync_ledge_wood();
+        }
         StepResult::default()
     }
 
