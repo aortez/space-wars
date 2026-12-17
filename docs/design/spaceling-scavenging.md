@@ -3,7 +3,8 @@
 A stranded spaceling in [Clock](../clock.md#stranded-spaceling) can
 move a fallen log across the floor or [build a step](#a-step-above-the-rain)
 where water collected during the last shower. It can [repair a lost
-step](#repairing-a-lost-step) with the same piece or a fresh cut. In
+step](#repairing-a-lost-step) with the same piece or a fresh cut. It can
+also [move a step that keeps flooding](spaceling-base.md). In
 [Spaceling Lab](../spaceling-lab.md) the pilot can [find a counterweight](#finding-a-missing-counterweight)
 and build shelter with the same grip. In
 [Spacewars](#one-job-four-starts) the pilot can decide when to use it
@@ -609,6 +610,14 @@ The pilot flies 37 m across and 41 m up and reaches shelter on tick
 400 with 3% left. The boots stay dry for the rest of the shower. If
 a full charge would still leave every roof out of reach, the pilot
 can still take the rescue beam.
+
+### Can a second trip improve an intact step?
+
+In the [12:58 visit](spaceling-base.md#the-1258-visit) the pilot
+spends two storms on the same piece, then carries it along the bottom
+of the 5. In the third downpour, runoff reaches its boots for 13.35
+seconds, down from 24.80. The [next construction goals](spaceling-base.md#what-counts-as-progress)
+start with keeping another piece above the floor drain.
 
 [repair]: ../../scenarios/clock/src/stranded/tests/wood/step/reuse/repair.rs
 
