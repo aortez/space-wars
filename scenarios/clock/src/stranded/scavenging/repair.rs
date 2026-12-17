@@ -1,0 +1,192 @@
+//! A fallen step is worth a look below the old perch. Walk a short
+//! stretch in both directions and only act on wood seen from the floor.
+use super::*;
+use engine_rapier::spaceling::fetch::FetchStep;
+
+impl Stranded {
+    pub(super) fn repair_step(
+        &mut self,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+        old: Trip,
+    ) -> bool {
+        let (Stage::Delivered, Some(site), Plan::FlyBase { log }) = (old.stage, old.site, old.plan)
+        else {
+            return false;
+        };
+        if site.overlaps(world, old.wood, self.layout.pitch) {
+            return false;
+        }
+        // A new glyph may offer the same recess. Keep the location, never
+        // the old support or its water readings.
+        let niche = blocks(self.layout, around.surfaces).into_iter().find(|b| {
+            b.key == site.key
+                && b.covered
+                && b.headroom == site.headroom
+                && !around.near_crow(b.feet, self.layout.pitch)
+        });
+        if niche.is_none() && self.shelter.step_sites(self.layout, around).is_empty() {
+            return false;
+        }
+        let [left, right] = self.floor_span();
+        // Leave room beside a fallen piece even if the ray between the
+        // boots missed it. A visitor may still have a solid digit here.
+        let Some(landing) = [0., -1.2, 1.2, -2., 2.]
+            .into_iter()
+            .map(|dx| old.at + dx)
+            .find_map(|x| self.pickup_spot(world, around, x, site.feet.y + WALK_HEIGHT))
+        else {
+            return false;
+        };
+        // Look one cell either side. Fetch only considers sightings in
+        // this interval, even when the hand can see farther.
+        let search = Fetch::new(
+            (old.at - self.layout.pitch).max(left),
+            (old.at + self.layout.pitch).min(right),
+        );
+        let trip = Trip {
+            stage: Stage::Approaching,
+            plan: Plan::FindBase { log, search },
+            site: niche,
+            landing,
+            from: old.at,
+            started: self.age,
+            resting: 0,
+            ..old
+        };
+        self.send_for_wood(world, around, trip)
+    }
+
+    fn pickup_spot(
+        &self,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+        x: f32,
+        top: f32,
+    ) -> Option<Vec2> {
+        let [left, right] = self.floor_span();
+        if !(left..=right).contains(&x) {
+            return None;
+        }
+        let at = self.ground(world, around, x)?;
+        let pitch = self.layout.pitch;
+        let half = (top - at.y) * 0.5;
+        (!around.wet(at)
+            && !around.near_crow(at, pitch)
+            && world.current_cuboid_is_clear(
+                at + Vec2::Y * half,
+                0.,
+                Vec2::new(self.spaceling.spec().radius + TOLERANCE, half - FLOOR_GAP),
+                CollisionGroups::ALL,
+                &[body().entity, perch()],
+            ))
+        .then_some(at)
+    }
+
+    pub(super) fn find_wood(
+        &mut self,
+        world: &mut PhysicsWorld,
+        snapshot: &SpacelingSnapshot,
+        around: Surroundings<'_>,
+    ) -> bool {
+        let Some(trip) = self.trip.as_mut().filter(|t| t.active()) else {
+            return false;
+        };
+        let Plan::FindBase { log, search } = &mut trip.plan else {
+            return false;
+        };
+        if self.phase == Phase::Standing {
+            if self.place != Place::Floor(trip.landing) {
+                let landing = trip.landing;
+                self.approach_wood(world, landing, false);
+            } else if self.still >= STAND_TICKS {
+                self.enter(Phase::Walking);
+            }
+            return true;
+        }
+        let action = search.decide(
+            snapshot,
+            None,
+            || {
+                self.spaceling
+                    .visible_material(world, |id| id == solid(trip.wood))
+            },
+            |p| p.x,
+            1. / SECOND as f32,
+        );
+        let started = trip.started;
+        if search.target().is_some() {
+            let found = Trip {
+                plan: Plan::FlyBase { log: *log },
+                ..*trip
+            };
+            if self.recover(world, around, found) {
+                return true;
+            }
+        } else if search.step() != FetchStep::Exhausted {
+            self.control.walk = action.walk;
+            if action.walk != 0. {
+                self.facing = action.walk.signum();
+            }
+            return true;
+        }
+        // Keep the repair's deadline even after a fruitless walk. Never
+        // turn the search into an unrelated floor delivery.
+        if let Some(mut replacement) = self.pick_wood(world, around).filter(|t| t.site.is_some()) {
+            replacement.started = started;
+            if self.send_for_wood(world, around, replacement) {
+                return true;
+            }
+        }
+        self.abandon_wood(world);
+        true
+    }
+
+    fn recover(&mut self, world: &PhysicsWorld, around: Surroundings<'_>, mut trip: Trip) -> bool {
+        let Some(motion) = world
+            .motion(trip.wood)
+            .filter(|&m| resting(world, trip.wood, m))
+        else {
+            return false;
+        };
+        let Some(piece) = around
+            .grove
+            .iter()
+            .flat_map(Evergreen::offcuts)
+            .find(|w| w.body == trip.wood)
+        else {
+            return false;
+        };
+        let Some(load) = world.body_mass(trip.wood) else {
+            return false;
+        };
+        let height = piece.half.x.min(piece.half.y) * 2.;
+        let sites = self.shelter.step_sites(self.layout, around);
+        trip.from = motion.position.x;
+        trip.approach(self.age, trip.from);
+        if !trip.plan_lift(world, self, load, height, &sites) {
+            return false;
+        }
+        let way = trip.way();
+        if (self.feet.x - trip.at) * way < 0. {
+            let Some(landing) = self.pickup_spot(
+                world,
+                around,
+                trip.at + way * ROOM_BEYOND,
+                self.layout.floor_y + WALK_HEIGHT,
+            ) else {
+                return false;
+            };
+            if !self.approach_wood(world, landing, true) {
+                return false;
+            }
+            trip.landing = landing;
+        } else {
+            trip.landing = self.feet;
+            self.place = Place::Floor(self.feet);
+            self.enter(Phase::Standing);
+        }
+        self.trip = Some(trip);
+        true
+    }
+}

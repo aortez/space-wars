@@ -40,6 +40,16 @@ impl Block {
         ));
     }
 
+    pub(super) fn overlaps(self, world: &PhysicsWorld, wood: BodyId, pitch: f32) -> bool {
+        let half = pitch * CELL_HALF;
+        world.body_solid_bounds(wood).is_some_and(|(lo, hi)| {
+            lo.x < self.feet.x + half
+                && hi.x > self.feet.x - half
+                && hi.y > self.feet.y
+                && lo.y < self.feet.y + pitch
+        })
+    }
+
     fn anchored(self, surfaces: &[DigitSurface], layout: Layout) -> bool {
         surfaces.iter().any(|s| {
             s.id == self.surface
@@ -71,17 +81,9 @@ impl Scene {
         {
             self.ledges.push(block);
         }
-        let half = layout.pitch * CELL_HALF;
         self.ledges.retain(|block| {
             if block.anchored(surfaces, layout)
-                && pieces().any(|piece| {
-                    world.body_solid_bounds(piece.body).is_some_and(|(lo, hi)| {
-                        lo.x < block.feet.x + half
-                            && hi.x > block.feet.x - half
-                            && hi.y > block.feet.y
-                            && lo.y < block.feet.y + layout.pitch
-                    })
-                })
+                && pieces().any(|piece| block.overlaps(world, piece.body, layout.pitch))
             {
                 return true;
             }

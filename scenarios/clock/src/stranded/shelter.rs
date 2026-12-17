@@ -64,6 +64,10 @@ impl Shelter {
             .collect()
     }
 
+    pub(super) fn measured(&self, block: Block) -> bool {
+        self.high_water.contains_key(&block.key)
+    }
+
     /// Pick the less flooded half where a step of this height would
     /// have kept the boots clear. Already dry ledges need no work.
     pub(super) fn step_side(&self, block: Block, height: f32) -> Option<f32> {

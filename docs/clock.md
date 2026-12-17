@@ -2353,7 +2353,7 @@ time once it has stayed 20 minutes (`time-up`), or 90 s after that if the
 time has not changed, as an unknown time does not. A resize ends its stay at
 once and takes the flag, and a restart begins with neither.
 
-**Fallen wood.** Between events, a visitor can make one trip to a loose
+**Fallen wood.** Between events, a visitor can make a trip to a loose
 evergreen segment resting on the closed floor. On a long crossing, it
 can land partway across the room to recharge. If the pickup is on the
 far side of the log, the pilot checks for room to fly over the pile
@@ -2366,8 +2366,9 @@ on a covered ledge where water rose at least 5 cm on both sides.
 If a step would have cleared the shallower side, the pilot checks
 the route and the jetpack charge needed. It cuts a quarter off the bare
 end, carries it up beside the digit and lands on the ledge. Once the
-wood settles, the pilot jumps onto it. The wood must support the pilot
-for half a second while resting on the ledge. The pilot then waits up
+wood settles, the pilot jumps onto it. If it rolls underfoot and settles
+flat within reach, the pilot can try one more short jump. The wood must
+support the pilot for half a second on the ledge. The pilot then waits up
 to 75 seconds for the next event. The wood displaces runoff and turns
 drops aside. A deep flood can still drive the visitor away and wash the
 step off the ledge.
@@ -2403,6 +2404,19 @@ loses the old site. Once the spider leaves, that cell goes with it.
 A resize also retires the support before the grove moves to fit the
 new view.
 
+**Repairing a step.** When the piece has cleared its old ledge, the
+builder can [look for it below](design/spaceling-scavenging.md#repairing-a-lost-step)
+during a quiet spell. It searches one cell to either side of the last
+sighting. If it sees the piece resting on the floor, it can cross over
+to grip it from the other side. A matching recess on a new digit can
+take the step again. The pilot checks the new surface and uses fresh
+water readings when available.
+
+If recovery fails, the pilot can cut another loose log for a useful
+step. The search and either kind of repair share a 30-second budget.
+A later loss can prompt another search. An abandoned attempt ends
+the work. Floor deliveries stay one-off jobs.
+
 The optional `stranded.spaceling.wood_trip` in `clock state` identifies
 the wood by `entity`. Its `stage` is `approaching`, `cutting`, `pulling`,
 `carrying`, `settling`, `climbing`, `delivered` or `abandoned`. A step
@@ -2414,8 +2428,11 @@ and `offcut` names the bare half left behind. The three horizontal
 positions `from_milli`, `goal_milli` and `at_milli` give the start,
 target and last observation in millimeters. The last observation stops
 updating when the trip ends.
-A step that later washes away still counts as delivered. The pilot
-keeps the original trip record when it returns to the wood.
+Returning for shelter leaves the delivery record alone. A repair starts
+a new trip. During the search, `approaching` shows the missing piece
+and its last known position. A fresh sighting updates the pickup point.
+If the pilot chooses a replacement log, `entity` follows that log and
+then the new offcut.
 
 **In the arena.** Its claim, `stranded`, reserves a body and perch with
 one collider each, and one hand joint. The arena keeps that room whether or not a
