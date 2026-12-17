@@ -2,7 +2,8 @@
 
 A stranded spaceling in [Clock](../clock.md#stranded-spaceling) can
 move a fallen log across the floor or [build a step](#a-step-above-the-rain)
-where water collected during the last shower. In
+where water collected during the last shower. It can [repair a lost
+step](#repairing-a-lost-step) with the same piece or a fresh cut. In
 [Spaceling Lab](../spaceling-lab.md) the pilot can [find a counterweight](#finding-a-missing-counterweight)
 and build shelter with the same grip. In
 [Spacewars](#one-job-four-starts) the pilot can decide when to use it
@@ -53,11 +54,11 @@ Before a stroll it checks where the wood is now and turns away if its
 path would take it through the delivery. In a portrait trial it once
 pushed the piece 15 m back across the floor.
 
-Each visitor makes at most one trip. It can [reconsider a pull](#when-the-first-pull-fails)
-once. A knockdown, a new event or a lost grip in flight ends the trip.
-A visitor fleeing a crow lets go before takeoff. The piece stays where
-physics leaves it.
-In a test with a deliberately broken tip, the visitor moved the
+A visitor takes on one job and can go back to repair a step it built.
+It can [reconsider a pull](#when-the-first-pull-fails) once. A knockdown,
+a new event or a lost grip in flight ends the trip. A visitor fleeing
+a crow lets go before takeoff. The piece stays where physics leaves
+it. In a test with a deliberately broken tip, the visitor moved the
 260 kg segment with its foliage still attached.
 
 ![A stranded spaceling takes the end of a loose segment, backs up and leaves it on the floor](../screenshots/clock/tanks-1024x768-stranded-wood-zoom.png)
@@ -330,10 +331,11 @@ run this visit and also interrupt the flight with a hit or a clock edit.
 | 03:30:00 | The 2 becomes a 3. The bottom row still looks lit, but the original cell is gone. The wood falls. |
 | 03:30:02 | The pilot lands under another roof on the 3. |
 
-We replayed the 17 builds above with four delays before the second
-light shower. Six visits held the reading fixed. Eleven advanced it
-every second. A return counts once the same offcut supports the pilot
-again, even if the cell disappears later in the shower.
+Before the builder could repair steps, we replayed the 17 builds above
+with four delays before the second light shower. Six visits held
+the reading fixed. Eleven advanced it every second. A return counts
+once the same offcut supports the pilot again, even if the cell
+disappears later in the shower.
 
 | Delay after delivery | Returned, fixed reading (6) | Returned, running clock (11) | Cell replaced before rain | Beyond direct jetpack range |
 | --- | ---: | ---: | ---: | ---: |
@@ -375,6 +377,110 @@ In this replay the spider swung underneath the 3, climbed onto the
 bottom row and walked across it. About 18 seconds after the change
 its body touched the step and pushed it through the gap between cells.
 The wood landed on the floor while the spider kept climbing.
+
+### Repairing a lost step
+
+Keep the [spider visit](#a-spider-at-half-past) running. At 11:30:34
+the pilot leaves the top of the zero and flies down to the last place
+it saw the step. From the floor it can see the wood about 1.7 m away.
+It grips the same 37.5 kg piece, waits for the pack to charge and flies
+it 17.8 m up to the new 3. By 11:30:45 it has jumped onto the step.
+Start a light shower at 11:30:47. The step holds the pilot above the
+runoff through the shower and drain.
+
+The [builder](../../scenarios/clock/src/stranded/scavenging/repair.rs)
+waits until the piece has cleared the cell. A bobbing step can still
+settle back onto it. At the next quiet pause, the pilot checks for
+a clear landing below. It uses the same
+[search](../../crates/engine-rapier/src/spaceling/fetch.rs) as the
+Lab counterweight task. It looks one cell either side of the
+last sighting and can see a surface up to two meters away. Other solids
+can hide the piece. Only a fresh sighting allows a pickup.
+
+A changed digit can have a covered recess at the same grid position
+with the same headroom. The pilot can try the old mark there. The
+support is new and the previous digit's water readings are gone.
+New measurements take precedence. The pilot budgets for the climb
+and the approach around the lip, preferring its old site when two
+routes cost the same. It can fly over the piece to get to the side
+it needs for the lift.
+
+A failed search can still lead to another cut. The first delivery's
+checks for a loose log, a clear route and a useful step apply again.
+Searching, recovering or replacing the wood and testing the step
+share the same 30 seconds. There is no second search after a failure.
+
+Even a successful flight can leave the wood tilted against the suit.
+If it rolls underfoot, the pilot can regain its balance on the ledge
+and try one more short jump. It checks for a level top within reach
+and time to land and stand for half a second. Both jumps share the
+original three seconds for the climb.
+
+The [repair tests][repair] include these visits. Use seed 9715 and the
+[first shower sequence](#does-the-step-help) for each.
+
+| Setup | What to watch |
+| --- | --- |
+| Start at 12:56:20 on a 16:9 display and advance every second. | At 13:00 the 2 becomes a 3. The pilot lands to the left of the wood, flies over it for a grip on the right and is back on it by 13:00:14. |
+| Hold 22:18:50 on a 4:3 display. Start Falling again 81 seconds after delivery. | The first piece bounces over 10 m away. The pilot searches, cuts a quarter from a new log and carries the replacement up 28.6 m. The original stays on the floor. |
+| Hold 19:05:50 on a 16:9 display. Start Falling again 81 seconds after delivery. | The recovered step rolls 41 cm to the right under the pilot. The pilot slips onto the ledge, jumps again and stays on the wood. |
+| In the spider visit, start light rain at 11:30:33, before the pilot leaves to search. | The water takes the wood down the drain. The pilot searches after the storm and gives up when no suitable log remains. |
+
+We watched each of the 17 builds for just over two minutes after
+delivery with no further events. The pilots left all 16 intact steps
+alone. The remaining step fell at 13:00 and the pilot recovered it.
+
+We replayed each visit with Falling 81 seconds after delivery.
+Eleven pilots recovered the original piece and one cut
+a replacement. Four visits ended before a search. Falling interrupted
+the repair already under way at 13:00.
+
+Light rain followed 45 seconds after Falling began. All 12 repaired
+steps supported their builders. Nine held through the shower and
+drain. In three visits the hour changed during the shower. Those
+pilots flew to another roof and later gave up on a second repair.
+Ten pilots kept dry boots while on the wood. The other two spent
+43 ticks combined with wet boots, about 0.72 seconds. These replays
+start with known builds and measure what happens after a loss.
+
+### How often does the repair help?
+
+We repeated the [four delays](#back-before-0330) before light rain.
+All six fixed clocks gave the same results as before. On the 11
+running clocks we counted how often the original step actually
+supported its builder during the shower.
+
+| Delay after delivery | Before repairs | With repairs | Repairs finished before rain |
+| --- | ---: | ---: | ---: |
+| 81 s | 10 | 10 | 0 |
+| 3 min | 3 | 6 | 2 |
+| 5 min | 2 | 8 | 6 |
+| 10 min | 0 | 4 | 6 |
+
+For the five-minute example, start the [03:24:00 visit](#back-before-0330).
+The wood falls at 03:30. By 03:30:15 the pilot is back on the same
+piece. It stays dry through the shower starting at 03:31:16.
+
+With a three-minute delay, one pilot was already on the wood when
+rain interrupted the climb. The step had rolled 42 cm from the mark,
+outside the 35 cm delivery tolerance. The trip reads `abandoned`.
+The wood still kept the boots dry throughout that shower. With a
+ten-minute delay, two pilots had repaired their steps and moved over
+60 m away. Both used other shelter.
+
+We also repeated the heavy shower followed by light rain, with
+45 seconds between the drain and the next shower. The four pilots
+whose steps washed away searched and stopped. No loose logs remained
+in those visits. Eight pilots used their step in the light rain,
+up from seven before repairs.
+
+To see the extra return, start at 11:24:40 on a 16:9 display with
+seed 9715 and advance every second. Start heavy rain 81 seconds
+after delivery. The wood survives the flood. The change at 11:30
+drops it to the floor. By 11:30:15 the pilot is standing on it again
+on the new 3. Its boots stay dry through the entire light shower.
+
+[repair]: ../../scenarios/clock/src/stranded/tests/wood/step/reuse/repair.rs
 
 ## When does a pile become shelter?
 
