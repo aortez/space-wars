@@ -73,7 +73,7 @@ const SIDE_ROOM: f32 = TANK_HALF_WIDTH + STAND_OFF + 0.25 * STAND_STEPS as f32 +
 /// scenery.
 const TANK_GROUPS: CollisionGroups = CollisionGroups {
     memberships: u32::MAX,
-    filter: !scenario_scorched_earth::host::SCENERY,
+    filter: !(scenario_scorched_earth::host::SCENERY | scenario_scorched_earth::host::SHELL),
 };
 
 /// Where a cell of `share`, numbered `index` from its lower left, goes home

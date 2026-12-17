@@ -29,14 +29,10 @@ impl Duel {
         self.tanks[1].elevation = 65.0_f32.to_radians();
         let muzzle = self.barrel(physics, 1).muzzle;
         let target = Vec2::new(-4.0, 8.0);
-        let dx = (muzzle.x - target.x).abs();
-        let dy = target.y - muzzle.y;
-        let angle = self.tanks[1].elevation;
-        let denominator = 2.0 * angle.cos().powi(2) * (dx * angle.tan() - dy);
-        if denominator > 0.0 {
-            self.tanks[1].speed = (GRAVITY * dx * dx / denominator)
-                .sqrt()
-                .clamp(cannon::MIN_POWER, cannon::MAX_POWER);
+        if let Some(power) =
+            bot::firing_power(muzzle, self.tanks[1].direction(), Vec2::ZERO, target)
+        {
+            self.tanks[1].speed = power.clamp(cannon::MIN_POWER, cannon::MAX_POWER);
         }
     }
     pub(super) fn advance_roof(&mut self, physics: &mut PhysicsWorld) {

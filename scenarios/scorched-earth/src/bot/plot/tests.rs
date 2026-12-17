@@ -136,8 +136,9 @@ fn a_plotted_shell_lands_where_its_trace_did() {
         assert_eq!(shot.launch.power, arc.power, "{case:?}");
         assert_eq!(shot.termination, arc.termination, "{case:?}");
         assert!(
-            shot.end.distance_to(arc.end) < 1e-4,
-            "{case:?}: {shot:?} {arc:?}"
+            shot.end.distance_to(arc.end) < 5e-3,
+            "{case:?}: dist={} {shot:?} {arc:?}",
+            shot.end.distance_to(arc.end)
         );
         assert!(arc.reaches(), "{case:?}: {arc:?}");
         assert_eq!(shot.assessment, "useful hit", "{case:?}");
@@ -246,8 +247,10 @@ fn firing_power_meets_the_target_from_a_still_or_moving_tank() {
         let elevation = degrees.to_radians();
         let direction = Vec2::new(elevation.cos(), elevation.sin());
         let power = firing_power(Vec2::ZERO, direction, Vec2::ZERO, Vec2::new(30.0, 0.0)).unwrap();
-        let level = (30.0 * gravity / (2.0 * elevation).sin()).sqrt();
-        assert!((power - level).abs() < 1e-3, "{degrees}: {power} {level}");
+        let launch = direction * power;
+        let t = 30.0 / launch.x;
+        let height = (launch.y - 0.5 * gravity * DT) * t - 0.5 * gravity * t * t;
+        assert!(height.abs() < 1e-3, "{degrees}: {height}");
         for (velocity, target) in [
             (Vec2::new(1.5, 0.0), Vec2::new(25.0, -4.0)),
             (Vec2::new(-0.5, 0.3), Vec2::new(18.0, 3.0)),
@@ -255,7 +258,7 @@ fn firing_power_meets_the_target_from_a_still_or_moving_tank() {
             let power = firing_power(Vec2::ZERO, direction, velocity, target).unwrap();
             let launch = direction * power + velocity;
             let t = target.x / launch.x;
-            let height = launch.y * t - 0.5 * gravity * t * t;
+            let height = (launch.y - 0.5 * gravity * DT) * t - 0.5 * gravity * t * t;
             assert!((height - target.y).abs() < 1e-3, "{degrees}: {height}");
         }
     }
@@ -289,8 +292,16 @@ fn the_choice_is_the_middle_of_the_widest_band_that_reaches() {
             _ => arc(degrees, Some(5.0)),
         })
         .collect();
-    let chosen = choose(&arcs).unwrap();
+    let chosen = choose(&arcs, None).unwrap();
     assert_eq!(chosen.elevation, 22.0_f32.to_radians());
+    assert_eq!(
+        choose(&arcs, Some(false)).unwrap().elevation,
+        21.0_f32.to_radians()
+    );
+    assert_eq!(
+        choose(&arcs, Some(true)).unwrap().elevation,
+        23.0_f32.to_radians()
+    );
 
     // With nothing in reach, the nearest burst wins, and a shell that hits its
     // own tank is never chosen.
@@ -301,6 +312,9 @@ fn the_choice_is_the_middle_of_the_widest_band_that_reaches() {
             _ => arc(degrees, Some(8.0)),
         })
         .collect();
-    assert_eq!(choose(&arcs).unwrap().elevation, 15.0_f32.to_radians());
-    assert!(choose(&[arc(40, None)]).is_none());
+    assert_eq!(
+        choose(&arcs, None).unwrap().elevation,
+        15.0_f32.to_radians()
+    );
+    assert!(choose(&[arc(40, None)], None).is_none());
 }

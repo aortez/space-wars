@@ -18,7 +18,10 @@
 //! bodies first, and the recipient's region takes the rest.
 
 use super::loading::RegionToken;
-use super::{BodyId, BodyKind, BodyMotion, CollisionGroups, PhysicsId, PhysicsWorld};
+use super::{
+    BodyId, BodyKind, BodyMotion, CollisionGroups, ContactPoint, PhysicsId, PhysicsWorld,
+    from_rapier, to_rapier,
+};
 use super::{ColliderId, RayCastOptions};
 use crate::terrain::RadialImpulse;
 use engine_core::Vec2;
@@ -28,6 +31,9 @@ use engine_material::{
     SourceSpec, Target, beam_reach, blast_center, blast_reach, closing_speed, effective_mass,
     lever, patch_width_from_radii, point_velocity, sweep_crossings,
 };
+use rapier2d::math::Pose;
+use rapier2d::parry::query::{ShapeCastOptions, ShapeCastStatus, cast_shapes};
+use rapier2d::parry::shape::Ball;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod circles;
@@ -276,6 +282,7 @@ pub enum WeaponEvent {
     Stopped {
         source: SourceId,
         body: BodyId,
+        collider: ColliderId,
         point: Vec2,
     },
     /// A shot's blast released at `center`, before its deliveries: the
@@ -348,9 +355,10 @@ impl From<MaterialError> for WeaponError {
 /// The motion of the bodies entering a step, which its hits are measured
 /// from. [`Weapons::prepare`] makes one for each step, and [`Weapons::settle`]
 /// uses it up.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Prepared {
     motions: BTreeMap<BodyId, BodyMotion>,
+    carried: BTreeSet<BodyId>,
 }
 
 /// The live weapon sources of one world. A clone carries on as its original
@@ -390,11 +398,14 @@ struct Beam {
 }
 
 /// A contact a shot's body made in a step: the other collider, the normal
-/// from the shot into it, the contact point and the impulse it took.
+/// from the shot into it, the contact point, the struck surface's local
+/// contact point, and the impulse it took.
 struct Contact {
     other: ColliderId,
     normal: Vec2,
     point: Option<Vec2>,
+    local_other: Option<ContactPoint>,
+    speculative: bool,
     impulse: f32,
 }
 
@@ -640,7 +651,13 @@ impl Weapons {
                 .filter_map(|record| Some((record.id, world.incoming_motion(record.id, dt)?)))
                 .collect()
         };
-        Prepared { motions }
+        let carried = self
+            .shots
+            .values()
+            .map(|shot| shot.body)
+            .filter(|&body| world.is_weight_carried(body))
+            .collect();
+        Prepared { motions, carried }
     }
 
     /// Sweeps, stops and retires the shots after a step of `dt` seconds. A
@@ -685,10 +702,20 @@ impl Weapons {
                 continue;
             }
             let sides = [
-                (event.collider_a, event.collider_b, event.normal),
-                (event.collider_b, event.collider_a, -event.normal),
+                (
+                    event.collider_a,
+                    event.collider_b,
+                    event.normal,
+                    event.local_contact_b,
+                ),
+                (
+                    event.collider_b,
+                    event.collider_a,
+                    -event.normal,
+                    event.local_contact_a,
+                ),
             ];
-            for (own, other, normal) in sides {
+            for (own, other, normal, local_other) in sides {
                 if let Some(body) = world.collider_body(own)
                     && bodies.contains(&body)
                 {
@@ -696,6 +723,8 @@ impl Weapons {
                         other,
                         normal,
                         point: event.point,
+                        local_other,
+                        speculative: event.minimum_separation.is_some_and(|sep| sep > 0.0),
                         impulse: event.impulse_magnitude,
                     });
                 }
@@ -918,18 +947,13 @@ impl Weapons {
             before.linear_velocity.length(),
             recipients,
         );
-        let mut stopped = false;
-        for Contact {
-            other,
-            normal,
-            point,
-            ..
-        } in contacts
-        {
+        let mut burst_at = None;
+        for contact in contacts {
+            let Contact { other, normal, .. } = contact;
             let Some(recipient) = hard(world, &*recipients, other) else {
                 continue;
             };
-            if stopped {
+            if burst_at.is_some() {
                 self.events.push(WeaponEvent::Refused {
                     source: id,
                     part: Part::Kinetic,
@@ -938,7 +962,18 @@ impl Weapons {
                 });
                 continue;
             }
-            let point = point.unwrap_or(end + normal * shot.radius);
+            let point = contact_point(
+                prepared,
+                world,
+                shot,
+                ShotStep {
+                    before,
+                    start,
+                    end,
+                    dt,
+                },
+                &contact,
+            );
             let Some(load) = measure(prepared, world, shot, before, other, normal, point) else {
                 continue;
             };
@@ -952,11 +987,12 @@ impl Weapons {
                 });
                 continue;
             }
-            stopped = true;
+            burst_at = Some(end);
             if let Some(body) = world.collider_body(other) {
                 self.events.push(WeaponEvent::Stopped {
                     source: id,
                     body,
+                    collider: other,
                     point,
                 });
             }
@@ -972,8 +1008,8 @@ impl Weapons {
                 self.hit(world, recipients, shot, recipient, load);
             }
         }
-        if stopped {
-            self.burst(world, shot, end, recipients);
+        if let Some(center) = burst_at {
+            self.burst(world, shot, center, recipients);
             return false;
         }
         shot.lifetime -= dt;
@@ -1414,6 +1450,93 @@ fn absorb_region(world: &mut PhysicsWorld, token: RegionToken, work: f32) {
         let absorbed = world.absorb_loading_material(token, work);
         debug_assert!(absorbed.is_ok(), "{absorbed:?}");
     }
+}
+
+struct ShotStep {
+    before: BodyMotion,
+    start: Vec2,
+    end: Vec2,
+    dt: f32,
+}
+
+/// Resolves the surface touch point on `contact.other` where `shot` struck it.
+///
+/// For speculative contacts (`separation > 0`, e.g. from `soft_ccd_prediction`),
+/// Rapier's `ContactEvent.point` is the start-of-step midpoint floating ahead of
+/// the surface. Sweeping the shot's ball against `contact.other` from both
+/// bodies' start-of-step poses recovers the exact first-touch surface point,
+/// even across compound terrain polygons and moving targets.
+fn contact_point(
+    prepared: &Prepared,
+    world: &PhysicsWorld,
+    shot: &Shot,
+    step: ShotStep,
+    contact: &Contact,
+) -> Vec2 {
+    let ShotStep {
+        before,
+        start,
+        end,
+        dt,
+    } = step;
+    if let Some(other_body) = world.collider_body(contact.other) {
+        let other_before = prepared
+            .motions
+            .get(&other_body)
+            .copied()
+            .or_else(|| world.motion(other_body));
+        let other_now = world.motion(other_body).or(other_before);
+        if contact.speculative
+            && let Some(other_before) = other_before
+            && let Some(other_handle) = world.collider_handle(contact.other)
+            && let Some(other_collider) = world.raw.colliders.get(other_handle)
+        {
+            let other_pose = Pose::new(to_rapier(other_before.position), other_before.angle)
+                * other_collider
+                    .position_wrt_parent()
+                    .copied()
+                    .unwrap_or_default();
+            let gravity_scale = world
+                .body_handle(shot.body)
+                .and_then(|handle| world.raw.bodies.get(handle))
+                .map_or(1.0, |rb| rb.gravity_scale());
+            let chord = if prepared.carried.contains(&shot.body) {
+                before.linear_velocity + world.gravity() * (gravity_scale * dt)
+            } else {
+                let sub_dt = dt / world.solver_iterations().max(1) as f32;
+                before.linear_velocity + world.gravity() * (0.5 * gravity_scale * (dt + sub_dt))
+            };
+            let options = ShapeCastOptions {
+                max_time_of_impact: dt,
+                stop_at_penetration: true,
+                compute_impact_geometry_on_penetration: true,
+                ..Default::default()
+            };
+            if let Ok(Some(hit)) = cast_shapes(
+                &other_pose,
+                to_rapier(other_before.linear_velocity),
+                other_collider.shape(),
+                &Pose::new(to_rapier(start), 0.0),
+                to_rapier(chord),
+                &Ball::new(shot.radius),
+                options,
+            ) && hit.status == ShapeCastStatus::Converged
+            {
+                let pose_at_toi = Pose::from_parts(
+                    other_pose.translation
+                        + to_rapier(other_before.linear_velocity) * hit.time_of_impact,
+                    other_pose.rotation,
+                );
+                return from_rapier(pose_at_toi * hit.witness1);
+            }
+        }
+        if let Some(local) = contact.local_other
+            && let Some(other_now) = other_now
+        {
+            return other_now.position + local.position.rotate_radians(other_now.angle);
+        }
+    }
+    contact.point.unwrap_or(end + contact.normal * shot.radius)
 }
 
 /// The impact a shot made on `other`'s body at `point`, from both bodies'

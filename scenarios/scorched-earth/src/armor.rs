@@ -1,42 +1,34 @@
-//! Tank armor and the shells that charge it (#331).
+//! Tank armor and the shells that charge it (#331, #765).
 //!
 //! A tank's armor is one material region that the duel keeps, and its health
-//! is that region's integrity. A shell is the round of the tanks' shared
-//! cannon, `engine_rapier::cannon`: a weapon source with two parts, a kinetic
-//! part, its mass at its launch speed, and an explosive payload. A
-//! shell that strikes a tank charges that tank's armor once, with the impact
-//! measured from the shell's velocity and the tank's motion. Whatever else it
-//! strikes, such as terrain, is outside the material model, and the hit's
-//! energy is reported rather than charged. The shell then bursts just off the
-//! struck surface, outside every tank, and the burst divides the payload among
-//! the tanks within reach by the directions each fills, so the shares never
-//! sum past the payload. Terrain, loose dirt and fragments neither take shares
-//! nor shield the tanks, as before.
+//! is that region's integrity. Each shell flies as a physics body through the
+//! engine's [`Weapons`](engine_rapier::world::weapon::Weapons) system with the
+//! shared cannon's parameters (`engine_rapier::cannon`): a kinetic part from
+//! its body's mass and launch speed, and an explosive payload. A shell that
+//! stops on a tank charges that tank's armor once, then bursts outside nearby
+//! bodies, dividing its payload among the tanks and host recipients within
+//! reach. Terrain, loose dirt and fragments neither take blast shares nor
+//! shield the tanks.
 //!
-//! A host can put its own recipients in the shells' way, through the
-//! engine's [`Recipients`]: tissue that a shell passes on its way and that a
-//! burst reaches, which the host keeps and charges, and bodies that stop a
-//! burst's energy, which is reported rather than charged. Regions bound to the
-//! world's loading response stop energy the same way; the duel does not charge
-//! them.
+//! A host can put its own recipients in the shells' way through the engine's
+//! [`Recipients`]: tissue that a shell passes on its way and that a burst
+//! reaches, which the host keeps and charges, and bodies that stop a burst's
+//! energy, which is reported rather than charged.
 //!
-//! Lengths, masses and energies here are Scorched's own units, whatever the
-//! placement's scale, so a hosted duel takes the same damage as a standalone
-//! one. The duel sees the host's recipients at its own scale too: their
-//! lengths divide by the scale, and a region keeps its material and the share
-//! of its capacity it has left. Each then loses the share of its capacity that
-//! the same delivery would cost it at scale 1.
+//! Lengths, masses and energies in the duel's state and `host::Impact` reports
+//! are in Scorched's native units, whatever `placement.scale` is. Inside the
+//! physics world, lengths grow by `scale`, masses by `scale^2`, speeds by
+//! `scale` and energies by `scale^4`, and `DuelRecipients` scales materials
+//! the same way `armor::contacts` does so a hosted duel takes the same damage
+//! at every scale.
 use super::*;
-use crate::host::Placement;
-use engine_material::{
-    ContactGeometry, Face, Impact, MAX_LENGTH, MIN_LENGTH, Projectile, Section, Share, Source,
-    SourceId, SourceSpec, Target, blast_center, blast_reach, patch_width_from_radii,
-    sweep_crossings,
-};
+use engine_material::{Part, PartLedger, Section, SourceId, SourceLedger};
 pub(crate) use engine_rapier::tank::armor;
 use engine_rapier::tank::{ARMOR_SECTION, FULL_HEALTH};
-use engine_rapier::world::RayHit;
-use engine_rapier::world::weapon::{Reachable, Recipient, Recipients, pay_push, projectile_impact};
+use engine_rapier::world::weapon::{
+    Blast, BlastPush, Exclusion, Reachable, Recipient, Recipients, ShotSpec, WeaponEvent,
+};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Circles standing in for the rigid hull, in its body's frame. Like the
@@ -55,6 +47,18 @@ const CHASSIS: [(Vec2, f32); 3] = [
     (Vec2::new(1.15, 0.0), 0.45),
 ];
 
+/// Keys reserved at the top of the `u64` space for the two duel tanks so host
+/// recipient keys pass through unchanged.
+const TANK_KEY_BASE: u64 = u64::MAX - 1;
+
+fn tank_key(slot: usize) -> u64 {
+    TANK_KEY_BASE + slot as u64
+}
+
+fn tank_slot(key: u64) -> Option<usize> {
+    key.checked_sub(TANK_KEY_BASE).map(|slot| slot as usize)
+}
+
 /// A tank's armor with `health` left on the 0 to 100 scale.
 pub(crate) fn armor_left(health: f32) -> Region {
     let full = armor();
@@ -67,35 +71,48 @@ pub(crate) fn armor_left(health: f32) -> Region {
     .expect("the armor's volume is in the law's range")
 }
 
-/// A shell's source: its mass leaving the barrel at `speed`, and its payload.
-/// `owner` is the firing tank's entity, which the source keeps after the tank
-/// is gone. A speed the law refuses, such as a non-finite one, leaves the
-/// payload alone.
-pub(crate) fn shell(id: SourceId, owner: Option<u64>, speed: f32) -> Source {
-    Source::new(SourceSpec {
+/// The engine weapon shot specification for a cannon round at `scale`.
+pub(super) fn shot_spec(
+    id: SourceId,
+    owner: Option<u64>,
+    body: BodyId,
+    scale: f32,
+    remaining_ticks: u32,
+    push: bool,
+) -> ShotSpec {
+    let casing = if scale == 1.0 {
+        cannon::casing()
+    } else {
+        Region::new(
+            contacts::scaled(engine_material::SHELL, scale),
+            cannon::CASING_VOLUME * scale.powi(3),
+        )
+        .expect("scaled casing fits the material law")
+    };
+    let blast = cannon::BLAST;
+    let blast_push = push.then_some(blast.push).flatten().map(|push| BlastPush {
+        radius: push.radius * scale,
+        speed: push.speed * scale,
+    });
+    ShotSpec {
         id,
         owner,
-        projectile: Some(Projectile {
-            region: cannon::casing(),
-            mass: cannon::ROUND_MASS,
-            speed,
+        body,
+        region: casing,
+        section: Section::new(
+            cannon::CASING.thickness * scale,
+            cannon::CASING.depth * scale,
+        ),
+        radius: cannon::ROUND_RADIUS * scale,
+        lifetime: (remaining_ticks.max(1) as f32 - 0.5) * DT,
+        blast: Some(Blast {
+            energy: (f64::from(blast.energy) * f64::from(scale).powi(4)) as f32,
+            radius: blast.radius * scale,
+            height: blast.height * scale,
+            push: blast_push,
         }),
-        payload: Some(cannon::PAYLOAD),
-        beam: None,
-    })
-    .unwrap_or_else(|_| charge(id, owner))
-}
-
-/// A payload without a shell, such as a scripted burst.
-pub(crate) fn charge(id: SourceId, owner: Option<u64>) -> Source {
-    Source::new(SourceSpec {
-        id,
-        owner,
-        projectile: None,
-        payload: Some(cannon::PAYLOAD),
-        beam: None,
-    })
-    .expect("the payload is finite")
+        protected: None,
+    }
 }
 
 impl Tank {
@@ -110,28 +127,24 @@ impl Tank {
     }
 }
 
-/// What one shell's hit and burst did to the tanks' armor.
+/// What one shell's hit and burst did, summarized in Scorched's native units.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Struck {
+pub(super) struct ShotSummary {
+    /// The collider and world-space point where the round stopped, if it hit a body.
+    pub stopped: Option<(ColliderId, Vec2)>,
+    /// Whether the engine weapon source retired this step (stopped or expired).
+    pub retired: bool,
+    /// Where the shell's energy went, in Scorched's native units.
+    pub ledger: SourceLedger,
     /// Work each tank's armor absorbed, by slot.
     pub absorbed: [f32; 2],
-    /// Energy of each tank's push, by slot, which its share of the payload
-    /// paid for before its armor took the rest.
+    /// Energy of each tank's push from the burst, by slot.
     pub pushed: [f32; 2],
-    /// Energy stopped by bodies outside the material model: the hard hit's,
-    /// on what the shell struck, and the burst's shares on the host's bodies.
+    /// Energy stopped by bodies outside the material model.
     pub unmodeled: f32,
-    /// Shares of unmodeled energy that individual host bodies stopped.
+    /// Shares of unmodeled energy stopped by individual host bodies declared as
+    /// `Recipient::Unmodeled`.
     pub intercepted: Vec<(BodyId, f32)>,
-}
-
-/// A burst's push on one tank: the velocity change it gives the tank's body in
-/// the world, and that change's energy in the tank's own frame, in Scorched's
-/// units.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct Push {
-    pub delta: Vec2,
-    pub energy: f32,
 }
 
 /// The host has no recipients of its own: standalone Scorched, and hosts that
@@ -150,127 +163,227 @@ impl Recipients for NoRecipients {
     fn absorb(&mut self, _key: u64, _work: f32) {}
 }
 
-/// The keys a source knows the host's recipients by, after the tanks' slots,
-/// in the order it first meets them, so it reaches each once.
-#[derive(Clone, Default)]
-pub(crate) struct Keys(BTreeMap<Recipient, u64>);
-
-impl Keys {
-    fn of(&mut self, recipient: Recipient) -> u64 {
-        let next = 2 + self.0.len() as u64;
-        *self.0.entry(recipient).or_insert(next)
-    }
+/// Bridges `Duel`'s tanks and a host's `Recipients` into `Weapons::settle`,
+/// scaling materials to the world's `scale` and charging results back.
+pub(super) struct DuelRecipients<'a, H> {
+    tanks: &'a mut [Tank; 2],
+    entities: [Option<PhysicsId>; 2],
+    tank_circles: Vec<Reachable>,
+    scale: f32,
+    host: &'a mut H,
+    /// Host bodies declared as `Recipient::Unmodeled` during `near` queries.
+    host_unmodeled: RefCell<BTreeSet<BodyId>>,
 }
 
-/// The host's recipients with a circle within `radius` of `center`, at the
-/// duel's scale and keyed by `keys`. A recipient with a circle the reach
-/// geometry would refuse is left out whole.
-fn guests(
-    placement: &Placement,
-    recipients: &impl Recipients,
-    keys: &mut Keys,
-    center: Vec2,
-    radius: f32,
-) -> Vec<(Recipient, Target)> {
-    let scale = placement.scale;
-    let length = |length: f32| {
-        let length = length / scale;
-        (length.is_finite() && (MIN_LENGTH..=MAX_LENGTH).contains(&length)).then_some(length)
-    };
-    let circles = recipients.near(placement.point_to_world(center), radius * scale);
-    let refused: BTreeSet<Recipient> = circles
-        .iter()
-        .filter(|circle| {
-            length(circle.radius).is_none()
-                || length(circle.thickness).is_none()
-                || !(circle.center.x.is_finite() && circle.center.y.is_finite())
-        })
-        .map(|circle| circle.recipient)
-        .collect();
-    circles
-        .into_iter()
-        .filter(|circle| !refused.contains(&circle.recipient))
-        .map(|circle| {
-            let target = Target {
-                key: keys.of(circle.recipient),
-                center: placement.point_from_world(circle.center),
-                radius: circle.radius / scale,
-                thickness: circle.thickness / scale,
-            };
-            (circle.recipient, target)
-        })
-        .collect()
-}
-
-/// A host's tissue as the duel sees it: its material at the duel's `scale`
-/// with the same share of its capacity left, its section at that scale, and
-/// the factor that takes work charged to it back to the tissue. Tissue the
-/// law would refuse at that scale has none, and stops energy as a body does,
-/// so it cannot spoil a delivery to the tanks.
-fn proxy(recipients: &impl Recipients, key: u64, scale: f32) -> Option<(Region, Section, f64)> {
-    let (region, section) = recipients.region(key)?;
-    let volume = region.volume() / scale.powi(3);
-    let capacity = f64::from(Region::new(region.material(), volume).ok()?.capacity());
-    let share = region.remaining_precise() / f64::from(region.capacity());
-    let proxy = Region::with_remaining(
-        region.material(),
-        volume,
-        (share * capacity).clamp(0.0, capacity),
-    )
-    .ok()?;
-    let section = Section::new(section.thickness / scale, section.depth / scale);
-    section.validate().ok()?;
-    Some((proxy, section, f64::from(region.capacity()) / capacity))
-}
-
-/// Passes the host's tissue that `shell` crosses on its way to `end`, in
-/// order, each once. The shell flies on as it would have without it.
-pub(super) fn pass_tissue(
-    placement: &Placement,
-    recipients: &mut impl Recipients,
-    shell: &mut Shell,
-    end: Vec2,
-) {
-    let start = shell.position;
-    let tissue: Vec<(Recipient, Target)> = guests(
-        placement,
-        recipients,
-        &mut shell.keys,
-        start.midpoint(end),
-        start.distance_to(end) * 0.5 + cannon::ROUND_RADIUS,
-    )
-    .into_iter()
-    .filter(|(recipient, _)| matches!(recipient, Recipient::Tissue(_)))
-    .collect();
-    if tissue.is_empty() {
-        return;
-    }
-    let targets: Vec<Target> = tissue.iter().map(|(_, target)| *target).collect();
-    let Ok(crossings) = sweep_crossings(start, end, cannon::ROUND_RADIUS, &targets) else {
-        return;
-    };
-    let speed = shell.velocity.length();
-    for crossing in crossings {
-        let Some((Recipient::Tissue(key), target)) =
-            tissue.iter().find(|(_, target)| target.key == crossing.key)
-        else {
-            continue;
-        };
-        let Some((region, section, back)) = proxy(recipients, *key, placement.scale) else {
-            continue;
-        };
-        let face = Face::new(2.0 * cannon::ROUND_RADIUS.min(target.radius), section);
-        if let Ok(outcome) = shell.source.pass(crossing.key, &region, face, speed) {
-            recipients.absorb(*key, (f64::from(outcome.consumed[0]) * back) as f32);
+impl<'a, H: Recipients> DuelRecipients<'a, H> {
+    pub(super) fn new(
+        tanks: &'a mut [Tank; 2],
+        entities: [Option<PhysicsId>; 2],
+        tank_circles: Vec<Reachable>,
+        scale: f32,
+        host: &'a mut H,
+    ) -> Self {
+        Self {
+            tanks,
+            entities,
+            tank_circles,
+            scale,
+            host,
+            host_unmodeled: RefCell::new(BTreeSet::new()),
         }
     }
+
+    pub(super) fn into_host_unmodeled(self) -> BTreeSet<BodyId> {
+        self.host_unmodeled.into_inner()
+    }
+}
+
+impl<H: Recipients> Recipients for DuelRecipients<'_, H> {
+    fn near(&self, center: Vec2, radius: f32) -> Vec<Reachable> {
+        let mut reachable: Vec<Reachable> = self
+            .tank_circles
+            .iter()
+            .copied()
+            .filter(|circle| circle.center.distance_to(center) - circle.radius <= radius)
+            .collect();
+        let mut host_unmodeled = self.host_unmodeled.borrow_mut();
+        for circle in self.host.near(center, radius) {
+            match circle.recipient {
+                Recipient::Tissue(key) | Recipient::Body { key, .. } if key >= TANK_KEY_BASE => {
+                    continue;
+                }
+                Recipient::Unmodeled(body) => {
+                    host_unmodeled.insert(body);
+                }
+                _ => {}
+            }
+            reachable.push(circle);
+        }
+        reachable
+    }
+
+    fn region(&self, key: u64) -> Option<(Region, Section)> {
+        if let Some(slot) = tank_slot(key) {
+            let (region, _) = contacts::armor_at(&self.tanks[slot].armor, self.scale)?;
+            let section = Section::new(
+                ARMOR_SECTION.thickness * self.scale,
+                ARMOR_SECTION.depth * self.scale,
+            );
+            return Some((region, section));
+        }
+        let (region, section) = self.host.region(key)?;
+        // Reject invalid host sections here so Weapons treats spoiled tissue as
+        // unmodeled cover instead of refusing the entire burst.
+        section.validate().ok()?;
+        let (seen, _) = contacts::guest_at(&region, self.scale)?;
+        Some((seen, section))
+    }
+
+    fn absorb(&mut self, key: u64, work: f32) {
+        if let Some(slot) = tank_slot(key) {
+            let armor = &self.tanks[slot].armor;
+            if let Some(seen) = contacts::armor_at(armor, self.scale) {
+                let native = contacts::charged_back(armor, seen, work);
+                self.tanks[slot].absorb(native);
+            }
+            return;
+        }
+        let Some((region, _)) = self.host.region(key) else {
+            return;
+        };
+        if let Some(seen) = contacts::guest_at(&region, self.scale) {
+            self.host
+                .absorb(key, contacts::charged_back(&region, seen, work));
+        }
+    }
+
+    fn body(&self, body: BodyId) -> Option<u64> {
+        if let Some(slot) = (0..2).find(|&slot| self.entities[slot] == Some(body.entity)) {
+            return Some(tank_key(slot));
+        }
+        self.host.body(body).filter(|&key| key < TANK_KEY_BASE)
+    }
+
+    fn protected(&self, recipient: Recipient) -> bool {
+        if let Recipient::Body { key, .. } = recipient
+            && tank_slot(key).is_some()
+        {
+            return false;
+        }
+        self.host.protected(recipient)
+    }
+}
+
+fn scale_part(part: PartLedger, factor: f64) -> PartLedger {
+    PartLedger {
+        budget: part.budget * factor,
+        delivered: part.delivered * factor,
+        absorbed: part.absorbed * factor,
+        excess: part.excess * factor,
+    }
+}
+
+fn scale_ledger(ledger: SourceLedger, factor: f64) -> SourceLedger {
+    SourceLedger {
+        kinetic: scale_part(ledger.kinetic, factor),
+        payload: scale_part(ledger.payload, factor),
+        beam: scale_part(ledger.beam, factor),
+    }
+}
+
+/// Aggregates engine weapon events by `SourceId`, converting energies back into
+/// Scorched's native units.
+pub(super) fn summarize_events(
+    events: &[WeaponEvent],
+    scale: f32,
+    host_unmodeled: &BTreeSet<BodyId>,
+) -> BTreeMap<SourceId, ShotSummary> {
+    let inv_energy = f64::from(scale).powi(-4);
+    let mut summaries = BTreeMap::<SourceId, ShotSummary>::new();
+    for event in events {
+        match event {
+            WeaponEvent::Stopped {
+                source,
+                collider,
+                point,
+                ..
+            } => {
+                summaries.entry(*source).or_default().stopped = Some((*collider, *point));
+            }
+            WeaponEvent::Delivered {
+                source,
+                part,
+                recipient,
+                outcome,
+            } => {
+                if let Recipient::Body { key, .. } = *recipient
+                    && let Some(slot) = tank_slot(key)
+                {
+                    let consumed = match part {
+                        Part::Kinetic => outcome.consumed[1],
+                        Part::Payload | Part::Beam => outcome.consumed[0],
+                    };
+                    summaries.entry(*source).or_default().absorbed[slot] +=
+                        (f64::from(consumed) * inv_energy) as f32;
+                }
+            }
+            WeaponEvent::Pushed {
+                source,
+                recipient,
+                energy,
+            } => {
+                if let Recipient::Body { key, .. } = *recipient
+                    && let Some(slot) = tank_slot(key)
+                {
+                    summaries.entry(*source).or_default().pushed[slot] +=
+                        (f64::from(*energy) * inv_energy) as f32;
+                }
+            }
+            WeaponEvent::Excluded {
+                source,
+                part,
+                recipient,
+                reason: Exclusion::Unmodeled,
+                energy,
+            } => {
+                let native = (f64::from(*energy) * inv_energy) as f32;
+                let entry = summaries.entry(*source).or_default();
+                entry.unmodeled += native;
+                if let Recipient::Unmodeled(body) = *recipient
+                    && (*part == Part::Payload || host_unmodeled.contains(&body))
+                {
+                    if let Some((_, share)) = entry
+                        .intercepted
+                        .iter_mut()
+                        .find(|(existing, _)| *existing == body)
+                    {
+                        *share += native;
+                    } else {
+                        entry.intercepted.push((body, native));
+                    }
+                }
+            }
+            WeaponEvent::Retired { source, ledger, .. } => {
+                let entry = summaries.entry(*source).or_default();
+                entry.retired = true;
+                entry.ledger = scale_ledger(*ledger, inv_energy);
+            }
+            WeaponEvent::Excluded { .. }
+            | WeaponEvent::Refused { .. }
+            | WeaponEvent::Burst { .. }
+            | WeaponEvent::Traced { .. } => {}
+        }
+    }
+    summaries
 }
 
 impl Duel {
-    /// The circles of each tank still in the duel, in Scorched's units, keyed
-    /// by its slot.
-    fn armor_targets(&self, physics: &PhysicsWorld) -> Vec<Target> {
-        let mut targets = Vec::new();
+    /// The circles of each tank still in the duel, in world units, for
+    /// `Weapons` blasts.
+    pub(super) fn tank_circles(&self, physics: &PhysicsWorld) -> Vec<Reachable> {
+        let scale = self.placement.scale;
+        let thickness = ARMOR_SECTION.thickness * scale;
+        let mut circles = Vec::new();
         for (slot, tank) in self.tanks.iter().enumerate() {
             if self.retired[slot].is_some() {
                 continue;
@@ -278,231 +391,43 @@ impl Duel {
             let Some(motion) = physics.motion(tank.body) else {
                 continue;
             };
-            let position = self.placement.point_from_world(motion.position);
-            let circles = if self.running_gear[slot].is_some() {
+            let recipient = Recipient::Body {
+                key: tank_key(slot),
+                entity: tank.body.entity,
+            };
+            let hull = if self.running_gear[slot].is_some() {
                 CHASSIS
             } else {
                 HULL
             };
-            let target = |center, radius| Target {
-                key: slot as u64,
-                center,
-                radius,
-                thickness: ARMOR_SECTION.thickness,
-            };
-            for (offset, radius) in circles {
-                targets.push(target(
-                    position + offset.rotate_radians(motion.angle),
-                    radius,
-                ));
+            for (offset, radius) in hull {
+                circles.push(Reachable {
+                    recipient,
+                    center: motion.position + (offset * scale).rotate_radians(motion.angle),
+                    radius: radius * scale,
+                    thickness,
+                });
             }
             for wheel in self.running_gear[slot]
                 .iter()
                 .flat_map(|gear| gear.bodies().into_iter().skip(1))
             {
                 if let Some(wheel) = physics.motion(wheel) {
-                    targets.push(target(
-                        self.placement.point_from_world(wheel.position),
-                        self.config.wheel_tuning.radius,
-                    ));
+                    circles.push(Reachable {
+                        recipient,
+                        center: wheel.position,
+                        radius: self.config.wheel_tuning.radius * scale,
+                        thickness,
+                    });
                 }
             }
         }
-        targets
+        circles
     }
 
-    /// Releases `source`'s payload from `center` into the armor of the tanks
-    /// and the host's tissue within reach. The host's bodies stop the energy
-    /// that meets them first. Each tank's share pays for its push in `pushes`
-    /// first, as far as it can, and its armor takes the rest. Returns what the
-    /// tanks' armor took, what their pushes were paid and what the host's
-    /// bodies stopped.
-    pub(super) fn release_payload(
-        &mut self,
-        physics: &PhysicsWorld,
-        recipients: &mut impl Recipients,
-        center: Vec2,
-        source: &mut Source,
-        keys: &mut Keys,
-        pushes: &[Push; 2],
-    ) -> Struck {
-        let mut released = Struck::default();
-        let guests = guests(
-            &self.placement,
-            recipients,
-            keys,
-            center,
-            cannon::BLAST.radius,
-        );
-        let mut targets = self.armor_targets(physics);
-        targets.extend(guests.iter().map(|(_, target)| *target));
-        let Ok(reaches) = blast_reach(center, cannon::BLAST.radius, cannon::BLAST.height, &targets)
-        else {
-            return released;
-        };
-        // The host's tissue that can take a share, as the duel sees it, and
-        // the directions its other bodies fill.
-        let mut tissue = Vec::new();
-        let mut blocked = 0.0;
-        let mut intercepted = Vec::new();
-        for reach in reaches.iter().filter(|reach| reach.key >= 2) {
-            let recipient = guests
-                .iter()
-                .find(|(_, target)| target.key == reach.key)
-                .map(|(recipient, _)| *recipient);
-            let proxy = match recipient {
-                Some(Recipient::Tissue(key)) => proxy(recipients, key, self.placement.scale)
-                    .map(|(region, section, back)| (key, region, section, back)),
-                _ => None,
-            };
-            match proxy {
-                Some(proxy) => tissue.push((reach, proxy)),
-                None => {
-                    blocked += reach.coupling;
-                    if let Some(Recipient::Unmodeled(body)) = recipient {
-                        intercepted.push((body, reach.coupling));
-                    }
-                }
-            }
-        }
-        let tanks = reaches.iter().filter(|reach| reach.key < 2);
-        let payload = source.ledger().payload.budget;
-        let mut pushed = [0.0; 2];
-        let mut shares: Vec<Share> = tanks
-            .clone()
-            .map(|reach| {
-                let slot = reach.key as usize;
-                let (paid, coupling) = pay_push(payload, reach.coupling, pushes[slot].energy);
-                pushed[slot] = paid as f32;
-                Share {
-                    key: reach.key,
-                    region: &self.tanks[slot].armor,
-                    face: Face::new(reach.width, ARMOR_SECTION),
-                    coupling,
-                }
-            })
-            .collect();
-        shares.extend(tissue.iter().map(|(reach, (_, region, section, _))| Share {
-            key: reach.key,
-            region,
-            face: Face::new(reach.width, *section),
-            coupling: reach.coupling,
-        }));
-        let Ok(outcomes) = source.release(&shares) else {
-            return released;
-        };
-        released.pushed = pushed;
-        released.unmodeled = payload as f32 * blocked;
-        for (_, share) in &mut intercepted {
-            *share *= payload as f32;
-        }
-        released.intercepted = intercepted;
-        let mut outcomes = outcomes.into_iter();
-        for (reach, outcome) in tanks.zip(outcomes.by_ref()) {
-            let slot = reach.key as usize;
-            released.absorbed[slot] += self.tanks[slot].absorb(outcome.consumed[0]);
-        }
-        for ((_, (key, _, _, back)), outcome) in tissue.iter().zip(outcomes) {
-            recipients.absorb(*key, (f64::from(outcome.consumed[0]) * back) as f32);
-        }
-        released
-    }
-
-    /// The impact of a shell moving at `velocity` on what `hit` found, in
-    /// Scorched's units: from the shell's velocity entering the tick and the
-    /// struck body's motion where the ray found it.
-    fn measure(&self, physics: &PhysicsWorld, velocity: Vec2, hit: &RayHit) -> Option<Impact> {
-        let scale = self.placement.scale;
-        let load = projectile_impact(
-            physics,
-            cannon::ROUND_MASS * scale * scale,
-            velocity * scale,
-            hit.collider,
-            None,
-            -hit.normal,
-            hit.point,
-        )?;
-        Some(Impact {
-            closing_speed: load.closing_speed / scale,
-            effective_mass: load.effective_mass / (scale * scale),
-        })
-    }
-
-    /// A shell's hard hit and burst. A tank it struck takes the hit in its
-    /// armor once; anything else stops the hit's energy outside the material
-    /// model. The burst leaves its crater at `point`, the ray's hit in
-    /// Scorched's units, and releases the payload a shell's radius off the
-    /// struck surface, outside every tank.
-    pub(super) fn strike(
-        &mut self,
-        physics: &mut PhysicsWorld,
-        recipients: &mut impl Recipients,
-        shell: &mut Shell,
-        point: Vec2,
-        hit: &RayHit,
-    ) -> Struck {
-        let mut struck = Struck::default();
-        let slot = (0..2).find(|&slot| {
-            self.retired[slot].is_none() && hit.collider.entity == self.tanks[slot].body.entity
-        });
-        if let Some(load) = self.measure(physics, shell.velocity, hit) {
-            match slot {
-                Some(slot) => {
-                    let outcome = patch_width_from_radii(cannon::ROUND_RADIUS, None)
-                        .ok()
-                        .map(|width| ContactGeometry::new(width, cannon::CASING, ARMOR_SECTION))
-                        .and_then(|contact| {
-                            shell
-                                .source
-                                .hit(slot as u64, &self.tanks[slot].armor, contact, load)
-                                .ok()
-                        });
-                    if let Some(outcome) = outcome {
-                        struck.absorbed[slot] += self.tanks[slot].absorb(outcome.consumed[1]);
-                    }
-                }
-                None => struck.unmodeled = load.energy(),
-            }
-        }
-        // A shell's ray can pass closer to a wheel than the shell's radius
-        // allows, so a burst off the ground beside a wheel could start inside
-        // it, where it would meet the tank in every direction.
-        let center = blast_center(
-            point + hit.normal * cannon::ROUND_RADIUS,
-            &self.armor_targets(physics),
-        );
-        let released = self.burst(
-            physics,
-            recipients,
-            point,
-            center,
-            &mut shell.source,
-            &mut shell.keys,
-        );
-        for (absorbed, released) in struck.absorbed.iter_mut().zip(released.absorbed) {
-            *absorbed += released;
-        }
-        struck.pushed = released.pushed;
-        struck.intercepted = released.intercepted;
-        // Add the hard hit only to the struck body. Other bodies in reach
-        // keep just their share of the burst, even in a pile.
-        if struck.unmodeled > 0.0
-            && let Some(id) = physics.collider_body(hit.collider)
-        {
-            if let Some((_, work)) = struck.intercepted.iter_mut().find(|(body, _)| *body == id) {
-                *work += struck.unmodeled;
-            } else if shell.keys.0.contains_key(&Recipient::Unmodeled(id)) {
-                struck.intercepted.push((id, struck.unmodeled));
-            }
-        }
-        struck.unmodeled += released.unmodeled;
-        struck
-    }
-
-    /// Tells each bot what `owner`'s shot cost its tank since `before`.
-    pub(super) fn notify_hits(&mut self, owner: Option<usize>, before: [f32; 2]) {
-        for (player, before) in before.into_iter().enumerate() {
-            let lost = before - self.tanks[player].health;
+    /// Tells each bot what `owner`'s shot cost its tank.
+    pub(super) fn notify_hits_damage(&mut self, owner: Option<usize>, damage: [f32; 2]) {
+        for (player, lost) in damage.into_iter().enumerate() {
             if owner.is_some_and(|owner| owner != player) && lost > 0.0 {
                 self.bots[player].hit(self.tick, lost);
             }

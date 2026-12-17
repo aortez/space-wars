@@ -1,6 +1,7 @@
 use super::*;
-use engine_rapier::terrain::{PreparedRelease, RadialImpulse, TerrainBodyMut};
-use engine_rapier::world::weapon::{Recipients, body_push, bought};
+use engine_rapier::terrain::{PreparedRelease, TerrainBodyMut};
+#[cfg(test)]
+use engine_rapier::world::weapon::Recipients;
 use engine_terrain::{Brush, EditMode, TerrainEdit, TerrainError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -115,49 +116,9 @@ impl Duel {
         true
     }
 
-    #[cfg(test)]
-    pub(super) fn explode(&mut self, physics: &mut PhysicsWorld, point: Vec2) {
-        self.explode_from(physics, point, None);
-    }
-
-    /// A burst at `point` without a shell, such as a scripted charge: its
-    /// payload alone. A bot hears of damage when `owner` is the other tank.
-    #[cfg(test)]
-    pub(super) fn explode_from(
-        &mut self,
-        physics: &mut PhysicsWorld,
-        point: Vec2,
-        owner: Option<usize>,
-    ) {
-        let before = self.tanks.map(|tank| tank.health);
-        let owner_entity = owner.map(|slot| self.tanks[slot].body.entity.value());
-        let mut source = armor::charge(0, owner_entity);
-        let mut keys = armor::Keys::default();
-        let mut recipients = armor::NoRecipients;
-        self.burst(
-            physics,
-            &mut recipients,
-            point,
-            point,
-            &mut source,
-            &mut keys,
-        );
-        self.notify_hits(owner, before);
-    }
-
-    /// A burst's crater at `point`, which pushes the loose dirt, and its
-    /// payload released from `center` into the tanks' armor and the host's
-    /// tissue, with the cannon's push on the tanks' hulls from there. Returns
-    /// what the tanks' armor took and what the host's bodies stopped.
-    pub(super) fn burst(
-        &mut self,
-        physics: &mut PhysicsWorld,
-        recipients: &mut impl Recipients,
-        point: Vec2,
-        center: Vec2,
-        source: &mut Source,
-        keys: &mut armor::Keys,
-    ) -> armor::Struck {
+    /// Digs a crater at `point` (native units) and pushes loose dirt and
+    /// detached terrain fragments outward from `world_point`.
+    pub(super) fn crater(&mut self, physics: &mut PhysicsWorld, point: Vec2, world_point: Vec2) {
         self.impacts += 1;
         self.flashes.push((point, self.tick));
         self.release_material(physics, point);
@@ -175,46 +136,93 @@ impl Duel {
             )
             .collect();
         self.placement
-            .debris_impulse(self.placement.point_to_world(point))
+            .debris_impulse(world_point)
             .apply(physics, bodies);
-        // Combat damage is independent of whether the bounded material pool
-        // admitted this edit. Capacity cannot make a tank invulnerable.
-        let push = cannon::BLAST.push.expect("the cannon's blast pushes");
-        let pushes = self.tank_pushes(
-            physics,
-            RadialImpulse {
-                center: self.placement.point_to_world(center),
-                radius: push.radius * self.placement.scale,
-                speed: push.speed * self.placement.scale,
-            },
-        );
-        let released = self.release_payload(physics, recipients, center, source, keys, &pushes);
-        // A share too small to pay for a tank's whole push moves it as far as
-        // the share pays for.
-        for (slot, (push, paid)) in pushes.iter().zip(released.pushed).enumerate() {
-            if paid > 0.0 {
-                let delta = bought(push.delta, push.energy, paid);
-                physics.apply_velocity_delta(self.tanks[slot].body, delta, true);
-            }
-        }
-        released
     }
 
-    /// Each tank's push from `impulse` on its hull, by slot, in Scorched's
-    /// units: a world at another scale carries energies times the scale's
-    /// fourth power. A hull that can't move, such as one the bot lab fixes in
-    /// place, takes none.
-    fn tank_pushes(&self, physics: &PhysicsWorld, impulse: RadialImpulse) -> [armor::Push; 2] {
+    #[cfg(test)]
+    pub(super) fn detonate_at(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        recipients: &mut impl Recipients,
+        point: Vec2,
+        owner: Option<usize>,
+        dig: bool,
+        push: bool,
+    ) -> armor::ShotSummary {
+        let world_point = self.placement.point_to_world(point);
+        if dig {
+            self.crater(physics, point, world_point);
+        }
         let scale = self.placement.scale;
-        self.tanks.each_ref().map(|tank| {
-            body_push(physics, tank.body, impulse).map_or_else(
-                armor::Push::default,
-                |(delta, energy)| armor::Push {
-                    delta,
-                    energy: energy / scale.powi(4),
-                },
+        let entity = PhysicsId::new(self.placement.ids.start + 20 + MAX_SHELLS as u64);
+        let body = BodyId::new(entity, BodyRole::PRIMARY);
+        let mut collider = ColliderSpec::ball(
+            ColliderId::new(entity, ColliderRole::PRIMARY, 0),
+            cannon::ROUND_RADIUS * scale,
+        );
+        collider.density = cannon::ROUND_MASS
+            / (std::f32::consts::PI * cannon::ROUND_RADIUS * cannon::ROUND_RADIUS);
+        collider.collision_groups = host::SHELL_BODY;
+        collider.solver_groups = host::ROUND_SOLVER;
+        assert!(physics.insert_body(
+            body,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: world_point,
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[collider],
+        ));
+        let owner_entity = owner.map(|slot| self.tanks[slot].body.entity.value());
+        let mut weapons = Weapons::new();
+        weapons
+            .launch(
+                physics,
+                armor::shot_spec(0, owner_entity, body, scale, 1, push),
             )
-        })
+            .expect("valid charge");
+        let tank_circles = self.tank_circles(physics);
+        let entities = self.tanks.map(|tank| tank.body.entity);
+        let live_entities =
+            std::array::from_fn(|slot| self.retired[slot].is_none().then_some(entities[slot]));
+        let mut duel_recipients = armor::DuelRecipients::new(
+            &mut self.tanks,
+            live_entities,
+            tank_circles,
+            scale,
+            recipients,
+        );
+        weapons
+            .detonate(physics, 0, &mut duel_recipients)
+            .expect("detonate charge");
+        let host_unmodeled = duel_recipients.into_host_unmodeled();
+        let events = weapons.take_events();
+        armor::summarize_events(&events, scale, &host_unmodeled)
+            .remove(&0)
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(super) fn explode(&mut self, physics: &mut PhysicsWorld, point: Vec2) {
+        self.explode_from(physics, point, None);
+    }
+
+    /// A burst at `point` without a shell, such as a scripted charge: its
+    /// payload alone. A bot hears of damage when `owner` is the other tank.
+    #[cfg(test)]
+    pub(super) fn explode_from(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        point: Vec2,
+        owner: Option<usize>,
+    ) {
+        let before = self.tanks.map(|tank| tank.health);
+        let mut recipients = armor::NoRecipients;
+        self.detonate_at(physics, &mut recipients, point, owner, true, true);
+        let damage = std::array::from_fn(|slot| before[slot] - self.tanks[slot].health);
+        self.notify_hits_damage(owner, damage);
     }
 
     pub fn slumping_diagnostics(&self) -> engine_rapier::terrain::SlumpingDiagnostics {

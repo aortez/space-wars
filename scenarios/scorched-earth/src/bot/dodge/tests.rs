@@ -186,11 +186,11 @@ fn a_dodge_stops_short_of_a_drop_and_waits_there_for_the_shell() {
 
 #[test]
 fn a_tank_with_no_ground_to_drive_on_stays_and_keeps_firing() {
-    // The ground falls away just in front of the right tank, where it would
+    // The ground falls away on both sides of the right tank, where it would
     // drive to get out from under the shell.
     let right = x(&duel(true, |_| -5.0), 1);
     let mut state = duel(true, |x| {
-        if (right - 4.5..right - 2.2).contains(&x) {
+        if (2.2..4.5).contains(&(x - right).abs()) {
             -12.0
         } else {
             -5.0

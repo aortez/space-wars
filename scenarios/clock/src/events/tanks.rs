@@ -14,7 +14,10 @@ use engine_rapier::{
 use engine_terrain::{Cell, MaterialId};
 use scenario_scorched_earth::{
     BankStrength, CpuPolicy, FIXED_HZ, FiringRange, SHELL_LIFETIME_TICKS, ScorchedConfig,
-    host::{Bounds, Budget, ContactTimes, HostedDuel, Placement, TankState, capture_contacts},
+    host::{
+        Bounds, Budget, ContactTimes, HostedDuel, Placement, ROUND_SURFACE, SHELL, TankState,
+        capture_contacts,
+    },
 };
 
 pub const RAISE_TICKS: u64 = 2 * FIXED_HZ as u64;
@@ -292,6 +295,7 @@ impl TanksEvent {
         let damage = damage::Damage::new(seed);
         let mut digits = digits::Solids::default();
         digits.synchronize(world, layout, display, damage.standing());
+        world.exclude_solver_surface(ROUND_SURFACE, SHELL);
         Ok(Self {
             seed,
             tick: 0,
@@ -468,11 +472,13 @@ impl TanksEvent {
             }
             _ => (),
         }
-        if self.simulates_duel() {
-            let drives = self
-                .duel
+        let drives = self.simulates_duel().then(|| {
+            self.duel
                 .prepare_step(world)
-                .expect("one preparation per Clock tick");
+                .expect("one preparation per Clock tick")
+        });
+        world.exclude_solver_surface(ROUND_SURFACE, SHELL);
+        if let Some(drives) = drives {
             arena.queue_drives(drives);
         }
         false
@@ -985,6 +991,10 @@ impl TanksEvent {
             self.wreck.release(world);
             self.survivors.release(world);
             self.duel.retire(world);
+            world.replace_solver_groups(
+                CollisionGroups::new(u32::MAX, !ROUND_SURFACE),
+                CollisionGroups::ALL,
+            );
         }
         self.converted.clear();
         arena.release(OWNER);

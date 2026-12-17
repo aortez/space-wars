@@ -7,15 +7,17 @@ use engine_common::{
     TickModel,
 };
 use engine_core::Vec2;
-use engine_material::{Region, Source};
+use engine_material::Region;
 use engine_rapier::{
     cannon::{self, Barrel, Carriage},
     terrain::{
         GrainShape, LooseTerrain, LooseTerrainConfig, TerrainAssembly, TerrainFragment, TerrainSpec,
     },
     world::{
-        BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
-        PhysicsStepMetrics, PhysicsWorld, PhysicsWorldConfig, RayCastOptions,
+        BallCastHit, BallCastOptions, BodyId, BodyKind, BodyRole, BodySpec, ColliderId,
+        ColliderRole, ColliderSpec, PhysicsId, PhysicsStepMetrics, PhysicsWorld,
+        PhysicsWorldConfig, RayCastOptions,
+        weapon::{Prepared, Weapons},
     },
 };
 use engine_terrain::{Material, MaterialId, Terrain, TerrainGeometry, TerrainSurface};
@@ -180,12 +182,12 @@ struct Shell {
     // preserving the established sweep's physical replay identities.
     #[serde(skip)]
     flight: Option<bot::Flight>,
-    /// The shell's energy: its mass at its launch speed, and its payload.
+    /// The shot's identity in `Duel::weapons`.
     #[serde(skip)]
-    source: Source,
-    /// The keys its source knows the host's recipients by.
+    source: u64,
+    /// The dynamic body carrying this round in `PhysicsWorld`.
     #[serde(skip)]
-    keys: armor::Keys,
+    body: BodyId,
 }
 
 #[derive(Clone)]
@@ -214,6 +216,8 @@ pub struct Duel {
     initial_cells: u64,
     tanks: [Tank; 2],
     shells: Vec<Shell>,
+    weapons: Weapons,
+    prepared_shots: Option<Prepared>,
     bots: [bot::Bot; 2],
     shot_observations: Vec<ShotObservation>,
     selected: usize,

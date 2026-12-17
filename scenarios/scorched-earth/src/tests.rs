@@ -454,16 +454,32 @@ fn zero_time_bad_input_reset_and_held_toggles_preserve_session_contract() {
 #[test]
 fn swept_shell_hits_ground_instead_of_skipping_through_it() {
     let mut state = ScorchedState::new(ScorchedConfig::default(), 42);
-    state.shells.push(Shell {
-        owner: 0,
-        position: Vec2::new(0.0, 5.0),
-        velocity: Vec2::new(0.0, -1000.0),
-        age: 10,
-        flight: None,
-        source: armor::shell(1, None, 1000.0),
-        keys: Default::default(),
-    });
+    state.duel.spawn_shell(
+        &mut state.physics,
+        0,
+        Vec2::new(0.0, 5.0),
+        Vec2::new(0.0, -1000.0),
+        10,
+        None,
+        1,
+        None,
+    );
     step(&mut state, &[]);
+    // Even above `soft_ccd_prediction`, hard CCD clamps the fast round onto the
+    // ground on its spawn tick (never skipping through) and its impact settles
+    // by the next step.
+    assert!(
+        state.shells.iter().all(|shell| shell.position.y > -5.0),
+        "{:?}",
+        state
+            .shells
+            .iter()
+            .map(|shell| shell.position)
+            .collect::<Vec<_>>()
+    );
+    if !state.shells.is_empty() {
+        step(&mut state, &[]);
+    }
     assert!(state.shells.is_empty());
     assert_eq!(state.impacts, 1);
     assert!(state.loose_cells() > 0);
@@ -474,15 +490,16 @@ fn swept_shell_hits_ground_instead_of_skipping_through_it() {
 fn a_tank_at_its_cap_of_rounds_holds_fire_while_the_other_fires() {
     let mut state = ScorchedState::new(ScorchedConfig::default(), 42);
     for id in 1..=cannon::MAX_ROUNDS_PER_CANNON as u64 {
-        state.shells.push(Shell {
-            owner: 0,
-            position: Vec2::new(0.0, 60.0),
-            velocity: Vec2::ZERO,
-            age: 10,
-            flight: None,
-            source: armor::shell(id, None, 1.0),
-            keys: Default::default(),
-        });
+        state.duel.spawn_shell(
+            &mut state.physics,
+            0,
+            Vec2::new(0.0, 60.0 + id as f32),
+            Vec2::ZERO,
+            10,
+            None,
+            1_000_000 + id,
+            None,
+        );
     }
     for tank in &mut state.tanks {
         tank.next_shot = 0;

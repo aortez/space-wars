@@ -220,7 +220,7 @@ pub fn capture_contacts(world: &mut PhysicsWorld) -> bool {
 }
 
 /// `material` as a world `scale` times Scorched's size holds it.
-fn scaled(material: engine_material::Material, scale: f32) -> engine_material::Material {
+pub(super) fn scaled(material: engine_material::Material, scale: f32) -> engine_material::Material {
     engine_material::Material {
         density: material.density / scale,
         stiffness: material.stiffness * scale,
@@ -247,7 +247,7 @@ fn seen(
 }
 
 /// A tank's armor as a world `scale` times Scorched's size prices it.
-fn armor_at(armor: &Region, scale: f32) -> Option<(Region, f64)> {
+pub(super) fn armor_at(armor: &Region, scale: f32) -> Option<(Region, f64)> {
     if scale == 1.0 {
         return Some((*armor, 1.0));
     }
@@ -260,7 +260,7 @@ fn armor_at(armor: &Region, scale: f32) -> Option<(Region, f64)> {
 
 /// A host's region as the duel sees it at `scale`: its material at that
 /// scale, in the volume the host gave.
-fn guest_at(region: &Region, scale: f32) -> Option<(Region, f64)> {
+pub(super) fn guest_at(region: &Region, scale: f32) -> Option<(Region, f64)> {
     if scale == 1.0 {
         return Some((*region, 1.0));
     }
@@ -271,7 +271,7 @@ fn guest_at(region: &Region, scale: f32) -> Option<(Region, f64)> {
 /// factor back from it, comes to in `region`'s own units. A charge that takes
 /// all the priced region had left takes all that `region` has left, so that
 /// rounding on the way back never leaves a sliver of a failed region standing.
-fn charged_back(region: &Region, (seen, back): (Region, f64), work: f32) -> f32 {
+pub(super) fn charged_back(region: &Region, (seen, back): (Region, f64), work: f32) -> f32 {
     if work >= seen.remaining() {
         region.remaining()
     } else {

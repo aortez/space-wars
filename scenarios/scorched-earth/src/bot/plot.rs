@@ -3,7 +3,7 @@
 //! flies, and fires the middle of the widest band of arcs that reach the
 //! target. An opening between obstacles shows up as such a band.
 use super::*;
-use crate::duel::{flight_end, shell_ray, struck};
+use crate::duel::{flight_end, shell_step, struck};
 
 /// The flattest and steepest arcs traced, in degrees. One arc per degree finds
 /// an opening a few degrees wide.
@@ -104,6 +104,11 @@ pub(crate) struct Plot {
     pub chosen: Option<TracedArc>,
     /// Set once the chosen arc is fired. The next shot gets a new plot.
     pub fired: bool,
+    /// Which quarter of the widest reaching band to select: `None` picks the
+    /// midpoint; `Some(false)` / `Some(true)` pick the lower / upper quarter to
+    /// clear a contested arc after a midair round collision.
+    #[serde(skip)]
+    band_bias: Option<bool>,
     /// The next elevation to launch, in degrees.
     #[serde(skip)]
     next: u16,
@@ -137,6 +142,7 @@ impl Plot {
             reaching: 0,
             chosen: None,
             fired: false,
+            band_bias: None,
             next: LOWEST_DEGREES,
             trace: None,
             arcs: Vec::with_capacity(usize::from(HIGHEST_DEGREES - LOWEST_DEGREES + 1)),
@@ -176,7 +182,7 @@ impl Plot {
                 continue;
             };
             casts += 1;
-            let (movement, hit) = shell_ray(
+            let (next_velocity, movement, hit) = shell_step(
                 physics,
                 &state.placement,
                 entities[player],
@@ -187,11 +193,11 @@ impl Plot {
             let end = if let Some(hit) = hit {
                 Some((
                     state.placement.point_from_world(hit.point),
-                    struck(entities, player, &hit),
+                    struck(entities, player, hit.collider),
                 ))
             } else {
                 trace.position += movement;
-                trace.velocity.y -= GRAVITY * DT;
+                trace.velocity = next_velocity;
                 trace.age += 1;
                 flight_end(&state.placement, trace.position, trace.age)
                     .or((trace.age >= trace.limit).then_some("passed"))
@@ -269,7 +275,7 @@ impl Plot {
     fn finish(&mut self, tick: u64) {
         self.finished = Some(tick);
         self.reaching = self.arcs.iter().filter(|arc| arc.reaches()).count() as u16;
-        self.chosen = choose(&self.arcs);
+        self.chosen = choose(&self.arcs, self.band_bias);
     }
 
     /// The chosen arc, once every arc is traced, if it reaches the target.
@@ -319,19 +325,26 @@ fn barrel(pose: Pose, facing: f32, elevation: f32) -> (Barrel, Vec2) {
 }
 
 /// The launch speed along `direction` whose arc from `muzzle` passes through
-/// `target` under gravity alone. The `velocity` the hull carries the barrel's
-/// pivot at carries the shell too, as it does in `fire`. From a still hull
-/// there is none when the barrel points below the target, or away from it. A
-/// hull that lifts the shell can let two speeds reach a target above the
-/// barrel; this answers the faster, which may be more than the cannon fires.
-fn firing_power(muzzle: Vec2, direction: Vec2, velocity: Vec2, target: Vec2) -> Option<f32> {
+/// `target` under symplectic Euler integration (`v' = v - g DT`, `p' = p + v' DT`),
+/// matching how carried cannon rounds fly in Rapier. The `velocity` the hull
+/// carries the barrel's pivot at carries the shell too, as it does in `fire`.
+/// From a still hull there is none when the barrel points below the target, or
+/// away from it. A hull that lifts the shell can let two speeds reach a target
+/// above the barrel; this answers the faster, which may be more than the cannon
+/// fires.
+pub(crate) fn firing_power(
+    muzzle: Vec2,
+    direction: Vec2,
+    velocity: Vec2,
+    target: Vec2,
+) -> Option<f32> {
     let cross = |a: Vec2, b: Vec2| a.x * b.y - a.y * b.x;
     let offset = target - muzzle;
-    // The shell is at muzzle + (power * direction + velocity) t - (0, g t² / 2)
-    // after t seconds. It meets the target when what remains of the offset
-    // lies along the barrel: g d.x t² / 2 - (d × v) t + d × offset = 0.
+    // Symplectic Euler advances the shell to `muzzle + (power * direction + effective) t - (0, g t² / 2)`
+    // after `t = N DT` seconds, where `effective = velocity - (0, g DT / 2)`.
+    let effective = velocity - Vec2::new(0.0, 0.5 * GRAVITY * DT);
     let a = 0.5 * GRAVITY * direction.x;
-    let b = -cross(direction, velocity);
+    let b = -cross(direction, effective);
     let c = cross(direction, offset);
     let discriminant = b * b - 4.0 * a * c;
     if a.abs() < 1e-6 || discriminant < 0.0 {
@@ -341,16 +354,18 @@ fn firing_power(muzzle: Vec2, direction: Vec2, velocity: Vec2, target: Vec2) -> 
     let mut times = [(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)];
     times.sort_by(f32::total_cmp);
     times.into_iter().filter(|t| *t > 0.0).find_map(|t| {
-        let along = offset - velocity * t + Vec2::new(0.0, 0.5 * GRAVITY * t * t);
+        let along = offset - effective * t + Vec2::new(0.0, 0.5 * GRAVITY * t * t);
         let power = along.dot(direction) / t;
         (power > 0.0).then_some(power)
     })
 }
 
 /// The middle of the widest band of neighboring arcs that reach the target,
-/// which leaves the shot the most room on either side. With no such band, the
-/// arc that bursts nearest the target.
-fn choose(arcs: &[TracedArc]) -> Option<TracedArc> {
+/// which leaves the shot the most room on either side. When `band_bias` is set
+/// (after a midair round collision), picks the lower (`false`) or upper (`true`)
+/// quarter of that band so opposing plotters separate their arcs vertically.
+/// With no such band, the arc that bursts nearest the target.
+fn choose(arcs: &[TracedArc], band_bias: Option<bool>) -> Option<TracedArc> {
     let mut widest: Option<std::ops::Range<usize>> = None;
     let mut start = 0;
     for (index, arc) in arcs.iter().enumerate() {
@@ -364,7 +379,13 @@ fn choose(arcs: &[TracedArc]) -> Option<TracedArc> {
         }
     }
     if let Some(band) = widest {
-        return Some(arcs[band.start + (band.len() - 1) / 2]);
+        let span = band.len() - 1;
+        let offset = match band_bias {
+            None => span / 2,
+            Some(false) => span / 4,
+            Some(true) => (span * 3) / 4,
+        };
+        return Some(arcs[band.start + offset]);
     }
     arcs.iter()
         .filter(|arc| arc.miss.is_some())
@@ -391,7 +412,14 @@ impl Bot {
                     .is_some_and(|tick| plot.chosen.is_none() && state.tick >= tick + RETRY_TICKS)
         });
         if redo {
-            self.plot = Some(Plot::new(state, physics, player));
+            let mut plot = Plot::new(state, physics, player);
+            if self
+                .last_shot
+                .is_some_and(|shot| shot.termination == "shell")
+            {
+                plot.band_bias = Some(player == 0);
+            }
+            self.plot = Some(plot);
         }
         let plot = self.plot.as_mut().unwrap();
         if plot.finished.is_none() {

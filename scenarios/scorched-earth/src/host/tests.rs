@@ -527,20 +527,21 @@ fn a_host_plots_a_shot_at_a_point_fires_it_once_the_duel_is_over_and_traces_its_
         let (shots, observations) = (duel.shots(), duel.shot_observations().len());
         // A host's shot skips the reload, but not the cap on a cannon's rounds.
         for id in 1..=cannon::MAX_ROUNDS_PER_CANNON as u64 {
-            duel.duel.shells.push(Shell {
-                owner: 1,
-                position: Vec2::new(0.0, 500.0),
-                velocity: Vec2::ZERO,
-                age: 10,
-                flight: None,
-                source: armor::shell(1_000_000 + id, None, 1.0),
-                keys: Default::default(),
-            });
+            duel.duel.spawn_shell(
+                &mut world,
+                1,
+                Vec2::new(0.0, 500.0 + id as f32),
+                Vec2::ZERO,
+                10,
+                None,
+                1_000_000 + id,
+                None,
+            );
         }
         assert!(duel.fire_aim(&mut world, &aim).is_none());
-        duel.duel
-            .shells
-            .retain(|shell| shell.source.id() < 1_000_000);
+        for id in 1..=cannon::MAX_ROUNDS_PER_CANNON as u64 {
+            duel.duel.retire_shell(&mut world, 1_000_000 + id);
+        }
         let source = duel.fire_aim(&mut world, &aim).expect("a shot");
         assert_eq!(duel.shots(), shots + 1);
         let [pivot, muzzle] = duel.tanks(&world)[1].barrel;
@@ -915,15 +916,17 @@ fn drop_shell(
     height: f32,
     speed: f32,
 ) {
-    duel.duel.shells.push(Shell {
-        owner: 1 - slot,
-        position: tank_at(duel, world, slot) + Vec2::Y * height,
-        velocity: Vec2::new(0.0, -speed),
-        age: 10,
-        flight: None,
-        source: armor::shell(500, None, speed),
-        keys: Default::default(),
-    });
+    let pos = tank_at(duel, world, slot) + Vec2::Y * height;
+    duel.duel.spawn_shell(
+        world,
+        1 - slot,
+        pos,
+        Vec2::new(0.0, -speed),
+        10,
+        None,
+        500 + duel.duel.impacts,
+        None,
+    );
     let impacts = duel.duel.impacts;
     for _ in 0..120 {
         let drives = duel.prepare_step(world).unwrap();
@@ -1084,19 +1087,16 @@ fn a_burst_shares_its_payload_with_the_hosts_moss_and_stops_at_its_bodies() {
     // A host body between a burst and the tank stops what meets it first.
     let center = tank - Vec2::X * 3.0;
     let mut shielded = open.clone();
-    let release = |duel: &mut HostedDuel, recipients: &mut Field| {
-        duel.duel.release_payload(
-            &world,
-            recipients,
-            center,
-            &mut armor::charge(9, None),
-            &mut armor::Keys::default(),
-            &[armor::Push::default(); 2],
-        )
+    let mut open_world = world.clone();
+    let mut shielded_world = world.clone();
+    let mut flawed_world = world.clone();
+    let release = |duel: &mut HostedDuel, world: &mut PhysicsWorld, recipients: &mut Field| {
+        duel.duel
+            .detonate_at(world, recipients, center, None, false, false)
     };
-    let open = release(&mut open, &mut Field::new(1.0));
+    let open = release(&mut open, &mut open_world, &mut Field::new(1.0));
     let mut obstacle = Field::new(1.0).with_obstacle(&duel, tank - Vec2::X * 2.4, 0.4);
-    let shielded = release(&mut shielded, &mut obstacle);
+    let shielded = release(&mut shielded, &mut shielded_world, &mut obstacle);
     assert!(open.absorbed[1] > 0.0);
     assert!(shielded.absorbed[1] < open.absorbed[1]);
     assert_eq!(open.unmodeled, 0.0);
@@ -1109,7 +1109,7 @@ fn a_burst_shares_its_payload_with_the_hosts_moss_and_stops_at_its_bodies() {
     // takes the share that passes it.
     let mut spoiled = Field::new(1.0).with_moss(&duel, 2, tank - Vec2::X * 2.4, 20.0);
     spoiled.depth = 0.0;
-    let flawed = release(&mut flawed, &mut spoiled);
+    let flawed = release(&mut flawed, &mut flawed_world, &mut spoiled);
     assert!(flawed.absorbed[1] > 0.0);
     assert!(flawed.absorbed[1] < open.absorbed[1]);
     assert!(flawed.unmodeled > 0.0);
@@ -1164,15 +1164,16 @@ fn a_retired_tank_takes_no_share_and_its_airborne_shell_still_counts() {
     let firer = duel.duel.tanks[0].body.entity;
     let at = world.motion(duel.duel.tanks[0].body).unwrap().position;
     let target = world.motion(duel.duel.tanks[1].body).unwrap().position;
-    duel.duel.shells.push(Shell {
-        owner: 0,
-        position: target + Vec2::Y * 6.0,
-        velocity: Vec2::new(0.0, -30.0),
-        age: 10,
-        flight: None,
-        source: armor::shell(500, Some(firer.value()), 30.0),
-        keys: Default::default(),
-    });
+    duel.duel.spawn_shell(
+        &mut world,
+        0,
+        target + Vec2::Y * 6.0,
+        Vec2::new(0.0, -30.0),
+        10,
+        None,
+        500,
+        Some(firer.value()),
+    );
     duel.retire_tank(&mut world, 0).unwrap();
     let impacts = duel.duel.impacts;
     for _ in 0..60 {
@@ -1329,7 +1330,7 @@ fn a_duel_in_a_world_like_clocks_takes_about_the_same_knock() {
             gravity: Vec2::new(0.0, -GRAVITY * scale),
             length_unit: 24.0,
             max_ccd_substeps: 2,
-            collect_events: false,
+            collect_events: true,
             ..Default::default()
         });
         assert!(capture_contacts(&mut world));
@@ -1710,4 +1711,141 @@ fn a_duel_past_captures_bounds_counts_each_batch_it_refuses() {
             assert!((lost[slot] - expected).abs() < 1.0e-4, "{lost:?} {whole:?}");
         }
     }
+}
+
+#[test]
+fn attach_requires_contact_event_collection() {
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::new(0.0, -GRAVITY),
+        collect_events: false,
+        ..Default::default()
+    });
+    let config = config(GrainShape::Round);
+    let place = Placement::new(20_000..60_000, Budget::required(config));
+    assert_eq!(
+        HostedDuel::attach(&mut world, config, 42, place).err(),
+        Some(HostError::Configuration)
+    );
+    assert_eq!(world.entity_ids().count(), 0);
+}
+
+#[test]
+fn physical_cannon_rounds_collide_midair_and_push_a_dynamic_target() {
+    // Two cannon rounds fired head-on in midair stop and burst on each other.
+    let (mut duel, mut world) = quiet(1.0);
+    duel.duel.spawn_shell(
+        &mut world,
+        0,
+        Vec2::new(-8.0, 26.0),
+        Vec2::new(24.0, 4.0),
+        10,
+        None,
+        201,
+        None,
+    );
+    duel.duel.spawn_shell(
+        &mut world,
+        1,
+        Vec2::new(8.0, 26.0),
+        Vec2::new(-24.0, 4.0),
+        10,
+        None,
+        202,
+        None,
+    );
+    let mut impacts = Vec::new();
+    for _ in 0..60 {
+        step(&mut duel, &mut world);
+        impacts.extend_from_slice(duel.impacts());
+        if duel.active_shells() == 0 {
+            break;
+        }
+    }
+    assert_eq!(duel.active_shells(), 0);
+    assert_eq!(impacts.len(), 2, "both rounds burst on impact: {impacts:?}");
+    assert!(
+        impacts
+            .iter()
+            .all(|impact| impact.point.y > 20.0 && impact.point.x.abs() < 1.0),
+        "rounds collided midair near x=0: {impacts:?}"
+    );
+
+    // A physical cannon round transfers momentum to an ordinary dynamic body it strikes.
+    let (mut duel, mut world) = quiet(1.0);
+    let target = obstacle(
+        &mut world,
+        910_000,
+        Vec2::new(0.0, 26.0),
+        Vec2::splat(1.0),
+        true,
+    );
+    assert!(world.set_gravity_scale(target, 0.0, false));
+    duel.duel.spawn_shell(
+        &mut world,
+        0,
+        Vec2::new(-6.0, 26.0),
+        Vec2::new(30.0, 1.5),
+        1,
+        None,
+        200,
+        None,
+    );
+    let mut hit = false;
+    for _ in 0..60 {
+        step(&mut duel, &mut world);
+        if duel
+            .impacts()
+            .iter()
+            .any(|i| i.collider.entity == target.entity)
+        {
+            hit = true;
+            break;
+        }
+    }
+    assert!(hit, "round struck the dynamic target");
+    let velocity = world.motion(target).unwrap().linear_velocity;
+    assert!(
+        velocity.x > 0.5,
+        "physical round transferred forward momentum: {velocity:?}"
+    );
+}
+
+#[test]
+fn midair_round_interceptions_break_cpu_lockstep() {
+    use engine_common::Scenario;
+    use std::time::Duration;
+
+    // Seed 63 with two plotted CPUs collides midair on the second volley when
+    // both launch on the same 300-tick cadence; de-syncing reload and arc bias
+    // lets the duel finish cleanly in a kill instead of stalemating.
+    let config = ScorchedConfig {
+        shape: GrainShape::Hexagon,
+        demo: true,
+        cpu_policy: [CpuPolicy::Plotted; 2],
+        cpu_driving: true,
+        suspension: false,
+        ..Default::default()
+    };
+    let mut state = ScorchedState::new(config, 63);
+    let mut saw_intercept = false;
+    let mut killed = false;
+    for _ in 0..60 * 60 {
+        ScorchedScenario::step(&mut state, &[], Duration::from_secs_f64(1.0 / 60.0));
+        if state
+            .shot_observations()
+            .iter()
+            .any(|shot| shot.termination == "shell" && shot.assessment == "intercepted")
+        {
+            saw_intercept = true;
+        }
+        if state.duel.tanks[0].health <= 0.0 || state.duel.tanks[1].health <= 0.0 {
+            killed = true;
+            break;
+        }
+    }
+    assert!(saw_intercept, "expected a midair round interception");
+    assert!(
+        killed,
+        "plotted CPUs must break lockstep after a midair interception"
+    );
 }

@@ -1,21 +1,20 @@
 use super::*;
 use engine_rapier::world::loading::charges::ContactSurfaces;
-use engine_rapier::world::{RayHit, weapon::Recipients};
+use engine_rapier::world::weapon::Recipients;
 
-/// The ray a shell at `position` casts across its next tick of flight, and the
-/// movement that tick covers if the ray meets nothing. The ray passes through
-/// the shooter while the shell clears it, for its first
-/// `cannon::CLEARANCE_TICKS` ticks. Fired shells and the plotted CPU's traced
-/// shells both fly by it.
-pub(crate) fn shell_ray(
+/// The ball sweep a shell at `position` makes across its next tick of flight,
+/// matching Rapier's symplectic Euler step, and the velocity and movement that
+/// tick covers if it meets nothing. The sweep passes through the shooter while
+/// the shell clears it, for its first `cannon::CLEARANCE_TICKS` ticks.
+pub(crate) fn shell_step(
     physics: &PhysicsWorld,
     placement: &host::Placement,
     shooter: PhysicsId,
     position: Vec2,
     velocity: Vec2,
     age: u32,
-) -> (Vec2, Option<RayHit>) {
-    shell_ray_through(
+) -> (Vec2, Vec2, Option<BallCastHit>) {
+    shell_step_through(
         physics,
         placement,
         (age < cannon::CLEARANCE_TICKS).then_some(shooter),
@@ -24,34 +23,40 @@ pub(crate) fn shell_ray(
     )
 }
 
-/// The ray of `shell_ray`, passing through `through` instead of the shooter.
-pub(crate) fn shell_ray_through(
+/// The ball sweep of `shell_step`, passing through `through` instead of the
+/// shooter. Flying rounds carry their weight across the step, so Rapier applies
+/// full gravity before integrating and advances them in a straight line by
+/// `next_velocity * DT`, matching this sweep regardless of solver or CCD
+/// substeps.
+pub(crate) fn shell_step_through(
     physics: &PhysicsWorld,
     placement: &host::Placement,
     through: Option<PhysicsId>,
     position: Vec2,
     velocity: Vec2,
-) -> (Vec2, Option<RayHit>) {
-    let movement = velocity * DT + Vec2::new(0.0, -0.5 * GRAVITY * DT * DT);
-    let hit = physics.cast_ray(
+) -> (Vec2, Vec2, Option<BallCastHit>) {
+    let next_velocity = Vec2::new(velocity.x, velocity.y - GRAVITY * DT);
+    let movement = next_velocity * DT;
+    let hit = physics.cast_ball(
         placement.point_to_world(position),
+        cannon::ROUND_RADIUS * placement.scale,
         movement,
-        RayCastOptions {
+        BallCastOptions {
             max_distance: movement.length() * placement.scale,
-            collision_groups: host::FIGHT,
+            include_sensors: false,
+            collision_groups: host::SHELL_QUERY,
             exclude_entity: through,
-            ..Default::default()
         },
     );
-    (movement, hit)
+    (next_velocity, movement, hit)
 }
 
-/// What a shell's ray met: the shooter's opponent, the shooter, or anything
-/// else, which Scorched counts as terrain.
-pub(crate) fn struck(tanks: [PhysicsId; 2], owner: usize, hit: &RayHit) -> &'static str {
-    if hit.collider.entity == tanks[1 - owner] {
+/// What a shell met: the shooter's opponent, the shooter, or anything else,
+/// which Scorched counts as terrain.
+pub(crate) fn struck(tanks: [PhysicsId; 2], owner: usize, collider: ColliderId) -> &'static str {
+    if collider.entity == tanks[1 - owner] {
         "opponent"
-    } else if hit.collider.entity == tanks[owner] {
+    } else if collider.entity == tanks[owner] {
         "self"
     } else {
         "terrain"
@@ -280,6 +285,8 @@ impl Duel {
             initial_cells,
             tanks,
             shells: Vec::new(),
+            weapons: Weapons::new(),
+            prepared_shots: None,
             bots: Default::default(),
             shot_observations: Vec::new(),
             selected: if config.hillside || config.roof { 1 } else { 0 },
@@ -416,6 +423,101 @@ impl Duel {
             .filter(|shell| shell.owner == player)
             .count()
     }
+    /// Inserts a physical cannon round body into `physics`, launches it in
+    /// `self.weapons`, and tracks it in `self.shells`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_shell(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        owner: usize,
+        position: Vec2,
+        velocity: Vec2,
+        age: u32,
+        flight: Option<bot::Flight>,
+        id: u64,
+        owner_entity: Option<u64>,
+    ) {
+        let slot = (0..MAX_SHELLS)
+            .find(|&slot| {
+                let entity = PhysicsId::new(self.placement.ids.start + 20 + slot as u64);
+                !self.shells.iter().any(|shell| shell.body.entity == entity)
+            })
+            .expect("shell count within MAX_SHELLS");
+        let entity = PhysicsId::new(self.placement.ids.start + 20 + slot as u64);
+        let body = BodyId::new(entity, BodyRole::PRIMARY);
+        let scale = self.placement.scale;
+        let mut collider = ColliderSpec::ball(
+            ColliderId::new(entity, ColliderRole::PRIMARY, 0),
+            cannon::ROUND_RADIUS * scale,
+        );
+        collider.density = cannon::ROUND_MASS
+            / (std::f32::consts::PI * cannon::ROUND_RADIUS * cannon::ROUND_RADIUS);
+        collider.friction = 0.0;
+        collider.restitution = 0.0;
+        collider.collision_groups = host::SHELL_BODY;
+        collider.solver_groups = host::ROUND_SOLVER;
+        assert!(physics.insert_body(
+            body,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: self.placement.point_to_world(position),
+                linear_velocity: velocity * scale,
+                can_sleep: false,
+                ccd_enabled: true,
+                // Predict contacts ahead of a full tick's travel so rounds stop
+                // cleanly on surfaces without first sinking into them.
+                soft_ccd_prediction: 2.0 * scale,
+                ..Default::default()
+            },
+            &[collider],
+        ));
+        if age < cannon::CLEARANCE_TICKS && self.retired[owner].is_none() {
+            physics.pass_through(entity, self.tanks[owner].body.entity);
+        }
+        let remaining_ticks = SHELL_LIFETIME_TICKS.saturating_sub(age).max(1);
+        self.weapons
+            .launch(
+                physics,
+                armor::shot_spec(id, owner_entity, body, scale, remaining_ticks, true),
+            )
+            .expect("valid cannon round launch");
+        self.shells.push(Shell {
+            owner,
+            position,
+            velocity,
+            age,
+            flight,
+            source: id,
+            body,
+        });
+    }
+
+    /// Lets each flying round pass through its firing tank for its first
+    /// `cannon::CLEARANCE_TICKS` ticks and clears that filter once it clears
+    /// or its tank retires.
+    fn clear_rounds(&self, physics: &mut PhysicsWorld) {
+        for shell in &self.shells {
+            let tank = self.tanks[shell.owner].body.entity;
+            let clearing =
+                shell.age < cannon::CLEARANCE_TICKS && self.retired[shell.owner].is_none();
+            let passing = physics.passes_through(shell.body.entity);
+            if clearing && passing != Some(tank) {
+                physics.pass_through(shell.body.entity, tank);
+            } else if !clearing && passing.is_some() {
+                physics.end_pass_through(shell.body.entity);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retire_shell(&mut self, physics: &mut PhysicsWorld, id: u64) {
+        if let Some(index) = self.shells.iter().position(|shell| shell.source == id) {
+            self.shells.remove(index);
+            let _ = self.weapons.retire(physics, id);
+            let _ = self.weapons.take_events();
+        }
+    }
+
     /// Launches a shell from `player`'s barrel as it points, at its speed,
     /// and answers its id. A shell the duel fires records its flight for the
     /// CPUs to learn from and dodge; a host's does not.
@@ -454,15 +556,7 @@ impl Duel {
         });
         let owner = Some(tank.body.entity.value());
         let id = self.shots + 1;
-        self.shells.push(Shell {
-            owner: player,
-            position,
-            velocity,
-            age: 0,
-            flight,
-            source: armor::shell(id, owner, velocity.length()),
-            keys: armor::Keys::default(),
-        });
+        self.spawn_shell(physics, player, position, velocity, 0, flight, id, owner);
         self.tanks[player].shots += 1;
         self.shots += 1;
         id
@@ -485,15 +579,14 @@ impl Duel {
         // deformation and intervening loose material can intercept any shot.
         let phase = (self.tanks[player].shots % 5 + self.seed % 5 + player as u64) % 5;
         let angle = (46.0 + phase as f32 * 3.0).to_radians();
-        let dx = (target.x - origin.x).abs().max(1.0);
-        let dy = target.y - origin.y;
-        let denominator = 2.0 * angle.cos().powi(2) * (dx * angle.tan() - dy);
-        let speed = if denominator > 0.0 {
-            (GRAVITY * dx * dx / denominator).sqrt()
-        } else {
-            40.0
-        };
-        self.tanks[player].facing = if target.x >= origin.x { 1.0 } else { -1.0 };
+        let facing = if target.x >= origin.x { 1.0 } else { -1.0 };
+        let direction = cannon::direction(angle, facing, Vec2::Y);
+        let target = Vec2::new(
+            origin.x + facing * (target.x - origin.x).abs().max(1.0),
+            target.y,
+        );
+        let speed = bot::firing_power(origin, direction, Vec2::ZERO, target).unwrap_or(40.0);
+        self.tanks[player].facing = facing;
         self.tanks[player].elevation = angle;
         self.tanks[player].speed = (speed * (0.93 + phase as f32 * 0.025))
             .clamp(cannon::MIN_POWER, self.placement.max_power());
@@ -585,15 +678,17 @@ impl Duel {
             {
                 let phase = (self.shots % 9 + self.seed % 9) % 9;
                 let velocity = Vec2::new(0.0, -8.0);
-                self.shells.push(Shell {
-                    owner: (self.shots % 2) as usize,
-                    position: Vec2::new(-24.0 + phase as f32 * 6.0, 24.0),
+                let id = self.shots + 1;
+                self.spawn_shell(
+                    physics,
+                    (self.shots % 2) as usize,
+                    Vec2::new(-24.0 + phase as f32 * 6.0, 24.0),
                     velocity,
-                    age: 10,
-                    flight: None,
-                    source: armor::shell(self.shots + 1, None, velocity.length()),
-                    keys: armor::Keys::default(),
-                });
+                    10,
+                    None,
+                    id,
+                    None,
+                );
                 self.shots += 1;
             }
         } else if self.config.course.is_none() && self.firing && self.fighting() {
@@ -616,6 +711,14 @@ impl Duel {
                 tank.next_shot = tank.next_shot.saturating_add(1);
             }
         }
+        self.clear_rounds(physics);
+        // Carry each round's weight as a single pre-step impulse so its flight
+        // follows exact symplectic Euler independent of solver iterations,
+        // island merging, or CCD substeps.
+        for shell in &self.shells {
+            physics.carry_weight(shell.body);
+        }
+        self.prepared_shots = Some(self.weapons.prepare(physics, DT));
         self.loose.capture_impact_motion(
             physics,
             self.terrain.iter().map(|f| (f.assembly.body(), &f.terrain)),
@@ -636,72 +739,148 @@ impl Duel {
         let ground_impact = self.charge_contacts(physics, surfaces);
         self.contacts.times.price = started.elapsed();
         self.loose.sample_impact_contacts(physics);
-        let mut finished = Vec::new();
-        let placement = &self.placement;
-        let retired = self.retired;
-        let entities = self.tanks.map(|tank| tank.body.entity);
-        self.shells.retain_mut(|shell| {
-            let (movement, world_hit) = shell_ray(
-                physics,
-                placement,
-                entities[shell.owner],
-                shell.position,
-                shell.velocity,
-                shell.age,
+        let prepared = self.prepared_shots.take();
+        if !self.shells.is_empty() {
+            let prepared = prepared.unwrap_or_else(|| self.weapons.prepare(physics, DT));
+            let pre_shells = std::mem::take(&mut self.shells);
+            let post_motions: std::collections::BTreeMap<u64, engine_rapier::world::BodyMotion> =
+                pre_shells
+                    .iter()
+                    .filter_map(|shell| Some((shell.source, self.motion(physics, shell.body)?)))
+                    .collect();
+            let health_before = self.tanks.map(|tank| tank.health);
+            let armor_capacity = armor::armor().remaining_precise();
+            let tank_circles = self.tank_circles(physics);
+            let entities = self.tanks.map(|tank| tank.body.entity);
+            let live_entities =
+                std::array::from_fn(|slot| self.retired[slot].is_none().then_some(entities[slot]));
+            let scale = self.placement.scale;
+            let mut duel_recipients = armor::DuelRecipients::new(
+                &mut self.tanks,
+                live_entities,
+                tank_circles,
+                scale,
+                recipients,
             );
-            let hit = world_hit.map(|mut hit| {
-                hit.point = placement.point_from_world(hit.point);
-                hit
-            });
-            let end = hit
-                .as_ref()
-                .map_or(shell.position + movement, |hit| hit.point);
-            armor::pass_tissue(placement, recipients, shell, end);
-            if let Some(flight) = &mut shell.flight {
-                let target = placement.point_from_world(
-                    physics
-                        .motion(self.tanks[1 - shell.owner].body)
-                        .or(retired[1 - shell.owner])
-                        .unwrap()
-                        .position,
-                );
-                flight.observe(shell.position, end, target);
+            self.weapons
+                .settle(prepared, physics, DT, &mut duel_recipients);
+            let host_unmodeled = duel_recipients.into_host_unmodeled();
+            let events = self.weapons.take_events();
+            let mut summaries = armor::summarize_events(&events, scale, &host_unmodeled);
+            let final_health = self.tanks.map(|tank| tank.health);
+            let stopped_count = pre_shells
+                .iter()
+                .filter(|shell| {
+                    summaries
+                        .get(&shell.source)
+                        .is_some_and(|summary| summary.stopped.is_some())
+                })
+                .count();
+            let shell_info: Vec<(PhysicsId, usize, u32)> = pre_shells
+                .iter()
+                .map(|shell| (shell.body.entity, shell.owner, shell.age))
+                .collect();
+            let mut stopped_seen = 0;
+            let mut running_health = health_before;
+            let mut remaining = Vec::with_capacity(pre_shells.len());
+            for mut shell in pre_shells {
+                let summary = summaries.remove(&shell.source).unwrap_or_default();
+                let target = self
+                    .motion(physics, self.tanks[1 - shell.owner].body)
+                    .expect("opponent motion")
+                    .position;
+                if let Some((collider, world_point)) = summary.stopped {
+                    stopped_seen += 1;
+                    let native_point = self.placement.point_from_world(world_point);
+                    if let Some(flight) = &mut shell.flight {
+                        flight.observe(shell.position, native_point, target);
+                    }
+                    self.crater(physics, native_point, world_point);
+                    let after = if stopped_seen == stopped_count {
+                        final_health
+                    } else {
+                        std::array::from_fn(|slot| {
+                            if running_health[slot] > 0.0 {
+                                let lost = (100.0 * f64::from(summary.absorbed[slot])
+                                    / armor_capacity)
+                                    as f32;
+                                (running_health[slot] - lost).max(final_health[slot])
+                            } else {
+                                0.0
+                            }
+                        })
+                    };
+                    let damage = std::array::from_fn(|slot| running_health[slot] - after[slot]);
+                    running_health = after;
+                    self.notify_hits_damage(shell.flight.is_some().then_some(shell.owner), damage);
+                    let hit_shell = shell_info
+                        .iter()
+                        .find(|&&(entity, _, _)| entity == collider.entity)
+                        .copied();
+                    let kind = if hit_shell.is_some() {
+                        "shell"
+                    } else {
+                        struck(entities, shell.owner, collider)
+                    };
+                    // Break lockstep midair shell-on-shell stalemates by
+                    // shifting the later-firing CPU half a reload cycle.
+                    if let Some((_, other_owner, other_age)) = hit_shell
+                        && other_owner != shell.owner
+                        && self.is_cpu_controlled(shell.owner)
+                        && (shell.age < other_age
+                            || (shell.age == other_age && shell.owner != self.config.first_to_fire))
+                    {
+                        self.tanks[shell.owner].next_shot =
+                            self.tanks[shell.owner].next_shot.saturating_add(150);
+                    }
+                    self.impact_events.push(host::Impact {
+                        source: host::ShotSource {
+                            id: shell.source,
+                            owner: entities[shell.owner],
+                        },
+                        collider,
+                        point: world_point,
+                        velocity: shell.velocity * scale,
+                        ledger: summary.ledger,
+                        absorbed: summary.absorbed,
+                        pushed: summary.pushed,
+                        unmodeled: summary.unmodeled,
+                        intercepted: summary.intercepted,
+                    });
+                    self.record_outcome(shell, native_point, kind, damage);
+                } else if summary.retired {
+                    let end = post_motions
+                        .get(&shell.source)
+                        .map_or(shell.position, |motion| motion.position);
+                    if let Some(flight) = &mut shell.flight {
+                        flight.observe(shell.position, end, target);
+                    }
+                    shell.age += 1;
+                    self.record_outcome(shell, end, "expired", [0.0; 2]);
+                } else {
+                    let post = post_motions
+                        .get(&shell.source)
+                        .copied()
+                        .or_else(|| self.motion(physics, shell.body));
+                    if let Some(motion) = post {
+                        if let Some(flight) = &mut shell.flight {
+                            flight.observe(shell.position, motion.position, target);
+                        }
+                        shell.position = motion.position;
+                        shell.velocity = motion.linear_velocity;
+                    }
+                    shell.age += 1;
+                    if !self.placement.bounds.contains(shell.position) {
+                        let _ = self.weapons.retire(physics, shell.source);
+                        let _ = self.weapons.take_events();
+                        let end = shell.position;
+                        self.record_outcome(shell, end, "out of bounds", [0.0; 2]);
+                    } else {
+                        remaining.push(shell);
+                    }
+                }
             }
-            if let Some(hit) = hit {
-                let kind = struck(entities, shell.owner, &hit);
-                finished.push((shell.clone(), hit.point, kind, world_hit));
-                return false;
-            }
-            shell.position += movement;
-            shell.velocity.y -= GRAVITY * DT;
-            shell.age += 1;
-            if let Some(kind) = flight_end(placement, shell.position, shell.age) {
-                finished.push((shell.clone(), shell.position, kind, None));
-                return false;
-            }
-            true
-        });
-        for (mut shell, point, kind, hit) in finished {
-            let health = self.tanks.map(|tank| tank.health);
-            if let Some(hit) = hit {
-                let struck = self.strike(physics, recipients, &mut shell, point, &hit);
-                self.notify_hits(shell.flight.is_some().then_some(shell.owner), health);
-                self.impact_events.push(host::Impact {
-                    source: host::ShotSource {
-                        id: shell.source.id(),
-                        owner: self.tanks[shell.owner].body.entity,
-                    },
-                    collider: hit.collider,
-                    point: hit.point,
-                    velocity: shell.velocity * self.placement.scale,
-                    ledger: shell.source.ledger(),
-                    absorbed: struck.absorbed,
-                    pushed: struck.pushed,
-                    unmodeled: struck.unmodeled,
-                    intercepted: struck.intercepted,
-                });
-            }
-            self.record_outcome(shell, point, kind, health);
+            self.shells = remaining;
         }
         if let Some(impact) = ground_impact {
             self.chip_ground(physics, impact);

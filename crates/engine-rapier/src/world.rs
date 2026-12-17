@@ -1358,6 +1358,29 @@ impl PhysicsWorld {
         changed
     }
 
+    /// Removes `surface_bits` from the solver filter of every collider whose
+    /// solver memberships are not exactly `only_memberships`, preserving all
+    /// other collision and solver group bits (such as `FIGHT` or wreck groups).
+    pub fn exclude_solver_surface(&mut self, surface_bits: u32, only_memberships: u32) -> usize {
+        let mut changed = 0;
+        for entry in &self.colliders {
+            let collider = &mut self.raw.colliders[entry.handle];
+            let groups = collider.solver_groups();
+            let memberships = groups.memberships.bits();
+            let filter = groups.filter.bits();
+            if memberships != only_memberships && (filter & surface_bits) != 0 {
+                collider.set_solver_groups(
+                    CollisionGroups::new(memberships, filter & !surface_bits).to_rapier(),
+                );
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.invalidate_gravity(GravityInvalidation::ExternalEdit);
+        }
+        changed
+    }
+
     /// Changes what a collider meets: `groups` take the place of its
     /// collision groups, and the next step makes and drops its contacts by
     /// them. False for a collider the world does not have.
@@ -1922,6 +1945,11 @@ impl PhysicsWorld {
         true
     }
 
+    pub(crate) fn is_weight_carried(&self, id: BodyId) -> bool {
+        self.body_handle(id)
+            .is_some_and(|handle| self.carried_weights.contains(&handle))
+    }
+
     /// How fast a body's own motion dies away, linear then angular, as its
     /// spec's `linear_damping` and `angular_damping` set them.
     pub fn damping(&self, id: BodyId) -> Option<(f32, f32)> {
@@ -2295,6 +2323,11 @@ impl PhysicsWorld {
             report_applied_contact_impulses: false,
             arrival,
             flight,
+            speculative: loading::SpeculativeSweep {
+                gravity: self.raw.gravity,
+                dt: dt_seconds,
+                solver_iterations: self.raw.integration_parameters.num_solver_iterations,
+            },
             drives: surface_drive::DriveHooks(drives),
             loading: self.loading.as_mut().map(Mutex::new),
             external_constraints: self.raw.gravity != Vector::ZERO
@@ -2316,7 +2349,14 @@ impl PhysicsWorld {
             self.contact_event_collector.clear();
             self.raw
                 .step_with_events(&hooks, &self.contact_event_collector);
-        } else if !drives.is_empty() || capture_loading || hooks.passes.any() {
+        } else if !drives.is_empty()
+            || capture_loading
+            || hooks.passes.any()
+            || self
+                .bodies
+                .iter()
+                .any(|entry| self.raw.bodies[entry.handle].soft_ccd_prediction() > 0.0)
+        {
             self.raw.step_with_events(&hooks, &());
         } else {
             self.raw.step();
@@ -2415,6 +2455,14 @@ impl PhysicsWorld {
             contact_pairs,
             contacts,
         }
+    }
+
+    pub fn collect_events(&self) -> bool {
+        self.collect_events
+    }
+
+    pub fn solver_iterations(&self) -> usize {
+        self.raw.integration_parameters.num_solver_iterations
     }
 
     pub fn contact_events(&self) -> &[ContactEvent] {
@@ -3857,6 +3905,14 @@ impl PhysicsWorld {
         if self.passes.contains_key(&id.entity) || self.pieces.contains_key(&id.entity) {
             self.filter_contact_pairs(id, true);
         }
+        if self
+            .body_handle(parent)
+            .is_some_and(|body| self.raw.bodies[body].soft_ccd_prediction() > 0.0)
+            && let Some(collider) = self.raw.colliders.get_mut(handle)
+        {
+            collider
+                .set_active_hooks(collider.active_hooks() | ActiveHooks::MODIFY_SOLVER_CONTACTS);
+        }
     }
 
     fn body_mut(&mut self, id: BodyId) -> Option<&mut RigidBody> {
@@ -4412,6 +4468,175 @@ mod tests {
         assert_eq!(
             world.replace_solver_groups(CollisionGroups::new(4, 2), CollisionGroups::ALL),
             1
+        );
+    }
+
+    #[test]
+    fn exclude_solver_surface_clears_only_the_named_surface_bit() {
+        const ROUND: u32 = 1 << 29;
+        const SURFACE: u32 = 1 << 28;
+        const WRECK: u32 = 1 << 30;
+
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::new(0.0, -18.0),
+            ..Default::default()
+        });
+        // Fixed surface that only rounds solve against.
+        let surface_id = PhysicsId::new(1);
+        let mut surface_col = ColliderSpec::cuboid(
+            ColliderId::new(surface_id, ColliderRole::PRIMARY, 0),
+            10.0,
+            0.5,
+        );
+        surface_col.solver_groups = CollisionGroups::new(SURFACE, ROUND);
+        assert!(world.insert_body(
+            BodyId::new(surface_id, BodyRole::PRIMARY),
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(0.0, 0.0),
+                ..Default::default()
+            },
+            &[surface_col],
+        ));
+        // Fixed floor underneath (CollisionGroups::ALL).
+        let floor_id = PhysicsId::new(2);
+        assert!(world.insert_body(
+            BodyId::new(floor_id, BodyRole::PRIMARY),
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(0.0, -5.0),
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(
+                ColliderId::new(floor_id, ColliderRole::PRIMARY, 0),
+                10.0,
+                0.5,
+            )],
+        ));
+        // Custom-group body (WRECK, matching Clock's spaceling) above the surface.
+        let wreck_id = PhysicsId::new(3);
+        let wreck_body = BodyId::new(wreck_id, BodyRole::PRIMARY);
+        let mut wreck_col =
+            ColliderSpec::ball(ColliderId::new(wreck_id, ColliderRole::PRIMARY, 0), 0.3);
+        wreck_col.collision_groups = CollisionGroups::new(WRECK, !WRECK);
+        wreck_col.solver_groups = CollisionGroups::new(WRECK, !WRECK);
+        assert!(world.insert_body(
+            wreck_body,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new(-2.0, 2.0),
+                ..Default::default()
+            },
+            &[wreck_col],
+        ));
+        // Round body above the surface.
+        let round_id = PhysicsId::new(4);
+        let round_body = BodyId::new(round_id, BodyRole::PRIMARY);
+        let mut round_col =
+            ColliderSpec::ball(ColliderId::new(round_id, ColliderRole::PRIMARY, 0), 0.2);
+        round_col.solver_groups = CollisionGroups::new(ROUND, u32::MAX);
+        assert!(world.insert_body(
+            round_body,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new(2.0, 2.0),
+                ..Default::default()
+            },
+            &[round_col],
+        ));
+
+        // Excludes SURFACE from floor and wreck, leaving surface and round untouched.
+        assert_eq!(world.exclude_solver_surface(SURFACE, ROUND), 2);
+        assert_eq!(world.exclude_solver_surface(SURFACE, ROUND), 0);
+
+        for _ in 0..90 {
+            world.step(1.0 / 60.0);
+        }
+        // The round stops on the surface; the wreck passes through it and rests on the floor.
+        let round_y = world.motion(round_body).unwrap().position.y;
+        let wreck_y = world.motion(wreck_body).unwrap().position.y;
+        assert!(round_y > 0.5, "round should rest on surface: y={round_y}");
+        assert!(
+            (-4.5..-3.5).contains(&wreck_y),
+            "wreck should pass surface and rest on floor: y={wreck_y}"
+        );
+    }
+
+    #[test]
+    fn speculative_sweep_prunes_missed_corner_without_blocking_direct_hits() {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            collect_events: true,
+            ..Default::default()
+        });
+        let box_id = PhysicsId::new(1);
+        assert!(world.insert_body(
+            BodyId::new(box_id, BodyRole::PRIMARY),
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::ZERO,
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(
+                ColliderId::new(box_id, ColliderRole::PRIMARY, 0),
+                1.0,
+                1.0,
+            )],
+        ));
+        // Ball A flies past the top-right corner by 15 mm at 45° with large soft_ccd_prediction.
+        let radius = 0.14;
+        let skim_id = PhysicsId::new(2);
+        let skim_body = BodyId::new(skim_id, BodyRole::PRIMARY);
+        let skim_start = Vec2::new(-1.0, 1.0 + radius + 0.015);
+        assert!(world.insert_body(
+            skim_body,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: skim_start,
+                linear_velocity: Vec2::new(36.0, 0.0),
+                ccd_enabled: true,
+                soft_ccd_prediction: 2.0,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(
+                ColliderId::new(skim_id, ColliderRole::PRIMARY, 0),
+                radius,
+            )],
+        ));
+        // Ball B flies straight into the left face with identical soft_ccd_prediction.
+        let hit_id = PhysicsId::new(3);
+        let hit_body = BodyId::new(hit_id, BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            hit_body,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new(-2.0, 0.0),
+                linear_velocity: Vec2::new(36.0, 0.0),
+                ccd_enabled: true,
+                soft_ccd_prediction: 2.0,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(
+                ColliderId::new(hit_id, ColliderRole::PRIMARY, 0),
+                radius,
+            )],
+        ));
+
+        for _ in 0..8 {
+            world.step(1.0 / 60.0);
+        }
+        // Ball A cleared the cuboid cleanly without losing speed to speculative ghost contacts.
+        let skim = world.motion(skim_body).unwrap();
+        assert!(skim.position.x > 3.0, "skim ball stalled: {skim:?}");
+        assert!(
+            (skim.linear_velocity.x - 36.0).abs() < 1e-3 && skim.linear_velocity.y.abs() < 1e-3,
+            "skim ball deflected: {skim:?}"
+        );
+        // Ball B stopped against the left face (x <= -1.0 - radius + epsilon).
+        let hit = world.motion(hit_body).unwrap();
+        assert!(
+            hit.position.x <= -1.0 - radius + 0.02,
+            "direct hit penetrated: {hit:?}"
         );
     }
 

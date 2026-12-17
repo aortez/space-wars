@@ -8,7 +8,7 @@ mod plot;
 mod position;
 mod priority;
 use aim::{Aim, Geometry};
-pub(crate) use plot::Plot;
+pub(crate) use plot::{Plot, firing_power};
 #[cfg(test)]
 mod tests;
 
@@ -444,7 +444,7 @@ impl Duel {
         shell: Shell,
         point: Vec2,
         kind: &'static str,
-        health_before: [f32; 2],
+        damage: [f32; 2],
     ) {
         let Some(flight) = shell.flight else {
             return;
@@ -458,7 +458,7 @@ impl Duel {
             closest: flight.closest,
             crossing_height: flight.crossing_height,
             target_moved: flight.target_moved,
-            damage: std::array::from_fn(|i| health_before[i] - self.tanks[i].health),
+            damage,
         };
         result.assessment = aim::assess(&result, shell.velocity);
         let bot = &mut self.bots[shell.owner];

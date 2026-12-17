@@ -4,7 +4,7 @@
 //! while the shell flies, and waits where it stops until the shell lands.
 use super::*;
 use crate::driving::BRAKING_DISTANCE;
-use crate::duel::{flight_end, shell_ray_through};
+use crate::duel::{flight_end, shell_step_through};
 
 /// How long after the other tank fires a dodging tank starts to move.
 const REACTION_TICKS: u64 = FIXED_HZ as u64 / 4;
@@ -244,15 +244,20 @@ impl Duel {
         through: Option<PhysicsId>,
         shell: &Shell,
     ) -> Option<Vec2> {
-        let (mut position, mut velocity, mut age) = (shell.position, shell.velocity, shell.age);
+        let (mut position, mut velocity) = self
+            .motion(physics, shell.body)
+            .map_or((shell.position, shell.velocity), |motion| {
+                (motion.position, motion.linear_velocity)
+            });
+        let mut age = shell.age;
         loop {
-            let (movement, hit) =
-                shell_ray_through(physics, &self.placement, through, position, velocity);
+            let (next_velocity, movement, hit) =
+                shell_step_through(physics, &self.placement, through, position, velocity);
             if let Some(hit) = hit {
                 return Some(self.placement.point_from_world(hit.point));
             }
             position += movement;
-            velocity.y -= GRAVITY * DT;
+            velocity = next_velocity;
             age += 1;
             if flight_end(&self.placement, position, age).is_some() {
                 return None;

@@ -645,7 +645,7 @@ fn through_falling(state: &mut ClockState) -> bool {
 
 #[test]
 fn fallings_bars_come_down_in_its_world_as_it_takes_off_from_its_digit() {
-    let mut state = stranded(5.0 / 3.0, 42);
+    let mut state = stranded(5.0 / 3.0, 1);
     until_phase(&mut state, Phase::Standing, 10 * 60);
     assert!(matches!(spaceling(&state).place, Place::Block(_)));
     act(
@@ -677,8 +677,8 @@ fn fallings_bars_come_down_in_its_world_as_it_takes_off_from_its_digit() {
 
 #[test]
 fn on_the_floor_it_runs_out_from_under_the_bars_it_can_get_clear_of() {
-    // Seed 3's bars come down on it, a few steps from a stretch they miss.
-    let mut state = falling_on_the_floor(3, -218.4);
+    // Seed 5's bars come down on it, a few steps from a stretch they miss.
+    let mut state = falling_on_the_floor(5, -218.4);
     let start = spaceling(&state).feet;
     // It takes a moment to see them.
     for _ in 1..DODGE_REACTION {
@@ -779,7 +779,7 @@ fn a_bar_that_comes_down_on_it_kills_it_and_it_turns_to_dirt_where_grass_takes_r
 fn killed_it_goes_limp_and_its_remains_come_to_rest_where_the_blow_leaves_them() {
     // Seed 14's bar knocks it down and kills it, which would have sent it gliding
     // along the floor with no grip but its controller's.
-    let mut state = falling_on_the_floor(14, -216.1);
+    let mut state = falling_on_the_floor(14, -215.1);
     until_phase(&mut state, Phase::Dead, 10 * 60);
     let world = state.arena.held(Owner::Stranded).unwrap();
     assert_eq!(

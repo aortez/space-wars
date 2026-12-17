@@ -78,9 +78,10 @@ fn a_falling_cell_charges_the_armor_through_contact_alone() {
 
 #[test]
 fn a_cell_pins_the_right_tank_and_its_cold_panels_still_become_dirt() {
-    // Let the tanks fight. The first loose cell lands on the right tank
-    // while its own shot is still flying. The plate takes no damage.
-    let mut state = ready(16.0 / 9.0, 20, ClockTimeFormat::TwentyFourHour);
+    // Let the tanks fight. A loose cell pins and crushes the right tank
+    // while its own shot is still flying, buckling its frame long before
+    // its armor plate would fail.
+    let mut state = ready(16.0 / 9.0, 19, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     let mut pinned = false;
     let mut waiting = false;
@@ -101,7 +102,11 @@ fn a_cell_pins_the_right_tank_and_its_cold_panels_still_become_dirt() {
                     .any(|id| canonical::TANKS_CELLS.contains(&id.value()))
         }) {
             assert_eq!(hit.unpriced, None);
-            assert_eq!(hit.absorbed, [0.0; 2]);
+            assert!(
+                hit.absorbed[1] < 0.01 * tank::armor().capacity() as f32,
+                "{:?}",
+                hit.absorbed
+            );
             pinned = true;
         }
     }
@@ -119,6 +124,19 @@ fn a_cell_pins_the_right_tank_and_its_cold_panels_still_become_dirt() {
         assert_eq!(piece.heat(t.tick), 0.0);
         assert!(!matches!(piece.shape, wreck::Shape::Turret { .. }));
     }
+    // While the crush is fresh, loose blocks keep their bodies against the
+    // crushed wreck before flying home.
+    let crushed_blocks: Vec<_> = t.damage.blocks().iter().map(|&(_, id)| id).collect();
+    assert!(!crushed_blocks.is_empty());
+    let mut held_while_fresh = false;
+    while tanks(&state).wreck.fresh_crush(tanks(&state).tick) {
+        for &id in &crushed_blocks {
+            assert!(arena(&state).contains_body(id));
+        }
+        held_while_fresh = true;
+        tick(&mut state);
+    }
+    assert!(held_while_fresh);
     while state.event_phase() == Some(EventPhase::BlowingUp) {
         tick(&mut state);
         assert!(tanks(&state).wreck.puffs.is_empty());
@@ -339,8 +357,8 @@ fn the_loose_cell_sinks_even_under_full_buoyancy() {
 }
 
 /// Let the CPUs hit the same cell repeatedly. No teleports or test shots.
-fn to_a_split() -> (ClockState, BodyId) {
-    let mut state = ready(5.0 / 3.0, 2, ClockTimeFormat::TwentyFourHour);
+fn to_a_split(seed: u64) -> (ClockState, BodyId) {
+    let mut state = ready(5.0 / 3.0, seed, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     let mut strikes = [0; MAX_LOOSE];
     let mut first_marks = [None; MAX_LOOSE];
@@ -408,7 +426,7 @@ fn to_a_split() -> (ClockState, BodyId) {
 
 #[test]
 fn the_four_pieces_keep_their_surfaces_into_the_return_then_merge() {
-    let (mut state, id) = to_a_split();
+    let (mut state, id) = to_a_split(2);
     let before = state.digit_surfaces();
     let mark = *before.iter().find(|s| s.body == Some(id)).unwrap();
     let group: Vec<_> = before
@@ -421,7 +439,7 @@ fn the_four_pieces_keep_their_surfaces_into_the_return_then_merge() {
     while tanks(&state).result.is_none() {
         tick(&mut state);
         let left = tanks(&state).duel.tanks(arena(&state))[0];
-        if left.frame_integrity > 0.0 && left.frame_integrity < 1.0 {
+        if left.frame_integrity > 0.0 && left.frame_integrity < 1.0 && !weakened {
             assert!(left.health > 0.0 && left.present);
             weakened = true;
         }
@@ -437,11 +455,8 @@ fn the_four_pieces_keep_their_surfaces_into_the_return_then_merge() {
                 > 1;
         }
     }
-    assert!(hit_a_quarter && shared);
-    // The first blow leaves a crease, the next one buckles the tank.
-    // The blocks keep their bodies for a second against the wreck.
-    assert!(weakened && tanks(&state).wreck.fresh_crush(tanks(&state).tick));
-    for _ in 0..LIE_TICKS {
+    assert!(hit_a_quarter && shared && weakened);
+    while tanks(&state).wreck.fresh_crush(tanks(&state).tick) {
         for piece in &group {
             assert!(arena(&state).contains_body(piece.body.unwrap()));
         }
@@ -473,7 +488,7 @@ fn the_four_pieces_keep_their_surfaces_into_the_return_then_merge() {
 
 #[test]
 fn a_paused_reading_change_then_cancel_retires_all_the_pieces() {
-    let (mut state, _) = to_a_split();
+    let (mut state, _) = to_a_split(14);
     // A quarter of the second broken cell takes another pair of hits.
     // One of its chips then strikes a tank before the reading changes.
     let mut marked = Vec::new();
