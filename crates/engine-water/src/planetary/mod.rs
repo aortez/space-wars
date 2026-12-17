@@ -245,6 +245,27 @@ impl PlanetaryWaterWorld {
         Ok(())
     }
 
+    /// Snaps both a planet's current pose and its substep start pose to `pose`
+    /// without scheduling motion across the next step. Useful for synchronizing
+    /// pre-step immersion frames before calling [`Self::set_planet_pose`] with
+    /// the post-step pose.
+    pub fn snap_planet_pose(
+        &mut self,
+        planet: usize,
+        pose: PlanetPose,
+    ) -> Result<(), PlanetaryWaterError> {
+        if !pose.valid() {
+            return Err(PlanetaryWaterError::InvalidPlanet);
+        }
+        let Some(target) = self.planets.get_mut(planet) else {
+            return Err(PlanetaryWaterError::InvalidIndex);
+        };
+        target.prev_pose = pose;
+        target.pose = pose;
+        target.pose_updated = false;
+        Ok(())
+    }
+
     /// Synchronizes a planet's polar bed radii from destructible terrain.
     ///
     /// Lowering `bed_radius[i]` (crater blast) keeps `volume[i]` intact so the
@@ -319,7 +340,12 @@ impl PlanetaryWaterWorld {
         planet: usize,
         target_surface_radius: f64,
     ) -> Result<f64, PlanetaryWaterError> {
-        if !target_surface_radius.is_finite() || target_surface_radius <= 0.0 {
+        let max_area = annular_volume(0.0, target_surface_radius, TAU);
+        if !target_surface_radius.is_finite()
+            || target_surface_radius <= 0.0
+            || !max_area.is_finite()
+            || max_area > MAX_AMOUNT
+        {
             return Err(PlanetaryWaterError::InvalidAmount);
         }
         let Some(target) = self.planets.get_mut(planet) else {
@@ -340,11 +366,14 @@ impl PlanetaryWaterWorld {
         half_arc: f64,
         target_surface_radius: f64,
     ) -> Result<f64, PlanetaryWaterError> {
+        let max_area = annular_volume(0.0, target_surface_radius, TAU);
         if !center_angle.is_finite()
             || !half_arc.is_finite()
             || half_arc <= 0.0
             || !target_surface_radius.is_finite()
             || target_surface_radius <= 0.0
+            || !max_area.is_finite()
+            || max_area > MAX_AMOUNT
         {
             return Err(PlanetaryWaterError::InvalidAmount);
         }
