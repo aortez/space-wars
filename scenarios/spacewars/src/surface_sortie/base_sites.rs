@@ -161,7 +161,7 @@ impl SurfaceSortieState {
         self.base_sites = requests;
     }
 
-    pub(super) fn base_site(
+    pub(crate) fn base_site(
         &self,
         home: usize,
         frame: SurfaceFrame,
@@ -177,10 +177,18 @@ impl SurfaceSortieState {
         // The field fits inside this ray. Only actual material hits set the height.
         let reach = self.world.planets[home].radius * 1.5 + HEIGHT;
         let center = ground(frame.position + radial * reach, radial, reach)?;
+        if self.world.is_world_point_wet(home, center, 0.35) {
+            return Err(SiteStatus::WaitingForGround);
+        }
         let tangent = Vec2::new(radial.y, -radial.x);
         let pad = |x| ground(center + tangent * x + radial, radial, 2.0);
         let left = pad(-PAD_X)?;
         let right = pad(PAD_X)?;
+        if self.world.is_world_point_wet(home, left, 0.35)
+            || self.world.is_world_point_wet(home, right, 0.35)
+        {
+            return Err(SiteStatus::WaitingForGround);
+        }
         let axis = (right - left).normalized();
         let up = Vec2::new(-axis.y, axis.x);
         if radial.dot(up) < bases::MAX_TILT_DEGREES.to_radians().cos() {
@@ -190,7 +198,9 @@ impl SurfaceSortieState {
         for i in 0..=FOOTPRINT_INTERVALS {
             let at = surface + axis * (WIDTH * (i as f32 / FOOTPRINT_INTERVALS as f32 - 0.5));
             let hit = ground(at + up, up, 2.0)?;
-            if (hit - at).dot(up).abs() > bases::PAD_HEIGHT - GAP {
+            if self.world.is_world_point_wet(home, hit, 0.35)
+                || (hit - at).dot(up).abs() > bases::PAD_HEIGHT - GAP
+            {
                 return Err(SiteStatus::WaitingForGround);
             }
         }

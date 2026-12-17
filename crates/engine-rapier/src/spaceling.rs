@@ -13,6 +13,7 @@ pub mod fetch;
 pub mod grip;
 pub mod jetpack;
 mod recovery;
+pub mod swimming;
 
 /// The spaceling's capsule radius, m. The spaceling is Spacewars' pilot,
 /// 0.9 m tall, and every scenario takes it at this size.
@@ -206,6 +207,8 @@ pub struct SpacelingSnapshot {
     pub last_knockdown: Option<SpacelingDisturbance>,
     pub get_up_attempts: u64,
     pub get_up_result: SpacelingGetUpResult,
+    pub swimming: bool,
+    pub swim_seconds: f32,
 }
 
 impl SpacelingSnapshot {
@@ -264,6 +267,7 @@ pub struct SpacelingAssembly {
     held: Option<grip::Hold>,
     pull: grip::Pull,
     lost_grip: Option<(grip::GripLoss, f32)>,
+    swim: swimming::SwimState,
 }
 
 impl SpacelingAssembly {
@@ -334,6 +338,7 @@ impl SpacelingAssembly {
             held: None,
             pull: grip::Pull::default(),
             lost_grip: None,
+            swim: swimming::SwimState::default(),
         })
     }
 
@@ -387,6 +392,47 @@ impl SpacelingAssembly {
         self.set_balance(physics, SpacelingBalance::KnockedDown);
     }
 
+    /// Updates this spaceling's current water immersion state before control
+    /// and force steps. Passing `None` clears swimming state immediately.
+    pub fn update_water_immersion(&mut self, sample: Option<swimming::SwimSample>, dt: f32) {
+        let jetpack_active = self.jetpack.as_ref().is_some_and(|pack| pack.active);
+        self.swim.update(sample, jetpack_active, dt);
+    }
+
+    /// True while the spaceling is actively swimming in water.
+    pub fn is_swimming(&self) -> bool {
+        self.swim.active
+    }
+
+    /// Applies physical swimming kick and paddle acceleration after
+    /// `physics.clear_forces()` when actively swimming without jetpack lift.
+    pub fn apply_swim_forces(&self, physics: &mut PhysicsWorld, control: SpacelingControl) -> bool {
+        if !self.swim.active || self.jetpack.as_ref().is_some_and(|pack| pack.active) {
+            return false;
+        }
+        let across = if control.walk.is_finite() {
+            control.walk.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let kick_effort = if control.jump_held {
+            1.0
+        } else {
+            swimming::IDLE_TREAD_EFFORT
+        };
+        let up = if self.swim.water_up.length_squared() > 0.5 {
+            self.swim.water_up
+        } else {
+            self.up
+        };
+        let accel =
+            swimming::stroke_acceleration(up, across, self.swim.submerged_fraction, kick_effort);
+        if accel.length_squared() > 1e-8 {
+            physics.apply_acceleration(self.body, accel, true);
+        }
+        true
+    }
+
     /// Call once before each world step. The caller applies the supplied gravity
     /// acceleration over that same `dt`. The previous commanded velocity plus
     /// gravity is a disturbance reference only, never a second pose integrator.
@@ -432,6 +478,12 @@ impl SpacelingAssembly {
         };
         let motion = snapshot.motion;
         let severe = self.update_balance(physics, &snapshot, has_gravity, dt);
+        if self.swim.active && self.balance != SpacelingBalance::Balanced {
+            // Water cushions impact shocks so splashing down does not strand a
+            // swimmer knocked down beneath the surface. Route through
+            // `set_balance` so knockdown collider friction is cleanly cleared.
+            self.set_balance(physics, SpacelingBalance::Balanced);
+        }
         if self.held.is_some() || self.lost_grip.is_some() {
             self.check_grip(physics, &snapshot, control.walk, dt);
         }
@@ -454,6 +506,14 @@ impl SpacelingAssembly {
                 (snapshot.relative_speed.abs() / self.spec.walk_speed).clamp(0.0, 1.0);
             let effort = walk_cmd.max(speed_effort);
             self.energy = (self.energy + (1.0 - effort) * dt / ENERGY_RECHARGE_SECONDS).min(1.0);
+        } else if self.swim.active
+            && !self.swim.visor_submerged
+            && !control.jump_held
+            && self.balance == SpacelingBalance::Balanced
+        {
+            // Catching breath at the waterline gently restores suit energy so
+            // a pilot can jetpack onto a steep shoreline bank.
+            self.energy = (self.energy + 0.5 * dt / ENERGY_RECHARGE_SECONDS).min(1.0);
         }
         // A fresh press requests getting up while prone; a held request never
         // turns into an ordinary jump or repeated lift after recovery.
@@ -492,7 +552,13 @@ impl SpacelingAssembly {
         } else if recovering {
             (self.recovery_seconds / self.spec.balance.recovery_seconds).clamp(0.1, 1.0)
         } else {
-            AIR_BALANCE_STRENGTH + (1.0 - AIR_BALANCE_STRENGTH) * self.balance_support_weight
+            let base =
+                AIR_BALANCE_STRENGTH + (1.0 - AIR_BALANCE_STRENGTH) * self.balance_support_weight;
+            if self.swim.active {
+                base.max(0.6)
+            } else {
+                base
+            }
         };
         // Righting itself unaided, it turns no faster than its support can
         // hold it: at sqrt(g / h) its center would lift off the ground.
@@ -537,13 +603,17 @@ impl SpacelingAssembly {
         } else {
             self.spec.air_acceleration
         };
-        // Airborne braking requires an armed, energized jetpack.
+        // Airborne braking requires an armed, energized jetpack. While swimming
+        // off the seabed, physical paddling handles lateral motion smoothly.
         let powered_steering = !snapshot.grounded()
+            && !self.swim.blocks_jetpack()
             && self
                 .jetpack
                 .as_ref()
                 .is_some_and(|pack| pack.armed && self.energy > 0.0);
-        if snapshot.grounded() || (!recovering && (walk != 0.0 || powered_steering)) {
+        if snapshot.grounded()
+            || (!self.swim.active && !recovering && (walk != 0.0 || powered_steering))
+        {
             let speed = if powered_steering {
                 jetpack::AIR_SPEED
             } else {
@@ -598,28 +668,42 @@ impl SpacelingAssembly {
             }
         }
         if let Some(pack) = &mut self.jetpack {
-            if jump {
-                pack.armed = true;
-                pack.reference_velocity = snapshot.support.unwrap().velocity;
-            } else if jump_pressed && !snapshot.grounded() && !snapshot.needs_get_up() {
-                pack.armed = true;
-            }
-            if !snapshot.grounded() && !recovering && pack.armed && control.jump_held {
-                let velocity = physics.motion(self.body).unwrap().linear_velocity;
-                let ascent = (velocity - pack.reference_velocity).dot(self.up);
-                // A thrust limit, not a velocity clamp: impacts retain their momentum.
-                let impulse = (jetpack::RISE_SPEED + gravity.length() * dt - ascent)
-                    .clamp(0.0, jetpack::THRUST * dt)
-                    .min(self.energy * jetpack::THRUST * jetpack::BURN_SECONDS);
-                if impulse > 0.0 {
-                    physics.apply_velocity_delta(self.body, self.up * impulse, true);
-                    let burn = impulse / jetpack::THRUST;
-                    self.energy = (self.energy - burn / jetpack::BURN_SECONDS).max(0.0);
-                    pack.burn_seconds += burn;
-                    pack.active = true;
-                    // Once the jetpack actively lifts, fuel burn duration governs
-                    // height smoothly instead of snapping velocity on release.
-                    self.jump_cut_armed = false;
+            if self.swim.blocks_jetpack() {
+                pack.armed = false;
+                pack.active = false;
+            } else {
+                if jump {
+                    pack.armed = true;
+                    pack.reference_velocity = snapshot.support.unwrap().velocity;
+                } else if self.swim.active
+                    && !snapshot.grounded()
+                    && control.jump_held
+                    && self.energy > 0.0
+                {
+                    // With the visor clear at the waterline, holding Jump lights
+                    // the jetpack cleanly off the water's surface frame.
+                    pack.armed = true;
+                    pack.reference_velocity = self.swim.water_velocity;
+                } else if jump_pressed && !snapshot.grounded() && !snapshot.needs_get_up() {
+                    pack.armed = true;
+                }
+                if !snapshot.grounded() && !recovering && pack.armed && control.jump_held {
+                    let velocity = physics.motion(self.body).unwrap().linear_velocity;
+                    let ascent = (velocity - pack.reference_velocity).dot(self.up);
+                    // A thrust limit, not a velocity clamp: impacts retain their momentum.
+                    let impulse = (jetpack::RISE_SPEED + gravity.length() * dt - ascent)
+                        .clamp(0.0, jetpack::THRUST * dt)
+                        .min(self.energy * jetpack::THRUST * jetpack::BURN_SECONDS);
+                    if impulse > 0.0 {
+                        physics.apply_velocity_delta(self.body, self.up * impulse, true);
+                        let burn = impulse / jetpack::THRUST;
+                        self.energy = (self.energy - burn / jetpack::BURN_SECONDS).max(0.0);
+                        pack.burn_seconds += burn;
+                        pack.active = true;
+                        // Once the jetpack actively lifts, fuel burn duration governs
+                        // height smoothly instead of snapping velocity on release.
+                        self.jump_cut_armed = false;
+                    }
                 }
             }
         }
@@ -816,6 +900,8 @@ impl SpacelingAssembly {
             last_knockdown: self.last_knockdown,
             get_up_attempts: self.get_up_attempts,
             get_up_result: self.get_up_result,
+            swimming: self.swim.active,
+            swim_seconds: self.swim.seconds,
         })
     }
 }

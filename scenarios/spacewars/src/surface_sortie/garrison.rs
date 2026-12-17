@@ -196,6 +196,7 @@ impl Garrison {
                 .physics
                 .world
                 .cast_ray(from, -up, options)
+                .filter(|hit| !world.is_world_point_wet(index, hit.point, 0.5))
                 .and_then(|hit| {
                     let origin = hit.point + up * DROP_HEIGHT;
                     let tank = world.place_tank_within(origin, -up, government, left);

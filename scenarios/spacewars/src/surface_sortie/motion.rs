@@ -85,7 +85,7 @@ pub(super) fn point_velocity(surface: SurfaceFrame, point: Vec2) -> Vec2 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct SurfaceFrame {
+pub(crate) struct SurfaceFrame {
     pub position: Vec2,
     pub angle: f32,
     /// Velocity of the frame origin, not of the rigid body's center of mass.
@@ -94,7 +94,7 @@ pub(super) struct SurfaceFrame {
 }
 
 impl SurfaceFrame {
-    pub(super) fn read(physics: &physics::SpacewarsPhysics, planet: usize) -> Self {
+    pub(crate) fn read(physics: &physics::SpacewarsPhysics, planet: usize) -> Self {
         let body = physics.planet_body(planet);
         let motion = physics
             .world

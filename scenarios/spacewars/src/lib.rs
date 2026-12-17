@@ -1709,6 +1709,7 @@ impl SpacewarsScenario {
 
         motion_diagnostics_time +=
             terrain::capture_motion(state, TerrainMotionStage::BeforeGravity);
+        planetary_water::live::sync_pre_step_water(state, surface_pilots, dt);
         let gravity_started = Instant::now();
         let gravity = if !surface_pilots.is_empty() {
             apply_world_gravity_with_pilots(state, surface_pilots, dt, passive_pilots)
@@ -1717,7 +1718,7 @@ impl SpacewarsScenario {
         };
         let gravity_time = gravity_started.elapsed();
         motion_diagnostics_time += terrain::capture_motion(state, TerrainMotionStage::AfterGravity);
-        planetary_water::live::prepare_forces_before_physics(state, surface_pilots, dt);
+        planetary_water::live::apply_forces_before_physics(state, surface_pilots, dt);
 
         let mut thruster_outputs = [thrusters::ThrusterOutput::default(); MAX_SPACEWARS_SEATS];
         for pilot in surface_pilots.iter_mut().filter(|_| !passive_pilots) {

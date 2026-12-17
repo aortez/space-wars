@@ -294,7 +294,11 @@ impl SurfaceSortieState {
         }
     }
 
-    fn pilot_landing_site(&self, player: usize, id: LandingSiteId) -> Option<PilotLandingSite> {
+    pub(crate) fn pilot_landing_site(
+        &self,
+        player: usize,
+        id: LandingSiteId,
+    ) -> Option<PilotLandingSite> {
         self.vehicle_landing_site(player, id, false)
     }
 
@@ -359,6 +363,15 @@ impl SurfaceSortieState {
         if left.normal.dot(up) < 0.65 || right_hit.normal.dot(up) < 0.65 {
             return None;
         }
+        let position = left.point.midpoint(right_hit.point);
+        if self.world.is_world_point_wet(id.planet, left.point, 0.5)
+            || self
+                .world
+                .is_world_point_wet(id.planet, right_hit.point, 0.5)
+            || self.world.is_world_point_wet(id.planet, position, 0.5)
+        {
+            return None;
+        }
         let tangent = (right_hit.point - left.point).normalized();
         let normal = Vec2::new(-tangent.y, tangent.x);
         // A pod recovery also needs a short walk to the rebuilt ship. Prefer
@@ -366,7 +379,6 @@ impl SurfaceSortieState {
         if normal.dot(up) < if pod { 0.995 } else { 0.98 } {
             return None;
         }
-        let position = left.point.midpoint(right_hit.point);
         let vehicle_position = position + normal * if pod { 0.85 } else { 5.45 };
         // Rays can miss a step under the hull between the feet. Allow modest
         // sideways drift and settling depth when checking the complete hull.
@@ -459,7 +471,8 @@ impl SurfaceSortieState {
         };
         let hatch_clear = |hatch: RayHit, position: Vec2, angle: f32| {
             let radial = (position - frame.position).normalized();
-            hatch.normal.dot(radial) >= 0.65
+            !self.world.is_world_point_wet(id.planet, hatch.point, 0.5)
+                && hatch.normal.dot(radial) >= 0.65
                 && [hatch.normal, radial].into_iter().all(|axis| {
                     let point = hatch.point + axis * (spec.half_height() + 0.12);
                     let rotation = rotation_for_direction(axis);
@@ -540,7 +553,10 @@ impl SurfaceSortieState {
                     },
                     &ground,
                 )
-                .map(|hit| hit.map(|h| h.point)),
+                .map(|hit| {
+                    hit.filter(|h| !self.world.is_world_point_wet(id.planet, h.point, 0.5))
+                        .map(|h| h.point)
+                }),
         })
     }
 

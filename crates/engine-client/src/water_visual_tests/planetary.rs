@@ -301,3 +301,102 @@ fn live_spacewars_water_scenario_renders_oceans_ship_asteroids_and_moon_transfer
         "expected moon + both asteroid splashes: {diag:?}"
     );
 }
+
+#[test]
+fn material_spacewars_seeded_continental_lakes_render_and_respect_water_setting() {
+    use engine_common::{Camera2, RenderPoint, Settings};
+    use scenario_spacewars::surface_sortie::SurfaceSortieScenario;
+
+    let output =
+        std::env::var_os("SPACEWARS_PLANETARY_WATER_ARTIFACTS").map(std::path::PathBuf::from);
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let viewport = Viewport::new(800.0, 480.0);
+
+    // 1. Bare scenario init (before calling `enable_seeded_planet_water`) installs no planetary water.
+    let dry = SurfaceSortieScenario::init_material_match(42);
+    assert!(dry.planetary_water_diagnostics().is_none());
+
+    // 2. Enabling seeded seas on a Material Spacewars match creates 1..=2 wet
+    //    planets (out of 3) and renders visible deep sea water inside carved banks.
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    let seeded = state.enable_seeded_planet_water(42);
+    assert!((1..=2).contains(&seeded));
+    let dt = Duration::from_nanos(16_666_667);
+    for _ in 0..30 {
+        SurfaceSortieScenario::step(&mut state, &[], dt);
+    }
+    let diag = state.planetary_water_diagnostics().unwrap();
+    assert_eq!(diag.planets, seeded);
+    assert!(diag.total_volume > 150.0);
+
+    // Frame the wet planet cleanly in the Material Spacewars renderer.
+    let mut wet_frame = None;
+    for (idx, planet) in state.planets().iter().enumerate() {
+        let camera = Camera2::new(
+            RenderPoint::new(planet.position.x, planet.position.y),
+            planet.radius * 2.7,
+        );
+        let frame = SurfaceSortieScenario::player_frame_with_camera(
+            &state,
+            0,
+            camera,
+            Some(RenderPoint::new(viewport.width, viewport.height)),
+        );
+        let pixels = raster(&frame, viewport);
+        let water_pixels = pixels.as_slice().iter().filter(|p| is_water(**p)).count();
+        if water_pixels > 800 {
+            wet_frame = Some((idx, pixels, water_pixels));
+            break;
+        }
+    }
+    let (wet_idx, pixels, water_pixels) =
+        wet_frame.expect("expected seeded Material Spacewars sea planet to render visible water");
+    assert!(
+        water_pixels > 800,
+        "sea planet {wet_idx} rendered too few water pixels: {water_pixels}"
+    );
+    if let Some(dir) = &output {
+        write_png(
+            &dir.join("material-spacewars-continental-lake.png"),
+            &pixels,
+        );
+    }
+
+    // 3. Verify `spacewars` client scenario enables water by default and
+    //    respects turning `settings.material_combat.water = false`.
+    let registration = crate::client_scenarios::registration("spacewars").unwrap();
+    let mut settings = Settings::default();
+    assert!(settings.material_combat.water);
+    let wet_client = registration
+        .create(
+            42,
+            &settings,
+            viewport,
+            crate::client_scenarios::ScenarioStartMode::Normal,
+        )
+        .expect("create default wet spacewars match");
+    let wet_diag = wet_client.runtime_diagnostics();
+    assert!(
+        wet_diag.contains("planetary_water_planets="),
+        "expected default seeded water in runtime diagnostics: {wet_diag}"
+    );
+    let frames = wet_client.render_frames(viewport);
+    assert!(!frames.is_empty());
+
+    settings.material_combat.water = false;
+    let dry_client = registration
+        .create(
+            42,
+            &settings,
+            viewport,
+            crate::client_scenarios::ScenarioStartMode::Normal,
+        )
+        .expect("create dry spacewars match");
+    assert!(
+        !dry_client
+            .runtime_diagnostics()
+            .contains("planetary_water_planets=")
+    );
+}

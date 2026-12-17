@@ -502,6 +502,9 @@ fn with_seats(
     let tank_lab = registration.id == TANK_CONTROL_REGISTRATION.id;
     if !tank_lab {
         state.set_asteroid_pressure(settings.material_combat.asteroids);
+        if settings.material_combat.water && registration.id == MATCH_REGISTRATION.id {
+            state.enable_seeded_planet_water(seed);
+        }
         if settings.material_combat.loose_dirt {
             state.enable_dirt_mode(settings.material_combat.dirt_mode);
         }
@@ -820,8 +823,18 @@ impl ClientScenario for MaterialMissionClientScenario {
         let Some(round) = self.sortie.state.match_observation() else {
             return String::new();
         };
+        let water_line =
+            self.sortie
+                .state
+                .planetary_water_diagnostics()
+                .map_or_else(String::new, |d| {
+                    format!(
+                        "\nplanetary_water_planets={}\nplanetary_water_volume={:.1}",
+                        d.planets, d.total_volume
+                    )
+                });
         format!(
-            "match_seed={}\nmatch_tick={}\nmatch_player_1={}\nmatch_player_2={}\nmatch_remaining_seconds={}\nmatch_owned_planets={},{}\nmatch_finish_reason={:?}\nmatch_result={}\n{}\n{}",
+            "match_seed={}\nmatch_tick={}\nmatch_player_1={}\nmatch_player_2={}\nmatch_remaining_seconds={}\nmatch_owned_planets={},{}\nmatch_finish_reason={:?}\nmatch_result={}\n{}\n{}{}",
             self.seed,
             self.sortie.state.tick(),
             if self.bots[0] {
@@ -889,6 +902,7 @@ impl ClientScenario for MaterialMissionClientScenario {
                 .unwrap()
             ),
             self.sortie.runtime_diagnostics(),
+            water_line,
         )
     }
     #[cfg(test)]

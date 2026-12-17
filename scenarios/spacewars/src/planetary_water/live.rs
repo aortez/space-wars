@@ -14,6 +14,7 @@ use engine_common::{
 };
 use engine_core::{Color, SpacewarsConfig, Vec2};
 use engine_gravity::{GravityId, GravityParticipant};
+use engine_rapier::spaceling::swimming as spaceling_swim;
 use engine_rapier::world::{BodyId as PhysicsBodyId, PhysicsId};
 use engine_terrain::{Brush, EditMode, TerrainEdit};
 use engine_water::planetary::{
@@ -38,7 +39,6 @@ const TANK_CHASSIS_WATER_RADIUS: f32 = 1.35;
 const TANK_WHEEL_WATER_RADIUS: f32 = 0.45;
 const ROVER_CHASSIS_WATER_RADIUS: f32 = 1.0;
 const ROVER_WHEEL_WATER_RADIUS: f32 = 0.4;
-const SPACELING_WATER_RADIUS: f32 = 0.45;
 const WOOD_WATER_RADIUS: f32 = 0.6;
 const WATER_WORLD_BASE_LAYER: i32 = PLANET_LAYER + 2;
 const MAX_WATER_VOLUME: f64 = 1.0e12;
@@ -223,24 +223,27 @@ fn validate_target_surface(bed_r: f64, ocean_depth: f64) -> Result<f64, Planetar
 }
 
 impl SpacewarsState {
-    /// Opts `planet_index` into a live planetary polar ocean filled to
-    /// `ocean_depth` meters above its solid surface radius, returning the added
-    /// unit-depth liquid volume (m²).
-    ///
-    /// Idempotent: calling `enable_planet_water` again on an already-enabled
-    /// planet returns `Ok(0.0)` without mutating or refilling its ocean (use
-    /// [`Self::refill_planet_water`] to top up an existing ocean explicitly).
-    /// Errors are atomic and never leave an empty water system installed.
-    pub fn enable_planet_water(
+    /// Opts `planet_index` into a dry planetary water shell (zero initial liquid)
+    /// synchronized with its destructible terrain bed, ready for basin/lake fills
+    /// via [`Self::fill_planet_water_arc`]. Idempotent and atomic on error.
+    pub fn enable_planet_water_empty(
         &mut self,
         planet_index: usize,
-        ocean_depth: f64,
-    ) -> Result<f64, PlanetaryWaterError> {
+    ) -> Result<usize, PlanetaryWaterError> {
         let Some(&planet) = self.planets.get(planet_index) else {
             return Err(PlanetaryWaterError::InvalidIndex);
         };
         if !planet.radius.is_finite() || planet.radius <= 0.0 || !planet.mass.is_finite() {
             return Err(PlanetaryWaterError::InvalidPlanet);
+        }
+
+        if let Some(water) = &self.planetary_water
+            && let Some(slot) = water
+                .slots
+                .iter()
+                .find(|slot| slot.planet_index == planet_index)
+        {
+            return Ok(slot.water_index);
         }
 
         // Separate solid bed/fill radius (`BODY_BOUNDS_RADIUS_SCALE * radius`)
@@ -249,17 +252,6 @@ impl SpacewarsState {
         // including inside flooded craters.
         let gravity_ref_r = f64::from(planet.radius);
         let bed_r = f64::from(planet.radius * BODY_BOUNDS_RADIUS_SCALE);
-        let target_surface = validate_target_surface(bed_r, ocean_depth)?;
-
-        if let Some(water) = &self.planetary_water
-            && water
-                .slots
-                .iter()
-                .any(|slot| slot.planet_index == planet_index)
-        {
-            return Ok(0.0);
-        }
-
         let columns = planet_columns_for_radius(planet.radius);
         let min_core = (bed_r * 0.1).max(2.0).min(gravity_ref_r);
         let fixed_dt = f64::from(self.config.delta_time()).max(1e-6);
@@ -288,13 +280,8 @@ impl SpacewarsState {
             return Err(PlanetaryWaterError::InvalidPlanet);
         }
 
-        // Construct transactionally when enabling the first planet so a failed
-        // call never leaves an empty `Some(SpacewarsWater)` attached.
         if let Some(water) = &mut self.planetary_water {
             let water_index = water.world.add_planet(spec)?;
-            let added = water
-                .world
-                .fill_to_surface_radius(water_index, target_surface)?;
             water.slots.push(WaterPlanetSlot {
                 planet_index,
                 water_index,
@@ -302,10 +289,9 @@ impl SpacewarsState {
                 columns,
                 min_core_radius: min_core,
             });
-            Ok(added)
+            Ok(water_index)
         } else {
-            let mut world = PlanetaryWaterWorld::new(PlanetaryWaterConfig::default(), vec![spec])?;
-            let added = world.fill_to_surface_radius(0, target_surface)?;
+            let world = PlanetaryWaterWorld::new(PlanetaryWaterConfig::default(), vec![spec])?;
             self.planetary_water = Some(Box::new(SpacewarsWater {
                 world,
                 slots: vec![WaterPlanetSlot {
@@ -323,8 +309,158 @@ impl SpacewarsState {
                 crater_syncs: 0,
                 last_immersed_bodies: 0,
             }));
-            Ok(added)
+            Ok(0)
         }
+    }
+
+    /// Opts `planet_index` into a live planetary polar ocean filled to
+    /// `ocean_depth` meters above its solid surface radius, returning the added
+    /// unit-depth liquid volume (m²).
+    ///
+    /// Idempotent: calling `enable_planet_water` again on an already-enabled
+    /// planet returns `Ok(0.0)` without mutating or refilling its ocean (use
+    /// [`Self::refill_planet_water`] to top up an existing ocean explicitly).
+    /// Errors are atomic and never leave an empty water system installed.
+    pub fn enable_planet_water(
+        &mut self,
+        planet_index: usize,
+        ocean_depth: f64,
+    ) -> Result<f64, PlanetaryWaterError> {
+        let Some(&planet) = self.planets.get(planet_index) else {
+            return Err(PlanetaryWaterError::InvalidIndex);
+        };
+        if !planet.radius.is_finite() || planet.radius <= 0.0 || !planet.mass.is_finite() {
+            return Err(PlanetaryWaterError::InvalidPlanet);
+        }
+
+        let bed_r = f64::from(planet.radius * BODY_BOUNDS_RADIUS_SCALE);
+        let target_surface = validate_target_surface(bed_r, ocean_depth)?;
+
+        if let Some(water) = &self.planetary_water
+            && water
+                .slots
+                .iter()
+                .any(|slot| slot.planet_index == planet_index)
+        {
+            return Ok(0.0);
+        }
+
+        let water_index = self.enable_planet_water_empty(planet_index)?;
+        self.planetary_water
+            .as_deref_mut()
+            .expect("installed by enable_planet_water_empty")
+            .world
+            .fill_to_surface_radius(water_index, target_surface)
+    }
+
+    /// Fills an angular lake/sea arc on an already-enabled planet up to
+    /// `target_surface_radius` (in planet-local meters), returning volume added.
+    pub fn fill_planet_water_arc(
+        &mut self,
+        planet_index: usize,
+        center_angle: f64,
+        half_arc: f64,
+        target_surface_radius: f64,
+    ) -> Result<f64, PlanetaryWaterError> {
+        let Some(water) = &mut self.planetary_water else {
+            return Err(PlanetaryWaterError::InvalidIndex);
+        };
+        let Some(slot) = water
+            .slots
+            .iter()
+            .find(|slot| slot.planet_index == planet_index)
+        else {
+            return Err(PlanetaryWaterError::InvalidIndex);
+        };
+        water.world.fill_arc_to_surface_radius(
+            slot.water_index,
+            center_angle,
+            half_arc,
+            target_surface_radius,
+        )
+    }
+
+    /// Flood-fills the single connected recessed basin around `center_angle`
+    /// below `target_surface_radius`, clamping below the enclosing dry rims so
+    /// the lake starts in exact hydrostatic equilibrium.
+    pub fn fill_planet_connected_basin(
+        &mut self,
+        planet_index: usize,
+        center_angle: f64,
+        target_surface_radius: f64,
+    ) -> Result<f64, PlanetaryWaterError> {
+        let Some(water) = &mut self.planetary_water else {
+            return Err(PlanetaryWaterError::InvalidIndex);
+        };
+        let Some(slot) = water
+            .slots
+            .iter()
+            .find(|slot| slot.planet_index == planet_index)
+        else {
+            return Err(PlanetaryWaterError::InvalidIndex);
+        };
+        water.world.fill_connected_basin_to_radius(
+            slot.water_index,
+            center_angle,
+            target_surface_radius,
+        )
+    }
+
+    /// Synchronizes an already-enabled planet's water bed and terrain hash
+    /// silently after world-generation terrain carving (no crater splash or
+    /// crater-sync diagnostic bump).
+    pub(crate) fn sync_planet_bed_silently(&mut self, planet_index: usize) {
+        let Some(terrain) = self.terrain.planets.get(&planet_index) else {
+            return;
+        };
+        let Some(water) = self.planetary_water.as_deref_mut() else {
+            return;
+        };
+        let Some(slot) = water
+            .slots
+            .iter_mut()
+            .find(|slot| slot.planet_index == planet_index)
+        else {
+            return;
+        };
+        let new_bed = sample_terrain_bed_radii(&terrain.field, slot.columns, slot.min_core_radius);
+        let _ = water.world.update_bed_radii(slot.water_index, &new_bed);
+        slot.terrain_hash = Some(terrain.hash);
+    }
+
+    /// Returns true if `world_point` lies on or beneath standing water on
+    /// `planet_index` (with vertical freeboard `margin` in meters). Returns
+    /// `false` immediately when planetary water is disabled.
+    pub fn is_world_point_wet(&self, planet_index: usize, world_point: Vec2, margin: f32) -> bool {
+        let Some(water) = self.planetary_water.as_deref() else {
+            return false;
+        };
+        let Some(slot) = water
+            .slots
+            .iter()
+            .find(|slot| slot.planet_index == planet_index)
+        else {
+            return false;
+        };
+        let Some((_bed, surface, depth)) = water
+            .world
+            .planet_column_at_world(slot.water_index, world_point)
+        else {
+            return false;
+        };
+        if depth <= 0.05 {
+            return false;
+        }
+        let pose = water.world.planets()[slot.water_index].pose();
+        let (r, _) = pose.world_to_local_polar(world_point);
+        r <= surface + f64::from(margin.max(0.0))
+    }
+
+    /// Returns true if `world_point` is submerged inside any planetary ocean or lake.
+    pub fn is_point_submerged(&self, world_point: Vec2) -> bool {
+        self.planetary_water
+            .as_deref()
+            .is_some_and(|water| water.world.is_point_submerged(world_point))
     }
 
     /// Tops up an already-enabled planet ocean to at least `ocean_depth` meters
@@ -492,17 +628,22 @@ fn carved_arc_splashes(old_bed: &[f64], new_bed: &[f64], dtheta: f64) -> Vec<Spl
         .collect()
 }
 
-/// Phase 1 (before `state.physics.step(dt)`): aligns each ocean to its planet's
-/// completed pre-step pose `t` (with exact kinematic velocity toward `t + dt`),
-/// syncs any newly committed terrain craters, queries immersion against Rapier
-/// bodies at `t`, applies stability-clamped buoyancy/drag/torque forces, and
-/// fires water-entry splashes.
-pub(crate) fn prepare_forces_before_physics(
+/// Phase 1a (before gravity & on-foot spaceling controls): aligns each ocean to
+/// its planet's completed pre-step pose `t` (with exact kinematic velocity
+/// toward `t + dt`), syncs newly committed terrain craters, and updates each
+/// on-foot spaceling's unified swimming immersion state so underwater jetpack
+/// suppression and surface liftoff stay synchronized on the exact tick.
+pub(crate) fn sync_pre_step_water(
     state: &mut SpacewarsState,
-    pilots: &[surface_sortie::SurfacePilot],
+    pilots: &mut [surface_sortie::SurfacePilot],
     dt: f32,
 ) {
     if state.planetary_water.is_none() || !dt.is_finite() || dt <= 0.0 {
+        for pilot in pilots {
+            if let Some(body) = pilot.body_mut() {
+                body.update_water_immersion(None, dt);
+            }
+        }
         return;
     }
 
@@ -546,8 +687,82 @@ pub(crate) fn prepare_forces_before_physics(
         }
     }
 
-    // 2. Apply radial buoyancy, stability-clamped drag, and hysteresis-armed
-    //    water-entry splashes to live Rapier bodies at their consistent pose `t`.
+    // 2. Feed pre-step immersion and visor submersion into every on-foot
+    //    spaceling before `apply_control_with_queries` runs.
+    for pilot in pilots {
+        let Some(body) = pilot.body_mut() else {
+            continue;
+        };
+        let Some(motion) = state.physics.world.motion(body.body()) else {
+            body.update_water_immersion(None, dt);
+            continue;
+        };
+        let Some(center) = state.physics.world.center_of_mass(body.body()) else {
+            body.update_water_immersion(None, dt);
+            continue;
+        };
+        let spec = body.spec();
+        let radius = spaceling_swim::equivalent_water_radius(spec);
+        let imm = water.world.immersion(PlanetaryBodyQuery {
+            center,
+            radius,
+            velocity: motion.linear_velocity,
+            angular_velocity: motion.angular_velocity,
+        });
+        // Always sample visor submersion independently of the buoyancy disk
+        // (the visor sits 0.30 m from center while the equivalent disk radius
+        // is 0.2825 m, and uneven shoreline columns can submerge the visor
+        // even when the disk has zero overlap).
+        let visor = spaceling_swim::visor_position(spec, motion);
+        let visor_info = water.world.submerged_point_info(visor);
+        if imm.planet.is_some() && imm.submerged_area > 1e-9 {
+            body.update_water_immersion(
+                Some(spaceling_swim::SwimSample {
+                    up: imm.radial_up,
+                    submerged_fraction: imm.submerged_fraction as f32,
+                    visor_submerged: visor_info.is_some(),
+                    water_velocity: imm.water_velocity,
+                }),
+                dt,
+            );
+        } else if let Some((up, water_velocity)) = visor_info {
+            body.update_water_immersion(
+                Some(spaceling_swim::SwimSample {
+                    up,
+                    submerged_fraction: 0.0,
+                    visor_submerged: true,
+                    water_velocity,
+                }),
+                dt,
+            );
+        } else {
+            body.update_water_immersion(None, dt);
+        }
+    }
+
+    state.planetary_water = Some(water);
+}
+
+/// Phase 1b (after `apply_world_gravity` clears forces, before `physics.step`):
+/// queries immersion against Rapier bodies at pose `t`, applies stability-
+/// clamped buoyancy/drag/torque forces, applies active spaceling swimming
+/// strokes, and fires hysteresis-armed water-entry splashes.
+pub(crate) fn apply_forces_before_physics(
+    state: &mut SpacewarsState,
+    pilots: &[surface_sortie::SurfacePilot],
+    dt: f32,
+) {
+    if state.planetary_water.is_none() || !dt.is_finite() || dt <= 0.0 {
+        return;
+    }
+
+    let mut water = state
+        .planetary_water
+        .take()
+        .expect("checked planetary_water.is_some()");
+
+    // Apply radial buoyancy, stability-clamped drag, and hysteresis-armed
+    // water-entry splashes to live Rapier bodies at their consistent pose `t`.
     let mut actors: Vec<(u64, PhysicsBodyId, f32, bool)> = Vec::new();
     for (idx, ship) in state.ships.iter().enumerate() {
         if ship.dead || state.physics.ship_is_constrained(idx) {
@@ -586,14 +801,14 @@ pub(crate) fn prepare_forces_before_physics(
     }
 
     for pilot in pilots {
-        if pilot.aboard_ship() {
+        let Some(body) = pilot.body() else {
             continue;
-        }
+        };
         let entity = surface_sortie::pilot_physics_id(pilot.owner);
         actors.push((
             entity.value(),
-            physics::primary_body(entity),
-            SPACELING_WATER_RADIUS,
+            body.body(),
+            spaceling_swim::equivalent_water_radius(body.spec()),
             false,
         ));
     }
@@ -729,6 +944,13 @@ pub(crate) fn prepare_forces_before_physics(
     }
 
     water.splash_disarmed = seen_disarmed;
+
+    // Apply unified swimming strokes (kick + lateral paddle) for active swimmers.
+    for pilot in pilots {
+        if let Some(body) = pilot.body() {
+            body.apply_swim_forces(&mut state.physics.world, pilot.control);
+        }
+    }
 
     for (water_planet_idx, impulse) in queued_splashes {
         if let Ok(ejected) = water.world.kick_splash(water_planet_idx, impulse)

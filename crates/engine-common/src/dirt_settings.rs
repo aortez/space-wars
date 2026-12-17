@@ -44,11 +44,16 @@ mod tests {
         let old: MaterialCombatSettings = toml::from_str("loose_dirt = true").unwrap();
         assert!(old.loose_dirt);
         assert_eq!(old.dirt_mode, DirtMode::Round);
+        assert!(old.water);
         assert!(!MaterialCombatSettings::default().loose_dirt);
+        assert!(MaterialCombatSettings::default().water);
+        let dry: MaterialCombatSettings = toml::from_str("water = false").unwrap();
+        assert!(!dry.water);
         for dirt_mode in DirtMode::ALL {
             let settings = MaterialCombatSettings {
                 loose_dirt: true,
                 dirt_mode,
+                water: false,
                 ..Default::default()
             };
             let saved = toml::to_string(&settings).unwrap();

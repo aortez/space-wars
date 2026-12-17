@@ -134,10 +134,14 @@ pub(super) fn frame_with_storage(
         }
     }
     terrain::render_loose(&mut frame, &state.world, view);
+    // `viewport` is an optional culling rect only (`None` renders the unculled
+    // reference frame), so water LOD and rim stroke width must depend only on
+    // `camera` and not on whether culling is enabled.
+    const WATER_REFERENCE_VIEWPORT_HEIGHT: f32 = 480.0;
     crate::planetary_water::live::render_in_world_on_layer(
         &state.world,
         camera,
-        viewport.map_or(480.0, |v| v.y),
+        WATER_REFERENCE_VIEWPORT_HEIGHT,
         PLANET_LAYER + 2,
         &mut frame,
     );
@@ -696,13 +700,13 @@ pub(super) fn draw_spaceling(
     };
     for side in [-1.0, 1.0] {
         let swing = stride * side;
-        limb(
-            frame,
-            local(side * 0.1, -0.15),
-            local(side * 0.12 + swing * 0.25, -0.8),
-            LIGHT,
-            0.13 * scale,
-        );
+        let foot = if snapshot.swimming {
+            let kick = side * (snapshot.swim_seconds * std::f32::consts::TAU * 1.8).sin();
+            local(side * 0.24 + facing * 0.18 * kick, -0.72 + 0.15 * kick)
+        } else {
+            local(side * 0.12 + swing * 0.25, -0.8)
+        };
+        limb(frame, local(side * 0.1, -0.15), foot, LIGHT, 0.13 * scale);
         let shoulder = local(side * 0.2, 0.3);
         if let Some(SurfaceHand::Holding {
             point, side: held, ..
@@ -713,6 +717,17 @@ pub(super) fn draw_spaceling(
             limb(frame, shoulder, elbow, suit, 0.12 * scale);
             limb(frame, elbow, point, LIGHT, 0.12 * scale);
             circle(frame, 5, point, 0.13 * scale, AMBER);
+        } else if snapshot.swimming {
+            // Both hands scull in unison while legs alternate, matching Clock's spaceling.
+            let lift = -0.2 + 0.75 * (snapshot.swim_seconds * std::f32::consts::TAU * 1.8).cos();
+            let arm_angle = if side > 0.0 {
+                lift
+            } else {
+                std::f32::consts::PI - lift
+            };
+            let hand_pos =
+                shoulder + Vec2::from_radians(arm_angle + snapshot.motion.angle) * (0.5 * scale);
+            limb(frame, shoulder, hand_pos, suit, 0.12 * scale);
         } else {
             limb(
                 frame,

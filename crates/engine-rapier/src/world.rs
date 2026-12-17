@@ -1810,6 +1810,11 @@ impl PhysicsWorld {
         self.raw.bodies.get(handle).map(RigidBody::mass)
     }
 
+    pub fn collider_friction(&self, id: ColliderId) -> Option<f32> {
+        let handle = self.collider_handle(id)?;
+        self.raw.colliders.get(handle).map(Collider::friction)
+    }
+
     pub fn body_kind(&self, id: BodyId) -> Option<BodyKind> {
         let body = self.raw.bodies.get(self.body_handle(id)?)?;
         Some(match body.body_type() {

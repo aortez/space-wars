@@ -116,4 +116,79 @@ impl Terrain {
         }
         self.distances = Some(values);
     }
+
+    /// Carves every solid cell where `distance(cell_center) < 0.0` into `VOID`
+    /// and updates the sub-cell surface distance band smoothly (`min`),
+    /// producing scallop-free interpolated contours and collider normals.
+    /// Returns the number of cells removed. Atomic on non-finite input.
+    pub fn carve_distance_band(
+        &mut self,
+        mut distance: impl FnMut(Vec2) -> f32,
+    ) -> Result<usize, TerrainError> {
+        if self.revision == u64::MAX {
+            return Err(TerrainError("terrain revision exhausted"));
+        }
+        let len = self.cells.len();
+        let mut evaluated = Vec::with_capacity(len);
+        for y in 0..self.height as i32 {
+            for x in 0..self.width as i32 {
+                let d = distance(self.cell_center(CellCoord::new(x, y)));
+                if !d.is_finite() {
+                    return Err(TerrainError("non-finite carve distance"));
+                }
+                evaluated.push(d);
+            }
+        }
+
+        let chunks_x = self.width.div_ceil(CHUNK_SIZE);
+        let mut dirty = vec![false; self.chunk_count()];
+        let mut removed = 0usize;
+        let mut changed_any = false;
+
+        for (index, &d) in evaluated.iter().enumerate() {
+            if self.cells[index].material != MaterialId::VOID && d < 0.0 {
+                self.cells[index] = Cell::VOID;
+                removed += 1;
+                changed_any = true;
+                let x = (index as u32) % self.width;
+                let y = (index as u32) / self.width;
+                let chunk = y / CHUNK_SIZE * chunks_x + x / CHUNK_SIZE;
+                dirty[chunk as usize] = true;
+            }
+        }
+
+        if let Some(mut values) = self.distances.take() {
+            for (index, &d) in evaluated.iter().enumerate() {
+                let solid = self.cells[index].material != MaterialId::VOID;
+                let next_raw = if solid {
+                    values[index].min(d)
+                } else if values[index] > 0.0 {
+                    d.min(-self.cell_size * 0.001)
+                } else {
+                    values[index].min(d)
+                };
+                let next = self.bound_distance(next_raw, solid);
+                if next != values[index] {
+                    values[index] = next;
+                    changed_any = true;
+                    let x = (index as u32) % self.width;
+                    let y = (index as u32) / self.width;
+                    let chunk = y / CHUNK_SIZE * chunks_x + x / CHUNK_SIZE;
+                    dirty[chunk as usize] = true;
+                }
+            }
+            self.distances = Some(values);
+        }
+
+        if changed_any {
+            self.revision += 1;
+            for (chunk, is_dirty) in dirty.into_iter().enumerate() {
+                if is_dirty {
+                    self.chunk_revisions[chunk] = self.revision;
+                }
+            }
+        }
+        debug_assert!(self.validate_distances().is_ok());
+        Ok(removed)
+    }
 }

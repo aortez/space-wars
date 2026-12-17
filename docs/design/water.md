@@ -2645,3 +2645,81 @@ Key `#447` additions and remedies:
   active-rain SVG-string prep cost and its focused `render.rs` follow-up
   remedy documented explicitly. Raw local artifacts stay outside Git at
   `/home/data2/space-wars3-artifacts/water-447/`.
+
+## Spacewars planetary and multi-gravity water (#1044)
+
+Flat-world `engine-water` remains lean and Cartesian for Clock, Scorched Earth,
+and flat arenas. Planetary and multi-gravity water lives in a separate
+`engine_water::planetary` module (`crates/engine-water/src/planetary/`) bridged
+into Spacewars by `scenarios/spacewars/src/planetary_water/`.
+
+### Architecture and scope boundaries
+
+- **Polar surface shells (`r(θ)` modulo `2π`):** Each opted-in planet stores
+  angular water columns with exact annular-sector area
+  `V_i = 0.5 * (r_surf² - r_bed²) * Δθ`, donor-limited conservative flux across
+  periodic faces, scale-selective lateral viscosity, and capillary surface
+  curvature so concentric oceans hold exact hydrostatic equilibrium and crater
+  infill stays smooth and strictly volume-conserving.
+- **Destructible terrain and crust breaches:** Exact radial DDA sampling
+  (`sample_terrain_bed_radii`) tracks `TerrainField` excavation per contiguous
+  carved arc. Lowering `r_bed` pulls neighboring ocean into fresh craters; if a
+  blast punches all the way through a planet's crust floor, unsupported column
+  volume is released as ballistic droplets preserving global mass/volume.
+- **Multi-gravity ballistic droplets:** Splashes, entry kicks, supercritical
+  spin shedding, and crust breaches launch compact ballistic droplets
+  integrated against live `engine-gravity` N-body fields (`sample_acceleration`)
+  with continuous swept capture across moving/rotating planets so droplets can
+  arc from a moon onto a neighboring planet without tunneling or ledger drift.
+- **Live Spacewars integration (`Option<Box<SpacewarsWater>>`):** Dry matches
+  execute zero water code and keep deterministic `navigation-v1` /
+  `strategy-v1` baselines bit-identical. Wet matches step in two phases around
+  `state.physics.step(dt)`—pre-step immersion, buoyancy, stability-clamped
+  drag/torque, and hysteresis entry splashes at Rapier's completed pose `t`,
+  followed by swept ocean/droplet advection to `t + dt`—keeping orbiting,
+  sunless translating, and active Surface Sortie frames aligned.
+- **Unified Clock and Spacewars spaceling swimming:** Shared swimming kinematics
+  (`engine_rapier::spaceling::swimming`) give both Clock and Spacewars
+  spacelings identical capsule-area neutral buoyancy (`equivalent_water_radius`),
+  kick/paddle accelerations (`20 m/s²` / `6 m/s²`), visor-submerged jetpack
+  suppression with clean surface jetpack takeoff, and synchronized swimming limb
+  animation. Ships and tanks take pure physical buoyancy and drag.
+- **Seeded continental seas in Material Spacewars:** Controlled by the saved
+  `Water` (`On` / `Off`, default `On`) setting in Material Match settings
+  (`material_combat.water`). When enabled, a deterministic subset of
+  destructible planets (1–2 planets in a 3-planet match; 2–3 in a 4–5 planet
+  arena, always leaving at least one dry planet in the system) carves 1–2 deep,
+  flat-bottomed continental basins (~19–24% of planet radius for broad seas and
+  ~15–20% for twin seas, with smooth <=27° cosine beaches) strictly clear of
+  starting ships and outposts, flood-filling each connected basin below its
+  continental rim in exact hydrostatic equilibrium; base placement, garrison
+  spawns, bot landing-site discovery, and ship rebuild search skip wet arcs and
+  hatches.
+- **Explicit boundaries:** Single-valued polar `r(θ)` covers open-sky oceans,
+  lakes, and craters (not pressurized underground caves/tunnels). Water remains
+  pure liquid in `#1044`; atmosphere/evaporation/ice coupling defers to
+  `#430`–`#435`. All planets obey Spacewars' `SURFACE_GRAVITY` (`18 m/s²`)
+  meter/tonne/second world scale.
+
+### Hardware performance (`sw-picade`, Raspberry Pi 4)
+
+Measured with `scenarios/spacewars/examples/planetary_water_benchmark.rs`
+cross-compiled to aarch64 (`glibc 2.39`) and run 3× on `sw-picade` (Raspberry
+Pi 4 Model B Rev 1.4, Cortex-A72, Linux `6.12.93-v8`, kiosk active):
+
+| Workload | Scope | Pi 4 median p50 | Pi 4 median p95 | Pi 4 median p99 | Frame geometry (wet planet 1) |
+|---|---|---:|---:|---:|---|
+| Isolated two-body solver | 2 planets (`128 + 64` cols) + crater + moon splash | `0.264 ms` | `0.351 ms` | `0.414 ms` | — |
+| `render_arcs` extraction | Orbital 480p / 1080p & close-up 768p | `0.038 ms` | `0.038 ms` | — | 4 arcs, 392 verts |
+| Live `spacewars-water` step | Full Rapier + 2 oceans + asteroids + moon transfer | `0.621 ms` | `0.827 ms` | `0.886 ms` | — |
+| Material match (dry control) | 3 destructible planets, seed 42 (sim only) | `1.084 ms` | `1.325 ms` | `1.377 ms` | 5,405 primitives (`0` water) |
+| Material match (seeded seas) | 3 planets (2 wet ocean planets, seed 42, sim only) | `1.442 ms` | `1.697 ms` | `1.771 ms` | 5,207 primitives (`117` water) |
+
+The timings above measure simulation stepping and render-frame primitive
+extraction (excluding GPU/software rasterization and display presentation).
+Isolated two-body planetary water runs in `0.26 ms` (`p50`) on Cortex-A72, full
+live `spacewars-water` simulation stays near `0.62 ms` (`p50`), and adding two
+seeded deep-ocean planets to a live 3-planet Material Spacewars match adds
+`+0.36 ms` (`p50`) of simulation time while keeping total framed primitives
+lower than the uncarved dry planet (`5,207` vs `5,405`, including `117` water
+primitives).
