@@ -1110,6 +1110,14 @@ impl Guard {
             };
             let mut begun = bracket.clone();
             begun.restart(|_| power, cannon::MAX_POWER);
+            let unleadable = velocity != Vec2::ZERO
+                && begins.lead(elevation, velocity).is_none()
+                && aimed
+                    .flight(elevation, begun.power)
+                    .is_some_and(|flight| velocity.length() * flight > SHIP_REACH);
+            if unleadable {
+                return None;
+            }
             let clearance = friend_clearance(body);
             let round = || {
                 let kept = keeps.filter(|&(target, _)| target == body);
@@ -1123,7 +1131,13 @@ impl Guard {
             };
             let spares = aimed.spares(elevation, begun.power, here, geometry.target, clearance)
                 && in_the_way(&round, body).is_none();
-            spares.then(|| frame.world(aimed.geometry.target))
+            spares.then(|| {
+                let (fired, fired_elevation, fired_power) = round();
+                let landing = fired
+                    .lands(fired_elevation, fired_power, here.length())
+                    .map(|at| frame.world(at));
+                (frame.world(aimed.geometry.target), landing)
+            })
         };
         let reaches = |geometry, velocity, body| aims(geometry, velocity, body).is_some();
         let choice = self.choose(state, id, &opponents, aim, velocity, aims);
@@ -1263,7 +1277,13 @@ impl Guard {
             // which the guard would drive away from.
             let (elevation, power) = (self.bracket.elevation, self.bracket.power);
             let (opponent, clearance) = (unled.geometry.target, friend_clearance(target));
+            let unleadable = choice.velocity != Vec2::ZERO
+                && unled.lead(elevation, choice.velocity).is_none()
+                && aimed
+                    .flight(elevation, power)
+                    .is_some_and(|flight| choice.velocity.length() * flight > SHIP_REACH);
             let hold = match reach {
+                Reach::Power(_) if unleadable => Some(GuardHold::OutOfReach),
                 Reach::Power(_) if !aimed.spares(elevation, power, here, opponent, clearance) => {
                     Some(GuardHold::TooClose)
                 }
@@ -1289,12 +1309,16 @@ impl Guard {
                 self.spend(target, begun, hold);
             }
             // An aim the guard keeps ahead of its target may lie elsewhere than
-            // the one it judged as it chose, so it looks for a friend near the
-            // aim it would fire at.
+            // the one it judged as it chose, and a round that misses comes down
+            // at tank height elsewhere along the planet, so it looks for a
+            // friend near either point (#825).
             hold.or_else(|| {
-                let aimed = frame.world(aimed.geometry.target);
-                let near = state.tank_friend_near(id, aimed, friend_clearance(target));
-                near.map(|_| GuardHold::FriendNear)
+                let aimed_world = frame.world(aimed.geometry.target);
+                let near_aim = state.tank_friend_near(id, aimed_world, friend_clearance(target));
+                let near_landing = aimed
+                    .lands(elevation, power, here.length())
+                    .and_then(|at| state.tank_friend_near(id, frame.world(at), GROUND_CLEARANCE));
+                near_aim.or(near_landing).map(|_| GuardHold::FriendNear)
             })
         };
         let geometry = aimed.geometry;
@@ -1517,7 +1541,7 @@ impl Guard {
         opponents: &[Opponent],
         aim: impl Fn(Vec2) -> Geometry,
         velocity: impl Fn(&Opponent) -> Vec2,
-        aims: impl Fn(Geometry, Vec2, ShotBody) -> Option<Vec2>,
+        aims: impl Fn(Geometry, Vec2, ShotBody) -> Option<(Vec2, Option<Vec2>)>,
     ) -> Option<Choice> {
         // A target stays spent while it and the tank keep their places.
         self.spent.retain(|spent| {
@@ -1531,8 +1555,9 @@ impl Guard {
             let spent = self.spent.iter().find(|spent| spent.body == body);
             spent.map(|spent| spent.hold)
         };
-        // Where the guard would aim at each opponent it isn't spent on, if it
-        // reaches it with a round that spares the tank.
+        // Where the guard would aim at each opponent it isn't spent on, and
+        // where a round that misses would come down, if it reaches the
+        // opponent with a round that spares the tank.
         let mut aimed_at = [None; MAX_OPPONENTS];
         let mut ahead = |n: usize| {
             *aimed_at[n].get_or_insert_with(|| {
@@ -1544,15 +1569,22 @@ impl Guard {
                 spent(n).is_none().then(aimed).flatten()
             })
         };
-        let friend_near = |state: &SpacewarsState, n: usize, ahead: Option<Vec2>| {
-            let opponent = &opponents[n];
-            let clearance = friend_clearance(opponent.body);
-            let points = [Some(opponent.motion.position), ahead];
-            points
-                .into_iter()
-                .flatten()
-                .any(|point| state.tank_friend_near(id, point, clearance).is_some())
-        };
+        let friend_near =
+            |state: &SpacewarsState, n: usize, ahead: Option<(Vec2, Option<Vec2>)>| {
+                let opponent = &opponents[n];
+                let clearance = friend_clearance(opponent.body);
+                let (aimed, landing) = ahead.map_or((None, None), |(a, l)| (Some(a), l));
+                let near_target = [Some(opponent.motion.position), aimed]
+                    .into_iter()
+                    .flatten()
+                    .any(|point| state.tank_friend_near(id, point, clearance).is_some());
+                let near_landing = landing.is_some_and(|point| {
+                    state
+                        .tank_friend_near(id, point, GROUND_CLEARANCE)
+                        .is_some()
+                });
+                near_target || near_landing
+            };
         let kept = self.target.and_then(|target| {
             opponents
                 .iter()

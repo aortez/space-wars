@@ -770,14 +770,21 @@ impl GuardFixture {
             .iter()
             .flat_map(|sample| sample.ended.iter().map(move |shot| (sample.step, shot)))
             .collect();
-        // No guard's round harms the guard's own tank. A round from a blocked
-        // barrel starts short of the muzzle, where its blast reaches the tank,
-        // so a scene in which a guard fires one fails this as well.
+        // No guard's round harms the guard's own tank or another friendly guard.
+        // A round from a blocked barrel starts short of the muzzle, where its
+        // blast reaches the tank, so a scene in which a guard fires one fails
+        // this as well.
         let spared = ended.iter().all(|(_, shot)| {
             let own = shot.guard.map(|n| ShotBody::Tank(self.guards[n]));
             own.is_none_or(|own| !shot.harmed(own))
         });
         checks.insert("spares_itself", spared);
+        let friends_spared = ended.iter().all(|(_, shot)| {
+            self.guards
+                .iter()
+                .all(|&guard| !shot.harmed(ShotBody::Tank(guard)))
+        });
+        checks.insert("spares_friends", friends_spared);
         // What the first guard did, step by step.
         let seen: Vec<(usize, GuardTrack)> = trace
             .iter()
