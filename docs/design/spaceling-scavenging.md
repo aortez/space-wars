@@ -556,20 +556,27 @@ Replaying the walk without a grip leaves the hatch blocked.
 
 In a second test the pilot already holds the beam. Its target is half
 a meter along the turning ground, with 6 cm of tolerance on approach.
-A short log jams the pilot against the beam. Starting immediately, the
+A short log jams the pilot against the beam. The test starts the pull
+immediately, after two ticks and after one second. In some starts the
 pilot can set the beam down, push the log away and resume the pull.
-Wait two ticks before taking hold and the log catches during the push.
-The pilot hops, lifting one end, and releases it in midair. In both
-starts the pilot gets the same beam back and reaches the target. The
-test then releases the beam, steps back into range and boards. Keeping
-every walk, jump and beam grip but skipping the short log leaves the
-nearest hatch blocked in both starts.
+If the end catches during the push, the pilot hops, lifting one end,
+and releases it in midair. Both maneuvers must occur across the three
+starts. Each time the pilot must recover the same beam, reach the
+target, release it, step back into range and board. Keeping every walk,
+jump and beam grip but skipping the short log leaves the nearest hatch
+blocked in all three starts.
 
 We tried every delay from zero to three seconds at 60 Hz on that planet.
 With the shove alone the pilot boarded in 43 of 181 starts. Adding the
 lift brought that to 154. Easing into the second pull brought it to all
 181, with a jump in 138. In one replay, at a delay of 119 ticks, the
 hatch also cleared without gripping the short log.
+
+The same binary on Ubuntu 24.04 boarded in 180 of 181 starts. At
+173 ticks the short log left reach when the pilot turned. At 129 ticks
+the hatch also cleared in the comparison. The two-tick start needed a
+lift on the development system and a shove on Ubuntu 24.04. Both pilots
+boarded. The exact tick when the log catches depends on the math library.
 
 We also tried seeds 0 through 31 with no delay. Two could not place the
 trial. Ten of the other 30 pulls stalled. Across all 30 the pilot reached
