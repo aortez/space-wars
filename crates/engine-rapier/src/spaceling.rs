@@ -480,11 +480,9 @@ impl SpacelingAssembly {
         let severe = self.update_balance(physics, &snapshot, has_gravity, dt);
         if self.swim.active && self.balance != SpacelingBalance::Balanced {
             // Water cushions impact shocks so splashing down does not strand a
-            // swimmer knocked down beneath the surface.
-            self.balance = SpacelingBalance::Balanced;
-            self.settled_seconds = 0.0;
-            self.recovery_seconds = 0.0;
-            self.get_up_assist = None;
+            // swimmer knocked down beneath the surface. Route through
+            // `set_balance` so knockdown collider friction is cleanly cleared.
+            self.set_balance(physics, SpacelingBalance::Balanced);
         }
         if self.held.is_some() || self.lost_grip.is_some() {
             self.check_grip(physics, &snapshot, control.walk, dt);

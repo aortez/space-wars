@@ -390,6 +390,99 @@ impl PlanetaryWaterWorld {
         Ok(added)
     }
 
+    /// Flood-fills the single contiguous recessed basin around `center_angle`
+    /// where `bed_radius < waterline`, clamping `waterline` strictly below the
+    /// enclosing dry rim columns so the lake starts in exact hydrostatic
+    /// equilibrium with zero initial currents.
+    pub fn fill_connected_basin_to_radius(
+        &mut self,
+        planet: usize,
+        center_angle: f64,
+        target_surface_radius: f64,
+    ) -> Result<f64, PlanetaryWaterError> {
+        let max_area = annular_volume(0.0, target_surface_radius, TAU);
+        if !center_angle.is_finite()
+            || !target_surface_radius.is_finite()
+            || target_surface_radius <= 0.0
+            || !max_area.is_finite()
+            || max_area > MAX_AMOUNT
+        {
+            return Err(PlanetaryWaterError::InvalidAmount);
+        }
+        let Some(target) = self.planets.get_mut(planet) else {
+            return Err(PlanetaryWaterError::InvalidIndex);
+        };
+        let n = target.columns();
+        if n < 3 {
+            return Ok(0.0);
+        }
+        let center_col = target.angle_to_column(center_angle);
+        let beds = target.bed_radii();
+        let center_bed = beds[center_col];
+        if center_bed <= 0.0 || center_bed >= target_surface_radius {
+            return Ok(0.0);
+        }
+
+        // Expand left and right across connected low columns below the target
+        // waterline until encountering enclosing dry rims (or a crust breach).
+        let mut left_steps = 0usize;
+        while left_steps + 1 < n {
+            let candidate = (center_col + n - (left_steps + 1)) % n;
+            let bed = beds[candidate];
+            if bed <= 0.0 || bed >= target_surface_radius {
+                break;
+            }
+            left_steps += 1;
+        }
+        let mut right_steps = 0usize;
+        while left_steps + right_steps + 1 < n {
+            let candidate = (center_col + right_steps + 1) % n;
+            let bed = beds[candidate];
+            if bed <= 0.0 || bed >= target_surface_radius {
+                break;
+            }
+            right_steps += 1;
+        }
+        let total_cols = left_steps + right_steps + 1;
+        if total_cols >= n {
+            let added = target.fill_to_surface_radius(target_surface_radius);
+            self.ledger.added += added;
+            self.refresh_ledger();
+            return Ok(added);
+        }
+
+        let rim_left = beds[(center_col + n - (left_steps + 1)) % n];
+        let rim_right = beds[(center_col + right_steps + 1) % n];
+        if rim_left <= 0.0 || rim_right <= 0.0 {
+            return Ok(0.0);
+        }
+        let safe_surface = target_surface_radius.min(rim_left.min(rim_right) - 0.05);
+        if safe_surface <= center_bed {
+            return Ok(0.0);
+        }
+
+        let dtheta = target.dtheta();
+        let mut added = 0.0;
+        let start_col = (center_col + n - left_steps) % n;
+        for step in 0..total_cols {
+            let col = (start_col + step) % n;
+            let bed = target.bed_radii()[col];
+            if bed <= 0.0 || safe_surface <= bed {
+                continue;
+            }
+            let target_vol = annular_volume(bed, safe_surface, dtheta);
+            let cur_vol = target.volumes()[col];
+            if target_vol > cur_vol {
+                let delta = target_vol - cur_vol;
+                target.volume[col] += delta;
+                added += delta;
+            }
+        }
+        self.ledger.added += added;
+        self.refresh_ledger();
+        Ok(added)
+    }
+
     /// Spawns a world-space ballistic droplet directly (e.g., rain or test probe).
     pub fn spawn_droplet(
         &mut self,
@@ -534,18 +627,35 @@ impl PlanetaryWaterWorld {
         Ok(immersion::query_planet(planet, target, self.config, body))
     }
 
+    /// If `world_point` lies inside the water layer of any planet (`bed_radius
+    /// <= r <= surface_radius` with visible depth `> 0.02 m`), returns that
+    /// planet's outward radial unit vector and local surface water velocity.
+    pub fn submerged_point_info(&self, world_point: Vec2) -> Option<(Vec2, Vec2)> {
+        if !world_point.x.is_finite() || !world_point.y.is_finite() {
+            return None;
+        }
+        for planet in &self.planets {
+            let pose = planet.pose();
+            let (r, theta) = pose.world_to_local_polar(world_point);
+            let col = planet.angle_to_column(theta);
+            let depth = planet.depth_at(col);
+            if depth > 0.02
+                && r <= planet.surface_radius_at(col)
+                && r >= planet.bed_radii()[col] - 0.1
+            {
+                let up = pose.radial_dir(theta);
+                let tang_v = planet.column_tangential_velocity(col) as f32;
+                let vel = pose.surface_velocity(r, theta) + pose.tangent_dir(theta) * tang_v;
+                return Some((up, vel));
+            }
+        }
+        None
+    }
+
     /// Returns true if `world_point` lies inside the water layer of any planet
     /// (`bed_radius <= r <= surface_radius` with visible depth `> 0.02 m`).
     pub fn is_point_submerged(&self, world_point: Vec2) -> bool {
-        if !world_point.x.is_finite() || !world_point.y.is_finite() {
-            return false;
-        }
-        self.planets.iter().any(|planet| {
-            let (r, theta) = planet.pose().world_to_local_polar(world_point);
-            let col = planet.angle_to_column(theta);
-            let depth = planet.depth_at(col);
-            depth > 0.02 && r <= planet.surface_radius_at(col) && r >= planet.bed_radii()[col] - 0.1
-        })
+        self.submerged_point_info(world_point).is_some()
     }
 
     /// Returns `(bed_radius, surface_radius, depth)` at `world_point`'s local

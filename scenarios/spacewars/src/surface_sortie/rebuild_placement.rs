@@ -501,6 +501,7 @@ impl SurfaceSortieState {
                         angle,
                         Some(pilot_physics_id(self.pilots[player].owner)),
                     )
+                    .filter(|hit| !self.world.is_world_point_wet(planet, hit.point, 0.5))
                     .ok_or(RebuildRejection::NoHatchFooting)?
                     .point;
                 let route = map.route_to_hatch_avoiding(
@@ -512,7 +513,8 @@ impl SurfaceSortieState {
                         let axis = rotation_for_direction(position.rotate_radians(frame.angle));
                         // Check the resting and raised spawn poses. The route is a
                         // forecast; actual landing and transfer gates still apply.
-                        preview_clear(world, axis, settled, angle)
+                        !self.world.is_world_point_wet(planet, world, 0.25)
+                            && preview_clear(world, axis, settled, angle)
                             && preview_clear(world, axis, center, angle)
                     },
                 );

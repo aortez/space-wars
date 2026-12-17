@@ -2,14 +2,12 @@
 //!
 //! When water is enabled for a Material Spacewars match, a deterministic subset
 //! of destructible planets (1 planet in a 2–3 planet match, 1–2 in a 4–5 planet
-//! match) carves 1–2 sloped surface basins strictly outside starting ship and
-//! outpost arcs, then fills only those basins below the surrounding continental
-//! rim so dry ground remains available for bases, landings, and tank battles.
+//! match) carves 1–2 smooth, gentle-bank surface basins strictly outside
+//! starting ship and outpost arcs, then flood-fills each connected basin below
+//! its enclosing continental rims so dry ground remains available for bases,
+//! garrisons, landings, rebuilds, and tank battles.
 
 use std::f64::consts::{PI, TAU};
-
-use engine_core::Vec2;
-use engine_terrain::{Brush, EditMode, TerrainEdit};
 
 use crate::{
     BODY_BOUNDS_RADIUS_SCALE, SpacewarsState, random_range_f32, seeded_rng,
@@ -17,9 +15,13 @@ use crate::{
 };
 
 const LAKE_SEED_SALT: u64 = 0x5741_5445_524C_414B;
-const MIN_LAKE_PLANET_RADIUS: f32 = 38.0;
+const PREFERRED_LAKE_PLANET_RADIUS: f32 = 38.0;
+const FALLBACK_LAKE_PLANET_RADIUS: f32 = 22.0;
 const DRY_AVOID_MARGIN_RAD: f64 = 0.55;
-const SHORE_FREEBOARD_METERS: f64 = 1.35;
+/// Caps `max_depth / (half_arc * bed_nominal)` so the cosine-bell bank slope
+/// stays below ~21° (`normal.dot(up) >= 0.90 >> 0.65`) and spacelings can
+/// smoothly wade onto both shores without getting stuck on steep ledges.
+const MAX_BASIN_DEPTH_TO_HALF_SPAN: f64 = 0.24;
 
 /// Descriptor of one carved continental basin on a planet.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,63 +39,70 @@ fn angular_distance(a: f64, b: f64) -> f64 {
     d
 }
 
-fn carve_basin_in_terrain(
+fn effective_basin_depth(bed_nominal: f64, basin: LakeBasinSpec) -> f64 {
+    let slope_cap = (basin.half_arc * bed_nominal * MAX_BASIN_DEPTH_TO_HALF_SPAN).max(1.8);
+    basin
+        .max_depth
+        .min(slope_cap)
+        .min(bed_nominal * 0.16)
+        .max(1.8)
+}
+
+fn carve_basins_smoothly(
     state: &mut SpacewarsState,
     planet_index: usize,
-    basin: LakeBasinSpec,
+    basins: &[LakeBasinSpec],
 ) -> bool {
     let Some(&planet) = state.planets.get(planet_index) else {
         return false;
     };
-    if !state.terrain.planets.contains_key(&planet_index) {
+    let Some(planet_terrain) = state.terrain.planets.get_mut(&planet_index) else {
+        return false;
+    };
+    let bed_nominal = f64::from(planet.radius * BODY_BOUNDS_RADIUS_SCALE);
+    let clamped: Vec<(f64, f64, f64)> = basins
+        .iter()
+        .filter(|b| b.local_angle.is_finite() && b.half_arc.is_finite() && b.half_arc > 0.05)
+        .map(|&b| {
+            (
+                b.local_angle,
+                b.half_arc,
+                effective_basin_depth(bed_nominal, b),
+            )
+        })
+        .collect();
+    if clamped.is_empty() {
         return false;
     }
-    let bed_nominal = planet.radius * BODY_BOUNDS_RADIUS_SCALE;
-    let arc_meters = (2.0 * basin.half_arc * f64::from(bed_nominal)).max(6.0);
-    let steps = (arc_meters / 2.0).ceil().clamp(5.0, 28.0) as usize;
-    let mut queued = 0usize;
 
-    for i in 0..steps {
-        let frac = if steps == 1 {
-            0.0
-        } else {
-            (i as f64 / (steps - 1) as f64) * 2.0 - 1.0
-        };
-        let u = frac * 0.85;
-        let theta = (basin.local_angle + u * basin.half_arc).rem_euclid(TAU);
-        let bell = 0.5 * (1.0 + (PI * frac.abs()).cos());
-        let depth = (basin.max_depth * bell).max(1.8);
-        let brush_radius = (depth + 0.5).round().clamp(2.0, 10.0) as u32;
-        let local_pos = Vec2::new(theta.cos() as f32, theta.sin() as f32) * (bed_nominal + 0.5);
-        let Some(center) = state
-            .planet_terrain(planet_index)
-            .and_then(|field| field.local_to_cell(local_pos))
-        else {
-            continue;
-        };
-        if state
-            .queue_planet_edit(
-                planet_index,
-                TerrainEdit {
-                    brush: Brush::Circle {
-                        center,
-                        radius: brush_radius,
-                    },
-                    mode: EditMode::Remove,
-                },
-            )
-            .is_ok()
-        {
-            queued += 1;
-        }
+    let removed = planet_terrain
+        .field
+        .carve_distance_band(|point| {
+            let r = f64::from(point.length());
+            let theta = f64::from(point.y).atan2(f64::from(point.x)).rem_euclid(TAU);
+            let mut max_cut = 0.0_f64;
+            for &(center, half_arc, depth) in &clamped {
+                let dtheta = angular_distance(theta, center);
+                if dtheta < half_arc {
+                    let bell = 0.5 * (1.0 + (PI * dtheta / half_arc).cos());
+                    max_cut = max_cut.max(depth * bell);
+                }
+            }
+            ((bed_nominal - max_cut) - r) as f32
+        })
+        .unwrap_or(0);
+
+    if removed > 0 {
+        terrain::refresh_planet_terrain(state, planet_index);
     }
-    queued > 0
+    removed > 0
 }
 
-/// Carves `basins` into `planet_index`'s destructible terrain, commits the
-/// updated colliders cleanly (without generating loose-dirt debris from world
-/// generation), and fills only the carved basin arcs below the dry continental
-/// rim. Returns total liquid volume added (m²).
+/// Carves smooth, gentle-bank `basins` into `planet_index`'s destructible
+/// terrain, refreshes Rapier colliders and water bed radii silently, and
+/// flood-fills each connected recessed basin below its enclosing continental
+/// rims so lakes start in exact hydrostatic equilibrium. Returns total liquid
+/// volume added (m²).
 pub fn install_planet_lakes(
     state: &mut SpacewarsState,
     planet_index: usize,
@@ -106,23 +115,17 @@ pub fn install_planet_lakes(
         return 0.0;
     }
 
-    let mut carved_any = false;
-    for &basin in basins {
-        carved_any |= carve_basin_in_terrain(state, planet_index, basin);
-    }
-    if !carved_any {
+    if !carve_basins_smoothly(state, planet_index, basins) {
         return 0.0;
     }
-
-    // Commit world-gen basins without spawning loose-dirt grains if loose dirt
-    // was already enabled on the match.
-    let saved_loose = state.terrain.loose.take();
-    terrain::commit(state);
-    state.terrain.loose = saved_loose;
 
     let Ok(water_idx) = state.enable_planet_water_empty(planet_index) else {
         return 0.0;
     };
+    // Always sync bed radii and terrain hash immediately so repeated calls on
+    // an already-enabled planet see the fresh basins without stale beds or
+    // phantom crater-sync diagnostics.
+    state.sync_planet_bed_silently(planet_index);
 
     let bed_nominal = f64::from(state.planets[planet_index].radius * BODY_BOUNDS_RADIUS_SCALE);
     let mut total_added = 0.0;
@@ -143,18 +146,21 @@ pub fn install_planet_lakes(
             })
             .unwrap_or(bed_nominal);
 
-        // Keep waterline strictly below dry continental rims so each lake sits
-        // in hydrostatic equilibrium inside its carved banks.
-        let waterline = bed_nominal - SHORE_FREEBOARD_METERS;
-        if waterline <= min_bed + 1.0 {
+        let carved_depth = (bed_nominal - min_bed).max(0.0);
+        if carved_depth < 1.4 {
             continue;
         }
-        if let Ok(added) = state.fill_planet_water_arc(
-            planet_index,
-            basin.local_angle,
-            basin.half_arc * 0.95,
-            waterline,
-        ) {
+        // Keep waterline strictly below dry continental rims so each lake sits
+        // in exact hydrostatic equilibrium inside its carved banks, scaling
+        // freeboard smoothly for smaller fallback planets.
+        let freeboard = (carved_depth * 0.25).clamp(0.55, 1.35);
+        let waterline = bed_nominal - freeboard;
+        if waterline <= min_bed + 0.8 {
+            continue;
+        }
+        if let Ok(added) =
+            state.fill_planet_connected_basin(planet_index, basin.local_angle, waterline)
+        {
             total_added += added;
         }
     }
@@ -187,9 +193,11 @@ fn pick_safe_basin_angle(
 
 impl SurfaceSortieState {
     /// Seeds uncommon continental lakes and seas onto a deterministic subset of
-    /// destructible Material Spacewars planets (typically 1 planet in a 2–3
-    /// planet match, 1–2 in a 4–5 planet match), strictly avoiding starting
-    /// ships and outposts. Returns the number of planets seeded with water.
+    /// destructible Material Spacewars planets (1 planet in a 2–3 planet match,
+    /// 1–2 in a 4–5 planet match), strictly avoiding starting ships and
+    /// outposts. Falls back deterministically to the largest planet if all
+    /// planets in a seed are below the preferred 38 m radius. Returns the
+    /// number of planets seeded with water.
     pub fn enable_seeded_planet_water(&mut self, seed: u64) -> usize {
         if self.world.planetary_water().is_some() {
             return self
@@ -230,12 +238,28 @@ impl SurfaceSortieState {
             }
         }
 
-        let eligible: Vec<usize> = (0..self.world.planets.len())
+        let mut eligible: Vec<usize> = (0..self.world.planets.len())
             .filter(|&i| {
                 self.world.terrain.planets.contains_key(&i)
-                    && self.world.planets[i].radius >= MIN_LAKE_PLANET_RADIUS
+                    && self.world.planets[i].radius >= PREFERRED_LAKE_PLANET_RADIUS
             })
             .collect();
+        if eligible.is_empty() {
+            // Deterministic fallback when a seed generates only smaller
+            // planets (< 38 m): pick the largest destructible planets >= 22 m.
+            eligible = (0..self.world.planets.len())
+                .filter(|&i| {
+                    self.world.terrain.planets.contains_key(&i)
+                        && self.world.planets[i].radius >= FALLBACK_LAKE_PLANET_RADIUS
+                })
+                .collect();
+            eligible.sort_by(|&a, &b| {
+                self.world.planets[b]
+                    .radius
+                    .total_cmp(&self.world.planets[a].radius)
+                    .then_with(|| a.cmp(&b))
+            });
+        }
         if eligible.is_empty() {
             return 0;
         }
@@ -284,18 +308,21 @@ impl SurfaceSortieState {
                 break;
             }
             let radius = f64::from(self.world.planets[planet_idx].radius);
-            let broad_sea = random_range_f32(&mut rng, 0.0, 1.0) < 0.60;
+            let small_planet = radius < f64::from(PREFERRED_LAKE_PLANET_RADIUS);
+            let broad_sea = small_planet || random_range_f32(&mut rng, 0.0, 1.0) < 0.60;
             let desired_basins = if broad_sea { 1 } else { 2 };
             let mut basins = Vec::new();
             for _ in 0..desired_basins {
-                let half_arc = if broad_sea {
-                    f64::from(random_range_f32(&mut rng, 0.36, 0.48))
+                let half_arc = if small_planet {
+                    f64::from(random_range_f32(&mut rng, 0.42, 0.52))
+                } else if broad_sea {
+                    f64::from(random_range_f32(&mut rng, 0.38, 0.50))
                 } else {
-                    f64::from(random_range_f32(&mut rng, 0.22, 0.31))
+                    f64::from(random_range_f32(&mut rng, 0.28, 0.36))
                 };
-                let max_depth = f64::from(random_range_f32(&mut rng, 6.0, 8.0))
+                let max_depth = f64::from(random_range_f32(&mut rng, 5.5, 7.5))
                     .min(radius * 0.15)
-                    .max(4.5);
+                    .max(2.6);
                 if let Some(local_angle) =
                     pick_safe_basin_angle(&mut rng, half_arc, &avoid_by_planet[planet_idx], &basins)
                 {
@@ -330,6 +357,16 @@ impl SurfaceSortieState {
     pub fn planets(&self) -> &[crate::PlanetState] {
         &self.world.planets
     }
+
+    /// Planet indices that currently have planetary water installed.
+    pub fn wet_planet_indices(&self) -> Vec<usize> {
+        self.world
+            .planetary_water
+            .as_deref()
+            .map_or_else(Vec::new, |water| {
+                water.slots.iter().map(|slot| slot.planet_index).collect()
+            })
+    }
 }
 
 #[cfg(test)]
@@ -337,7 +374,10 @@ mod tests {
     use std::time::Duration;
 
     use engine_common::Scenario;
-    use engine_rapier::spaceling::{SpacelingAssembly, SpacelingControl};
+    use engine_core::Vec2;
+    use engine_rapier::spaceling::{
+        SpacelingAssembly, SpacelingBalance, SpacelingControl, swimming as shared_swim,
+    };
 
     use super::*;
     use crate::surface_sortie::{
@@ -350,7 +390,9 @@ mod tests {
 
     #[test]
     fn seeded_material_match_lakes_are_uncommon_dry_at_starts_and_hydrostatic() {
-        for seed in 0..8_u64 {
+        // Include Codex's small-planet seeds (118, 202, 247) and previously
+        // non-hydrostatic seeds (359, 746) in addition to 0..8.
+        for seed in [0, 1, 2, 3, 4, 5, 6, 7, 118, 202, 247, 359, 746_u64] {
             let mut state = SurfaceSortieScenario::init_material_match(seed);
             let planet_count = state.world.planets.len();
             assert!(planet_count >= 2);
@@ -360,12 +402,15 @@ mod tests {
                 wet_planets, 1,
                 "expected 1 lake planet in 2-seat match seed {seed}"
             );
-            // Idempotent repeat call returns the same count without refilling.
             let initial_volume = state.world.planetary_water().unwrap().total_volume();
+            let initial_cols = state.world.planetary_water().unwrap().planets()[0]
+                .volumes()
+                .to_vec();
             assert!(
-                initial_volume > 50.0,
-                "expected real lake volume on seed {seed}"
+                initial_volume > 15.0,
+                "expected real lake volume on seed {seed}: {initial_volume}"
             );
+            // Idempotent repeat call returns the same count without refilling.
             assert_eq!(state.enable_seeded_planet_water(seed), 1);
             assert!(
                 (state.world.planetary_water().unwrap().total_volume() - initial_volume).abs()
@@ -382,10 +427,30 @@ mod tests {
                 );
             }
 
-            // Step 90 ticks: lakes remain trapped in their basins and conserve volume.
+            // Step 90 ticks: lakes remain in exact hydrostatic equilibrium
+            // (zero spurious initial currents and zero per-column drift).
+            let mut peak_face_v = 0.0_f64;
             for _ in 0..90 {
                 SurfaceSortieScenario::step(&mut state, &[], STEP_DT);
+                let planet = &state.world.planetary_water().unwrap().planets()[0];
+                for &v in planet.face_velocities() {
+                    peak_face_v = peak_face_v.max(v.abs());
+                }
             }
+            let after_planet = &state.world.planetary_water().unwrap().planets()[0];
+            let max_col_drift = initial_cols
+                .iter()
+                .zip(after_planet.volumes())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f64, f64::max);
+            assert!(
+                peak_face_v < 1e-2,
+                "seed {seed} lake started outside hydrostatic equilibrium: peak_v={peak_face_v}"
+            );
+            assert!(
+                max_col_drift < 1e-2,
+                "seed {seed} lake column volume drifted: max_col_drift={max_col_drift}"
+            );
             let after_volume = state.world.planetary_water().unwrap().total_volume();
             assert!(
                 (after_volume - initial_volume).abs() < 1e-3,
@@ -393,22 +458,61 @@ mod tests {
             );
         }
 
-        // 4-seat arena seeds 1..=2 wet planets out of 5 (uncommon).
-        let mut four =
-            SurfaceSortieScenario::init_material_match_roster(42, MatchRoster::free_for_all(4));
-        let wet_four = four.enable_seeded_planet_water(42);
+        // 4-seat arena (including Codex's small-planet seed 8024) seeds 1..=2 wet planets.
+        for seed in [42, 8024_u64] {
+            let mut four = SurfaceSortieScenario::init_material_match_roster(
+                seed,
+                MatchRoster::free_for_all(4),
+            );
+            let wet_four = four.enable_seeded_planet_water(seed);
+            assert!(
+                (1..=2).contains(&wet_four),
+                "expected 1..=2 lake planets in 5-planet arena seed {seed}, got {wet_four}"
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_lake_install_syncs_bed_silently_and_fills_second_basin() {
+        let mut state = SurfaceSortieScenario::init_material_match(42);
+        let first = install_planet_lakes(
+            &mut state.world,
+            0,
+            &[LakeBasinSpec {
+                local_angle: 0.0,
+                half_arc: 0.35,
+                max_depth: 5.5,
+            }],
+        );
+        assert!(first > 15.0, "expected first basin fill: {first}");
+
+        let second = install_planet_lakes(
+            &mut state.world,
+            0,
+            &[LakeBasinSpec {
+                local_angle: PI,
+                half_arc: 0.35,
+                max_depth: 5.5,
+            }],
+        );
         assert!(
-            (1..=2).contains(&wet_four),
-            "expected 1..=2 lake planets in 5-planet arena, got {wet_four}"
+            second > 15.0,
+            "repeated install on same planet must refresh bed and fill second basin: {second}"
+        );
+
+        SurfaceSortieScenario::step(&mut state, &[], STEP_DT);
+        let diag = state.planetary_water_diagnostics().unwrap();
+        assert_eq!(
+            diag.crater_syncs, 0,
+            "world-gen lake install must not register as gameplay crater damage: {diag:?}"
         );
     }
 
     #[test]
-    fn base_and_landing_site_searches_reject_lakes_and_accept_dry_continents() {
+    fn base_garrison_and_landing_site_searches_reject_lakes_and_wet_hatches() {
         let mut state = SurfaceSortieScenario::init_material_match(11);
         let planet_idx = 0;
         let planet = state.world.planets[planet_idx];
-        // Pick a lake angle directly opposite Player 1's starting ship.
         let ship_dir = (state.world.ships[0].position - planet.position).normalized();
         let ship_local = (f64::from(ship_dir.y).atan2(f64::from(ship_dir.x))
             - f64::from(planet.wrapper_angle))
@@ -421,12 +525,11 @@ mod tests {
             &[LakeBasinSpec {
                 local_angle: lake_angle,
                 half_arc: 0.42,
-                max_depth: 7.0,
+                max_depth: 6.5,
             }],
         );
-        assert!(added > 80.0);
+        assert!(added > 25.0, "expected carved lake volume: {added}");
 
-        // One step clears `material_queries_dirty` after carving.
         SurfaceSortieScenario::step(&mut state, &[], STEP_DT);
 
         let frame = SurfaceFrame::read(&state.world.physics, planet_idx);
@@ -442,8 +545,8 @@ mod tests {
             "base placement must accept dry continental bearing"
         );
 
-        // Landing site bearing inside the lake must be rejected; at least one
-        // dry continental bearing must be accepted.
+        // Every approved landing site must keep both its center AND its exit
+        // and boarding hatches dry, while rejecting the lake bearing.
         let lake_bearing = ((((lake_angle - std::f64::consts::FRAC_PI_2).rem_euclid(TAU) / TAU)
             * f64::from(crate::surface_sortie::pilot::LANDING_SITE_COUNT))
         .round() as usize
@@ -461,22 +564,70 @@ mod tests {
                 .is_none(),
             "bot landing site search must skip lake bearing {lake_bearing}"
         );
-        let any_dry_landing =
-            (0..crate::surface_sortie::pilot::LANDING_SITE_COUNT).any(|bearing| {
-                state
-                    .pilot_landing_site(
-                        0,
-                        LandingSiteId {
-                            planet: planet_idx,
-                            bearing,
-                        },
-                    )
-                    .is_some()
-            });
+        let mut dry_count = 0usize;
+        for bearing in 0..crate::surface_sortie::pilot::LANDING_SITE_COUNT {
+            if let Some(site) = state.pilot_landing_site(
+                0,
+                LandingSiteId {
+                    planet: planet_idx,
+                    bearing,
+                },
+            ) {
+                dry_count += 1;
+                assert!(
+                    !state
+                        .world
+                        .is_world_point_wet(planet_idx, site.hatch_position, 0.45),
+                    "approved landing site bearing {bearing} placed exit hatch underwater"
+                );
+                for boarding in site.boarding_hatches.into_iter().flatten() {
+                    assert!(
+                        !state.world.is_world_point_wet(planet_idx, boarding, 0.45),
+                        "approved landing site bearing {bearing} placed boarding hatch underwater"
+                    );
+                }
+            }
+        }
         assert!(
-            any_dry_landing,
+            dry_count > 0,
             "dry continents must remain landable on a lake planet"
         );
+
+        // Seed 29 garrison check (previously spawned a tank 5.1 m underwater).
+        let mut s29 = SurfaceSortieScenario::init_material_match(29);
+        assert_eq!(s29.enable_seeded_planet_water(29), 1);
+        for _ in 0..30 {
+            SurfaceSortieScenario::step(&mut s29, &[], STEP_DT);
+        }
+        for tank in s29.world.tank_ids() {
+            let chassis = s29
+                .world
+                .tank_snapshot(tank)
+                .unwrap()
+                .assembly
+                .chassis
+                .position;
+            assert!(
+                !s29.world.is_point_submerged(chassis),
+                "seed 29 garrison tank spawned submerged at {chassis:?}"
+            );
+        }
+
+        // Seed 100 landing hatch check across all planets & bearings.
+        let mut s100 = SurfaceSortieScenario::init_material_match(100);
+        assert_eq!(s100.enable_seeded_planet_water(100), 1);
+        SurfaceSortieScenario::step(&mut s100, &[], STEP_DT);
+        for p in 0..s100.world.planets.len() {
+            for bearing in 0..crate::surface_sortie::pilot::LANDING_SITE_COUNT {
+                if let Some(site) = s100.pilot_landing_site(0, LandingSiteId { planet: p, bearing })
+                {
+                    assert!(
+                        !s100.world.is_world_point_wet(p, site.hatch_position, 0.45),
+                        "seed 100 planet {p} bearing {bearing} approved submerged hatch"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -490,10 +641,10 @@ mod tests {
             &[LakeBasinSpec {
                 local_angle: lake_angle,
                 half_arc: 0.45,
-                max_depth: 7.5,
+                max_depth: 6.5,
             }],
         );
-        assert!(added > 80.0);
+        assert!(added > 25.0, "expected carved lake volume: {added}");
         SurfaceSortieScenario::step(&mut state, &[], STEP_DT);
 
         let pose = state.world.planetary_water().unwrap().planets()[0].pose();
@@ -501,13 +652,12 @@ mod tests {
         let bed_r = state.world.planetary_water().unwrap().planets()[0].bed_radii()[col];
         let surf_r = state.world.planetary_water().unwrap().planets()[0].surface_radius_at(col);
         assert!(
-            surf_r - bed_r > 4.0,
+            surf_r - bed_r > 3.5,
             "expected deep swimmable lake, depth={}",
             surf_r - bed_r
         );
 
-        // Place an on-foot spaceling with equipped jetpack deep inside the lake.
-        let deep_r = bed_r + 1.8;
+        let deep_r = bed_r + 1.5;
         let up = pose.radial_dir(lake_angle);
         let start_pos = pose.world_point(deep_r, lake_angle);
         let mut body = SpacelingAssembly::insert(
@@ -519,15 +669,11 @@ mod tests {
         )
         .unwrap();
         assert!(body.equip_jetpack(1.0));
-        // Put the ship out of the way and set the pilot on foot.
         state.world.ships[0].position = pose.world_point(surf_r + 30.0, lake_angle + PI);
         state.pilots[0].control = SpacelingControl::default();
         state.pilots[0].set_on_foot(body);
         state.pilots[0].controls_armed = true;
 
-        // Step with Jump + Walk held: underwater, the spaceling swims (kicking
-        // radially outward and paddling laterally) while jetpack stays OFF
-        // until the visor clears the surface, then jetpack ignites and lifts clear.
         let swim_action = SurfaceSortieAction {
             horizontal: 1.0,
             primary_held: true,
@@ -554,10 +700,7 @@ mod tests {
             max_tangential_shift =
                 max_tangential_shift.max(angular_distance(theta_now, lake_angle) * surf_r);
 
-            let visor = engine_rapier::spaceling::swimming::visor_position(
-                SurfaceSortieState::spec(),
-                snap.motion,
-            );
+            let visor = shared_swim::visor_position(SurfaceSortieState::spec(), snap.motion);
             let visor_wet = state.world.is_point_submerged(visor);
             if visor_wet {
                 if snap.swimming {
@@ -573,7 +716,7 @@ mod tests {
 
         assert!(
             saw_swimming_underwater,
-            "spaceling never entered swimming mode underwater"
+            "spaceling never entered swimming mode"
         );
         assert!(
             !saw_jetpack_underwater,
@@ -591,5 +734,242 @@ mod tests {
             max_tangential_shift > 1.0,
             "holding walk while swimming should paddle laterally across the lake: shift={max_tangential_shift}"
         );
+    }
+
+    #[test]
+    fn visor_submerged_with_zero_disk_immersion_blocks_jetpack_and_restores_dry_friction() {
+        let mut state = SurfaceSortieScenario::init_material(42, 1);
+        state.world.planets[0].wrapper_omega = 0.0;
+        let lake_angle = 0.0_f64;
+        assert!(
+            install_planet_lakes(
+                &mut state.world,
+                0,
+                &[LakeBasinSpec {
+                    local_angle: lake_angle,
+                    half_arc: 0.45,
+                    max_depth: 6.5,
+                }],
+            ) > 60.0
+        );
+        SurfaceSortieScenario::step(&mut state, &[], STEP_DT);
+
+        let pose = state.world.planetary_water().unwrap().planets()[0].pose();
+        let col = state.world.planetary_water().unwrap().planets()[0].angle_to_column(lake_angle);
+        let surf_r = state.world.planetary_water().unwrap().planets()[0].surface_radius_at(col);
+        let spec = SurfaceSortieState::spec();
+        let disk_r = f64::from(shared_swim::equivalent_water_radius(spec));
+        // Inverted just above the waterline: buoyancy disk clears the surface
+        // (`center_r > surf_r + disk_r`), while the visor (`0.30 m` toward the
+        // water) dips below `surf_r`!
+        let center_r = surf_r + disk_r + 0.008;
+        let up = pose.radial_dir(lake_angle);
+        let mut body = SpacelingAssembly::insert(
+            &mut state.world.physics.world,
+            pilot_physics_id(PlayerId::PLAYER_1),
+            pose.world_point(center_r, lake_angle),
+            rotation_for_direction(-up),
+            spec,
+        )
+        .unwrap();
+        assert!(body.equip_jetpack(1.0));
+        // Knock down first (friction becomes 0.6) to verify swimming restores 0.0.
+        body.go_limp(&mut state.world.physics.world);
+        assert_eq!(
+            body.snapshot(&state.world.physics.world).unwrap().balance,
+            SpacelingBalance::KnockedDown
+        );
+
+        let visor_before = shared_swim::visor_position(
+            spec,
+            body.snapshot(&state.world.physics.world).unwrap().motion,
+        );
+        assert!(
+            state.world.is_point_submerged(visor_before),
+            "expected inverted visor dipped below waterline"
+        );
+        let disk_imm = state.world.planetary_water().unwrap().immersion(
+            engine_water::planetary::PlanetaryBodyQuery {
+                center: pose.world_point(center_r, lake_angle),
+                radius: disk_r as f32,
+                velocity: Vec2::ZERO,
+                angular_velocity: 0.0,
+            },
+        );
+        assert_eq!(
+            disk_imm.submerged_area, 0.0,
+            "setup must isolate visor-wet / disk-dry boundary"
+        );
+
+        state.world.ships[0].position = pose.world_point(surf_r + 30.0, lake_angle + PI);
+        state.pilots[0].set_on_foot(body);
+        state.pilots[0].controls_armed = true;
+
+        let hold_jump = SurfaceSortieAction {
+            primary_held: true,
+            ..Default::default()
+        }
+        .encode(PlayerId::PLAYER_1);
+        SurfaceSortieScenario::step(&mut state, &[hold_jump], STEP_DT);
+
+        let pack = state.pilots[0].body().unwrap().jetpack().unwrap();
+        assert!(
+            !pack.active && (pack.charge - 1.0).abs() < 1e-6,
+            "jetpack ignited with submerged visor and zero disk overlap: {pack:?}"
+        );
+        assert_eq!(
+            state.spaceling_snapshot(0).unwrap().balance,
+            SpacelingBalance::Balanced,
+            "swimming must restore balanced posture"
+        );
+        let collider = state.pilots[0].body().unwrap().collider();
+        let friction = state
+            .world
+            .physics
+            .world
+            .collider_friction(collider)
+            .expect("spaceling collider");
+        assert!(
+            friction.abs() < 1e-6,
+            "swimming recovery left knockdown friction enabled: {friction}"
+        );
+    }
+
+    #[test]
+    fn spaceling_can_wade_out_of_both_generated_banks_without_jetpack() {
+        // Test both directions across seeded lakes on Codex's failing seeds
+        // (10, 381, 1919) using ONLY lateral walking/paddling (no jetpack!).
+        for seed in [10, 381, 1919_u64] {
+            for dir in [-1.0_f32, 1.0_f32] {
+                let mut state = SurfaceSortieScenario::init_material(seed, 1);
+                state.world.planets[0].wrapper_omega = 0.0;
+                let lake_angle = 0.0_f64;
+                assert!(
+                    install_planet_lakes(
+                        &mut state.world,
+                        0,
+                        &[LakeBasinSpec {
+                            local_angle: lake_angle,
+                            half_arc: 0.42,
+                            max_depth: 6.5,
+                        }],
+                    ) > 50.0
+                );
+                SurfaceSortieScenario::step(&mut state, &[], STEP_DT);
+
+                let pose = state.world.planetary_water().unwrap().planets()[0].pose();
+                let col =
+                    state.world.planetary_water().unwrap().planets()[0].angle_to_column(lake_angle);
+                let surf_r =
+                    state.world.planetary_water().unwrap().planets()[0].surface_radius_at(col);
+                let start_pos = pose.world_point(surf_r - 0.5, lake_angle);
+                let up = pose.radial_dir(lake_angle);
+                let body = SpacelingAssembly::insert(
+                    &mut state.world.physics.world,
+                    pilot_physics_id(PlayerId::PLAYER_1),
+                    start_pos,
+                    rotation_for_direction(up),
+                    SurfaceSortieState::spec(),
+                )
+                .unwrap();
+                state.world.ships[0].position = pose.world_point(surf_r + 35.0, lake_angle + PI);
+                state.pilots[0].set_on_foot(body);
+                state.pilots[0].controls_armed = true;
+
+                let walk_out = SurfaceSortieAction {
+                    horizontal: dir,
+                    primary_held: false,
+                    ..Default::default()
+                }
+                .encode(PlayerId::PLAYER_1);
+
+                let mut reached_dry_bank = false;
+                for _ in 0..900 {
+                    SurfaceSortieScenario::step(&mut state, &[walk_out.clone()], STEP_DT);
+                    let snap = state.spaceling_snapshot(0).unwrap();
+                    if snap.grounded()
+                        && !snap.swimming
+                        && !state
+                            .world
+                            .is_world_point_wet(0, snap.motion.position, 0.05)
+                    {
+                        reached_dry_bank = true;
+                        break;
+                    }
+                }
+                assert!(
+                    reached_dry_bank,
+                    "seed {seed} dir {dir} spaceling failed to wade out onto dry bank without jetpack"
+                );
+            }
+        }
+
+        // Also verify actual seeded Material Match lakes on Codex's seeds 381
+        // and 1919 are wadable in both directions without jetpack.
+        for seed in [381, 1919_u64] {
+            for dir in [-1.0_f32, 1.0_f32] {
+                let mut state = SurfaceSortieScenario::init_material_match(seed);
+                assert_eq!(state.enable_seeded_planet_water(seed), 1);
+                SurfaceSortieScenario::step(&mut state, &[], STEP_DT);
+                let wet_p = (0..state.world.planets.len())
+                    .find(|&p| {
+                        state
+                            .world
+                            .planetary_water()
+                            .unwrap()
+                            .planets()
+                            .iter()
+                            .any(|wp| {
+                                (wp.pose().center - state.world.planets[p].position).length() < 1.0
+                            })
+                    })
+                    .unwrap();
+                state.world.planets[wet_p].wrapper_omega = 0.0;
+                let water_planet = &state.world.planetary_water().unwrap().planets()[0];
+                let (deep_col, _) = (0..water_planet.columns())
+                    .map(|c| (c, water_planet.depth_at(c)))
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .unwrap();
+                let lake_angle = water_planet.column_angle(deep_col);
+                let surf_r = water_planet.surface_radius_at(deep_col);
+                let pose = water_planet.pose();
+                let body = SpacelingAssembly::insert(
+                    &mut state.world.physics.world,
+                    pilot_physics_id(PlayerId::PLAYER_1),
+                    pose.world_point(surf_r - 0.4, lake_angle),
+                    rotation_for_direction(pose.radial_dir(lake_angle)),
+                    SurfaceSortieState::spec(),
+                )
+                .unwrap();
+                state.pilots[0].planet = wet_p;
+                state.pilots[0].set_on_foot(body);
+                state.pilots[0].controls_armed = true;
+
+                let walk_out = SurfaceSortieAction {
+                    horizontal: dir,
+                    primary_held: false,
+                    ..Default::default()
+                }
+                .encode(PlayerId::PLAYER_1);
+                let mut reached_dry = false;
+                for _ in 0..1200 {
+                    SurfaceSortieScenario::step(&mut state, &[walk_out.clone()], STEP_DT);
+                    let snap = state.spaceling_snapshot(0).unwrap();
+                    if snap.grounded()
+                        && !snap.swimming
+                        && !state
+                            .world
+                            .is_world_point_wet(wet_p, snap.motion.position, 0.05)
+                    {
+                        reached_dry = true;
+                        break;
+                    }
+                }
+                assert!(
+                    reached_dry,
+                    "seeded Material Match seed {seed} dir {dir} spaceling failed to wade out"
+                );
+            }
+        }
     }
 }

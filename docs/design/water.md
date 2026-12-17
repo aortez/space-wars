@@ -2703,16 +2703,18 @@ Measured with `scenarios/spacewars/examples/planetary_water_benchmark.rs`
 cross-compiled to aarch64 (`glibc 2.39`) and run 3× on `sw-picade` (Raspberry
 Pi 4 Model B Rev 1.4, Cortex-A72, Linux `6.12.93-v8`, kiosk active):
 
-| Workload | Scope | Pi 4 median p50 | Pi 4 median p95 | Pi 4 median p99 | Render geometry |
+| Workload | Scope | Pi 4 median p50 | Pi 4 median p95 | Pi 4 median p99 | Frame geometry (wet planet 1) |
 |---|---|---:|---:|---:|---|
-| Isolated two-body solver | 2 planets (`128 + 64` cols) + crater + moon splash | `0.261 ms` | `0.348 ms` | `0.386 ms` | — |
+| Isolated two-body solver | 2 planets (`128 + 64` cols) + crater + moon splash | `0.264 ms` | `0.349 ms` | `0.371 ms` | — |
 | `render_arcs` extraction | Orbital 480p / 1080p & close-up 768p | `0.038 ms` | `0.038 ms` | — | 4 arcs, 392 verts |
-| Live `spacewars-water` step | Full Rapier + 2 oceans + asteroids + moon transfer | `0.571 ms` | `0.807 ms` | `0.906 ms` | — |
-| Material match (dry control) | 3 destructible planets, seed 42 | `1.008 ms` | `1.335 ms` | `1.418 ms` | 1,199 primitives |
-| Material match (seeded lake) | 3 planets (1 wet lake planet, 256 cols), seed 42 | `1.686 ms` | `2.221 ms` | `3.044 ms` | 1,223 primitives (`+24`) |
+| Live `spacewars-water` step | Full Rapier + 2 oceans + asteroids + moon transfer | `0.626 ms` | `0.880 ms` | `1.085 ms` | — |
+| Material match (dry control) | 3 destructible planets, seed 42 (sim only) | `1.108 ms` | `1.453 ms` | `1.651 ms` | 5,405 primitives (`0` water) |
+| Material match (seeded lake) | 3 planets (1 wet lake planet, seed 42, sim only) | `1.328 ms` | `1.661 ms` | `1.917 ms` | 5,432 primitives (`25` water) |
 
+The timings above measure simulation stepping and render-frame primitive
+extraction (excluding GPU/software rasterization and display presentation).
 Isolated two-body planetary water runs in `0.26 ms` (`p50`) on Cortex-A72, full
-live `spacewars-water` stepping stays under `0.6 ms` (`p50`), and adding a
-256-column seeded continental lake planet to a live 3-planet Material Spacewars
-match adds `+0.68 ms` (`p50`) and `+24` render primitives, well inside the
-`16.67 ms` 60 Hz budget.
+live `spacewars-water` simulation stays near `0.63 ms` (`p50`), and adding a
+seeded continental lake planet to a live 3-planet Material Spacewars match adds
+`+0.22 ms` (`p50`) of simulation time and `+27` primitives (`25` water + `2`
+carved shoreline contours) when framing the wet planet.

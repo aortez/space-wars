@@ -510,6 +510,28 @@ pub(super) fn commit(state: &mut SpacewarsState) {
     reconcile_support(state);
 }
 
+/// Refreshes derived geometry, Rapier colliders, hash, and footing support
+/// after direct world-generation edits to a planet's `Terrain` field.
+pub(crate) fn refresh_planet_terrain(state: &mut SpacewarsState, planet_index: usize) {
+    let Some(planet) = state.terrain.planets.get_mut(&planet_index) else {
+        return;
+    };
+    planet.geometry.refresh(&planet.field);
+    let rebuilt = planet
+        .assembly
+        .synchronize(&mut state.physics.world, &planet.field, &planet.geometry)
+        .expect("valid planet cache");
+    state.physics.material_queries_dirty |= rebuilt > 0;
+    planet.hash = planet.field.hash();
+    planet.supported = planet.footing.iter().all(|coord| {
+        planet
+            .field
+            .cell(*coord)
+            .is_some_and(|c| c.material != MaterialId::VOID)
+    });
+    reconcile_support(state);
+}
+
 fn reconcile_support(state: &mut SpacewarsState) {
     for (&index, terrain) in &state.terrain.planets {
         if terrain.supported {

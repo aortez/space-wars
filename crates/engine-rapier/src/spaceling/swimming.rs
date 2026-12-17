@@ -63,11 +63,15 @@ impl SwimState {
             *self = Self::default();
             return;
         };
-        if !sample.submerged_fraction.is_finite() || sample.submerged_fraction <= 0.0 {
+        let wet = if sample.submerged_fraction.is_finite() {
+            sample.submerged_fraction.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if !sample.visor_submerged && wet <= 0.0 {
             *self = Self::default();
             return;
         }
-        let wet = sample.submerged_fraction.clamp(0.0, 1.0);
         self.visor_submerged = sample.visor_submerged;
         self.submerged_fraction = wet;
         self.water_up = if sample.up.length_squared() > 1e-6 {

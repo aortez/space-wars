@@ -380,6 +380,54 @@ impl SpacewarsState {
         )
     }
 
+    /// Flood-fills the single connected recessed basin around `center_angle`
+    /// below `target_surface_radius`, clamping below the enclosing dry rims so
+    /// the lake starts in exact hydrostatic equilibrium.
+    pub fn fill_planet_connected_basin(
+        &mut self,
+        planet_index: usize,
+        center_angle: f64,
+        target_surface_radius: f64,
+    ) -> Result<f64, PlanetaryWaterError> {
+        let Some(water) = &mut self.planetary_water else {
+            return Err(PlanetaryWaterError::InvalidIndex);
+        };
+        let Some(slot) = water
+            .slots
+            .iter()
+            .find(|slot| slot.planet_index == planet_index)
+        else {
+            return Err(PlanetaryWaterError::InvalidIndex);
+        };
+        water.world.fill_connected_basin_to_radius(
+            slot.water_index,
+            center_angle,
+            target_surface_radius,
+        )
+    }
+
+    /// Synchronizes an already-enabled planet's water bed and terrain hash
+    /// silently after world-generation terrain carving (no crater splash or
+    /// crater-sync diagnostic bump).
+    pub(crate) fn sync_planet_bed_silently(&mut self, planet_index: usize) {
+        let Some(terrain) = self.terrain.planets.get(&planet_index) else {
+            return;
+        };
+        let Some(water) = self.planetary_water.as_deref_mut() else {
+            return;
+        };
+        let Some(slot) = water
+            .slots
+            .iter_mut()
+            .find(|slot| slot.planet_index == planet_index)
+        else {
+            return;
+        };
+        let new_bed = sample_terrain_bed_radii(&terrain.field, slot.columns, slot.min_core_radius);
+        let _ = water.world.update_bed_radii(slot.water_index, &new_bed);
+        slot.terrain_hash = Some(terrain.hash);
+    }
+
     /// Returns true if `world_point` lies on or beneath standing water on
     /// `planet_index` (with vertical freeboard `margin` in meters). Returns
     /// `false` immediately when planetary water is disabled.
@@ -661,15 +709,29 @@ pub(crate) fn sync_pre_step_water(
             velocity: motion.linear_velocity,
             angular_velocity: motion.angular_velocity,
         });
+        // Always sample visor submersion independently of the buoyancy disk
+        // (the visor sits 0.30 m from center while the equivalent disk radius
+        // is 0.2825 m, and uneven shoreline columns can submerge the visor
+        // even when the disk has zero overlap).
+        let visor = spaceling_swim::visor_position(spec, motion);
+        let visor_info = water.world.submerged_point_info(visor);
         if imm.planet.is_some() && imm.submerged_area > 1e-9 {
-            let visor = spaceling_swim::visor_position(spec, motion);
-            let visor_submerged = water.world.is_point_submerged(visor);
             body.update_water_immersion(
                 Some(spaceling_swim::SwimSample {
                     up: imm.radial_up,
                     submerged_fraction: imm.submerged_fraction as f32,
-                    visor_submerged,
+                    visor_submerged: visor_info.is_some(),
                     water_velocity: imm.water_velocity,
+                }),
+                dt,
+            );
+        } else if let Some((up, water_velocity)) = visor_info {
+            body.update_water_immersion(
+                Some(spaceling_swim::SwimSample {
+                    up,
+                    submerged_fraction: 0.0,
+                    visor_submerged: true,
+                    water_velocity,
                 }),
                 dt,
             );

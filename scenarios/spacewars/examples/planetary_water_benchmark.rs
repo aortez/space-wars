@@ -99,6 +99,13 @@ fn bench_live_spacewars_water() {
 }
 
 fn bench_material_match_paired() {
+    // Identify which planet seed 42 selects for its continental lake so both
+    // dry and wet render-frame primitive counts frame that exact planet.
+    // Planetary water draws on layers `PLANET_LAYER + 2..=PLANET_LAYER + 4` (`-8..=-6`).
+    let mut probe = SurfaceSortieScenario::init_material_match(42);
+    assert_eq!(probe.enable_seeded_planet_water(42), 1);
+    let wet_planet_idx = probe.wet_planet_indices().into_iter().next().unwrap_or(0);
+
     for (label, enable_water) in [("material_dry", false), ("material_lakes", true)] {
         let mut state = SurfaceSortieScenario::init_material_match(42);
         if enable_water {
@@ -116,19 +123,25 @@ fn bench_material_match_paired() {
         }
         step_ms.sort_by(f64::total_cmp);
 
-        let p0 = state.planets()[0];
+        let target = state.planets()[wet_planet_idx];
         let orbital = SurfaceSortieScenario::player_frame_with_camera(
             &state,
             0,
             Camera2::new(
-                RenderPoint::new(p0.position.x, p0.position.y),
-                p0.radius * 2.7,
+                RenderPoint::new(target.position.x, target.position.y),
+                target.radius * 2.7,
             ),
             Some(RenderPoint::new(1024.0, 768.0)),
         );
         let prims: usize = orbital.layers.iter().map(|l| l.primitives.len()).sum();
+        let water_prims: usize = orbital
+            .layers
+            .iter()
+            .filter(|l| (-8..=-6).contains(&l.z))
+            .map(|l| l.primitives.len())
+            .sum();
         println!(
-            "{label:<18} planets={} wet={} prims={prims:<4} step_ms p50={:.3} p95={:.3} p99={:.3}",
+            "{label:<18} planets={} wet={} focus_planet={wet_planet_idx} prims={prims:<4} water_prims={water_prims:<3} step_ms p50={:.3} p95={:.3} p99={:.3}",
             state.planets().len(),
             state.planetary_water_diagnostics().map_or(0, |d| d.planets),
             percentile(&step_ms, 0.50),
