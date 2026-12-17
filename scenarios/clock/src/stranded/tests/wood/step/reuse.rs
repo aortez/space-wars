@@ -1,6 +1,8 @@
 //! A second storm after the builder has gone exploring.
 use super::*;
 
+mod repair;
+
 fn away() -> (ClockState, Block, BodyId) {
     let (mut state, wood) = stand_on_step();
     let block = spaceling(&state).place.block().unwrap();

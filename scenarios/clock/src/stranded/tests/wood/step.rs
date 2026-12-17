@@ -79,7 +79,11 @@ fn stand_on_step() -> (ClockState, BodyId) {
 }
 
 fn advance_clock(state: &mut ClockState) {
-    if !(state.simulation_tick() + 1).is_multiple_of(SECOND) {
+    advance_reading(state, state.simulation_tick() + 1);
+}
+
+fn advance_reading(state: &mut ClockState, elapsed: u64) {
+    if !elapsed.is_multiple_of(SECOND) {
         return tick(state);
     }
     let now = state.reading().unwrap();

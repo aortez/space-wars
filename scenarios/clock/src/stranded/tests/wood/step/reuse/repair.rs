@@ -1,0 +1,164 @@
+//! A finished step can become work again.
+use super::*;
+
+fn trip(state: &ClockState) -> ClockWoodTrip {
+    spaceling(state).diagnostics().wood_trip.unwrap()
+}
+
+fn standing_on(state: &ClockState, wood: BodyId) -> Block {
+    let pilot = spaceling(state);
+    let world = state.arena.world().unwrap();
+    assert!(ledges::supports(world, perch(), wood));
+    let suit = pilot.spaceling.snapshot(world).unwrap();
+    assert_eq!(suit.support.unwrap().collider.entity, wood.entity);
+    assert_eq!(trip(state).stage, Stage::Delivered);
+    no_hand_joint(state);
+    pilot.perch.unwrap()
+}
+
+// The 3 briefly catches the step from the 2. The spider then pushes
+// the loose piece through a gap and leaves before the pilot returns.
+fn knocked_down() -> (ClockState, Block, BodyId) {
+    let (mut state, old, wood) = away();
+    let first = trip(&state);
+    read(&mut state, [11, 29, 52]);
+    act(
+        &mut state,
+        ClockAction::preview_event(ClockEventKind::Spider),
+    );
+    let solid = ColliderId::new(wood.entity, ColliderRole::PRIMARY, 0);
+    let mut touched = false;
+    for t in 1..=41 * SECOND {
+        advance_reading(&mut state, t);
+        let world = state.arena.world().unwrap();
+        touched |= world
+            .surface_contacts(solid)
+            .any(|c| canonical::SPIDER.contains(&c.collider.entity.value()));
+        assert_eq!(trip(&state), first);
+    }
+    assert!(touched && state.spider_visit.is_none());
+    let world = state.arena.world().unwrap();
+    assert!(
+        world
+            .surface_contacts(solid)
+            .any(|c| canonical::ARENA_FLOOR.contains(&c.collider.entity.value()))
+    );
+    assert!((world.motion(wood).unwrap().position.x - old.feet.x).abs() > 2.);
+    assert!(state.stranded.ledges.is_empty());
+    (state, old, wood)
+}
+
+#[test]
+fn the_builder_recovers_the_same_piece_and_shelters_on_a_new_digit() {
+    let (mut state, old, wood) = knocked_down();
+    let first = trip(&state);
+    let mut carried = false;
+    let mut climbed = false;
+    for t in 1..=16 * SECOND {
+        advance_reading(&mut state, t);
+        let pilot = spaceling(&state);
+        let current = trip(&state);
+        assert_eq!(current.entity, first.entity);
+        assert_eq!(current.cut_from, first.cut_from);
+        match current.stage {
+            Stage::Approaching => {
+                if pilot.phase == Phase::Flying {
+                    // The trip starts with the last sighting, not the
+                    // unseen position where the piece finally stopped.
+                    assert_eq!(current.at_milli, first.at_milli);
+                }
+            }
+            Stage::Carrying => {
+                let world = state.arena.world().unwrap();
+                let grip = pilot.spaceling.grip(world).unwrap();
+                assert_eq!(grip.collider.entity, wood.entity);
+                carried |= world.motion(wood).unwrap().position.y < old.feet.y - 10.;
+            }
+            Stage::Climbing => climbed = true,
+            Stage::Delivered if climbed => break,
+            Stage::Delivered | Stage::Settling => {}
+            _ => panic!("unexpected repair {current:?}"),
+        }
+    }
+    assert!(carried && climbed);
+    let new = standing_on(&state, wood);
+    assert_eq!(old.key, new.key);
+    assert_ne!(old.surface, new.surface);
+    assert!(!spaceling(&state).shelter.measured(new));
+    start(&mut state, ClockEventKind::Rain);
+    let mut dry = 0;
+    for t in 1..=70 * SECOND {
+        let Some(ActiveEvent::Rain(rain)) = &state.active_event else {
+            break;
+        };
+        let pilot = spaceling(&state);
+        assert_eq!(standing_on(&state, wood), new);
+        assert!(!new.wet_boot(rain, pilot.feet, pilot.angle));
+        dry += 1;
+        advance_reading(&mut state, t);
+    }
+    assert!(dry > 30 * SECOND && state.event_kind().is_none());
+}
+
+#[test]
+fn when_the_drain_takes_the_piece_and_no_log_fits_the_search_ends() {
+    let (mut state, _, wood) = knocked_down();
+    start(&mut state, ClockEventKind::Rain);
+    let mut searched = false;
+    let mut done = false;
+    for t in 1..=95 * SECOND {
+        advance_reading(&mut state, t);
+        let current = trip(&state);
+        assert_eq!(current.entity, wood.entity.value());
+        match current.stage {
+            Stage::Delivered => assert!(!searched),
+            Stage::Approaching => {
+                assert!(!done && state.event_kind().is_none());
+                assert!(!state.arena.world().unwrap().contains_body(wood));
+                searched |= spaceling(&state).phase == Phase::Walking;
+            }
+            Stage::Abandoned => done = true,
+            _ => panic!("unexpected work {current:?}"),
+        }
+    }
+    assert!(searched && done);
+    no_hand_joint(&state);
+}
+
+#[test]
+fn a_distant_piece_can_be_replaced_with_a_second_crosscut() {
+    let mut state = first_shower(4. / 3., [22, 18, 50], tick);
+    drop_tree(&mut state, tick);
+    let first = until_trip(&mut state, Stage::Delivered, 40 * SECOND);
+    let old = BodyId::new(PhysicsId::new(first.entity), BodyRole::PRIMARY);
+    let site = standing_on(&state, old);
+    for _ in 0..81 * SECOND {
+        tick(&mut state);
+        assert_eq!(trip(&state), first);
+    }
+    start(&mut state, ClockEventKind::Falling);
+    let search = until_trip(&mut state, Stage::Approaching, 20 * SECOND);
+    assert_eq!(search.entity, first.entity);
+    let cut = until_trip(&mut state, Stage::Cutting, 15 * SECOND);
+    assert_ne!(Some(cut.entity), first.cut_from);
+    assert_eq!(cut.step_on, first.step_on);
+    let carry = until_trip(&mut state, Stage::Carrying, 3 * SECOND);
+    assert_eq!(carry.cut_from, Some(cut.entity));
+    assert_ne!(carry.entity, first.entity);
+    let wood = BodyId::new(PhysicsId::new(carry.entity), BodyRole::PRIMARY);
+    let world = state.arena.world().unwrap();
+    assert_eq!(
+        spaceling(&state)
+            .spaceling
+            .grip(world)
+            .unwrap()
+            .collider
+            .entity,
+        wood.entity
+    );
+    assert!((world.body_mass(wood).unwrap() - 0.0375).abs() < 1e-5);
+    until_trip(&mut state, Stage::Delivered, 10 * SECOND);
+    assert_eq!(standing_on(&state, wood).key, site.key);
+    let world = state.arena.world().unwrap();
+    assert!((world.motion(old).unwrap().position.x - site.feet.x).abs() > 10.);
+}

@@ -27,58 +27,89 @@ impl Trip {
         if sites.is_empty() {
             return;
         }
-        let layout = pilot.layout;
-        let spec = pilot.spaceling.spec();
         let Some(cut) = grove
             .iter()
             .find_map(|tree| tree.offcut(world, self.wood, Crosscut::Quarter))
         else {
             return;
         };
+        self.plan_lift(
+            world,
+            pilot,
+            cut.mass.mass,
+            cut.length.min(cut.width),
+            sites,
+        );
+    }
+
+    pub(super) fn plan_lift(
+        &mut self,
+        world: &PhysicsWorld,
+        pilot: &Stranded,
+        load: f32,
+        height: f32,
+        sites: &[Block],
+    ) -> bool {
+        let layout = pilot.layout;
+        let spec = pilot.spaceling.spec();
         let Some(mass) = world.body_mass(body()) else {
-            return;
+            return false;
         };
         let gravity = world.gravity().length();
-        if !Carry::can_lift(cut.mass.mass, gravity) {
-            return;
+        if !Carry::can_lift(load, gravity) {
+            return false;
         }
-        let way = self.way();
-        let from = boots(self.at, way, spec);
-        let choice = sites
-            .iter()
-            .copied()
-            .filter_map(|b| {
-                let side = pilot.shelter.step_side(b, cut.length.min(cut.width))?;
-                // Aim inside one half of the pool. Keep the pilot on the
-                // far side of the load from the approach to the landing.
-                let goal = b.feet.x + side * LANDING_OFFSET;
-                let x = boots(goal, way, spec);
+        // Only a repair can have a site already. If the glyph changed,
+        // try the same mark in a matching recess until fresh runoff
+        // measurements supersede it.
+        let previous = self
+            .site
+            .filter(|&b| !pilot.shelter.measured(b))
+            .map(|b| (b, self.goal));
+        let measured = sites.iter().filter_map(|&b| {
+            let side = pilot.shelter.step_side(b, height)?;
+            Some((b, b.feet.x + side * LANDING_OFFSET))
+        });
+        let choice = previous
+            .into_iter()
+            .chain(measured)
+            .filter_map(|(b, goal)| {
+                // A fresh cut has a fixed approach side. A recovered piece
+                // can be picked up on either side, even below the lip.
+                let way = (goal - self.at).signum();
                 let approach = edge(b, way, layout.pitch);
-                let rise = b.feet.y - layout.floor_y;
-                let energy = Carry::ascent_energy(
-                    x - from,
-                    rise,
-                    approach - x,
-                    gravity,
-                    cut.mass.mass / mass,
-                );
-                if (approach - self.at) * way < 0. || energy + flight::RESERVE > 1. {
+                let below = (approach - self.at) * way < 0.;
+                if matches!(self.plan, Plan::FirstPickup) && (way != self.way() || below) {
                     return None;
                 }
+                let from = boots(self.at, way, spec);
+                let x = boots(goal, way, spec);
+                let rise = b.feet.y - layout.floor_y;
+                let energy =
+                    Carry::ascent_energy(x - from, rise, approach - x, gravity, load / mass);
+                if energy + flight::RESERVE > 1. {
+                    return None;
+                }
+                let start = if below { approach } else { self.at };
                 let proposed = Trip {
                     site: Some(b),
                     goal,
                     ..*self
                 };
                 proposed
-                    .lift_clear(world, layout.floor_y)
+                    .lift_clear(world, layout.floor_y, start)
                     .then_some((b, goal, energy))
             })
-            .min_by(|a, b| a.2.total_cmp(&b.2));
+            .min_by(|a, b| {
+                a.2.total_cmp(&b.2)
+                    .then_with(|| (self.site != Some(a.0)).cmp(&(self.site != Some(b.0))))
+            });
         if let Some((site, goal, _)) = choice {
             self.site = Some(site);
             self.goal = goal;
+            return true;
         }
+        false
     }
 
     pub(super) fn supported(&self, world: &PhysicsWorld, motion: BodyMotion) -> bool {
