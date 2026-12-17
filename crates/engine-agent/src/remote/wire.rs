@@ -5,8 +5,8 @@ use crate::{
     creature_task::CreatureCase,
     duck_analysis::{AnalysisConfig, AnalysisReport},
     trainer::{
-        Champion, EditOutcome, Generation, GenerationSummary, Phase, Replay, TrainerConfig,
-        TrainerContract,
+        Champion, EditOutcome, Generation, GenerationSummary, Phase, Replay, RunSeedMode,
+        TrainerConfig, TrainerContract,
     },
     training_workers::{SystemMetrics, WorkerConfig, WorkerSnapshot},
 };
@@ -17,9 +17,101 @@ use std::io::{self, ErrorKind, Read, Write};
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const DEFAULT_PORT: u16 = 7878;
 pub const MDNS_SERVICE: &str = "_spacewars-trainer._tcp";
-/// 32 MiB accommodates a 10,000-generation history snapshot while still
-/// bounding allocations against malformed length prefixes.
+/// 32 MiB accommodates a large history snapshot while still bounding
+/// allocations against malformed length prefixes.
 pub const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum `GenerationSummary` entries packed into a single wire `Snapshot` or
+/// `RunHistory` frame (~9 MiB JSON worst-case), keeping 25k–100k-generation
+/// runs well below [`MAX_FRAME_BYTES`] and Greenhouse's governor probe cap.
+/// Disk `generations.jsonl` remains 100% lossless.
+pub const MAX_WIRE_HISTORY: usize = 4_000;
+
+/// Compacts a generation history slice to at most `max_entries` entries for
+/// wire transport while preserving:
+/// 1. The first generation and the most recent verbatim tail (up to 500 gens,
+///    keeping `100g` scope and recent telemetry exact),
+/// 2. Every champion promotion, curriculum graduation, and tier/mix transition,
+/// 3. Evenly spaced samples across the remaining older history.
+///
+/// Histories with `len() <= max_entries` are returned unchanged.
+pub fn compact_wire_history(
+    history: &[GenerationSummary],
+    max_entries: usize,
+) -> Vec<GenerationSummary> {
+    let n = history.len();
+    if n <= max_entries || max_entries < 4 {
+        return history.to_vec();
+    }
+    let mut keep = vec![false; n];
+    let tail_len = (max_entries / 4).min(500).min(n - 1);
+    let tail_start = n - tail_len;
+    keep[0] = true;
+    for slot in &mut keep[tail_start..n] {
+        *slot = true;
+    }
+    let mut kept = 1 + tail_len;
+
+    // Preserve milestones in the older prefix (promotions, graduations, mix/tier shifts).
+    let mut milestones = Vec::new();
+    for i in 1..tail_start {
+        let g = &history[i];
+        let prev = &history[i - 1];
+        let is_promotion = g.robust.as_ref().is_some_and(|r| r.promoted);
+        let is_graduation = g.curriculum_graduation.is_some();
+        let is_mix_or_tier_change =
+            g.curriculum_tier != prev.curriculum_tier || g.config.case_mix != prev.config.case_mix;
+        if is_promotion || is_graduation || is_mix_or_tier_change {
+            milestones.push(i);
+        }
+    }
+    let milestone_budget = max_entries.saturating_sub(kept);
+    if milestones.len() <= milestone_budget {
+        for idx in milestones {
+            keep[idx] = true;
+            kept += 1;
+        }
+    } else if milestone_budget > 0 {
+        for k in 0..milestone_budget {
+            let m_idx = (k * milestones.len()) / milestone_budget;
+            let idx = milestones[m_idx];
+            if !keep[idx] {
+                keep[idx] = true;
+                kept += 1;
+            }
+        }
+    }
+
+    // Fill remaining budget with evenly spaced samples across `1..tail_start`.
+    let remaining = max_entries.saturating_sub(kept);
+    let older_span = tail_start.saturating_sub(1);
+    if remaining > 0 && older_span > 0 {
+        for k in 0..remaining {
+            let idx = 1 + (k * older_span) / remaining;
+            if idx < tail_start && !keep[idx] {
+                keep[idx] = true;
+                kept += 1;
+            }
+        }
+        // If milestone collisions left a few slots unused, fill sequentially from evenly spaced offsets.
+        if kept < max_entries {
+            let stride = (older_span / (max_entries - kept).max(1)).max(1);
+            let mut idx = 1;
+            while kept < max_entries && idx < tail_start {
+                if !keep[idx] {
+                    keep[idx] = true;
+                    kept += 1;
+                }
+                idx += stride;
+            }
+        }
+    }
+
+    history
+        .iter()
+        .enumerate()
+        .filter_map(|(i, g)| keep[i].then(|| g.clone()))
+        .collect()
+}
 
 /// Compact dashboard summary of one discoverable run on a remote or local host.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -96,6 +188,8 @@ pub struct ServerCapabilities {
 #[serde(deny_unknown_fields)]
 pub struct EditPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generations: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub population: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub perturbations: Option<usize>,
@@ -123,6 +217,9 @@ pub struct EditPatch {
 
 impl EditPatch {
     pub fn apply(&self, config: &mut TrainerConfig) {
+        if let Some(v) = self.generations {
+            config.generations = v;
+        }
         if let Some(v) = self.population {
             config.population = v;
         }
@@ -187,6 +284,14 @@ impl From<RemoteEditOutcome> for EditOutcome {
     }
 }
 
+/// Optional genome seeding directive sent with [`ClientMsg::Start`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RunSeedSource {
+    /// Seed from a named run currently exposed by the host's catalog (managed or watched/archived).
+    Run { run_name: String, mode: RunSeedMode },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum ClientMsg {
@@ -209,6 +314,8 @@ pub enum ClientMsg {
     Start {
         request_id: u64,
         config: TrainerConfig,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<RunSeedSource>,
     },
     Pause {
         request_id: u64,
@@ -565,13 +672,128 @@ mod tests {
         let mut cfg = TrainerConfig::default();
         let orig_pop = cfg.population;
         let patch = EditPatch {
+            generations: Some(25_000),
             sigma: Some(0.03),
             islands: Some(3),
             ..Default::default()
         };
         patch.apply(&mut cfg);
+        assert_eq!(cfg.generations, 25_000);
         assert_eq!(cfg.population, orig_pop);
         assert_eq!(cfg.sigma, 0.03);
         assert_eq!(cfg.islands, 3);
+    }
+
+    #[test]
+    fn compact_wire_history_bounds_large_runs_and_preserves_milestones_and_tail() {
+        use crate::duck_recipe::Fitness;
+        use crate::trainer::{CurriculumGraduation, Mutation, RobustCheck};
+
+        let base_cfg = TrainerConfig::curriculum_2d();
+        let make_gen = |gen_num: u32, tier: u8, promoted: bool, graduated: bool| {
+            let mut cfg = base_cfg.clone();
+            cfg.case_mix = vec![CoursePattern::from_task_tier(cfg.task, tier).unwrap()];
+            GenerationSummary {
+                run_id: "run-compact".into(),
+                generation: gen_num,
+                config: cfg,
+                phase: Phase::Normal,
+                mutation: Mutation {
+                    perturbations: 200,
+                    resets: 10,
+                    sigma: 0.05,
+                },
+                best_terms: [0.0; 6],
+                mean_terms: [0.0; 6],
+                spread_terms: [0.0; 6],
+                door_exits: [[0, 6]; 2],
+                champion: Champion {
+                    genome: "a".repeat(64),
+                    generation: 1,
+                    fitness: Fitness::default(),
+                },
+                robust: promoted.then(|| RobustCheck {
+                    genome: "b".repeat(64),
+                    samples: vec![Fitness::default(); 3],
+                    fitness: Fitness::default(),
+                    promoted: true,
+                }),
+                episodes_per_second: 250.0,
+                elapsed_seconds: 3.0,
+                behavior: None,
+                curriculum_tier: Some(tier),
+                curriculum_graduation: graduated.then(|| CurriculumGraduation {
+                    from_tier: tier.saturating_sub(1),
+                    to_tier: tier,
+                    rebaselined: Fitness::default(),
+                }),
+                mutation_stats: None,
+            }
+        };
+
+        let full: Vec<GenerationSummary> = (1..=25_000)
+            .map(|g| {
+                let tier = if g >= 5_000 { 1 } else { 0 };
+                make_gen(g, tier, g == 777 || g == 12_345, g == 5_000)
+            })
+            .collect();
+        let compacted = compact_wire_history(&full, MAX_WIRE_HISTORY);
+        assert!(compacted.len() <= MAX_WIRE_HISTORY);
+        assert_eq!(compacted.first().unwrap().generation, 1);
+        assert_eq!(compacted.last().unwrap().generation, 25_000);
+        // Strictly ascending without duplicates.
+        assert!(
+            compacted
+                .windows(2)
+                .all(|w| w[0].generation < w[1].generation)
+        );
+        // Milestones and exact 500-gen verbatim tail are preserved.
+        for must_keep in [1, 777, 5_000, 12_345, 24_501, 24_901, 25_000] {
+            assert!(
+                compacted.iter().any(|g| g.generation == must_keep),
+                "expected generation {must_keep} in compacted wire history"
+            );
+        }
+        // Serialized frame stays well under MAX_FRAME_BYTES.
+        let frame = encode_frame(&ServerMsg::Response {
+            request_id: 1,
+            payload: ResponsePayload::RunHistory {
+                run_name: "run-compact".into(),
+                history: compacted,
+            },
+        })
+        .unwrap();
+        assert!(
+            frame.len() < MAX_FRAME_BYTES / 2,
+            "compacted 25k RunHistory frame too large: {} bytes",
+            frame.len()
+        );
+    }
+
+    #[test]
+    fn client_start_seed_round_trips_and_defaults_to_none() {
+        let seeded = ClientMsg::Start {
+            request_id: 7,
+            config: TrainerConfig::default(),
+            seed: Some(RunSeedSource::Run {
+                run_name: "run-42".into(),
+                mode: RunSeedMode::Population,
+            }),
+        };
+        let frame = encode_frame(&seeded).unwrap();
+        let mut cursor = Cursor::new(frame);
+        let decoded: ClientMsg = read_message(&mut cursor).unwrap();
+        match decoded {
+            ClientMsg::Start {
+                request_id: 7,
+                seed:
+                    Some(RunSeedSource::Run {
+                        run_name,
+                        mode: RunSeedMode::Population,
+                    }),
+                ..
+            } => assert_eq!(run_name, "run-42"),
+            other => panic!("unexpected decoded Start: {other:?}"),
+        }
     }
 }

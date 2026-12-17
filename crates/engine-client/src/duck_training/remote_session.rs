@@ -110,9 +110,13 @@ pub(super) fn field_to_edit_patch(field: usize, config: &TrainerConfig) -> EditP
             auto_curriculum: Some(config.auto_curriculum),
             ..Default::default()
         },
-        _ => EditPatch {
+        5 => EditPatch {
             workers: Some(config.workers),
             target_cpu_percent: Some(config.target_cpu_percent),
+            ..Default::default()
+        },
+        _ => EditPatch {
+            generations: Some(config.generations),
             ..Default::default()
         },
     }

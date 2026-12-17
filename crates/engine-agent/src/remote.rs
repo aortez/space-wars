@@ -16,6 +16,7 @@ pub use discovery::{DiscoveredTrainer, MdnsBrowser, MdnsPublisher, default_host_
 pub use server::{AttachedServer, ManagedServeOptions, ManagedServer, ServeOptions};
 pub use watch::{WatchServeOptions, WatchServer};
 pub use wire::{
-    DEFAULT_PORT, EditPatch, MDNS_SERVICE, PROTOCOL_VERSION, RemoteEditOutcome, RemoteRunState,
-    RunCardSummary, ServerCapabilities, WatchableRun, normalize_remote_addr, valid_host_label,
+    DEFAULT_PORT, EditPatch, MAX_WIRE_HISTORY, MDNS_SERVICE, PROTOCOL_VERSION, RemoteEditOutcome,
+    RemoteRunState, RunCardSummary, RunSeedSource, ServerCapabilities, WatchableRun,
+    compact_wire_history, normalize_remote_addr, valid_host_label,
 };

@@ -3,6 +3,7 @@ use engine_agent::{
     trainer::{Generation, GenerationSummary, LatestVisit, Trainer, TrainerConfig},
     training_workers::WorkerControl,
 };
+use spacewars_ai::c3::C3Genome;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -11,7 +12,7 @@ use std::{
 };
 
 pub(super) enum Command {
-    Start(TrainerConfig),
+    Start(TrainerConfig, Vec<C3Genome>),
     Pause,
     Stop,
     Resume,
@@ -66,7 +67,7 @@ pub(super) fn serve(
                 if let Some(generation) = trainer.latest() {
                     let _ = events.send(Event::Finished(Box::new(generation.clone())));
                 }
-                if trainer.completed() >= trainer.config().generations {
+                if trainer.completed() >= trainer.effective_generations() {
                     let _ = events.send(Event::Complete);
                 } else {
                     let _ = events.send(Event::Paused);
@@ -105,9 +106,14 @@ pub(super) fn serve(
                         }
                     }
                 }
-                Command::Start(config) => {
-                    let result =
-                        create_run(&root, &pointer, &events, |dir| Trainer::new(config, dir));
+                Command::Start(config, seeds) => {
+                    let result = create_run(&root, &pointer, &events, |dir| {
+                        if seeds.is_empty() {
+                            Trainer::new(config, dir)
+                        } else {
+                            Trainer::seeded(config, dir, seeds)
+                        }
+                    });
                     match result {
                         Ok((trainer, path)) => {
                             active = Some(trainer);
@@ -122,9 +128,9 @@ pub(super) fn serve(
                 }
                 Command::Pause | Command::Stop => {
                     running = false;
-                    let complete = active
-                        .as_ref()
-                        .is_some_and(|trainer| trainer.completed() >= trainer.config().generations);
+                    let complete = active.as_ref().is_some_and(|trainer| {
+                        trainer.completed() >= trainer.effective_generations()
+                    });
                     let state = if complete {
                         Event::Complete
                     } else if matches!(command, Command::Stop) {
@@ -162,7 +168,7 @@ pub(super) fn serve(
                             let _ = events.send(Event::Finished(Box::new(generation.clone())));
                         }
                         if !running {
-                            let state = if trainer.completed() >= trainer.config().generations {
+                            let state = if trainer.completed() >= trainer.effective_generations() {
                                 Event::Complete
                             } else {
                                 Event::Paused
@@ -180,7 +186,7 @@ pub(super) fn serve(
                                     let _ =
                                         events.send(Event::Finished(Box::new(generation.clone())));
                                 }
-                                if trainer.completed() >= trainer.config().generations {
+                                if trainer.completed() >= trainer.effective_generations() {
                                     let _ = events.send(Event::Complete);
                                 } else {
                                     let _ = events.send(Event::Paused);

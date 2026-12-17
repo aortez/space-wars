@@ -220,8 +220,9 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     assert_eq!(window.get_training_status_code(), "running");
     activate("training.duck.steer");
     assert!(!window.get_duck_stop_armed());
-    assert_eq!(window.get_duck_settings().row_count(), 6);
+    assert_eq!(window.get_duck_settings().row_count(), 7);
     assert_eq!(window.get_duck_settings().row_data(5).unwrap(), "Auto 75%");
+    assert_eq!(window.get_duck_settings().row_data(6).unwrap(), "2");
     activate("training.duck.workers.next");
     assert_eq!(window.get_duck_settings().row_data(5).unwrap(), "Auto 90%");
     assert!(
@@ -428,9 +429,39 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
             .write_image_data(xl_snap.as_bytes())
             .unwrap();
     }
+    // Raising Generations on a completed run enables Resume, and New run offers
+    // seeding from the completed run's population or champion.
+    assert!(window.get_duck_can_edit_generations());
+    assert!(!window.get_training_can_resume());
+    activate("training.duck.steer");
+    assert_eq!(
+        training_controls::selected_id(&window),
+        "training.duck.generations.next"
+    );
+    activate("training.duck.generations.next");
+    assert_eq!(window.get_duck_settings().row_data(6).unwrap(), "100");
+    assert!(window.get_training_can_resume());
+    activate("training.duck.steer");
+    activate("training.new");
+    assert!(
+        window
+            .get_training_seed_label()
+            .contains("random C3 genomes")
+    );
+    activate("training.initial.next");
+    assert!(window.get_training_seed_label().contains("population"));
+    activate("training.initial.next");
+    assert!(window.get_training_seed_label().contains("champion"));
+    activate("training.initial.reset");
+    assert!(
+        window
+            .get_training_seed_label()
+            .contains("random C3 genomes")
+    );
     drop(job);
     let saved = engine_agent::trainer::Trainer::resume(path.clone()).unwrap();
     assert_eq!(saved.completed(), 2);
+    assert_eq!(saved.effective_generations(), 100);
     let history = saved.history().unwrap();
     assert_eq!(
         history[0].config.sigma,
