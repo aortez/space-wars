@@ -251,6 +251,12 @@ impl TextContext {
         self.0.borrow_mut().measure_text(x, y, text, &paint.text)
     }
 
+    /// Returns only the shaped width of `text` with `paint`, avoiding glyph
+    /// vector cloning and full layout when callers do not inspect glyphs.
+    pub fn measure_text_width<S: AsRef<str>>(&self, text: S, paint: &Paint) -> Result<f32, ErrorKind> {
+        self.0.borrow_mut().measure_text_width(text, &paint.text)
+    }
+
     /// Returns the maximum index-th byte of text that will fit inside `max_width`.
     ///
     /// The retuned index will always lie at the start and/or end of a UTF-8 code point sequence or at the start or end of the text
@@ -445,6 +451,36 @@ impl TextContextImpl {
         shape(x, y, self, text_settings, text.as_ref(), None)
     }
 
+    pub fn measure_text_width<S: AsRef<str>>(
+        &mut self,
+        text: S,
+        text_settings: &TextSettings,
+    ) -> Result<f32, ErrorKind> {
+        #[cfg(feature = "render-diagnostics")]
+        let _diagnostic = crate::diagnostics::Scope::new(crate::diagnostics::Stage::TextMeasure);
+        #[cfg(feature = "render-diagnostics")]
+        let _shape_diagnostic = crate::diagnostics::Scope::new(crate::diagnostics::Stage::TextShape);
+        if self.fonts.is_empty() {
+            return Err(ErrorKind::NoFontFound);
+        }
+        let text = text.as_ref();
+        let id = ShapingId::new(text_settings.font_size, text_settings.font_ids, text, None);
+        if let Some(cached) = self.shaping_run_cache.get(&id) {
+            return Ok(cached.width);
+        }
+        let metrics = shape_run(
+            self,
+            text_settings.font_size,
+            text_settings.font_ids,
+            text_settings.letter_spacing,
+            text,
+            None,
+        );
+        let width = metrics.width;
+        self.shaping_run_cache.put(id, metrics);
+        Ok(width)
+    }
+
     pub fn break_text<S: AsRef<str>>(
         &mut self,
         max_width: f32,
@@ -453,9 +489,27 @@ impl TextContextImpl {
     ) -> Result<usize, ErrorKind> {
         #[cfg(feature = "render-diagnostics")]
         let _diagnostic = crate::diagnostics::Scope::new(crate::diagnostics::Stage::TextBreak);
-        let layout = shape(0.0, 0.0, self, text_settings, text.as_ref(), Some(max_width))?;
-
-        Ok(layout.final_byte_index)
+        #[cfg(feature = "render-diagnostics")]
+        let _shape_diagnostic = crate::diagnostics::Scope::new(crate::diagnostics::Stage::TextShape);
+        if self.fonts.is_empty() {
+            return Err(ErrorKind::NoFontFound);
+        }
+        let text = text.as_ref();
+        let id = ShapingId::new(text_settings.font_size, text_settings.font_ids, text, Some(max_width));
+        if let Some(cached) = self.shaping_run_cache.get(&id) {
+            return Ok(cached.final_byte_index);
+        }
+        let metrics = shape_run(
+            self,
+            text_settings.font_size,
+            text_settings.font_ids,
+            text_settings.letter_spacing,
+            text,
+            Some(max_width),
+        );
+        let final_byte_index = metrics.final_byte_index;
+        self.shaping_run_cache.put(id, metrics);
+        Ok(final_byte_index)
     }
 
     pub fn break_text_vec<S: AsRef<str>>(
@@ -555,7 +609,9 @@ pub fn shape(
     let _diagnostic = crate::diagnostics::Scope::new(crate::diagnostics::Stage::TextShape);
     let id = ShapingId::new(text_settings.font_size, text_settings.font_ids, text, max_width);
 
-    if !context.shaping_run_cache.contains(&id) {
+    let mut metrics = if let Some(cached) = context.shaping_run_cache.get(&id) {
+        cached.clone()
+    } else {
         let metrics = shape_run(
             context,
             text_settings.font_size,
@@ -564,16 +620,11 @@ pub fn shape(
             text,
             max_width,
         );
-        context.shaping_run_cache.put(id, metrics);
-    }
-
-    if let Some(mut metrics) = context.shaping_run_cache.get(&id).cloned() {
-        layout(x, y, context, &mut metrics, text_settings)?;
-
-        return Ok(metrics);
-    }
-
-    Err(ErrorKind::UnknownError)
+        context.shaping_run_cache.put(id, metrics.clone());
+        metrics
+    };
+    layout(x, y, context, &mut metrics, text_settings)?;
+    Ok(metrics)
 }
 
 fn shape_run(
@@ -842,22 +893,28 @@ fn layout(
 
     let mut ascender: f32 = 0.;
     let mut descender: f32 = 0.;
+    let mut last_font_id: Option<FontId> = None;
 
-    for glyph in &mut res.glyphs {
-        let font = context.font_mut(glyph.font_id).ok_or(ErrorKind::NoFontFound)?;
-        let metrics = font.metrics(text_settings.font_size);
-        ascender = ascender.max(metrics.ascender());
-        descender = descender.min(metrics.descender());
+    for glyph in &res.glyphs {
+        if last_font_id != Some(glyph.font_id) {
+            let font = context.font_mut(glyph.font_id).ok_or(ErrorKind::NoFontFound)?;
+            let metrics = font.metrics(text_settings.font_size);
+            ascender = ascender.max(metrics.ascender());
+            descender = descender.min(metrics.descender());
+            last_font_id = Some(glyph.font_id);
+        }
     }
 
-    let primary_metrics = context.find_font(&text_settings.font_ids, |(_, font)| {
-        (false, font.metrics(text_settings.font_size))
-    })?;
-    if ascender.abs() < f32::EPSILON {
-        ascender = primary_metrics.ascender();
-    }
-    if descender.abs() < f32::EPSILON {
-        descender = primary_metrics.descender();
+    if ascender.abs() < f32::EPSILON || descender.abs() < f32::EPSILON {
+        let primary_metrics = context.find_font(&text_settings.font_ids, |(_, font)| {
+            (false, font.metrics(text_settings.font_size))
+        })?;
+        if ascender.abs() < f32::EPSILON {
+            ascender = primary_metrics.ascender();
+        }
+        if descender.abs() < f32::EPSILON {
+            descender = primary_metrics.descender();
+        }
     }
 
     // Baseline alignment
@@ -1335,4 +1392,49 @@ pub fn render_direct<T: Renderer>(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod fast_path_tests {
+    use super::*;
+
+    #[test]
+    fn fast_width_and_break_match_full_measure_and_error_without_fonts() {
+        let mut ctx = TextContextImpl::default();
+        let mut settings = TextSettings::default();
+        settings.font_size = 18.0;
+        assert!(matches!(
+            ctx.measure_text_width("hello", &settings),
+            Err(ErrorKind::NoFontFound)
+        ));
+        assert!(matches!(
+            ctx.break_text(100.0, "hello", &settings),
+            Err(ErrorKind::NoFontFound)
+        ));
+
+        let sans = ctx
+            .add_font_mem(include_bytes!("../../../scenarios/clock/fonts/DejaVuSans.ttf"))
+            .unwrap();
+        settings.font_ids[0] = Some(sans);
+
+        for text in ["", "P1 100%", "FUEL 84%   HULL 92%", "Alpha Beta Gamma Delta"] {
+            for repeat in 0..2 {
+                let width = ctx.measure_text_width(text, &settings).unwrap();
+                let full = ctx.measure_text(12.0, 24.0, text, &settings).unwrap();
+                assert_eq!(
+                    width.to_bits(),
+                    full.width().to_bits(),
+                    "width mismatch for {text:?} repeat={repeat}"
+                );
+                for max_w in [25.0_f32, 80.0, 500.0] {
+                    let brk = ctx.break_text(max_w, text, &settings).unwrap();
+                    let shaped = shape(0.0, 0.0, &mut ctx, &settings, text, Some(max_w)).unwrap();
+                    assert_eq!(
+                        brk, shaped.final_byte_index,
+                        "break mismatch for {text:?} max_w={max_w}"
+                    );
+                }
+            }
+        }
+    }
 }

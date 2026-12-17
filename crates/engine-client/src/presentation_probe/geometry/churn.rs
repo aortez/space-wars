@@ -171,7 +171,11 @@ pub(super) fn run(
                     let (wall, cpu) = started.elapsed()?;
                     renderer.collect_retired();
                     let c = output.mesh.retained;
-                    if c.entries > 128 || c.bytes > 16 * 1024 * 1024 {
+                    let max_entries =
+                        policy.map_or(crate::gpu_scene::retained::MAX_ENTRIES, Policy::max_entries);
+                    let max_bytes =
+                        policy.map_or(crate::gpu_scene::retained::MAX_BYTES, Policy::max_bytes);
+                    if c.entries > max_entries || c.bytes > max_bytes {
                         return Err("churn cache exceeded resident limits".into());
                     }
                     if step == 0 {
@@ -254,7 +258,7 @@ fn validate(context: &Context, options: &Options, v: Viewport) -> Result<(), Err
             .map(|&(name, policy)| {
                 let mut renderer = TrianglePresenter::new(context.gl.clone())?;
                 renderer.set_retention(policy);
-                Ok((name, renderer))
+                Ok((name, policy, renderer))
             })
             .collect::<Result<Vec<_>, String>>()?;
         let mut previous_rgb = None;
@@ -276,7 +280,7 @@ fn validate(context: &Context, options: &Options, v: Viewport) -> Result<(), Err
                 changed_boundaries += 1;
             }
             let mut ranges_pixels = None;
-            for (name, renderer) in &mut cached {
+            for (name, policy, renderer) in &mut cached {
                 let output = renderer.draw(&scene)?;
                 let actual = renderer.readback()?;
                 if *name == "retained-culled" && ranges_pixels.as_ref() != Some(&actual) {
@@ -314,8 +318,12 @@ fn validate(context: &Context, options: &Options, v: Viewport) -> Result<(), Err
                 if *name == "retained-paced" {
                     paced.accumulate(output.mesh.retained);
                 }
-                if output.mesh.retained.entries > 128
-                    || output.mesh.retained.bytes > 16 * 1024 * 1024
+                let max_entries =
+                    policy.map_or(crate::gpu_scene::retained::MAX_ENTRIES, Policy::max_entries);
+                let max_bytes =
+                    policy.map_or(crate::gpu_scene::retained::MAX_BYTES, Policy::max_bytes);
+                if output.mesh.retained.entries > max_entries
+                    || output.mesh.retained.bytes > max_bytes
                 {
                     return Err("churn validation cache limit".into());
                 }

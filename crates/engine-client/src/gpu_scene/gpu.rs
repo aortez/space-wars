@@ -341,7 +341,7 @@ pub(super) fn stage(
                 for (i, frame) in frames.iter().enumerate() {
                     s.views[i] = (
                         frame.camera.height,
-                        frame.geometry_hints.len(),
+                        frame.geometry_hints.len() + frame.retained_groups.len(),
                         scene.passes.get(i).map_or(0, |p| p.scene().retained.len()),
                     );
                 }

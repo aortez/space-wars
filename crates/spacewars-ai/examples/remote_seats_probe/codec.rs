@@ -305,6 +305,7 @@ fn expand_refs_into_frame(
             camera,
             layers,
             geometry_hints: hints,
+            retained_groups: Vec::new(),
         });
     }
 
@@ -371,6 +372,7 @@ fn expand_refs_into_frame(
         camera,
         layers,
         geometry_hints: hints,
+        retained_groups: Vec::new(),
     })
 }
 

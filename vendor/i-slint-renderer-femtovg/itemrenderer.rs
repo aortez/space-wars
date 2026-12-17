@@ -376,17 +376,14 @@ impl<'a, R: femtovg::Renderer + TextureImporter> ItemRenderer for GLItemRenderer
         };
 
         let mut canvas = self.canvas.borrow_mut();
-        fonts::layout_text_lines(
+        fonts::layout_text_lines_for_draw(
             string,
-            &font,
             PhysicalSize::from_lengths(max_width, max_height),
             text.alignment(),
             text.wrap(),
             text.overflow(),
-            false,
-            None,
             &paint,
-            |to_draw, pos, _, _| {
+            |to_draw, pos| {
                 match (stroke_style, &stroke_paint) {
                     (TextStrokeStyle::Outside, Some(stroke_paint)) => {
                         canvas.stroke_text(pos.x, pos.y, to_draw.trim_end(), stroke_paint).unwrap();

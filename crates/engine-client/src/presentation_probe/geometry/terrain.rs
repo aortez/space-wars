@@ -338,7 +338,7 @@ pub(super) fn run(
     if let Some(path) = &options.geometry_output {
         std::fs::create_dir(path)?;
     }
-    let metadata = serde_json::json!({"version":1,"kind":"terrain-chunks","gl":context.identity,"width":width,"height":height,"frames":options.presentation_frames,"repeats":options.presentation_repeats,"in_flight":1,"scanout":false,"source_production_timed":true,"terrain_edit_reconstruction_timed":false,"cache_limit_bytes":16777216,"cache_limit_entries":128,"timing":"synchronous completed render frame (glFinish), excluding simulation, UI and scanout"});
+    let metadata = serde_json::json!({"version":1,"kind":"terrain-chunks","gl":context.identity,"width":width,"height":height,"frames":options.presentation_frames,"repeats":options.presentation_repeats,"in_flight":1,"scanout":false,"source_production_timed":true,"terrain_edit_reconstruction_timed":false,"cache_limit_bytes":crate::gpu_scene::retained::MAX_BYTES,"cache_limit_entries":crate::gpu_scene::retained::MAX_ENTRIES,"timing":"synchronous completed render frame (glFinish), excluding simulation, UI and scanout"});
     eprintln!("terrain_probe={metadata}");
     if let Some(path) = &options.geometry_output {
         File::create_new(path.join("manifest.json"))?

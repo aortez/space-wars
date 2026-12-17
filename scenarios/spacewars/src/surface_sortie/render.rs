@@ -28,7 +28,7 @@ pub(super) fn frame_with_camera(
     camera: Camera2,
     viewport: Option<RenderPoint>,
 ) -> RenderFrame {
-    frame_with_storage(state, player, camera, viewport, None)
+    frame_with_storage(state, player, camera, viewport, None, false)
 }
 
 pub(super) fn frame_with_storage(
@@ -37,6 +37,7 @@ pub(super) fn frame_with_storage(
     camera: Camera2,
     viewport: Option<RenderPoint>,
     mut points: Option<&mut engine_common::RenderPointPool>,
+    defer_retained: bool,
 ) -> RenderFrame {
     let observation = state.observation(player);
     let center = Vec2::new(camera.center.x, camera.center.y);
@@ -81,6 +82,7 @@ pub(super) fn frame_with_storage(
                 view,
                 art.as_deref_mut(),
                 points.as_deref_mut(),
+                defer_retained,
             );
         } else {
             circle(
@@ -130,6 +132,7 @@ pub(super) fn frame_with_storage(
                 view,
                 art.as_deref_mut(),
                 points.as_deref_mut(),
+                defer_retained,
             );
         }
     }

@@ -21,9 +21,10 @@ struct Entry {
     used: u64,
 }
 impl Cache {
+    const MAX_ENTRIES: usize = 512;
+    const MAX_BYTES: usize = 16 * 1024 * 1024;
+
     pub fn get(&mut self, field: &Terrain, chunk: &ChunkGeometry) -> Option<Arc<PolygonGeometry>> {
-        const MAX_ENTRIES: usize = 128;
-        const MAX_BYTES: usize = 4 * 1024 * 1024;
         self.clock += 1;
         let key = Arc::as_ptr(chunk.identity()) as usize;
         if let Some(entry) = self.entries.get_mut(&key) {
@@ -33,10 +34,10 @@ impl Cache {
         let art =
             Arc::new(PolygonGeometry::new(polygons(field, chunk, Vec2::ZERO, 0.0).collect()).ok()?);
         let bytes = art.payload_bytes();
-        if bytes > MAX_BYTES {
+        if bytes > Self::MAX_BYTES {
             return None;
         }
-        while self.entries.len() >= MAX_ENTRIES || self.bytes + bytes > MAX_BYTES {
+        while self.entries.len() >= Self::MAX_ENTRIES || self.bytes + bytes > Self::MAX_BYTES {
             let victim = *self.entries.iter().min_by_key(|(_, e)| e.used).unwrap().0;
             self.bytes -= self.entries.remove(&victim).unwrap().art.payload_bytes();
         }
@@ -175,8 +176,8 @@ mod tests {
                 assert!(!Arc::ptr_eq(&a, &b));
             }
         }
-        assert!(cache.entries.len() <= 128);
-        assert!(cache.bytes <= 4 * 1024 * 1024);
+        assert!(cache.entries.len() <= Cache::MAX_ENTRIES);
+        assert!(cache.bytes <= Cache::MAX_BYTES);
     }
 
     #[test]

@@ -219,6 +219,7 @@ mod tests {
                 position: RenderPoint::ZERO,
                 angle: 0.0,
             }],
+            retained_groups: Vec::new(),
         };
 
         // Hold South on guest controller 0 and press a world pointer; verify host receives both.
@@ -482,6 +483,7 @@ mod tests {
                 })],
             }],
             geometry_hints: Vec::new(),
+            retained_groups: Vec::new(),
         };
         let id_a = target_a.guest_id;
         let id_b = target_b.guest_id;
@@ -850,6 +852,7 @@ mod tests {
                 })],
             }],
             geometry_hints: Vec::new(),
+            retained_groups: Vec::new(),
         };
         let start = Instant::now();
         let mut observed_held = false;

@@ -21,7 +21,10 @@ embedded unit tests. Their assets and external tests are not vendored.
   `ab_glyph_rasterizer` 0.1.10 dependency.
 - `src/text/cpu.rs` implements rasterization, atlas storage, policy requests,
   diagnostics and lifecycle tests.
-- `src/text.rs` declares that feature-gated module. `src/text/shaping.rs`
+- `src/text.rs` declares that feature-gated module, adds `measure_text_width`
+  and skips redundant glyph-vector cloning, `layout()`, double LRU lookups and
+  per-glyph font-metric lookups during cached `break_text`/`shape` calls without
+  changing shaping output. `src/text/shaping.rs`
   supplies per-run borrowed faces to the unchanged word-shaping operation;
   reuse is enabled only by the `CpuShapeFaces` experiment.
 - `src/lib.rs` exposes the experimental API, selects the cache in `draw_text`,

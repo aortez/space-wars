@@ -69,17 +69,17 @@ impl Font {
                     break;
                 }
                 let index = start + index;
-                let measure =
-                    self.text_context.measure_text(0., 0., &text[start..index], &paint).unwrap();
+                let line_width =
+                    self.text_context.measure_text_width(&text[start..index], &paint).unwrap();
                 start = index;
                 lines += 1;
-                width = measure.width().max(width);
+                width = line_width.max(width);
             }
         } else {
             for line in text.lines() {
-                let measure = self.text_context.measure_text(0., 0., line, &paint).unwrap();
+                let line_width = self.text_context.measure_text_width(line, &paint).unwrap();
                 lines += 1;
-                width = measure.width().max(width);
+                width = line_width.max(width);
             }
         }
         euclid::size2(width, lines as f32 * font_metrics.height())
@@ -131,6 +131,7 @@ pub(crate) fn font_metrics(
 #[derive(Clone)]
 struct LoadedFont {
     femtovg_font_id: femtovg::FontId,
+    primary_fonts: SharedVector<femtovg::FontId>,
     fontdb_face_id: fontdb::ID,
     design_font_metrics: i_slint_common::sharedfontdb::DesignFontMetrics,
 }
@@ -142,7 +143,6 @@ impl AsRef<[u8]> for SharedFontData {
     }
 }
 
-#[derive(Default)]
 struct GlyphCoverage {
     // Used to express script support for all scripts except Unknown, Common and Inherited
     // For those the detailed glyph_coverage is used instead
@@ -151,6 +151,26 @@ struct GlyphCoverage {
     // '✓' and the digit '1' map to Common, but not all fonts providing digits also support the
     // check mark glyph.
     exact_glyph_coverage: HashMap<char, bool>,
+    // Fast lookup for ASCII bytes already known to be skipped (control/whitespace)
+    // or covered by this font face.
+    ascii_covered: [bool; 128],
+}
+
+impl Default for GlyphCoverage {
+    fn default() -> Self {
+        let mut ascii_covered = [false; 128];
+        for b in 0..128u8 {
+            let ch = b as char;
+            if ch.is_control() || ch.is_whitespace() {
+                ascii_covered[b as usize] = true;
+            }
+        }
+        Self {
+            supported_scripts: HashMap::new(),
+            exact_glyph_coverage: HashMap::new(),
+            ascii_covered,
+        }
+    }
 }
 
 enum GlyphCoverageCheckResult {
@@ -284,7 +304,12 @@ impl FontCache {
             .unwrap();
 
         //println!("Loaded {:#?} in {}ms.", request, now.elapsed().as_millis());
-        let new_font = LoadedFont { femtovg_font_id, fontdb_face_id, design_font_metrics };
+        let new_font = LoadedFont {
+            femtovg_font_id,
+            primary_fonts: SharedVector::from_slice(&[femtovg_font_id]),
+            fontdb_face_id,
+            design_font_metrics,
+        };
         self.loaded_fonts.insert(cache_key, new_font.clone());
         new_font
     }
@@ -300,6 +325,22 @@ impl FontCache {
         let query = font_request.to_fontdb_query();
 
         let primary_font = self.load_single_font(font_request.family.as_ref(), query);
+
+        // Fast path: if every character in reference_text is already known to be
+        // covered by primary_font, skip allocating script/char maps and running
+        // fallback resolution.
+        if let Some(coverage) = self.loaded_font_coverage.get(&primary_font.fontdb_face_id) {
+            let ascii_fast = reference_text
+                .bytes()
+                .all(|b| b < 128 && coverage.ascii_covered[b as usize]);
+            if ascii_fast {
+                return Font {
+                    fonts: primary_font.primary_fonts,
+                    text_context: self.text_context.clone(),
+                    pixel_size,
+                };
+            }
+        }
 
         use unicode_script::{Script, UnicodeScript};
         // map from required script to sample character
@@ -576,6 +617,14 @@ impl FontCache {
                         coverage.supported_scripts.insert(unchecked_script, glyph_coverage);
 
                         if glyph_coverage {
+                            if unchecked_script == unicode_script::Script::Latin {
+                                for b in b'A'..=b'Z' {
+                                    coverage.ascii_covered[b as usize] = true;
+                                }
+                                for b in b'a'..=b'z' {
+                                    coverage.ascii_covered[b as usize] = true;
+                                }
+                            }
                             scripts_without_coverage.remove(&unchecked_script);
                         }
                     }
@@ -585,6 +634,9 @@ impl FontCache {
                         coverage.exact_glyph_coverage.insert(unchecked_char, glyph_coverage);
 
                         if glyph_coverage {
+                            if (unchecked_char as u32) < 128 {
+                                coverage.ascii_covered[unchecked_char as usize] = true;
+                            }
                             chars_without_coverage.remove(&unchecked_char);
                         }
                     }
@@ -607,22 +659,60 @@ impl FontCache {
     }
 }
 
-/// Layout the given string in lines, and call the `layout_line` callback with the line to draw at position y.
-/// The signature of the `layout_line` function is: `(text, pos, start_index, line_metrics)`.
-/// start index is the starting byte of the text in the string.
-/// Returns the coordinates of the cursor, if a cursor byte offset was provided.
-pub(crate) fn layout_text_lines(
+fn layout_text_height(
     string: &str,
-    font: &Font,
+    text_context: &TextContext,
+    font_height: PhysicalLength,
+    max_width: PhysicalLength,
+    max_height: PhysicalLength,
+    wrap: bool,
+    elide: bool,
+    single_line: bool,
+    paint: &femtovg::Paint,
+) -> PhysicalLength {
+    if single_line {
+        return font_height;
+    }
+    let lines = if wrap {
+        let mut lines = 0usize;
+        let mut start = 0;
+        while start < string.len() {
+            let max_line_index = string[start..].find('\n').map_or(string.len(), |i| i + 1 + start);
+            let index =
+                text_context.break_text(max_width.get(), &string[start..max_line_index], paint).unwrap();
+            if index == 0 {
+                break;
+            }
+            start += index;
+            lines += 1;
+        }
+        lines
+    } else {
+        string.lines().count()
+    };
+    let text_height = PhysicalLength::new(lines as f32 * font_height.get());
+    if elide && text_height > max_height {
+        // The height of the text is used for vertical alignment below.
+        // If the full text doesn't fit into max_height and eliding is
+        // enabled, calculate the height of the max number of lines that
+        // fit to ensure correct vertical alignment when elided.
+        let max_lines = (max_height.get() / font_height.get()).floor();
+        font_height * max_lines
+    } else {
+        text_height
+    }
+}
+
+fn layout_text_lines_impl<const NEED_METRICS: bool>(
+    string: &str,
     max_size: PhysicalSize,
     (horizontal_alignment, vertical_alignment): (TextHorizontalAlignment, TextVerticalAlignment),
     wrap: TextWrap,
     overflow: TextOverflow,
     single_line: bool,
-    cursor_byte_offset: Option<usize>,
     paint: &femtovg::Paint,
-    mut layout_line: impl FnMut(&str, PhysicalPoint, usize, &femtovg::TextMetrics),
-) -> Option<PhysicalPoint> {
+    mut on_line: impl FnMut(&str, PhysicalPoint, usize, Option<&femtovg::TextMetrics>),
+) -> PhysicalLength {
     let wrap = wrap != TextWrap::NoWrap;
     let elide = overflow == TextOverflow::Elide;
 
@@ -633,45 +723,194 @@ pub(crate) fn layout_text_lines(
     let font_metrics = text_context.measure_font(paint).unwrap();
     let font_height = PhysicalLength::new(font_metrics.height());
 
-    let mut cursor_point: Option<PhysicalPoint> = None;
-
     let text_height = || {
-        if single_line {
-            font_height
-        } else {
-            // Note: this is kind of doing twice the layout because text_size also does it
-            let text_height = font
-                .text_size(
-                    PhysicalLength::new(paint.letter_spacing()),
-                    string,
-                    if wrap { Some(max_width) } else { None },
-                )
-                .height_length();
-            if elide && text_height > max_height {
-                // The height of the text is used for vertical alignment below.
-                // If the full text doesn't fit into max_height and eliding is
-                // enabled, calculate the height of the max number of lines that
-                // fit to ensure correct vertical alignment when elided.
-                let max_lines = (max_height.get() / font_height.get()).floor();
-                font_height * max_lines
-            } else {
-                text_height
-            }
-        }
+        layout_text_height(
+            string,
+            &text_context,
+            font_height,
+            max_width,
+            max_height,
+            wrap,
+            elide,
+            single_line,
+            paint,
+        )
     };
 
     let mut process_line =
-        |text_span: &str, y: PhysicalLength, start: usize, line_metrics: &femtovg::TextMetrics| {
+        |text_span: &str,
+         y: PhysicalLength,
+         start: usize,
+         line_width: f32,
+         line_metrics: Option<&femtovg::TextMetrics>| {
             let x = match horizontal_alignment {
                 TextHorizontalAlignment::Left => PhysicalLength::default(),
                 TextHorizontalAlignment::Center => {
-                    max_width / 2. - max_width.min(PhysicalLength::new(line_metrics.width())) / 2.
+                    max_width / 2. - max_width.min(PhysicalLength::new(line_width)) / 2.
                 }
                 TextHorizontalAlignment::Right => {
-                    max_width - max_width.min(PhysicalLength::new(line_metrics.width()))
+                    max_width - max_width.min(PhysicalLength::new(line_width))
                 }
             };
-            let line_pos = PhysicalPoint::from_lengths(x, y);
+            on_line(text_span, PhysicalPoint::from_lengths(x, y), start, line_metrics);
+        };
+
+    let baseline_y = match vertical_alignment {
+        TextVerticalAlignment::Top => PhysicalLength::default(),
+        TextVerticalAlignment::Center => max_height / 2. - text_height() / 2.,
+        TextVerticalAlignment::Bottom => max_height - text_height(),
+    };
+    let mut y = baseline_y;
+    let mut start = 0;
+    'lines: while start < string.len() && y + font_height <= max_height {
+        if wrap && (!elide || y + font_height * 2. <= max_height) {
+            let max_line_index = string[start..].find('\n').map_or(string.len(), |i| i + 1 + start);
+            let index = text_context
+                .break_text(max_width.get(), &string[start..max_line_index], paint)
+                .unwrap();
+            if index == 0 {
+                // FIXME the word is too big to be shown, but we should still break, ideally.
+                break;
+            }
+            let index = start + index;
+            let line = string[start..index].trim_end_matches('\n');
+            if NEED_METRICS {
+                let text_metrics = text_context.measure_text(0., 0., line, paint).unwrap();
+                process_line(line, y, start, text_metrics.width(), Some(&text_metrics));
+            } else {
+                let line_width = if horizontal_alignment == TextHorizontalAlignment::Left {
+                    0.0
+                } else {
+                    text_context.measure_text_width(line, paint).unwrap()
+                };
+                process_line(line, y, start, line_width, None);
+            }
+            y += font_height;
+            start = index;
+        } else {
+            let index = if single_line {
+                string.len()
+            } else {
+                string[start..].find('\n').map_or(string.len(), |i| start + i)
+            };
+            let line = &string[start..index];
+            let mut text_metrics = if NEED_METRICS {
+                Some(text_context.measure_text(0., 0., line, paint).unwrap())
+            } else {
+                None
+            };
+            let line_width = match &text_metrics {
+                Some(metrics) => metrics.width(),
+                None => text_context.measure_text_width(line, paint).unwrap(),
+            };
+            let elide_last_line =
+                elide && index < string.len() && y + font_height * 2. > max_height;
+            if line_width > max_width.get() || elide_last_line {
+                let metrics = text_metrics
+                    .get_or_insert_with(|| text_context.measure_text(0., 0., line, paint).unwrap());
+                let w = max_width
+                    - if elide {
+                        PhysicalLength::new(
+                            text_context.measure_text_width("…", paint).unwrap(),
+                        )
+                    } else {
+                        PhysicalLength::default()
+                    };
+                let mut current_x = 0.;
+                for glyph in &metrics.glyphs {
+                    current_x += glyph.advance_x;
+                    if current_x >= w.get() {
+                        let txt = &line[..glyph.byte_index];
+                        let pass_metrics = NEED_METRICS.then_some(&*metrics);
+                        if elide {
+                            let elided = format!("{txt}…");
+                            process_line(&elided, y, start, metrics.width(), pass_metrics);
+                        } else {
+                            process_line(txt, y, start, metrics.width(), pass_metrics);
+                        }
+                        y += font_height;
+                        start = index + 1;
+                        continue 'lines;
+                    }
+                }
+                if elide_last_line {
+                    let elided = format!("{}…", line.strip_suffix('\n').unwrap_or(line));
+                    process_line(
+                        &elided,
+                        y,
+                        start,
+                        metrics.width(),
+                        NEED_METRICS.then_some(&*metrics),
+                    );
+                    y += font_height;
+                    start = index + 1;
+                    continue 'lines;
+                }
+            }
+            process_line(
+                line,
+                y,
+                start,
+                line_width,
+                NEED_METRICS.then(|| text_metrics.as_ref().unwrap()),
+            );
+            y += font_height;
+            start = index + 1;
+        }
+    }
+    y
+}
+
+/// Layout the given string in lines for drawing, avoiding full glyph-vector
+/// cloning and layout when only line breaks and widths are needed.
+pub(crate) fn layout_text_lines_for_draw(
+    string: &str,
+    max_size: PhysicalSize,
+    alignments: (TextHorizontalAlignment, TextVerticalAlignment),
+    wrap: TextWrap,
+    overflow: TextOverflow,
+    paint: &femtovg::Paint,
+    mut draw_line: impl FnMut(&str, PhysicalPoint),
+) {
+    layout_text_lines_impl::<false>(
+        string,
+        max_size,
+        alignments,
+        wrap,
+        overflow,
+        false,
+        paint,
+        |text_span, pos, _, _| draw_line(text_span, pos),
+    );
+}
+
+/// Layout the given string in lines, and call the `layout_line` callback with the line to draw at position y.
+/// The signature of the `layout_line` function is: `(text, pos, start_index, line_metrics)`.
+/// start index is the starting byte of the text in the string.
+/// Returns the coordinates of the cursor, if a cursor byte offset was provided.
+pub(crate) fn layout_text_lines(
+    string: &str,
+    _font: &Font,
+    max_size: PhysicalSize,
+    (horizontal_alignment, vertical_alignment): (TextHorizontalAlignment, TextVerticalAlignment),
+    wrap: TextWrap,
+    overflow: TextOverflow,
+    single_line: bool,
+    cursor_byte_offset: Option<usize>,
+    paint: &femtovg::Paint,
+    mut layout_line: impl FnMut(&str, PhysicalPoint, usize, &femtovg::TextMetrics),
+) -> Option<PhysicalPoint> {
+    let mut cursor_point: Option<PhysicalPoint> = None;
+    let y = layout_text_lines_impl::<true>(
+        string,
+        max_size,
+        (horizontal_alignment, vertical_alignment),
+        wrap,
+        overflow,
+        single_line,
+        paint,
+        |text_span, line_pos, start, line_metrics| {
+            let line_metrics = line_metrics.unwrap();
             layout_line(text_span, line_pos, start, line_metrics);
 
             if let Some(cursor_byte_offset) = cursor_byte_offset {
@@ -696,79 +935,8 @@ pub(crate) fn layout_text_lines(
                     ));
                 }
             }
-        };
-
-    let baseline_y = match vertical_alignment {
-        TextVerticalAlignment::Top => PhysicalLength::default(),
-        TextVerticalAlignment::Center => max_height / 2. - text_height() / 2.,
-        TextVerticalAlignment::Bottom => max_height - text_height(),
-    };
-    let mut y = baseline_y;
-    let mut start = 0;
-    'lines: while start < string.len() && y + font_height <= max_height {
-        if wrap && (!elide || y + font_height * 2. <= max_height) {
-            let max_line_index = string[start..].find('\n').map_or(string.len(), |i| i + 1 + start);
-            let index = text_context
-                .break_text(max_width.get(), &string[start..max_line_index], paint)
-                .unwrap();
-            if index == 0 {
-                // FIXME the word is too big to be shown, but we should still break, ideally
-                break;
-            }
-            let index = start + index;
-            let line = string[start..index].trim_end_matches('\n');
-            let text_metrics = text_context.measure_text(0., 0., line, paint).unwrap();
-            process_line(line, y, start, &text_metrics);
-            y += font_height;
-            start = index;
-        } else {
-            let index = if single_line {
-                string.len()
-            } else {
-                string[start..].find('\n').map_or(string.len(), |i| start + i)
-            };
-            let line = &string[start..index];
-            let text_metrics = text_context.measure_text(0., 0., line, paint).unwrap();
-            let elide_last_line =
-                elide && index < string.len() && y + font_height * 2. > max_height;
-            if text_metrics.width() > max_width.get() || elide_last_line {
-                let w = max_width
-                    - if elide {
-                        PhysicalLength::new(
-                            text_context.measure_text(0., 0., "…", paint).unwrap().width(),
-                        )
-                    } else {
-                        PhysicalLength::default()
-                    };
-                let mut current_x = 0.;
-                for glyph in &text_metrics.glyphs {
-                    current_x += glyph.advance_x;
-                    if current_x >= w.get() {
-                        let txt = &line[..glyph.byte_index];
-                        if elide {
-                            let elided = format!("{txt}…");
-                            process_line(&elided, y, start, &text_metrics);
-                        } else {
-                            process_line(txt, y, start, &text_metrics);
-                        }
-                        y += font_height;
-                        start = index + 1;
-                        continue 'lines;
-                    }
-                }
-                if elide_last_line {
-                    let elided = format!("{}…", line.strip_suffix('\n').unwrap_or(line));
-                    process_line(&elided, y, start, &text_metrics);
-                    y += font_height;
-                    start = index + 1;
-                    continue 'lines;
-                }
-            }
-            process_line(line, y, start, &text_metrics);
-            y += font_height;
-            start = index + 1;
-        }
-    }
+        },
+    );
 
     cursor_point.or_else(|| {
         cursor_byte_offset.map(|_| {
@@ -780,4 +948,81 @@ pub(crate) fn layout_text_lines(
             PhysicalPoint::from_lengths(x, y)
         })
     })
+}
+
+#[cfg(test)]
+mod layout_draw_tests {
+    use super::*;
+
+    #[test]
+    fn layout_text_lines_for_draw_matches_layout_text_lines() {
+        let font_id = FONT_CACHE.with(|cache| {
+            let tc = cache.borrow().text_context.clone();
+            tc.add_font_mem(include_bytes!("../../scenarios/clock/fonts/DejaVuSans.ttf"))
+                .unwrap()
+        });
+        let font = FONT_CACHE.with(|cache| Font {
+            fonts: SharedVector::from_slice(&[font_id]),
+            pixel_size: PhysicalLength::new(16.0),
+            text_context: cache.borrow().text_context.clone(),
+        });
+        let paint = font.init_paint(PhysicalLength::default(), femtovg::Paint::default());
+        let max_size = PhysicalSize::new(90.0, 48.0);
+        let texts = [
+            "",
+            "P1 100%",
+            "Short line\nSecond line",
+            "Long HUD status string that should wrap or elide across narrow bounds",
+            "Line one\nLine two\nLine three\nLine four",
+        ];
+        for text in texts {
+            for h in [
+                TextHorizontalAlignment::Left,
+                TextHorizontalAlignment::Center,
+                TextHorizontalAlignment::Right,
+            ] {
+                for v in [
+                    TextVerticalAlignment::Top,
+                    TextVerticalAlignment::Center,
+                    TextVerticalAlignment::Bottom,
+                ] {
+                    for wrap in [TextWrap::NoWrap, TextWrap::WordWrap] {
+                        for overflow in [TextOverflow::Clip, TextOverflow::Elide] {
+                            let mut expected = Vec::new();
+                            layout_text_lines(
+                                text,
+                                &font,
+                                max_size,
+                                (h, v),
+                                wrap,
+                                overflow,
+                                false,
+                                None,
+                                &paint,
+                                |span, pos, _, _| {
+                                    expected.push((span.to_owned(), pos.x.to_bits(), pos.y.to_bits()));
+                                },
+                            );
+                            let mut actual = Vec::new();
+                            layout_text_lines_for_draw(
+                                text,
+                                max_size,
+                                (h, v),
+                                wrap,
+                                overflow,
+                                &paint,
+                                |span, pos| {
+                                    actual.push((span.to_owned(), pos.x.to_bits(), pos.y.to_bits()));
+                                },
+                            );
+                            assert_eq!(
+                                actual, expected,
+                                "mismatch for text={text:?} h={h:?} v={v:?} wrap={wrap:?} overflow={overflow:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

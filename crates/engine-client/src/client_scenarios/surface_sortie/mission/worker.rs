@@ -86,9 +86,13 @@ impl MatchWorkerClientScenario {
         })
     }
 
-    /// The picture last built, which the screen now takes.
+    /// The picture last built, which the screen now takes. Also records whether
+    /// the GPU scene is active so subsequent worker builds can emit deferred
+    /// retained groups even though `gpu_scene::start_session` runs after spawn.
     fn take_frames(&self) -> Option<Vec<RenderFrame>> {
-        self.worker.published().frames.take()
+        let mut published = self.worker.published();
+        published.defer_retained = crate::gpu_scene::requested();
+        published.frames.take()
     }
 
     #[cfg(test)]
@@ -344,7 +348,8 @@ impl MatchSimulation {
             );
             out.push((
                 target.guest_id,
-                self.scenario.frames_for_seats(vp, &target.seats, None),
+                self.scenario
+                    .frames_for_seats(vp, &target.seats, None, false),
             ));
         }
         out
@@ -354,11 +359,18 @@ impl MatchSimulation {
     /// vectors of one picture: as many as a build used, which is what the next
     /// needs. Any other spent picture is freed here.
     fn picture(&mut self, published: &Mutex<Published>) -> Vec<RenderFrame> {
-        let spent = std::mem::take(&mut lock(published).spent);
+        let (spent, defer_retained) = {
+            let mut published = lock(published);
+            (
+                std::mem::take(&mut published.spent),
+                published.defer_retained,
+            )
+        };
         if let Some(frames) = spent.into_iter().next() {
             self.points.recycle(frames);
         }
-        self.scenario.frames_pooled(self.viewport, &mut self.points)
+        self.scenario
+            .frames_pooled(self.viewport, &mut self.points, defer_retained)
     }
 }
 
@@ -369,9 +381,15 @@ impl Simulation for MatchSimulation {
     const NAME: &'static str = "Match";
 
     fn first_publication(&mut self) -> Published {
+        let defer_retained = crate::gpu_scene::requested();
         Published {
-            frames: Some(self.scenario.frames_pooled(self.viewport, &mut self.points)),
+            frames: Some(self.scenario.frames_pooled(
+                self.viewport,
+                &mut self.points,
+                defer_retained,
+            )),
             spent: Vec::new(),
+            defer_retained,
             generation: 1,
             game_over: self.ended,
             message: self.scenario.game_over_message(),
@@ -520,6 +538,9 @@ struct Published {
     guest_frames: Option<Vec<(u64, Vec<RenderFrame>)>>,
     /// Pictures the screen has drawn, until the worker takes them back.
     spent: Vec<Vec<RenderFrame>>,
+    /// Whether the UI wants cached terrain chunks emitted as unmaterialized
+    /// `retained_groups` on subsequent pictures.
+    defer_retained: bool,
     /// Counts the pictures of ticks the screen has not seen, so the host
     /// presents each once.
     generation: u64,

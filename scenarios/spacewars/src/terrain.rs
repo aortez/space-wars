@@ -854,7 +854,9 @@ pub(super) fn render_body_with_hints(
     view: Option<engine_common::RenderRect>,
     art: Option<&mut crate::terrain_art::Cache>,
 ) {
-    render_body_with_storage(frame, field, geometry, position, angle, view, art, None);
+    render_body_with_storage(
+        frame, field, geometry, position, angle, view, art, None, false,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -867,6 +869,7 @@ pub(super) fn render_body_with_storage(
     view: Option<engine_common::RenderRect>,
     mut art: Option<&mut crate::terrain_art::Cache>,
     mut pool: Option<&mut engine_common::RenderPointPool>,
+    defer_retained: bool,
 ) {
     // An AABB around the inverse-transformed camera is conservative for rotated
     // bodies. Only these four points are transformed before rejecting chunks.
@@ -897,6 +900,30 @@ pub(super) fn render_body_with_storage(
             {
                 continue;
             }
+        }
+        if defer_retained
+            && let Some(geometry) = art.as_mut().and_then(|cache| cache.get(field, chunk))
+        {
+            let layer = if let Some(index) = frame.layers.iter().position(|l| l.z == PLANET_LAYER) {
+                index
+            } else {
+                frame.layers.push(engine_common::RenderLayer {
+                    z: PLANET_LAYER,
+                    primitives: Vec::new(),
+                });
+                frame.layers.len() - 1
+            };
+            let first = frame.layers[layer].primitives.len();
+            frame
+                .retained_groups
+                .push(engine_common::RetainedPolygonGroup {
+                    layer,
+                    first,
+                    geometry,
+                    position: render_point(position),
+                    angle,
+                });
+            continue;
         }
         let first = frame
             .layers

@@ -4,10 +4,10 @@
 use super::{
     encode_profile::{EncodeProfile, elapsed as profile_elapsed, started as profile_started},
     mesh::{MAX_INDICES, MAX_VERTICES, MeshBuilder},
-    plan::Draw,
-    retained::{Definition, Placement},
+    plan::{Draw, Shape},
+    retained::{Definition, Placement, ProjectedDraw},
 };
-use engine_common::{RenderColor, RenderPolygon};
+use engine_common::{RenderColor, RenderPoint, RenderPolygon};
 use lyon_tessellation::{
     BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, LineCap, LineJoin,
     StrokeOptions, StrokeTessellator, StrokeVertex, VertexBuffers,
@@ -49,10 +49,55 @@ pub(super) struct Counts {
     pub stroke_bound_rejections: u64,
 }
 
+/// Local-space bounds of an eligible polygon stroke, for conservative
+/// off-screen rejection of unprojected guarded strokes before vertex projection.
+#[derive(Clone, Copy, PartialEq)]
+struct LocalStroke {
+    min: [f32; 2],
+    max: [f32; 2],
+    width: f32,
+}
+
+impl LocalStroke {
+    fn for_polygon(polygon: &RenderPolygon) -> Option<Self> {
+        let stroke = polygon.stroke?;
+        if !(3..=256).contains(&polygon.points.len())
+            || !(0.001..=256.).contains(&stroke.width)
+            || ![
+                stroke.color.r,
+                stroke.color.g,
+                stroke.color.b,
+                stroke.color.a,
+            ]
+            .into_iter()
+            .all(|c| (0.0..=1.0).contains(&c))
+        {
+            return None;
+        }
+        let mut min = [f32::INFINITY; 2];
+        let mut max = [f32::NEG_INFINITY; 2];
+        for p in &polygon.points {
+            if !p.x.is_finite() || !p.y.is_finite() {
+                return None;
+            }
+            min[0] = min[0].min(p.x);
+            min[1] = min[1].min(p.y);
+            max[0] = max[0].max(p.x);
+            max[1] = max[1].max(p.y);
+        }
+        Some(Self {
+            min,
+            max,
+            width: stroke.width,
+        })
+    }
+}
+
 pub(crate) struct Mesh {
     buffers: VertexBuffers<Vertex, u32>,
     parts: Vec<Part>,
     visibility: Vec<[super::visibility::Bounds; 2]>,
+    local_strokes: Vec<Option<LocalStroke>>,
     pub build_reuses: u64,
 }
 
@@ -121,6 +166,14 @@ impl Mesh {
         &self.buffers.vertices
     }
 
+    /// Number of parts whose fill or stroke falls back at `scale`.
+    pub(super) fn guarded_piece_count(&self, scale: f32) -> usize {
+        self.parts
+            .iter()
+            .filter(|part| scale < part.fill.minimum_scale || scale < part.stroke.minimum_scale)
+            .count()
+    }
+
     /// Same per-piece safety gates and painter order as CPU expansion, but
     /// append atlas references instead of transforming/copying cached vertices.
     pub(super) fn append_resident(
@@ -141,6 +194,7 @@ impl Mesh {
                 output,
             )
         };
+        let mut projected = ProjectedDraw::default();
         for (index, part) in self
             .parts
             .iter()
@@ -149,7 +203,7 @@ impl Mesh {
         {
             let (fill_style, stroke_style) = placement.styles(index, draws);
             let mut fallback = false;
-            let mut projected = None;
+            projected.reset();
             for (piece, fill) in [(&part.fill, true), (&part.stroke, false)] {
                 if (fill && fill_style.is_none()) || (!fill && stroke_style.is_none()) {
                     continue;
@@ -158,7 +212,7 @@ impl Mesh {
                     if let Some(range) = pending.take() {
                         flush(&range, frame, output)?;
                     }
-                    let draw = placement.draw(index, draws, &mut projected)?;
+                    let draw = placement.draw_reusing(index, draws, &mut projected)?;
                     output.append_draw_with_styles(
                         draw,
                         if fill { draw.fill } else { None },
@@ -202,9 +256,10 @@ impl Mesh {
             + self.buffers.indices.capacity() * 4
             + self.parts.capacity() * std::mem::size_of::<Part>()
             + self.visibility.capacity() * std::mem::size_of::<[super::visibility::Bounds; 2]>()
+            + self.local_strokes.capacity() * std::mem::size_of::<Option<LocalStroke>>()
     }
 
-    pub fn enable_culling(&mut self) {
+    pub fn enable_culling(&mut self, definition: &Definition) {
         self.visibility = self
             .parts
             .iter()
@@ -218,17 +273,92 @@ impl Mesh {
                 })
             })
             .collect();
+        self.local_strokes = definition
+            .polygons()
+            .iter()
+            .map(LocalStroke::for_polygon)
+            .collect();
     }
 
-    /// Returns reused/fallback polygon counts. Unsupported and too-small parts
-    /// use their authoritative projected Draw, interleaved in source order.
-    pub(super) fn append(
+    /// Expands reusable pieces at `(scale, angle = 0, translation = 0)` and
+    /// tessellates only guarded pieces from scaled local points, reusing one
+    /// draw buffer instead of materializing every polygon upfront.
+    pub(super) fn append_for_promotion(
         &self,
-        placement: &Placement,
-        draws: &[Draw],
+        definition: &std::sync::Arc<Definition>,
+        scale: f32,
         output: &mut MeshBuilder,
-    ) -> Result<Counts, String> {
-        self.append_inner::<false, false>(placement, draws, output, &mut EncodeProfile::default())
+    ) -> Result<(), String> {
+        let placement = Placement {
+            first: 0,
+            definition: definition.clone(),
+            scale,
+            angle: 0.,
+            translation: RenderPoint::ZERO,
+            unprojected: None,
+        };
+        let sc = placement.angle.sin_cos();
+        let mut profile = EncodeProfile::default();
+        let mut pending: Option<Piece> = None;
+        let mut draw = Draw {
+            shape: Shape::Polygon(Vec::new()),
+            fill: None,
+            stroke: None,
+        };
+        for (part_index, part) in self.parts.iter().enumerate().take(definition.len()) {
+            let polygon = &definition.polygons()[part_index];
+            let fill_style = polygon.fill.map(|f| f.color);
+            let stroke_style = polygon.stroke;
+            let mut prepared = false;
+            for (piece, fill) in [(&part.fill, true), (&part.stroke, false)] {
+                if (fill && fill_style.is_none()) || (!fill && stroke_style.is_none()) {
+                    continue;
+                }
+                if scale < piece.minimum_scale {
+                    if let Some(range) = pending.take() {
+                        self.expand::<false>(&range, &placement, sc, output, &mut profile)?;
+                    }
+                    if !prepared {
+                        let Shape::Polygon(points) = &mut draw.shape else {
+                            unreachable!();
+                        };
+                        points.clear();
+                        points.extend(
+                            polygon
+                                .points
+                                .iter()
+                                .map(|v| RenderPoint::new(v.x * scale, -v.y * scale)),
+                        );
+                        draw.fill = fill_style;
+                        draw.stroke = stroke_style;
+                        prepared = true;
+                    }
+                    output.append_draw_with_styles(
+                        &draw,
+                        if fill { draw.fill } else { None },
+                        if fill { None } else { draw.stroke },
+                    )?;
+                    continue;
+                }
+                if let Some(range) = &mut pending {
+                    if range.vertices.end == piece.vertices.start
+                        && range.indices.end == piece.indices.start
+                    {
+                        range.vertices.end = piece.vertices.end;
+                        range.indices.end = piece.indices.end;
+                    } else {
+                        self.expand::<false>(range, &placement, sc, output, &mut profile)?;
+                        *range = piece.clone();
+                    }
+                } else {
+                    pending = Some(piece.clone());
+                }
+            }
+        }
+        if let Some(range) = pending {
+            self.expand::<false>(&range, &placement, sc, output, &mut profile)?;
+        }
+        Ok(())
     }
 
     pub(super) fn append_inner<const PROFILE: bool, const RANGES: bool>(
@@ -250,13 +380,19 @@ impl Mesh {
         clip: Option<super::presentation::Clip>,
     ) -> Result<Counts, String> {
         let (s, c) = placement.angle.sin_cos();
+        let stroke_culler = (output.stroke_culling == super::stroke_culling::Control::Conservative
+            && clip.is_some()
+            && !self.local_strokes.is_empty())
+        .then(|| placement.unprojected.map(|u| u.stroke_culler()))
+        .flatten();
         let mut counts = Counts::default();
         let mut pending: Option<Piece> = None;
+        let mut projected = ProjectedDraw::default();
         let parts = self.parts.iter().enumerate();
         for (part_index, part) in parts.take(placement.draw_count(draws)) {
             let (fill_style, stroke_style) = placement.styles(part_index, draws);
             let mut fallback = false;
-            let mut projected = None;
+            projected.reset();
             for (piece, fill) in [(&part.fill, true), (&part.stroke, false)] {
                 if (fill && fill_style.is_none()) || (!fill && stroke_style.is_none()) {
                     continue;
@@ -265,7 +401,19 @@ impl Mesh {
                     if let Some(range) = pending.take() {
                         self.expand::<PROFILE>(&range, placement, (s, c), output, profile)?;
                     }
-                    let draw = placement.draw(part_index, draws, &mut projected)?;
+                    if !fill
+                        && let Some(culler) = stroke_culler
+                        && let Some(clip) = clip
+                        && let Some(local) = self.local_strokes.get(part_index).and_then(|b| *b)
+                        && culler.stroke_outside(local.min, local.max, local.width, clip)
+                    {
+                        counts.stroke_bound_tests += 1;
+                        counts.stroke_bound_rejections += 1;
+                        // Preserve the reuse/fallback decision and painter-order boundary.
+                        fallback = true;
+                        continue;
+                    }
+                    let draw = placement.draw_reusing(part_index, draws, &mut projected)?;
                     if !fill
                         && output.stroke_culling != super::stroke_culling::Control::Off
                         && let Some(clip) = clip
@@ -540,6 +688,7 @@ impl Builder {
             buffers: VertexBuffers::new(),
             parts: Vec::with_capacity(definition.len()),
             visibility: Vec::new(),
+            local_strokes: Vec::new(),
             build_reuses: 0,
         };
         let mut memo = BTreeMap::<Vec<u32>, Part>::new();
@@ -1276,6 +1425,207 @@ mod tests {
             refined.parts[0].fill.minimum_scale
         );
         assert!(refined.parts[0].stroke.minimum_scale < legacy.parts[0].stroke.minimum_scale);
+    }
+
+    #[test]
+    fn unprojected_local_stroke_culling_agrees_with_projected_bounds_and_vertices() {
+        use super::super::{
+            PlanMode,
+            plan::frame_scene,
+            presentation::Clip,
+            stroke_culling::{Bounds as StrokeBounds, Control},
+        };
+        use engine_common::{Camera2, PolygonGeometryHint, RenderFrame, RenderPrimitive};
+        use engine_core::Vec2;
+        use std::sync::Arc;
+
+        // Small rectangles across a 600 m span: many fall outside the clip rect
+        // at each camera position and rotation, and all have guarded strokes at
+        // these camera heights (precise_stroke = 2 * 0.375 / 0.15 = 5.0 px/m,
+        // while viewport.height / camera_height <= 700 / 180 = 3.89).
+        let mut local_polys = Vec::new();
+        for ix in -10..=10 {
+            for iy in -10..=10 {
+                let x = ix as f32 * 30.0;
+                let y = iy as f32 * 30.0;
+                local_polys.push(polygon(
+                    &[(x, y), (x + 0.15, y), (x + 0.15, y + 0.15), (x, y + 0.15)],
+                    0.75,
+                ));
+            }
+        }
+        let definition = Arc::new(Definition::new(local_polys).unwrap());
+        let mut template = Builder::default().build(&definition, true).unwrap();
+        template.enable_culling(&definition);
+        let viewport = crate::render::Viewport {
+            x: 16.0,
+            y: 24.0,
+            width: 500.0,
+            height: 700.0,
+        };
+        let clip = Clip {
+            x: 16,
+            y: 24,
+            width: 500,
+            height: 700,
+        };
+        let mut pre_culled = 0usize;
+        let mut total_rejected = 0usize;
+        for &(camera_height, pos, angle) in &[
+            (420.0_f32, Vec2::new(120.0, -80.0), 0.0_f32),
+            (440.0, Vec2::new(1200.0, 950.0), 0.73),
+            (260.0, Vec2::new(-300.0, 410.0), -1.89),
+            (180.0, Vec2::new(12.0, -45.0), 2.51),
+        ] {
+            let camera = Camera2::new(RenderPoint::new(pos.x + 80.0, pos.y - 50.0), camera_height);
+            let mut frame = RenderFrame::new(camera);
+            for poly in definition.polygons() {
+                let points = poly
+                    .points
+                    .iter()
+                    .map(|p| {
+                        let w = pos + Vec2::new(p.x, p.y).rotate_radians(angle);
+                        RenderPoint::new(w.x, w.y)
+                    })
+                    .collect();
+                frame.push_primitive(
+                    0,
+                    RenderPrimitive::Polygon(RenderPolygon {
+                        points,
+                        fill: poly.fill,
+                        stroke: poly.stroke,
+                    }),
+                );
+            }
+            frame.geometry_hints.push(PolygonGeometryHint {
+                layer: 0,
+                first: 0,
+                geometry: definition.clone(),
+                position: RenderPoint::new(pos.x, pos.y),
+                angle,
+            });
+            let prepared = frame_scene(
+                &frame,
+                viewport,
+                (1024, 768),
+                None,
+                true,
+                PlanMode::Prepared,
+                None,
+            )
+            .unwrap();
+            let lazy = frame_scene(
+                &frame,
+                viewport,
+                (1024, 768),
+                None,
+                true,
+                PlanMode::Lazy,
+                None,
+            )
+            .unwrap();
+            assert_eq!(prepared.retained.len(), 1);
+            assert_eq!(lazy.retained.len(), 1);
+            let unprojected = lazy.retained[0].unprojected.unwrap();
+            let culler = unprojected.stroke_culler();
+            for (idx, local) in template.local_strokes.iter().enumerate() {
+                let local = local.unwrap();
+                if culler.stroke_outside(local.min, local.max, local.width, clip) {
+                    pre_culled += 1;
+                    // Every pre-culled polygon must also be rejected by the exact
+                    // projected Bounds::for_draw check.
+                    let bounds = StrokeBounds::for_draw(&prepared.draws[idx]).unwrap();
+                    assert!(
+                        bounds.outside(clip),
+                        "local culler rejected polygon kept by Bounds::for_draw at index {idx}"
+                    );
+                }
+            }
+            let mut out_prepared = MeshBuilder::default();
+            out_prepared.stroke_culling = Control::Conservative;
+            let mut out_lazy = MeshBuilder::default();
+            out_lazy.stroke_culling = Control::Conservative;
+            let mut prof_a = EncodeProfile::default();
+            let mut prof_b = EncodeProfile::default();
+            let ca = template
+                .append_clipped::<false, true>(
+                    &prepared.retained[0],
+                    &prepared.draws,
+                    &mut out_prepared,
+                    &mut prof_a,
+                    Some(clip),
+                )
+                .unwrap();
+            let cb = template
+                .append_clipped::<false, true>(
+                    &lazy.retained[0],
+                    &lazy.draws,
+                    &mut out_lazy,
+                    &mut prof_b,
+                    Some(clip),
+                )
+                .unwrap();
+            assert_eq!(ca.reused, cb.reused);
+            assert_eq!(ca.fallback, cb.fallback);
+            assert_eq!(ca.stroke_bound_tests, cb.stroke_bound_tests);
+            assert_eq!(ca.stroke_bound_rejections, cb.stroke_bound_rejections);
+            assert_eq!(ca.stroke_bound_unknown, cb.stroke_bound_unknown);
+            assert!(
+                out_prepared
+                    .buffers
+                    .vertices
+                    .iter()
+                    .flatten()
+                    .map(|v| v.to_bits())
+                    .eq(out_lazy
+                        .buffers
+                        .vertices
+                        .iter()
+                        .flatten()
+                        .map(|v| v.to_bits()))
+            );
+            assert_eq!(out_prepared.buffers.indices, out_lazy.buffers.indices);
+            total_rejected += cb.stroke_bound_rejections as usize;
+        }
+        assert!(total_rejected > 100);
+        // Almost every rejected stroke must be caught before vertex projection.
+        assert!(
+            pre_culled * 100 >= total_rejected * 90,
+            "expected >=90% pre-culled, got {pre_culled}/{total_rejected}"
+        );
+
+        // Far-off coordinates beyond 16,384 px must fail open so Bounds::for_draw
+        // can account for them as stroke_bound_unknown identically to Prepared.
+        let far_camera = Camera2::new(RenderPoint::new(0.0, 0.0), 10.0);
+        let far_poly = polygon(
+            &[(500.0, 0.0), (500.1, 0.0), (500.1, 0.1), (500.0, 0.1)],
+            0.75,
+        );
+        let far_def = Arc::new(Definition::new(vec![far_poly.clone()]).unwrap());
+        let mut far_template = Builder::default().build(&far_def, true).unwrap();
+        far_template.enable_culling(&far_def);
+        let mut far_frame = RenderFrame::new(far_camera);
+        far_frame.push_primitive(0, RenderPrimitive::Polygon(far_poly));
+        far_frame.geometry_hints.push(PolygonGeometryHint {
+            layer: 0,
+            first: 0,
+            geometry: far_def,
+            position: RenderPoint::new(0.0, 0.0),
+            angle: 0.0,
+        });
+        let far_lazy = frame_scene(
+            &far_frame,
+            viewport,
+            (1024, 768),
+            None,
+            true,
+            PlanMode::Lazy,
+            None,
+        )
+        .unwrap();
+        let far_culler = far_lazy.retained[0].unprojected.unwrap().stroke_culler();
+        let far_local = far_template.local_strokes[0].unwrap();
+        assert!(!far_culler.stroke_outside(far_local.min, far_local.max, far_local.width, clip));
     }
 
     #[test]

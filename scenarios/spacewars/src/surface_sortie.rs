@@ -1358,7 +1358,20 @@ impl SurfaceSortieScenario {
         viewport: Option<engine_common::RenderPoint>,
         points: &mut engine_common::RenderPointPool,
     ) -> RenderFrame {
-        render::frame_with_storage(state, player, camera, viewport, Some(points))
+        render::frame_with_storage(state, player, camera, viewport, Some(points), false)
+    }
+
+    /// Same player frame, carrying cached terrain chunks as unmaterialized
+    /// `retained_groups` so the GPU lazy planner avoids building and comparing
+    /// world-space terrain points every frame.
+    pub fn player_frame_deferred(
+        state: &SurfaceSortieState,
+        player: usize,
+        camera: Camera2,
+        viewport: Option<engine_common::RenderPoint>,
+        points: &mut engine_common::RenderPointPool,
+    ) -> RenderFrame {
+        render::frame_with_storage(state, player, camera, viewport, Some(points), true)
     }
 
     /// Omit terrain chunks outside this player's pixel viewport before creating

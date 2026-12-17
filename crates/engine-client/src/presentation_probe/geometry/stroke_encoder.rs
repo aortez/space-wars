@@ -68,8 +68,8 @@ fn validate_cpu(
             };
             attempts[i] = mesh.single_pass_stats().delta(before);
             if !attempts[i].bounded()
-                || cache.stats.entries > 128
-                || cache.stats.bytes > 16 * 1024 * 1024
+                || cache.stats.entries > crate::gpu_scene::retained::MAX_ENTRIES
+                || cache.stats.bytes > crate::gpu_scene::retained::MAX_BYTES
                 || p.ordinary_topology
                     .iter()
                     .zip(counts(attempts[i]))
@@ -173,8 +173,8 @@ fn measure(
                 let (wall, cpu) = stamp.elapsed()?;
                 let attempts = mesh.single_pass_stats().delta(before);
                 if !attempts.bounded()
-                    || retained.entries > 128
-                    || retained.bytes > 16 * 1024 * 1024
+                    || retained.entries > crate::gpu_scene::retained::MAX_ENTRIES
+                    || retained.bytes > crate::gpu_scene::retained::MAX_BYTES
                 {
                     return Err("encoder timing exceeded cache budget".into());
                 }
