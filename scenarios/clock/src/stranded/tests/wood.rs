@@ -1,7 +1,8 @@
-//! A real evergreen tip. Only the break is arranged. It falls, comes to
-//! rest and is discovered by the visitor in the ordinary course of a stay.
+//! Real evergreen wood, broken by falling digits or by releasing one hinge.
+//! The visitor discovers the wood in the ordinary course of a stay.
 use super::*;
 use engine_common::{ClockWoodStage as Stage, ClockWoodTrip};
+use engine_rapier::spaceling::grip::{GripLoss, GripMotion};
 
 fn until_trip(state: &mut ClockState, stage: Stage, limit: u64) -> ClockWoodTrip {
     for _ in 0..limit {
@@ -15,7 +16,7 @@ fn until_trip(state: &mut ClockState, stage: Stage, limit: u64) -> ClockWoodTrip
     panic!("wanted {stage:?}, got {:?}", spaceling(state).diagnostics());
 }
 
-fn portrait_delivery(reading: [u8; 3], hauling: Stage) {
+fn after_falling(reading: [u8; 3]) -> ClockState {
     let mut state = stranded_at(9. / 16., 9715, reading, false);
     act(
         &mut state,
@@ -28,6 +29,11 @@ fn portrait_delivery(reading: [u8; 3], hauling: Stage) {
         &mut state,
         ClockAction::preview_event(ClockEventKind::Falling),
     );
+    state
+}
+
+fn portrait_delivery(reading: [u8; 3], hauling: Stage) {
+    let mut state = after_falling(reading);
     let load = until_trip(&mut state, hauling, 30 * SECOND);
     assert_eq!(load.cut_from.is_some(), hauling == Stage::Carrying);
     let drop = until_trip(&mut state, Stage::Delivered, 10 * SECOND);
@@ -58,6 +64,110 @@ fn in_portrait_the_pilot_can_fly_a_piece_of_a_fallen_branch() {
 #[test]
 fn in_portrait_the_pilot_walks_away_from_a_delivered_log() {
     portrait_delivery([18, 40, 50], Stage::Pulling);
+}
+
+#[test]
+fn the_pilot_slows_down_and_keeps_hold_of_a_heavy_upright_log() {
+    let mut state = after_falling([16, 6, 50]);
+    let start = until_trip(&mut state, Stage::Pulling, 30 * SECOND);
+    let wood = BodyId::new(PhysicsId::new(start.entity), BodyRole::PRIMARY);
+    let mass = state.arena.world().unwrap().body_mass(wood).unwrap();
+    assert!((mass - 0.300).abs() < 1e-5);
+    let mut eased = false;
+    for _ in 0..10 * SECOND {
+        let pilot = spaceling(&state);
+        let trip = pilot.diagnostics().wood_trip.unwrap();
+        if trip.stage == Stage::Settling {
+            break;
+        }
+        assert_eq!(trip.stage, Stage::Pulling);
+        let grip = pilot.spaceling.grip(state.arena.world().unwrap()).unwrap();
+        assert_eq!(grip.collider.entity, wood.entity);
+        eased |= grip.motion == GripMotion::Stalled && pilot.control.walk.abs() < 0.2;
+        tick(&mut state);
+    }
+    assert!(eased);
+    let delivered = until_trip(&mut state, Stage::Delivered, SECOND);
+    assert_eq!(delivered.entity, start.entity);
+    assert_eq!(delivered.goal_milli, start.goal_milli);
+    assert!(delivered.at_milli.abs_diff(start.goal_milli) < 350);
+    assert!(delivered.cut_from.is_none() && delivered.offcut.is_none());
+    assert_eq!(state.arena.world().unwrap().body_mass(wood), Some(mass));
+    no_hand_joint(&state);
+}
+
+#[test]
+fn a_slipping_log_can_roll_onto_a_different_face_before_the_next_grip() {
+    // One comes to rest upright. The other rolls onto its side, exposing
+    // the tip. The pilot sees the same initial loss and makes two choices.
+    for (reading, split) in [([19, 30, 50], false), ([3, 58, 50], true)] {
+        let mut state = after_falling(reading);
+        let start = until_trip(&mut state, Stage::Pulling, 30 * SECOND);
+        let wood = BodyId::new(PhysicsId::new(start.entity), BodyRole::PRIMARY);
+        let angle = |s: &ClockState| s.arena.world().unwrap().motion(wood).unwrap().angle;
+        let initial = angle(&state);
+        until_trip(&mut state, Stage::Approaching, 2 * SECOND);
+        assert_eq!(
+            spaceling(&state).spaceling.grip_loss(),
+            Some(GripLoss::Slipped)
+        );
+        no_hand_joint(&state);
+        let retry = until_trip(&mut state, Stage::Pulling, 4 * SECOND);
+        assert!((angle(&state) - initial).abs() > 0.5);
+        assert_eq!(retry.entity, start.entity);
+        assert_eq!(retry.offcut.is_some(), split);
+        let delivered = until_trip(&mut state, Stage::Delivered, 10 * SECOND);
+        assert_eq!(delivered.entity, start.entity);
+        assert_eq!(delivered.goal_milli, start.goal_milli);
+        assert!(delivered.at_milli.abs_diff(start.goal_milli) < 350);
+        no_hand_joint(&state);
+    }
+}
+
+fn stuck_at_pickup() -> (ClockState, ClockWoodTrip, BodyId) {
+    let mut state = after_falling([20, 8, 50]);
+    let start = until_trip(&mut state, Stage::Pulling, 30 * SECOND);
+    let wood = BodyId::new(PhysicsId::new(start.entity), BodyRole::PRIMARY);
+    let world = state.arena.world().unwrap();
+    let grip = spaceling(&state).spaceling.grip(world).unwrap();
+    assert_eq!(grip.collider.entity, wood.entity);
+    assert!((world.body_mass(wood).unwrap() - 0.320).abs() < 1e-5);
+    (state, start, wood)
+}
+
+#[test]
+fn a_stalled_pull_frees_the_exposed_tip_and_delivers_it_to_the_original_mark() {
+    let (mut state, start, wood) = stuck_at_pickup();
+    let released = until_trip(&mut state, Stage::Approaching, SECOND);
+    assert_eq!(released.entity, start.entity);
+    assert!(spaceling(&state).spaceling.grip_loss().is_none());
+    assert!(spaceling(&state).hand().is_none());
+    no_hand_joint(&state);
+    let cut = until_trip(&mut state, Stage::Cutting, SECOND);
+    assert_eq!(cut.entity, start.entity);
+    assert!(cut.offcut.is_none());
+    assert!(spaceling(&state).cutting().is_some());
+    no_hand_joint(&state);
+
+    let retry = until_trip(&mut state, Stage::Pulling, 2 * SECOND);
+    let base = BodyId::new(PhysicsId::new(retry.offcut.unwrap()), BodyRole::PRIMARY);
+    assert_ne!(wood, base);
+    let world = state.arena.world().unwrap();
+    let grip = spaceling(&state).spaceling.grip(world).unwrap();
+    assert_eq!(grip.collider.entity, wood.entity);
+    assert!((world.body_mass(base).unwrap() - 0.075).abs() < 1e-5);
+    assert!((world.body_mass(wood).unwrap() - 0.245).abs() < 1e-5);
+    let delivered = until_trip(&mut state, Stage::Delivered, 10 * SECOND);
+    assert_eq!(delivered.entity, start.entity);
+    assert_eq!(delivered.from_milli, start.from_milli);
+    assert_eq!(delivered.goal_milli, start.goal_milli);
+    assert_eq!(delivered.offcut, retry.offcut);
+    assert!(delivered.cut_from.is_none());
+    let world = state.arena.world().unwrap();
+    let x = |id| world.motion(id).unwrap().position.x * 1000.;
+    assert!((x(wood) - start.goal_milli as f32).abs() < 350.);
+    assert!((x(base) - start.from_milli as f32).abs() < 500.);
+    no_hand_joint(&state);
 }
 
 fn pulling() -> (ClockState, BodyId) {
@@ -260,7 +370,6 @@ fn airborne() -> (ClockState, BodyId, BodyId) {
 
 #[test]
 fn a_slip_in_flight_leaves_the_pilot_to_land_empty_handed() {
-    use engine_rapier::spaceling::grip::GripLoss;
     let (mut state, _, wood) = airborne();
     let world = state.arena.world_mut().unwrap();
     assert!(world.set_velocity(wood, Vec2::X * 12., 0., true));
@@ -361,6 +470,34 @@ fn a_blockage_after_pickup_ends_the_attempt() {
     until_trip(&mut state, Stage::Abandoned, 4 * SECOND);
     assert!(state.arena.world().unwrap().motion(wood).is_some());
     assert_eq!(spaceling(&state).phase, Phase::Standing);
+    no_hand_joint(&state);
+}
+
+#[test]
+fn a_second_snag_does_not_start_another_cut() {
+    let (mut state, start, wood) = stuck_at_pickup();
+    until_trip(&mut state, Stage::Cutting, 2 * SECOND);
+    let retry = until_trip(&mut state, Stage::Pulling, 2 * SECOND);
+    assert_eq!(retry.entity, start.entity);
+    assert!(retry.offcut.is_some());
+    let position = spaceling(&state).feet + Vec2::new(1., 0.5);
+    obstruction(&mut state, position);
+    let end = until_trip(&mut state, Stage::Abandoned, 4 * SECOND);
+    assert_eq!(end.offcut, retry.offcut);
+    assert_eq!(end.goal_milli, start.goal_milli);
+    assert!((state.arena.world().unwrap().body_mass(wood).unwrap() - 0.245).abs() < 1e-5);
+    no_hand_joint(&state);
+}
+
+#[test]
+fn a_route_that_closes_during_a_retry_leaves_the_stuck_log_whole() {
+    let (mut state, _, wood) = stuck_at_pickup();
+    until_trip(&mut state, Stage::Cutting, 2 * SECOND);
+    let position = spaceling(&state).feet + Vec2::new(2., 0.5);
+    obstruction(&mut state, position);
+    let end = until_trip(&mut state, Stage::Abandoned, 2 * SECOND);
+    assert!(end.offcut.is_none());
+    assert!((state.arena.world().unwrap().body_mass(wood).unwrap() - 0.320).abs() < 1e-5);
     no_hand_joint(&state);
 }
 

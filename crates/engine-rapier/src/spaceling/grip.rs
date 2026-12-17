@@ -8,8 +8,8 @@ use rapier2d::prelude::{
 use serde::Serialize;
 
 mod pull;
-pub use pull::GripMotion;
 pub(super) use pull::Pull;
+pub use pull::{GripMotion, Haul};
 
 // Distances from the capsule center in meters. A little give after closing
 // the hand lets a branch snag briefly without dropping it immediately.

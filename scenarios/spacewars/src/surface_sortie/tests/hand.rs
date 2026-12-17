@@ -120,6 +120,53 @@ fn carry_the_beam_away_from_the_hatch_on_a_rotating_planet() {
 }
 
 #[test]
+fn easing_off_keeps_the_grip_on_a_stalled_load_on_a_rotating_planet() {
+    use engine_rapier::spaceling::grip::Haul;
+
+    let mut start = SurfaceSortieScenario::init_hatch_trial(42, HatchTrial::Rock).unwrap();
+    let before = start.world.physics.world.joint_count();
+    press(&mut start, true, 0., false, 1);
+    let Some(SurfaceHand::Holding { object, point, .. }) = start.hand(0) else {
+        panic!("no grip on the rock");
+    };
+    let surface = start.planet_motion(0);
+    assert_ne!(surface.angular_velocity, 0.);
+    let local = (point - surface.position).rotate_radians(-surface.angle);
+
+    // Continuing at the starting pace tears the same hand loose.
+    let mut steady = start.clone();
+    press(&mut steady, false, 0.25, false, 60);
+    assert_eq!(steady.hand(0), Some(SurfaceHand::Lost(GripLoss::Slipped)));
+
+    let mut haul = Haul::default();
+    let mut stalled = false;
+    for _ in 0..90 {
+        let Some(SurfaceHand::Holding {
+            object: held,
+            point,
+            motion,
+            ..
+        }) = start.hand(0)
+        else {
+            panic!("lost the grip while slowing down");
+        };
+        assert_eq!(held, object);
+        let suit = start.spaceling_snapshot(0).unwrap();
+        let surface = start.planet_motion(0);
+        let origin = surface.position + local.rotate_radians(surface.angle);
+        let travel = (point - origin).dot(Vec2::new(suit.up.y, -suit.up.x));
+        assert!(travel.abs() < 0.05, "rock moved {travel} m");
+        stalled |= motion == GripMotion::Stalled;
+        let reach = point.distance_to(suit.motion.position);
+        let walk = haul.walk(motion, reach, 3. - travel);
+        press(&mut start, false, walk, false, 1);
+    }
+    assert!(stalled);
+    press(&mut start, true, 0., false, 1);
+    assert_eq!(start.world.physics.world.joint_count(), before);
+}
+
+#[test]
 fn the_practice_hatch_needs_a_tug_even_after_the_hand_closes() {
     let mut start = SurfaceSortieScenario::init_grip_trial(42).unwrap();
     idle(&mut start, 120);

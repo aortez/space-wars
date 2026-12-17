@@ -1950,10 +1950,12 @@ pub enum ClockWoodStage {
 pub struct ClockWoodTrip {
     pub stage: ClockWoodStage,
     pub entity: u64,
-    /// After a crosscut, the original log. The entity above now names the
-    /// bare piece in transit. Both remain physical parts of the grove.
+    /// When carrying the bare piece, the original log left behind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut_from: Option<u64>,
+    /// When pulling a shortened tip, the bare piece left behind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offcut: Option<u64>,
     /// The wood's original, intended and last seen center along the floor, in mm.
     pub from_milli: i32,
     pub goal_milli: i32,
