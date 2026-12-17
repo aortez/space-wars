@@ -257,9 +257,11 @@ impl Stranded {
             let ascent = (rise + CLEARANCE) / jetpack::RISE_SPEED;
             self.fall * ascent + jetpack::THRUST * brake
         } else {
-            let descent = (-2. * offset.y / self.fall).sqrt()
-                * (jetpack::THRUST / (jetpack::THRUST - self.fall)).sqrt();
-            self.fall * descent
+            // Coast, then brake to rest at the landing. Starting
+            // with downward speed takes more impulse than starting
+            // from rest, even when there is room to stop.
+            let free_fall_squared = down * down - 2. * self.fall * offset.y;
+            (free_fall_squared * jetpack::THRUST / (jetpack::THRUST - self.fall)).sqrt()
         };
         across.max(vertical) / (jetpack::THRUST * jetpack::BURN_SECONDS)
     }

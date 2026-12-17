@@ -252,8 +252,7 @@ fn below_the_digits_the_pilot_lands_recharges_and_rides_the_snow_panel_down() {
     assert_eq!(pilot.phase, Phase::Standing);
 }
 
-#[test]
-fn turning_back_up_from_a_dive_needs_more_charge_than_the_climb_alone() {
+fn diving_toward_the_floor() -> ClockState {
     let mut state = stranded(5. / 3., 42);
     until_phase(&mut state, Phase::Standing, 10 * SECOND);
     let pilot = spaceling_mut(&mut state);
@@ -261,35 +260,50 @@ fn turning_back_up_from_a_dive_needs_more_charge_than_the_climb_alone() {
     pilot.fly(Place::Floor(Vec2::new(pilot.feet.x, pilot.layout.floor_y)));
     for _ in 0..flight::TRIP_TICKS {
         tick(&mut state);
-        let pilot = spaceling(&state);
         let world = state.arena.world().unwrap();
-        let suit = pilot.spaceling.snapshot(world).unwrap();
+        let suit = spaceling(&state).spaceling.snapshot(world).unwrap();
         if suit.motion.linear_velocity.y < -20. {
-            // From rest the pilot could afford the climb even with a
-            // takeoff jump. It cannot also pay to reverse this descent.
-            let climb = Vec2::Y * 20.;
-            assert!(pilot.departure_energy(climb) < suit.energy);
-            assert!(!pilot.reachable(world, pilot.feet + climb));
-
-            // At this speed the boots will drop past a ledge three
-            // meters below. A distant ledge gives room to climb back
-            // up beside it. Turning over the near edge means a crash.
-            let below = pilot.feet - Vec2::Y * 3.;
-            assert!(!pilot.reachable(world, below));
-            assert!(!pilot.reachable(world, below + Vec2::X * 2.));
-            let ledge = below + Vec2::X * 6.;
-            assert!(pilot.reachable(world, ledge));
-            assert!(pilot.reachable(world, pilot.place.feet()));
-
-            // The same crossing with less charge is affordable from
-            // rest, but the dip and climb put it out of reach.
-            assert!(pilot.departure_energy(ledge - pilot.feet) < 0.4);
-            assert!(spaceling_mut(&mut state).spaceling.set_energy(0.4));
-            assert!(!spaceling(&state).reachable(state.arena.world().unwrap(), ledge));
-            return;
+            return state;
         }
     }
     panic!("the suit never coasted down to the floor");
+}
+
+#[test]
+fn turning_back_up_from_a_dive_needs_more_charge_than_the_climb_alone() {
+    let state = diving_toward_the_floor();
+    let pilot = spaceling(&state);
+    let world = state.arena.world().unwrap();
+    let climb = Vec2::Y * 20.;
+    // From rest the pilot could afford the climb even with a takeoff jump.
+    assert!(pilot.departure_energy(climb) < pilot.spaceling.energy());
+    assert!(!pilot.reachable(world, pilot.feet + climb));
+    assert!(pilot.reachable(world, pilot.place.feet()));
+}
+
+#[test]
+fn diverting_to_a_lower_ledge_needs_braking_room_and_charge() {
+    let mut state = diving_toward_the_floor();
+    let pilot = spaceling(&state);
+    let world = state.arena.world().unwrap();
+    // The boots will cross this height before the pack can stop the
+    // fall. Only the farther ledge leaves room to climb up beside it.
+    let below = pilot.feet - Vec2::Y * 3.;
+    assert!(!pilot.reachable(world, below));
+    assert!(!pilot.reachable(world, below + Vec2::X * 2.));
+    let ledge = below + Vec2::X * 6.;
+    assert!(pilot.reachable(world, ledge));
+
+    // A deeper drop needs no climb. With 40% charge the pilot still
+    // cannot brake from this speed and keep its landing reserve.
+    let deep = pilot.feet - Vec2::Y * 24.;
+    assert!(pilot.reachable(world, deep));
+    assert!(pilot.departure_energy(ledge - pilot.feet) < 0.4);
+    assert!(spaceling_mut(&mut state).spaceling.set_energy(0.4));
+    let pilot = spaceling(&state);
+    let world = state.arena.world().unwrap();
+    assert!(!pilot.reachable(world, ledge));
+    assert!(!pilot.reachable(world, deep));
 }
 
 #[test]
