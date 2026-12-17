@@ -841,3 +841,151 @@ fn no_entry_within_a_tanks_reach_is_clear() {
     o.tanks.clear();
     assert!(transfer_approach::clear_entry(&o, garrison, near));
 }
+
+#[test]
+fn a_launch_in_a_narrow_gap_beside_a_tank_climbs_out_without_stalling_or_touching_back_down() {
+    for (r_tank, r_launch, single_planet_gravity) in [
+        (50.0_f32, 50.0_f32, false),
+        (25.0, 100.0, false),
+        (25.0, 100.0, true),
+    ] {
+        for gap in [15.0_f32, 18.0, 20.0, 25.0, 30.0] {
+            let (mut bot, mut o, garrison) = beside_a_tank();
+            let (tank_planet, tank_up) = garrison_planet(&o, garrison);
+            let bearing = (tank_up + Vec2::new(-tank_up.y, tank_up.x) * 0.25).normalized();
+            let launch_idx = o
+                .planets
+                .iter()
+                .find(|p| p.index != garrison)
+                .unwrap()
+                .index;
+            let launch_center = tank_planet.motion.position + bearing * (r_tank + gap + r_launch);
+            for planet in o.planets.iter_mut() {
+                planet.motion.velocity = Vec2::ZERO;
+                planet.motion.spin = 0.0;
+                if planet.index == garrison {
+                    planet.radius = r_tank;
+                } else if planet.index == launch_idx {
+                    planet.motion.position = launch_center;
+                    planet.radius = r_launch;
+                    if let Some(claim) = planet.claim.as_mut() {
+                        claim.owner = Some(PlayerId::PLAYER_1);
+                    }
+                } else {
+                    planet.motion.position =
+                        tank_planet.motion.position + Vec2::new(-bearing.y, bearing.x) * 500.0;
+                    if let Some(claim) = planet.claim.as_mut() {
+                        claim.owner = None;
+                    }
+                }
+            }
+            let up = -bearing;
+            let p_tank = o
+                .planets
+                .iter()
+                .find(|p| p.index == garrison)
+                .unwrap()
+                .clone();
+            let p_launch = o
+                .planets
+                .iter()
+                .find(|p| p.index == launch_idx)
+                .unwrap()
+                .clone();
+            let mut pos = launch_center + up * (r_launch + 5.0);
+            let mut vel = Vec2::ZERO;
+            let mut angle = (-up.x).atan2(up.y);
+            let mut spin = 0.0_f32;
+            let mut prev_feet = 2;
+            let mut liftoffs = 0;
+            let mut touchdowns = 0;
+            let mut min_other = f32::INFINITY;
+            let dt = 1.0_f32 / 60.0;
+            let tangent = Vec2::new(-up.y, up.x);
+            let start = pos;
+            for step in 0..300_u64 {
+                let alt = pos.distance_to(launch_center) - r_launch;
+                let other = pos.distance_to(tank_planet.motion.position) - r_tank;
+                min_other = min_other.min(other);
+                let feet = if alt <= 5.01 && vel.dot(up) <= 0.1 {
+                    2
+                } else {
+                    0
+                };
+                if prev_feet > 0 && feet == 0 {
+                    liftoffs += 1;
+                } else if prev_feet == 0 && feet > 0 && liftoffs > 0 {
+                    touchdowns += 1;
+                }
+                prev_feet = feet;
+                let to_launch = launch_center - pos;
+                let to_tank = tank_planet.motion.position - pos;
+                let g = to_launch.normalized() * (18.0 * (r_launch / to_launch.length()).powi(2))
+                    + if single_planet_gravity {
+                        Vec2::ZERO
+                    } else {
+                        to_tank.normalized() * (18.0 * (r_tank / to_tank.length()).powi(2))
+                    };
+                {
+                    let p = &mut o.local.combat.recovery.flight.pilot;
+                    p.tick = 100 + step;
+                    p.ship.position = pos;
+                    p.ship.velocity = vel;
+                    p.ship.angle = angle;
+                    p.ship.spin = spin;
+                    p.gravity = g;
+                    p.landing.supported_feet = feet;
+                    p.landing.phase = if feet > 0 {
+                        LandingPhase::Landed
+                    } else {
+                        LandingPhase::Flying
+                    };
+                    p.planet = if other < alt {
+                        p_tank.clone()
+                    } else {
+                        p_launch.clone()
+                    };
+                }
+                let intent = bot.intent(&o);
+                let controls = intent.flight.controls;
+                let target_spin = -controls.horizontal.clamp(-1.0, 1.0) * 1.8;
+                spin += (target_spin - spin).clamp(-6.0 * dt, 6.0 * dt);
+                angle += spin * dt;
+                let nose = Vec2::Y.rotate_radians(angle);
+                let thrust = if controls.primary_held {
+                    nose * 45.0
+                } else {
+                    Vec2::ZERO
+                };
+                let brake = if controls.brake_held {
+                    -vel.normalized() * (vel.length() * 4.0).min(40.0)
+                } else {
+                    Vec2::ZERO
+                };
+                vel += (g + thrust + brake) * dt;
+                pos += vel * dt;
+                if pos.distance_to(launch_center) - r_launch < 5.0 {
+                    let n = (pos - launch_center).normalized();
+                    pos = launch_center + n * (r_launch + 5.0);
+                    if vel.dot(n) < 0.0 {
+                        vel -= n * vel.dot(n);
+                    }
+                }
+            }
+            let lateral = (pos - start).dot(tangent).abs();
+            assert_eq!(
+                (liftoffs, touchdowns),
+                (1, 0),
+                "gap={gap} r_tank={r_tank} r_launch={r_launch} single={single_planet_gravity}"
+            );
+            assert!(
+                min_other > 4.0,
+                "gap={gap} approached opposite planet: min_other={min_other}"
+            );
+            assert!(
+                lateral > 45.0,
+                "gap={gap} failed to clear gap: lateral={lateral}"
+            );
+        }
+    }
+}
