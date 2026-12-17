@@ -3315,6 +3315,81 @@ fn a_spaceling_up_too_late_to_rebuild_its_tank_waves_for_the_rescue_beam() {
 }
 
 #[test]
+fn a_returning_rebuild_survivor_slows_to_walking_speed_before_rebuilding() {
+    use survivor::Phase;
+    for speed in [10.0, survivor::RUN_SPEED] {
+        let (mut state, loser) = rebuilding(5.0 / 3.0, 5, false);
+        let scale = tanks(&state).duel.placement().scale;
+        let walk_speed = survivor::spec(scale).walk_speed;
+        until_phase(&mut state, loser, Phase::Returning, 8 * 60);
+        // On the first grounded tick of Returning, place the stand just ahead
+        // inside reach while moving at fast leap/run touchdown speed.
+        let pile = survivor(&state, loser).pile.expect("dirt to return to");
+        let mut arrived = false;
+        for _ in 0..5 * 60 {
+            let s = survivor(&state, loser);
+            let spaceling = s.spaceling.as_ref().unwrap();
+            let snap = spaceling.snapshot(arena(&state)).unwrap();
+            if s.phase == Phase::Returning && snap.grounded() {
+                let body = spaceling.body();
+                let dir = (pile.stand - snap.motion.position.x).signum();
+                let world = state.arena.held_mut(OWNER).unwrap();
+                world.set_velocity(body, Vec2::new(dir * speed * scale, 0.0), 0.0, true);
+                event(&mut state)
+                    .survivors
+                    .out
+                    .iter_mut()
+                    .find(|s| s.slot == loser)
+                    .unwrap()
+                    .pile
+                    .as_mut()
+                    .unwrap()
+                    .stand = snap.motion.position.x + dir * 0.25 * scale;
+                arrived = true;
+                break;
+            }
+            tick(&mut state);
+        }
+        assert!(arrived, "survivor never reached its stand (speed={speed})");
+        let knockdowns_before = tanks(&state).survivors.state(loser).unwrap().knockdowns;
+        // It must not switch to Rebuilding on the fast touchdown tick; it must
+        // slow down first while still in its runner stance, then enter
+        // Rebuilding at or below walking speed without tipping over.
+        tick(&mut state);
+        assert_eq!(
+            survivor(&state, loser).phase,
+            Phase::Returning,
+            "must stay in Returning while still moving above walking speed (speed={speed})"
+        );
+        until_phase(&mut state, loser, Phase::Rebuilding, 2 * 60);
+        let entered_snap = survivor(&state, loser)
+            .spaceling
+            .as_ref()
+            .unwrap()
+            .snapshot(arena(&state))
+            .unwrap();
+        assert!(
+            entered_snap.relative_speed.abs() <= walk_speed + 1e-3,
+            "entered Rebuilding too fast (speed={speed}): {} > {}",
+            entered_snap.relative_speed.abs(),
+            walk_speed
+        );
+        for _ in 0..30 {
+            tick(&mut state);
+            assert_eq!(
+                survivor(&state, loser).phase,
+                Phase::Rebuilding,
+                "must stay upright in Rebuilding without tipping into GettingUp (speed={speed})"
+            );
+        }
+        assert_eq!(
+            tanks(&state).survivors.state(loser).unwrap().knockdowns,
+            knockdowns_before
+        );
+    }
+}
+
+#[test]
 fn a_rebuild_cut_short_at_any_stage_leaves_nothing_behind() {
     use survivor::Phase;
     type Reached = fn(&ClockState, usize) -> bool;

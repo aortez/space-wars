@@ -1217,13 +1217,17 @@ impl Survivors {
                         gap - REACH * scale,
                     )
                 }),
-                (Phase::Returning, _) => survivor.pile.map(|pile| {
+                (Phase::Returning, _) => survivor.pile.and_then(|pile| {
                     let gap = (pile.stand - at.x).abs();
-                    (
-                        (pile.stand - at.x).signum(),
-                        (gap / (SLOWING * scale)).clamp(0.3, 1.0),
-                        gap,
-                    )
+                    // Once within reach of the stand, brake in the runner's
+                    // stance rather than keep pushing or hopping past it.
+                    (gap > REACH * scale).then(|| {
+                        (
+                            (pile.stand - at.x).signum(),
+                            (gap / (SLOWING * scale)).clamp(0.3, 1.0),
+                            gap,
+                        )
+                    })
                 }),
                 (Phase::Dodging, Some(shot)) => {
                     shot.dodge.filter(|dodge| !dodge.stopped).map(|dodge| {
@@ -1518,8 +1522,18 @@ impl Survivors {
                             let left = pile
                                 .done
                                 .map_or(rebuild::REBUILD_TICKS, |done| done.saturating_sub(tick));
-                            // It stops once it lands, not mid-leap.
-                            if gap <= REACH * scale && snapshot.grounded() {
+                            let walker = spec(scale);
+                            // Wait until it lands and slows to a walk before
+                            // dropping out of its runner's stance, so a fast
+                            // touchdown does not tip it over.
+                            if gap <= REACH * scale
+                                && snapshot.grounded()
+                                && snapshot.balance == SpacelingBalance::Balanced
+                                && snapshot.relative_speed.abs() <= walker.walk_speed
+                                && snapshot.motion.linear_velocity.x.abs() <= walker.walk_speed
+                                && snapshot.motion.angular_velocity.abs()
+                                    < walker.balance.settle_angular_speed
+                            {
                                 survivor.walk(scale);
                                 survivor.facing = (pile.hull.x - at.x).signum();
                                 survivor.enter(Phase::Rebuilding, tick);
