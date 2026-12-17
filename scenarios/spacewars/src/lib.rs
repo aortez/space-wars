@@ -10,6 +10,7 @@ pub mod guard_fixture;
 pub mod integrity;
 mod lasers;
 mod physics;
+pub mod planetary_water;
 pub mod ship_geometry;
 mod shots;
 pub mod spaceling_geometry;

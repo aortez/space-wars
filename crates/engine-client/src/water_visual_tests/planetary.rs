@@ -1,0 +1,195 @@
+//! Headless visual & primitive-budget verification for Spacewars planetary
+//! polar oceans, crater infill, multi-gravity moon-to-planet droplets, and
+//! radial buoyancy hulls (#1044).
+
+use super::{is_water, raster, svg, write_png};
+use crate::render::Viewport;
+use engine_common::{Camera2, RenderFrame, RenderPoint};
+use engine_core::Vec2;
+use scenario_spacewars::planetary_water::{PlanetaryWaterFixture, render_planetary_water};
+use slint::{Rgb8Pixel, SharedPixelBuffer};
+
+fn world_to_pixel(camera: Camera2, viewport: Viewport, world: Vec2) -> (i32, i32) {
+    let ppm = viewport.height / camera.height;
+    let sx = viewport.width * 0.5 + (world.x - camera.center.x) * ppm;
+    let sy = viewport.height * 0.5 - (world.y - camera.center.y) * ppm;
+    (sx.round() as i32, sy.round() as i32)
+}
+
+fn count_matching_in_box(
+    pixels: &SharedPixelBuffer<Rgb8Pixel>,
+    center: (i32, i32),
+    half_extent: i32,
+    predicate: impl Fn(Rgb8Pixel) -> bool,
+) -> usize {
+    let w = pixels.width() as i32;
+    let h = pixels.height() as i32;
+    let slice = pixels.as_slice();
+    let x0 = (center.0 - half_extent).clamp(0, w - 1);
+    let x1 = (center.0 + half_extent).clamp(0, w - 1);
+    let y0 = (center.1 - half_extent).clamp(0, h - 1);
+    let y1 = (center.1 + half_extent).clamp(0, h - 1);
+    let mut count = 0usize;
+    for y in y0..=y1 {
+        let row = (y * w) as usize;
+        for x in x0..=x1 {
+            if predicate(slice[row + x as usize]) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn is_yellow_hull(p: Rgb8Pixel) -> bool {
+    p.r > 180 && p.g > 140 && p.b < 110
+}
+
+fn is_red_hull(p: Rgb8Pixel) -> bool {
+    p.r > 150 && p.g < 115 && p.b < 115
+}
+
+#[test]
+fn planetary_water_fixture_renders_orbital_transfer_crater_infill_and_buoyancy() {
+    let output =
+        std::env::var_os("SPACEWARS_PLANETARY_WATER_ARTIFACTS").map(std::path::PathBuf::from);
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let mut fixture = PlanetaryWaterFixture::new();
+    fixture.blast_crater(PlanetaryWaterFixture::DEFAULT_CRATER_ANGLE, 5);
+    fixture.trigger_moon_splash();
+
+    let viewport = Viewport::new(800.0, 480.0);
+    let mut saw_corridor_transfer_pixels = false;
+
+    for tick in 1..=360 {
+        fixture.step(1.0 / 60.0);
+        if ![45, 180, 360].contains(&tick) {
+            continue;
+        }
+        for (label, camera) in [
+            ("orbital", PlanetaryWaterFixture::orbital_camera()),
+            ("closeup", PlanetaryWaterFixture::crater_closeup_camera()),
+        ] {
+            let frame = fixture.frame(camera, viewport.height);
+            let primitives = crate::raster::primitive_count(std::slice::from_ref(&frame));
+            assert!(
+                primitives < 800,
+                "{label} tick {tick} exceeded primitive budget: {primitives}"
+            );
+            let export = svg(&frame, viewport);
+            assert!(
+                !export.contains("NaN") && !export.contains("inf"),
+                "{label} tick {tick} produced non-finite SVG coordinates"
+            );
+            let pixels = raster(&frame, viewport);
+            let water_pixels = pixels.as_slice().iter().filter(|p| is_water(**p)).count();
+            assert!(
+                water_pixels > 500,
+                "{label} tick {tick} rendered too few water pixels: {water_pixels}"
+            );
+
+            // Region-specific check: mid-flight moon-to-planet droplets must
+            // actually paint water pixels in the open inter-body corridor.
+            if tick == 45 && label == "orbital" {
+                let corridor_drops: Vec<Vec2> = fixture
+                    .water
+                    .droplets()
+                    .iter()
+                    .filter(|d| {
+                        d.source_planet == Some(1) && (72.0..=150.0).contains(&d.position.x)
+                    })
+                    .map(|d| d.position)
+                    .collect();
+                assert!(
+                    !corridor_drops.is_empty(),
+                    "expected moon-sourced transfer droplets in inter-body corridor at tick 45"
+                );
+                let corridor_pixels: usize = corridor_drops
+                    .iter()
+                    .map(|&pos| {
+                        let px = world_to_pixel(camera, viewport, pos);
+                        count_matching_in_box(&pixels, px, 6, is_water)
+                    })
+                    .sum();
+                assert!(
+                    corridor_pixels > 0,
+                    "inter-body transfer droplets rendered zero pixels in open corridor"
+                );
+                saw_corridor_transfer_pixels = true;
+            }
+
+            // Region-specific check: crater basin fills with water and both
+            // buoyant (yellow) and sunken (red) hulls remain clearly visible.
+            if tick == 360 && label == "closeup" {
+                let crater_px = world_to_pixel(camera, viewport, Vec2::new(0.0, 56.0));
+                let crater_water = count_matching_in_box(&pixels, crater_px, 12, is_water);
+                assert!(
+                    crater_water > 40,
+                    "expected flooded crater basin pixels at tick 360, got {crater_water}"
+                );
+                let light_px = world_to_pixel(camera, viewport, fixture.light_hull.position);
+                let heavy_px = world_to_pixel(camera, viewport, fixture.heavy_hull.position);
+                let yellow = count_matching_in_box(&pixels, light_px, 10, is_yellow_hull);
+                let red = count_matching_in_box(&pixels, heavy_px, 10, is_red_hull);
+                assert!(
+                    yellow > 12,
+                    "floating light hull missing in closeup: {yellow}"
+                );
+                assert!(red > 12, "sunken heavy hull missing in closeup: {red}");
+            }
+
+            if let Some(dir) = &output {
+                let stem = format!("planetary-{label}-tick-{tick:03}");
+                write_png(&dir.join(format!("{stem}.png")), &pixels);
+                std::fs::write(dir.join(format!("{stem}.svg")), export).unwrap();
+            }
+        }
+    }
+
+    assert!(saw_corridor_transfer_pixels);
+    assert!(
+        (fixture.water.total_volume() - fixture.initial_volume).abs() < 1e-6,
+        "planetary fixture volume drifted: {} vs {}",
+        fixture.water.total_volume(),
+        fixture.initial_volume
+    );
+    assert!(fixture.water.ledger().inter_body_transfers > 0);
+}
+
+#[test]
+fn nonuniform_full_ring_renders_without_artificial_cut_discontinuity() {
+    let mut fixture = PlanetaryWaterFixture::new();
+    let n = fixture.water.planets()[0].columns();
+    // Create a sharp surface step immediately after BOTH artificial half-ring
+    // cuts (`col 0` and `col n/2`).
+    fixture.water.add_column_volume(0, 0, 14.0).unwrap();
+    fixture.water.add_column_volume(0, n / 2, 14.0).unwrap();
+
+    let viewport = Viewport::new(800.0, 480.0);
+    let camera = Camera2::new(RenderPoint::new(0.0, 0.0), 180.0);
+    let arcs: Vec<_> = fixture
+        .water
+        .render_arcs(f64::from(camera.height), f64::from(viewport.height))
+        .into_iter()
+        .filter(|a| a.planet == 0)
+        .collect();
+    assert_eq!(arcs.len(), 2);
+    assert_eq!(arcs[0].rim.last(), arcs[1].rim.first());
+    assert_eq!(arcs[1].rim.last(), arcs[0].rim.first());
+
+    let mut frame = RenderFrame::new(camera);
+    render_planetary_water(&fixture.water, camera.height, viewport.height, &mut frame);
+    let pixels = raster(&frame, viewport);
+    // Both artificial cut seams at (+63, 0) and (-63, 0) must be solidly wet.
+    for cut_pos in [Vec2::new(63.0, 0.0), Vec2::new(-63.0, 0.0)] {
+        let px = world_to_pixel(camera, viewport, cut_pos);
+        let seam_water = count_matching_in_box(&pixels, px, 6, is_water);
+        assert!(
+            seam_water > 10,
+            "artificial half-ring seam at {cut_pos:?} had gap in water pixels: {seam_water}"
+        );
+    }
+}
