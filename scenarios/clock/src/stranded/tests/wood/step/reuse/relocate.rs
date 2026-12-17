@@ -11,47 +11,17 @@ fn wait_until(state: &mut ClockState, at: u64) {
     }
 }
 
-fn shower(state: &mut ClockState, wood: BodyId, amount: ClockRainAmount) -> u64 {
-    state.config.rain_amount = amount;
-    start(state, ClockEventKind::Rain);
-    let mut wet = 0;
-    let mut aboard = 0;
-    while let Some(ActiveEvent::Rain(rain)) = &state.active_event {
-        let pilot = spaceling(state);
-        let suit = pilot
-            .spaceling
-            .snapshot(state.arena.world().unwrap())
-            .unwrap();
-        if suit
-            .support
-            .is_some_and(|s| s.collider.entity == wood.entity)
-        {
-            aboard += 1;
-        }
-        if pilot
-            .perch
-            .is_some_and(|b| b.wet_boot(rain, pilot.feet, pilot.angle))
-        {
-            wet += 1;
-        }
-        tick(state);
-    }
-    // Getting out of the rain by losing the pilot or the wood doesn't count.
-    assert!(aboard > 45 * SECOND);
-    standing_on(state, wood);
-    wet
-}
-
 // At 12:58 the pilot builds on the bottom row of the 5.
 const FIRST_RAIN: u64 = 252;
 
 fn build_step(delay: u64) -> (ClockState, Block, BodyId) {
-    let mut state = first_shower_after(16. / 9., 102139, [12, 58, 50], tick, delay);
-    drop_tree(&mut state, tick);
-    let first = until_trip(&mut state, Stage::Delivered, 35 * SECOND);
-    let wood = BodyId::new(PhysicsId::new(first.entity), BodyRole::PRIMARY);
-    let site = standing_on(&state, wood);
-    (state, site, wood)
+    build_fixed(first_shower_after(
+        16. / 9.,
+        102139,
+        [12, 58, 50],
+        tick,
+        delay,
+    ))
 }
 
 fn flooded() -> (ClockState, Block, BodyId) {

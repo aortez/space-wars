@@ -28,6 +28,22 @@ struct Footing {
     wood: Option<BodyId>,
 }
 
+/// Where this particular offcut was left. Its comparisons use the
+/// height and the first shower of this build, even after another job.
+struct Step {
+    site: Block,
+    /// A step discovered during an interrupted climb can offer shelter
+    /// without a completed delivery to resume.
+    delivery: Option<scavenging::Trip>,
+    gauges: BTreeMap<[u8; 3], StepGauge>,
+}
+
+#[derive(Default)]
+struct WaterMark {
+    peaks: [f32; 2],
+    samples: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Shelter {
     visits: BTreeMap<Footing, ShelterHistory>,
@@ -36,8 +52,8 @@ pub(super) struct Shelter {
     losses: BTreeMap<[u8; 3], u8>,
     runoff: [CellMask; DIGIT_SLOT_COUNT],
     /// Greatest measured depth on each half of a sheltered ledge.
-    high_water: BTreeMap<[u8; 3], [f32; 2]>,
-    gauges: BTreeMap<[u8; 3], StepGauge>,
+    high_water: BTreeMap<[u8; 3], WaterMark>,
+    steps: BTreeMap<BodyId, Step>,
     wet_ticks: u64,
     pub(super) moved: bool,
 }
@@ -77,8 +93,10 @@ impl Shelter {
     fn begin_shower(&mut self) {
         self.runoff.fill(CellMask::default());
         self.high_water.clear();
-        for gauge in self.gauges.values_mut() {
-            gauge.begin_shower();
+        for step in self.steps.values_mut() {
+            for gauge in step.gauges.values_mut() {
+                gauge.begin_shower();
+            }
         }
         self.wet_ticks = 0;
         self.moved = false;
@@ -98,7 +116,8 @@ impl Shelter {
         self.losses.retain(|key, _| usize::from(key[0]) != slot);
         self.visits.retain(|f, _| usize::from(f.cell[0]) != slot);
         self.high_water.retain(|key, _| usize::from(key[0]) != slot);
-        self.gauges.retain(|key, _| usize::from(key[0]) != slot);
+        self.steps
+            .retain(|_, step| usize::from(step.site.key[0]) != slot);
         self.runoff[slot] = CellMask::default();
     }
 
@@ -138,35 +157,96 @@ impl Shelter {
     /// Pick the less flooded half where a step of this height would
     /// have kept the boots clear. Already dry ledges need no work.
     pub(super) fn step_side(&self, block: Block, height: f32) -> Option<f32> {
-        Some(StepGauge::new(*self.high_water.get(&block.key)?, height)?.side())
+        Some(StepGauge::new(self.high_water.get(&block.key)?.peaks, height)?.side())
+    }
+
+    /// A late change of digit can leave a dry-looking ledge that
+    /// missed part of the shower. Wait for a complete reading.
+    pub(super) fn depths(&self, site: Block) -> Option<[f32; 2]> {
+        let mark = self.high_water.get(&site.key)?;
+        (mark.samples == crate::rain::RAINING_TICKS).then_some(mark.peaks)
+    }
+
+    /// Prefer a lower roof on higher ground, on a stable digit.
+    pub(super) fn backup_depths(&self, home: Block, site: Block) -> Option<[f32; 2]> {
+        if site.headroom >= home.headroom
+            || site.feet.y <= home.feet.y
+            || self.changes[usize::from(site.key[0])] >= 2
+        {
+            return None;
+        }
+        self.depths(site)
+    }
+
+    /// A bare ledge is worth scouting if water reached the roof or
+    /// the gap, yet neither half of the landing collected a puddle.
+    pub(super) fn scout_depth(&self, home: Block, site: Block) -> Option<f32> {
+        let [left, right] = self.backup_depths(home, site)?;
+        let depth = left.max(right);
+        (!self.dry(site)
+            && f64::from(depth) < PUDDLE_DEPTH
+            && self.protection(site, None) == Protection::Untested)
+            .then_some(depth)
+    }
+
+    pub(super) fn delivery(&self, wood: BodyId) -> Option<scavenging::Trip> {
+        self.steps.get(&wood)?.delivery
+    }
+
+    pub(super) fn knows_step(&self, wood: BodyId, site: Block) -> bool {
+        self.steps.get(&wood).is_some_and(|step| step.site == site)
+    }
+
+    /// A mark in memory is a place to look, never a guarantee of support.
+    pub(super) fn steps(&self) -> impl ExactSizeIterator<Item = (BodyId, Block)> + '_ {
+        self.steps.iter().map(|(&wood, step)| (wood, step.site))
     }
 
     /// Compare only ledges of the same digit with readings from
-    /// the shower that prompted this build. Only actual support
-    /// can change the pilot's shelter history.
-    pub(super) fn compare_steps(&mut self, site: Block, height: f32) {
-        self.gauges.clear();
-        for (&key, &peaks) in &self.high_water {
-            if key[0] == site.key[0]
-                && let Some(gauge) = StepGauge::new(peaks, height)
-            {
-                self.gauges.insert(key, gauge);
-            }
+    /// the shower that prompted this build. Replacing a lost piece
+    /// at the same site retires the old mark.
+    pub(super) fn remember_step(&mut self, wood: BodyId, site: Block, height: Option<f32>) {
+        self.steps.retain(|_, step| step.site != site);
+        let gauges = self
+            .high_water
+            .iter()
+            .filter(|(key, _)| key[0] == site.key[0])
+            .filter_map(|(&key, mark)| Some((key, StepGauge::new(mark.peaks, height?)?)))
+            .collect();
+        self.steps.insert(
+            wood,
+            Step {
+                site,
+                delivery: None,
+                gauges,
+            },
+        );
+    }
+
+    /// Keep the last delivery of each piece for later work. Moving
+    /// within a digit leaves its original comparison marks intact.
+    pub(super) fn delivered(&mut self, wood: BodyId, site: Block, trip: scavenging::Trip) {
+        if let Some(step) = self.steps.get_mut(&wood) {
+            step.site = site;
+            step.delivery = Some(trip);
         }
     }
 
     /// Don't repeat an interrupted approach until there is new evidence.
-    pub(super) fn attempted_move(&mut self) {
-        for gauge in self.gauges.values_mut() {
-            gauge.forget_previous();
+    pub(super) fn attempted_move(&mut self, wood: BodyId) {
+        if let Some(step) = self.steps.get_mut(&wood) {
+            for gauge in step.gauges.values_mut() {
+                gauge.forget_previous();
+            }
         }
     }
 
     /// Use the smaller saving of the last two showers, in ticks. A
     /// missing reading is unknown, even when the ledge looks dry now.
-    pub(super) fn improvement(&self, here: Block, there: Block) -> Option<(f32, u64)> {
-        let source = self.gauges.get(&here.key)?;
-        let target = self.gauges.get(&there.key)?;
+    pub(super) fn improvement(&self, wood: BodyId, there: Block) -> Option<(f32, u64)> {
+        let step = self.steps.get(&wood)?;
+        let source = step.gauges.get(&step.site.key)?;
+        let target = step.gauges.get(&there.key)?;
         Some((target.side(), source.saved(target)?))
     }
 
@@ -183,13 +263,17 @@ impl Shelter {
             }
             let (slot, cell) = block.spot();
             if let Some(pool) = rain.runoff(slot, cell) {
-                let peaks = self.high_water.entry(block.key).or_default();
-                let mut gauge = self.gauges.get_mut(&block.key);
-                for (i, (peak, col)) in peaks.iter_mut().zip(pool.columns()).enumerate() {
+                let mark = self.high_water.entry(block.key).or_default();
+                if rain.tick <= crate::rain::RAINING_TICKS {
+                    mark.samples += 1;
+                }
+                for (i, (peak, col)) in mark.peaks.iter_mut().zip(pool.columns()).enumerate() {
                     let depth = (col.surface - col.bed) as f32;
                     *peak = peak.max(depth);
-                    if let Some(gauge) = &mut gauge {
-                        gauge.observe(i, depth);
+                    for step in self.steps.values_mut() {
+                        if let Some(gauge) = step.gauges.get_mut(&block.key) {
+                            gauge.observe(i, depth);
+                        }
                     }
                 }
             }
@@ -256,11 +340,16 @@ impl Stranded {
         if protected && rain.tick > crate::rain::RAINING_TICKS {
             return;
         }
-        self.shelter
-            .visits
-            .entry(site.footing(wood))
-            .or_default()
-            .observe(rain.tick, SECOND, protected);
+        let record = self.shelter.visits.entry(site.footing(wood)).or_default();
+        record.observe(rain.tick, SECOND, protected);
+        // An interrupted climb can still have left a useful step.
+        // The job stays abandoned. Require actual dry support first.
+        if let Some(piece) = wood
+            && record.protection() == Protection::Proven
+            && !self.shelter.knows_step(piece, site)
+        {
+            self.shelter.remember_step(piece, site, None);
+        }
     }
 
     /// Prefer a low roof on arrival and a short crossing during runoff.
@@ -317,9 +406,13 @@ impl Stranded {
             return None;
         }
         let stop = self.ground(world, around, at.x)?;
-        ((stop.y - at.y).abs() < self.spaceling.spec().radius
+        let radius = self.spaceling.spec().radius;
+        // Directly above a dry landing, use the landing reserve to
+        // finish braking. Pulling away would only spend it hovering.
+        let above = (self.feet.x - stop.x).abs() < radius && self.feet.y >= stop.y;
+        ((stop.y - at.y).abs() < radius
             && !around.wet(stop)
-            && self.reachable(world, stop))
+            && (above || self.reachable(world, stop)))
         .then_some(stop)
     }
 
@@ -337,6 +430,22 @@ impl Stranded {
         around: Surroundings<'_>,
     ) -> bool {
         self.reachable(world, block.feet) && self.clear_cover(world, block, around)
+    }
+
+    /// No need to scout or risk another lift when a low roof in
+    /// reach has already kept the pilot dry.
+    pub(super) fn has_proven_roof(
+        &self,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+        sites: &[Block],
+        home: Block,
+    ) -> bool {
+        sites.iter().any(|b| {
+            b.headroom <= home.headroom
+                && self.shelter.protection(*b, None) == Protection::Proven
+                && self.accessible_cover(world, b, around)
+        })
     }
 
     pub(super) fn rain_cover(

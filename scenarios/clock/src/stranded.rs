@@ -25,8 +25,9 @@
 //! reels turn, its jetpack holds it aloft where it is.
 //!
 //! On a quiet floor it can use the same hand as in Spaceling Lab to haul
-//! one loose piece of evergreen to a clear spot. A step left on a digit can
-//! support it again in a later storm, until the wood or the cell goes.
+//! loose wood or build a step. With another log and a route to higher
+//! ground, it can build on a second digit. Either step can support it
+//! again in a later storm, until the wood or the cell goes.
 //!
 //! Falling's bars fall in its world. On a digit it takes off as its block
 //! drops away, and on the floor it runs from the bars it sees coming down
@@ -1345,6 +1346,12 @@ impl Stranded {
                 if self.age >= self.look {
                     self.facing = -self.facing;
                     self.look = self.age + self.rng.random_range(LOOK);
+                }
+                // Look for a second job once during the watch. After a
+                // shower the pause can end sooner, on the lower ledge.
+                let check = self.until.min(self.since + *BLOCK_STAY.start());
+                if self.age == check && self.consider_spare(world, around) {
+                    return;
                 }
                 // It waits out the rain where it is.
                 if self.age < self.until || raining {

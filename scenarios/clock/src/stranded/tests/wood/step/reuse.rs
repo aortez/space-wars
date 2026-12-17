@@ -1,6 +1,7 @@
 //! A second storm after the builder has gone exploring.
 use super::*;
 
+mod backup;
 mod relocate;
 mod repair;
 
@@ -21,6 +22,57 @@ fn supported_by(state: &ClockState, wood: BodyId) -> Block {
     assert_eq!(suit.support.unwrap().collider.entity, wood.entity);
     no_hand_joint(state);
     pilot.perch.unwrap()
+}
+
+/// Whole shower and drain, with actual support on the delivered step.
+fn shower(state: &mut ClockState, wood: BodyId, amount: ClockRainAmount) -> u64 {
+    state.config.rain_amount = amount;
+    start(state, ClockEventKind::Rain);
+    let mut wet = 0;
+    let mut aboard = 0;
+    while let Some(ActiveEvent::Rain(rain)) = &state.active_event {
+        let pilot = spaceling(state);
+        let suit = pilot
+            .spaceling
+            .snapshot(state.arena.world().unwrap())
+            .unwrap();
+        if suit
+            .support
+            .is_some_and(|s| s.collider.entity == wood.entity)
+        {
+            aboard += 1;
+        }
+        if pilot
+            .perch
+            .is_some_and(|b| b.wet_boot(rain, pilot.feet, pilot.angle))
+        {
+            wet += 1;
+        }
+        tick(state);
+    }
+    // Getting out of the rain by losing the pilot or the wood doesn't count.
+    assert!(aboard > 45 * SECOND);
+    standing_on(state, wood);
+    wet
+}
+
+fn build_fixed(mut state: ClockState) -> (ClockState, Block, BodyId) {
+    drop_tree(&mut state, tick);
+    let first = until_trip(&mut state, Stage::Delivered, 35 * SECOND);
+    let wood = BodyId::new(PhysicsId::new(first.entity), BodyRole::PRIMARY);
+    let site = standing_on(&state, wood);
+    (state, site, wood)
+}
+
+// On the fixed 12:32 clock, the last 2 is low enough for the first
+// delivery and the 3 has room above it for a second one.
+fn build_below_three() -> (ClockState, Block, BodyId) {
+    let mut state = first_shower_after(16. / 9., 6889, [12, 32, 50], tick, 2 * SECOND);
+    // This pause after the drain sets where the pilot meets the falling tree.
+    for _ in 0..162 {
+        tick(&mut state);
+    }
+    build_fixed(state)
 }
 
 fn away_seed(seed: u64, reading: [u8; 3]) -> (ClockState, Block, BodyId) {
@@ -406,4 +458,21 @@ fn a_roof_that_worked_can_beat_a_step_after_two_floods() {
     assert_eq!(pilot.place.block(), Some(roof));
     until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
     assert_eq!(spaceling(&state).perch, Some(roof));
+
+    // The unattended step washes away. A search through the tree
+    // below it would cost the pilot the next shower.
+    while state.event_kind().is_some() {
+        tick(&mut state);
+    }
+    assert!(!ledges::supports(
+        state.arena.world().unwrap(),
+        site.ledge(),
+        wood
+    ));
+    let last = trip(&state);
+    state.config.rain_amount = ClockRainAmount::Light;
+    storm(&mut state);
+    assert_eq!(trip(&state), last);
+    until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
+    assert!(spaceling(&state).perch.unwrap().covered);
 }

@@ -1,7 +1,7 @@
 //! A fallen step is worth a look below the old perch. Walk a short
 //! stretch in both directions and only act on wood seen from the floor.
 use super::*;
-use engine_rapier::spaceling::fetch::FetchStep;
+use engine_rapier::spaceling::{fetch::FetchStep, shelter::Protection};
 
 impl Stranded {
     pub(super) fn repair_step(
@@ -17,9 +17,17 @@ impl Stranded {
         if site.overlaps(world, old.wood, self.layout.pitch) {
             return false;
         }
+        // Skip a search for a step that failed twice if a dry roof
+        // is already within reach.
+        let sites = blocks(self.layout, around.surfaces);
+        if self.shelter.protection(site, Some(old.wood)) == Protection::RepeatedlyExposed
+            && self.has_proven_roof(world, around, &sites, site)
+        {
+            return false;
+        }
         // A new glyph may offer the same recess. Keep the location, never
         // the old support or its water readings.
-        let niche = blocks(self.layout, around.surfaces).into_iter().find(|b| {
+        let niche = sites.into_iter().find(|b| {
             b.key == site.key
                 && b.covered
                 && b.headroom == site.headroom

@@ -314,8 +314,12 @@ impl Stranded {
             return false;
         }
         if let Some(trip) = self.trip {
-            if let Some(relocation) = self.relocate_step(world, around, trip) {
-                self.shelter.attempted_move();
+            if let Some(roof) = self.scout_shelter(world, around) {
+                self.fly(Place::Block(roof));
+                return true;
+            }
+            if let Some(relocation) = self.relocate_step(world, around) {
+                self.shelter.attempted_move(relocation.wood);
                 self.trip = Some(relocation);
                 self.enter(Phase::Walking);
                 return true;
@@ -446,12 +450,17 @@ impl Stranded {
         let mut step_back = false;
         if around.raining()
             && let Some(trip) = self.trip
-            && matches!(trip.plan, Plan::MoveStep { .. })
             && let Some(site) = trip.site
         {
-            if trip.stage == Stage::Approaching {
+            let moving = matches!(trip.plan, Plan::MoveStep { .. });
+            if moving && trip.stage == Stage::Approaching {
                 step_back = true;
-            } else {
+            } else if moving
+                || (matches!(
+                    trip.stage,
+                    Stage::Carrying | Stage::Settling | Stage::Climbing
+                ) && self.shelter.steps().any(|(id, _)| id != trip.wood))
+            {
                 let mark = Vec2::new(trip.goal, site.feet.y);
                 if around
                     .rain_step

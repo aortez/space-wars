@@ -37,11 +37,10 @@ pub(super) struct Flight {
 }
 
 impl Flight {
-    fn new(pilot: &Stranded, place: Place, carry: Option<jetpack::Carry>) -> Self {
-        let hover = matches!(place, Place::Air(_));
-        let goal = NavigationGoal {
-            id: u64::from(pilot.flights),
-            position: place.feet() + Vec2::Y * pilot.spaceling.spec().half_height(),
+    fn goal(id: u32, position: Vec2, hover: bool) -> NavigationGoal {
+        NavigationGoal {
+            id: u64::from(id),
+            position,
             velocity: Vec2::ZERO,
             arrival: Some(ArrivalCriteria {
                 require_grounded: !hover,
@@ -50,7 +49,15 @@ impl Flight {
                 ..ArrivalCriteria::within(0.18)
             }),
             deadline_ticks: Some(TRIP_TICKS as u32),
-        };
+        }
+    }
+
+    fn new(pilot: &Stranded, place: Place, carry: Option<jetpack::Carry>) -> Self {
+        let goal = Self::goal(
+            pilot.flights,
+            place.feet() + Vec2::Y * pilot.spaceling.spec().half_height(),
+            matches!(place, Place::Air(_)),
+        );
         Self {
             goal,
             step: None,
@@ -152,6 +159,16 @@ impl Flight {
             // A step can be off center. Climb outside the actual square.
             lateral = (block.feet - suit.motion.position).dot(right)
                 + self.side * (CELL_HALF * pilot.layout.pitch + spec.radius + 0.45);
+            // A tree between the floor and the step can trap the helmet
+            // under a branch. Outside the lip, climb in the clear column
+            // until the boots can cross above the obstruction.
+            if self.step.is_some()
+                && lateral * self.side < 0.
+                && !pilot.clear_crossing(world, pilot.feet + Vec2::new(lateral, rise))
+                && pilot.clear_crossing(world, pilot.feet + Vec2::Y * rise)
+            {
+                lateral = 0.;
+            }
         }
         let speed = (2. * BRAKING * jetpack::AIR_ACCELERATION * lateral.abs()).sqrt();
         let desired = (lateral * 4.).clamp(-speed, speed);
@@ -213,43 +230,56 @@ impl Flight {
 }
 
 impl Stranded {
-    /// The motor spends energy on upward impulse, including fighting gravity
-    /// during a crossing. Budget for launch, braking and a small landing reserve.
-    pub(super) fn departure_energy(&self, offset: Vec2) -> f32 {
+    /// Fraction of a full pack needed after launch. Horizontal steering
+    /// and braking can overlap, so budget for the larger upward impulse.
+    fn flight_charge(&self, offset: Vec2, velocity: Vec2) -> f32 {
+        // Cancel any drift away from the destination before crossing
+        // the original gap plus the distance covered during the turn.
+        let away = if velocity.x * offset.x < 0. {
+            velocity.x.abs()
+        } else {
+            0.
+        };
+        let turn = away / jetpack::AIR_ACCELERATION;
+        let distance = offset.x.abs() + 0.5 * away * turn;
         let crossing =
-            offset.x.abs() / jetpack::AIR_SPEED + jetpack::AIR_SPEED / jetpack::AIR_ACCELERATION;
-        let ascent = (offset.y + CLEARANCE).max(0.) / jetpack::RISE_SPEED;
+            turn + distance / jetpack::AIR_SPEED + jetpack::AIR_SPEED / jetpack::AIR_ACCELERATION;
+        // Even on the way to a lower ledge the boots must arrest the
+        // fall. That costs impulse in addition to fighting gravity.
+        let down = (-velocity.y).max(0.);
+        let across = self.fall * crossing + down;
+
+        // To climb from a descent, brake first and include the height lost.
+        let brake = if offset.y > 0. {
+            down / (jetpack::THRUST - self.fall)
+        } else {
+            0.
+        };
+        let ascent = (offset.y + 0.5 * down * brake + CLEARANCE).max(0.) / jetpack::RISE_SPEED;
         let descent = (2. * (-offset.y).max(0.) / self.fall).sqrt()
             * (jetpack::THRUST / (jetpack::THRUST - self.fall)).sqrt();
-        let seconds = crossing.max(ascent).max(descent);
-        JUMP_TAKEOFF_ENERGY
-            + RESERVE
-            + self.fall * seconds / (jetpack::THRUST * jetpack::BURN_SECONDS)
+        let vertical = self.fall * ascent.max(descent) + jetpack::THRUST * brake;
+        across.max(vertical) / (jetpack::THRUST * jetpack::BURN_SECONDS)
+    }
+
+    pub(super) fn departure_energy(&self, offset: Vec2) -> f32 {
+        JUMP_TAKEOFF_ENERGY + RESERVE + self.flight_charge(offset, Vec2::ZERO)
     }
 
     pub(super) fn reachable(&self, world: &PhysicsWorld, feet: Vec2) -> bool {
-        let mut offset = feet - self.feet;
+        let offset = feet - self.feet;
         if self.age > 0
             && self.phase != Phase::Swimming
             && !self.flight.is_some_and(|flight| flight.launched)
         {
             return self.departure_energy(offset) <= 1.;
         }
-        // In flight or swimming there is no takeoff jump, and no
-        // opportunity to recharge. A diversion back UP must first arrest
-        // a descent. Include the height lost while doing so.
-        let mut brake = 0.;
-        if offset.y > 0. {
-            let velocity = world
-                .motion(self.spaceling.body())
-                .expect("visitor")
-                .linear_velocity;
-            let down = (-velocity.y).max(0.);
-            brake = down / (jetpack::THRUST - self.fall);
-            offset.y += 0.5 * down * brake;
-        }
-        self.departure_energy(offset) - JUMP_TAKEOFF_ENERGY + brake / jetpack::BURN_SECONDS
-            <= self.spaceling.energy()
+        // No takeoff jump or chance to recharge on a midair diversion.
+        let velocity = world
+            .motion(self.spaceling.body())
+            .expect("visitor")
+            .linear_velocity;
+        RESERVE + self.flight_charge(offset, velocity) <= self.spaceling.energy()
     }
 
     /// A bough can occupy a digit even when the face is at rest. Check
@@ -258,7 +288,7 @@ impl Stranded {
         self.clear_landing(world, block.feet)
     }
 
-    fn clear_landing(&self, world: &PhysicsWorld, feet: Vec2) -> bool {
+    pub(super) fn clear_landing(&self, world: &PhysicsWorld, feet: Vec2) -> bool {
         let side = self.layout.pitch * CELL_HALF;
         let spec = self.spaceling.spec();
         let above = spec.half_height() + CLEARANCE / 2.;
@@ -360,9 +390,6 @@ impl Stranded {
         let Some((site, wood, feet)) = self.find_step(world, blocks, around) else {
             return false;
         };
-        if !self.clear_landing(world, feet) {
-            return false;
-        }
         let position = self.middle(feet, 0.);
         if let Some(flight) = &mut self.flight
             && flight.step == Some(wood)
@@ -370,13 +397,15 @@ impl Stranded {
             flight.goal.position = position;
             return true;
         }
-        // Rain can start between choosing to leave and the takeoff press.
+        // Rain can start before takeoff, or just as the pilot steps
+        // off the wood. A last toe contact while walking off the edge
+        // doesn't count as a landing. Use the usual arrival criteria.
+        let goal = Flight::goal(self.flights, position, false);
         if self.perch == Some(site)
-            && self
-                .spaceling
-                .snapshot(world)
-                .and_then(|s| s.support)
-                .is_some_and(|s| s.collider == wood)
+            && self.spaceling.snapshot(world).is_some_and(|s| {
+                s.support.is_some_and(|c| c.collider == wood)
+                    && goal.qualifies(s.navigation_sample(self.facing))
+            })
         {
             self.flight = None;
             self.place = Place::Block(site);
@@ -497,6 +526,13 @@ impl Stranded {
             flight.goal.position.y = support.position.y + self.spaceling.spec().half_height();
             flight.goal.velocity = support.velocity;
             self.flight = Some(flight);
+        } else if flight.step.is_none()
+            && flight.carry.is_none()
+            && let Some((_, top)) = self.step_underfoot(world, suit)
+        {
+            // Check arrival on the wood actually supporting the suit.
+            // The center of the block underneath is no longer reachable.
+            flight.goal.position = self.middle(top, 0.);
         }
         // An airborne suit can right a brief tilt. A real knockdown
         // disables the pack and requires a recovery on support.
