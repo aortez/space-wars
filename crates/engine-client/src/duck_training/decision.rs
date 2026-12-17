@@ -183,7 +183,10 @@ impl Decision {
             .enumerate()
             .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
             .unwrap_or((0, 0.0));
-        format!("16 memory · peak |h| u{top_u:02} {top_h:+.2} · z u{peak_u:02} {peak_z:.2}")
+        format!(
+            "{} memory · peak |h| u{top_u:02} {top_h:+.2} · α u{peak_u:02} {peak_z:.2}",
+            RECURRENT_UNITS
+        )
     }
 
     pub fn state_badge(&self) -> String {
@@ -276,7 +279,7 @@ impl Decision {
 }
 
 /// Computes signed single-tick causal attribution `raw - ablated` across the 7
-/// sensory pathways plus carried MGU-16 recurrent memory (index 7).
+/// sensory pathways plus carried leaky-recurrent memory (index 7).
 pub(super) fn compute_single_tick_attribution(
     genome: &C3Genome,
     observation: &CreatureObservation,

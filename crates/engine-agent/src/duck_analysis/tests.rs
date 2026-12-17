@@ -265,7 +265,7 @@ fn analyze_runs_single_and_multi_run_is_deterministic_across_workers() {
     assert!(md.contains("## Cross-Run Population Comparison"));
     assert!(md.contains("Sensory Pathway Sensitivity"));
     assert!(md.contains("Closed-Loop Lesion Matrix"));
-    assert!(md.contains("MGU-16 Memory Unit Dynamics"));
+    assert!(md.contains("Leaky-64 Memory Unit Dynamics"));
     assert!(md.contains("Per-Layer Weight RMS"));
     assert!(md.contains("Behavioral Archetypes"));
     assert!(md.contains("Abs Move"));

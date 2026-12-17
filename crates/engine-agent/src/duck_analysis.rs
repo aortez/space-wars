@@ -158,14 +158,26 @@ pub struct ControlTelemetry {
     pub grounded_jump_presses: u64,
 }
 
-/// Raw per-visit MGU-16 recurrent memory accumulators collected on champion rollouts.
-#[derive(Debug, Clone, Default)]
+/// Raw per-visit leaky-64 recurrent memory accumulators collected on champion rollouts.
+#[derive(Debug, Clone)]
 pub struct MemoryDynamicsAccum {
     pub ticks: u64,
     pub gate_sum: [f64; RECURRENT_UNITS],
     pub act_sum: [f64; RECURRENT_UNITS],
     pub act_sq_sum: [f64; RECURRENT_UNITS],
     pub sign_flips: [u64; RECURRENT_UNITS],
+}
+
+impl Default for MemoryDynamicsAccum {
+    fn default() -> Self {
+        Self {
+            ticks: 0,
+            gate_sum: [0.0; RECURRENT_UNITS],
+            act_sum: [0.0; RECURRENT_UNITS],
+            act_sq_sum: [0.0; RECURRENT_UNITS],
+            sign_flips: [0; RECURRENT_UNITS],
+        }
+    }
 }
 
 /// One completed episode paired with its behavioral telemetry and optional
@@ -276,7 +288,7 @@ pub enum SensoryPathway {
     Nearest,
     /// `objects`: 32 masked object records (`object_fc1 -> object_fc2 -> query` attention).
     Objects,
-    /// `state.hidden`: 16-unit carried MGU recurrent working memory.
+    /// `state.h1` + `state.hidden`: 64-unit carried leaky-recurrent working memory.
     Memory,
 }
 
@@ -511,7 +523,7 @@ pub struct LesionReportRow {
     pub behavior: BehaviorProfile,
 }
 
-/// Aggregated MGU-16 recurrent unit dynamics across a champion's held-out rollouts.
+/// Aggregated leaky-64 recurrent unit dynamics across a champion's held-out rollouts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryUnitDynamics {
     pub unit: usize,
@@ -1287,7 +1299,7 @@ pub fn analyze_sensory_sensitivity(
 
 /// Computes raw actor outputs `[move, jump, run, dive]` on every probe
 /// `(observation, state)` pair and on-manifold permutation sensitivity across
-/// all eight pathways (including carried MGU-16 [`SensoryPathway::Memory`]).
+/// all eight pathways (including carried leaky-recurrent [`SensoryPathway::Memory`]).
 pub fn analyze_sensory_sensitivity_with_states(
     genome: &C3Genome,
     probes: &[CreatureObservation],

@@ -15,12 +15,15 @@ Stage 1 of moving Clock duck training from 1D heightfield execution to genuine
    identically for brains, people, and the scripted baseline.
 2. **Unchanged C3 senses and recurrent working memory.** Courses stay inside Clock's
    `PhysicsWorld` and reuse `creature_polar_v2` without changing input dimensions,
-   so `goal_com_y` plus full 360° polar geometry drive decisions directly. The v2
-   `42,740`-parameter `C3Genome` (`polar-conv8x8-coordinates-set-attention32-mgu16-mlp64x64-v2`)
-   adds a 16-unit minimal gated recurrent state (`rec_gate`, `rec_cand`, initialized
-   across fast to multi-second retention half-lives at 60 Hz) between `fusion1`
-   and `fusion2` so the duck can commit to multi-second detours around overhangs
-   instead of abusing `prev_ctrl` as a 1-tick oscillator.
+   so `goal_com_y` plus full 360° polar geometry drive decisions directly. The v3
+   `47,444`-parameter `C3Genome` (`polar-conv8x8-coordinates-set-attention32-leaky64x64-v3`)
+   runs all senses and `prev_ctrl` through two fully leaky-recurrent 64-unit trunk
+   layers (`h1` via `fusion1`/`rec1` and `h2` via `fusion2`/`rec2`, each with
+   per-unit learned leak rates `α ∈ [0.02, 0.98]` initialized across reactive to
+   multi-second retention half-lives at 60 Hz) with no stateless bypass around
+   recurrence, matching DirtSim's leaky-recurrent duck design so the duck can
+   integrate multi-second overhang detours instead of using `prev_ctrl` as a
+   zero-lag 1-tick oscillator.
 3. **Path to physical clock digits.** Clock's `800×480` room is `136.4 m` wide
    (`100r`) and `68.7 m` tall (`50.4r`) from `floor_y` to `canopy_y`. Keeping
    digits dimmed in the background during Stage 1 training keeps courses

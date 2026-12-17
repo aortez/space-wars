@@ -179,9 +179,10 @@ lips and shortens edge-triggered re-jump latency. The genome and replay record
 the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
 · [#753](https://github.com/aortez/space-wars/issues/753)
 
-The creature C3 currently has 42,740 parameters (adding a 16-unit minimal gated
-recurrent state `rec_gate`/`rec_cand` between `fusion1` and `fusion2` on top of
-the earlier 39,124-parameter stateless trunk). The closed-loop benchmark drives
+The creature C3 currently has 47,444 parameters (upgrading the trunk to two
+64-unit leaky-recurrent layers `rec1`/`rec2` with per-unit learned leak rates
+`α ∈ [0.02, 0.98]`, replacing the earlier 42,740-parameter MGU-16 sidecar and
+39,124-parameter stateless trunk). The closed-loop benchmark drives
 one random genome through two Platforms cases from both doors. In an earlier
 20 Hz (`39,028`-parameter) measurement, those four short visits took 567 physics
 ticks and 142 decisions on each host: across three single-worker runs with the

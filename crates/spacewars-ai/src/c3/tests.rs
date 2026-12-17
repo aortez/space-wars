@@ -6,7 +6,7 @@ fn saved_genome_reproduces_tournament_draws_and_mutation() {
     let parent = C3Genome::random(42, 0);
     let restored = C3Genome::from_json(&parent.to_json().unwrap()).unwrap();
     assert_eq!(parent.id(), restored.id());
-    assert_eq!(parent.parameter_count(), 42_740);
+    assert_eq!(parent.parameter_count(), 47_444);
     assert_ne!(parent.id(), C3Genome::random(42, 1).id());
     let offspring = |genome: &C3Genome| {
         let mut draws = EvolutionDraws::new(42, 4, 2, b"offspring");
@@ -385,23 +385,38 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
     x.extend(rf);
     x.extend(obs.geometry.nearest);
     x.extend(op);
-    let f1 = ref_linear(&x, &w["fusion1.weight"], &w["fusion1.bias"], true);
-    let mut ref_h = [0.0_f32; RECURRENT_UNITS];
+    let mut ref_h1 = [0.0_f32; TRUNK_UNITS];
+    let mut ref_h2 = [0.0_f32; RECURRENT_UNITS];
+    let alpha1: Vec<f32> = w["rec1.leak"]
+        .values
+        .iter()
+        .map(|&l| (1.0 / (1.0 + (-l).exp())).clamp(LEAK_ALPHA_MIN, LEAK_ALPHA_MAX))
+        .collect();
+    let alpha2: Vec<f32> = w["rec2.leak"]
+        .values
+        .iter()
+        .map(|&l| (1.0 / (1.0 + (-l).exp())).clamp(LEAK_ALPHA_MIN, LEAK_ALPHA_MAX))
+        .collect();
     let mut state = C3State::default();
-    // Run two consecutive steps so non-zero recurrent state is verified end-to-end.
+    // Run two consecutive steps so non-zero leaky recurrent state in both h1 and h2 is verified.
     for step in 0..2 {
-        let mut rec_in = f1.clone();
-        rec_in.extend_from_slice(&ref_h);
-        let gate_pre = ref_linear(&rec_in, &w["rec_gate.weight"], &w["rec_gate.bias"], false);
-        let cand = ref_linear(&rec_in, &w["rec_cand.weight"], &w["rec_cand.bias"], true);
-        for i in 0..RECURRENT_UNITS {
-            let g = 1.0 / (1.0 + (-gate_pre[i]).exp());
-            ref_h[i] = (ref_h[i] + g * (cand[i] - ref_h[i])).clamp(-1.0, 1.0);
+        let f1_x = ref_linear(&x, &w["fusion1.weight"], &w["fusion1.bias"], false);
+        let zero_bias = Tensor {
+            shape: vec![TRUNK_UNITS],
+            values: vec![0.0; TRUNK_UNITS],
+        };
+        let f1_r = ref_linear(&ref_h1, &w["rec1.weight"], &zero_bias, false);
+        for i in 0..TRUNK_UNITS {
+            let cand = (f1_x[i] + f1_r[i]).tanh();
+            ref_h1[i] = (ref_h1[i] + alpha1[i] * (cand - ref_h1[i])).clamp(-1.0, 1.0);
         }
-        let mut f2_in = f1.clone();
-        f2_in.extend_from_slice(&ref_h);
-        let f2 = ref_linear(&f2_in, &w["fusion2.weight"], &w["fusion2.bias"], true);
-        let expected = ref_linear(&f2, &w["actor.weight"], &w["actor.bias"], true);
+        let f2_x = ref_linear(&ref_h1, &w["fusion2.weight"], &w["fusion2.bias"], false);
+        let f2_r = ref_linear(&ref_h2, &w["rec2.weight"], &zero_bias, false);
+        for i in 0..RECURRENT_UNITS {
+            let cand = (f2_x[i] + f2_r[i]).tanh();
+            ref_h2[i] = (ref_h2[i] + alpha2[i] * (cand - ref_h2[i])).clamp(-1.0, 1.0);
+        }
+        let expected = ref_linear(&ref_h2, &w["actor.weight"], &w["actor.bias"], true);
 
         let actual = genome.infer(&obs, &mut state).unwrap();
         for (i, (a, e)) in actual.iter().zip(&expected).enumerate() {
@@ -411,7 +426,13 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
                 (a - e).abs()
             );
         }
-        for (i, (a, e)) in state.hidden.iter().zip(&ref_h).enumerate() {
+        for (i, (a, e)) in state.h1.iter().zip(&ref_h1).enumerate() {
+            assert!(
+                (a - e).abs() < 2e-6,
+                "step {step} h1 {i} mismatch: compiled={a} reference={e}"
+            );
+        }
+        for (i, (a, e)) in state.hidden.iter().zip(&ref_h2).enumerate() {
             assert!(
                 (a - e).abs() < 2e-6,
                 "step {step} hidden {i} mismatch: compiled={a} reference={e}"
@@ -503,8 +524,8 @@ fn layer_rms_and_layer_distance_cover_all_twelve_layers() {
         "object_fc2",
         "query",
         "rays_fc",
-        "rec_cand",
-        "rec_gate",
+        "rec1",
+        "rec2",
     ];
     let names: Vec<&str> = rms.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, expected_layers);
@@ -639,32 +660,66 @@ fn fast_sigmoid_16_matches_scalar_and_std_sigmoid() {
 #[test]
 fn recurrent_state_persists_across_multi_second_horizon() {
     let genome = C3Genome::random(21, 0);
-    let gate_bias = &genome.file.weights["rec_gate.bias"].values;
-    assert_eq!(gate_bias.len(), RECURRENT_UNITS);
-    assert!((gate_bias[0] - (-0.5)).abs() < 1e-6);
-    assert!((gate_bias[RECURRENT_UNITS - 1] - (-3.8)).abs() < 1e-6);
+    let leak1 = &genome.file.weights["rec1.leak"].values;
+    let leak2 = &genome.file.weights["rec2.leak"].values;
+    assert_eq!(leak1.len(), TRUNK_UNITS);
+    assert_eq!(leak2.len(), RECURRENT_UNITS);
+    assert!((leak2[0] - LEAK_LOGIT_FAST).abs() < 1e-6);
+    assert!((leak2[RECURRENT_UNITS - 1] - LEAK_LOGIT_SLOW).abs() < 1e-6);
 
     let obs = observation();
-    let mut pos = C3State {
+    let mut full_pos = C3State {
+        h1: [1.0; TRUNK_UNITS],
         hidden: [1.0; RECURRENT_UNITS],
     };
-    let mut neg = C3State {
+    let mut full_neg = C3State {
+        h1: [-1.0; TRUNK_UNITS],
         hidden: [-1.0; RECURRENT_UNITS],
     };
     let a0 = genome.infer_with_state(&obs, &C3State::default()).unwrap();
-    let a_mem = genome.infer_with_state(&obs, &pos).unwrap();
+    let a_mem = genome.infer_with_state(&obs, &full_pos).unwrap();
     assert_ne!(a0, a_mem, "recurrent state must influence actor outputs");
 
     for _ in 0..60 {
-        genome.infer(&obs, &mut pos).unwrap();
-        genome.infer(&obs, &mut neg).unwrap();
+        genome.infer(&obs, &mut full_pos).unwrap();
+        genome.infer(&obs, &mut full_neg).unwrap();
     }
-    // Measure impulse retention |h(+1) - h(-1)| independent of random candidate sign:
-    // the fastest unit forgets within 1s while the slowest still retains separation.
-    let fast_sep = (pos.hidden[0] - neg.hidden[0]).abs();
-    let slow_sep = (pos.hidden[RECURRENT_UNITS - 1] - neg.hidden[RECURRENT_UNITS - 1]).abs();
+    let coupled_sep: f32 = full_pos
+        .hidden
+        .iter()
+        .zip(&full_neg.hidden)
+        .map(|(a, b)| (a - b).abs())
+        .sum::<f32>()
+        / RECURRENT_UNITS as f32;
     assert!(
-        slow_sep > 0.1 && slow_sep > fast_sep * 4.0,
+        coupled_sep > 0.05,
+        "coupled recurrent state should retain memory over 60 ticks, got mean sep {coupled_sep}",
+    );
+
+    // Single-unit impulse retention |h_u(+1) - h_u(-1)| isolates each unit's leak
+    // timescale without 64-unit negative feedback zero-crossings: the fastest unit
+    // forgets within 1s while the slowest still retains strong separation.
+    let mut fast_pos = C3State::default();
+    let mut fast_neg = C3State::default();
+    fast_pos.hidden[0] = 1.0;
+    fast_neg.hidden[0] = -1.0;
+
+    let mut slow_pos = C3State::default();
+    let mut slow_neg = C3State::default();
+    slow_pos.hidden[RECURRENT_UNITS - 1] = 1.0;
+    slow_neg.hidden[RECURRENT_UNITS - 1] = -1.0;
+
+    for _ in 0..60 {
+        genome.infer(&obs, &mut fast_pos).unwrap();
+        genome.infer(&obs, &mut fast_neg).unwrap();
+        genome.infer(&obs, &mut slow_pos).unwrap();
+        genome.infer(&obs, &mut slow_neg).unwrap();
+    }
+    let fast_sep = (fast_pos.hidden[0] - fast_neg.hidden[0]).abs();
+    let slow_sep =
+        (slow_pos.hidden[RECURRENT_UNITS - 1] - slow_neg.hidden[RECURRENT_UNITS - 1]).abs();
+    assert!(
+        slow_sep > 0.3 && slow_sep > fast_sep * 20.0,
         "slowest unit should retain far more impulse separation over 60 ticks than fastest, got slow={slow_sep} fast={fast_sep}",
     );
 }
@@ -688,43 +743,52 @@ fn lesions_clamp_targeted_subsystems_and_preserve_intact_behavior() {
     assert_eq!(out_ref, out_none);
     assert_eq!(s_ref, s_none);
 
-    // NoMemory keeps hidden strictly zero across multiple ticks and is stateless.
+    // NoMemory keeps carried state strictly zero across multiple ticks and is
+    // purely stateless feedforward (retaining non-zero sensory response).
     let mut s_mem = C3State {
+        h1: [0.5; TRUNK_UNITS],
         hidden: [0.5; RECURRENT_UNITS],
     };
     let a1 = genome
         .infer_lesioned(&obs, &mut s_mem, C3Lesion::NoMemory)
         .unwrap();
-    assert_eq!(s_mem.hidden, [0.0; RECURRENT_UNITS]);
+    assert_eq!(s_mem, C3State::default());
     let a2 = genome
         .infer_lesioned(&obs, &mut s_mem, C3Lesion::NoMemory)
         .unwrap();
     assert_eq!(a1, a2);
+    assert!(a1.iter().any(|&v| v.abs() > 1e-4));
 
-    // NoSlowMem zeroes u8..u15 while updating u0..u7; NoFastMem does the opposite.
+    // NoSlowMem zeroes carried u32..u63 while updating u0..u31; NoFastMem does the opposite.
     let mut s_no_slow = C3State::default();
     genome
         .infer_lesioned(&obs, &mut s_no_slow, C3Lesion::NoSlowMem)
         .unwrap();
-    assert!(s_no_slow.hidden[..8].iter().any(|&v| v != 0.0));
-    assert!(s_no_slow.hidden[8..].iter().all(|&v| v == 0.0));
+    assert!(s_no_slow.hidden[..32].iter().any(|&v| v != 0.0));
+    assert!(s_no_slow.hidden[32..].iter().all(|&v| v == 0.0));
+    assert!(s_no_slow.h1[32..].iter().all(|&v| v == 0.0));
 
     let mut s_no_fast = C3State::default();
     genome
         .infer_lesioned(&obs, &mut s_no_fast, C3Lesion::NoFastMem)
         .unwrap();
-    assert!(s_no_fast.hidden[..8].iter().all(|&v| v == 0.0));
-    assert!(s_no_fast.hidden[8..].iter().any(|&v| v != 0.0));
+    assert!(s_no_fast.hidden[..32].iter().all(|&v| v == 0.0));
+    assert!(s_no_fast.h1[..32].iter().all(|&v| v == 0.0));
+    assert!(s_no_fast.hidden[32..].iter().any(|&v| v != 0.0));
 
-    // ActionTrace exposes prev_hidden, updated hidden, and gates matching recurrent_unit_stats.
+    // ActionTrace exposes prev_hidden, updated hidden, and leak alphas matching recurrent_unit_stats.
     let stats = genome.recurrent_unit_stats();
     assert_eq!(stats.len(), RECURRENT_UNITS);
-    assert!((stats[0].0 - (-0.5)).abs() < 1e-6);
+    assert!((stats[0].0 - LEAK_LOGIT_FAST).abs() < 1e-6);
     assert!(stats.iter().all(|&(_, rms)| rms > 0.0));
 
     let mut s_tr = C3State::default();
     let tr = genome.inspect(&obs, &mut s_tr).unwrap();
     assert_eq!(tr.prev_hidden, [0.0; RECURRENT_UNITS]);
     assert_eq!(tr.hidden, s_tr.hidden);
-    assert!(tr.gate.iter().all(|&z| (0.0..=1.0).contains(&z)));
+    assert!(
+        tr.gate
+            .iter()
+            .all(|&z| (LEAK_ALPHA_MIN..=LEAK_ALPHA_MAX).contains(&z))
+    );
 }
