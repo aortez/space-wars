@@ -134,10 +134,14 @@ pub(super) fn frame_with_storage(
         }
     }
     terrain::render_loose(&mut frame, &state.world, view);
+    // `viewport` is an optional culling rect only (`None` renders the unculled
+    // reference frame), so water LOD and rim stroke width must depend only on
+    // `camera` and not on whether culling is enabled.
+    const WATER_REFERENCE_VIEWPORT_HEIGHT: f32 = 480.0;
     crate::planetary_water::live::render_in_world_on_layer(
         &state.world,
         camera,
-        viewport.map_or(480.0, |v| v.y),
+        WATER_REFERENCE_VIEWPORT_HEIGHT,
         PLANET_LAYER + 2,
         &mut frame,
     );
