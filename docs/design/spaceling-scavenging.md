@@ -359,6 +359,23 @@ In a separate run with heavy rain first, four of the 16 usable pieces
 washed away. None of those pilots aimed for the missing wood when the
 next light shower began.
 
+### A spider at half past
+
+Build the [11:28:50 step](#does-the-step-help) on a 16:9 display. Skip
+the second shower. Let the pilot leave the step and land on top of
+the 2. Set the reading to 11:29:52, preview Spider and advance the
+reading every second. For comparison, repeat without the spider.
+
+At 11:30 the original ledge disappears in both runs. Without the
+spider the wood falls to the floor. During a visit the spider needs
+solid cells to climb, so the bottom row of the new 3 catches the wood.
+The pilot has still lost its old site.
+
+In this replay the spider swung underneath the 3, climbed onto the
+bottom row and walked across it. About 18 seconds after the change
+its body touched the step and pushed it through the gap between cells.
+The wood landed on the floor while the spider kept climbing.
+
 ## When does a pile become shelter?
 
 In [Rain Shelter](../spaceling-lab.md#rain-shelter), one spaceling can
