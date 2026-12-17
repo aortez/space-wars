@@ -12,7 +12,16 @@ fn start(state: &mut ClockState, kind: ClockEventKind) {
 }
 
 fn first_shower(aspect: f32, reading: [u8; 3], advance: fn(&mut ClockState)) -> ClockState {
-    let mut state = ready_with(aspect, 9715, reading, false);
+    first_shower_with_seed(aspect, 9715, reading, advance)
+}
+
+fn first_shower_with_seed(
+    aspect: f32,
+    seed: u64,
+    reading: [u8; 3],
+    advance: fn(&mut ClockState),
+) -> ClockState {
+    let mut state = ready_with(aspect, seed, reading, false);
     state.config.rain_amount = ClockRainAmount::Light;
     for kind in [ClockEventKind::Tanks, ClockEventKind::Rain] {
         if kind == ClockEventKind::Rain {

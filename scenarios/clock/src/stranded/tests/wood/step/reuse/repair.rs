@@ -6,12 +6,16 @@ fn trip(state: &ClockState) -> ClockWoodTrip {
 }
 
 fn standing_on(state: &ClockState, wood: BodyId) -> Block {
+    assert_eq!(trip(state).stage, Stage::Delivered);
+    supported_by(state, wood)
+}
+
+fn supported_by(state: &ClockState, wood: BodyId) -> Block {
     let pilot = spaceling(state);
     let world = state.arena.world().unwrap();
     assert!(ledges::supports(world, perch(), wood));
     let suit = pilot.spaceling.snapshot(world).unwrap();
     assert_eq!(suit.support.unwrap().collider.entity, wood.entity);
-    assert_eq!(trip(state).stage, Stage::Delivered);
     no_hand_joint(state);
     pilot.perch.unwrap()
 }
@@ -240,4 +244,45 @@ fn a_step_that_rolls_underfoot_can_be_climbed_after_it_settles() {
         }
     }
     panic!("could not regain the step, got {:?}", trip(&state));
+}
+
+#[test]
+fn rain_can_prove_a_step_even_when_it_rolled_too_far_to_count_as_delivered() {
+    use engine_rapier::spaceling::shelter::Protection;
+
+    let (mut state, old, wood) = build_with_seed(6889, [12, 54, 20]);
+    for _ in 0..180 * SECOND {
+        advance_clock(&mut state);
+    }
+    // The 2 became a 3 at 13:00. The recovered piece rolled underfoot.
+    let site = supported_by(&state, wood);
+    assert_ne!(old.surface, site.surface);
+    assert_eq!(trip(&state).stage, Stage::Climbing);
+    assert!(trip(&state).goal_milli.abs_diff(trip(&state).at_milli) > 350);
+    start(&mut state, ClockEventKind::Rain);
+    let job = trip(&state);
+    assert_eq!(job.stage, Stage::Abandoned);
+    let record = |s: &ClockState| spaceling(s).shelter.protection(site, Some(wood));
+    assert_eq!(record(&state), Protection::Untested);
+    for _ in 0..2 * SECOND {
+        advance_clock(&mut state);
+    }
+    assert_eq!(record(&state), Protection::Proven);
+    assert_eq!(
+        spaceling(&state).shelter.protection(site, None),
+        Protection::Untested
+    );
+    while state.event_kind().is_some() {
+        advance_clock(&mut state);
+    }
+    for _ in 0..81 * SECOND {
+        advance_clock(&mut state);
+    }
+    assert!(spaceling(&state).feet.y > site.feet.y + 30.);
+    start(&mut state, ClockEventKind::Rain);
+    let pilot = spaceling(&state);
+    assert_eq!(pilot.flight.unwrap().step.unwrap().entity, wood.entity);
+    until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
+    assert_eq!(supported_by(&state, wood), site);
+    assert_eq!(trip(&state), job);
 }

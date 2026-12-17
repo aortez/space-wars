@@ -240,7 +240,11 @@ fn a_spider_can_hold_the_wood_through_a_glyph_change_without_reviving_the_old_le
 }
 
 fn build_on_running_clock(reading: [u8; 3]) -> (ClockState, Block, BodyId) {
-    let mut state = first_shower(16. / 9., reading, advance_clock);
+    build_with_seed(9715, reading)
+}
+
+fn build_with_seed(seed: u64, reading: [u8; 3]) -> (ClockState, Block, BodyId) {
+    let mut state = first_shower_with_seed(16. / 9., seed, reading, advance_clock);
     drop_tree(&mut state, advance_clock);
     let (site, wood) = (0..35 * SECOND)
         .find_map(|_| {

@@ -5,6 +5,7 @@ use crate::{
     fonts::CellMask,
     rain::{PUDDLE_DEPTH, RainEvent},
 };
+use engine_rapier::spaceling::shelter::{Protection, ShelterHistory};
 use engine_water::WaterWorld;
 use std::collections::BTreeMap;
 
@@ -12,8 +13,18 @@ use std::collections::BTreeMap;
 const BOOT_HEIGHT: f32 = 0.05;
 const WET_TICKS: u64 = SECOND / 2;
 
+/// Bare stone and a step on the same cell have different flood histories.
+/// A glyph replacement retires both, even at the same coordinates.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Footing {
+    cell: [u8; 3],
+    surface: SurfaceId,
+    wood: Option<BodyId>,
+}
+
 #[derive(Default)]
 pub(super) struct Shelter {
+    visits: BTreeMap<Footing, ShelterHistory>,
     runoff: [CellMask; DIGIT_SLOT_COUNT],
     /// Greatest measured depth on each half of a sheltered ledge.
     high_water: BTreeMap<[u8; 3], [f32; 2]>,
@@ -22,6 +33,14 @@ pub(super) struct Shelter {
 }
 
 impl Block {
+    fn footing(self, wood: Option<BodyId>) -> Footing {
+        Footing {
+            cell: self.key,
+            surface: self.surface,
+            wood,
+        }
+    }
+
     fn runoff_reaches(self, rain: &RainEvent, at: Vec2) -> bool {
         let (slot, cell) = self.spot();
         rain.runoff(slot, cell)
@@ -45,7 +64,24 @@ impl Block {
 }
 
 impl Shelter {
+    fn begin_shower(&mut self) {
+        self.runoff.fill(CellMask::default());
+        self.high_water.clear();
+        self.wet_ticks = 0;
+        self.moved = false;
+        for history in self.visits.values_mut() {
+            history.begin_storm();
+        }
+    }
+
+    pub(super) fn protection(&self, site: Block, wood: Option<BodyId>) -> Protection {
+        self.visits
+            .get(&site.footing(wood))
+            .map_or(Protection::Untested, ShelterHistory::protection)
+    }
+
     pub(super) fn forget_digit(&mut self, slot: usize) {
+        self.visits.retain(|f, _| usize::from(f.cell[0]) != slot);
         self.high_water.retain(|key, _| usize::from(key[0]) != slot);
         self.runoff[slot] = CellMask::default();
     }
@@ -125,6 +161,48 @@ impl Shelter {
 }
 
 impl Stranded {
+    /// Only an advancing tick can teach the pilot about a landing. Check
+    /// the suit's contact before runoff can send it to another roof.
+    pub(super) fn observe_shelter(
+        &mut self,
+        world: &PhysicsWorld,
+        suit: SpacelingSnapshot,
+        rain: &RainEvent,
+    ) {
+        if rain.tick == 1 {
+            self.shelter.begin_shower();
+        }
+        let (Some(site), Some(contact)) = (self.perch, suit.support) else {
+            return;
+        };
+        if !site.covered
+            || self.place.block() != Some(site)
+            || !matches!(self.phase, Phase::Standing | Phase::Sheltering)
+            || suit.balance != SpacelingBalance::Balanced
+        {
+            return;
+        }
+        let wood = if contact.collider.entity == perch() {
+            None
+        } else {
+            let Some(piece) = self.supporting_step(world, site, contact.collider) else {
+                return;
+            };
+            Some(piece)
+        };
+        let protected = !site.wet_boot(rain, self.feet, self.angle);
+        // Lingering runoff can soak the boots, but a dry drain cycle
+        // tells us little about the roof.
+        if protected && rain.tick > crate::rain::RAINING_TICKS {
+            return;
+        }
+        self.shelter
+            .visits
+            .entry(site.footing(wood))
+            .or_default()
+            .observe(rain.tick, SECOND, protected);
+    }
+
     pub(super) fn better_shelter(
         &mut self,
         blocks: &[Block],
@@ -134,9 +212,6 @@ impl Stranded {
         // Another shower can find it still standing under the last roof.
         if self.phase == Phase::Standing && self.place.block().is_some_and(|block| block.covered) {
             self.enter(Phase::Sheltering);
-        }
-        if rain.tick == 1 {
-            self.shelter = Shelter::default();
         }
         self.shelter.watch(blocks, rain);
         // One move for runoff per shower. A lost foothold, a crow or

@@ -1220,6 +1220,9 @@ impl Stranded {
         self.track_load(world);
         let flying = self.flight.is_some();
         self.check_flight(world, snapshot, around, flag.is_some());
+        if let Some(rain) = around.rain_step {
+            self.observe_shelter(world, snapshot, rain);
+        }
         self.react(world, around);
         if !flying
             && !matches!(

@@ -1,6 +1,6 @@
 //! Carry a step up the side of a sheltered digit and climb onto it.
 use super::*;
-use engine_rapier::spaceling::jetpack;
+use engine_rapier::spaceling::{jetpack, shelter::Protection};
 
 /// Keep watch long enough for the next event even at Calm's longest pause.
 const WATCH_TICKS: u64 = 75 * SECOND;
@@ -144,6 +144,22 @@ impl Stranded {
         self.trip.filter(Trip::active)?.site
     }
 
+    /// An interrupted climb can still leave a working step. Only the
+    /// offcut supporting the suit on this very perch counts.
+    pub(in crate::stranded) fn supporting_step(
+        &self,
+        world: &PhysicsWorld,
+        site: Block,
+        support: ColliderId,
+    ) -> Option<BodyId> {
+        let trip = self.trip?;
+        (matches!(trip.plan, Plan::FlyBase { .. })
+            && trip.site == Some(site)
+            && support == solid(trip.wood)
+            && ledges::supports(world, perch(), trip.wood))
+        .then_some(trip.wood)
+    }
+
     /// The step can shift after takeoff. Look for a level top on the
     /// same piece and real support underneath it before committing and
     /// throughout the return flight.
@@ -153,8 +169,16 @@ impl Stranded {
         blocks: &[Block],
         around: Surroundings<'_>,
     ) -> Option<(Block, ColliderId, Vec2)> {
-        let trip = self.trip.filter(|trip| trip.stage == Stage::Delivered)?;
+        let trip = self.trip?;
         let built = trip.site?;
+        // Keep the job record intact. Standing dry on this piece in
+        // real rain can prove its value even if the job was interrupted.
+        if trip.stage != Stage::Delivered
+            && !(trip.stage == Stage::Abandoned
+                && self.shelter.protection(built, Some(trip.wood)) == Protection::Proven)
+        {
+            return None;
+        }
         let site = *blocks
             .iter()
             .find(|b| b.surface == built.surface && b.key == built.key && b.covered)?;
