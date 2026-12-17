@@ -73,7 +73,7 @@ impl Trip {
             let side = pilot.shelter.step_side(b, height)?;
             Some((b, b.feet.x + side * LANDING_OFFSET))
         });
-        let choice = previous
+        let flights: Vec<_> = previous
             .into_iter()
             .chain(measured)
             .filter_map(|(b, goal)| {
@@ -103,8 +103,20 @@ impl Trip {
                     .lift_clear(world, layout.floor_y, start)
                     .then_some((b, goal, energy))
             })
+            .collect();
+        // A better shelter can justify a small detour. Every option
+        // above still leaves the landing reserve in the tank.
+        let Some(cheapest) = flights.iter().map(|f| f.2).min_by(f32::total_cmp) else {
+            return false;
+        };
+        let rank = |site| pilot.shelter.build_preference(site, self.wood);
+        let choice = flights
+            .into_iter()
+            .filter(|f| f.2 <= cheapest + shelter::DETOUR_ENERGY)
             .min_by(|a, b| {
-                a.2.total_cmp(&b.2)
+                rank(b.0)
+                    .cmp(&rank(a.0))
+                    .then_with(|| a.2.total_cmp(&b.2))
                     .then_with(|| (self.site != Some(a.0)).cmp(&(self.site != Some(b.0))))
             });
         if let Some((site, goal, _)) = choice {
@@ -173,9 +185,9 @@ impl Stranded {
         let built = trip.site?;
         // Keep the job record intact. Standing dry on this piece in
         // real rain can prove its value even if the job was interrupted.
+        let protection = self.shelter.protection(built, Some(trip.wood));
         if trip.stage != Stage::Delivered
-            && !(trip.stage == Stage::Abandoned
-                && self.shelter.protection(built, Some(trip.wood)) == Protection::Proven)
+            && !(trip.stage == Stage::Abandoned && protection == Protection::Proven)
         {
             return None;
         }
@@ -201,6 +213,19 @@ impl Stranded {
             || around
                 .rain_step
                 .is_some_and(|rain| site.wet_boot(rain, top, 0.))
+        {
+            return None;
+        }
+        // Before committing, a proven roof can beat a step that flooded
+        // twice. Keep the landing if already aboard or on the way back.
+        if protection == Protection::RepeatedlyExposed
+            && self.perch != Some(site)
+            && self.flight.is_none_or(|f| f.step.is_none())
+            && let Some(roof) = self.rain_cover(world, blocks, around)
+            && roof.headroom <= site.headroom
+            && self.shelter.protection(roof, None) == Protection::Proven
+            && self.departure_energy(roof.feet - self.feet)
+                <= self.departure_energy(top - self.feet) + shelter::DETOUR_ENERGY
         {
             return None;
         }

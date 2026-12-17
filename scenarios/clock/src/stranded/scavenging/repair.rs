@@ -54,7 +54,13 @@ impl Stranded {
             resting: 0,
             ..old
         };
-        self.send_for_wood(world, around, trip)
+        if !self.send_for_wood(world, around, trip) {
+            return false;
+        }
+        if niche == Some(site) {
+            self.shelter.lost_step(site);
+        }
+        true
     }
 
     fn pickup_spot(

@@ -802,14 +802,9 @@ impl Stranded {
         let own = self.place.block().map(|block| block.surface);
         let blocks: &[Block] = if around.bars_falling() { &[] } else { blocks };
         if around.raining()
-            && let Some(cover) = blocks
-                .iter()
-                .filter(|block| {
-                    block.covered && clear(self, block.feet) && self.clear_perch(world, block)
-                })
-                .min_by(|a, b| a.headroom.cmp(&b.headroom).then(nearer(a, b)))
+            && let Some(cover) = self.rain_cover(world, blocks, around)
         {
-            return Some(Place::Block(*cover));
+            return Some(Place::Block(cover));
         }
         let mut tops: Vec<Block> = blocks
             .iter()
@@ -1030,7 +1025,7 @@ impl Stranded {
         {
             self.remove_perch(world);
         }
-        let drier = self.better_shelter(&blocks, around);
+        let drier = self.better_shelter(world, &blocks, around);
         if self.swim(world, around, &blocks) {
             return;
         }
@@ -1060,13 +1055,9 @@ impl Stranded {
         }
         let exposed = around.raining()
             && !covered
-            && blocks.iter().any(|block| {
-                block.covered
-                    && self.reachable(world, block.feet)
-                    && !near(block.feet)
-                    && !around.wet(block.feet)
-                    && self.clear_perch(world, block)
-            });
+            && blocks
+                .iter()
+                .any(|b| self.accessible_cover(world, b, around));
         if held && !crowded && !exposed && !returning {
             if around.snow_panels && self.phase == Phase::Walking {
                 self.pause_on_floor();

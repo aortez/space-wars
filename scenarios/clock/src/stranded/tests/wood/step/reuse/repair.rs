@@ -286,3 +286,39 @@ fn rain_can_prove_a_step_even_when_it_rolled_too_far_to_count_as_delivered() {
     assert_eq!(supported_by(&state, wood), site);
     assert_eq!(trip(&state), job);
 }
+
+#[test]
+fn after_two_losses_the_pilot_rebuilds_on_another_ledge_of_the_same_digit() {
+    let (mut state, original, wood) = build_on_running_clock([3, 28, 0]);
+    assert_eq!(original.key, [0, 3, 0]);
+    for _ in 0..81 * SECOND {
+        advance_clock(&mut state);
+    }
+    for expected in [original.key, [0, 1, 0]] {
+        let start_tick = state.simulation_tick();
+        start(&mut state, ClockEventKind::Falling);
+        let mut carrying = false;
+        for _ in 0..45 * SECOND {
+            advance_clock(&mut state);
+            if trip(&state).stage == Stage::Carrying {
+                assert_eq!(trip(&state).entity, wood.entity.value());
+                assert_eq!(trip(&state).step_on, Some(expected));
+                carrying = true;
+            }
+        }
+        assert!(carrying, "no repair after Falling at {start_tick}");
+        assert_eq!(standing_on(&state, wood).key, expected);
+    }
+
+    start(&mut state, ClockEventKind::Rain);
+    for _ in 0..=crate::rain::rain_ticks(spaceling(&state).layout) {
+        let Some(ActiveEvent::Rain(rain)) = &state.active_event else {
+            break;
+        };
+        let site = supported_by(&state, wood);
+        let pilot = spaceling(&state);
+        assert!(!site.wet_boot(rain, pilot.feet, pilot.angle));
+        advance_clock(&mut state);
+    }
+    assert!(state.event_kind().is_none());
+}
