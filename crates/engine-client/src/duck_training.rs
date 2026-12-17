@@ -16,10 +16,10 @@ use backend::RunSource;
 use engine_agent::{
     creature_task::{self, CreatureCase},
     duck_recipe::PATTERNS,
-    remote::{RemoteEvent, RemoteRunState},
+    remote::{RemoteEvent, RemoteRunState, RunSeedSource},
     trainer::{
-        Champion, EditOutcome, GenerationBehavior, GenerationSummary, LatestVisit, Mutation,
-        MutationArm, Phase, Replay, Trainer, TrainerConfig,
+        Champion, EditOutcome, GenerationBehavior, GenerationSummary, LatestVisit, MAX_GENERATIONS,
+        Mutation, MutationArm, Phase, Replay, RunSeedMode, Trainer, TrainerConfig,
     },
     training_workers::{SystemMetrics, WorkerConfig, WorkerControl, WorkerSnapshot},
 };
@@ -63,13 +63,28 @@ pub(super) const fn task_for_recipe(recipe: i32) -> Option<CreatureTask> {
 }
 
 const TERM_COUNT: i32 = 6;
-const FIELDS: [&str; 6] = [
+const FIELDS: [&str; 7] = [
     "population",
     "perturbations",
     "sigma",
     "tournament",
     "mix",
     "workers",
+    "generations",
+];
+const STEER_GENERATION_PRESETS: &[u32] = &[
+    100,
+    250,
+    500,
+    1_000,
+    2_500,
+    5_000,
+    7_500,
+    10_000,
+    15_000,
+    25_000,
+    50_000,
+    MAX_GENERATIONS,
 ];
 const STOP_CONFIRM_WINDOW: Duration = Duration::from_secs(3);
 const SYSTEM_HISTORY_LEN: usize = 45;
@@ -309,11 +324,44 @@ impl CompareMode {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SeedChoice {
+    Fresh,
+    LocalRun {
+        dir: PathBuf,
+        label: String,
+        mode: RunSeedMode,
+    },
+    RemoteRun {
+        run_name: String,
+        label: String,
+        mode: RunSeedMode,
+    },
+}
+
+impl SeedChoice {
+    fn format_label(&self, population: i32) -> String {
+        match self {
+            Self::Fresh => format!("{population} random C3 genomes"),
+            Self::LocalRun { label, mode, .. } | Self::RemoteRun { label, mode, .. } => {
+                match mode {
+                    RunSeedMode::Population => format!("{label} · population ({population})"),
+                    RunSeedMode::Champion => {
+                        let extra = (population - 1).max(0);
+                        format!("{label} · champion + {extra} random")
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct View {
     events: Receiver<Event>,
     local_root: PathBuf,
     remotes: RemoteRegistry,
     remote: Option<RemoteSession>,
+    seed_choice: SeedChoice,
     runs_dash: RunsDashboardState,
     selected: bool,
     id: String,
@@ -620,6 +668,45 @@ impl Client {
         self.cases_per_generation = Some(cases);
     }
 
+    pub(super) fn cycle_seed(&self, w: &MainWindow, direction: i32) {
+        let mut view = self.view.borrow_mut();
+        let choices = view.seed_choices();
+        let idx = choices
+            .iter()
+            .position(|c| c == &view.seed_choice)
+            .unwrap_or(0) as i32;
+        let next = (idx + direction).rem_euclid(choices.len() as i32) as usize;
+        view.seed_choice = choices[next].clone();
+        w.set_training_seed_label(
+            view.seed_choice
+                .format_label(w.get_training_population())
+                .into(),
+        );
+    }
+
+    pub(super) fn reset_seed(&self, w: &MainWindow) {
+        let mut view = self.view.borrow_mut();
+        view.seed_choice = SeedChoice::Fresh;
+        w.set_training_seed_label(
+            view.seed_choice
+                .format_label(w.get_training_population())
+                .into(),
+        );
+    }
+
+    pub(super) fn sync_seed_label(&self, w: &MainWindow) {
+        let mut view = self.view.borrow_mut();
+        let choices = view.seed_choices();
+        if !choices.contains(&view.seed_choice) {
+            view.seed_choice = SeedChoice::Fresh;
+        }
+        w.set_training_seed_label(
+            view.seed_choice
+                .format_label(w.get_training_population())
+                .into(),
+        );
+    }
+
     pub(super) fn start(&self, w: &MainWindow, worker_config: WorkerConfig) -> Result<(), String> {
         let task = task_for_recipe(w.get_training_recipe()).unwrap_or(CreatureTask::ClockDuck);
         let base = match task {
@@ -637,7 +724,7 @@ impl Client {
                 target_cpu_percent, ..
             } => (0, target_cpu_percent),
         };
-        let config = TrainerConfig {
+        let mut config = TrainerConfig {
             seed: w.get_training_seed() as u64,
             generations: w.get_training_generations() as u32,
             population: w.get_training_population() as usize,
@@ -647,11 +734,24 @@ impl Client {
             cases_per_generation,
             ..base
         };
-        let remote_handle = self.view.borrow().remote.as_ref().map(|r| r.handle.clone());
+        let (remote_handle, seed_choice) = {
+            let view = self.view.borrow();
+            (
+                view.remote.as_ref().map(|r| r.handle.clone()),
+                view.seed_choice.clone(),
+            )
+        };
         if let Some(handle) = remote_handle {
-            handle.start(config.clone())?;
+            let seed = match seed_choice {
+                SeedChoice::RemoteRun { run_name, mode, .. } => {
+                    Some(RunSeedSource::Run { run_name, mode })
+                }
+                _ => None,
+            };
+            handle.start_seeded(config.clone(), seed)?;
             let mut view = self.view.borrow_mut();
             let keep_source = Some(RunSource::Remote(handle));
+            view.seed_choice = SeedChoice::Fresh;
             view.reset(w, config);
             view.source = keep_source;
             w.set_training_setup(false);
@@ -659,10 +759,19 @@ impl Client {
             view.publish(w);
             return Ok(());
         }
+        let seeds = match seed_choice {
+            SeedChoice::LocalRun { dir, mode, .. } => {
+                let data = Trainer::load_seed_from_run(&dir, mode, config.population)?;
+                Trainer::apply_run_seed_tier(&mut config, &data, mode);
+                data.genomes
+            }
+            _ => Vec::new(),
+        };
         self.sender
-            .send(Command::Start(config.clone()))
+            .send(Command::Start(config.clone(), seeds))
             .map_err(|e| e.to_string())?;
         let mut view = self.view.borrow_mut();
+        view.seed_choice = SeedChoice::Fresh;
         view.reset(w, config);
         w.set_training_setup(false);
         w.set_training_focus(4);
@@ -953,14 +1062,16 @@ impl Client {
                         w.get_duck_steering(),
                         w.get_duck_can_edit(),
                         w.get_duck_can_edit_workers(),
+                        w.get_duck_can_edit_generations(),
                     ) {
-                        (true, true, _) => navigation::SETTINGS_FOCUS,
-                        (true, false, true) => navigation::SETTINGS_FOCUS + 5,
-                        (true, false, false) => 7,
+                        (true, true, _, _) => navigation::SETTINGS_FOCUS,
+                        (true, false, true, _) => navigation::SETTINGS_FOCUS + 5,
+                        (true, false, false, true) => navigation::GENERATIONS_FOCUS,
+                        (true, false, false, false) => 7,
                         // Focus goes back to the replay on show, so Steer
                         // doesn't stay lit once its settings close.
-                        (false, _, _) if w.get_training_preview_mode() == 2 => 5,
-                        (false, _, _) => 4,
+                        (false, _, _, _) if w.get_training_preview_mode() == 2 => 5,
+                        (false, _, _, _) => 4,
                     },
                 );
             }
@@ -1022,16 +1133,24 @@ impl Client {
                 if field == 5 {
                     view.adjust_workers(w, direction)?;
                 } else {
+                    let min_generations = view.completed.max(1);
                     let source = view.source.clone().ok_or("The run is still opening")?;
                     match source {
                         RunSource::Local(directory) => {
                             let mut accepted = None;
                             let generation = Trainer::modify_edit(&directory, |config| {
-                                adjust(config, field, direction);
+                                adjust(config, field, direction, min_generations);
                                 accepted = Some(config.clone());
                                 Ok(())
                             })?;
-                            view.pending = accepted.map(|config| (config, generation));
+                            if let Some(cfg) = accepted {
+                                if view.state == State::Completed
+                                    && cfg.generations > view.completed
+                                {
+                                    view.state = State::Stopped;
+                                }
+                                view.pending = Some((cfg, generation));
+                            }
                         }
                         RunSource::Remote(handle) => {
                             let mut next = view
@@ -1039,12 +1158,20 @@ impl Client {
                                 .as_ref()
                                 .map(|(cfg, _)| cfg.clone())
                                 .unwrap_or_else(|| view.config.clone());
-                            adjust(&mut next, field, direction);
+                            adjust(&mut next, field, direction, min_generations);
                             let patch = field_to_edit_patch(field, &next);
                             let (outcome, pending) = handle.modify_edit(patch)?;
                             match outcome {
                                 EditOutcome::Scheduled(generation) => {
-                                    view.pending = pending.or(Some((next, generation)));
+                                    let next_pending = pending.or(Some((next, generation)));
+                                    if view.state == State::Completed
+                                        && next_pending.as_ref().is_some_and(|(cfg, _)| {
+                                            cfg.generations > view.completed
+                                        })
+                                    {
+                                        view.state = State::Stopped;
+                                    }
+                                    view.pending = next_pending;
                                 }
                                 EditOutcome::NoFutureGeneration => {
                                     return Err("Completed run cannot accept edits".into());
@@ -1075,6 +1202,7 @@ impl View {
             local_root,
             remotes,
             remote: None,
+            seed_choice: SeedChoice::Fresh,
             runs_dash: RunsDashboardState::new(race_plot_size),
             selected: false,
             id: String::new(),
@@ -1129,6 +1257,72 @@ impl View {
             error: String::new(),
         }
     }
+    fn seed_choices(&self) -> Vec<SeedChoice> {
+        let mut choices = vec![SeedChoice::Fresh];
+        if let Some(remote) = &self.remote {
+            for run in remote.available_runs.iter().take(6) {
+                let label = short_label(&run.name);
+                choices.push(SeedChoice::RemoteRun {
+                    run_name: run.name.clone(),
+                    label: label.clone(),
+                    mode: RunSeedMode::Population,
+                });
+                if run.completed > 0 {
+                    choices.push(SeedChoice::RemoteRun {
+                        run_name: run.name.clone(),
+                        label,
+                        mode: RunSeedMode::Champion,
+                    });
+                }
+            }
+            return choices;
+        }
+        // Local runs: prefer the active run (if any), followed by compatible saved runs in `local_root`.
+        let mut dirs: Vec<(PathBuf, u32)> = Vec::new();
+        if let Some(active_dir) = self.source.as_ref().and_then(RunSource::local_dir)
+            && let Ok(probe) = Trainer::probe_run(active_dir)
+        {
+            dirs.push((active_dir.to_path_buf(), probe.completed));
+        }
+        if let Ok(entries) = std::fs::read_dir(&self.local_root) {
+            let mut extra: Vec<(std::time::SystemTime, PathBuf, u32)> = entries
+                .flatten()
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    if !path.is_dir() || dirs.iter().any(|(d, _)| d == &path) {
+                        return None;
+                    }
+                    let probe = Trainer::probe_run(&path).ok()?;
+                    let mtime = std::fs::metadata(path.join("checkpoint.json"))
+                        .and_then(|m| m.modified())
+                        .unwrap_or(std::time::UNIX_EPOCH);
+                    Some((mtime, path, probe.completed))
+                })
+                .collect();
+            extra.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, path, completed) in extra.into_iter().take(5) {
+                dirs.push((path, completed));
+            }
+        }
+        for (dir, completed) in dirs {
+            let raw = dir.file_name().and_then(|s| s.to_str()).unwrap_or("saved");
+            let label = short_label(raw);
+            choices.push(SeedChoice::LocalRun {
+                dir: dir.clone(),
+                label: label.clone(),
+                mode: RunSeedMode::Population,
+            });
+            if completed > 0 {
+                choices.push(SeedChoice::LocalRun {
+                    dir,
+                    label,
+                    mode: RunSeedMode::Champion,
+                });
+            }
+        }
+        choices
+    }
+
     fn reset(&mut self, w: &MainWindow, config: TrainerConfig) {
         self.selected = true;
         self.id.clear();
@@ -1194,6 +1388,7 @@ impl View {
         self.last_system_key.clear();
         self.last_sparkline_key = (0, 0, None);
         w.set_duck_can_edit_workers(false);
+        w.set_duck_can_edit_generations(false);
         w.set_duck_is_2d(is_2d_config(&self.config));
         w.set_duck_stop_armed(false);
         w.set_duck_phase_badge("".into());
@@ -1776,8 +1971,12 @@ impl View {
         w.set_training_status_code(self.state.code().into());
         w.set_training_can_start(!busy && remote_can_start);
         w.set_training_can_pause(self.state == State::Running && remote_can_control);
+        let effective_generations = self
+            .pending
+            .as_ref()
+            .map_or(self.config.generations, |(cfg, _)| cfg.generations);
         let can_edit = matches!(self.state, State::Running | State::Paused)
-            && self.generation < self.config.generations
+            && self.generation < effective_generations
             && remote_can_edit;
         w.set_duck_can_edit(can_edit);
         w.set_duck_can_edit_workers(
@@ -1785,9 +1984,18 @@ impl View {
                 && (can_edit
                     || (matches!(self.state, State::Running | State::Pausing) && has_active_pool)),
         );
+        w.set_duck_can_edit_generations(
+            matches!(
+                self.state,
+                State::Running | State::Paused | State::Stopped | State::Completed
+            ) && self.source.is_some()
+                && remote_can_edit,
+        );
         w.set_training_can_resume(
-            matches!(self.state, State::Paused | State::Stopped)
-                && self.completed < self.config.generations
+            matches!(
+                self.state,
+                State::Paused | State::Stopped | State::Completed
+            ) && self.completed < effective_generations
                 && remote_can_control,
         );
         let can_stop = matches!(self.state, State::Running | State::Paused) && remote_can_control;
@@ -1811,7 +2019,7 @@ impl View {
             }
             .into(),
         );
-        w.set_training_progress(self.completed as f32 / self.config.generations.max(1) as f32);
+        w.set_training_progress(self.completed as f32 / effective_generations.max(1) as f32);
         w.set_training_progress_label(
             if self.state == State::RemoteIdle {
                 format!(
@@ -1829,7 +2037,7 @@ impl View {
                 format!(
                     "Generation {} / {} · Pop {} · Seed {}",
                     self.generation,
-                    self.config.generations,
+                    effective_generations,
                     self.config.population,
                     self.config.seed
                 )
@@ -1940,6 +2148,12 @@ impl View {
         let config = self.pending.as_ref().map(|p| &p.0).unwrap_or(&self.config);
         w.set_duck_edit_status(
             match &self.pending {
+                Some((cfg, _))
+                    if matches!(self.state, State::Stopped | State::Completed)
+                        && cfg.generations > self.completed =>
+                {
+                    format!("Generations -> {} · Resume to continue", cfg.generations)
+                }
                 Some((_, g)) => format!("Settings accepted for generation {g}"),
                 None if self.remote.as_ref().is_some_and(|r| r.effective_read_only) => {
                     "View-only mode · Switch to Control in header to steer".into()
@@ -1950,14 +2164,14 @@ impl View {
                 None if self.state == State::RemoteIdle => {
                     "No active run · Start a new run from New run".into()
                 }
-                None if self.completed >= self.config.generations => {
-                    "Run complete · Checkpoint saved".into()
+                None if self.completed >= effective_generations => {
+                    "Run complete · Raise Generations to continue".into()
                 }
-                None if self.generation >= self.config.generations => {
-                    "Scoring the final generation".into()
+                None if self.generation >= effective_generations => {
+                    "Scoring the final generation · Raise Generations to extend".into()
                 }
                 None if self.state == State::Stopped => {
-                    "Checkpoint saved · Resume to edit the run".into()
+                    "Checkpoint saved · Raise Generations or Resume to edit".into()
                 }
                 None => format!(
                     "Edits take effect in generation {}",
@@ -1973,6 +2187,7 @@ impl View {
             config.tournament.to_string().into(),
             mix_label(config).into(),
             crate::training_controls::worker_label(displayed_wc).into(),
+            config.generations.to_string().into(),
         ])));
         let run_dir = self.source.as_ref().and_then(RunSource::local_dir);
         let remote_addr = self.remote.as_ref().map(|r| r.address.as_str());
@@ -2656,7 +2871,7 @@ fn mix_label(config: &TrainerConfig) -> String {
     }
 }
 
-fn adjust(config: &mut TrainerConfig, field: usize, direction: i32) {
+fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generations: u32) {
     fn next<T: Copy + PartialOrd>(old: T, choices: &[T], dir: i32) -> T {
         if dir > 0 {
             *choices.iter().find(|v| **v > old).unwrap_or(&choices[0])
@@ -2789,9 +3004,21 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32) {
                 }
             }
         },
-        _ => {
+        5 => {
             let next_wc = step_worker_config(config.worker_config(), direction);
             apply_worker_config(config, next_wc);
+        }
+        _ => {
+            let floor = min_generations.clamp(1, MAX_GENERATIONS);
+            let mut choices: Vec<u32> = STEER_GENERATION_PRESETS
+                .iter()
+                .copied()
+                .filter(|&n| n >= floor)
+                .collect();
+            if choices.first().copied() != Some(floor) {
+                choices.insert(0, floor);
+            }
+            config.generations = next(config.generations, &choices, direction);
         }
     }
 }
@@ -3157,20 +3384,35 @@ mod tests {
                 max_workers: 0,
             }
         );
-        adjust(&mut cfg, 5, 1);
+        adjust(&mut cfg, 5, 1, 1);
         assert_eq!(cfg.workers, 0);
         assert_eq!(cfg.target_cpu_percent, 90);
-        adjust(&mut cfg, 5, 1);
+        adjust(&mut cfg, 5, 1, 1);
         assert_eq!(cfg.workers, 1);
-        adjust(&mut cfg, 5, -1);
+        adjust(&mut cfg, 5, -1, 1);
         assert_eq!(cfg.workers, 0);
         assert_eq!(cfg.target_cpu_percent, 90);
-        adjust(&mut cfg, 5, -1);
+        adjust(&mut cfg, 5, -1, 1);
         assert_eq!(cfg.workers, 0);
         assert_eq!(cfg.target_cpu_percent, 75);
-        adjust(&mut cfg, 5, -1);
+        adjust(&mut cfg, 5, -1, 1);
         assert_eq!(cfg.workers, 0);
         assert_eq!(cfg.target_cpu_percent, 50);
+
+        // Generations field steps above `min_generations` without dropping below completed.
+        cfg.generations = 9_999;
+        adjust(&mut cfg, 6, 1, 8_200);
+        assert_eq!(cfg.generations, 10_000);
+        adjust(&mut cfg, 6, 1, 8_200);
+        assert_eq!(cfg.generations, 15_000);
+        adjust(&mut cfg, 6, 1, 8_200);
+        assert_eq!(cfg.generations, 25_000);
+        adjust(&mut cfg, 6, -1, 8_200);
+        assert_eq!(cfg.generations, 15_000);
+        adjust(&mut cfg, 6, -1, 8_200);
+        assert_eq!(cfg.generations, 10_000);
+        adjust(&mut cfg, 6, -1, 8_200);
+        assert_eq!(cfg.generations, 8_200);
     }
 
     struct HeadlessPlatform;

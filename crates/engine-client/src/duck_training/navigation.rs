@@ -19,8 +19,14 @@ const ACTIONS: [&str; 12] = [
 ];
 
 /// The focus of Steer's first settings row. The rail keeps its own focus
-/// numbers while Steer shows.
+/// numbers while Steer shows. Row 6 (`generations`) uses focus 68 because 26 is Insights.
 pub(super) const SETTINGS_FOCUS: i32 = 20;
+pub(super) const GENERATIONS_FOCUS: i32 = 68;
+const SETTINGS_FOCUS_IDS: [i32; 7] = [20, 21, 22, 23, 24, 25, GENERATIONS_FOCUS];
+
+fn settings_row_for_focus(focus: i32) -> Option<usize> {
+    SETTINGS_FOCUS_IDS.iter().position(|&id| id == focus)
+}
 
 const BRAIN_ACTIONS: [(&str, &str); 16] = [
     ("training.duck.brain.move", "Inspect move output"),
@@ -153,6 +159,9 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
         }
         "training.duck.workers.next" | "training.duck.workers.previous" => {
             w.get_duck_can_edit_workers()
+        }
+        "training.duck.generations.next" | "training.duck.generations.previous" => {
+            w.get_duck_can_edit_generations()
         }
         id if id.starts_with("training.duck.")
             && (id.ends_with(".next") || id.ends_with(".previous")) =>
@@ -338,6 +347,8 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
         for field in FIELDS {
             let field_enabled = if field == "workers" {
                 w.get_duck_can_edit_workers()
+            } else if field == "generations" {
+                w.get_duck_can_edit_generations()
             } else {
                 w.get_duck_can_edit()
             };
@@ -405,6 +416,7 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
         65 => return "training.duck.runs.compare.5",
         66 => return "training.duck.brain.lesion",
         67 => return "training.duck.brain.save",
+        68 => return "training.duck.generations.next",
         _ => {}
     }
     let focus = focus as usize;
@@ -418,8 +430,7 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
             .map_or("training.duck.brain.close", |action| action.0);
     }
     if w.get_duck_steering()
-        && let Some(row) = focus.checked_sub(SETTINGS_FOCUS as usize)
-        && row < FIELDS.len()
+        && let Some(row) = settings_row_for_focus(focus as i32)
     {
         return [
             "training.duck.population.next",
@@ -428,6 +439,7 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
             "training.duck.tournament.next",
             "training.duck.mix.next",
             "training.duck.workers.next",
+            "training.duck.generations.next",
         ][row];
     }
     if focus == 0 && w.get_training_can_resume() {
@@ -442,21 +454,15 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
 pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
     let focus = w.get_training_focus();
     let steer = w.get_duck_steering();
-    let settings = SETTINGS_FOCUS..SETTINGS_FOCUS + FIELDS.len() as i32;
     match action {
-        UiAction::Left | UiAction::Right if steer && settings.contains(&focus) => {
+        UiAction::Left | UiAction::Right if steer && settings_row_for_focus(focus).is_some() => {
+            let row = settings_row_for_focus(focus).unwrap();
             let direction = if action == UiAction::Left {
                 "previous"
             } else {
                 "next"
             };
-            w.invoke_training_command(
-                format!(
-                    "training.duck.{}.{direction}",
-                    FIELDS[(focus - SETTINGS_FOCUS) as usize]
-                )
-                .into(),
-            );
+            w.invoke_training_command(format!("training.duck.{}.{direction}", FIELDS[row]).into());
         }
         UiAction::Left | UiAction::Right | UiAction::Up | UiAction::Down => {
             let delta = if matches!(action, UiAction::Left | UiAction::Up) {
@@ -486,13 +492,16 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                 runs_content.push(54 + i);
                 runs_content.push(60 + i);
             }
-            let settings_rows: Vec<i32> = if w.get_duck_can_edit() {
-                settings.collect()
-            } else if w.get_duck_can_edit_workers() {
-                vec![SETTINGS_FOCUS + 5]
-            } else {
-                Vec::new()
-            };
+            let mut settings_rows: Vec<i32> = Vec::new();
+            if w.get_duck_can_edit() {
+                settings_rows.extend_from_slice(&SETTINGS_FOCUS_IDS[..5]);
+            }
+            if w.get_duck_can_edit_workers() {
+                settings_rows.push(SETTINGS_FOCUS_IDS[5]);
+            }
+            if w.get_duck_can_edit_generations() {
+                settings_rows.push(SETTINGS_FOCUS_IDS[6]);
+            }
             let mut score_content = Vec::new();
             if w.get_duck_compare() {
                 let paired = w.get_duck_wide();

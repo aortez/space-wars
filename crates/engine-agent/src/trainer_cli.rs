@@ -35,10 +35,16 @@ pub(super) enum Command {
         #[arg(long)]
         workers: Option<usize>,
         /// Start from a compatible genome file or a content ID in --genome-dir.
-        #[arg(long, value_name = "FILE_OR_ID")]
+        #[arg(long, value_name = "FILE_OR_ID", conflicts_with_all = ["start_from_run", "start_from_champion"])]
         start_from: Vec<String>,
         #[arg(long, requires = "start_from")]
         genome_dir: Option<PathBuf>,
+        /// Seed the new run with the kept population from an existing compatible run directory.
+        #[arg(long, value_name = "RUN_DIR", conflicts_with = "start_from_champion")]
+        start_from_run: Option<PathBuf>,
+        /// Seed slot 0 with the validated champion from an existing compatible run directory.
+        #[arg(long, value_name = "RUN_DIR")]
+        start_from_champion: Option<PathBuf>,
         /// Return after this many generations, leaving the run resumable.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         stop_after: Option<u32>,
@@ -136,6 +142,9 @@ pub(super) enum Command {
     /// Propose an edit for the job's next generation boundary.
     Edit {
         directory: PathBuf,
+        /// Raise or adjust the run's generation limit (up to 100000; cannot go below completed).
+        #[arg(long)]
+        generations: Option<u32>,
         #[command(flatten)]
         settings: Settings,
     },
@@ -425,12 +434,13 @@ fn advance(
     stop_after: Option<u32>,
     serve_options: Option<ServeOptions>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let until = match stop_after {
-        Some(n) => trainer
-            .completed()
-            .saturating_add(n)
-            .min(trainer.config().generations),
-        None => trainer.config().generations,
+    let start_completed = trainer.completed();
+    let target_until = |t: &Trainer| {
+        let limit = t.effective_generations();
+        match stop_after {
+            Some(n) => start_completed.saturating_add(n).min(limit),
+            None => limit,
+        }
     };
     let server = match serve_options {
         Some(opts) => {
@@ -446,10 +456,13 @@ fn advance(
         None => None,
     };
     let mut out = io::stdout().lock();
-    while trainer.completed() < until {
+    while trainer.completed() < target_until(&trainer) {
         if let Some(ref s) = server
             && !s.wait_between_generations()
         {
+            break;
+        }
+        if trainer.completed() >= target_until(&trainer) {
             break;
         }
         let generation = if let Some(ref s) = server {
@@ -474,7 +487,7 @@ fn advance(
         out.flush()?;
     }
     if let Some(s) = server {
-        if trainer.completed() >= trainer.config().generations {
+        if trainer.completed() >= trainer.effective_generations() {
             s.on_complete();
         }
         s.shutdown();
@@ -492,6 +505,8 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             workers,
             start_from,
             genome_dir,
+            start_from_run,
+            start_from_champion,
             stop_after,
             serve_args,
             settings,
@@ -510,12 +525,36 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(n) = workers {
                 config.workers = n;
             }
+            let explicit_mix = settings.case_mix.is_some();
             settings.apply(&mut config);
-            let store = genome_dir.unwrap_or_else(|| PathBuf::from("genomes"));
-            let seeds = start_from
-                .iter()
-                .map(|value| warm_genome(value, &store))
-                .collect::<Result<Vec<_>, _>>()?;
+            let seeds = if let Some(dir) = start_from_run {
+                let data = Trainer::load_seed_from_run(
+                    &dir,
+                    engine_agent::trainer::RunSeedMode::Population,
+                    config.population,
+                )?;
+                if !explicit_mix {
+                    Trainer::apply_run_seed_tier(
+                        &mut config,
+                        &data,
+                        engine_agent::trainer::RunSeedMode::Population,
+                    );
+                }
+                data.genomes
+            } else if let Some(dir) = start_from_champion {
+                Trainer::load_seed_from_run(
+                    &dir,
+                    engine_agent::trainer::RunSeedMode::Champion,
+                    config.population,
+                )?
+                .genomes
+            } else {
+                let store = genome_dir.unwrap_or_else(|| PathBuf::from("genomes"));
+                start_from
+                    .iter()
+                    .map(|value| warm_genome(value, &store))
+                    .collect::<Result<Vec<_>, _>>()?
+            };
             let serve_options = serve_args.into_options()?;
             advance(
                 Trainer::seeded(config, out, seeds)?,
@@ -550,7 +589,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Recipe::SpacelingFlat => TrainerConfig::spaceling_flat(),
                 Recipe::SpacelingPlanet => TrainerConfig::spaceling_planet(),
             };
-            default_config.generations = 9999;
+            default_config.generations = 25_000;
             if let Some(seed) = seed {
                 default_config.seed = seed;
             }
@@ -654,10 +693,14 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Edit {
             directory,
+            generations,
             settings,
         } => {
             let generation = Trainer::modify_edit(&directory, |config| {
                 let previous = config.clone();
+                if let Some(n) = generations {
+                    config.generations = n;
+                }
                 settings.apply(config);
                 if previous == *config {
                     return Err("The proposed settings already match this run".into());

@@ -255,7 +255,7 @@ fn clock_generation_selector_wraps_and_starts_a_long_run() {
     assert_eq!(window.get_training_generations(), 1);
     window.window().take_snapshot().unwrap();
     click(&window, 280., 222.);
-    assert_eq!(window.get_training_generations(), 9_999);
+    assert_eq!(window.get_training_generations(), 100_000);
     training_controls::handle_action(&window, UiAction::Right);
     assert_eq!(window.get_training_generations(), 1);
     activate("training.generations.previous");
@@ -278,7 +278,7 @@ fn clock_generation_selector_wraps_and_starts_a_long_run() {
         engine_agent::trainer::Trainer::read_config(dir)
             .unwrap()
             .generations,
-        9_999
+        100_000
     );
 }
 

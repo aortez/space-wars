@@ -502,9 +502,6 @@ pub(super) fn try_modify_edit(
     let state = Checkpoint::load(dir)?;
     let effective_generation =
         active(dir, &state)?.map_or(state.completed + 1, |s| s.generation + 1);
-    if effective_generation > state.config.generations {
-        return Ok(None);
-    }
     let (previous, mut config, prev_explicit_mix) = match state.edit(dir)? {
         Some(edit) => {
             // Only merge `explicit_mix` across edits targeting the same
@@ -520,6 +517,15 @@ pub(super) fn try_modify_edit(
     let before_mix = (config.auto_curriculum, config.case_mix.clone());
     modify(&mut config)?;
     config.validate_edit(&state.config)?;
+    if config.generations < state.completed {
+        return Err(format!(
+            "Generation limit ({}) cannot be below completed generations ({})",
+            config.generations, state.completed
+        ));
+    }
+    if effective_generation > config.generations {
+        return Ok(None);
+    }
     let explicit_mix =
         prev_explicit_mix || (config.auto_curriculum, config.case_mix.clone()) != before_mix;
     let e = Edit {

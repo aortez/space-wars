@@ -838,6 +838,7 @@ export component MainWindow inherits Window {
     in property <bool> duck-job;
     in property <bool> duck-can-edit;
     in property <bool> duck-can-edit-workers;
+    in property <bool> duck-can-edit-generations;
     out property <bool> duck-can-follow: root.duck-inspect < 0 && !root.duck-steering && !root.duck-insights && !root.duck-runs-open && root.duck-live-replays;
     // New replays arrive while the run is open.
     private property <bool> duck-live-replays: root.training-status-code == "starting" || root.training-status-code == "running" ||
@@ -3347,8 +3348,8 @@ export component MainWindow inherits Window {
                     label: "Initial genomes"; value: root.training-seed-label;
                     label-fraction: 0.30; enabled: root.training-can-start;
                     selected: root.training-focus == 4;
-                    previous => { root.training-focus = 4; root.training-command("training.initial.reset"); }
-                    next => { root.training-focus = 4; root.training-command("training.initial.reset"); }
+                    previous => { root.training-focus = 4; root.training-command("training.initial.previous"); }
+                    next => { root.training-focus = 4; root.training-command("training.initial.next"); }
                 }
                 Text {
                     x: 0px; y: 252px; width: parent.width; height: 36px;
@@ -4107,14 +4108,14 @@ export component MainWindow inherits Window {
             x: parent.work-x; y: parent.top; width: root.duck-work-width; height: parent.bottom - parent.top;
             Text { x: 0px; y: 0px; width: parent.width; height: 29px; text: "Generation settings"; color: white; font-weight: 700; font-size: 21px; }
             Text { y: 32px; width: parent.width; height: 20px; text: root.duck-edit-status; color: #edbd70; font-size: 13px; overflow: elide; }
-            for label[index] in ["Population", "Perturbations", "Sigma", "Tournament", "Course mix", "Workers"]: ChoiceRow {
-                x: 0px; y: 58px + index * min(54px, (parent.height - 58px) / 6);
-                width: parent.width; height: min(46px, (parent.height - 58px) / 6 - 4px);
-                // Focus 20 to 25, past the rail's.
-                label: label; value: root.duck-settings[index]; selected: root.training-focus == 20 + index;
-                enabled: index == 5 ? root.duck-can-edit-workers : root.duck-can-edit;
-                previous => { root.training-command("training.duck." + ["population","perturbations","sigma","tournament","mix","workers"][index] + ".previous"); }
-                next => { root.training-command("training.duck." + ["population","perturbations","sigma","tournament","mix","workers"][index] + ".next"); }
+            for label[index] in ["Population", "Perturbations", "Sigma", "Tournament", "Course mix", "Workers", "Generations"]: ChoiceRow {
+                x: 0px; y: 58px + index * min(48px, (parent.height - 58px) / 7);
+                width: parent.width; height: min(42px, (parent.height - 58px) / 7 - 4px);
+                // Focus 20..=25 for rows 0..=5 and 68 for Generations (26 is Insights).
+                label: label; value: root.duck-settings[index]; selected: root.training-focus == (index < 6 ? 20 + index : 68);
+                enabled: index == 5 ? root.duck-can-edit-workers : index == 6 ? root.duck-can-edit-generations : root.duck-can-edit;
+                previous => { root.training-command("training.duck." + ["population","perturbations","sigma","tournament","mix","workers","generations"][index] + ".previous"); }
+                next => { root.training-command("training.duck." + ["population","perturbations","sigma","tournament","mix","workers","generations"][index] + ".next"); }
             }
         }
         Text {

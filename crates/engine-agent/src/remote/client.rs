@@ -3,7 +3,7 @@
 
 use super::wire::{
     ClientMsg, EditPatch, PROTOCOL_VERSION, RemoteEditOutcome, RemoteRunState, ResponsePayload,
-    RunCardSummary, ServerCapabilities, ServerMsg, encode_frame, read_message,
+    RunCardSummary, RunSeedSource, ServerCapabilities, ServerMsg, encode_frame, read_message,
 };
 use crate::{
     creature_task::CreatureCase,
@@ -186,8 +186,20 @@ impl RemoteHandle {
     }
 
     pub fn start(&self, config: TrainerConfig) -> Result<(), String> {
+        self.start_seeded(config, None)
+    }
+
+    pub fn start_seeded(
+        &self,
+        config: TrainerConfig,
+        seed: Option<RunSeedSource>,
+    ) -> Result<(), String> {
         match self.shared.rpc(
-            |request_id| ClientMsg::Start { request_id, config },
+            |request_id| ClientMsg::Start {
+                request_id,
+                config,
+                seed,
+            },
             RPC_TIMEOUT,
         )? {
             ResponsePayload::Ok => Ok(()),

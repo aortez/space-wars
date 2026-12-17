@@ -32,7 +32,7 @@ pub(crate) fn autostart_clock(window: &MainWindow) {
     }
     window.set_training_recipe(crate::duck_training::RECIPE);
     window.set_training_population(DUCK_POPULATION);
-    window.set_training_generations(9999);
+    window.set_training_generations(25_000);
     publish_setup(window);
     window.invoke_training_command("training.start".into());
 }
@@ -266,11 +266,14 @@ fn install_inner(
                 if duck_commands.is_remote() {
                     window.set_training_recipe(crate::duck_training::RECIPE);
                     window.set_training_population(DUCK_POPULATION);
-                    window.set_training_generations(9999);
+                    window.set_training_generations(25_000);
                 }
                 window.set_training_setup(true);
                 window.set_training_focus(0);
                 publish_setup(&window);
+                if crate::duck_training::task_for_recipe(window.get_training_recipe()).is_some() {
+                    duck_commands.sync_seed_label(&window);
+                }
                 return;
             }
             "training.current" => {
@@ -302,8 +305,22 @@ fn install_inner(
                 result
             }
             "training.initial.reset" => {
-                window.set_training_seed_genome("".into());
-                publish_setup(&window);
+                if crate::duck_training::task_for_recipe(window.get_training_recipe()).is_some() {
+                    duck_commands.reset_seed(&window);
+                } else {
+                    window.set_training_seed_genome("".into());
+                    publish_setup(&window);
+                }
+                return;
+            }
+            "training.initial.next" | "training.initial.previous" => {
+                if crate::duck_training::task_for_recipe(window.get_training_recipe()).is_some() {
+                    let direction = if id.ends_with("previous") { -1 } else { 1 };
+                    duck_commands.cycle_seed(&window, direction);
+                } else {
+                    window.set_training_seed_genome("".into());
+                    publish_setup(&window);
+                }
                 return;
             }
             "training.pause" => commands.pause(),
@@ -311,6 +328,9 @@ fn install_inner(
             "training.stop" => commands.stop(),
             id => {
                 adjust(&window, id);
+                if crate::duck_training::task_for_recipe(window.get_training_recipe()).is_some() {
+                    duck_commands.sync_seed_label(&window);
+                }
                 return;
             }
         };
@@ -538,7 +558,8 @@ fn adjust(window: &MainWindow, id: &str) {
         ));
     } else if id.starts_with("training.generations.") {
         const PRESETS: &[i32] = &[
-            1, 4, 8, 16, 32, 48, 64, 100, 250, 500, 1_000, 2_500, 5_000, 7_500, 9_999,
+            1, 4, 8, 16, 32, 48, 64, 100, 250, 500, 1_000, 2_500, 5_000, 7_500, 10_000, 25_000,
+            50_000, 100_000,
         ];
         let presets =
             if crate::duck_training::task_for_recipe(window.get_training_recipe()).is_some() {
@@ -795,6 +816,20 @@ pub(crate) fn inventory(window: &MainWindow) -> Vec<UiControl> {
                 );
             }
         }
+        let is_creature =
+            crate::duck_training::task_for_recipe(window.get_training_recipe()).is_some();
+        if is_creature {
+            for direction in ["previous", "next"] {
+                controls.push(
+                    UiControl::new(
+                        format!("training.initial.{direction}"),
+                        "Initial genomes",
+                        window.get_training_can_start(),
+                    )
+                    .with_value(window.get_training_seed_label().to_string()),
+                );
+            }
+        }
         controls.push(
             UiControl::new(
                 "training.initial.reset",
@@ -884,7 +919,13 @@ pub(crate) fn selected_id(window: &MainWindow) -> &'static str {
             1 => "training.population.next",
             2 => "training.generations.next",
             3 => "training.seed.next",
-            4 => "training.initial.reset",
+            4 => {
+                if crate::duck_training::task_for_recipe(window.get_training_recipe()).is_some() {
+                    "training.initial.next"
+                } else {
+                    "training.initial.reset"
+                }
+            }
             5 => "training.start",
             7 => "training.current",
             8 => "training.history.open",
@@ -961,7 +1002,15 @@ pub(crate) fn handle_action(window: &MainWindow, action: UiAction) {
             window.invoke_training_command(format!("training.{field}.{direction}").into());
         }
         UiAction::Left | UiAction::Right if setup && current == 4 => {
-            window.invoke_training_command("training.initial.reset".into());
+            if crate::duck_training::task_for_recipe(window.get_training_recipe()).is_some() {
+                window.invoke_training_command(if action == UiAction::Left {
+                    "training.initial.previous".into()
+                } else {
+                    "training.initial.next".into()
+                });
+            } else {
+                window.invoke_training_command("training.initial.reset".into());
+            }
         }
         UiAction::Left | UiAction::Right => {
             move_focus(if action == UiAction::Left { -1 } else { 1 })
