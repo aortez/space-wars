@@ -180,3 +180,59 @@ fn aquarium_can_supply_the_ledge_and_a_resize_retires_it() {
     assert!(!world.contains_entity(block.ledge()));
     assert!(world.contains_body(wood));
 }
+
+#[test]
+fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
+    let mut state = first_shower(16. / 9., [3, 24, 0], advance_clock);
+    drop_tree(&mut state, advance_clock);
+    let (site, wood) = (0..35 * SECOND)
+        .find_map(|_| {
+            advance_clock(&mut state);
+            let pilot = spaceling(&state);
+            let trip = pilot
+                .diagnostics()
+                .wood_trip
+                .filter(|trip| trip.stage == Stage::Delivered)?;
+            Some((
+                pilot.place.block()?,
+                BodyId::new(PhysicsId::new(trip.entity), BodyRole::PRIMARY),
+            ))
+        })
+        .expect("delivery on the 2");
+    assert_eq!(site.key, [2, 3, 0]);
+    for _ in 0..180 * SECOND {
+        advance_clock(&mut state);
+    }
+    let pilot = spaceling(&state);
+    assert_eq!(state.reading().unwrap().minute(), 29);
+    assert!(pilot.feet.x < site.feet.x - 40.);
+    let world = state.arena.world().unwrap();
+    assert!(ledges::supports(world, site.ledge(), wood));
+    assert!((world.body_mass(wood).unwrap() - 0.0375).abs() < 1e-5);
+    start(&mut state, ClockEventKind::Rain);
+    let mut aboard = 0;
+    for _ in 0..crate::rain::rain_ticks(spaceling(&state).layout) {
+        advance_clock(&mut state);
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        if pilot.phase != Phase::Sheltering {
+            continue;
+        }
+        if state.reading().unwrap().minute() == 29 {
+            assert_eq!(pilot.perch, Some(site));
+            let Some(ActiveEvent::Rain(rain)) = &state.active_event else {
+                panic!("expected rain")
+            };
+            assert!(!site.wet_boot(rain, pilot.feet, pilot.angle));
+            let support = pilot.spaceling.snapshot(world).unwrap().support.unwrap();
+            assert_eq!(support.collider.entity, wood.entity);
+            aboard += 1;
+        } else {
+            assert!(aboard > 30 * SECOND);
+            assert_ne!(pilot.perch.unwrap().surface, site.surface);
+            assert!(world.motion(wood).unwrap().position.y < site.feet.y - 1.);
+            return;
+        }
+    }
+    panic!("did not find a new roof");
+}
