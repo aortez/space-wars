@@ -375,6 +375,8 @@ pub(crate) struct Surroundings<'a> {
     /// Snow's moving panels can support a landing while the trees grow
     /// or the snow melts. A duck's course can replace them.
     pub snow_panels: bool,
+    /// Rain can also use a visit's course, where these panels are absent.
+    pub rain_panels: bool,
     /// While the ordinary floor's drain is open, with no visit's course in
     /// its place, the drain's half-width: it stands on either bank.
     pub drain: Option<f32>,
@@ -405,7 +407,8 @@ impl Surroundings<'_> {
     fn floor_surface(&self, collider: ColliderId) -> bool {
         let id = collider.entity.value();
         canonical::ARENA_FLOOR.contains(&id)
-            || (self.snow_panels && canonical::RESPONSIVE_PANELS.contains(&id))
+            || ((self.snow_panels || self.rain_panels)
+                && canonical::RESPONSIVE_PANELS.contains(&id))
     }
 
     /// Whether Falling's bars are coming down where it is.
@@ -770,9 +773,8 @@ impl Stranded {
         ]
     }
 
-    /// Where it next goes: under cover while it rains, if the face has a
-    /// block under another, the closest under its cover first, and of those
-    /// the nearest. Otherwise one of the nearest blocks it can stand on top
+    /// While it rains, seek a low roof, favoring proven shelter within
+    /// a short detour. Otherwise one of the nearest blocks it can stand on top
     /// of, other than its own, or the floor some of the time, where it lies
     /// closed and dry. It keeps clear of the `birds`. With nowhere new, it
     /// stays where it stands if that still holds, and with nowhere at all,
@@ -802,14 +804,9 @@ impl Stranded {
         let own = self.place.block().map(|block| block.surface);
         let blocks: &[Block] = if around.bars_falling() { &[] } else { blocks };
         if around.raining()
-            && let Some(cover) = blocks
-                .iter()
-                .filter(|block| {
-                    block.covered && clear(self, block.feet) && self.clear_perch(world, block)
-                })
-                .min_by(|a, b| a.headroom.cmp(&b.headroom).then(nearer(a, b)))
+            && let Some(cover) = self.rain_cover(world, blocks, around)
         {
-            return Some(Place::Block(*cover));
+            return Some(Place::Block(cover));
         }
         let mut tops: Vec<Block> = blocks
             .iter()
@@ -1030,11 +1027,11 @@ impl Stranded {
         {
             self.remove_perch(world);
         }
-        let drier = self.better_shelter(&blocks, around);
+        let drier = self.better_shelter(world, &blocks, around);
         if self.swim(world, around, &blocks) {
             return;
         }
-        let held = self.holds(&blocks, around);
+        let held = self.holds(&blocks, around) || self.can_land_for_charge(world, &blocks, around);
         if self.phase == Phase::GettingUp {
             // It cannot launch while down. Let it fall with the loss
             // of its block and get up wherever it comes to rest.
@@ -1060,13 +1057,9 @@ impl Stranded {
         }
         let exposed = around.raining()
             && !covered
-            && blocks.iter().any(|block| {
-                block.covered
-                    && self.reachable(world, block.feet)
-                    && !near(block.feet)
-                    && !around.wet(block.feet)
-                    && self.clear_perch(world, block)
-            });
+            && blocks
+                .iter()
+                .any(|b| self.accessible_cover(world, b, around));
         if held && !crowded && !exposed && !returning {
             if around.snow_panels && self.phase == Phase::Walking {
                 self.pause_on_floor();
@@ -1220,6 +1213,9 @@ impl Stranded {
         self.track_load(world);
         let flying = self.flight.is_some();
         self.check_flight(world, snapshot, around, flag.is_some());
+        if let Some(rain) = around.rain_step {
+            self.observe_shelter(world, snapshot, rain);
+        }
         self.react(world, around);
         if !flying
             && !matches!(

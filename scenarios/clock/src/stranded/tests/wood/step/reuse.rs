@@ -78,6 +78,24 @@ fn the_step_outlives_the_visit_but_not_a_new_glyph_at_the_same_coordinates() {
 }
 
 #[test]
+fn two_changes_make_a_digit_less_attractive_even_when_the_old_number_returns() {
+    let (mut state, wood) = stand_on_step();
+    let original = spaceling(&state).perch.unwrap();
+    let rank = |s: &ClockState| {
+        let ledge = blocks_of(s)
+            .into_iter()
+            .find(|b| b.key == original.key)
+            .unwrap();
+        spaceling(s).shelter.build_preference(ledge, wood)
+    };
+    let steady = rank(&state);
+    read(&mut state, [11, 38, 50]);
+    assert_eq!(rank(&state), steady);
+    read(&mut state, [11, 28, 50]);
+    assert!(rank(&state) < steady);
+}
+
+#[test]
 fn an_impact_during_the_return_diverts_the_pilot_instead_of_chasing_falling_wood() {
     let (mut state, block, wood) = away();
     start(&mut state, ClockEventKind::Rain);
@@ -240,7 +258,11 @@ fn a_spider_can_hold_the_wood_through_a_glyph_change_without_reviving_the_old_le
 }
 
 fn build_on_running_clock(reading: [u8; 3]) -> (ClockState, Block, BodyId) {
-    let mut state = first_shower(16. / 9., reading, advance_clock);
+    build_with_seed(9715, reading)
+}
+
+fn build_with_seed(seed: u64, reading: [u8; 3]) -> (ClockState, Block, BodyId) {
+    let mut state = first_shower_with_seed(16. / 9., seed, reading, advance_clock);
     drop_tree(&mut state, advance_clock);
     let (site, wood) = (0..35 * SECOND)
         .find_map(|_| {
@@ -255,7 +277,7 @@ fn build_on_running_clock(reading: [u8; 3]) -> (ClockState, Block, BodyId) {
                 BodyId::new(PhysicsId::new(trip.entity), BodyRole::PRIMARY),
             ))
         })
-        .expect("delivery on the 2");
+        .expect("the first delivery");
     (state, site, wood)
 }
 
@@ -298,4 +320,47 @@ fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
         }
     }
     panic!("did not find a new roof");
+}
+
+#[test]
+fn a_roof_that_worked_can_beat_a_step_after_two_floods() {
+    use engine_rapier::spaceling::shelter::Protection;
+
+    let mut state = first_shower(16. / 9., [19, 5, 50], tick);
+    let roof = spaceling(&state).perch.unwrap();
+    assert_eq!(
+        spaceling(&state).shelter.protection(roof, None),
+        Protection::Proven
+    );
+    drop_tree(&mut state, tick);
+    let delivery = until_trip(&mut state, Stage::Delivered, 35 * SECOND);
+    let site = spaceling(&state).perch.unwrap();
+    let wood = BodyId::new(PhysicsId::new(delivery.entity), BodyRole::PRIMARY);
+    let storm = |s: &mut ClockState| {
+        for _ in 0..81 * SECOND {
+            tick(s);
+        }
+        start(s, ClockEventKind::Rain);
+    };
+    state.config.rain_amount = ClockRainAmount::Heavy;
+    for outcome in [Protection::Exposed, Protection::RepeatedlyExposed] {
+        storm(&mut state);
+        let pilot = spaceling(&state);
+        assert_eq!(pilot.flight.unwrap().step.unwrap().entity, wood.entity);
+        while state.event_kind().is_some() {
+            tick(&mut state);
+        }
+        assert_eq!(
+            spaceling(&state).shelter.protection(site, Some(wood)),
+            outcome
+        );
+    }
+    storm(&mut state);
+    let pilot = spaceling(&state);
+    let world = state.arena.world().unwrap();
+    assert!(ledges::supports(world, site.ledge(), wood));
+    assert_eq!(pilot.flight.unwrap().step, None);
+    assert_eq!(pilot.place.block(), Some(roof));
+    until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
+    assert_eq!(spaceling(&state).perch, Some(roof));
 }

@@ -6,13 +6,78 @@ use engine_water::WaterWorld;
 
 mod reuse;
 
+#[test]
+fn a_known_dry_roof_wins_a_close_choice_but_not_a_long_detour() {
+    use engine_rapier::spaceling::shelter::Protection;
+
+    for (aspect, seed, reading, nearest, remembered) in [
+        (4. / 3., 9715, [0, 8, 50], [3, 0, 3], true),
+        (16. / 9., 1522, [5, 18, 50], [0, 5, 3], false),
+    ] {
+        let mut state = first_shower_with_seed(aspect, seed, reading, tick);
+        let roof = spaceling(&state).perch.unwrap();
+        assert_eq!(roof.key, [2, 5, 3]);
+        for _ in 0..45 * SECOND {
+            tick(&mut state);
+        }
+        let pilot = spaceling(&state);
+        assert_eq!(pilot.shelter.protection(roof, None), Protection::Proven);
+        let other = blocks_of(&state)
+            .into_iter()
+            .find(|b| b.key == nearest)
+            .unwrap();
+        assert_eq!(roof.headroom, other.headroom);
+        let world = state.arena.world().unwrap();
+        for option in [roof, other] {
+            assert!(pilot.accessible_cover(world, &option, state.stranded_view()));
+        }
+        let offset = |b: Block| b.feet - pilot.feet;
+        assert!(offset(other).length() < offset(roof).length());
+        let extra = pilot.departure_energy(offset(roof)) - pilot.departure_energy(offset(other));
+        assert_eq!(extra <= crate::stranded::shelter::DETOUR_ENERGY, remembered);
+        start(&mut state, ClockEventKind::Rain);
+        let target = if remembered { roof } else { other };
+        assert_eq!(spaceling(&state).place.block(), Some(target));
+        until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
+        assert_eq!(spaceling(&state).perch, Some(target));
+    }
+}
+
+#[test]
+fn a_soaking_counts_against_a_ledge_until_its_digit_changes() {
+    use engine_rapier::spaceling::shelter::Protection;
+
+    let mut state = first_shower_with_seed(16. / 9., 1, [2, 58, 50], tick);
+    let ledge = spaceling(&state).perch.unwrap();
+    assert_eq!(ledge.key, [3, 0, 3]);
+    let record = |s: &ClockState| spaceling(s).shelter.protection(ledge, None);
+    assert_eq!(record(&state), Protection::Exposed);
+    for _ in 0..45 * SECOND {
+        tick(&mut state);
+    }
+    start(&mut state, ClockEventKind::Rain);
+    assert_eq!(spaceling(&state).place.block().unwrap().key, [3, 5, 3]);
+    assert_eq!(record(&state), Protection::Exposed);
+    read(&mut state, [2, 59, 0]);
+    assert_eq!(record(&state), Protection::Untested);
+}
+
 fn start(state: &mut ClockState, kind: ClockEventKind) {
     act(state, ClockAction::preview_event(kind));
     assert_eq!(state.event_kind(), Some(kind));
 }
 
 fn first_shower(aspect: f32, reading: [u8; 3], advance: fn(&mut ClockState)) -> ClockState {
-    let mut state = ready_with(aspect, 9715, reading, false);
+    first_shower_with_seed(aspect, 9715, reading, advance)
+}
+
+fn first_shower_with_seed(
+    aspect: f32,
+    seed: u64,
+    reading: [u8; 3],
+    advance: fn(&mut ClockState),
+) -> ClockState {
+    let mut state = ready_with(aspect, seed, reading, false);
     state.config.rain_amount = ClockRainAmount::Light;
     for kind in [ClockEventKind::Tanks, ClockEventKind::Rain] {
         if kind == ClockEventKind::Rain {

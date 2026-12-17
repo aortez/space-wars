@@ -13,6 +13,7 @@ pub mod fetch;
 pub mod grip;
 pub mod jetpack;
 mod recovery;
+pub mod shelter;
 pub mod swimming;
 
 /// The spaceling's capsule radius, m. The spaceling is Spacewars' pilot,

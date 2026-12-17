@@ -5,15 +5,32 @@ use crate::{
     fonts::CellMask,
     rain::{PUDDLE_DEPTH, RainEvent},
 };
+use engine_rapier::spaceling::shelter::{Protection, ShelterHistory};
 use engine_water::WaterWorld;
 use std::collections::BTreeMap;
 
 /// Five centimeters up the suit, for half a second in a row.
 const BOOT_HEIGHT: f32 = 0.05;
 const WET_TICKS: u64 = SECOND / 2;
+/// How much extra charge a better site is worth. The landing reserve
+/// must still be available on every route.
+pub(super) const DETOUR_ENERGY: f32 = 0.06;
+
+/// Bare stone and a step on the same cell have different flood histories.
+/// A glyph replacement retires both, even at the same coordinates.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Footing {
+    cell: [u8; 3],
+    surface: SurfaceId,
+    wood: Option<BodyId>,
+}
 
 #[derive(Default)]
 pub(super) struct Shelter {
+    visits: BTreeMap<Footing, ShelterHistory>,
+    /// Count observed changes even after the old surfaces are gone.
+    changes: [u8; DIGIT_SLOT_COUNT],
+    losses: BTreeMap<[u8; 3], u8>,
     runoff: [CellMask; DIGIT_SLOT_COUNT],
     /// Greatest measured depth on each half of a sheltered ledge.
     high_water: BTreeMap<[u8; 3], [f32; 2]>,
@@ -22,6 +39,14 @@ pub(super) struct Shelter {
 }
 
 impl Block {
+    fn footing(self, wood: Option<BodyId>) -> Footing {
+        Footing {
+            cell: self.key,
+            surface: self.surface,
+            wood,
+        }
+    }
+
     fn runoff_reaches(self, rain: &RainEvent, at: Vec2) -> bool {
         let (slot, cell) = self.spot();
         rain.runoff(slot, cell)
@@ -45,9 +70,43 @@ impl Block {
 }
 
 impl Shelter {
+    fn begin_shower(&mut self) {
+        self.runoff.fill(CellMask::default());
+        self.high_water.clear();
+        self.wet_ticks = 0;
+        self.moved = false;
+        for history in self.visits.values_mut() {
+            history.begin_storm();
+        }
+    }
+
+    pub(super) fn protection(&self, site: Block, wood: Option<BodyId>) -> Protection {
+        self.visits
+            .get(&site.footing(wood))
+            .map_or(Protection::Untested, ShelterHistory::protection)
+    }
+
     pub(super) fn forget_digit(&mut self, slot: usize) {
+        self.changes[slot] = self.changes[slot].saturating_add(1);
+        self.losses.retain(|key, _| usize::from(key[0]) != slot);
+        self.visits.retain(|f, _| usize::from(f.cell[0]) != slot);
         self.high_water.retain(|key, _| usize::from(key[0]) != slot);
         self.runoff[slot] = CellMask::default();
+    }
+
+    /// Count a missing step once, when committing to a search.
+    pub(super) fn lost_step(&mut self, site: Block) {
+        let count = self.losses.entry(site.key).or_default();
+        *count = count.saturating_add(1);
+    }
+
+    /// Give a repair one chance on the original ledge. After repeated
+    /// losses or digit changes, prefer a steadier site if one is in reach.
+    /// A wet bare ledge can still make a good foundation for a step.
+    pub(super) fn build_preference(&self, site: Block, wood: BodyId) -> (bool, Protection) {
+        let changes = self.changes[usize::from(site.key[0])];
+        let losses = self.losses.get(&site.key).copied().unwrap_or_default();
+        (changes < 2 && losses < 2, self.protection(site, Some(wood)))
     }
 
     pub(super) fn step_sites(&self, layout: Layout, around: Surroundings<'_>) -> Vec<Block> {
@@ -125,8 +184,132 @@ impl Shelter {
 }
 
 impl Stranded {
+    /// Only an advancing tick can teach the pilot about a landing. Check
+    /// the suit's contact before runoff can send it to another roof.
+    pub(super) fn observe_shelter(
+        &mut self,
+        world: &PhysicsWorld,
+        suit: SpacelingSnapshot,
+        rain: &RainEvent,
+    ) {
+        if rain.tick == 1 {
+            self.shelter.begin_shower();
+        }
+        let (Some(site), Some(contact)) = (self.perch, suit.support) else {
+            return;
+        };
+        if !site.covered
+            || self.place.block() != Some(site)
+            || !matches!(self.phase, Phase::Standing | Phase::Sheltering)
+            || suit.balance != SpacelingBalance::Balanced
+        {
+            return;
+        }
+        let wood = if contact.collider.entity == perch() {
+            None
+        } else {
+            let Some(piece) = self.supporting_step(world, site, contact.collider) else {
+                return;
+            };
+            Some(piece)
+        };
+        let protected = !site.wet_boot(rain, self.feet, self.angle);
+        // Lingering runoff can soak the boots, but a dry drain cycle
+        // tells us little about the roof.
+        if protected && rain.tick > crate::rain::RAINING_TICKS {
+            return;
+        }
+        self.shelter
+            .visits
+            .entry(site.footing(wood))
+            .or_default()
+            .observe(rain.tick, SECOND, protected);
+    }
+
+    /// Prefer a low roof on arrival and a short crossing during runoff.
+    /// Within that group use experience only if the extra flight cost
+    /// stays within six percent of a full pack.
+    fn preferred_cover(
+        &self,
+        options: impl Iterator<Item = Block>,
+        priority: impl Fn(&Block) -> u8,
+    ) -> Option<Block> {
+        let roofs: Vec<_> = options.collect();
+        let nearer = |a: &Block, b: &Block| {
+            a.feet
+                .distance_to(self.feet)
+                .total_cmp(&b.feet.distance_to(self.feet))
+        };
+        let first = roofs
+            .iter()
+            .min_by(|a, b| priority(a).cmp(&priority(b)).then_with(|| nearer(a, b)))?;
+        let cost = |b: &Block| self.departure_energy(b.feet - self.feet);
+        let limit = cost(first) + DETOUR_ENERGY;
+        let benefit = |b: &Block| self.shelter.protection(*b, None);
+        roofs
+            .iter()
+            .filter(|b| priority(b) == priority(first) && cost(b) <= limit)
+            .min_by(|a, b| benefit(b).cmp(&benefit(a)).then_with(|| nearer(a, b)))
+            .copied()
+    }
+
+    /// Rain can replace the floor on final approach. Finish a landing
+    /// on a real dry panel if a charge there would put shelter in reach.
+    pub(super) fn can_land_for_charge(
+        &self,
+        world: &PhysicsWorld,
+        blocks: &[Block],
+        around: Surroundings<'_>,
+    ) -> bool {
+        let Place::Floor(at) = self.place else {
+            return false;
+        };
+        if !around.rain_panels || self.flight.is_none() {
+            return false;
+        }
+        let Some(stop) = self.ground(world, around, at.x) else {
+            return false;
+        };
+        (stop.y - at.y).abs() < self.spaceling.spec().radius
+            && !around.wet(stop)
+            && self.reachable(world, stop)
+            && blocks.iter().any(|b| {
+                self.departure_energy(b.feet - stop) <= 1. && self.clear_cover(world, b, around)
+            })
+    }
+
+    fn clear_cover(&self, world: &PhysicsWorld, block: &Block, around: Surroundings<'_>) -> bool {
+        block.covered
+            && !around.near_crow(block.feet, self.layout.pitch)
+            && !around.wet(block.feet)
+            && self.clear_perch(world, block)
+    }
+
+    pub(super) fn accessible_cover(
+        &self,
+        world: &PhysicsWorld,
+        block: &Block,
+        around: Surroundings<'_>,
+    ) -> bool {
+        self.reachable(world, block.feet) && self.clear_cover(world, block, around)
+    }
+
+    pub(super) fn rain_cover(
+        &self,
+        world: &PhysicsWorld,
+        blocks: &[Block],
+        around: Surroundings<'_>,
+    ) -> Option<Block> {
+        let roofs = blocks
+            .iter()
+            .copied()
+            .filter(|b| self.accessible_cover(world, b, around));
+        self.preferred_cover(roofs, |b| b.headroom)
+    }
+
     pub(super) fn better_shelter(
         &mut self,
+        world: &PhysicsWorld,
         blocks: &[Block],
         around: Surroundings<'_>,
     ) -> Option<Block> {
@@ -134,9 +317,6 @@ impl Stranded {
         // Another shower can find it still standing under the last roof.
         if self.phase == Phase::Standing && self.place.block().is_some_and(|block| block.covered) {
             self.enter(Phase::Sheltering);
-        }
-        if rain.tick == 1 {
-            self.shelter = Shelter::default();
         }
         self.shelter.watch(blocks, rain);
         // One move for runoff per shower. A lost foothold, a crow or
@@ -169,25 +349,14 @@ impl Stranded {
         };
         // Don't descend into the runoff, or trade for a higher roof.
         // Try the same digit first, then its immediate neighbors.
-        blocks
-            .iter()
-            .copied()
-            .filter(|block| {
-                block.key != here.key
-                    && block.covered
-                    && block.headroom <= here.headroom
-                    && block.feet.y >= here.feet.y
-                    && self.shelter.dry(*block)
-                    && worth_trip(block)
-                    && !around.near_crow(block.feet, self.layout.pitch)
-                    && !around.wet(block.feet)
-            })
-            .min_by(|a, b| {
-                away(a).cmp(&away(b)).then_with(|| {
-                    a.feet
-                        .distance_to(self.feet)
-                        .total_cmp(&b.feet.distance_to(self.feet))
-                })
-            })
+        let roofs = blocks.iter().copied().filter(|block| {
+            block.key != here.key
+                && block.headroom <= here.headroom
+                && block.feet.y >= here.feet.y
+                && self.shelter.dry(*block)
+                && worth_trip(block)
+                && self.accessible_cover(world, block, around)
+        });
+        self.preferred_cover(roofs, away)
     }
 }

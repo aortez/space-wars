@@ -2229,9 +2229,22 @@ or an event moves it or takes it apart, whether or not the spaceling is
 still here.
 
 **Rain.** The spaceling shelters on a lit block under another in the same
-column. It favors the smallest gap overhead, then the nearest such ledge.
-On a face with no cover, such as the dashes of an unknown time, it waits
-on top of a block.
+column. It favors the smallest gap overhead. Among those roofs it will
+spend up to 6% of a full charge beyond the flight to the nearest ledge
+to reach a better shelter. On a face with no cover, such as the dashes
+of an unknown time, it waits on top of a block.
+
+If rain catches the pilot descending to the floor, it diverts to cover
+if it can. Otherwise it can finish the landing on a dry panel and
+recharge. It checks that the panel is still there, that it can land
+with the charge left and that a full pack would put a roof in reach.
+
+The pilot [remembers what kept it dry](design/spaceling-scavenging.md#which-shelter-is-worth-another-visit)
+throughout its stay. A second of standing dry during rain earns trust.
+Half a second of continuous runoff at boot height outweighs a dry start.
+A shower counts at most once against each footing. A good visit in a later
+storm can earn that trust back. The pilot keeps separate records for the
+bare ledge and the piece of wood on it.
 
 Some roofs drip. If water reaches 5 cm up its boots for half a second
 straight, it looks for a drier ledge on the same digit. A puddle can drain
@@ -2242,13 +2255,13 @@ for at least a second and at least the time needed to cross at full speed.
 It will fly level or up, to a gap no taller than its own, clear of crows
 and the floor pools. It remembers where it has seen a centimeter of water
 on the ledge or its roof, or a drop in the gap, and rules those places out
-for the shower. It takes the nearest eligible ledge on its own digit if
-it can, then the nearest across the gap.
+for the shower. It tries its own digit first, then either neighbor.
+Within each group, the same allowance for a better roof applies.
 
 It keeps the peak water depth on each half of each covered ledge for
 the next wood trip. A new shower replaces these readings. When a digit
-changes, the pilot forgets the readings for that slot. Puddles on a
-digit are visible from 1 cm deep.
+changes, the pilot forgets the readings and the old footholds for that
+slot. Puddles on a digit are visible from 1 cm deep.
 
 It makes at most one such move per shower, even if its new ledge floods.
 A crow, a lost perch or rising floor water can still send it elsewhere.
@@ -2394,7 +2407,9 @@ its [old step](design/spaceling-scavenging.md#back-before-0330) first.
 It needs the same piece on the same covered cell, a stable top high
 enough to keep its boots dry, room to land and enough charge to reach it. It
 aims for the wood where it lies now. If the wood moves out from under
-the approach, the pilot looks for other shelter.
+the approach, the pilot looks for other shelter. After two showers
+soak the pilot on the step, it will try a nearby roof that previously
+kept it dry if the roof is at least as low.
 
 A change from 03:27 to 03:28 leaves a step on the 2 alone. At 03:30
 the 3 replaces every cell of the 2, including the bottom row that
@@ -2410,12 +2425,17 @@ during a quiet spell. It searches one cell to either side of the last
 sighting. If it sees the piece resting on the floor, it can cross over
 to grip it from the other side. A matching recess on a new digit can
 take the step again. The pilot checks the new surface and uses fresh
-water readings when available.
+water readings when available. After it has lost two steps on a ledge
+or seen a digit change twice, the pilot prefers a steadier location.
+An alternative must be within 6% of a full charge of the cheapest
+feasible lift for that piece. Every lift keeps the landing reserve.
 
 If recovery fails, the pilot can cut another loose log for a useful
 step. The search and either kind of repair share a 30-second budget.
 A later loss can prompt another search. An abandoned attempt ends
-the work. Floor deliveries stay one-off jobs.
+the work. If rain interrupts a climb and the pilot stands dry on the
+wood, it can return to that spot in another storm. The job still reads
+`abandoned`. Floor deliveries stay one-off jobs.
 
 The optional `stranded.spaceling.wood_trip` in `clock state` identifies
 the wood by `entity`. Its `stage` is `approaching`, `cutting`, `pulling`,

@@ -296,3 +296,61 @@ fn a_vanishing_digit_cannot_hold_up_a_knocked_down_pilot() {
     assert!(pilot.perch.is_none());
     assert!(!world.contains_body(BodyId::new(perch(), BodyRole::PRIMARY)));
 }
+
+#[test]
+fn rain_on_final_approach_lets_the_pilot_land_and_recharge_for_shelter() {
+    let mut state = stranded_at(4. / 3., 6889, [7, 21, 50], false);
+    state.config.rain_amount = engine_common::ClockRainAmount::Light;
+    until_phase(&mut state, Phase::Standing, 12 * SECOND);
+    // The long descent from a digit spends about half of a full charge.
+    assert!(spaceling_mut(&mut state).spaceling.set_energy(1.));
+    let floor = spaceling(&state).layout.floor_y;
+    let landing = Place::Floor(Vec2::new(-1., floor));
+    spaceling_mut(&mut state).fly(landing);
+    for _ in 0..flight::TRIP_TICKS {
+        tick(&mut state);
+        if spaceling(&state).feet.y < floor + 0.3 {
+            break;
+        }
+    }
+    let pilot = spaceling(&state);
+    let world = state.arena.world().unwrap();
+    let incoming = pilot.spaceling.snapshot(world).unwrap();
+    assert!(!incoming.grounded());
+    assert!(pilot.reachable(world, landing.feet()));
+    assert!(
+        blocks_of(&state)
+            .iter()
+            .all(|b| !pilot.reachable(world, b.feet))
+    );
+
+    act(&mut state, ClockAction::preview_event(ClockEventKind::Rain));
+    let around = state.stranded_view();
+    assert!(around.rain_panels);
+    let pilot = spaceling(&state);
+    assert_eq!(pilot.place, landing);
+    // Without reachable shelter even after charging, the beam must
+    // remain an option.
+    assert!(!pilot.can_land_for_charge(state.arena.world().unwrap(), &[], around));
+    let mut recharged = false;
+    for _ in 0..flight::TRIP_TICKS {
+        tick(&mut state);
+        let pilot = spaceling(&state);
+        let suit = pilot
+            .spaceling
+            .snapshot(state.arena.world().unwrap())
+            .unwrap();
+        if suit
+            .support
+            .is_some_and(|s| state.stranded_view().floor_surface(s.collider))
+        {
+            recharged |= suit.energy > incoming.energy + 0.1;
+        }
+        if pilot.phase == Phase::Sheltering {
+            assert!(recharged);
+            assert!(pilot.perch.unwrap().covered);
+            return;
+        }
+    }
+    panic!("never reached shelter after landing on the panel");
+}
