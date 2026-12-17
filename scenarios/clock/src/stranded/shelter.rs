@@ -298,21 +298,29 @@ impl Stranded {
         blocks: &[Block],
         around: Surroundings<'_>,
     ) -> bool {
-        let Place::Floor(at) = self.place else {
-            return false;
-        };
-        if !around.rain_panels || self.flight.is_none() {
-            return false;
-        }
-        let Some(stop) = self.ground(world, around, at.x) else {
-            return false;
-        };
-        (stop.y - at.y).abs() < self.spaceling.spec().radius
-            && !around.wet(stop)
-            && self.reachable(world, stop)
-            && blocks.iter().any(|b| {
+        self.recharge_stop(world, around).is_some_and(|stop| {
+            blocks.iter().any(|b| {
                 self.departure_energy(b.feet - stop) <= 1. && self.clear_cover(world, b, around)
             })
+        })
+    }
+
+    pub(super) fn recharge_stop(
+        &self,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+    ) -> Option<Vec2> {
+        let Place::Floor(at) = self.place else {
+            return None;
+        };
+        if !around.rain_panels || self.flight.is_none() {
+            return None;
+        }
+        let stop = self.ground(world, around, at.x)?;
+        ((stop.y - at.y).abs() < self.spaceling.spec().radius
+            && !around.wet(stop)
+            && self.reachable(world, stop))
+        .then_some(stop)
     }
 
     fn clear_cover(&self, world: &PhysicsWorld, block: &Block, around: Surroundings<'_>) -> bool {

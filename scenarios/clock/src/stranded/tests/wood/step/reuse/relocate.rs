@@ -177,3 +177,148 @@ fn losing_the_digit_during_the_move_still_releases_the_wood() {
     assert_eq!(state.arena.world().unwrap().motion(wood), Some(before));
     no_hand_joint(&state);
 }
+
+#[test]
+fn a_dry_panel_puts_the_proven_step_in_reach_during_a_long_descent() {
+    let (mut state, _, wood) = flooded();
+    for _ in 0..2 {
+        let again = state.simulation_tick() + QUIET;
+        wait_until(&mut state, again);
+        assert_eq!(shower(&mut state, wood, ClockRainAmount::Light), 0);
+    }
+    let home = standing_on(&state, wood);
+    let again = state.simulation_tick() + QUIET;
+    wait_until(&mut state, again);
+    let pilot = spaceling(&state);
+    let world = state.arena.world().unwrap();
+    let landing = pilot.place;
+    assert!(matches!(landing, Place::Floor(_)));
+    assert!(pilot.flight.unwrap().launched);
+    assert!(!pilot.reachable(world, home.feet));
+    assert_eq!(
+        pilot.shelter.protection(home, Some(wood)),
+        Protection::Proven
+    );
+    // A nearer roof is within reach. Stay on approach to the panel
+    // instead of diverting there.
+    start(&mut state, ClockEventKind::Rain);
+    let pilot = spaceling(&state);
+    assert_eq!(pilot.place, landing);
+    assert!(
+        pilot
+            .rain_cover(
+                state.arena.world().unwrap(),
+                &blocks_of(&state),
+                state.stranded_view()
+            )
+            .is_some()
+    );
+    let mut lowest = 1_f32;
+    let mut gained = 0_f32;
+    for _ in 0..flight::TRIP_TICKS {
+        tick(&mut state);
+        let pilot = spaceling(&state);
+        let suit = pilot
+            .spaceling
+            .snapshot(state.arena.world().unwrap())
+            .unwrap();
+        if suit
+            .support
+            .is_some_and(|s| state.stranded_view().floor_surface(s.collider))
+        {
+            lowest = lowest.min(suit.energy);
+            gained = gained.max(suit.energy - lowest);
+        }
+        if pilot.phase == Phase::Sheltering {
+            break;
+        }
+    }
+    assert!(gained > 0.1);
+    assert_eq!(standing_on(&state, wood), home);
+}
+
+// Different quiet intervals catch the roaming pilot in flight, on the
+// floor, or high above the far bank at the start of the next shower.
+fn out_of_range(
+    reading: [u8; 3],
+    idle: u64,
+    gap: u64,
+    storms: &[ClockRainAmount],
+) -> (ClockState, Block, BodyId) {
+    let (mut state, _, wood) = build_step(reading);
+    let mut at = state.simulation_tick() + idle;
+    for &amount in storms {
+        wait_until(&mut state, at);
+        shower(&mut state, wood, amount);
+        at = state.simulation_tick() + gap;
+    }
+    let home = standing_on(&state, wood);
+    wait_until(&mut state, at);
+    let pilot = spaceling(&state);
+    assert!(!pilot.reachable(state.arena.world().unwrap(), home.feet));
+    (state, home, wood)
+}
+
+#[test]
+fn a_short_stop_on_the_same_row_brings_the_step_back_in_range() {
+    use ClockRainAmount::{Heavy, Medium};
+
+    // Rain catches the pilot climbing the next digit with half a charge.
+    let (mut state, home, wood) =
+        out_of_range([12, 58, 50], 2360, 3282, &[Medium, Heavy, Medium, Heavy]);
+    let pilot = spaceling(&state);
+    assert!(pilot.flight.unwrap().launched);
+    let flights = pilot.flights;
+
+    state.config.rain_amount = ClockRainAmount::Light;
+    start(&mut state, ClockEventKind::Rain);
+    let stop = spaceling(&state).place.block().unwrap();
+    assert_ne!(stop, home);
+    assert_eq!(stop.key[0], home.key[0]);
+    assert_eq!(stop.key[2], home.key[2]);
+    let mut charging = 0;
+    for _ in 0..flight::TRIP_TICKS {
+        tick(&mut state);
+        let pilot = spaceling(&state);
+        if pilot.phase == Phase::Sheltering {
+            break;
+        }
+        if pilot.perch == Some(stop) && pilot.flight.is_some_and(|f| !f.launched) {
+            charging += 1;
+        }
+    }
+    assert!(charging > SECOND / 2);
+    assert_eq!(spaceling(&state).flights, flights + 2);
+    assert_eq!(standing_on(&state, wood), home);
+}
+
+#[test]
+fn only_a_proven_step_is_worth_two_flights_from_the_ground() {
+    use ClockRainAmount::{Heavy, Light, Medium};
+
+    let (mut state, home, wood) = out_of_range([4, 58, 50], 3489, 2970, &[Medium, Medium, Light]);
+    let pilot = spaceling(&state);
+    assert!(pilot.flight.is_none());
+    assert_eq!(
+        pilot.shelter.protection(home, Some(wood)),
+        Protection::Proven
+    );
+    let flights = pilot.flights;
+    assert_eq!(shower(&mut state, wood, Light), 0);
+    assert_eq!(spaceling(&state).flights, flights + 2);
+    assert_eq!(standing_on(&state, wood), home);
+
+    let (mut state, home, wood) = out_of_range([12, 58, 50], 3726, 5834, &[Light, Heavy]);
+    let pilot = spaceling(&state);
+    assert!(pilot.flight.is_none());
+    assert_eq!(
+        pilot.shelter.protection(home, Some(wood)),
+        Protection::Exposed
+    );
+    let flights = pilot.flights;
+    state.config.rain_amount = Medium;
+    start(&mut state, ClockEventKind::Rain);
+    until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
+    assert_eq!(spaceling(&state).flights, flights + 1);
+    assert_ne!(spaceling(&state).perch, Some(home));
+}
