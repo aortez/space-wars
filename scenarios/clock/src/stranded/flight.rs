@@ -249,16 +249,18 @@ impl Stranded {
         let down = (-velocity.y).max(0.);
         let across = self.fall * crossing + down;
 
-        // To climb from a descent, brake first and include the height lost.
-        let brake = if offset.y > 0. {
-            down / (jetpack::THRUST - self.fall)
+        // Even a lower ledge can need a climb if the pilot will
+        // drop past it before the pack can arrest the descent.
+        let brake = down / (jetpack::THRUST - self.fall);
+        let rise = offset.y + 0.5 * down * brake;
+        let vertical = if rise > 0. {
+            let ascent = (rise + CLEARANCE) / jetpack::RISE_SPEED;
+            self.fall * ascent + jetpack::THRUST * brake
         } else {
-            0.
+            let descent = (-2. * offset.y / self.fall).sqrt()
+                * (jetpack::THRUST / (jetpack::THRUST - self.fall)).sqrt();
+            self.fall * descent
         };
-        let ascent = (offset.y + 0.5 * down * brake + CLEARANCE).max(0.) / jetpack::RISE_SPEED;
-        let descent = (2. * (-offset.y).max(0.) / self.fall).sqrt()
-            * (jetpack::THRUST / (jetpack::THRUST - self.fall)).sqrt();
-        let vertical = self.fall * ascent.max(descent) + jetpack::THRUST * brake;
         across.max(vertical) / (jetpack::THRUST * jetpack::BURN_SECONDS)
     }
 
@@ -279,6 +281,18 @@ impl Stranded {
             .motion(self.spaceling.body())
             .expect("visitor")
             .linear_velocity;
+        // Can full thrust stop the fall before the boots cross the
+        // landing height? If not, only a distant ledge leaves room
+        // to dip below it and climb back up beside it.
+        let brake = jetpack::THRUST - self.fall;
+        let impact_squared = velocity.y * velocity.y + 2. * brake * offset.y;
+        if offset.y < 0. && velocity.y < 0. && impact_squared > 0. {
+            let seconds = (-velocity.y - impact_squared.sqrt()) / brake;
+            let edge = CELL_HALF * self.layout.pitch + self.spaceling.spec().radius;
+            if offset.x.abs() < edge + jetpack::AIR_SPEED * seconds {
+                return false;
+            }
+        }
         RESERVE + self.flight_charge(offset, velocity) <= self.spaceling.energy()
     }
 

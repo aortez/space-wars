@@ -270,7 +270,22 @@ fn turning_back_up_from_a_dive_needs_more_charge_than_the_climb_alone() {
             let climb = Vec2::Y * 20.;
             assert!(pilot.departure_energy(climb) < suit.energy);
             assert!(!pilot.reachable(world, pilot.feet + climb));
+
+            // At this speed the boots will drop past a ledge three
+            // meters below. A distant ledge gives room to climb back
+            // up beside it. Turning over the near edge means a crash.
+            let below = pilot.feet - Vec2::Y * 3.;
+            assert!(!pilot.reachable(world, below));
+            assert!(!pilot.reachable(world, below + Vec2::X * 2.));
+            let ledge = below + Vec2::X * 6.;
+            assert!(pilot.reachable(world, ledge));
             assert!(pilot.reachable(world, pilot.place.feet()));
+
+            // The same crossing with less charge is affordable from
+            // rest, but the dip and climb put it out of reach.
+            assert!(pilot.departure_energy(ledge - pilot.feet) < 0.4);
+            assert!(spaceling_mut(&mut state).spaceling.set_energy(0.4));
+            assert!(!spaceling(&state).reachable(state.arena.world().unwrap(), ledge));
             return;
         }
     }
