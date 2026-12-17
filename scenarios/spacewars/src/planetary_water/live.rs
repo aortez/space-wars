@@ -5,7 +5,7 @@
 //! `SpacewarsState.planetary_water` is `None`, existing Spacewars matches and
 //! deterministic AI baselines execute zero water code and remain bit-identical.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::f64::consts::{PI, TAU};
 
 use engine_common::{
@@ -13,11 +13,12 @@ use engine_common::{
     Scenario, TextAnchor,
 };
 use engine_core::{Color, SpacewarsConfig, Vec2};
+use engine_gravity::{GravityId, GravityParticipant};
 use engine_rapier::world::{BodyId as PhysicsBodyId, PhysicsId};
 use engine_terrain::{Brush, EditMode, TerrainEdit};
 use engine_water::planetary::{
     PlanetPose, PlanetWaterSpec, PlanetaryBodyQuery, PlanetaryWaterConfig, PlanetaryWaterError,
-    PlanetaryWaterWorld, SplashImpulse,
+    PlanetaryWaterWorld, SplashImpulse, annular_volume,
 };
 
 use super::{
@@ -27,7 +28,7 @@ use crate::{
     BODY_BOUNDS_RADIUS_SCALE, DebrisKind, DebrisState, GRAVITY, PLANET_LAYER, PlanetState,
     RenderOptions, RoverBuildState, ShipForm, SpacewarsScenario, SpacewarsState, SunState,
     direction_from_rotation, physics, player_camera, refresh_player_planet_counts, render_point,
-    render_state_with_camera, surface_mass, surface_sortie,
+    render_state_with_camera_and_viewport, surface_mass, surface_sortie,
 };
 
 const WATER_FIXTURE_ACTION: u32 = 101;
@@ -40,6 +41,9 @@ const ROVER_WHEEL_WATER_RADIUS: f32 = 0.4;
 const SPACELING_WATER_RADIUS: f32 = 0.45;
 const WOOD_WATER_RADIUS: f32 = 0.6;
 const WATER_WORLD_BASE_LAYER: i32 = PLANET_LAYER + 2;
+const MAX_WATER_VOLUME: f64 = 1.0e12;
+const ENTRY_SPLASH_TRIGGER_SUBMERGED: f64 = 0.08;
+const ENTRY_SPLASH_REARM_SUBMERGED: f64 = 0.05;
 
 /// Summary diagnostics for live planetary water in a Spacewars world.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -67,7 +71,9 @@ pub(crate) struct WaterPlanetSlot {
 pub(crate) struct SpacewarsWater {
     pub world: PlanetaryWaterWorld,
     pub slots: Vec<WaterPlanetSlot>,
-    pub body_submerged: BTreeMap<u64, f64>,
+    /// Live body keys that have already consumed their entry splash and must
+    /// emerge below [`ENTRY_SPLASH_REARM_SUBMERGED`] before splashing again.
+    pub splash_disarmed: BTreeSet<u64>,
     pub water_fixture: bool,
     pub follow_ship: bool,
     pub previous_controls: [bool; 2],
@@ -102,18 +108,95 @@ pub fn water_fixture_controls(splash: bool, view: bool) -> Action {
     )
 }
 
-fn live_planet_pose(planet: &PlanetState, sun: Option<SunState>) -> PlanetPose {
-    let velocity = if sun.is_some() && planet.orbit_radius > 0.0 && planet.orbit_omega != 0.0 {
+#[inline]
+fn wrap_angle_delta(a: f64, b: f64) -> f64 {
+    let mut d = (a - b).rem_euclid(TAU);
+    if d > PI {
+        d -= TAU;
+    }
+    d
+}
+
+fn fallback_planet_velocity(planet: &PlanetState, sun: Option<SunState>) -> Vec2 {
+    if sun.is_some() && planet.orbit_radius > 0.0 && planet.orbit_omega != 0.0 {
         let orbit_offset = Vec2::from_radians(planet.orbit_angle) * planet.orbit_radius;
         orbit_offset.rotate_radians(core::f32::consts::FRAC_PI_2) * planet.orbit_omega
     } else {
         Vec2::ZERO
-    };
-    PlanetPose {
-        center: planet.position,
-        velocity,
-        angle: f64::from(planet.wrapper_angle),
-        omega: f64::from(planet.wrapper_omega),
+    }
+}
+
+/// Reads a planet's current completed pose from Rapier (falling back to
+/// `PlanetState` when no Rapier body exists yet).
+fn completed_planet_pose(state: &SpacewarsState, planet_index: usize) -> PlanetPose {
+    let planet = state.planets[planet_index];
+    let body = state.physics.planet_body(planet_index);
+    if let Some(motion) = state.physics.world.motion(body) {
+        let origin_vel = state
+            .physics
+            .world
+            .velocity_at_point(body, motion.position)
+            .unwrap_or(motion.linear_velocity);
+        let velocity = if origin_vel.length_squared() > 1e-12 {
+            origin_vel
+        } else {
+            fallback_planet_velocity(&planet, state.sun)
+        };
+        let omega = if motion.angular_velocity.abs() > 1e-9 {
+            f64::from(motion.angular_velocity)
+        } else {
+            f64::from(planet.wrapper_omega)
+        };
+        PlanetPose {
+            center: motion.position,
+            velocity,
+            angle: f64::from(motion.angle),
+            omega,
+        }
+    } else {
+        PlanetPose {
+            center: planet.position,
+            velocity: fallback_planet_velocity(&planet, state.sun),
+            angle: f64::from(planet.wrapper_angle),
+            omega: f64::from(planet.wrapper_omega),
+        }
+    }
+}
+
+/// Reads a planet's pre-step pose at `t` together with the exact kinematic
+/// velocity over `[t, t + dt]` toward the scheduled end-of-step `PlanetState`.
+fn pre_step_planet_pose(state: &SpacewarsState, planet_index: usize, dt: f32) -> PlanetPose {
+    let planet = state.planets[planet_index];
+    let body = state.physics.planet_body(planet_index);
+    if let Some(motion) = state.physics.world.motion(body) {
+        let disp = planet.position - motion.position;
+        let angle_delta =
+            wrap_angle_delta(f64::from(planet.wrapper_angle), f64::from(motion.angle));
+        let velocity = if disp.length_squared() > 1e-12 {
+            disp / dt
+        } else {
+            state
+                .physics
+                .world
+                .velocity_at_point(body, motion.position)
+                .filter(|v| v.length_squared() > 1e-12)
+                .unwrap_or_else(|| fallback_planet_velocity(&planet, state.sun))
+        };
+        let omega = if angle_delta.abs() > 1e-12 {
+            angle_delta / f64::from(dt)
+        } else if motion.angular_velocity.abs() > 1e-9 {
+            f64::from(motion.angular_velocity)
+        } else {
+            f64::from(planet.wrapper_omega)
+        };
+        PlanetPose {
+            center: motion.position,
+            velocity,
+            angle: f64::from(motion.angle),
+            omega,
+        }
+    } else {
+        completed_planet_pose(state, planet_index)
     }
 }
 
@@ -127,44 +210,62 @@ fn planet_columns_for_radius(radius: f32) -> usize {
     }
 }
 
+fn validate_target_surface(bed_r: f64, ocean_depth: f64) -> Result<f64, PlanetaryWaterError> {
+    if !ocean_depth.is_finite() || ocean_depth <= 0.0 {
+        return Err(PlanetaryWaterError::InvalidAmount);
+    }
+    let target_surface = bed_r + ocean_depth;
+    let max_area = annular_volume(0.0, target_surface, TAU);
+    if !target_surface.is_finite() || !max_area.is_finite() || max_area > MAX_WATER_VOLUME {
+        return Err(PlanetaryWaterError::InvalidAmount);
+    }
+    Ok(target_surface)
+}
+
 impl SpacewarsState {
     /// Opts `planet_index` into a live planetary polar ocean filled to
-    /// `ocean_depth` meters above its nominal surface radius, returning the
-    /// added unit-depth liquid volume (m²).
+    /// `ocean_depth` meters above its solid surface radius, returning the added
+    /// unit-depth liquid volume (m²).
     ///
-    /// Works on both destructible material-terrain planets (syncing live
-    /// craters and crust breaches automatically) and smooth circular planets.
+    /// Idempotent: calling `enable_planet_water` again on an already-enabled
+    /// planet returns `Ok(0.0)` without mutating or refilling its ocean (use
+    /// [`Self::refill_planet_water`] to top up an existing ocean explicitly).
+    /// Errors are atomic and never leave an empty water system installed.
     pub fn enable_planet_water(
         &mut self,
         planet_index: usize,
         ocean_depth: f64,
     ) -> Result<f64, PlanetaryWaterError> {
-        if !ocean_depth.is_finite() || ocean_depth <= 0.0 {
-            return Err(PlanetaryWaterError::InvalidAmount);
-        }
         let Some(&planet) = self.planets.get(planet_index) else {
             return Err(PlanetaryWaterError::InvalidIndex);
         };
+        if !planet.radius.is_finite() || planet.radius <= 0.0 || !planet.mass.is_finite() {
+            return Err(PlanetaryWaterError::InvalidPlanet);
+        }
 
-        let ref_r = f64::from(planet.radius * BODY_BOUNDS_RADIUS_SCALE);
-        let target_surface = ref_r + ocean_depth;
+        // Separate solid bed/fill radius (`BODY_BOUNDS_RADIUS_SCALE * radius`)
+        // from the uniform-sphere gravity reference radius (`planet.radius`) so
+        // water gravity matches Spacewars' live `spherical_source` everywhere,
+        // including inside flooded craters.
+        let gravity_ref_r = f64::from(planet.radius);
+        let bed_r = f64::from(planet.radius * BODY_BOUNDS_RADIUS_SCALE);
+        let target_surface = validate_target_surface(bed_r, ocean_depth)?;
 
-        if let Some(water) = &mut self.planetary_water
-            && let Some(slot) = water
+        if let Some(water) = &self.planetary_water
+            && water
                 .slots
                 .iter()
-                .find(|slot| slot.planet_index == planet_index)
+                .any(|slot| slot.planet_index == planet_index)
         {
-            return water
-                .world
-                .fill_to_surface_radius(slot.water_index, target_surface);
+            return Ok(0.0);
         }
 
         let columns = planet_columns_for_radius(planet.radius);
-        let min_core = (ref_r * 0.1).max(2.0).min(ref_r);
+        let min_core = (bed_r * 0.1).max(2.0).min(gravity_ref_r);
         let fixed_dt = f64::from(self.config.delta_time()).max(1e-6);
-        let surface_gravity =
-            ((f64::from(GRAVITY) / fixed_dt) * f64::from(planet.mass) / (ref_r * ref_r)).max(0.1);
+        let surface_gravity = ((f64::from(GRAVITY) / fixed_dt) * f64::from(planet.mass)
+            / (gravity_ref_r * gravity_ref_r))
+            .max(0.1);
 
         let (bed_radius, terrain_hash) =
             if let Some(terrain) = self.terrain.planets.get(&planet_index) {
@@ -173,72 +274,109 @@ impl SpacewarsState {
                     Some(terrain.hash),
                 )
             } else {
-                (vec![ref_r; columns], None)
+                (vec![bed_r; columns], None)
             };
 
         let spec = PlanetWaterSpec {
-            pose: live_planet_pose(&planet, self.sun),
+            pose: completed_planet_pose(self, planet_index),
             bed_radius,
-            reference_radius: ref_r,
+            reference_radius: gravity_ref_r,
             surface_gravity,
             min_bed_radius: min_core,
         };
+        if !spec.valid() {
+            return Err(PlanetaryWaterError::InvalidPlanet);
+        }
 
-        let water = match &mut self.planetary_water {
-            Some(existing) => existing,
-            None => {
-                let world = PlanetaryWaterWorld::new(PlanetaryWaterConfig::default(), Vec::new())?;
-                self.planetary_water.insert(SpacewarsWater {
-                    world,
-                    slots: Vec::new(),
-                    body_submerged: BTreeMap::new(),
-                    water_fixture: false,
-                    follow_ship: false,
-                    previous_controls: [false; 2],
-                    entry_splashes: 0,
-                    crater_syncs: 0,
-                    last_immersed_bodies: 0,
-                })
-            }
+        // Construct transactionally when enabling the first planet so a failed
+        // call never leaves an empty `Some(SpacewarsWater)` attached.
+        if let Some(water) = &mut self.planetary_water {
+            let water_index = water.world.add_planet(spec)?;
+            let added = water
+                .world
+                .fill_to_surface_radius(water_index, target_surface)?;
+            water.slots.push(WaterPlanetSlot {
+                planet_index,
+                water_index,
+                terrain_hash,
+                columns,
+                min_core_radius: min_core,
+            });
+            Ok(added)
+        } else {
+            let mut world = PlanetaryWaterWorld::new(PlanetaryWaterConfig::default(), vec![spec])?;
+            let added = world.fill_to_surface_radius(0, target_surface)?;
+            self.planetary_water = Some(Box::new(SpacewarsWater {
+                world,
+                slots: vec![WaterPlanetSlot {
+                    planet_index,
+                    water_index: 0,
+                    terrain_hash,
+                    columns,
+                    min_core_radius: min_core,
+                }],
+                splash_disarmed: BTreeSet::new(),
+                water_fixture: false,
+                follow_ship: false,
+                previous_controls: [false; 2],
+                entry_splashes: 0,
+                crater_syncs: 0,
+                last_immersed_bodies: 0,
+            }));
+            Ok(added)
+        }
+    }
+
+    /// Tops up an already-enabled planet ocean to at least `ocean_depth` meters
+    /// above its nominal solid surface radius, returning the volume added (m²).
+    pub fn refill_planet_water(
+        &mut self,
+        planet_index: usize,
+        ocean_depth: f64,
+    ) -> Result<f64, PlanetaryWaterError> {
+        let Some(&planet) = self.planets.get(planet_index) else {
+            return Err(PlanetaryWaterError::InvalidIndex);
         };
-
-        let water_index = water.world.add_planet(spec)?;
-        let added = water
+        let bed_r = f64::from(planet.radius * BODY_BOUNDS_RADIUS_SCALE);
+        let target_surface = validate_target_surface(bed_r, ocean_depth)?;
+        let Some(water) = &mut self.planetary_water else {
+            return Err(PlanetaryWaterError::InvalidIndex);
+        };
+        let Some(slot) = water
+            .slots
+            .iter()
+            .find(|slot| slot.planet_index == planet_index)
+        else {
+            return Err(PlanetaryWaterError::InvalidIndex);
+        };
+        water
             .world
-            .fill_to_surface_radius(water_index, target_surface)?;
-        water.slots.push(WaterPlanetSlot {
-            planet_index,
-            water_index,
-            terrain_hash,
-            columns,
-            min_core_radius: min_core,
-        });
-        Ok(added)
+            .fill_to_surface_radius(slot.water_index, target_surface)
     }
 
     pub fn planetary_water(&self) -> Option<&PlanetaryWaterWorld> {
-        self.planetary_water.as_ref().map(|w| &w.world)
+        self.planetary_water.as_deref().map(|w| &w.world)
     }
 
     pub fn planetary_water_mut(&mut self) -> Option<&mut PlanetaryWaterWorld> {
-        self.planetary_water.as_mut().map(|w| &mut w.world)
+        self.planetary_water.as_deref_mut().map(|w| &mut w.world)
     }
 
     pub fn planetary_water_diagnostics(&self) -> Option<PlanetaryWaterDiagnostics> {
         self.planetary_water
-            .as_ref()
+            .as_deref()
             .map(SpacewarsWater::diagnostics)
     }
 
     pub fn is_water_fixture(&self) -> bool {
         self.planetary_water
-            .as_ref()
+            .as_deref()
             .is_some_and(|water| water.water_fixture)
     }
 }
 
 pub(crate) fn apply_fixture_controls(state: &mut SpacewarsState, actions: &[Action]) {
-    let Some(water) = &mut state.planetary_water else {
+    let Some(water) = state.planetary_water.as_deref_mut() else {
         return;
     };
     if !water.water_fixture {
@@ -281,7 +419,7 @@ pub(crate) fn apply_fixture_controls(state: &mut SpacewarsState, actions: &[Acti
                 local_angle,
                 half_arc: 0.45,
                 eject_fraction: 0.55,
-                radial_speed: 22.0,
+                radial_speed: 25.0,
                 tangential_spread: 2.5,
                 max_drops: 10,
             },
@@ -290,14 +428,79 @@ pub(crate) fn apply_fixture_controls(state: &mut SpacewarsState, actions: &[Acti
     }
 }
 
-/// Synchronizes live planet poses and destructible terrain craters, advances
-/// polar oceans and multi-gravity droplets under live Spacewars gravity, and
-/// applies radial buoyancy, drag, and water-entry splashes to live Rapier bodies.
-pub(crate) fn step_and_apply_forces(
+/// Identifies separate contiguous periodic arcs of carved columns (`old - new > 0.5`)
+/// so simultaneous craters on different parts of a planet each kick their own
+/// local splash instead of averaging into untouched terrain.
+fn carved_arc_splashes(old_bed: &[f64], new_bed: &[f64], dtheta: f64) -> Vec<SplashImpulse> {
+    let n = old_bed.len().min(new_bed.len());
+    if n == 0 {
+        return Vec::new();
+    }
+    let drops: Vec<f64> = (0..n)
+        .map(|col| (old_bed[col] - new_bed[col]).max(0.0))
+        .collect();
+    let carved: Vec<bool> = drops.iter().map(|&d| d > 0.5).collect();
+    if !carved.iter().any(|&c| c) {
+        return Vec::new();
+    }
+
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    if carved.iter().all(|&c| c) {
+        runs.push((0, n));
+    } else {
+        let first_clean = carved.iter().position(|&c| !c).unwrap();
+        let mut offset = 0usize;
+        while offset < n {
+            let idx = (first_clean + offset) % n;
+            if !carved[idx] {
+                offset += 1;
+                continue;
+            }
+            let start = idx;
+            let mut len = 0usize;
+            while offset < n && carved[(first_clean + offset) % n] {
+                len += 1;
+                offset += 1;
+            }
+            runs.push((start, len));
+        }
+    }
+
+    runs.into_iter()
+        .map(|(start, len)| {
+            let mut sum_cos = 0.0_f64;
+            let mut sum_sin = 0.0_f64;
+            let mut max_drop = 0.0_f64;
+            for k in 0..len {
+                let col = (start + k) % n;
+                let drop = drops[col];
+                let theta = (col as f64 + 0.5) * dtheta;
+                sum_cos += theta.cos() * drop;
+                sum_sin += theta.sin() * drop;
+                max_drop = max_drop.max(drop);
+            }
+            let crater_angle = sum_sin.atan2(sum_cos).rem_euclid(TAU);
+            SplashImpulse {
+                local_angle: crater_angle,
+                half_arc: (len as f64 * dtheta * 0.65).clamp(0.12, 0.45),
+                eject_fraction: (0.14 + max_drop * 0.018).clamp(0.14, 0.42),
+                radial_speed: (10.0 + max_drop * 1.0).clamp(10.0, 24.0),
+                tangential_spread: 4.5,
+                max_drops: 6,
+            }
+        })
+        .collect()
+}
+
+/// Phase 1 (before `state.physics.step(dt)`): aligns each ocean to its planet's
+/// completed pre-step pose `t` (with exact kinematic velocity toward `t + dt`),
+/// syncs any newly committed terrain craters, queries immersion against Rapier
+/// bodies at `t`, applies stability-clamped buoyancy/drag/torque forces, and
+/// fires water-entry splashes.
+pub(crate) fn prepare_forces_before_physics(
     state: &mut SpacewarsState,
     pilots: &[surface_sortie::SurfacePilot],
     dt: f32,
-    passive_pilots: bool,
 ) {
     if state.planetary_water.is_none() || !dt.is_finite() || dt <= 0.0 {
         return;
@@ -308,83 +511,43 @@ pub(crate) fn step_and_apply_forces(
         .take()
         .expect("checked planetary_water.is_some()");
 
-    // 1. Sync live planet poses and any destructible terrain edits/craters.
+    // 1. Snap water poses to the exact completed pre-step planet pose `t`
+    //    (matching every Rapier body before `physics.step`) and sync terrain.
     for slot in &mut water.slots {
-        let Some(&planet) = state.planets.get(slot.planet_index) else {
+        if slot.planet_index >= state.planets.len() {
             continue;
-        };
-        let mut pose = live_planet_pose(&planet, state.sun);
-        if !pilots.is_empty()
-            && !passive_pilots
-            && let Some(motion) = state
-                .physics
-                .world
-                .motion(state.physics.planet_body(slot.planet_index))
-        {
-            pose.center = motion.position;
-            pose.angle = f64::from(motion.angle);
         }
-        let _ = water.world.set_planet_pose(slot.water_index, pose);
+        let pose_t = pre_step_planet_pose(state, slot.planet_index, dt);
+        let _ = water.world.snap_planet_pose(slot.water_index, pose_t);
 
         if let Some(terrain) = state.terrain.planets.get(&slot.planet_index)
             && slot.terrain_hash != Some(terrain.hash)
         {
+            let had_terrain = slot.terrain_hash.is_some();
             let old_bed = water.world.planets()[slot.water_index].bed_radii().to_vec();
             let new_bed =
                 sample_terrain_bed_radii(&terrain.field, slot.columns, slot.min_core_radius);
+            let _ = water.world.update_bed_radii(slot.water_index, &new_bed);
 
-            // Locate the carved crater center & depth for an accompanying blast splash.
-            let dtheta = TAU / slot.columns as f64;
-            let mut sum_cos = 0.0_f64;
-            let mut sum_sin = 0.0_f64;
-            let mut max_drop = 0.0_f64;
-            let mut carved_cols = 0usize;
-            for (col, (&old_r, &new_r)) in old_bed.iter().zip(new_bed.iter()).enumerate() {
-                let drop = old_r - new_r;
-                if drop > 0.5 {
-                    let theta = (col as f64 + 0.5) * dtheta;
-                    sum_cos += theta.cos() * drop;
-                    sum_sin += theta.sin() * drop;
-                    max_drop = max_drop.max(drop);
-                    carved_cols += 1;
+            // Only emit crater splashes and count crater syncs for actual
+            // excavation on an already-attached terrain planet; attaching
+            // terrain after water is silent bed synchronization.
+            if had_terrain {
+                let dtheta = TAU / slot.columns as f64;
+                let splashes = carved_arc_splashes(&old_bed, &new_bed, dtheta);
+                if !splashes.is_empty() {
+                    for impulse in splashes {
+                        let _ = water.world.kick_splash(slot.water_index, impulse);
+                    }
+                    water.crater_syncs += 1;
                 }
             }
-
-            let _ = water.world.update_bed_radii(slot.water_index, &new_bed);
-            if carved_cols > 0 {
-                let crater_angle = sum_sin.atan2(sum_cos).rem_euclid(TAU);
-                let _ = water.world.kick_splash(
-                    slot.water_index,
-                    SplashImpulse {
-                        local_angle: crater_angle,
-                        half_arc: (carved_cols as f64 * dtheta * 0.65).clamp(0.12, 0.45),
-                        eject_fraction: (0.14 + max_drop * 0.018).clamp(0.14, 0.42),
-                        radial_speed: (10.0 + max_drop * 1.0).clamp(10.0, 24.0),
-                        tangential_spread: 4.5,
-                        max_drops: 6,
-                    },
-                );
-            }
             slot.terrain_hash = Some(terrain.hash);
-            water.crater_syncs += 1;
         }
     }
 
-    // 2. Step polar oceans and multi-gravity ballistic droplets using the live
-    //    Spacewars gravity sources already assembled by `apply_world_gravity`.
-    let source_count = (usize::from(state.sun.is_some()) + state.planets.len())
-        .min(state.gravity_participants.len());
-    let sources = &state.gravity_participants[..source_count];
-    step_with_spacewars_gravity(
-        &mut water.world,
-        f64::from(dt),
-        sources,
-        state.config.delta_time(),
-    );
-
-    // 3. Apply radial buoyancy, stability-clamped drag, and water-entry splash
-    //    kicks to live Rapier bodies (ships, tanks, rovers, pilots, debris,
-    //    detached terrain fragments, and loose wood).
+    // 2. Apply radial buoyancy, stability-clamped drag, and hysteresis-armed
+    //    water-entry splashes to live Rapier bodies at their consistent pose `t`.
     let mut actors: Vec<(u64, PhysicsBodyId, f32, bool)> = Vec::new();
     for (idx, ship) in state.ships.iter().enumerate() {
         if ship.dead || state.physics.ship_is_constrained(idx) {
@@ -466,7 +629,7 @@ pub(crate) fn step_and_apply_forces(
         actors.push((entity.value(), wood.body, WOOD_WATER_RADIUS, false));
     }
 
-    let mut seen_wet: BTreeSet<u64> = BTreeSet::new();
+    let mut seen_disarmed: BTreeSet<u64> = BTreeSet::new();
     let mut queued_splashes: Vec<(usize, SplashImpulse)> = Vec::new();
     water.last_immersed_bodies = 0;
 
@@ -497,7 +660,6 @@ pub(crate) fn step_and_apply_forces(
             continue;
         }
 
-        seen_wet.insert(key);
         water.last_immersed_bodies += 1;
 
         // Stability-clamp explicit drag so light hulls can never overshoot or
@@ -527,10 +689,13 @@ pub(crate) fn step_and_apply_forces(
             state.physics.world.apply_torque(body, torque, true);
         }
 
-        // Trigger a volume-conserving splash when a dry body plunges into the
-        // ocean at speed.
-        let prev_sub = water.body_submerged.get(&key).copied().unwrap_or(0.0);
-        if prev_sub < 0.05 && imm.submerged_fraction >= 0.08 {
+        // Hysteresis entry splash: stay armed across the [0.05, 0.08) band,
+        // consume on crossing >= 0.08, and re-arm once below 0.05.
+        let was_disarmed = water.splash_disarmed.contains(&key);
+        if imm.submerged_fraction < ENTRY_SPLASH_REARM_SUBMERGED {
+            // Dry/barely touching: stays armed (not added to `seen_disarmed`).
+        } else if !was_disarmed && imm.submerged_fraction >= ENTRY_SPLASH_TRIGGER_SUBMERGED {
+            seen_disarmed.insert(key);
             let inward_speed = -(motion.linear_velocity - imm.water_velocity).dot(imm.radial_up);
             if inward_speed > 3.5 {
                 let planet = &water.world.planets()[water_planet_idx];
@@ -558,11 +723,12 @@ pub(crate) fn step_and_apply_forces(
                     },
                 ));
             }
+        } else if was_disarmed {
+            seen_disarmed.insert(key);
         }
-        water.body_submerged.insert(key, imm.submerged_fraction);
     }
 
-    water.body_submerged.retain(|key, _| seen_wet.contains(key));
+    water.splash_disarmed = seen_disarmed;
 
     for (water_planet_idx, impulse) in queued_splashes {
         if let Ok(ejected) = water.world.kick_splash(water_planet_idx, impulse)
@@ -575,8 +741,80 @@ pub(crate) fn step_and_apply_forces(
     state.planetary_water = Some(water);
 }
 
-pub(crate) fn render_in_world(state: &SpacewarsState, camera: Camera2, frame: &mut RenderFrame) {
-    render_in_world_on_layer(state, camera, 480.0, WATER_WORLD_BASE_LAYER, frame);
+/// Phase 2 (immediately after `state.physics.step(dt)`): advances planetary
+/// oceans and multi-gravity ballistic droplets smoothly from the pre-step pose
+/// `t` to Rapier's actual completed post-step pose `t + dt`, preserving
+/// continuous swept capture and keeping rendered oceans aligned with terrain.
+pub(crate) fn advance_after_physics(state: &mut SpacewarsState, dt: f32) {
+    if state.planetary_water.is_none() || !dt.is_finite() || dt <= 0.0 {
+        return;
+    }
+
+    let mut water = state
+        .planetary_water
+        .take()
+        .expect("checked planetary_water.is_some()");
+
+    for slot in &water.slots {
+        if slot.planet_index >= state.planets.len() {
+            continue;
+        }
+        let pose_end = completed_planet_pose(state, slot.planet_index);
+        let _ = water.world.set_planet_pose(slot.water_index, pose_end);
+    }
+
+    // Build post-step gravity sources matching Rapier's completed planet
+    // positions so droplets accelerate cleanly toward the live planet bodies.
+    let mut sources = Vec::with_capacity(usize::from(state.sun.is_some()) + state.planets.len());
+    if let Some(sun) = state.sun {
+        sources.push(GravityParticipant::direct_source(
+            GravityId::new(1),
+            sun.position,
+            sun.mass,
+        ));
+    }
+    for (index, planet) in state.planets.iter().enumerate() {
+        let pos = state
+            .physics
+            .world
+            .motion(state.physics.planet_body(index))
+            .map_or(planet.position, |m| m.position);
+        let id = GravityId::new(index as u64 + 2);
+        if state.terrain.planets.contains_key(&index) {
+            sources.push(GravityParticipant::spherical_source(
+                id,
+                pos,
+                planet.mass,
+                planet.radius,
+            ));
+        } else {
+            sources.push(GravityParticipant::direct_source(id, pos, planet.mass));
+        }
+    }
+
+    step_with_spacewars_gravity(
+        &mut water.world,
+        f64::from(dt),
+        &sources,
+        state.config.delta_time(),
+    );
+
+    state.planetary_water = Some(water);
+}
+
+pub(crate) fn render_in_world_with_viewport(
+    state: &SpacewarsState,
+    camera: Camera2,
+    viewport_height: f32,
+    frame: &mut RenderFrame,
+) {
+    render_in_world_on_layer(
+        state,
+        camera,
+        viewport_height,
+        WATER_WORLD_BASE_LAYER,
+        frame,
+    );
 }
 
 pub(crate) fn render_in_world_on_layer(
@@ -586,7 +824,7 @@ pub(crate) fn render_in_world_on_layer(
     base_layer: i32,
     frame: &mut RenderFrame,
 ) {
-    let Some(water) = &state.planetary_water else {
+    let Some(water) = state.planetary_water.as_deref() else {
         return;
     };
     render_planetary_water_on_layer(
@@ -602,7 +840,7 @@ impl SpacewarsScenario {
     /// Initializes an interactive Spacewars planetary water world at true
     /// Spacewars meter/tonne/second scale (`SURFACE_GRAVITY = 18 m/s²`):
     /// - Planet 0: 60 m destructible ocean world (`18 m/s²`, 6 m global ocean)
-    /// - Planet 1: 22 m destructible water moon (`~6.3 m/s²`, 2.5 m ocean)
+    /// - Planet 1: 22 m destructible water moon (`18 m/s²`, 2.5 m ocean)
     /// - Player 1 ship positioned above the north ocean ready to fly, carve
     ///   craters with cannon, splash down and float, or fly to the water moon
     /// - One buoyant (gold) and one dense (crimson) asteroid poised to splash
@@ -641,7 +879,7 @@ impl SpacewarsScenario {
             PlanetState {
                 position: moon_center,
                 radius: 22.0,
-                mass: surface_mass(22.0) * 0.35,
+                mass: surface_mass(22.0),
                 color: Color::rgb(0.45, 0.48, 0.54),
                 owner_id: None,
                 capturing_player_id: None,
@@ -731,7 +969,7 @@ impl SpacewarsScenario {
         state
             .enable_planet_water(1, 2.5)
             .expect("enable moon ocean");
-        if let Some(water) = &mut state.planetary_water {
+        if let Some(water) = state.planetary_water.as_deref_mut() {
             water.water_fixture = true;
         }
         refresh_player_planet_counts(&mut state);
@@ -739,26 +977,79 @@ impl SpacewarsScenario {
     }
 
     pub fn render_water_fixture(state: &SpacewarsState) -> RenderFrame {
+        Self::render_water_fixture_for_viewport(state, 800.0, 480.0)
+    }
+
+    pub fn render_water_fixture_for_viewport(
+        state: &SpacewarsState,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> RenderFrame {
+        let vp_w = if viewport_width.is_finite() && viewport_width > 1.0 {
+            viewport_width
+        } else {
+            800.0
+        };
+        let vp_h = if viewport_height.is_finite() && viewport_height > 1.0 {
+            viewport_height
+        } else {
+            480.0
+        };
+        let aspect = (vp_w / vp_h).clamp(0.25, 4.0);
         let follow = state
             .planetary_water
-            .as_ref()
+            .as_deref()
             .is_some_and(|w| w.follow_ship);
         let camera = if follow {
             player_camera(state, 0)
         } else {
-            let center = if state.planets.len() >= 2 {
-                (state.planets[0].position + state.planets[1].position) * 0.5
-                    + Vec2::new(-18.0, 0.0)
-            } else {
-                state
-                    .planets
-                    .first()
-                    .map_or(Vec2::new(500.0, 500.0), |p| p.position)
-            };
-            Camera2::new(render_point(center), 255.0)
+            // Fit both oceans, the ship, and both demo asteroids into the
+            // active viewport aspect (portrait or landscape) with room for
+            // top/bottom HUD banners.
+            let mut min_x = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            if let Some(water) = state.planetary_water.as_deref() {
+                for slot in &water.slots {
+                    let planet = &water.world.planets()[slot.water_index];
+                    let c = planet.pose().center;
+                    let r = (0..planet.columns())
+                        .map(|col| planet.surface_radius_at(col))
+                        .fold(planet.reference_radius(), f64::max)
+                        as f32;
+                    min_x = min_x.min(c.x - r);
+                    max_x = max_x.max(c.x + r);
+                    min_y = min_y.min(c.y - r);
+                    max_y = max_y.max(c.y + r);
+                }
+            }
+            if !min_x.is_finite() {
+                min_x = 384.0;
+                max_x = 652.0;
+                min_y = 434.0;
+                max_y = 588.0;
+            }
+            // Include the north launch altitude above Planet 0 so Player 1
+            // starts well clear of the top HUD band in both orientations.
+            if let Some(p0) = state.planets.first() {
+                max_y = max_y.max(p0.position.y + p0.radius + 30.0);
+            }
+            let center = Vec2::new(0.5 * (min_x + max_x), 0.5 * (min_y + max_y));
+            let span_w = (max_x - min_x) + 34.0;
+            let span_h = (max_y - min_y) + 20.0;
+            // HUD bars occupy ~27% of vertical viewport height.
+            let height_for_vertical = span_h / 0.70;
+            let height_for_horizontal = span_w / aspect;
+            let height = height_for_vertical.max(height_for_horizontal).max(255.0);
+            Camera2::new(render_point(center), height)
         };
 
-        let mut frame = render_state_with_camera(state, camera, RenderOptions::player());
+        let options = RenderOptions {
+            show_ship_labels: false,
+            ..RenderOptions::player()
+        };
+        let mut frame = render_state_with_camera_and_viewport(state, camera, vp_h, options);
         let center = Vec2::new(camera.center.x, camera.center.y);
         for (bottom, top) in [(0.36, 0.5), (-0.5, -0.37)] {
             let color = RenderColor::rgba(0.015, 0.025, 0.04, 0.92);
@@ -772,6 +1063,9 @@ impl SpacewarsScenario {
                 )),
             );
         }
+        let compact = vp_w < 600.0;
+        let title_size = if compact { 15.0 } else { 20.0 };
+        let body_size = if compact { 10.5 } else { 12.5 };
         let text = |frame: &mut RenderFrame, y: f32, message: String, size, color| {
             frame.push_primitive(
                 21,
@@ -788,22 +1082,31 @@ impl SpacewarsScenario {
             &mut frame,
             0.455,
             "SPACEWARS PLANETARY WATER".into(),
-            20.0,
+            title_size,
             RenderColor::WHITE,
         );
+        let top_help = if compact {
+            "K/West: Cannon  Space/South: Laser  W/S/A/D: Fly"
+        } else {
+            "Cannon: K / West   Laser: Space / South   Turn: A/D   Thrust: W / RT   Brake: S / LT"
+        };
         text(
             &mut frame,
             0.402,
-            "Cannon: K / Y (carve craters)   Laser: Space / B   Turn: A/D   Thrust: W   Brake: S"
-                .into(),
-            12.5,
+            top_help.into(),
+            body_size,
             RenderColor::WHITE,
         );
+        let bottom_help = if compact {
+            "T/North: Splash  V/LB: View  U/I: Zoom  Esc: Pause"
+        } else {
+            "T / North: Moon Splash   V / LB: Orbital/Ship View   U/I: Zoom   Esc / Start: Pause"
+        };
         text(
             &mut frame,
             -0.402,
-            "T / X: moon splash   V / L: orbital/ship view   U/I: zoom   Esc: pause".into(),
-            12.5,
+            bottom_help.into(),
+            body_size,
             RenderColor::WHITE,
         );
         let diag = state.planetary_water_diagnostics().unwrap_or_default();
@@ -811,7 +1114,7 @@ impl SpacewarsScenario {
             &mut frame,
             -0.458,
             format!(
-                "Hull {:.0}%   Droplets {}   Transfers {}   Splashes {}   Craters {}   Vol {:.0} m²",
+                "Hull {:.0}%  Drops {}  Transfers {}  Splashes {}  Craters {}  Vol {:.0} m²",
                 100.0 * state.ships[0].life / state.ships[0].life_max.max(1.0),
                 diag.droplets,
                 diag.inter_body_transfers,
@@ -819,7 +1122,7 @@ impl SpacewarsScenario {
                 diag.crater_syncs,
                 diag.total_volume,
             ),
-            12.5,
+            body_size,
             RenderColor::rgb(0.45, 0.88, 1.0),
         );
         frame
@@ -829,6 +1132,7 @@ impl SpacewarsScenario {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::planetary_water::spacewars_gravity_config;
     use std::time::Duration;
 
     const STEP_DT: Duration = Duration::from_nanos(16_666_667);
@@ -838,6 +1142,11 @@ mod tests {
         let mut state = SpacewarsScenario::init_water_fixture(42);
         let initial_vol = state.planetary_water().unwrap().total_volume();
         assert!(initial_vol > 1_000.0);
+
+        // Verify both Planet 0 and Moon 1 use standard 18 m/s² surface gravity
+        // (no undocumented gravity exception).
+        assert_eq!(state.planets[0].mass, surface_mass(60.0));
+        assert_eq!(state.planets[1].mass, surface_mass(22.0));
 
         // Trigger a moon-to-planet splash via fixture controls on tick 1.
         let trigger = [water_fixture_controls(true, false)];
@@ -879,9 +1188,10 @@ mod tests {
             diag.crater_syncs >= 1,
             "expected live terrain crater sync: {diag:?}"
         );
+        // Moon trigger + buoyant amber asteroid + dense crimson asteroid + Player 1 ship.
         assert!(
-            diag.entry_splashes >= 2,
-            "expected moon splash + debris splashdown: {diag:?}"
+            diag.entry_splashes >= 3,
+            "expected moon splash plus both asteroids splashing: {diag:?}"
         );
         assert!(
             diag.inter_body_transfers > 0,
@@ -906,14 +1216,362 @@ mod tests {
             "dense asteroid did not sink toward bedrock: r={dense_r:.2}"
         );
 
-        // Both orbital and follow-ship views render cleanly with finite coords.
-        let orbital = SpacewarsScenario::render_water_fixture(&state);
-        assert!(orbital.layers.iter().any(|l| l.z == WATER_WORLD_BASE_LAYER));
+        // Both orbital (landscape + portrait) and follow-ship views render cleanly.
+        let landscape = SpacewarsScenario::render_water_fixture_for_viewport(&state, 800.0, 480.0);
+        let portrait = SpacewarsScenario::render_water_fixture_for_viewport(&state, 480.0, 800.0);
+        assert!(
+            landscape
+                .layers
+                .iter()
+                .any(|l| l.z == WATER_WORLD_BASE_LAYER)
+        );
+        assert!(
+            portrait
+                .layers
+                .iter()
+                .any(|l| l.z == WATER_WORLD_BASE_LAYER)
+        );
+        assert!(
+            portrait.camera.height > landscape.camera.height,
+            "portrait camera should zoom out to fit both planets horizontally"
+        );
         let toggle_view = [water_fixture_controls(false, true)];
         SpacewarsScenario::step(&mut state, &toggle_view, STEP_DT);
         let closeup = SpacewarsScenario::render_water_fixture(&state);
         assert!(closeup.layers.iter().any(|l| l.z == WATER_WORLD_BASE_LAYER));
-        assert_ne!(orbital.camera, closeup.camera);
+        assert_ne!(landscape.camera, closeup.camera);
+    }
+
+    #[test]
+    fn orbiting_planet_water_forces_align_with_comoving_bodies_and_post_step_pose() {
+        let mut state = SpacewarsScenario::init(SpacewarsConfig::default(), 0);
+        // Step on a non-gravity debris tick (`tick % 5 != 0`) so only water
+        // forces can act on the co-moving test asteroids during this step.
+        state.tick = 1;
+        let planet_idx = 2.min(state.planets.len() - 1);
+        let ocean_depth = 6.0_f64;
+        state
+            .enable_planet_water(planet_idx, ocean_depth)
+            .expect("enable water on orbiting planet");
+
+        let planet = state.planets[planet_idx];
+        let vel = fallback_planet_velocity(&planet, state.sun);
+        assert!(vel.length() > 5.0, "expected orbiting planet velocity");
+        let dir = vel.normalized();
+        let surf_r = (planet.radius * BODY_BOUNDS_RADIUS_SCALE) + ocean_depth as f32;
+
+        // Leading asteroid 0.10 m CLEAR of the ocean ahead of planet motion;
+        // trailing asteroid 0.40 m SUBMERGED behind planet motion.
+        let r_ast = 1.0_f32;
+        state.debris.clear();
+        state.debris.push(DebrisState::new(
+            DebrisKind::Asteroid,
+            planet.position + dir * (surf_r + r_ast + 0.10),
+            vel,
+            r_ast,
+            0.0,
+            Color::WHITE,
+        ));
+        state.debris.push(DebrisState::new(
+            DebrisKind::Asteroid,
+            planet.position - dir * (surf_r + r_ast - 0.40),
+            vel,
+            r_ast,
+            0.0,
+            Color::WHITE,
+        ));
+
+        // Step one tick: leading asteroid must NOT receive spurious immersion,
+        // while trailing asteroid MUST receive outward buoyancy, and post-step
+        // ocean center must match Rapier's completed planet pose to < 1e-4 m.
+        SpacewarsScenario::step(&mut state, &[], STEP_DT);
+
+        let post_motion = state
+            .physics
+            .world
+            .motion(state.physics.planet_body(planet_idx))
+            .unwrap();
+        let water_pose = state.planetary_water().unwrap().planets()[0].pose();
+        assert!(
+            (water_pose.center - post_motion.position).length() < 1e-4,
+            "post-step ocean pose {:?} disagreed with Rapier planet {:?}",
+            water_pose.center,
+            post_motion.position
+        );
+
+        let lead_imm = state
+            .planetary_water()
+            .unwrap()
+            .immersion(PlanetaryBodyQuery {
+                center: state.debris[0].position,
+                radius: r_ast,
+                velocity: state.debris[0].velocity,
+                angular_velocity: 0.0,
+            });
+        let trail_imm = state
+            .planetary_water()
+            .unwrap()
+            .immersion(PlanetaryBodyQuery {
+                center: state.debris[1].position,
+                radius: r_ast,
+                velocity: state.debris[1].velocity,
+                angular_velocity: 0.0,
+            });
+        assert_eq!(
+            lead_imm.submerged_fraction, 0.0,
+            "co-moving leading asteroid falsely immersed: {lead_imm:?}"
+        );
+        assert!(
+            trail_imm.submerged_fraction > 0.05,
+            "co-moving trailing asteroid missed immersion: {trail_imm:?}"
+        );
+        assert!(
+            (state.debris[0].velocity - vel).length() < 1e-3,
+            "leading co-moving asteroid got spurious velocity kick: {:?} vs {:?}",
+            state.debris[0].velocity,
+            vel
+        );
+        let trail_outward_dv = (state.debris[1].velocity - vel).dot(-dir);
+        assert!(
+            trail_outward_dv > 0.1,
+            "trailing co-moving asteroid missed outward buoyancy impulse: dv={trail_outward_dv}"
+        );
+
+        // Verify active Surface Sortie Orbit & sunless Translating presets keep
+        // post-step ocean pose and translation velocity aligned with Rapier.
+        for preset in [
+            surface_sortie::SurfaceMotionPreset::Orbit,
+            surface_sortie::SurfaceMotionPreset::Translating,
+        ] {
+            let mut sortie = surface_sortie::SurfaceSortieScenario::init(preset, 0);
+            sortie
+                .world
+                .enable_planet_water(0, 6.0)
+                .expect("enable sortie planet water");
+            for _ in 0..5 {
+                surface_sortie::SurfaceSortieScenario::step(&mut sortie, &[], STEP_DT);
+            }
+            let planet_motion = sortie
+                .world
+                .physics
+                .world
+                .motion(sortie.world.physics.planet_body(0))
+                .unwrap();
+            let pose = sortie.world.planetary_water().unwrap().planets()[0].pose();
+            assert!(
+                (pose.center - planet_motion.position).length() < 1e-4,
+                "{preset:?} post-step ocean pose {:?} disagreed with Rapier {:?}",
+                pose.center,
+                planet_motion.position
+            );
+            if preset == surface_sortie::SurfaceMotionPreset::Translating {
+                let rapier_origin_vel = sortie
+                    .world
+                    .physics
+                    .world
+                    .velocity_at_point(sortie.world.physics.planet_body(0), planet_motion.position)
+                    .unwrap();
+                assert!(
+                    (pose.velocity - rapier_origin_vel).length() < 1e-4
+                        && (pose.velocity - Vec2::new(3.0, 0.0)).length() < 0.02,
+                    "sunless translating planet lost velocity: {:?} (rapier {:?})",
+                    pose.velocity,
+                    rapier_origin_vel
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fast_water_entry_across_hysteresis_band_triggers_splash_for_each_body() {
+        // 1. Isolated fast 22 m/s entry crossing [5%, 8%) in one step triggers
+        //    exactly 1 splash while entering and stays disarmed until seabed impact.
+        let mut fast = SpacewarsScenario::init_water_fixture(42);
+        fast.debris.truncate(1);
+        let p0 = fast.planets[0].position;
+        let surf_r = fast.planets[0].radius * BODY_BOUNDS_RADIUS_SCALE + 6.0;
+        let r_ast = 3.2_f32;
+        fast.debris[0].position = p0 + Vec2::new(0.0, surf_r + r_ast + 0.6);
+        fast.debris[0].velocity = Vec2::new(0.0, -22.0);
+        fast.ships[0].position = p0 + Vec2::new(0.0, 220.0);
+        fast.physics = physics::SpacewarsPhysics::new(500.0, &fast.ships, None, &fast.planets);
+        fast.enable_planet_terrain(0).unwrap();
+
+        for _ in 0..8 {
+            SpacewarsScenario::step(&mut fast, &[], STEP_DT);
+        }
+        let fast_diag = fast.planetary_water_diagnostics().unwrap();
+        assert_eq!(
+            fast.debris.len(),
+            1,
+            "asteroid should not have shattered yet"
+        );
+        assert_eq!(fast_diag.immersed_bodies, 1);
+        assert_eq!(
+            fast_diag.entry_splashes, 1,
+            "expected isolated fast 22 m/s body to trigger exactly 1 entry splash: {fast_diag:?}"
+        );
+
+        // 2. Each fixture asteroid tested independently triggers its own splash
+        //    (neither can pass silently across the [5%, 8%) hysteresis band).
+        for keep_idx in 0..2 {
+            let mut single = SpacewarsScenario::init_water_fixture(42);
+            let asteroid = single.debris[keep_idx].clone();
+            single.debris = vec![asteroid];
+            single.ships[0].position = p0 + Vec2::new(0.0, 220.0);
+            single.physics =
+                physics::SpacewarsPhysics::new(500.0, &single.ships, None, &single.planets);
+            single.enable_planet_terrain(0).unwrap();
+
+            for _ in 0..60 {
+                SpacewarsScenario::step(&mut single, &[], STEP_DT);
+            }
+            let diag = single.planetary_water_diagnostics().unwrap();
+            assert!(
+                diag.entry_splashes >= 1,
+                "fixture asteroid {keep_idx} crossed surface without triggering splash: {diag:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn simultaneous_craters_splash_only_carved_arcs_and_initial_terrain_attach_is_silent() {
+        // 1. Enabling water BEFORE terrain must not trigger phantom splashes.
+        let mut attach_state = SpacewarsScenario::init(SpacewarsConfig::default(), 7);
+        attach_state.enable_planet_water(0, 6.0).unwrap();
+        attach_state.enable_planet_terrain(0).unwrap();
+        SpacewarsScenario::step(&mut attach_state, &[], STEP_DT);
+        let attach_diag = attach_state.planetary_water_diagnostics().unwrap();
+        assert_eq!(attach_diag.crater_syncs, 0);
+        assert_eq!(attach_diag.droplets, 0);
+
+        // 2. Two simultaneous craters at 0° and 90° must kick splashes at 0°
+        //    and 90°, leaving untouched 45° terrain water untouched.
+        let mut state = SpacewarsScenario::init_water_fixture(42);
+        state.debris.clear();
+        state.ships[0].position = Vec2::new(150.0, 500.0);
+        state.physics = physics::SpacewarsPhysics::new(500.0, &state.ships, None, &state.planets);
+        state.enable_planet_terrain(0).unwrap();
+        state.enable_planet_terrain(1).unwrap();
+        SpacewarsScenario::step(&mut state, &[], STEP_DT);
+
+        let c_east = state
+            .planet_terrain(0)
+            .unwrap()
+            .local_to_cell(Vec2::new(56.0, 0.0))
+            .unwrap();
+        let c_north = state
+            .planet_terrain(0)
+            .unwrap()
+            .local_to_cell(Vec2::new(0.0, 56.0))
+            .unwrap();
+        state
+            .queue_planet_edit(
+                0,
+                TerrainEdit {
+                    brush: Brush::Circle {
+                        center: c_east,
+                        radius: 8,
+                    },
+                    mode: EditMode::Remove,
+                },
+            )
+            .unwrap();
+        state
+            .queue_planet_edit(
+                0,
+                TerrainEdit {
+                    brush: Brush::Circle {
+                        center: c_north,
+                        radius: 8,
+                    },
+                    mode: EditMode::Remove,
+                },
+            )
+            .unwrap();
+
+        let col_45 = state.planetary_water().unwrap().planets()[0].angle_to_column(PI * 0.25);
+        let vol_45_before = state.planetary_water().unwrap().planets()[0].volumes()[col_45];
+
+        SpacewarsScenario::step(&mut state, &[], STEP_DT);
+        let vol_45_after = state.planetary_water().unwrap().planets()[0].volumes()[col_45];
+        assert!(
+            (vol_45_after - vol_45_before).abs() < 0.5,
+            "untouched 45° column lost water from simultaneous 0°+90° craters: {vol_45_before} -> {vol_45_after}"
+        );
+        assert!(
+            state.planetary_water().unwrap().droplets().len() >= 8,
+            "expected droplets from both simultaneous craters"
+        );
+    }
+
+    #[test]
+    fn water_gravity_matches_live_terrain_uniform_sphere_inside_crater() {
+        let state = SpacewarsScenario::init_water_fixture(42);
+        let p0 = state.planets[0];
+        let water_p0 = &state.planetary_water().unwrap().planets()[0];
+        assert!((water_p0.reference_radius() - f64::from(p0.radius)).abs() < 1e-9);
+
+        let probe_r = 50.0_f32;
+        let sources = [GravityParticipant::spherical_source(
+            GravityId::new(1),
+            p0.position,
+            p0.mass,
+            p0.radius,
+        )];
+        let live_g = engine_gravity::sample_acceleration(
+            p0.position + Vec2::new(probe_r, 0.0),
+            &sources,
+            spacewars_gravity_config(state.config.delta_time()),
+        )
+        .length();
+        let water_g = (water_p0.surface_gravity()
+            * (f64::from(probe_r) / water_p0.reference_radius())) as f32;
+        assert!(
+            (live_g - water_g).abs() < 1e-3,
+            "water gravity {water_g} disagreed with live terrain gravity {live_g} at r={probe_r}"
+        );
+    }
+
+    #[test]
+    fn enable_planet_water_is_idempotent_and_rejects_invalid_inputs_atomically() {
+        let mut state = SpacewarsScenario::init(SpacewarsConfig::default(), 7);
+        assert_eq!(
+            state.enable_planet_water(0, f64::MAX),
+            Err(PlanetaryWaterError::InvalidAmount)
+        );
+        assert!(
+            state.planetary_water().is_none(),
+            "failed enable_planet_water left empty water state installed"
+        );
+        assert_eq!(
+            state.enable_planet_water(999, 5.0),
+            Err(PlanetaryWaterError::InvalidIndex)
+        );
+        assert!(state.planetary_water().is_none());
+
+        let added = state.enable_planet_water(0, 6.0).unwrap();
+        assert!(added > 0.0);
+        // Kick a splash so ocean volume drops while droplets fly; repeating
+        // enable_planet_water must remain a no-op rather than refilling.
+        state
+            .planetary_water_mut()
+            .unwrap()
+            .kick_splash(
+                0,
+                SplashImpulse {
+                    local_angle: 0.0,
+                    half_arc: 0.3,
+                    eject_fraction: 0.4,
+                    radial_speed: 12.0,
+                    tangential_spread: 2.0,
+                    max_drops: 4,
+                },
+            )
+            .unwrap();
+        assert_eq!(state.enable_planet_water(0, 6.0).unwrap(), 0.0);
+        // Explicit refill tops up the missing ocean volume.
+        assert!(state.refill_planet_water(0, 6.0).unwrap() > 0.0);
     }
 
     #[test]

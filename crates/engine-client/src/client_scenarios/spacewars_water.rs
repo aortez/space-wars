@@ -25,7 +25,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         captures_gamepad_start: false,
         captures_gamepad_select: false,
     },
-    controls_help: "Space-Wars Water: fly above a destructible 60 m ocean planet and 22 m water moon. Player 1: W thrust, S brake, X reverse, A/D turn, J wings, Space laser, K cannon (carves craters that oceans flood), U/I zoom. T / X triggers a multi-gravity moon-to-planet water splash; V / L toggles orbital and follow-ship views. Esc/Start pauses.",
+    controls_help: "Space-Wars Water: fly above a destructible 60 m ocean planet and 22 m water moon. Player 1: W thrust, S brake, X reverse, A/D turn, J wings, Space laser, K cannon (carves craters that oceans flood), U/I zoom. Gamepad: left stick or d-pad turns, RT thrusts, LT brakes, East face reverses, RB closes wings, South face fires laser, West face fires cannon. T or North face triggers a multi-gravity moon-to-planet water splash; V or LB toggles orbital and follow-ship views. Esc/Start pauses.",
     create,
 };
 
@@ -69,8 +69,12 @@ impl ClientScenario for SpacewarsWaterClientScenario {
         actions
     }
 
-    fn render_frames(&self, _viewport: Viewport) -> Vec<RenderFrame> {
-        vec![SpacewarsScenario::render_water_fixture(&self.state)]
+    fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
+        vec![SpacewarsScenario::render_water_fixture_for_viewport(
+            &self.state,
+            viewport.width,
+            viewport.height,
+        )]
     }
 
     fn frame_layout(&self) -> FrameLayout {
@@ -148,6 +152,9 @@ mod tests {
 
         let frames = client.render_frames(Viewport::new(1024.0, 768.0));
         assert_eq!(frames.len(), 1);
+        let portrait = client.render_frames(Viewport::new(480.0, 800.0));
+        assert_eq!(portrait.len(), 1);
+        assert!(portrait[0].camera.height > frames[0].camera.height);
         let diag = client.runtime_diagnostics();
         assert!(diag.contains("spacewars_water_planets=2"), "{diag}");
         assert!(diag.contains("spacewars_water_splashes="), "{diag}");
