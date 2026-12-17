@@ -1,15 +1,16 @@
 //! A lit block can shed water straight onto the ledge below it.
 //! Remember where runoff collected, even after it drips away.
 use super::*;
-use crate::{fonts::CellMask, rain::RainEvent};
+use crate::{
+    fonts::CellMask,
+    rain::{PUDDLE_DEPTH, RainEvent},
+};
 use engine_water::WaterWorld;
 use std::collections::BTreeMap;
 
 /// Five centimeters up the suit, for half a second in a row.
 const BOOT_HEIGHT: f32 = 0.05;
 const WET_TICKS: u64 = SECOND / 2;
-/// A centimeter of water on either half of a ledge rules it out.
-const PUDDLE: f64 = 0.01;
 
 #[derive(Default)]
 pub(super) struct Shelter {
@@ -93,7 +94,7 @@ impl Shelter {
             };
             let puddle = |at| {
                 rain.runoff(slot, at)
-                    .is_some_and(|pool| pool.columns().any(|c| c.surface - c.bed >= PUDDLE))
+                    .is_some_and(|pool| pool.columns().any(|c| c.surface - c.bed >= PUDDLE_DEPTH))
             };
             let gap = (f32::from(block.headroom) + 1.0 - 2.0 * CELL_HALF) * pitch;
             if puddle(cell)

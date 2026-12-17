@@ -26,6 +26,9 @@ use surfaces::{DigitSurfaces, PARCELS};
 #[cfg(test)]
 const SOURCE_LIMIT: usize = PARCELS - RELEASE_SLOTS - 2;
 
+/// Water that is visible as a puddle on a digit ledge, in meters.
+pub(crate) const PUDDLE_DEPTH: f64 = 0.01;
+
 pub const RAINING_TICKS: u64 = 20 * 60;
 /// The drain waits on falling water: it was 20 s at the room's old pull and is
 /// 2.17 times as long at the world's on the cabinet, and slows by another

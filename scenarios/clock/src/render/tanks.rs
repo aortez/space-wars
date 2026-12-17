@@ -601,6 +601,8 @@ pub(super) fn pilot(
     let at =
         |x: f32, y: f32| motion.position + (Vec2::new(x, y) * size).rotate_radians(motion.angle);
     let legs = faded(SUIT, color.a);
+    // A planted foot ends on the support, including a low step.
+    let sole = -survivor::spec(scale).half_height() / size;
     for side in [-1.0, 1.0] {
         // Running, each leg swings forward and back, half a stride behind
         // the other, and lifts its foot as it comes forward.
@@ -613,10 +615,10 @@ pub(super) fn pilot(
                 let swing = (seconds * TAU * STRIDE_HZ + (side + 1.0) * FRAC_PI_2).sin();
                 at(
                     side * 0.06 + facing * 0.3 * swing,
-                    -0.8 + 0.15 * swing.max(0.0),
+                    sole + 0.15 * swing.max(0.0),
                 )
             }
-            _ => at(side * 0.12, -0.8),
+            _ => at(side * 0.12, sole),
         };
         strip(
             frame,
