@@ -2187,9 +2187,13 @@ weather the spaceling prefers the top of a column. A lower ledge can
 give it a foothold when the top is beyond a single charge. It brings
 one perch to the arena, a solid square under the block it stands on.
 The perch stays there while it charges, then moves to the destination
-once the pilot pushes off. Losing the digit costs it that support. The
-birds bring perches of their own. It can rest on the closed floor, on
-either bank of an open drain and on Meltdown's moving bed.
+once the pilot pushes off. A piece of loose wood touching that perch
+can keep the square solid after takeoff. The grove supplies the square
+until the pilot comes back, the wood leaves or the cell goes. During
+a spider visit the wood can rest on the spider's solid cells. Aquarium
+also supplies a solid face when it shares the arena with a duck. The
+birds bring perches of their own. The pilot can rest on the closed
+floor, on either bank of an open drain and on Meltdown's moving bed.
 
 **Getting about.** Both the visitor and the escaping survivor use the
 same physical jetpack as Spaceling Lab and Spacewars. When the hills
@@ -2384,6 +2388,21 @@ A knockdown, a new event, a disappearing ledge or losing the load in
 flight ends the attempt. The pieces stay in the room.
 See [the replays](design/spaceling-scavenging.md#when-the-first-pull-fails).
 
+**Coming back.** When rain finds the pilot out in the open, it checks
+its [old step](design/spaceling-scavenging.md#back-before-0330) first.
+It needs the same piece on the same covered cell, a stable top high
+enough to keep its boots dry, room to land and enough charge to reach it. It
+aims for the wood where it lies now. If the wood moves out from under
+the approach, the pilot looks for other shelter.
+
+A change from 03:27 to 03:28 leaves a step on the 2 alone. At 03:30
+the 3 replaces every cell of the 2, including the bottom row that
+looks unchanged. The old support goes and the wood can fall. If a
+spider is visiting, its new cell can catch the wood. The pilot still
+loses the old site. Once the spider leaves, that cell goes with it.
+A resize also retires the support before the grove moves to fit the
+new view.
+
 The optional `stranded.spaceling.wood_trip` in `clock state` identifies
 the wood by `entity`. Its `stage` is `approaching`, `cutting`, `pulling`,
 `carrying`, `settling`, `climbing`, `delivered` or `abandoned`. A step
@@ -2395,7 +2414,8 @@ and `offcut` names the bare half left behind. The three horizontal
 positions `from_milli`, `goal_milli` and `at_milli` give the start,
 target and last observation in millimeters. The last observation stops
 updating when the trip ends.
-A step that later washes away still counts as delivered.
+A step that later washes away still counts as delivered. The pilot
+keeps the original trip record when it returns to the wood.
 
 **In the arena.** Its claim, `stranded`, reserves a body and perch with
 one collider each, and one hand joint. The arena keeps that room whether or not a
@@ -7404,11 +7424,14 @@ The arena still steps once per moving frame. A pause advances neither timer.
 
 **Limits.** The fixture uses a single tree. A second admission returns
 `residents`, even after death. An occupied site returns `placement`.
-The same arena claim covers the entire grove in the event. It reserves
-582 bodies, 582 colliders and 393 joints, with up to 192 extra needle
-colliders during snow. A resize translates the trees and fallen wood
-together. A tree that falls entirely below the room leaves on its own.
-The last one out releases the claim.
+The same arena claim covers the entire grove in the event. The trees
+and their offcuts reserve 582 bodies, 582 colliders and 393 joints,
+with up to 192 extra needle colliders during snow. The grove also
+reserves a body and collider for each of the 216 digit cells. Only
+cells still holding loose wood need their own square after the visitor
+leaves. A resize translates the trees and fallen wood together.
+A tree that falls entirely below the room leaves on its own. The last
+one out releases the claim.
 
 | Work | Limit per tree |
 | --- | --- |

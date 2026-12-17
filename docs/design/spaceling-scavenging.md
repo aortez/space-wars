@@ -296,6 +296,86 @@ with wet boots in the matched showers, from 131.47 seconds combined
 on bare ledges to 0.35 seconds on the wood. On 14 steps the boots
 stayed clear throughout.
 
+### Back before 03:30
+
+The pilot can leave a step on a digit and come back in the next storm.
+The wood stays loose. Once an offcut touches down on a perch, the
+grove can supply the same square while the pilot is elsewhere, even
+after the visit ends. The handoff happens before the physics step.
+The wood keeps its position, velocity and buoyancy. It can bob above
+the square, slide off an edge or fall when its cell moves or disappears.
+Each new glyph has fresh surface identities, including where the same
+pixels light up again.
+
+The builder remembers the offcut and its original cell. In rain, an
+exposed pilot checks for a covered, reachable ledge away from crows.
+It looks down at the wood to find a level top, checks for solid support
+underneath and tests the water at boot height. During the flight it
+keeps checking. A landing requires the suit to stand on that piece.
+If the wood gets knocked away, the pilot can divert to another roof.
+
+To see it, use the [same event sequence](#does-the-step-help) with
+seed 9715 on a 16:9 display. Start at 03:24:00 and advance the reading
+every second. Wait three minutes after delivery to start the second
+light shower. The [return tests](../../scenarios/clock/src/stranded/tests/wood/step/reuse.rs)
+run this visit and also interrupt the flight with a hit or a clock edit.
+
+| Time | What to watch |
+| --- | --- |
+| 03:26:16 | The pilot stands on its step on the bottom row of the 2. |
+| 03:27:31 | It leaves for the top of the digit. The wood stays behind. |
+| 03:28:00 | The 7 changes to an 8. The step and the flag on the 2 stay put. |
+| 03:29:16 | Rain starts. The pilot comes back from the far bank, about 48 m across the room. |
+| 03:29:21 | It lands on the same piece with 28% charge. The boots stay dry. |
+| 03:30:00 | The 2 becomes a 3. The bottom row still looks lit, but the original cell is gone. The wood falls. |
+| 03:30:02 | The pilot lands under another roof on the 3. |
+
+We replayed the 17 builds above with four delays before the second
+light shower. Six visits held the reading fixed. Eleven advanced it
+every second. A return counts once the same offcut supports the pilot
+again, even if the cell disappears later in the shower.
+
+| Delay after delivery | Returned, fixed reading (6) | Returned, running clock (11) | Cell replaced before rain | Beyond direct jetpack range |
+| --- | ---: | ---: | ---: | ---: |
+| 81 s | 6 | 10 | 1 | 0 |
+| 3 min | 4 | 3 | 6 | 4 |
+| 5 min | 4 | 2 | 8 | 3 |
+| 10 min | 5 | 0 | 9 | 3 |
+
+At 81 seconds the pilots had time to leave and land elsewhere. After
+returning, 13 stayed dry and the other three spent 0.35 s combined with
+wet boots. In heavy rain at the same delay, all 16 got wet and eight
+moved to other ledges. Every pilot in these replays was standing when
+the room finished draining.
+
+We then left 45 seconds between each drain and the next shower. Seven
+of the 17 pilots used the same piece in each of four light showers.
+Five had a fixed reading. The two running clocks started at 03:28:00
+and 03:28:10. Both pilots built on the leading zero. In the fourth
+shower both spent about 11 seconds on the wood before runoff reached
+their boots and they moved to another ledge.
+
+In a separate run with heavy rain first, four of the 16 usable pieces
+washed away. None of those pilots aimed for the missing wood when the
+next light shower began.
+
+### A spider at half past
+
+Build the [11:28:50 step](#does-the-step-help) on a 16:9 display. Skip
+the second shower. Let the pilot leave the step and land on top of
+the 2. Set the reading to 11:29:52, preview Spider and advance the
+reading every second. For comparison, repeat without the spider.
+
+At 11:30 the original ledge disappears in both runs. Without the
+spider the wood falls to the floor. During a visit the spider needs
+solid cells to climb, so the bottom row of the new 3 catches the wood.
+The pilot has still lost its old site.
+
+In this replay the spider swung underneath the 3, climbed onto the
+bottom row and walked across it. About 18 seconds after the change
+its body touched the step and pushed it through the gap between cells.
+The wood landed on the floor while the spider kept climbing.
+
 ## When does a pile become shelter?
 
 In [Rain Shelter](../spaceling-lab.md#rain-shelter), one spaceling can

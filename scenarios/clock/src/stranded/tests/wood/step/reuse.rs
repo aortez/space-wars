@@ -1,0 +1,294 @@
+//! A second storm after the builder has gone exploring.
+use super::*;
+
+fn away() -> (ClockState, Block, BodyId) {
+    let (mut state, wood) = stand_on_step();
+    let block = spaceling(&state).place.block().unwrap();
+    until_phase(&mut state, Phase::Flying, 76 * SECOND);
+    until_phase(&mut state, Phase::Standing, flight::TRIP_TICKS);
+    let pilot = spaceling(&state);
+    assert_ne!(pilot.perch, Some(block));
+    assert!(pilot.feet.y > block.feet.y + 30.);
+    let world = state.arena.world().unwrap();
+    assert!(ledges::supports(world, block.ledge(), wood));
+    assert!(!ledges::supports(world, perch(), wood));
+    (state, block, wood)
+}
+
+#[test]
+fn another_minute_and_another_shower_bring_the_pilot_back_to_the_same_piece() {
+    let (mut state, block, wood) = away();
+    let flights = spaceling(&state).flights;
+    read(&mut state, [11, 29, 0]);
+    assert!(blocks_of(&state).contains(&block));
+    start(&mut state, ClockEventKind::Rain);
+    assert_eq!(spaceling(&state).place.block(), Some(block));
+    until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
+    for _ in 0..=crate::rain::rain_ticks(spaceling(&state).layout) {
+        let Some(ActiveEvent::Rain(rain)) = &state.active_event else {
+            break;
+        };
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        assert_eq!(pilot.flights, flights + 1);
+        assert_eq!(pilot.perch, Some(block));
+        assert!(!world.contains_entity(block.ledge()));
+        assert!(ledges::supports(world, perch(), wood));
+        let suit = pilot.spaceling.snapshot(world).unwrap();
+        assert_eq!(suit.support.unwrap().collider.entity, wood.entity);
+        assert!(!block.wet_boot(rain, pilot.feet, pilot.angle));
+        tick(&mut state);
+    }
+    assert!(state.event_kind().is_none());
+}
+
+#[test]
+fn the_step_outlives_the_visit_but_not_a_new_glyph_at_the_same_coordinates() {
+    let (mut state, block, wood) = away();
+    spaceling_mut(&mut state).skip(STAY_TICKS);
+    read(&mut state, [11, 29, 59]);
+    for _ in 0..=BEAM_UP_TICKS {
+        tick(&mut state);
+    }
+    assert!(state.stranded.spaceling.is_none());
+    assert!(!state.arena.holds(Owner::Stranded));
+    let world = state.arena.world().unwrap();
+    assert!(ledges::supports(world, block.ledge(), wood));
+    let before = world.motion(wood).unwrap();
+    // Both 2 and 3 have the same bottom row. The cell there is new.
+    read(&mut state, [11, 30, 0]);
+    let replacement = blocks_of(&state)
+        .into_iter()
+        .find(|b| b.key == block.key)
+        .unwrap();
+    assert_ne!(replacement.surface, block.surface);
+    assert_eq!(replacement.feet, block.feet);
+    let world = state.arena.world().unwrap();
+    assert!(!world.contains_entity(block.ledge()));
+    assert_eq!(world.motion(wood), Some(before));
+    // Turning back cannot revive the original surface, even while paused.
+    read(&mut state, [11, 28, 50]);
+    for _ in 0..SECOND {
+        tick(&mut state);
+    }
+    let world = state.arena.world().unwrap();
+    assert!(world.motion(wood).unwrap().position.y < block.feet.y - 5.);
+}
+
+#[test]
+fn an_impact_during_the_return_diverts_the_pilot_instead_of_chasing_falling_wood() {
+    let (mut state, block, wood) = away();
+    start(&mut state, ClockEventKind::Rain);
+    for _ in 0..SECOND {
+        tick(&mut state);
+    }
+    assert_eq!(spaceling(&state).place.block(), Some(block));
+    let world = state.arena.world_mut().unwrap();
+    assert!(world.set_velocity(wood, Vec2::new(9., 1.), 2., true));
+    tick(&mut state);
+    let pilot = spaceling(&state);
+    assert_ne!(pilot.place.block(), Some(block));
+    until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
+    let pilot = spaceling(&state);
+    let world = state.arena.world().unwrap();
+    assert!(pilot.place.block().unwrap().covered);
+    assert!(!world.contains_entity(block.ledge()));
+    assert_ne!(
+        pilot
+            .spaceling
+            .snapshot(world)
+            .unwrap()
+            .support
+            .unwrap()
+            .collider
+            .entity,
+        wood.entity
+    );
+    assert!(world.motion(wood).unwrap().position.y < block.feet.y - 1.);
+}
+
+#[test]
+fn rain_between_the_decision_and_launch_keeps_the_pilot_on_the_step() {
+    let (mut state, wood) = stand_on_step();
+    let site = spaceling(&state).perch;
+    until_phase(&mut state, Phase::Flying, 76 * SECOND);
+    assert!(!spaceling(&state).flight.unwrap().launched);
+    let charge = spaceling(&state).spaceling.energy();
+    start(&mut state, ClockEventKind::Rain);
+    tick(&mut state);
+    let pilot = spaceling(&state);
+    let suit = pilot
+        .spaceling
+        .snapshot(state.arena.world().unwrap())
+        .unwrap();
+    assert!(pilot.flight.is_none());
+    assert_eq!(pilot.phase, Phase::Sheltering);
+    assert_eq!(pilot.perch, site);
+    assert_eq!(suit.support.unwrap().collider.entity, wood.entity);
+    assert_eq!(suit.energy, charge);
+}
+
+#[test]
+fn changing_the_support_midflight_cancels_the_return_even_between_ticks() {
+    let (mut state, block, wood) = away();
+    start(&mut state, ClockEventKind::Rain);
+    for _ in 0..SECOND {
+        tick(&mut state);
+    }
+    let pilot = spaceling(&state);
+    assert_eq!(pilot.place.block(), Some(block));
+    assert_eq!(pilot.flight.unwrap().step.unwrap().entity, wood.entity);
+    let age = pilot.age;
+    read(&mut state, [11, 18, 0]);
+    let pilot = spaceling(&state);
+    assert_eq!(pilot.age, age);
+    assert_ne!(pilot.place.block(), Some(block));
+    assert_eq!(pilot.flight.unwrap().step, None);
+    until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
+    let world = state.arena.world().unwrap();
+    assert!(!world.contains_entity(block.ledge()));
+    assert!(world.motion(wood).unwrap().position.y < block.feet.y - 1.);
+}
+
+#[test]
+fn aquarium_can_supply_the_ledge_and_a_resize_retires_it() {
+    let (mut state, block, wood) = away();
+    // A duck's visit brings Aquarium's solid face into the shared arena.
+    act(&mut state, ClockAction::preview_event(ClockEventKind::Duck));
+    assert!(state.duck_visit.is_some());
+    start(&mut state, ClockEventKind::Aquarium);
+    let face = PhysicsId::new(canonical::AQUARIUM_DIGITS.start);
+    for _ in 0..SECOND {
+        tick(&mut state);
+    }
+    let world = state.arena.world().unwrap();
+    assert!(world.contains_entity(face));
+    assert!(
+        ledges::supports(world, face, wood),
+        "{:?} at {:?}",
+        world.motion(wood),
+        block.feet
+    );
+    assert!(!world.contains_entity(block.ledge()));
+    state.finish_event();
+    tick(&mut state);
+    let world = state.arena.world().unwrap();
+    assert!(ledges::supports(world, block.ledge(), wood));
+    state.set_aspect_ratio(5. / 3.);
+    assert!(state.stranded.ledges.is_empty());
+    let world = state.arena.world().unwrap();
+    assert!(!world.contains_entity(block.ledge()));
+    assert!(world.contains_body(wood));
+}
+
+#[test]
+fn a_spider_can_hold_the_wood_through_a_glyph_change_without_reviving_the_old_ledge() {
+    let (mut state, block, wood) = away();
+    let visit = |state: &mut ClockState| {
+        let before = state.arena.world().unwrap().motion(wood);
+        act(state, ClockAction::preview_event(ClockEventKind::Spider));
+        let world = state.arena.world().unwrap();
+        assert!(!world.contains_entity(block.ledge()));
+        assert_eq!(world.motion(wood), before);
+        tick(state);
+        let proxy = state
+            .spider
+            .as_ref()
+            .unwrap()
+            .proxy_for(block.surface)
+            .unwrap();
+        let world = state.arena.world().unwrap();
+        assert!(!world.contains_entity(block.ledge()));
+        assert!(ledges::supports(world, proxy, wood));
+    };
+    visit(&mut state);
+    assert!(state.remove_spider());
+    tick(&mut state);
+    assert!(ledges::supports(
+        state.arena.world().unwrap(),
+        block.ledge(),
+        wood
+    ));
+
+    visit(&mut state);
+    read(&mut state, [11, 30, 0]);
+    for _ in 0..SECOND {
+        tick(&mut state);
+    }
+    let replacement = blocks_of(&state)
+        .into_iter()
+        .find(|b| b.key == block.key)
+        .unwrap();
+    assert_ne!(replacement.surface, block.surface);
+    let proxy = state
+        .spider
+        .as_ref()
+        .unwrap()
+        .proxy_for(replacement.surface)
+        .unwrap();
+    assert!(ledges::supports(state.arena.world().unwrap(), proxy, wood));
+    assert!(state.stranded.ledges.is_empty());
+    assert!(state.remove_spider());
+    for _ in 0..SECOND {
+        tick(&mut state);
+    }
+    let world = state.arena.world().unwrap();
+    assert!(!world.contains_entity(block.ledge()));
+    assert!(world.motion(wood).unwrap().position.y < block.feet.y - 5.);
+}
+
+#[test]
+fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
+    let mut state = first_shower(16. / 9., [3, 24, 0], advance_clock);
+    drop_tree(&mut state, advance_clock);
+    let (site, wood) = (0..35 * SECOND)
+        .find_map(|_| {
+            advance_clock(&mut state);
+            let pilot = spaceling(&state);
+            let trip = pilot
+                .diagnostics()
+                .wood_trip
+                .filter(|trip| trip.stage == Stage::Delivered)?;
+            Some((
+                pilot.place.block()?,
+                BodyId::new(PhysicsId::new(trip.entity), BodyRole::PRIMARY),
+            ))
+        })
+        .expect("delivery on the 2");
+    assert_eq!(site.key, [2, 3, 0]);
+    for _ in 0..180 * SECOND {
+        advance_clock(&mut state);
+    }
+    let pilot = spaceling(&state);
+    assert_eq!(state.reading().unwrap().minute(), 29);
+    assert!(pilot.feet.x < site.feet.x - 40.);
+    let world = state.arena.world().unwrap();
+    assert!(ledges::supports(world, site.ledge(), wood));
+    assert!((world.body_mass(wood).unwrap() - 0.0375).abs() < 1e-5);
+    start(&mut state, ClockEventKind::Rain);
+    let mut aboard = 0;
+    for _ in 0..crate::rain::rain_ticks(spaceling(&state).layout) {
+        advance_clock(&mut state);
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        if pilot.phase != Phase::Sheltering {
+            continue;
+        }
+        if state.reading().unwrap().minute() == 29 {
+            assert_eq!(pilot.perch, Some(site));
+            let Some(ActiveEvent::Rain(rain)) = &state.active_event else {
+                panic!("expected rain")
+            };
+            assert!(!site.wet_boot(rain, pilot.feet, pilot.angle));
+            let support = pilot.spaceling.snapshot(world).unwrap().support.unwrap();
+            assert_eq!(support.collider.entity, wood.entity);
+            aboard += 1;
+        } else {
+            assert!(aboard > 30 * SECOND);
+            assert_ne!(pilot.perch.unwrap().surface, site.surface);
+            assert!(world.motion(wood).unwrap().position.y < site.feet.y - 1.);
+            return;
+        }
+    }
+    panic!("did not find a new roof");
+}

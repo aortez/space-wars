@@ -22,6 +22,16 @@ pub(super) struct Shelter {
 }
 
 impl Block {
+    fn runoff_reaches(self, rain: &RainEvent, at: Vec2) -> bool {
+        let (slot, cell) = self.spot();
+        rain.runoff(slot, cell)
+            .is_some_and(|pool| WaterWorld::sample_pools(std::slice::from_ref(pool), at).is_some())
+    }
+
+    pub(super) fn wet_boot(self, rain: &RainEvent, feet: Vec2, angle: f32) -> bool {
+        self.runoff_reaches(rain, feet + Vec2::Y.rotate_radians(angle) * BOOT_HEIGHT)
+    }
+
     pub(super) fn spot(self) -> (usize, GridCell) {
         let [slot, x, y] = self.key;
         (
@@ -131,17 +141,9 @@ impl Stranded {
             return None;
         }
         let here = self.place.block();
-        let pool = here.and_then(|block| {
-            let (slot, cell) = block.spot();
-            rain.runoff(slot, cell)
-        });
-        let reached = |at| {
-            pool.is_some_and(|pool| {
-                WaterWorld::sample_pools(std::slice::from_ref(pool), at).is_some()
-            })
-        };
-        let boots = self.feet + Vec2::Y.rotate_radians(self.angle) * BOOT_HEIGHT;
-        if self.phase != Phase::Sheltering || !reached(boots) {
+        if self.phase != Phase::Sheltering
+            || !here.is_some_and(|block| block.wet_boot(rain, self.feet, self.angle))
+        {
             self.shelter.wet_ticks = 0;
             return None;
         }
@@ -155,7 +157,7 @@ impl Stranded {
         // A brief puddle can drain before the crossing is over. Only leave
         // this digit for waist-deep water, after at least a second of wet
         // boots and at least as long as the flight would take.
-        let leave_digit = wet >= SECOND && reached(self.motion().position);
+        let leave_digit = wet >= SECOND && here.runoff_reaches(rain, self.motion().position);
         let worth_trip = |block: &Block| match away(block) {
             0 => true,
             1 if leave_digit => wet >= Flight::crossing_ticks(block.feet - self.feet),

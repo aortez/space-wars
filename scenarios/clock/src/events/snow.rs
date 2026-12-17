@@ -409,7 +409,10 @@ impl Snow {
                     Support::Air
                 } else if EVERGREEN.contains(&other) {
                     Support::Tree
-                } else if SNOW_DIGITS.contains(&other) {
+                } else if SNOW_DIGITS.contains(&other)
+                    || WOOD_LEDGES.contains(&other)
+                    || STRANDED_PERCHES.contains(&other)
+                {
                     Support::Digit
                 } else if DUCK.contains(&other) || CROW.contains(&other) {
                     Support::Actor

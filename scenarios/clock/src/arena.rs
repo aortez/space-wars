@@ -79,7 +79,8 @@ pub(crate) enum Owner {
     /// One of the arena fixture's owners, each with balls of its own: a
     /// resident that rests on whatever actually supports it.
     Fixture(u8),
-    /// A root ball, its plate and all wood, including broken branches.
+    /// A root ball, its plate and all wood, including broken branches
+    /// and any digit supports still occupied by loose wood.
     Evergreen,
     /// The spider: a temporary actor with its body, its silk line, the frame
     /// it climbs and a proxy for each digit cell it may hold. It comes and
@@ -181,7 +182,10 @@ impl Owner {
                 Population::new(MAX_MELTDOWN_CELLS, MAX_MELTDOWN_CELLS)
             }
             Self::Event(_) => Population::NONE,
-            Self::Evergreen => crate::evergreen::BUDGET,
+            Self::Evergreen => {
+                let ledges = count(&ids::canonical::WOOD_LEDGES);
+                crate::evergreen::BUDGET.plus(Population::new(ledges, ledges))
+            }
             Self::Soil => Population::new(MAX_SOIL_BODIES, MAX_SOIL_CHUNK_COLLIDERS),
             Self::Fixture(_) => Population::new(MAX_FIXTURE_BALLS, MAX_FIXTURE_BALLS),
             // Its body, the frame's parts and its proxies for the digit
@@ -264,7 +268,7 @@ impl Owner {
             Self::Event(ClockEventKind::Meltdown) => &[MELTDOWN_CELLS],
             Self::Event(_) => &[],
             Self::Soil => &[SOIL],
-            Self::Evergreen => &[EVERGREEN],
+            Self::Evergreen => &[EVERGREEN, WOOD_LEDGES],
             Self::Fixture(index) => &FIXTURE_OWNER_BALLS[index as usize],
             Self::Spider => &[SPIDER, SPIDER_FRAME, SPIDER_SURFACES],
             Self::Crow => &[CROW, CROW_PERCHES],
@@ -378,7 +382,7 @@ fn capacity(owners: &[Owner]) -> Population {
     } else {
         ARENA_CAPACITY
     };
-    // The tree's reservation belongs only to its wood and dirt. Other
+    // The grove reserves its wood, soil and ledges together. Other
     // residents cannot spend it when no tree is present.
     if owners.contains(&Owner::Evergreen) {
         ordinary
@@ -1676,6 +1680,10 @@ pub(crate) mod ids {
         /// Each tree has a separate range for its soil, root plate and wood.
         pub(crate) const EVERGREEN: Range<u64> =
             10_000..10_000 + crate::evergreen::BUDGET.bodies as u64;
+        /// A fixed square for each occupied cell, by digit slot and cell.
+        /// Only those with loose wood need one after the pilot leaves.
+        pub(crate) const WOOD_LEDGES: Range<u64> =
+            EVERGREEN.end..EVERGREEN.end + crate::fonts::MAX_DIGIT_CELLS as u64;
         /// A single batch of snow with a compound of live face cells.
         pub(crate) const SNOW: Range<u64> = 11_000..11_000 + crate::events::snow::LIMIT as u64;
         pub(crate) const SNOW_DIGITS: Range<u64> = 11_300..11_301;
@@ -1762,6 +1770,7 @@ pub(crate) mod ids {
             ("TANKS_SURVIVORS", TANKS_SURVIVORS),
             ("FIXTURE_BALLS", FIXTURE_BALLS),
             ("EVERGREEN", EVERGREEN),
+            ("WOOD_LEDGES", WOOD_LEDGES),
             ("SPIDER", SPIDER),
             ("SPIDER_FRAME", SPIDER_FRAME),
             ("SPIDER_SURFACES", SPIDER_SURFACES),

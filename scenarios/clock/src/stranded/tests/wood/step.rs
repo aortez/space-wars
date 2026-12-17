@@ -4,6 +4,8 @@ use super::*;
 use engine_common::ClockRainAmount;
 use engine_water::WaterWorld;
 
+mod reuse;
+
 fn start(state: &mut ClockState, kind: ClockEventKind) {
     act(state, ClockAction::preview_event(kind));
     assert_eq!(state.event_kind(), Some(kind));
@@ -76,28 +78,34 @@ fn stand_on_step() -> (ClockState, BodyId) {
     (state, wood)
 }
 
+fn advance_clock(state: &mut ClockState) {
+    if !(state.simulation_tick() + 1).is_multiple_of(SECOND) {
+        return tick(state);
+    }
+    let now = state.reading().unwrap();
+    let seconds =
+        u32::from(now.hour()) * 3600 + u32::from(now.minute()) * 60 + u32::from(now.second()) + 1;
+    let time = ClockReading::new(
+        (seconds / 3600 % 24) as u8,
+        (seconds / 60 % 60) as u8,
+        (seconds % 60) as u8,
+    )
+    .unwrap();
+    ClockScenario::step(
+        state,
+        &[ClockAction::set_reading(time)],
+        Duration::from_secs_f64(1. / 60.),
+    );
+}
+
 #[test]
 fn the_pilot_flies_over_a_standing_snag_to_build_a_step_as_the_clock_runs() {
-    // Advance the actual reading every second. Two minute changes take
-    // place during the visit. The first digit keeps its wet ledge.
-    let advance = |s: &mut ClockState| {
-        let next = s.simulation_tick() + 1;
-        if !next.is_multiple_of(SECOND) {
-            return tick(s);
-        }
-        let seconds = next / SECOND;
-        let time = ClockReading::new(3, 28 + (seconds / 60) as u8, (seconds % 60) as u8).unwrap();
-        ClockScenario::step(
-            s,
-            &[ClockAction::set_reading(time)],
-            Duration::from_secs_f64(1. / 60.),
-        );
-    };
-    let mut state = first_shower(16. / 9., [3, 28, 0], advance);
-    drop_tree(&mut state, advance);
+    // Two minute changes take place during the visit. The first digit keeps its wet ledge.
+    let mut state = first_shower(16. / 9., [3, 28, 0], advance_clock);
+    drop_tree(&mut state, advance_clock);
     let mut crossed = false;
     for _ in 0..35 * SECOND {
-        advance(&mut state);
+        advance_clock(&mut state);
         let pilot = spaceling(&state);
         let Some(trip) = pilot.diagnostics().wood_trip else {
             continue;

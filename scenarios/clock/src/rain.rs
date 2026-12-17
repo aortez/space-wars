@@ -271,8 +271,8 @@ impl RainEvent {
         }
     }
 
-    /// The visitor can bring one offcut to a digit. It can keep floating
-    /// in the pool after the visitor and its perch have gone.
+    /// The visitor can bring one offcut to a digit. It can keep displacing
+    /// water after the visitor has gone, even as it floats off the ledge.
     pub fn sync_wood(
         &mut self,
         world: Option<&engine_rapier::world::PhysicsWorld>,
