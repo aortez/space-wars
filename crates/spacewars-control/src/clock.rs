@@ -558,14 +558,37 @@ mod tests {
     #[test]
     fn a_wood_trip_names_both_pieces_only_after_the_cut() {
         use engine_common::{ClockStrandedAccounting, ClockWoodStage, ClockWoodTrip};
-        for (stage, name, entity, cut_from) in [
-            (ClockWoodStage::Cutting, "cutting", 10_144, None),
-            (ClockWoodStage::Carrying, "carrying", 10_434, Some(10_144)),
+        for (stage, name, phase, entity, cut_from, offcut) in [
+            (
+                ClockWoodStage::Cutting,
+                "cutting",
+                "standing",
+                10_144,
+                None,
+                None,
+            ),
+            (
+                ClockWoodStage::Carrying,
+                "carrying",
+                "flying",
+                10_434,
+                Some(10_144),
+                None,
+            ),
+            (
+                ClockWoodStage::Pulling,
+                "pulling",
+                "walking",
+                10_144,
+                None,
+                Some(10_434),
+            ),
         ] {
             let trip = ClockWoodTrip {
                 stage,
                 entity,
                 cut_from,
+                offcut,
                 from_milli: 8000,
                 goal_milli: 4000,
                 at_milli: 8000,
@@ -575,7 +598,7 @@ mod tests {
                 "accounting": ClockStrandedAccounting::default(),
                 "spaceling": {
                     "fight_id": 1, "slot": 0, "age_ticks": 600, "phase_tick": 0,
-                    "phase": if cut_from.is_some() { "flying" } else { "standing" },
+                    "phase": phase,
                     "position_milli": [7200, 0], "facing_right": true,
                     "flags": 0, "flights": 1, "knockdowns": 0, "wood_trip": trip
                 }
@@ -586,6 +609,7 @@ mod tests {
                 encoded.get("cut_from").map(|v| v.as_u64().unwrap()),
                 cut_from
             );
+            assert_eq!(encoded.get("offcut").map(|v| v.as_u64().unwrap()), offcut);
             let state = ClockState::from_json(&value.to_string()).unwrap();
             assert_eq!(
                 state.stranded.unwrap().spaceling.unwrap().wood_trip,

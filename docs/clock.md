@@ -2346,21 +2346,30 @@ once and takes the flag, and a restart begins with neither.
 
 **Fallen wood.** Between events, a visitor can make one trip to a loose
 evergreen segment resting on the closed floor. On a long crossing, it
-can land partway across the room to recharge. If the bare end is within
-reach, a half log is light enough to lift and there is room overhead, the
-pilot spends a second cutting the log in two. The tip keeps the needles
-and cones. The pilot grips the bare half, jumps, flies it four meters
-and opens its hand after landing. Otherwise it pulls the intact log on
-foot. Either delivery requires the wood to rest within 35 cm of the goal
-for half a second. A slip, stalled pull, knockdown or new event ends the
-attempt. The pieces stay in the room. See [the two deliveries](design/spaceling-scavenging.md#first-clock-delivery)
-for replays.
+can land partway across the room to recharge. If the pickup is on the
+far side of the log, the pilot checks for room to fly over the pile
+before leaving the stop.
+
+If the bare end is within reach, a half log is light enough to lift and
+there is room overhead, the pilot spends a second cutting the log in two.
+The tip keeps the needles and cones. The pilot grips the bare half,
+jumps, flies it four meters and opens its hand after landing. Otherwise
+it tries to pull the whole log on foot.
+
+If a pull stalls, the pilot eases off or lets go to cut a tip free.
+After a slip on foot it waits for the wood to settle, checks the route
+and takes a fresh grip. It can retry once on the same trip. The original
+mark and 30-second limit stay put. Delivery requires the wood to rest
+on the floor within 35 cm of the mark for half a second. A knockdown,
+a new event or losing the load in flight ends the attempt. The pieces
+stay in the room. See [the replays](design/spaceling-scavenging.md#when-the-first-pull-fails).
 
 The optional `stranded.spaceling.wood_trip` in `clock state` identifies
 the wood by `entity`. Its `stage` is `approaching`, `cutting`, `pulling`,
-`carrying`, `settling`, `delivered` or `abandoned`. After a cut, `cut_from`
-names the original log and `entity` follows the new piece. The pilot
-checks its reach again before pickup. The three horizontal positions `from_milli`,
+`carrying`, `settling`, `delivered` or `abandoned`. When the pilot flies
+the bare half, `entity` follows that piece and `cut_from` names the original
+log. When it pulls the shortened tip, `entity` stays with the original log
+and `offcut` names the bare half left behind. The three horizontal positions `from_milli`,
 `goal_milli` and `at_milli` give the start, target and last observation
 in millimeters. The last observation stops updating when the trip ends.
 

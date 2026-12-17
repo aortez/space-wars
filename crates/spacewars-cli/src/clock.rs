@@ -265,10 +265,12 @@ fn print_stranded(stranded: &engine_common::ClockStrandedState) {
         );
         if let Some(trip) = spaceling.wood_trip {
             println!(
-                "Wood {}{} {:?}  from {} mm, last seen {} mm, goal {} mm",
+                "Wood {}{}{} {:?}  from {} mm, last seen {} mm, goal {} mm",
                 trip.entity,
                 trip.cut_from
                     .map_or_else(String::new, |log| format!(" (cut from {log})")),
+                trip.offcut
+                    .map_or_else(String::new, |base| format!(" (left offcut {base})")),
                 trip.stage,
                 trip.from_milli,
                 trip.at_milli,

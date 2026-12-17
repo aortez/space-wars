@@ -25,6 +25,39 @@ impl GripMotion {
     }
 }
 
+/// Back up with a load on foot. Start a fresh controller for each grip.
+/// A stall can be a heavy load just starting to slide. Let the arm shorten
+/// before taking another step, even after travel resumes.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Haul {
+    ease_off: bool,
+}
+
+impl Haul {
+    /// On a second grip of the same load, take up the weight gently from
+    /// the first step instead of waiting for another stall.
+    pub fn retry() -> Self {
+        Self { ease_off: true }
+    }
+
+    /// `reach` is the distance from the suit's center to the held point.
+    /// `gap` is the signed distance left along the ground, positive to the
+    /// right. The caller decides when to release or try a different load.
+    pub fn walk(&mut self, motion: GripMotion, reach: f32, gap: f32) -> f32 {
+        self.ease_off |= motion == GripMotion::Stalled;
+        if gap == 0. {
+            return 0.;
+        }
+        let mut pace = (gap.abs() * 0.4).clamp(0.08, 0.25);
+        if self.ease_off {
+            // Leave five centimeters of reach for the suit to slow down.
+            // With the hand another 10 cm closer, allow 0.20 walk input.
+            pace = pace.min(((REACH - 0.05 - reach) * 2.).max(0.));
+        }
+        pace.copysign(gap)
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 pub(in crate::spaceling) struct Pull {
     pub(super) motion: GripMotion,

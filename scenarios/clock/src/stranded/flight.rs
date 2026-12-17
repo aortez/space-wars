@@ -15,6 +15,12 @@ const RESERVE: f32 = 0.06;
 /// A stalled trip cannot keep the visitor pushing against a wall indefinitely.
 pub(super) const TRIP_TICKS: u64 = 12 * SECOND;
 
+// Cross loose wood above head height and start dropping as the landing
+// draws near. Use the same height when checking a route over the pile.
+fn floor_clearance(across: f32) -> f32 {
+    (across.abs() * 0.4).clamp(CLEARANCE, 3.0)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Flight {
     goal: NavigationGoal,
@@ -131,10 +137,8 @@ impl Flight {
         let walk = ((desired + frame) / jetpack::AIR_SPEED).clamp(-1., 1.);
 
         let above = across.abs() > 0.45 && !matches!(pilot.place, Place::Air(_));
-        // Cross loose wood and other low obstacles above head height.
-        // Start dropping back toward the floor as the landing draws near.
         let clearance = match pilot.place {
-            Place::Floor(_) => (across.abs() * 0.4).clamp(CLEARANCE, 3.0),
+            Place::Floor(_) => floor_clearance(across),
             _ => CLEARANCE,
         };
         let mut height = rise + if above { clearance } else { 0. };
@@ -241,9 +245,17 @@ impl Stranded {
     /// space between here and the landing. Allow some contact slop below
     /// the boots and room to cross over the lip of the destination.
     pub(super) fn clear_crossing(&self, world: &PhysicsWorld, to: Vec2) -> bool {
+        self.clear_crossing_at(world, to, 0.)
+    }
+
+    pub(super) fn clear_overflight(&self, world: &PhysicsWorld, to: Vec2) -> bool {
+        self.clear_crossing_at(world, to, floor_clearance(to.x - self.feet.x))
+    }
+
+    fn clear_crossing_at(&self, world: &PhysicsWorld, to: Vec2, rise: f32) -> bool {
         let spec = self.spaceling.spec();
-        let low = self.feet.y.min(to.y) + LANDING_GAP;
-        let high = self.feet.y.max(to.y) + 2. * spec.half_height() + CLEARANCE;
+        let low = self.feet.y.min(to.y) + rise + LANDING_GAP;
+        let high = self.feet.y.max(to.y) + rise + 2. * spec.half_height() + CLEARANCE;
         world.current_cuboid_is_clear(
             Vec2::new((self.feet.x + to.x) * 0.5, (low + high) * 0.5),
             0.,

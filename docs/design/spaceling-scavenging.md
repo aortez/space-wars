@@ -52,9 +52,10 @@ Before a stroll it checks where the wood is now and turns away if its
 path would take it through the delivery. In a portrait trial it once
 pushed the piece 15 m back across the floor.
 
-Each visitor makes at most one attempt. A lost grip, a stalled pull, a
-knockdown or a new event ends the attempt. A visitor fleeing a crow
-lets go before takeoff. The piece stays where physics leaves it.
+Each visitor makes at most one trip. It can [reconsider a pull](#when-the-first-pull-fails)
+once. A knockdown, a new event or a lost grip in flight ends the trip.
+A visitor fleeing a crow lets go before takeoff. The piece stays where
+physics leaves it.
 In a test with a deliberately broken tip, the visitor moved the
 260 kg segment with its foliage still attached.
 
@@ -114,6 +115,79 @@ opposite sides of the room in the two runs.
 In Spacewars, the same controller flies the two-meter hatch
 beam clear of the door on a rotating planet in
 `carry_the_beam_away_from_the_hatch_on_a_rotating_planet`.
+
+### When the first pull fails
+
+In seven failed Clock pulls the hand slipped after 37 to 51 ticks.
+The visitor had been waiting 90 ticks for lack of progress. In every
+case the hand had already reported a stall at tick 32.
+
+The shared [Haul controller](../../crates/engine-rapier/src/spaceling/grip/pull.rs)
+slows the walk as the arm stretches after a stall. This lets a heavy
+log catch up. On a rotating Spacewars planet the pilot can keep hold
+of a rock this way even though the rock goes nowhere. The host still
+checks whether the load is moving toward its goal.
+
+If the exposed tip is lying flat and the route is open, the Clock
+visitor can put the log down, step back in and cut the tip free.
+If the hand slips first, the visitor waits for the hand to clear and
+the log to rest on the floor for half a second. A log can roll up to a
+meter in the meantime. The pilot checks the route and the exposed end
+again. It can pull the whole log more gently or take the shorter tip
+and leave the bare piece behind. The original mark and the 30-second
+deadline still apply. A second failure ends the trip.
+
+To replay these visits, use the ten-second grow-in above with a 9:16
+display and seed 9715. Hold the clock at the indicated time.
+
+| Reading | First pull | What reached the mark |
+| --- | --- | --- |
+| 16:06:50 | The hand reported a stall on an upright log. | The pilot slowed down and kept the whole 300 kg log in hand. |
+| 20:08:50 | A 320 kg log was pinned under other wood. | The pilot released it before slipping, cut it and hauled the 245 kg tip. |
+| 19:30:50 | A tilted log slipped and rolled upright. | A gentle second grip moved the whole 300 kg log. |
+| 03:58:50 | The log slipped and rolled onto its side. | The tip was now accessible. The pilot cut it free and left a 75 kg piece on the floor. |
+
+In all four visits we checked the wood's actual position every tenth
+of a second from delivery until the visitor left, over 20 minutes
+later. It stayed within 12 cm of the original mark.
+
+We replayed 83 earlier visits and added 144 more, all with seed 9715.
+For each hour `h` from 0 to 23 we set the minute to `(17 * h + 7) % 60`
+and the second to 50. We ran the ten-second grow-in and the two-storm
+sequence above at 9:16, 4:3 and 16:9, following active trips to completion.
+
+The visitor kept all 59 earlier deliveries and recovered 19 of 20
+failed pulls. Three loads came along after the pilot slowed down, one
+needed a fresh grip and 15 needed a cut. At 10:57:50 in portrait
+after two storms, even the shortened 495 kg tip stayed put. In 132
+visits the pilot never chose a log. The other 16 trips originally
+ended before pickup.
+
+We then tried ten of the layouts with each of eight other seeds known
+to leave a visitor behind. Across those 80 visits the pilot kept all
+eight previous deliveries and recovered all 13 failed pulls. These
+counts describe the replay sets. Several visits put the same branch
+in nearly the same spot.
+
+### Recharging on the way to the log
+
+The hand needs to be on the pickup side when the pilot walks in. A
+recharge stop can be on either side. When the next leg crosses the log,
+the pilot checks for space at the height the flight controller will
+use, up to three meters above the floor. If a tree fills that space
+it ends the trip at the stop.
+
+Try 19:30:50 at 9:16 with seed 9715 again, this time with the two
+storms. The log is 107 m away. The pilot lands with about 20% charge,
+recharges, flies over the pile and lands beyond the tip. The first
+pull stalls. Cutting the log frees the 245 kg tip. At 12:31:50 on
+a 16:9 display with the ten-second grow-in, the crossing is blocked.
+
+Six of the approaches in the two replay sets ended at a recharge stop
+on the near side of the log. Two of those flights had room and both
+led to deliveries. In the other four the visitor stayed put. Including
+these trips, the pilot made 101 deliveries across the 307 visits, up
+from 67.
 
 ## What to try next
 
