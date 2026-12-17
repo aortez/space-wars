@@ -2684,13 +2684,17 @@ into Spacewars by `scenarios/spacewars/src/planetary_water/`.
   kick/paddle accelerations (`20 m/s²` / `6 m/s²`), visor-submerged jetpack
   suppression with clean surface jetpack takeoff, and synchronized swimming limb
   animation. Ships and tanks take pure physical buoyancy and drag.
-- **Seeded continental lakes in Material Spacewars:** Controlled by the saved
-  `Water` (`Off` / `On`) setting in Material Match settings
+- **Seeded continental seas in Material Spacewars:** Controlled by the saved
+  `Water` (`On` / `Off`, default `On`) setting in Material Match settings
   (`material_combat.water`). When enabled, a deterministic subset of
-  destructible planets (1 planet in a 2–3 planet match; 1–2 in a 4–5 planet
-  arena) carves 1–2 sloped continental basins strictly clear of starting ships
-  and outposts, filling them below the surrounding continental rim; base
-  placement, bot landing-site discovery, and ship rebuild search skip wet arcs.
+  destructible planets (1–2 planets in a 3-planet match; 2–3 in a 4–5 planet
+  arena, always leaving at least one dry planet in the system) carves 1–2 deep,
+  flat-bottomed continental basins (~19–24% of planet radius for broad seas and
+  ~15–20% for twin seas, with smooth <=27° cosine beaches) strictly clear of
+  starting ships and outposts, flood-filling each connected basin below its
+  continental rim in exact hydrostatic equilibrium; base placement, garrison
+  spawns, bot landing-site discovery, and ship rebuild search skip wet arcs and
+  hatches.
 - **Explicit boundaries:** Single-valued polar `r(θ)` covers open-sky oceans,
   lakes, and craters (not pressurized underground caves/tunnels). Water remains
   pure liquid in `#1044`; atmosphere/evaporation/ice coupling defers to
@@ -2705,16 +2709,17 @@ Pi 4 Model B Rev 1.4, Cortex-A72, Linux `6.12.93-v8`, kiosk active):
 
 | Workload | Scope | Pi 4 median p50 | Pi 4 median p95 | Pi 4 median p99 | Frame geometry (wet planet 1) |
 |---|---|---:|---:|---:|---|
-| Isolated two-body solver | 2 planets (`128 + 64` cols) + crater + moon splash | `0.264 ms` | `0.349 ms` | `0.371 ms` | — |
+| Isolated two-body solver | 2 planets (`128 + 64` cols) + crater + moon splash | `0.264 ms` | `0.351 ms` | `0.414 ms` | — |
 | `render_arcs` extraction | Orbital 480p / 1080p & close-up 768p | `0.038 ms` | `0.038 ms` | — | 4 arcs, 392 verts |
-| Live `spacewars-water` step | Full Rapier + 2 oceans + asteroids + moon transfer | `0.626 ms` | `0.880 ms` | `1.085 ms` | — |
-| Material match (dry control) | 3 destructible planets, seed 42 (sim only) | `1.108 ms` | `1.453 ms` | `1.651 ms` | 5,405 primitives (`0` water) |
-| Material match (seeded lake) | 3 planets (1 wet lake planet, seed 42, sim only) | `1.328 ms` | `1.661 ms` | `1.917 ms` | 5,432 primitives (`25` water) |
+| Live `spacewars-water` step | Full Rapier + 2 oceans + asteroids + moon transfer | `0.621 ms` | `0.827 ms` | `0.886 ms` | — |
+| Material match (dry control) | 3 destructible planets, seed 42 (sim only) | `1.084 ms` | `1.325 ms` | `1.377 ms` | 5,405 primitives (`0` water) |
+| Material match (seeded seas) | 3 planets (2 wet ocean planets, seed 42, sim only) | `1.442 ms` | `1.697 ms` | `1.771 ms` | 5,207 primitives (`117` water) |
 
 The timings above measure simulation stepping and render-frame primitive
 extraction (excluding GPU/software rasterization and display presentation).
 Isolated two-body planetary water runs in `0.26 ms` (`p50`) on Cortex-A72, full
-live `spacewars-water` simulation stays near `0.63 ms` (`p50`), and adding a
-seeded continental lake planet to a live 3-planet Material Spacewars match adds
-`+0.22 ms` (`p50`) of simulation time and `+27` primitives (`25` water + `2`
-carved shoreline contours) when framing the wet planet.
+live `spacewars-water` simulation stays near `0.62 ms` (`p50`), and adding two
+seeded deep-ocean planets to a live 3-planet Material Spacewars match adds
+`+0.36 ms` (`p50`) of simulation time while keeping total framed primitives
+lower than the uncarved dry planet (`5,207` vs `5,405`, including `117` water
+primitives).

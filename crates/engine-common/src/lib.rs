@@ -192,7 +192,7 @@ pub struct LauncherSettings {
     pub show_all: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MaterialCombatSettings {
     /// Experimental conserved dirt from impacts; opt-in for existing saves.
@@ -202,6 +202,18 @@ pub struct MaterialCombatSettings {
     pub water: bool,
     pub mission: MaterialCombatMission,
     pub asteroids: MaterialAsteroidSettings,
+}
+
+impl Default for MaterialCombatSettings {
+    fn default() -> Self {
+        Self {
+            loose_dirt: false,
+            dirt_mode: DirtMode::default(),
+            water: true,
+            mission: MaterialCombatMission::default(),
+            asteroids: MaterialAsteroidSettings::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -103,14 +103,14 @@ fn bench_material_match_paired() {
     // dry and wet render-frame primitive counts frame that exact planet.
     // Planetary water draws on layers `PLANET_LAYER + 2..=PLANET_LAYER + 4` (`-8..=-6`).
     let mut probe = SurfaceSortieScenario::init_material_match(42);
-    assert_eq!(probe.enable_seeded_planet_water(42), 1);
+    assert!(probe.enable_seeded_planet_water(42) >= 1);
     let wet_planet_idx = probe.wet_planet_indices().into_iter().next().unwrap_or(0);
 
     for (label, enable_water) in [("material_dry", false), ("material_lakes", true)] {
         let mut state = SurfaceSortieScenario::init_material_match(42);
         if enable_water {
             let seeded = state.enable_seeded_planet_water(42);
-            assert_eq!(seeded, 1);
+            assert!(seeded >= 1);
         }
         for _ in 0..30 {
             SurfaceSortieScenario::step(&mut state, &[], DT);

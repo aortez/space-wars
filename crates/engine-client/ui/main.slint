@@ -1037,7 +1037,7 @@ export component MainWindow inherits Window {
     in property <string> clock-activity-refusal: "";
     in-out property <string> launcher-match-length: "10 min";
     in-out property <string> launcher-match-starfield: "Normal";
-    in-out property <bool> launcher-match-water: false;
+    in-out property <bool> launcher-match-water: true;
     private property <int> match-tuning-start: launcher-match-seat-count == 2 ? 3 : (launcher-match-seat-count == 3 ? 7 : 9);
     private property <int> match-back-index: match-tuning-start + 8;
     in-out property <bool> autostart-settings-visible: false;

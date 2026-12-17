@@ -4749,7 +4749,7 @@ mod tests {
             material_combat: engine_common::MaterialCombatSettings {
                 loose_dirt: true,
                 dirt_mode: engine_common::DirtMode::WeakAngular,
-                water: true,
+                water: false,
                 mission: engine_common::MaterialCombatMission::Capture,
                 asteroids: engine_common::MaterialAsteroidSettings {
                     interval_seconds: 3,
