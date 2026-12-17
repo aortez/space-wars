@@ -1405,7 +1405,7 @@ fn spaceling_flat_task_trains_resumes_analyzes_and_supports_cross_body_evaluatio
     assert_eq!(g2.config.task, CreatureTask::SpacelingFlat);
     drop(resumed);
 
-    // Offline analysis (including closed-loop lesions + MGU-16 dynamics + 4-tier ladder)
+    // Offline analysis (including closed-loop lesions + Leaky-64 dynamics + 4-tier ladder)
     // works directly on a SpacelingFlat run.
     let report = crate::duck_analysis::analyze_runs(
         std::slice::from_ref(&dir),

@@ -1163,7 +1163,7 @@ impl View {
         self.sync_compare_properties(w);
         w.set_duck_drivers(Default::default());
         w.set_duck_memory_units(Default::default());
-        w.set_duck_memory_summary("16 memory".into());
+        w.set_duck_memory_summary("64 memory".into());
         w.set_duck_timeline_fraction(0.0);
         w.set_duck_timeline_label("".into());
         w.set_duck_timeline_pins(Default::default());

@@ -733,7 +733,10 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
     activate("training.duck.brain.step");
     wait(&|| viewer.get_duck_drivers().row_count() == 8);
     assert_eq!(viewer.get_duck_units().row_count(), 64);
-    assert_eq!(viewer.get_duck_memory_units().row_count(), 16);
+    assert_eq!(
+        viewer.get_duck_memory_units().row_count(),
+        spacewars_ai::c3::RECURRENT_UNITS
+    );
     assert!(!viewer.get_duck_timeline_label().is_empty());
 
     let brain_nav = reachable_actions();
@@ -846,7 +849,7 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
     activate("training.duck.brain.archive_next");
     assert_eq!(viewer.get_duck_compare_mode(), 3);
 
-    // Live brain lesion cycling: NoMemory zeroes carried MGU hidden state and resets on close.
+    // Live brain lesion cycling: NoMemory zeroes carried leaky-recurrent hidden state and resets on close.
     assert!(!viewer.get_duck_lesion_active());
     assert_eq!(viewer.get_duck_lesion_label(), "Lesion");
     activate("training.duck.brain.lesion");
@@ -858,12 +861,15 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
             .get_duck_inspect_status()
             .contains("LESION: No Memory")
     });
-    assert_eq!(viewer.get_duck_memory_units().row_count(), 16);
-    for u in 0..16 {
+    assert_eq!(
+        viewer.get_duck_memory_units().row_count(),
+        spacewars_ai::c3::RECURRENT_UNITS
+    );
+    for u in 0..spacewars_ai::c3::RECURRENT_UNITS {
         assert_eq!(
             viewer.get_duck_memory_units().row_data(u).unwrap(),
             0.0,
-            "NoMemory lesion must clamp MGU unit {u} to 0.0"
+            "NoMemory lesion must clamp leaky memory unit {u} to 0.0"
         );
     }
 

@@ -490,7 +490,7 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
         write_lesion_table(out, baseline, &run.lesions);
     }
 
-    // Brain Internals: MGU-16 Memory Unit Dynamics.
+    // Brain Internals: Leaky-64 Memory Unit Dynamics.
     if !run.memory_units.is_empty() {
         write_memory_dynamics_table(out, &run.memory_units);
     }
@@ -663,15 +663,57 @@ fn write_lesion_table(out: &mut String, baseline: &BehaviorProfile, lesions: &[L
 fn write_memory_dynamics_table(out: &mut String, units: &[MemoryUnitDynamics]) {
     let _ = writeln!(
         out,
-        "### Brain Internals: MGU-16 Memory Unit Dynamics (Champion Rollouts)"
+        "### Brain Internals: Leaky-{} Memory Unit Dynamics (Champion Rollouts)",
+        units.len()
     );
     let _ = writeln!(out);
+    let half = units.len() / 2;
+    if half > 0 {
+        let band_stats = |slice: &[MemoryUnitDynamics]| {
+            let n = slice.len().max(1) as f64;
+            let mean_alpha = slice.iter().map(|u| u.mean_gate).sum::<f64>() / n;
+            let mean_rms = slice.iter().map(|u| u.activation_rms).sum::<f64>() / n;
+            let active_flippers = slice.iter().filter(|u| u.sign_flip_hz >= 0.05).count();
+            (mean_alpha, mean_rms, active_flippers, slice.len())
+        };
+        let (fa, fr, ff, fn_) = band_stats(&units[..half]);
+        let (sa, sr, sf, sn) = band_stats(&units[half..]);
+        let _ = writeln!(
+            out,
+            "- Fast (`u00..u{:02}`): mean α `{fa:.3}`, mean RMS `{fr:.3}`, flipping (≥0.05 Hz) `{ff}/{fn_}` | Slow (`u{:02}..u{:02}`): mean α `{sa:.3}`, mean RMS `{sr:.3}`, flipping `{sf}/{sn}`",
+            half - 1,
+            half,
+            units.len() - 1
+        );
+        let _ = writeln!(out);
+    }
     let _ = writeln!(
         out,
-        "| Unit | Gate Bias | Mean Gate z | Eff. t½ | Act RMS | Mean Act | Flip Hz | ->fusion2 RMS |"
+        "| Unit | Leak Logit | Alpha | Eff. t½ | Act RMS | Mean Act | Flip Hz | ->actor RMS |"
     );
     let _ = writeln!(out, "|---|---:|---:|---:|---:|---:|---:|---:|");
-    for u in units {
+    // When there are more than 16 units, show the 8 most dynamic/active from
+    // each timescale half (fast and slow) in index order; JSON retains all 64.
+    let selected: Vec<&MemoryUnitDynamics> = if units.len() > 16 {
+        fn pick_top(slice: &[MemoryUnitDynamics]) -> Vec<&MemoryUnitDynamics> {
+            let mut ranked: Vec<&MemoryUnitDynamics> = slice.iter().collect();
+            ranked.sort_by(|a, b| {
+                b.sign_flip_hz
+                    .total_cmp(&a.sign_flip_hz)
+                    .then_with(|| b.activation_rms.total_cmp(&a.activation_rms))
+                    .then_with(|| a.unit.cmp(&b.unit))
+            });
+            ranked.truncate(8);
+            ranked.sort_by_key(|u| u.unit);
+            ranked
+        }
+        let mut rows = pick_top(&units[..half]);
+        rows.extend(pick_top(&units[half..]));
+        rows
+    } else {
+        units.iter().collect()
+    };
+    for u in selected {
         let _ = writeln!(
             out,
             "| `u{:02}` | {:+.2} | {:.4} | {:.2}s | {:.3} | {:+.3} | {:.2} | {:.4} |",

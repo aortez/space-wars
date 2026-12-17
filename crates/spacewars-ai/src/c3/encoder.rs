@@ -194,12 +194,29 @@ impl CompiledEncoder {
     }
 
     /// Runs the spatial/attention encoders through `fusion1`, returning the
-    /// 64-wide post-tanh sensory trunk before recurrent memory fusion.
+    /// 64-wide post-tanh sensory trunk for stateless callers (`learned_flight`).
     pub(crate) fn encode_trunk<const N: usize>(
         &self,
         inputs: Inputs<'_, N>,
     ) -> Result<[f32; 64], &'static str> {
-        if inputs.self_goal.len() != self.self_width
+        let mut fusion_in = [0.0_f32; MAX_FUSION_INPUT];
+        let len = self.encode_features(inputs, &mut fusion_in)?;
+        let mut h1 = [0.0_f32; 64];
+        self.fusion1.run_into(&fusion_in[..len], &mut h1, true);
+        Ok(h1)
+    }
+
+    /// Runs the polar conv, depth-ray, and object-attention encoders and writes
+    /// the concatenated `[self_goal, map_feat, rays_feat, nearest, pooled]`
+    /// feature vector into `out`, returning its length (`self_width + 102`).
+    pub(crate) fn encode_features<const N: usize>(
+        &self,
+        inputs: Inputs<'_, N>,
+        out: &mut [f32],
+    ) -> Result<usize, &'static str> {
+        let len = self.self_width + 102;
+        if out.len() < len
+            || inputs.self_goal.len() != self.self_width
             || N != self.object_payload_width + 1
             || inputs.cells.len() != 1472
             || inputs.rays.len() != 128
@@ -340,20 +357,16 @@ impl CompiledEncoder {
             }
         }
 
-        let mut fusion_in = [0.0_f32; MAX_FUSION_INPUT];
         let s = self.self_width;
-        fusion_in[..s].copy_from_slice(inputs.self_goal);
-        fusion_in[s..s + 32].copy_from_slice(&map_feat);
-        fusion_in[s + 32..s + 64].copy_from_slice(&rays_feat);
-        fusion_in[s + 64..s + 70].copy_from_slice(inputs.nearest);
-        fusion_in[s + 70..s + 102].copy_from_slice(&pooled);
-
-        let mut h1 = [0.0_f32; 64];
-        self.fusion1.run_into(&fusion_in[..s + 102], &mut h1, true);
-        Ok(h1)
+        out[..s].copy_from_slice(inputs.self_goal);
+        out[s..s + 32].copy_from_slice(&map_feat);
+        out[s + 32..s + 64].copy_from_slice(&rays_feat);
+        out[s + 64..s + 70].copy_from_slice(inputs.nearest);
+        out[s + 70..s + 102].copy_from_slice(&pooled);
+        Ok(len)
     }
 
-    /// Evaluates `fusion2` on either `h1` (64-wide) or `[h1, h_next]` (80-wide).
+    /// Evaluates `fusion2` on `h1` (64-wide) for stateless flight encoders.
     #[inline]
     pub(crate) fn run_fusion2(&self, input: &[f32]) -> [f32; 64] {
         let mut h2 = [0.0_f32; 64];

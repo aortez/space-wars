@@ -206,6 +206,56 @@ impl PackedLinear {
         })
     }
 
+    /// Packs two row-aligned weight matrices `[out_dim, in_a]` and
+    /// `[out_dim, in_b]` horizontally into a single `PackedLinear` with
+    /// `in_dim = in_a + in_b`, preserving left-to-right IEEE-754 order
+    /// (`bias + weight_a * x_a + weight_b * x_b`).
+    pub(crate) fn from_concat(
+        weight_a: &Tensor,
+        weight_b: &Tensor,
+        bias: &Tensor,
+    ) -> Result<Self, &'static str> {
+        if weight_a.shape.len() != 2 || weight_b.shape.len() != 2 || bias.shape.len() != 1 {
+            return Err("invalid linear tensor rank");
+        }
+        let out_dim = weight_a.shape[0];
+        let in_a = weight_a.shape[1];
+        let in_b = weight_b.shape[1];
+        if out_dim == 0
+            || !out_dim.is_multiple_of(16)
+            || weight_b.shape[0] != out_dim
+            || bias.shape[0] != out_dim
+            || weight_a.values.len() != out_dim * in_a
+            || weight_b.values.len() != out_dim * in_b
+            || bias.values.len() != out_dim
+        {
+            return Err("invalid concatenated packed linear tensor shape");
+        }
+        let in_dim = in_a + in_b;
+        let num_blocks = out_dim / 16;
+        let mut blocks = vec![[0.0; 16]; num_blocks * in_dim];
+        for b in 0..num_blocks {
+            let base_row = b * 16;
+            let dst = &mut blocks[b * in_dim..(b + 1) * in_dim];
+            for k in 0..16 {
+                let src_a = &weight_a.values[(base_row + k) * in_a..(base_row + k + 1) * in_a];
+                for (j, &w) in src_a.iter().enumerate() {
+                    dst[j][k] = w;
+                }
+                let src_b = &weight_b.values[(base_row + k) * in_b..(base_row + k + 1) * in_b];
+                for (j, &w) in src_b.iter().enumerate() {
+                    dst[in_a + j][k] = w;
+                }
+            }
+        }
+        Ok(Self {
+            in_dim,
+            out_dim,
+            blocks,
+            bias: bias.values.clone(),
+        })
+    }
+
     pub(crate) fn in_dim(&self) -> usize {
         self.in_dim
     }

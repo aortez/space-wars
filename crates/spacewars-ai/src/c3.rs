@@ -19,16 +19,36 @@ use encoder::{CompiledEncoder, Inputs, Tensor};
 use layers::{DenseLinear, PackedLinear, all_finite, fast_sigmoid_16_into};
 use std::sync::Arc;
 
-pub const ARCHITECTURE: &str = "polar-conv8x8-coordinates-set-attention32-mgu16-mlp64x64-v2";
+pub const ARCHITECTURE: &str = "polar-conv8x8-coordinates-set-attention32-leaky64x64-v3";
 pub const DECISION_TICKS: u32 = 1;
 pub const PARAMETER_LIMIT: f32 = 8.0;
-pub const RECURRENT_UNITS: usize = 16;
+pub const TRUNK_UNITS: usize = 64;
+pub const RECURRENT_UNITS: usize = 64;
+/// Minimum per-unit leaky update rate `alpha` (~0.57 s half-life at 60 Hz).
+pub const LEAK_ALPHA_MIN: f32 = 0.02;
+/// Maximum per-unit leaky update rate `alpha` (~1-tick reactive update).
+pub const LEAK_ALPHA_MAX: f32 = 0.98;
+/// Initial leak logit for the fastest unit (`u00`, `alpha ≈ 0.90`).
+pub const LEAK_LOGIT_FAST: f32 = 2.2;
+/// Initial leak logit for the slowest unit (`u63`, `alpha ≈ 0.02`).
+pub const LEAK_LOGIT_SLOW: f32 = -3.9;
 
-/// Per-episode recurrent working memory carried across ticks for one [`C3Genome`] rollout.
-/// Starts at zero on episode entry and resets between visits.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+/// Per-episode recurrent working memory carried across ticks for one [`C3Genome`] rollout:
+/// two 64-unit leaky-integrated recurrent layers (`h1` sensory fusion and `hidden` = `h2`
+/// decision trunk). Starts at zero on episode entry and resets between visits.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct C3State {
+    pub h1: [f32; TRUNK_UNITS],
     pub hidden: [f32; RECURRENT_UNITS],
+}
+
+impl Default for C3State {
+    fn default() -> Self {
+        Self {
+            h1: [0.0; TRUNK_UNITS],
+            hidden: [0.0; RECURRENT_UNITS],
+        }
+    }
 }
 
 /// Whole-episode or single-tick causal knockout applied to a [`C3Genome`] without
@@ -38,11 +58,11 @@ pub struct C3State {
 pub enum C3Lesion {
     #[default]
     None,
-    /// Clamp all 16 MGU units (`h[0..16]`) to zero (purely stateless knockout).
+    /// Disable recurrent carry across all 64 units in both `h1` and `h2` (stateless feedforward).
     NoMemory,
-    /// Clamp the 8 slower MGU units (`h[8..16]`) to zero, keeping fast units intact.
+    /// Disable recurrent carry on the 32 slower units (`u32..u63`), keeping fast units intact.
     NoSlowMem,
-    /// Clamp the 8 faster MGU units (`h[0..8]`) to zero, keeping slow units intact.
+    /// Disable recurrent carry on the 32 faster units (`u00..u31`), keeping slow units intact.
     NoFastMem,
     /// Zero the 23x64 polar occupancy grid (`geometry.cells`).
     NoCells,
@@ -125,13 +145,13 @@ impl C3Lesion {
         }
     }
 
-    /// Bitmask of recurrent hidden units kept active (`bit i == 1` keeps `h[i]`).
-    pub const fn hidden_mask(self) -> u16 {
+    /// Bitmask of recurrent hidden units kept active (`bit i == 1` keeps unit `i`).
+    pub const fn hidden_mask(self) -> u64 {
         match self {
-            Self::NoMemory => 0x0000,
-            Self::NoSlowMem => 0x00FF,
-            Self::NoFastMem => 0xFF00,
-            _ => 0xFFFF,
+            Self::NoMemory => 0,
+            Self::NoSlowMem => 0x0000_0000_FFFF_FFFF,
+            Self::NoFastMem => 0xFFFF_FFFF_0000_0000,
+            _ => u64::MAX,
         }
     }
 
@@ -169,8 +189,10 @@ pub struct C3Genome {
 #[derive(Debug)]
 struct CompiledGenome {
     encoder: CompiledEncoder,
-    rec_gate: PackedLinear,
-    rec_cand: PackedLinear,
+    fusion1_rec: PackedLinear,
+    alpha1: [f32; TRUNK_UNITS],
+    fusion2_rec: PackedLinear,
+    alpha2: [f32; RECURRENT_UNITS],
     actor: DenseLinear,
 }
 
@@ -294,18 +316,30 @@ fn layer_budgets(sizes: &[usize], budget: usize) -> Vec<usize> {
     shares
 }
 
+fn leak_alphas_from_logits(logits: &[f32]) -> [f32; RECURRENT_UNITS] {
+    let mut out = [0.0_f32; RECURRENT_UNITS];
+    for block in 0..(RECURRENT_UNITS / 16) {
+        let base = block * 16;
+        let inp: &[f32; 16] = logits[base..base + 16].try_into().unwrap();
+        let mut sig = [0.0_f32; 16];
+        fast_sigmoid_16_into(inp, &mut sig);
+        for k in 0..16 {
+            out[base + k] = sig[k].clamp(LEAK_ALPHA_MIN, LEAK_ALPHA_MAX);
+        }
+    }
+    out
+}
+
 fn shapes() -> BTreeMap<String, Vec<usize>> {
     let mut expected = encoder::shapes(
         CREATURE_SELF_FEATURES.len(),
         CREATURE_OBJECT_WIDTH,
         CREATURE_SLOTS.len(),
     );
-    let rec_in = 64 + RECURRENT_UNITS;
-    expected.insert("fusion2.weight".into(), vec![64, rec_in]);
-    expected.insert("rec_gate.weight".into(), vec![RECURRENT_UNITS, rec_in]);
-    expected.insert("rec_gate.bias".into(), vec![RECURRENT_UNITS]);
-    expected.insert("rec_cand.weight".into(), vec![RECURRENT_UNITS, rec_in]);
-    expected.insert("rec_cand.bias".into(), vec![RECURRENT_UNITS]);
+    expected.insert("rec1.weight".into(), vec![TRUNK_UNITS, TRUNK_UNITS]);
+    expected.insert("rec1.leak".into(), vec![TRUNK_UNITS]);
+    expected.insert("rec2.weight".into(), vec![RECURRENT_UNITS, RECURRENT_UNITS]);
+    expected.insert("rec2.leak".into(), vec![RECURRENT_UNITS]);
     expected
 }
 
@@ -316,18 +350,16 @@ impl C3Genome {
             .into_iter()
             .map(|(name, shape)| {
                 // A fan-in scaled uniform initialization keeps large ray and fusion
-                // layers responsive to input. Retention gate biases span fast to
-                // multi-second half-lives at 60 Hz; all other biases start at zero.
+                // layers responsive to input. Leaky recurrent rates span reactive
+                // (~1-tick) to multi-second retention at 60 Hz; biases start at zero.
                 let fan_in = shape[1..].iter().product::<usize>();
                 let limit = (3.0 / fan_in as f32).sqrt();
                 let count = shape.iter().product::<usize>();
-                let values = if name == "rec_gate.bias" {
-                    // Span fast (~0.02 s) to ~0.5 s resting half-lives at 60 Hz
-                    // while staying in sigmoid's active slope so sensory events
-                    // can still gate slow units open or latch them closed.
+                let values = if name == "rec1.leak" || name == "rec2.leak" {
                     let denom = count.saturating_sub(1).max(1) as f32;
+                    let span = LEAK_LOGIT_FAST - LEAK_LOGIT_SLOW;
                     (0..count)
-                        .map(|i| -0.5 - 3.3 * (i as f32 / denom))
+                        .map(|i| LEAK_LOGIT_FAST - span * (i as f32 / denom))
                         .collect()
                 } else if shape.len() == 1 {
                     vec![0.0; count]
@@ -354,16 +386,20 @@ impl C3Genome {
         hash.update(b"spacewars.c3_genome.v1\0");
         hash.update(bytes);
         let encoder = CompiledEncoder::new(&file.weights).expect("validated C3 encoder weights");
-        let rec_gate = PackedLinear::from_tensors(
-            &file.weights["rec_gate.weight"],
-            &file.weights["rec_gate.bias"],
+        let fusion1_rec = PackedLinear::from_concat(
+            &file.weights["fusion1.weight"],
+            &file.weights["rec1.weight"],
+            &file.weights["fusion1.bias"],
         )
-        .expect("validated C3 rec_gate weights");
-        let rec_cand = PackedLinear::from_tensors(
-            &file.weights["rec_cand.weight"],
-            &file.weights["rec_cand.bias"],
+        .expect("validated C3 fusion1/rec1 weights");
+        let alpha1 = leak_alphas_from_logits(&file.weights["rec1.leak"].values);
+        let fusion2_rec = PackedLinear::from_concat(
+            &file.weights["fusion2.weight"],
+            &file.weights["rec2.weight"],
+            &file.weights["fusion2.bias"],
         )
-        .expect("validated C3 rec_cand weights");
+        .expect("validated C3 fusion2/rec2 weights");
+        let alpha2 = leak_alphas_from_logits(&file.weights["rec2.leak"].values);
         let actor =
             DenseLinear::from_tensors(&file.weights["actor.weight"], &file.weights["actor.bias"])
                 .expect("validated C3 actor weights");
@@ -372,8 +408,10 @@ impl C3Genome {
             id: format!("{:x}", hash.finalize()),
             compiled: Arc::new(CompiledGenome {
                 encoder,
-                rec_gate,
-                rec_cand,
+                fusion1_rec,
+                alpha1,
+                fusion2_rec,
+                alpha2,
                 actor,
             }),
         }
@@ -537,7 +575,7 @@ impl C3Genome {
         if let Some(weight_tensor) = file.weights.get_mut("actor.weight") {
             let cols = weight_tensor.shape.get(1).copied().unwrap_or(0);
             let row_slice = &mut weight_tensor.values[row * cols..(row + 1) * cols];
-            let weight_sigma = sigma * if flip_escape { 2.0 } else { 2.5 };
+            let weight_sigma = sigma * 1.25;
             for w in row_slice {
                 let base = if flip_escape { -*w * 0.5 } else { *w };
                 *w =
@@ -545,7 +583,7 @@ impl C3Genome {
             }
         }
         if let Some(bias_tensor) = file.weights.get_mut("actor.bias") {
-            let bias_sigma = sigma * if flip_escape { 4.0 } else { 3.0 };
+            let bias_sigma = sigma * if flip_escape { 2.5 } else { 2.0 };
             let b = &mut bias_tensor.values[row];
             let base = if flip_escape { -*b * 0.5 } else { *b };
             *b = (base + draws.normal() * bias_sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
@@ -677,18 +715,18 @@ impl C3Genome {
         Ok(Self::from_file(file))
     }
 
-    /// Returns `(rec_gate_bias, outgoing_fusion2_rms)` for each of the 16 MGU
-    /// memory units so offline and live analysis tools can inspect evolved
-    /// retention timescales and readout weight magnitudes.
+    /// Returns `(rec2_leak_logit, outgoing_actor_rms)` for each of the 64
+    /// decision-layer leaky-recurrent units so offline and live analysis tools
+    /// can inspect evolved retention timescales and actor readout strength.
     pub fn recurrent_unit_stats(&self) -> [(f32, f32); RECURRENT_UNITS] {
-        let gate_bias = &self.file.weights["rec_gate.bias"].values;
-        let f2 = &self.file.weights["fusion2.weight"].values;
-        let cols = 64 + RECURRENT_UNITS;
+        let leak_logits = &self.file.weights["rec2.leak"].values;
+        let actor_w = &self.file.weights["actor.weight"].values;
+        let rows = CREATURE_SLOTS.len();
         std::array::from_fn(|unit| {
-            let sum_sq: f64 = (0..64)
-                .map(|row| f64::from(f2[row * cols + 64 + unit]).powi(2))
+            let sum_sq: f64 = (0..rows)
+                .map(|row| f64::from(actor_w[row * RECURRENT_UNITS + unit]).powi(2))
                 .sum();
-            (gate_bias[unit], (sum_sq / 64.0).sqrt() as f32)
+            (leak_logits[unit], (sum_sq / rows as f64).sqrt() as f32)
         })
     }
 
@@ -795,46 +833,59 @@ impl C3Genome {
         observation: &CreatureObservation,
         state: &C3State,
     ) -> Result<ForwardOutput, ModelError> {
-        if !all_finite(&state.hidden) {
+        if !all_finite(&state.h1) || !all_finite(&state.hidden) {
             return Err(ModelError("invalid C3 recurrent state".into()));
         }
-        let h1 = self
+        const FEAT_WIDTH: usize = CREATURE_SELF_FEATURES.len() + 102;
+        let mut f1_in = [0.0_f32; FEAT_WIDTH + TRUNK_UNITS];
+        let feat_len = self
             .compiled
             .encoder
-            .encode_trunk(Inputs {
-                self_goal: &observation.self_goal,
-                cells: &observation.geometry.cells,
-                rays: &observation.geometry.rays,
-                nearest: &observation.geometry.nearest,
-                objects: &observation.objects,
-            })
+            .encode_features(
+                Inputs {
+                    self_goal: &observation.self_goal,
+                    cells: &observation.geometry.cells,
+                    rays: &observation.geometry.rays,
+                    nearest: &observation.geometry.nearest,
+                    objects: &observation.objects,
+                },
+                &mut f1_in[..FEAT_WIDTH],
+            )
             .map_err(|err| ModelError(err.into()))?;
+        f1_in[feat_len..feat_len + TRUNK_UNITS].copy_from_slice(&state.h1);
 
-        let mut rec_in = [0.0_f32; 64 + RECURRENT_UNITS];
-        rec_in[..64].copy_from_slice(&h1);
-        rec_in[64..].copy_from_slice(&state.hidden);
-
-        let mut gate_pre = [0.0_f32; RECURRENT_UNITS];
+        let mut cand1 = [0.0_f32; TRUNK_UNITS];
         self.compiled
-            .rec_gate
-            .run_into(&rec_in, &mut gate_pre, false);
-        let mut gate = [0.0_f32; RECURRENT_UNITS];
-        fast_sigmoid_16_into(&gate_pre, &mut gate);
-
-        let mut cand = [0.0_f32; RECURRENT_UNITS];
-        self.compiled.rec_cand.run_into(&rec_in, &mut cand, true);
-
-        let mut next_h = [0.0_f32; RECURRENT_UNITS];
-        for i in 0..RECURRENT_UNITS {
-            let prev = state.hidden[i];
-            next_h[i] = (prev + gate[i] * (cand[i] - prev)).clamp(-1.0, 1.0);
+            .fusion1_rec
+            .run_into(&f1_in[..feat_len + TRUNK_UNITS], &mut cand1, true);
+        let mut next_h1 = [0.0_f32; TRUNK_UNITS];
+        for i in 0..TRUNK_UNITS {
+            let prev = state.h1[i];
+            next_h1[i] = (prev + self.compiled.alpha1[i] * (cand1[i] - prev)).clamp(-1.0, 1.0);
         }
 
-        rec_in[64..].copy_from_slice(&next_h);
-        let encoded = self.compiled.encoder.run_fusion2(&rec_in);
+        let mut f2_in = [0.0_f32; TRUNK_UNITS + RECURRENT_UNITS];
+        f2_in[..TRUNK_UNITS].copy_from_slice(&next_h1);
+        f2_in[TRUNK_UNITS..].copy_from_slice(&state.hidden);
+        let mut cand2 = [0.0_f32; RECURRENT_UNITS];
+        self.compiled.fusion2_rec.run_into(&f2_in, &mut cand2, true);
+        let mut next_h2 = [0.0_f32; RECURRENT_UNITS];
+        for i in 0..RECURRENT_UNITS {
+            let prev = state.hidden[i];
+            next_h2[i] = (prev + self.compiled.alpha2[i] * (cand2[i] - prev)).clamp(-1.0, 1.0);
+        }
+
         let mut actions = [0.0_f32; 4];
-        self.compiled.actor.run_into(&encoded, &mut actions, true);
-        Ok((encoded, actions, C3State { hidden: next_h }, gate))
+        self.compiled.actor.run_into(&next_h2, &mut actions, true);
+        Ok((
+            next_h2,
+            actions,
+            C3State {
+                h1: next_h1,
+                hidden: next_h2,
+            },
+            self.compiled.alpha2,
+        ))
     }
 
     #[cold]
@@ -844,7 +895,7 @@ impl C3Genome {
         state: &C3State,
         lesion: C3Lesion,
     ) -> Result<ForwardOutput, ModelError> {
-        if !all_finite(&state.hidden) {
+        if !all_finite(&state.h1) || !all_finite(&state.hidden) {
             return Err(ModelError("invalid C3 recurrent state".into()));
         }
         let mut masked_obs;
@@ -861,58 +912,89 @@ impl C3Genome {
             _ => observation,
         };
         let mask = lesion.hidden_mask();
-        let mut prev_h = state.hidden;
-        for (i, h) in prev_h.iter_mut().enumerate() {
+        let mut prev_h1 = state.h1;
+        let mut prev_h2 = state.hidden;
+        for i in 0..TRUNK_UNITS {
             if (mask >> i) & 1 == 0 {
-                *h = 0.0;
+                prev_h1[i] = 0.0;
+                prev_h2[i] = 0.0;
             }
         }
-        let h1 = self
+
+        const FEAT_WIDTH: usize = CREATURE_SELF_FEATURES.len() + 102;
+        let mut f1_in = [0.0_f32; FEAT_WIDTH + TRUNK_UNITS];
+        let feat_len = self
             .compiled
             .encoder
-            .encode_trunk(Inputs {
-                self_goal: &obs_ref.self_goal,
-                cells: &obs_ref.geometry.cells,
-                rays: &obs_ref.geometry.rays,
-                nearest: &obs_ref.geometry.nearest,
-                objects: &obs_ref.objects,
-            })
+            .encode_features(
+                Inputs {
+                    self_goal: &obs_ref.self_goal,
+                    cells: &obs_ref.geometry.cells,
+                    rays: &obs_ref.geometry.rays,
+                    nearest: &obs_ref.geometry.nearest,
+                    objects: &obs_ref.objects,
+                },
+                &mut f1_in[..FEAT_WIDTH],
+            )
             .map_err(|err| ModelError(err.into()))?;
+        f1_in[feat_len..feat_len + TRUNK_UNITS].copy_from_slice(&prev_h1);
 
-        let mut rec_in = [0.0_f32; 64 + RECURRENT_UNITS];
-        rec_in[..64].copy_from_slice(&h1);
-        rec_in[64..].copy_from_slice(&prev_h);
-
-        let mut gate_pre = [0.0_f32; RECURRENT_UNITS];
+        let mut cand1 = [0.0_f32; TRUNK_UNITS];
         self.compiled
-            .rec_gate
-            .run_into(&rec_in, &mut gate_pre, false);
-        let mut gate = [0.0_f32; RECURRENT_UNITS];
-        fast_sigmoid_16_into(&gate_pre, &mut gate);
-
-        let mut cand = [0.0_f32; RECURRENT_UNITS];
-        self.compiled.rec_cand.run_into(&rec_in, &mut cand, true);
-
-        let mut next_h = [0.0_f32; RECURRENT_UNITS];
-        for i in 0..RECURRENT_UNITS {
+            .fusion1_rec
+            .run_into(&f1_in[..feat_len + TRUNK_UNITS], &mut cand1, true);
+        let mut active_h1 = [0.0_f32; TRUNK_UNITS];
+        let mut carried_h1 = [0.0_f32; TRUNK_UNITS];
+        for i in 0..TRUNK_UNITS {
             if (mask >> i) & 1 == 0 {
-                gate[i] = 0.0;
-                next_h[i] = 0.0;
+                // Lesioned units keep instantaneous feedforward sensory flow
+                // while carrying zero recurrent state into the next tick.
+                active_h1[i] = cand1[i];
+                carried_h1[i] = 0.0;
             } else {
-                let prev = prev_h[i];
-                next_h[i] = (prev + gate[i] * (cand[i] - prev)).clamp(-1.0, 1.0);
+                let prev = prev_h1[i];
+                let h = (prev + self.compiled.alpha1[i] * (cand1[i] - prev)).clamp(-1.0, 1.0);
+                active_h1[i] = h;
+                carried_h1[i] = h;
             }
         }
 
-        rec_in[64..].copy_from_slice(&next_h);
-        let encoded = self.compiled.encoder.run_fusion2(&rec_in);
+        let mut f2_in = [0.0_f32; TRUNK_UNITS + RECURRENT_UNITS];
+        f2_in[..TRUNK_UNITS].copy_from_slice(&active_h1);
+        f2_in[TRUNK_UNITS..].copy_from_slice(&prev_h2);
+        let mut cand2 = [0.0_f32; RECURRENT_UNITS];
+        self.compiled.fusion2_rec.run_into(&f2_in, &mut cand2, true);
+        let mut active_h2 = [0.0_f32; RECURRENT_UNITS];
+        let mut carried_h2 = [0.0_f32; RECURRENT_UNITS];
+        let mut eff_alpha2 = self.compiled.alpha2;
+        for i in 0..RECURRENT_UNITS {
+            if (mask >> i) & 1 == 0 {
+                active_h2[i] = cand2[i];
+                carried_h2[i] = 0.0;
+                eff_alpha2[i] = 0.0;
+            } else {
+                let prev = prev_h2[i];
+                let h = (prev + self.compiled.alpha2[i] * (cand2[i] - prev)).clamp(-1.0, 1.0);
+                active_h2[i] = h;
+                carried_h2[i] = h;
+            }
+        }
+
         let mut actions = [0.0_f32; 4];
-        self.compiled.actor.run_into(&encoded, &mut actions, true);
-        Ok((encoded, actions, C3State { hidden: next_h }, gate))
+        self.compiled.actor.run_into(&active_h2, &mut actions, true);
+        Ok((
+            active_h2,
+            actions,
+            C3State {
+                h1: carried_h1,
+                hidden: carried_h2,
+            },
+            eff_alpha2,
+        ))
     }
 }
 
-/// `(encoded_fusion2, action_outputs, next_recurrent_state, update_gate)`
+/// `(active_h2, action_outputs, next_recurrent_state, effective_leak_alphas)`
 type ForwardOutput = ([f32; 64], [f32; 4], C3State, [f32; RECURRENT_UNITS]);
 
 #[cfg(test)]
