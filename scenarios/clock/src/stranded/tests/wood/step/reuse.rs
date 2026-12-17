@@ -1,7 +1,27 @@
 //! A second storm after the builder has gone exploring.
 use super::*;
 
+mod relocate;
 mod repair;
+
+fn trip(state: &ClockState) -> ClockWoodTrip {
+    spaceling(state).diagnostics().wood_trip.unwrap()
+}
+
+fn standing_on(state: &ClockState, wood: BodyId) -> Block {
+    assert_eq!(trip(state).stage, Stage::Delivered);
+    supported_by(state, wood)
+}
+
+fn supported_by(state: &ClockState, wood: BodyId) -> Block {
+    let pilot = spaceling(state);
+    let world = state.arena.world().unwrap();
+    assert!(ledges::supports(world, perch(), wood));
+    let suit = pilot.spaceling.snapshot(world).unwrap();
+    assert_eq!(suit.support.unwrap().collider.entity, wood.entity);
+    no_hand_joint(state);
+    pilot.perch.unwrap()
+}
 
 fn away() -> (ClockState, Block, BodyId) {
     let (mut state, wood) = stand_on_step();
@@ -279,6 +299,16 @@ fn build_with_seed(seed: u64, reading: [u8; 3]) -> (ClockState, Block, BodyId) {
         })
         .expect("the first delivery");
     (state, site, wood)
+}
+
+#[test]
+fn a_fresh_cut_still_needs_a_destination_on_the_exposed_side() {
+    let (state, site, wood) = build_with_seed(9715, [0, 49, 20]);
+    let first = trip(&state);
+    assert!(first.cut_from.is_some());
+    assert!(first.goal_milli > first.from_milli);
+    assert_eq!(site.key, [2, 4, 4]);
+    assert_eq!(standing_on(&state, wood), site);
 }
 
 #[test]

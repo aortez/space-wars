@@ -1,25 +1,6 @@
 //! A finished step can become work again.
 use super::*;
 
-fn trip(state: &ClockState) -> ClockWoodTrip {
-    spaceling(state).diagnostics().wood_trip.unwrap()
-}
-
-fn standing_on(state: &ClockState, wood: BodyId) -> Block {
-    assert_eq!(trip(state).stage, Stage::Delivered);
-    supported_by(state, wood)
-}
-
-fn supported_by(state: &ClockState, wood: BodyId) -> Block {
-    let pilot = spaceling(state);
-    let world = state.arena.world().unwrap();
-    assert!(ledges::supports(world, perch(), wood));
-    let suit = pilot.spaceling.snapshot(world).unwrap();
-    assert_eq!(suit.support.unwrap().collider.entity, wood.entity);
-    no_hand_joint(state);
-    pilot.perch.unwrap()
-}
-
 // The 3 briefly catches the step from the 2. The spider then pushes
 // the loose piece through a gap and leaves before the pilot returns.
 fn knocked_down() -> (ClockState, Block, BodyId) {

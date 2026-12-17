@@ -1,4 +1,6 @@
 //! Carry a step up the side of a sheltered digit and climb onto it.
+mod relocate;
+
 use super::*;
 use engine_rapier::spaceling::{jetpack, shelter::Protection};
 
@@ -53,15 +55,6 @@ impl Trip {
         height: f32,
         sites: &[Block],
     ) -> bool {
-        let layout = pilot.layout;
-        let spec = pilot.spaceling.spec();
-        let Some(mass) = world.body_mass(body()) else {
-            return false;
-        };
-        let gravity = world.gravity().length();
-        if !Carry::can_lift(load, gravity) {
-            return false;
-        }
         // Only a repair can have a site already. If the glyph changed,
         // try the same mark in a matching recess until fresh runoff
         // measurements supersede it.
@@ -77,31 +70,19 @@ impl Trip {
             .into_iter()
             .chain(measured)
             .filter_map(|(b, goal)| {
-                // A fresh cut has a fixed approach side. A recovered piece
-                // can be picked up on either side, even below the lip.
-                let way = (goal - self.at).signum();
-                let approach = edge(b, way, layout.pitch);
-                let below = (approach - self.at) * way < 0.;
-                if matches!(self.plan, Plan::FirstPickup) && (way != self.way() || below) {
+                // A fresh cut must leave from the exposed end of the log.
+                // Check the approach before replacing the original haul goal.
+                if matches!(self.plan, Plan::FirstPickup) && (goal - self.at).signum() != self.way()
+                {
                     return None;
                 }
-                let from = boots(self.at, way, spec);
-                let x = boots(goal, way, spec);
-                let rise = b.feet.y - layout.floor_y;
-                let energy =
-                    Carry::ascent_energy(x - from, rise, approach - x, gravity, load / mass);
-                if energy + flight::RESERVE > 1. {
-                    return None;
-                }
-                let start = if below { approach } else { self.at };
                 let proposed = Trip {
                     site: Some(b),
                     goal,
                     ..*self
                 };
-                proposed
-                    .lift_clear(world, layout.floor_y, start)
-                    .then_some((b, goal, energy))
+                let energy = proposed.lift_cost(world, pilot, load, pilot.layout.floor_y)?;
+                Some((b, goal, energy))
             })
             .collect();
         // A better shelter can justify a small detour. Every option
@@ -125,6 +106,41 @@ impl Trip {
             return true;
         }
         false
+    }
+
+    /// The same loaded crossing from the floor or a previous build.
+    fn lift_cost(
+        &self,
+        world: &PhysicsWorld,
+        pilot: &Stranded,
+        load: f32,
+        floor: f32,
+    ) -> Option<f32> {
+        let site = self.site?;
+        let gravity = world.gravity().length();
+        if !Carry::can_lift(load, gravity) {
+            return None;
+        }
+        // The pilot can pick up an existing piece below the lip.
+        let way = (self.goal - self.at).signum();
+        let approach = edge(site, way, pilot.layout.pitch);
+        let below = (approach - self.at) * way < 0.;
+        if matches!(self.plan, Plan::FirstPickup) && below {
+            return None;
+        }
+        let spec = pilot.spaceling.spec();
+        let from = boots(self.at, way, spec);
+        let x = boots(self.goal, way, spec);
+        let rise = site.feet.y - floor;
+        let energy = Carry::ascent_energy(
+            x - from,
+            rise,
+            approach - x,
+            gravity,
+            load / world.body_mass(body())?,
+        );
+        let start = if below { approach } else { self.at };
+        (energy + flight::RESERVE <= 1. && self.lift_clear(world, floor, start)).then_some(energy)
     }
 
     fn level_top(&self, world: &PhysicsWorld, motion: BodyMotion) -> Option<Vec2> {
@@ -165,7 +181,7 @@ impl Stranded {
         support: ColliderId,
     ) -> Option<BodyId> {
         let trip = self.trip?;
-        (matches!(trip.plan, Plan::FlyBase { .. })
+        (matches!(trip.plan, Plan::FlyBase { .. } | Plan::MoveStep { .. })
             && trip.site == Some(site)
             && support == solid(trip.wood)
             && ledges::supports(world, perch(), trip.wood))
@@ -253,13 +269,31 @@ impl Stranded {
         let aboard = suit.support.is_some_and(|s| s.collider == solid(trip.wood));
         if trip.rested(aboard && self.still > 0 && trip.supported(world, motion)) {
             trip.stage = Stage::Delivered;
+            if let Plan::MoveStep { log, .. } = trip.plan {
+                // This is still the original step. Keep the water marks
+                // from the shower it was built for.
+                trip.plan = Plan::FlyBase { log };
+            } else if let Some(site) = trip.site {
+                let height = trip
+                    .level_top(world, motion)
+                    .map_or(0., |top| top.y - site.feet.y);
+                self.shelter.compare_steps(site, height);
+            }
             self.settle(false, false);
             self.until = self.age + WATCH_TICKS;
         } else if self.age - self.since > SETTLE_TICKS {
             self.abandon_wood(world);
         } else if !suit.grounded() {
             let dx = trip.at - self.feet.x;
-            self.control.walk = (8. * dx).clamp(-CLIMB_SPEED, CLIMB_SPEED) / jetpack::AIR_SPEED;
+            // Regripping a flat step can leave it leaning against the
+            // pilot. Follow the rolling top as it comes free on takeoff.
+            let drift = if matches!(trip.plan, Plan::MoveStep { .. }) {
+                motion.linear_velocity.x
+            } else {
+                0.
+            };
+            self.control.walk =
+                (drift + 8. * dx).clamp(-CLIMB_SPEED, CLIMB_SPEED) / jetpack::AIR_SPEED;
         } else if self.still >= STAND_TICKS
             && self.age - self.since <= SETTLE_TICKS - SECOND
             && self.age - trip.started <= LIMIT - SECOND
