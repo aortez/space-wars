@@ -534,6 +534,39 @@ impl PlanetaryWaterWorld {
         Ok(immersion::query_planet(planet, target, self.config, body))
     }
 
+    /// Returns true if `world_point` lies inside the water layer of any planet
+    /// (`bed_radius <= r <= surface_radius` with visible depth `> 0.02 m`).
+    pub fn is_point_submerged(&self, world_point: Vec2) -> bool {
+        if !world_point.x.is_finite() || !world_point.y.is_finite() {
+            return false;
+        }
+        self.planets.iter().any(|planet| {
+            let (r, theta) = planet.pose().world_to_local_polar(world_point);
+            let col = planet.angle_to_column(theta);
+            let depth = planet.depth_at(col);
+            depth > 0.02 && r <= planet.surface_radius_at(col) && r >= planet.bed_radii()[col] - 0.1
+        })
+    }
+
+    /// Returns `(bed_radius, surface_radius, depth)` at `world_point`'s local
+    /// bearing on `planet`, or `None` if `planet` is out of range or `world_point`
+    /// is non-finite.
+    pub fn planet_column_at_world(
+        &self,
+        planet: usize,
+        world_point: Vec2,
+    ) -> Option<(f64, f64, f64)> {
+        if !world_point.x.is_finite() || !world_point.y.is_finite() {
+            return None;
+        }
+        let target = self.planets.get(planet)?;
+        let (_, theta) = target.pose().world_to_local_polar(world_point);
+        let col = target.angle_to_column(theta);
+        let bed = target.bed_radii()[col];
+        let surface = target.surface_radius_at(col);
+        Some((bed, surface, (surface - bed).max(0.0)))
+    }
+
     /// Produces exact area-preserving compact droplet shapes (reusing
     /// [`crate::DropletShape`]) oriented along each droplet's velocity relative
     /// to its nearest planet.

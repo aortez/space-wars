@@ -404,7 +404,8 @@ impl SurfaceSortieState {
             let mut evaluate = || -> Result<Candidate, RebuildRejection> {
                 let hit = ground(point + right * offset + up * 12.0, -up, 24.0)
                     .ok_or(RebuildRejection::NoGround)?;
-                if hit.normal.dot(up) < 0.8 {
+                if hit.normal.dot(up) < 0.8 || self.world.is_world_point_wet(planet, hit.point, 0.5)
+                {
                     return Err(RebuildRejection::NoGround);
                 }
                 let mut normal = hit.normal;
@@ -426,6 +427,12 @@ impl SurfaceSortieState {
                         return Err(RebuildRejection::NoGround);
                     }
                     floor = left.point.midpoint(right_hit.point);
+                    if self.world.is_world_point_wet(planet, left.point, 0.5)
+                        || self.world.is_world_point_wet(planet, right_hit.point, 0.5)
+                        || self.world.is_world_point_wet(planet, floor, 0.5)
+                    {
+                        return Err(RebuildRejection::NoGround);
+                    }
                     foot_normals = Some([left.normal, right_hit.normal]);
                 }
                 let center = floor + normal * (radius + 0.6);

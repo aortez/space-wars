@@ -1037,8 +1037,9 @@ export component MainWindow inherits Window {
     in property <string> clock-activity-refusal: "";
     in-out property <string> launcher-match-length: "10 min";
     in-out property <string> launcher-match-starfield: "Normal";
+    in-out property <bool> launcher-match-water: false;
     private property <int> match-tuning-start: launcher-match-seat-count == 2 ? 3 : (launcher-match-seat-count == 3 ? 7 : 9);
-    private property <int> match-back-index: match-tuning-start + 7;
+    private property <int> match-back-index: match-tuning-start + 8;
     in-out property <bool> autostart-settings-visible: false;
     in-out property <int> autostart-focus-index: 0;
     in property <string> autostart-choice: "Off";
@@ -2711,6 +2712,17 @@ export component MainWindow inherits Window {
                                 selected: root.launcher-settings-focus-index == match-settings-panel.tuning-start + 6;
                                 previous => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 6; root.ui-action(2); }
                                 next => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 6; root.ui-action(3); }
+                            }
+                            ChoiceRow {
+                                x: match-settings-panel.stacked ? 0px : parent.width / 2 + 6px;
+                                y: match-settings-panel.tuning-y + (match-settings-panel.stacked ? 364px : 156px);
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) / 2;
+                                height: 48px;
+                                label: "Water";
+                                value: root.launcher-match-water ? "On" : "Off";
+                                selected: root.launcher-settings-focus-index == match-settings-panel.tuning-start + 7;
+                                previous => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 7; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 7; root.ui-action(3); }
                             }
                         }
                         if match-scroll.scroll-limit > 0px: Rectangle {

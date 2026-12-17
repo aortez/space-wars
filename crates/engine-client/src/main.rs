@@ -964,6 +964,7 @@ fn show_launcher(
     ));
     window.set_launcher_loose_dirt(settings.material_combat.loose_dirt);
     window.set_launcher_dirt_mode(settings.material_combat.dirt_mode.label().into());
+    window.set_launcher_match_water(settings.material_combat.water);
     let asteroids = settings.material_combat.asteroids.normalized();
     window.set_launcher_combat_asteroid_interval(SharedString::from(
         if asteroids.interval_seconds == 0 {
@@ -2220,6 +2221,9 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
             )
             .into(),
         ),
+        "launcher.settings.match.water" => {
+            window.set_launcher_match_water(!window.get_launcher_match_water());
+        }
         "launcher.settings.match.loose-dirt" => {
             let current = if window.get_launcher_loose_dirt() {
                 window.get_launcher_dirt_mode()
@@ -2899,6 +2903,7 @@ fn launcher_selections_from_window(
                 .into_iter()
                 .find(|mode| mode.label() == window.get_launcher_dirt_mode().as_str())
                 .ok_or_else(|| "Unknown dirt mode.".to_owned())?,
+            water: window.get_launcher_match_water(),
             asteroids: engine_common::MaterialAsteroidSettings {
                 interval_seconds: match window.get_launcher_combat_asteroid_interval().as_str() {
                     "Off" => 0,
@@ -4744,6 +4749,7 @@ mod tests {
             material_combat: engine_common::MaterialCombatSettings {
                 loose_dirt: true,
                 dirt_mode: engine_common::DirtMode::WeakAngular,
+                water: true,
                 mission: engine_common::MaterialCombatMission::Capture,
                 asteroids: engine_common::MaterialAsteroidSettings {
                     interval_seconds: 3,

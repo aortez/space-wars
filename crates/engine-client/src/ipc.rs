@@ -1765,6 +1765,7 @@ fn ui_state(
             scenario_error: non_empty(window.get_scenario_error_text().as_str()),
             match_length: window.get_launcher_match_length().to_string(),
             match_starfield: window.get_launcher_match_starfield().to_string(),
+            match_water: window.get_launcher_match_water(),
             combat_break_interval: window.get_launcher_combat_break_interval().to_string(),
             combat_break_duration: window.get_launcher_combat_break_duration().to_string(),
             combat_mission: window.get_launcher_combat_mission().to_string(),

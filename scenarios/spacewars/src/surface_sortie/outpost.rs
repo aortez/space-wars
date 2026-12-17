@@ -66,7 +66,7 @@ impl RepairStatus {
 }
 
 #[derive(Clone)]
-pub(super) struct SurfaceOutpost {
+pub(crate) struct SurfaceOutpost {
     pub id: OutpostId,
     pub planet: usize,
     pub local_angle: f32,

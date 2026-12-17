@@ -198,6 +198,8 @@ pub struct MaterialCombatSettings {
     /// Experimental conserved dirt from impacts; opt-in for existing saves.
     pub loose_dirt: bool,
     pub dirt_mode: DirtMode,
+    /// Seeded continental lakes and seas on Material Spacewars planets (#1044).
+    pub water: bool,
     pub mission: MaterialCombatMission,
     pub asteroids: MaterialAsteroidSettings,
 }

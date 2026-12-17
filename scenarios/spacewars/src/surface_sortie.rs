@@ -53,7 +53,7 @@ pub use match_rules::{
 };
 mod material;
 pub mod mission;
-mod motion;
+pub(crate) mod motion;
 mod outpost;
 pub mod pilot;
 pub mod pod_righting;
@@ -242,8 +242,8 @@ pub struct SurfaceSortieState {
     pub(crate) world: SpacewarsState,
     motion_preset: SurfaceMotionPreset,
     generated_case: Option<compatibility::GeneratedSurfaceCase>,
-    pilots: Vec<SurfacePilot>,
-    outposts: Vec<outpost::SurfaceOutpost>,
+    pub(crate) pilots: Vec<SurfacePilot>,
+    pub(crate) outposts: Vec<outpost::SurfaceOutpost>,
     claims: Vec<claim::SurfacePlanetClaim>,
     base_sites: base_sites::Requests,
     construction: Option<construction::Construction>,
@@ -271,7 +271,7 @@ pub(super) struct SurfacePilot {
     interact_was_held: bool,
     brake_was_held: bool,
     missed_grip: Option<u64>,
-    controls_armed: bool,
+    pub(crate) controls_armed: bool,
     tank_input: tank_control::TankInputSource,
     wing_input: bool,
     flight_enabled: bool,
@@ -300,14 +300,14 @@ pub(super) struct SurfacePilot {
     /// the pilot occupies.
     vehicle: VehicleId,
     /// Approach frame, not proof of contact or permission to board/repair.
-    planet: usize,
+    pub(crate) planet: usize,
     travel_enabled: bool,
     occupancy: Occupancy,
     /// The pilot's request to board its tank, while it waits.
     tank_boarding: Option<tank_access::TankBoarding>,
     /// The six pieces awaiting this seat's release at the end of the damage step.
     pub(super) pending_wreck: Vec<DebrisState>,
-    control: SpacelingControl,
+    pub(crate) control: SpacelingControl,
     gravity: Vec2,
     facing: f32,
     jetpack_charge: Option<f32>,
@@ -392,14 +392,14 @@ impl SurfacePilot {
     }
 
     /// The pilot's external body, while it is out on foot.
-    fn body(&self) -> Option<&SpacelingAssembly> {
+    pub(crate) fn body(&self) -> Option<&SpacelingAssembly> {
         match &self.occupancy {
             Occupancy::OnFoot(body) => Some(body),
             Occupancy::Ship | Occupancy::Tank(_) => None,
         }
     }
 
-    fn body_mut(&mut self) -> Option<&mut SpacelingAssembly> {
+    pub(crate) fn body_mut(&mut self) -> Option<&mut SpacelingAssembly> {
         match &mut self.occupancy {
             Occupancy::OnFoot(body) => Some(body),
             Occupancy::Ship | Occupancy::Tank(_) => None,
@@ -424,7 +424,7 @@ impl SurfacePilot {
     }
 
     /// Puts the pilot out on foot in `body`, its external body.
-    fn set_on_foot(&mut self, body: SpacelingAssembly) {
+    pub(crate) fn set_on_foot(&mut self, body: SpacelingAssembly) {
         debug_assert!(!self.on_foot(), "the pilot already has an external body");
         self.care.tagged = false;
         self.occupancy = Occupancy::OnFoot(body);
@@ -783,7 +783,7 @@ impl SurfaceSortieState {
         })
     }
 
-    fn spec() -> SpacelingSpec {
+    pub(crate) fn spec() -> SpacelingSpec {
         SpacelingSpec {
             collision_groups: physics::spaceling_collision_groups(),
             ..SpacelingSpec::default()

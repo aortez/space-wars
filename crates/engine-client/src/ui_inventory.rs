@@ -156,6 +156,7 @@ pub(crate) struct UiInventoryContext {
     pub(crate) scenario_error: Option<String>,
     pub(crate) match_length: String,
     pub(crate) match_starfield: String,
+    pub(crate) match_water: bool,
     pub(crate) combat_break_interval: String,
     pub(crate) combat_break_duration: String,
     pub(crate) loose_dirt: bool,
@@ -592,6 +593,7 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.length",
             "launcher.settings.match.loose-dirt",
             "launcher.settings.match.starfield",
+            "launcher.settings.match.water",
             "launcher.settings.back",
         ],
         4 => &[
@@ -611,6 +613,7 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.length",
             "launcher.settings.match.loose-dirt",
             "launcher.settings.match.starfield",
+            "launcher.settings.match.water",
             "launcher.settings.back",
         ],
         _ => &[
@@ -624,6 +627,7 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.length",
             "launcher.settings.match.loose-dirt",
             "launcher.settings.match.starfield",
+            "launcher.settings.match.water",
             "launcher.settings.back",
         ],
     }
@@ -666,6 +670,13 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
                     "launcher.settings.match.length" => context.match_length.as_str(),
                     "launcher.settings.match.loose-dirt" => loose_value,
                     "launcher.settings.match.starfield" => context.match_starfield.as_str(),
+                    "launcher.settings.match.water" => {
+                        if context.match_water {
+                            "On"
+                        } else {
+                            "Off"
+                        }
+                    }
                     _ => continue,
                 };
                 push_choice(&mut controls, id, value);
@@ -1358,7 +1369,7 @@ mod tests {
     #[test]
     fn settings_inventory_matches_each_scenario() {
         let cases = [
-            ("spacewars", 22, "launcher.settings.match.player-2"),
+            ("spacewars", 24, "launcher.settings.match.player-2"),
             (
                 "spacewars-classic",
                 12,
@@ -1838,6 +1849,8 @@ mod tests {
             let ids = control_ids(&inv);
             assert!(ids.contains(&"launcher.settings.match.starfield.next"));
             assert!(ids.contains(&"launcher.settings.match.starfield.previous"));
+            assert!(ids.contains(&"launcher.settings.match.water.next"));
+            assert!(ids.contains(&"launcher.settings.match.water.previous"));
             assert_eq!(
                 ids.contains(&"launcher.settings.match.player-3.next"),
                 seat_count >= 3

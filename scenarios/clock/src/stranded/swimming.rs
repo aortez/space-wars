@@ -2,15 +2,12 @@
 //! has to work to rise, and keep paddling to hold its visor clear.
 use super::*;
 use engine_rapier::buoyancy::{BuoyancyConfig, BuoyantBody};
+use engine_rapier::spaceling::swimming as shared_swim;
 use engine_water::WaterWorld;
 
 /// The suit holds 24 seconds of air. A breath at the surface recovers
 /// four ticks for every tick it spends there.
-pub(super) const AIR_TICKS: u32 = 24 * FIXED_HZ;
-/// Maximum swimming accelerations in m/s². The full kick carries it up
-/// through still water at about 4.6 m/s against the pool's drag.
-const KICK: f32 = 20.;
-const PADDLE: f32 = 6.;
+pub(super) const AIR_TICKS: u32 = shared_swim::AIR_SECONDS as u32 * FIXED_HZ;
 
 #[derive(Default)]
 pub(super) struct Swim {
@@ -45,18 +42,17 @@ impl Stranded {
         }
         // A full stroke below the surface eases into treading water.
         // With half the suit clear there is too little purchase to kick.
-        let wet = report.submerged_fraction as f32;
-        let kick = ((wet - 0.5) * 2.).clamp(0., 1.);
-        world.apply_acceleration(
-            self.spaceling.body(),
-            Vec2::new(self.swim.across * PADDLE * wet, kick * KICK),
-            true,
+        let accel = shared_swim::stroke_acceleration(
+            Vec2::Y,
+            self.swim.across,
+            report.submerged_fraction as f32,
+            1.0,
         );
+        world.apply_acceleration(self.spaceling.body(), accel, true);
     }
 
     fn visor(&self) -> Vec2 {
-        self.motion().position
-            + Vec2::Y.rotate_radians(self.angle) * self.spaceling.spec().half_segment
+        shared_swim::visor_position(self.spaceling.spec(), self.motion())
     }
 
     /// Only a step that moves time can cost a breath, including when a
