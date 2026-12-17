@@ -623,8 +623,15 @@ fn the_shelter_builders_fetch_task_retrieves_the_beam_in_a_match() {
         if job.step() == FetchStep::Ready {
             break;
         }
-        press(&mut state, action.toggle, action.walk, false, 1);
-        press(&mut untouched, false, action.walk, false, 1);
+        let input = SurfaceSortieAction::from_hand(action);
+        tick(&mut state, input);
+        tick(
+            &mut untouched,
+            SurfaceSortieAction {
+                brake_held: false,
+                ..input
+            },
+        );
     }
     assert_eq!(job.step(), FetchStep::Ready);
     assert_eq!(job.target(), Some(beam.entity.value()));
@@ -643,10 +650,17 @@ fn the_shelter_builders_fetch_task_retrieves_the_beam_in_a_match() {
 
 #[test]
 fn an_interrupted_fetch_clears_a_jammed_hatch_before_boarding() {
-    use engine_rapier::spaceling::fetch::{Fetch, FetchStep};
-
     let mut state = SurfaceSortieScenario::init_material_match(42);
     SurfaceSortieScenario::prepare_hatch_trial(&mut state, HatchTrial::Jammed).unwrap();
+    // A few more settling ticks catch the end of the second log. A shove
+    // works in the first start. The second also needs a short lift.
+    interrupted_fetch(state.clone(), false);
+    idle(&mut state, 2);
+    interrupted_fetch(state, true);
+}
+
+fn interrupted_fetch(mut state: SurfaceSortieState, lift: bool) {
+    use engine_rapier::spaceling::fetch::{Fetch, FetchStep};
     assert_ne!(state.planet_motion(0).angular_velocity, 0.);
     assert!(state.boarding_access(0)[0].is_none());
 
@@ -667,6 +681,8 @@ fn an_interrupted_fetch_clears_a_jammed_hatch_before_boarding() {
     let mut control = state.clone();
     let mut holds = vec![];
     let mut stalled = false;
+    let jumps = state.spaceling_snapshot(0).unwrap().jumps;
+    let mut skipped = 0;
     for _ in 0..420 {
         let hand = state.hand(0);
         if let Some(SurfaceHand::Holding { object, motion, .. }) = hand {
@@ -686,19 +702,26 @@ fn an_interrupted_fetch_clears_a_jammed_hatch_before_boarding() {
         if job.step() == FetchStep::Ready {
             break;
         }
-        // Replay the exact walk and beam presses, skipping just the other grip.
-        let on_beam = matches!(hand, Some(SurfaceHand::Reachable { object, .. } |
-            SurfaceHand::Holding { object, .. }) if object == beam);
-        press(
+        // Keep every walk, jump and beam press in the comparison.
+        let input = SurfaceSortieAction::from_hand(action);
+        let other = matches!(hand, Some(SurfaceHand::Reachable { object, .. } |
+            SurfaceHand::Holding { object, .. }) if object != beam);
+        skipped += u32::from(other && input.brake_held);
+        tick(
             &mut control,
-            action.toggle && on_beam,
-            action.walk,
-            false,
-            1,
+            SurfaceSortieAction {
+                brake_held: input.brake_held && !other,
+                ..input
+            },
         );
-        press(&mut state, action.toggle, action.walk, false, 1);
+        tick(&mut state, input);
     }
     assert!(stalled);
+    assert_eq!(skipped, 2);
+    assert_eq!(
+        state.spaceling_snapshot(0).unwrap().jumps - jumps,
+        u64::from(lift)
+    );
     assert!(matches!(holds.as_slice(), [a, b, c] if *a == beam && a != b && c == a));
     assert_eq!(job.step(), FetchStep::Ready);
     assert!(

@@ -372,6 +372,7 @@ fn fetch_hint(job: &Fetch) -> &'static str {
                 "Pull stalled    Checking the path"
             }
             ClearanceStep::PushAside => "Pushing the obstruction aside",
+            ClearanceStep::Lift => "Lifting the stuck end",
             ClearanceStep::Return => "Going back for the same log",
             _ => unreachable!(),
         },

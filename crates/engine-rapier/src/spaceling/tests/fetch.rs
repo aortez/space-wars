@@ -90,7 +90,7 @@ fn an_empty_stretch_gets_one_sweep_in_each_direction() {
                 &mut pilot,
                 SpacelingControl {
                     walk: action.walk,
-                    jump_held: false,
+                    jump_held: action.jump_held,
                 },
                 GRAVITY,
             );
@@ -140,7 +140,7 @@ fn a_stalled_load_is_tried_once_even_if_it_stays_in_view() {
             &mut pilot,
             SpacelingControl {
                 walk: action.walk,
-                jump_held: false,
+                jump_held: action.jump_held,
             },
             GRAVITY,
         );

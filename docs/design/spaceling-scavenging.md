@@ -459,8 +459,8 @@ walks to the last sighting and checks the identity again with the hand.
 When a pull stalls, the pilot checks for an obstruction behind it.
 If the path is clear, the detour fails, or the load slips or disappears,
 the pilot can try another piece. With nothing in view or memory, it
-searches to one end of the stretch and back. It can walk and press
-grip. Its caller takes over with the piece still in hand.
+searches to one end of the stretch and back. The task can walk, jump
+and press grip. Its caller takes over with the piece still in hand.
 
 In the first visit the pilot saw both the 987 kg trunk and the 75 kg
 half log. It tried the nearer trunk and the hand reported a stall. By
@@ -515,10 +515,16 @@ has to confirm the same obstruction after turning. If it rolled clear,
 the pilot skips the shove. Otherwise the pilot follows the face it caught,
 since that face can swing clear while the trunk's center barely moves.
 
+If the end moves a little and then jams close to the suit, the pilot
+can give it one short lift. It holds on and taps jump for two ticks
+at 60 Hz, letting go once the end moves a suit width. The lift times
+out after half a second. A piece that never budged gets no lift.
+
 The retrieval task remembers the original piece and where it was set
-down. It checks the grip again before pulling. If the piece is gone or
-the pull stalls again, the usual search can try another load. The pilot
-gets no information about the notch or where the trunk will settle.
+down. It checks the grip again and eases into a second pull using the
+same pace control as a Clock pilot recovering a load. If the piece is
+gone or the pull stalls again, the search can try another load. The
+pilot gets no information about the notch or where the trunk will settle.
 
 Replaying every walk, jump and grip with the builder off reproduced the
 motion of the suit and all three pieces every tick. We then omitted just
@@ -527,7 +533,7 @@ body still pushed the trunk into the notch. The difference was where
 the pilot stopped. At 6.1 seconds the replayed pilot was about 56 cm
 farther forward, with the half log nearly a meter away. The returning
 hand missed it. In the last ten seconds the replayed suit got wet for
-2.95 seconds while the builder stayed dry.
+2.83 seconds while the builder stayed dry.
 
 We varied the starting positions of the pilot and both loose pieces by
 up to 15 cm each. Two grids at three shower timings gave 747 distinct
@@ -548,14 +554,38 @@ to search and a delivery point beside the pilot. The pilot finds the
 beam, brings it back more than 1.4 m along the moving surface and boards.
 Replaying the walk without a grip leaves the hatch blocked.
 
-In a second test the pilot already holds the beam and needs to move
-its near end half a meter. A log jams the pilot against the beam.
-The same retrieval task sets the beam down, pushes the log away,
-takes hold of the beam again and reaches the goal. After release the
-pilot can step back and board. Replaying the same walk and beam grips
-without gripping the second log leaves the hatch blocked. Both tests
-use coordinates fixed to the turning planet. Regular matches keep
-their existing boarding behavior and Clock keeps its fallen-wood routine.
+In a second test the pilot already holds the beam. Its target is half
+a meter along the turning ground, with 6 cm of tolerance on approach.
+A short log jams the pilot against the beam. Starting immediately, the
+pilot can set the beam down, push the log away and resume the pull.
+Wait two ticks before taking hold and the log catches during the push.
+The pilot hops, lifting one end, and releases it in midair. In both
+starts the pilot gets the same beam back and reaches the target. The
+test then releases the beam, steps back into range and boards. Keeping
+every walk, jump and beam grip but skipping the short log leaves the
+nearest hatch blocked in both starts.
+
+We tried every delay from zero to three seconds at 60 Hz on that planet.
+With the shove alone the pilot boarded in 43 of 181 starts. Adding the
+lift brought that to 154. Easing into the second pull brought it to all
+181, with a jump in 138. In one replay, at a delay of 119 ticks, the
+hatch also cleared without gripping the short log.
+
+We also tried seeds 0 through 31 with no delay. Two could not place the
+trial. Ten of the other 30 pulls stalled. Across all 30 the pilot reached
+the delivery target 28 times and boarded 23 times. In four of the five
+deliveries that ended on foot the nearest hatch was still blocked.
+
+On seed 25 the hatch was clear but the pilot stopped 1.3 mm outside
+boarding range. Another second of walking left it just as far away.
+A small hop onto the beam brought it inside 3 m, but boarding requires
+support from the planet. In a separate replay a jump over the beam
+landed the pilot on solid ground and it boarded. A caller can use the
+reported hatch, distance and support to choose its next move after a
+delivery.
+
+Regular matches keep their existing boarding behavior. Clock keeps
+its fallen-wood routine.
 
 ## Starting over in Spacewars
 

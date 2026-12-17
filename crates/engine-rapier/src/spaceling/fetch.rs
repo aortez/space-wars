@@ -3,7 +3,8 @@
 //! task can see a surface and try a grip, but knows no masses or body poses.
 
 use super::clearance::{Clearance, ClearanceStep};
-use super::grip::{GripMotion, HAND_OFFSET, HandObservation, REACH};
+pub use super::grip::HandAction as FetchAction;
+use super::grip::{GripMotion, HAND_OFFSET, HandObservation, Haul, REACH};
 use super::{RADIUS, SpacelingSnapshot};
 use engine_core::Vec2;
 
@@ -19,13 +20,6 @@ pub enum FetchStep {
     Ready,
     Exhausted,
     ClearPath,
-}
-
-#[derive(Default, Debug, Clone, Copy, PartialEq)]
-pub struct FetchAction {
-    pub walk: f32,
-    /// Press grip for one tick. The host still owns button edges.
-    pub toggle: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -258,6 +252,13 @@ impl Fetch {
             }
         } else if self.elapsed >= 0.4 {
             self.step = FetchStep::Haul;
+            if self.clearance.is_some() && side * toward < 0. {
+                // The returning hand can be stretched or compressed. Ease
+                // into the load with the same reach limit as any second grip.
+                input.walk =
+                    Haul::retry().walk(motion, point.distance_to(center), self.goal - position);
+                return;
+            }
             // Pull gently until the load moves. Backing up too fast can
             // tear the hand loose before it reads a stall.
             let pace = if side * toward >= 0. {
@@ -287,10 +288,7 @@ impl Fetch {
             ClearanceStep::Blocked => self.reject(),
             _ => {}
         }
-        FetchAction {
-            walk: action.walk,
-            toggle: action.toggle,
-        }
+        action
     }
 
     /// One fresh observation per physics step. Scan while searching, on

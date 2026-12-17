@@ -51,6 +51,15 @@ pub struct GripSnapshot {
     pub motion: GripMotion,
 }
 
+/// Ordinary player controls for moving material. The host owns button edges.
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub struct HandAction {
+    pub walk: f32,
+    pub jump_held: bool,
+    /// Press grip for one tick to catch or release.
+    pub toggle: bool,
+}
+
 /// One reachable point or one actual hold. Object numbers are stable entity
 /// identities, with no access to the physics world.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]

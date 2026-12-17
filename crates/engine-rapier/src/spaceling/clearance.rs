@@ -1,6 +1,7 @@
 //! Make room for a pull. The host picks a reachable load, the direction
 //! away from the goal and a physical test of whether the space is clear.
-//! This controller can only walk and press the same grip button as a person.
+//! Walk, grip and jump use the same buttons as the player.
+pub use super::grip::HandAction as ClearanceAction;
 use super::grip::{GripMotion, HAND_OFFSET, HandObservation};
 use super::{RADIUS, SpacelingSnapshot};
 use engine_core::Vec2;
@@ -8,6 +9,7 @@ use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[repr(u8)]
 pub enum ClearanceStep {
     Pull,
     Recheck,
@@ -17,12 +19,7 @@ pub enum ClearanceStep {
     Retry,
     Clear,
     Blocked,
-}
-
-#[derive(Default, Debug, Clone, Copy, PartialEq)]
-pub struct ClearanceAction {
-    pub walk: f32,
-    pub toggle: bool,
+    Lift,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -156,6 +153,19 @@ impl Clearance {
         use ClearanceStep::*;
         match self.step {
             Clear | Blocked => {}
+            Lift => {
+                // The lift deliberately leaves the ground. Release as soon
+                // as the face moves a suit width, before it can swing back.
+                let travel = (along - self.took_hold_at.unwrap()) * self.away;
+                if !matches!(hand, Some(HandObservation::Holding { object, .. }) if Some(object) == self.obstacle)
+                {
+                    self.enter(Blocked);
+                } else if travel >= 2. * RADIUS {
+                    self.enter(Return);
+                } else if self.elapsed >= 0.5 {
+                    self.enter(Blocked);
+                }
+            }
             _ if !footing => {
                 // Losing support says nothing about how heavy the load is.
                 if self.elapsed > 3. {
@@ -184,6 +194,15 @@ impl Clearance {
                     let crowded = reach.is_some_and(|r| r < HAND_OFFSET * 0.5);
                     if pushing && moved && (!crowded || space >= HAND_OFFSET) {
                         self.enter(Return);
+                    } else if pushing
+                        && motion == GripMotion::Stalled
+                        && space > 0.
+                        && reach.is_some_and(|r| r > 0. && r < 2. * RADIUS)
+                    {
+                        // The near end gave a little, then caught under the
+                        // compressed arm. Lift it once with the grip intact.
+                        self.enter(Lift);
+                        self.took_hold_at = Some(along);
                     } else if motion == GripMotion::Stalled || self.elapsed > 2.5 {
                         self.enter(if self.step == Pull { Recheck } else { Blocked });
                     } else if pushing || self.elapsed >= 0.28 {
@@ -231,7 +250,12 @@ impl Clearance {
                 }
             }
         }
-        if holding && !matches!(self.step, Pull | PushAside | Retry) {
+        if self.step == Lift {
+            // Two ticks at 60 Hz. The same short hop gets one tick of
+            // thrust if a pack is equipped, armed and has energy.
+            action.jump_held = self.elapsed < 1. / 30.;
+            action.walk = 0.2 * self.away;
+        } else if holding && !matches!(self.step, Pull | PushAside | Retry) {
             action.toggle = !self.pressed;
         }
         self.pressed = action.toggle;

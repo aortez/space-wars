@@ -151,8 +151,7 @@ fn a_sighted_obstacle_is_rechecked_after_turning() {
     }
 }
 
-#[test]
-fn a_push_follows_through_only_while_the_arm_is_compressed() {
+fn caught_obstacle() -> Clearance {
     let mut task = Clearance::after_stall(13, 1., 8);
     for _ in 0..40 {
         if task.decide(reachable(13), false, true, 0., DT).walk > 0. {
@@ -161,6 +160,12 @@ fn a_push_follows_through_only_while_the_arm_is_compressed() {
     }
     task.decide(reachable(8), false, true, 0., DT);
     assert!(task.decide(reachable(8), false, true, 0., DT).toggle);
+    task
+}
+
+#[test]
+fn a_push_follows_through_only_while_the_arm_is_compressed() {
+    let mut task = caught_obstacle();
     let moving = holding(8, GripMotion::Moving);
     let push = |task: &mut Clearance, space, reach| {
         task.advance(moving, false, true, space, Some(reach), DT)
@@ -172,4 +177,43 @@ fn a_push_follows_through_only_while_the_arm_is_compressed() {
     assert!(push(&mut pinned, HAND_OFFSET, RADIUS).toggle);
     assert_eq!(task.step(), ClearanceStep::Return);
     assert_eq!(pinned.step(), ClearanceStep::Return);
+}
+
+#[test]
+fn only_a_yielding_end_gets_one_short_lift() {
+    let mut task = caught_obstacle();
+    let jam = holding(8, GripMotion::Stalled);
+    let advance =
+        |task: &mut Clearance, at, footing| task.advance(jam, false, footing, at, Some(0.18), DT);
+    task.advance(
+        holding(8, GripMotion::Trying),
+        false,
+        true,
+        0.,
+        Some(RADIUS),
+        DT,
+    );
+    let mut fixed = task;
+    assert!(advance(&mut fixed, 0., true).toggle);
+    assert_eq!(fixed.step(), ClearanceStep::Blocked);
+
+    let first = advance(&mut task, 0.03, true);
+    assert!(first.jump_held && !first.toggle);
+    assert_eq!(task.step(), ClearanceStep::Lift);
+    assert!(advance(&mut task, 0.05, false).jump_held);
+    assert!(!advance(&mut task, 0.10, false).jump_held);
+    let mut stuck = task;
+    // The face has to move a suit width from the start of the lift.
+    assert!(!advance(&mut task, 0.31, false).toggle);
+    assert!(advance(&mut task, 0.34, false).toggle);
+    assert_eq!(task.step(), ClearanceStep::Return);
+
+    for _ in 0..35 {
+        let action = advance(&mut stuck, 0.1, true);
+        assert!(!action.jump_held);
+        if action.toggle {
+            break;
+        }
+    }
+    assert_eq!(stuck.step(), ClearanceStep::Blocked);
 }
