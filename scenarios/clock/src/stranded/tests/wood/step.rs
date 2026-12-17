@@ -1,0 +1,274 @@
+//! Shelter after a shower, a tree and Falling.
+//! The seed supplies the stranded visitor. Only the events are requested.
+use super::*;
+use engine_common::ClockRainAmount;
+use engine_water::WaterWorld;
+
+fn start(state: &mut ClockState, kind: ClockEventKind) {
+    act(state, ClockAction::preview_event(kind));
+    assert_eq!(state.event_kind(), Some(kind));
+}
+
+fn first_shower(aspect: f32, reading: [u8; 3], advance: fn(&mut ClockState)) -> ClockState {
+    let mut state = ready_with(aspect, 9715, reading, false);
+    state.config.rain_amount = ClockRainAmount::Light;
+    for kind in [ClockEventKind::Tanks, ClockEventKind::Rain] {
+        if kind == ClockEventKind::Rain {
+            for _ in 0..3 * SECOND {
+                advance(&mut state);
+            }
+        }
+        start(&mut state, kind);
+        for _ in 0..120 * SECOND {
+            if state.event_kind().is_none() {
+                break;
+            }
+            advance(&mut state);
+        }
+        assert!(state.event_kind().is_none(), "{kind:?} did not end");
+    }
+    state
+}
+
+fn carrying_step() -> (ClockState, BodyId) {
+    let mut state = first_shower(16. / 9., [11, 28, 50], tick);
+    drop_tree(&mut state, tick);
+    let cut = until_trip(&mut state, Stage::Cutting, 24 * SECOND);
+    assert!(cut.step_on.is_some());
+    let carrying = until_trip(&mut state, Stage::Carrying, 3 * SECOND);
+    assert_eq!(carrying.step_on, cut.step_on);
+    assert_eq!(carrying.cut_from, Some(cut.entity));
+    let wood = BodyId::new(PhysicsId::new(carrying.entity), BodyRole::PRIMARY);
+    let world = state.arena.world().unwrap();
+    assert!((world.body_mass(wood).unwrap() - 0.0375).abs() < 1e-5);
+    assert_eq!(
+        spaceling(&state)
+            .spaceling
+            .grip(world)
+            .unwrap()
+            .collider
+            .entity,
+        wood.entity
+    );
+    (state, wood)
+}
+
+fn stand_on_step() -> (ClockState, BodyId) {
+    let (mut state, wood) = carrying_step();
+    let climb = until_trip(&mut state, Stage::Climbing, 10 * SECOND);
+    let pilot = spaceling(&state);
+    let block = pilot.place.block().unwrap();
+    assert_eq!(climb.step_on, Some(block.key));
+    let world = state.arena.world().unwrap();
+    assert!(pilot.spaceling.grip(world).is_none());
+    let takeoff = pilot.spaceling.snapshot(world).unwrap();
+    assert_eq!(takeoff.support.unwrap().collider.entity, perch());
+    assert!(pilot.control.jump_held);
+    let delivered = until_trip(&mut state, Stage::Delivered, 3 * SECOND);
+    assert_eq!(delivered.entity, wood.entity.value());
+    assert!(delivered.at_milli.abs_diff(delivered.goal_milli) < 350);
+    let world = state.arena.world().unwrap();
+    let pilot = spaceling(&state);
+    let suit = pilot.spaceling.snapshot(world).unwrap();
+    assert_eq!(suit.jumps, takeoff.jumps + 1);
+    assert_eq!(suit.support.unwrap().collider.entity, wood.entity);
+    assert!(pilot.feet.y > block.feet.y + 0.22);
+    (state, wood)
+}
+
+#[test]
+fn the_pilot_flies_over_a_standing_snag_to_build_a_step_as_the_clock_runs() {
+    // Advance the actual reading every second. Two minute changes take
+    // place during the visit. The first digit keeps its wet ledge.
+    let advance = |s: &mut ClockState| {
+        let next = s.simulation_tick() + 1;
+        if !next.is_multiple_of(SECOND) {
+            return tick(s);
+        }
+        let seconds = next / SECOND;
+        let time = ClockReading::new(3, 28 + (seconds / 60) as u8, (seconds % 60) as u8).unwrap();
+        ClockScenario::step(
+            s,
+            &[ClockAction::set_reading(time)],
+            Duration::from_secs_f64(1. / 60.),
+        );
+    };
+    let mut state = first_shower(16. / 9., [3, 28, 0], advance);
+    drop_tree(&mut state, advance);
+    let mut crossed = false;
+    for _ in 0..35 * SECOND {
+        advance(&mut state);
+        let pilot = spaceling(&state);
+        let Some(trip) = pilot.diagnostics().wood_trip else {
+            continue;
+        };
+        // The remaining trunk stands four meters tall, above the usual
+        // three-meter path to the log. The pilot must get over it unaided.
+        if trip.stage == Stage::Approaching && (-34.5..-33.5).contains(&pilot.feet.x) {
+            crossed |= pilot.feet.y > pilot.layout.floor_y + 4.;
+        }
+        if trip.stage == Stage::Delivered {
+            assert!(crossed);
+            assert_eq!(trip.step_on, Some([0, 3, 0]));
+            let world = state.arena.world().unwrap();
+            let support = pilot.spaceling.snapshot(world).unwrap().support.unwrap();
+            assert_eq!(support.collider.entity.value(), trip.entity);
+            return;
+        }
+    }
+    panic!("missed the step: {:?}", spaceling(&state).diagnostics());
+}
+
+#[test]
+fn only_the_changed_digit_loses_its_high_water_marks() {
+    let mut state = first_shower(16. / 9., [11, 28, 50], tick);
+    let block = blocks_of(&state)
+        .into_iter()
+        .find(|b| b.key == [2, 3, 0])
+        .unwrap();
+    // The right column peaked at 24 cm and the left at 39 cm.
+    let side = |s: &ClockState, height| spaceling(s).shelter.step_side(block, height);
+    assert_eq!(side(&state, 0.20), None);
+    assert_eq!(side(&state, 0.25), Some(1.));
+    read(&mut state, [10, 28, 51]);
+    assert_eq!(side(&state, 0.25), Some(1.));
+    read(&mut state, [10, 18, 0]);
+    read(&mut state, [10, 28, 0]);
+    assert_eq!(side(&state, 0.25), None);
+}
+
+#[test]
+fn a_wet_ledge_out_of_range_still_allows_a_floor_delivery() {
+    let mut state = first_shower(4. / 3., [12, 28, 50], tick);
+    let pilot = spaceling(&state);
+    assert!(
+        blocks_of(&state)
+            .into_iter()
+            .any(|b| pilot.shelter.step_side(b, 0.25).is_some())
+    );
+    drop_tree(&mut state, tick);
+    let carry = until_trip(&mut state, Stage::Carrying, 32 * SECOND);
+    assert_eq!(carry.step_on, None);
+    let wood = BodyId::new(PhysicsId::new(carry.entity), BodyRole::PRIMARY);
+    let world = state.arena.world().unwrap();
+    assert!((world.body_mass(wood).unwrap() - 0.075).abs() < 1e-5);
+    let delivered = until_trip(&mut state, Stage::Delivered, 10 * SECOND);
+    assert_eq!(delivered.entity, carry.entity);
+    assert_eq!(delivered.step_on, None);
+    assert_eq!(delivered.from_milli.abs_diff(delivered.goal_milli), 4000);
+}
+
+#[test]
+fn a_real_step_keeps_boots_above_runoff_that_wets_the_bare_ledge() {
+    for keep_step in [true, false] {
+        let (mut state, wood) = stand_on_step();
+        let block = spaceling(&state).place.block().unwrap();
+        assert_eq!(block.key, [2, 3, 0]);
+        // Let a normal block stay expire before the next event.
+        for _ in 0..20 * SECOND {
+            tick(&mut state);
+        }
+        if !keep_step {
+            // Same pilot, same storm. Only the wood goes back to the floor.
+            let floor = spaceling(&state).layout.floor_y;
+            let world = state.arena.world_mut().unwrap();
+            let angle = world.motion(wood).unwrap().angle;
+            assert!(world.set_pose(wood, Vec2::new(1., floor + 1.), angle, true));
+        }
+        start(&mut state, ClockEventKind::Rain);
+        let mut wet = 0;
+        let mut displaced = 0_f64;
+        for _ in 0..=crate::rain::rain_ticks(spaceling(&state).layout) {
+            tick(&mut state);
+            let Some(ActiveEvent::Rain(rain)) = &state.active_event else {
+                break;
+            };
+            let pilot = spaceling(&state);
+            let world = state.arena.world().unwrap();
+            let support = pilot.spaceling.snapshot(world).unwrap().support;
+            if keep_step {
+                assert_eq!(support.unwrap().collider.entity, wood.entity);
+                assert_eq!(pilot.phase, Phase::Sheltering);
+            }
+            let (slot, cell) = block.spot();
+            let pool = rain.runoff(slot, cell).unwrap();
+            let boots = pilot.feet + Vec2::Y.rotate_radians(pilot.angle) * 0.05;
+            if WaterWorld::sample_pools(std::slice::from_ref(pool), boots).is_some() {
+                wet += 1;
+            }
+            let water = rain.water.stats();
+            displaced = displaced.max(water.displaced);
+            assert!(
+                (water.injected - water.pooled - water.in_flight - water.drained - water.reclaimed)
+                    .abs()
+                    < 1e-6
+            );
+            if rain.tick > 1 {
+                assert_eq!(rain.water.solid_boxes().len(), 2 + usize::from(keep_step));
+            }
+        }
+        assert!(state.event_kind().is_none());
+        if keep_step {
+            assert!(displaced > 0.01);
+            assert_eq!(wet, 0);
+        } else {
+            assert_eq!(displaced, 0.);
+            assert!(wet > 5 * SECOND);
+        }
+    }
+}
+
+#[test]
+fn an_overwhelmed_step_can_be_left_for_another_shelter() {
+    let (mut state, wood) = stand_on_step();
+    let block = spaceling(&state).place.block().unwrap();
+    state.config.rain_amount = ClockRainAmount::Heavy;
+    start(&mut state, ClockEventKind::Rain);
+    until_phase(&mut state, Phase::Flying, crate::rain::RAINING_TICKS);
+    let pilot = spaceling(&state);
+    assert!(pilot.shelter.moved);
+    assert_ne!(pilot.place.block(), Some(block));
+    // Freed of the pilot's weight, the offcut floats in the deep pool.
+    // Follow the actual body, including after it loses the perch.
+    let mut floated = false;
+    for _ in 0..10 * SECOND {
+        tick(&mut state);
+        let Some(ActiveEvent::Rain(rain)) = &state.active_event else {
+            panic!("still raining")
+        };
+        let world = state.arena.world().unwrap();
+        let height = world.motion(wood).unwrap().position.y - block.feet.y;
+        floated |= height > 0.5 && rain.water.stats().displaced > 0.01;
+        if height < -1. {
+            break;
+        }
+    }
+    assert!(floated);
+    let Some(ActiveEvent::Rain(rain)) = &state.active_event else {
+        panic!("still raining")
+    };
+    assert_eq!(rain.water.solid_boxes().len(), 2);
+    assert_eq!(rain.water.stats().displaced, 0.);
+    let world = state.arena.world().unwrap();
+    assert!(world.motion(wood).unwrap().position.y < block.feet.y - 1.);
+}
+
+#[test]
+fn losing_the_scheduled_digit_cancels_a_loaded_ascent() {
+    let (mut state, wood) = carrying_step();
+    for _ in 0..SECOND {
+        tick(&mut state);
+    }
+    let world = state.arena.world().unwrap();
+    assert!(spaceling(&state).spaceling.grip(world).is_some());
+    let load = world.motion(wood).unwrap();
+    read(&mut state, [11, 18, 0]);
+    let pilot = spaceling(&state);
+    assert_eq!(
+        pilot.diagnostics().wood_trip.unwrap().stage,
+        Stage::Abandoned
+    );
+    let world = state.arena.world().unwrap();
+    assert!(pilot.spaceling.grip(world).is_none());
+    assert_eq!(world.motion(wood), Some(load));
+}

@@ -1,10 +1,12 @@
-//! One short, low flight with a load already in hand. The caller picks a
+//! One flight with a load already in hand. The caller picks a
 //! clear route and controls the grip. These are ordinary suit inputs.
 use super::*;
 use crate::navigation::NavigationGoal;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Carry {
+    /// Tangential offset from the landing to a clear ascent beside it.
+    approach: Option<f32>,
     steady: f32,
     airborne: Option<f32>,
 }
@@ -12,6 +14,33 @@ pub struct Carry {
 impl Carry {
     /// Clearance above the destination while crossing, in meters.
     pub const RISE: f32 = 1.5;
+
+    /// Slow enough to keep the load close to the pilot.
+    const SPEED: f32 = 3.;
+
+    /// Climb beside a solid shelf before crossing onto it. The signed
+    /// offset is in meters along the pilot's local right, from the goal.
+    pub fn over_ledge(approach: f32) -> Self {
+        Self {
+            approach: Some(approach),
+            ..Self::default()
+        }
+    }
+
+    /// Budget for a loaded ascent, crossing and braking from a full pack.
+    /// The climb and the approach to the edge can happen together.
+    pub fn ascent_energy(
+        across: f32,
+        rise: f32,
+        approach: f32,
+        gravity: f32,
+        load_ratio: f32,
+    ) -> f32 {
+        let climb = (rise + Self::RISE) / RISE_SPEED;
+        let to_edge = (across + approach).abs() / Self::SPEED;
+        let seconds = climb.max(to_edge) + approach.abs() / Self::SPEED + 0.35;
+        JUMP_TAKEOFF_ENERGY + seconds * gravity * (1. + load_ratio) / (THRUST * BURN_SECONDS)
+    }
 
     /// Reserve a third of the vertical grip force for accelerating the load.
     pub fn can_lift(mass: f32, gravity: f32) -> bool {
@@ -44,7 +73,8 @@ impl Carry {
                 return idle;
             }
             self.steady += dt;
-            if self.steady < 0.5 || suit.energy < 0.70 {
+            let charge = if self.approach.is_some() { 0.99 } else { 0.70 };
+            if self.steady < 0.5 || suit.energy < charge {
                 return idle;
             }
             self.airborne = Some(0.);
@@ -61,7 +91,16 @@ impl Carry {
         }
         let up = suit.up;
         let right = Vec2::new(up.y, -up.x);
-        let offset = goal.position - suit.motion.position;
+        let mut offset = goal.position - suit.motion.position;
+        if let Some(side) = self.approach {
+            // Start moving inward just before the boots clear the lip.
+            // Commit to the landing even when dipping back down to it.
+            if offset.dot(up) > 0.6 {
+                offset += right * side + up * Self::RISE;
+            } else {
+                self.approach = None;
+            }
+        }
         let across = offset.dot(right);
         if suit.grounded() {
             return SpacelingControl {
@@ -73,13 +112,14 @@ impl Carry {
         // near, then let the boots make contact instead of hovering.
         let delta = offset.dot(up) + across.abs().min(Self::RISE);
         let climb = (suit.motion.linear_velocity - goal.velocity).dot(up);
-        let near = across.abs() < 0.15 && offset.dot(up) > -0.15 && climb > -1.8;
+        // Being directly under a high shelf still calls for thrust.
+        let near = across.abs() < 0.15 && offset.dot(up).abs() < 0.15 && climb > -1.8;
         let burn = if delta > 0. {
             climb < (20. * delta).sqrt()
         } else {
             climb < -(-12. * delta).sqrt()
         };
-        let speed = (3. * across).clamp(-3., 3.);
+        let speed = (3. * across).clamp(-Self::SPEED, Self::SPEED);
         let frame = (goal.velocity - pack.reference_velocity).dot(right);
         SpacelingControl {
             walk: ((speed + frame) / AIR_SPEED).clamp(-1., 1.),

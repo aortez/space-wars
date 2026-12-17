@@ -4,6 +4,8 @@ use super::*;
 use engine_common::{ClockWoodStage as Stage, ClockWoodTrip};
 use engine_rapier::spaceling::grip::{GripLoss, GripMotion};
 
+mod step;
+
 fn until_trip(state: &mut ClockState, stage: Stage, limit: u64) -> ClockWoodTrip {
     for _ in 0..limit {
         if let Some(trip) = spaceling(state).diagnostics().wood_trip
@@ -18,18 +20,16 @@ fn until_trip(state: &mut ClockState, stage: Stage, limit: u64) -> ClockWoodTrip
 
 fn after_falling(aspect: f32, reading: [u8; 3]) -> ClockState {
     let mut state = stranded_at(aspect, 9715, reading, false);
-    act(
-        &mut state,
-        ClockAction::preview_event(ClockEventKind::Evergreen),
-    );
-    for _ in 0..crate::evergreen::GROW_TICKS {
-        tick(&mut state);
-    }
-    act(
-        &mut state,
-        ClockAction::preview_event(ClockEventKind::Falling),
-    );
+    drop_tree(&mut state, tick);
     state
+}
+
+fn drop_tree(state: &mut ClockState, advance: fn(&mut ClockState)) {
+    act(state, ClockAction::preview_event(ClockEventKind::Evergreen));
+    for _ in 0..crate::evergreen::GROW_TICKS {
+        advance(state);
+    }
+    act(state, ClockAction::preview_event(ClockEventKind::Falling));
 }
 
 fn portrait_delivery(reading: [u8; 3], hauling: Stage) {

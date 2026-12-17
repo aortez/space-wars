@@ -50,8 +50,8 @@ pub(crate) const LABEL_LAYER: i32 = 5;
 /// Tanks.
 pub(crate) const SHOT_LAYER: i32 = 6;
 const _: () = assert!(SHOT_LAYER > LABEL_LAYER && LABEL_LAYER > ACTIVE_CELL_LAYER);
-/// The creatures over the face: the crow, the magpie and the spider.
-const CREATURE_LAYER: i32 = 8;
+/// Creatures and their cargo cross in front of the face.
+pub(crate) const CREATURE_LAYER: i32 = 8;
 
 const BACKGROUND_COLOR: RenderColor = RenderColor::rgb(0.018, 0.025, 0.055);
 const FLOOR_COLOR: RenderColor = RenderColor::rgb(0.22, 0.14, 0.078);

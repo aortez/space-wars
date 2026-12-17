@@ -287,6 +287,50 @@ fn droplet_highlight_stays_strictly_inside_convex_outline_across_orientations_an
 }
 
 #[test]
+fn boot_deep_runoff_is_visible_on_the_digit_and_stops_at_the_step() {
+    use engine_water::{Boundary, PoolSpec, SolidBox, WaterConfig, WaterWorld};
+    let pool = |left| PoolSpec {
+        left,
+        column_width: 1.6,
+        bed: vec![0.; 2],
+        boundaries: [Boundary::Closed; 2],
+    };
+    let mut water = WaterWorld::new(WaterConfig::default(), vec![pool(-4.), pool(0.)]).unwrap();
+    // Five centimeters in the basin and on one half of the digit.
+    water.add_to_pool(0, -3., 0.08).unwrap();
+    water.add_to_pool(1, 0.8, 0.08).unwrap();
+    let step = SolidBox::new(Vec2::new(0.8, 0.125), Vec2::new(0.25, 0.125), 0.).unwrap();
+    water.set_solid_boxes(&[step]).unwrap();
+    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, 4.));
+    render_pools_and_parcels(
+        &mut frame,
+        &water,
+        0.2,
+        ACTIVE_CELL_LAYER,
+        water_colors(1.),
+        1,
+    );
+    let mut filled = 0.;
+    for primitive in frame.layers.iter().flat_map(|l| &l.primitives) {
+        let RenderPrimitive::Polygon(poly) = primitive else {
+            panic!("pool polygon")
+        };
+        let points: Vec<_> = poly.points.iter().map(|p| Vec2::new(p.x, p.y)).collect();
+        assert!(
+            points
+                .iter()
+                .all(|p| (0.0..=1.6).contains(&p.x) && p.y <= 0.051)
+        );
+        assert!(area(&points) > 0.);
+        assert!(points.iter().all(|p| p.x <= 0.551) || points.iter().all(|p| p.x >= 1.049));
+        if poly.fill.as_ref().unwrap().color == WATER_COLOR {
+            filled += area(&points);
+        }
+    }
+    assert!((filled - (1.6 - 0.5) * 0.05).abs() < 1e-5);
+}
+
+#[test]
 fn rendered_water_area_matches_visible_volume_and_keeps_dry_gaps_clear() {
     use engine_water::{Boundary, PoolSpec, WaterConfig, WaterProfile, WaterWorld};
 

@@ -75,7 +75,9 @@ fn clip(points: &[RenderPoint], normal: Vec2, offset: f32, outside: bool) -> Vec
     let mut old_distance = distance(previous, normal, offset) * sign;
     for &current in points {
         let new_distance = distance(current, normal, offset) * sign;
-        if (old_distance >= 0.0) != (new_distance >= 0.0) {
+        // Points exactly on the plane are kept below. Inserting them a
+        // second time turns a shared bed edge into a zero-area polygon.
+        if (old_distance < 0. && new_distance > 0.) || (old_distance > 0. && new_distance < 0.) {
             let t = old_distance / (old_distance - new_distance);
             result.push(RenderPoint::new(
                 previous.x + (current.x - previous.x) * t,

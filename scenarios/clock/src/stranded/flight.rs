@@ -11,7 +11,7 @@ const CLEARANCE: f32 = 0.65;
 /// Use less than the available acceleration to leave room for one more step.
 const BRAKING: f32 = 0.8;
 /// Keep enough energy to arrest a fall or meet a returning ledge.
-const RESERVE: f32 = 0.06;
+pub(super) const RESERVE: f32 = 0.06;
 /// A stalled trip cannot keep the visitor pushing against a wall indefinitely.
 pub(super) const TRIP_TICKS: u64 = 12 * SECOND;
 
@@ -26,6 +26,8 @@ pub(super) struct Flight {
     goal: NavigationGoal,
     /// Which side to climb on when the destination itself is overhead.
     side: f32,
+    /// Higher cruising height for an empty-handed crossing over fallen wood.
+    overflight: Option<f32>,
     pub(super) launched: bool,
     pub(super) carry: Option<jetpack::Carry>,
 }
@@ -48,6 +50,7 @@ impl Flight {
         Self {
             goal,
             side: (pilot.feet.x - goal.position.x).signum(),
+            overflight: None,
             launched: false,
             carry,
         }
@@ -61,6 +64,10 @@ impl Flight {
 
     fn on_target(&self, pilot: &Stranded, suit: SpacelingSnapshot) -> bool {
         match pilot.place {
+            Place::Block(block) if self.carry.is_some() => {
+                pilot.perch == Some(block)
+                    && suit.support.is_some_and(|s| s.collider.entity == perch())
+            }
             Place::Block(block) => pilot.perch == Some(block) && suit.grounded(),
             Place::Floor(_) if self.carry.is_some() => suit
                 .support
@@ -138,7 +145,11 @@ impl Flight {
 
         let above = across.abs() > 0.45 && !matches!(pilot.place, Place::Air(_));
         let clearance = match pilot.place {
-            Place::Floor(_) => floor_clearance(across),
+            // On the higher route, start descending one meter out per meter of height.
+            Place::Floor(_) => self.overflight.map_or_else(
+                || floor_clearance(across),
+                |height| height.min(across.abs()),
+            ),
             _ => CLEARANCE,
         };
         let mut height = rise + if above { clearance } else { 0. };
@@ -248,8 +259,35 @@ impl Stranded {
         self.clear_crossing_at(world, to, 0.)
     }
 
-    pub(super) fn clear_overflight(&self, world: &PhysicsWorld, to: Vec2) -> bool {
-        self.clear_crossing_at(world, to, floor_clearance(to.x - self.feet.x))
+    /// Try a second path one suit and its headroom above a blocked crossing.
+    /// A pilot at a recharge stop needs a clear path over the log before
+    /// committing to a landing on the far side.
+    pub(super) fn approach_wood(
+        &mut self,
+        world: &PhysicsWorld,
+        to: Vec2,
+        require_clear: bool,
+    ) -> bool {
+        let delta = to - self.feet;
+        let standard = floor_clearance(delta.x);
+        let extra = 2. * self.spaceling.spec().half_height() + CLEARANCE;
+        let higher = standard + extra;
+        let climb = extra / (jetpack::RISE_SPEED * jetpack::BURN_SECONDS);
+        // Leave room to climb and descend, and keep the landing reserve.
+        let can_climb = delta.y.abs() < CLEARANCE
+            && delta.x.abs() >= 2. * higher
+            && self.departure_energy(delta) + climb <= self.spaceling.energy();
+        let mut overflight = None;
+        if (require_clear || can_climb) && !self.clear_crossing_at(world, to, standard) {
+            if can_climb && self.clear_crossing_at(world, to, higher) {
+                overflight = Some(higher);
+            } else if require_clear {
+                return false;
+            }
+        }
+        self.fly(Place::Floor(to));
+        self.flight.as_mut().expect("just launched").overflight = overflight;
+        true
     }
 
     fn clear_crossing_at(&self, world: &PhysicsWorld, to: Vec2, rise: f32) -> bool {
@@ -282,6 +320,16 @@ impl Stranded {
         self.flight = Some(Flight::new(self, to, carry));
         self.place = to;
         self.enter(Phase::Flying);
+    }
+
+    /// The landing mark for the boots is offset from the center of
+    /// the supporting block. Keep the perch itself under the whole cell.
+    pub(super) fn carry_to_ledge(&mut self, site: Block, x: f32, approach: f32) {
+        self.start_flight(
+            Place::Block(site),
+            Some(jetpack::Carry::over_ledge(approach)),
+        );
+        self.flight.as_mut().expect("just launched").goal.position.x = x;
     }
 
     pub(super) fn hover(&mut self, world: &mut PhysicsWorld) {

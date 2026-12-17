@@ -988,7 +988,15 @@ impl Stranded {
         if around.event != Some(ClockEventKind::Tanks) {
             self.home = false;
         }
-        let changed = std::mem::replace(&mut self.digits, around.digits) != around.digits;
+        let previous = std::mem::replace(&mut self.digits, around.digits);
+        let changed = previous != around.digits;
+        if changed {
+            for (slot, digit) in previous.iter().enumerate() {
+                if *digit != around.digits[slot] {
+                    self.shelter.forget_digit(slot);
+                }
+            }
+        }
         if self.evicted(around) {
             return self.leave(world, Departure::Event);
         }
@@ -1004,6 +1012,11 @@ impl Stranded {
             }
         }
         let blocks = blocks(self.layout, around.surfaces);
+        if let Some(site) = self.step_site()
+            && !blocks.contains(&site)
+        {
+            self.abandon_wood(world);
+        }
         // Give it the launch press on the last step of a vanishing
         // ledge, even if the face was published twice between steps.
         // A pilot already waiting for charge loses that support.

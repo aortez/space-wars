@@ -14,7 +14,7 @@ use engine_core::{
         tree::{self, Conifer, Tree},
     },
 };
-use engine_rapier::tree::{LooseWood, Shape as WoodShape};
+use engine_rapier::tree::{Crosscut, LooseWood, Shape as WoodShape};
 use engine_rapier::world::*;
 use std::collections::{BTreeMap, BTreeSet};
 

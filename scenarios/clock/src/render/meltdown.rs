@@ -283,15 +283,14 @@ pub(super) fn render_water(
     layer: i32,
     opacity: f32,
 ) {
-    let color = RenderColor {
+    render_water_colors(frame, water, unit, layer, water_colors(opacity));
+}
+
+pub(super) fn water_colors(opacity: f32) -> [RenderColor; 2] {
+    [WATER_COLOR, WATER_EDGE].map(|color| RenderColor {
         a: opacity,
-        ..WATER_COLOR
-    };
-    let edge_color = RenderColor {
-        a: opacity,
-        ..WATER_EDGE
-    };
-    render_water_colors(frame, water, unit, layer, [color, edge_color]);
+        ..color
+    })
 }
 
 pub(super) fn render_water_colors(
@@ -299,13 +298,25 @@ pub(super) fn render_water_colors(
     water: &engine_water::WaterWorld,
     unit: f32,
     layer: i32,
+    colors: [RenderColor; 2],
+) {
+    render_pools_and_parcels(frame, water, unit, layer, colors, water.pools().len());
+}
+
+pub(super) fn render_pools_and_parcels(
+    frame: &mut RenderFrame,
+    water: &engine_water::WaterWorld,
+    unit: f32,
+    layer: i32,
     [color, edge_color]: [RenderColor; 2],
+    basins: usize,
 ) {
     // Group body fills before surface highlights within each stage (pools, then
     // in-flight parcels) so adjacent same-style polygons stay contiguous for
     // vector path batching without changing pool-behind-parcel layering.
     let mut highlights = Vec::new();
-    for pool in water.pools() {
+    for (index, pool) in water.pools().iter().enumerate() {
+        let ledge = index >= basins;
         let mut columns = pool.columns().peekable();
         let mut previous = None;
         while let Some(column) = columns.next() {
@@ -325,26 +336,33 @@ pub(super) fn render_water_colors(
                 previous = Some(column);
                 continue;
             }
-            if visible(column) {
-                let [left, right] = surface_edges(column, previous, columns.peek().copied());
+            // A digit has two short columns. Show their actual depths,
+            // even when water at the boots is too shallow for the basin
+            // cutoff. Clip against the same wood that displaces the pool.
+            let show = if ledge {
+                column.volume > 0. && column.surface - column.bed >= crate::rain::PUDDLE_DEPTH
+            } else {
+                visible(column)
+            };
+            if show {
+                let [left, right] = if ledge {
+                    [column.surface; 2]
+                } else {
+                    surface_edges(column, previous, columns.peek().copied())
+                };
                 let points = [
                     RenderPoint::new(column.left as f32, column.bed as f32),
                     RenderPoint::new((column.left + column.width) as f32, column.bed as f32),
                     RenderPoint::new((column.left + column.width) as f32, right as f32),
                     RenderPoint::new(column.left as f32, left as f32),
                 ];
-                frame.push_primitive(
-                    layer,
-                    RenderPrimitive::Polygon(RenderPolygon::filled(points.to_vec(), color)),
-                );
+                let solids = if ledge { water.solid_boxes() } else { &[] };
+                solids::render(frame, points.to_vec(), solids, layer, color);
                 let mut edge = points;
                 let lip = 1.2 * f64::from(unit);
                 edge[0].y = (left - ((left - column.bed) * 0.24).min(lip)) as f32;
                 edge[1].y = (right - ((right - column.bed) * 0.24).min(lip)) as f32;
-                highlights.push(RenderPrimitive::Polygon(RenderPolygon::filled(
-                    edge.to_vec(),
-                    edge_color,
-                )));
+                solids::collect(&mut highlights, edge.to_vec(), solids, edge_color);
             }
             previous = Some(column);
         }

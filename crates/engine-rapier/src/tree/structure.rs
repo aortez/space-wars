@@ -96,20 +96,41 @@ pub struct Shape {
     pub sail: f32,
 }
 
+/// Where to saw a free segment, measured from the bare end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Crosscut {
+    Half,
+    Quarter,
+}
+
+impl Crosscut {
+    pub fn fraction(self) -> f32 {
+        match self {
+            Self::Half => 0.5,
+            Self::Quarter => 0.25,
+        }
+    }
+}
+
 impl Shape {
-    /// Crosscut a free segment halfway along its length. Return the bare
+    /// Crosscut a free segment along its length. Return the bare
     /// base and the tip, still in the same tree frame. Shoots and cones
     /// grow at the tip, so all their mass and sail stay there.
-    pub fn crosscut(self) -> (Self, Self) {
-        let length = self.length * 0.5;
-        let offset = Vec2::Y * (length * 0.5);
-        let shift = offset.rotate_radians(self.rest.1);
+    pub fn crosscut(self, cut: Crosscut) -> (Self, Self) {
+        let length = self.length * cut.fraction();
+        let tip_length = self.length - length;
+        // Each center moves by half the length of the *other* piece.
+        let to_base = -Vec2::Y * (tip_length * 0.5);
+        let to_tip = Vec2::Y * (length * 0.5);
         let mass = engine_material::WOOD.density * self.width * self.width * length;
         let inertia = mass * (length * length + self.width * self.width) / 12.;
         let base = Self {
             length,
             width: self.width,
-            rest: (self.rest.0 - shift, self.rest.1),
+            rest: (
+                self.rest.0 + to_base.rotate_radians(self.rest.1),
+                self.rest.1,
+            ),
             mass: ColliderMassProperties {
                 center: Vec2::ZERO,
                 mass,
@@ -122,16 +143,19 @@ impl Shape {
         // The remainder's center need not lie inside the shortened box.
         let old = self.mass;
         let remaining = old.mass - mass;
-        let center = (old.center * old.mass + offset * mass) / remaining;
+        let center = (old.center * old.mass - to_base * mass) / remaining;
         let tip = Self {
-            length,
-            rest: (self.rest.0 + shift, self.rest.1),
+            length: tip_length,
+            rest: (
+                self.rest.0 + to_tip.rotate_radians(self.rest.1),
+                self.rest.1,
+            ),
             mass: ColliderMassProperties {
-                center: center - offset,
+                center: center - to_tip,
                 mass: remaining,
                 inertia: old.inertia
                     - inertia
-                    - mass * (offset + old.center).length_squared()
+                    - mass * (old.center - to_base).length_squared()
                     - remaining * (center - old.center).length_squared(),
             },
             ..self

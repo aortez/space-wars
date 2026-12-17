@@ -2241,6 +2241,11 @@ on the ledge or its roof, or a drop in the gap, and rules those places out
 for the shower. It takes the nearest eligible ledge on its own digit if
 it can, then the nearest across the gap.
 
+It keeps the peak water depth on each half of each covered ledge for
+the next wood trip. A new shower replaces these readings. When a digit
+changes, the pilot forgets the readings for that slot. Puddles on a
+digit are visible from 1 cm deep.
+
 It makes at most one such move per shower, even if its new ledge floods.
 A crow, a lost perch or rising floor water can still send it elsewhere.
 Runoff on a digit doesn't lift the suit or cost it air. Once the rain
@@ -2348,30 +2353,49 @@ once and takes the flag, and a restart begins with neither.
 evergreen segment resting on the closed floor. On a long crossing, it
 can land partway across the room to recharge. If the pickup is on the
 far side of the log, the pilot checks for room to fly over the pile
-before leaving the stop.
+before leaving the stop. When wood blocks the usual flight, the pilot
+checks a higher crossing if it has the charge and room to descend.
 
-If the bare end is within reach, a half log is light enough to lift and
-there is room overhead, the pilot spends a second cutting the log in two.
-The tip keeps the needles and cones. The pilot grips the bare half,
-jumps, flies it four meters and opens its hand after landing. Otherwise
-it tries to pull the whole log on foot.
+After rain, the visitor prefers to
+[build a step](design/spaceling-scavenging.md#a-step-above-the-rain)
+on a covered ledge where water rose at least 5 cm on both sides.
+If a step would have cleared the shallower side, the pilot checks
+the route and the jetpack charge needed. It cuts a quarter off the bare
+end, carries it up beside the digit and lands on the ledge. Once the
+wood settles, the pilot jumps onto it. The wood must support the pilot
+for half a second while resting on the ledge. The pilot then waits up
+to 75 seconds for the next event. The wood displaces runoff and turns
+drops aside. A deep flood can still drive the visitor away and wash the
+step off the ledge.
+
+For a floor delivery the pilot checks for a reachable bare end, a half
+log light enough to lift and room overhead. If all three checks pass,
+it spends a second cutting the log in two. The tip keeps the needles
+and cones. The pilot grips the bare half, jumps, flies it four meters
+and opens its hand after landing. Otherwise it tries to pull the whole
+log on foot.
 
 If a pull stalls, the pilot eases off or lets go to cut a tip free.
 After a slip on foot it waits for the wood to settle, checks the route
 and takes a fresh grip. It can retry once on the same trip. The original
-mark and 30-second limit stay put. Delivery requires the wood to rest
-on the floor within 35 cm of the mark for half a second. A knockdown,
-a new event or losing the load in flight ends the attempt. The pieces
-stay in the room. See [the replays](design/spaceling-scavenging.md#when-the-first-pull-fails).
+mark and 30-second limit stay put. Either delivery requires the wood to
+rest within 35 cm of the mark for half a second on the intended support.
+A knockdown, a new event, a disappearing ledge or losing the load in
+flight ends the attempt. The pieces stay in the room.
+See [the replays](design/spaceling-scavenging.md#when-the-first-pull-fails).
 
 The optional `stranded.spaceling.wood_trip` in `clock state` identifies
 the wood by `entity`. Its `stage` is `approaching`, `cutting`, `pulling`,
-`carrying`, `settling`, `delivered` or `abandoned`. When the pilot flies
-the bare half, `entity` follows that piece and `cut_from` names the original
+`carrying`, `settling`, `climbing`, `delivered` or `abandoned`. A step
+trip includes `step_on`, the zero-based digit slot, column and row of
+the target ledge. A floor delivery omits it. When the pilot flies
+the bare piece, `entity` follows that piece and `cut_from` names the original
 log. When it pulls the shortened tip, `entity` stays with the original log
-and `offcut` names the bare half left behind. The three horizontal positions `from_milli`,
-`goal_milli` and `at_milli` give the start, target and last observation
-in millimeters. The last observation stops updating when the trip ends.
+and `offcut` names the bare half left behind. The three horizontal
+positions `from_milli`, `goal_milli` and `at_milli` give the start,
+target and last observation in millimeters. The last observation stops
+updating when the trip ends.
+A step that later washes away still counts as delivered.
 
 **In the arena.** Its claim, `stranded`, reserves a body and perch with
 one collider each, and one hand joint. The arena keeps that room whether or not a
@@ -7721,7 +7745,7 @@ captures, run wait and screenshot in the same SSH session; do not manually race
 the animation or sleep a guessed duration. A screenshot captures the next
 available rendered frame, not an exact simulation tick.
 
-`clock state` uses schema version **36** and reports scenario-instance revision,
+`clock state` uses schema version **37** and reports scenario-instance revision,
 event ID, lifecycle (`idle`, `active`, `cooldown`), active event kind, event-local
 phase (`falling`, `reforming`, `cycling`, `melting`, `draining`, `opening`, `running`,
 `exiting`, `resetting`, `presenting`, `sliding`, `raining`, `snowing`, `settling`, `clearing`, `warning`, `exploding`), pause state, profile, schedule, current
@@ -7814,9 +7838,10 @@ to the chess board while there is one, and `chess_run` the run's match in
 hand, its last departure and its last refusal, between visits as well
 ([Seeing the board in the real client](#seeing-the-board-in-the-real-client)).
 `chess_run` and the visit's time and ending default to null or zero when
-reading older payloads. Use matching client and CLI builds. Version 36
-adds the `cutting` and `carrying` wood stages. Clock requests and replies
-must use the current schema. The internal Clock action payload is version 16.
+reading older payloads. Use matching client and CLI builds. Version 37
+adds the `climbing` wood stage and optional `wood_trip.step_on` target.
+Clock requests and replies must use the current schema. The internal
+Clock action payload is version 16.
 Event ordinals 0–9 are unchanged. Cell Swap is 10, Snow is 17 and
 Evergreen is 18. Configure contains a little-endian u32 switch mask
 (bits 0–18, one per event, with unknown bits rejected),
@@ -7854,8 +7879,9 @@ the chess board finds no safe place. `clock trigger` then fails with
 arena's counts, claims, run totals and last step, and `clock events` shows each
 event's refusal.
 
-`clock message TEXT` requires a paused active Clock. Its raw request includes
-schema version 36, `message`, `expected_scenario_revision`, and `expected_message`.
+`clock message TEXT` requires a paused active Clock. The raw request
+includes schema version 37, `message`, `expected_scenario_revision`, and
+`expected_message`.
 The CLI fetches both guards automatically; `--expect-scenario-revision` can pin
 the instance explicitly. Only the message is changed, using the latest values
 for other settings. Invalid text, a changed instance/message, an unpaused or
@@ -7872,7 +7898,7 @@ a pending trigger. `clock wait` binds to the current instance by default and
 fails if it changes. `--timeout` bounds the entire CLI operation. Structured
 failures retain the current Clock state when available, including on timeout.
 Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
-tick. A raw `clock trigger` request must include schema version 36, `event`
+tick. A raw `clock trigger` request must include schema version 37, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`,
 `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`,
 `tanks`, `chess`, `snow` or `evergreen`), `expected_scenario_revision`, and

@@ -4,30 +4,45 @@ use super::*;
 use std::f32::consts::FRAC_PI_2;
 
 impl Evergreen {
-    fn cut(&self, world: &PhysicsWorld, body: BodyId) -> Option<(u64, WoodShape, WoodShape)> {
+    pub(crate) fn offcuts(&self) -> &[LooseWood] {
+        &self.offcuts
+    }
+
+    fn cut(
+        &self,
+        world: &PhysicsWorld,
+        body: BodyId,
+        cut: Crosscut,
+    ) -> Option<(u64, WoodShape, WoodShape)> {
         if self.catches_snow || !self.loose_segments(world).any(|id| id == body) {
             return None;
         }
         let (&id, branch) = self.wood.iter().find(|(_, b)| b.body == body)?;
-        // Only full segments. The halves of even a diagonal are shorter
-        // than one cell. Never turn a remaining tip into a second log.
-        if branch.shape.length < 1. {
+        // Only full segments. Both pieces must be shorter than a cell
+        // so a free tip cannot be mistaken for fresh stock later.
+        if branch.shape.length < 1. || branch.shape.length * (1. - cut.fraction()) >= 1. {
             return None;
         }
-        let (base, tip) = branch.shape.crosscut();
+        let (base, tip) = branch.shape.crosscut(cut);
         Some((id, base, tip))
     }
 
-    pub(crate) fn offcut_mass(&self, world: &PhysicsWorld, body: BodyId) -> Option<f32> {
-        self.cut(world, body).map(|(_, base, _)| base.mass.mass)
+    pub(crate) fn offcut(
+        &self,
+        world: &PhysicsWorld,
+        body: BodyId,
+        cut: Crosscut,
+    ) -> Option<WoodShape> {
+        self.cut(world, body, cut).map(|(_, base, _)| base)
     }
 
     pub(crate) fn split_log(
         &mut self,
         world: &mut PhysicsWorld,
         body: BodyId,
+        cut: Crosscut,
     ) -> Option<LooseWood> {
-        let (id, base, tip) = self.cut(world, body)?;
+        let (id, base, tip) = self.cut(world, body, cut)?;
         let index = body.entity.value() - root_body(self.slot) - 2;
         let start = EVERGREEN.start + (MAX_TREES * BODIES_PER_TREE + self.slot * MAX_WOOD) as u64;
         let piece = LooseWood {
@@ -39,13 +54,13 @@ impl Evergreen {
             return None;
         }
         let motion = world.motion(body)?;
-        let offset = Vec2::Y.rotate_radians(motion.angle) * (base.length * 0.5);
-        let origin = motion.position + offset;
+        let axis = Vec2::Y.rotate_radians(motion.angle);
+        let origin = motion.position + axis * (base.length * 0.5);
         // Sample both new centers of mass before editing either shape.
         // The tip can be quite lopsided with all its foliage attached.
         let velocity =
             world.velocity_at_point(body, origin + tip.mass.center.rotate_radians(motion.angle))?;
-        let position = motion.position - offset;
+        let position = motion.position - axis * (tip.length * 0.5);
         let spec = BodySpec {
             angle: motion.angle + FRAC_PI_2,
             angular_velocity: motion.angular_velocity,

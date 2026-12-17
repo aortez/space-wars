@@ -1,7 +1,8 @@
 # From loose wood to shelter and ship recovery
 
-A stranded spaceling can now bring one fallen evergreen segment to a
-clear patch of floor in [Clock](../clock.md#stranded-spaceling). In
+A stranded spaceling in [Clock](../clock.md#stranded-spaceling) can
+move a fallen log across the floor or [build a step](#a-step-above-the-rain)
+where water collected during the last shower. In
 [Spaceling Lab](../spaceling-lab.md) the pilot can [find a counterweight](#finding-a-missing-counterweight)
 and build shelter with the same grip. In
 [Spacewars](#one-job-four-starts) the pilot can decide when to use it
@@ -173,9 +174,11 @@ in nearly the same spot.
 
 The hand needs to be on the pickup side when the pilot walks in. A
 recharge stop can be on either side. When the next leg crosses the log,
-the pilot checks for space at the height the flight controller will
-use, up to three meters above the floor. If a tree fills that space
-it ends the trip at the stop.
+the pilot checks for space at its usual cruising height of up to three
+meters above the floor. If a trunk blocks a level crossing, it checks
+one higher route, leaving room for a suit and its usual headroom.
+It must have the charge for the extra climb and enough distance to
+descend. If neither route clears the pile it stays at the stop.
 
 Try 19:30:50 at 9:16 with seed 9715 again, this time with the two
 storms. The log is 107 m away. The pilot lands with about 20% charge,
@@ -189,12 +192,109 @@ led to deliveries. In the other four the visitor stayed put. Including
 these trips, the pilot made 101 deliveries across the 307 visits, up
 from 67.
 
-## What to try next
+## A step above the rain
 
-Give the Clock delivery a purpose. Pick a shelter site under a digit
-and see whether a piece of fallen wood can divert runoff there. If the
-route is blocked, try the [detour from Spaceling Lab](#returning-to-the-same-log).
-Compare the water that reaches the suit before and after delivery.
+A lit block makes a good roof until water runs off it. The pilot records
+the highest water on each half of each covered ledge during a shower.
+A new shower starts a fresh record. A digit change erases just that
+digit's readings.
+
+When looking for wood, the pilot favors a log it can turn into a step.
+Both halves of the ledge must have reached 5 cm, enough to wet the boots.
+The shallower half must have stayed below the height of the proposed
+step. The pilot checks again at the log because the digits may still
+have been moving when it set out. With no suitable job it keeps the
+ordinary floor delivery.
+
+The bare quarter of a size-one log weighs 37.5 kg. The pilot budgets
+for that load, the climb, the crossing and a landing with charge to
+spare. It picks the clear route that needs the least charge. The shared
+[`Carry` controller](../../crates/engine-rapier/src/spaceling/jetpack/carry.rs)
+waits for a nearly full pack, climbs beside the ledge and steers in
+over the lip. On landing the pilot releases the wood. Once it has
+rested on the ledge for half a second, the pilot taps jump and steers
+onto it. Delivery takes another half second with the wood supporting
+the pilot and the ledge supporting the wood.
+
+The pilot waits up to 75 seconds for the next event. The wood displaces
+water in the ledge pool and deflects falling drops. It can still roll,
+float and wash away. In heavy rain at 11:28:50 the pilot flew to another
+digit. The step floated off the ledge and went down the floor drain.
+
+### Does the step help?
+
+Use seed 9715, Classic digits, 24-hour time and the Off event profile.
+Hold the reading fixed. Preview Tanks, wait three seconds after it ends,
+then preview Light Rain and let the room drain. Preview Evergreen for
+ten seconds and start Falling. Let the visitor choose its own job.
+At delivery, preview Light Rain again. The tests in
+[`wood/step.rs`](../../scenarios/clock/src/stranded/tests/wood/step.rs)
+also try a 20-second wait and a digit change in flight.
+
+We tried all 24 hours at minutes 05, 10, 18, 28, 44 and 58, at second
+50, on 4:3, 5:3 and 16:9 displays. Of 432 visits, nine left no pilot
+and 345 had no trip within 4,000 ticks of starting Falling. There were
+55 floor deliveries, 18 abandoned trips and five completed steps.
+These are staged visits at one seed. They do not estimate how often
+the events will line up in normal play.
+
+For each step, we replayed the second shower with just the offcut moved
+back to the floor after delivery. The table counts time with water from
+the chosen ledge reaching 5 cm up the boots. It excludes airborne drops
+and time away from that ledge.
+
+| Reading | Display | Bare ledge | With step |
+| --- | --- | ---: | ---: |
+| 03:28:50 | 16:9 | 5.22 s | 0.32 s |
+| 11:28:50 | 16:9 | 10.32 s | 0 s |
+| 12:58:50 | 16:9 | 7.62 s | 0 s |
+| 19:05:50 | 16:9 | 10.33 s | 0 s |
+| 22:18:50 | 4:3 | 12.62 s | 0 s |
+
+In all five runs with the wood in place, it supported the pilot through
+the shower and drain. At 11:28:50 the pilot carried it 17.8 m up to the
+bottom of the 2. On the chosen side the second shower peaked at 20 cm
+without wood and 26 cm with it. The step raised both the water level
+and the pilot. The boots gained enough height to stay clear.
+
+### Can the pilot still build as the time changes?
+
+Start at 03:28:00 on a 16:9 display and advance the reading every second
+through the same sequence. The leading zero stays put. The pilot heads
+for the log as the display changes to 03:30. The usual three-meter flight
+strands the pilot against a four-meter trunk. The higher route clears it
+by about 55 cm. By 03:30:12 the pilot is standing on the step.
+
+For each row above, we tried the same hour and display starting in the
+listed minute or one of the previous four minutes, every ten seconds.
+Across those 150 advancing visits, 42 pilots tried a trip. Ten built
+steps, 25 made floor deliveries and seven abandoned the attempt.
+The wood supported the pilot through the next light shower and drain
+on all ten steps. Eight kept the boots clear throughout. The other two
+each let water reach them for one tick.
+
+Timing matters. Delaying the second shower by 45 seconds kept the pilot
+on 14 of 15 steps through the drain. In the remaining visit the clock
+turned from 12:59 to 13:00, changing the digit under the pilot. It flew
+to another ledge. With a full 75 seconds of quiet after delivery the
+pilot had already started moving on by the time we requested rain.
+
+### How much depends on the seed?
+
+We replayed the 15 successful starts with the eight other seeds from
+the earlier pull tests. Only two of those 120 visits produced steps.
+Both kept the boots clear. To see them on a 16:9 display, advance from
+12:54:20 with seed 6889 or hold 12:58:50 with seed 102139. At 11:28:50
+with seed 16492 the pilot cut a wider log. The hand lost its 75 kg piece
+during takeoff. A piece light enough to lift can still slip as it swings.
+
+Across the three sets of staged visits, 154 pilots started a trip in
+702 visits. Checking a higher route kept all 104 earlier deliveries
+and recovered ten failures, five of them steps. The pilots used the
+same jetpack, charge and controls. All 17 completed steps reduced time
+with wet boots in the matched showers, from 131.47 seconds combined
+on bare ledges to 0.35 seconds on the wood. On 14 steps the boots
+stayed clear throughout.
 
 ## When does a pile become shelter?
 

@@ -5,22 +5,24 @@ use engine_common::{
     RenderCircle, RenderColor as Color, RenderFrame, RenderPoint, RenderPolygon, RenderPrimitive,
 };
 
-fn draw(frame: &mut RenderFrame, points: &[Vec2], color: Color) {
-    frame.push_primitive(
-        crate::render::INACTIVE_CELL_LAYER,
-        RenderPrimitive::Polygon(RenderPolygon::filled(
-            points.iter().map(|v| RenderPoint::new(v.x, v.y)).collect(),
-            color,
-        )),
-    );
-}
-fn block(frame: &mut RenderFrame, pose: Frame, half: Vec2, color: Color) {
-    let other = Vec2::new(half.x, -half.y);
-    draw(
-        frame,
-        &[-half, other, half, -other].map(|p| pose.point(p)),
+fn polygon(points: &[Vec2], color: Color) -> RenderPrimitive {
+    RenderPrimitive::Polygon(RenderPolygon::filled(
+        points.iter().map(|v| RenderPoint::new(v.x, v.y)).collect(),
         color,
-    )
+    ))
+}
+
+fn draw(frame: &mut RenderFrame, points: &[Vec2], color: Color) {
+    frame.push_primitive(crate::render::INACTIVE_CELL_LAYER, polygon(points, color));
+}
+
+fn board(pose: Frame, half: Vec2, color: Color) -> RenderPrimitive {
+    let other = Vec2::new(half.x, -half.y);
+    polygon(&[-half, other, half, -other].map(|p| pose.point(p)), color)
+}
+
+fn block(frame: &mut RenderFrame, pose: Frame, half: Vec2, color: Color) {
+    frame.push_primitive(crate::render::INACTIVE_CELL_LAYER, board(pose, half, color));
 }
 
 const CUT_FACE: Color = Color::rgb(0.97, 0.75, 0.4);
@@ -101,7 +103,7 @@ impl Evergreen {
         frame: &mut RenderFrame,
         inspect: bool,
         lights: f32,
-        cut: Option<(BodyId, Vec2, f32)>,
+        cut: Option<(BodyId, Vec2, f32, Crosscut)>,
     ) {
         if inspect {
             self.draw_roots(world, frame);
@@ -138,13 +140,15 @@ impl Evergreen {
         }
         for piece in &self.offcuts {
             let pose = Frame::of(world, piece.body);
-            block(frame, pose, piece.half, Color::rgb(0.67, 0.41, 0.20));
+            // Loose cargo crosses the face in the same plane as the hand.
+            let layer = crate::render::CREATURE_LAYER;
+            frame.push_primitive(layer, board(pose, piece.half, Color::rgb(0.67, 0.41, 0.20)));
             // A pale cut face keeps the moving piece legible as it turns.
             let end = Frame {
                 at: pose.point(Vec2::X * (piece.half.x - 0.035)),
                 ..pose
             };
-            block(frame, end, Vec2::new(0.035, piece.half.y), CUT_FACE);
+            frame.push_primitive(layer, board(end, Vec2::new(0.035, piece.half.y), CUT_FACE));
         }
         let mut bulbs = Vec::new();
         for b in self.wood.values() {
@@ -169,10 +173,13 @@ impl Evergreen {
                 }
             }
         }
-        if let Some((id, hand, progress)) = cut
+        if let Some((id, hand, progress, choice)) = cut
             && let Some(b) = self.wood.values().find(|b| b.body == id)
         {
-            crosscut(frame, Frame::of(world, id), b.shape.width, hand, progress);
+            let mut mark = Frame::of(world, id);
+            mark.at +=
+                Vec2::Y.rotate_radians(mark.angle) * (b.shape.length * (choice.fraction() - 0.5));
+            crosscut(frame, mark, b.shape.width, hand, progress);
         }
         if !bulbs.is_empty() {
             glow(frame, &bulbs, lights);
