@@ -674,3 +674,186 @@ fn unified_duck_energy_governs_walk_break_even_sprint_drain_and_jump_fatigue() {
         "exhausted sprint should degrade back to walk speed (~1.0x), got {exhausted_speed:.2}"
     );
 }
+
+#[test]
+fn player_duck_never_stays_wedged_in_narrow_gaps_without_allowing_wall_jumps() {
+    use engine_common::ClockDuckCoursePattern;
+    let layout = Layout::new(800.0 / 480.0);
+
+    // 1. None of seeds 0..120 on HyperPixel Platforms (both entrances) leave a
+    //    walking player duck stuck off-ground in a gap.
+    for seed in 0..120_u64 {
+        for direction in [-1.0_f32, 1.0] {
+            let mut duck =
+                TestDuck::new_player(layout, seed, Some(ClockDuckCoursePattern::Platforms), 1, 1);
+            duck.face(direction);
+            duck.set_player_input((direction * 1000.0) as i16, false, false, false);
+            let mut off_ground = 0_u32;
+            for tick in 0..400 {
+                duck.step();
+                if duck.outcome.is_some() {
+                    break;
+                }
+                if duck.position().is_some() {
+                    if duck.grounded() {
+                        off_ground = 0;
+                    } else {
+                        off_ground += 1;
+                    }
+                    assert!(
+                        off_ground < 90,
+                        "duck wedged off-ground at seed={seed} dir={direction} tick={tick}"
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. On seeds whose first gap is narrower than the duck (where neither
+    //    contact reaches normal.y > 0.7), the duck stays grounded by wedge
+    //    support and can jump cleanly out straight up, forward, or back.
+    for (seed, direction) in [(30, 1.0_f32), (30, -1.0), (107, 1.0), (114, -1.0)] {
+        for escape_move in [-1000_i16, 0, 1000] {
+            let mut duck =
+                TestDuck::new_player(layout, seed, Some(ClockDuckCoursePattern::Platforms), 1, 1);
+            duck.face(direction);
+            duck.set_player_input((direction * 1000.0) as i16, false, false, false);
+            let mut wedged = None;
+            let mut still_ticks = 0_u32;
+            for tick in 0..400 {
+                duck.step();
+                if let Some(pos) = duck.position()
+                    && tick > 150
+                    && pos.y < duck.layout.floor_y + duck.radius * 0.9
+                {
+                    let world = duck.arena.world().unwrap();
+                    let motion = world.motion(DUCK_BODY).unwrap();
+                    let has_flat_ground = world
+                        .surface_contacts(DUCK_COLLIDER)
+                        .any(|c| c.normal.y > 0.7 && c.separation <= duck.radius * 0.05);
+                    if !has_flat_ground && motion.linear_velocity.length() < duck.radius * 0.1 {
+                        still_ticks += 1;
+                        if still_ticks >= 10 {
+                            wedged = Some((tick, pos));
+                            break;
+                        }
+                    } else {
+                        still_ticks = 0;
+                    }
+                }
+            }
+            let (wedged_tick, wedged_pos) = wedged
+                .unwrap_or_else(|| panic!("expected wedge contact on seed={seed} dir={direction}"));
+            assert!(
+                duck.grounded(),
+                "wedged duck at seed={seed} dir={direction} tick={wedged_tick} must be grounded (contacts={:?} vel={:?} pos={wedged_pos:?})",
+                duck.arena
+                    .world()
+                    .unwrap()
+                    .surface_contacts(DUCK_COLLIDER)
+                    .map(|c| (c.normal, c.separation))
+                    .collect::<Vec<_>>(),
+                duck.arena
+                    .world()
+                    .unwrap()
+                    .motion(DUCK_BODY)
+                    .unwrap()
+                    .linear_velocity,
+            );
+            let jumps_before = duck.jumps;
+            duck.set_player_input(
+                ((direction * escape_move as f32) as i16).clamp(-1000, 1000),
+                true,
+                false,
+                false,
+            );
+            let mut peak_y = wedged_pos.y;
+            let mut grabbed_ledge = false;
+            for _ in 0..90 {
+                duck.step();
+                grabbed_ledge |= duck.ledge_attached();
+                if let Some(pos) = duck.position() {
+                    peak_y = peak_y.max(pos.y);
+                }
+            }
+            assert!(
+                duck.jumps > jumps_before
+                    && (peak_y > duck.layout.floor_y + duck.radius * 2.5
+                        || (grabbed_ledge && peak_y > duck.layout.floor_y + duck.radius * 1.5)),
+                "failed to jump out of wedge (seed={seed} dir={direction} move={escape_move} wedged_y={} peak_y={peak_y} ledge={grabbed_ledge})",
+                wedged_pos.y,
+            );
+        }
+    }
+
+    // 3. Tight 1.96*radius (98%-diameter, matching #918's 15.7/16 ratio) wedge
+    //    allows jumping out, while a pure vertical chimney never grants ground
+    //    or wall-jumps.
+    let mut tight = TestDuck::new_player(layout, 1, None, 1, 1);
+    let r = tight.radius;
+    tight.face(1.0);
+    tight.terrain.course.as_mut().unwrap().surfaces = vec![
+        Surface::column(0.0, tight.width * 0.4, 0.0),
+        Surface::column(tight.width * 0.4 + r * 1.96, tight.width, r * 3.0),
+    ];
+    tight.spawn_motion = Some((
+        tight.physics_position(Vec2::new(
+            tight.width * 0.4 + r * 0.98,
+            tight.layout.floor_y + r * 0.6,
+        )),
+        Vec2::ZERO,
+    ));
+    for _ in 0..120 {
+        tight.step();
+    }
+    assert!(
+        tight.grounded(),
+        "98%-diameter wedge must still provide ground support (pos={:?} outcome={:?} contacts={:?})",
+        tight.position(),
+        tight.outcome,
+        tight.arena.world().map(|w| w
+            .surface_contacts(DUCK_COLLIDER)
+            .map(|c| (c.normal, c.separation))
+            .collect::<Vec<_>>()),
+    );
+    let jumps_before = tight.jumps;
+    tight.set_player_input(0, true, false, false);
+    let mut peak_y = tight.position().unwrap().y;
+    for _ in 0..60 {
+        tight.step();
+        peak_y = peak_y.max(tight.position().unwrap().y);
+    }
+    assert!(tight.jumps > jumps_before && peak_y > tight.layout.floor_y + r * 2.5);
+
+    let mut chimney = TestDuck::new_player(layout, 1, None, 1, 1);
+    let r = chimney.radius;
+    chimney.face(1.0);
+    chimney.terrain.course.as_mut().unwrap().surfaces = vec![
+        Surface::column(0.0, chimney.width * 0.4, r * 10.0),
+        Surface::column(chimney.width * 0.4 + r * 2.005, chimney.width, r * 10.0),
+    ];
+    chimney.spawn_motion = Some((
+        chimney.physics_position(Vec2::new(
+            chimney.width * 0.4 + r * 1.0025,
+            chimney.layout.floor_y + r * 6.0,
+        )),
+        Vec2::ZERO,
+    ));
+    chimney.set_player_input(1000, true, false, false);
+    for _ in 0..180 {
+        chimney.step();
+        if chimney.outcome.is_some() {
+            break;
+        }
+        if chimney.position().is_some() {
+            assert!(
+                !chimney.grounded(),
+                "vertical walls without upward support must not allow wall-jumping"
+            );
+        }
+    }
+    assert_eq!(
+        chimney.jumps, 0,
+        "must not wall-jump inside a vertical chimney"
+    );
+}

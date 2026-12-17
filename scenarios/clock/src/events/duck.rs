@@ -761,23 +761,62 @@ impl DuckEvent {
         u64::from(self.movement.ticks(ticks))
     }
 
-    pub fn grounded(&self, world: &PhysicsWorld) -> bool {
+    /// A contact that directly holds the duck up (`normal.y > 0.7`), or the
+    /// upward contact of a wedge: two opposing contacts pinning the duck from
+    /// either side whose combined normal cone has positive upward support
+    /// against gravity. Single walls, bare corners, vertical chimneys, and
+    /// downward ceiling pinches do not count as ground.
+    fn support_contact(
+        &self,
+        world: &PhysicsWorld,
+    ) -> Option<engine_rapier::world::SurfaceContact> {
         if self.ledge_attached() {
-            return false;
+            return None;
         }
-        world
-            .surface_contacts(DUCK_COLLIDER)
-            .any(|contact| contact.normal.y > 0.7 && contact.separation <= self.radius * 0.05)
+        const WEDGE_MIN_UP: f32 = 0.02;
+        let max_sep = self.radius * 0.05;
+        let mut best_right: Option<(f32, engine_rapier::world::SurfaceContact)> = None;
+        let mut best_left: Option<(f32, engine_rapier::world::SurfaceContact)> = None;
+        for contact in world.surface_contacts(DUCK_COLLIDER) {
+            if contact.separation > max_sep {
+                continue;
+            }
+            if contact.normal.y > 0.7 {
+                return Some(contact);
+            }
+            // Two contacts with n1.x > 0 and n2.x < 0 support gravity above
+            // WEDGE_MIN_UP iff (n1.x * n2.y - n2.x * n1.y) / (n1.x - n2.x) > WEDGE_MIN_UP,
+            // which separates into (n1.y - min) / n1.x + (n2.y - min) / (-n2.x) > 0.
+            if contact.normal.x > 0.1 {
+                let score = (contact.normal.y - WEDGE_MIN_UP) / contact.normal.x;
+                if best_right.is_none_or(|(best, _)| score > best) {
+                    best_right = Some((score, contact));
+                }
+            } else if contact.normal.x < -0.1 {
+                let score = (contact.normal.y - WEDGE_MIN_UP) / -contact.normal.x;
+                if best_left.is_none_or(|(best, _)| score > best) {
+                    best_left = Some((score, contact));
+                }
+            }
+        }
+        let (right_score, right) = best_right?;
+        let (left_score, left) = best_left?;
+        (right_score + left_score > 0.0).then_some(if right.normal.y >= left.normal.y {
+            right
+        } else {
+            left
+        })
+    }
+
+    pub fn grounded(&self, world: &PhysicsWorld) -> bool {
+        self.support_contact(world).is_some()
     }
 
     pub fn feet_moving(&self, world: &PhysicsWorld) -> bool {
         let Some(motion) = world.motion(DUCK_BODY) else {
             return false;
         };
-        if let Some(contact) = world
-            .surface_contacts(DUCK_COLLIDER)
-            .find(|c| c.normal.y > 0.7 && c.separation <= self.radius * 0.05)
-        {
+        if let Some(contact) = self.support_contact(world) {
             // Riding a panel is still standing. Ignore tiny solver corrections.
             (motion.linear_velocity.x - contact.velocity.x).abs() > self.radius * 0.1
         } else {
@@ -874,17 +913,11 @@ impl DuckEvent {
             }
             return true;
         }
-        let grounded = self.grounded(world);
+        let contact = self.support_contact(world);
+        let grounded = contact.is_some();
         let support = self.supported_surface(world);
         let motion = world.motion(DUCK_BODY).expect("live duck body");
         let screen = self.direction;
-        let contact = if grounded {
-            world
-                .surface_contacts(DUCK_COLLIDER)
-                .find(|c| c.normal.y > 0.7 && c.separation <= self.radius * 0.05)
-        } else {
-            None
-        };
         let support_velocity = contact.map_or(Vec2::ZERO, |c| {
             // A held flap has stopped for this solve. Its previous angular
             // velocity must not give the next jump a spurious boost or penalty.
