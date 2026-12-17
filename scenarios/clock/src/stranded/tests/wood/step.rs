@@ -1,4 +1,4 @@
-//! Two showers on the same face, with a tree and Falling in between.
+//! Shelter after a shower, a tree and Falling.
 //! The seed supplies the stranded visitor. Only the events are requested.
 use super::*;
 use engine_common::ClockRainAmount;
@@ -9,32 +9,30 @@ fn start(state: &mut ClockState, kind: ClockEventKind) {
     assert_eq!(state.event_kind(), Some(kind));
 }
 
-fn finish(state: &mut ClockState) {
-    for _ in 0..120 * SECOND {
-        if state.event_kind().is_none() {
-            return;
-        }
-        tick(state);
-    }
-    panic!("event did not end: {:?}", state.event_kind());
-}
-
-fn first_shower(aspect: f32, hour: u8) -> ClockState {
-    let mut state = ready_with(aspect, 9715, [hour, 28, 50], false);
+fn first_shower(aspect: f32, reading: [u8; 3], advance: fn(&mut ClockState)) -> ClockState {
+    let mut state = ready_with(aspect, 9715, reading, false);
     state.config.rain_amount = ClockRainAmount::Light;
-    start(&mut state, ClockEventKind::Tanks);
-    finish(&mut state);
-    for _ in 0..3 * SECOND {
-        tick(&mut state);
+    for kind in [ClockEventKind::Tanks, ClockEventKind::Rain] {
+        if kind == ClockEventKind::Rain {
+            for _ in 0..3 * SECOND {
+                advance(&mut state);
+            }
+        }
+        start(&mut state, kind);
+        for _ in 0..120 * SECOND {
+            if state.event_kind().is_none() {
+                break;
+            }
+            advance(&mut state);
+        }
+        assert!(state.event_kind().is_none(), "{kind:?} did not end");
     }
-    start(&mut state, ClockEventKind::Rain);
-    finish(&mut state);
     state
 }
 
 fn carrying_step() -> (ClockState, BodyId) {
-    let mut state = first_shower(16. / 9., 11);
-    drop_tree(&mut state);
+    let mut state = first_shower(16. / 9., [11, 28, 50], tick);
+    drop_tree(&mut state, tick);
     let cut = until_trip(&mut state, Stage::Cutting, 24 * SECOND);
     assert!(cut.step_on.is_some());
     let carrying = until_trip(&mut state, Stage::Carrying, 3 * SECOND);
@@ -79,8 +77,51 @@ fn stand_on_step() -> (ClockState, BodyId) {
 }
 
 #[test]
+fn the_pilot_flies_over_a_standing_snag_to_build_a_step_as_the_clock_runs() {
+    // Advance the actual reading every second. Two minute changes take
+    // place during the visit. The first digit keeps its wet ledge.
+    let advance = |s: &mut ClockState| {
+        let next = s.simulation_tick() + 1;
+        if !next.is_multiple_of(SECOND) {
+            return tick(s);
+        }
+        let seconds = next / SECOND;
+        let time = ClockReading::new(3, 28 + (seconds / 60) as u8, (seconds % 60) as u8).unwrap();
+        ClockScenario::step(
+            s,
+            &[ClockAction::set_reading(time)],
+            Duration::from_secs_f64(1. / 60.),
+        );
+    };
+    let mut state = first_shower(16. / 9., [3, 28, 0], advance);
+    drop_tree(&mut state, advance);
+    let mut crossed = false;
+    for _ in 0..35 * SECOND {
+        advance(&mut state);
+        let pilot = spaceling(&state);
+        let Some(trip) = pilot.diagnostics().wood_trip else {
+            continue;
+        };
+        // The remaining trunk stands four meters tall, above the usual
+        // three-meter path to the log. The pilot must get over it unaided.
+        if trip.stage == Stage::Approaching && (-34.5..-33.5).contains(&pilot.feet.x) {
+            crossed |= pilot.feet.y > pilot.layout.floor_y + 4.;
+        }
+        if trip.stage == Stage::Delivered {
+            assert!(crossed);
+            assert_eq!(trip.step_on, Some([0, 3, 0]));
+            let world = state.arena.world().unwrap();
+            let support = pilot.spaceling.snapshot(world).unwrap().support.unwrap();
+            assert_eq!(support.collider.entity.value(), trip.entity);
+            return;
+        }
+    }
+    panic!("missed the step: {:?}", spaceling(&state).diagnostics());
+}
+
+#[test]
 fn only_the_changed_digit_loses_its_high_water_marks() {
-    let mut state = first_shower(16. / 9., 11);
+    let mut state = first_shower(16. / 9., [11, 28, 50], tick);
     let block = blocks_of(&state)
         .into_iter()
         .find(|b| b.key == [2, 3, 0])
@@ -98,14 +139,14 @@ fn only_the_changed_digit_loses_its_high_water_marks() {
 
 #[test]
 fn a_wet_ledge_out_of_range_still_allows_a_floor_delivery() {
-    let mut state = first_shower(4. / 3., 12);
+    let mut state = first_shower(4. / 3., [12, 28, 50], tick);
     let pilot = spaceling(&state);
     assert!(
         blocks_of(&state)
             .into_iter()
             .any(|b| pilot.shelter.step_side(b, 0.25).is_some())
     );
-    drop_tree(&mut state);
+    drop_tree(&mut state, tick);
     let carry = until_trip(&mut state, Stage::Carrying, 32 * SECOND);
     assert_eq!(carry.step_on, None);
     let wood = BodyId::new(PhysicsId::new(carry.entity), BodyRole::PRIMARY);

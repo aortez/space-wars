@@ -326,7 +326,7 @@ impl Stranded {
             }
             stop
         };
-        self.fly(Place::Floor(first));
+        self.approach_wood(world, first, false);
         self.trip = Some(trip);
         true
     }
@@ -447,10 +447,8 @@ impl Stranded {
                 // its far side the suit must be able to fly over the pile.
                 if recharge {
                     let landing = trip.landing;
-                    if wrong_side && !self.clear_overflight(world, landing) {
+                    if !self.approach_wood(world, landing, wrong_side) {
                         self.abandon_wood(world);
-                    } else {
-                        self.fly(Place::Floor(landing));
                     }
                     return true;
                 }

@@ -26,6 +26,8 @@ pub(super) struct Flight {
     goal: NavigationGoal,
     /// Which side to climb on when the destination itself is overhead.
     side: f32,
+    /// Higher cruising height for an empty-handed crossing over fallen wood.
+    overflight: Option<f32>,
     pub(super) launched: bool,
     pub(super) carry: Option<jetpack::Carry>,
 }
@@ -48,6 +50,7 @@ impl Flight {
         Self {
             goal,
             side: (pilot.feet.x - goal.position.x).signum(),
+            overflight: None,
             launched: false,
             carry,
         }
@@ -142,7 +145,11 @@ impl Flight {
 
         let above = across.abs() > 0.45 && !matches!(pilot.place, Place::Air(_));
         let clearance = match pilot.place {
-            Place::Floor(_) => floor_clearance(across),
+            // On the higher route, start descending one meter out per meter of height.
+            Place::Floor(_) => self.overflight.map_or_else(
+                || floor_clearance(across),
+                |height| height.min(across.abs()),
+            ),
             _ => CLEARANCE,
         };
         let mut height = rise + if above { clearance } else { 0. };
@@ -252,8 +259,35 @@ impl Stranded {
         self.clear_crossing_at(world, to, 0.)
     }
 
-    pub(super) fn clear_overflight(&self, world: &PhysicsWorld, to: Vec2) -> bool {
-        self.clear_crossing_at(world, to, floor_clearance(to.x - self.feet.x))
+    /// Try a second path one suit and its headroom above a blocked crossing.
+    /// A pilot at a recharge stop needs a clear path over the log before
+    /// committing to a landing on the far side.
+    pub(super) fn approach_wood(
+        &mut self,
+        world: &PhysicsWorld,
+        to: Vec2,
+        require_clear: bool,
+    ) -> bool {
+        let delta = to - self.feet;
+        let standard = floor_clearance(delta.x);
+        let extra = 2. * self.spaceling.spec().half_height() + CLEARANCE;
+        let higher = standard + extra;
+        let climb = extra / (jetpack::RISE_SPEED * jetpack::BURN_SECONDS);
+        // Leave room to climb and descend, and keep the landing reserve.
+        let can_climb = delta.y.abs() < CLEARANCE
+            && delta.x.abs() >= 2. * higher
+            && self.departure_energy(delta) + climb <= self.spaceling.energy();
+        let mut overflight = None;
+        if (require_clear || can_climb) && !self.clear_crossing_at(world, to, standard) {
+            if can_climb && self.clear_crossing_at(world, to, higher) {
+                overflight = Some(higher);
+            } else if require_clear {
+                return false;
+            }
+        }
+        self.fly(Place::Floor(to));
+        self.flight.as_mut().expect("just launched").overflight = overflight;
+        true
     }
 
     fn clear_crossing_at(&self, world: &PhysicsWorld, to: Vec2, rise: f32) -> bool {
