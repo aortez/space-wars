@@ -160,14 +160,34 @@ The visitor kept all 59 earlier deliveries and recovered 19 of 20
 failed pulls. Three loads came along after the pilot slowed down, one
 needed a fresh grip and 15 needed a cut. At 10:57:50 in portrait
 after two storms, even the shortened 495 kg tip stayed put. In 132
-visits the pilot never chose a log and in 16 the approach failed
-before pickup.
+visits the pilot never chose a log. The other 16 trips originally
+ended before pickup.
 
 We then tried ten of the layouts with each of eight other seeds known
 to leave a visitor behind. Across those 80 visits the pilot kept all
 eight previous deliveries and recovered all 13 failed pulls. These
 counts describe the replay sets. Several visits put the same branch
 in nearly the same spot.
+
+### Recharging on the way to the log
+
+The hand needs to be on the pickup side when the pilot walks in. A
+recharge stop can be on either side. When the next leg crosses the log,
+the pilot checks for space at the height the flight controller will
+use, up to three meters above the floor. If a tree fills that space
+it ends the trip at the stop.
+
+Try 19:30:50 at 9:16 with seed 9715 again, this time with the two
+storms. The log is 107 m away. The pilot lands with about 20% charge,
+recharges, flies over the pile and lands beyond the tip. The first
+pull stalls. Cutting the log frees the 245 kg tip. At 12:31:50 on
+a 16:9 display with the ten-second grow-in, the crossing is blocked.
+
+Six of the approaches in the two replay sets ended at a recharge stop
+on the near side of the log. Two of those flights had room and both
+led to deliveries. In the other four the visitor stayed put. Including
+these trips, the pilot made 101 deliveries across the 307 visits, up
+from 67.
 
 ## What to try next
 

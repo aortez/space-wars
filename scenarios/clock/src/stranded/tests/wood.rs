@@ -16,8 +16,8 @@ fn until_trip(state: &mut ClockState, stage: Stage, limit: u64) -> ClockWoodTrip
     panic!("wanted {stage:?}, got {:?}", spaceling(state).diagnostics());
 }
 
-fn after_falling(reading: [u8; 3]) -> ClockState {
-    let mut state = stranded_at(9. / 16., 9715, reading, false);
+fn after_falling(aspect: f32, reading: [u8; 3]) -> ClockState {
+    let mut state = stranded_at(aspect, 9715, reading, false);
     act(
         &mut state,
         ClockAction::preview_event(ClockEventKind::Evergreen),
@@ -33,7 +33,7 @@ fn after_falling(reading: [u8; 3]) -> ClockState {
 }
 
 fn portrait_delivery(reading: [u8; 3], hauling: Stage) {
-    let mut state = after_falling(reading);
+    let mut state = after_falling(9. / 16., reading);
     let load = until_trip(&mut state, hauling, 30 * SECOND);
     assert_eq!(load.cut_from.is_some(), hauling == Stage::Carrying);
     let drop = until_trip(&mut state, Stage::Delivered, 10 * SECOND);
@@ -67,8 +67,57 @@ fn in_portrait_the_pilot_walks_away_from_a_delivered_log() {
 }
 
 #[test]
+fn the_pilot_can_recharge_before_crossing_over_the_log_to_reach_the_tip() {
+    use ClockEventKind::{Evergreen, Falling, Snow};
+
+    let mut state = stranded_at(9. / 16., 9715, [19, 30, 50], false);
+    for kind in [Evergreen, Snow, Snow] {
+        act(&mut state, ClockAction::preview_event(kind));
+        assert_eq!(state.event_kind(), Some(kind));
+        while state.event_kind().is_some() {
+            tick(&mut state);
+        }
+        for _ in 0..20 * SECOND {
+            tick(&mut state);
+        }
+    }
+    act(&mut state, ClockAction::preview_event(Falling));
+    let trip = until_trip(&mut state, Stage::Approaching, 20 * SECOND);
+    until_phase(&mut state, Phase::Standing, flight::TRIP_TICKS);
+    let stop = spaceling(&state);
+    let flights = stop.flights;
+    let wood = trip.from_milli as f32 * 0.001;
+    assert!(stop.feet.x < wood - 20. && trip.goal_milli > trip.from_milli);
+    assert!(stop.spaceling.energy() < 0.5);
+    let pull = until_trip(&mut state, Stage::Pulling, flight::TRIP_TICKS);
+    assert_eq!(spaceling(&state).flights, flights + 1);
+    assert!(spaceling(&state).feet.x > wood);
+    assert_eq!(pull.entity, trip.entity);
+    let drop = until_trip(&mut state, Stage::Delivered, 12 * SECOND);
+    assert!(drop.offcut.is_some());
+    assert_eq!(drop.goal_milli, trip.goal_milli);
+    no_hand_joint(&state);
+}
+
+#[test]
+fn a_blocked_crossing_ends_the_trip_at_the_recharge_stop() {
+    let mut state = after_falling(16. / 9., [12, 31, 50]);
+    let trip = until_trip(&mut state, Stage::Approaching, 20 * SECOND);
+    until_phase(&mut state, Phase::Standing, flight::TRIP_TICKS);
+    let stop = spaceling(&state);
+    let flights = stop.flights;
+    assert!(stop.feet.x > trip.from_milli as f32 * 0.001 + 20.);
+    assert!(trip.goal_milli < trip.from_milli);
+    let end = until_trip(&mut state, Stage::Abandoned, SECOND);
+    assert_eq!(end.entity, trip.entity);
+    assert_eq!(spaceling(&state).flights, flights);
+    assert_eq!(spaceling(&state).phase, Phase::Standing);
+    no_hand_joint(&state);
+}
+
+#[test]
 fn the_pilot_slows_down_and_keeps_hold_of_a_heavy_upright_log() {
-    let mut state = after_falling([16, 6, 50]);
+    let mut state = after_falling(9. / 16., [16, 6, 50]);
     let start = until_trip(&mut state, Stage::Pulling, 30 * SECOND);
     let wood = BodyId::new(PhysicsId::new(start.entity), BodyRole::PRIMARY);
     let mass = state.arena.world().unwrap().body_mass(wood).unwrap();
@@ -101,7 +150,7 @@ fn a_slipping_log_can_roll_onto_a_different_face_before_the_next_grip() {
     // One comes to rest upright. The other rolls onto its side, exposing
     // the tip. The pilot sees the same initial loss and makes two choices.
     for (reading, split) in [([19, 30, 50], false), ([3, 58, 50], true)] {
-        let mut state = after_falling(reading);
+        let mut state = after_falling(9. / 16., reading);
         let start = until_trip(&mut state, Stage::Pulling, 30 * SECOND);
         let wood = BodyId::new(PhysicsId::new(start.entity), BodyRole::PRIMARY);
         let angle = |s: &ClockState| s.arena.world().unwrap().motion(wood).unwrap().angle;
@@ -125,7 +174,7 @@ fn a_slipping_log_can_roll_onto_a_different_face_before_the_next_grip() {
 }
 
 fn stuck_at_pickup() -> (ClockState, ClockWoodTrip, BodyId) {
-    let mut state = after_falling([20, 8, 50]);
+    let mut state = after_falling(9. / 16., [20, 8, 50]);
     let start = until_trip(&mut state, Stage::Pulling, 30 * SECOND);
     let wood = BodyId::new(PhysicsId::new(start.entity), BodyRole::PRIMARY);
     let world = state.arena.world().unwrap();

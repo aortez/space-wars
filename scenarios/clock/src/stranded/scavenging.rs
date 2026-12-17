@@ -374,19 +374,28 @@ impl Stranded {
             Stage::Approaching => {
                 let retry = trip.plan == Plan::Retry;
                 let drift = if retry { MAX_ROLL } else { TOLERANCE };
+                let recharge =
+                    self.phase == Phase::Standing && self.place != Place::Floor(trip.landing);
+                let wrong_side = (self.feet.x - trip.at) * way < 0.;
                 if (trip.at - trip.progress.1).abs() > drift
-                    || (self.feet.x - trip.at) * way < 0.
+                    || (wrong_side && !recharge)
                     || self.age - self.since > APPROACH_TICKS
                 {
                     self.abandon_wood(world);
                     return true;
                 }
-                if self.phase == Phase::Standing {
-                    if self.place != Place::Floor(trip.landing) {
-                        let landing = trip.landing;
+                // A recharge stop can be short of the log. To land on
+                // its far side the suit must be able to fly over the pile.
+                if recharge {
+                    let landing = trip.landing;
+                    if wrong_side && !self.clear_overflight(world, landing) {
+                        self.abandon_wood(world);
+                    } else {
                         self.fly(Place::Floor(landing));
-                        return true;
                     }
+                    return true;
+                }
+                if self.phase == Phase::Standing {
                     // A rolling log can pause on a corner. Wait for the
                     // hand reading to clear and for sustained floor contact.
                     let still = resting(world, trip.wood, motion);

@@ -2346,12 +2346,15 @@ once and takes the flag, and a restart begins with neither.
 
 **Fallen wood.** Between events, a visitor can make one trip to a loose
 evergreen segment resting on the closed floor. On a long crossing, it
-can land partway across the room to recharge. If the bare end is within
-reach, a half log is light enough to lift and there is room overhead, the
-pilot spends a second cutting the log in two. The tip keeps the needles
-and cones. The pilot grips the bare half, jumps, flies it four meters
-and opens its hand after landing. Otherwise it tries to pull the whole
-log on foot.
+can land partway across the room to recharge. If the pickup is on the
+far side of the log, the pilot checks for room to fly over the pile
+before leaving the stop.
+
+If the bare end is within reach, a half log is light enough to lift and
+there is room overhead, the pilot spends a second cutting the log in two.
+The tip keeps the needles and cones. The pilot grips the bare half,
+jumps, flies it four meters and opens its hand after landing. Otherwise
+it tries to pull the whole log on foot.
 
 If a pull stalls, the pilot eases off or lets go to cut a tip free.
 After a slip on foot it waits for the wood to settle, checks the route
