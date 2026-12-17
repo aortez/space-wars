@@ -191,10 +191,7 @@ holds only what happened, and predicts nothing.
   600 ticks, or its shell was removed. The end also tells what the shot's hit
   and blast together charged each body it harmed, in that body's health, the
   worst harmed first, for up to 8 bodies, and where the shot's energy went. A
-  body is charged no more than it had left. In a match, a pod or a pilot on
-  foot can lose less than a record tells: the match's rules pass over a round's
-  hit on a body that the round touched in the six ticks before, and take only
-  its blast (#784).
+  body is charged no more than it had left.
 
 A command can name a target: a ship or pod, a pilot on foot, a tank, a rover or
 a piece of debris, by the id that `DebrisState::id` tells. The target only
