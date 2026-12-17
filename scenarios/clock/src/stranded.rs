@@ -375,6 +375,8 @@ pub(crate) struct Surroundings<'a> {
     /// Snow's moving panels can support a landing while the trees grow
     /// or the snow melts. A duck's course can replace them.
     pub snow_panels: bool,
+    /// Rain can also use a visit's course, where these panels are absent.
+    pub rain_panels: bool,
     /// While the ordinary floor's drain is open, with no visit's course in
     /// its place, the drain's half-width: it stands on either bank.
     pub drain: Option<f32>,
@@ -405,7 +407,8 @@ impl Surroundings<'_> {
     fn floor_surface(&self, collider: ColliderId) -> bool {
         let id = collider.entity.value();
         canonical::ARENA_FLOOR.contains(&id)
-            || (self.snow_panels && canonical::RESPONSIVE_PANELS.contains(&id))
+            || ((self.snow_panels || self.rain_panels)
+                && canonical::RESPONSIVE_PANELS.contains(&id))
     }
 
     /// Whether Falling's bars are coming down where it is.
@@ -770,9 +773,8 @@ impl Stranded {
         ]
     }
 
-    /// Where it next goes: under cover while it rains, if the face has a
-    /// block under another, the closest under its cover first, and of those
-    /// the nearest. Otherwise one of the nearest blocks it can stand on top
+    /// While it rains, seek a low roof, favoring proven shelter within
+    /// a short detour. Otherwise one of the nearest blocks it can stand on top
     /// of, other than its own, or the floor some of the time, where it lies
     /// closed and dry. It keeps clear of the `birds`. With nowhere new, it
     /// stays where it stands if that still holds, and with nowhere at all,
@@ -1029,7 +1031,7 @@ impl Stranded {
         if self.swim(world, around, &blocks) {
             return;
         }
-        let held = self.holds(&blocks, around);
+        let held = self.holds(&blocks, around) || self.can_land_for_charge(world, &blocks, around);
         if self.phase == Phase::GettingUp {
             // It cannot launch while down. Let it fall with the loss
             // of its block and get up wherever it comes to rest.

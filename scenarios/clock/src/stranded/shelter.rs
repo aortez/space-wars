@@ -253,17 +253,45 @@ impl Stranded {
             .copied()
     }
 
+    /// Rain can replace the floor on final approach. Finish a landing
+    /// on a real dry panel if a charge there would put shelter in reach.
+    pub(super) fn can_land_for_charge(
+        &self,
+        world: &PhysicsWorld,
+        blocks: &[Block],
+        around: Surroundings<'_>,
+    ) -> bool {
+        let Place::Floor(at) = self.place else {
+            return false;
+        };
+        if !around.rain_panels || self.flight.is_none() {
+            return false;
+        }
+        let Some(stop) = self.ground(world, around, at.x) else {
+            return false;
+        };
+        (stop.y - at.y).abs() < self.spaceling.spec().radius
+            && !around.wet(stop)
+            && self.reachable(world, stop)
+            && blocks.iter().any(|b| {
+                self.departure_energy(b.feet - stop) <= 1. && self.clear_cover(world, b, around)
+            })
+    }
+
+    fn clear_cover(&self, world: &PhysicsWorld, block: &Block, around: Surroundings<'_>) -> bool {
+        block.covered
+            && !around.near_crow(block.feet, self.layout.pitch)
+            && !around.wet(block.feet)
+            && self.clear_perch(world, block)
+    }
+
     pub(super) fn accessible_cover(
         &self,
         world: &PhysicsWorld,
         block: &Block,
         around: Surroundings<'_>,
     ) -> bool {
-        block.covered
-            && !around.near_crow(block.feet, self.layout.pitch)
-            && !around.wet(block.feet)
-            && self.reachable(world, block.feet)
-            && self.clear_perch(world, block)
+        self.reachable(world, block.feet) && self.clear_cover(world, block, around)
     }
 
     pub(super) fn rain_cover(
