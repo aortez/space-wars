@@ -4,6 +4,8 @@ use super::*;
 use engine_common::{ClockWoodStage as Stage, ClockWoodTrip};
 use engine_rapier::spaceling::grip::{GripLoss, GripMotion};
 
+mod step;
+
 fn until_trip(state: &mut ClockState, stage: Stage, limit: u64) -> ClockWoodTrip {
     for _ in 0..limit {
         if let Some(trip) = spaceling(state).diagnostics().wood_trip

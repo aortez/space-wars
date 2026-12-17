@@ -1933,7 +1933,7 @@ impl ClockStrandedDeparture {
     }
 }
 
-/// An attempt to bring one fallen branch to a clear patch of floor.
+/// An attempt to bring fallen wood to a clearing or a sheltered ledge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClockWoodStage {
@@ -1942,6 +1942,7 @@ pub enum ClockWoodStage {
     Pulling,
     Carrying,
     Settling,
+    Climbing,
     Delivered,
     Abandoned,
 }
@@ -1956,7 +1957,10 @@ pub struct ClockWoodTrip {
     /// When pulling a shortened tip, the bare piece left behind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offcut: Option<u64>,
-    /// The wood's original, intended and last seen center along the floor, in mm.
+    /// Digit slot, column and row when building a step above runoff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_on: Option<[u8; 3]>,
+    /// The wood's original, intended and last seen horizontal center, in mm.
     pub from_milli: i32,
     pub goal_milli: i32,
     pub at_milli: i32,

@@ -3372,6 +3372,7 @@ impl ClockState {
         }
         self.update_crow(true);
         self.update_stranded(true);
+        self.sync_ledge_wood();
         // The visit to the board takes its tick, and play there with it. Its
         // birds read their bodies back from the step. A visit that is over
         // leaves the arena.
@@ -3590,6 +3591,12 @@ impl ClockState {
             }
         } else {
             crow.synchronize(&self.segments, kind, environment);
+        }
+    }
+
+    fn sync_ledge_wood(&mut self) {
+        if let Some(ActiveEvent::Rain(rain)) = &mut self.active_event {
+            rain.sync_wood(self.arena.world(), &self.grove);
         }
     }
 
@@ -3937,6 +3944,7 @@ impl Scenario for ClockScenario {
         state.settle_surfaces();
         // A stranded spaceling goes by the face as it now stands.
         state.update_stranded(false);
+        state.sync_ledge_wood();
         StepResult::default()
     }
 

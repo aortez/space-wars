@@ -3,6 +3,7 @@
 use super::*;
 use crate::{fonts::CellMask, rain::RainEvent};
 use engine_water::WaterWorld;
+use std::collections::BTreeMap;
 
 /// Five centimeters up the suit, for half a second in a row.
 const BOOT_HEIGHT: f32 = 0.05;
@@ -13,12 +14,14 @@ const PUDDLE: f64 = 0.01;
 #[derive(Default)]
 pub(super) struct Shelter {
     runoff: [CellMask; DIGIT_SLOT_COUNT],
+    /// Greatest measured depth on each half of a sheltered ledge.
+    high_water: BTreeMap<[u8; 3], [f32; 2]>,
     wet_ticks: u64,
     pub(super) moved: bool,
 }
 
 impl Block {
-    fn spot(self) -> (usize, GridCell) {
+    pub(super) fn spot(self) -> (usize, GridCell) {
         let [slot, x, y] = self.key;
         (
             usize::from(slot),
@@ -31,6 +34,36 @@ impl Block {
 }
 
 impl Shelter {
+    pub(super) fn forget_digit(&mut self, slot: usize) {
+        self.high_water.retain(|key, _| usize::from(key[0]) != slot);
+        self.runoff[slot] = CellMask::default();
+    }
+
+    pub(super) fn step_sites(&self, layout: Layout, around: Surroundings<'_>) -> Vec<Block> {
+        if self.high_water.is_empty() {
+            return Vec::new();
+        }
+        blocks(layout, around.surfaces)
+            .into_iter()
+            .filter(|b| {
+                b.covered
+                    && self.high_water.contains_key(&b.key)
+                    && !around.near_crow(b.feet, layout.pitch)
+            })
+            .collect()
+    }
+
+    /// Pick the less flooded half where a step of this height would
+    /// have kept the boots clear. Already dry ledges need no work.
+    pub(super) fn step_side(&self, block: Block, height: f32) -> Option<f32> {
+        let &[left, right] = self.high_water.get(&block.key)?;
+        let depth = left.min(right);
+        // Leave the boot height as freeboard for the displaced water.
+        (BOOT_HEIGHT..height)
+            .contains(&depth)
+            .then_some(if left < right { -1. } else { 1. })
+    }
+
     fn dry(&self, block: Block) -> bool {
         let (slot, cell) = block.spot();
         !self.runoff[slot].contains(cell)
@@ -39,12 +72,21 @@ impl Shelter {
     fn watch(&mut self, blocks: &[Block], rain: &RainEvent) {
         let pitch = rain.layout.pitch;
         for &block in blocks {
-            if !block.covered || !self.dry(block) {
+            if !block.covered {
+                continue;
+            }
+            let (slot, cell) = block.spot();
+            if let Some(pool) = rain.runoff(slot, cell) {
+                let peaks = self.high_water.entry(block.key).or_default();
+                for (peak, col) in peaks.iter_mut().zip(pool.columns()) {
+                    *peak = peak.max((col.surface - col.bed) as f32);
+                }
+            }
+            if !self.dry(block) {
                 continue;
             }
             // A dry landing can still be under a drip. Look for water
             // on the ledge, on its roof or falling in the gap between.
-            let (slot, cell) = block.spot();
             let roof = GridCell {
                 x: cell.x,
                 y: cell.y + block.headroom as i8 + 1,
@@ -81,12 +123,12 @@ impl Stranded {
         if rain.tick == 1 {
             self.shelter = Shelter::default();
         }
+        self.shelter.watch(blocks, rain);
         // One move for runoff per shower. A lost foothold, a crow or
         // rising floor water still gets its usual response.
         if self.shelter.moved {
             return None;
         }
-        self.shelter.watch(blocks, rain);
         let here = self.place.block();
         let pool = here.and_then(|block| {
             let (slot, cell) = block.spot();

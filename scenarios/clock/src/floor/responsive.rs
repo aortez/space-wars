@@ -139,11 +139,14 @@ impl FloorShape {
     }
 
     fn configure_solids(self, water: &mut WaterWorld, opening: f64) {
-        let panels = std::array::from_fn::<_, 2, _>(|side| {
+        water.set_solid_boxes(&self.panel_solids(opening)).unwrap();
+    }
+
+    pub fn panel_solids(self, opening: f64) -> [SolidBox; 2] {
+        std::array::from_fn(|side| {
             let (center, angle) = self.panel_pose(side, opening);
             SolidBox::new(center, self.panel_half_extents(), angle).unwrap()
-        });
-        water.set_solid_boxes(&panels).unwrap();
+        })
     }
 
     fn bed_edges(self, side: usize, opening: f64) -> [[f64; 2]; MAX_COLUMNS] {

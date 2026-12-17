@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 pub const CLOCK_STATE_COMMAND: &str = "clock state";
 pub const CLOCK_TRIGGER_COMMAND: &str = "clock trigger";
 pub const CLOCK_MESSAGE_COMMAND: &str = "clock message";
-pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 36;
+pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 37;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockEventInfo {
@@ -576,6 +576,14 @@ mod tests {
                 None,
             ),
             (
+                ClockWoodStage::Climbing,
+                "climbing",
+                "standing",
+                10_434,
+                Some(10_144),
+                None,
+            ),
+            (
                 ClockWoodStage::Pulling,
                 "pulling",
                 "walking",
@@ -589,6 +597,7 @@ mod tests {
                 entity,
                 cut_from,
                 offcut,
+                step_on: (stage == ClockWoodStage::Climbing).then_some([2, 3, 0]),
                 from_milli: 8000,
                 goal_milli: 4000,
                 at_milli: 8000,
@@ -605,6 +614,10 @@ mod tests {
             });
             let encoded = &value["stranded"]["spaceling"]["wood_trip"];
             assert_eq!(encoded["stage"], name);
+            assert_eq!(
+                encoded.get("step_on").is_some(),
+                stage == ClockWoodStage::Climbing
+            );
             assert_eq!(
                 encoded.get("cut_from").map(|v| v.as_u64().unwrap()),
                 cut_from
