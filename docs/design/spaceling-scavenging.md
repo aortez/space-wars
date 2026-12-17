@@ -209,7 +209,9 @@ ordinary floor delivery.
 
 The bare quarter of a size-one log weighs 37.5 kg. The pilot budgets
 for that load, the climb, the crossing and a landing with charge to
-spare. It picks the clear route that needs the least charge. The shared
+spare. It starts with the cheapest clear route for that piece. A
+[steadier ledge](#which-shelter-is-worth-another-visit) can justify a
+small detour. The
 [`Carry` controller](../../crates/engine-rapier/src/spaceling/jetpack/carry.rs)
 waits for a nearly full pack, climbs beside the ledge and steers in
 over the lip. On landing the pilot releases the wood. Once it has
@@ -479,6 +481,134 @@ seed 9715 and advance every second. Start heavy rain 81 seconds
 after delivery. The wood survives the flood. The change at 11:30
 drops it to the floor. By 11:30:15 the pilot is standing on it again
 on the new 3. Its boots stay dry through the entire light shower.
+
+### Which shelter is worth another visit?
+
+A step can miss the delivery mark and still keep the pilot dry.
+The [shared spaceling history](../../crates/engine-rapier/src/spaceling/shelter.rs)
+tracks one footing through successive storms. The host supplies actual
+support and exposure. In [Clock](../../scenarios/clock/src/stranded/shelter.rs)
+the footing identifies the cell, its surface and the particular piece of
+wood, if any. A bare ledge can flood while the step above it stays dry.
+
+Only a balanced visitor standing under cover earns credit. A continuous
+second of dry boots while rain falls proves a site. Half a second of
+wet boots, even during drainage, outweighs a dry start. Gaps in support
+break a streak. Each storm can count against a site only once. A later
+dry storm can restore its reputation.
+
+For equal overhead gaps, the pilot prefers a proven roof to an untried one
+and an untried roof to one where it got soaked. It will spend up to 6% of
+a full charge beyond the flight to the nearest option. The pilot tries
+an intact step first. After two bad showers on the wood, it can choose
+a proven roof with the same or less headroom within that allowance.
+The pilot still checks support, clearance and remaining range.
+
+When choosing where to lift a piece, the builder starts with routes
+that leave enough charge to land. Within 6% of a full pack of the
+cheapest lift, it favors steady locations, then wood that sheltered it,
+then lower cost. The pilot counts a loss when it sets out to search
+for a missing step on an unchanged ledge. It gives the ledge another
+chance after the first loss. Two losses on a ledge or two changes of
+the digit make it less attractive. A new glyph clears local losses,
+water marks and shelter records. Only the count of changes to that
+slot carries over.
+
+#### Three visits to replay
+
+Use the [first shower sequence](#does-the-step-help) at 16:9. The
+[repair tests][repair] cover the first two visits. The
+[return tests](../../scenarios/clock/src/stranded/tests/wood/step/reuse.rs)
+cover the third.
+
+- **A useful miss.** Start at 12:54:20 with seed 6889 and advance
+  every second. Start light rain three minutes after delivery. Rain
+  interrupts the climb at 13:00:17, with the piece 42 cm off its mark.
+  The trip stays `abandoned`. Wait 81 seconds after the drain, then
+  start light rain again. At 13:02:38 the pilot flies back to the wood.
+  Wet time falls from 576 ticks on the bare alternative to 39 on the
+  wood, or from 9.6 seconds to 0.65.
+- **Two losses.** Start at 03:28:00 with seed 9715 and advance every
+  second. Start Falling 81 seconds after delivery, repeat it 45 seconds
+  later and start light rain after another 45 seconds. Both lifts cost
+  an estimated 68% of a charge. On the original ledge the step rolled
+  out from under the builder. Two cells to the left the same piece
+  supported it with dry boots throughout all 3,575 ticks of rain and
+  drainage. The same happened from 03:28:10.
+- **An overwhelmed step.** Hold 19:05:50 with seed 9715. Start heavy
+  rain 81 seconds after delivery. Repeat twice, each time waiting 81
+  seconds after the previous storm drains. The pilot tries the wood
+  twice and then chooses the roof it used before building. That roof
+  also drips, so the pilot moves once more. Wet time in the third
+  shower falls from 543 ticks to 30.
+
+#### Does memory help without wood?
+
+We skipped Evergreen and Falling. We started rain three seconds after
+Tanks and waited 45 seconds after each drain before starting the next
+shower. Of 144 matching starts, 13 had no visitor at the first shower
+and 26 portrait pilots left in the rescue beam during it, the same
+with and without memory. All 105 remaining visitors made the same
+first choices. We counted the next two showers for each and
+checked runoff at 5 cm up the boots on the occupied ledge.
+
+| Three showers per visit | Later showers | Dry before | Dry with memory |
+| --- | ---: | ---: | ---: |
+| Fixed reading, three light | 152 | 62 | 74 |
+| Running clock, heavy then medium then light | 58 | 17 | 22 |
+| Total | 210 | 79 | 96 |
+
+Across those 210 showers, 28 had fewer wet ticks and 16 had more.
+Combined wet time fell from 1,230.4 to 1,111.6 seconds with four
+extra flights. A roof that worked last time can still flood.
+
+We then varied the order of three light, two medium and one heavy
+shower with 45–75 seconds of quiet between storms. Half of the 48
+starts used a running clock. We tried 4:3, 5:3 and 16:9. Eight starts
+had no pilot. All 40 visitors finished all six showers. Of the 200
+repeat showers, 58 stayed dry, up from 52. Wet time fell from 1,610
+to 1,406 seconds. In 33 showers the pilot spent less time wet and
+in 15 it spent more.
+
+Across both sets the pilot stayed dry in 154 of 410 repeat showers,
+up from 131. Of the 145 visitors, 41 spent less time wet, 17 spent
+more and 87 saw no change. The pilots made eight extra flights.
+Time under cover fell by 28 seconds in total while time with wet
+boots fell by 323 seconds.
+
+For a case where exploration hurt, hold 12:28:50 at 16:9 with seed
+6889 and run the three light showers. Both sides of the 8 leak.
+After a soaking on the left the pilot tries the right, then returns
+to the left. Across those last two showers it spends 28.3 seconds
+wet, up from 12.35 seconds when it always went left.
+
+#### What happens with fresh seeds?
+
+The earlier visits reused seeds that often leave a pilot behind.
+With 576 new seeds, only 28 fights left a visitor at the first
+shower. This check varied the initial wait from zero to 12 seconds,
+mixed two light showers, one medium and one heavy, and used the
+same range of quiet times as the six-shower visits.
+
+All 28 visitors finished all four storms with and without memory.
+Of 84 repeat showers, 30 stayed dry, up from 26. Wet time fell from
+570 to 519 seconds. Six pilots spent less time wet, one spent more
+and 21 saw no change. The weather is staged in all these checks.
+
+#### When rain catches the pilot on approach
+
+One of the longer visits exposed a landing problem. Hold 07:21:50
+at 4:3 with seed 6889. After Tanks, wait three seconds and start
+light rain. Wait 56 seconds after each drain and use heavy, medium,
+light, medium and light rain in turn. The sixth shower catches the
+pilot 20 cm above the floor with 52% charge. It cannot reverse the
+descent and reach a roof. It used to hover until the beam took it.
+Now it [checks for a dry panel](../../scenarios/clock/src/stranded/tests/jetpack.rs)
+and lands on tick 7. The suit recharges from 50% to 79% on the panel.
+The pilot flies 37 m across and 41 m up and reaches shelter on tick
+400 with 3% left. The boots stay dry for the rest of the shower. If
+a full charge would still leave every roof out of reach, the pilot
+can still take the rescue beam.
 
 [repair]: ../../scenarios/clock/src/stranded/tests/wood/step/reuse/repair.rs
 
