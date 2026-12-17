@@ -4,6 +4,8 @@ use super::*;
 use engine_common::ClockRainAmount;
 use engine_water::WaterWorld;
 
+mod reuse;
+
 fn start(state: &mut ClockState, kind: ClockEventKind) {
     act(state, ClockAction::preview_event(kind));
     assert_eq!(state.event_kind(), Some(kind));

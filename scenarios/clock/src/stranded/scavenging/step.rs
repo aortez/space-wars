@@ -16,12 +16,6 @@ fn boots(goal: f32, way: f32, spec: SpacelingSpec) -> f32 {
     goal + way * (HAND_OFFSET + spec.radius)
 }
 
-fn on_ledge(world: &PhysicsWorld, wood: BodyId) -> bool {
-    world
-        .surface_contacts(solid(wood))
-        .any(|c| c.collider.entity == perch() && c.normal.y > 0.8)
-}
-
 impl Trip {
     pub(super) fn plan_step(
         &mut self,
@@ -90,7 +84,7 @@ impl Trip {
     pub(super) fn supported(&self, world: &PhysicsWorld, motion: BodyMotion) -> bool {
         (self.at - self.goal).abs() < TOLERANCE
             && if self.site.is_some() {
-                still(motion) && on_ledge(world, self.wood)
+                still(motion) && ledges::supports(world, perch(), self.wood)
             } else {
                 resting(world, self.wood, motion)
             }
@@ -100,6 +94,56 @@ impl Trip {
 impl Stranded {
     pub(in crate::stranded) fn step_site(&self) -> Option<Block> {
         self.trip.filter(Trip::active)?.site
+    }
+
+    /// The step can shift after takeoff. Look for a level top on the
+    /// same piece and real support underneath it before committing and
+    /// throughout the return flight.
+    pub(in crate::stranded) fn find_step(
+        &self,
+        world: &PhysicsWorld,
+        blocks: &[Block],
+        around: Surroundings<'_>,
+    ) -> Option<(Block, ColliderId, Vec2)> {
+        let trip = self.trip.filter(|trip| trip.stage == Stage::Delivered)?;
+        let built = trip.site?;
+        let site = *blocks
+            .iter()
+            .find(|b| b.surface == built.surface && b.key == built.key && b.covered)?;
+        if around.bars_falling() || around.near_crow(site.feet, self.layout.pitch) {
+            return None;
+        }
+        let motion = world.motion(trip.wood)?;
+        let support = if self.perch.is_some_and(|b| b.surface == site.surface) {
+            perch()
+        } else {
+            site.ledge()
+        };
+        if !still(motion) || !ledges::supports(world, support, trip.wood) {
+            return None;
+        }
+        let (_, high) = world.body_solid_bounds(trip.wood)?;
+        let top = world.cast_ray(
+            Vec2::new(motion.position.x, high.y + LANDING_GAP),
+            -Vec2::Y,
+            RayCastOptions {
+                max_distance: high.y - motion.position.y + LANDING_GAP,
+                exclude_entity: Some(body().entity),
+                ..Default::default()
+            },
+        )?;
+        if top.collider != solid(trip.wood)
+            || top.normal.y < 0.98
+            || (top.point.x - site.feet.x).abs() + self.spaceling.spec().radius
+                > CELL_HALF * self.layout.pitch
+            || around.wet(top.point)
+            || around
+                .rain_step
+                .is_some_and(|rain| site.wet_boot(rain, top.point, 0.))
+        {
+            return None;
+        }
+        Some((site, top.collider, top.point))
     }
 
     pub(super) fn lift(&mut self, trip: Trip) {

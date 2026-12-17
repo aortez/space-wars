@@ -25,7 +25,8 @@
 //! reels turn, its jetpack holds it aloft where it is.
 //!
 //! On a quiet floor it can use the same hand as in Spaceling Lab to haul
-//! one loose piece of evergreen to a clear spot.
+//! one loose piece of evergreen to a clear spot. A step left on a digit can
+//! support it again in a later storm, until the wood or the cell goes.
 //!
 //! Falling's bars fall in its world. On a digit it takes off as its block
 //! drops away, and on the floor it runs from the bars it sees coming down
@@ -70,6 +71,7 @@ use crate::{
 };
 
 mod flight;
+mod ledges;
 use flight::Flight;
 mod shelter;
 mod swimming;
@@ -1043,11 +1045,19 @@ impl Stranded {
             return;
         }
         // A crow too near where it stands, or where it is going.
-        let near = |at: Vec2| around.near_crow(at, self.layout.pitch);
+        let pitch = self.layout.pitch;
+        let near = |at: Vec2| around.near_crow(at, pitch);
         let crowded = self.age >= self.wary && (near(self.place.feet()) || near(self.feet));
-        // In the rain with no block over it, while one it could shelter on
-        // is there.
+        // An exposed pilot in rain tries its own step first. If the wood
+        // moves during a return, choose again even if the digit still holds.
         let covered = self.place.block().is_some_and(|block| block.covered);
+        let returning = self.flight.is_some_and(|f| f.step.is_some());
+        if !crowded
+            && (returning || (around.raining() && !covered))
+            && self.return_to_step(world, &blocks, around)
+        {
+            return;
+        }
         let exposed = around.raining()
             && !covered
             && blocks.iter().any(|block| {
@@ -1057,7 +1067,7 @@ impl Stranded {
                     && !around.wet(block.feet)
                     && self.clear_perch(world, block)
             });
-        if held && !crowded && !exposed {
+        if held && !crowded && !exposed && !returning {
             if around.snow_panels && self.phase == Phase::Walking {
                 self.pause_on_floor();
             } else if self.off_place() {
@@ -1074,7 +1084,7 @@ impl Stranded {
         self.wary = self.age + WARY_TICKS;
         match self.choose(world, &blocks, around) {
             Some(place) if place == self.place => {
-                if self.off_place() {
+                if self.off_place() || returning {
                     self.fly(place);
                 }
             }
@@ -1137,24 +1147,7 @@ impl Stranded {
         }
         self.remove_perch(world);
         if let Some(block) = wanted {
-            let half = CELL_HALF * self.layout.pitch;
-            let mut cell = ColliderSpec::cuboid(
-                ColliderId::new(perch(), ColliderRole::PRIMARY, 0),
-                half,
-                half,
-            );
-            cell.friction = PERCH_FRICTION;
-            cell.restitution = 0.0;
-            cell.collision_groups = crate::arena::FRAME;
-            assert!(world.insert_body(
-                BodyId::new(perch(), BodyRole::PRIMARY),
-                BodySpec {
-                    kind: BodyKind::Fixed,
-                    position: block.feet - Vec2::new(0.0, half),
-                    ..BodySpec::default()
-                },
-                &[cell],
-            ));
+            block.insert(world, self.layout.pitch, perch());
             self.perch = Some(block);
         }
     }
@@ -1613,6 +1606,8 @@ impl Stranded {
 pub(crate) struct Scene {
     pub spaceling: Option<Stranded>,
     pub flag: Option<Flag>,
+    /// Digit cells still supporting offcuts, even after a visit ends.
+    ledges: Vec<Block>,
     pub accounting: ClockStrandedAccounting,
 }
 

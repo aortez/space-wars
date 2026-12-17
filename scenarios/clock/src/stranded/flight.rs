@@ -24,6 +24,8 @@ fn floor_clearance(across: f32) -> f32 {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Flight {
     goal: NavigationGoal,
+    /// A return to a built step must finish on the actual offcut.
+    pub(super) step: Option<ColliderId>,
     /// Which side to climb on when the destination itself is overhead.
     side: f32,
     /// Higher cruising height for an empty-handed crossing over fallen wood.
@@ -49,6 +51,7 @@ impl Flight {
         };
         Self {
             goal,
+            step: None,
             side: (pilot.feet.x - goal.position.x).signum(),
             overflight: None,
             launched: false,
@@ -68,7 +71,12 @@ impl Flight {
                 pilot.perch == Some(block)
                     && suit.support.is_some_and(|s| s.collider.entity == perch())
             }
-            Place::Block(block) => pilot.perch == Some(block) && suit.grounded(),
+            Place::Block(block) => {
+                pilot.perch == Some(block)
+                    && suit
+                        .support
+                        .is_some_and(|s| self.step.is_none_or(|c| c == s.collider))
+            }
             Place::Floor(_) if self.carry.is_some() => suit
                 .support
                 .is_some_and(|s| canonical::ARENA_FLOOR.contains(&s.collider.entity.value())),
@@ -135,8 +143,12 @@ impl Flight {
         // Climb beside the square, then move over its top. A vertical approach
         // directly below the destination would drive the helmet into its base.
         let mut lateral = across;
-        if pilot.place.block().is_some() && rise > 0.05 {
-            lateral += self.side * (CELL_HALF * pilot.layout.pitch + spec.radius + 0.45);
+        if let Some(block) = pilot.place.block()
+            && rise > 0.05
+        {
+            // A step can be off center. Climb outside the actual square.
+            lateral = (block.feet - suit.motion.position).dot(right)
+                + self.side * (CELL_HALF * pilot.layout.pitch + spec.radius + 0.45);
         }
         let speed = (2. * BRAKING * jetpack::AIR_ACCELERATION * lateral.abs()).sqrt();
         let desired = (lateral * 4.).clamp(-speed, speed);
@@ -240,11 +252,15 @@ impl Stranded {
     /// A bough can occupy a digit even when the face is at rest. Check
     /// the approach above it. Other visitors can supply the same surface.
     pub(super) fn clear_perch(&self, world: &PhysicsWorld, block: &Block) -> bool {
+        self.clear_landing(world, block.feet)
+    }
+
+    fn clear_landing(&self, world: &PhysicsWorld, feet: Vec2) -> bool {
         let side = self.layout.pitch * CELL_HALF;
         let spec = self.spaceling.spec();
         let above = spec.half_height() + CLEARANCE / 2.;
         world.current_cuboid_is_clear(
-            block.feet + Vec2::Y * (above + LANDING_GAP),
+            feet + Vec2::Y * (above + LANDING_GAP),
             0.,
             Vec2::new(side + spec.radius + CLEARANCE, above),
             crate::arena::FRAME,
@@ -330,6 +346,48 @@ impl Stranded {
             Some(jetpack::Carry::over_ledge(approach)),
         );
         self.flight.as_mut().expect("just launched").goal.position.x = x;
+    }
+
+    pub(super) fn return_to_step(
+        &mut self,
+        world: &PhysicsWorld,
+        blocks: &[Block],
+        around: Surroundings<'_>,
+    ) -> bool {
+        let Some((site, wood, feet)) = self.find_step(world, blocks, around) else {
+            return false;
+        };
+        if !self.clear_landing(world, feet) {
+            return false;
+        }
+        let position = self.middle(feet, 0.);
+        if let Some(flight) = &mut self.flight
+            && flight.step == Some(wood)
+        {
+            flight.goal.position = position;
+            return true;
+        }
+        // Rain can start between choosing to leave and the takeoff press.
+        if self.perch == Some(site)
+            && self
+                .spaceling
+                .snapshot(world)
+                .and_then(|s| s.support)
+                .is_some_and(|s| s.collider == wood)
+        {
+            self.flight = None;
+            self.place = Place::Block(site);
+            self.enter(Phase::Sheltering);
+            return true;
+        }
+        if !self.reachable(world, feet) {
+            return false;
+        }
+        self.fly(Place::Block(site));
+        let flight = self.flight.as_mut().expect("just launched");
+        flight.step = Some(wood);
+        flight.goal.position = position;
+        true
     }
 
     pub(super) fn hover(&mut self, world: &mut PhysicsWorld) {

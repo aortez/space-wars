@@ -2411,6 +2411,9 @@ impl ClockState {
     /// A resize ends a stranded spaceling's stay at once, and takes the flag
     /// with the block it stood on.
     fn clear_stranded(&mut self) {
+        if let Some(world) = self.arena.held_mut(arena::Owner::Evergreen) {
+            self.stranded.clear_ledges(world);
+        }
         self.stranded.flag = None;
         if self.stranded.spaceling.is_some() {
             self.stranded.end(stranded::Gone::Cleared);
@@ -2503,6 +2506,10 @@ impl ClockState {
     fn update_stranded(&mut self, advance: bool) {
         let layout = Layout::new(self.aspect_ratio());
         self.stranded.tend_flag(layout, &self.published);
+        if let Some(world) = self.arena.held_mut(arena::Owner::Evergreen) {
+            self.stranded
+                .tend_ledges(world, layout, &self.published, &self.grove);
+        }
         if self.stranded.spaceling.is_none() {
             return;
         }
@@ -3278,6 +3285,9 @@ impl ClockState {
                 .expect("the stranded spaceling's claim keeps a world");
             spaceling.drive(world, Self::stranded_pools(self.active_event.as_ref()));
         }
+        if let Some(world) = self.arena.held_mut(arena::Owner::Evergreen) {
+            self.stranded.drive_ledges(world, layout);
+        }
         // The visit to the board checks its stage against the scene as it is
         // now. Then the board takes the shape it has now, its case or its
         // square, and the birds at it steer for the step.
@@ -3330,6 +3340,7 @@ impl ClockState {
                 true
             });
             if self.grove.is_empty() {
+                self.stranded.clear_ledges(world);
                 self.arena.release(arena::Owner::Evergreen);
             }
         }
