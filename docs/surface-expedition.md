@@ -292,11 +292,14 @@ its hull, and its blast reaches 5 from there. A tank's hull reaches about 2.6
 from its center of mass, as do the circles a blast meets it as, a rover's as far
 and a pilot's on foot less, and a ship's about 5.9 with its wings closed. So a
 friend counts as near within about 10.7 of an opponent's center of mass, or 14
-of a ship's, since a government's friends are tanks. That spares friends from a
-round that strikes the opponent, but a round that misses short or long can still
-come down on or beside one. An aim the guard keeps ahead of a ship can differ
-from the one it chose the ship by, so before it fires the guard looks once more
-for a friend near the aim it would fire at. Of the opponents it can fight, the
+of a ship's, since a government's friends are tanks. The guard also checks where
+a round that misses would come down to tank height, holding its fire if a friend
+stands within about 8 of that landing point, and holds its fire (`OutOfReach`)
+on a moving ship it cannot aim ahead of when the ship would move past its own
+hull reach before an unled round could arrive. An aim the guard keeps ahead of a
+ship can differ from the one it chose the ship by, so before it fires the guard
+looks once more for a friend near the aim and landing point it would fire at. Of
+the opponents it can fight, the
 guard keeps its target though another comes nearer, or else takes the nearest,
 and of two as near, the first by their bodies' order. The guard keeps its target
 until the tank hasn't seen it for 30 ticks, holding its fire, in case the target

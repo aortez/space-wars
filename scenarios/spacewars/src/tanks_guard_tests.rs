@@ -3729,3 +3729,91 @@ fn guards_spread_their_plans_over_the_steps() {
     }
     check(&mut state, rest);
 }
+
+/// A guard holds its fire at a high target when a round that misses would come
+/// down within [`GROUND_CLEARANCE`] of a friend along the surface, even though
+/// the target and aim point stand well above the friend (#825).
+#[test]
+fn a_guard_holds_its_fire_where_a_missed_round_would_come_down_beside_a_friend() {
+    let mut base = smooth();
+    let guard = place(&mut base, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    idle(&mut base, 60);
+    hold_post(&mut base, guard);
+    let hang = |state: &mut SpacewarsState, _| {
+        hang_ship(state, 18.0, 22.0);
+    };
+    let (rounds, seen) = engage(&mut base, guard, ShotBody::Ship(0), 60, hang);
+    assert!(
+        !rounds.is_empty(),
+        "expected guard to fire when no friend stands at the landing zone"
+    );
+    let shot = seen
+        .iter()
+        .find(|obs| obs.hold.is_none() && obs.target == Some(ShotBody::Ship(0)))
+        .expect("guard fired at hanging ship");
+    let planet = base.planets[0];
+    let here = located(&base, guard) - planet.position;
+    let fall = guard_of(&mut base, guard).aimed.expect("a round fired");
+    let landing = fall
+        .lands(shot.elevation, shot.power, here.length())
+        .expect("missed round descends to tank height");
+    let landing_arc = (landing.y.atan2(landing.x) - std::f32::consts::FRAC_PI_2) * -planet.radius;
+
+    // Place a friendly tank right where the missed round comes down: well clear
+    // of the elevated ship itself, yet within GROUND_CLEARANCE of the landing.
+    let mut shielded = smooth();
+    let guard = place(&mut shielded, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    let friend = place(
+        &mut shielded,
+        Vec2::Y,
+        landing_arc,
+        Allegiance::INITIAL_GOVERNMENT,
+    );
+    idle(&mut shielded, 60);
+    hold_post(&mut shielded, guard);
+    hang(&mut shielded, 0);
+    let ship_pos = shielded
+        .shot_target_motion(ShotBody::Ship(0))
+        .unwrap()
+        .position;
+    assert_eq!(
+        shielded.tank_friend_near(guard, ship_pos, friend_clearance(ShotBody::Ship(0))),
+        None,
+        "friend must sit clear of the elevated ship so only the landing check triggers"
+    );
+    assert_eq!(
+        shielded.tank_friend_near(guard, planet.position + landing, GROUND_CLEARANCE),
+        Some(ShotBody::Tank(friend))
+    );
+    let (rounds, seen) = engage(&mut shielded, guard, ShotBody::Ship(0), 120, hang);
+    assert!(
+        rounds.is_empty(),
+        "guard fired over friend at landing zone: {rounds:?}"
+    );
+    assert_eq!(seen.last().unwrap().hold, Some(GuardHold::FriendNear));
+}
+
+/// A guard holds its fire (`OutOfReach`) rather than lobbing an unled round at
+/// a fast-moving ship that will move past its hull reach before an unled round
+/// could arrive (#825).
+#[test]
+fn a_guard_holds_its_fire_at_a_fast_ship_it_cannot_lead() {
+    let mut state = smooth();
+    let guard = place(&mut state, Vec2::Y, 0.0, Allegiance::INITIAL_GOVERNMENT);
+    idle(&mut state, 60);
+    hold_post(&mut state, guard);
+    let fast_pass = |state: &mut SpacewarsState, _| {
+        hang_ship(state, 20.0, 35.0);
+        let planet = state.planets[0];
+        let up = (state.ships[0].position - planet.position).normalized();
+        // Fast enough (~12 m/s at height 35) that no elevation can lead within LEAD_LIMIT.
+        state.ships[0].velocity = Vec2::new(up.y, -up.x) * 12.0;
+    };
+    let (rounds, seen) = engage(&mut state, guard, ShotBody::Ship(0), 180, fast_pass);
+    assert!(
+        rounds.is_empty(),
+        "guard fired unled rounds at unleadable fast ship: {rounds:?}"
+    );
+    assert_eq!(seen.last().unwrap().target, Some(ShotBody::Ship(0)));
+    assert_eq!(seen.last().unwrap().hold, Some(GuardHold::OutOfReach));
+}
