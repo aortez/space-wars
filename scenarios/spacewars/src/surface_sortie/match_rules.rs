@@ -793,10 +793,7 @@ pub(crate) fn apply_contacts(
     }
     let mut spent_shells = BTreeSet::new();
     let mut external_hits = Vec::new();
-    for contact in strongest_entity_contacts(contacts)
-        .into_values()
-        .filter(|c| c.started)
-    {
+    for contact in strongest_entity_contacts(contacts).into_values() {
         for pilot in pilots.iter_mut() {
             for (entity, exposure) in damage_targets(world, pilot) {
                 let other = if contact.a == entity {
@@ -820,7 +817,9 @@ pub(crate) fn apply_contacts(
                     debris.filter(|(_, d)| d.kind == DebrisKind::Shell)
                 {
                     // A shell's hit is its shot's, on the body the shot
-                    // stopped on alone. Its shell died with the shot.
+                    // stopped on alone, even if the shell grazed the body in
+                    // the preceding rearm window (#784). Its shell died with
+                    // the shot.
                     let Some(amount) = shots::charged(world, shell.physics_id, entity) else {
                         continue;
                     };
@@ -831,6 +830,8 @@ pub(crate) fn apply_contacts(
                         external_hits.push((pilot.vehicle.0, shell.seat()));
                     }
                     (amount, PilotDamageCause::Missile)
+                } else if !contact.started {
+                    continue;
                 } else if debris.is_some_and(|(_, d)| d.damage_scalar == 0.0) {
                     // Breakup pieces already have zero direct damage in
                     // Spacewars. Their physical shove can still cause a crash.
@@ -923,5 +924,121 @@ pub(crate) fn apply_heat(world: &mut SpacewarsState, pilots: &mut [SurfacePilot]
                 PilotDamageCause::SolarHeat,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DebrisState, shots::ShotHit};
+    use engine_rapier::spaceling::SpacelingAssembly;
+
+    #[test]
+    fn charged_shell_hit_applies_to_pod_and_pilot_even_when_contact_did_not_start() {
+        let mut state = SurfaceSortieScenario::init_material_match(42);
+        // Put seat 0 into an escape pod and seat 1 on foot.
+        state.world.ships[0].form = crate::ShipForm::EscapePod;
+        state.world.ships[0].life = 100.0;
+        let pod_entity = MechanicalEntity::Ship(0);
+
+        let planet = state.world.planets[state.pilots[1].planet];
+        let up = (state.world.ships[1].position - planet.position).normalized();
+        let foot_pos = planet.position + up * (planet.radius * BODY_BOUNDS_RADIUS_SCALE + 1.5);
+        let body = SpacelingAssembly::insert(
+            &mut state.world.physics.world,
+            pilot_physics_id(PlayerId::PLAYER_2),
+            foot_pos,
+            rotation_for_direction(up),
+            SurfaceSortieState::spec(),
+        )
+        .unwrap();
+        state.pilots[1].set_on_foot(body);
+        let pilot_entity = MechanicalEntity::Spaceling(1);
+        let pilot_before = state.pilots[1].vitals.unwrap().health;
+
+        let pod_shell_id = 900_001_u64;
+        let pilot_shell_id = 900_002_u64;
+        let mut pod_shell =
+            DebrisState::new_shell(1, 0, state.world.ships[0].position, Vec2::ZERO, 0.0);
+        pod_shell.physics_id = pod_shell_id;
+        pod_shell.life = 10.0;
+        let mut pilot_shell = DebrisState::new_shell(0, 0, foot_pos, Vec2::ZERO, 0.0);
+        pilot_shell.physics_id = pilot_shell_id;
+        pilot_shell.life = 10.0;
+        let pod_shell_idx = state.world.debris.len();
+        state.world.debris.push(pod_shell);
+        let pilot_shell_idx = state.world.debris.len();
+        state.world.debris.push(pilot_shell);
+
+        state.world.shot_hits.insert(
+            pod_shell_id,
+            ShotHit {
+                target: pod_entity,
+                health: 7.5,
+            },
+        );
+        state.world.shot_hits.insert(
+            pilot_shell_id,
+            ShotHit {
+                target: pilot_entity,
+                health: 12.25,
+            },
+        );
+
+        let contacts = [
+            // Charged shell hit on pod whose contact did not start this tick (rearm window).
+            MechanicalContact {
+                a: pod_entity,
+                b: MechanicalEntity::Debris(pod_shell_id),
+                point: Some(state.world.ships[0].position),
+                normal: Vec2::X,
+                impulse_magnitude: 4.0,
+                closing_speed: 12.0,
+                started: false,
+            },
+            // Charged shell hit on pilot on foot whose contact did not start this tick.
+            MechanicalContact {
+                a: pilot_entity,
+                b: MechanicalEntity::Debris(pilot_shell_id),
+                point: Some(foot_pos),
+                normal: Vec2::Y,
+                impulse_magnitude: 3.0,
+                closing_speed: 10.0,
+                started: false,
+            },
+            // Non-shell resting contact (`started = false`) must still deal zero impact damage.
+            MechanicalContact {
+                a: pod_entity,
+                b: MechanicalEntity::Body(BodyId::Planet(0)),
+                point: Some(state.world.ships[0].position),
+                normal: Vec2::Y,
+                impulse_magnitude: 200.0,
+                closing_speed: SAFE_IMPACT_SPEED + 40.0,
+                started: false,
+            },
+        ];
+
+        apply_contacts(&mut state.world, &mut state.pilots, &contacts);
+
+        assert!(
+            (state.world.ships[0].life - 92.5).abs() < 1e-4,
+            "expected pod to take exact shell hit without resting impact damage, life={}",
+            state.world.ships[0].life
+        );
+        assert!(
+            (state.pilots[1].vitals.unwrap().health - (pilot_before - 12.25)).abs() < 1e-4,
+            "expected pilot on foot to take exact shell hit, health={}",
+            state.pilots[1].vitals.unwrap().health
+        );
+        assert_eq!(state.world.debris[pod_shell_idx].life, 0.0);
+        assert_eq!(state.world.debris[pilot_shell_idx].life, 0.0);
+        assert_eq!(
+            state.pilots[0]
+                .combat
+                .as_ref()
+                .map(|c| c.telemetry.cannon_hits),
+            Some(1),
+            "expected shooter seat 0 to be credited for the shell hit on pilot 1"
+        );
     }
 }
