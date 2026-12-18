@@ -190,12 +190,33 @@ impl Stranded {
         } = self.cleat_stock(world, around, home, step, width)?;
         let reclaimed = wood != log;
         let way = (top.x - from).signum();
-        let goal = top.x + way * (width * 0.5 + half + RELEASE_GAP);
-        let floor = self.layout.floor_y;
-        let landing = Vec2::new(from + way * 1.7, floor);
         let spec = self.spaceling.spec();
+        let floor = self.layout.floor_y;
         let edge = CELL_HALF * self.layout.pitch;
         let [min, max] = self.floor_span();
+        let (way, landing) = if reclaimed {
+            // Descend clear of the occupied cell. If a bank blocks
+            // that side, approach from the other side and fit the
+            // block to the opposite end of the step.
+            [way, -way].into_iter().find_map(|side| {
+                let offset = edge + HAND_OFFSET + 2. * spec.radius;
+                let near = home.feet.x - side * offset;
+                let far = home.feet.x + side * offset;
+                let beside = from + side * 1.7;
+                let x = if (beside - home.feet.x).abs() >= offset {
+                    beside
+                } else if (near - from) * side > 2. * HAND_OFFSET {
+                    near
+                } else {
+                    far
+                };
+                self.pickup_spot(world, around, x, home.feet.y + WALK_HEIGHT)
+                    .map(|landing| (side, landing))
+            })?
+        } else {
+            (way, Vec2::new(from + way * 1.7, floor))
+        };
+        let goal = top.x + way * (width * 0.5 + half + RELEASE_GAP);
         // Leave room for both the pilot and the load to miss a
         // little. If the outside is too narrow, land on the old step
         // and let the block tip off its near edge instead.
@@ -209,23 +230,6 @@ impl Stranded {
                 return None;
             }
             (lip.x - way * half, Some(lip))
-        };
-        let landing = if reclaimed {
-            // Leave room to drop past the occupied cell. From beneath
-            // the ledge, walk back to the last sighting on the floor.
-            let offset = edge + HAND_OFFSET + 2. * spec.radius;
-            let near = home.feet.x - way * offset;
-            let far = home.feet.x + way * offset;
-            let x = if (landing.x - home.feet.x).abs() >= offset {
-                landing.x
-            } else if (near - from) * way > 2. * HAND_OFFSET {
-                near
-            } else {
-                far
-            };
-            self.pickup_spot(world, around, x, home.feet.y + WALK_HEIGHT)?
-        } else {
-            landing
         };
         if (!reclaimed && (goal - from) * way <= 0.)
             || (goal - home.feet.x).abs() + half + TOLERANCE > edge

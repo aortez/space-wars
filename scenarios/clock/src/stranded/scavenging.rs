@@ -243,14 +243,30 @@ impl Trip {
             }
             _ => &[body().entity, self.wood.entity],
         };
-        lane_clear(
-            world,
-            except,
-            start,
-            mark + self.way() * ROOM_BEYOND,
-            floor,
-            rise + Carry::RISE + 1.5,
-        )
+        let end = mark + self.way() * ROOM_BEYOND;
+        let height = rise + Carry::RISE + 1.5;
+        if lane_clear(world, except, start, end, floor, height) {
+            return true;
+        }
+        // When taking off under the ledge with either recovered piece,
+        // the loaded suit rises before it crosses the far end of this
+        // lane. Leave the full launch space clear and allow a low bank
+        // only under the part of the crossing beyond that space.
+        if !matches!(
+            self.plan,
+            Plan::Salvage { .. }
+                | Plan::Brace {
+                    reclaimed: true,
+                    ..
+                }
+        ) || (self.at - start) * self.way() <= ROOM_BEYOND
+        {
+            return false;
+        }
+        let launch = self.at - self.way() * ROOM_BEYOND;
+        let bank = flight::CLEARANCE - FLOOR_GAP;
+        lane_clear(world, except, launch, end, floor, height)
+            && lane_clear(world, except, start, end, floor + bank, height - bank)
     }
 
     fn can_cut(

@@ -272,28 +272,26 @@ fn rain_on_the_last_tick_of_dismantling_preserves_the_pair() {
     );
 }
 
-fn after_flood(minutes: &[u8], release: bool) -> (u64, u64) {
-    let mut build = braced();
-    let inventory = boards(&build.state);
-    for &minute in minutes {
-        remove_support(&mut build, minute);
-        let state = &mut build.state;
-        let flood_at = state.simulation_tick() + 3500;
-        build.home = rebuild(
-            state,
-            build.home,
-            build.step,
-            build.cleat,
-            build.upper,
-            tick,
-        );
-        assert_eq!(boards(state), inventory);
-        assert!(state.simulation_tick() < flood_at);
-        while state.simulation_tick() < flood_at {
-            tick(state);
-        }
-        standing_on(state, build.upper);
+fn rebuild_after_change(build: &mut Build, minute: u8) {
+    remove_support(build, minute);
+    let state = &mut build.state;
+    let flood_at = state.simulation_tick() + 3500;
+    build.home = rebuild(
+        state,
+        build.home,
+        build.step,
+        build.cleat,
+        build.upper,
+        tick,
+    );
+    assert!(state.simulation_tick() < flood_at);
+    while state.simulation_tick() < flood_at {
+        tick(state);
     }
+    standing_on(state, build.upper);
+}
+
+fn after_flood(build: Build, release: bool) -> (u64, u64) {
     let Build {
         mut state,
         home: restored,
@@ -349,8 +347,13 @@ fn after_flood(minutes: &[u8], release: bool) -> (u64, u64) {
 
 #[test]
 fn rebuilding_both_joints_gives_the_pilot_a_way_back_after_a_flood() {
-    let (aboard, wet) = after_flood(&[33], false);
-    let (loose, exposed) = after_flood(&[33], true);
+    let run = |release| {
+        let mut build = braced();
+        rebuild_after_change(&mut build, 33);
+        after_flood(build, release)
+    };
+    let (aboard, wet) = run(false);
+    let (loose, exposed) = run(true);
     assert!(aboard > 55 * SECOND && wet < SECOND);
     assert_eq!(loose, 0);
     assert!(exposed > wet + 9 * SECOND);
@@ -358,6 +361,23 @@ fn rebuilding_both_joints_gives_the_pilot_a_way_back_after_a_flood() {
 
 #[test]
 fn the_same_two_boards_can_serve_through_repeated_rebuilds() {
-    let (aboard, wet) = after_flood(&[33, 35], false);
+    let mut build = braced();
+    let inventory = boards(&build.state);
+    let block_on_right = |build: &Build| {
+        let world = build.state.arena.world().unwrap();
+        world.motion(build.cleat).unwrap().position.x > world.motion(build.step).unwrap().position.x
+    };
+    for minute in [33, 35, 36] {
+        rebuild_after_change(&mut build, minute);
+        assert!(block_on_right(&build));
+    }
+
+    // Soil from the tree now occupies the usual landing on the left.
+    // Lift past the bank, pick up the block from the right instead
+    // and swing it onto the other end of the step.
+    rebuild_after_change(&mut build, 38);
+    assert!(!block_on_right(&build));
+    assert_eq!(boards(&build.state), inventory);
+    let (aboard, wet) = after_flood(build, false);
     assert!(aboard > 55 * SECOND && wet < SECOND);
 }
