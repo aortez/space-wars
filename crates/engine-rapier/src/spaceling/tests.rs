@@ -12,6 +12,7 @@ mod fetch;
 mod get_up;
 mod grip;
 mod jetpack;
+mod joinery;
 
 fn tick(
     world: &mut PhysicsWorld,

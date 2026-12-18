@@ -12,6 +12,7 @@ pub mod clearance;
 pub mod fetch;
 pub mod grip;
 pub mod jetpack;
+pub mod joinery;
 mod recovery;
 pub mod shelter;
 pub mod swimming;
