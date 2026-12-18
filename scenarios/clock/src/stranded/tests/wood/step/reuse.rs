@@ -459,8 +459,8 @@ fn a_roof_that_worked_can_beat_a_step_after_two_floods() {
     until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
     assert_eq!(spaceling(&state).perch, Some(roof));
 
-    // The unattended step washes away. A search through the tree
-    // below it would cost the pilot the next shower.
+    // The unattended step washes away. This roof leaks too, so
+    // the pilot moves to the other side of the same digit.
     while state.event_kind().is_some() {
         tick(&mut state);
     }
@@ -469,10 +469,28 @@ fn a_roof_that_worked_can_beat_a_step_after_two_floods() {
         site.ledge(),
         wood
     ));
-    let last = trip(&state);
+    let pilot = spaceling(&state);
+    assert_eq!(pilot.shelter.protection(roof, None), Protection::Exposed);
+    let next = pilot.perch.unwrap();
+    assert_ne!(next, roof);
+    assert_eq!(next.key[0], roof.key[0]);
+
+    // A light shower proves the new roof before the next outing.
+    // Searching for the lost, twice-flooded step would cost shelter time.
     state.config.rain_amount = ClockRainAmount::Light;
+    start(&mut state, ClockEventKind::Rain);
+    while state.event_kind().is_some() {
+        tick(&mut state);
+    }
+    let pilot = spaceling(&state);
+    assert_eq!(pilot.shelter.protection(next, None), Protection::Proven);
+    assert_eq!(
+        pilot.shelter.protection(site, Some(wood)),
+        Protection::RepeatedlyExposed
+    );
+    assert_eq!(trip(&state), delivery);
     storm(&mut state);
-    assert_eq!(trip(&state), last);
+    assert_eq!(trip(&state), delivery);
     until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
     assert!(spaceling(&state).perch.unwrap().covered);
 }
