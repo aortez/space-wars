@@ -910,6 +910,71 @@ fn recurrent_unit_mutation_couples_one_h2_unit_across_fusion2_rec2_and_actor() {
         .mutated_recurrent_unit(&mut EvolutionDraws::new(17, 2, 3, b"det"), 0.05)
         .unwrap();
     assert_eq!(a.id(), b.id());
+
+    // Zero sigma leaves the genome unchanged across actor-row, unit, and antithetic operators.
+    assert_eq!(
+        parent
+            .mutated_actor_row(&mut EvolutionDraws::new(17, 3, 0, b"z"), 0.0)
+            .unwrap()
+            .id(),
+        parent.id()
+    );
+    assert_eq!(
+        parent
+            .mutated_recurrent_unit(&mut EvolutionDraws::new(17, 3, 1, b"z"), 0.0)
+            .unwrap()
+            .id(),
+        parent.id()
+    );
+    let (p0, m0, _) = parent
+        .mutated_antithetic_pair(&mut EvolutionDraws::new(17, 3, 2, b"z"), 0.0)
+        .unwrap();
+    assert_eq!(p0.id(), parent.id());
+    assert_eq!(m0.id(), parent.id());
+}
+
+#[test]
+fn actor_row_mutation_exercises_all_three_modes_tune_recenter_and_flip() {
+    let mut file = C3Genome::random(41, 0).file;
+    // Set every actor row to a strong positive bias (+2.0) and positive weights (+0.8)
+    // so tune (~+2.0), zero-recenter (~0.0), and polarity-flip (~-1.0) are unambiguously separated.
+    file.weights
+        .get_mut("actor.weight")
+        .unwrap()
+        .values
+        .fill(0.8);
+    file.weights.get_mut("actor.bias").unwrap().values.fill(2.0);
+    let parent = C3Genome::from_file(file);
+    let mut saw_tune = false;
+    let mut saw_recenter = false;
+    let mut saw_flip = false;
+    for child_idx in 0..48 {
+        let mut draws = EvolutionDraws::new(41, 1, child_idx, b"head-modes");
+        let child = parent.mutated_actor_row(&mut draws, 0.05).unwrap();
+        let biases = &child.file.weights["actor.bias"].values;
+        let weights = &child.file.weights["actor.weight"].values;
+        let changed_rows: Vec<usize> = (0..4).filter(|&r| biases[r] != 2.0).collect();
+        assert_eq!(changed_rows.len(), 1);
+        let r = changed_rows[0];
+        let b = biases[r];
+        let mean_w: f32 = weights[r * RECURRENT_UNITS..(r + 1) * RECURRENT_UNITS]
+            .iter()
+            .sum::<f32>()
+            / RECURRENT_UNITS as f32;
+        if b > 1.5 && mean_w > 0.6 {
+            saw_tune = true;
+        } else if b.abs() < 0.45 && (mean_w - 0.4).abs() < 0.15 {
+            saw_recenter = true;
+        } else if b < -0.5 && (mean_w + 0.4).abs() < 0.15 {
+            saw_flip = true;
+        } else {
+            panic!("unexpected actor-row outcome: bias={b}, mean_w={mean_w}");
+        }
+    }
+    assert!(
+        saw_tune && saw_recenter && saw_flip,
+        "expected all three modes: tune={saw_tune} recenter={saw_recenter} flip={saw_flip}"
+    );
 }
 
 #[test]

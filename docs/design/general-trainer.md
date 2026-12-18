@@ -361,7 +361,7 @@ breeding pool. This prevents high mutation from drifting the entire gene pool
 below its own champion benchmark.
 
 By default (`--adaptive-mutation true`, configurable at launch or mid-run via
-Steer / `engine-agent edit`), the trainer runs a **7-arm adaptive mutation
+`engine-agent edit`), the trainer runs a **7-arm adaptive mutation
 portfolio** derived relative to the configured baseline `(perturbations, resets,
 sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
 `--adaptive-mutation false` falling back to flat baseline mutation):
@@ -383,24 +383,30 @@ sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
 - **`nes`** (per-island antithetic Rank-NES around each island's leader): pairs
   mirrored dense perturbations `leader ± δ` (`0.20 × σ × √(64/fan_in)` across
   every layer), aggregates tie-averaged centered lexicographic ranks from
-  `Fitness::cmp` into a consensus direction + evolution-path momentum (`β = 0.6`),
-  and proposes up to two consensus/path children while reserving at least one
-  mirrored pair every generation. Per-island NES state persists atomically in
-  `nes/<gen>.bin` and resets on eval/tier changes.
+  `Fitness::cmp` into a consensus direction + evolution-path momentum (`β = 0.25`,
+  idle decay `0.90` expiring below `0.25` RMS), and proposes up to two
+  consensus/path children while reserving at least one mirrored pair whenever
+  an island receives `≥ 2` local NES slots (falling back to a single proposal
+  or probe when an island gets only 1 slot). In generation summaries,
+  `effective_mutation.perturbations` counts a sparse-equivalent nominal budget
+  for `nes` while the operator itself perturbs all parameters densely at
+  `0.20 × σ`. Per-island NES state persists atomically in `nes/<gen>.bin` and
+  resets before breeding on evaluation/island-partition edits and after
+  curriculum graduations.
 
 Each generation measures every arm's **child-beats-parent rate** (strictly
 higher fitness than its own parent on the exact same courses), **island
-survival rate**, and leader-promotion bonus, records them in `generations.jsonl`
+survival rate**, and training-leader bonus, records them in `generations.jsonl`
 (`mutation_stats`) and `engine-agent analyze`, and updates per-arm EMA credit
 (`α = 0.15`) mapped via softmax with a **6% minimum share floor per arm**. When
-stagnated (`Phase::Plateau` / `Phase::Stuck`), `fine` is capped (`16%` / `8%`)
+stagnated (`Phase::Plateau` / `Phase::Stuck`), `fine` is capped (`30%` / `12%`)
 and `Stuck` enforces exploration floors (`nes ≥ 22%`, `layer ≥ 16%`,
-`unit ≥ 14%`, `head ≥ 10%`). Every adaptive child also receives a gentle **soft
-excess-RMS weight decay** (`0.001` baseline on `actor.*`/`query.*`, plus
-`0.004 × excess` above `2.5×` Xavier init RMS on any overgrown weight tensor;
-`*.leak` logits are never decayed) to prevent head saturation over multi-thousand
-generation runs. Curriculum tier graduations reset both the portfolio and NES
-evolution paths.
+`unit ≥ 14%`, `head ≥ 10%`). Every adaptive child (when mutation is non-zero)
+also receives a gentle **soft excess-RMS weight decay** (`0.001` baseline on
+`actor.*`/`query.*`, plus `0.004 × excess` above `2.5×` Xavier init RMS on any
+overgrown weight tensor; `*.leak` logits are never decayed) to prevent head
+saturation over multi-thousand generation runs. Curriculum tier graduations
+reset both the portfolio and NES evolution paths.
 [DirtSim breeding](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1756-L1834) ·
 [budget mutation](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/Mutation.cpp#L55-L166)
 

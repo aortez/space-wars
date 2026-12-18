@@ -620,6 +620,9 @@ impl C3Genome {
         if !(0.0..=PARAMETER_LIMIT).contains(&sigma) {
             return Err(ModelError("invalid C3 mutation sigma".into()));
         }
+        if sigma == 0.0 {
+            return Ok(self.clone());
+        }
         let mut file = self.file.clone();
         let Some(bias_tensor) = file.weights.get("actor.bias") else {
             return Ok(Self::from_file(file));
@@ -675,6 +678,9 @@ impl C3Genome {
     ) -> Result<Self, ModelError> {
         if !(0.0..=PARAMETER_LIMIT).contains(&sigma) {
             return Err(ModelError("invalid C3 mutation sigma".into()));
+        }
+        if sigma == 0.0 {
+            return Ok(self.clone());
         }
         let mut file = self.file.clone();
         let unit = draws.index(RECURRENT_UNITS);

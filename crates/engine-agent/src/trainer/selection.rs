@@ -29,6 +29,9 @@ const STUCK_FINE_CAP: f64 = 0.12;
 const NES_PATH_BETA: f64 = 0.25;
 /// Decay applied to an island's evolution path on generations with no NES signal.
 const NES_PATH_IDLE_DECAY: f32 = 0.90;
+/// Minimum evolution-path RMS before a stale idle path expires and frees its slot
+/// back to fresh antithetic probes.
+pub(super) const NES_PATH_MIN_RMS: f32 = 0.25;
 /// Magic header and format version for compact binary `nes/<gen>.bin` snapshots.
 const NES_MAGIC: &[u8; 8] = b"SWNESV01";
 
@@ -297,10 +300,14 @@ pub(super) struct MutationSpec {
 /// Concrete mutation parameters for `arm` derived relative to the configured
 /// `baseline` and current stagnation `phase`.
 pub(super) fn arm_spec(arm: MutationArm, baseline: Mutation, phase: Phase) -> MutationSpec {
-    if baseline.perturbations == 0 && baseline.resets == 0 && baseline.sigma == 0.0 {
+    if baseline.perturbations == 0 && baseline.resets == 0 {
         return MutationSpec {
             arm,
-            mutation: baseline,
+            mutation: Mutation {
+                perturbations: 0,
+                resets: 0,
+                sigma: 0.0,
+            },
             scope: match arm {
                 MutationArm::Layer => MutationScope::SingleLayer,
                 MutationArm::Head => MutationScope::ActorRow,
@@ -662,6 +669,16 @@ pub(super) struct NesIslandState {
     pub path: Vec<f32>,
 }
 
+impl NesIslandState {
+    pub fn path_rms(&self) -> f32 {
+        if self.path.is_empty() {
+            return 0.0;
+        }
+        let sum_sq: f64 = self.path.iter().map(|&v| f64::from(v).powi(2)).sum();
+        (sum_sq / self.path.len() as f64).sqrt() as f32
+    }
+}
+
 /// Persistent per-island Rank-NES + evolution-path state carried across
 /// generations for exact bit-deterministic resume.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -698,8 +715,13 @@ impl NesState {
             }
             None => {
                 slot.last_grad.clear();
-                for p in &mut slot.path {
-                    *p *= NES_PATH_IDLE_DECAY;
+                if !slot.path.is_empty() {
+                    for p in &mut slot.path {
+                        *p *= NES_PATH_IDLE_DECAY;
+                    }
+                    if slot.path_rms() < NES_PATH_MIN_RMS {
+                        slot.path.clear();
+                    }
                 }
             }
         }
@@ -722,7 +744,7 @@ impl NesState {
         out
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+    pub fn from_bytes(bytes: &[u8], expected_dim: usize) -> Result<Self, String> {
         if bytes.len() < 12 || &bytes[..8] != NES_MAGIC {
             return Err("invalid NES state header".into());
         }
@@ -736,6 +758,11 @@ impl NesState {
         };
         let read_vec = |pos: &mut usize| -> Result<Vec<f32>, String> {
             let len = read_u32(pos)? as usize;
+            if len != 0 && len != expected_dim {
+                return Err(format!(
+                    "NES vector dimension mismatch: got {len}, expected {expected_dim}"
+                ));
+            }
             let byte_len = len
                 .checked_mul(4)
                 .ok_or_else(|| "NES state vector overflow".to_owned())?;
@@ -1136,11 +1163,26 @@ mod tests {
             assert!((a + b).abs() < 1e-6);
         }
 
-        // Binary state round-trip is bit-identical.
+        // Binary state round-trip is bit-identical and validates expected dimension.
         let mut state = NesState::default();
         state.update_island(0, Some(g.clone()));
         state.update_island(1, None);
-        let restored = NesState::from_bytes(&state.to_bytes()).unwrap();
+        let bytes = state.to_bytes();
+        let restored = NesState::from_bytes(&bytes, 4).unwrap();
         assert_eq!(state, restored);
+        assert!(NesState::from_bytes(&bytes, 8).is_err());
+
+        // Idle decay attenuates path RMS and clears stale paths once below NES_PATH_MIN_RMS.
+        let initial_rms = state.island(0).unwrap().path_rms();
+        assert!((initial_rms - 1.0).abs() < 1e-5);
+        for _ in 0..5 {
+            state.update_island(0, None);
+        }
+        let mid_rms = state.island(0).unwrap().path_rms();
+        assert!(mid_rms > NES_PATH_MIN_RMS && mid_rms < 0.65, "{mid_rms}");
+        for _ in 0..15 {
+            state.update_island(0, None);
+        }
+        assert!(state.island(0).unwrap().path.is_empty());
     }
 }

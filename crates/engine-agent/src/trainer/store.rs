@@ -271,14 +271,25 @@ impl Checkpoint {
         }
         Ok(s)
     }
-    pub fn load_nes(&self, dir: &Path) -> Result<NesState, String> {
+    pub fn load_nes(&self, dir: &Path, expected_dim: usize) -> Result<NesState, String> {
         if self.completed == 0 {
             return Ok(NesState::default());
         }
         let path = dir.join("nes").join(format!("{}.bin", self.completed));
         let bytes =
             read_bounded(&path, NES_STATE_LIMIT).map_err(|e| format!("{}: {e}", path.display()))?;
-        NesState::from_bytes(&bytes)
+        let state = NesState::from_bytes(&bytes, expected_dim)?;
+        let max_islands = self
+            .config
+            .effective_islands()
+            .min((self.population.len() / 2).max(1));
+        if state.islands.len() > max_islands {
+            return Err(format!(
+                "NES island count {} exceeds checkpoint island count {max_islands}",
+                state.islands.len()
+            ));
+        }
+        Ok(state)
     }
     pub fn edit(&self, dir: &Path) -> Result<Option<Edit>, String> {
         let path = dir.join(MAILBOX);

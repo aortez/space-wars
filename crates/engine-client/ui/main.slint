@@ -3886,7 +3886,8 @@ export component MainWindow inherits Window {
         }
         if !root.duck-steering && !root.duck-insights && !root.duck-runs-open && root.duck-inspect < 0: Rectangle {
             x: parent.stats-x; y: parent.stats-y; width: parent.stats-width; height: parent.bottom - self.y;
-            Rectangle {
+            chart-card := Rectangle {
+                property <bool> two-row-legend: !root.duck-wide && root.duck-chart-legend.length > 5;
                 x: 0px; y: 0px; width: root.duck-wide ? (parent.width - 12px) / 2 : parent.width;
                 height: root.duck-wide ? parent.height : parent.height * 0.48 - 4px;
                 background: #101e2b; border-radius: 6px;
@@ -3912,7 +3913,7 @@ export component MainWindow inherits Window {
                     }
                 }
                 Rectangle {
-                    x: 11px; y: 35px; width: parent.width - 22px; height: max(1px, parent.height - 61px);
+                    x: 11px; y: 35px; width: parent.width - 22px; height: max(1px, parent.height - (chart-card.two-row-legend ? 77px : 61px));
                     background: #0b1520; clip: true;
                     if root.training-points.length > 0 && !root.duck-chart-zero: Text {
                         x: 0px; y: 0px; width: 30px; height: 16px; text: root.duck-plot-top;
@@ -3939,7 +3940,7 @@ export component MainWindow inherits Window {
                     if root.training-points.length == 0 || root.duck-chart-zero: Text { width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center; text: root.duck-chart-empty-text; color: #91a7b8; font-size: 12px; }
                 }
                 HorizontalLayout {
-                    x: 11px; y: parent.height - 23px; width: parent.width - 22px; height: 19px; spacing: root.duck-wide ? 5px : 3px;
+                    x: 11px; y: parent.height - (chart-card.two-row-legend ? 39px : 23px); width: parent.width - 22px; height: 19px; spacing: 0px;
                     Text { text: root.duck-chart-range; color: #b4c8d2; font-size: root.duck-wide ? 11px : 10px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                     MenuButton {
                         width: root.duck-wide ? 44px : 38px; height: 18px;
@@ -3947,20 +3948,51 @@ export component MainWindow inherits Window {
                         selected: root.training-focus == 30;
                         activated => { root.training-command("training.duck.chart_scope"); }
                     }
-                    for item in root.duck-chart-legend: HorizontalLayout {
+                    for item[i] in root.duck-chart-legend: Rectangle {
+                        property <bool> show: !chart-card.two-row-legend || i < 3;
                         horizontal-stretch: 0;
-                        spacing: 3px;
-                        Rectangle {
-                            width: item.dot ? 7px : (root.duck-wide ? 10px : 8px);
+                        clip: true;
+                        width: self.show ? row1-item.preferred-width : 0px;
+                        row1-item := HorizontalLayout {
+                            padding-left: root.duck-wide ? 5px : 3px;
+                            spacing: 3px;
                             Rectangle {
-                                y: item.dot ? parent.height / 2 - 3.5px : parent.height / 2 - 1px;
-                                width: item.dot ? 7px : parent.width;
-                                height: item.dot ? 7px : 2px;
-                                border-radius: item.dot ? 3.5px : 0px;
-                                background: item.color;
+                                width: item.dot ? 7px : (root.duck-wide ? 10px : 7px);
+                                Rectangle {
+                                    y: item.dot ? parent.height / 2 - 3.5px : parent.height / 2 - 1px;
+                                    width: item.dot ? 7px : parent.width;
+                                    height: item.dot ? 7px : 2px;
+                                    border-radius: item.dot ? 3.5px : 0px;
+                                    background: item.color;
+                                }
                             }
+                            Text { text: item.label; color: #b4c8d2; font-size: root.duck-wide ? 11px : 10px; vertical-alignment: center; }
                         }
-                        Text { text: item.label; color: #b4c8d2; font-size: root.duck-wide ? 11px : 10px; vertical-alignment: center; }
+                    }
+                }
+                if chart-card.two-row-legend: HorizontalLayout {
+                    x: 11px; y: parent.height - 19px; width: parent.width - 22px; height: 16px; spacing: 0px;
+                    Rectangle { horizontal-stretch: 1; }
+                    for item[i] in root.duck-chart-legend: Rectangle {
+                        property <bool> show: i >= 3;
+                        horizontal-stretch: 0;
+                        clip: true;
+                        width: self.show ? row2-item.preferred-width : 0px;
+                        row2-item := HorizontalLayout {
+                            padding-left: i == 3 ? 0px : 6px;
+                            spacing: 3px;
+                            Rectangle {
+                                width: 7px;
+                                Rectangle {
+                                    y: item.dot ? parent.height / 2 - 3.5px : parent.height / 2 - 1px;
+                                    width: item.dot ? 7px : parent.width;
+                                    height: item.dot ? 7px : 2px;
+                                    border-radius: item.dot ? 3.5px : 0px;
+                                    background: item.color;
+                                }
+                            }
+                            Text { text: item.label; color: #b4c8d2; font-size: 10px; vertical-alignment: center; }
+                        }
                     }
                 }
             }
