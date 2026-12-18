@@ -387,3 +387,48 @@ fn the_builder_can_return_after_the_downpour_when_the_higher_digit_changes() {
     assert!(with.wet < 3 * SECOND && with.wet + 3 * SECOND < without.wet);
     assert!(with.dry > without.dry + 3 * SECOND);
 }
+
+#[test]
+fn a_low_diversion_climbs_while_crossing_to_the_braced_step() {
+    let Build {
+        mut state,
+        home,
+        step,
+        upper,
+        ..
+    } = braced();
+    shower(&mut state, upper, ClockRainAmount::Heavy);
+    for _ in 0..42 * SECOND {
+        tick(&mut state);
+    }
+    read(&mut state, [12, 42, 50]);
+    for _ in 0..3 * SECOND {
+        tick(&mut state);
+    }
+    assert!(matches!(spaceling(&state).place, Place::Floor(_)));
+    state.config.rain_amount = ClockRainAmount::Light;
+    start(&mut state, ClockEventKind::Rain);
+    // A distant bough lies inside the rectangle up to the step.
+    // Climbing the entire way first left no charge to brake.
+    let pilot = spaceling(&state);
+    let world = state.arena.world().unwrap();
+    assert!(!pilot.clear_crossing(world, home.feet - Vec2::X * 2.2));
+    let flights = pilot.flights;
+    for _ in 0..flight::TRIP_TICKS {
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        let suit = pilot.spaceling.snapshot(world).unwrap();
+        assert_eq!(pilot.flights, flights);
+        assert!(suit.energy >= flight::RESERVE);
+        assert!(
+            suit.support
+                .is_none_or(|s| s.collider.entity == step.entity)
+        );
+        if pilot.phase == Phase::Sheltering {
+            assert_eq!(supported_by(&state, step), home);
+            return;
+        }
+        tick(&mut state);
+    }
+    panic!("failed to reach the step above the tree");
+}

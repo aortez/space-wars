@@ -159,12 +159,16 @@ impl Flight {
             // A step can be off center. Climb outside the actual square.
             lateral = (block.feet - suit.motion.position).dot(right)
                 + self.side * (CELL_HALF * pilot.layout.pitch + spec.radius + 0.45);
-            // A tree between the floor and the step can trap the helmet
-            // under a branch. Outside the lip, climb in the clear column
-            // until the boots can cross above the obstruction.
+            // A branch can trap the helmet. Check the next stopping
+            // distance at full airspeed, then look again next tick.
+            // Waiting to clear a distant tree before starting across
+            // can spend the landing reserve or miss a step in runoff.
+            let stop = jetpack::AIR_SPEED * jetpack::AIR_SPEED
+                / (2. * BRAKING * jetpack::AIR_ACCELERATION);
+            let ahead = lateral.clamp(-stop, stop);
             if self.step.is_some()
                 && lateral * self.side < 0.
-                && !pilot.clear_crossing(world, pilot.feet + Vec2::new(lateral, rise))
+                && !pilot.clear_crossing(world, pilot.feet + Vec2::new(ahead, rise))
                 && pilot.clear_crossing(world, pilot.feet + Vec2::Y * rise)
             {
                 lateral = 0.;
