@@ -592,11 +592,12 @@ impl MaterialMissionPilot {
                 .as_ref()
                 .map_or(self.telemetry.goal.label(), |c| c.label())
         } else if self.telemetry.goal == MissionGoal::Recover {
-            // A pod's departure from a defended planet has no recovery task.
-            self.telemetry.recovery.as_ref().map_or(
-                self.telemetry.reason.unwrap_or(self.telemetry.goal.label()),
-                |r| r.label(),
-            )
+            // Active survival or departure reasons take precedence over a
+            // retained recovery task's last phase label.
+            self.telemetry
+                .reason
+                .or_else(|| self.telemetry.recovery.as_ref().map(|r| r.label()))
+                .unwrap_or_else(|| self.telemetry.goal.label())
         } else if let Some(combat) = &self.telemetry.combat {
             combat.goal
         } else {

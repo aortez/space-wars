@@ -165,7 +165,15 @@ fn pod_entry_point(o: &MissionObservationV1, target: &PilotPlanetObservation) ->
             .iter()
             .filter(|s| s.id.planet == target.index)
             .map(|s| {
-                let hover = s.vehicle_position + s.normal * 16.0;
+                // Keep the entry waypoint outside the limb-clearance shell so
+                // a directly accessible site never triggers a sideways detour.
+                let raw_hover = s.vehicle_position + s.normal * POD_RETURN_ENTRY_ALTITUDE;
+                let hover_off = raw_hover - target.motion.position;
+                let hover = if hover_off.length() < shell {
+                    target.motion.position + hover_off.normalized() * shell
+                } else {
+                    raw_hover
+                };
                 (hover, hover.distance_to(preferred_point))
             })
             .filter(|(hover, _)| pod_clear_entry(o, target.index, *hover))
@@ -349,7 +357,10 @@ impl MaterialMissionPilot {
             return None;
         }
 
-        let target = self.select_pod_return_planet(o)?;
+        let Some(target) = self.select_pod_return_planet(o) else {
+            self.pod_survival.fast_return = None;
+            return None;
+        };
         let offset = p.ship.position - target.motion.position;
         let alt = offset.length() - target.radius;
         let rel_vel = p.ship.velocity - target.motion.velocity;
@@ -432,22 +443,28 @@ impl MaterialMissionPilot {
         }
 
         let entry = pod_entry_point(o, target);
-        // If the chosen entry lies around the planet's limb, step tangentially
-        // outside the surface before diving in.
-        let target_point = if crate::landing_safety::distance_to_segment(
-            target.motion.position,
-            p.ship.position,
-            entry,
-        ) < target.radius + 20.0
-        {
-            let toward = (entry - target.motion.position).normalized();
-            let angle =
-                (planet_up.x * toward.y - planet_up.y * toward.x).atan2(planet_up.dot(toward));
-            let step = if angle.abs() < 0.01 {
-                0.5
-            } else {
-                angle.clamp(-0.5, 0.5)
-            };
+        // If the segment from the pod to `entry` genuinely cuts across the
+        // planet's limb (interior closest approach inside the clearance margin),
+        // step tangentially outside the surface before diving in.
+        let ab = entry - p.ship.position;
+        let ab_len_sq = ab.length_squared();
+        let proj_t = if ab_len_sq > 1e-6 {
+            (target.motion.position - p.ship.position).dot(ab) / ab_len_sq
+        } else {
+            0.0
+        };
+        let toward = (entry - target.motion.position).normalized();
+        let angle = (planet_up.x * toward.y - planet_up.y * toward.x).atan2(planet_up.dot(toward));
+        let limb_obstructed = proj_t > 0.0
+            && proj_t < 1.0
+            && angle.abs() >= 0.05
+            && crate::landing_safety::distance_to_segment(
+                target.motion.position,
+                p.ship.position,
+                entry,
+            ) < target.radius + 20.0;
+        let target_point = if limb_obstructed {
+            let step = angle.clamp(-0.5, 0.5);
             target.motion.position + planet_up.rotate_radians(step) * (target.radius + 36.0)
         } else {
             entry
@@ -483,7 +500,13 @@ impl MaterialMissionPilot {
         o: &'a MissionObservationV1,
     ) -> Option<&'a PilotPlanetObservation> {
         let p = &o.local.combat.recovery.flight.pilot;
+        let cooldown = p.tick < self.pod_departure_retry_tick;
         let eligible = |planet: &&PilotPlanetObservation| {
+            // Honor the defended-departure retry cooldown so local recovery
+            // gets its reserved window instead of immediately flying elsewhere.
+            if cooldown && planet.index != p.planet.index {
+                return false;
+            }
             let owned = planet
                 .claim
                 .as_ref()
@@ -561,8 +584,9 @@ impl MaterialMissionPilot {
         let sun_danger = o.sun.is_some_and(|sun| {
             let sun_off = actor.position - sun.position;
             let sun_dist = sun_off.length();
-            let closing = -actor.velocity.dot(sun_off.normalized());
-            let closest_t = (closing / actor.velocity.length_squared().max(0.01)).clamp(0.0, 2.5);
+            let closest_t = (-sun_off.dot(actor.velocity)
+                / actor.velocity.length_squared().max(0.01))
+            .clamp(0.0, 2.5);
             let closest = (sun_off + actor.velocity * closest_t).length();
             closest < sun.radius + 45.0 || sun_dist < sun.radius + 75.0
         });
@@ -589,6 +613,8 @@ impl MaterialMissionPilot {
                     || (rel_speed_nearest > 20.0 && nearest_alt > 6.0));
             if urgent || open_space {
                 self.pod_survival.air_rescue_active = true;
+                self.pod_survival.air_jump_was_held =
+                    self.previous_intent.flight.controls.primary_held;
             } else {
                 return None;
             }
@@ -607,6 +633,19 @@ impl MaterialMissionPilot {
         let jp = o.local.combat.recovery.jetpack.as_ref();
         let charge = jp.map_or(0.0, |j| j.charge);
         let g_mag = jp.map_or(0.0, |j| j.gravity.length());
+        let has_gravity = jp.is_some_and(|j| j.gravity.length_squared() > 1e-6);
+        let upright_for_pack = if has_gravity {
+            let grav_up = -jp.unwrap().gravity.normalized();
+            let desired_angle = grav_up.y.atan2(grav_up.x) - std::f32::consts::FRAC_PI_2;
+            let tilt = (desired_angle - actor.angle + std::f32::consts::PI)
+                .rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            // Stay slightly inside SpacelingAssembly's FRAC_PI_4 get-up limit
+            // so a rising edge is never rejected by the motor on the same tick.
+            tilt.abs() <= std::f32::consts::FRAC_PI_4 - 0.02
+        } else {
+            false
+        };
         let ref_vel = jp.map_or(Vec2::ZERO, |j| j.reference_velocity);
         let ascent = (actor.velocity - ref_vel).dot(up);
 
@@ -711,23 +750,31 @@ impl MaterialMissionPilot {
             }
         }
 
-        // A single rising edge arms the jetpack in mid-air and unlocks 20 m/s^2
-        // powered air steering at zero ongoing energy cost.
-        let arm_pulse = !self.pod_survival.air_pack_armed
-            && !self.pod_survival.air_jump_was_held
+        // A single rising edge while upright in gravity arms the jetpack in
+        // mid-air and unlocks 20 m/s^2 powered air steering at zero ongoing
+        // energy cost. Sending a rising edge while tilted > 45 deg triggers
+        // get-up instead and disarms the pack, so wait until upright.
+        let want_arm_pulse = !self.pod_survival.air_pack_armed
             && charge > 0.1
             && (up.dot(outward) < 0.7 || edge_clearance > 40.0 || ascent >= jetpack::RISE_SPEED);
-        let needs_rearm = want_burn
+        let burn_rejected = want_burn
             && self.pod_survival.air_jump_was_held
             && jp.is_some_and(|j| !j.burning && j.charge > 0.0)
             && ascent < jetpack::RISE_SPEED - 0.5;
-        let primary_held = if needs_rearm {
+        if burn_rejected {
+            self.pod_survival.air_pack_armed = false;
+        }
+        let needs_rearm = self.pod_survival.air_jump_was_held
+            && (!self.pod_survival.air_pack_armed || burn_rejected);
+        let want_press = want_burn || want_arm_pulse;
+        let rising_edge_blocked = !self.pod_survival.air_jump_was_held && !upright_for_pack;
+        let primary_held = if needs_rearm || rising_edge_blocked {
             false
         } else {
-            want_burn || arm_pulse
+            want_press
         };
         if primary_held && !self.pod_survival.air_jump_was_held {
-            self.pod_survival.air_pack_armed = true;
+            self.pod_survival.air_pack_armed = upright_for_pack;
         }
         self.pod_survival.air_jump_was_held = primary_held;
 
@@ -983,7 +1030,7 @@ mod tests {
                 MaterialFlightStart {
                     bearing: 0.0,
                     altitude: 145.0,
-                    radial_speed: 0.0,
+                    radial_speed: 65.0,
                     lateral_speed: 0.0,
                     heading_offset: 0.0,
                 },
@@ -1012,27 +1059,40 @@ mod tests {
             CombatBreakSettings::default(),
         );
         let mut used_fast_return = false;
+        let mut crossed_40_tick = None;
+        let mut handed_off = false;
+        let mut landed = false;
         let mut min_alt = f32::INFINITY;
-        for _ in 0..420 {
+        for tick in 0..2400 {
             let o = state.mission_observation(0, bot.site_request());
             let p = &o.local.combat.recovery.flight.pilot;
             let alt = p.ship.position.distance_to(p.planet.motion.position) - p.planet.radius;
             min_alt = min_alt.min(alt);
+            if alt < 40.0 {
+                crossed_40_tick.get_or_insert(tick);
+            }
             let intent = bot.intent(&o);
-            used_fast_return |= bot.pod_survival.fast_return.is_some();
-            SurfaceSortieScenario::step(&mut state, &intent.encode(PlayerId::PLAYER_1), DT);
-            if state.observation(0).vehicle_form == ShipForm::EscapePod && min_alt < 40.0 {
+            if bot.pod_survival.fast_return.is_some() {
+                used_fast_return = true;
+            } else if used_fast_return {
+                handed_off = true;
+            }
+            if p.landing.phase == LandingPhase::Landed || p.supported_planet.is_some() {
+                landed = true;
                 break;
             }
+            SurfaceSortieScenario::step(&mut state, &intent.encode(PlayerId::PLAYER_1), DT);
         }
         assert!(
             used_fast_return,
             "high-altitude pod never entered fast return"
         );
         assert!(
-            min_alt < 40.0,
-            "pod failed to descend quickly from high altitude (min_alt={min_alt:.1})"
+            crossed_40_tick.is_some_and(|t| t < 500),
+            "pod failed to descend quickly from 65 m/s outward start (crossed_40={crossed_40_tick:?}, min_alt={min_alt:.1})"
         );
+        assert!(handed_off, "fast return never handed off to recovery task");
+        assert!(landed, "escape pod never completed landing after handoff");
         assert!(
             state.match_observation().unwrap().pilots[0].alive(),
             "pilot died during high-altitude pod return"
@@ -1104,12 +1164,29 @@ mod tests {
     #[test]
     fn pod_loss_refreshes_blocked_recovery_and_reset_clears_survival_state() {
         let (mut bot, mut o) = pod_fixture();
-        // Activate fast return, then verify clone parity and reset cleanup.
+        // Activate fast return, then verify clone parity.
         let intent = bot.intent(&o);
         let mut copy = bot.clone();
         o.local.combat.recovery.flight.pilot.tick += 1;
         assert_eq!(bot.intent(&o), copy.intent(&o));
         assert!(bot.pod_survival.fast_return.is_some());
+
+        // Drive the pod's recovery task into a real Blocked state (landed pod
+        // with every planet defended) before simulating pod loss.
+        for planet in &mut o.planets {
+            planet.claim.as_mut().unwrap().opposition.ground_units = 1;
+        }
+        let p = &mut o.local.combat.recovery.flight.pilot;
+        p.planet.claim.as_mut().unwrap().opposition.ground_units = 1;
+        p.tick += 1;
+        p.landing.phase = LandingPhase::Landed;
+        p.transfer = scenario_spacewars::surface_sortie::TransferResult::Ready;
+        let _ = bot.intent(&o);
+        assert_eq!(
+            bot.recovery.as_ref().unwrap().telemetry().status,
+            TaskStatus::Blocked,
+            "precondition: pod recovery must be Blocked before pod loss"
+        );
 
         // Simulate a pod loss in match mode: recovery restarts fresh so the
         // ejected survivor does not inherit an exhausted pod recovery task.
@@ -1144,5 +1221,226 @@ mod tests {
         assert!(!bot.pod_survival.air_rescue_active);
         assert_eq!(bot.pod_survival.seen_pods_lost, 0);
         let _ = intent;
+    }
+
+    #[test]
+    fn tilted_airborne_pilot_waits_to_arm_jetpack_and_stops_before_boundary() {
+        use engine_rapier::spaceling::{SpacelingAssembly, SpacelingControl, SpacelingSpec};
+        use engine_rapier::world::{PhysicsId, PhysicsWorld, PhysicsWorldConfig};
+
+        let (mut bot, mut o) = pod_fixture();
+        let center = o.boundary.center;
+        let radius = o.boundary.radius;
+        let start_pos = center + Vec2::X * (radius - 90.0);
+        let gravity = Vec2::new(0.0, -16.0);
+        let dt_secs = 1.0 / 60.0;
+
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let mut motor = SpacelingAssembly::insert(
+            &mut world,
+            PhysicsId::new(1),
+            start_pos,
+            std::f32::consts::FRAC_PI_3,
+            SpacelingSpec::default(),
+        )
+        .expect("spaceling motor");
+        assert!(motor.equip_jetpack(1.0));
+        world.set_velocity(motor.body(), Vec2::X * 40.0, 0.0, true);
+
+        let mut waited_while_tilted = false;
+        let mut min_clearance = f32::INFINITY;
+        let mut stopped = false;
+        for step in 0..240 {
+            let motion = world.motion(motor.body()).unwrap();
+            let jp = motor.jetpack().unwrap();
+            let clearance = radius - (motion.position - center).length();
+            min_clearance = min_clearance.min(clearance);
+            let outward = (motion.position - center).normalized();
+            if motion.linear_velocity.dot(outward) <= 0.0 {
+                stopped = true;
+            }
+
+            let p = &mut o.local.combat.recovery.flight.pilot;
+            p.tick = 100 + step;
+            p.ship_available = false;
+            p.location = PilotLocation::OnFoot;
+            p.supported_planet = None;
+            p.balanced = true;
+            p.actor_up = -gravity.normalized();
+            p.actor_energy = motor.energy();
+            p.actor = Some(PilotMotion {
+                position: motion.position,
+                velocity: motion.linear_velocity,
+                angle: motion.angle,
+                spin: motion.angular_velocity,
+            });
+            o.local.combat.recovery.jetpack = Some(
+                scenario_spacewars::surface_sortie::jetpack::JetpackNavigationObservation {
+                    vehicle_continuation: None,
+                    vehicle_forecast: None,
+                    terrain_flight: None,
+                    charge: jp.charge,
+                    reference_velocity: jp.reference_velocity,
+                    burning: jp.active,
+                    burn_seconds: jp.burn_seconds,
+                    gravity,
+                    surveyed: false,
+                    crossing: None,
+                    terrain_crossings: Vec::new(),
+                },
+            );
+
+            let intent = bot.intent(&o);
+            let controls = intent.flight.controls;
+            if step == 0 {
+                assert!(
+                    !controls.primary_held && !bot.pod_survival.air_pack_armed,
+                    "controller must not prematurely arm while tilted 60 deg"
+                );
+                waited_while_tilted = true;
+            }
+            world.clear_forces();
+            world.apply_acceleration(motor.body(), gravity, true);
+            motor.apply_control(
+                &mut world,
+                SpacelingControl {
+                    walk: controls.horizontal,
+                    jump_held: controls.primary_held,
+                },
+                gravity,
+                dt_secs,
+            );
+            world.step(dt_secs);
+            if stopped {
+                break;
+            }
+        }
+        assert!(waited_while_tilted);
+        assert!(
+            bot.pod_survival.air_pack_armed,
+            "tilted airborne pilot never armed the jetpack after righting"
+        );
+        assert!(
+            stopped && min_clearance > 40.0,
+            "tilted airborne pilot failed to arrest outward drift (stopped={stopped}, min_clearance={min_clearance:.1})"
+        );
+    }
+
+    #[test]
+    fn airborne_solar_prediction_distinguishes_inbound_tangential_and_receding_trajectories() {
+        let make_obs = |velocity: Vec2| {
+            let (mut bot, mut o) = pod_fixture();
+            let sun_pos = o.boundary.center;
+            let sun_rad = 60.0;
+            o.sun = Some(
+                scenario_spacewars::surface_sortie::mission::MissionObstacle {
+                    position: sun_pos,
+                    radius: sun_rad,
+                },
+            );
+            // Keep planets away from the test point so solar prediction is isolated.
+            o.planets.clear();
+            // Seed a retained recovery task to verify survival labels take precedence.
+            bot.recovery = Some(RecoverShipTask::new(bot.context));
+            let p = &mut o.local.combat.recovery.flight.pilot;
+            p.ship_available = false;
+            p.location = PilotLocation::OnFoot;
+            p.supported_planet = None;
+            p.balanced = true;
+            p.actor_up = Vec2::Y;
+            p.actor_energy = 1.0;
+            // 100 m outside solar radius: beyond the 75 m proximity threshold.
+            p.actor = Some(PilotMotion {
+                position: sun_pos + Vec2::Y * (sun_rad + 100.0),
+                velocity,
+                angle: 0.0,
+                spin: 0.0,
+            });
+            o.local.combat.recovery.jetpack = Some(
+                scenario_spacewars::surface_sortie::jetpack::JetpackNavigationObservation {
+                    vehicle_continuation: None,
+                    vehicle_forecast: None,
+                    terrain_flight: None,
+                    charge: 1.0,
+                    reference_velocity: Vec2::ZERO,
+                    burning: false,
+                    burn_seconds: 0.0,
+                    gravity: Vec2::new(0.0, -16.0),
+                    surveyed: false,
+                    crossing: None,
+                    terrain_crossings: Vec::new(),
+                },
+            );
+            (bot, o)
+        };
+
+        // Inbound at 60 m/s from 100 m out triggers immediate solar escape and
+        // surfaces the survival reason in `label()` over the retained recovery task.
+        let (mut inbound_bot, inbound_o) = make_obs(Vec2::new(0.0, -60.0));
+        let inbound_intent = inbound_bot.intent(&inbound_o);
+        assert_eq!(inbound_bot.telemetry.reason, Some("escaping sun on foot"));
+        assert!(inbound_intent.flight.controls.primary_held);
+        assert!(
+            inbound_bot.label().contains("escaping sun on foot"),
+            "diagnostic label must prioritize active survival reason, got {:?}",
+            inbound_bot.label()
+        );
+
+        // Tangential and receding trajectories outside the 75 m proximity ring
+        // do not trigger solar escape.
+        let (mut tangent_bot, tangent_o) = make_obs(Vec2::new(60.0, 0.0));
+        let _ = tangent_bot.intent(&tangent_o);
+        assert_ne!(tangent_bot.telemetry.reason, Some("escaping sun on foot"));
+
+        let (mut receding_bot, receding_o) = make_obs(Vec2::new(0.0, 60.0));
+        let _ = receding_bot.intent(&receding_o);
+        assert_ne!(receding_bot.telemetry.reason, Some("escaping sun on foot"));
+    }
+
+    #[test]
+    fn pod_directly_above_surveyed_landing_site_descends_without_sideways_detour() {
+        let (mut bot, mut o) = pod_fixture();
+        let target = o.planets[0].clone();
+        let surface_pos = target.motion.position + Vec2::Y * target.radius;
+        o.local.combat.recovery.sites.push(
+            scenario_spacewars::surface_sortie::pilot::PilotLandingSite {
+                hatch_has_settling_margin: true,
+                id: LandingSiteId {
+                    planet: target.index,
+                    bearing: 0,
+                },
+                revision: 1,
+                local_position: Vec2::Y * target.radius,
+                position: surface_pos,
+                normal: Vec2::Y,
+                velocity: target.motion.velocity,
+                vehicle_position: surface_pos + Vec2::Y * 0.35,
+                hatch_position: surface_pos + Vec2::Y * 0.35,
+                boarding_hatches: [Some(surface_pos + Vec2::Y * 0.35), None],
+            },
+        );
+        let p = &mut o.local.combat.recovery.flight.pilot;
+        p.planet = target.clone();
+        p.ship.position = target.motion.position + Vec2::Y * (target.radius + 80.0);
+        p.ship.velocity = target.motion.velocity;
+        // Point nose straight down toward the planet so a direct descent burns
+        // straight down with zero sideways turn.
+        p.ship.angle = std::f32::consts::PI;
+        p.ship.spin = 0.0;
+
+        let intent = bot.intent(&o);
+        assert_eq!(bot.pod_survival.fast_return, Some(target.index));
+        assert!(
+            intent.flight.controls.horizontal.abs() < 0.05,
+            "directly aligned surveyed site must not trigger a sideways detour, got turn={}",
+            intent.flight.controls.horizontal
+        );
+        assert!(
+            intent.flight.controls.primary_held,
+            "aligned pod directly above surveyed site should thrust straight down"
+        );
     }
 }

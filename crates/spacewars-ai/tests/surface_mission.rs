@@ -1176,6 +1176,7 @@ fn a_pod_over_a_garrisoned_planet_leaves_for_one_it_can_take() {
         let mut next_strike = 0;
         let mut ejected_over = None;
         let mut departing = false;
+        let mut saw_formal_departure = false;
         let sun = state.solar_hazard().unwrap();
         let mut arrived = false;
         for _ in 0..150 * 60 {
@@ -1212,13 +1213,16 @@ fn a_pod_over_a_garrisoned_planet_leaves_for_one_it_can_take() {
                     .iter()
                     .find(|event| event.tick == p.tick && event.kind == kind)
             };
+            if now("pod_departure").is_some() {
+                saw_formal_departure = true;
+            }
             // A departure that turns for another planet ends and starts on
             // the same tick.
             departing =
                 now("pod_departure").is_some() || departing && now("pod_departure_ended").is_none();
-            if departing {
-                // A pod takes no heat, but a departure keeps it as far off
-                // as a ship needs to stay.
+            if departing || (ejected_over.is_some() && p.ship_form == ShipForm::EscapePod) {
+                // A pod takes no heat, but a departure or high-altitude
+                // diversion keeps it as far off as a ship needs to stay.
                 let reach = p.ship.position.distance_to(sun.position);
                 assert!(reach > sun.heat_radius, "{here}: {reach}");
             }
@@ -1226,6 +1230,30 @@ fn a_pod_over_a_garrisoned_planet_leaves_for_one_it_can_take() {
                 assert!(brain.telemetry().recovery.is_some(), "{here}");
                 arrived = true;
                 break;
+            }
+            // If fast return diverted the pod above the 105 m formal-departure
+            // trigger, verify it actually lands on a different undefended planet.
+            if !saw_formal_departure
+                && ejected_over.is_some()
+                && (p.landing.phase == scenario_spacewars::surface_sortie::LandingPhase::Landed
+                    || p.supported_planet.is_some())
+            {
+                let landed_planet = p.supported_planet.unwrap_or(p.planet.index);
+                let undefended = o
+                    .planets
+                    .iter()
+                    .find(|planet| planet.index == landed_planet)
+                    .is_some_and(|planet| {
+                        planet
+                            .claim
+                            .as_ref()
+                            .is_none_or(|claim| claim.opposition.ground_units == 0)
+                    });
+                if landed_planet != garrison && undefended {
+                    assert!(brain.telemetry().recovery.is_some(), "{here}");
+                    arrived = true;
+                    break;
+                }
             }
             SurfaceSortieScenario::step(&mut state, &actions, DT);
             if state.match_outcome().is_some() {
