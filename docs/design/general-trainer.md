@@ -381,7 +381,7 @@ sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
   and `leak[u]`, plus `actor` col `u`): rewires one recurrent feature end-to-end
   from sensory input through memory timescale to motor output.
 - **`nes`** (per-island antithetic Rank-NES around each island's leader): pairs
-  mirrored dense perturbations `leader ± δ` (`0.20 × σ × √(64/fan_in)` across
+  mirrored dense perturbations `leader ± δ` (`0.08 × σ × √(64/fan_in)` across
   every layer), aggregates tie-averaged centered lexicographic ranks from
   `Fitness::cmp` into a consensus direction + evolution-path momentum (`β = 0.25`,
   idle decay `0.90` expiring below `0.25` RMS), and proposes up to two
@@ -390,7 +390,7 @@ sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
   or probe when an island gets only 1 slot). In generation summaries,
   `mutation.perturbations` is a rounded, share-weighted nominal budget while
   the `nes` operator itself perturbs all 17,012 parameters densely at
-  `0.20 × σ`. Per-island NES state persists atomically in `nes/<gen>.bin` and
+  `0.08 × σ`. Per-island NES state persists atomically in `nes/<gen>.bin` and
   resets before breeding on evaluation/island-partition edits and after
   curriculum graduations.
 
@@ -401,7 +401,7 @@ survival rate**, and training-leader bonus (`mutation_stats.leader_arm`; while
 records them in `generations.jsonl` (`mutation_stats`), and updates per-arm EMA credit
 (`α = 0.15`) mapped via softmax with a **6% minimum share floor per arm**. When
 stagnated (`Phase::Plateau` / `Phase::Stuck`), `fine` is capped (`30%` / `12%`)
-and `Stuck` enforces exploration floors (`nes ≥ 22%`, `layer ≥ 16%`,
+and `Stuck` enforces exploration floors (`layer ≥ 20%`, `nes ≥ 18%`,
 `unit ≥ 14%`, `head ≥ 10%`). Every adaptive child (when mutation is non-zero)
 also receives a gentle **soft excess-RMS weight decay** (`0.001` baseline on
 `actor.*`/`query.*`, plus `0.004 × excess` above `2.5×` Xavier init RMS on any

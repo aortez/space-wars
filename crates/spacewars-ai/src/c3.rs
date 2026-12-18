@@ -231,8 +231,9 @@ pub struct ActionTrace {
 /// Dense-perturbation scale factor applied on top of `tensor_sigma_scale` when
 /// perturbing all weights simultaneously (antithetic Rank-NES probes and
 /// directional consensus/momentum steps). With `REFERENCE_FAN_IN = 64` and
-/// `sigma = 0.05`, each layer produces a uniform `~0.04` preactivation shift.
-pub const DENSE_SIGMA_FACTOR: f32 = 0.20;
+/// `sigma = 0.05`, total genome L2 perturbation is `~0.52` (`~0.65` when Stuck),
+/// matching `base`/`layer` rather than overshooting `explore` across 5 layers.
+pub const DENSE_SIGMA_FACTOR: f32 = 0.08;
 const REC1_DIAG_DECAY_TARGET_RMS: f32 = 0.35;
 const BIAS_DECAY_TARGET_RMS: f32 = 0.25;
 const EXCESS_RMS_THRESHOLD_MULT: f32 = 2.5;

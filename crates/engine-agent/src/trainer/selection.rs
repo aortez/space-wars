@@ -272,8 +272,8 @@ impl MutationArm {
     /// `Head`) rather than destructive whole-network explosions.
     pub const fn stuck_floor(self) -> f64 {
         match self {
-            Self::Nes => 0.22,
-            Self::Layer => 0.16,
+            Self::Layer => 0.20,
+            Self::Nes => 0.18,
             Self::Unit => 0.14,
             Self::Head => 0.10,
             Self::Explore | Self::Fine | Self::Base => MIN_ARM_SHARE,
