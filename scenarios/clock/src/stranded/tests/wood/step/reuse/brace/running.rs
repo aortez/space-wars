@@ -1,4 +1,4 @@
-//! Start at 05:53:40 and keep the seconds ticking through construction.
+//! Start at 05:53:10 and keep the seconds ticking through construction.
 use super::*;
 use backup::{advance_to, running_steps};
 
@@ -13,6 +13,12 @@ fn reach(state: &mut ClockState, stage: Stage) -> ClockWoodTrip {
 }
 
 fn tight_ledge(wait: u64) -> Build {
+    // The short lull after the drain leaves a remnant the pilot
+    // can reach on its third outing with the clock still ticking.
+    let mut state = first_shower_after(16. / 9., 9715, [5, 53, 10], advance_clock, 2 * SECOND);
+    for _ in 0..5 {
+        advance_clock(&mut state);
+    }
     let TwoSteps {
         mut state,
         home,
@@ -20,7 +26,7 @@ fn tight_ledge(wait: u64) -> Build {
         upper,
         start,
         stock,
-    } = running_steps();
+    } = running_steps(build_after_shower(state));
     let shelf = standing_on(&state, upper);
     assert_eq!(reach(&mut state, Stage::Cutting).entity, stock);
     let load = reach(&mut state, Stage::Carrying);
@@ -89,7 +95,7 @@ fn a_step_on_a_previously_dry_shelf_can_still_win_the_next_comparison() {
         step,
         upper,
         ..
-    } = tight_ledge(81 * SECOND);
+    } = tight_ledge(99 * SECOND);
     let shelf = standing_on(&state, upper);
     state.config.rain_amount = ClockRainAmount::Medium;
     start(&mut state, ClockEventKind::Rain);
@@ -100,13 +106,15 @@ fn a_step_on_a_previously_dry_shelf_can_still_win_the_next_comparison() {
         wet += u64::from(shelf.wet_boot(rain, pilot.feet, pilot.angle));
         advance_clock(&mut state);
     }
-    assert!((SECOND / 2..SECOND).contains(&wet));
+    // A brief puddle reaches the boots for just over a second.
+    // The unoccupied step below floods for longer.
+    assert!((SECOND..2 * SECOND).contains(&wet));
     let memory = &spaceling(&state).shelter;
     assert_eq!(memory.protection(shelf, Some(upper)), Protection::Exposed);
     assert_eq!(memory.protection(home, Some(step)), Protection::Untested);
     assert!(memory.compare_steps(upper, step).is_gt());
 
-    let later = state.simulation_tick() + 81 * SECOND;
+    let later = state.simulation_tick() + 45 * SECOND;
     advance_to(&mut state, later);
     assert!(home.braced(state.arena.world().unwrap(), step));
     assert_eq!(state.reading().unwrap().hour(), 5);
@@ -147,7 +155,7 @@ fn the_builder_takes_off_as_the_braced_step_loses_its_digit_at_six() {
         upper,
         cleat,
         ..
-    } = tight_ledge(81 * SECOND);
+    } = tight_ledge(70 * SECOND);
     let shelf = standing_on(&state, upper);
     state.config.rain_amount = ClockRainAmount::Heavy;
     start(&mut state, ClockEventKind::Rain);
@@ -161,7 +169,7 @@ fn the_builder_takes_off_as_the_braced_step_loses_its_digit_at_six() {
 
     // Catch the pilot flying over the 5. The upper refuge is still
     // there but out of reach on the remaining charge.
-    let overhead = state.simulation_tick() + 2120;
+    let overhead = state.simulation_tick() + 45 * SECOND;
     advance_to(&mut state, overhead);
     let world = state.arena.world().unwrap();
     let pilot = spaceling(&state);
@@ -222,7 +230,7 @@ fn after_six_a_wet_landing_sends_the_pilot_back_to_the_proven_step() {
         step,
         upper,
         ..
-    } = tight_ledge(3633);
+    } = tight_ledge(60 * SECOND);
     let shelf = standing_on(&state, upper);
     for amount in [ClockRainAmount::Heavy, ClockRainAmount::Medium] {
         state.config.rain_amount = amount;
@@ -231,7 +239,7 @@ fn after_six_a_wet_landing_sends_the_pilot_back_to_the_proven_step() {
             advance_clock(&mut state);
         }
         assert_eq!(supported_by(&state, upper), shelf);
-        let later = state.simulation_tick() + 1273;
+        let later = state.simulation_tick() + 22 * SECOND;
         advance_to(&mut state, later);
     }
     let pilot = spaceling(&state);

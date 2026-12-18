@@ -420,15 +420,15 @@ fn the_original_step_keeps_the_pilot_dry_after_runoff_takes_the_upper_one() {
     while state.simulation_tick() < delivered + 6545 {
         tick(&mut state);
     }
-    let gap = |state: &mut ClockState| {
-        for _ in 0..2789 {
-            tick(state);
-        }
-    };
-    for amount in [Heavy, Medium, Heavy] {
+    let gap = 2789;
+    // Catch the pilot away from both steps with too little charge
+    // to reach the upper wood. A longer third gap lets it get back.
+    for (amount, wait) in [(Heavy, gap), (Medium, gap), (Heavy, 40 * SECOND)] {
         shower(&mut state, upper, amount);
         assert!(home.braced(state.arena.world().unwrap(), step));
-        gap(&mut state);
+        for _ in 0..wait {
+            tick(&mut state);
+        }
     }
 
     state.config.rain_amount = Medium;
@@ -443,7 +443,9 @@ fn the_original_step_keeps_the_pilot_dry_after_runoff_takes_the_upper_one() {
 
     // A failed search for the missing piece must not prevent a
     // return to the original one, or count as success on that step.
-    gap(&mut state);
+    for _ in 0..gap {
+        tick(&mut state);
+    }
     assert_eq!(
         spaceling(&state).shelter.protection(home, Some(step)),
         Protection::Untested
@@ -479,10 +481,11 @@ fn a_low_diversion_climbs_while_crossing_to_the_braced_step() {
         ..
     } = braced();
     shower(&mut state, upper, ClockRainAmount::Heavy);
-    for _ in 0..42 * SECOND {
+    for _ in 0..1770 {
         tick(&mut state);
     }
     read(&mut state, [12, 42, 50]);
+    // Start rain low over the tree, before the boots touch down.
     for _ in 0..3 * SECOND {
         tick(&mut state);
     }
@@ -493,19 +496,26 @@ fn a_low_diversion_climbs_while_crossing_to_the_braced_step() {
     // Climbing the entire way first left no charge to brake.
     let pilot = spaceling(&state);
     let world = state.arena.world().unwrap();
-    assert!(!pilot.clear_crossing(world, home.feet - Vec2::X * 2.2));
+    let approach = home.feet - Vec2::X * 2.2;
+    assert!(!pilot.clear_crossing(world, approach));
+    let from = pilot.feet;
+    let mut climbed_across = false;
     let flights = pilot.flights;
     for _ in 0..flight::TRIP_TICKS {
         let pilot = spaceling(&state);
         let world = state.arena.world().unwrap();
         let suit = pilot.spaceling.snapshot(world).unwrap();
         assert_eq!(pilot.flights, flights);
+        climbed_across |= pilot.feet.y > from.y
+            && pilot.feet.x > from.x + 1.
+            && !pilot.clear_crossing(world, approach);
         assert!(suit.energy >= flight::RESERVE);
         assert!(
             suit.support
                 .is_none_or(|s| s.collider.entity == step.entity)
         );
         if pilot.phase == Phase::Sheltering {
+            assert!(climbed_across);
             assert_eq!(supported_by(&state, step), home);
             return;
         }
@@ -545,24 +555,64 @@ fn with_two_untested_steps_the_pilots_weight_can_hold_the_loose_one() {
 
 #[test]
 fn a_flooded_bare_perch_sends_the_pilot_to_the_step_above_it() {
+    let mut build = braced();
+    let above = standing_on(&build.state, build.upper);
+    // Wait for the pilot to explore the bottom row on its own.
+    while build.state.simulation_tick() < build.start + 133 * SECOND {
+        tick(&mut build.state);
+    }
+    assert_eq!(
+        spaceling(&build.state)
+            .shelter
+            .protection(above, Some(build.upper)),
+        Protection::Untested
+    );
+    leave_flooded_stone(build, above);
+}
+
+#[test]
+fn an_exposed_step_can_still_beat_bare_stone_in_a_lighter_shower() {
+    let mut build = braced();
+    let above = standing_on(&build.state, build.upper);
+    let state = &mut build.state;
+    while state.simulation_tick() < build.start + 81 * SECOND {
+        tick(state);
+    }
+    for amount in [ClockRainAmount::Heavy, ClockRainAmount::Medium] {
+        shower(state, build.upper, amount);
+        for _ in 0..6 * SECOND {
+            tick(state);
+        }
+    }
+    assert_eq!(
+        spaceling(state)
+            .shelter
+            .protection(above, Some(build.upper)),
+        Protection::RepeatedlyExposed
+    );
+
+    // Send the pilot to inspect bare stone below the upper step.
+    // Once there, the pilot decides whether and when to leave it.
+    let ledge = blocks_of(state)
+        .into_iter()
+        .find(|b| b.key == [2, 3, 0])
+        .unwrap();
+    spaceling_mut(state).fly(Place::Block(ledge));
+    for _ in 0..6 * SECOND {
+        tick(state);
+    }
+    assert_eq!(spaceling(state).perch, Some(ledge));
+    leave_flooded_stone(build, above);
+}
+
+fn leave_flooded_stone(build: Build, above: Block) {
     let Build {
         mut state,
         home,
         step,
         upper,
-        start: delivered,
         ..
-    } = braced();
-    let above = standing_on(&state, upper);
-    while state.simulation_tick() < delivered + 5350 {
-        tick(&mut state);
-    }
-    for amount in [ClockRainAmount::Heavy, ClockRainAmount::Medium] {
-        shower(&mut state, upper, amount);
-        for _ in 0..3458 {
-            tick(&mut state);
-        }
-    }
+    } = build;
     let pilot = spaceling(&state);
     let ledge = pilot.perch.unwrap();
     assert!(ledge.covered && ledge.feet.y < above.feet.y);

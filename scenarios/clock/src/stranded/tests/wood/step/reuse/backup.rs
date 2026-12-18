@@ -41,8 +41,7 @@ fn keep_loose_pair(state: &mut ClockState, stock: u64, advance: fn(&mut ClockSta
     assert_eq!(trip(state), upper);
 }
 
-pub(super) fn running_steps() -> TwoSteps {
-    let (mut state, home, first) = build_on_five();
+pub(super) fn running_steps((mut state, home, first): (ClockState, Block, BodyId)) -> TwoSteps {
     let delivered = state.simulation_tick();
     let stock = trip(&state).cut_from.unwrap();
     let mut lifts = Vec::new();
@@ -96,7 +95,7 @@ fn second_build(first_rain: u64) -> (ClockState, Block, BodyId, Block, BodyId) {
         start,
         upper,
         stock,
-    } = running_steps();
+    } = running_steps(build_on_five());
     let site = standing_on(&state, upper);
     keep_loose_pair(&mut state, stock, advance_clock);
     advance_to(&mut state, start + first_rain);
