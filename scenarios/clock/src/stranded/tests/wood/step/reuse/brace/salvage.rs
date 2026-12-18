@@ -1,0 +1,224 @@
+//! The same two boards, on a different surface. Only the weather and
+//! reading are staged. The pilot has to choose and finish both trips.
+use super::*;
+
+pub(super) fn boards(state: &ClockState) -> Vec<(BodyId, Vec2, f32)> {
+    let world = state.arena.world().unwrap();
+    state
+        .grove
+        .iter()
+        .flat_map(|tree| tree.offcuts())
+        .map(|piece| (piece.body, piece.half, world.body_mass(piece.body).unwrap()))
+        .collect()
+}
+
+pub(super) fn rebuild(
+    state: &mut ClockState,
+    home: Block,
+    step: BodyId,
+    cleat: BodyId,
+    upper: BodyId,
+    advance: fn(&mut ClockState),
+) -> Block {
+    let seam = ledges::seam(step);
+    let inventory = boards(state);
+    assert_eq!(inventory.len(), 3);
+    assert_eq!(fittings(state), 1);
+    let mut last = Stage::Delivered;
+    let mut lifts = Vec::new();
+    let mut opening = 0;
+    let mut fitting = 0;
+    let mut shelf = None;
+    let mut sighted = false;
+    for _ in 0..60 * SECOND {
+        advance(state);
+        let world = state.arena.world().unwrap();
+        let pilot = spaceling(state);
+        let job = trip(state);
+        let foot = pilot
+            .spaceling
+            .snapshot(world)
+            .unwrap()
+            .support
+            .map(|s| s.collider.entity);
+        if opening == 0
+            && job.stage == Stage::Approaching
+            && foot.is_some_and(|id| canonical::ARENA_FLOOR.contains(&id.value()))
+        {
+            sighted |= !pilot
+                .spaceling
+                .visible_material(world, |id| id.entity == step.entity)
+                .is_empty();
+        }
+        match job.stage {
+            Stage::Dismantling => {
+                assert!(sighted);
+                assert_eq!(foot, Some(cleat.entity));
+                assert!(pilot.hand().is_some());
+                no_hand_joint(state);
+                assert!(world.contains_joint(seam));
+                assert!(!world.contains_joint(home.anchor()));
+                assert!(!pilot.shelter.knows_step(step, home));
+                opening += 1;
+            }
+            Stage::Carrying => {
+                assert_eq!(opening, SECOND);
+                if last != job.stage {
+                    lifts.push(job.entity);
+                }
+                let grip = pilot.spaceling.grip(world).unwrap();
+                assert_eq!(grip.collider.entity.value(), job.entity);
+                assert!(world.connection(seam).is_none());
+                assert!(!world.contains_joint(home.anchor()));
+            }
+            Stage::Delivered if job.stage != last => {
+                if lifts.len() == 1 {
+                    assert_eq!(job.entity, step.entity.value());
+                    let site = standing_on(state, step);
+                    assert_eq!(site.key, home.key);
+                    assert_ne!(home.surface, site.surface);
+                    assert_eq!(
+                        pilot.shelter.protection(site, Some(step)),
+                        Protection::Untested
+                    );
+                    assert!(pilot.shelter.knows_step(step, site));
+                    assert_eq!(fittings(state), 0);
+                    assert!(world.motion(cleat).unwrap().position.y < site.feet.y - 5.);
+                    shelf = Some(site);
+                } else {
+                    assert_eq!(lifts, [step.entity.value(), cleat.entity.value()]);
+                    assert_eq!(fitting, SECOND);
+                    let site = shelf.unwrap();
+                    assert_eq!(standing_on(state, cleat), site);
+                    assert_eq!(boards(state), inventory);
+                    assert!(site.braced(world, step));
+                    assert_eq!(world.connection(site.anchor()).unwrap().body, cleat);
+                    assert_eq!(fittings(state), 2);
+                    assert!(pilot.shelter.steps().any(|(id, _)| id == upper));
+                    assert_eq!(pilot.shelter.steps().len(), 2);
+                    return site;
+                }
+            }
+            Stage::Fitting => {
+                assert!(pilot.hand().is_some());
+                assert_eq!(foot, Some(cleat.entity));
+                assert_eq!(fittings(state), 0);
+                fitting += 1;
+            }
+            Stage::Abandoned | Stage::Cutting | Stage::Pulling => panic!("{job:?}"),
+            _ => {}
+        }
+        last = job.stage;
+    }
+    panic!(
+        "unfinished recovery with lifts {lifts:?}, {:?}",
+        trip(state)
+    )
+}
+
+fn lost_pair() -> Build {
+    let mut build = braced();
+    let state = &mut build.state;
+    shower(state, build.upper, ClockRainAmount::Heavy);
+    for _ in 0..400 {
+        tick(state);
+    }
+    read(state, [12, 33, 50]);
+    assert_eq!(fittings(state), 1);
+    assert!(!spaceling(state).shelter.knows_step(build.step, build.home));
+    build
+}
+
+#[test]
+fn rain_on_the_last_tick_of_dismantling_preserves_the_pair() {
+    let Build {
+        mut state,
+        step,
+        cleat,
+        ..
+    } = lost_pair();
+    until_trip(&mut state, Stage::Dismantling, 25 * SECOND);
+    for _ in 1..SECOND {
+        tick(&mut state);
+    }
+    assert_eq!(trip(&state).stage, Stage::Dismantling);
+    assert!(spaceling(&state).hand().is_some());
+    start(&mut state, ClockEventKind::Rain);
+    tick(&mut state);
+    assert_eq!(trip(&state).stage, Stage::Abandoned);
+    assert!(spaceling(&state).hand().is_none());
+    no_hand_joint(&state);
+    let world = state.arena.world().unwrap();
+    assert!(world.contains_joint(ledges::seam(step)));
+    assert_eq!(
+        world.connection(ledges::seam(step)).unwrap().root_body,
+        cleat
+    );
+}
+
+fn after_flood(release: bool) -> (u64, u64) {
+    let Build {
+        mut state,
+        home,
+        step,
+        cleat,
+        upper,
+        ..
+    } = lost_pair();
+    let flood_at = state.simulation_tick() + 3500;
+    let restored = rebuild(&mut state, home, step, cleat, upper, tick);
+    while state.simulation_tick() < flood_at {
+        tick(&mut state);
+    }
+    let high = standing_on(&state, upper);
+    if release {
+        let world = state.arena.world_mut().unwrap();
+        assert!(world.remove_connection(restored.anchor()));
+        assert!(world.remove_connection(ledges::seam(step)));
+    }
+    shower(&mut state, upper, ClockRainAmount::Heavy);
+    assert_eq!(standing_on(&state, upper), high);
+    assert_eq!(
+        restored.braced(state.arena.world().unwrap(), step),
+        !release
+    );
+    for _ in 0..1770 {
+        tick(&mut state);
+    }
+    read(&mut state, [12, 43, 50]);
+    for _ in 0..3 * SECOND {
+        tick(&mut state);
+    }
+    assert!(!spaceling(&state).shelter.knows_step(upper, high));
+    state.config.rain_amount = ClockRainAmount::Light;
+    start(&mut state, ClockEventKind::Rain);
+    let (mut aboard, mut wet) = (0, 0);
+    while let Some(ActiveEvent::Rain(rain)) = &state.active_event {
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        let foot = pilot.spaceling.snapshot(world).unwrap().support;
+        if foot.is_some_and(|s| s.collider.entity == step.entity) {
+            assert_eq!(pilot.perch, Some(restored));
+            aboard += 1;
+        }
+        wet += u64::from(
+            pilot
+                .perch
+                .is_some_and(|site| site.wet_boot(rain, pilot.feet, pilot.angle)),
+        );
+        tick(&mut state);
+    }
+    if !release {
+        assert_eq!(standing_on(&state, step), restored);
+    }
+    (aboard, wet)
+}
+
+#[test]
+fn rebuilding_both_joints_gives_the_pilot_a_way_back_after_a_flood() {
+    let (aboard, wet) = after_flood(false);
+    let (loose, exposed) = after_flood(true);
+    assert!(aboard > 55 * SECOND && wet < SECOND);
+    assert_eq!(loose, 0);
+    assert!(exposed > wet + 9 * SECOND);
+}

@@ -1961,6 +1961,8 @@ pub enum ClockWoodStage {
     Abandoned,
     /// Fitting a wooden cleat from the top of the delivered block.
     Fitting,
+    /// Working the seam of a fallen pair before taking up the step.
+    Dismantling,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

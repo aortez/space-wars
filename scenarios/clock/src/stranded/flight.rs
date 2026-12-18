@@ -93,7 +93,9 @@ impl Flight {
             Place::Floor(_) if self.carry.is_some() => suit
                 .support
                 .is_some_and(|s| canonical::ARENA_FLOOR.contains(&s.collider.entity.value())),
-            Place::Floor(_) => suit.grounded(),
+            Place::Floor(_) => suit
+                .support
+                .is_some_and(|s| pilot.boarding().is_none_or(|(b, _)| s.collider == b)),
             Place::Air(_) => !suit.grounded(),
             Place::Water(_) => false,
         }
@@ -147,10 +149,16 @@ impl Flight {
         // last of a low charge. An actual fall needs thrust immediately.
         let resting =
             suit.grounded() || (!self.launched && pilot.age == pilot.since && climbing.abs() < 0.5);
-        if resting
-            && (suit.energy < pilot.departure_energy(offset).min(1.) || pilot.control.jump_held)
-        {
-            return SpacelingControl::default();
+        if resting {
+            let mut charge = pilot.departure_energy(offset);
+            if let Some((_, refuge)) = pilot.boarding() {
+                // The floor can flood mid-hop. Allow a diversion to
+                // shelter without another chance to charge on the wood.
+                charge += pilot.flight_charge(refuge.feet - pilot.place.feet(), Vec2::ZERO);
+            }
+            if suit.energy < charge.min(1.) || pilot.control.jump_held {
+                return SpacelingControl::default();
+            }
         }
 
         // Climb beside the square, then move over its top. A vertical approach
@@ -545,7 +553,10 @@ impl Stranded {
         let Some(mut flight) = self.flight else {
             return;
         };
+        // A low cleat is within an ordinary floor landing's tolerance.
+        // Keep aiming for its top until that specific piece bears the boots.
         if matches!(self.place, Place::Floor(_))
+            && self.boarding().is_none()
             && let Some(support) = suit.support
             && around.floor_surface(support.collider)
             && (suit.motion.position.x - flight.goal.position.x).abs()

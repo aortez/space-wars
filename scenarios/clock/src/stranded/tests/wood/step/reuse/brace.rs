@@ -4,6 +4,7 @@ use super::*;
 use engine_rapier::spaceling::shelter::Protection;
 
 mod running;
+mod salvage;
 
 struct Build {
     state: ClockState,

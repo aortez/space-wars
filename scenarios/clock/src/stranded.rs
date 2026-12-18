@@ -547,6 +547,9 @@ pub(crate) struct Stranded {
     knockdowns: u32,
     dodges: u32,
     trip: Option<scavenging::Trip>,
+    /// Last fastened step and the block used to secure it. Keep the
+    /// search mark separately from the shelters we can still land on.
+    fastened: Option<(scavenging::StepMark, BodyId)>,
 }
 
 impl Stranded {
@@ -617,6 +620,7 @@ impl Stranded {
             knockdowns: 0,
             dodges: 0,
             trip: None,
+            fastened: None,
         };
         let nearest = blocks(layout, around.surfaces)
             .into_iter()
@@ -995,6 +999,7 @@ impl Stranded {
                 }
             }
         }
+        self.forget_washed_pair(around);
         if self.evicted(around) {
             return self.leave(world, Departure::Event);
         }

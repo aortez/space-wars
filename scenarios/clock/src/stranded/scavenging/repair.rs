@@ -8,13 +8,11 @@ impl Stranded {
         &mut self,
         world: &PhysicsWorld,
         around: Surroundings<'_>,
-        old: Trip,
+        old: StepMark,
+        block: Option<BodyId>,
     ) -> bool {
-        let (Stage::Delivered, Some(site), Plan::FlyBase { log }) = (old.stage, old.site, old.plan)
-        else {
-            return false;
-        };
-        if world.contains_joint(ledges::seam(old.wood))
+        let StepMark { site, log, .. } = old;
+        if (block.is_none() && world.contains_joint(ledges::seam(old.wood)))
             || site.overlaps(world, old.wood, self.layout.pitch)
         {
             return false;
@@ -55,14 +53,9 @@ impl Stranded {
             (old.at + self.layout.pitch).min(right),
         );
         let trip = Trip {
-            stage: Stage::Approaching,
-            plan: Plan::FindBase { log, search },
+            plan: Plan::FindBase { log, search, block },
             site: niche,
-            landing,
-            from: old.at,
-            started: self.age,
-            resting: 0,
-            ..old
+            ..Trip::pickup(old.wood, old.at, old.goal, landing, self.age)
         };
         if !self.send_for_wood(world, around, trip) {
             return false;
@@ -73,7 +66,7 @@ impl Stranded {
         true
     }
 
-    fn pickup_spot(
+    pub(super) fn pickup_spot(
         &self,
         world: &PhysicsWorld,
         around: Surroundings<'_>,
@@ -108,7 +101,7 @@ impl Stranded {
         let Some(trip) = self.trip.as_mut().filter(|t| t.active()) else {
             return false;
         };
-        let Plan::FindBase { log, search } = &mut trip.plan else {
+        let Plan::FindBase { log, search, block } = &mut trip.plan else {
             return false;
         };
         if self.phase == Phase::Standing {
@@ -131,12 +124,13 @@ impl Stranded {
             1. / SECOND as f32,
         );
         let started = trip.started;
+        let block = *block;
         if search.target().is_some() {
             let found = Trip {
                 plan: Plan::FlyBase { log: *log },
                 ..*trip
             };
-            if self.recover(world, around, found) {
+            if self.recover(world, around, found, block) {
                 return true;
             }
         } else if search.step() != FetchStep::Exhausted {
@@ -144,6 +138,12 @@ impl Stranded {
             if action.walk != 0. {
                 self.facing = action.walk.signum();
             }
+            return true;
+        }
+        // The second shelter is a backup. A missed pair is no
+        // reason to cut up another log.
+        if block.is_some() {
+            self.abandon_wood(world);
             return true;
         }
         // Keep the repair's deadline even after a fruitless walk. Never
@@ -158,19 +158,20 @@ impl Stranded {
         true
     }
 
-    fn recover(&mut self, world: &PhysicsWorld, around: Surroundings<'_>, mut trip: Trip) -> bool {
+    fn recover(
+        &mut self,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+        mut trip: Trip,
+        block: Option<BodyId>,
+    ) -> bool {
         let Some(motion) = world
             .motion(trip.wood)
             .filter(|&m| resting(world, trip.wood, m))
         else {
             return false;
         };
-        let Some(piece) = around
-            .grove
-            .iter()
-            .flat_map(Evergreen::offcuts)
-            .find(|w| w.body == trip.wood)
-        else {
+        let Some(piece) = offcut(around.grove, trip.wood) else {
             return false;
         };
         let Some(load) = world.body_mass(trip.wood) else {
@@ -180,6 +181,9 @@ impl Stranded {
         let sites = self.shelter.step_sites(self.layout, around);
         trip.from = motion.position.x;
         trip.approach(self.age, trip.from);
+        if let Some(block) = block {
+            return self.board_pair(world, trip, block, load, height, &sites);
+        }
         if !trip.plan_lift(world, self, load, height, &sites) {
             return false;
         }

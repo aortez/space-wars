@@ -11,6 +11,15 @@ const RELEASE_GAP: f32 = 0.1;
 const TIP_INSET: f32 = 0.01;
 const FIT_TICKS: u64 = SECOND;
 
+/// An existing block or the expected yield of a fresh cut.
+struct Stock {
+    wood: BodyId,
+    log: BodyId,
+    from: f32,
+    half: f32,
+    mass: f32,
+}
+
 impl Trip {
     // Aim toward the far edge, then judge the drop from the actual
     // suspended center. The block needs to pivot on the near edge.
@@ -52,6 +61,7 @@ impl Trip {
             step,
             center,
             lip: Some(lip),
+            reclaimed,
             ..
         } = self.plan
         else {
@@ -59,6 +69,17 @@ impl Trip {
         };
         let edge = world.motion(step)?.position.x + (lip.x - center.x);
         let inset = self.way() * (self.at - edge);
+        if reclaimed {
+            // A flat block picked up by a corner hangs the opposite
+            // way to a fresh cut. Walk it out until the whole width
+            // clears the edge by half a boot, then let it swing down.
+            let half = (lip.x - self.goal).abs();
+            return Some(if -inset >= half + spec.radius * 0.5 {
+                0.
+            } else {
+                -self.way() * 0.5 / spec.walk_speed
+            });
+        }
         if (0.0..=TIP_INSET).contains(&inset) {
             return Some(0.);
         }
@@ -93,6 +114,58 @@ impl Stranded {
         self.send_for_wood(world, around, job)
     }
 
+    fn cleat_stock(
+        &self,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+        home: Block,
+        step: BodyId,
+        width: f32,
+    ) -> Option<Stock> {
+        let log = self.shelter.delivery(step)?.step_mark()?.log;
+        if let Some(Trip {
+            plan: Plan::Salvage { block, .. },
+            landing,
+            started,
+            ..
+        }) = self
+            .trip
+            .filter(|t| t.wood == step && t.stage == Stage::Delivered)
+        {
+            // Start from the last sighting. A later shower can move
+            // the block, so the pilot has to see it again on pickup.
+            if self.age - started >= LIMIT {
+                return None;
+            }
+            let piece = offcut(around.grove, block)?;
+            return Some(Stock {
+                wood: block,
+                log,
+                from: landing.x,
+                half: piece.half.x.max(piece.half.y),
+                mass: world.body_mass(block)?,
+            });
+        }
+        // Only spend fresh stock when even the drier side of the
+        // ledge saw enough water to lift the unloaded step.
+        let [left, right] = self.shelter.depths(home)?;
+        let draft = world.body_mass(step)? / (width * BuoyancyConfig::default().density);
+        if left.min(right) <= draft {
+            return None;
+        }
+        let cut = around
+            .grove
+            .iter()
+            .find_map(|tree| tree.offcut(world, log, Cut::Cleat(step)))?;
+        Some(Stock {
+            wood: log,
+            log,
+            from: world.motion(log)?.position.x,
+            half: cut.width.max(cut.length) * 0.5,
+            mass: cut.mass.mass,
+        })
+    }
+
     fn plan_cleat(
         &self,
         world: &PhysicsWorld,
@@ -101,28 +174,22 @@ impl Stranded {
         step: BodyId,
         refuge: BodyId,
     ) -> Option<Trip> {
-        // Compare the lightest possible flooding here with the water
-        // needed to lift the unloaded step. Only brace a level step.
-        let [left, right] = self.shelter.depths(home)?;
         let (low, high) = world.body_solid_bounds(step)?;
         let width = high.x - low.x;
-        let draft = world.body_mass(step)? / (width * BuoyancyConfig::default().density);
         let pose = world.motion(step)?;
-        if left.min(right) <= draft || !still(pose) || high.y - low.y > width {
+        if !still(pose) || high.y - low.y > width {
             return None;
         }
         let top = level_top(world, step, pose)?;
-        let Plan::FlyBase { log } = self.shelter.delivery(step)?.plan else {
-            return None;
-        };
-        let stock = around
-            .grove
-            .iter()
-            .find_map(|tree| tree.offcut(world, log, Cut::Cleat(step)))?;
-        let motion = world.motion(log)?;
-        let from = motion.position.x;
+        let Stock {
+            wood,
+            log,
+            from,
+            half,
+            mass,
+        } = self.cleat_stock(world, around, home, step, width)?;
+        let reclaimed = wood != log;
         let way = (top.x - from).signum();
-        let half = stock.width.max(stock.length) * 0.5;
         let goal = top.x + way * (width * 0.5 + half + RELEASE_GAP);
         let floor = self.layout.floor_y;
         let landing = Vec2::new(from + way * 1.7, floor);
@@ -133,7 +200,7 @@ impl Stranded {
         // little. If the outside is too narrow, land on the old step
         // and let the block tip off its near edge instead.
         let room = (boots(goal, way, spec) - home.feet.x).abs() + spec.radius + TOLERANCE;
-        let (goal, lip) = if room <= edge {
+        let (goal, lip) = if !reclaimed && room <= edge {
             (goal, None)
         } else {
             let lip = top - Vec2::X * (way * width * 0.5);
@@ -143,7 +210,24 @@ impl Stranded {
             }
             (lip.x - way * half, Some(lip))
         };
-        if (goal - from) * way <= 0.
+        let landing = if reclaimed {
+            // Leave room to drop past the occupied cell. From beneath
+            // the ledge, walk back to the last sighting on the floor.
+            let offset = edge + HAND_OFFSET + 2. * spec.radius;
+            let near = home.feet.x - way * offset;
+            let far = home.feet.x + way * offset;
+            let x = if (landing.x - home.feet.x).abs() >= offset {
+                landing.x
+            } else if (near - from) * way > 2. * HAND_OFFSET {
+                near
+            } else {
+                far
+            };
+            self.pickup_spot(world, around, x, home.feet.y + WALK_HEIGHT)?
+        } else {
+            landing
+        };
+        if (!reclaimed && (goal - from) * way <= 0.)
             || (goal - home.feet.x).abs() + half + TOLERANCE > edge
             || !(min..=max).contains(&landing.x)
             || around.near_crow(landing, self.layout.pitch)
@@ -156,15 +240,15 @@ impl Stranded {
                 step,
                 center: pose.position,
                 lip,
+                reclaimed,
                 refuge,
                 watch_until: self.until,
             },
             site: Some(home),
-            ..Trip::pickup(log, from, goal, landing, self.age)
+            ..Trip::pickup(wood, from, goal, landing, self.age)
         };
-        job.lift_cost(world, self, stock.mass.mass, floor)?;
-        job.can_cut(world, around.grove, floor, motion)
-            .then_some(job)
+        job.lift_cost(world, self, mass, floor)?;
+        (reclaimed || job.can_cut(world, around.grove, floor, world.motion(log)?)).then_some(job)
     }
 
     pub(in crate::stranded::scavenging) fn fit_cleat(
@@ -177,16 +261,11 @@ impl Stranded {
             unreachable!()
         };
         let site = trip.site.expect("fitting on a ledge");
-        let piece = |id| {
-            grove
-                .iter()
-                .flat_map(Evergreen::offcuts)
-                .find(|p| p.body == id)
-                .copied()
-        };
-        let (Some(first), Some(block), Some(target)) =
-            (piece(step), piece(trip.wood), world.motion(step))
-        else {
+        let (Some(first), Some(block), Some(target)) = (
+            offcut(grove, step),
+            offcut(grove, trip.wood),
+            world.motion(step),
+        ) else {
             return self.abandon_wood(world);
         };
         let cleat = Cleat {
@@ -213,6 +292,11 @@ impl Stranded {
             return self.abandon_wood(world);
         }
         site.keep_anchor(world, self.layout.pitch);
+        self.fastened = self
+            .shelter
+            .delivery(step)
+            .and_then(Trip::step_mark)
+            .map(|mark| (mark, trip.wood));
         trip.hand = None;
         trip.stage = Stage::Delivered;
         self.settle(false, false);
@@ -240,6 +324,26 @@ impl Stranded {
                 self.control.walk = (dx * 2.).clamp(-0.5, 0.5) / spec.walk_speed;
             }
         }
+    }
+
+    /// When the second trip is cut short below the work, the
+    /// pilot needs to climb past the step before crossing to the
+    /// higher shelter. Use that climb as a chance to recharge.
+    pub(super) fn stop_at_worksite(&self) -> Option<ColliderId> {
+        let trip = self.trip?;
+        let Plan::Brace {
+            step,
+            reclaimed: true,
+            watch_until,
+            ..
+        } = trip.plan
+        else {
+            return None;
+        };
+        (trip.stage == Stage::Abandoned
+            && self.age < watch_until
+            && self.feet.y < trip.site?.feet.y)
+            .then_some(solid(step))
     }
 
     /// Leave the secured piece on its own. Check the higher refuge

@@ -586,7 +586,9 @@ impl Stranded {
             None
         } else {
             let step = self.supporting_step(world, here, support)?;
-            if !here.braced(world, step) {
+            // Rain can catch a builder between salvage trips. The
+            // upper step is still a way out if the new site floods.
+            if !here.braced(world, step) && !self.restored_step(step) {
                 return None;
             }
             Some(step)

@@ -23,7 +23,7 @@ fn boots(goal: f32, way: f32, spec: SpacelingSpec) -> f32 {
     goal + way * (HAND_OFFSET + spec.radius)
 }
 
-fn level_top(world: &PhysicsWorld, wood: BodyId, motion: BodyMotion) -> Option<Vec2> {
+pub(super) fn level_top(world: &PhysicsWorld, wood: BodyId, motion: BodyMotion) -> Option<Vec2> {
     let (_, high) = world.body_solid_bounds(wood)?;
     let top = world.cast_ray(
         Vec2::new(motion.position.x, high.y + LANDING_GAP),
@@ -76,7 +76,11 @@ impl Trip {
         // measurements supersede it.
         let previous = self
             .site
-            .filter(|&b| !pilot.shelter.measured(b))
+            .filter(|&b| {
+                !pilot.shelter.measured(b)
+                    || (matches!(self.plan, Plan::Salvage { .. })
+                        && pilot.shelter.depths(b).is_none())
+            })
             .map(|b| (b, self.goal));
         let measured = sites.iter().filter_map(|&b| {
             let side = pilot.shelter.step_side(b, height)?;
@@ -125,7 +129,7 @@ impl Trip {
     }
 
     /// The same loaded crossing from the floor or a previous build.
-    fn lift_cost(
+    pub(super) fn lift_cost(
         &self,
         world: &PhysicsWorld,
         pilot: &Stranded,
@@ -138,7 +142,15 @@ impl Trip {
             return None;
         }
         // The pilot can pick up an existing piece below the lip.
-        let way = (self.goal - self.at).signum();
+        let way = match self.plan {
+            Plan::Salvage { .. } | Plan::Brace { lip: Some(_), .. } => self.way(),
+            _ => (self.goal - self.at).signum(),
+        };
+        // With the pilot standing on the cleat, the pickup fixes the
+        // side of the grip. Only back out onto a reachable approach.
+        if matches!(self.plan, Plan::Salvage { .. }) && (self.goal - self.at) * way < -TOLERANCE {
+            return None;
+        }
         let approach = edge(site, way, pilot.layout.pitch);
         let below = (approach - self.at) * way < 0.;
         if self.needs_cut() && below {
@@ -191,10 +203,17 @@ impl Stranded {
         if let Plan::Brace { step, center, .. } = trip.plan
             && matches!(trip.stage, Stage::Approaching | Stage::Cutting)
         {
-            return !ledges::supports(world, site.ledge(), step)
-                || world
-                    .motion(step)
-                    .is_none_or(|m| !still(m) || m.position.distance_to(center) > LANDING_GAP);
+            return !ledges::supports(
+                world,
+                if self.perch == Some(site) {
+                    perch()
+                } else {
+                    site.ledge()
+                },
+                step,
+            ) || world
+                .motion(step)
+                .is_none_or(|m| !still(m) || m.position.distance_to(center) > LANDING_GAP);
         }
         false
     }
@@ -210,8 +229,10 @@ impl Stranded {
         let wood = BodyId::new(support.entity, BodyRole::PRIMARY);
         let known = self.shelter.knows_step(wood, site);
         let building = self.trip.is_some_and(|trip| {
-            matches!(trip.plan, Plan::FlyBase { .. } | Plan::MoveStep { .. })
-                && trip.site == Some(site)
+            matches!(
+                trip.plan,
+                Plan::FlyBase { .. } | Plan::MoveStep { .. } | Plan::Salvage { .. }
+            ) && trip.site == Some(site)
                 && trip.wood == wood
         });
         ((known || building)
@@ -249,6 +270,7 @@ impl Stranded {
             return None;
         }
         let returning = self.flight.and_then(|f| f.step);
+        let stop = self.stop_at_worksite();
         let choices = self
             .shelter
             .steps()
@@ -258,6 +280,7 @@ impl Stranded {
                 Some(piece) == returning,
                 self.perch == Some(site),
                 self.reachable(world, top),
+                stop == Some(piece),
             )
         };
         let body = |piece: ColliderId| BodyId::new(piece.entity, BodyRole::PRIMARY);
@@ -374,7 +397,13 @@ impl Stranded {
                 self.shelter
                     .remember_step(trip.wood, site, top.map(|point| point.y - site.feet.y));
             }
-            self.shelter.delivered(trip.wood, site, *trip, top);
+            // The pilot remembers where it left the loose block for
+            // the follow-up trip. The step itself is an ordinary delivery.
+            let mut delivery = *trip;
+            if let Plan::Salvage { log, .. } = trip.plan {
+                delivery.plan = Plan::FlyBase { log };
+            }
+            self.shelter.delivered(trip.wood, site, delivery, top);
             self.settle(false, false);
             self.until = self.age + WATCH_TICKS;
         } else if self.age - self.since > SETTLE_TICKS {
