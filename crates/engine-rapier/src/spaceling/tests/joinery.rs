@@ -76,15 +76,20 @@ fn the_hand_can_fit_a_cleat_on_a_moving_floor_in_the_local_gravity_frame() {
     let before = pose(&world);
     assert!(job.fasten(&pilot, &mut world, -1., FOOT, SEAM));
     assert_eq!(pose(&world), before);
+    let (base, angle) = world.connection_pose(FOOT).unwrap();
+    assert!((angle - (0.7 + FRAC_PI_2)).abs() < 1e-4);
     assert!(!job.fasten(&pilot, &mut world, -1., FOOT, SEAM));
     for _ in 0..60 {
         world.step(DT);
     }
     assert_eq!(world.joint_count(), 2);
+    let (here, _) = world.connection_pose(FOOT).unwrap();
+    assert!(here.distance_to(base + Vec2::from_radians(0.7) * 2.) < 1e-4);
     assert_eq!(world.connection(FOOT).unwrap().body, job.block.body);
     assert_eq!(world.connection(SEAM).unwrap().body, job.step.body);
     assert!(world.remove_entity(FLOOR));
     assert!(!world.contains_joint(FOOT));
+    assert!(world.connection_pose(FOOT).is_none());
     assert!(world.contains_joint(SEAM));
 }
 
@@ -115,6 +120,8 @@ fn overload_can_tear_the_joinery_apart() {
     assert!(world.apply_impulse(job.step.body, Vec2::Y * 4., true));
     world.step(DT);
     assert!([FOOT, SEAM].iter().any(|&id| {
-        !world.contains_joint(id) && world.connection(id).unwrap().failure.is_some()
+        !world.contains_joint(id)
+            && world.connection(id).unwrap().failure.is_some()
+            && world.connection_pose(id).is_none()
     }));
 }

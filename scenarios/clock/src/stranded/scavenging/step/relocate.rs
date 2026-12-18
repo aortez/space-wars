@@ -77,7 +77,9 @@ impl Stranded {
     ) -> Option<Trip> {
         let old = self.occupied_step(world)?;
         let source = old.site?;
-        if self.shelter.protection(source, Some(old.wood)) != Protection::RepeatedlyExposed {
+        if world.contains_joint(ledges::seam(old.wood))
+            || self.shelter.protection(source, Some(old.wood)) != Protection::RepeatedlyExposed
+        {
             return None;
         }
         let load = world.body_mass(old.wood)?;

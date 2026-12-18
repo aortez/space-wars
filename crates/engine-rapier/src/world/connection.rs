@@ -460,6 +460,19 @@ impl PhysicsWorld {
         })
     }
 
+    /// World position and beam angle at a live connection's root.
+    /// Follows the actual joint after a support handoff. A severed
+    /// connection retains its load record but has no pose.
+    pub fn connection_pose(&self, id: JointId) -> Option<(Vec2, f32)> {
+        self.connections.get(&id)?;
+        let joint = self.connection_joint(id)?;
+        let frame = *self.raw.bodies[joint.body1()].position() * joint.data.local_frame1;
+        Some((
+            super::from_rapier(frame.translation),
+            frame.rotation.angle(),
+        ))
+    }
+
     /// The live joint of a connection, weld or hinge.
     fn connection_joint(&self, id: JointId) -> Option<&ImpulseJoint> {
         self.joint_indices

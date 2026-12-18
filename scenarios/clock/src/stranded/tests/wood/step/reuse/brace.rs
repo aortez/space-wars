@@ -1,0 +1,389 @@
+//! The pilot chooses all three trips. Compare the same visit with
+//! one or both connections released just before the first downpour.
+use super::*;
+use engine_rapier::spaceling::shelter::Protection;
+
+struct Build {
+    state: ClockState,
+    start: u64,
+    home: Block,
+    step: BodyId,
+    cleat: BodyId,
+    upper: BodyId,
+}
+
+fn fittings(state: &ClockState) -> usize {
+    state
+        .stranded
+        .fastenings(state.arena.world().unwrap(), &state.grove)
+        .count()
+}
+
+fn fitting() -> Build {
+    let TwoSteps {
+        mut state,
+        start,
+        home,
+        step,
+        upper,
+        stock,
+    } = two_steps();
+    let shelf = standing_on(&state, upper);
+    let cutting = until_trip(&mut state, Stage::Cutting, 20 * SECOND);
+    assert_eq!(cutting.entity, stock);
+    let lift = until_trip(&mut state, Stage::Carrying, 3 * SECOND);
+    let cleat = BodyId::new(PhysicsId::new(lift.entity), BodyRole::PRIMARY);
+    assert_eq!(lift.step_on, Some(home.key));
+    assert_eq!(lift.cut_from, Some(stock));
+    assert_ne!(cleat, step);
+    assert_ne!(cleat, upper);
+    let world = state.arena.world().unwrap();
+    let pilot = spaceling(&state);
+    assert_eq!(
+        pilot.spaceling.grip(world).unwrap().collider.entity,
+        cleat.entity
+    );
+    assert!(world.body_mass(cleat).unwrap() < world.body_mass(step).unwrap());
+    assert!(ledges::supports(world, home.ledge(), step));
+    assert!(ledges::supports(world, shelf.ledge(), upper));
+    until_trip(&mut state, Stage::Fitting, 12 * SECOND);
+    assert_eq!(supported_by(&state, cleat), home);
+    assert_eq!(spaceling(&state).shelter.steps().len(), 2);
+    assert!(!spaceling(&state).shelter.knows_step(cleat, home));
+    for _ in 1..SECOND {
+        assert!(spaceling(&state).hand().is_some());
+        tick(&mut state);
+    }
+    assert_eq!(trip(&state).stage, Stage::Fitting);
+    assert_eq!(fittings(&state), 0);
+    Build {
+        state,
+        start,
+        home,
+        step,
+        cleat,
+        upper,
+    }
+}
+
+fn braced() -> Build {
+    let mut build = fitting();
+    let Build {
+        ref mut state,
+        start,
+        home,
+        step,
+        cleat,
+        upper,
+    } = build;
+    tick(state);
+    assert_eq!(trip(state).stage, Stage::Delivered);
+    assert_eq!(supported_by(state, cleat), home);
+    assert!(spaceling(state).hand().is_none());
+    let world = state.arena.world().unwrap();
+    assert!(home.braced(world, step));
+    let peg = world.connection(home.anchor()).unwrap();
+    assert_eq!(peg.root_body.entity, home.ledge());
+    assert_eq!(peg.body, cleat);
+    assert_eq!(fittings(state), 2);
+    // The visiting perch owns the only collision shape at this cell.
+    assert!(
+        world
+            .collider_body(ColliderId::new(home.ledge(), ColliderRole::PRIMARY, 0))
+            .is_none()
+    );
+    while state.simulation_tick() < start + 81 * SECOND {
+        tick(state);
+    }
+    assert_ne!(standing_on(state, upper), home);
+    assert_eq!(trip(state).entity, upper.entity.value());
+    let world = state.arena.world().unwrap();
+    assert!(ledges::supports(world, home.ledge(), step));
+    // The anchor disables collision response for its own pair.
+    // Verify where the load actually goes after the perch moves on.
+    let anchor = world.connection(home.anchor()).unwrap();
+    assert_eq!(anchor.body, cleat);
+    assert!(anchor.load.utilization > 0.);
+    assert!(home.overlaps(world, cleat, spaceling(state).layout.pitch));
+    assert_eq!(
+        world.collider_body(ColliderId::new(home.ledge(), ColliderRole::PRIMARY, 0)),
+        Some(anchor.root_body)
+    );
+    assert_eq!(world.body_kind(step), Some(BodyKind::Dynamic));
+    assert_eq!(world.body_kind(cleat), Some(BodyKind::Dynamic));
+    assert!(home.braced(world, step));
+    build
+}
+
+#[test]
+fn movement_at_the_first_step_cancels_the_cut_before_it_spends_the_log() {
+    let TwoSteps {
+        mut state,
+        step,
+        stock,
+        ..
+    } = two_steps();
+    until_trip(&mut state, Stage::Cutting, 20 * SECOND);
+    let log = BodyId::new(PhysicsId::new(stock), BodyRole::PRIMARY);
+    let mass = state.arena.world().unwrap().body_mass(log).unwrap();
+    for _ in 1..SECOND {
+        tick(&mut state);
+    }
+    assert_eq!(trip(&state).stage, Stage::Cutting);
+    assert!(
+        state
+            .arena
+            .world_mut()
+            .unwrap()
+            .apply_impulse(step, Vec2::Y * 0.25, true)
+    );
+    tick(&mut state);
+    assert_eq!(trip(&state).stage, Stage::Abandoned);
+    assert_eq!(state.arena.world().unwrap().body_mass(log), Some(mass));
+    assert_eq!(
+        state.grove.iter().map(|g| g.offcuts().len()).sum::<usize>(),
+        2
+    );
+    assert!(spaceling(&state).hand().is_none());
+    no_hand_joint(&state);
+}
+
+#[test]
+fn rain_on_the_last_tick_of_fitting_leaves_two_loose_pieces() {
+    let Build {
+        mut state,
+        home,
+        step,
+        cleat,
+        ..
+    } = fitting();
+    start(&mut state, ClockEventKind::Rain);
+    assert_eq!(trip(&state).stage, Stage::Abandoned);
+    assert!(spaceling(&state).hand().is_none());
+    no_hand_joint(&state);
+    for _ in 0..SECOND {
+        tick(&mut state);
+    }
+    let world = state.arena.world().unwrap();
+    assert!(world.contains_body(step) && world.contains_body(cleat));
+    assert_eq!(fittings(&state), 0);
+    assert!(spaceling(&state).shelter.knows_step(step, home));
+    assert!(!spaceling(&state).shelter.knows_step(cleat, home));
+}
+
+#[test]
+fn the_joint_survives_the_builders_departure_but_loses_its_anchor_with_the_cell() {
+    let Build {
+        mut state,
+        home,
+        step,
+        cleat,
+        ..
+    } = braced();
+    spaceling_mut(&mut state).skip(STAY_TICKS);
+    read(&mut state, [12, 42, 50]);
+    for _ in 0..=BEAM_UP_TICKS {
+        tick(&mut state);
+    }
+    assert!(state.stranded.spaceling.is_none());
+    assert!(home.braced(state.arena.world().unwrap(), step));
+    let poses =
+        |s: &ClockState| [step, cleat].map(|id| s.arena.world().unwrap().motion(id).unwrap());
+    let before = poses(&state);
+    read(&mut state, [12, 43, 0]);
+    let world = state.arena.world().unwrap();
+    assert!(!world.contains_entity(home.ledge()));
+    assert!(!world.contains_joint(home.anchor()));
+    assert!(world.contains_joint(ledges::seam(step)));
+    assert_eq!(fittings(&state), 1);
+    assert_eq!(poses(&state), before);
+    read(&mut state, [12, 42, 50]);
+    for _ in 0..SECOND {
+        tick(&mut state);
+    }
+    assert!(!home.braced(state.arena.world().unwrap(), step));
+    assert!(
+        poses(&state)
+            .iter()
+            .all(|m| m.position.y < home.feet.y - 5.)
+    );
+}
+
+#[test]
+fn aquarium_borrows_the_cell_without_doubling_the_floor_or_losing_the_brace() {
+    let Build {
+        mut state,
+        home,
+        step,
+        ..
+    } = braced();
+    spaceling_mut(&mut state).skip(STAY_TICKS);
+    for _ in 0..=BEAM_UP_TICKS {
+        tick(&mut state);
+    }
+    let square = ColliderId::new(home.ledge(), ColliderRole::PRIMARY, 0);
+    act(&mut state, ClockAction::preview_event(ClockEventKind::Duck));
+    start(&mut state, ClockEventKind::Aquarium);
+    for _ in 0..SECOND {
+        tick(&mut state);
+    }
+    let world = state.arena.world().unwrap();
+    let face = PhysicsId::new(canonical::AQUARIUM_DIGITS.start);
+    assert!(ledges::supports(world, face, step));
+    assert!(world.collider_body(square).is_none());
+    assert!(home.braced(world, step));
+    state.finish_event();
+    tick(&mut state);
+    let world = state.arena.world().unwrap();
+    assert!(ledges::supports(world, home.ledge(), step));
+    assert!(home.braced(world, step));
+    state.set_aspect_ratio(5. / 3.);
+    let world = state.arena.world().unwrap();
+    assert!(!world.contains_entity(home.ledge()));
+    assert!(!world.contains_joint(home.anchor()));
+    assert!(world.contains_body(step));
+}
+
+#[test]
+fn each_joint_is_necessary_to_retain_the_unoccupied_step_in_medium_rain() {
+    for release_foot in [true, false] {
+        let Build {
+            mut state,
+            home,
+            step,
+            upper,
+            ..
+        } = braced();
+        let joint = if release_foot {
+            home.anchor()
+        } else {
+            ledges::seam(step)
+        };
+        assert!(state.arena.world_mut().unwrap().remove_connection(joint));
+        assert_eq!(fittings(&state), 1);
+        assert!(!home.braced(state.arena.world().unwrap(), step));
+        assert!(shower(&mut state, upper, ClockRainAmount::Medium) < 9 * SECOND);
+        assert!(!home.overlaps(
+            state.arena.world().unwrap(),
+            step,
+            spaceling(&state).layout.pitch
+        ));
+    }
+}
+
+struct Visit {
+    upstairs_wet: u64,
+    original_support: u64,
+    wet: u64,
+    dry: u64,
+}
+
+fn return_after_flood(attached: bool) -> Visit {
+    let Build {
+        mut state,
+        home,
+        step,
+        upper,
+        ..
+    } = braced();
+    let world = state.arena.world_mut().unwrap();
+    let origin = world.motion(step).unwrap().position;
+    if !attached {
+        assert!(world.remove_connection(home.anchor()));
+        assert!(world.remove_connection(ledges::seam(step)));
+    }
+    let shelf = standing_on(&state, upper);
+    state.config.rain_amount = ClockRainAmount::Heavy;
+    start(&mut state, ClockEventKind::Rain);
+    let mut loaded = false;
+    let mut upstairs_wet = 0;
+    while let Some(ActiveEvent::Rain(rain)) = &state.active_event {
+        assert_eq!(supported_by(&state, upper), shelf);
+        let pilot = spaceling(&state);
+        upstairs_wet += u64::from(shelf.wet_boot(rain, pilot.feet, pilot.angle));
+        if attached {
+            let world = state.arena.world().unwrap();
+            let load = |id| world.connection(id).unwrap().load.utilization;
+            loaded |= load(home.anchor()) > 0.05 && load(ledges::seam(step)) > 0.05;
+            assert!(home.braced(world, step));
+            assert!(world.motion(step).unwrap().position.distance_to(origin) < 0.04);
+        }
+        tick(&mut state);
+    }
+    assert_eq!(loaded, attached);
+    assert_eq!(
+        ledges::supports(state.arena.world().unwrap(), home.ledge(), step),
+        attached
+    );
+    // Neither a measured flood nor a strong joint proves dry boots.
+    assert_eq!(
+        spaceling(&state).shelter.protection(home, Some(step)),
+        Protection::Untested
+    );
+
+    // While out exploring, change the tens digit, removing the upper
+    // shelter. Leave the actual cell supporting the first step alone.
+    for _ in 0..1770 {
+        tick(&mut state);
+    }
+    read(&mut state, [12, 42, 50]);
+    for _ in 0..3 * SECOND {
+        tick(&mut state);
+    }
+    assert!(!spaceling(&state).shelter.knows_step(upper, shelf));
+    state.config.rain_amount = ClockRainAmount::Light;
+    start(&mut state, ClockEventKind::Rain);
+    let (mut wet, mut dry, mut original_support) = (0, 0, 0);
+    while let Some(ActiveEvent::Rain(rain)) = &state.active_event {
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        let suit = pilot.spaceling.snapshot(world).unwrap();
+        original_support += u64::from(
+            suit.support
+                .is_some_and(|s| s.collider.entity == step.entity),
+        );
+        if let Some(site) = pilot.perch {
+            let soaked = site.wet_boot(rain, pilot.feet, pilot.angle);
+            wet += u64::from(soaked);
+            if !soaked
+                && site.covered
+                && suit.balance == SpacelingBalance::Balanced
+                && suit.support.is_some_and(|s| {
+                    s.collider.entity == perch()
+                        || pilot.supporting_step(world, site, s.collider).is_some()
+                })
+            {
+                dry += 1;
+            }
+        }
+        tick(&mut state);
+    }
+    if attached {
+        assert_eq!(supported_by(&state, step), home);
+        let world = state.arena.world_mut().unwrap();
+        assert!(home.braced(world, step));
+        // Probe reach only after measuring the autonomous return.
+        let pilot = state.stranded.spaceling.as_mut().unwrap();
+        let target = ColliderId::new(step.entity, ColliderRole::PRIMARY, 0);
+        assert!(pilot.spaceling.try_grip(world, target, pilot.facing));
+        assert!(pilot.spaceling.release_grip(world));
+    }
+    Visit {
+        upstairs_wet,
+        original_support,
+        wet,
+        dry,
+    }
+}
+
+#[test]
+fn the_builder_can_return_after_the_downpour_when_the_higher_digit_changes() {
+    let with = return_after_flood(true);
+    let without = return_after_flood(false);
+    assert!(with.upstairs_wet < 16 * SECOND);
+    assert!(with.upstairs_wet <= without.upstairs_wet + SECOND);
+    assert!(with.original_support > 55 * SECOND);
+    assert_eq!(without.original_support, 0);
+    assert!(with.wet < 3 * SECOND && with.wet + 3 * SECOND < without.wet);
+    assert!(with.dry > without.dry + 3 * SECOND);
+}

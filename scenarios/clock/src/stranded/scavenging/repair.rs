@@ -14,7 +14,9 @@ impl Stranded {
         else {
             return false;
         };
-        if site.overlaps(world, old.wood, self.layout.pitch) {
+        if world.contains_joint(ledges::seam(old.wood))
+            || site.overlaps(world, old.wood, self.layout.pitch)
+        {
             return false;
         }
         // Skip a search for a step that failed twice if a dry roof

@@ -3,6 +3,21 @@
 use super::*;
 use std::f32::consts::FRAC_PI_2;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Cut {
+    Log(Crosscut),
+    Cleat(BodyId),
+}
+
+impl Cut {
+    pub(crate) fn at(self) -> Crosscut {
+        match self {
+            Self::Log(at) => at,
+            Self::Cleat(_) => Crosscut::Quarter,
+        }
+    }
+}
+
 impl Evergreen {
     pub(crate) fn offcuts(&self) -> &[LooseWood] {
         &self.offcuts
@@ -12,47 +27,54 @@ impl Evergreen {
         &self,
         world: &PhysicsWorld,
         body: BodyId,
-        cut: Crosscut,
-    ) -> Option<(u64, WoodShape, WoodShape)> {
+        cut: Cut,
+    ) -> Option<(u64, LooseWood, WoodShape, WoodShape)> {
         if self.catches_snow || !self.loose_segments(world).any(|id| id == body) {
             return None;
         }
         let (&id, branch) = self.wood.iter().find(|(_, b)| b.body == body)?;
-        // Only full segments. Both pieces must be shorter than a cell
-        // so a free tip cannot be mistaken for fresh stock later.
-        if branch.shape.length < 1. || branch.shape.length * (1. - cut.fraction()) >= 1. {
+        let index = body.entity.value() - root_body(self.slot) - 2;
+        let start = EVERGREEN.start + (MAX_TREES * BODIES_PER_TREE + self.slot * MAX_WOOD) as u64;
+        let first = BodyId::new(PhysicsId::new(start + index), BodyRole::PRIMARY);
+        let length = branch.shape.length;
+        let piece = match cut {
+            // Ordinary jobs may only take an end from a full segment.
+            Cut::Log(at) if length >= 1. && length * (1. - at.fraction()) < 1. => first,
+            Cut::Cleat(step) if step == first && world.contains_body(step) => {
+                // Only the matching three quarters. Neither a half log
+                // nor the tip left by this second cut is fresh stock.
+                let end = self.offcuts.iter().find(|p| p.body == step)?;
+                if (length - 3. * (2. * end.half.x)).abs() > 1e-5 {
+                    return None;
+                }
+                let slot = EVERGREEN.start + (OFFCUT_END + self.slot) as u64;
+                BodyId::new(PhysicsId::new(slot), BodyRole::PRIMARY)
+            }
+            _ => return None,
+        };
+        if world.contains_entity(piece.entity) {
             return None;
         }
-        let (base, tip) = branch.shape.crosscut(cut);
-        Some((id, base, tip))
+        let (base, tip) = branch.shape.crosscut(cut.at());
+        let wood = LooseWood {
+            body: piece,
+            half: Vec2::new(base.length, base.width) * 0.5,
+            rounded: false,
+        };
+        Some((id, wood, base, tip))
     }
 
-    pub(crate) fn offcut(
-        &self,
-        world: &PhysicsWorld,
-        body: BodyId,
-        cut: Crosscut,
-    ) -> Option<WoodShape> {
-        self.cut(world, body, cut).map(|(_, base, _)| base)
+    pub(crate) fn offcut(&self, world: &PhysicsWorld, body: BodyId, cut: Cut) -> Option<WoodShape> {
+        self.cut(world, body, cut).map(|(_, _, base, _)| base)
     }
 
     pub(crate) fn split_log(
         &mut self,
         world: &mut PhysicsWorld,
         body: BodyId,
-        cut: Crosscut,
+        cut: Cut,
     ) -> Option<LooseWood> {
-        let (id, base, tip) = self.cut(world, body, cut)?;
-        let index = body.entity.value() - root_body(self.slot) - 2;
-        let start = EVERGREEN.start + (MAX_TREES * BODIES_PER_TREE + self.slot * MAX_WOOD) as u64;
-        let piece = LooseWood {
-            body: BodyId::new(PhysicsId::new(start + index), BodyRole::PRIMARY),
-            half: Vec2::new(base.length, base.width) * 0.5,
-            rounded: false,
-        };
-        if world.contains_entity(piece.body.entity) {
-            return None;
-        }
+        let (id, piece, base, tip) = self.cut(world, body, cut)?;
         let motion = world.motion(body)?;
         let axis = Vec2::Y.rotate_radians(motion.angle);
         let origin = motion.position + axis * (base.length * 0.5);

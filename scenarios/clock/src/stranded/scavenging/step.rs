@@ -1,5 +1,6 @@
 //! Carry a step up the side of a sheltered digit and climb onto it.
 mod backup;
+mod brace;
 mod relocate;
 
 use super::*;
@@ -49,7 +50,7 @@ impl Trip {
         }
         let Some(cut) = grove
             .iter()
-            .find_map(|tree| tree.offcut(world, self.wood, Crosscut::Quarter))
+            .find_map(|tree| tree.offcut(world, self.wood, Cut::Log(Crosscut::Quarter)))
         else {
             return;
         };
@@ -140,7 +141,7 @@ impl Trip {
         let way = (self.goal - self.at).signum();
         let approach = edge(site, way, pilot.layout.pitch);
         let below = (approach - self.at) * way < 0.;
-        if matches!(self.plan, Plan::FirstPickup) && below {
+        if self.needs_cut() && below {
             return None;
         }
         let spec = pilot.spaceling.spec();
@@ -169,8 +170,32 @@ impl Trip {
 }
 
 impl Stranded {
-    pub(in crate::stranded) fn step_site(&self) -> Option<Block> {
-        self.trip.filter(Trip::active)?.site
+    pub(in crate::stranded) fn lost_step_site(
+        &self,
+        world: &PhysicsWorld,
+        blocks: &[Block],
+    ) -> bool {
+        let Some(trip) = self.trip.filter(Trip::active) else {
+            return false;
+        };
+        let Some(site) = trip.site else {
+            return false;
+        };
+        if !blocks.contains(&site) {
+            return true;
+        }
+        // Don't spend a cut or take off for a step that has shifted
+        // since the survey. Once in flight, the perch can take over
+        // the support. Check the fit again after setting the block down.
+        if let Plan::Brace { step, center, .. } = trip.plan
+            && matches!(trip.stage, Stage::Approaching | Stage::Cutting)
+        {
+            return !ledges::supports(world, site.ledge(), step)
+                || world
+                    .motion(step)
+                    .is_none_or(|m| !still(m) || m.position.distance_to(center) > LANDING_GAP);
+        }
+        false
     }
 
     /// An interrupted climb can still leave a working step. Only the
@@ -188,8 +213,10 @@ impl Stranded {
                 && trip.site == Some(site)
                 && trip.wood == wood
         });
-        ((known || building) && support == solid(wood) && ledges::supports(world, perch(), wood))
-            .then_some(wood)
+        ((known || building)
+            && support == solid(wood)
+            && (ledges::supports(world, perch(), wood) || site.braced(world, wood)))
+        .then_some(wood)
     }
 
     /// A ledge landing can finish on one of our steps even when
@@ -265,10 +292,16 @@ impl Stranded {
         } else {
             site.ledge()
         };
-        if !still(motion) || !ledges::supports(world, support, wood) {
+        let top = level_top(world, wood, motion)?;
+        if site.braced(world, wood) {
+            // The spring can rock briefly as the perch takes over.
+            // Check the actual landing point on the supported span.
+            if world.velocity_at_point(wood, top)?.length() >= STILL_SPEED {
+                return None;
+            }
+        } else if !still(motion) || !ledges::supports(world, support, wood) {
             return None;
         }
-        let top = level_top(world, wood, motion)?;
         if (top.x - site.feet.x).abs() + self.spaceling.spec().radius
             > CELL_HALF * self.layout.pitch
             || around.wet(top)
@@ -312,10 +345,16 @@ impl Stranded {
         world: &mut PhysicsWorld,
         suit: SpacelingSnapshot,
         motion: BodyMotion,
+        grove: &[Evergreen],
     ) {
         let trip = self.trip.as_mut().expect("climbing with a trip");
         let aboard = suit.support.is_some_and(|s| s.collider == solid(trip.wood));
         if trip.rested(aboard && self.still > 0 && trip.supported(world, motion)) {
+            if matches!(trip.plan, Plan::Brace { .. }) {
+                trip.stage = Stage::Fitting;
+                self.enter(Phase::Standing);
+                return self.fit_cleat(world, grove);
+            }
             trip.stage = Stage::Delivered;
             let site = trip.site.expect("climbing onto a ledge");
             if let Plan::MoveStep { log, .. } = trip.plan {

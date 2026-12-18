@@ -1010,9 +1010,7 @@ impl Stranded {
             }
         }
         let blocks = blocks(self.layout, around.surfaces);
-        if let Some(site) = self.step_site()
-            && !blocks.contains(&site)
-        {
+        if self.lost_step_site(world, &blocks) {
             self.abandon_wood(world);
         }
         // Give it the launch press on the last step of a vanishing
@@ -1322,7 +1320,9 @@ impl Stranded {
                 }
             }
             Phase::Sheltering => {
-                if !raining {
+                if raining {
+                    self.balance_on_step(world, snapshot);
+                } else {
                     self.until = self.age + self.rng.random_range(AFTER_RAIN);
                     self.enter(Phase::Standing);
                 }

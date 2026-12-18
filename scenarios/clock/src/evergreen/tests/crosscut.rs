@@ -11,15 +11,32 @@ fn fallen_tip() -> (ClockState, BodyId) {
 #[test]
 fn cutting_a_turning_log_keeps_its_mass_momentum_and_foliage() {
     for choice in [Crosscut::Half, Crosscut::Quarter] {
-        check_cut(choice);
+        let (mut state, log) = fallen_tip();
+        check_cut(&mut state, log, Cut::Log(choice));
     }
 }
 
-fn check_cut(choice: Crosscut) {
+#[test]
+fn a_cleat_takes_only_a_quarter_of_the_matching_remainder() {
     let (mut state, log) = fallen_tip();
     let tree = &mut state.grove[0];
     let world = state.arena.world_mut().unwrap();
+    let step = tree
+        .split_log(world, log, Cut::Log(Crosscut::Quarter))
+        .unwrap();
+    assert!(tree.offcut(world, log, Cut::Cleat(log)).is_none());
+    let cut = Cut::Cleat(step.body);
+    let stock = tree.offcut(world, log, cut).unwrap();
+    assert_eq!(stock.length, 0.1875);
+    assert!((stock.mass.mass - 0.028125).abs() < 1e-6);
+    check_cut(&mut state, log, cut);
+}
+
+fn check_cut(state: &mut ClockState, log: BodyId, choice: Cut) {
+    let tree = &mut state.grove[0];
+    let world = state.arena.world_mut().unwrap();
     let source = tree.wood.values().find(|b| b.body == log).unwrap();
+    let original = source.shape.length;
     let old = source.frame(world);
     assert!(!source.foliage.is_empty());
     let root_of_needles = old.point(cell(source.foliage[0].cell));
@@ -32,14 +49,18 @@ fn check_cut(choice: Crosscut) {
     assert!(world.set_velocity(log, velocity, spin, true));
     let piece = tree.split_log(world, log, choice).unwrap();
     assert_eq!(world.body_count(), count + 1);
-    assert!(tree.split_log(world, log, Crosscut::Half).is_none());
-    let length = choice.fraction();
+    assert!(
+        tree.split_log(world, log, Cut::Log(Crosscut::Half))
+            .is_none()
+    );
+    assert!(tree.split_log(world, log, choice).is_none());
+    let length = original * choice.at().fraction();
     assert_eq!(piece.half, Vec2::new(length * 0.5, 0.25));
     assert!((world.body_mass(piece.body).unwrap() - 0.150 * length).abs() < 1e-6);
     let tip = tree.wood.values().find(|b| b.body == log).unwrap();
     let needle = tip.frame(world).point(cell(tip.foliage[0].cell));
     assert!(needle.distance_to(root_of_needles) < 1e-5);
-    assert_eq!(tip.shape.length, 1. - length);
+    assert_eq!(tip.shape.length, original - length);
     let cut = world
         .body_point_to_world(log, Vec2::Y * (-tip.shape.length * 0.5))
         .unwrap();
@@ -75,7 +96,11 @@ fn growth_preserves_the_cut_and_the_offcut_floats_and_retires_independently() {
     let (mut state, log) = fallen_tip();
     let tree = &mut state.grove[0];
     let world = state.arena.world_mut().unwrap();
-    let piece = tree.split_log(world, log, Crosscut::Half).unwrap().body;
+    let piece = tree
+        .split_log(world, log, Cut::Log(Crosscut::Half))
+        .unwrap()
+        .body;
+    assert!(tree.offcut(world, log, Cut::Cleat(piece)).is_none());
     let mass = world.body_mass(log).unwrap();
     let before = state.evergreen().unwrap();
     advance(&mut state, 720);
@@ -119,7 +144,10 @@ fn a_connected_limb_is_not_stock_for_a_cut() {
     let world = state.arena.world_mut().unwrap();
     let bodies = world.body_count();
     let branch = tree.wood.values().next().unwrap().body;
-    assert!(tree.split_log(world, branch, Crosscut::Half).is_none());
+    assert!(
+        tree.split_log(world, branch, Cut::Log(Crosscut::Half))
+            .is_none()
+    );
     assert_eq!(world.body_count(), bodies);
     assert!(tree.offcuts.is_empty());
 }

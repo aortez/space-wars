@@ -451,11 +451,16 @@ impl Stranded {
                 .continue_to_step = true;
             return true;
         }
+        self.fly_to_step(site, wood, feet);
+        true
+    }
+
+    pub(super) fn fly_to_step(&mut self, site: Block, wood: ColliderId, feet: Vec2) {
         self.fly(Place::Block(site));
+        let position = self.middle(feet, 0.);
         let flight = self.flight.as_mut().expect("just launched");
         flight.step = Some(wood);
         flight.goal.position = position;
-        true
     }
 
     /// A diversion in midair can land short on the same row of the
@@ -566,6 +571,9 @@ impl Stranded {
                 self.flight = None;
             }
             self.settle(around.raining(), flagged);
+            if let Some(wood) = flight.step {
+                self.resume_watch(wood);
+            }
             if flight.continue_to_step && around.raining() {
                 // Check the wood again. The next launch still needs
                 // grounded charge and a current landing mark.

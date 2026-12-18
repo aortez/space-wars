@@ -1,5 +1,5 @@
-//! The pilot chooses the work and the destination. Only the weather
-//! and clock readings come from the test.
+//! The pilot chooses the work and the destination. For the loose-step
+//! tests a nudge keeps the original remnant moving at the survey.
 use super::*;
 use engine_rapier::spaceling::shelter::Protection;
 
@@ -319,16 +319,49 @@ fn rain_after_the_second_pickup_can_leave_two_working_steps() {
     ));
 }
 
+/// Keep the two loose steps for the return-flight tests. A moving
+/// remnant at the time of the survey cannot supply a third delivery.
+fn loose_steps(first_rain: u64) -> (ClockState, Block, BodyId) {
+    let TwoSteps {
+        mut state,
+        home,
+        step: first,
+        start: built,
+        stock,
+        ..
+    } = two_steps();
+    let log = BodyId::new(PhysicsId::new(stock), BodyRole::PRIMARY);
+    let upper = trip(&state);
+    for _ in 1..*BLOCK_STAY.start() {
+        tick(&mut state);
+    }
+    assert!(
+        state
+            .arena
+            .world_mut()
+            .unwrap()
+            .apply_impulse(log, Vec2::Y * 0.25, true)
+    );
+    while state.simulation_tick() < built + first_rain {
+        tick(&mut state);
+    }
+    assert_eq!(trip(&state), upper);
+    assert_eq!(
+        state.grove.iter().map(|g| g.offcuts().len()).sum::<usize>(),
+        2
+    );
+    (state, home, first)
+}
+
 #[test]
 fn returning_to_the_high_step_from_beside_a_tree_clears_the_branch() {
     use ClockRainAmount::{Heavy, Light};
-    let (mut state, _, first) = build_below_three();
+    let (mut state, _, first) = loose_steps(81 * SECOND);
     let wait = |s: &mut ClockState| {
         for _ in 0..81 * SECOND {
             tick(s);
         }
     };
-    wait(&mut state);
     let spare = BodyId::new(PhysicsId::new(trip(&state).entity), BodyRole::PRIMARY);
     assert_ne!(first, spare);
     let site = standing_on(&state, spare);
@@ -358,10 +391,7 @@ fn returning_to_the_high_step_from_beside_a_tree_clears_the_branch() {
 fn runoff_during_a_return_does_not_strand_a_pilot_standing_on_its_own_step() {
     use ClockRainAmount::{Heavy, Light};
 
-    let (mut state, _, _) = build_below_three();
-    for _ in 0..81 * SECOND {
-        tick(&mut state);
-    }
+    let (mut state, _, _) = loose_steps(81 * SECOND);
     let spare = BodyId::new(PhysicsId::new(trip(&state).entity), BodyRole::PRIMARY);
     let site = standing_on(&state, spare);
     for amount in [Heavy, Heavy, Heavy, Light, Light] {
@@ -430,10 +460,7 @@ fn a_last_toe_on_the_wood_does_not_end_the_return() {
 
 #[test]
 fn two_showers_bring_the_pilot_back_to_both_pieces_with_both_digits_intact() {
-    let (mut state, home, first) = build_below_three();
-    for _ in 0..220 * SECOND {
-        tick(&mut state);
-    }
+    let (mut state, home, first) = loose_steps(220 * SECOND);
     let job = trip(&state);
     let spare = BodyId::new(PhysicsId::new(job.entity), BodyRole::PRIMARY);
     let pilot = spaceling(&state);

@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod biology;
 mod crosscut;
+pub(crate) use crosscut::Cut;
 mod physics;
 mod render;
 
@@ -34,13 +35,14 @@ pub const MAX_TREES: usize = START_RATES.len();
 const CROWN_HEIGHT: f32 = 16.;
 const CROWN_RADIUS: f32 = 7.;
 const BODIES_PER_TREE: usize = MAX_WOOD + 2;
-// Each original segment can give up one bare end. The separate range
-// keeps plant growth and the identities of subsequent trees independent.
-const WOOD_BODIES: usize = MAX_TREES * (BODIES_PER_TREE + MAX_WOOD);
+// Each original segment can give up one bare end. One additional
+// block per tree can be cut from a remainder to secure a step.
+const OFFCUT_END: usize = MAX_TREES * (BODIES_PER_TREE + MAX_WOOD);
+const WOOD_BODIES: usize = OFFCUT_END + MAX_TREES;
 pub(crate) const BUDGET: Population = Population {
     bodies: WOOD_BODIES,
     colliders: WOOD_BODIES,
-    joints: MAX_TREES * (MAX_WOOD + MAX_ROOTS),
+    joints: MAX_TREES * (MAX_WOOD + MAX_ROOTS + 2),
 };
 
 const FOLIAGE: ColliderRole = ColliderRole::new(1);

@@ -57,6 +57,33 @@ fn planted_flag(
     );
 }
 
+/// Two flared ends of a wooden butterfly key. The long axis
+/// crosses the seam, or runs through the foot into the ledge.
+pub(super) fn inlay(frame: &mut RenderFrame, at: Vec2, angle: f32) {
+    let axis = Vec2::from_radians(angle);
+    let side = Vec2::new(-axis.y, axis.x);
+    for (length, neck, tip, color) in [
+        (0.098, 0.031, 0.064, RenderColor::rgb(0.29, 0.13, 0.065)),
+        (0.078, 0.013, 0.040, RenderColor::rgb(1., 0.79, 0.4)),
+    ] {
+        for end in [at + axis * length, at - axis * length] {
+            let points = [
+                at - side * neck,
+                end - side * tip,
+                end + side * tip,
+                at + side * neck,
+            ];
+            frame.push_primitive(
+                CREATURE_LAYER,
+                RenderPrimitive::Polygon(RenderPolygon::filled(
+                    points.map(|p| RenderPoint::new(p.x, p.y)).to_vec(),
+                    color,
+                )),
+            );
+        }
+    }
+}
+
 /// The spaceling a Tanks fight's hills left behind, and the flag one
 /// planted: the flag on its block, the one the spaceling is planting, the
 /// smoke its jetpack left, the beam that comes for it, and the spaceling
