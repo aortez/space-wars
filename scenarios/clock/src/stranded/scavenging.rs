@@ -54,6 +54,9 @@ enum Plan {
         log: BodyId,
         step: BodyId,
         center: Vec2,
+        /// On a tight ledge, land on the step and tip the block
+        /// off this corner, back toward the approach.
+        lip: Option<Vec2>,
         refuge: BodyId,
         watch_until: u64,
     },
@@ -162,7 +165,11 @@ impl Trip {
 
     fn lift_clear(&self, world: &PhysicsWorld, floor: f32, start: f32) -> bool {
         let (mark, rise) = self.site.map_or((self.at + self.way() * HAUL, 0.), |site| {
-            (self.goal, site.feet.y - floor)
+            let height = match self.plan {
+                Plan::Brace { lip: Some(lip), .. } => lip.y,
+                _ => site.feet.y,
+            };
+            (self.goal, height - floor)
         });
         // The destination itself occupies part of the crossing when
         // bringing a cleat. Keep every other obstacle in the test.
@@ -684,14 +691,19 @@ impl Stranded {
                 }
             }
             Stage::Carrying => {
-                // The normal flight controller accepted a real landing.
-                if !snapshot.grounded() || (trip.at - trip.goal).abs() > TOLERANCE {
-                    self.abandon_wood(world);
-                } else {
-                    self.spaceling.release_grip(world);
-                    trip.hand = None;
-                    trip.stage = Stage::Settling;
-                    self.enter(Phase::Standing);
+                // The flight landed. Keep checking the footing while
+                // walking the suspended load into its final position.
+                match trip.release_walk(world, snapshot, self.spaceling.spec()) {
+                    Some(0.) => {
+                        self.spaceling.release_grip(world);
+                        trip.hand = None;
+                        trip.stage = Stage::Settling;
+                        self.enter(Phase::Standing);
+                    }
+                    Some(walk) if self.age - self.since <= SETTLE_TICKS => {
+                        self.control.walk = walk;
+                    }
+                    _ => self.abandon_wood(world),
                 }
             }
             Stage::Pulling => {

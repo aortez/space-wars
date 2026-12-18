@@ -3,6 +3,8 @@
 use super::*;
 use engine_rapier::spaceling::shelter::Protection;
 
+mod running;
+
 struct Build {
     state: ClockState,
     start: u64,

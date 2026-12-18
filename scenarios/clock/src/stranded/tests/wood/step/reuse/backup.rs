@@ -3,7 +3,7 @@
 use super::*;
 use engine_rapier::spaceling::shelter::Protection;
 
-fn advance_to(state: &mut ClockState, tick: u64) {
+pub(super) fn advance_to(state: &mut ClockState, tick: u64) {
     assert!(state.simulation_tick() <= tick);
     while state.simulation_tick() < tick {
         advance_clock(state);
@@ -22,9 +22,29 @@ fn build_on_five() -> (ClockState, Block, BodyId) {
     ))
 }
 
-fn second_build(first_rain: u64) -> (ClockState, Block, BodyId, Block, BodyId) {
+/// At the six-second survey the original log is still moving.
+/// This leaves the same pair of loose steps for the flight tests.
+fn keep_loose_pair(state: &mut ClockState, stock: u64, advance: fn(&mut ClockState)) {
+    let log = BodyId::new(PhysicsId::new(stock), BodyRole::PRIMARY);
+    let upper = trip(state);
+    for _ in 1..*BLOCK_STAY.start() {
+        advance(state);
+    }
+    assert!(
+        state
+            .arena
+            .world_mut()
+            .unwrap()
+            .apply_impulse(log, Vec2::Y * 0.25, true)
+    );
+    advance(state);
+    assert_eq!(trip(state), upper);
+}
+
+pub(super) fn running_steps() -> TwoSteps {
     let (mut state, home, first) = build_on_five();
     let delivered = state.simulation_tick();
+    let stock = trip(&state).cut_from.unwrap();
     let mut lifts = Vec::new();
     let mut last = Stage::Delivered;
     for _ in 0..40 * SECOND {
@@ -54,12 +74,33 @@ fn second_build(first_rain: u64) -> (ClockState, Block, BodyId, Block, BodyId) {
                 assert!(lifts[0].1[2] < site.key[2]);
                 assert_ne!(site.key[0], home.key[0]);
                 assert_eq!(site.key, [0, 0, 3]);
-                advance_to(&mut state, delivered + first_rain);
-                return (state, home, first, site, piece);
+                return TwoSteps {
+                    state,
+                    home,
+                    step: first,
+                    start: delivered,
+                    upper: piece,
+                    stock,
+                };
             }
         }
     }
     panic!("no second shelter");
+}
+
+fn second_build(first_rain: u64) -> (ClockState, Block, BodyId, Block, BodyId) {
+    let TwoSteps {
+        mut state,
+        home,
+        step,
+        start,
+        upper,
+        stock,
+    } = running_steps();
+    let site = standing_on(&state, upper);
+    keep_loose_pair(&mut state, stock, advance_clock);
+    advance_to(&mut state, start + first_rain);
+    (state, home, step, site, upper)
 }
 
 #[test]
@@ -330,18 +371,8 @@ fn loose_steps(first_rain: u64) -> (ClockState, Block, BodyId) {
         stock,
         ..
     } = two_steps();
-    let log = BodyId::new(PhysicsId::new(stock), BodyRole::PRIMARY);
     let upper = trip(&state);
-    for _ in 1..*BLOCK_STAY.start() {
-        tick(&mut state);
-    }
-    assert!(
-        state
-            .arena
-            .world_mut()
-            .unwrap()
-            .apply_impulse(log, Vec2::Y * 0.25, true)
-    );
+    keep_loose_pair(&mut state, stock, tick);
     while state.simulation_tick() < built + first_rain {
         tick(&mut state);
     }

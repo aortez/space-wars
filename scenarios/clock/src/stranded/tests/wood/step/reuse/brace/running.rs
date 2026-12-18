@@ -1,0 +1,139 @@
+//! Start at 05:53:40 and keep the seconds ticking through construction.
+use super::*;
+use backup::{advance_to, running_steps};
+
+fn reach(state: &mut ClockState, stage: Stage) -> ClockWoodTrip {
+    for _ in 0..15 * SECOND {
+        advance_clock(state);
+        if trip(state).stage == stage {
+            return trip(state);
+        }
+    }
+    panic!("wanted {stage:?}, got {:?}", trip(state));
+}
+
+fn tight_ledge() -> Build {
+    let TwoSteps {
+        mut state,
+        home,
+        step,
+        upper,
+        start,
+        stock,
+    } = running_steps();
+    let shelf = standing_on(&state, upper);
+    assert_eq!(reach(&mut state, Stage::Cutting).entity, stock);
+    let load = reach(&mut state, Stage::Carrying);
+    assert_eq!(load.cut_from, Some(stock));
+    let cleat = BodyId::new(PhysicsId::new(load.entity), BodyRole::PRIMARY);
+    let mut held_on_step = false;
+    for _ in 0..10 * SECOND {
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        let suit = pilot.spaceling.snapshot(world).unwrap();
+        if trip(&state).stage != Stage::Carrying {
+            break;
+        }
+        assert_eq!(
+            pilot.spaceling.grip(world).unwrap().collider.entity,
+            cleat.entity
+        );
+        held_on_step |= suit
+            .support
+            .is_some_and(|s| s.collider.entity == step.entity);
+        advance_clock(&mut state);
+    }
+    assert!(held_on_step);
+    assert_eq!(trip(&state).stage, Stage::Settling);
+    assert_eq!(supported_by(&state, step), home);
+    let world = state.arena.world().unwrap();
+    let (left, top) = world.body_solid_bounds(step).unwrap();
+    let release = world.motion(cleat).unwrap();
+    assert!((release.position.x - left.x).abs() < 0.02);
+    assert!(release.position.y > top.y);
+
+    // It tips clear of the edge. The builder jumps onto it and turns back.
+    reach(&mut state, Stage::Climbing);
+    let world = state.arena.world().unwrap();
+    let rest = world.motion(cleat).unwrap();
+    assert!(rest.position.x < left.x - 0.2);
+    assert!(rest.position.y < top.y);
+    assert!((rest.angle - release.angle).abs() > 1.);
+    assert!(ledges::supports(world, perch(), cleat));
+    reach(&mut state, Stage::Fitting);
+    assert_eq!(supported_by(&state, cleat), home);
+    assert!(spaceling(&state).facing > 0.);
+    assert!(spaceling(&state).hand().is_some());
+    assert_eq!(fittings(&state), 0);
+    reach(&mut state, Stage::Delivered);
+    assert_eq!(fittings(&state), 2);
+    advance_to(&mut state, start + 81 * SECOND);
+    assert_eq!(standing_on(&state, upper), shelf);
+    assert_eq!(spaceling(&state).shelter.steps().len(), 2);
+    assert!(home.braced(state.arena.world().unwrap(), step));
+    Build {
+        state,
+        home,
+        step,
+        upper,
+        start,
+        cleat,
+    }
+}
+
+#[test]
+fn a_step_on_a_previously_dry_shelf_can_still_win_the_next_comparison() {
+    let Build {
+        mut state,
+        home,
+        step,
+        upper,
+        ..
+    } = tight_ledge();
+    let shelf = standing_on(&state, upper);
+    state.config.rain_amount = ClockRainAmount::Medium;
+    start(&mut state, ClockEventKind::Rain);
+    let mut wet = 0;
+    while let Some(ActiveEvent::Rain(rain)) = &state.active_event {
+        assert_eq!(supported_by(&state, upper), shelf);
+        let pilot = spaceling(&state);
+        wet += u64::from(shelf.wet_boot(rain, pilot.feet, pilot.angle));
+        advance_clock(&mut state);
+    }
+    assert!((SECOND / 2..SECOND).contains(&wet));
+    let memory = &spaceling(&state).shelter;
+    assert_eq!(memory.protection(shelf, Some(upper)), Protection::Exposed);
+    assert_eq!(memory.protection(home, Some(step)), Protection::Untested);
+    assert!(memory.compare_steps(upper, step).is_gt());
+
+    let later = state.simulation_tick() + 81 * SECOND;
+    advance_to(&mut state, later);
+    assert!(home.braced(state.arena.world().unwrap(), step));
+    assert_eq!(state.reading().unwrap().hour(), 5);
+    assert_eq!(spaceling(&state).phase, Phase::Flying);
+    state.config.rain_amount = ClockRainAmount::Light;
+    start(&mut state, ClockEventKind::Rain);
+    assert_eq!(spaceling(&state).place.block(), Some(shelf));
+    let mut aboard = 0;
+    while let Some(ActiveEvent::Rain(rain)) = &state.active_event {
+        let pilot = spaceling(&state);
+        assert!(
+            !pilot
+                .perch
+                .is_some_and(|b| b.wet_boot(rain, pilot.feet, pilot.angle))
+        );
+        if pilot.phase == Phase::Sheltering {
+            assert_eq!(supported_by(&state, upper), shelf);
+            aboard += 1;
+        }
+        advance_clock(&mut state);
+    }
+    assert!(aboard > 55 * SECOND);
+    assert_eq!(state.reading().unwrap().hour(), 6);
+    assert!(!state.arena.world().unwrap().contains_joint(home.anchor()));
+    assert_eq!(standing_on(&state, upper), shelf);
+    assert_eq!(
+        spaceling(&state).shelter.steps().collect::<Vec<_>>(),
+        [(upper, shelf)]
+    );
+}

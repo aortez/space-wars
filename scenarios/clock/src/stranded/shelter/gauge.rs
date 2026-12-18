@@ -1,4 +1,4 @@
-//! Compare the water above two possible placements of the same step.
+//! Compare water above two working steps or two possible placements.
 //! Only the pilot's actual footing contributes to shelter history.
 use super::BOOT_HEIGHT;
 
@@ -18,8 +18,7 @@ impl Flood {
     }
 }
 
-/// Follow the half of a ledge that would have worked in the shower
-/// that prompted construction. Compare two subsequent storms there.
+/// Follow one side of a ledge at a fixed height over two storms.
 pub(super) struct StepGauge {
     column: usize,
     depth: f32,
@@ -29,16 +28,28 @@ pub(super) struct StepGauge {
 }
 
 impl StepGauge {
-    pub(super) fn new([left, right]: [f32; 2], height: f32) -> Option<Self> {
-        let depth = left.min(right);
-        // Leave the boot height as freeboard for the displaced water.
-        (BOOT_HEIGHT..height).contains(&depth).then_some(Self {
-            column: usize::from(left >= right),
-            depth,
+    pub(super) fn new(peaks: [f32; 2], height: f32) -> Option<Self> {
+        let gauge = Self::at(peaks, usize::from(peaks[0] >= peaks[1]), height);
+        // Only propose moving to a site where a step could have helped.
+        (BOOT_HEIGHT..height)
+            .contains(&gauge.depth)
+            .then_some(gauge)
+    }
+
+    /// Use the side and height where the step actually settled,
+    /// even on a shelf that was dry before construction.
+    pub(super) fn installed(peaks: [f32; 2], top: super::Vec2) -> Self {
+        Self::at(peaks, usize::from(top.x >= 0.), top.y)
+    }
+
+    fn at(peaks: [f32; 2], column: usize, height: f32) -> Self {
+        Self {
+            column,
+            depth: peaks[column],
             boot: height + BOOT_HEIGHT,
             previous: Flood::default(),
             current: Flood::default(),
-        })
+        }
     }
 
     pub(super) fn side(&self) -> f32 {
@@ -87,6 +98,18 @@ impl StepGauge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measure_the_installed_step_even_if_the_other_half_was_dry() {
+        let peaks = [0., 0.1];
+        assert!(StepGauge::new(peaks, 0.25).is_none());
+        let mut gauge = StepGauge::installed(peaks, engine_core::Vec2::new(0.3, 0.5));
+        gauge.observe(0, 0.8);
+        gauge.observe(1, 0.45);
+        gauge.observe(1, 0.56);
+        assert_eq!(gauge.current.observed, 2);
+        assert_eq!(gauge.current.wet, 1);
+    }
 
     #[test]
     fn a_move_must_keep_the_first_clearance_and_help_in_both_storms() {

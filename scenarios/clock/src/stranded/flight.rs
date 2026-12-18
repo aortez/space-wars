@@ -79,7 +79,10 @@ impl Flight {
         match pilot.place {
             Place::Block(block) if self.carry.is_some() => {
                 pilot.perch == Some(block)
-                    && suit.support.is_some_and(|s| s.collider.entity == perch())
+                    && suit
+                        .support
+                        .zip(pilot.trip)
+                        .is_some_and(|(s, trip)| s.collider.entity == trip.load_support())
             }
             Place::Block(block) => {
                 pilot.perch == Some(block)
@@ -393,12 +396,12 @@ impl Stranded {
 
     /// The landing mark for the boots is offset from the center of
     /// the supporting block. Keep the perch itself under the whole cell.
-    pub(super) fn carry_to_ledge(&mut self, site: Block, x: f32, approach: f32) {
+    pub(super) fn carry_to_ledge(&mut self, site: Block, mark: Vec2, approach: f32) {
         self.start_flight(
             Place::Block(site),
             Some(jetpack::Carry::over_ledge(approach)),
         );
-        self.flight.as_mut().expect("just launched").goal.position.x = x;
+        self.flight.as_mut().expect("just launched").goal.position = self.middle(mark, 0.);
     }
 
     pub(super) fn return_to_step(

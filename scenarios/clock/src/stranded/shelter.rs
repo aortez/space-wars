@@ -28,13 +28,16 @@ struct Footing {
     wood: Option<BodyId>,
 }
 
-/// Where this particular offcut was left. Its comparisons use the
-/// height and the first shower of this build, even after another job.
+/// Where this particular offcut was left.
 struct Step {
     site: Block,
     /// A step discovered during an interrupted climb can offer shelter
     /// without a completed delivery to resume.
     delivery: Option<scavenging::Trip>,
+    /// Compare installed steps at their actual heights. The spare
+    /// can turn on end when lifted onto a previously dry shelf.
+    installed: Option<StepGauge>,
+    /// Compare possible moves at the original height on this digit.
     gauges: BTreeMap<[u8; 3], StepGauge>,
 }
 
@@ -94,7 +97,7 @@ impl Shelter {
         self.runoff.fill(CellMask::default());
         self.high_water.clear();
         for step in self.steps.values_mut() {
-            for gauge in step.gauges.values_mut() {
+            for gauge in step.gauges.values_mut().chain(&mut step.installed) {
                 gauge.begin_shower();
             }
         }
@@ -197,7 +200,7 @@ impl Shelter {
             let step = &self.steps[&wood];
             (
                 self.protection(step.site, Some(wood)),
-                step.gauges.get(&step.site.key),
+                step.installed.as_ref(),
             )
         };
         let (pa, ga) = reading(a);
@@ -243,6 +246,7 @@ impl Shelter {
             Step {
                 site,
                 delivery: None,
+                installed: None,
                 gauges,
             },
         );
@@ -250,8 +254,19 @@ impl Shelter {
 
     /// Keep the last delivery of each piece for later work. Moving
     /// within a digit leaves its original comparison marks intact.
-    pub(super) fn delivered(&mut self, wood: BodyId, site: Block, trip: scavenging::Trip) {
+    pub(super) fn delivered(
+        &mut self,
+        wood: BodyId,
+        site: Block,
+        trip: scavenging::Trip,
+        top: Option<Vec2>,
+    ) {
         if let Some(step) = self.steps.get_mut(&wood) {
+            step.installed = self
+                .high_water
+                .get(&site.key)
+                .zip(top)
+                .map(|(water, top)| StepGauge::installed(water.peaks, top - site.feet));
             step.site = site;
             step.delivery = Some(trip);
         }
@@ -296,6 +311,11 @@ impl Shelter {
                     let depth = (col.surface - col.bed) as f32;
                     *peak = peak.max(depth);
                     for step in self.steps.values_mut() {
+                        if step.site.key == block.key
+                            && let Some(gauge) = &mut step.installed
+                        {
+                            gauge.observe(i, depth);
+                        }
                         if let Some(gauge) = step.gauges.get_mut(&block.key) {
                             gauge.observe(i, depth);
                         }

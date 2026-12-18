@@ -146,8 +146,9 @@ impl Trip {
         }
         let spec = pilot.spaceling.spec();
         let from = boots(self.at, way, spec);
-        let x = boots(self.goal, way, spec);
-        let rise = site.feet.y - floor;
+        let mark = self.set_down(site, spec);
+        let x = mark.x;
+        let rise = mark.y - floor;
         let energy = Carry::ascent_energy(
             x - from,
             rise,
@@ -330,11 +331,12 @@ impl Stranded {
     }
 
     pub(super) fn lift(&mut self, trip: Trip) {
-        let x = boots(trip.goal, trip.way(), self.spaceling.spec());
         if let Some(site) = trip.site {
-            let approach = edge(site, trip.way(), self.layout.pitch) - x;
-            self.carry_to_ledge(site, x, approach);
+            let mark = trip.set_down(site, self.spaceling.spec());
+            let approach = edge(site, trip.way(), self.layout.pitch) - mark.x;
+            self.carry_to_ledge(site, mark, approach);
         } else {
+            let x = boots(trip.goal, trip.way(), self.spaceling.spec());
             let to = Place::Floor(Vec2::new(x, self.layout.floor_y));
             self.start_flight(to, Some(Carry::default()));
         }
@@ -357,15 +359,16 @@ impl Stranded {
             }
             trip.stage = Stage::Delivered;
             let site = trip.site.expect("climbing onto a ledge");
+            let top = level_top(world, trip.wood, motion);
             if let Plan::MoveStep { log, .. } = trip.plan {
                 // This is still the original step. Keep the water marks
                 // from the shower it was built for.
                 trip.plan = Plan::FlyBase { log };
             } else {
-                let height = level_top(world, trip.wood, motion).map(|top| top.y - site.feet.y);
-                self.shelter.remember_step(trip.wood, site, height);
+                self.shelter
+                    .remember_step(trip.wood, site, top.map(|point| point.y - site.feet.y));
             }
-            self.shelter.delivered(trip.wood, site, *trip);
+            self.shelter.delivered(trip.wood, site, *trip, top);
             self.settle(false, false);
             self.until = self.age + WATCH_TICKS;
         } else if self.age - self.since > SETTLE_TICKS {

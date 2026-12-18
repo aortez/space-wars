@@ -6,7 +6,65 @@ use engine_rapier::{buoyancy::BuoyancyConfig, spaceling::joinery::Cleat};
 /// Let the block settle back toward the step as the grip opens. The
 /// carpenter must still get both faces together before making a joint.
 const RELEASE_GAP: f32 = 0.1;
+/// Aim for the first centimeter inside the edge. Further in, the
+/// load can settle on top of the step instead of tipping off it.
+const TIP_INSET: f32 = 0.01;
 const FIT_TICKS: u64 = SECOND;
+
+impl Trip {
+    // Aim toward the far edge, then judge the drop from the actual
+    // suspended center. The block needs to pivot on the near edge.
+    pub(super) fn set_down(&self, site: Block, spec: SpacelingSpec) -> Vec2 {
+        if let Plan::Brace {
+            center,
+            lip: Some(lip),
+            ..
+        } = self.plan
+        {
+            return Vec2::new(2. * center.x - lip.x - self.way() * LANDING_GAP, lip.y);
+        }
+        Vec2::new(boots(self.goal, self.way(), spec), site.feet.y)
+    }
+
+    pub(in crate::stranded) fn load_support(&self) -> PhysicsId {
+        match self.plan {
+            Plan::Brace {
+                step, lip: Some(_), ..
+            } => step.entity,
+            _ => perch(),
+        }
+    }
+
+    /// A stopped walk means open the hand. No safe footing means abort.
+    pub(in crate::stranded::scavenging) fn release_walk(
+        &self,
+        world: &PhysicsWorld,
+        suit: SpacelingSnapshot,
+        spec: SpacelingSpec,
+    ) -> Option<f32> {
+        let support = suit.support?.collider.entity;
+        if (self.at - self.goal).abs() > TOLERANCE
+            || (self.site.is_some() && support != self.load_support())
+        {
+            return None;
+        }
+        let Plan::Brace {
+            step,
+            center,
+            lip: Some(lip),
+            ..
+        } = self.plan
+        else {
+            return Some(0.);
+        };
+        let edge = world.motion(step)?.position.x + (lip.x - center.x);
+        let inset = self.way() * (self.at - edge);
+        if (0.0..=TIP_INSET).contains(&inset) {
+            return Some(0.);
+        }
+        Some(self.way() * ((TIP_INSET - inset) * 6.).clamp(-0.2, 0.2) / spec.walk_speed)
+    }
+}
 
 impl Stranded {
     pub(super) fn brace_step(
@@ -71,9 +129,22 @@ impl Stranded {
         let spec = self.spaceling.spec();
         let edge = CELL_HALF * self.layout.pitch;
         let [min, max] = self.floor_span();
-        if (goal - home.feet.x).abs() + half > edge
-            // Leave the pilot the same landing error allowed for the load.
-            || (boots(goal, way, spec) - home.feet.x).abs() + spec.radius + TOLERANCE > edge
+        // Leave room for both the pilot and the load to miss a
+        // little. If the outside is too narrow, land on the old step
+        // and let the block tip off its near edge instead.
+        let room = (boots(goal, way, spec) - home.feet.x).abs() + spec.radius + TOLERANCE;
+        let (goal, lip) = if room <= edge {
+            (goal, None)
+        } else {
+            let lip = top - Vec2::X * (way * width * 0.5);
+            if width < HAND_OFFSET + LANDING_GAP || (top.x - home.feet.x).abs() + width * 0.5 > edge
+            {
+                return None;
+            }
+            (lip.x - way * half, Some(lip))
+        };
+        if (goal - from) * way <= 0.
+            || (goal - home.feet.x).abs() + half + TOLERANCE > edge
             || !(min..=max).contains(&landing.x)
             || around.near_crow(landing, self.layout.pitch)
         {
@@ -84,6 +155,7 @@ impl Stranded {
                 log,
                 step,
                 center: pose.position,
+                lip,
                 refuge,
                 watch_until: self.until,
             },
@@ -112,7 +184,9 @@ impl Stranded {
                 .find(|p| p.body == id)
                 .copied()
         };
-        let (Some(first), Some(block)) = (piece(step), piece(trip.wood)) else {
+        let (Some(first), Some(block), Some(target)) =
+            (piece(step), piece(trip.wood), world.motion(step))
+        else {
             return self.abandon_wood(world);
         };
         let cleat = Cleat {
@@ -120,6 +194,8 @@ impl Stranded {
             block,
             support: ColliderId::new(perch(), ColliderRole::PRIMARY, 0),
         };
+        // Turn back toward the step after hopping onto the block.
+        self.facing = (target.position.x - self.feet.x).signum();
         trip.hand = cleat.fitting_point(&self.spaceling, world, self.facing);
         if trip.hand.is_none() || self.perch != Some(site) || world.contains_entity(site.ledge()) {
             return self.abandon_wood(world);
