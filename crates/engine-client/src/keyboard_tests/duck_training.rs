@@ -510,7 +510,7 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     let inspected_visit = viewer.get_duck_best_details();
     command("training.duck.brain.compare");
     command("training.duck.brain.step");
-    wait(&|| viewer.get_duck_units().row_count() == 64);
+    wait(&|| viewer.get_duck_units().row_count() == spacewars_ai::c3::RECURRENT_UNITS);
     assert_eq!(viewer.get_duck_best_outputs().row_count(), 4);
     assert_eq!(viewer.get_duck_current_outputs().row_count(), 4);
     assert!(viewer.get_duck_current_id().contains(&winner));
@@ -763,7 +763,10 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
     activate("training.duck.brain.best");
     activate("training.duck.brain.step");
     wait(&|| viewer.get_duck_drivers().row_count() == 8);
-    assert_eq!(viewer.get_duck_units().row_count(), 64);
+    assert_eq!(
+        viewer.get_duck_units().row_count(),
+        spacewars_ai::c3::RECURRENT_UNITS
+    );
     assert_eq!(
         viewer.get_duck_memory_units().row_count(),
         spacewars_ai::c3::RECURRENT_UNITS

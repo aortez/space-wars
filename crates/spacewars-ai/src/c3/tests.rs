@@ -6,7 +6,7 @@ fn saved_genome_reproduces_tournament_draws_and_mutation() {
     let parent = C3Genome::random(42, 0);
     let restored = C3Genome::from_json(&parent.to_json().unwrap()).unwrap();
     assert_eq!(parent.id(), restored.id());
-    assert_eq!(parent.parameter_count(), 47_444);
+    assert_eq!(parent.parameter_count(), 17_012);
     assert_ne!(parent.id(), C3Genome::random(42, 1).id());
     let offspring = |genome: &C3Genome| {
         let mut draws = EvolutionDraws::new(42, 4, 2, b"offspring");
@@ -49,28 +49,29 @@ fn mutation_spends_its_budget_on_every_layer_and_scales_by_sqrt_size_and_fan_in(
             .count();
         *changed.entry(name.split('.').next().unwrap()).or_insert(0) += count;
     }
-    assert_eq!(changed.len(), 12);
+    assert_eq!(changed.len(), 14);
     assert!(changed.values().all(|&n| n > 0), "{changed:?}");
-    // Compact actor/conv1 layers receive >= 6 perturbations under sqrt(N), vs 2 under linear.
-    assert!(changed["actor"] >= 6, "{changed:?}");
+    // Compact actor/conv1/rec1 layers receive >= 5 perturbations under sqrt(N), vs <= 2 under linear.
+    assert!(changed["actor"] >= 5, "{changed:?}");
     assert!(changed["conv1"] >= 6, "{changed:?}");
-    assert!(changed["rays_fc"] <= 46, "{changed:?}");
+    assert!(changed["fusion1"] <= 40, "{changed:?}");
     // The reset can land on a perturbed weight.
     assert!(
         (200..=201).contains(&changed.values().sum::<usize>()),
         "{changed:?}"
     );
 
-    // Fan-in sigma scaling gives wide rays_fc a smaller per-weight step than narrow object_fc1.
+    // Fan-in sigma scaling gives wide map_fc a smaller per-weight step than narrow object_fc1.
     assert!(
-        tensor_sigma_scale("rays_fc.weight", &[32, 512])
-            < tensor_sigma_scale("actor.weight", &[4, 64])
+        tensor_sigma_scale("map_fc.weight", &[16, 192])
+            < tensor_sigma_scale("actor.weight", &[4, RECURRENT_UNITS])
     );
     assert!(
         tensor_sigma_scale("object_fc1.weight", &[32, 16])
-            > tensor_sigma_scale("actor.weight", &[4, 64])
+            > tensor_sigma_scale("fusion1.weight", &[TRUNK_UNITS, 101])
     );
-    assert_eq!(tensor_sigma_scale("rays_fc.bias", &[32]), 1.0);
+    assert_eq!(tensor_sigma_scale("ray_fc.bias", &[16]), 1.0);
+    assert_eq!(tensor_sigma_scale("rec1.weight", &[TRUNK_UNITS]), 1.0);
 }
 
 #[test]
@@ -78,7 +79,9 @@ fn actor_row_mutation_flips_saturated_head_without_touching_other_outputs_or_tru
     let mut file = C3Genome::random(21, 0).file;
     // Saturate the Dive head (row 3) deeply positive so it is stuck ON.
     file.weights.get_mut("actor.bias").unwrap().values[3] = 2.0;
-    for w in &mut file.weights.get_mut("actor.weight").unwrap().values[3 * 64..4 * 64] {
+    for w in &mut file.weights.get_mut("actor.weight").unwrap().values
+        [3 * RECURRENT_UNITS..4 * RECURRENT_UNITS]
+    {
         *w = 0.25;
     }
     let saturated = C3Genome::from_file(file);
@@ -298,6 +301,28 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         out
     }
 
+    fn ref_conv1d<const W: usize>(x: &[f32], ch: usize, w: &Tensor, b: &Tensor) -> Vec<f32> {
+        let ow = W / 2;
+        let mut out = vec![0.0; 8 * ow];
+        for (c, plane) in out.chunks_exact_mut(ow).enumerate() {
+            let filter = &w.values[c * ch * 5..][..ch * 5];
+            plane.fill(b.values[c]);
+            for (ic, kernel) in filter.as_chunks::<5>().0.iter().enumerate() {
+                let row = &x[ic * W..][..W];
+                for (p, sum) in plane.iter_mut().enumerate() {
+                    let center = p * 2;
+                    for (k, &wk) in kernel.iter().enumerate() {
+                        *sum += wk * row[(center + k + W - 2) % W];
+                    }
+                }
+            }
+            for s in plane {
+                *s = s.tanh();
+            }
+        }
+        out
+    }
+
     let genome = C3Genome::random(99, 1)
         .mutated(
             &mut EvolutionDraws::new(99, 1, 0, b"offspring"),
@@ -348,12 +373,26 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         }
     }
     let mf = ref_linear(&pooled, &w["map_fc.weight"], &w["map_fc.bias"], true);
-    let rf = ref_linear(
-        obs.geometry.rays.as_flattened(),
-        &w["rays_fc.weight"],
-        &w["rays_fc.bias"],
-        true,
-    );
+    let mut ray_in = vec![0.0_f32; 6 * 128];
+    for i in 0..128 {
+        let (sin_a, cos_a) = encoder::ray_bearing_sin_cos(i);
+        ray_in[i] = obs.geometry.rays[i][0];
+        ray_in[128 + i] = obs.geometry.rays[i][1];
+        ray_in[2 * 128 + i] = obs.geometry.rays[i][2];
+        ray_in[3 * 128 + i] = obs.geometry.rays[i][3];
+        ray_in[4 * 128 + i] = sin_a;
+        ray_in[5 * 128 + i] = cos_a;
+    }
+    let r1 = ref_conv1d::<128>(&ray_in, 6, &w["ray_conv1.weight"], &w["ray_conv1.bias"]);
+    let r2 = ref_conv1d::<64>(&r1, 8, &w["ray_conv2.weight"], &w["ray_conv2.bias"]);
+    let mut pooled_rays = Vec::with_capacity(128);
+    for c in 0..8 {
+        for s in 0..16 {
+            let idx = c * 32 + s * 2;
+            pooled_rays.push(r2[idx].max(r2[idx + 1]));
+        }
+    }
+    let rf = ref_linear(&pooled_rays, &w["ray_fc.weight"], &w["ray_fc.bias"], true);
     let q = ref_linear(&obs.self_goal, &w["query.weight"], &w["query.bias"], false);
     let mut objs = Vec::new();
     let mut sc = Vec::new();
@@ -398,20 +437,20 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         .map(|&l| (1.0 / (1.0 + (-l).exp())).clamp(LEAK_ALPHA_MIN, LEAK_ALPHA_MAX))
         .collect();
     let mut state = C3State::default();
-    // Run two consecutive steps so non-zero leaky recurrent state in both h1 and h2 is verified.
+    // Run two consecutive steps so non-zero leaky recurrent state in both h1 (diagonal) and h2 (dense) is verified.
+    let zero_bias2 = Tensor {
+        shape: vec![RECURRENT_UNITS],
+        values: vec![0.0; RECURRENT_UNITS],
+    };
     for step in 0..2 {
         let f1_x = ref_linear(&x, &w["fusion1.weight"], &w["fusion1.bias"], false);
-        let zero_bias = Tensor {
-            shape: vec![TRUNK_UNITS],
-            values: vec![0.0; TRUNK_UNITS],
-        };
-        let f1_r = ref_linear(&ref_h1, &w["rec1.weight"], &zero_bias, false);
+        let rec1_w = &w["rec1.weight"].values;
         for i in 0..TRUNK_UNITS {
-            let cand = (f1_x[i] + f1_r[i]).tanh();
+            let cand = (f1_x[i] + rec1_w[i] * ref_h1[i]).tanh();
             ref_h1[i] = (ref_h1[i] + alpha1[i] * (cand - ref_h1[i])).clamp(-1.0, 1.0);
         }
         let f2_x = ref_linear(&ref_h1, &w["fusion2.weight"], &w["fusion2.bias"], false);
-        let f2_r = ref_linear(&ref_h2, &w["rec2.weight"], &zero_bias, false);
+        let f2_r = ref_linear(&ref_h2, &w["rec2.weight"], &zero_bias2, false);
         for i in 0..RECURRENT_UNITS {
             let cand = (f2_x[i] + f2_r[i]).tanh();
             ref_h2[i] = (ref_h2[i] + alpha2[i] * (cand - ref_h2[i])).clamp(-1.0, 1.0);
@@ -507,7 +546,7 @@ fn all_finite_rejects_every_non_finite_lane_and_accepts_subnormals() {
 }
 
 #[test]
-fn layer_rms_and_layer_distance_cover_all_twelve_layers() {
+fn layer_rms_and_layer_distance_cover_all_fourteen_layers() {
     let a = C3Genome::random(7, 0);
     let mut draws = EvolutionDraws::new(7, 1, 0, b"layer_distance_test");
     let b = a.mutated(&mut draws, 200, 1, 0.05).unwrap();
@@ -523,7 +562,9 @@ fn layer_rms_and_layer_distance_cover_all_twelve_layers() {
         "object_fc1",
         "object_fc2",
         "query",
-        "rays_fc",
+        "ray_conv1",
+        "ray_conv2",
+        "ray_fc",
         "rec1",
         "rec2",
     ];
@@ -759,22 +800,26 @@ fn lesions_clamp_targeted_subsystems_and_preserve_intact_behavior() {
     assert_eq!(a1, a2);
     assert!(a1.iter().any(|&v| v.abs() > 1e-4));
 
-    // NoSlowMem zeroes carried u32..u63 while updating u0..u31; NoFastMem does the opposite.
+    // NoSlowMem zeroes carried slow halves (h1[24..48], h2[16..32]) while updating fast halves; NoFastMem does the opposite.
+    let h1_half = TRUNK_UNITS / 2;
+    let h2_half = RECURRENT_UNITS / 2;
     let mut s_no_slow = C3State::default();
     genome
         .infer_lesioned(&obs, &mut s_no_slow, C3Lesion::NoSlowMem)
         .unwrap();
-    assert!(s_no_slow.hidden[..32].iter().any(|&v| v != 0.0));
-    assert!(s_no_slow.hidden[32..].iter().all(|&v| v == 0.0));
-    assert!(s_no_slow.h1[32..].iter().all(|&v| v == 0.0));
+    assert!(s_no_slow.hidden[..h2_half].iter().any(|&v| v != 0.0));
+    assert!(s_no_slow.hidden[h2_half..].iter().all(|&v| v == 0.0));
+    assert!(s_no_slow.h1[..h1_half].iter().any(|&v| v != 0.0));
+    assert!(s_no_slow.h1[h1_half..].iter().all(|&v| v == 0.0));
 
     let mut s_no_fast = C3State::default();
     genome
         .infer_lesioned(&obs, &mut s_no_fast, C3Lesion::NoFastMem)
         .unwrap();
-    assert!(s_no_fast.hidden[..32].iter().all(|&v| v == 0.0));
-    assert!(s_no_fast.h1[..32].iter().all(|&v| v == 0.0));
-    assert!(s_no_fast.hidden[32..].iter().any(|&v| v != 0.0));
+    assert!(s_no_fast.hidden[..h2_half].iter().all(|&v| v == 0.0));
+    assert!(s_no_fast.h1[..h1_half].iter().all(|&v| v == 0.0));
+    assert!(s_no_fast.hidden[h2_half..].iter().any(|&v| v != 0.0));
+    assert!(s_no_fast.h1[h1_half..].iter().any(|&v| v != 0.0));
 
     // ActionTrace exposes prev_hidden, updated hidden, and leak alphas matching recurrent_unit_stats.
     let stats = genome.recurrent_unit_stats();
