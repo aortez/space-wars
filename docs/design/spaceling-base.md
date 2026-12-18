@@ -6,20 +6,26 @@ picks it up, flies to a different part of the 5 and climbs back on.
 The wood supports it throughout the next downpour and keeps its
 boots dry in three later light showers.
 
+On two other clocks the pilot can build a [second refuge](#choosing-a-second-refuge).
+It leaves its first step in place, cuts another piece and carries it up
+another digit in two flights. On the running clock the new step keeps its
+boots dry for all but 29 ticks of a heavy shower. At 12:32 the pilot
+[uses both steps in successive showers](#two-showers-two-landings).
+
 ## What counts as progress
 
 | Goal | How to tell it worked |
 | --- | --- |
 | Keep a home | Leave the step, explore and land on the same body in a later storm. If the step falls, [recover or replace it](spaceling-scavenging.md#repairing-a-lost-step). |
 | Improve a home | After two floods, reuse an intact step on a better ledge. Beat the old site in a matched downpour and stay dry in the next light shower. |
-| [Save a second piece](#where-to-keep-a-spare) | Choose a second trip and a safe place for the spare. Revisit both pieces after the drain. When the pilot cannot save both, favor the footing that keeps it drier. |
+| [Save a second piece](#choosing-a-second-refuge) | Choose a second trip and a safe place for the spare. Revisit both pieces after the drain. When the pilot cannot save both, favor the footing that keeps it drier. |
 | Build with both pieces | Try a brace or [counterweight](spaceling-scavenging.md#can-a-second-piece-hold-the-roof-up). Measure dry time and stability with both pieces, then repeat without the second. Keep the improvement only if the second piece makes a difference. |
 | Work toward escape | Use the sheltered site to work on salvaged parts. Demonstrate the same useful job in Spacewars, then use the repaired equipment to leave under power. |
 
-The first two goals work in Clock. The pilot remembers one construction
-job. Experiments with a second piece suggest that storage needs a
-different kind of site. A ledge that works when the pilot stands on the
-wood can lose the same piece if left unattended.
+The pilot can now choose and use two separate sites. Light rain can
+leave both pieces in place. The empty first step washed away in the
+two matched downpours. A build in which the two pieces work together
+is still ahead.
 
 ## The 12:58 visit
 
@@ -259,6 +265,10 @@ Both later showers stay dry. No pilot here predicts the next digit.
 
 ## Where to keep a spare
 
+These early trials used a driver to request extra jobs. The
+[autonomous visits below](#choosing-a-second-refuge) leave the jobs to
+the pilot.
+
 We looked at 55 builds. At first delivery, every one had a loose
 segment that could yield a 37.5 kg cut. The pickup and lift checks
 found a route to another measured site in just two builds. After a
@@ -317,9 +327,253 @@ first step washed away. The spare supported the pilot throughout the
 storm and drain. In this visit the second piece is most useful as a
 second shelter.
 
-The next goal is for the pilot to choose that job and remember both
-pieces on its own. Compare the choice with the same pilot and just one
-piece. Count dry time under cover first, then how much usable wood the
-pilot can still reach. Try the opposite side of the 0 and change the
-digit while the pilot is away. A remembered place to land still needs
-a real piece of wood under the boots.
+## Choosing a second refuge
+
+The [pilot](../../scenarios/clock/src/stranded/scavenging/step/backup.rs)
+checks for a spare six seconds into the watch on a new step. It needs a
+quiet floor, a full pack and a steady footing. It will pass up the job if
+a reachable roof at least as low has already kept it dry. It has no
+forecast or knowledge of the next digit.
+
+1. **Find a route before cutting.** Use the ordinary pickup and lift
+   checks on another loose log. Look for a higher sheltered ledge on
+   the staging digit, separate from the home digit. Require less
+   headroom, fewer than two changes to the digit and a full 20 seconds
+   of readings during rain. Both halves must have collected less water
+   than the thickness of the flat piece. Prefer the lower peak, then
+   the cheaper lift.
+2. **Stop and reassess.** Fly to the lower ledge, release the piece,
+   climb onto it and recharge. Check the original step still has
+   support. Recheck the grip stance, the actual mass and position of
+   the cut, the flight path and charge for the second lift. Step off,
+   take hold again and aim for the drier half upstairs. The hand,
+   jetpack and jump use the [shared controls](spaceling-scavenging.md#one-job-four-starts).
+3. **Scout without wood if the cut is impractical.** At the end of the
+   watch, consider a higher ledge where the roof or gap saw water but
+   neither half collected a centimeter. Check clearance and range.
+   Only make the outing if the best candidate is on another digit.
+   The bare ledge earns its reputation when the pilot actually stands
+   there in rain.
+
+The [shelter record](../../scenarios/clock/src/stranded/shelter.rs) keeps
+the site, delivery and runoff comparisons for each piece. The job shown
+in `clock state` is still the latest one. On a return, the pilot checks the
+actual body, its support, a level top, headroom and current water. It
+keeps a valid target in flight. Otherwise it favors the step already
+underfoot, then a direct flight, past protection and lower charge cost.
+When an overhead branch blocks a climbing approach, the pilot can gain
+height beside it before crossing. Changing one digit retires only that
+digit's steps and measurements. The pilot can reuse either step, but
+[repairing a lost piece](spaceling-scavenging.md#repairing-a-lost-step)
+still starts from the latest delivery.
+
+### Did the wood help?
+
+These visits use the [physical tank rounds](https://github.com/aortez/space-wars/pull/1083).
+Use a 16:9 clock at 60 Hz. Start Tanks, then one light shower. Let it
+drain. Preview Evergreen, wait ten seconds and start Falling. The two
+[replays](../../scenarios/clock/src/stranded/tests/wood/step/reuse/backup.rs)
+differ in their timing.
+
+- At 05:53:00 use seed 9715. Advance the clock every second. Start
+  rain when Tanks ends and Evergreen as soon as rain drains. The pilot
+  delivers the first step to the 5 and takes another piece up the 0.
+- Hold 12:32:50 with seed 6889. Wait two seconds after Tanks and 162
+  ticks after the drain before Evergreen. The pilot builds on the 2,
+  lands another piece low on the 3, then carries it up the same digit.
+
+Wait 81 seconds after the first delivery. Run each rain amount from a
+fresh start. The table measures seconds with wet boots through the
+shower and drain. The first two columns of results use the one-step
+controller in [#1082](https://github.com/aortez/space-wars/pull/1082). In the middle column alone, give that pilot the
+upper destination seven seconds before rain, leaving the ledge bare.
+The pilot chooses all the actions and destinations in the last column.
+
+| Start | Rain | One step | Bare upper ledge, assigned | Second step, autonomous |
+| --- | --- | ---: | ---: | ---: |
+| 05:53 | Light | 0.32 | 0.00 | 0.00 |
+| 05:53 | Medium | 8.82 | 1.20 | 0.53 |
+| 05:53 | Heavy | 7.00 | 1.08 | 0.48 |
+| 12:32 | Light | 0.35 | 4.67 | 0.00 |
+| 12:32 | Medium | 20.82 | 14.28 | 4.70 |
+| 12:32 | Heavy | 25.78 | 21.25 | 11.27 |
+
+At 05:53 most of the protection comes from the site. At 12:32 the
+second piece saves another 599 wet ticks (9.98 seconds) over the bare
+ledge in heavy rain. Both empty first steps held through light rain.
+Both washed off in medium and heavy rain, even when the pilot went
+upstairs without cutting a second piece.
+
+Assigning the bare destination six and a half seconds before rain
+gave the same wet times in all six comparisons. At six and five and
+a half seconds the pilot could no longer start the same direct flight
+from rest. Those starts are excluded.
+
+### Two showers, two landings
+
+Hold 12:32:50 as above. Start light rain 220 seconds after the first
+delivery. From the floor the lower step on the 2 costs less charge.
+The pilot lands there and gets wet for 21 ticks.
+
+Start a second light shower 396 ticks after the drain. The pilot is
+now in flight with 39% charge. Only the higher step on the 3 is in
+range. It lands with 12% left and stays dry. The first piece still
+has support. With one step the pilot chose a bare roof and then its
+wood, getting wet for 697 and 97 ticks respectively.
+
+Starting that second shower six ticks earlier or later gives the same
+choice. Twelve ticks later the pilot returns to the first step and gets
+wet for 96 ticks. These timings test different routes from one start.
+
+A separate test on the running clock changes the hour after light rain
+to retire the 0 while keeping the 5. The pilot loses the second step's
+record and returns to the first piece on the 5.
+
+### What if rain interrupts the work?
+
+A shower during a second cut sends the pilot back to shelter. With a
+piece already in hand the pilot can finish a lift while its landing
+stays dry. A shower between lifts gives it fresh readings. If both
+halves of the lower shelf flooded above the flat piece, one side
+upstairs that stayed below that depth can justify finishing the lift.
+
+At 12:32 start light rain 1,400 ticks after delivery. The pilot is
+walking off the lower step on the 3 to get a grip. Its boot still
+touches the wood. It checks landing speed and position, comes back
+onto the piece and spends five ticks wet. It takes the same piece
+upstairs and lands on the drier half. Start heavy rain 1,190 ticks
+after the drain. The pilot spends 682 ticks (11.37 seconds) wet.
+
+The pilot can still improve the first step after abandoning a second
+cut. At 12:32 wait 551 ticks, then use light, medium, heavy, medium
+and light rain with 1,226 ticks after each drain. The pilot moves
+the first piece up the last digit after two floods. It spends 2.30
+seconds wet in the next medium shower, matching the one-step pilot.
+
+### Choosing a landing during a dive
+
+On the running 05:53 clock wait 5,510 ticks after the first delivery.
+Use heavy, heavy, light and heavy rain. Wait 45 seconds after each of
+the first two drains and 8,900 ticks after the third. The last shower
+catches the pilot diving away from the higher step. Even with 88%
+charge it cannot turn back and reach that step directly.
+
+The [flight estimate](../../scenarios/clock/src/stranded/flight.rs)
+allows for the time and distance to reverse direction, and the thrust
+needed to stop falling. The pilot lands on a closer ledge in the same
+row of the 0, recharges and takes off again. It reaches the wood 562
+ticks into the downpour with 8% charge left.
+
+Even with room to stop, the speed already gained changes the cost of
+a landing. For a 24 m drop straight down, coasting and braking from
+rest takes about 35% of a pack including the landing reserve. Starting
+at 20 m/s downward takes about 41%. A pilot with 40% left passes up
+that diversion.
+
+A second route tests braking over a dry floor panel. On the same
+running clock wait 3,649 ticks after delivery. Use medium, light and
+light rain with gaps of 5,095 and 1,980 ticks. The pilot uses the
+landing reserve to finish the descent, recharges and reaches shelter
+on the upper step 448 ticks into the last shower. It stays dry.
+
+### How often did the pilot find a second site?
+
+The first survey predates #1083. We replayed 55 visits in which the
+pilot had already built a step, 29 on running clocks and 26 on fixed
+ones. One fixed clock used a 4:3 display. The rest used 16:9. We
+started one downpour 81 seconds after delivery. Two pilots built a
+second refuge and six others scouted a bare roof. All eight gained
+dry time under cover over `55995cbe`. The other 47 tied. These are
+selected builders. They cannot tell us how often a fight will leave
+a pilot, suitable wood and two usable sites.
+
+We repeated the two-site and relocation schedules after #1083. The
+[one-step pilot](#the-1258-visit) and the new pilot made the same
+first delivery in each pair. As in the [earlier comparison](#matched-visits),
+a gain means more ticks dry and balanced on real support under a roof.
+Flying over water can keep boots dry while costing shelter time.
+The table counts complete pairs. The last column counts entire showers
+and drains, including the downpours. Read each row separately.
+
+| Compared with one step | Complete pairs | Gained | Tied | Lost | Showers with no wet ticks, before → after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 05:53 and 12:32, five showers with varied waits | 115 | 98 | 1 | 16 | 129 → 257 of 575 |
+| 05:53 and 12:32, one light shower | 30 | 17 | 2 | 11 | 0 → 16 of 30 |
+| 12:58, six showers with fixed waits | 9 | 0 | 2 | 7 | 30 → 30 of 54 |
+| 12:58, five showers with varied waits | 72 | 2 | 53 | 17 | 133 → 131 of 360 |
+
+Of the 120 schedules in the first row, both pilots finished 115.
+Over those pairs wet time fell from 4,613.48 to 2,390.08 seconds.
+The five incomplete pairs all started at 12:32. The rescue beam took
+only the original pilot in three, both pilots in one and only the
+new pilot in one. In each case the pilot ran out of reachable landings.
+To see the new pilot stall, wait 6,889 ticks after delivery and 2,287
+after each drain. Use heavy, medium, medium, heavy and heavy rain.
+
+### Losing both pieces
+
+The largest loss in the first row came at 12:32. Start medium rain 772
+ticks after delivery. Wait 4,389 ticks after each drain and follow with
+heavy, heavy, light and medium rain. The pilot is carrying the second
+piece when the first shower starts. It lands on the lower shelf and
+gets wet for 10.22 seconds, down from 20.82 on the original step.
+The empty first step washes away, ruling out the next lift. The second
+piece stops supporting the pilot during the third shower. Neither piece
+shelters it in the last two. Across all five showers the new pilot lost
+32.90 seconds of dry shelter time and spent 22.68 seconds longer wet.
+
+### Other tradeoffs
+
+In 26 of the 30 visits with one light shower, the pilot got less wet.
+Wet time dropped from 10 seconds to 2.08 across those visits. The extra
+travel also cost 14.18 seconds of dry shelter time.
+
+At 12:58 the pilot still spent 13.35 seconds wet in the third downpour
+and stayed dry through the three light showers on the 81-second schedule.
+All 30 light showers across the nine fixed schedules stayed dry. The
+pilot spent 8.80 fewer seconds dry under cover across those nine visits.
+Across the 72 varied schedules it lost 1.18 seconds of dry shelter time
+and spent 1.35 fewer seconds wet. Two fewer light showers stayed dry
+throughout.
+
+<details>
+<summary>How to repeat the two-site visits</summary>
+
+Use the [earlier schedules](#matched-visits) with the 4.2-second
+opening for both series at 12:58.
+
+For the first two rows use the starts from [the wood comparison](#did-the-wood-help).
+For each set of five-shower visits, seed Python's `random.Random`
+once. Do half the visits at 05:53 and the rest at 12:32. Draw
+inclusive integers in sequence for the wait after delivery
+(120–8,040 ticks) and the wait after each drain (900–5,940 ticks).
+Repeat that gap for all four waits. Use L for light, M for medium
+and H for heavy.
+
+- For 36 visits, seed with 591382. Cycle through LLHHH, HHHLL, MLLMH,
+  HMLLM, LMHML and LHMHL.
+- For 24 visits, seed with 470361. Cycle through HMLHL, LHLMM, HHLHL
+  and MHMLH.
+- For 36 visits, seed with 6190171. Cycle through HLHLM, HMLML, MLLHM,
+  LMMHH, HHMML and LMLHM.
+- For the last 24, seed with 771425. After drawing the two waits for
+  each visit, draw five amounts with `choice("LMH")`.
+- For the single light shower, use each of 360, 510, 702, 772, 900,
+  1,210, 1,380, 1,480, 1,675, 1,760, 1,900, 2,000, 2,460, 5,400 and
+  7,000 ticks after delivery at each start.
+
+</details>
+
+### Can the pilot leave the first step unattended?
+
+At 12:32 the pilot kept the first piece underfoot through the medium
+and heavy showers in the one-step comparison. When it flew to the
+upper shelf, the empty first piece washed off in both. That also
+happened in the control with no second cut.
+
+The next test is to keep the first step on its ledge while the pilot
+is away. Try a second piece as a brace or [counterweight](spaceling-scavenging.md#can-a-second-piece-hold-the-roof-up).
+Require the pilot to fetch it, place it, leave, then land on the
+original wood after a downpour. Repeat without the brace. Check
+support through the drain, dry time on return and whether the pilot
+can still get a grip to make repairs.

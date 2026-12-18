@@ -2400,23 +2400,36 @@ After a slip on foot it waits for the wood to settle, checks the route
 and takes a fresh grip. It can retry once on the same trip. The original
 mark and 30-second limit stay put. Either delivery requires the wood to
 rest within 35 cm of the mark for half a second on the intended support.
-A knockdown, a new event, a disappearing ledge or losing the load in
-flight ends the attempt. The pieces stay in the room.
+A knockdown, a disappearing ledge or losing the load in flight ends the
+attempt. A new event usually ends it too. The pieces stay in the room.
 See [the replays](design/spaceling-scavenging.md#when-the-first-pull-fails).
 
-**Coming back.** When rain finds the pilot out in the open, it checks
-its [old step](design/spaceling-scavenging.md#back-before-0330) first.
-It needs the same piece on the same covered cell, a stable top high
-enough to keep its boots dry, room to land and enough charge to reach it. It
-aims for the wood where it lies now. If the wood moves out from under
-the approach, the pilot looks for other shelter. After two showers
-soak the pilot on the step, it will try a nearby roof that previously
-kept it dry if the roof is at least as low.
+**A second shelter.** Early in the watch the pilot may
+[build another step](design/spaceling-base.md#choosing-a-second-refuge)
+on a higher ledge of a different digit. It leaves the first step in
+place. It cuts another log, carries the piece to a lower ledge and
+climbs onto it to recharge. With room to take hold again and a clear
+path up, it flies the same piece to the higher ledge. Rain can interrupt
+the job. With the wood in hand it may finish a lift to a dry landing.
+Without a useful cut the pilot can scout a promising roof on its own.
 
-When the wood is beyond its range in midair, the pilot can land on
-a nearer covered block in the same row and recharge for the last hop.
-From the ground it will plan two flights for a proven step, choosing a
-covered stop along the way. It checks the step again before leaving.
+**Coming back.** When rain finds the pilot out in the open, it checks
+its [remembered steps](design/spaceling-scavenging.md#back-before-0330)
+first. Each needs the same piece on the same covered cell, a stable
+top high enough to keep its boots dry and room to land. The pilot
+favors a step at its feet, then a direct flight, past protection and
+lower charge cost. It aims for the wood where it lies now. If the wood
+moves during the approach, the pilot looks for other shelter. After
+two showers soak it on the step, the pilot will try a nearby roof that
+previously kept it dry if the roof is at least as low.
+
+The pilot [checks how far it will fall](design/spaceling-base.md#choosing-a-landing-during-a-dive)
+before the pack can stop a dive. It passes up a landing too close for
+a safe turn. If the wood is out of reach, the pilot can land on a
+closer block in the same row and recharge for the last hop. It can
+also finish braking over a dry floor panel to recharge. From the
+ground it will plan two flights for a proven step, choosing a covered
+stop along the way. It checks the step again before leaving.
 
 A change from 03:27 to 03:28 leaves a step on the 2 alone. At 03:30
 the 3 replaces every cell of the 2, including the bottom row that
@@ -2434,8 +2447,8 @@ turns to grip the wood, flies it across and jumps back on. Rain before
 the grip sends the pilot back onto the old step. With the piece in hand,
 it can finish the move while the landing stays dry.
 
-**Repairing a step.** When the piece has cleared its old ledge, the
-builder can [look for it below](design/spaceling-scavenging.md#repairing-a-lost-step)
+**Repairing a step.** When the most recent delivery has cleared its
+ledge, the builder can [look for it below](design/spaceling-scavenging.md#repairing-a-lost-step)
 during a quiet spell. It searches one cell to either side of the last
 sighting. If it sees the piece resting on the floor, it can cross over
 to grip it from the other side. A matching recess on a new digit can
@@ -2447,21 +2460,23 @@ feasible lift for that piece. Every lift keeps the landing reserve.
 
 If recovery fails, the pilot can cut another loose log for a useful
 step. The search and either kind of repair share a 30-second budget.
-A later loss can prompt another search. An abandoned attempt ends
-the work. If rain interrupts a climb and the pilot stands dry on the
-wood, it can return to that spot in another storm. The job still reads
-`abandoned`. Floor deliveries stay one-off jobs.
+A later loss can prompt another search. The pilot skips the search
+if that step soaked it twice and a proven roof at least as low is in
+reach. It can still return to an earlier step or move it after an
+abandoned job. If rain interrupts a climb and the pilot stands dry
+on the wood, it can return to that spot in another storm. The job
+still reads `abandoned`. Floor deliveries stay one-off jobs.
 
-The optional `stranded.spaceling.wood_trip` in `clock state` identifies
-the wood by `entity`. Its `stage` is `approaching`, `cutting`, `pulling`,
-`carrying`, `settling`, `climbing`, `delivered` or `abandoned`. A step
-trip includes `step_on`, the zero-based digit slot, column and row of
-the target ledge. A floor delivery omits it. When the pilot flies
-the bare piece, `entity` follows that piece and `cut_from` names the original
-log. When it pulls the shortened tip, `entity` stays with the original log
-and `offcut` names the bare half left behind. The three horizontal
-positions `from_milli`, `goal_milli` and `at_milli` give the start,
-target and last observation in millimeters. The last observation stops
+The optional `stranded.spaceling.wood_trip` in `clock state` shows
+the latest job and identifies its wood by `entity`. Its `stage` is
+`approaching`, `cutting`, `pulling`, `carrying`, `settling`, `climbing`,
+`delivered` or `abandoned`. A step trip includes `step_on`, the zero-based
+digit slot, column and row of the target ledge. A floor delivery omits
+it. When the pilot flies the bare piece, `entity` follows that piece
+and `cut_from` names the original log. When it pulls the shortened tip,
+`entity` stays with the original log and `offcut` names the bare half
+left behind. The three horizontal positions `from_milli`, `goal_milli`
+and `at_milli` give the start, target and last observation in millimeters. The last observation stops
 updating when the trip ends.
 Returning for shelter leaves the delivery record alone. Moving a step
 changes the target and keeps both wood IDs. A repair starts a new trip.
