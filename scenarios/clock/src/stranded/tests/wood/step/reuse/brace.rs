@@ -405,6 +405,71 @@ fn the_builder_can_return_after_the_downpour_when_the_higher_digit_changes() {
 }
 
 #[test]
+fn the_original_step_keeps_the_pilot_dry_after_runoff_takes_the_upper_one() {
+    use ClockRainAmount::{Heavy, Light, Medium};
+    let Build {
+        mut state,
+        start: delivered,
+        home,
+        step,
+        upper,
+        ..
+    } = braced();
+    // Leave the clock alone. In this schedule from the five-shower
+    // visits the pilot is away from both steps in the fourth storm.
+    while state.simulation_tick() < delivered + 6545 {
+        tick(&mut state);
+    }
+    let gap = |state: &mut ClockState| {
+        for _ in 0..2789 {
+            tick(state);
+        }
+    };
+    for amount in [Heavy, Medium, Heavy] {
+        shower(&mut state, upper, amount);
+        assert!(home.braced(state.arena.world().unwrap(), step));
+        gap(&mut state);
+    }
+
+    state.config.rain_amount = Medium;
+    start(&mut state, ClockEventKind::Rain);
+    while state.event_kind().is_some() {
+        tick(&mut state);
+    }
+    let world = state.arena.world().unwrap();
+    assert!(!world.contains_body(upper));
+    assert!(home.braced(world, step));
+    assert!(ledges::supports(world, home.ledge(), step));
+
+    // A failed search for the missing piece must not prevent a
+    // return to the original one, or count as success on that step.
+    gap(&mut state);
+    assert_eq!(
+        spaceling(&state).shelter.protection(home, Some(step)),
+        Protection::Untested
+    );
+    state.config.rain_amount = Light;
+    start(&mut state, ClockEventKind::Rain);
+    let mut sheltered = 0;
+    while let Some(ActiveEvent::Rain(rain)) = &state.active_event {
+        let pilot = spaceling(&state);
+        if let Some(site) = pilot.perch {
+            assert!(!site.wet_boot(rain, pilot.feet, pilot.angle));
+        }
+        if pilot.phase == Phase::Sheltering {
+            assert_eq!(supported_by(&state, step), home);
+            sheltered += 1;
+        }
+        tick(&mut state);
+    }
+    assert!(sheltered > 55 * SECOND);
+    assert_eq!(
+        spaceling(&state).shelter.protection(home, Some(step)),
+        Protection::Proven
+    );
+}
+
+#[test]
 fn a_low_diversion_climbs_while_crossing_to_the_braced_step() {
     let Build {
         mut state,
