@@ -540,7 +540,33 @@ impl Stranded {
         true
     }
 
-    /// The step moved, but the pilot chose the very same block. Keep
+    /// A new digit can light a fresh block directly under both boots.
+    /// Finishing the same descent takes less charge than a diversion.
+    pub(super) fn replacement_below(
+        &self,
+        world: &PhysicsWorld,
+        blocks: &[Block],
+        around: Surroundings<'_>,
+    ) -> Option<Block> {
+        let old = self.place.block()?;
+        let offset = self.feet - old.feet;
+        if !self.flight?.launched
+            || self.perch != Some(old)
+            || around.bars_falling()
+            || offset.y < 0.
+            || offset.x.abs() + self.spaceling.spec().radius > CELL_HALF * self.layout.pitch
+            || around.near_crow(old.feet, self.layout.pitch)
+            || around.wet(old.feet)
+        {
+            return None;
+        }
+        blocks
+            .iter()
+            .copied()
+            .find(|b| b.surface != old.surface && b.feet == old.feet && self.clear_perch(world, b))
+    }
+
+    /// The wood moved or the digit changed under the landing. Keep
     /// the launch, approach side and time in flight. If the wood still
     /// catches the boots, check_flight measures arrival on its top.
     pub(super) fn land_on_ledge(&mut self) {
@@ -703,6 +729,16 @@ impl Stranded {
                 && (self.feet.y - self.place.feet().y).abs() < 0.2
                 && (self.feet.x - self.place.feet().x).abs() < CELL_HALF * self.layout.pitch
             {
+                self.settle(around.raining(), flagged);
+            } else if !around.bars_falling()
+                && let Some(support) = suit.support
+                && let Some(block) = blocks(self.layout, around.surfaces)
+                    .into_iter()
+                    .find(|b| b.ledge() == support.collider.entity)
+            {
+                // A step on another digit keeps its own ledge solid.
+                // The boots can come to rest on it en route to the floor.
+                self.place = Place::Block(block);
                 self.settle(around.raining(), flagged);
             } else {
                 self.leave(world, Departure::NoPlace);

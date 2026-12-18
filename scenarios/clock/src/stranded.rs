@@ -1112,7 +1112,14 @@ impl Stranded {
             Some(place) => {
                 self.fly(place);
             }
-            None => self.hover(world),
+            None => {
+                if let Some(block) = self.replacement_below(world, &blocks, around) {
+                    self.place = Place::Block(block);
+                    self.land_on_ledge();
+                } else {
+                    self.hover(world);
+                }
+            }
         }
     }
 
