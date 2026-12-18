@@ -1,6 +1,6 @@
 //! Compare water above two working steps or two possible placements.
 //! Only the pilot's actual footing contributes to shelter history.
-use super::BOOT_HEIGHT;
+use super::{BOOT_HEIGHT, SECOND};
 
 #[derive(Clone, Copy, Default)]
 struct Flood {
@@ -11,6 +11,14 @@ struct Flood {
 }
 
 impl Flood {
+    // Compare equal spans of the same storm. A shorter flood at
+    // the boots must not come at the cost of longer under water.
+    fn drier_than(self, other: Self) -> bool {
+        self.observed == other.observed
+            && self.submerged <= other.submerged
+            && self.wet + SECOND <= other.wet
+    }
+
     fn saved(self, other: Self) -> Option<u64> {
         if self.observed == 0 || other.observed != self.observed || other.peak > self.peak {
             return None;
@@ -22,7 +30,7 @@ impl Flood {
 /// Follow one side of a ledge at a fixed height over two storms.
 pub(super) struct StepGauge {
     column: usize,
-    depth: f32,
+    initial_depth: Option<f32>,
     boot: f32,
     previous: Flood,
     current: Flood,
@@ -30,23 +38,24 @@ pub(super) struct StepGauge {
 
 impl StepGauge {
     pub(super) fn new(peaks: [f32; 2], height: f32) -> Option<Self> {
-        let gauge = Self::at(peaks, usize::from(peaks[0] >= peaks[1]), height);
+        let column = usize::from(peaks[0] >= peaks[1]);
+        let depth = peaks[column];
         // Only propose moving to a site where a step could have helped.
         (BOOT_HEIGHT..height)
-            .contains(&gauge.depth)
-            .then_some(gauge)
+            .contains(&depth)
+            .then(|| Self::at(column, height, Some(depth)))
     }
 
     /// Use the side and height where the step actually settled,
-    /// even on a shelf that was dry before construction.
-    pub(super) fn installed(peaks: [f32; 2], top: super::Vec2) -> Self {
-        Self::at(peaks, usize::from(top.x >= 0.), top.y)
+    /// even if the shelf has never seen rain.
+    pub(super) fn installed(top: super::Vec2) -> Self {
+        Self::at(usize::from(top.x >= 0.), top.y, None)
     }
 
-    fn at(peaks: [f32; 2], column: usize, height: f32) -> Self {
+    fn at(column: usize, height: f32, initial_depth: Option<f32>) -> Self {
         Self {
             column,
-            depth: peaks[column],
+            initial_depth,
             boot: height + BOOT_HEIGHT,
             previous: Flood::default(),
             current: Flood::default(),
@@ -91,17 +100,16 @@ impl StepGauge {
         } else {
             (self.previous, other.previous)
         };
-        // When both steps already exist, compare how long the water
-        // would reach the boots and visor at each installed height.
-        // A single splash can set the peak for the whole storm.
-        a.observed >= full
-            && a.observed == b.observed
-            && a.submerged <= b.submerged
-            && a.wet + super::SECOND <= b.wet
+        a.observed >= full && a.drier_than(b)
+    }
+
+    /// A pilot in rising water may need to leave before this storm ends.
+    pub(super) fn drier_now(&self, other: &Self) -> bool {
+        self.current.drier_than(other.current)
     }
 
     pub(super) fn saved(&self, other: &Self) -> Option<u64> {
-        if other.depth > self.depth {
+        if other.initial_depth? > self.initial_depth? {
             return None;
         }
         let last = self.previous.saved(other.previous)?;
@@ -117,12 +125,34 @@ mod tests {
     fn measure_the_installed_step_even_if_the_other_half_was_dry() {
         let peaks = [0., 0.1];
         assert!(StepGauge::new(peaks, 0.25).is_none());
-        let mut gauge = StepGauge::installed(peaks, engine_core::Vec2::new(0.3, 0.5));
+        let mut gauge = StepGauge::installed(engine_core::Vec2::new(0.3, 0.5));
         gauge.observe(0, 0.8);
         gauge.observe(1, 0.45);
         gauge.observe(1, 0.56);
         assert_eq!(gauge.current.observed, 2);
         assert_eq!(gauge.current.wet, 1);
+    }
+
+    #[test]
+    fn live_runoff_can_justify_an_escape_without_a_complete_shower() {
+        let mut here = StepGauge::installed(engine_core::Vec2::new(-0.2, 0.25));
+        let mut there = StepGauge::installed(engine_core::Vec2::new(0.2, 0.25));
+        for _ in 1..SECOND {
+            here.observe_step(0, 0.4, 0.8);
+            there.observe_step(1, 0.2, 0.8);
+        }
+        assert!(!there.drier_now(&here));
+        here.observe_step(0, 0.4, 0.8);
+        assert!(!there.drier_now(&here)); // Unequal samples.
+        there.observe_step(1, 0.2, 0.8);
+        assert!(there.drier_now(&here));
+        assert!(!there.drier_than(&here)); // Too early to prefer it next time.
+        here.observe_step(0, 0.4, 0.8);
+        there.observe_step(1, 2.0, 0.8);
+        assert!(!there.drier_now(&here)); // Water over the visor.
+        here.begin_shower();
+        there.begin_shower();
+        assert!(!there.drier_now(&here));
     }
 
     #[test]
@@ -145,9 +175,9 @@ mod tests {
         assert_eq!(here.saved(&there), None); // Incomplete comparison.
         there.observe(1, 0.3);
         assert_eq!(here.saved(&there), Some(1));
-        there.depth = 0.21;
+        there.initial_depth = Some(0.21);
         assert_eq!(here.saved(&there), None);
-        there.depth = 0.1;
+        there.initial_depth = Some(0.1);
         there.forget_previous();
         assert_eq!(here.saved(&there), None);
     }
@@ -181,7 +211,7 @@ mod tests {
 
     #[test]
     fn choose_between_built_steps_by_time_at_the_boots_and_visor() {
-        let make = |height| StepGauge::installed([0.; 2], engine_core::Vec2::new(0.1, height));
+        let make = |height| StepGauge::installed(engine_core::Vec2::new(0.1, height));
         let mut low = make(0.25);
         let mut high = make(0.5);
         let suit = engine_rapier::spaceling::SpacelingSpec::default();

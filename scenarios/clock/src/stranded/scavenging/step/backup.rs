@@ -68,7 +68,7 @@ impl Stranded {
         let first = self.shelter.steps().find(|&(id, _)| id != old.wood);
         // The pilot has just put the old step down. Use its one
         // follow-up opportunity for the block left on the floor.
-        if self.restored_step(old.wood) {
+        if self.restored_step() == Some(old.wood) {
             let Some((wood, home)) = first else {
                 return false;
             };

@@ -29,6 +29,9 @@ const REST_TICKS: u64 = SECOND / 2;
 const STILL_SPEED: f32 = 0.12;
 const APPROACH_TICKS: u64 = 3 * SECOND;
 const CUT_TICKS: u64 = SECOND;
+// Rest between legs of the same build. Starting another trip still
+// requires a full pack and stable footing.
+pub(super) const WORK_PAUSE: u64 = 2 * SECOND;
 const SETTLE_TICKS: u64 = 3 * SECOND;
 // Include the crossing and a possible recharge on the way to the wood.
 const LIMIT: u64 = 30 * SECOND;

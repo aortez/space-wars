@@ -222,6 +222,16 @@ impl Shelter {
         pa.cmp(&pb)
     }
 
+    /// A new step may have no history, or both sites may have
+    /// flooded before. Compare their actual heights in this storm.
+    fn drier_now(&self, a: BodyId, b: BodyId) -> bool {
+        self.steps[&a]
+            .installed
+            .as_ref()
+            .zip(self.steps[&b].installed.as_ref())
+            .is_some_and(|(there, here)| there.drier_now(here))
+    }
+
     pub(super) fn delivery(&self, wood: BodyId) -> Option<scavenging::Trip> {
         self.steps.get(&wood)?.delivery
     }
@@ -267,11 +277,7 @@ impl Shelter {
         top: Option<Vec2>,
     ) {
         if let Some(step) = self.steps.get_mut(&wood) {
-            step.installed = self
-                .high_water
-                .get(&site.key)
-                .zip(top)
-                .map(|(water, top)| StepGauge::installed(water.peaks, top - site.feet));
+            step.installed = top.map(|point| StepGauge::installed(point - site.feet));
             step.site = site;
             step.delivery = Some(trip);
         }
@@ -588,7 +594,7 @@ impl Stranded {
             let step = self.supporting_step(world, here, support)?;
             // Rain can catch a builder between salvage trips. The
             // upper step is still a way out if the new site floods.
-            if !here.braced(world, step) && !self.restored_step(step) {
+            if !here.braced(world, step) && !self.salvaged(step) {
                 return None;
             }
             Some(step)
@@ -604,7 +610,10 @@ impl Stranded {
                 0 => {}
                 1 if self.shelter.wet_ticks >= SECOND => {
                     let better = match from {
-                        Some(step) => self.shelter.compare_steps(id, step).is_gt(),
+                        Some(step) => {
+                            self.shelter.compare_steps(id, step).is_gt()
+                                || self.shelter.drier_now(id, step)
+                        }
                         None => self.shelter.protection(site, Some(id)) == Protection::Proven,
                     };
                     if !better {

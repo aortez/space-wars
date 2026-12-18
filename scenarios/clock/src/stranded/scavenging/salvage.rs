@@ -38,12 +38,20 @@ impl Stranded {
         true
     }
 
-    pub(in crate::stranded) fn restored_step(&self, wood: BodyId) -> bool {
-        self.trip.is_some_and(|job| {
-            matches!(job.plan, Plan::Salvage { .. })
-                && job.stage == Stage::Delivered
-                && job.wood == wood
-        })
+    /// Rain can catch the pilot on the loose step on either side of
+    /// the return trip. Keep an escape route until the fit succeeds.
+    pub(in crate::stranded) fn salvaged(&self, wood: BodyId) -> bool {
+        self.restored_step() == Some(wood)
+            || self.trip.is_some_and(|job| {
+                matches!(job.plan,
+                Plan::Brace { reclaimed: true, step, .. } if step == wood)
+            })
+    }
+
+    pub(in crate::stranded) fn restored_step(&self) -> Option<BodyId> {
+        let job = self.trip?;
+        (matches!(job.plan, Plan::Salvage { .. }) && job.stage == Stage::Delivered)
+            .then_some(job.wood)
     }
 
     /// Check the block on the return trip before closing the hand.

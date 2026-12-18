@@ -300,7 +300,7 @@ impl Stranded {
         trip.hand = None;
         trip.stage = Stage::Delivered;
         self.settle(false, false);
-        self.until = self.age + 2 * SECOND;
+        self.until = self.age + WORK_PAUSE;
     }
 
     /// Correct a slow drift with an ordinary walk while the timber
@@ -355,8 +355,10 @@ impl Stranded {
         trip: Trip,
     ) -> bool {
         let Plan::Brace {
+            step,
             refuge,
             watch_until,
+            reclaimed,
             ..
         } = trip.plan
         else {
@@ -375,6 +377,20 @@ impl Stranded {
         let Some(there) = self.shelter.delivery(refuge).and_then(|job| job.site) else {
             return false;
         };
+        // If the higher refuge has yet to prove itself, keep our
+        // weight on the recovered step. Rising water can still force
+        // a crossing once the two sites can be compared.
+        if interrupted
+            && reclaimed
+            && self.shelter.protection(there, Some(refuge)) != Protection::Proven
+            && self
+                .spaceling
+                .snapshot(world)
+                .and_then(|suit| suit.support)
+                .is_some_and(|foot| foot.collider == solid(step))
+        {
+            return false;
+        }
         let blocks = blocks(self.layout, around.surfaces);
         let Some((site, wood, top)) = self.step_landing(world, &blocks, around, there, refuge)
         else {

@@ -1362,9 +1362,14 @@ impl Stranded {
                     self.facing = -self.facing;
                     self.look = self.age + self.rng.random_range(LOOK);
                 }
-                // Look for a second job once during the watch. After a
-                // shower the pause can end sooner, on the lower ledge.
-                let check = self.until.min(self.since + *BLOCK_STAY.start());
+                // Look for a second job once during the watch. A
+                // block left on the floor is already part of this job.
+                let pause = if self.restored_step().is_some() {
+                    scavenging::WORK_PAUSE
+                } else {
+                    *BLOCK_STAY.start()
+                };
+                let check = self.until.min(self.since + pause);
                 if self.age == check && self.consider_spare(world, around) {
                     return;
                 }
