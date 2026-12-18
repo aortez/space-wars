@@ -137,3 +137,80 @@ fn a_step_on_a_previously_dry_shelf_can_still_win_the_next_comparison() {
         [(upper, shelf)]
     );
 }
+
+#[test]
+fn the_builder_takes_off_as_the_braced_step_loses_its_digit_at_six() {
+    let Build {
+        mut state,
+        home,
+        step,
+        upper,
+        cleat,
+        ..
+    } = tight_ledge();
+    let shelf = standing_on(&state, upper);
+    state.config.rain_amount = ClockRainAmount::Heavy;
+    start(&mut state, ClockEventKind::Rain);
+    while let Some(ActiveEvent::Rain(rain)) = &state.active_event {
+        assert_eq!(supported_by(&state, upper), shelf);
+        let pilot = spaceling(&state);
+        assert!(!shelf.wet_boot(rain, pilot.feet, pilot.angle));
+        assert!(home.braced(state.arena.world().unwrap(), step));
+        advance_clock(&mut state);
+    }
+
+    // Catch the pilot flying over the 5. The upper refuge is still
+    // there but out of reach on the remaining charge.
+    let overhead = state.simulation_tick() + 2120;
+    advance_to(&mut state, overhead);
+    let world = state.arena.world().unwrap();
+    let pilot = spaceling(&state);
+    assert_eq!(pilot.phase, Phase::Flying);
+    assert!(ledges::supports(world, shelf.ledge(), upper));
+    let top = |wood| {
+        let (low, high) = world.body_solid_bounds(wood).unwrap();
+        Vec2::new((low.x + high.x) / 2., high.y)
+    };
+    assert!(!pilot.reachable(world, top(upper)));
+    assert!(pilot.reachable(world, top(step)));
+    state.config.rain_amount = ClockRainAmount::Light;
+    start(&mut state, ClockEventKind::Rain);
+    assert_eq!(spaceling(&state).place.block(), Some(home));
+    let (mut aboard, mut wet) = (0, 0);
+    while state.reading().unwrap().hour() == 5 {
+        let Some(ActiveEvent::Rain(rain)) = &state.active_event else {
+            panic!("rain ended before six")
+        };
+        let pilot = spaceling(&state);
+        if pilot.phase == Phase::Sheltering {
+            assert_eq!(supported_by(&state, step), home);
+            aboard += 1;
+            wet += u64::from(home.wet_boot(rain, pilot.feet, pilot.angle));
+        }
+        advance_clock(&mut state);
+    }
+    assert!(aboard > 48 * SECOND);
+    assert!(wet < SECOND);
+
+    // The same square lights on the 6. Only the timber joint survives.
+    assert_eq!(spaceling(&state).phase, Phase::Flying);
+    for _ in 0..SECOND {
+        advance_clock(&mut state);
+    }
+    let world = state.arena.world().unwrap();
+    assert!(!world.contains_joint(home.anchor()));
+    assert!(world.contains_joint(ledges::seam(step)));
+    for wood in [step, cleat] {
+        assert!(world.motion(wood).unwrap().position.y < home.feet.y - 5.);
+    }
+    let pilot = spaceling(&state);
+    assert!(pilot.feet.y > home.feet.y + 5.);
+    assert!(!pilot.shelter.knows_step(step, home));
+    while state.event_kind().is_some() {
+        advance_clock(&mut state);
+    }
+    let pilot = spaceling(&state);
+    assert_eq!(pilot.phase, Phase::Standing);
+    assert_eq!(pilot.perch.unwrap().key, [1, 0, 3]);
+    assert!(pilot.shelter.knows_step(upper, shelf));
+}
