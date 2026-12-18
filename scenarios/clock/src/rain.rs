@@ -604,7 +604,7 @@ impl RainEvent {
         }
         if let Some(floats) = &mut self.floats {
             floats.move_floor(floor);
-            floats.step(&self.water, 5.0);
+            floats.step(&self.water.pools()[..self.surfaces.floor_pools], 5.0);
             if floats.position().unwrap().y + floats.half_extents.length()
                 < self.layout.bounds_min.y
             {

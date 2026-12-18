@@ -48,15 +48,12 @@ impl DuckEvent {
             .map(|p| (self.render_position(p), f64::from(self.radius)))
     }
 
-    pub(super) fn prepare_responsive_spawn(&mut self, water: Option<&WaterWorld>) {
+    pub(super) fn prepare_responsive_spawn(&mut self, pools: &[Pool]) {
         let x = self.render_position(Vec2::new(self.radius * 6.0, 0.0)).x;
         let mut y = self.terrain.panel_spawn_y(x);
-        if let Some(water) = water {
-            // Only the two panel pools supply the entrance, not digit ledges.
-            for pool in water.pools().iter().take(2) {
-                for c in pool.columns_in_range(f64::from(x) - 1e-4, f64::from(x) + 1e-4) {
-                    y = y.max(c.surface as f32 + self.radius * 1.05);
-                }
+        for pool in pools {
+            for c in pool.columns_in_range(f64::from(x) - 1e-4, f64::from(x) + 1e-4) {
+                y = y.max(c.surface as f32 + self.radius * 1.05);
             }
         }
         self.spawn_motion = Some((Vec2::new(x, y), Vec2::ZERO));

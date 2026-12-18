@@ -78,7 +78,7 @@ impl DuckEvent {
     pub(in crate::events::duck) fn decide_flap_detour(
         &mut self,
         world: &PhysicsWorld,
-        water: Option<&WaterWorld>,
+        pools: &[Pool],
     ) -> Option<Command> {
         self.ledge.detour.stats.clearance_queries = 0;
         if self.player.is_some() || self.ledge.detour.stats.phase == DetourPhase::Finished {
@@ -110,7 +110,7 @@ impl DuckEvent {
                 return None;
             }
             let landing = self.ledge.detour.landing.unwrap();
-            if !landing.valid(self, world) || !landing.dry(water, self.radius) {
+            if !landing.valid(self, world) || !landing.dry(pools, self.radius) {
                 self.finish_flap_detour(Outcome::Blocked);
                 return None;
             }
@@ -126,7 +126,7 @@ impl DuckEvent {
                 DetourPhase::Pending | DetourPhase::Approaching
             )
         {
-            return self.decide_direct_flap_approach(world, water);
+            return self.decide_direct_flap_approach(world, pools);
         }
         match self.ledge.detour.stats.phase {
             DetourPhase::Pending => {
@@ -139,7 +139,7 @@ impl DuckEvent {
                 if !self.grounded(world) {
                     return Some(still());
                 }
-                let Some((edge, landing)) = self.plan_flap_detour(world, water) else {
+                let Some((edge, landing)) = self.plan_flap_detour(world, pools) else {
                     self.finish_flap_detour(Outcome::Unsafe);
                     return None;
                 };

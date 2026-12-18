@@ -61,7 +61,9 @@ use engine_rapier::world::{
     BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
     PhysicsWorld, PhysicsWorldConfig,
 };
-use engine_water::{WaterWorld, immersion::HullShape};
+#[cfg(test)]
+use engine_water::WaterWorld;
+use engine_water::{Pool, immersion::HullShape};
 use player_control::PlayerControl;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
@@ -833,11 +835,11 @@ impl DuckEvent {
 
     /// The character's decisions and drive this tick, up to the arena's step.
     /// Returns whether a ledge moved it instead of its controller.
-    fn run(&mut self, world: &mut PhysicsWorld, water: Option<&WaterWorld>) -> bool {
+    fn run(&mut self, world: &mut PhysicsWorld, pools: &[Pool]) -> bool {
         world.clear_forces();
-        self.water_report = match (&self.buoyant, water) {
-            (Some(hull), Some(water)) => hull
-                .apply_forces(world, water, BuoyancyConfig::default(), f64::from(DT))
+        self.water_report = match (&self.buoyant, pools) {
+            (Some(hull), pools) if !pools.is_empty() => hull
+                .apply_pool_forces(world, pools, BuoyancyConfig::default(), f64::from(DT))
                 .expect("duck hull and non-overlapping course water"),
             _ => BuoyancyReport::default(),
         };
@@ -861,7 +863,7 @@ impl DuckEvent {
         }
         self.decide_player_ledge();
         self.decide_automatic_ledge(world);
-        let detour_command = self.decide_flap_detour(world, water);
+        let detour_command = self.decide_flap_detour(world, pools);
         let ledge_driven = self.drive_ledge(world);
         self.observe_automatic_ledge();
         if ledge_driven {
@@ -1113,7 +1115,7 @@ impl DuckEvent {
     pub fn pre_step(
         &mut self,
         arena: &mut ClockArena,
-        water: Option<&WaterWorld>,
+        pools: &[Pool],
         panels: PanelAuthority,
         soil: Option<&mut crate::grass::SoilHabitat>,
     ) -> VisitStep {
@@ -1154,7 +1156,7 @@ impl DuckEvent {
                     .held_mut(Owner::Visit)
                     .expect("a running visit's arena");
                 VisitStep::Running {
-                    ledge_driven: self.run(world, water),
+                    ledge_driven: self.run(world, pools),
                 }
             }
             _ => VisitStep::Idle,
@@ -1165,12 +1167,7 @@ impl DuckEvent {
     /// doors have opened, and one that fell, left or ran out of time resets.
     /// Returns true once the visit has finished, letting the arena go when it
     /// no longer needs it.
-    pub fn post_step(
-        &mut self,
-        arena: &mut ClockArena,
-        water: Option<&WaterWorld>,
-        step: VisitStep,
-    ) -> bool {
+    pub fn post_step(&mut self, arena: &mut ClockArena, pools: &[Pool], step: VisitStep) -> bool {
         match step {
             VisitStep::Opening => {
                 // Preserve the actor's first simulation tick. Shared scenery
@@ -1178,7 +1175,7 @@ impl DuckEvent {
                 // joins.
                 if self.phase_tick >= OPENING_TICKS {
                     if self.terrain.responsive_floor.is_some() {
-                        self.prepare_responsive_spawn(water);
+                        self.prepare_responsive_spawn(pools);
                     }
                     self.spawn(arena);
                     self.enter(EventPhase::Running);
