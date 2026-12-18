@@ -543,7 +543,7 @@ pub(crate) fn mechanics_config(layout: Layout) -> PhysicsWorldConfig {
         gravity: Vec2::new(0.0, -gravity(layout)),
         length_unit: 1.0,
         max_ccd_substeps: 2,
-        collect_events: false,
+        collect_events: true,
         ..PhysicsWorldConfig::default()
     }
 }

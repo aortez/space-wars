@@ -3,8 +3,8 @@
 //!
 //! Placement maps Scorched's native coordinates into the host's physical units.
 //! The host's world pulls straight down at Scorched's gravity at the
-//! placement's scale, as the duel's own would. Contact fracture requires event
-//! collection.
+//! placement's scale, as the duel's own would. Cannon rounds and contact
+//! fracture require event collection.
 //!
 //! The tanks' contacts charge their armor in a world where
 //! [`capture_contacts`] has turned capture on, as `armor::contacts` describes.
@@ -30,11 +30,43 @@ pub const MAX_TERRAIN_WIDTH: u32 = 2049;
 /// whether a shell's, a probe's or a plot's.
 pub const SCENERY: u32 = 1 << 31;
 
+/// The collision group a duel puts its flying shells in, so rays and ball
+/// casts for driving probes, aiming and flight prediction can look past them.
+/// Shells still collide with everything except [`SCENERY`], including other
+/// shells.
+pub const SHELL: u32 = 1 << 29;
+
 /// What the tanks and the duel's rays meet: everything but scenery.
 pub(crate) const FIGHT: CollisionGroups = CollisionGroups {
     memberships: u32::MAX,
     filter: !SCENERY,
 };
+
+/// What a shell's body meets: everything but scenery, including other shells.
+pub(crate) const SHELL_BODY: CollisionGroups = CollisionGroups {
+    memberships: SHELL,
+    filter: !SCENERY,
+};
+
+/// What a shell's predicted flight sees: everything but scenery and flying
+/// shells, so a trace never hits its own body or another round in flight.
+pub(crate) const SHELL_QUERY: CollisionGroups = CollisionGroups {
+    memberships: SHELL,
+    filter: !(SCENERY | SHELL),
+};
+
+/// Solver-group bit reserved for shell-only surfaces (such as the Clock's face)
+/// that stop cannon rounds without blocking tanks, dirt, spacelings or other
+/// ordinary bodies.
+pub const ROUND_SURFACE: u32 = 1 << 28;
+
+/// Solver groups for cannon rounds and shell-only surfaces. Rounds keep
+/// `memberships = SHELL` and filter everything except [`SCENERY`], so they meet
+/// ordinary bodies, other rounds and [`ROUND_SOLVER_SURFACE`]. Hosts with a
+/// shell-only surface exclude [`ROUND_SURFACE`] from ordinary colliders' solver
+/// filters via [`PhysicsWorld::exclude_solver_surface`].
+pub const ROUND_SOLVER: CollisionGroups = CollisionGroups::new(SHELL, !SCENERY);
+pub const ROUND_SOLVER_SURFACE: CollisionGroups = CollisionGroups::new(ROUND_SURFACE, SHELL);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bounds {
@@ -81,10 +113,10 @@ impl Budget {
         // bodies. The reservation covers that temporary overlap as well.
         let fields = 1 + 2 * MAX_TERRAIN_FRAGMENTS;
         Self {
-            bodies: fields + grains + tanks,
+            bodies: fields + grains + tanks + MAX_SHELLS,
             // One compound collider per chunk. Detached fields are cropped,
             // never larger than their source; reserve that bound for each.
-            colliders: chunks * fields + grains + tanks,
+            colliders: chunks * fields + grains + tanks + MAX_SHELLS,
             joints: if sprung { 4 } else { 0 },
         }
     }
@@ -365,7 +397,8 @@ impl HostedDuel {
         seed: u64,
         placement: Placement,
     ) -> Result<Self, HostError> {
-        if config.course.is_some()
+        if !world.collect_events()
+            || config.course.is_some()
             || config.roof
             || config.hillside
             || config.undercut
@@ -612,12 +645,7 @@ impl HostedDuel {
             .duel
             .shells
             .iter()
-            .find(|shell| shell.source.id() == source.id)?;
-        let through = if shell.age < cannon::CLEARANCE_TICKS {
-            Some(self.duel.tanks[shell.owner].body.entity)
-        } else {
-            through
-        };
+            .find(|shell| shell.source == source.id)?;
         self.duel
             .burst_through(world, through, shell)
             .map(|point| self.duel.placement.point_to_world(point))
@@ -658,7 +686,7 @@ impl HostedDuel {
         self.duel.shells.iter().map(|shell| ShellState {
             source: ShotSource {
                 owner: self.duel.tanks[shell.owner].body.entity,
-                id: shell.source.id(),
+                id: shell.source,
             },
             position: self.duel.placement.point_to_world(shell.position),
             velocity: shell.velocity * self.duel.placement.scale,
@@ -827,6 +855,8 @@ impl HostedDuel {
         self.duel.loose =
             LooseTerrain::new(self.duel.loose.config()).expect("existing configuration");
         self.duel.shells.clear();
+        self.duel.weapons = engine_rapier::world::weapon::Weapons::new();
+        self.duel.prepared_shots = None;
         self.duel.impact_events.clear();
         self.duel.contact_events.clear();
         self.duel.flashes.clear();
@@ -836,7 +866,7 @@ impl HostedDuel {
 }
 
 impl Duel {
-    fn tank_bodies(&self, slot: usize) -> impl Iterator<Item = BodyId> + '_ {
+    pub(crate) fn tank_bodies(&self, slot: usize) -> impl Iterator<Item = BodyId> + '_ {
         self.running_gear[slot]
             .as_ref()
             .map_or([Some(self.tanks[slot].body), None, None], |gear| {
@@ -853,6 +883,7 @@ impl Duel {
             .map(|t| t.assembly.body())
             .chain(self.loose.iter().map(|g| g.body()))
             .chain((0..2).flat_map(|slot| self.tank_bodies(slot)))
+            .chain(self.shells.iter().map(|shell| shell.body))
     }
 
     pub(crate) fn motion(&self, world: &PhysicsWorld, body: BodyId) -> Option<BodyMotion> {
@@ -888,7 +919,7 @@ impl Duel {
         mut options: RayCastOptions,
     ) -> Option<RayHit> {
         options.max_distance *= self.placement.scale;
-        options.collision_groups.filter &= !SCENERY;
+        options.collision_groups.filter &= !(SCENERY | SHELL);
         let mut hit = world.cast_ray(self.placement.point_to_world(point), direction, options)?;
         hit.point = self.placement.point_from_world(hit.point);
         hit.distance /= self.placement.scale;

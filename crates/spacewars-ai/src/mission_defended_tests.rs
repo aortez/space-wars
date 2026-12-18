@@ -686,10 +686,29 @@ fn a_departure_gives_up_after_its_budget_and_tries_again_later() {
     assert!(bot.telemetry.events.iter().any(|event| {
         event.kind == "pod_departure_ended" && event.reason == Some("departure exceeded its budget")
     }));
-    // A recovery works where the pod is until the pilot tries again.
+    // A recovery works where the pod is until the pilot tries again; fast
+    // return must respect the retry cooldown instead of overriding it.
     assert!(bot.recovery.is_some());
+    assert_eq!(bot.pod_survival.fast_return, None);
+    assert!(
+        bot.recovery
+            .as_ref()
+            .unwrap()
+            .telemetry()
+            .started_tick
+            .is_some()
+    );
     let given_up = started + DEPARTURE_TICKS + 1;
     assert!(!at(&mut bot, given_up + DEPARTURE_RETRY_TICKS - 1));
+    assert_eq!(bot.pod_survival.fast_return, None);
+    assert!(
+        bot.recovery
+            .as_ref()
+            .unwrap()
+            .telemetry()
+            .started_tick
+            .is_some()
+    );
     assert!(at(&mut bot, given_up + DEPARTURE_RETRY_TICKS));
     assert!(bot.recovery.is_none());
 }

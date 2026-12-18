@@ -115,6 +115,9 @@ pub(super) fn assess(shot: &ShotObservation, final_velocity: Vec2) -> &'static s
     if shot.target_moved {
         return "target moved";
     }
+    if shot.termination == "shell" {
+        return "intercepted";
+    }
     if shot.damage[shot.launch.owner] > shot.damage[1 - shot.launch.owner] {
         return "self hit";
     }

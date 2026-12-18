@@ -2874,3 +2874,312 @@ fn a_stop_takes_only_what_its_circles_within_the_range_cover() {
         assert!((taken - share).abs() < 1.0e-3, "{range}: {taken}");
     }
 }
+
+#[test]
+fn grazing_speculative_hit_uses_swept_normal_and_round_center_consistently() {
+    use engine_rapier::cannon;
+
+    let dt = 1.0 / 60.0;
+    let radius = cannon::ROUND_RADIUS;
+    let speed = 48.0;
+    let expected_ke = 0.5 * cannon::ROUND_MASS * speed * speed * (1.0 - (0.249 / radius).powi(2));
+
+    let mut energies = Vec::new();
+    for start_x in [-1.6_f32, -1.25] {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            max_ccd_substeps: 2,
+            collect_events: true,
+            ..Default::default()
+        });
+        assert!(world.insert_body(
+            body(PLATE),
+            BodySpec {
+                kind: BodyKind::Fixed,
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(collider(PLATE, 0), 1.0, 1.0)],
+        ));
+        let mut shape = ColliderSpec::ball(collider(SHOT, 0), radius);
+        shape.density = cannon::ROUND_MASS / (std::f32::consts::PI * radius * radius);
+        shape.friction = 0.0;
+        assert!(world.insert_body(
+            body(SHOT),
+            BodySpec {
+                position: Vec2::new(start_x, 1.249),
+                linear_velocity: Vec2::new(speed, 0.0),
+                can_sleep: false,
+                ccd_enabled: true,
+                soft_ccd_prediction: 2.0,
+                ..Default::default()
+            },
+            &[shape],
+        ));
+        let mut weapons = Weapons::new();
+        weapons
+            .launch(
+                &world,
+                ShotSpec {
+                    id: SHOT,
+                    body: body(SHOT),
+                    owner: None,
+                    region: cannon::casing(),
+                    section: cannon::CASING,
+                    radius,
+                    lifetime: 10.0,
+                    blast: Some(cannon::BLAST),
+                    protected: None,
+                },
+            )
+            .unwrap();
+        let mut field = Field::new(&[]);
+        let prepared = weapons.prepare(&world, dt);
+        world.step(dt);
+        weapons.settle(prepared, &mut world, dt, &mut field);
+        let events = weapons.take_events();
+        let point = events
+            .iter()
+            .find_map(|e| match e {
+                WeaponEvent::Stopped { point, .. } => Some(*point),
+                _ => None,
+            })
+            .expect("grazing corner stop");
+        let burst = events
+            .iter()
+            .find_map(|e| match e {
+                WeaponEvent::Burst { center, .. } => Some(*center),
+                _ => None,
+            })
+            .expect("grazing corner burst");
+        let ke = events
+            .iter()
+            .find_map(|e| match e {
+                WeaponEvent::Excluded {
+                    part: Part::Kinetic,
+                    energy,
+                    ..
+                } => Some(*energy),
+                _ => None,
+            })
+            .expect("kinetic energy report");
+
+        let corner = Vec2::new(-1.0, 1.0);
+        assert!(
+            point.distance_to(corner) < 1e-3,
+            "start={start_x}: point {point:?} drifted from corner"
+        );
+        assert!(
+            (burst.distance_to(corner) - radius).abs() < 1e-3,
+            "start={start_x}: burst {burst:?} not at swept round center (dist={})",
+            burst.distance_to(corner)
+        );
+        assert!(
+            (ke - expected_ke).abs() < 0.05,
+            "start={start_x}: expected swept-normal KE ~{expected_ke:.3}, got {ke:.3}"
+        );
+        energies.push(ke);
+    }
+    assert!(
+        (energies[0] - energies[1]).abs() < 0.05,
+        "grazing KE depended on start phase within step: {energies:?}"
+    );
+}
+
+#[test]
+fn swept_contact_recovery_preserves_compound_child_rotation_and_midair_symmetry() {
+    use engine_rapier::cannon;
+    use engine_rapier::world::{ColliderShape, CompoundChild};
+
+    let dt = 1.0 / 60.0;
+    let radius = cannon::ROUND_RADIUS;
+    let launch_shell =
+        |world: &mut PhysicsWorld, weapons: &mut Weapons, id: u64, pos: Vec2, vel: Vec2| {
+            let mut shape = ColliderSpec::ball(collider(id, 0), radius);
+            shape.density = cannon::ROUND_MASS / (std::f32::consts::PI * radius * radius);
+            shape.friction = 0.0;
+            assert!(world.insert_body(
+                body(id),
+                BodySpec {
+                    position: pos,
+                    linear_velocity: vel,
+                    can_sleep: false,
+                    ccd_enabled: true,
+                    soft_ccd_prediction: 2.0,
+                    ..Default::default()
+                },
+                &[shape],
+            ));
+            world.carry_weight(body(id));
+            weapons
+                .launch(
+                    world,
+                    ShotSpec {
+                        id,
+                        body: body(id),
+                        owner: None,
+                        region: cannon::casing(),
+                        section: cannon::CASING,
+                        radius,
+                        lifetime: 10.0,
+                        blast: Some(cannon::BLAST),
+                        protected: None,
+                    },
+                )
+                .unwrap();
+        };
+
+    // 1. Compound target: when child 1 takes the strongest impulse, Stopped.point
+    //    must lie on child 1 rather than child 0.
+    {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            max_ccd_substeps: 2,
+            collect_events: true,
+            ..Default::default()
+        });
+        let centers = [Vec2::new(0.25, 0.29), Vec2::new(0.35, -0.24)];
+        let children = centers
+            .map(|position| CompoundChild {
+                position,
+                angle: 0.0,
+                shape: ColliderShape::Ball { radius: 0.1 },
+            })
+            .to_vec();
+        let mut comp = ColliderSpec::cuboid(collider(PLATE, 0), 0.1, 0.1);
+        comp.shape = ColliderShape::Compound { children };
+        assert!(world.insert_body(
+            body(PLATE),
+            BodySpec {
+                kind: BodyKind::Fixed,
+                ..Default::default()
+            },
+            &[comp],
+        ));
+        let mut weapons = Weapons::new();
+        launch_shell(
+            &mut world,
+            &mut weapons,
+            SHOT,
+            Vec2::ZERO,
+            Vec2::new(48.0, 0.0),
+        );
+        let mut field = Field::new(&[]);
+        let prepared = weapons.prepare(&world, dt);
+        world.step(dt);
+        let strongest_child = world
+            .contact_events()
+            .iter()
+            .max_by(|a, b| a.impulse_magnitude.total_cmp(&b.impulse_magnitude))
+            .and_then(|c| c.subshape_a.or(c.subshape_b))
+            .expect("compound subshape contact") as usize;
+        weapons.settle(prepared, &mut world, dt, &mut field);
+        let point = weapons
+            .take_events()
+            .into_iter()
+            .find_map(|e| match e {
+                WeaponEvent::Stopped { point, .. } => Some(point),
+                _ => None,
+            })
+            .expect("compound stop point");
+        assert!(
+            (point.distance_to(centers[strongest_child]) - 0.1).abs() < 1e-3,
+            "stop point {point:?} does not lie on strongest compound child {strongest_child} at {:?}",
+            centers[strongest_child]
+        );
+    }
+
+    // 2. Rotating target: swept recovery tracks target angular velocity.
+    {
+        let spin = 10.0;
+        let start = Vec2::new(-1.8, 1.1);
+        let vel = Vec2::new(48.0, 0.0);
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            max_ccd_substeps: 2,
+            collect_events: true,
+            ..Default::default()
+        });
+        assert!(world.insert_body(
+            body(PLATE),
+            BodySpec {
+                kind: BodyKind::KinematicVelocity,
+                angular_velocity: spin,
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(collider(PLATE, 0), 1.0, 2.0)],
+        ));
+        let mut weapons = Weapons::new();
+        launch_shell(&mut world, &mut weapons, SHOT, start, vel);
+        let mut field = Field::new(&[]);
+        let prepared = weapons.prepare(&world, dt);
+        world.step(dt);
+        weapons.settle(prepared, &mut world, dt, &mut field);
+        let point = weapons
+            .take_events()
+            .into_iter()
+            .find_map(|e| match e {
+                WeaponEvent::Stopped { point, .. } => Some(point),
+                _ => None,
+            })
+            .expect("rotating plate stop point");
+        let (mut lo, mut hi) = (0.0_f32, dt);
+        for _ in 0..32 {
+            let t = (lo + hi) * 0.5;
+            if (start + vel * t).rotate_radians(-spin * t).x < -1.0 - radius {
+                lo = t;
+            } else {
+                hi = t;
+            }
+        }
+        let expected = start + vel * hi + Vec2::X.rotate_radians(spin * hi) * radius;
+        assert!(
+            point.distance_to(expected) < 2e-3,
+            "rotating plate stop point {point:?} drifted from analytic first touch {expected:?} (err={})",
+            point.distance_to(expected)
+        );
+    }
+
+    // 3. Midair shell-on-shell collision under gravity: both carried shells
+    //    report the same impact point and both retire.
+    {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::new(0.0, -18.0),
+            max_ccd_substeps: 2,
+            collect_events: true,
+            ..Default::default()
+        });
+        let mut weapons = Weapons::new();
+        launch_shell(
+            &mut world,
+            &mut weapons,
+            SHOT,
+            Vec2::new(-0.7, 0.2495),
+            Vec2::new(46.0, 0.0),
+        );
+        launch_shell(
+            &mut world,
+            &mut weapons,
+            SHOT + 1,
+            Vec2::new(0.7, -0.2495),
+            Vec2::new(-46.0, 0.0),
+        );
+        let mut field = Field::new(&[]);
+        let prepared = weapons.prepare(&world, dt);
+        world.step(dt);
+        weapons.settle(prepared, &mut world, dt, &mut field);
+        let stops: Vec<Vec2> = weapons
+            .take_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                WeaponEvent::Stopped { point, .. } => Some(point),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stops.len(), 2, "both midair shells must stop: {stops:?}");
+        assert!(
+            stops[0].distance_to(stops[1]) < 1e-4,
+            "midair shell-on-shell impact points diverged: {stops:?}"
+        );
+        assert!(weapons.shots().next().is_none(), "both shells must retire");
+    }
+}

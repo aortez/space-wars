@@ -155,12 +155,16 @@ impl RunCatalog {
                         .unwrap_or(0)
                 })
             });
+            let effective_generations = probe
+                .pending
+                .as_ref()
+                .map_or(probe.config.generations, |(cfg, _)| cfg.generations);
             let card = RunCardSummary {
                 name: name.clone(),
                 run_id: probe.run_id.clone(),
                 task: probe.config.task,
                 completed: probe.completed,
-                generations: probe.config.generations,
+                generations: effective_generations,
                 is_live,
                 is_managed,
                 selected: false,
@@ -221,9 +225,13 @@ impl RunCatalog {
 }
 
 pub fn classify_probe_state(probe: &WatchedRunState) -> RemoteRunState {
+    let effective_generations = probe
+        .pending
+        .as_ref()
+        .map_or(probe.config.generations, |(cfg, _)| cfg.generations);
     if probe.is_live {
         RemoteRunState::Running
-    } else if probe.completed >= probe.config.generations {
+    } else if probe.completed >= effective_generations {
         RemoteRunState::Completed
     } else {
         RemoteRunState::Stopped

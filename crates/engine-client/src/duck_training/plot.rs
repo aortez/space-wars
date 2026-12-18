@@ -142,7 +142,15 @@ impl ChartScope {
                     .map_or(0, |i| i + 1);
                 &history[start..]
             }
-            Self::Last100 => &history[history.len().saturating_sub(100)..],
+            Self::Last100 => {
+                if let Some(last) = history.last() {
+                    let cutoff = last.generation.saturating_sub(99);
+                    let idx = history.partition_point(|g| g.generation < cutoff);
+                    &history[idx..]
+                } else {
+                    history
+                }
+            }
         }
     }
 }
@@ -224,19 +232,83 @@ fn chunk_avg(chunk: &[Trend], f: impl Fn(&Trend) -> f64) -> f64 {
     }
 }
 
-fn mix_change_markers(history: &[Trend], chunk: usize, point_count: usize) -> Vec<(f32, String)> {
+fn is_thinned(history: &[Trend]) -> bool {
+    if history.len() <= 1 {
+        return false;
+    }
+    let first = history[0].generation;
+    let last = history[history.len() - 1].generation;
+    last.saturating_sub(first) as usize + 1 > history.len()
+}
+
+/// Groups `history` into at most `budget` horizontal bins. When `history` is
+/// thinned (e.g. a compacted remote snapshot of a >4,000-generation run),
+/// bins span equal generation ranges so the x-axis stays strictly linear in
+/// generation number rather than stretching dense tails.
+fn bin_history(history: &[Trend], budget: usize) -> (Vec<&[Trend]>, usize, bool) {
+    if !is_thinned(history) {
+        let chunk = history.len().div_ceil(budget).max(1);
+        return (history.chunks(chunk).collect(), chunk, false);
+    }
+    let first = u64::from(history[0].generation);
+    let last = u64::from(history[history.len() - 1].generation);
+    let total_gens = last.saturating_sub(first) + 1;
+    let bins = budget.min(total_gens as usize).max(2);
+    let mut chunks = Vec::with_capacity(bins);
+    for b in 0..bins {
+        let lo_gen = first + (b as u64 * total_gens) / bins as u64;
+        let hi_gen = first + ((b as u64 + 1) * total_gens) / bins as u64;
+        let lo = history.partition_point(|g| u64::from(g.generation) < lo_gen);
+        let hi = if b + 1 == bins {
+            history.len()
+        } else {
+            history.partition_point(|g| u64::from(g.generation) < hi_gen)
+        };
+        chunks.push(&history[lo..hi]);
+    }
+    let approx_chunk = (total_gens as usize).div_ceil(bins).max(1);
+    (chunks, approx_chunk, true)
+}
+
+fn mix_change_markers(
+    history: &[Trend],
+    chunk: usize,
+    point_count: usize,
+    thinned: bool,
+) -> Vec<(f32, String)> {
     let span = (chunk * point_count.saturating_sub(1)).max(1) as f32;
+    let first_gen = history.first().map_or(0, |g| g.generation);
+    let gen_span = history
+        .last()
+        .map_or(1, |g| g.generation.saturating_sub(first_gen).max(1)) as f32;
     history
         .windows(2)
         .enumerate()
         .filter(|(_, pair)| pair[0].mix != pair[1].mix || pair[0].tier != pair[1].tier)
         .map(|(i, pair)| {
-            let x = (((i + 1) as f32 - chunk as f32 / 2.) / span).clamp(0., 1.);
+            let x = if thinned {
+                (pair[1].generation.saturating_sub(first_gen) as f32 / gen_span).clamp(0., 1.)
+            } else {
+                (((i + 1) as f32 - chunk as f32 / 2.) / span).clamp(0., 1.)
+            };
             let label = pair[1]
                 .tier
                 .or(pair[0].graduated_to)
                 .map_or_else(|| "Mix".into(), |t| format!("T{t}"));
             (x, label)
+        })
+        .collect()
+}
+
+fn champ_step_series(chunks: &[&[Trend]]) -> Vec<Option<f64>> {
+    let mut last = None;
+    chunks
+        .iter()
+        .map(|c| {
+            if let Some(v) = c.last().map(champ_exit_pct) {
+                last = Some(v);
+            }
+            last
         })
         .collect()
 }
@@ -280,24 +352,22 @@ pub(super) fn build_view(
     }
 
     let budget = ((width / 2.) as usize).clamp(2, POINTS);
-    let chunk = history.len().div_ceil(budget).max(1);
-    let chunks: Vec<&[Trend]> = history.chunks(chunk).collect();
+    let (chunks, chunk, thinned) = bin_history(history, budget);
     let n_pts = chunks.len();
-    let mix_changes = mix_change_markers(history, chunk, n_pts);
+    let mix_changes = mix_change_markers(history, chunk, n_pts, thinned);
     let has_auto_curriculum = history.iter().any(|g| g.auto_curriculum);
 
     match view {
         ChartView::Progress => {
-            let champ: Vec<Option<f64>> = chunks
-                .iter()
-                .map(|c| c.last().map(champ_exit_pct))
-                .collect();
+            let champ = champ_step_series(&chunks);
             let pop_mean: Vec<Option<f64>> = chunks
                 .iter()
                 .map(|c| {
-                    Some(chunk_avg(c, |g| {
-                        (g.mean[0] / g.cases.max(1) as f64 * 100.0).clamp(0.0, 100.0)
-                    }))
+                    (!c.is_empty()).then(|| {
+                        chunk_avg(c, |g| {
+                            (g.mean[0] / g.cases.max(1) as f64 * 100.0).clamp(0.0, 100.0)
+                        })
+                    })
                 })
                 .collect();
             let pop_band: Vec<[f64; 2]> = chunks
@@ -311,7 +381,7 @@ pub(super) fn build_view(
                 .collect();
             let course: Vec<Option<f64>> = chunks
                 .iter()
-                .map(|c| Some(chunk_avg(c, continuous_course_progress_pct)))
+                .map(|c| (!c.is_empty()).then(|| chunk_avg(c, continuous_course_progress_pct)))
                 .collect();
             let marks: Vec<(usize, f64)> = chunks
                 .iter()
@@ -388,10 +458,7 @@ pub(super) fn build_view(
                     })
                 })
                 .collect();
-            let champ: Vec<Option<f64>> = chunks
-                .iter()
-                .map(|c| c.last().map(champ_exit_pct))
-                .collect();
+            let champ = champ_step_series(&chunks);
             let marks: Vec<(usize, f64)> = chunks
                 .iter()
                 .enumerate()
@@ -620,10 +687,17 @@ pub(super) fn build_view(
                 })
                 .collect();
             let span = (chunk * n_pts.saturating_sub(1)).max(1) as f32;
+            let first_gen = history.first().map_or(0, |g| g.generation);
+            let gen_span = history
+                .last()
+                .map_or(1, |g| g.generation.saturating_sub(first_gen).max(1))
+                as f32;
             let mut bottom_ticks = Vec::new();
             for (i, g) in history.iter().enumerate() {
                 let x = if history.len() <= 1 {
                     0.5
+                } else if thinned {
+                    (g.generation.saturating_sub(first_gen) as f32 / gen_span).clamp(0.0, 1.0)
                 } else {
                     (i as f32 / span).clamp(0.0, 1.0)
                 };
@@ -687,11 +761,15 @@ pub(super) fn build_view(
             // runs reflect actual plateaus instead of saturating at chunk peaks.
             let best: Vec<Option<f64>> = chunks
                 .iter()
-                .map(|c| Some(chunk_avg(c, |g| value_of(g, g.best[term])).min(cap)))
+                .map(|c| {
+                    (!c.is_empty()).then(|| chunk_avg(c, |g| value_of(g, g.best[term])).min(cap))
+                })
                 .collect();
             let mean: Vec<Option<f64>> = chunks
                 .iter()
-                .map(|c| Some(chunk_avg(c, |g| value_of(g, g.mean[term])).min(cap)))
+                .map(|c| {
+                    (!c.is_empty()).then(|| chunk_avg(c, |g| value_of(g, g.mean[term])).min(cap))
+                })
                 .collect();
             let band: Vec<[f64; 2]> = chunks
                 .iter()
@@ -702,12 +780,7 @@ pub(super) fn build_view(
                     [(mv - spread).max(0.0), (mv + spread).min(cap)]
                 })
                 .collect();
-            let champ: Option<Vec<Option<f64>>> = as_percent.then(|| {
-                chunks
-                    .iter()
-                    .map(|c| c.last().map(champ_exit_pct))
-                    .collect()
-            });
+            let champ: Option<Vec<Option<f64>>> = as_percent.then(|| champ_step_series(&chunks));
             let marks: Vec<(usize, f64)> = chunks
                 .iter()
                 .enumerate()
@@ -1893,5 +1966,67 @@ mod tests {
         assert!(spark.as_slice().iter().any(|p| p.a > 10 && p.a < 100));
         let empty = card_sparkline(&[], COURSE, 80, 24, 1.0);
         assert!(empty.as_slice().iter().all(|p| p.a == 0));
+    }
+
+    #[test]
+    fn thinned_history_keeps_x_axis_linear_in_generation_and_last100_exact() {
+        // Simulate a compacted 25,000-gen wire snapshot: sparse prefix (every 50 gens
+        // plus Tier 1 transition at gen 5,000) followed by a dense 500-gen verbatim tail.
+        let mut gens: Vec<u32> = (1..24_501).step_by(50).collect();
+        if !gens.contains(&5_000) {
+            gens.push(5_000);
+            gens.sort_unstable();
+        }
+        gens.extend(24_501..=25_000);
+
+        let history: Vec<Trend> = gens
+            .into_iter()
+            .map(|g| {
+                let tier = if g >= 5_000 { 1 } else { 0 };
+                let mix = if tier == 0 {
+                    vec![CoursePattern::ClockDuck(Pattern::Steps)]
+                } else {
+                    vec![CoursePattern::ClockDuck(Pattern::Overhangs)]
+                };
+                Trend {
+                    generation: g,
+                    best: [4.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    mean: [2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    spread: [0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    cases: 6,
+                    mix,
+                    tier: Some(tier),
+                    graduated_to: (g == 5_000).then_some(1),
+                    auto_curriculum: true,
+                    champion_worse_exits: 4,
+                    promoted: g == 5_000,
+                    behavior: None,
+                    mutation_arms: None,
+                    migrated: false,
+                    champion_pinned: false,
+                }
+            })
+            .collect();
+
+        let full = build_view(
+            &history,
+            ChartView::Progress,
+            0,
+            BehaviorGroup::Skills,
+            400.,
+        );
+        assert_eq!(full.mix_changes.len(), 1);
+        assert_eq!(full.mix_changes[0].1, "T1");
+        // Gen 5,000 out of 25,000 must sit near x = 0.20 (not stretched by the 500-gen tail).
+        assert!(
+            (full.mix_changes[0].0 - 0.20).abs() < 0.01,
+            "expected T1 marker near x=0.20, got {}",
+            full.mix_changes[0].0
+        );
+
+        let last100 = ChartScope::Last100.slice(&history);
+        assert_eq!(last100.len(), 100);
+        assert_eq!(last100.first().unwrap().generation, 24_901);
+        assert_eq!(last100.last().unwrap().generation, 25_000);
     }
 }

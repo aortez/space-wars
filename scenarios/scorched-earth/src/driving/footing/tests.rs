@@ -13,12 +13,12 @@ fn captured_crater() -> ScorchedState {
             demo: true,
             ..Default::default()
         },
-        218,
+        147,
     );
-    for _ in 0..904 {
+    for _ in 0..960 {
         step(&mut state);
     }
-    assert_eq!(state.observation_hash(), 0x5bfcc4c50b73557f);
+    assert_eq!(state.observation_hash(), 0x40b026f8f146c74d);
     assert!(state.firing_footing_target(1).is_some());
     state
 }
@@ -36,7 +36,7 @@ fn captured_cpu_reaches_better_actual_footing_then_stops_and_fires_with_replay()
     let mut shot_from_hold = false;
     for _ in 0..320 {
         let before = state.physics.motion(state.tanks[1].body).unwrap();
-        let better = state.better_firing_footing(1, 31.3);
+        let better = state.better_firing_footing(1, 25.4);
         let was_holding = state.driving[1]
             .footing
             .as_ref()
@@ -58,7 +58,7 @@ fn captured_cpu_reaches_better_actual_footing_then_stops_and_fires_with_replay()
             assert!(before.linear_velocity.length() < 0.6 && before.angular_velocity.abs() < 0.35);
             shot_from_hold |= was_holding;
         }
-        if state.tick == 981 {
+        if state.tick == 1042 {
             let old = reference.physics.motion(reference.tanks[1].body).unwrap();
             let current = state.physics.motion(state.tanks[1].body).unwrap();
             assert!(current.angle.to_degrees().abs() < 18.0);

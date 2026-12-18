@@ -3230,24 +3230,26 @@ impl ClockState {
             }
             spider.drive(&mut self.arena, &self.published, events::duck::DT);
         }
-        // Water advances once, then the one duck mechanics world samples it.
-        // No second character world or frame-rate dependent force application.
-        let water = match &self.active_event {
+        // Water advances once, then the one duck mechanics world samples only
+        // the floor or course basins, never runoff held on digit cells.
+        let water_pools = match &self.active_event {
             Some(ActiveEvent::Rain(rain)) => {
                 if let Some(duck) = &mut self.duck_visit
                     && let Some(floor) = rain.responsive_floor()
                 {
                     duck.terrain.sync_responsive_floor(floor);
                 }
-                Some(&rain.water)
+                rain.floor_pools()
             }
-            Some(ActiveEvent::Snow(event)) => Some(&event.water),
-            Some(ActiveEvent::Aquarium(event)) if shared.is_some() => Some(&event.water),
-            Some(ActiveEvent::Meltdown(event)) if shared.is_some() => Some(&event.water),
-            _ => None,
+            Some(ActiveEvent::Snow(event)) => event.water.pools(),
+            Some(ActiveEvent::Aquarium(event)) if shared.is_some() => event.water.pools(),
+            Some(ActiveEvent::Meltdown(event)) if shared.is_some() => event.water.pools(),
+            _ => &[],
         };
         let visit = match &mut self.duck_visit {
-            Some(duck) => Some(duck.pre_step(&mut self.arena, water, panels, self.soil.as_mut())),
+            Some(duck) => {
+                Some(duck.pre_step(&mut self.arena, water_pools, panels, self.soil.as_mut()))
+            }
             None => {
                 if self.arena.vacant.is_some() {
                     events::duck::prepare_vacant(&mut self.arena, panels, self.soil.as_mut());
@@ -3356,7 +3358,7 @@ impl ClockState {
         let fixture_left = self.arena_fixtures.len() < fixtures;
         let visit_finished = match (&mut self.duck_visit, visit) {
             (Some(duck), Some(step)) => {
-                let finished = duck.post_step(&mut self.arena, water, step);
+                let finished = duck.post_step(&mut self.arena, water_pools, step);
                 if let Some(departure) = duck.take_departure() {
                     self.pending_duck_departures.push(departure);
                 }

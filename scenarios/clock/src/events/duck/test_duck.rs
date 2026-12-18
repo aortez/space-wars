@@ -86,9 +86,10 @@ impl TestDuck {
         } else {
             PanelAuthority::Visit
         };
-        let step = self.duck.pre_step(&mut self.arena, water, panels, None);
+        let pools = water.map_or(&[][..], WaterWorld::pools);
+        let step = self.duck.pre_step(&mut self.arena, pools, panels, None);
         self.arena.step(DT);
-        self.duck.post_step(&mut self.arena, water, step)
+        self.duck.post_step(&mut self.arena, pools, step)
     }
 
     pub fn spawn(&mut self) {
@@ -177,9 +178,10 @@ impl TestDuck {
     /// The character's part of a tick and the arena's step, without the
     /// visit's panels, flaps or phase.
     pub fn run(&mut self, water: Option<&WaterWorld>) {
-        let ledge_driven = self
-            .duck
-            .run(self.arena.world_mut().expect("visit arena"), water);
+        let ledge_driven = self.duck.run(
+            self.arena.world_mut().expect("visit arena"),
+            water.map_or(&[], WaterWorld::pools),
+        );
         self.arena.step(DT);
         self.duck
             .finish_run(self.arena.world_mut().expect("visit arena"), ledge_driven);

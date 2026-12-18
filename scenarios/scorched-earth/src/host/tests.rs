@@ -527,20 +527,21 @@ fn a_host_plots_a_shot_at_a_point_fires_it_once_the_duel_is_over_and_traces_its_
         let (shots, observations) = (duel.shots(), duel.shot_observations().len());
         // A host's shot skips the reload, but not the cap on a cannon's rounds.
         for id in 1..=cannon::MAX_ROUNDS_PER_CANNON as u64 {
-            duel.duel.shells.push(Shell {
-                owner: 1,
-                position: Vec2::new(0.0, 500.0),
-                velocity: Vec2::ZERO,
-                age: 10,
-                flight: None,
-                source: armor::shell(1_000_000 + id, None, 1.0),
-                keys: Default::default(),
-            });
+            duel.duel.spawn_shell(
+                &mut world,
+                1,
+                Vec2::new(0.0, 500.0 + id as f32),
+                Vec2::ZERO,
+                10,
+                None,
+                1_000_000 + id,
+                None,
+            );
         }
         assert!(duel.fire_aim(&mut world, &aim).is_none());
-        duel.duel
-            .shells
-            .retain(|shell| shell.source.id() < 1_000_000);
+        for id in 1..=cannon::MAX_ROUNDS_PER_CANNON as u64 {
+            duel.duel.retire_shell(&mut world, 1_000_000 + id);
+        }
         let source = duel.fire_aim(&mut world, &aim).expect("a shot");
         assert_eq!(duel.shots(), shots + 1);
         let [pivot, muzzle] = duel.tanks(&world)[1].barrel;
@@ -915,15 +916,17 @@ fn drop_shell(
     height: f32,
     speed: f32,
 ) {
-    duel.duel.shells.push(Shell {
-        owner: 1 - slot,
-        position: tank_at(duel, world, slot) + Vec2::Y * height,
-        velocity: Vec2::new(0.0, -speed),
-        age: 10,
-        flight: None,
-        source: armor::shell(500, None, speed),
-        keys: Default::default(),
-    });
+    let pos = tank_at(duel, world, slot) + Vec2::Y * height;
+    duel.duel.spawn_shell(
+        world,
+        1 - slot,
+        pos,
+        Vec2::new(0.0, -speed),
+        10,
+        None,
+        500 + duel.duel.impacts,
+        None,
+    );
     let impacts = duel.duel.impacts;
     for _ in 0..120 {
         let drives = duel.prepare_step(world).unwrap();
@@ -1084,19 +1087,16 @@ fn a_burst_shares_its_payload_with_the_hosts_moss_and_stops_at_its_bodies() {
     // A host body between a burst and the tank stops what meets it first.
     let center = tank - Vec2::X * 3.0;
     let mut shielded = open.clone();
-    let release = |duel: &mut HostedDuel, recipients: &mut Field| {
-        duel.duel.release_payload(
-            &world,
-            recipients,
-            center,
-            &mut armor::charge(9, None),
-            &mut armor::Keys::default(),
-            &[armor::Push::default(); 2],
-        )
+    let mut open_world = world.clone();
+    let mut shielded_world = world.clone();
+    let mut flawed_world = world.clone();
+    let release = |duel: &mut HostedDuel, world: &mut PhysicsWorld, recipients: &mut Field| {
+        duel.duel
+            .detonate_at(world, recipients, center, None, false, false)
     };
-    let open = release(&mut open, &mut Field::new(1.0));
+    let open = release(&mut open, &mut open_world, &mut Field::new(1.0));
     let mut obstacle = Field::new(1.0).with_obstacle(&duel, tank - Vec2::X * 2.4, 0.4);
-    let shielded = release(&mut shielded, &mut obstacle);
+    let shielded = release(&mut shielded, &mut shielded_world, &mut obstacle);
     assert!(open.absorbed[1] > 0.0);
     assert!(shielded.absorbed[1] < open.absorbed[1]);
     assert_eq!(open.unmodeled, 0.0);
@@ -1109,7 +1109,7 @@ fn a_burst_shares_its_payload_with_the_hosts_moss_and_stops_at_its_bodies() {
     // takes the share that passes it.
     let mut spoiled = Field::new(1.0).with_moss(&duel, 2, tank - Vec2::X * 2.4, 20.0);
     spoiled.depth = 0.0;
-    let flawed = release(&mut flawed, &mut spoiled);
+    let flawed = release(&mut flawed, &mut flawed_world, &mut spoiled);
     assert!(flawed.absorbed[1] > 0.0);
     assert!(flawed.absorbed[1] < open.absorbed[1]);
     assert!(flawed.unmodeled > 0.0);
@@ -1164,15 +1164,16 @@ fn a_retired_tank_takes_no_share_and_its_airborne_shell_still_counts() {
     let firer = duel.duel.tanks[0].body.entity;
     let at = world.motion(duel.duel.tanks[0].body).unwrap().position;
     let target = world.motion(duel.duel.tanks[1].body).unwrap().position;
-    duel.duel.shells.push(Shell {
-        owner: 0,
-        position: target + Vec2::Y * 6.0,
-        velocity: Vec2::new(0.0, -30.0),
-        age: 10,
-        flight: None,
-        source: armor::shell(500, Some(firer.value()), 30.0),
-        keys: Default::default(),
-    });
+    duel.duel.spawn_shell(
+        &mut world,
+        0,
+        target + Vec2::Y * 6.0,
+        Vec2::new(0.0, -30.0),
+        10,
+        None,
+        500,
+        Some(firer.value()),
+    );
     duel.retire_tank(&mut world, 0).unwrap();
     let impacts = duel.duel.impacts;
     for _ in 0..60 {
@@ -1329,7 +1330,7 @@ fn a_duel_in_a_world_like_clocks_takes_about_the_same_knock() {
             gravity: Vec2::new(0.0, -GRAVITY * scale),
             length_unit: 24.0,
             max_ccd_substeps: 2,
-            collect_events: false,
+            collect_events: true,
             ..Default::default()
         });
         assert!(capture_contacts(&mut world));
@@ -1708,6 +1709,458 @@ fn a_duel_past_captures_bounds_counts_each_batch_it_refuses() {
         for slot in 0..2 {
             let expected = if suspension { 0.0 } else { whole[slot] };
             assert!((lost[slot] - expected).abs() < 1.0e-4, "{lost:?} {whole:?}");
+        }
+    }
+}
+
+#[test]
+fn attach_requires_contact_event_collection() {
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::new(0.0, -GRAVITY),
+        collect_events: false,
+        ..Default::default()
+    });
+    let config = config(GrainShape::Round);
+    let place = Placement::new(20_000..60_000, Budget::required(config));
+    assert_eq!(
+        HostedDuel::attach(&mut world, config, 42, place).err(),
+        Some(HostError::Configuration)
+    );
+    assert_eq!(world.entity_ids().count(), 0);
+}
+
+#[test]
+fn physical_cannon_rounds_collide_midair_and_push_a_dynamic_target() {
+    // Two cannon rounds fired head-on in midair stop and burst on each other.
+    let (mut duel, mut world) = quiet(1.0);
+    duel.duel.spawn_shell(
+        &mut world,
+        0,
+        Vec2::new(-8.0, 26.0),
+        Vec2::new(24.0, 4.0),
+        10,
+        None,
+        201,
+        None,
+    );
+    duel.duel.spawn_shell(
+        &mut world,
+        1,
+        Vec2::new(8.0, 26.0),
+        Vec2::new(-24.0, 4.0),
+        10,
+        None,
+        202,
+        None,
+    );
+    let mut impacts = Vec::new();
+    for _ in 0..60 {
+        step(&mut duel, &mut world);
+        impacts.extend_from_slice(duel.impacts());
+        if duel.active_shells() == 0 {
+            break;
+        }
+    }
+    assert_eq!(duel.active_shells(), 0);
+    assert_eq!(impacts.len(), 2, "both rounds burst on impact: {impacts:?}");
+    assert!(
+        impacts
+            .iter()
+            .all(|impact| impact.point.y > 20.0 && impact.point.x.abs() < 1.0),
+        "rounds collided midair near x=0: {impacts:?}"
+    );
+
+    // A physical cannon round transfers momentum to an ordinary dynamic body it strikes.
+    let (mut duel, mut world) = quiet(1.0);
+    let target = obstacle(
+        &mut world,
+        910_000,
+        Vec2::new(0.0, 26.0),
+        Vec2::splat(1.0),
+        true,
+    );
+    assert!(world.set_gravity_scale(target, 0.0, false));
+    duel.duel.spawn_shell(
+        &mut world,
+        0,
+        Vec2::new(-6.0, 26.0),
+        Vec2::new(30.0, 1.5),
+        1,
+        None,
+        200,
+        None,
+    );
+    let mut hit = false;
+    for _ in 0..60 {
+        step(&mut duel, &mut world);
+        if duel
+            .impacts()
+            .iter()
+            .any(|i| i.collider.entity == target.entity)
+        {
+            hit = true;
+            break;
+        }
+    }
+    assert!(hit, "round struck the dynamic target");
+    let velocity = world.motion(target).unwrap().linear_velocity;
+    assert!(
+        velocity.x > 0.5,
+        "physical round transferred forward momentum: {velocity:?}"
+    );
+}
+
+#[test]
+fn midair_round_interceptions_break_cpu_lockstep() {
+    use engine_common::Scenario;
+    use std::time::Duration;
+
+    // Seed 63 with two plotted CPUs collides midair on the second volley when
+    // both launch on the same 300-tick cadence; de-syncing reload and arc bias
+    // lets the duel finish cleanly in a kill instead of stalemating.
+    let config = ScorchedConfig {
+        shape: GrainShape::Hexagon,
+        demo: true,
+        cpu_policy: [CpuPolicy::Plotted; 2],
+        cpu_driving: true,
+        suspension: false,
+        ..Default::default()
+    };
+    let mut state = ScorchedState::new(config, 63);
+    let mut saw_intercept = false;
+    let mut killed = false;
+    for _ in 0..60 * 60 {
+        ScorchedScenario::step(&mut state, &[], Duration::from_secs_f64(1.0 / 60.0));
+        if state
+            .shot_observations()
+            .iter()
+            .any(|shot| shot.termination == "shell" && shot.assessment == "intercepted")
+        {
+            saw_intercept = true;
+        }
+        if state.duel.tanks[0].health <= 0.0 || state.duel.tanks[1].health <= 0.0 {
+            killed = true;
+            break;
+        }
+    }
+    assert!(saw_intercept, "expected a midair round interception");
+    assert!(
+        killed,
+        "plotted CPUs must break lockstep after a midair interception"
+    );
+}
+
+#[test]
+fn barrel_sweep_detects_off_axis_obstacle_and_obstructed_pivot_consistently() {
+    for scale in [1.0_f32, 3.0] {
+        let (mut duel, mut world) = quiet(scale);
+        duel.duel.tanks[0].elevation = 5.0_f32.to_radians();
+        duel.duel.tanks[0].speed = 30.0;
+        let barrel = duel.duel.barrel(&world, 0);
+        let dir = (barrel.muzzle - barrel.pivot).normalized();
+        let perp = Vec2::new(-dir.y, dir.x);
+        // Place a radius-0.1 obstacle beside the barrel centerline: a point ray
+        // misses it completely, while a radius-aware sweep touches at ~2.384.
+        let obs_pos = barrel.pivot + dir * 2.7 + perp * 0.15;
+        let obs_id = PhysicsId::new(920_000);
+        let obs_body = BodyId::new(obs_id, BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            obs_body,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: duel.duel.placement.point_to_world(obs_pos),
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(
+                ColliderId::new(obs_id, ColliderRole::PRIMARY, 0),
+                0.1 * scale,
+            )],
+        ));
+        step(&mut duel, &mut world);
+        assert!(
+            duel.duel
+                .barrel_sweep(&world, duel.duel.tanks[0].body.entity, barrel)
+                .is_some(),
+            "scale={scale}: barrel_sweep must see off-axis obstacle"
+        );
+        let id = duel.duel.launch(&mut world, 0, true);
+        let launched = duel
+            .duel
+            .shells
+            .iter()
+            .find(|s| s.source == id)
+            .expect("launched shell");
+        let dist_to_obs = launched.position.distance_to(obs_pos);
+        assert!(
+            (dist_to_obs - (cannon::ROUND_RADIUS + 0.1)).abs() < 0.02,
+            "scale={scale}: shell spawned inside or away from obstacle (dist={dist_to_obs:.4})"
+        );
+        step(&mut duel, &mut world);
+        assert!(
+            duel.impacts().iter().any(|i| i.collider.entity == obs_id),
+            "scale={scale}: shell spawned flush against obstacle must impact immediately"
+        );
+
+        // An initially obstructed pivot spawns at the pivot (travel = 0) and
+        // reports blocked rather than tunneling past.
+        let (mut duel2, mut world2) = quiet(scale);
+        duel2.duel.tanks[0].elevation = 5.0_f32.to_radians();
+        let barrel2 = duel2.duel.barrel(&world2, 0);
+        let pivot_obs_id = PhysicsId::new(920_001);
+        assert!(world2.insert_body(
+            BodyId::new(pivot_obs_id, BodyRole::PRIMARY),
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: duel2.duel.placement.point_to_world(barrel2.pivot),
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(
+                ColliderId::new(pivot_obs_id, ColliderRole::PRIMARY, 0),
+                0.1 * scale,
+            )],
+        ));
+        step(&mut duel2, &mut world2);
+        let id2 = duel2.duel.launch(&mut world2, 0, true);
+        let launched2 = duel2
+            .duel
+            .shells
+            .iter()
+            .find(|s| s.source == id2)
+            .expect("pivot-obstructed shell");
+        assert!(
+            launched2.position.distance_to(barrel2.pivot) < 1e-4,
+            "scale={scale}: obstructed pivot must place center at pivot"
+        );
+    }
+}
+
+#[test]
+fn landing_forecast_expires_shooter_clearance_and_plot_flight_ticks_match_actual() {
+    // 1. High-angle minimum-power shot predicts self-hit at launch (age 0),
+    //    matching age >= CLEARANCE_TICKS and actual landing.
+    let (mut duel, mut world) = quiet(1.0);
+    duel.duel.tanks[0].elevation = 85.0_f32.to_radians();
+    duel.duel.tanks[0].speed = cannon::MIN_POWER;
+    let tank_pos = world.motion(duel.duel.tanks[0].body).unwrap().position;
+    let id = duel.duel.launch(&mut world, 0, true);
+    let source = ShotSource {
+        owner: duel.duel.tanks[0].body.entity,
+        id,
+    };
+    let at_launch = duel
+        .landing(&world, source, None)
+        .expect("launch forecast should hit shooter");
+    for _ in 0..cannon::CLEARANCE_TICKS {
+        step(&mut duel, &mut world);
+    }
+    let after_clearance = duel
+        .landing(&world, source, None)
+        .expect("post-clearance forecast should hit shooter");
+    assert!(
+        at_launch.distance_to(after_clearance) < 0.25,
+        "launch forecast {at_launch:?} must match post-clearance {after_clearance:?}"
+    );
+    assert!(
+        at_launch.distance_to(tank_pos) < 3.0,
+        "85-deg min-power forecast {at_launch:?} must hit near shooter {tank_pos:?}"
+    );
+
+    // 2. Plotted flight_ticks equals actual simulated ticks including the hit tick,
+    //    not overestimated from the target surface coordinate.
+    let (mut duel, mut world) = quiet(1.0);
+    let wall_x = 6.0_f32;
+    let wall_id = PhysicsId::new(920_002);
+    assert!(world.insert_body(
+        BodyId::new(wall_id, BodyRole::PRIMARY),
+        BodySpec {
+            kind: BodyKind::Fixed,
+            position: Vec2::new(wall_x + 0.5, 5.0),
+            ..Default::default()
+        },
+        &[ColliderSpec::cuboid(
+            ColliderId::new(wall_id, ColliderRole::PRIMARY, 0),
+            0.5,
+            20.0,
+        )],
+    ));
+    step(&mut duel, &mut world);
+    let mut plot = crate::bot::Plot::at(&duel.duel, &world, 0, Vec2::new(wall_x, 0.0));
+    while plot.finished.is_none() {
+        plot.advance(&duel.duel, &world, 0);
+    }
+    let predicted_ticks = plot.flight_ticks().expect("reaching plot flight_ticks");
+    let fired = duel
+        .duel
+        .fire_plot(&mut world, 0, &plot)
+        .expect("fire plot");
+    let mut actual_ticks = 0_u32;
+    for _ in 0..300 {
+        actual_ticks += 1;
+        step(&mut duel, &mut world);
+        if duel.impacts().iter().any(|i| i.source.id == fired) {
+            break;
+        }
+    }
+    assert!(
+        predicted_ticks.abs_diff(actual_ticks) <= 1,
+        "predicted flight_ticks={predicted_ticks} diverged from actual={actual_ticks}"
+    );
+}
+
+#[test]
+fn host_recipient_keys_at_u64_max_and_max_minus_one_receive_deliveries() {
+    use engine_material::{Region, SOFT_TISSUE, Section};
+    use engine_rapier::world::weapon::{Reachable, Recipient, Recipients};
+
+    struct EdgeKeyHost {
+        key: u64,
+        pos: Vec2,
+        region: Region,
+        absorbed: f32,
+    }
+    impl Recipients for EdgeKeyHost {
+        fn near(&self, center: Vec2, radius: f32) -> Vec<Reachable> {
+            if self.pos.distance_to(center) - 0.5 <= radius {
+                vec![Reachable {
+                    recipient: Recipient::Tissue(self.key),
+                    center: self.pos,
+                    radius: 0.5,
+                    thickness: 0.2,
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+        fn region(&self, key: u64) -> Option<(Region, Section)> {
+            (key == self.key).then_some((self.region, Section::new(0.2, 0.2)))
+        }
+        fn absorb(&mut self, key: u64, work: f32) {
+            if key == self.key {
+                self.absorbed += work;
+            }
+        }
+    }
+
+    for key in [0_u64, 1, u64::MAX - 1, u64::MAX] {
+        let (mut duel, mut world) = quiet(1.0);
+        let mut host = EdgeKeyHost {
+            key,
+            pos: Vec2::new(0.0, 20.0),
+            region: Region::new(SOFT_TISSUE, 1.0).unwrap(),
+            absorbed: 0.0,
+        };
+        duel.duel.spawn_shell(
+            &mut world,
+            0,
+            Vec2::new(-4.0, 20.0),
+            Vec2::new(24.0, 0.0),
+            10,
+            None,
+            700 + (key & 7),
+            None,
+        );
+        for _ in 0..30 {
+            let drives = duel.prepare_step(&mut world).unwrap();
+            world.step_with_surface_drives(DT, &drives);
+            duel.finish_step_with(&mut world, &mut host).unwrap();
+            if host.absorbed > 0.0 {
+                break;
+            }
+        }
+        assert!(
+            host.absorbed > 0.0,
+            "host recipient key {key} lost its weapon delivery"
+        );
+    }
+}
+
+#[test]
+fn human_and_scripted_interceptions_do_not_delay_cpu_reload_or_bias_aim() {
+    // Set up player 0 as human (demo=false, seat 0 human, seat 1 CPU) and
+    // intercept CPU 1's recorded shot with a human shot: CPU 1's next_shot
+    // must NOT receive the +150 lockstep delay, and CPU-vs-CPU interceptions
+    // still apply the delay to the later-firing CPU in both orders.
+    for (human_interception, first_to_fire) in [(true, 0), (false, 0), (false, 1)] {
+        let config = ScorchedConfig {
+            demo: !human_interception,
+            cpu_policy: [CpuPolicy::Plotted; 2],
+            first_to_fire,
+            ..Default::default()
+        };
+        let mut state = ScorchedState::new(config, 1);
+        state.duel.tanks[0].next_shot = 600;
+        state.duel.tanks[1].next_shot = 600;
+        // Spawn recorded shots on a head-on collision course at identical age.
+        let flight0 = state.duel.record_launch(
+            &mut state.physics,
+            0,
+            Vec2::new(-8.0, 26.0),
+            Vec2::new(24.0, 4.0),
+            false,
+        );
+        let flight1 = state.duel.record_launch(
+            &mut state.physics,
+            1,
+            Vec2::new(8.0, 26.0),
+            Vec2::new(-24.0, 4.0),
+            false,
+        );
+        state.duel.spawn_shell(
+            &mut state.physics,
+            0,
+            Vec2::new(-8.0, 26.0),
+            Vec2::new(24.0, 4.0),
+            10,
+            Some(flight0),
+            901,
+            None,
+        );
+        state.duel.spawn_shell(
+            &mut state.physics,
+            1,
+            Vec2::new(8.0, 26.0),
+            Vec2::new(-24.0, 4.0),
+            10,
+            Some(flight1),
+            902,
+            None,
+        );
+        for _ in 0..60 {
+            use engine_common::Scenario;
+            ScorchedScenario::step(
+                &mut state,
+                &[],
+                std::time::Duration::from_secs_f64(1.0 / 60.0),
+            );
+            if state.duel.shells.is_empty() {
+                break;
+            }
+        }
+        assert!(state.duel.shells.is_empty(), "rounds must collide midair");
+        if human_interception {
+            assert_eq!(
+                state.duel.tanks[1].next_shot, 600,
+                "human interception must not delay CPU reload"
+            );
+            assert!(
+                !state.duel.bots[1].last_interception_cpu,
+                "human interception must not bias CPU aim band"
+            );
+        } else {
+            let delayed = 1 - first_to_fire;
+            assert_eq!(
+                state.duel.tanks[delayed].next_shot, 750,
+                "CPU-vs-CPU interception must delay the non-first CPU (first={first_to_fire})"
+            );
+            assert_eq!(
+                state.duel.tanks[first_to_fire].next_shot, 600,
+                "CPU-vs-CPU interception must not delay the first CPU"
+            );
+            assert!(
+                state.duel.bots[0].last_interception_cpu
+                    && state.duel.bots[1].last_interception_cpu,
+                "CPU-vs-CPU interception must arm band bias for both CPUs"
+            );
         }
     }
 }

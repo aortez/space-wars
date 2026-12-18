@@ -4,7 +4,7 @@
 //! while the shell flies, and waits where it stops until the shell lands.
 use super::*;
 use crate::driving::BRAKING_DISTANCE;
-use crate::duel::{flight_end, shell_ray_through};
+use crate::duel::{flight_end, shell_step_through};
 
 /// How long after the other tank fires a dodging tank starts to move.
 const REACTION_TICKS: u64 = FIXED_HZ as u64 / 4;
@@ -236,23 +236,36 @@ impl Duel {
     }
 
     /// Where `shell` will burst, flown on from where it is as fired shells
-    /// fly but passing through `through`. There is none if the shell leaves
-    /// the field or expires first.
+    /// fly: passing through its live shooter during `cannon::CLEARANCE_TICKS`,
+    /// then passing through `through` once shooter clearance expires. There is
+    /// none if the shell leaves the field or expires first.
     pub(crate) fn burst_through(
         &self,
         physics: &PhysicsWorld,
         through: Option<PhysicsId>,
         shell: &Shell,
     ) -> Option<Vec2> {
-        let (mut position, mut velocity, mut age) = (shell.position, shell.velocity, shell.age);
+        let (mut position, mut velocity) = self
+            .motion(physics, shell.body)
+            .map_or((shell.position, shell.velocity), |motion| {
+                (motion.position, motion.linear_velocity)
+            });
+        let shooter =
+            (self.retired[shell.owner].is_none()).then_some(self.tanks[shell.owner].body.entity);
+        let mut age = shell.age;
         loop {
-            let (movement, hit) =
-                shell_ray_through(physics, &self.placement, through, position, velocity);
+            let exclude = if age < cannon::CLEARANCE_TICKS {
+                shooter.or(through)
+            } else {
+                through
+            };
+            let (next_velocity, movement, hit) =
+                shell_step_through(physics, &self.placement, exclude, position, velocity);
             if let Some(hit) = hit {
                 return Some(self.placement.point_from_world(hit.point));
             }
             position += movement;
-            velocity.y -= GRAVITY * DT;
+            velocity = next_velocity;
             age += 1;
             if flight_end(&self.placement, position, age).is_some() {
                 return None;

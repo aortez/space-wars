@@ -208,6 +208,46 @@ fight ends in a kill, at a median of 22.7 s against 22.6. The CPUs dodge about
 as well: 50 of the 64 shells dodged at 5:3 and 31 of 44 at 4:3 cost the
 dodging tank less than 10, against 43 of 57 and 33 of 48.
 
+### Physical cannon rounds, 2026-12-17
+
+Scorched Earth and Clock Tanks now fly cannon rounds as physics bodies through
+`engine_rapier::world::weapon::Weapons`
+([#765](https://github.com/aortez/space-wars/issues/765)), replacing the
+post-step ray-flight loop. Each flying round carries its weight as a pre-step
+impulse (`PhysicsWorld::carry_weight`) so its trajectory stays exact symplectic
+Euler independent of solver iterations or island merging, uses soft CCD with
+swept speculative-contact pruning (`SpeculativeSweep`) so rounds stop on
+surfaces without ghost corner snags, transfers real momentum to struck bodies,
+and can collide with other rounds midair. Clock's digit face uses a reserved
+solver-surface bit (`ROUND_SURFACE` excluded from non-round colliders) so
+rounds burst on the face and knock cells loose without blocking tanks, dirt,
+wreck or spacelings. When two CPU rounds intercept each other midair, the
+later-firing CPU shifts its reload by half a cycle and plotted follow-up shots
+bias toward the upper or lower quarter of the reaching band so opposing CPUs do
+not lock into symmetric midair stalemates.
+
+Across the same 192 Scorched Earth CPU duels (32 per policy and shape, seeds 1,
+32, …, 962, rigid tracks, each to its first kill), every duel ends in a kill
+with zero refused or unpriced contact batches:
+
+| First kill | Angular dirt | Round dirt |
+| --- | --- | --- |
+| Sweep | 37.6 s | 35.4 s |
+| Learning + move | 32.3 s | 32.3 s |
+| Plotting + move | 24.8 s | 23.3 s |
+
+Across 881 non-lethal direct hits (median impact speed 28.9 u/s), direct hits
+cost 27.55 health on average and 759 near misses cost 6.83.
+
+Across the 48 Clock Tanks fights (seeds 1, 42, …, 944): every fight ends in a
+kill at both aspects—24/24 at 4:3 with a median of 24.0 s (max 58.5 s) and
+24/24 at 5:3 with a median of 31.4 s (max 60.1 s). On this development
+workstation (`--profile ci`, single-threaded), Clock step time during combat
+shows no measurable median overhead from rounds in flight: 178 µs median
+(648 µs p95) with shells in flight vs 178 µs (632 µs p95) without at 4:3, and
+225 µs (960 µs p95) vs 240 µs (1,052 µs p95) at 5:3. Hardware Pi timing on
+`sw-picade` has not yet been re-measured.
+
 ## Armor and contacts
 
 A tank's contacts charge its armor through the engine's
@@ -240,10 +280,12 @@ law consumed there. Pricing moves nothing, so Rapier still decides the bounce.
     cost no tank anything in 96 duels and 48 of Clock's fights. With every
     grain bound, capture added about 15% to a duel's step, against about 3%
     without.
-  - Shells. They are rays, not bodies, and charge armor as sources, so no hit
-    is counted twice. A burst's push on a tank comes out of the tank's share
-    of the payload, so what a pushed tank then strikes is priced from motion
-    the payload paid for.
+  - Shells. They fly as physics bodies through `Weapons` and charge armor as
+    weapon sources (unbound to contact capture), so no hit is counted twice. A
+    round's kinetic impact transfers real momentum on top of the burst's push,
+    while the burst's push on a tank comes out of the tank's share of the
+    payload, so what a pushed tank then strikes is priced from motion the
+    payload paid for.
 - **Listing.** `contacts()` lists the tanks' new impacts in the step just
   taken: the two entities, which is a tank, the closing speed, the energy and
   the work each armor took. `contact_diagnostics()` counts the batches and
@@ -606,7 +648,7 @@ unchanged. No new Pi timing qualification is claimed.
 can fire through an opening, such as a gap between Clock digits. Unlike
 Learning, it does not range with real shots. Before each shot it traces a trial
 shell for each whole degree from 10° to 80° through the current world, flying
-it on the same per-tick ray a fired shell casts. Each trial's power is the one
+it along the same symplectic-Euler swept-ball path a carried round follows. Each trial's power is the one
 whose arc from the muzzle passes through the target's center, counting the
 tank's own motion as a launch does. A trial ends where it strikes something,
 where a shell would expire or leave the arena, or half a second after it should
@@ -2513,7 +2555,9 @@ and torques. The host's world pulls straight down at Scorched's gravity times
 the scale, as the duel's own world would, so the duel's bodies fall as they do
 at home. `attach` refuses any other pull with `HostError::Gravity`, and so does
 each step while the world pulls otherwise. The host retains its solver
-settings and must collect contact events when enabling contact fracture.
+settings and must collect contact events (`collect_events: true`) so `Weapons`
+rounds detect impacts; `attach` refuses a world without event collection with
+`HostError::Configuration`.
 Arbitrary gravity directions and planetary driving remain outside this
 boundary.
 
@@ -2574,9 +2618,9 @@ nothing. Clock turns them on for its Tanks fights.
 A host can share the duel's world with scenery: bodies that rest on the hills
 and the dirt but stay out of the fight. A collider whose only membership is
 `host::SCENERY` rests on the terrain and the grains, and pushes them as any
-body would, but the tanks' hulls and wheels never touch it, and none of the
-duel's rays meet it: shells' sweeps, support probes, drive checks and plotted
-trial shells pass through it. Bursts push only the duel's own grains and
+body would, but the tanks' hulls, wheels and fired shell bodies never touch it,
+and none of the duel's queries meet it: plotted trial sweeps, support probes
+and drive checks pass through it. Bursts push only the duel's own grains and
 chunks, so they leave scenery where it lies, though it falls into a crater dug
 beneath it. Every other host body stays in the fight.
 

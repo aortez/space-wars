@@ -18,7 +18,10 @@
 //! bodies first, and the recipient's region takes the rest.
 
 use super::loading::RegionToken;
-use super::{BodyId, BodyKind, BodyMotion, CollisionGroups, PhysicsId, PhysicsWorld};
+use super::{
+    BodyId, BodyKind, BodyMotion, CollisionGroups, ContactPoint, PhysicsId, PhysicsWorld,
+    from_rapier, to_rapier,
+};
 use super::{ColliderId, RayCastOptions};
 use crate::terrain::RadialImpulse;
 use engine_core::Vec2;
@@ -28,6 +31,11 @@ use engine_material::{
     SourceSpec, Target, beam_reach, blast_center, blast_reach, closing_speed, effective_mass,
     lever, patch_width_from_radii, point_velocity, sweep_crossings,
 };
+use rapier2d::math::Pose;
+use rapier2d::parry::query::{
+    NonlinearRigidMotion, QueryDispatcher, ShapeCastOptions, ShapeCastStatus, cast_shapes,
+};
+use rapier2d::parry::shape::Shape;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod circles;
@@ -276,6 +284,7 @@ pub enum WeaponEvent {
     Stopped {
         source: SourceId,
         body: BodyId,
+        collider: ColliderId,
         point: Vec2,
     },
     /// A shot's blast released at `center`, before its deliveries: the
@@ -348,9 +357,11 @@ impl From<MaterialError> for WeaponError {
 /// The motion of the bodies entering a step, which its hits are measured
 /// from. [`Weapons::prepare`] makes one for each step, and [`Weapons::settle`]
 /// uses it up.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Prepared {
     motions: BTreeMap<BodyId, BodyMotion>,
+    carried: BTreeSet<BodyId>,
+    shots: BTreeSet<BodyId>,
 }
 
 /// The live weapon sources of one world. A clone carries on as its original
@@ -389,12 +400,19 @@ struct Beam {
     protected: Option<PhysicsId>,
 }
 
-/// A contact a shot's body made in a step: the other collider, the normal
-/// from the shot into it, the contact point and the impulse it took.
+/// A contact a shot's body made in a step: the shot's collider and subshape,
+/// the other collider and subshape, the normal from the shot into it, the
+/// contact point, the struck surface's local contact point, and the impulse it
+/// took.
 struct Contact {
+    own: ColliderId,
+    own_subshape: Option<u32>,
     other: ColliderId,
+    other_subshape: Option<u32>,
     normal: Vec2,
     point: Option<Vec2>,
+    local_other: Option<ContactPoint>,
+    speculative: bool,
     impulse: f32,
 }
 
@@ -640,7 +658,17 @@ impl Weapons {
                 .filter_map(|record| Some((record.id, world.incoming_motion(record.id, dt)?)))
                 .collect()
         };
-        Prepared { motions }
+        let carried = motions
+            .keys()
+            .copied()
+            .filter(|&body| world.is_weight_carried(body))
+            .collect();
+        let shots = self.shots.values().map(|shot| shot.body).collect();
+        Prepared {
+            motions,
+            carried,
+            shots,
+        }
     }
 
     /// Sweeps, stops and retires the shots after a step of `dt` seconds. A
@@ -685,24 +713,48 @@ impl Weapons {
                 continue;
             }
             let sides = [
-                (event.collider_a, event.collider_b, event.normal),
-                (event.collider_b, event.collider_a, -event.normal),
+                (
+                    event.collider_a,
+                    event.subshape_a,
+                    event.collider_b,
+                    event.subshape_b,
+                    event.normal,
+                    event.local_contact_b,
+                ),
+                (
+                    event.collider_b,
+                    event.subshape_b,
+                    event.collider_a,
+                    event.subshape_a,
+                    -event.normal,
+                    event.local_contact_a,
+                ),
             ];
-            for (own, other, normal) in sides {
+            for (own, own_subshape, other, other_subshape, normal, local_other) in sides {
                 if let Some(body) = world.collider_body(own)
                     && bodies.contains(&body)
                 {
                     contacts.entry(body).or_default().push(Contact {
+                        own,
+                        own_subshape,
                         other,
+                        other_subshape,
                         normal,
                         point: event.point,
+                        local_other,
+                        speculative: event.minimum_separation.is_some_and(|sep| sep > 0.0),
                         impulse: event.impulse_magnitude,
                     });
                 }
             }
         }
         for list in contacts.values_mut() {
-            list.sort_by(|a, b| b.impulse.total_cmp(&a.impulse).then(a.other.cmp(&b.other)));
+            list.sort_by(|a, b| {
+                b.impulse
+                    .total_cmp(&a.impulse)
+                    .then(a.other.cmp(&b.other))
+                    .then(a.other_subshape.cmp(&b.other_subshape))
+            });
         }
         contacts
     }
@@ -911,25 +963,47 @@ impl Weapons {
         ) else {
             return false;
         };
+        let step = ShotStep { before, end, dt };
+        let mut resolved_contacts = Vec::with_capacity(contacts.len());
+        let mut travel_end = end;
+        let mut found_stop = false;
+        for contact in contacts {
+            let Some(recipient) = hard(world, &*recipients, contact.other) else {
+                continue;
+            };
+            if found_stop {
+                resolved_contacts.push((contact, recipient, None));
+                continue;
+            }
+            let resolved = resolve_contact(prepared, world, shot, step, &contact);
+            let Some(load) = measure(
+                world,
+                shot,
+                before,
+                contact.other,
+                resolved.other_motion,
+                resolved.normal,
+                resolved.point,
+            ) else {
+                continue;
+            };
+            let shot_protected = shot.protected.is_some() && recipient.entity() == shot.protected;
+            if !shot_protected {
+                travel_end = resolved.shot_center;
+                found_stop = true;
+            }
+            resolved_contacts.push((contact, recipient, Some((resolved, load, shot_protected))));
+        }
         self.sweep(
             shot,
             start,
-            end,
+            travel_end,
             before.linear_velocity.length(),
             recipients,
         );
-        let mut stopped = false;
-        for Contact {
-            other,
-            normal,
-            point,
-            ..
-        } in contacts
-        {
-            let Some(recipient) = hard(world, &*recipients, other) else {
-                continue;
-            };
-            if stopped {
+        let mut burst_at = None;
+        for (contact, recipient, evaluated) in resolved_contacts {
+            if burst_at.is_some() {
                 self.events.push(WeaponEvent::Refused {
                     source: id,
                     part: Part::Kinetic,
@@ -938,11 +1012,10 @@ impl Weapons {
                 });
                 continue;
             }
-            let point = point.unwrap_or(end + normal * shot.radius);
-            let Some(load) = measure(prepared, world, shot, before, other, normal, point) else {
+            let Some((resolved, load, shot_protected)) = evaluated else {
                 continue;
             };
-            if shot.protected.is_some() && recipient.entity() == shot.protected {
+            if shot_protected {
                 self.events.push(WeaponEvent::Excluded {
                     source: id,
                     part: Part::Kinetic,
@@ -952,12 +1025,13 @@ impl Weapons {
                 });
                 continue;
             }
-            stopped = true;
-            if let Some(body) = world.collider_body(other) {
+            burst_at = Some(resolved.shot_center);
+            if let Some(body) = world.collider_body(contact.other) {
                 self.events.push(WeaponEvent::Stopped {
                     source: id,
                     body,
-                    point,
+                    collider: contact.other,
+                    point: resolved.point,
                 });
             }
             if recipients.protected(recipient) {
@@ -972,8 +1046,8 @@ impl Weapons {
                 self.hit(world, recipients, shot, recipient, load);
             }
         }
-        if stopped {
-            self.burst(world, shot, end, recipients);
+        if let Some(center) = burst_at {
+            self.burst(world, shot, center, recipients);
             return false;
         }
         shot.lifetime -= dt;
@@ -1416,24 +1490,308 @@ fn absorb_region(world: &mut PhysicsWorld, token: RegionToken, work: f32) {
     }
 }
 
-/// The impact a shot made on `other`'s body at `point`, from both bodies'
-/// motion before the step. `normal` points from the shot into the body.
-fn measure(
+#[derive(Clone, Copy)]
+struct ShotStep {
+    before: BodyMotion,
+    end: Vec2,
+    dt: f32,
+}
+
+#[derive(Clone, Copy)]
+struct ResolvedContact {
+    point: Vec2,
+    normal: Vec2,
+    shot_center: Vec2,
+    other_motion: Option<BodyMotion>,
+}
+
+fn with_collider_part<R>(
+    collider: &rapier2d::geometry::Collider,
+    subshape: Option<u32>,
+    f: impl FnOnce(Pose, &dyn Shape) -> R,
+) -> Option<R> {
+    let base = collider.position_wrt_parent().copied().unwrap_or_default();
+    let shape = collider.shape();
+    if let Some(index) = subshape {
+        if let Some(compound) = shape.as_compound() {
+            let (part_pos, part_shape) = compound.shapes().get(index as usize)?;
+            return Some(f(base * *part_pos, part_shape.as_ref()));
+        }
+        if let Some(comp) = shape.as_composite_shape() {
+            let mut f = Some(f);
+            let mut out = None;
+            comp.map_part_at(index, &mut |part_pos, part_shape, _| {
+                if let Some(f) = f.take() {
+                    let wrt = match part_pos {
+                        Some(pos) => base * *pos,
+                        None => base,
+                    };
+                    out = Some(f(wrt, part_shape));
+                }
+            });
+            return out;
+        }
+    }
+    Some(f(base, shape))
+}
+
+fn gravity_chord_velocity(
     prepared: &Prepared,
+    world: &PhysicsWorld,
+    body: BodyId,
+    before: BodyMotion,
+    dt: f32,
+) -> Vec2 {
+    let Some(handle) = world.body_handle(body) else {
+        return before.linear_velocity;
+    };
+    let Some(rb) = world.raw.bodies.get(handle) else {
+        return before.linear_velocity;
+    };
+    if !rb.is_dynamic() || world.gravity() == Vec2::ZERO {
+        return before.linear_velocity;
+    }
+    let scale = rb.gravity_scale();
+    if scale == 0.0 {
+        return before.linear_velocity;
+    }
+    if prepared.carried.contains(&body) {
+        before.linear_velocity + world.gravity() * (scale * dt)
+    } else {
+        let sub_dt = dt / world.solver_iterations().max(1) as f32;
+        before.linear_velocity + world.gravity() * (0.5 * scale * (dt + sub_dt))
+    }
+}
+
+/// Resolves consistent first-touch contact geometry on `contact.other`.
+///
+/// For speculative contacts (`separation > 0`, e.g. from `soft_ccd_prediction`),
+/// Rapier's `ContactEvent.point` and `normal` come from the start-of-step
+/// linearized plane ahead of the surface. Sweeping the actual struck subshapes
+/// along both bodies' incoming trajectories recovers consistent surface point,
+/// impact normal, shot center and target pose at the instant of first contact.
+/// For ordinary non-speculative contacts, the solver's pre-step event point and
+/// incoming target pose stay aligned with `measure`.
+fn resolve_contact(
+    prepared: &Prepared,
+    world: &PhysicsWorld,
+    shot: &Shot,
+    step: ShotStep,
+    contact: &Contact,
+) -> ResolvedContact {
+    let ShotStep { before, end, dt } = step;
+    let other_body = world.collider_body(contact.other);
+    let other_before = other_body.and_then(|body| {
+        prepared
+            .motions
+            .get(&body)
+            .copied()
+            .or_else(|| world.motion(body))
+    });
+
+    if contact.speculative
+        && let Some(other_body) = other_body
+        && let Some(other_before) = other_before
+        && let Some(own_handle) = world.collider_handle(contact.own)
+        && let Some(own_collider) = world.raw.colliders.get(own_handle)
+        && let Some(other_handle) = world.collider_handle(contact.other)
+        && let Some(other_collider) = world.raw.colliders.get(other_handle)
+        && let Some(own_rb_handle) = world.body_handle(shot.body)
+        && let Some(own_rb) = world.raw.bodies.get(own_rb_handle)
+        && let Some(other_rb_handle) = world.body_handle(other_body)
+        && let Some(other_rb) = world.raw.bodies.get(other_rb_handle)
+    {
+        let own_vel = to_rapier(gravity_chord_velocity(
+            prepared, world, shot.body, before, dt,
+        ));
+        let own_local_com = own_rb.local_center_of_mass();
+        let other_local_com = other_rb.local_center_of_mass();
+        let own_body_motion = NonlinearRigidMotion::new(
+            Pose::new(to_rapier(before.position), before.angle),
+            own_local_com,
+            own_vel,
+            before.angular_velocity,
+        );
+        let both_shots = prepared.shots.contains(&other_body);
+        let other_gravity_vel =
+            gravity_chord_velocity(prepared, world, other_body, other_before, dt);
+        let other_vels: [Option<Vec2>; 2] = if !other_rb.is_dynamic() {
+            [Some(other_before.linear_velocity), None]
+        } else if prepared.carried.contains(&other_body) {
+            [Some(other_gravity_vel), None]
+        } else if both_shots || other_rb.soft_ccd_prediction() > 0.0 {
+            [
+                Some(other_gravity_vel),
+                (other_gravity_vel != other_before.linear_velocity)
+                    .then_some(other_before.linear_velocity),
+            ]
+        } else {
+            [
+                Some(other_before.linear_velocity),
+                (other_gravity_vel != other_before.linear_velocity).then_some(other_gravity_vel),
+            ]
+        };
+
+        let other_key = (contact.other, contact.other_subshape);
+        let own_key = (contact.own, contact.own_subshape);
+        for candidate_vel in other_vels.into_iter().flatten() {
+            let other_body_motion = NonlinearRigidMotion::new(
+                Pose::new(to_rapier(other_before.position), other_before.angle),
+                other_local_com,
+                to_rapier(candidate_vel),
+                other_before.angular_velocity,
+            );
+            let swept = with_collider_part(other_collider, contact.other_subshape, |w1, s1| {
+                with_collider_part(own_collider, contact.own_subshape, |w2, s2| {
+                    let m1 = other_body_motion.prepend(w1);
+                    let m2 = own_body_motion.prepend(w2);
+                    let run_cast = |a_m: &NonlinearRigidMotion,
+                                    a_s: &dyn Shape,
+                                    b_m: &NonlinearRigidMotion,
+                                    b_s: &dyn Shape| {
+                        if a_m.angvel == 0.0 && b_m.angvel == 0.0 {
+                            let p1 = a_m.position_at_time(0.0);
+                            let p2 = b_m.position_at_time(0.0);
+                            let hit = cast_shapes(
+                                &p1,
+                                a_m.linvel,
+                                a_s,
+                                &p2,
+                                b_m.linvel,
+                                b_s,
+                                ShapeCastOptions {
+                                    max_time_of_impact: dt,
+                                    stop_at_penetration: true,
+                                    compute_impact_geometry_on_penetration: true,
+                                    ..Default::default()
+                                },
+                            )
+                            .ok()
+                            .flatten()?;
+                            (hit.status == ShapeCastStatus::Converged).then_some(hit)
+                        } else {
+                            let mut hit = super::ccd::CompoundCcdDispatcher
+                                .cast_shapes_nonlinear(a_m, a_s, b_m, b_s, 0.0, dt, true)
+                                .ok()
+                                .flatten()?;
+                            // Parry's nonlinear bisection can stop at `max_t` where
+                            // separation just reached zero (reporting `Failed` with
+                            // pre-bisection witnesses). Re-evaluate the exact contact
+                            // geometry at `toi` whenever a positive TOI was reached.
+                            let usable = hit.status == ShapeCastStatus::Converged
+                                || (hit.status == ShapeCastStatus::Failed
+                                    && hit.time_of_impact > 0.0);
+                            if !usable {
+                                return None;
+                            }
+                            let toi = hit.time_of_impact.clamp(0.0, dt);
+                            let pos12 = a_m
+                                .position_at_time(toi)
+                                .inv_mul(&b_m.position_at_time(toi));
+                            let exact = rapier2d::parry::query::DefaultQueryDispatcher
+                                .contact(&pos12, a_s, b_s, 1e-2)
+                                .ok()
+                                .flatten()?;
+                            if exact.dist.abs() > 1e-2 {
+                                return None;
+                            }
+                            hit.witness1 = exact.point1;
+                            hit.witness2 = exact.point2;
+                            hit.normal1 = exact.normal1;
+                            hit.normal2 = exact.normal2;
+                            hit.status = ShapeCastStatus::Converged;
+                            Some(hit)
+                        }
+                    };
+                    // Canonicalize pair order so two colliding shots evaluate
+                    // the identical sweep and recover identical impact geometry.
+                    let hit = if other_key <= own_key {
+                        run_cast(&m1, s1, &m2, s2)
+                    } else {
+                        run_cast(&m2, s2, &m1, s1).map(|h| h.swapped())
+                    }?;
+                    let toi = hit.time_of_impact.clamp(0.0, dt);
+                    let other_part_at_toi = m1.position_at_time(toi);
+                    let own_part_at_toi = m2.position_at_time(toi);
+                    let p_other = from_rapier(other_part_at_toi * hit.witness1);
+                    let p_own = from_rapier(own_part_at_toi * hit.witness2);
+                    let point = if both_shots {
+                        p_other.midpoint(p_own)
+                    } else {
+                        p_other
+                    };
+                    let outward = from_rapier(other_part_at_toi.rotation * hit.normal1);
+                    let normal = if outward.length_squared() > 1e-6 {
+                        -outward.normalized()
+                    } else {
+                        contact.normal
+                    };
+                    let shot_center =
+                        from_rapier(own_body_motion.position_at_time(toi) * own_local_com);
+                    let other_pose_at_toi = other_body_motion.position_at_time(toi);
+                    let other_motion = BodyMotion {
+                        position: from_rapier(other_pose_at_toi.translation),
+                        angle: other_pose_at_toi.rotation.angle(),
+                        linear_velocity: other_before.linear_velocity,
+                        angular_velocity: other_before.angular_velocity,
+                    };
+                    Some(ResolvedContact {
+                        point,
+                        normal,
+                        shot_center,
+                        other_motion: Some(other_motion),
+                    })
+                })
+                .flatten()
+            })
+            .flatten();
+            if let Some(resolved) = swept {
+                return resolved;
+            }
+        }
+    }
+
+    let local_before = contact
+        .local_other
+        .zip(other_before)
+        .map(|(local, pose)| pose.position + local.position.rotate_radians(pose.angle));
+    let point = if contact.speculative {
+        local_before
+            .or(contact.point)
+            .unwrap_or(end + contact.normal * shot.radius)
+    } else {
+        contact
+            .point
+            .or(local_before)
+            .unwrap_or(end + contact.normal * shot.radius)
+    };
+    ResolvedContact {
+        point,
+        normal: contact.normal,
+        shot_center: end,
+        other_motion: other_before,
+    }
+}
+
+/// The impact a shot made on `other`'s body at `point`, from both bodies'
+/// motion before the step (with `other_motion` evaluated at the contact instant
+/// so `point` and center of mass stay in the same frame). `normal` points from
+/// the shot into the body.
+fn measure(
     world: &PhysicsWorld,
     shot: &Shot,
     before: BodyMotion,
     other: ColliderId,
+    other_motion: Option<BodyMotion>,
     normal: Vec2,
     point: Vec2,
 ) -> Option<Impact> {
-    let body = world.collider_body(other)?;
     projectile_impact(
         world,
         world.body_mass(shot.body)?,
         before.linear_velocity,
         other,
-        prepared.motions.get(&body).copied(),
+        other_motion,
         normal,
         point,
     )

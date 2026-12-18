@@ -14,7 +14,10 @@ use engine_rapier::{
 use engine_terrain::{Cell, MaterialId};
 use scenario_scorched_earth::{
     BankStrength, CpuPolicy, FIXED_HZ, FiringRange, SHELL_LIFETIME_TICKS, ScorchedConfig,
-    host::{Bounds, Budget, ContactTimes, HostedDuel, Placement, TankState, capture_contacts},
+    host::{
+        Bounds, Budget, ContactTimes, HostedDuel, Placement, ROUND_SURFACE, SHELL, TankState,
+        capture_contacts,
+    },
 };
 
 pub const RAISE_TICKS: u64 = 2 * FIXED_HZ as u64;
@@ -225,6 +228,9 @@ pub struct TanksEvent {
     /// What the duel's contact charges took this tick: nothing on a tick
     /// the duel does not step.
     contact_times: ContactTimes,
+    /// Original solver groups of live colliders whose `ROUND_SURFACE` bit was
+    /// masked during this event, restored on release.
+    saved_solver_groups: Vec<engine_rapier::world::SavedSolverGroup>,
 }
 
 impl TanksEvent {
@@ -292,6 +298,7 @@ impl TanksEvent {
         let damage = damage::Damage::new(seed);
         let mut digits = digits::Solids::default();
         digits.synchronize(world, layout, display, damage.standing());
+        let saved_solver_groups = world.exclude_solver_surface(ROUND_SURFACE, SHELL);
         Ok(Self {
             seed,
             tick: 0,
@@ -321,6 +328,7 @@ impl TanksEvent {
             entry_failure: None,
             entry_restarts: 0,
             contact_times: ContactTimes::default(),
+            saved_solver_groups,
         })
     }
 
@@ -468,11 +476,14 @@ impl TanksEvent {
             }
             _ => (),
         }
-        if self.simulates_duel() {
-            let drives = self
-                .duel
+        let drives = self.simulates_duel().then(|| {
+            self.duel
                 .prepare_step(world)
-                .expect("one preparation per Clock tick");
+                .expect("one preparation per Clock tick")
+        });
+        self.saved_solver_groups
+            .extend(world.exclude_solver_surface(ROUND_SURFACE, SHELL));
+        if let Some(drives) = drives {
             arena.queue_drives(drives);
         }
         false
@@ -985,7 +996,9 @@ impl TanksEvent {
             self.wreck.release(world);
             self.survivors.release(world);
             self.duel.retire(world);
+            world.restore_solver_groups(&self.saved_solver_groups);
         }
+        self.saved_solver_groups.clear();
         self.converted.clear();
         arena.release(OWNER);
     }

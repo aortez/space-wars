@@ -1510,3 +1510,76 @@ fn spaceling_planet_task_trains_resumes_analyzes_and_transfers_from_flat() {
     .unwrap();
     assert_eq!(transfer.candidate.episodes, 2);
 }
+
+#[test]
+fn generations_can_be_extended_after_completion_and_seeded_into_a_new_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("run-src");
+    let mut cfg = small(4, 1);
+    cfg.auto_curriculum = true;
+    cfg.case_mix = vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Overhangs)];
+    let mut job = Trainer::new(cfg, run_dir.clone()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    assert_eq!(g1.generation, 1);
+    assert_eq!(job.completed(), 1);
+    assert_eq!(job.effective_generations(), 1);
+    drop(job);
+
+    // Editing sigma without raising `generations` on a completed run still returns NoFutureGeneration.
+    assert_eq!(
+        Trainer::try_modify_edit(&run_dir, |c| {
+            c.sigma = 0.2;
+            Ok(())
+        })
+        .unwrap(),
+        EditOutcome::NoFutureGeneration
+    );
+    // Lowering `generations` below completed fails validation.
+    assert!(
+        Trainer::try_modify_edit(&run_dir, |c| {
+            c.generations = 0;
+            Ok(())
+        })
+        .is_err()
+    );
+    // Raising `generations` past completed schedules generation 2 and allows resume to continue.
+    assert_eq!(
+        Trainer::try_modify_edit(&run_dir, |c| {
+            c.generations = 2;
+            Ok(())
+        })
+        .unwrap(),
+        EditOutcome::Scheduled(2)
+    );
+    let mut resumed = Trainer::resume(run_dir.clone()).unwrap();
+    assert_eq!(resumed.effective_generations(), 2);
+    let g2 = resumed.run_generation().unwrap();
+    assert_eq!(g2.generation, 2);
+    assert_eq!(g2.config.generations, 2);
+    drop(resumed);
+
+    // Seed a new run from the source run's population (carrying over its Tier 1 curriculum).
+    let pop_seed = Trainer::load_seed_from_run(&run_dir, RunSeedMode::Population, 4).unwrap();
+    assert_eq!(pop_seed.genomes.len(), 4);
+    assert_eq!(pop_seed.source_tier, Some(1));
+    let mut next_cfg = small(4, 25_000);
+    next_cfg.auto_curriculum = true;
+    next_cfg.case_mix = vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)];
+    Trainer::apply_run_seed_tier(&mut next_cfg, &pop_seed, RunSeedMode::Population);
+    assert_eq!(
+        next_cfg.case_mix,
+        vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Overhangs)]
+    );
+    let seeded_dir = dir.path().join("run-seeded-pop");
+    let seeded = Trainer::seeded(next_cfg, seeded_dir, pop_seed.genomes.clone()).unwrap();
+    assert_eq!(seeded.config().generations, 25_000);
+    drop(seeded);
+
+    // Seed a new run from just the source champion.
+    let champ_seed = Trainer::load_seed_from_run(&run_dir, RunSeedMode::Champion, 4).unwrap();
+    assert_eq!(champ_seed.genomes.len(), 1);
+    assert_eq!(
+        champ_seed.genomes[0].id(),
+        Trainer::read_champion(&run_dir).unwrap().id()
+    );
+}

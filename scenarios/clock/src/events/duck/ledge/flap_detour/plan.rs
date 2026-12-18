@@ -22,15 +22,13 @@ impl Return {
         })
     }
 
-    pub fn dry(self, water: Option<&WaterWorld>, radius: f32) -> bool {
-        water.is_none_or(|water| {
-            water.pools().iter().all(|pool| {
-                pool.columns_in_range(
-                    f64::from(self.center.x - radius),
-                    f64::from(self.center.x + radius),
-                )
-                .all(|c| c.surface <= f64::from(self.center.y - radius * 0.95))
-            })
+    pub fn dry(self, pools: &[Pool], radius: f32) -> bool {
+        pools.iter().all(|pool| {
+            pool.columns_in_range(
+                f64::from(self.center.x - radius),
+                f64::from(self.center.x + radius),
+            )
+            .all(|c| c.surface <= f64::from(self.center.y - radius * 0.95))
         })
     }
 }
@@ -39,7 +37,7 @@ impl DuckEvent {
     pub(super) fn plan_flap_detour(
         &mut self,
         world: &PhysicsWorld,
-        water: Option<&WaterWorld>,
+        pools: &[Pool],
     ) -> Option<(Edge, Return)> {
         let edge = edges(self, world)
             .into_iter()
@@ -98,7 +96,7 @@ impl DuckEvent {
             pose: pose.position,
             angle: pose.angle,
         };
-        if !landing.valid(self, world) || !landing.dry(water, r) {
+        if !landing.valid(self, world) || !landing.dry(pools, r) {
             return None;
         }
         let hang = anchor + Vec2::new(edge.outward * r * 1.12, -r * 0.9);

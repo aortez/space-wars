@@ -6,7 +6,9 @@ use engine_rapier::{
         PhysicsWorld,
     },
 };
-use engine_water::{WaterWorld, immersion::HullShape};
+#[cfg(test)]
+use engine_water::WaterWorld;
+use engine_water::{Pool, immersion::HullShape};
 
 #[cfg(test)]
 use crate::floor::DrainGeometry;
@@ -133,13 +135,13 @@ impl FloatWorld {
         );
     }
 
-    pub fn step(&mut self, water: &WaterWorld, drag: f32) {
+    pub fn step(&mut self, pools: &[Pool], drag: f32) {
         self.world.clear_forces();
         if let Some(duck) = &self.duck {
             self.report = duck
-                .apply_forces(
+                .apply_pool_forces(
                     &mut self.world,
-                    water,
+                    pools,
                     BuoyancyConfig {
                         drag,
                         ..BuoyancyConfig::default()
@@ -207,7 +209,7 @@ mod tests {
         physics.spawn(Vec2::new(-100.0, layout.floor_y + 40.0), 0.12);
         for _ in 0..1200 {
             water.step(DT).unwrap();
-            physics.step(&water, 5.0);
+            physics.step(water.pools(), 5.0);
         }
         let motion = physics
             .world
@@ -239,7 +241,7 @@ mod tests {
                     for tick in 0..2400 {
                         fill(&mut water, f64::from(layout.pitch) * 0.16 * DT);
                         water.step(DT).unwrap();
-                        physics.step(&water, drag);
+                        physics.step(water.pools(), drag);
                         let p = physics.position().unwrap();
                         assert!(p.x.is_finite() && p.y.is_finite());
                         if p.y + physics.half_extents.length() < layout.bounds_min.y {

@@ -1,5 +1,4 @@
 use super::*;
-use engine_material::{Part, SourceError};
 
 /// A duel whose tanks have settled on their hills and hold their fire.
 fn settled(suspension: bool) -> ScorchedState {
@@ -36,15 +35,18 @@ fn last_hit(state: &ScorchedState, slot: usize) -> serde_json::Value {
 /// 0, steps until it strikes, and returns the health tank 0 lost.
 fn drop_on(state: &mut ScorchedState, offset: Vec2, speed: f32) -> f32 {
     let health = state.tanks[0].health;
-    state.duel.shells.push(Shell {
-        owner: 1,
-        position: position(state, 0) + offset + Vec2::Y * 6.0,
-        velocity: Vec2::new(0.0, -speed),
-        age: 10,
-        flight: None,
-        source: shell(500, None, speed),
-        keys: Default::default(),
-    });
+    let id = 500 + state.impacts;
+    let pos = position(state, 0) + offset + Vec2::Y * 6.0;
+    state.duel.spawn_shell(
+        &mut state.physics,
+        1,
+        pos,
+        Vec2::new(0.0, -speed),
+        10,
+        None,
+        id,
+        None,
+    );
     let impacts = state.impacts;
     for _ in 0..120 {
         ScorchedScenario::step(state, &[], Duration::from_secs_f64(1.0 / 60.0));
@@ -59,57 +61,43 @@ fn drop_on(state: &mut ScorchedState, offset: Vec2, speed: f32) -> f32 {
 fn a_shell_charges_the_tank_it_hits_once_then_bursts_once() {
     for suspension in [false, true] {
         let mut state = settled(suspension);
-        let hit = state
-            .physics
-            .cast_ray(
-                position(&state, 0) + Vec2::Y * 6.0,
-                Vec2::new(0.0, -1.0),
-                RayCastOptions {
-                    max_distance: 10.0,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        assert_eq!(hit.collider.entity, state.tanks[0].body.entity);
-        let mut shot = Shell {
-            owner: 1,
-            position: hit.point + Vec2::Y,
-            velocity: Vec2::new(0.0, -30.0),
-            age: 10,
-            flight: None,
-            source: shell(7, Some(99), 30.0),
-            keys: Keys::default(),
-        };
-        let struck = state.duel.strike(
+        let pos = position(&state, 0) + Vec2::Y * 6.0;
+        state.duel.spawn_shell(
             &mut state.physics,
-            &mut NoRecipients,
-            &mut shot,
-            hit.point,
-            &hit,
+            1,
+            pos,
+            Vec2::new(0.0, -30.0),
+            10,
+            None,
+            7,
+            Some(99),
         );
-        let mut source = shot.source;
-        let ledger = source.ledger();
+        let impacts = state.impacts;
+        for _ in 0..120 {
+            ScorchedScenario::step(&mut state, &[], Duration::from_secs_f64(1.0 / 60.0));
+            if state.impacts > impacts {
+                break;
+            }
+        }
+        assert_eq!(state.duel.impact_events.len(), 1, "sprung={suspension}");
+        let event = &state.duel.impact_events[0];
+        assert_eq!(event.collider.entity, state.tanks[0].body.entity);
+        let ledger = event.ledger;
         assert!(ledger.kinetic.absorbed > 0.0, "sprung={suspension}");
         assert!(ledger.payload.absorbed > 0.0);
         assert!(ledger.payload.delivered <= f64::from(cannon::PAYLOAD));
-        assert_eq!(struck.absorbed[1], 0.0);
-        assert_eq!(struck.unmodeled, 0.0);
+        assert_eq!(event.absorbed[1], 0.0);
+        assert_eq!(event.unmodeled, 0.0);
         let charged = ledger.kinetic.absorbed + ledger.payload.absorbed;
-        assert!((f64::from(struck.absorbed[0]) - charged).abs() < 0.01);
+        assert!((f64::from(event.absorbed[0]) - charged).abs() < 0.01);
         // Health is the armor's integrity.
         let tank = state.tanks[0];
         assert_eq!(tank.health, tank.armor.normalized_health());
-        let lost = 100.0 * f64::from(struck.absorbed[0]) / armor().remaining_precise();
+        let lost = 100.0 * f64::from(event.absorbed[0]) / armor().remaining_precise();
         assert!((f64::from(100.0 - tank.health) - lost).abs() < 0.001);
-        // The shell's parts are spent.
-        assert!(matches!(
-            source.pass(1, &armor(), Face::new(1.0, ARMOR_SECTION), 10.0),
-            Err(SourceError::Spent(Part::Kinetic))
-        ));
-        assert!(matches!(
-            source.release(&[]),
-            Err(SourceError::Spent(Part::Payload))
-        ));
+        // The shot retired and its body left the world.
+        assert!(state.duel.weapons.source(7).is_none());
+        assert!(state.duel.shells.is_empty());
     }
 }
 
@@ -117,15 +105,17 @@ fn a_shell_charges_the_tank_it_hits_once_then_bursts_once() {
 fn a_hit_from_a_shell_nobody_fired_draws_no_answer() {
     // Like a bombardment shell, it has no flight for the bots to answer.
     let mut state = settled(false);
-    state.duel.shells.push(Shell {
-        owner: 1,
-        position: position(&state, 0) + Vec2::Y * 6.0,
-        velocity: Vec2::new(0.0, -30.0),
-        age: 10,
-        flight: None,
-        source: shell(500, None, 30.0),
-        keys: Default::default(),
-    });
+    let pos = position(&state, 0) + Vec2::Y * 6.0;
+    state.duel.spawn_shell(
+        &mut state.physics,
+        1,
+        pos,
+        Vec2::new(0.0, -30.0),
+        10,
+        None,
+        500,
+        None,
+    );
     let impacts = state.impacts;
     for _ in 0..60 {
         ScorchedScenario::step(&mut state, &[], Duration::from_secs_f64(1.0 / 60.0));
@@ -148,66 +138,68 @@ fn a_burst_between_the_tanks_divides_one_payload() {
             .physics
             .set_pose(body, at + Vec2::X * offset, 0.0, true);
     }
-    let mut source = charge(1, None);
-    let absorbed = state
-        .duel
-        .release_payload(
-            &state.physics,
-            &mut NoRecipients,
-            at + Vec2::X * 3.0,
-            &mut source,
-            &mut Keys::default(),
-            &[Push::default(); 2],
-        )
-        .absorbed;
+    let summary = state.duel.detonate_at(
+        &mut state.physics,
+        &mut NoRecipients,
+        at + Vec2::X * 3.0,
+        None,
+        false,
+        false,
+    );
+    let absorbed = summary.absorbed;
     assert!(absorbed[0] > 0.0);
     assert!((absorbed[0] - absorbed[1]).abs() < 0.01 * absorbed[0]);
-    let ledger = source.ledger().payload;
+    let ledger = summary.ledger.payload;
     assert!(ledger.delivered <= f64::from(cannon::PAYLOAD));
     assert!((f64::from(absorbed[0] + absorbed[1]) - ledger.absorbed).abs() < 0.01);
-    assert!(matches!(
-        source.release(&[]),
-        Err(SourceError::Spent(Part::Payload))
-    ));
 }
 
 #[test]
 fn a_bursts_push_on_a_tank_comes_out_of_its_share_of_the_payload() {
     for suspension in [false, true] {
         let state = settled(suspension);
-        let body = state.tanks[0].body;
+        let bodies: Vec<BodyId> = state.duel.tank_bodies(0).collect();
         let point = position(&state, 0) + Vec2::new(2.5, 1.0);
         // The same burst pushing the tanks, and releasing its payload alone.
         let mut pushing = state.clone();
-        let before = pushing.physics.motion(body).unwrap().linear_velocity;
-        let mut source = charge(1, None);
-        let struck = pushing.duel.burst(
+        let before: Vec<Vec2> = bodies
+            .iter()
+            .map(|&body| pushing.physics.motion(body).unwrap().linear_velocity)
+            .collect();
+        let struck = pushing.duel.detonate_at(
             &mut pushing.physics,
             &mut NoRecipients,
             point,
-            point,
-            &mut source,
-            &mut Keys::default(),
+            None,
+            true,
+            true,
         );
-        let paid = source.ledger().payload;
-        let mut source = charge(1, None);
-        let still = state.duel.clone().release_payload(
-            &state.physics,
+        let paid = struck.ledger.payload;
+        let mut unpushed = state.clone();
+        let still = unpushed.duel.detonate_at(
+            &mut unpushed.physics,
             &mut NoRecipients,
             point,
-            &mut source,
-            &mut Keys::default(),
-            &[Push::default(); 2],
+            None,
+            false,
+            false,
         );
-        let unpaid = source.ledger().payload;
-        // The push's energy in the tank's own frame is what its share paid,
-        // and its armor took that much less.
-        let delta = pushing.physics.motion(body).unwrap().linear_velocity - before;
-        let mass = pushing.physics.body_mass(body).unwrap();
+        let unpaid = still.ledger.payload;
+        // The push's energy in the tank bodies' own frames is what its share
+        // paid, and its armor took that much less.
+        let kinetic: f32 = bodies
+            .iter()
+            .zip(&before)
+            .map(|(&body, &before)| {
+                let delta = pushing.physics.motion(body).unwrap().linear_velocity - before;
+                let mass = pushing.physics.body_mass(body).unwrap();
+                0.5 * mass * delta.length_squared()
+            })
+            .sum();
         let pushed = struck.pushed[0];
         assert!(pushed > 0.0, "sprung={suspension}");
         assert_eq!(struck.pushed[1], 0.0);
-        assert!((0.5 * mass * delta.length_squared() - pushed).abs() < 1e-3 * pushed);
+        assert!((kinetic - pushed).abs() < 1e-3 * pushed);
         assert!(struck.absorbed[0] < still.absorbed[0]);
         // The payload delivered what the shares carried, less the push.
         let shortfall = unpaid.delivered - paid.delivered;
@@ -251,15 +243,16 @@ fn an_ended_tank_keeps_no_health_while_its_armor_takes_its_share() {
 fn a_shell_stopped_by_terrain_reports_its_hit_without_charging_it() {
     let mut state = settled(false);
     let between = (position(&state, 0) + position(&state, 1)) * 0.5;
-    state.duel.shells.push(Shell {
-        owner: 1,
-        position: Vec2::new(between.x, 20.0),
-        velocity: Vec2::new(0.0, -20.0),
-        age: 10,
-        flight: None,
-        source: shell(500, None, 20.0),
-        keys: Default::default(),
-    });
+    state.duel.spawn_shell(
+        &mut state.physics,
+        1,
+        Vec2::new(between.x, 20.0),
+        Vec2::new(0.0, -20.0),
+        10,
+        None,
+        500,
+        None,
+    );
     let impacts = state.impacts;
     for _ in 0..300 {
         ScorchedScenario::step(&mut state, &[], Duration::from_secs_f64(1.0 / 60.0));

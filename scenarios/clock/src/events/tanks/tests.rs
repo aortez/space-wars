@@ -1079,7 +1079,7 @@ fn pieces_remain(state: &ClockState) -> bool {
 
 #[test]
 fn a_loser_blows_apart_and_each_piece_turns_to_dirt_where_it_comes_to_rest() {
-    for (aspect, seed) in [(4.0 / 3.0, 43), (5.0 / 3.0, 69), (16.0 / 9.0, 7)] {
+    for (aspect, seed) in [(4.0 / 3.0, 13), (5.0 / 3.0, 2), (16.0 / 9.0, 2)] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwentyFourHour);
         start_fighting(&mut state);
         to_the_result(&mut state);
@@ -1184,8 +1184,9 @@ fn a_loser_blows_apart_and_each_piece_turns_to_dirt_where_it_comes_to_rest() {
 
 #[test]
 fn a_fight_with_no_survivors_blows_up_both_tanks_then_withdraws() {
-    let mut state = ready(4.0 / 3.0, 372, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 15, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
+    event(&mut state).survivors.rolls = [None; 2];
     to_the_result(&mut state);
     assert_eq!(tanks(&state).result, Some(ResultKind::Neither));
     assert_eq!(state.event_phase(), Some(EventPhase::BlowingUp));
@@ -1812,7 +1813,7 @@ fn a_fight_cut_short_at_any_stage_of_a_survivor_leaves_nothing_behind() {
         for stage in 0..=phases.len() {
             // A parting shot that ends in a jetpack hop.
             let seed = if ending == Ending::PartingShot {
-                46
+                47
             } else {
                 43
             };
@@ -2001,7 +2002,7 @@ fn a_survivor_draws_its_ending_evenly_from_those_that_fit_the_fight() {
     // A fight that leaves no winner gives a spaceling that drew an ending
     // with the winner the rescue beam, and waits no longer than a rescue
     // takes.
-    let mut state = ready(4.0 / 3.0, 372, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 15, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     event(&mut state).survivors.rolls = [Some(Ejection::Thrown); 2];
     event(&mut state).survivors.ending_rolls =
@@ -2214,7 +2215,7 @@ fn a_stowaway_with_no_way_to_the_winner_waves_for_the_rescue_beam() {
 #[test]
 fn a_spaceling_that_surrenders_raises_a_white_flag_and_goes_up_beside_the_winner() {
     use survivor::{Ending, Phase};
-    let (mut state, loser) = survival(5.0 / 3.0, 42, survivor::Ejection::Thrown, Ending::Surrender);
+    let (mut state, loser) = survival(5.0 / 3.0, 1, survivor::Ejection::Thrown, Ending::Surrender);
     let scale = tanks(&state).duel.placement().scale;
     assert_eq!(
         tanks(&state).survivors.aftermath_ticks(),
@@ -2326,7 +2327,7 @@ fn a_spaceling_that_surrenders_raises_a_white_flag_and_goes_up_beside_the_winner
 #[test]
 fn the_winners_beam_lifts_a_spaceling_it_takes_over_what_stands_between() {
     use survivor::{Ending, Phase};
-    let (mut state, loser) = survival(5.0 / 3.0, 42, survivor::Ejection::Thrown, Ending::Surrender);
+    let (mut state, loser) = survival(5.0 / 3.0, 1, survivor::Ejection::Thrown, Ending::Surrender);
     let scale = tanks(&state).duel.placement().scale;
     until_phase(&mut state, loser, Phase::LookingAround, 5 * 60);
     until_phase(
@@ -2527,7 +2528,7 @@ fn a_spaceling_the_parting_shell_knocks_over_gets_up_and_rises_out_of_view_on_it
     use survivor::{Ending, Phase};
     let (mut state, loser) = survival(
         16.0 / 9.0,
-        256,
+        326,
         survivor::Ejection::Thrown,
         Ending::PartingShot,
     );
@@ -2764,7 +2765,7 @@ fn a_parting_shell_still_in_the_air_holds_the_aftermath_until_it_lands() {
     use survivor::{Ending, Phase};
     let (mut state, loser) = survival(
         4.0 / 3.0,
-        43,
+        1,
         survivor::Ejection::Thrown,
         Ending::PartingShot,
     );
@@ -2858,7 +2859,7 @@ fn win_for(slot: usize) -> ResultKind {
 #[test]
 fn a_spaceling_rebuilds_its_tank_from_its_dirt_and_the_fight_reopens_for_a_sudden_death() {
     use survivor::{Ending, Phase};
-    let (mut state, loser) = rebuilding(5.0 / 3.0, 5, false);
+    let (mut state, loser) = rebuilding(5.0 / 3.0, 1, false);
     let scale = tanks(&state).duel.placement().scale;
     let winner = 1 - loser;
     assert_eq!(survivor(&state, loser).drawn, Ending::Rebuild);
@@ -3082,7 +3083,7 @@ fn a_sudden_death_that_runs_out_goes_to_the_tank_with_more_armor_left() {
     use survivor::Phase;
     // One winner kept all its armor, the other less than the rebuilt tank's
     // quarter.
-    for (seed, rebuilt_wins) in [(43, false), (3, true)] {
+    for (seed, rebuilt_wins) in [(43, false), (9, true)] {
         let (mut state, loser) = rebuilding(5.0 / 3.0, seed, false);
         let winner = 1 - loser;
         until_phase(&mut state, loser, Phase::Aboard, 15 * 60);
@@ -3315,6 +3316,230 @@ fn a_spaceling_up_too_late_to_rebuild_its_tank_waves_for_the_rescue_beam() {
 }
 
 #[test]
+fn a_returning_rebuild_survivor_slows_to_walking_speed_before_rebuilding() {
+    use survivor::Phase;
+    for speed in [10.0, survivor::RUN_SPEED] {
+        let (mut state, loser) = rebuilding(5.0 / 3.0, 5, false);
+        let scale = tanks(&state).duel.placement().scale;
+        let walker = survivor::spec(scale);
+        let walk_speed = walker.walk_speed;
+        until_phase(&mut state, loser, Phase::Returning, 8 * 60);
+        // On the first grounded tick of Returning, place the stand just ahead
+        // inside reach while moving at fast leap/run touchdown speed.
+        let pile = survivor(&state, loser).pile.expect("dirt to return to");
+        let mut arrived = false;
+        for _ in 0..5 * 60 {
+            let s = survivor(&state, loser);
+            let spaceling = s.spaceling.as_ref().unwrap();
+            let snap = spaceling.snapshot(arena(&state)).unwrap();
+            if s.phase == Phase::Returning && snap.grounded() {
+                let body = spaceling.body();
+                let dir = (pile.stand - snap.motion.position.x).signum();
+                let world = state.arena.held_mut(OWNER).unwrap();
+                world.set_velocity(body, Vec2::new(dir * speed * scale, 0.0), 0.0, true);
+                event(&mut state)
+                    .survivors
+                    .out
+                    .iter_mut()
+                    .find(|s| s.slot == loser)
+                    .unwrap()
+                    .pile
+                    .as_mut()
+                    .unwrap()
+                    .stand = snap.motion.position.x + dir * 0.25 * scale;
+                arrived = true;
+                break;
+            }
+            tick(&mut state);
+        }
+        assert!(arrived, "survivor never reached its stand (speed={speed})");
+        let knockdowns_before = tanks(&state).survivors.state(loser).unwrap().knockdowns;
+        // It must stay in Returning with the runner spec while slowing down,
+        // then switch to the walker spec and enter Rebuilding upright, calm,
+        // and at or below walking speed without tipping over.
+        tick(&mut state);
+        let slowing = survivor(&state, loser);
+        assert_eq!(
+            slowing.phase,
+            Phase::Returning,
+            "must stay in Returning while still moving above walking speed (speed={speed})"
+        );
+        assert!(
+            slowing.spaceling.as_ref().unwrap().spec().walk_speed > walk_speed + 0.5 * scale,
+            "must keep the runner spec while slowing down (speed={speed})"
+        );
+        until_phase(&mut state, loser, Phase::Rebuilding, 2 * 60);
+        let entered = survivor(&state, loser);
+        let entered_spaceling = entered.spaceling.as_ref().unwrap();
+        assert!(
+            (entered_spaceling.spec().walk_speed - walk_speed).abs() < 1e-4,
+            "must restore the walker spec upon entering Rebuilding (speed={speed})"
+        );
+        let entered_snap = entered_spaceling.snapshot(arena(&state)).unwrap();
+        assert!(
+            !entered_snap.needs_get_up(),
+            "must be upright upon entering Rebuilding (speed={speed})"
+        );
+        assert!(
+            entered_snap.relative_speed.abs() <= walk_speed + 1e-3
+                && entered_snap.motion.linear_velocity.x.abs() <= walk_speed + 1e-3,
+            "entered Rebuilding too fast (speed={speed}): rel={} vx={} > {}",
+            entered_snap.relative_speed.abs(),
+            entered_snap.motion.linear_velocity.x.abs(),
+            walk_speed
+        );
+        assert!(
+            entered_snap.motion.angular_velocity.abs() < walker.balance.settle_angular_speed,
+            "entered Rebuilding spinning too fast (speed={speed}): {}",
+            entered_snap.motion.angular_velocity
+        );
+        for _ in 0..30 {
+            tick(&mut state);
+            assert_eq!(
+                survivor(&state, loser).phase,
+                Phase::Rebuilding,
+                "must stay upright in Rebuilding without tipping into GettingUp (speed={speed})"
+            );
+        }
+        assert_eq!(
+            tanks(&state).survivors.state(loser).unwrap().knockdowns,
+            knockdowns_before
+        );
+    }
+
+    // Inside reach, the deadline must not charge extra travel time while the
+    // survivor spends its last few ticks slowing down.
+    let (mut state, loser) = rebuilding(5.0 / 3.0, 5, false);
+    let scale = tanks(&state).duel.placement().scale;
+    until_phase(&mut state, loser, Phase::Returning, 8 * 60);
+    let pile = survivor(&state, loser).pile.expect("dirt to return to");
+    for _ in 0..5 * 60 {
+        let s = survivor(&state, loser);
+        let snap = s
+            .spaceling
+            .as_ref()
+            .unwrap()
+            .snapshot(arena(&state))
+            .unwrap();
+        if s.phase == Phase::Returning && snap.grounded() {
+            let body = s.spaceling.as_ref().unwrap().body();
+            let dir = (pile.stand - snap.motion.position.x).signum();
+            let world = state.arena.held_mut(OWNER).unwrap();
+            world.set_velocity(body, Vec2::new(dir * 10.0 * scale, 0.0), 0.0, true);
+            let ev = event(&mut state);
+            let longest = ev.survivors.aftermath_ticks();
+            ev.phase_tick = longest - (rebuild::REBUILD_TICKS + survivor::BOARD_TICKS + 5);
+            ev.survivors
+                .out
+                .iter_mut()
+                .find(|s| s.slot == loser)
+                .unwrap()
+                .pile
+                .as_mut()
+                .unwrap()
+                .stand = snap.motion.position.x + dir * 0.25 * scale;
+            break;
+        }
+        tick(&mut state);
+    }
+    until_phase(&mut state, loser, Phase::Rebuilding, 15);
+    assert_ne!(
+        survivor(&state, loser).fallback,
+        Some(survivor::Fallback::OutOfTime)
+    );
+}
+
+#[test]
+fn returning_rebuild_survivors_preserve_air_steering_and_wait_through_landing_impacts() {
+    use survivor::{Ending, Fallback, Phase};
+
+    // Portrait 0.6 seed 1591: airborne steering inside reach must stay active
+    // so the survivor lands at the stand and boards instead of overshooting to NoWay.
+    {
+        let mut state = ready(0.6, 1591, ClockTimeFormat::TwentyFourHour);
+        state.preview_event(ClockEventKind::Tanks);
+        let mut saw_returning = false;
+        let mut rebuilt = false;
+        let mut boarded = false;
+        let mut no_way = false;
+        while state.event_kind() == Some(ClockEventKind::Tanks) {
+            for s in &tanks(&state).survivors.out {
+                if s.drawn == Ending::Rebuild {
+                    saw_returning |= s.phase == Phase::Returning;
+                    rebuilt |= s.phase == Phase::Rebuilding;
+                    boarded |= s.phase == Phase::Aboard;
+                    no_way |= s.fallback == Some(Fallback::NoWay);
+                }
+            }
+            tick(&mut state);
+        }
+        assert!(
+            saw_returning && rebuilt && boarded && !no_way,
+            "seed 1591 (0.6) should return, rebuild, and board without NoWay (saw_returning={saw_returning} rebuilt={rebuilt} boarded={boarded} no_way={no_way})"
+        );
+    }
+
+    // 16:9 seed 6887: keep the runner spec across the first grounded controller
+    // update so a fast landing impact does not knock down the newly switched walker.
+    {
+        let mut state = ready(16.0 / 9.0, 6887, ClockTimeFormat::TwentyFourHour);
+        state.preview_event(ClockEventKind::Tanks);
+        let mut rebuilding_kd_before: Option<u32> = None;
+        let mut entered_rebuilding = false;
+        while state.event_kind() == Some(ClockEventKind::Tanks) {
+            for s in &tanks(&state).survivors.out {
+                if s.drawn == Ending::Rebuild && s.phase == Phase::Rebuilding {
+                    let kd = tanks(&state).survivors.state(s.slot).unwrap().knockdowns;
+                    if !entered_rebuilding {
+                        entered_rebuilding = true;
+                        rebuilding_kd_before = Some(kd);
+                    } else if let Some(before) = rebuilding_kd_before {
+                        assert_eq!(
+                            kd, before,
+                            "seed 6887 (16:9) should not take a landing knockdown after entering Rebuilding"
+                        );
+                    }
+                }
+            }
+            tick(&mut state);
+        }
+        assert!(
+            entered_rebuilding,
+            "seed 6887 (16:9) should reach Rebuilding"
+        );
+    }
+
+    // 16:9 seed 2284: a tilted survivor must not enter Rebuilding while needs_get_up().
+    {
+        let mut state = ready(16.0 / 9.0, 2284, ClockTimeFormat::TwentyFourHour);
+        state.preview_event(ClockEventKind::Tanks);
+        let mut entered_rebuilding = false;
+        while state.event_kind() == Some(ClockEventKind::Tanks) {
+            for s in &tanks(&state).survivors.out {
+                if s.drawn == Ending::Rebuild && s.phase == Phase::Rebuilding {
+                    entered_rebuilding = true;
+                    let snap = s
+                        .spaceling
+                        .as_ref()
+                        .unwrap()
+                        .snapshot(arena(&state))
+                        .unwrap();
+                    assert!(
+                        !snap.needs_get_up(),
+                        "seed 2284 (16:9) must be upright when in Rebuilding"
+                    );
+                }
+            }
+            tick(&mut state);
+        }
+        assert!(
+            entered_rebuilding,
+            "seed 2284 (16:9) should reach Rebuilding"
+        );
+    }
+}
+
+#[test]
 fn a_rebuild_cut_short_at_any_stage_leaves_nothing_behind() {
     use survivor::Phase;
     type Reached = fn(&ClockState, usize) -> bool;
@@ -3385,10 +3610,10 @@ fn a_rebuild_cut_short_at_any_stage_leaves_nothing_behind() {
     }
 }
 
-/// The fight at 4:3 from seed 372, in which each tank's last shell is in
+/// The fight at 4:3 from seed 15, in which each tank's last shell is in
 /// flight at once, ready to fight.
 fn last_shells_together() -> ClockState {
-    let mut state = ready(4.0 / 3.0, 372, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 15, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     state
 }

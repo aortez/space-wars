@@ -61,7 +61,9 @@ use engine_rapier::world::{
     BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
     PhysicsWorld, PhysicsWorldConfig,
 };
-use engine_water::{WaterWorld, immersion::HullShape};
+#[cfg(test)]
+use engine_water::WaterWorld;
+use engine_water::{Pool, immersion::HullShape};
 use player_control::PlayerControl;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
@@ -761,23 +763,93 @@ impl DuckEvent {
         u64::from(self.movement.ticks(ticks))
     }
 
-    pub fn grounded(&self, world: &PhysicsWorld) -> bool {
+    /// A contact that directly holds the duck up (`normal.y > 0.7`), or the
+    /// upward contact of a physically supporting wedge: two opposing contacts
+    /// pinning the duck from either side whose combined normal cone has
+    /// positive upward support against gravity and that are actually arresting
+    /// its downward motion. Single walls, bare corners, vertical chimneys,
+    /// departing surfaces, falling speculative contacts, and downward ceiling
+    /// pinches do not count as ground.
+    pub(super) fn support_contact(
+        &self,
+        world: &PhysicsWorld,
+    ) -> Option<engine_rapier::world::SurfaceContact> {
         if self.ledge_attached() {
-            return false;
+            return None;
         }
-        world
-            .surface_contacts(DUCK_COLLIDER)
-            .any(|contact| contact.normal.y > 0.7 && contact.separation <= self.radius * 0.05)
+        const WEDGE_MIN_UP: f32 = 0.02;
+        let max_sep = self.radius * 0.05;
+        let wedge_touch_sep = self.radius * 0.01;
+        let duck_vel = world
+            .motion(DUCK_BODY)
+            .map_or(Vec2::ZERO, |motion| motion.linear_velocity);
+        let sep_vel_tol = self.radius * 0.1;
+        let max_fall_speed = self.radius * 0.5;
+        let mut best_right: Option<(f32, engine_rapier::world::SurfaceContact)> = None;
+        let mut best_left: Option<(f32, engine_rapier::world::SurfaceContact)> = None;
+        for contact in world.surface_contacts(DUCK_COLLIDER) {
+            if contact.separation > max_sep {
+                continue;
+            }
+            if contact.normal.y > 0.7 {
+                return Some(contact);
+            }
+            let rel_n = (duck_vel - contact.velocity).dot(contact.normal);
+            if rel_n > sep_vel_tol {
+                continue;
+            }
+            // Speculative contacts beyond tiny solver jitter only participate
+            // when the duck is actually closing on them, never when receding or
+            // hovering between departing bodies.
+            if contact.separation > wedge_touch_sep && rel_n >= -sep_vel_tol {
+                continue;
+            }
+            // Two contacts with n1.x > 0 and n2.x < 0 support gravity above
+            // WEDGE_MIN_UP iff (n1.x * n2.y - n2.x * n1.y) / (n1.x - n2.x) > WEDGE_MIN_UP,
+            // which separates into (n1.y - min) / n1.x + (n2.y - min) / (-n2.x) > 0.
+            if contact.normal.x > 0.1 {
+                let score = (contact.normal.y - WEDGE_MIN_UP) / contact.normal.x;
+                if best_right.is_none_or(|(best, _)| score > best) {
+                    best_right = Some((score, contact));
+                }
+            } else if contact.normal.x < -0.1 {
+                let score = (contact.normal.y - WEDGE_MIN_UP) / -contact.normal.x;
+                if best_left.is_none_or(|(best, _)| score > best) {
+                    best_left = Some((score, contact));
+                }
+            }
+        }
+        let (right_score, right) = best_right?;
+        let (left_score, left) = best_left?;
+        if right_score + left_score <= 0.0 {
+            return None;
+        }
+        // Require the wedge pair to actually arrest vertical motion relative to
+        // the supporting surfaces so a duck plummeting past a gap's lips via
+        // speculative contacts cannot midair-jump.
+        let denom = right.normal.x - left.normal.x;
+        let support_vy =
+            (right.normal.x * left.velocity.y - left.normal.x * right.velocity.y) / denom;
+        let rel_vy = duck_vel.y - support_vy;
+        if rel_vy < -max_fall_speed || rel_vy > sep_vel_tol {
+            return None;
+        }
+        Some(if right.normal.y >= left.normal.y {
+            right
+        } else {
+            left
+        })
+    }
+
+    pub fn grounded(&self, world: &PhysicsWorld) -> bool {
+        self.support_contact(world).is_some()
     }
 
     pub fn feet_moving(&self, world: &PhysicsWorld) -> bool {
         let Some(motion) = world.motion(DUCK_BODY) else {
             return false;
         };
-        if let Some(contact) = world
-            .surface_contacts(DUCK_COLLIDER)
-            .find(|c| c.normal.y > 0.7 && c.separation <= self.radius * 0.05)
-        {
+        if let Some(contact) = self.support_contact(world) {
             // Riding a panel is still standing. Ignore tiny solver corrections.
             (motion.linear_velocity.x - contact.velocity.x).abs() > self.radius * 0.1
         } else {
@@ -833,11 +905,11 @@ impl DuckEvent {
 
     /// The character's decisions and drive this tick, up to the arena's step.
     /// Returns whether a ledge moved it instead of its controller.
-    fn run(&mut self, world: &mut PhysicsWorld, water: Option<&WaterWorld>) -> bool {
+    fn run(&mut self, world: &mut PhysicsWorld, pools: &[Pool]) -> bool {
         world.clear_forces();
-        self.water_report = match (&self.buoyant, water) {
-            (Some(hull), Some(water)) => hull
-                .apply_forces(world, water, BuoyancyConfig::default(), f64::from(DT))
+        self.water_report = match (&self.buoyant, pools) {
+            (Some(hull), pools) if !pools.is_empty() => hull
+                .apply_pool_forces(world, pools, BuoyancyConfig::default(), f64::from(DT))
                 .expect("duck hull and non-overlapping course water"),
             _ => BuoyancyReport::default(),
         };
@@ -861,7 +933,7 @@ impl DuckEvent {
         }
         self.decide_player_ledge();
         self.decide_automatic_ledge(world);
-        let detour_command = self.decide_flap_detour(world, water);
+        let detour_command = self.decide_flap_detour(world, pools);
         let ledge_driven = self.drive_ledge(world);
         self.observe_automatic_ledge();
         if ledge_driven {
@@ -874,17 +946,11 @@ impl DuckEvent {
             }
             return true;
         }
-        let grounded = self.grounded(world);
+        let contact = self.support_contact(world);
+        let grounded = contact.is_some();
         let support = self.supported_surface(world);
         let motion = world.motion(DUCK_BODY).expect("live duck body");
         let screen = self.direction;
-        let contact = if grounded {
-            world
-                .surface_contacts(DUCK_COLLIDER)
-                .find(|c| c.normal.y > 0.7 && c.separation <= self.radius * 0.05)
-        } else {
-            None
-        };
         let support_velocity = contact.map_or(Vec2::ZERO, |c| {
             // A held flap has stopped for this solve. Its previous angular
             // velocity must not give the next jump a spurious boost or penalty.
@@ -1113,7 +1179,7 @@ impl DuckEvent {
     pub fn pre_step(
         &mut self,
         arena: &mut ClockArena,
-        water: Option<&WaterWorld>,
+        pools: &[Pool],
         panels: PanelAuthority,
         soil: Option<&mut crate::grass::SoilHabitat>,
     ) -> VisitStep {
@@ -1154,7 +1220,7 @@ impl DuckEvent {
                     .held_mut(Owner::Visit)
                     .expect("a running visit's arena");
                 VisitStep::Running {
-                    ledge_driven: self.run(world, water),
+                    ledge_driven: self.run(world, pools),
                 }
             }
             _ => VisitStep::Idle,
@@ -1165,12 +1231,7 @@ impl DuckEvent {
     /// doors have opened, and one that fell, left or ran out of time resets.
     /// Returns true once the visit has finished, letting the arena go when it
     /// no longer needs it.
-    pub fn post_step(
-        &mut self,
-        arena: &mut ClockArena,
-        water: Option<&WaterWorld>,
-        step: VisitStep,
-    ) -> bool {
+    pub fn post_step(&mut self, arena: &mut ClockArena, pools: &[Pool], step: VisitStep) -> bool {
         match step {
             VisitStep::Opening => {
                 // Preserve the actor's first simulation tick. Shared scenery
@@ -1178,7 +1239,7 @@ impl DuckEvent {
                 // joins.
                 if self.phase_tick >= OPENING_TICKS {
                     if self.terrain.responsive_floor.is_some() {
-                        self.prepare_responsive_spawn(water);
+                        self.prepare_responsive_spawn(pools);
                     }
                     self.spawn(arena);
                     self.enter(EventPhase::Running);

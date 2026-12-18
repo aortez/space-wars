@@ -73,7 +73,7 @@ const SIDE_ROOM: f32 = TANK_HALF_WIDTH + STAND_OFF + 0.25 * STAND_STEPS as f32 +
 /// scenery.
 const TANK_GROUPS: CollisionGroups = CollisionGroups {
     memberships: u32::MAX,
-    filter: !scenario_scorched_earth::host::SCENERY,
+    filter: !(scenario_scorched_earth::host::SCENERY | scenario_scorched_earth::host::SHELL),
 };
 
 /// Where a cell of `share`, numbered `index` from its lower left, goes home
@@ -282,7 +282,7 @@ fn crawl_arc(world: &PhysicsWorld, from: Vec2, to: Vec2, scale: f32) -> f32 {
             Vec2::new(0.0, -1.0),
             RayCastOptions {
                 max_distance: most + clear + (to.y - from.y).abs(),
-                collision_groups: wreck::GROUPS,
+                collision_groups: super::survivor::PROBE_GROUPS,
                 ..Default::default()
             },
         );
@@ -480,5 +480,44 @@ impl Rebuild {
             fired: self.fired,
             sudden_death_ticks: self.sudden_death_ticks,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_rapier::world::{
+        BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
+        PhysicsWorldConfig,
+    };
+
+    #[test]
+    fn crawl_arc_ignores_passing_cannon_shells() {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig::default());
+        let from = Vec2::new(-2.0, 0.0);
+        let to = Vec2::new(2.0, 0.0);
+        let clear_arc = crawl_arc(&world, from, to, 1.0);
+
+        let shell_id = PhysicsId::new(1);
+        let mut shell_col =
+            ColliderSpec::ball(ColliderId::new(shell_id, ColliderRole::PRIMARY, 0), 0.25);
+        let shell_groups = CollisionGroups::new(scenario_scorched_earth::host::SHELL, u32::MAX);
+        shell_col.collision_groups = shell_groups;
+        shell_col.solver_groups = shell_groups;
+        assert!(world.insert_body(
+            BodyId::new(shell_id, BodyRole::PRIMARY),
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new(0.0, 2.0),
+                ..Default::default()
+            },
+            &[shell_col],
+        ));
+        world.step(1.0 / 60.0);
+        assert_eq!(
+            crawl_arc(&world, from, to, 1.0),
+            clear_arc,
+            "passing cannon shell must not inflate rebuild crawl_arc"
+        );
     }
 }

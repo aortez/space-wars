@@ -40,6 +40,8 @@ pub enum EditOutcome {
     NoFutureGeneration,
 }
 
+/// Maximum generations allowed in a single training run.
+pub const MAX_GENERATIONS: u32 = 100_000;
 /// Course sets a robust check plays, as DirtSim's robustFitnessEvaluationCount.
 const ROBUST_SAMPLES: usize = 3;
 /// Pure primary-tier mirrored pairs scored before advancing a 2D curriculum tier.
@@ -186,14 +188,14 @@ impl TrainerConfig {
                     .into(),
             );
         }
-        if !(1..=10000).contains(&self.generations)
+        if !(1..=MAX_GENERATIONS).contains(&self.generations)
             || !(1..=32).contains(&self.cases_per_generation)
             || self.workers > 64
             || !(1..=100).contains(&self.target_cpu_percent)
         {
-            return Err(
-                "Choose 1–10000 generations, 1–32 cases, 0–64 workers and 1–100% CPU target".into(),
-            );
+            return Err(format!(
+                "Choose 1–{MAX_GENERATIONS} generations, 1–32 cases, 0–64 workers and 1–100% CPU target"
+            ));
         }
         if self.perturbations > 100_000
             || self.resets > 100_000
@@ -226,11 +228,8 @@ impl TrainerConfig {
 
     fn validate_edit(&self, original: &Self) -> Result<(), String> {
         self.validate()?;
-        if self.task != original.task
-            || self.seed != original.seed
-            || self.generations != original.generations
-        {
-            return Err("Run task, seed, and generation limit are fixed at creation".into());
+        if self.task != original.task || self.seed != original.seed {
+            return Err("Run task and seed are fixed at creation".into());
         }
         Ok(())
     }
@@ -293,6 +292,24 @@ impl LatestVisit {
     pub fn take(&self) -> Option<Arc<Replay>> {
         self.0.lock().unwrap().pending.take()
     }
+}
+
+/// Selects which genomes to copy when seeding a new run from an existing saved run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunSeedMode {
+    /// Carry over the run's kept breeding population (preserving island order).
+    Population,
+    /// Seed slot 0 with the run's validated champion and fill remaining slots randomly.
+    Champion,
+}
+
+/// Compatible genomes and source curriculum metadata loaded from a saved run.
+#[derive(Debug, Clone)]
+pub struct RunSeedData {
+    pub genomes: Vec<C3Genome>,
+    pub source_task: CreatureTask,
+    pub source_tier: Option<u8>,
 }
 
 /// Population-wide behavioral telemetry summarized across every scored visit in a generation.
@@ -682,6 +699,15 @@ impl Trainer {
     pub fn config(&self) -> &TrainerConfig {
         &self.state.config
     }
+    /// Effective generation limit, honoring any pending boundary edit on disk.
+    pub fn effective_generations(&self) -> u32 {
+        self.state
+            .edit(&self.dir)
+            .ok()
+            .flatten()
+            .or_else(|| self.pending.clone())
+            .map_or(self.state.config.generations, |e| e.config.generations)
+    }
     pub fn pending(&self) -> Option<&TrainerConfig> {
         self.pending.as_ref().map(|e| &e.config)
     }
@@ -852,6 +878,63 @@ impl Trainer {
         Self::read_genome(dir, &latest.champion.genome)
     }
 
+    /// Loads compatible C3 genomes from an existing saved run (without requiring
+    /// a matching executable `runtime_id`) for seeding a fresh run.
+    pub fn load_seed_from_run(
+        dir: &Path,
+        mode: RunSeedMode,
+        max_count: usize,
+    ) -> Result<RunSeedData, String> {
+        if max_count == 0 {
+            return Err("Population must be at least 1".into());
+        }
+        let state = store::Checkpoint::load(dir)?;
+        let genomes = match mode {
+            RunSeedMode::Population => state
+                .population
+                .iter()
+                .take(max_count)
+                .map(|id| store::load_genome(dir, id))
+                .collect::<Result<Vec<_>, _>>()?,
+            RunSeedMode::Champion => {
+                let id = if let Some(latest) = state.latest(dir)? {
+                    latest.champion.genome.clone()
+                } else if let Some(entry) = state.archive().last() {
+                    entry.genome.clone()
+                } else {
+                    state
+                        .population
+                        .first()
+                        .cloned()
+                        .ok_or("Source run has no saved genomes")?
+                };
+                vec![store::load_genome(dir, &id)?]
+            }
+        };
+        if genomes.is_empty() {
+            return Err("Source run has no saved genomes".into());
+        }
+        Ok(RunSeedData {
+            genomes,
+            source_task: state.config.task,
+            source_tier: state.curriculum_tier,
+        })
+    }
+
+    /// When continuing a full population on the same task with `auto_curriculum`
+    /// enabled, start the new run directly on the source run's active tier so
+    /// evolution resumes right where the gene pool left off.
+    pub fn apply_run_seed_tier(config: &mut TrainerConfig, seed: &RunSeedData, mode: RunSeedMode) {
+        if mode == RunSeedMode::Population
+            && config.auto_curriculum
+            && seed.source_task == config.task
+            && let Some(tier) = seed.source_tier
+            && let Some(pattern) = CoursePattern::from_task_tier(config.task, tier)
+        {
+            config.case_mix = vec![pattern];
+        }
+    }
+
     /// Reads the sorted list of archived champions from `checkpoint.json`
     /// without loading any genome JSON files.
     pub fn read_archive_entries(dir: &Path) -> Result<Vec<Champion>, String> {
@@ -1016,7 +1099,7 @@ impl Trainer {
         on_sample: Option<&(dyn Fn(&Replay) + Sync)>,
     ) -> Result<Generation, String> {
         let generation = self.completed() + 1;
-        if generation > self.config().generations {
+        if generation > self.effective_generations() {
             return Err("Run has reached its generation limit".into());
         }
         let start = Instant::now();
@@ -1025,6 +1108,9 @@ impl Trainer {
             .as_ref()
             .map_or(&self.state.config, |e| &e.config)
             .clone();
+        if generation > config.generations {
+            return Err("Run has reached its generation limit".into());
+        }
         // Resolve the active 2D curriculum tier when auto_curriculum is on.
         // Only an edit that explicitly modified `case_mix` or `auto_curriculum`
         // overrides the stored automatic tier (sparse edits of unrelated fields

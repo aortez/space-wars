@@ -88,6 +88,7 @@ impl Scene {
             report_applied_contact_impulses: true,
             arrival: Some(&control),
             flight: None,
+            speculative: crate::world::loading::SpeculativeSweep::DISABLED,
             drives: surface_drive::DriveHooks(&[]),
             loading: world.loading.as_mut().map(Mutex::new),
             // Admission proved zero other forces/constraints. No general guard

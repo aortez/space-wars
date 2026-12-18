@@ -9,8 +9,9 @@ use super::{
     catalog::{CatalogEntry, RunCatalog, classify_probe_state},
     discovery::{MdnsPublisher, default_host_name},
     wire::{
-        ClientMsg, EditPatch, PROTOCOL_VERSION, RemoteEditOutcome, RemoteRunState, ResponsePayload,
-        RunCardSummary, ServerCapabilities, ServerMsg, SnapshotPayload, encode_frame, read_message,
+        ClientMsg, EditPatch, MAX_WIRE_HISTORY, PROTOCOL_VERSION, RemoteEditOutcome,
+        RemoteRunState, ResponsePayload, RunCardSummary, RunSeedSource, ServerCapabilities,
+        ServerMsg, SnapshotPayload, compact_wire_history, encode_frame, read_message,
     },
 };
 use crate::{
@@ -249,9 +250,12 @@ impl HubState {
                 .filter(|g| g.generation > since_generation)
                 .cloned()
                 .collect();
-            (since_generation, slice)
+            (
+                since_generation,
+                compact_wire_history(&slice, MAX_WIRE_HISTORY),
+            )
         } else {
-            (0, self.history.clone())
+            (0, compact_wire_history(&self.history, MAX_WIRE_HISTORY))
         };
         ServerMsg::Snapshot(Box::new(SnapshotPayload {
             state: self.run_state,
@@ -333,6 +337,7 @@ impl HubState {
 enum OwnerCmd {
     Start {
         config: TrainerConfig,
+        seeds: Vec<C3Genome>,
         reply: Sender<Result<(), String>>,
     },
     Pause {
@@ -682,6 +687,7 @@ impl RemoteHub {
                             .filter(|s| s.generation > since)
                             .cloned()
                             .collect();
+                        let slice = compact_wire_history(&slice, MAX_WIRE_HISTORY);
                         client.watched_completed = probe.completed;
                         let _ = send_critical(
                             &client.tx,
@@ -870,15 +876,16 @@ impl RemoteHub {
                         let same_run =
                             known_run_id.is_some() && known_run_id == Some(probe.run_id.as_str());
                         let (history_from, slice) = if same_run && since_generation > 0 {
+                            let filtered: Vec<GenerationSummary> = history
+                                .into_iter()
+                                .filter(|g| g.generation > since_generation)
+                                .collect();
                             (
                                 since_generation,
-                                history
-                                    .into_iter()
-                                    .filter(|g| g.generation > since_generation)
-                                    .collect(),
+                                compact_wire_history(&filtered, MAX_WIRE_HISTORY),
                             )
                         } else {
-                            (0, history)
+                            (0, compact_wire_history(&history, MAX_WIRE_HISTORY))
                         };
                         let completed = probe.completed;
                         let pending = probe.pending.clone();
@@ -1016,14 +1023,14 @@ impl RemoteHub {
             if hub.run_dir.as_deref() == Some(dir.as_path()) {
                 return ResponsePayload::RunHistory {
                     run_name: run_name.to_string(),
-                    history: hub.history.clone(),
+                    history: compact_wire_history(&hub.history, MAX_WIRE_HISTORY),
                 };
             }
         }
         match Trainer::read_history(&dir) {
             Ok(history) => ResponsePayload::RunHistory {
                 run_name: run_name.to_string(),
-                history,
+                history: compact_wire_history(&history, MAX_WIRE_HISTORY),
             },
             Err(message) => ResponsePayload::Error { message },
         }
@@ -1082,6 +1089,18 @@ impl RemoteHub {
                         },
                         false,
                     );
+                    // Raising `generations` on a completed run re-opens it for Resume.
+                    if hub.run_state == RemoteRunState::Completed && p.0.generations > hub.completed
+                    {
+                        hub.run_state = RemoteRunState::Stopped;
+                        hub.broadcast_managed(
+                            &ServerMsg::StateChanged {
+                                state: RemoteRunState::Stopped,
+                                error: None,
+                            },
+                            false,
+                        );
+                    }
                 }
                 ResponsePayload::EditApplied {
                     outcome: outcome.into(),
@@ -1549,7 +1568,11 @@ fn client_reader_loop(
                     break;
                 }
             }
-            ClientMsg::Start { request_id, config } => {
+            ClientMsg::Start {
+                request_id,
+                mut config,
+                seed,
+            } => {
                 let (target, _) = hub.client_target_and_dir(client_id);
                 if !hub
                     .capabilities_for_target(&target, client_read_only)
@@ -1564,7 +1587,36 @@ fn client_reader_loop(
                     );
                     continue;
                 }
-                let payload = dispatch_owner_cmd(hub, |reply| OwnerCmd::Start { config, reply });
+                let seeds = match seed {
+                    None => Vec::new(),
+                    Some(RunSeedSource::Run { run_name, mode }) => {
+                        let Some((dir, _)) = hub.resolve_named_run_dir(&run_name) else {
+                            send_response(
+                                &tx,
+                                request_id,
+                                ResponsePayload::Error {
+                                    message: format!("Seed run '{run_name}' not found"),
+                                },
+                            );
+                            continue;
+                        };
+                        match Trainer::load_seed_from_run(&dir, mode, config.population) {
+                            Ok(seed_data) => {
+                                Trainer::apply_run_seed_tier(&mut config, &seed_data, mode);
+                                seed_data.genomes
+                            }
+                            Err(message) => {
+                                send_response(&tx, request_id, ResponsePayload::Error { message });
+                                continue;
+                            }
+                        }
+                    }
+                };
+                let payload = dispatch_owner_cmd(hub, |reply| OwnerCmd::Start {
+                    config,
+                    seeds,
+                    reply,
+                });
                 send_response(&tx, request_id, payload);
             }
             ClientMsg::Pause { request_id } => {
@@ -2114,7 +2166,7 @@ fn managed_owner_loop(
             let path = root.join(trimmed);
             match Trainer::resume(path.clone()) {
                 Ok(trainer) => {
-                    let complete = trainer.completed() >= trainer.config().generations;
+                    let complete = trainer.completed() >= trainer.effective_generations();
                     let initial_state = if complete {
                         RemoteRunState::Completed
                     } else if auto_start {
@@ -2144,7 +2196,7 @@ fn managed_owner_loop(
     }
 
     if directory.is_none() && auto_start {
-        match create_managed_run(&root, &pointer, default_config) {
+        match create_managed_run(&root, &pointer, default_config, Vec::new()) {
             Ok((trainer, path)) => {
                 if let Err(err) = hub.set_loaded_trainer(&trainer, RemoteRunState::Running) {
                     hub.set_state(RemoteRunState::Failed, Some(err), true);
@@ -2178,7 +2230,11 @@ fn managed_owner_loop(
         if let Some(cmd) = cmd {
             match cmd {
                 OwnerCmd::Shutdown => return,
-                OwnerCmd::Start { config, reply } => {
+                OwnerCmd::Start {
+                    config,
+                    seeds,
+                    reply,
+                } => {
                     if running {
                         let _ = reply.send(Err(
                             "Pause or stop the active run before starting a new one".into(),
@@ -2187,7 +2243,7 @@ fn managed_owner_loop(
                     }
                     let res = config
                         .validate()
-                        .and_then(|()| create_managed_run(&root, &pointer, config))
+                        .and_then(|()| create_managed_run(&root, &pointer, config, seeds))
                         .and_then(|(trainer, path)| {
                             hub.set_loaded_trainer(&trainer, RemoteRunState::Running)?;
                             Ok((trainer, path))
@@ -2208,7 +2264,7 @@ fn managed_owner_loop(
                     running = false;
                     let complete = active
                         .as_ref()
-                        .is_some_and(|t| t.completed() >= t.config().generations);
+                        .is_some_and(|t| t.completed() >= t.effective_generations());
                     if complete {
                         active = None;
                         hub.set_state(RemoteRunState::Completed, None, true);
@@ -2221,7 +2277,7 @@ fn managed_owner_loop(
                     running = false;
                     let complete = active
                         .as_ref()
-                        .is_some_and(|t| t.completed() >= t.config().generations);
+                        .is_some_and(|t| t.completed() >= t.effective_generations());
                     active = None;
                     if complete {
                         hub.set_state(RemoteRunState::Completed, None, true);
@@ -2267,7 +2323,7 @@ fn managed_owner_loop(
             running = false;
             continue;
         };
-        if trainer.completed() >= trainer.config().generations {
+        if trainer.completed() >= trainer.effective_generations() {
             running = false;
             active = None;
             hub.set_state(RemoteRunState::Completed, None, true);
@@ -2306,6 +2362,7 @@ fn create_managed_run(
     root: &Path,
     pointer: &Path,
     config: TrainerConfig,
+    seeds: Vec<C3Genome>,
 ) -> Result<(Trainer, PathBuf), String> {
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let nonce = SystemTime::now()
@@ -2314,7 +2371,11 @@ fn create_managed_run(
         .as_nanos();
     let id = format!("run-{nonce}");
     let path = root.join(&id);
-    let trainer = Trainer::new(config, path.clone())?;
+    let trainer = if seeds.is_empty() {
+        Trainer::new(config, path.clone())?
+    } else {
+        Trainer::seeded(config, path.clone(), seeds)?
+    };
     let mut latest = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
     latest.write_all(id.as_bytes()).map_err(|e| e.to_string())?;
     latest.persist(pointer).map_err(|e| e.to_string())?;
