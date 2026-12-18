@@ -327,7 +327,7 @@ rules out. The pilot can still correct a slow drift once it is on
 the step. It gets no credit for using the step while standing on
 the brace.
 
-## Scope and next test
+## Scope
 
 The [12:58 relocation visit](spaceling-base.md#the-1258-visit) still uses
 one piece. With 81-second pauses it records 1,434, 1,267 and 801 wet
@@ -345,10 +345,10 @@ the next shower in both cases. No matched visit uses these test
 interventions.
 
 The pilot cannot predict a digit change. A last-minute landing can
-cost another flight. It can still reach a fastened step with the hand,
-but it cannot undo a joint or recover a joined pair. The next useful
-test is to lose the peg while keeping the seam, find the pair after
-the fall and salvage a usable step without cutting fresh wood.
+cost another flight. These comparisons end before the pilot learned
+to [salvage the fallen pair](spaceling-salvage.md). It can now open
+the seam once the peg is gone and both pieces rest together on
+the floor or a low bank. A fastened step still resists the hand.
 
 Run the shared fitting tests and Clock visits from the repository root.
 

@@ -15,6 +15,8 @@ Now the pilot can [brace the first step](spaceling-joinery.md) with
 a block cut from the original log. The joint takes the load while
 the pilot shelters upstairs. On the running clock the pilot returns
 to that step at 05:59 and flies clear as the 5 becomes a 6.
+Both pieces fall together. The pilot can now [salvage the pair](spaceling-salvage.md),
+rebuild on the 6 and come back after another flood.
 
 ## What counts as progress
 
@@ -24,7 +26,7 @@ to that step at 05:59 and flies clear as the 5 becomes a 6.
 | Improve a home | After two floods, reuse an intact step on a better ledge. Beat the old site in a matched downpour and stay dry in the next light shower. |
 | [Save a second piece](#choosing-a-second-refuge) | Choose a second trip and a safe place for the spare. Revisit both pieces after the drain. When the pilot cannot save both, favor the footing that keeps it drier. |
 | [Build with two pieces](spaceling-joinery.md) | Fetch and secure a brace, leave the step unattended through a flood, then land on it again. Measure the difference with either joint removed and without the trip. |
-| Repair a structure | After the anchor goes, find the joined pieces and recover a usable step without cutting another log. |
+| [Repair a structure](spaceling-salvage.md) | Find the joined pieces after a fall, separate them and rebuild on a new surface. Check both identities, then return after a flood. |
 | Work toward escape | Use the sheltered site to work on salvaged parts. Demonstrate the same useful job in Spacewars, then use the repaired equipment to leave under power. |
 
 The two-site trials below describe the loose steps before joinery.
