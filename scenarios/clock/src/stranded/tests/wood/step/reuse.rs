@@ -2,6 +2,7 @@
 use super::*;
 
 mod backup;
+mod brace;
 mod relocate;
 mod repair;
 
@@ -73,6 +74,41 @@ fn build_below_three() -> (ClockState, Block, BodyId) {
         tick(&mut state);
     }
     build_fixed(state)
+}
+
+struct TwoSteps {
+    state: ClockState,
+    start: u64,
+    home: Block,
+    step: BodyId,
+    upper: BodyId,
+    stock: u64,
+}
+
+fn two_steps() -> TwoSteps {
+    let (mut state, home, step) = build_below_three();
+    let start = state.simulation_tick();
+    let stock = trip(&state).cut_from.unwrap();
+    let mut upper = None;
+    // Two lifts on the other digit, followed by a return for one
+    // more piece from the log that supplied the original footing.
+    for _ in 0..2 {
+        let lift = until_trip(&mut state, Stage::Carrying, 20 * SECOND);
+        let wood = BodyId::new(PhysicsId::new(lift.entity), BodyRole::PRIMARY);
+        assert_eq!(*upper.get_or_insert(wood), wood);
+        until_trip(&mut state, Stage::Delivered, 10 * SECOND);
+    }
+    let upper = upper.unwrap();
+    let shelf = standing_on(&state, upper);
+    assert!(shelf.feet.y > home.feet.y);
+    TwoSteps {
+        state,
+        start,
+        home,
+        step,
+        upper,
+        stock,
+    }
 }
 
 fn away_seed(seed: u64, reading: [u8; 3]) -> (ClockState, Block, BodyId) {

@@ -4,10 +4,11 @@ pub(crate) mod lightning;
 mod physics;
 pub(crate) mod source;
 mod surfaces;
+mod wood;
 
 use engine_common::{ClockRainAmount, ClockRainDuckPhase, ClockRainState};
 use engine_core::Vec2;
-use engine_water::{Parcel, SolidBox, WaterWorld, displacement::DisplacementBox};
+use engine_water::{Parcel, WaterWorld};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use crate::events::duck::arena::CourseGeometry;
@@ -75,7 +76,7 @@ pub(crate) struct RainEvent {
     pub entry_x: f32,
     pub facing: f32,
     arena: RainArena,
-    ledge_wood: Option<(usize, DisplacementBox)>,
+    ledge_wood: wood::LedgeWood,
     // A joined shower never spawns another passive actor, even after a visit
     // ends. The current live player hull is supplied before the one water step.
     duck_joined: bool,
@@ -207,7 +208,7 @@ impl RainEvent {
             facing,
             arena,
             duck_joined,
-            ledge_wood: None,
+            ledge_wood: wood::LedgeWood::default(),
             duck_hull: None,
             seed,
             source: source::RainSource::new(rng),
@@ -262,82 +263,8 @@ impl RainEvent {
     pub fn synchronize(&mut self, display: DisplaySnapshot, segments: &mut [SegmentState]) {
         self.surfaces
             .synchronize(&mut self.water, display, segments);
-        if self
-            .ledge_wood
-            .is_some_and(|(pool, _)| !self.water.pools()[pool].enabled())
-        {
-            self.ledge_wood = None;
+        if self.ledge_wood.lost_support(&self.water) {
             self.refresh_solids();
-        }
-    }
-
-    /// The visitor can bring one offcut to a digit. It can keep displacing
-    /// water after the visitor has gone, even as it floats off the ledge.
-    pub fn sync_wood(
-        &mut self,
-        world: Option<&engine_rapier::world::PhysicsWorld>,
-        grove: &[crate::evergreen::Evergreen],
-    ) {
-        if !matches!(self.arena, RainArena::Responsive(_)) {
-            return;
-        }
-        let current = grove
-            .iter()
-            .flat_map(crate::evergreen::Evergreen::offcuts)
-            .find_map(|piece| {
-                let world = world?;
-                let (low, high) = world.body_solid_bounds(piece.body)?;
-                let (pool, _) = self
-                    .water
-                    .pools()
-                    .iter()
-                    .enumerate()
-                    .skip(self.surfaces.floor_pools)
-                    .find(|(_, pool)| {
-                        pool.columns_in_range(low.x.into(), high.x.into())
-                            .any(|col| {
-                                low.y <= col.surface as f32 + 0.01 && high.y > col.bed as f32
-                            })
-                    })?;
-                let pose = world.motion(piece.body)?;
-                Some((
-                    pool,
-                    DisplacementBox {
-                        center: pose.position,
-                        half_extents: piece.half,
-                        angle: pose.angle,
-                    },
-                ))
-            });
-        if current == self.ledge_wood {
-            return;
-        }
-        if let Some((old, _)) = self.ledge_wood
-            && current.is_none_or(|(pool, _)| pool != old)
-        {
-            self.water.set_displacer(old, None).expect("enabled ledge");
-        }
-        if let Some((pool, shape)) = current {
-            self.water
-                .set_displacer(pool, Some(shape))
-                .expect("a short offcut in a digit pool");
-        }
-        self.ledge_wood = current;
-        self.refresh_solids();
-    }
-
-    /// The panels and wood both turn falling parcels aside.
-    fn refresh_solids(&mut self) {
-        let RainArena::Responsive(floor) = &self.arena else {
-            return;
-        };
-        let panels = floor.shape.panel_solids(floor.opening);
-        if let Some((_, shape)) = self.ledge_wood {
-            let solid = SolidBox::new(shape.center, shape.half_extents, shape.angle).unwrap();
-            let [left, right] = panels;
-            self.water.set_solid_boxes(&[left, right, solid]).unwrap();
-        } else {
-            self.water.set_solid_boxes(&panels).unwrap();
         }
     }
 
@@ -633,7 +560,7 @@ impl RainEvent {
             let old = floor.opening;
             floor.step(&mut self.water, DT, hull);
             // Moving the floor replaces the solid snapshot.
-            if floor.opening != old && self.ledge_wood.is_some() {
+            if floor.opening != old && !self.ledge_wood.is_empty() {
                 self.refresh_solids();
             }
         }

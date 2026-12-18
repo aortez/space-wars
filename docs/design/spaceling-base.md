@@ -8,9 +8,13 @@ boots dry in three later light showers.
 
 On two other clocks the pilot can build a [second refuge](#choosing-a-second-refuge).
 It leaves its first step in place, cuts another piece and carries it up
-another digit in two flights. On the running clock the new step keeps its
-boots dry for all but 29 ticks of a heavy shower. At 12:32 the pilot
-[uses both steps in successive showers](#two-showers-two-landings).
+another digit in two flights. At 12:32 it can
+[use both steps in successive showers](#two-showers-two-landings).
+
+Now the pilot can [brace the first step](spaceling-joinery.md) with
+a block cut from the original log. The joint takes the load while
+the pilot shelters upstairs. On the running clock the pilot returns
+to that step at 05:59 and flies clear as the 5 becomes a 6.
 
 ## What counts as progress
 
@@ -19,13 +23,14 @@ boots dry for all but 29 ticks of a heavy shower. At 12:32 the pilot
 | Keep a home | Leave the step, explore and land on the same body in a later storm. If the step falls, [recover or replace it](spaceling-scavenging.md#repairing-a-lost-step). |
 | Improve a home | After two floods, reuse an intact step on a better ledge. Beat the old site in a matched downpour and stay dry in the next light shower. |
 | [Save a second piece](#choosing-a-second-refuge) | Choose a second trip and a safe place for the spare. Revisit both pieces after the drain. When the pilot cannot save both, favor the footing that keeps it drier. |
-| Build with both pieces | Try a brace or [counterweight](spaceling-scavenging.md#can-a-second-piece-hold-the-roof-up). Measure dry time and stability with both pieces, then repeat without the second. Keep the improvement only if the second piece makes a difference. |
+| [Build with two pieces](spaceling-joinery.md) | Fetch and secure a brace, leave the step unattended through a flood, then land on it again. Measure the difference with either joint removed and without the trip. |
+| Repair a structure | After the anchor goes, find the joined pieces and recover a usable step without cutting another log. |
 | Work toward escape | Use the sheltered site to work on salvaged parts. Demonstrate the same useful job in Spacewars, then use the repaired equipment to leave under power. |
 
-The pilot can now choose and use two separate sites. Light rain can
-leave both pieces in place. The empty first step washed away in the
-two matched downpours. A build in which the two pieces work together
-is still ahead.
+The two-site trials below describe the loose steps before joinery.
+They also predate the change that lets more than one piece displace
+runoff. The [brace comparison](spaceling-joinery.md#the-1232-comparison)
+uses the same water rules in every run.
 
 ## The 12:58 visit
 
@@ -571,9 +576,8 @@ and heavy showers in the one-step comparison. When it flew to the
 upper shelf, the empty first piece washed off in both. That also
 happened in the control with no second cut.
 
-The next test is to keep the first step on its ledge while the pilot
-is away. Try a second piece as a brace or [counterweight](spaceling-scavenging.md#can-a-second-piece-hold-the-roof-up).
-Require the pilot to fetch it, place it, leave, then land on the
-original wood after a downpour. Repeat without the brace. Check
-support through the drain, dry time on return and whether the pilot
-can still get a grip to make repairs.
+In the [next experiment](spaceling-joinery.md) the pilot uses
+a shorter block to hold the step down. The pilot can leave, land
+on the original wood after a downpour and reach it again with the
+hand. With either connection missing, the step washes away. With
+no extra trip it can sometimes float back into a drier spot.

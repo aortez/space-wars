@@ -73,7 +73,7 @@ impl Stranded {
             // The cut may have rolled, the roof may have changed, or a
             // tree may have filled the gap since the first estimate.
             let Some(next) = self.higher_shelf(world, around, home, old) else {
-                return false;
+                return self.brace_step(world, around, home, wood, old);
             };
             self.trip = Some(next);
             self.enter(Phase::Walking);

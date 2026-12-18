@@ -4,8 +4,9 @@ A stranded spaceling in [Clock](../clock.md#stranded-spaceling) can
 move a fallen log across the floor or [build a step](#a-step-above-the-rain)
 where water collected during the last shower. It can [repair a lost
 step](#repairing-a-lost-step) with the same piece or a fresh cut. It can
-also [move a step that keeps flooding](spaceling-base.md) or
-[build a second refuge](spaceling-base.md#choosing-a-second-refuge). In
+also [move a step that keeps flooding](spaceling-base.md),
+[build a second refuge](spaceling-base.md#choosing-a-second-refuge)
+and [brace the first step](spaceling-joinery.md). In
 [Spaceling Lab](../spaceling-lab.md) the pilot can [find a counterweight](#finding-a-missing-counterweight)
 and build shelter with the same grip. In
 [Spacewars](#one-job-four-starts) the pilot can decide when to use it
@@ -21,6 +22,12 @@ can test a surface for reach, close on a point, sense the pull and let go.
 The host supplies the eligible objects. A player and a decision routine
 can both use this interface. Letting go leaves the object with its own
 motion and all its existing connections.
+
+With the hand free, a balanced spaceling can
+[fit a cleat](spaceling-joinery.md#what-holds-the-weight) to a step
+on a shared surface. The pilot stands on the cleat and reaches for
+the edge of the step. The engine checks contact, relative motion and
+reach in the suit's gravity frame. Clock chooses when to do the work.
 
 The lab's log has the dimensions and mass of one bare, size-one evergreen
 segment. The 150 kg segment weighs 2.7 kN under surface gravity. The hand
@@ -306,7 +313,7 @@ stayed clear throughout.
 ### Back before 03:30
 
 The pilot can leave a step on a digit and come back in the next storm.
-The wood stays loose. Once an offcut touches down on a perch, the
+The step starts loose. Once an offcut touches down on a perch, the
 grove can supply the same square while the pilot is elsewhere, even
 after the visit ends. The handoff happens before the physics step.
 The wood keeps its position, velocity and buoyancy. It can bob above
@@ -513,10 +520,13 @@ dry storm can restore its reputation.
 For equal overhead gaps, the pilot prefers a proven roof to an untried one
 and an untried roof to one where it got soaked. It will spend up to 6% of
 a full charge beyond the flight to the nearest option. The pilot tries
-its intact steps first. When it has a choice away from home it favors
-a direct flight, a better record in rain and a cheaper flight, in that
-order. After two bad showers on the wood, it can choose
-a proven roof with the same or less headroom within that allowance.
+its intact steps first. Away from home it prefers a direct flight and
+a better record in rain. When those tie, the pilot can use its own
+weight on a loose step if the other has a
+[brace](spaceling-joinery.md#choosing-where-to-stand).
+Then it favors the cheaper flight. After two bad showers on the wood,
+it can choose a proven roof with the same or less headroom within
+that allowance.
 The pilot still checks support, clearance and remaining range.
 
 When choosing where to lift a piece, the builder starts with routes
@@ -638,10 +648,10 @@ dry through all three later light showers.
 At [05:53 and 12:32](spaceling-base.md#choosing-a-second-refuge) the
 pilot leaves the first step in place and makes a second one on another
 digit. In [two successive light showers](spaceling-base.md#two-showers-two-landings)
-the pilot uses both steps. In a downpour the higher step keeps the
-pilot drier, but the empty first step washes away. The
-[next construction test](spaceling-base.md#what-counts-as-progress)
-asks whether two pieces can work together at one site.
+the pilot uses both steps. A downpour can wash the empty first step
+away. With enough room and wood, the pilot can fetch another block
+and [fasten the first step](spaceling-joinery.md) before leaving it
+to take the flood. The spare stays upstairs.
 
 [repair]: ../../scenarios/clock/src/stranded/tests/wood/step/reuse/repair.rs
 

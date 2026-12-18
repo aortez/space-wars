@@ -28,13 +28,16 @@ struct Footing {
     wood: Option<BodyId>,
 }
 
-/// Where this particular offcut was left. Its comparisons use the
-/// height and the first shower of this build, even after another job.
+/// Where this particular offcut was left.
 struct Step {
     site: Block,
     /// A step discovered during an interrupted climb can offer shelter
     /// without a completed delivery to resume.
     delivery: Option<scavenging::Trip>,
+    /// Compare installed steps at their actual heights. The spare
+    /// can turn on end when lifted onto a previously dry shelf.
+    installed: Option<StepGauge>,
+    /// Compare possible moves at the original height on this digit.
     gauges: BTreeMap<[u8; 3], StepGauge>,
 }
 
@@ -42,6 +45,11 @@ struct Step {
 struct WaterMark {
     peaks: [f32; 2],
     samples: u64,
+}
+
+pub(super) enum Refuge {
+    Roof(Block),
+    Step(Block, ColliderId, Vec2),
 }
 
 #[derive(Default)]
@@ -94,7 +102,7 @@ impl Shelter {
         self.runoff.fill(CellMask::default());
         self.high_water.clear();
         for step in self.steps.values_mut() {
-            for gauge in step.gauges.values_mut() {
+            for gauge in step.gauges.values_mut().chain(&mut step.installed) {
                 gauge.begin_shower();
             }
         }
@@ -189,6 +197,31 @@ impl Shelter {
             .then_some(depth)
     }
 
+    /// Actual dry footing wins. Between two unproven steps a full
+    /// shower can show that the unoccupied one flooded even longer.
+    /// This influences the choice without awarding a successful visit.
+    pub(super) fn compare_steps(&self, a: BodyId, b: BodyId) -> std::cmp::Ordering {
+        let reading = |wood| {
+            let step = &self.steps[&wood];
+            (
+                self.protection(step.site, Some(wood)),
+                step.installed.as_ref(),
+            )
+        };
+        let (pa, ga) = reading(a);
+        let (pb, gb) = reading(b);
+        if pa != Protection::Proven
+            && pb != Protection::Proven
+            && let (Some(x), Some(y)) = (ga, gb)
+        {
+            let runoff = x.drier_than(y).cmp(&y.drier_than(x));
+            if !runoff.is_eq() {
+                return runoff;
+            }
+        }
+        pa.cmp(&pb)
+    }
+
     pub(super) fn delivery(&self, wood: BodyId) -> Option<scavenging::Trip> {
         self.steps.get(&wood)?.delivery
     }
@@ -218,6 +251,7 @@ impl Shelter {
             Step {
                 site,
                 delivery: None,
+                installed: None,
                 gauges,
             },
         );
@@ -225,8 +259,19 @@ impl Shelter {
 
     /// Keep the last delivery of each piece for later work. Moving
     /// within a digit leaves its original comparison marks intact.
-    pub(super) fn delivered(&mut self, wood: BodyId, site: Block, trip: scavenging::Trip) {
+    pub(super) fn delivered(
+        &mut self,
+        wood: BodyId,
+        site: Block,
+        trip: scavenging::Trip,
+        top: Option<Vec2>,
+    ) {
         if let Some(step) = self.steps.get_mut(&wood) {
+            step.installed = self
+                .high_water
+                .get(&site.key)
+                .zip(top)
+                .map(|(water, top)| StepGauge::installed(water.peaks, top - site.feet));
             step.site = site;
             step.delivery = Some(trip);
         }
@@ -255,7 +300,8 @@ impl Shelter {
         !self.runoff[slot].contains(cell)
     }
 
-    fn watch(&mut self, blocks: &[Block], rain: &RainEvent) {
+    fn watch(&mut self, blocks: &[Block], rain: &RainEvent, suit: SpacelingSpec) {
+        let visor = suit.half_height() + suit.half_segment;
         let pitch = rain.layout.pitch;
         for &block in blocks {
             if !block.covered {
@@ -271,6 +317,11 @@ impl Shelter {
                     let depth = (col.surface - col.bed) as f32;
                     *peak = peak.max(depth);
                     for step in self.steps.values_mut() {
+                        if step.site.key == block.key
+                            && let Some(gauge) = &mut step.installed
+                        {
+                            gauge.observe_step(i, depth, visor);
+                        }
                         if let Some(gauge) = step.gauges.get_mut(&block.key) {
                             gauge.observe(i, depth);
                         }
@@ -466,13 +517,13 @@ impl Stranded {
         world: &PhysicsWorld,
         blocks: &[Block],
         around: Surroundings<'_>,
-    ) -> Option<Block> {
+    ) -> Option<Refuge> {
         let rain = around.rain_step?;
         // Another shower can find it still standing under the last roof.
         if self.phase == Phase::Standing && self.place.block().is_some_and(|block| block.covered) {
             self.enter(Phase::Sheltering);
         }
-        self.shelter.watch(blocks, rain);
+        self.shelter.watch(blocks, rain, self.spaceling.spec());
         // One move for runoff per shower. A lost foothold, a crow or
         // rising floor water still gets its usual response.
         if self.shelter.moved {
@@ -492,9 +543,9 @@ impl Stranded {
         }
         let here = here?;
         let away = |block: &Block| block.key[0].abs_diff(here.key[0]);
-        // A brief puddle can drain before the crossing is over. Only leave
-        // this digit for waist-deep water, after at least a second of wet
-        // boots and at least as long as the flight would take.
+        // A brief puddle can drain before the crossing is over. Only
+        // cross to another bare roof for waist-deep water, after at
+        // least a second of wet boots and the expected flight time.
         let leave_digit = wet >= SECOND && here.runoff_reaches(rain, self.motion().position);
         let worth_trip = |block: &Block| match away(block) {
             0 => true,
@@ -511,6 +562,63 @@ impl Stranded {
                 && worth_trip(block)
                 && self.accessible_cover(world, block, around)
         });
-        self.preferred_cover(roofs, away)
+        if let Some(roof) = self.preferred_cover(roofs, away) {
+            return Some(Refuge::Roof(roof));
+        }
+        self.step_out_of_runoff(world, blocks, around, here)
+    }
+
+    /// The stone under an installed step can flood while its top
+    /// stays dry. Check the wood itself. Keep the pilot's weight on
+    /// a loose step, which can float away if left unattended.
+    fn step_out_of_runoff(
+        &self,
+        world: &PhysicsWorld,
+        blocks: &[Block],
+        around: Surroundings<'_>,
+        here: Block,
+    ) -> Option<Refuge> {
+        if self.shelter.steps().all(|(_, site)| site.key == here.key) {
+            return None;
+        }
+        let support = self.spaceling.snapshot(world)?.support?.collider;
+        let from = if support.entity == perch() {
+            None
+        } else {
+            let step = self.supporting_step(world, here, support)?;
+            if !here.braced(world, step) {
+                return None;
+            }
+            Some(step)
+        };
+        let landing = |(id, site): (BodyId, Block)| {
+            if site.key == here.key || site.feet.y < here.feet.y || site.headroom > here.headroom {
+                return None;
+            }
+            // Only cross to the next digit after a second of wet
+            // boots and evidence that its step offers better shelter.
+            let away = site.key[0].abs_diff(here.key[0]);
+            match away {
+                0 => {}
+                1 if self.shelter.wet_ticks >= SECOND => {
+                    let better = match from {
+                        Some(step) => self.shelter.compare_steps(id, step).is_gt(),
+                        None => self.shelter.protection(site, Some(id)) == Protection::Proven,
+                    };
+                    if !better {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+            let (site, wood, top) = self.step_landing(world, blocks, around, site, id)?;
+            self.reachable(world, top)
+                .then_some((away, Refuge::Step(site, wood, top)))
+        };
+        self.shelter
+            .steps()
+            .filter_map(landing)
+            .min_by_key(|(away, _)| *away)
+            .map(|(_, step)| step)
     }
 }

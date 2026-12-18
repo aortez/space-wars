@@ -1,9 +1,9 @@
-//! The pilot chooses the work and the destination. Only the weather
-//! and clock readings come from the test.
+//! The pilot chooses the work and the destination. For the loose-step
+//! tests a nudge keeps the original remnant moving at the survey.
 use super::*;
 use engine_rapier::spaceling::shelter::Protection;
 
-fn advance_to(state: &mut ClockState, tick: u64) {
+pub(super) fn advance_to(state: &mut ClockState, tick: u64) {
     assert!(state.simulation_tick() <= tick);
     while state.simulation_tick() < tick {
         advance_clock(state);
@@ -22,9 +22,28 @@ fn build_on_five() -> (ClockState, Block, BodyId) {
     ))
 }
 
-fn second_build(first_rain: u64) -> (ClockState, Block, BodyId, Block, BodyId) {
-    let (mut state, home, first) = build_on_five();
+/// At the six-second survey the original log is still moving.
+/// This leaves the same pair of loose steps for the flight tests.
+fn keep_loose_pair(state: &mut ClockState, stock: u64, advance: fn(&mut ClockState)) {
+    let log = BodyId::new(PhysicsId::new(stock), BodyRole::PRIMARY);
+    let upper = trip(state);
+    for _ in 1..*BLOCK_STAY.start() {
+        advance(state);
+    }
+    assert!(
+        state
+            .arena
+            .world_mut()
+            .unwrap()
+            .apply_impulse(log, Vec2::Y * 0.25, true)
+    );
+    advance(state);
+    assert_eq!(trip(state), upper);
+}
+
+pub(super) fn running_steps((mut state, home, first): (ClockState, Block, BodyId)) -> TwoSteps {
     let delivered = state.simulation_tick();
+    let stock = trip(&state).cut_from.unwrap();
     let mut lifts = Vec::new();
     let mut last = Stage::Delivered;
     for _ in 0..40 * SECOND {
@@ -54,12 +73,33 @@ fn second_build(first_rain: u64) -> (ClockState, Block, BodyId, Block, BodyId) {
                 assert!(lifts[0].1[2] < site.key[2]);
                 assert_ne!(site.key[0], home.key[0]);
                 assert_eq!(site.key, [0, 0, 3]);
-                advance_to(&mut state, delivered + first_rain);
-                return (state, home, first, site, piece);
+                return TwoSteps {
+                    state,
+                    home,
+                    step: first,
+                    start: delivered,
+                    upper: piece,
+                    stock,
+                };
             }
         }
     }
     panic!("no second shelter");
+}
+
+fn second_build(first_rain: u64) -> (ClockState, Block, BodyId, Block, BodyId) {
+    let TwoSteps {
+        mut state,
+        home,
+        step,
+        start,
+        upper,
+        stock,
+    } = running_steps(build_on_five());
+    let site = standing_on(&state, upper);
+    keep_loose_pair(&mut state, stock, advance_clock);
+    advance_to(&mut state, start + first_rain);
+    (state, home, step, site, upper)
 }
 
 #[test]
@@ -299,7 +339,10 @@ fn rain_after_the_second_pickup_can_leave_two_working_steps() {
         tick(&mut state);
     }
     assert!(spaceling(&state).flight.unwrap().launched);
-    assert!(shower(&mut state, spare, ClockRainAmount::Light) < SECOND / 2);
+    // The spare displaces water too. The lower shelf floods long
+    // enough to record exposure while both pieces stay in place.
+    let wet = shower(&mut state, spare, ClockRainAmount::Light);
+    assert!((SECOND / 2..SECOND).contains(&wet));
     let pilot = spaceling(&state);
     assert_eq!(pilot.shelter.steps().len(), 2);
     assert_eq!(trip(&state).step_on, pickup.step_on);
@@ -307,7 +350,7 @@ fn rain_after_the_second_pickup_can_leave_two_working_steps() {
         pilot
             .shelter
             .protection(standing_on(&state, spare), Some(spare)),
-        Protection::Proven
+        Protection::Exposed
     );
     assert!(ledges::supports(
         state.arena.world().unwrap(),
@@ -316,16 +359,39 @@ fn rain_after_the_second_pickup_can_leave_two_working_steps() {
     ));
 }
 
+/// Keep the two loose steps for the return-flight tests. A moving
+/// remnant at the time of the survey cannot supply a third delivery.
+fn loose_steps(first_rain: u64) -> (ClockState, Block, BodyId) {
+    let TwoSteps {
+        mut state,
+        home,
+        step: first,
+        start: built,
+        stock,
+        ..
+    } = two_steps();
+    let upper = trip(&state);
+    keep_loose_pair(&mut state, stock, tick);
+    while state.simulation_tick() < built + first_rain {
+        tick(&mut state);
+    }
+    assert_eq!(trip(&state), upper);
+    assert_eq!(
+        state.grove.iter().map(|g| g.offcuts().len()).sum::<usize>(),
+        2
+    );
+    (state, home, first)
+}
+
 #[test]
 fn returning_to_the_high_step_from_beside_a_tree_clears_the_branch() {
     use ClockRainAmount::{Heavy, Light};
-    let (mut state, _, first) = build_below_three();
+    let (mut state, _, first) = loose_steps(81 * SECOND);
     let wait = |s: &mut ClockState| {
         for _ in 0..81 * SECOND {
             tick(s);
         }
     };
-    wait(&mut state);
     let spare = BodyId::new(PhysicsId::new(trip(&state).entity), BodyRole::PRIMARY);
     assert_ne!(first, spare);
     let site = standing_on(&state, spare);
@@ -355,10 +421,7 @@ fn returning_to_the_high_step_from_beside_a_tree_clears_the_branch() {
 fn runoff_during_a_return_does_not_strand_a_pilot_standing_on_its_own_step() {
     use ClockRainAmount::{Heavy, Light};
 
-    let (mut state, _, _) = build_below_three();
-    for _ in 0..81 * SECOND {
-        tick(&mut state);
-    }
+    let (mut state, _, _) = loose_steps(81 * SECOND);
     let spare = BodyId::new(PhysicsId::new(trip(&state).entity), BodyRole::PRIMARY);
     let site = standing_on(&state, spare);
     for amount in [Heavy, Heavy, Heavy, Light, Light] {
@@ -398,7 +461,10 @@ fn a_last_toe_on_the_wood_does_not_end_the_return() {
     // The boots still touch the piece, but the pilot is walking off it.
     assert_eq!(supported_by(&state, spare), lower);
     assert_eq!(trip(&state).stage, Stage::Approaching);
-    assert!(shower(&mut state, spare, ClockRainAmount::Light) < SECOND / 2);
+    // The spare displaces runoff too. A short puddle near the drain
+    // wets the boots. Walking off the step used to cost over 13 seconds.
+    let wet = shower(&mut state, spare, ClockRainAmount::Light);
+    assert!((SECOND / 2..SECOND).contains(&wet));
     assert_eq!(standing_on(&state, spare), lower);
     let drain = state.simulation_tick();
     let lift = until_trip(&mut state, Stage::Carrying, 8 * SECOND);
@@ -424,10 +490,7 @@ fn a_last_toe_on_the_wood_does_not_end_the_return() {
 
 #[test]
 fn two_showers_bring_the_pilot_back_to_both_pieces_with_both_digits_intact() {
-    let (mut state, home, first) = build_below_three();
-    for _ in 0..220 * SECOND {
-        tick(&mut state);
-    }
+    let (mut state, home, first) = loose_steps(220 * SECOND);
     let job = trip(&state);
     let spare = BodyId::new(PhysicsId::new(job.entity), BodyRole::PRIMARY);
     let pilot = spaceling(&state);

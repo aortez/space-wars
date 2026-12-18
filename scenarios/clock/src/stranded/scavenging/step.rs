@@ -1,5 +1,6 @@
 //! Carry a step up the side of a sheltered digit and climb onto it.
 mod backup;
+mod brace;
 mod relocate;
 
 use super::*;
@@ -49,7 +50,7 @@ impl Trip {
         }
         let Some(cut) = grove
             .iter()
-            .find_map(|tree| tree.offcut(world, self.wood, Crosscut::Quarter))
+            .find_map(|tree| tree.offcut(world, self.wood, Cut::Log(Crosscut::Quarter)))
         else {
             return;
         };
@@ -140,13 +141,14 @@ impl Trip {
         let way = (self.goal - self.at).signum();
         let approach = edge(site, way, pilot.layout.pitch);
         let below = (approach - self.at) * way < 0.;
-        if matches!(self.plan, Plan::FirstPickup) && below {
+        if self.needs_cut() && below {
             return None;
         }
         let spec = pilot.spaceling.spec();
         let from = boots(self.at, way, spec);
-        let x = boots(self.goal, way, spec);
-        let rise = site.feet.y - floor;
+        let mark = self.set_down(site, spec);
+        let x = mark.x;
+        let rise = mark.y - floor;
         let energy = Carry::ascent_energy(
             x - from,
             rise,
@@ -169,8 +171,32 @@ impl Trip {
 }
 
 impl Stranded {
-    pub(in crate::stranded) fn step_site(&self) -> Option<Block> {
-        self.trip.filter(Trip::active)?.site
+    pub(in crate::stranded) fn lost_step_site(
+        &self,
+        world: &PhysicsWorld,
+        blocks: &[Block],
+    ) -> bool {
+        let Some(trip) = self.trip.filter(Trip::active) else {
+            return false;
+        };
+        let Some(site) = trip.site else {
+            return false;
+        };
+        if !blocks.contains(&site) {
+            return true;
+        }
+        // Don't spend a cut or take off for a step that has shifted
+        // since the survey. Once in flight, the perch can take over
+        // the support. Check the fit again after setting the block down.
+        if let Plan::Brace { step, center, .. } = trip.plan
+            && matches!(trip.stage, Stage::Approaching | Stage::Cutting)
+        {
+            return !ledges::supports(world, site.ledge(), step)
+                || world
+                    .motion(step)
+                    .is_none_or(|m| !still(m) || m.position.distance_to(center) > LANDING_GAP);
+        }
+        false
     }
 
     /// An interrupted climb can still leave a working step. Only the
@@ -188,8 +214,10 @@ impl Stranded {
                 && trip.site == Some(site)
                 && trip.wood == wood
         });
-        ((known || building) && support == solid(wood) && ledges::supports(world, perch(), wood))
-            .then_some(wood)
+        ((known || building)
+            && support == solid(wood)
+            && (ledges::supports(world, perch(), wood) || site.braced(world, wood)))
+        .then_some(wood)
     }
 
     /// A ledge landing can finish on one of our steps even when
@@ -209,8 +237,8 @@ impl Stranded {
     }
 
     /// Prefer a direct return. Among reachable steps, compare actual
-    /// protection and flight cost. Keep following the chosen body in
-    /// flight instead of switching targets as the distances change.
+    /// protection, the need for ballast and flight cost. Keep following
+    /// the chosen body in flight as the distances change.
     pub(in crate::stranded) fn find_step(
         &self,
         world: &PhysicsWorld,
@@ -226,18 +254,24 @@ impl Stranded {
             .steps()
             .filter_map(|(wood, built)| self.step_landing(world, blocks, around, built, wood));
         let rank = |&(site, piece, top): &(Block, ColliderId, Vec2)| {
-            let wood = BodyId::new(piece.entity, BodyRole::PRIMARY);
             (
                 Some(piece) == returning,
                 self.perch == Some(site),
                 self.reachable(world, top),
-                self.shelter.protection(site, Some(wood)),
             )
         };
+        let body = |piece: ColliderId| BodyId::new(piece.entity, BodyRole::PRIMARY);
         let energy = |feet| self.departure_energy(feet - self.feet);
         choices.max_by(|a, b| {
             rank(a)
                 .cmp(&rank(b))
+                .then_with(|| self.shelter.compare_steps(body(a.1), body(b.1)))
+                // With equally good footing, put the pilot's weight
+                // on the loose piece. The peg can hold the other one.
+                .then_with(|| {
+                    b.0.braced(world, body(b.1))
+                        .cmp(&a.0.braced(world, body(a.1)))
+                })
                 .then_with(|| energy(b.2).total_cmp(&energy(a.2)))
         })
     }
@@ -245,7 +279,7 @@ impl Stranded {
     /// The step can shift after takeoff. Look for a level top on the
     /// same piece and real support underneath it before committing and
     /// throughout the return flight.
-    fn step_landing(
+    pub(in crate::stranded) fn step_landing(
         &self,
         world: &PhysicsWorld,
         blocks: &[Block],
@@ -265,10 +299,16 @@ impl Stranded {
         } else {
             site.ledge()
         };
-        if !still(motion) || !ledges::supports(world, support, wood) {
+        let top = level_top(world, wood, motion)?;
+        if site.braced(world, wood) {
+            // The spring can rock briefly as the perch takes over.
+            // Check the actual landing point on the supported span.
+            if world.velocity_at_point(wood, top)?.length() >= STILL_SPEED {
+                return None;
+            }
+        } else if !still(motion) || !ledges::supports(world, support, wood) {
             return None;
         }
-        let top = level_top(world, wood, motion)?;
         if (top.x - site.feet.x).abs() + self.spaceling.spec().radius
             > CELL_HALF * self.layout.pitch
             || around.wet(top)
@@ -297,11 +337,12 @@ impl Stranded {
     }
 
     pub(super) fn lift(&mut self, trip: Trip) {
-        let x = boots(trip.goal, trip.way(), self.spaceling.spec());
         if let Some(site) = trip.site {
-            let approach = edge(site, trip.way(), self.layout.pitch) - x;
-            self.carry_to_ledge(site, x, approach);
+            let mark = trip.set_down(site, self.spaceling.spec());
+            let approach = edge(site, trip.way(), self.layout.pitch) - mark.x;
+            self.carry_to_ledge(site, mark, approach);
         } else {
+            let x = boots(trip.goal, trip.way(), self.spaceling.spec());
             let to = Place::Floor(Vec2::new(x, self.layout.floor_y));
             self.start_flight(to, Some(Carry::default()));
         }
@@ -312,21 +353,28 @@ impl Stranded {
         world: &mut PhysicsWorld,
         suit: SpacelingSnapshot,
         motion: BodyMotion,
+        grove: &[Evergreen],
     ) {
         let trip = self.trip.as_mut().expect("climbing with a trip");
         let aboard = suit.support.is_some_and(|s| s.collider == solid(trip.wood));
         if trip.rested(aboard && self.still > 0 && trip.supported(world, motion)) {
+            if matches!(trip.plan, Plan::Brace { .. }) {
+                trip.stage = Stage::Fitting;
+                self.enter(Phase::Standing);
+                return self.fit_cleat(world, grove);
+            }
             trip.stage = Stage::Delivered;
             let site = trip.site.expect("climbing onto a ledge");
+            let top = level_top(world, trip.wood, motion);
             if let Plan::MoveStep { log, .. } = trip.plan {
                 // This is still the original step. Keep the water marks
                 // from the shower it was built for.
                 trip.plan = Plan::FlyBase { log };
             } else {
-                let height = level_top(world, trip.wood, motion).map(|top| top.y - site.feet.y);
-                self.shelter.remember_step(trip.wood, site, height);
+                self.shelter
+                    .remember_step(trip.wood, site, top.map(|point| point.y - site.feet.y));
             }
-            self.shelter.delivered(trip.wood, site, *trip);
+            self.shelter.delivered(trip.wood, site, *trip, top);
             self.settle(false, false);
             self.until = self.age + WATCH_TICKS;
         } else if self.age - self.since > SETTLE_TICKS {

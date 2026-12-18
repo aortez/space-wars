@@ -79,7 +79,10 @@ impl Flight {
         match pilot.place {
             Place::Block(block) if self.carry.is_some() => {
                 pilot.perch == Some(block)
-                    && suit.support.is_some_and(|s| s.collider.entity == perch())
+                    && suit
+                        .support
+                        .zip(pilot.trip)
+                        .is_some_and(|(s, trip)| s.collider.entity == trip.load_support())
             }
             Place::Block(block) => {
                 pilot.perch == Some(block)
@@ -159,12 +162,16 @@ impl Flight {
             // A step can be off center. Climb outside the actual square.
             lateral = (block.feet - suit.motion.position).dot(right)
                 + self.side * (CELL_HALF * pilot.layout.pitch + spec.radius + 0.45);
-            // A tree between the floor and the step can trap the helmet
-            // under a branch. Outside the lip, climb in the clear column
-            // until the boots can cross above the obstruction.
+            // A branch can trap the helmet. Check the next stopping
+            // distance at full airspeed, then look again next tick.
+            // Waiting to clear a distant tree before starting across
+            // can spend the landing reserve or miss a step in runoff.
+            let stop = jetpack::AIR_SPEED * jetpack::AIR_SPEED
+                / (2. * BRAKING * jetpack::AIR_ACCELERATION);
+            let ahead = lateral.clamp(-stop, stop);
             if self.step.is_some()
                 && lateral * self.side < 0.
-                && !pilot.clear_crossing(world, pilot.feet + Vec2::new(lateral, rise))
+                && !pilot.clear_crossing(world, pilot.feet + Vec2::new(ahead, rise))
                 && pilot.clear_crossing(world, pilot.feet + Vec2::Y * rise)
             {
                 lateral = 0.;
@@ -389,12 +396,12 @@ impl Stranded {
 
     /// The landing mark for the boots is offset from the center of
     /// the supporting block. Keep the perch itself under the whole cell.
-    pub(super) fn carry_to_ledge(&mut self, site: Block, x: f32, approach: f32) {
+    pub(super) fn carry_to_ledge(&mut self, site: Block, mark: Vec2, approach: f32) {
         self.start_flight(
             Place::Block(site),
             Some(jetpack::Carry::over_ledge(approach)),
         );
-        self.flight.as_mut().expect("just launched").goal.position.x = x;
+        self.flight.as_mut().expect("just launched").goal.position = self.middle(mark, 0.);
     }
 
     pub(super) fn return_to_step(
@@ -451,11 +458,16 @@ impl Stranded {
                 .continue_to_step = true;
             return true;
         }
+        self.fly_to_step(site, wood, feet);
+        true
+    }
+
+    pub(super) fn fly_to_step(&mut self, site: Block, wood: ColliderId, feet: Vec2) {
         self.fly(Place::Block(site));
+        let position = self.middle(feet, 0.);
         let flight = self.flight.as_mut().expect("just launched");
         flight.step = Some(wood);
         flight.goal.position = position;
-        true
     }
 
     /// A diversion in midair can land short on the same row of the
@@ -566,6 +578,9 @@ impl Stranded {
                 self.flight = None;
             }
             self.settle(around.raining(), flagged);
+            if let Some(wood) = flight.step {
+                self.resume_watch(wood);
+            }
             if flight.continue_to_step && around.raining() {
                 // Check the wood again. The next launch still needs
                 // grounded charge and a current landing mark.
