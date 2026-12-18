@@ -128,7 +128,7 @@ fn a_descent_to_the_fallen_pair_clears_the_other_step() {
     } = braced_at(4085);
     let shelf = standing_on(&state, upper);
     shower(&mut state, upper, ClockRainAmount::Heavy);
-    for _ in 0..1174 {
+    for _ in 0..40 * SECOND {
         tick(&mut state);
     }
     read(&mut state, [12, 33, 50]);
@@ -169,7 +169,7 @@ fn a_pilot_that_notices_the_fall_can_rebuild_before_the_next_shower() {
     } = braced_at(4133);
     shower(&mut state, upper, ClockRainAmount::Light);
     // Catch the builder on a fresh perch with a long wait still ahead.
-    for _ in 0..1143 {
+    for _ in 0..5900 {
         tick(&mut state);
     }
     let pilot = spaceling(&state);
@@ -199,7 +199,7 @@ fn the_pilot_can_climb_out_of_the_fallen_tree_after_an_interrupted_rebuild() {
     }
     read(&mut state, [12, 33, 50]);
     // The downpour catches the return trip just off the ground.
-    for _ in 0..1894 {
+    for _ in 0..25 * SECOND {
         tick(&mut state);
     }
     assert_eq!(trip(&state).stage, Stage::Carrying);
@@ -232,10 +232,10 @@ fn the_pilot_can_climb_out_of_the_fallen_tree_after_an_interrupted_rebuild() {
     assert!(pilot.spaceling.energy() > 0.);
 }
 
-fn remove_support(build: &mut Build, minute: u8) {
+fn remove_support(build: &mut Build, minute: u8, delay: u64) {
     let state = &mut build.state;
     shower(state, build.upper, ClockRainAmount::Heavy);
-    for _ in 0..400 {
+    for _ in 0..delay {
         tick(state);
     }
     read(state, [12, minute, 50]);
@@ -246,7 +246,7 @@ fn remove_support(build: &mut Build, minute: u8) {
 #[test]
 fn rain_on_the_last_tick_of_dismantling_preserves_the_pair() {
     let mut build = braced();
-    remove_support(&mut build, 33);
+    remove_support(&mut build, 33, 400);
     let Build {
         mut state,
         step,
@@ -273,7 +273,7 @@ fn rain_on_the_last_tick_of_dismantling_preserves_the_pair() {
 }
 
 fn rebuild_after_change(build: &mut Build, minute: u8) {
-    remove_support(build, minute);
+    remove_support(build, minute, 400);
     let state = &mut build.state;
     let flood_at = state.simulation_tick() + 3500;
     build.home = rebuild(
@@ -311,7 +311,7 @@ fn after_flood(build: Build, release: bool) -> (u64, u64) {
         restored.braced(state.arena.world().unwrap(), step),
         !release
     );
-    for _ in 0..1770 {
+    for _ in 0..57 * SECOND {
         tick(&mut state);
     }
     // Remove the refuge, leaving the latest work site lit.
@@ -382,8 +382,9 @@ fn the_same_two_boards_can_serve_through_repeated_rebuilds() {
     assert!(aboard > 55 * SECOND && wet < SECOND);
 }
 
-#[test]
-fn enough_charge_on_the_floor_can_save_a_proven_step_before_it_floats() {
+// Start rain at three points on the same approach to the block.
+// Under the bank the pilot can still get to the step it just delivered.
+fn interrupt_pickup(before: u64, charged: bool, clear: bool) -> (ClockState, BodyId, Block) {
     let Build {
         mut state,
         start: delivered,
@@ -397,8 +398,7 @@ fn enough_charge_on_the_floor_can_save_a_proven_step_before_it_floats() {
     }
     assert_eq!(shower(&mut state, upper, ClockRainAmount::Light), 0);
     let high = standing_on(&state, upper);
-    let before = 989;
-    for _ in 0..5745 - before {
+    for _ in 0..4756 {
         tick(&mut state);
     }
     read(&mut state, [12, 33, 50]);
@@ -406,8 +406,7 @@ fn enough_charge_on_the_floor_can_save_a_proven_step_before_it_floats() {
         tick(&mut state);
     }
 
-    // The step is back upstairs. Rain catches the pilot walking
-    // toward the block with enough charge to fly straight home.
+    // First it lands and charges, then it walks under the ledge.
     let job = trip(&state);
     assert_eq!(job.stage, Stage::Approaching);
     assert_eq!(job.entity, cleat.entity.value());
@@ -420,13 +419,30 @@ fn enough_charge_on_the_floor_can_save_a_proven_step_before_it_floats() {
         Protection::Proven
     );
     assert!(pilot.shelter.steps().any(|(id, _)| id == step));
+    let (lo, hi) = world.body_solid_bounds(upper).unwrap();
+    let offset = Vec2::new((lo.x + hi.x) / 2., hi.y) - pilot.feet;
+    assert_eq!(suit.energy >= pilot.departure_energy(offset), charged);
+    assert_eq!(pilot.clear_step_launch(world, offset), clear);
 
     state.config.rain_amount = ClockRainAmount::Heavy;
     start(&mut state, ClockEventKind::Rain);
     assert_eq!(trip(&state).stage, Stage::Abandoned);
     no_hand_joint(&state);
     let target = spaceling(&state).flight.and_then(|f| f.step);
-    assert_eq!(target.map(|c| c.entity), Some(upper.entity));
+    let expected = if charged && clear { upper } else { step };
+    assert_eq!(target.map(|c| c.entity), Some(expected.entity));
+    (state, upper, high)
+}
+
+#[test]
+fn the_step_is_a_stop_when_the_pack_is_low_or_the_climb_is_blocked() {
+    interrupt_pickup(1363, false, true);
+    interrupt_pickup(1420, true, false);
+}
+
+#[test]
+fn enough_charge_on_the_floor_can_save_a_proven_step_before_it_floats() {
+    let (mut state, upper, high) = interrupt_pickup(23 * SECOND, true, true);
     for _ in 0..5 * SECOND {
         tick(&mut state);
     }
@@ -453,8 +469,8 @@ fn a_recharge_stop_leaves_room_to_divert_if_the_higher_step_floats_away() {
     while state.simulation_tick() < delivered + 7346 {
         tick(&mut state);
     }
-    let gap = 5859;
-    let before = 1964;
+    let gap = 6500;
+    let before = 2605;
     shower(&mut state, upper, Light);
     for _ in 0..gap - before {
         tick(&mut state);
@@ -467,7 +483,7 @@ fn a_recharge_stop_leaves_room_to_divert_if_the_higher_step_floats_away() {
         tick(&mut state);
     }
     shower(&mut state, upper, Light);
-    for _ in 0..gap {
+    for _ in 0..259 * SECOND {
         tick(&mut state);
     }
 
@@ -508,7 +524,7 @@ fn the_pair_can_be_opened_on_a_low_bank_even_when_the_step_lands_on_end() {
     for minute in [33, 35, 36, 38] {
         rebuild_after_change(&mut build, minute);
     }
-    remove_support(&mut build, 39);
+    remove_support(&mut build, 39, 8 * SECOND);
     let Build {
         mut state,
         step,
@@ -555,7 +571,7 @@ fn the_pair_can_be_opened_on_a_low_bank_even_when_the_step_lands_on_end() {
     }
     assert_eq!(fittings(&state), 0);
     shower(&mut state, step, ClockRainAmount::Heavy);
-    for _ in 0..1770 {
+    for _ in 0..57 * SECOND {
         tick(&mut state);
     }
     read(&mut state, [12, 49, 50]);
@@ -584,16 +600,15 @@ fn aligned_before_downpour() -> Build {
     } = build;
     let shelf = standing_on(state, upper);
     shower(state, upper, ClockRainAmount::Medium);
-    for _ in 0..4000 - 1635 {
+    for _ in 0..2365 {
         tick(state);
     }
     read(state, [12, 33, 50]);
-    for _ in 0..1635 {
-        tick(state);
-    }
+    until_trip(state, Stage::Fitting, 33 * SECOND);
+    tick(state);
 
-    // Rain catches the pilot six ticks before fastening. It must
-    // start again, this time with a gap between the pieces.
+    // Interrupt the fit as it starts. The pilot has to come back
+    // after the rain, this time with a gap between the pieces.
     let lower = supported_by(state, cleat);
     assert_eq!(trip(state).stage, Stage::Fitting);
     state.config.rain_amount = ClockRainAmount::Light;
@@ -652,11 +667,11 @@ fn keeping_the_loose_step_above_a_repaired_one_leaves_both_available() {
     assert!(lower.braced(state.arena.world().unwrap(), step));
 
     // The upper digit changes shortly before the next rain.
-    for _ in 0..4000 - 180 {
+    for _ in 0..27 * SECOND {
         tick(&mut state);
     }
     read(&mut state, [12, 43, 50]);
-    for _ in 0..180 {
+    for _ in 0..3 * SECOND {
         tick(&mut state);
     }
     assert!(shower(&mut state, step, ClockRainAmount::Light) < SECOND);

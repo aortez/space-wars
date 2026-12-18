@@ -10,7 +10,7 @@ use engine_rapier::spaceling::{jetpack, shelter::Protection};
 const WATCH_TICKS: u64 = 75 * SECOND;
 const LANDING_OFFSET: f32 = 0.4;
 /// Space for the pilot and the suspended load beyond the near edge.
-const EDGE_GAP: f32 = 1.1;
+pub(super) const EDGE_GAP: f32 = 1.1;
 // About 0.4 seconds in the air from a short tap at surface gravity.
 const CLIMB_SPEED: f32 = 2.;
 const CLIMB_REACH: f32 = 0.4 * CLIMB_SPEED;
@@ -268,7 +268,6 @@ impl Stranded {
         top: Vec2,
     ) -> bool {
         let offset = top - self.feet;
-        let pitch = self.layout.pitch;
         self.shelter.protection(site, Some(wood)) == Protection::Proven
             && self.spaceling.energy() >= self.departure_energy(offset)
             && self
@@ -276,10 +275,7 @@ impl Stranded {
                 .snapshot(world)
                 .and_then(|s| s.support)
                 .is_some_and(|s| canonical::ARENA_FLOOR.contains(&s.collider.entity.value()))
-            && self.clear_crossing(
-                world,
-                self.feet + Vec2::new(offset.x.clamp(-pitch, pitch), pitch),
-            )
+            && self.clear_step_launch(world, offset)
     }
 
     /// Prefer a direct return. Among reachable steps, compare actual

@@ -1,7 +1,7 @@
 //! Light rain separates the two offcuts just before the jump.
 use super::*;
 
-const GAP_TICKS: u64 = 5086;
+const GAP_TICKS: u64 = 84 * SECOND;
 
 fn separated() -> Build {
     let mut build = tight_ledge(81 * SECOND);

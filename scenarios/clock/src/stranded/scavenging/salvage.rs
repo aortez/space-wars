@@ -4,6 +4,9 @@
 use super::*;
 use engine_rapier::spaceling::joinery::Cleat;
 
+/// Maximum error when centering the boots for a lift off the block.
+const CENTER_TOLERANCE: f32 = 0.035;
+
 impl Stranded {
     /// Look for the missing footing at the next watch. Finish a flight
     /// or walk in progress before deciding where to search.
@@ -122,7 +125,12 @@ impl Stranded {
             return false;
         };
         let side = (top.x - trip.at).signum();
-        trip.plan = Plan::Salvage { log, block, side };
+        trip.plan = Plan::Salvage {
+            log,
+            block,
+            side,
+            stance: self.spaceling.spec().radius + CENTER_TOLERANCE,
+        };
         if !trip.plan_lift(world, self, load, height, sites)
             || !self.approach_wood(world, top, true)
         {
@@ -161,7 +169,7 @@ impl Stranded {
             }
             // Walk to the middle of the block before reaching down.
             let dx = here - self.feet.x;
-            if dx.abs() > 0.035 {
+            if dx.abs() > CENTER_TOLERANCE {
                 self.control.walk = (6. * dx).clamp(-0.5, 0.5) / self.spaceling.spec().walk_speed;
                 return Some(trip);
             }

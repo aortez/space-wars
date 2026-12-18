@@ -378,6 +378,22 @@ impl Stranded {
         self.clear_crossing_at(world, to, 0.)
     }
 
+    /// The step controller can climb vertically before moving across.
+    /// Check a clear column for the entire ascent and room to cross
+    /// the first cell above a low bank.
+    pub(super) fn clear_step_launch(&self, world: &PhysicsWorld, offset: Vec2) -> bool {
+        let pitch = self.layout.pitch;
+        let first = self.feet + Vec2::new(offset.x.clamp(-pitch, pitch), pitch);
+        self.clear_crossing(world, first)
+            || (offset.y > pitch
+                && self.clear_crossing(world, self.feet + Vec2::Y * offset.y)
+                && self.clear_crossing_at(world, first, self.crossing_height()))
+    }
+
+    fn crossing_height(&self) -> f32 {
+        2. * self.spaceling.spec().half_height() + CLEARANCE
+    }
+
     /// Try a second path one suit and its headroom above a blocked crossing.
     /// A pilot at a recharge stop needs a clear path over the log before
     /// committing to a landing on the far side.
@@ -389,7 +405,7 @@ impl Stranded {
     ) -> bool {
         let delta = to - self.feet;
         let standard = floor_clearance(delta.x);
-        let extra = 2. * self.spaceling.spec().half_height() + CLEARANCE;
+        let extra = self.crossing_height();
         let higher = standard + extra;
         let climb = extra / (jetpack::RISE_SPEED * jetpack::BURN_SECONDS);
         // Leave room to climb and descend, and keep the landing reserve.

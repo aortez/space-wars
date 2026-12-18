@@ -10,7 +10,7 @@ fn lost_at_six() -> Build {
         upper,
         cleat,
         start: built,
-    } = tight_ledge(70 * SECOND);
+    } = tight_ledge(4550);
     let shelf = standing_on(&state, upper);
     state.config.rain_amount = ClockRainAmount::Heavy;
     start(&mut state, ClockEventKind::Rain);
@@ -24,7 +24,7 @@ fn lost_at_six() -> Build {
 
     // Catch the pilot flying over the 5. The upper refuge is still
     // there but out of reach on the remaining charge.
-    let overhead = state.simulation_tick() + 45 * SECOND;
+    let overhead = state.simulation_tick() + 2550;
     advance_to(&mut state, overhead);
     let world = state.arena.world().unwrap();
     let pilot = spaceling(&state);
@@ -201,13 +201,13 @@ fn a_floor_search_keeps_enough_charge_to_divert_before_boarding() {
         cleat,
         step,
         ..
-    } = tight_ledge(5549);
+    } = tight_ledge(81 * SECOND);
     state.config.rain_amount = ClockRainAmount::Heavy;
     start(&mut state, ClockEventKind::Rain);
     while state.event_kind().is_some() {
         advance_clock(&mut state);
     }
-    let onset = state.simulation_tick() + 5098;
+    let onset = state.simulation_tick() + 96 * SECOND;
     advance_to(&mut state, onset);
     let pilot = spaceling(&state);
     let suit = pilot
@@ -300,7 +300,7 @@ fn rising_water_on_the_recovered_step_can_outweigh_an_earlier_failure_upstairs()
         upper,
         cleat,
         ..
-    } = tight_ledge(5711);
+    } = tight_ledge(5960);
     let high = standing_on(&state, upper);
     state.config.rain_amount = ClockRainAmount::Heavy;
     start(&mut state, ClockEventKind::Rain);
@@ -308,7 +308,7 @@ fn rising_water_on_the_recovered_step_can_outweigh_an_earlier_failure_upstairs()
         advance_clock(&mut state);
     }
     // Catch the pilot on the way down for the block, before pickup.
-    let later = state.simulation_tick() + 5579;
+    let later = state.simulation_tick() + 5500;
     advance_to(&mut state, later);
     let pilot = spaceling(&state);
     assert_eq!(trip(&state).stage, Stage::Approaching);
@@ -405,14 +405,13 @@ fn a_storm_at_takeoff_costs_the_step_but_keeps_the_upper_refuge() {
     supported_by(&state, upper);
 }
 
-#[test]
-fn a_storm_over_the_lip_allows_a_delivery_before_guarding_the_proven_step() {
+fn shelter_after_lift(next: ClockRainAmount) -> u64 {
     let Build {
         mut state,
         step,
         upper,
         ..
-    } = lift_after_rain(7237, ClockRainAmount::Medium);
+    } = lift_after_rain(7210, ClockRainAmount::Medium);
     let landing = spaceling(&state).place.block().unwrap();
     for _ in 0..8 * SECOND {
         let pilot = spaceling(&state);
@@ -428,6 +427,7 @@ fn a_storm_over_the_lip_allows_a_delivery_before_guarding_the_proven_step() {
     assert!(pilot.feet.y > landing.feet.y);
     assert!((pilot.feet.x - landing.feet.x).abs() < pilot.spaceling.spec().radius);
     let (mut aboard, mut wet, mut dry_above) = (0, 0, 0);
+    state.config.rain_amount = next;
     start(&mut state, ClockEventKind::Rain);
     assert_eq!(trip(&state).stage, Stage::Carrying);
     while let Some(ActiveEvent::Rain(rain)) = &state.active_event {
@@ -442,6 +442,7 @@ fn a_storm_over_the_lip_allows_a_delivery_before_guarding_the_proven_step() {
             .perch
             .is_some_and(|b| b.wet_boot(rain, pilot.feet, pilot.angle))
         {
+            assert!(sheltered_on(&state, upper));
             wet += 1;
         } else if sheltered_on(&state, upper) {
             dry_above += 1;
@@ -452,6 +453,14 @@ fn a_storm_over_the_lip_allows_a_delivery_before_guarding_the_proven_step() {
     // before the unoccupied upper step can float away.
     assert!(aboard >= STAND_TICKS);
     assert!(dry_above > 50 * SECOND);
-    assert!(wet <= SECOND);
     supported_by(&state, upper);
+    wet
+}
+
+#[test]
+fn a_storm_over_the_lip_allows_a_delivery_before_guarding_the_proven_step() {
+    // The heavy downpour misses the pilot. In medium rain a single
+    // wave reaches the upper step after the pilot is already safe.
+    assert_eq!(shelter_after_lift(ClockRainAmount::Heavy), 0);
+    assert!(shelter_after_lift(ClockRainAmount::Medium) <= 72);
 }

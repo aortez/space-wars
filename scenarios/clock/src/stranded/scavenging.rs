@@ -65,6 +65,8 @@ enum Plan {
         log: BodyId,
         block: BodyId,
         side: f32,
+        /// Half the space the suit can occupy at takeoff.
+        stance: f32,
     },
     FlyBase {
         log: BodyId,
@@ -272,22 +274,24 @@ impl Trip {
         if (self.at - start) * way <= ROOM_BEYOND || rise <= Carry::RISE {
             return false;
         }
-        let back = match self.plan {
-            Plan::Salvage { block, .. } => {
-                // The pilot stands on the block and climbs away from
-                // its outer edge. Keep room for the wider swing only
-                // at the top, when the pilot crosses back to land.
-                let Some((lo, hi)) = world.body_solid_bounds(block) else {
+        let (launch, back) = match self.plan {
+            Plan::Salvage { block, stance, .. } => {
+                // The pilot centers its boots on the block and climbs
+                // away from it. Allow the same space for the hanging
+                // step as at the lip. The wider swing happens up top.
+                let Some(base) = world.motion(block) else {
                     return false;
                 };
-                if way < 0. { lo.x } else { hi.x }
+                (
+                    self.at - way * step::EDGE_GAP,
+                    base.position.x + way * stance,
+                )
             }
             Plan::Brace {
                 reclaimed: Some(_), ..
-            } => end,
+            } => (self.at - way * ROOM_BEYOND, end),
             _ => return false,
         };
-        let launch = self.at - way * ROOM_BEYOND;
         let bank = flight::CLEARANCE - FLOOR_GAP;
         let swing = rise - Carry::RISE;
         lane_clear(world, except, launch, back, floor, height)
