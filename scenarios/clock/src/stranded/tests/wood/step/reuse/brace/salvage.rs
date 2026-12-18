@@ -381,3 +381,67 @@ fn the_same_two_boards_can_serve_through_repeated_rebuilds() {
     let (aboard, wet) = after_flood(build, false);
     assert!(aboard > 55 * SECOND && wet < SECOND);
 }
+
+#[test]
+fn a_recharge_stop_leaves_room_to_divert_if_the_higher_step_floats_away() {
+    use ClockRainAmount::{Heavy, Light};
+
+    let Build {
+        mut state,
+        home,
+        step,
+        cleat,
+        upper,
+        start: delivered,
+    } = braced();
+    // Let the pilot leave the upper step to explore before the rain.
+    while state.simulation_tick() < delivered + 7346 {
+        tick(&mut state);
+    }
+    let gap = 5859;
+    let before = 1964;
+    shower(&mut state, upper, Light);
+    for _ in 0..gap - before {
+        tick(&mut state);
+    }
+    read(&mut state, [12, 33, 50]);
+    let rain_at = state.simulation_tick() + before;
+    let restored = rebuild(&mut state, home, step, cleat, upper, tick);
+    assert!(state.simulation_tick() < rain_at);
+    while state.simulation_tick() < rain_at {
+        tick(&mut state);
+    }
+    shower(&mut state, upper, Light);
+    for _ in 0..gap {
+        tick(&mut state);
+    }
+
+    // The pilot is on the far side of the clock. The upper board
+    // starts moving during the climb from the intermediate stop.
+    state.config.rain_amount = Heavy;
+    start(&mut state, ClockEventKind::Rain);
+    let mut charge = 0_f32;
+    let mut climbing = false;
+    let mut diverted = false;
+    while state.event_kind().is_some() {
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        let suit = pilot.spaceling.snapshot(world).unwrap();
+        let target = pilot.flight.and_then(|f| f.step).map(|c| c.entity);
+        if target == Some(upper.entity) {
+            if suit.support.is_some_and(|s| s.collider.entity == perch()) {
+                charge = charge.max(suit.energy);
+            } else if !suit.grounded() {
+                climbing = true;
+            }
+        }
+        if climbing && !suit.grounded() && target == Some(step.entity) {
+            assert!(restored.braced(world, step));
+            diverted = true;
+        }
+        tick(&mut state);
+    }
+    assert!(charge > 0.7 && diverted);
+    assert!(spaceling(&state).leaving.is_none());
+    assert_eq!(spaceling(&state).phase, Phase::Standing);
+}

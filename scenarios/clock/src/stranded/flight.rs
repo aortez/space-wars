@@ -154,6 +154,20 @@ impl Flight {
             suit.grounded() || (!self.launched && pilot.age == pilot.since && climbing.abs() < 0.5);
         if resting {
             let mut charge = pilot.departure_energy(offset);
+            // A step can float away during the climb. At a
+            // covered stop, budget for a turn back when the round
+            // trip fits in one pack. A level crossing can land short.
+            if rise > CLEARANCE
+                && self.step.is_some()
+                && !self.launched
+                && suit.support.is_some_and(|s| s.collider.entity == perch())
+                && pilot.perch.is_some_and(|block| block.covered)
+            {
+                let both = charge + pilot.flight_charge(-offset, Vec2::ZERO);
+                if both <= 1. {
+                    charge = both;
+                }
+            }
             if let Some((_, refuge)) = pilot.boarding() {
                 // The floor can flood mid-hop. Allow a diversion to
                 // shelter without another chance to charge on the wood.
