@@ -200,3 +200,64 @@ fn the_hand_cannot_use_a_known_joint_id_to_open_a_different_weld() {
         assert!(world.contains_joint(SEAM));
     }
 }
+
+#[test]
+fn a_short_pull_can_close_a_gap_on_a_moving_surface() {
+    let (mut world, mut pilot, job) = bench(0.41, 1.2, 0.075);
+    let up = pilot.snapshot(&world).unwrap().up;
+    let right = Vec2::new(up.y, -up.x);
+    let stance = job.pull_offset(&world, up).unwrap();
+    assert!(stance.dot(up).abs() < 1e-5);
+    assert!(stance.dot(right) > 0.);
+    assert!(!job.fasten(&pilot, &mut world, -1., FOOT, SEAM));
+    let step = ColliderId::new(job.step.body.entity, ColliderRole::PRIMARY, 0);
+    let block = ColliderId::new(job.block.body.entity, ColliderRole::PRIMARY, 0);
+    for tick in 0..120 {
+        let suit = pilot.snapshot(&world).unwrap();
+        assert_eq!(suit.support.unwrap().collider, block);
+        let center = world.motion(job.block.body).unwrap().position;
+        let aim = if tick < 50 { center + stance } else { center };
+        let distance = (aim - suit.motion.position).dot(right);
+        if tick == 50 {
+            assert!(pilot.try_grip(&mut world, step, -1.));
+        }
+        if tick == 51 {
+            assert_eq!(pilot.grip(&world).unwrap().collider, step);
+            pilot.release_grip(&mut world);
+        }
+        let walk = if (50..59).contains(&tick) {
+            0.
+        } else {
+            (8. * distance).clamp(-0.35, 0.35) / pilot.spec().walk_speed
+        };
+        let gravity = world.gravity();
+        pilot.apply_control(
+            &mut world,
+            SpacelingControl {
+                walk,
+                jump_held: false,
+            },
+            gravity,
+            DT,
+        );
+        world.step(DT);
+    }
+    assert_eq!(world.joint_count(), 0);
+    assert!(job.fasten(&pilot, &mut world, -1., FOOT, SEAM));
+    assert!(job.pull_offset(&world, up).is_none());
+    assert_eq!(world.joint_count(), 2);
+}
+
+#[test]
+fn a_pull_needs_two_close_free_boards_on_the_same_support() {
+    let (mut world, pilot, job) = bench(0., 0., 0.15);
+    assert!(job.pull_offset(&world, Vec2::Y).is_none());
+    assert!(!job.fasten(&pilot, &mut world, -1., FOOT, SEAM));
+    let (mut world, pilot, job) = bench(0., 0., 0.002);
+    assert!(job.pull_offset(&world, Vec2::Y).is_none());
+    assert!(job.fasten(&pilot, &mut world, -1., FOOT, SEAM));
+    let (mut world, _, job) = bench(0., 0., 0.05);
+    assert!(job.pull_offset(&world, Vec2::Y).is_some());
+    assert!(world.remove_entity(FLOOR));
+    assert!(job.pull_offset(&world, Vec2::Y).is_none());
+}
