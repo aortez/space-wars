@@ -226,18 +226,18 @@ impl Stranded {
             .steps()
             .filter_map(|(wood, built)| self.step_landing(world, blocks, around, built, wood));
         let rank = |&(site, piece, top): &(Block, ColliderId, Vec2)| {
-            let wood = BodyId::new(piece.entity, BodyRole::PRIMARY);
             (
                 Some(piece) == returning,
                 self.perch == Some(site),
                 self.reachable(world, top),
-                self.shelter.protection(site, Some(wood)),
             )
         };
+        let body = |piece: ColliderId| BodyId::new(piece.entity, BodyRole::PRIMARY);
         let energy = |feet| self.departure_energy(feet - self.feet);
         choices.max_by(|a, b| {
             rank(a)
                 .cmp(&rank(b))
+                .then_with(|| self.shelter.compare_steps(body(a.1), body(b.1)))
                 .then_with(|| energy(b.2).total_cmp(&energy(a.2)))
         })
     }

@@ -189,6 +189,31 @@ impl Shelter {
             .then_some(depth)
     }
 
+    /// Actual dry footing wins. Between two unproven steps a full
+    /// shower can show that the unoccupied one flooded even longer.
+    /// This influences the choice without awarding a successful visit.
+    pub(super) fn compare_steps(&self, a: BodyId, b: BodyId) -> std::cmp::Ordering {
+        let reading = |wood| {
+            let step = &self.steps[&wood];
+            (
+                self.protection(step.site, Some(wood)),
+                step.gauges.get(&step.site.key),
+            )
+        };
+        let (pa, ga) = reading(a);
+        let (pb, gb) = reading(b);
+        if pa != Protection::Proven
+            && pb != Protection::Proven
+            && let (Some(x), Some(y)) = (ga, gb)
+        {
+            let runoff = x.drier_than(y).cmp(&y.drier_than(x));
+            if !runoff.is_eq() {
+                return runoff;
+            }
+        }
+        pa.cmp(&pb)
+    }
+
     pub(super) fn delivery(&self, wood: BodyId) -> Option<scavenging::Trip> {
         self.steps.get(&wood)?.delivery
     }

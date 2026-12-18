@@ -299,7 +299,10 @@ fn rain_after_the_second_pickup_can_leave_two_working_steps() {
         tick(&mut state);
     }
     assert!(spaceling(&state).flight.unwrap().launched);
-    assert!(shower(&mut state, spare, ClockRainAmount::Light) < SECOND / 2);
+    // The spare displaces water too. The lower shelf floods long
+    // enough to record exposure while both pieces stay in place.
+    let wet = shower(&mut state, spare, ClockRainAmount::Light);
+    assert!((SECOND / 2..SECOND).contains(&wet));
     let pilot = spaceling(&state);
     assert_eq!(pilot.shelter.steps().len(), 2);
     assert_eq!(trip(&state).step_on, pickup.step_on);
@@ -307,7 +310,7 @@ fn rain_after_the_second_pickup_can_leave_two_working_steps() {
         pilot
             .shelter
             .protection(standing_on(&state, spare), Some(spare)),
-        Protection::Proven
+        Protection::Exposed
     );
     assert!(ledges::supports(
         state.arena.world().unwrap(),
@@ -398,7 +401,10 @@ fn a_last_toe_on_the_wood_does_not_end_the_return() {
     // The boots still touch the piece, but the pilot is walking off it.
     assert_eq!(supported_by(&state, spare), lower);
     assert_eq!(trip(&state).stage, Stage::Approaching);
-    assert!(shower(&mut state, spare, ClockRainAmount::Light) < SECOND / 2);
+    // The spare displaces runoff too. A short puddle near the drain
+    // wets the boots. Walking off the step used to cost over 13 seconds.
+    let wet = shower(&mut state, spare, ClockRainAmount::Light);
+    assert!((SECOND / 2..SECOND).contains(&wet));
     assert_eq!(standing_on(&state, spare), lower);
     let drain = state.simulation_tick();
     let lift = until_trip(&mut state, Stage::Carrying, 8 * SECOND);

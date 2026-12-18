@@ -63,6 +63,18 @@ impl StepGauge {
         flood.wet += u64::from(depth >= self.boot);
     }
 
+    /// Compare the same shower. The first drops of the next one
+    /// must not erase the pilot's last useful comparison.
+    pub(super) fn drier_than(&self, other: &Self) -> bool {
+        let full = crate::rain::RAINING_TICKS;
+        let (a, b) = if self.current.observed >= full || other.current.observed >= full {
+            (self.current, other.current)
+        } else {
+            (self.previous, other.previous)
+        };
+        a.observed >= full && b.saved(a).is_some_and(|ticks| ticks >= super::SECOND)
+    }
+
     pub(super) fn saved(&self, other: &Self) -> Option<u64> {
         if other.depth > self.depth {
             return None;
@@ -101,6 +113,33 @@ mod tests {
         there.depth = 0.1;
         there.forget_previous();
         assert_eq!(here.saved(&there), None);
+    }
+
+    #[test]
+    fn compare_matching_rainfall_even_on_the_first_tick_of_a_new_shower() {
+        let mut a = StepGauge::new([0.1, 0.2], 0.25).unwrap();
+        let mut b = StepGauge::new([0.1, 0.2], 0.25).unwrap();
+        for _ in 0..crate::rain::RAINING_TICKS - 1 {
+            a.observe(0, 0.2);
+            b.observe(0, 0.4);
+        }
+        assert!(!a.drier_than(&b));
+        a.observe(0, 0.2);
+        assert!(!a.drier_than(&b));
+        b.observe(0, 0.4);
+        assert!(a.drier_than(&b));
+        assert!(!b.drier_than(&a));
+        a.begin_shower();
+        b.begin_shower();
+        a.observe(0, 0.6);
+        b.observe(0, 0.2);
+        assert!(a.drier_than(&b));
+        for _ in 1..crate::rain::RAINING_TICKS {
+            a.observe(0, 0.2);
+            b.observe(0, 0.2);
+        }
+        assert!(!a.drier_than(&b));
+        assert!(!b.drier_than(&a)); // Only one wet tick.
     }
 
     #[test]
