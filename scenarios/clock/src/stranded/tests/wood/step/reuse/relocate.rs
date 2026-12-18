@@ -42,8 +42,11 @@ fn shower(state: &mut ClockState, wood: BodyId, amount: ClockRainAmount) -> u64 
     wet
 }
 
-fn build_step(reading: [u8; 3]) -> (ClockState, Block, BodyId) {
-    let mut state = first_shower_with_seed(16. / 9., 102139, reading, tick);
+// At 12:58 the pilot builds on the bottom row of the 5.
+const FIRST_RAIN: u64 = 252;
+
+fn build_step(delay: u64) -> (ClockState, Block, BodyId) {
+    let mut state = first_shower_after(16. / 9., 102139, [12, 58, 50], tick, delay);
     drop_tree(&mut state, tick);
     let first = until_trip(&mut state, Stage::Delivered, 35 * SECOND);
     let wood = BodyId::new(PhysicsId::new(first.entity), BodyRole::PRIMARY);
@@ -52,7 +55,7 @@ fn build_step(reading: [u8; 3]) -> (ClockState, Block, BodyId) {
 }
 
 fn flooded() -> (ClockState, Block, BodyId) {
-    let (mut state, site, wood) = build_step([12, 58, 50]);
+    let (mut state, site, wood) = build_step(FIRST_RAIN);
     let first = trip(&state);
     for expected in [Protection::Exposed, Protection::RepeatedlyExposed] {
         let at = state.simulation_tick() + QUIET;
@@ -106,8 +109,9 @@ fn the_second_trip_reuses_the_step_and_keeps_it_useful_in_light_rain() {
     );
 
     wait_until(&mut state, again);
-    // The matched replay on the original step spends 24.8 s wet here.
-    assert!(shower(&mut state, wood, ClockRainAmount::Heavy) < 18 * SECOND);
+    // Without relocation the pilot abandons the step and spends 957
+    // ticks wet on a different digit in this downpour.
+    assert!(shower(&mut state, wood, ClockRainAmount::Heavy) < 15 * SECOND);
     assert_eq!(standing_on(&state, wood), new);
     let again = state.simulation_tick() + QUIET;
     wait_until(&mut state, again);
@@ -237,36 +241,23 @@ fn a_dry_panel_puts_the_proven_step_in_reach_during_a_long_descent() {
     assert_eq!(standing_on(&state, wood), home);
 }
 
-// Different quiet intervals catch the roaming pilot in flight, on the
-// floor, or high above the far bank at the start of the next shower.
-fn out_of_range(
-    reading: [u8; 3],
-    idle: u64,
-    gap: u64,
-    storms: &[ClockRainAmount],
-) -> (ClockState, Block, BodyId) {
-    let (mut state, _, wood) = build_step(reading);
-    let mut at = state.simulation_tick() + idle;
-    for &amount in storms {
+#[test]
+fn a_short_stop_on_the_same_row_brings_the_step_back_in_range() {
+    use ClockRainAmount::{Heavy, Medium};
+
+    // A later first shower catches the pilot climbing the next digit
+    // with half a charge when the final shower starts.
+    let (mut state, _, wood) = build_step(396);
+    let mut at = state.simulation_tick() + 2360;
+    for amount in [Medium, Heavy, Medium, Heavy] {
         wait_until(&mut state, at);
         shower(&mut state, wood, amount);
-        at = state.simulation_tick() + gap;
+        at = state.simulation_tick() + 3282;
     }
     let home = standing_on(&state, wood);
     wait_until(&mut state, at);
     let pilot = spaceling(&state);
     assert!(!pilot.reachable(state.arena.world().unwrap(), home.feet));
-    (state, home, wood)
-}
-
-#[test]
-fn a_short_stop_on_the_same_row_brings_the_step_back_in_range() {
-    use ClockRainAmount::{Heavy, Medium};
-
-    // Rain catches the pilot climbing the next digit with half a charge.
-    let (mut state, home, wood) =
-        out_of_range([12, 58, 50], 2360, 3282, &[Medium, Heavy, Medium, Heavy]);
-    let pilot = spaceling(&state);
     assert!(pilot.flight.unwrap().launched);
     let flights = pilot.flights;
 
@@ -294,31 +285,48 @@ fn a_short_stop_on_the_same_row_brings_the_step_back_in_range() {
 
 #[test]
 fn only_a_proven_step_is_worth_two_flights_from_the_ground() {
-    use ClockRainAmount::{Heavy, Light, Medium};
+    use ClockRainAmount::{Heavy, Light};
 
-    let (mut state, home, wood) = out_of_range([4, 58, 50], 3489, 2970, &[Medium, Medium, Light]);
-    let pilot = spaceling(&state);
-    assert!(pilot.flight.is_none());
-    assert_eq!(
-        pilot.shelter.protection(home, Some(wood)),
-        Protection::Proven
-    );
-    let flights = pilot.flights;
-    assert_eq!(shower(&mut state, wood, Light), 0);
-    assert_eq!(spaceling(&state).flights, flights + 2);
-    assert_eq!(standing_on(&state, wood), home);
+    // Give the same step two different histories. Fly the pilot to the
+    // far bank in both visits, then let it choose its route in light rain.
+    for (first, history) in [(Light, Protection::Proven), (Heavy, Protection::Exposed)] {
+        let (mut state, home, wood) = build_step(FIRST_RAIN);
+        let at = state.simulation_tick() + QUIET;
+        wait_until(&mut state, at);
+        shower(&mut state, wood, first);
+        let via = blocks_of(&state)
+            .into_iter()
+            .find(|b| b.key == [1, 5, 7])
+            .unwrap();
+        let bank = Vec2::new(-45., spaceling(&state).layout.floor_y);
+        send(&mut state, Place::Block(via));
+        send(&mut state, Place::Floor(bank));
+        for _ in 0..4 * SECOND {
+            tick(&mut state);
+        }
 
-    let (mut state, home, wood) = out_of_range([12, 58, 50], 3726, 5834, &[Light, Heavy]);
-    let pilot = spaceling(&state);
-    assert!(pilot.flight.is_none());
-    assert_eq!(
-        pilot.shelter.protection(home, Some(wood)),
-        Protection::Exposed
-    );
-    let flights = pilot.flights;
-    state.config.rain_amount = Medium;
-    start(&mut state, ClockEventKind::Rain);
-    until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
-    assert_eq!(spaceling(&state).flights, flights + 1);
-    assert_ne!(spaceling(&state).perch, Some(home));
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        let suit = pilot.spaceling.snapshot(world).unwrap();
+        assert!(
+            state
+                .stranded_view()
+                .floor_surface(suit.support.unwrap().collider)
+        );
+        assert!(pilot.flight.is_none());
+        assert!(!pilot.reachable(world, home.feet));
+        assert_eq!(pilot.shelter.protection(home, Some(wood)), history);
+        let flights = pilot.flights;
+        if history == Protection::Proven {
+            assert_eq!(shower(&mut state, wood, Light), 0);
+            assert_eq!(spaceling(&state).flights, flights + 2);
+            assert_eq!(standing_on(&state, wood), home);
+        } else {
+            state.config.rain_amount = Light;
+            start(&mut state, ClockEventKind::Rain);
+            until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
+            assert_eq!(spaceling(&state).flights, flights + 1);
+            assert_ne!(spaceling(&state).perch, Some(home));
+        }
+    }
 }

@@ -286,7 +286,15 @@ fn build_on_running_clock(reading: [u8; 3]) -> (ClockState, Block, BodyId) {
 }
 
 fn build_with_seed(seed: u64, reading: [u8; 3]) -> (ClockState, Block, BodyId) {
-    let mut state = first_shower_with_seed(16. / 9., seed, reading, advance_clock);
+    build_after_shower(first_shower_with_seed(
+        16. / 9.,
+        seed,
+        reading,
+        advance_clock,
+    ))
+}
+
+fn build_after_shower(mut state: ClockState) -> (ClockState, Block, BodyId) {
     drop_tree(&mut state, advance_clock);
     let (site, wood) = (0..35 * SECOND)
         .find_map(|_| {
@@ -307,7 +315,8 @@ fn build_with_seed(seed: u64, reading: [u8; 3]) -> (ClockState, Block, BodyId) {
 
 #[test]
 fn a_fresh_cut_still_needs_a_destination_on_the_exposed_side() {
-    let (state, site, wood) = build_with_seed(9715, [0, 49, 20]);
+    let start = first_shower_after(16. / 9., 9715, [0, 49, 20], advance_clock, 102);
+    let (state, site, wood) = build_after_shower(start);
     let first = trip(&state);
     assert!(first.cut_from.is_some());
     assert!(first.goal_milli > first.from_milli);
