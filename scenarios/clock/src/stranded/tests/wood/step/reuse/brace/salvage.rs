@@ -572,3 +572,66 @@ fn the_pair_can_be_opened_on_a_low_bank_even_when_the_step_lands_on_end() {
         assert!(remaining.iter().any(|piece| piece.0 == id));
     }
 }
+
+#[test]
+fn keeping_the_loose_step_above_a_repaired_one_leaves_both_available() {
+    let Build {
+        mut state,
+        upper,
+        step,
+        cleat,
+        ..
+    } = braced_at(3524);
+    let shelf = standing_on(&state, upper);
+    shower(&mut state, upper, ClockRainAmount::Medium);
+    for _ in 0..4000 - 1635 {
+        tick(&mut state);
+    }
+    read(&mut state, [12, 33, 50]);
+    for _ in 0..1635 {
+        tick(&mut state);
+    }
+
+    // Rain catches the pilot six ticks before fastening. It must
+    // start again, this time with a gap between the pieces.
+    let lower = supported_by(&state, cleat);
+    assert_eq!(trip(&state).stage, Stage::Fitting);
+    state.config.rain_amount = ClockRainAmount::Light;
+    start(&mut state, ClockEventKind::Rain);
+    assert_eq!(trip(&state).stage, Stage::Abandoned);
+    while state.event_kind().is_some() {
+        tick(&mut state);
+    }
+    assert_eq!(fittings(&state), 0);
+    let mut returned = false;
+    for _ in 0..4000 {
+        tick(&mut state);
+        returned |= trip(&state).stage == Stage::Aligning;
+    }
+    assert!(returned);
+    assert!(lower.braced(state.arena.world().unwrap(), step));
+    shower(&mut state, upper, ClockRainAmount::Medium);
+
+    // A single wet shower makes the untried lower step look better.
+    // It can hold without ballast. Guard the loose one in the flood.
+    for _ in 0..4000 {
+        tick(&mut state);
+    }
+    let memory = &spaceling(&state).shelter;
+    assert_eq!(memory.protection(shelf, Some(upper)), Protection::Exposed);
+    assert_eq!(memory.protection(lower, Some(step)), Protection::Untested);
+    assert!(memory.compare_steps(step, upper).is_gt());
+    shower(&mut state, upper, ClockRainAmount::Heavy);
+    assert!(lower.braced(state.arena.world().unwrap(), step));
+
+    // The upper digit changes shortly before the next rain.
+    for _ in 0..4000 - 180 {
+        tick(&mut state);
+    }
+    read(&mut state, [12, 43, 50]);
+    for _ in 0..180 {
+        tick(&mut state);
+    }
+    assert!(shower(&mut state, step, ClockRainAmount::Light) < SECOND);
+    assert_eq!(standing_on(&state, step), lower);
+}

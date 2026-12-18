@@ -316,10 +316,22 @@ impl Stranded {
                 }),
             )
         };
+        // One wet shower can make an untried lower step look better.
+        // If the peg can hold it, give the loose upper step another
+        // chance before risking both shelters on that comparison.
+        let guard = |&(high, loose, _): &(Block, ColliderId, Vec2),
+                     &(low, fixed, _): &(Block, ColliderId, Vec2)| {
+            high.feet.y > low.feet.y
+                && self.shelter.protection(high, Some(body(loose))) == Protection::Exposed
+                && self.shelter.protection(low, Some(body(fixed))) == Protection::Untested
+                && !high.braced(world, body(loose))
+                && low.braced(world, body(fixed))
+        };
         let energy = |feet| self.departure_energy(feet - self.feet);
         choices.max_by(|a, b| {
             rank(a)
                 .cmp(&rank(b))
+                .then_with(|| guard(a, b).cmp(&guard(b, a)))
                 .then_with(|| self.shelter.compare_steps(body(a.1), body(b.1)))
                 // With equally good footing, put the pilot's weight
                 // on the loose piece. The peg can hold the other one.
