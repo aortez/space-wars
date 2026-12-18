@@ -757,6 +757,10 @@ pub struct Survivor {
     still: u32,
     /// Whether its pod has come down since it flew out.
     landed: bool,
+    /// Whether the spaceling was already grounded on the previous step, so
+    /// landing impacts are classified under the runner spec before switching
+    /// to the walker spec.
+    grounded: bool,
     /// The event's tick of its last request to get up.
     pressed: Option<u64>,
     /// The event's tick it found it had no room to get up on.
@@ -969,6 +973,7 @@ impl Survivors {
             hopped: false,
             still: 0,
             landed: false,
+            grounded: false,
             pressed: None,
             blocked: None,
         };
@@ -1219,9 +1224,10 @@ impl Survivors {
                 }),
                 (Phase::Returning, _) => survivor.pile.and_then(|pile| {
                     let gap = (pile.stand - at.x).abs();
-                    // Once within reach of the stand, brake in the runner's
-                    // stance rather than keep pushing or hopping past it.
-                    (gap > REACH * scale).then(|| {
+                    // Once grounded within reach of the stand, brake in the
+                    // runner's stance rather than keep pushing or hopping past
+                    // it. Preserve directional steering while still airborne.
+                    (!snapshot.grounded() || gap > REACH * scale).then(|| {
                         (
                             (pile.stand - at.x).signum(),
                             (gap / (SLOWING * scale)).clamp(0.3, 1.0),
@@ -1434,6 +1440,8 @@ impl Survivors {
                 | Phase::Rebuilding => {
                     let spaceling = survivor.spaceling.as_ref().expect("a spaceling out");
                     let snapshot = spaceling.snapshot(world).expect("a survivor's spaceling");
+                    let was_grounded = survivor.grounded;
+                    survivor.grounded = snapshot.grounded();
                     let at = snapshot.motion.position;
                     survivor.position = at;
                     self.knockdowns[survivor.slot] = snapshot.knockdowns;
@@ -1523,12 +1531,19 @@ impl Survivors {
                                 .done
                                 .map_or(rebuild::REBUILD_TICKS, |done| done.saturating_sub(tick));
                             let walker = spec(scale);
-                            // Wait until it lands and slows to a walk before
-                            // dropping out of its runner's stance, so a fast
-                            // touchdown does not tip it over.
+                            // Wait until a full grounded controller update has
+                            // classified any landing impact under the runner
+                            // spec, and the survivor is upright and slowed to a
+                            // walk, before dropping out of its runner's stance.
+                            let travel = if gap <= REACH * scale {
+                                0
+                            } else {
+                                2 * run_ticks(gap, scale)
+                            };
                             if gap <= REACH * scale
+                                && was_grounded
                                 && snapshot.grounded()
-                                && snapshot.balance == SpacelingBalance::Balanced
+                                && !snapshot.needs_get_up()
                                 && snapshot.relative_speed.abs() <= walker.walk_speed
                                 && snapshot.motion.linear_velocity.x.abs() <= walker.walk_speed
                                 && snapshot.motion.angular_velocity.abs()
@@ -1539,9 +1554,7 @@ impl Survivors {
                                 survivor.enter(Phase::Rebuilding, tick);
                             } else if survivor.stuck(scale, at.x, tick, STUCK_TICKS) {
                                 survivor.fall_back(Fallback::NoWay, tick);
-                            } else if tick + 2 * run_ticks(gap, scale) + left + BOARD_TICKS
-                                > deadline
-                            {
+                            } else if tick + travel + left + BOARD_TICKS > deadline {
                                 survivor.fall_back(Fallback::OutOfTime, tick);
                             }
                         }
