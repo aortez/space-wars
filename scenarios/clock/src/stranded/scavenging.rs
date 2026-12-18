@@ -1,6 +1,6 @@
 //! Crosscut and fly a light piece when there's room, or pull on foot.
 //! A stuck log can yield a smaller tip. The grove owns both pieces.
-//! Only a lost step can send a builder back for another delivery.
+//! A lost step can prompt a repair. A flooded one can be moved.
 mod repair;
 mod step;
 
@@ -37,9 +37,23 @@ const LIMIT: u64 = 30 * SECOND;
 enum Plan {
     FirstPickup,
     Retry,
-    PullTip { offcut: BodyId },
-    FindBase { log: BodyId, search: Fetch },
-    FlyBase { log: BodyId },
+    PullTip {
+        offcut: BodyId,
+    },
+    FindBase {
+        log: BodyId,
+        search: Fetch,
+    },
+    FlyBase {
+        log: BodyId,
+    },
+    // Remember the last delivery until the pilot takes off.
+    MoveStep {
+        log: BodyId,
+        source: Block,
+        from: f32,
+        goal: f32,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -78,7 +92,9 @@ impl Trip {
         let (cut_from, offcut) = match self.plan {
             Plan::FirstPickup | Plan::Retry => (None, None),
             Plan::PullTip { offcut } => (None, Some(offcut.entity.value())),
-            Plan::FindBase { log, .. } | Plan::FlyBase { log } => (Some(log.entity.value()), None),
+            Plan::FindBase { log, .. } | Plan::MoveStep { log, .. } | Plan::FlyBase { log } => {
+                (Some(log.entity.value()), None)
+            }
         };
         ClockWoodTrip {
             stage: self.stage,
@@ -298,6 +314,12 @@ impl Stranded {
             return false;
         }
         if let Some(trip) = self.trip {
+            if let Some(relocation) = self.relocate_step(world, around, trip) {
+                self.shelter.attempted_move();
+                self.trip = Some(relocation);
+                self.enter(Phase::Walking);
+                return true;
+            }
             return self.repair_step(world, around, trip);
         }
         let Some(trip) = self.pick_wood(world, around) else {
@@ -409,22 +431,75 @@ impl Stranded {
         }
     }
 
-    pub(super) fn abandon_wood(&mut self, world: &mut PhysicsWorld) {
-        if let Some(trip) = &mut self.trip
-            && trip.active()
+    /// A shower can catch the pilot between two roofs. Before the grip,
+    /// step back onto the old footing. Once the wood is in hand, finish
+    /// the crossing if the new ledge is still dry. All the usual reasons
+    /// to divert in flight (a crow, a changing digit) still apply.
+    pub(super) fn interrupt_wood(
+        &mut self,
+        world: &mut PhysicsWorld,
+        around: Surroundings<'_>,
+    ) -> bool {
+        if around.floor && around.event.is_none() {
+            return false;
+        }
+        let mut step_back = false;
+        if around.raining()
+            && let Some(trip) = self.trip
+            && matches!(trip.plan, Plan::MoveStep { .. })
+            && let Some(site) = trip.site
         {
-            trip.stage = Stage::Abandoned;
-            trip.hand = None;
-            self.spaceling.release_grip(world);
-            if let Some(flight) = &mut self.flight {
-                flight.carry = None;
-            }
-            if matches!(self.phase, Phase::Walking | Phase::Standing) {
-                if self.place.block().is_some() {
-                    self.settle(false, false);
-                } else {
-                    self.pause_on_floor();
+            if trip.stage == Stage::Approaching {
+                step_back = true;
+            } else {
+                let mark = Vec2::new(trip.goal, site.feet.y);
+                if around
+                    .rain_step
+                    .is_none_or(|rain| !site.wet_boot(rain, mark, 0.))
+                {
+                    return false;
                 }
+            }
+        }
+        self.abandon_wood(world);
+        step_back
+    }
+
+    pub(super) fn abandon_wood(&mut self, world: &mut PhysicsWorld) {
+        let Some(trip) = self.trip.as_mut().filter(|trip| trip.active()) else {
+            return;
+        };
+        trip.stage = Stage::Abandoned;
+        trip.hand = None;
+        self.spaceling.release_grip(world);
+        if let Some(flight) = &mut self.flight {
+            flight.carry = None;
+        }
+        if let Plan::MoveStep {
+            log,
+            source,
+            from,
+            goal,
+        } = trip.plan
+        {
+            trip.plan = Plan::FlyBase { log };
+            if self.perch == Some(source) && self.flight.is_none_or(|f| !f.launched) {
+                // The pilot has only stepped aside. Keep the last delivery.
+                // Ordinary support checks still apply on return.
+                trip.site = Some(source);
+                trip.from = from;
+                trip.goal = goal;
+                trip.stage = Stage::Delivered;
+                self.place = Place::Block(source);
+                self.flight = None;
+                return self.settle(false, false);
+            }
+        }
+        if matches!(self.phase, Phase::Walking | Phase::Standing) {
+            if self.place.block().is_some() {
+                self.settle(false, false);
+            } else {
+                self.pause_on_floor();
             }
         }
     }
@@ -459,6 +534,10 @@ impl Stranded {
         let way = trip.way();
         self.facing = -way;
         match trip.stage {
+            Stage::Approaching if matches!(trip.plan, Plan::MoveStep { .. }) => {
+                let step = *trip;
+                self.take_up_step(world, snapshot, step, motion, around);
+            }
             Stage::Approaching => {
                 let retry = matches!(trip.plan, Plan::Retry);
                 let drift = if retry { MAX_ROLL } else { TOLERANCE };

@@ -3,7 +3,7 @@
 use super::*;
 use engine_rapier::{
     navigation::{ArrivalCriteria, NavigationGoal},
-    spaceling::{JUMP_TAKEOFF_ENERGY, jetpack},
+    spaceling::{JUMP_TAKEOFF_ENERGY, jetpack, shelter::Protection},
 };
 
 /// Space for the boots to clear the near edge while crossing onto a perch.
@@ -26,6 +26,8 @@ pub(super) struct Flight {
     goal: NavigationGoal,
     /// A return to a built step must finish on the actual offcut.
     pub(super) step: Option<ColliderId>,
+    /// Recheck the step after touching down at a recharge stop.
+    continue_to_step: bool,
     /// Which side to climb on when the destination itself is overhead.
     side: f32,
     /// Higher cruising height for an empty-handed crossing over fallen wood.
@@ -52,6 +54,7 @@ impl Flight {
         Self {
             goal,
             step: None,
+            continue_to_step: false,
             side: (pilot.feet.x - goal.position.x).signum(),
             overflight: None,
             launched: false,
@@ -381,13 +384,81 @@ impl Stranded {
             return true;
         }
         if !self.reachable(world, feet) {
-            return false;
+            // Finish the landing and recharge if that puts a proven
+            // step back in reach. Recheck the wood on the next tick.
+            let piece = BodyId::new(wood.entity, BodyRole::PRIMARY);
+            let proven = self.shelter.protection(site, Some(piece)) == Protection::Proven;
+            if proven
+                && self
+                    .recharge_stop(world, around)
+                    .is_some_and(|stop| self.departure_energy(feet - stop) <= 1.)
+            {
+                return true;
+            }
+            let Some(stop) = self.stop_toward_step(world, blocks, around, site, feet, proven)
+            else {
+                return false;
+            };
+            self.fly(Place::Block(stop));
+            self.flight
+                .as_mut()
+                .expect("just launched")
+                .continue_to_step = true;
+            return true;
         }
         self.fly(Place::Block(site));
         let flight = self.flight.as_mut().expect("just launched");
         flight.step = Some(wood);
         flight.goal.position = position;
         true
+    }
+
+    /// A diversion in midair can land short on the same row of the
+    /// destination digit. Planning two whole flights from the ground
+    /// is only worth it for a step that has actually kept the suit dry.
+    fn stop_toward_step(
+        &self,
+        world: &PhysicsWorld,
+        blocks: &[Block],
+        around: Surroundings<'_>,
+        site: Block,
+        feet: Vec2,
+        proven: bool,
+    ) -> Option<Block> {
+        let airborne = self.flight.is_some_and(|f| f.launched);
+        if !around.raining()
+            || (!airborne && !proven)
+            || self
+                .rain_cover(world, blocks, around)
+                .is_some_and(|b| self.shelter.protection(b, None) == Protection::Proven)
+        {
+            return None;
+        }
+        let distance = self.feet.distance_to(feet);
+        blocks
+            .iter()
+            .copied()
+            .filter_map(|stop| {
+                let same_row = stop.key[0] == site.key[0] && stop.key[2] == site.key[2];
+                if stop == site
+                    || (airborne && !same_row)
+                    || feet.distance_to(stop.feet) >= distance
+                    || !self.accessible_cover(world, &stop, around)
+                {
+                    return None;
+                }
+                let onward = self.departure_energy(feet - stop.feet);
+                // In flight, minimize the remaining hop. With a choice
+                // of both legs, leave the most charge on the harder one.
+                let cost = if airborne {
+                    onward
+                } else {
+                    onward.max(self.departure_energy(stop.feet - self.feet))
+                };
+                (cost <= 1.).then_some((stop, cost))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(stop, _)| stop)
     }
 
     pub(super) fn hover(&mut self, world: &mut PhysicsWorld) {
@@ -443,6 +514,11 @@ impl Stranded {
                 self.flight = None;
             }
             self.settle(around.raining(), flagged);
+            if flight.continue_to_step && around.raining() {
+                // Check the wood again. The next launch still needs
+                // grounded charge and a current landing mark.
+                self.return_to_step(world, &blocks(self.layout, around.surfaces), around);
+            }
         } else if suit.energy <= RESERVE
             && flight.launched
             && !suit.grounded()

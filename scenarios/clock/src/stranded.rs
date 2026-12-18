@@ -981,9 +981,7 @@ impl Stranded {
         if self.leaving.is_some() || self.phase == Phase::Dead {
             return;
         }
-        if !around.floor || around.event.is_some() {
-            self.abandon_wood(world);
-        }
+        let step_back = self.interrupt_wood(world, around);
         if around.event != Some(ClockEventKind::Tanks) {
             self.home = false;
         }
@@ -1050,7 +1048,7 @@ impl Stranded {
         let covered = self.place.block().is_some_and(|block| block.covered);
         let returning = self.flight.is_some_and(|f| f.step.is_some());
         if !crowded
-            && (returning || (around.raining() && !covered))
+            && (returning || step_back || (around.raining() && !covered))
             && self.return_to_step(world, &blocks, around)
         {
             return;

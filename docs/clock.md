@@ -2235,9 +2235,11 @@ to reach a better shelter. On a face with no cover, such as the dashes
 of an unknown time, it waits on top of a block.
 
 If rain catches the pilot descending to the floor, it diverts to cover
-if it can. Otherwise it can finish the landing on a dry panel and
+if it can. It can also finish the landing on a dry panel and
 recharge. It checks that the panel is still there, that it can land
 with the charge left and that a full pack would put a roof in reach.
+If that gets it back to a proven step, it can stay on approach even
+when a closer roof is in range.
 
 The pilot [remembers what kept it dry](design/spaceling-scavenging.md#which-shelter-is-worth-another-visit)
 throughout its stay. A second of standing dry during rain earns trust.
@@ -2411,6 +2413,11 @@ the approach, the pilot looks for other shelter. After two showers
 soak the pilot on the step, it will try a nearby roof that previously
 kept it dry if the roof is at least as low.
 
+When the wood is beyond its range in midair, the pilot can land on
+a nearer covered block in the same row and recharge for the last hop.
+From the ground it will plan two flights for a proven step, choosing a
+covered stop along the way. It checks the step again before leaving.
+
 A change from 03:27 to 03:28 leaves a step on the 2 alone. At 03:30
 the 3 replaces every cell of the 2, including the bottom row that
 looks unchanged. The old support goes and the wood can fall. If a
@@ -2418,6 +2425,14 @@ spider is visiting, its new cell can catch the wood. The pilot still
 loses the old site. Once the spider leaves, that cell goes with it.
 A resize also retires the support before the grove moves to fit the
 new view.
+
+**Moving a step.** If the wood is still there but the pilot got wet
+on it in two showers, it can [move the same piece](design/spaceling-base.md)
+during the next quiet spell. It needs a better site on the same digit,
+a clear route and enough charge for the loaded flight. It steps down,
+turns to grip the wood, flies it across and jumps back on. Rain before
+the grip sends the pilot back onto the old step. With the piece in hand,
+it can finish the move while the landing stays dry.
 
 **Repairing a step.** When the piece has cleared its old ledge, the
 builder can [look for it below](design/spaceling-scavenging.md#repairing-a-lost-step)
@@ -2448,8 +2463,9 @@ and `offcut` names the bare half left behind. The three horizontal
 positions `from_milli`, `goal_milli` and `at_milli` give the start,
 target and last observation in millimeters. The last observation stops
 updating when the trip ends.
-Returning for shelter leaves the delivery record alone. A repair starts
-a new trip. During the search, `approaching` shows the missing piece
+Returning for shelter leaves the delivery record alone. Moving a step
+changes the target and keeps both wood IDs. A repair starts a new trip.
+During the search, `approaching` shows the missing piece
 and its last known position. A fresh sighting updates the pickup point.
 If the pilot chooses a replacement log, `entity` follows that log and
 then the new offcut.

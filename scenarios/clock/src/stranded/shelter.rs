@@ -1,5 +1,7 @@
 //! A lit block can shed water straight onto the ledge below it.
 //! Remember where runoff collected, even after it drips away.
+mod gauge;
+
 use super::*;
 use crate::{
     fonts::CellMask,
@@ -7,6 +9,7 @@ use crate::{
 };
 use engine_rapier::spaceling::shelter::{Protection, ShelterHistory};
 use engine_water::WaterWorld;
+use gauge::StepGauge;
 use std::collections::BTreeMap;
 
 /// Five centimeters up the suit, for half a second in a row.
@@ -34,6 +37,7 @@ pub(super) struct Shelter {
     runoff: [CellMask; DIGIT_SLOT_COUNT],
     /// Greatest measured depth on each half of a sheltered ledge.
     high_water: BTreeMap<[u8; 3], [f32; 2]>,
+    gauges: BTreeMap<[u8; 3], StepGauge>,
     wet_ticks: u64,
     pub(super) moved: bool,
 }
@@ -73,6 +77,9 @@ impl Shelter {
     fn begin_shower(&mut self) {
         self.runoff.fill(CellMask::default());
         self.high_water.clear();
+        for gauge in self.gauges.values_mut() {
+            gauge.begin_shower();
+        }
         self.wet_ticks = 0;
         self.moved = false;
         for history in self.visits.values_mut() {
@@ -91,6 +98,7 @@ impl Shelter {
         self.losses.retain(|key, _| usize::from(key[0]) != slot);
         self.visits.retain(|f, _| usize::from(f.cell[0]) != slot);
         self.high_water.retain(|key, _| usize::from(key[0]) != slot);
+        self.gauges.retain(|key, _| usize::from(key[0]) != slot);
         self.runoff[slot] = CellMask::default();
     }
 
@@ -130,12 +138,36 @@ impl Shelter {
     /// Pick the less flooded half where a step of this height would
     /// have kept the boots clear. Already dry ledges need no work.
     pub(super) fn step_side(&self, block: Block, height: f32) -> Option<f32> {
-        let &[left, right] = self.high_water.get(&block.key)?;
-        let depth = left.min(right);
-        // Leave the boot height as freeboard for the displaced water.
-        (BOOT_HEIGHT..height)
-            .contains(&depth)
-            .then_some(if left < right { -1. } else { 1. })
+        Some(StepGauge::new(*self.high_water.get(&block.key)?, height)?.side())
+    }
+
+    /// Compare only ledges of the same digit with readings from
+    /// the shower that prompted this build. Only actual support
+    /// can change the pilot's shelter history.
+    pub(super) fn compare_steps(&mut self, site: Block, height: f32) {
+        self.gauges.clear();
+        for (&key, &peaks) in &self.high_water {
+            if key[0] == site.key[0]
+                && let Some(gauge) = StepGauge::new(peaks, height)
+            {
+                self.gauges.insert(key, gauge);
+            }
+        }
+    }
+
+    /// Don't repeat an interrupted approach until there is new evidence.
+    pub(super) fn attempted_move(&mut self) {
+        for gauge in self.gauges.values_mut() {
+            gauge.forget_previous();
+        }
+    }
+
+    /// Use the smaller saving of the last two showers, in ticks. A
+    /// missing reading is unknown, even when the ledge looks dry now.
+    pub(super) fn improvement(&self, here: Block, there: Block) -> Option<(f32, u64)> {
+        let source = self.gauges.get(&here.key)?;
+        let target = self.gauges.get(&there.key)?;
+        Some((target.side(), source.saved(target)?))
     }
 
     fn dry(&self, block: Block) -> bool {
@@ -152,8 +184,13 @@ impl Shelter {
             let (slot, cell) = block.spot();
             if let Some(pool) = rain.runoff(slot, cell) {
                 let peaks = self.high_water.entry(block.key).or_default();
-                for (peak, col) in peaks.iter_mut().zip(pool.columns()) {
-                    *peak = peak.max((col.surface - col.bed) as f32);
+                let mut gauge = self.gauges.get_mut(&block.key);
+                for (i, (peak, col)) in peaks.iter_mut().zip(pool.columns()).enumerate() {
+                    let depth = (col.surface - col.bed) as f32;
+                    *peak = peak.max(depth);
+                    if let Some(gauge) = &mut gauge {
+                        gauge.observe(i, depth);
+                    }
                 }
             }
             if !self.dry(block) {
@@ -261,21 +298,29 @@ impl Stranded {
         blocks: &[Block],
         around: Surroundings<'_>,
     ) -> bool {
-        let Place::Floor(at) = self.place else {
-            return false;
-        };
-        if !around.rain_panels || self.flight.is_none() {
-            return false;
-        }
-        let Some(stop) = self.ground(world, around, at.x) else {
-            return false;
-        };
-        (stop.y - at.y).abs() < self.spaceling.spec().radius
-            && !around.wet(stop)
-            && self.reachable(world, stop)
-            && blocks.iter().any(|b| {
+        self.recharge_stop(world, around).is_some_and(|stop| {
+            blocks.iter().any(|b| {
                 self.departure_energy(b.feet - stop) <= 1. && self.clear_cover(world, b, around)
             })
+        })
+    }
+
+    pub(super) fn recharge_stop(
+        &self,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+    ) -> Option<Vec2> {
+        let Place::Floor(at) = self.place else {
+            return None;
+        };
+        if !around.rain_panels || self.flight.is_none() {
+            return None;
+        }
+        let stop = self.ground(world, around, at.x)?;
+        ((stop.y - at.y).abs() < self.spaceling.spec().radius
+            && !around.wet(stop)
+            && self.reachable(world, stop))
+        .then_some(stop)
     }
 
     fn clear_cover(&self, world: &PhysicsWorld, block: &Block, around: Surroundings<'_>) -> bool {
