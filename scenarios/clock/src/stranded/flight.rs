@@ -10,6 +10,9 @@ use engine_rapier::{
 pub(super) const CLEARANCE: f32 = 0.65;
 /// Use less than the available acceleration to leave room for one more step.
 const BRAKING: f32 = 0.8;
+/// Horizontal distance needed to brake from full airspeed.
+const STOPPING_DISTANCE: f32 =
+    jetpack::AIR_SPEED * jetpack::AIR_SPEED / (2. * BRAKING * jetpack::AIR_ACCELERATION);
 /// Keep enough energy to arrest a fall or meet a returning ledge.
 pub(super) const RESERVE: f32 = 0.06;
 /// A stalled trip cannot keep the visitor pushing against a wall indefinitely.
@@ -189,9 +192,7 @@ impl Flight {
                 + self.side * (CELL_HALF * pilot.layout.pitch + spec.radius + 0.45);
             // A branch can trap the helmet. Check the next stopping
             // distance at full airspeed, then look again next tick.
-            let stop = jetpack::AIR_SPEED * jetpack::AIR_SPEED
-                / (2. * BRAKING * jetpack::AIR_ACCELERATION);
-            let ahead = lateral.clamp(-stop, stop);
+            let ahead = lateral.clamp(-STOPPING_DISTANCE, STOPPING_DISTANCE);
             // A diversion from the floor can start among fallen
             // branches. Climb clear before moving sideways. Higher
             // up, waiting can spend the landing reserve, so only
@@ -378,16 +379,20 @@ impl Stranded {
         self.clear_crossing_at(world, to, 0.)
     }
 
-    /// The step controller can climb vertically before moving across.
-    /// Check a clear column for the entire ascent and room to cross
-    /// the first cell above a low bank.
+    /// A low bank can block the first cell at boot height. Check the
+    /// crossing above it. The pilot needs either a clear vertical climb
+    /// or room to brake before the bank while climbing under a shelf.
     pub(super) fn clear_step_launch(&self, world: &PhysicsWorld, offset: Vec2) -> bool {
         let pitch = self.layout.pitch;
         let first = self.feet + Vec2::new(offset.x.clamp(-pitch, pitch), pitch);
-        self.clear_crossing(world, first)
-            || (offset.y > pitch
-                && self.clear_crossing(world, self.feet + Vec2::Y * offset.y)
-                && self.clear_crossing_at(world, first, self.crossing_height()))
+        if self.clear_crossing(world, first) {
+            return true;
+        }
+        let ahead = offset.x.clamp(-STOPPING_DISTANCE, STOPPING_DISTANCE);
+        offset.y > pitch
+            && self.clear_crossing_at(world, first, self.crossing_height())
+            && (self.clear_crossing(world, self.feet + Vec2::Y * offset.y)
+                || self.clear_crossing(world, self.feet + Vec2::new(ahead, pitch)))
     }
 
     fn crossing_height(&self) -> f32 {

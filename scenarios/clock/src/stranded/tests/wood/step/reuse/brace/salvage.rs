@@ -384,7 +384,14 @@ fn the_same_two_boards_can_serve_through_repeated_rebuilds() {
 
 // Start rain at three points on the same approach to the block.
 // Under the bank the pilot can still get to the step it just delivered.
-fn interrupt_pickup(before: u64, charged: bool, clear: bool) -> (ClockState, BodyId, Block) {
+enum Takeoff {
+    LowCharge,
+    BankTooClose,
+    ClimbFirst,
+    TurnUnderLedge,
+}
+
+fn interrupt_pickup(before: u64, takeoff: Takeoff) -> (ClockState, BodyId, Block) {
     let Build {
         mut state,
         start: delivered,
@@ -421,28 +428,57 @@ fn interrupt_pickup(before: u64, charged: bool, clear: bool) -> (ClockState, Bod
     assert!(pilot.shelter.steps().any(|(id, _)| id == step));
     let (lo, hi) = world.body_solid_bounds(upper).unwrap();
     let offset = Vec2::new((lo.x + hi.x) / 2., hi.y) - pilot.feet;
-    assert_eq!(suit.energy >= pilot.departure_energy(offset), charged);
-    assert_eq!(pilot.clear_step_launch(world, offset), clear);
+    let charged = suit.energy >= pilot.departure_energy(offset);
+    let clear = pilot.clear_step_launch(world, offset);
+    let vertical = pilot.clear_crossing(world, pilot.feet + Vec2::Y * offset.y);
+    let expected = match takeoff {
+        Takeoff::LowCharge => {
+            assert!(!charged && clear);
+            step
+        }
+        Takeoff::BankTooClose => {
+            assert!(charged && !vertical && !clear);
+            step
+        }
+        Takeoff::ClimbFirst => {
+            assert!(charged && vertical && clear);
+            upper
+        }
+        Takeoff::TurnUnderLedge => {
+            assert!(charged && !vertical && clear);
+            upper
+        }
+    };
 
     state.config.rain_amount = ClockRainAmount::Heavy;
     start(&mut state, ClockEventKind::Rain);
     assert_eq!(trip(&state).stage, Stage::Abandoned);
     no_hand_joint(&state);
     let target = spaceling(&state).flight.and_then(|f| f.step);
-    let expected = if charged && clear { upper } else { step };
     assert_eq!(target.map(|c| c.entity), Some(expected.entity));
     (state, upper, high)
 }
 
 #[test]
-fn the_step_is_a_stop_when_the_pack_is_low_or_the_climb_is_blocked() {
-    interrupt_pickup(1363, false, true);
-    interrupt_pickup(1420, true, false);
+fn the_step_is_a_stop_when_the_pack_is_low_or_there_is_no_room_to_brake() {
+    interrupt_pickup(1363, Takeoff::LowCharge);
+    interrupt_pickup(1420, Takeoff::BankTooClose);
 }
 
 #[test]
 fn enough_charge_on_the_floor_can_save_a_proven_step_before_it_floats() {
-    let (mut state, upper, high) = interrupt_pickup(23 * SECOND, true, true);
+    save_upper_step(23 * SECOND, Takeoff::ClimbFirst);
+}
+
+#[test]
+fn room_to_brake_lets_the_pilot_turn_under_a_ledge_and_save_the_upper_step() {
+    // A quarter second farther along than the stop above, the pilot is
+    // still under the ledge but now has room to take off over the bank.
+    save_upper_step(1435, Takeoff::TurnUnderLedge);
+}
+
+fn save_upper_step(before: u64, takeoff: Takeoff) {
+    let (mut state, upper, high) = interrupt_pickup(before, takeoff);
     for _ in 0..5 * SECOND {
         tick(&mut state);
     }
