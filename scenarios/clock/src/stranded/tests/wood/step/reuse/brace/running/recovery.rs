@@ -336,3 +336,81 @@ fn rising_water_on_the_recovered_step_can_outweigh_an_earlier_failure_upstairs()
     assert!(dry_above > 45 * SECOND);
     assert_eq!(supported_by(&state, upper), high);
 }
+
+fn lift_after_rain(wait: u64, gap: u64, rain: ClockRainAmount) -> Build {
+    let mut build = tight_ledge(81 * SECOND);
+    let state = &mut build.state;
+    advance_to(state, build.start + wait);
+    state.config.rain_amount = rain;
+    start(state, ClockEventKind::Rain);
+    while state.event_kind().is_some() {
+        advance_clock(state);
+    }
+    let later = state.simulation_tick() + gap;
+    advance_to(state, later);
+    let pilot = spaceling(state);
+    let world = state.arena.world().unwrap();
+    assert_eq!(trip(state).stage, Stage::Carrying);
+    assert_eq!(
+        pilot.spaceling.grip(world).unwrap().collider.entity,
+        build.step.entity
+    );
+    assert!(!world.contains_joint(ledges::seam(build.step)));
+    build
+}
+
+#[test]
+fn a_storm_at_takeoff_costs_the_step_but_keeps_the_upper_refuge() {
+    let Build {
+        mut state,
+        upper,
+        cleat,
+        ..
+    } = lift_after_rain(5510, 5650, ClockRainAmount::Heavy);
+    let pilot = spaceling(&state);
+    let world = state.arena.world().unwrap();
+    let foot = pilot.spaceling.snapshot(world).unwrap().support.unwrap();
+    assert_eq!(foot.collider.entity, cleat.entity);
+    start(&mut state, ClockEventKind::Rain);
+    assert_eq!(trip(&state).stage, Stage::Abandoned);
+    no_hand_joint(&state);
+    while state.event_kind().is_some() {
+        advance_clock(&mut state);
+    }
+    supported_by(&state, upper);
+}
+
+#[test]
+fn a_storm_over_the_lip_still_allows_a_delivery_and_an_escape() {
+    let Build {
+        mut state,
+        step,
+        upper,
+        ..
+    } = lift_after_rain(7237, 4002, ClockRainAmount::Medium);
+    let pilot = spaceling(&state);
+    let landing = pilot.place.block().unwrap();
+    assert_eq!(pilot.phase, Phase::Flying);
+    assert!(pilot.feet.y > landing.feet.y);
+    let (mut aboard, mut wet) = (0, 0);
+    start(&mut state, ClockEventKind::Rain);
+    assert_eq!(trip(&state).stage, Stage::Carrying);
+    while let Some(ActiveEvent::Rain(rain)) = &state.active_event {
+        let pilot = spaceling(&state);
+        assert_ne!(trip(&state).stage, Stage::Abandoned);
+        if pilot.salvaged(step) && pilot.phase == Phase::Sheltering && pilot.perch == Some(landing)
+        {
+            assert_eq!(supported_by(&state, step), landing);
+            aboard += 1;
+        }
+        wet += u64::from(
+            pilot
+                .perch
+                .is_some_and(|b| b.wet_boot(rain, pilot.feet, pilot.angle)),
+        );
+        advance_clock(&mut state);
+    }
+    assert!(aboard > 8 * SECOND);
+    assert!(wet <= SECOND);
+    supported_by(&state, upper);
+}

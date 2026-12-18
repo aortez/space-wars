@@ -573,27 +573,30 @@ impl Stranded {
         if around.floor && around.event.is_none() {
             return false;
         }
-        // The landing mark for a suspended block can be off the edge of
-        // the step. Pick a real foothold when rain makes us let go.
-        let mut step_back = around.raining()
-            && self.trip.is_some_and(|trip| {
-                trip.stage == Stage::Carrying
-                    && matches!(trip.plan, Plan::Brace { .. } | Plan::Salvage { .. })
-            });
+        let mut step_back = false;
         if around.raining()
             && let Some(trip) = self.trip
-            && !step_back
-            && !matches!(trip.plan, Plan::Brace { .. })
             && let Some(site) = trip.site
         {
-            let moving = matches!(trip.plan, Plan::MoveStep { .. });
-            if moving && trip.stage == Stage::Approaching {
-                step_back = true;
-            } else if moving
-                || (matches!(
-                    trip.stage,
-                    Stage::Carrying | Stage::Settling | Stage::Climbing
-                ) && self.shelter.steps().any(|(id, _)| id != trip.wood))
+            // A recovered step already over the lip can still be put
+            // down. Let the boots settle into contact before judging
+            // the height. On the return trip the mark is for tipping
+            // the block, so aim for actual footing after letting go.
+            step_back = match trip.plan {
+                Plan::MoveStep { .. } => trip.stage == Stage::Approaching,
+                Plan::Salvage { .. } => {
+                    trip.stage == Stage::Carrying && self.feet.y + LANDING_GAP < site.feet.y
+                }
+                Plan::Brace { reclaimed, .. } => reclaimed && trip.stage == Stage::Carrying,
+                _ => false,
+            };
+            let placing = matches!(
+                trip.stage,
+                Stage::Carrying | Stage::Settling | Stage::Climbing
+            ) && self.shelter.steps().any(|(id, _)| id != trip.wood);
+            if !step_back
+                && !matches!(trip.plan, Plan::Brace { .. })
+                && (matches!(trip.plan, Plan::MoveStep { .. }) || placing)
             {
                 let mark = Vec2::new(trip.goal, site.feet.y);
                 if around
