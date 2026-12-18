@@ -173,7 +173,7 @@ fn it_can_reach_a_neighbor_but_does_not_hop_back_when_the_landing_floods() {
 
 #[test]
 fn a_short_soaking_is_not_worth_a_long_flight() {
-    let mut state = shower(ClockFont::Classic, 6612, [8, 0, 50]);
+    let mut state = shower(ClockFont::Classic, 15029, [8, 0, 50]);
     let pilot = spaceling(&state);
     assert_eq!(pilot.diagnostics().perch, Some([2, 0, 3]));
     // The far side of the next zero looks dry, but the puddle underfoot

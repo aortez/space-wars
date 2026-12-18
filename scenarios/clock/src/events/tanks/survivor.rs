@@ -365,7 +365,7 @@ enum Ground {
 /// Collision groups for survivor ground/sky probes: everything a spaceling
 /// meets, minus flying cannon rounds so a parting shell cannot spoof a floor
 /// or block the sky.
-const PROBE_GROUPS: CollisionGroups = CollisionGroups {
+pub(super) const PROBE_GROUPS: CollisionGroups = CollisionGroups {
     memberships: wreck::GROUPS.memberships,
     filter: wreck::GROUPS.filter & !scenario_scorched_earth::host::SHELL,
 };

@@ -287,6 +287,7 @@ impl Duel {
             shells: Vec::new(),
             weapons: Weapons::new(),
             prepared_shots: None,
+            host_keys: armor::HostKeys::default(),
             bots: Default::default(),
             shot_observations: Vec::new(),
             selected: if config.hillside || config.roof { 1 } else { 0 },
@@ -481,6 +482,7 @@ impl Duel {
                 armor::shot_spec(id, owner_entity, body, scale, remaining_ticks, true),
             )
             .expect("valid cannon round launch");
+        let cpu_shot = flight.is_some() && self.is_cpu_controlled(owner);
         self.shells.push(Shell {
             owner,
             position,
@@ -489,6 +491,7 @@ impl Duel {
             flight,
             source: id,
             body,
+            cpu_shot,
         });
     }
 
@@ -518,6 +521,34 @@ impl Duel {
         }
     }
 
+    /// Sweeps a scaled physical cannon round along `barrel` from `pivot` to
+    /// `muzzle`, ignoring `shooter`'s own bodies and using the shell query
+    /// mask. Shared by firing and plotting so both see off-axis obstacles and
+    /// initially obstructed pivots identically.
+    pub(crate) fn barrel_sweep(
+        &self,
+        physics: &PhysicsWorld,
+        shooter: PhysicsId,
+        barrel: Barrel,
+    ) -> Option<BallCastHit> {
+        let along = barrel.muzzle - barrel.pivot;
+        let length = along.length();
+        if length <= 1e-6 {
+            return None;
+        }
+        physics.cast_ball(
+            self.placement.point_to_world(barrel.pivot),
+            cannon::ROUND_RADIUS * self.placement.scale,
+            along,
+            BallCastOptions {
+                max_distance: length * self.placement.scale,
+                include_sensors: false,
+                collision_groups: host::SHELL_QUERY,
+                exclude_entity: Some(shooter),
+            },
+        )
+    }
+
     /// Launches a shell from `player`'s barrel as it points, at its speed,
     /// and answers its id. A shell the duel fires records its flight for the
     /// CPUs to learn from and dodge; a host's does not.
@@ -530,30 +561,24 @@ impl Duel {
         let tank = self.tanks[player];
         let carriage = self.carriage(physics, tank.body).unwrap();
         let barrel = self.barrel(physics, player);
-        let position = barrel.exit(|pivot, along| {
-            self.cast_ray(
-                physics,
-                pivot,
-                along,
-                RayCastOptions {
-                    max_distance: along.length(),
-                    exclude_entity: Some(tank.body.entity),
-                    ..Default::default()
-                },
-            )
-            .map(|hit| hit.point)
-        });
+        let along = barrel.muzzle - barrel.pivot;
+        let sweep = self.barrel_sweep(physics, tank.body.entity, barrel);
+        let blocked = sweep.is_some();
+        let position = match sweep {
+            Some(hit) => {
+                let travel = if hit.status == engine_rapier::world::BallCastStatus::Penetrating {
+                    0.0
+                } else {
+                    (hit.distance / self.placement.scale).clamp(0.0, along.length())
+                };
+                barrel.pivot + along.normalized() * travel
+            }
+            None => barrel.muzzle,
+        };
         let velocity =
             cannon::launch_velocity(tank.direction(), tank.speed, barrel.pivot, carriage);
-        let flight = recorded.then(|| {
-            self.record_launch(
-                physics,
-                player,
-                position,
-                velocity,
-                position != barrel.muzzle,
-            )
-        });
+        let flight =
+            recorded.then(|| self.record_launch(physics, player, position, velocity, blocked));
         let owner = Some(tank.body.entity.value());
         let id = self.shots + 1;
         self.spawn_shell(physics, player, position, velocity, 0, flight, id, owner);
@@ -760,6 +785,7 @@ impl Duel {
                 live_entities,
                 tank_circles,
                 scale,
+                &mut self.host_keys,
                 recipients,
             );
             self.weapons
@@ -776,9 +802,9 @@ impl Duel {
                         .is_some_and(|summary| summary.stopped.is_some())
                 })
                 .count();
-            let shell_info: Vec<(PhysicsId, usize, u32)> = pre_shells
+            let shell_info: Vec<(PhysicsId, usize, u32, bool)> = pre_shells
                 .iter()
-                .map(|shell| (shell.body.entity, shell.owner, shell.age))
+                .map(|shell| (shell.body.entity, shell.owner, shell.age, shell.cpu_shot))
                 .collect();
             let mut stopped_seen = 0;
             let mut running_health = health_before;
@@ -815,18 +841,23 @@ impl Duel {
                     self.notify_hits_damage(shell.flight.is_some().then_some(shell.owner), damage);
                     let hit_shell = shell_info
                         .iter()
-                        .find(|&&(entity, _, _)| entity == collider.entity)
+                        .find(|&&(entity, _, _, _)| entity == collider.entity)
                         .copied();
                     let kind = if hit_shell.is_some() {
                         "shell"
                     } else {
                         struck(entities, shell.owner, collider)
                     };
-                    // Break lockstep midair shell-on-shell stalemates by
-                    // shifting the later-firing CPU half a reload cycle.
-                    if let Some((_, other_owner, other_age)) = hit_shell
+                    // Break lockstep midair CPU-vs-CPU shell-on-shell stalemates
+                    // by shifting the later-firing CPU half a reload cycle.
+                    let cpu_interception =
+                        hit_shell.is_some_and(|(_, other_owner, _, other_cpu)| {
+                            other_owner != shell.owner && shell.cpu_shot && other_cpu
+                        });
+                    if let Some((_, other_owner, other_age, other_cpu)) = hit_shell
                         && other_owner != shell.owner
-                        && self.is_cpu_controlled(shell.owner)
+                        && shell.cpu_shot
+                        && other_cpu
                         && (shell.age < other_age
                             || (shell.age == other_age && shell.owner != self.config.first_to_fire))
                     {
@@ -847,7 +878,7 @@ impl Duel {
                         unmodeled: summary.unmodeled,
                         intercepted: summary.intercepted,
                     });
-                    self.record_outcome(shell, native_point, kind, damage);
+                    self.record_outcome(shell, native_point, kind, damage, cpu_interception);
                 } else if summary.retired {
                     let end = post_motions
                         .get(&shell.source)
@@ -856,7 +887,7 @@ impl Duel {
                         flight.observe(shell.position, end, target);
                     }
                     shell.age += 1;
-                    self.record_outcome(shell, end, "expired", [0.0; 2]);
+                    self.record_outcome(shell, end, "expired", [0.0; 2], false);
                 } else {
                     let post = post_motions
                         .get(&shell.source)
@@ -874,7 +905,7 @@ impl Duel {
                         let _ = self.weapons.retire(physics, shell.source);
                         let _ = self.weapons.take_events();
                         let end = shell.position;
-                        self.record_outcome(shell, end, "out of bounds", [0.0; 2]);
+                        self.record_outcome(shell, end, "out of bounds", [0.0; 2], false);
                     } else {
                         remaining.push(shell);
                     }

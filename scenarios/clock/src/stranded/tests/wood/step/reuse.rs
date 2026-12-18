@@ -287,14 +287,14 @@ fn build_with_seed(seed: u64, reading: [u8; 3]) -> (ClockState, Block, BodyId) {
 
 #[test]
 fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
-    let (mut state, site, wood) = build_on_running_clock([5, 23, 37]);
+    let (mut state, site, wood) = build_with_seed(9556, [3, 24, 0]);
     assert_eq!(site.key, [2, 2, 0]);
-    for _ in 0..180 * SECOND {
+    for _ in 0..154 * SECOND {
         advance_clock(&mut state);
     }
     let pilot = spaceling(&state);
     assert_eq!(state.reading().unwrap().minute(), 29);
-    assert!(pilot.feet.x < site.feet.x - 39.);
+    assert!(pilot.feet.x < site.feet.x - 40.);
     let world = state.arena.world().unwrap();
     assert!(ledges::supports(world, site.ledge(), wood));
     assert!((world.body_mass(wood).unwrap() - 0.0375).abs() < 1e-5);
@@ -330,7 +330,7 @@ fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
 fn a_roof_that_worked_can_beat_a_step_after_two_floods() {
     use engine_rapier::spaceling::shelter::Protection;
 
-    let mut state = first_shower(16. / 9., [19, 5, 50], tick);
+    let mut state = first_shower_with_seed(16. / 9., 4029, [19, 5, 50], tick);
     let roof = spaceling(&state).perch.unwrap();
     assert_eq!(
         spaceling(&state).shelter.protection(roof, None),

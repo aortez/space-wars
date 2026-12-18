@@ -646,11 +646,6 @@ impl HostedDuel {
             .shells
             .iter()
             .find(|shell| shell.source == source.id)?;
-        let through = if shell.age < cannon::CLEARANCE_TICKS {
-            Some(self.duel.tanks[shell.owner].body.entity)
-        } else {
-            through
-        };
         self.duel
             .burst_through(world, through, shell)
             .map(|point| self.duel.placement.point_to_world(point))

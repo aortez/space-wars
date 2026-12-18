@@ -333,13 +333,15 @@ fn the_hills_leave_a_spaceling_that_drew_no_beam_behind_on_the_clock() {
 #[test]
 fn only_one_of_a_fights_two_spacelings_is_left_behind() {
     // Neither tank survives this fight, and both spacelings roll no beam.
-    let mut state = ready_with(4.0 / 3.0, 69, [12, 34, 5], false);
+    let mut state = ready_with(4.0 / 3.0, 15, [23, 59, 58], false);
     fight(&mut state);
+    let mut saw_two = false;
     while state.event_kind().is_some() {
         tick(&mut state);
         if let Some(ActiveEvent::Tanks(event)) = &state.active_event
             && event.survivors.out.len() == 2
         {
+            saw_two = true;
             let drawn = [0, 1].map(|index| event.survivors.out[index].drawn);
             assert_eq!(
                 drawn,
@@ -347,6 +349,7 @@ fn only_one_of_a_fights_two_spacelings_is_left_behind() {
             );
         }
     }
+    assert!(saw_two, "fight must produce two spacelings to test the cap");
     assert!(state.stranded.spaceling.is_some());
     assert_eq!(state.stranded.accounting.stranded, 1);
     assert_eq!(state.arena.owners(), [Owner::Stranded]);
@@ -777,9 +780,9 @@ fn a_bar_that_comes_down_on_it_kills_it_and_it_turns_to_dirt_where_grass_takes_r
 
 #[test]
 fn killed_it_goes_limp_and_its_remains_come_to_rest_where_the_blow_leaves_them() {
-    // Seed 14's bar knocks it down and kills it, which would have sent it gliding
+    // Seed 7's bar knocks it down and kills it, which would have sent it gliding
     // along the floor with no grip but its controller's.
-    let mut state = falling_on_the_floor(14, -215.1);
+    let mut state = falling_on_the_floor(7, 109.2);
     until_phase(&mut state, Phase::Dead, 10 * 60);
     let world = state.arena.held(Owner::Stranded).unwrap();
     assert_eq!(

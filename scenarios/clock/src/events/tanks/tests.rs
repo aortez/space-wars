@@ -1079,7 +1079,7 @@ fn pieces_remain(state: &ClockState) -> bool {
 
 #[test]
 fn a_loser_blows_apart_and_each_piece_turns_to_dirt_where_it_comes_to_rest() {
-    for (aspect, seed) in [(4.0 / 3.0, 13), (5.0 / 3.0, 69), (16.0 / 9.0, 2)] {
+    for (aspect, seed) in [(4.0 / 3.0, 13), (5.0 / 3.0, 2), (16.0 / 9.0, 2)] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwentyFourHour);
         start_fighting(&mut state);
         to_the_result(&mut state);
@@ -1184,7 +1184,7 @@ fn a_loser_blows_apart_and_each_piece_turns_to_dirt_where_it_comes_to_rest() {
 
 #[test]
 fn a_fight_with_no_survivors_blows_up_both_tanks_then_withdraws() {
-    let mut state = ready(4.0 / 3.0, 2061, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 15, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     event(&mut state).survivors.rolls = [None; 2];
     to_the_result(&mut state);
@@ -1812,7 +1812,11 @@ fn a_fight_cut_short_at_any_stage_of_a_survivor_leaves_nothing_behind() {
         // Each stage, then the empty pod going with the hills.
         for stage in 0..=phases.len() {
             // A parting shot that ends in a jetpack hop.
-            let seed = if ending == Ending::PartingShot { 4 } else { 43 };
+            let seed = if ending == Ending::PartingShot {
+                47
+            } else {
+                43
+            };
             let (mut state, loser) = survival(5.0 / 3.0, seed, ejection, ending);
             if let Some(&phase) = phases.get(stage) {
                 until_phase(&mut state, loser, phase, 10 * 60);
@@ -1998,7 +2002,7 @@ fn a_survivor_draws_its_ending_evenly_from_those_that_fit_the_fight() {
     // A fight that leaves no winner gives a spaceling that drew an ending
     // with the winner the rescue beam, and waits no longer than a rescue
     // takes.
-    let mut state = ready(4.0 / 3.0, 2061, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 15, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     event(&mut state).survivors.rolls = [Some(Ejection::Thrown); 2];
     event(&mut state).survivors.ending_rolls =
@@ -2524,7 +2528,7 @@ fn a_spaceling_the_parting_shell_knocks_over_gets_up_and_rises_out_of_view_on_it
     use survivor::{Ending, Phase};
     let (mut state, loser) = survival(
         16.0 / 9.0,
-        7,
+        326,
         survivor::Ejection::Thrown,
         Ending::PartingShot,
     );
@@ -2761,7 +2765,7 @@ fn a_parting_shell_still_in_the_air_holds_the_aftermath_until_it_lands() {
     use survivor::{Ending, Phase};
     let (mut state, loser) = survival(
         4.0 / 3.0,
-        43,
+        1,
         survivor::Ejection::Thrown,
         Ending::PartingShot,
     );
@@ -3382,10 +3386,10 @@ fn a_rebuild_cut_short_at_any_stage_leaves_nothing_behind() {
     }
 }
 
-/// The fight at 4:3 from seed 504, in which each tank's last shell is in
+/// The fight at 4:3 from seed 15, in which each tank's last shell is in
 /// flight at once, ready to fight.
 fn last_shells_together() -> ClockState {
-    let mut state = ready(4.0 / 3.0, 2061, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 15, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     state
 }

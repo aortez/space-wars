@@ -192,6 +192,7 @@ impl Duel {
             live_entities,
             tank_circles,
             scale,
+            &mut self.host_keys,
             recipients,
         );
         weapons

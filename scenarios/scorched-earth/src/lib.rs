@@ -188,6 +188,9 @@ struct Shell {
     /// The dynamic body carrying this round in `PhysicsWorld`.
     #[serde(skip)]
     body: BodyId,
+    /// True when this round was launched as a recorded shot by a CPU-controlled tank.
+    #[serde(skip)]
+    cpu_shot: bool,
 }
 
 #[derive(Clone)]
@@ -218,6 +221,7 @@ pub struct Duel {
     shells: Vec<Shell>,
     weapons: Weapons,
     prepared_shots: Option<Prepared>,
+    host_keys: armor::HostKeys,
     bots: [bot::Bot; 2],
     shot_observations: Vec<ShotObservation>,
     selected: usize,

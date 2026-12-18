@@ -34,6 +34,8 @@ pub(crate) struct TracedArc {
     /// is zero. A shell that leaves, expires, passes the target or hits its own
     /// tank bursts nowhere useful and has none.
     pub miss: Option<f32>,
+    /// Simulated ticks flown until the arc stopped (including the impact tick).
+    pub ticks: u32,
 }
 
 impl TracedArc {
@@ -177,6 +179,7 @@ impl Plot {
                         end: self.shooter.position,
                         termination,
                         miss: None,
+                        ticks: 0,
                     }),
                 }
                 continue;
@@ -194,6 +197,7 @@ impl Plot {
                 Some((
                     state.placement.point_from_world(hit.point),
                     struck(entities, player, hit.collider),
+                    trace.age + 1,
                 ))
             } else {
                 trace.position += movement;
@@ -201,9 +205,9 @@ impl Plot {
                 trace.age += 1;
                 flight_end(&state.placement, trace.position, trace.age)
                     .or((trace.age >= trace.limit).then_some("passed"))
-                    .map(|termination| (trace.position, termination))
+                    .map(|termination| (trace.position, termination, trace.age))
             };
-            if let Some((end, termination)) = end {
+            if let Some((end, termination, ticks)) = end {
                 let miss = match termination {
                     "opponent" => Some(0.0),
                     "terrain" => Some(end.distance_to(self.target)),
@@ -215,6 +219,7 @@ impl Plot {
                     end,
                     termination,
                     miss,
+                    ticks,
                 });
                 self.trace = None;
             }
@@ -232,24 +237,17 @@ impl Plot {
         elevation: f32,
         casts: &mut u32,
     ) -> Result<Trace, &'static str> {
-        let (Barrel { pivot, muzzle }, direction) = barrel(self.shooter, self.facing, elevation);
+        let (barrel_geom, direction) = barrel(self.shooter, self.facing, elevation);
+        let Barrel { pivot, muzzle } = barrel_geom;
         let carried = self.shooter.carriage().velocity_at(pivot);
         let power = firing_power(muzzle, direction, carried, self.target)
             .ok_or("unreachable")?
             .clamp(cannon::MIN_POWER, state.placement.max_power());
         *casts += 1;
-        // As in `fire`, the barrel cannot reach through the ground or a tank.
+        // Share the exact radius-aware barrel sweep with `Duel::launch` so
+        // off-axis obstacles and obstructed pivots agree between plot and fire.
         if state
-            .cast_ray(
-                physics,
-                pivot,
-                muzzle - pivot,
-                RayCastOptions {
-                    max_distance: (muzzle - pivot).length(),
-                    exclude_entity: Some(state.tanks[player].body.entity),
-                    ..Default::default()
-                },
-            )
+            .barrel_sweep(physics, state.tanks[player].body.entity, barrel_geom)
             .is_some()
         {
             return Err("blocked barrel");
@@ -291,19 +289,8 @@ impl Plot {
     }
 
     /// How long the reaching arc's shell flies until it bursts, in ticks.
-    /// Its speed across is constant, so it reaches where it bursts then.
     pub(crate) fn flight_ticks(&self) -> Option<u32> {
-        let arc = self.reaching()?;
-        let (Barrel { pivot, muzzle }, direction) =
-            barrel(self.shooter, self.facing, arc.elevation);
-        let across =
-            cannon::launch_velocity(direction, arc.power, pivot, self.shooter.carriage()).x;
-        let ticks = ((arc.end.x - muzzle.x) / across / DT).ceil();
-        Some(if ticks.is_finite() {
-            ticks.max(0.0) as u32
-        } else {
-            SHELL_LIFETIME_TICKS
-        })
+        Some(self.reaching()?.ticks)
     }
 
     pub fn mode(&self) -> &'static str {
@@ -416,6 +403,7 @@ impl Bot {
             if self
                 .last_shot
                 .is_some_and(|shot| shot.termination == "shell")
+                && self.last_interception_cpu
             {
                 plot.band_bias = Some(player == 0);
             }

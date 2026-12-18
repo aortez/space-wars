@@ -47,16 +47,38 @@ const CHASSIS: [(Vec2, f32); 3] = [
     (Vec2::new(1.15, 0.0), 0.45),
 ];
 
-/// Keys reserved at the top of the `u64` space for the two duel tanks so host
-/// recipient keys pass through unchanged.
-const TANK_KEY_BASE: u64 = u64::MAX - 1;
+/// Maps arbitrary host recipient `u64` keys onto internal keys `2..` so tank
+/// armor keys (`0`, `1`) never collide with or drop any host key (including
+/// `0`, `1`, `u64::MAX - 1`, or `u64::MAX`).
+#[derive(Debug, Clone, Default)]
+pub(super) struct HostKeys {
+    to_internal: BTreeMap<u64, u64>,
+    to_host: Vec<u64>,
+}
+
+impl HostKeys {
+    fn encode(&mut self, host_key: u64) -> u64 {
+        if let Some(&internal) = self.to_internal.get(&host_key) {
+            return internal;
+        }
+        let internal = 2 + self.to_host.len() as u64;
+        self.to_host.push(host_key);
+        self.to_internal.insert(host_key, internal);
+        internal
+    }
+
+    fn decode(&self, internal_key: u64) -> Option<u64> {
+        let index = usize::try_from(internal_key.checked_sub(2)?).ok()?;
+        self.to_host.get(index).copied()
+    }
+}
 
 fn tank_key(slot: usize) -> u64 {
-    TANK_KEY_BASE + slot as u64
+    slot as u64
 }
 
 fn tank_slot(key: u64) -> Option<usize> {
-    key.checked_sub(TANK_KEY_BASE).map(|slot| slot as usize)
+    (key < 2).then_some(key as usize)
 }
 
 /// A tank's armor with `health` left on the 0 to 100 scale.
@@ -170,6 +192,7 @@ pub(super) struct DuelRecipients<'a, H> {
     entities: [Option<PhysicsId>; 2],
     tank_circles: Vec<Reachable>,
     scale: f32,
+    host_keys: RefCell<&'a mut HostKeys>,
     host: &'a mut H,
     /// Host bodies declared as `Recipient::Unmodeled` during `near` queries.
     host_unmodeled: RefCell<BTreeSet<BodyId>>,
@@ -181,6 +204,7 @@ impl<'a, H: Recipients> DuelRecipients<'a, H> {
         entities: [Option<PhysicsId>; 2],
         tank_circles: Vec<Reachable>,
         scale: f32,
+        host_keys: &'a mut HostKeys,
         host: &'a mut H,
     ) -> Self {
         Self {
@@ -188,6 +212,7 @@ impl<'a, H: Recipients> DuelRecipients<'a, H> {
             entities,
             tank_circles,
             scale,
+            host_keys: RefCell::new(host_keys),
             host,
             host_unmodeled: RefCell::new(BTreeSet::new()),
         }
@@ -207,15 +232,22 @@ impl<H: Recipients> Recipients for DuelRecipients<'_, H> {
             .filter(|circle| circle.center.distance_to(center) - circle.radius <= radius)
             .collect();
         let mut host_unmodeled = self.host_unmodeled.borrow_mut();
-        for circle in self.host.near(center, radius) {
+        let mut host_keys = self.host_keys.borrow_mut();
+        for mut circle in self.host.near(center, radius) {
             match circle.recipient {
-                Recipient::Tissue(key) | Recipient::Body { key, .. } if key >= TANK_KEY_BASE => {
-                    continue;
+                Recipient::Tissue(key) => {
+                    circle.recipient = Recipient::Tissue(host_keys.encode(key));
+                }
+                Recipient::Body { key, entity } => {
+                    circle.recipient = Recipient::Body {
+                        key: host_keys.encode(key),
+                        entity,
+                    };
                 }
                 Recipient::Unmodeled(body) => {
                     host_unmodeled.insert(body);
                 }
-                _ => {}
+                Recipient::Region(_) => {}
             }
             reachable.push(circle);
         }
@@ -231,7 +263,8 @@ impl<H: Recipients> Recipients for DuelRecipients<'_, H> {
             );
             return Some((region, section));
         }
-        let (region, section) = self.host.region(key)?;
+        let host_key = self.host_keys.borrow().decode(key)?;
+        let (region, section) = self.host.region(host_key)?;
         // Reject invalid host sections here so Weapons treats spoiled tissue as
         // unmodeled cover instead of refusing the entire burst.
         section.validate().ok()?;
@@ -248,12 +281,15 @@ impl<H: Recipients> Recipients for DuelRecipients<'_, H> {
             }
             return;
         }
-        let Some((region, _)) = self.host.region(key) else {
+        let Some(host_key) = self.host_keys.get_mut().decode(key) else {
+            return;
+        };
+        let Some((region, _)) = self.host.region(host_key) else {
             return;
         };
         if let Some(seen) = contacts::guest_at(&region, self.scale) {
             self.host
-                .absorb(key, contacts::charged_back(&region, seen, work));
+                .absorb(host_key, contacts::charged_back(&region, seen, work));
         }
     }
 
@@ -261,16 +297,34 @@ impl<H: Recipients> Recipients for DuelRecipients<'_, H> {
         if let Some(slot) = (0..2).find(|&slot| self.entities[slot] == Some(body.entity)) {
             return Some(tank_key(slot));
         }
-        self.host.body(body).filter(|&key| key < TANK_KEY_BASE)
+        self.host
+            .body(body)
+            .map(|key| self.host_keys.borrow_mut().encode(key))
     }
 
     fn protected(&self, recipient: Recipient) -> bool {
-        if let Recipient::Body { key, .. } = recipient
-            && tank_slot(key).is_some()
-        {
-            return false;
-        }
-        self.host.protected(recipient)
+        let host_recipient = match recipient {
+            Recipient::Body { key, entity } => {
+                if tank_slot(key).is_some() {
+                    return false;
+                }
+                let Some(host_key) = self.host_keys.borrow().decode(key) else {
+                    return false;
+                };
+                Recipient::Body {
+                    key: host_key,
+                    entity,
+                }
+            }
+            Recipient::Tissue(key) => {
+                let Some(host_key) = self.host_keys.borrow().decode(key) else {
+                    return false;
+                };
+                Recipient::Tissue(host_key)
+            }
+            other => other,
+        };
+        self.host.protected(host_recipient)
     }
 }
 

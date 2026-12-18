@@ -734,6 +734,7 @@ struct SweptSide<'a> {
     subshape_pos: Option<Pose>,
     body: Option<&'a RigidBody>,
     velocity: Vector,
+    angvel: f32,
 }
 
 impl<'a> SweptSide<'a> {
@@ -768,7 +769,7 @@ impl<'a> SweptSide<'a> {
             *rb.position(),
             rb.local_center_of_mass(),
             self.velocity,
-            rb.angvel(),
+            self.angvel,
         )
         .prepend(wrt_body)
     }
@@ -791,6 +792,13 @@ impl SpeculativeSweep {
     };
 
     fn chord_velocity(self, body: &RigidBody, with_gravity: bool) -> Vector {
+        if body.is_fixed() {
+            return Vector::ZERO;
+        }
+        if body.body_type() == RigidBodyType::KinematicPositionBased {
+            let center = body.local_center_of_mass();
+            return (*body.next_position() * center - *body.position() * center) / self.dt;
+        }
         let mut vel = body.linvel();
         if with_gravity && body.is_dynamic() {
             let sub_dt = self.dt / self.solver_iterations.max(1) as f32;
@@ -799,14 +807,24 @@ impl SpeculativeSweep {
         vel
     }
 
+    fn angular_velocity(self, body: &RigidBody) -> f32 {
+        if body.is_fixed() {
+            return 0.0;
+        }
+        if body.body_type() == RigidBodyType::KinematicPositionBased {
+            return (body.next_position().rotation * body.rotation().inverse()).angle() / self.dt;
+        }
+        body.angvel()
+    }
+
     fn subshape_hits(self, first: SweptSide<'_>, second: SweptSide<'_>) -> bool {
         use rapier2d::parry::query::{
             DefaultQueryDispatcher, QueryDispatcher, ShapeCastOptions, cast_shapes,
         };
         use rapier2d::parry::shape::Shape;
 
-        let ang1 = first.body.map_or(0.0, |rb| rb.angvel());
-        let ang2 = second.body.map_or(0.0, |rb| rb.angvel());
+        let ang1 = first.angvel;
+        let ang2 = second.angvel;
         let test =
             |local1: Option<Pose>, shape1: &dyn Shape, local2: Option<Pose>, shape2: &dyn Shape| {
                 let world1 = first.world_pose(local1);
@@ -884,12 +902,23 @@ impl SpeculativeSweep {
         if !soft1 && !soft2 {
             return;
         }
+        // Applied forces or torques curve the step away from the gravity-only
+        // chord; retain speculative contacts conservatively when present.
+        let has_applied_loads = |rb: Option<&RigidBody>| {
+            rb.is_some_and(|rb| {
+                rb.is_dynamic() && (rb.user_force() != Vector::ZERO || rb.user_torque() != 0.0)
+            })
+        };
+        if has_applied_loads(rb1) || has_applied_loads(rb2) {
+            return;
+        }
         let first = SweptSide {
             collider: &context.colliders[context.collider1],
             subshape: context.manifold.subshape1,
             subshape_pos: context.manifold.subshape_pos1,
             body: rb1,
             velocity: rb1.map_or(Vector::ZERO, |rb| self.chord_velocity(rb, true)),
+            angvel: rb1.map_or(0.0, |rb| self.angular_velocity(rb)),
         };
         let second = SweptSide {
             collider: &context.colliders[context.collider2],
@@ -897,6 +926,7 @@ impl SpeculativeSweep {
             subshape_pos: context.manifold.subshape_pos2,
             body: rb2,
             velocity: rb2.map_or(Vector::ZERO, |rb| self.chord_velocity(rb, true)),
+            angvel: rb2.map_or(0.0, |rb| self.angular_velocity(rb)),
         };
         if self.subshape_hits(first, second) {
             return;

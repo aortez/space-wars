@@ -59,7 +59,7 @@ fn knocked_down(
 
 #[test]
 fn the_builder_recovers_the_same_piece_and_shelters_on_a_new_digit() {
-    let (mut state, old, wood) = knocked_down(9715, [11, 26, 50], [11, 29, 53], 1.5);
+    let (mut state, old, wood) = knocked_down(9715, [11, 26, 50], [11, 29, 48], 1.5);
     let first = trip(&state);
     let mut carried = false;
     let mut climbed = false;
@@ -111,7 +111,7 @@ fn the_builder_recovers_the_same_piece_and_shelters_on_a_new_digit() {
 
 #[test]
 fn when_the_drain_takes_the_piece_and_no_log_fits_the_search_ends() {
-    let (mut state, _, wood) = knocked_down(127116, [11, 28, 50], [11, 29, 52], 2.);
+    let (mut state, _, wood) = knocked_down(1059, [11, 28, 50], [11, 29, 52], 1.5);
     start(&mut state, ClockEventKind::Rain);
     let mut searched = false;
     let mut done = false;
@@ -156,7 +156,7 @@ fn second_collapse_seed(
 
 #[test]
 fn a_distant_piece_can_be_replaced_with_a_second_crosscut() {
-    let (mut state, site, old, first) = second_collapse_seed(2377782, 16. / 9., [18, 58, 50]);
+    let (mut state, site, old, first) = second_collapse_seed(274165, 16. / 9., [6, 28, 50]);
     let cut = until_trip(&mut state, Stage::Cutting, 20 * SECOND);
     assert_ne!(Some(cut.entity), first.cut_from);
     assert!(cut.step_on.is_some());
@@ -178,7 +178,7 @@ fn a_distant_piece_can_be_replaced_with_a_second_crosscut() {
     until_trip(&mut state, Stage::Delivered, 10 * SECOND);
     assert_eq!(Some(standing_on(&state, wood).key), cut.step_on);
     let world = state.arena.world().unwrap();
-    assert!((world.motion(old).unwrap().position.x - site.feet.x).abs() > 7.);
+    assert!((world.motion(old).unwrap().position.x - site.feet.x).abs() > 10.);
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn losing_the_target_during_the_search_cancels_it_even_between_ticks() {
 
 #[test]
 fn a_step_that_rolls_underfoot_can_be_climbed_after_it_settles() {
-    let (mut state, site, wood, _) = second_collapse_seed(9715, 16. / 9., [15, 55, 50]);
+    let (mut state, site, wood, _) = second_collapse_seed(9715, 16. / 9., [0, 28, 50]);
     let first = until_trip(&mut state, Stage::Climbing, 20 * SECOND);
     let suit = |state: &ClockState| {
         spaceling(state)
@@ -237,19 +237,6 @@ fn a_step_that_rolls_underfoot_can_be_climbed_after_it_settles() {
     };
     let jumps = suit(&state).jumps;
     let mut slipped = false;
-    // The recovered piece already rolls > 500 mm left under the boots here,
-    // stopping 5 cm outside the 350 mm delivery band; damp its horizontal kick
-    // by 5 cm/s at release so it settles inside the band for the second jump.
-    {
-        let world = state.arena.world_mut().unwrap();
-        let m = world.motion(wood).unwrap();
-        assert!(world.set_velocity(
-            wood,
-            Vec2::new(m.linear_velocity.x + 0.05, m.linear_velocity.y),
-            m.angular_velocity,
-            true,
-        ));
-    }
     for _ in 0..3 * SECOND {
         tick(&mut state);
         let now = suit(&state);
@@ -272,8 +259,8 @@ fn a_step_that_rolls_underfoot_can_be_climbed_after_it_settles() {
 fn rain_can_prove_a_step_even_when_it_rolled_too_far_to_count_as_delivered() {
     use engine_rapier::spaceling::shelter::Protection;
 
-    let (mut state, old, wood) = build_with_seed(6889, [12, 54, 20]);
-    for _ in 0..180 * SECOND {
+    let (mut state, old, wood) = build_with_seed(15029, [12, 54, 20]);
+    for _ in 0..200 * SECOND {
         advance_clock(&mut state);
     }
     // The 2 became a 3 at 13:00. The recovered piece rolled underfoot.
@@ -311,9 +298,9 @@ fn rain_can_prove_a_step_even_when_it_rolled_too_far_to_count_as_delivered() {
 
 #[test]
 fn after_two_losses_the_pilot_rebuilds_on_another_ledge_of_the_same_digit() {
-    let (mut state, original, wood) = build_on_running_clock([3, 28, 0]);
+    let (mut state, original, wood) = build_on_running_clock([7, 28, 50]);
     assert_eq!(original.key, [0, 3, 0]);
-    for _ in 0..81 * SECOND {
+    for _ in 0..82 * SECOND {
         advance_clock(&mut state);
     }
     for expected in [original.key, [0, 1, 0]] {

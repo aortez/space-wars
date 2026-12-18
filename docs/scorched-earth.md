@@ -239,15 +239,14 @@ with zero refused or unpriced contact batches:
 Across 881 non-lethal direct hits (median impact speed 28.9 u/s), direct hits
 cost 27.55 health on average and 759 near misses cost 6.83.
 
-Across the 48 Clock Tanks fights (seeds 1, 42, …, 944): at 4:3 every fight
-(24/24) ends in a kill at a median of 27.6 s (max 42.8 s); at 5:3, 21/24 end in
-a kill at a median of 26.4 s (max 56.9 s), with 18/31 dodged shells at 4:3 and
-10/24 at 5:3 costing less than 10 health. On this development workstation
-(`--profile ci`, single-threaded), Clock step time during combat shows no
-measurable median overhead from rounds in flight: 178 µs median (648 µs p95)
-with shells in flight vs 178 µs (632 µs p95) without at 4:3, and 225 µs
-(960 µs p95) vs 240 µs (1,052 µs p95) at 5:3. Hardware Pi timing on `sw-picade`
-has not yet been re-measured.
+Across the 48 Clock Tanks fights (seeds 1, 42, …, 944): every fight ends in a
+kill at both aspects—24/24 at 4:3 with a median of 24.0 s (max 58.5 s) and
+24/24 at 5:3 with a median of 31.4 s (max 60.1 s). On this development
+workstation (`--profile ci`, single-threaded), Clock step time during combat
+shows no measurable median overhead from rounds in flight: 178 µs median
+(648 µs p95) with shells in flight vs 178 µs (632 µs p95) without at 4:3, and
+225 µs (960 µs p95) vs 240 µs (1,052 µs p95) at 5:3. Hardware Pi timing on
+`sw-picade` has not yet been re-measured.
 
 ## Armor and contacts
 

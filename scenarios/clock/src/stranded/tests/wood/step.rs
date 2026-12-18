@@ -182,7 +182,7 @@ fn advance_reading(state: &mut ClockState, elapsed: u64) {
 #[test]
 fn the_pilot_flies_over_a_standing_snag_to_build_a_step_as_the_clock_runs() {
     // Two minute changes take place during the visit. The first digit keeps its wet ledge.
-    let mut state = first_shower(16. / 9., [2, 25, 0], advance_clock);
+    let mut state = first_shower(16. / 9., [7, 28, 50], advance_clock);
     drop_tree(&mut state, advance_clock);
     let mut crossed = false;
     for _ in 0..35 * SECOND {
@@ -228,7 +228,7 @@ fn only_the_changed_digit_loses_its_high_water_marks() {
 
 #[test]
 fn a_wet_ledge_out_of_range_still_allows_a_floor_delivery() {
-    let mut state = first_shower_with_seed(4. / 3., 3256, [12, 28, 50], tick);
+    let mut state = first_shower_with_seed(4. / 3., 3268, [12, 28, 50], tick);
     let pilot = spaceling(&state);
     assert!(
         blocks_of(&state)

@@ -236,8 +236,9 @@ impl Duel {
     }
 
     /// Where `shell` will burst, flown on from where it is as fired shells
-    /// fly but passing through `through`. There is none if the shell leaves
-    /// the field or expires first.
+    /// fly: passing through its live shooter during `cannon::CLEARANCE_TICKS`,
+    /// then passing through `through` once shooter clearance expires. There is
+    /// none if the shell leaves the field or expires first.
     pub(crate) fn burst_through(
         &self,
         physics: &PhysicsWorld,
@@ -249,10 +250,17 @@ impl Duel {
             .map_or((shell.position, shell.velocity), |motion| {
                 (motion.position, motion.linear_velocity)
             });
+        let shooter =
+            (self.retired[shell.owner].is_none()).then_some(self.tanks[shell.owner].body.entity);
         let mut age = shell.age;
         loop {
+            let exclude = if age < cannon::CLEARANCE_TICKS {
+                shooter.or(through)
+            } else {
+                through
+            };
             let (next_velocity, movement, hit) =
-                shell_step_through(physics, &self.placement, through, position, velocity);
+                shell_step_through(physics, &self.placement, exclude, position, velocity);
             if let Some(hit) = hit {
                 return Some(self.placement.point_from_world(hit.point));
             }

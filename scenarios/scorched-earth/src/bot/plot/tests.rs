@@ -183,6 +183,7 @@ fn a_plotted_tank_holds_its_ground_only_while_it_has_a_plotted_hit() {
         end: plot.target,
         termination: "opponent",
         miss: Some(0.0),
+        ticks: 60,
     };
     plot.finished = Some(state.tick);
     plot.chosen = Some(arc);
@@ -283,6 +284,7 @@ fn the_choice_is_the_middle_of_the_widest_band_that_reaches() {
         end: Vec2::ZERO,
         termination: if miss.is_some() { "terrain" } else { "self" },
         miss,
+        ticks: 60,
     };
     let arcs: Vec<_> = (10..=30)
         .map(|degrees| match degrees {

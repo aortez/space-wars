@@ -426,7 +426,7 @@ fn to_a_split(seed: u64) -> (ClockState, BodyId) {
 
 #[test]
 fn the_four_pieces_keep_their_surfaces_into_the_return_then_merge() {
-    let (mut state, id) = to_a_split(2);
+    let (mut state, id) = to_a_split(5);
     let before = state.digit_surfaces();
     let mark = *before.iter().find(|s| s.body == Some(id)).unwrap();
     let group: Vec<_> = before
@@ -488,7 +488,7 @@ fn the_four_pieces_keep_their_surfaces_into_the_return_then_merge() {
 
 #[test]
 fn a_paused_reading_change_then_cancel_retires_all_the_pieces() {
-    let (mut state, _) = to_a_split(14);
+    let (mut state, _) = to_a_split(28);
     // A quarter of the second broken cell takes another pair of hits.
     // One of its chips then strikes a tank before the reading changes.
     let mut marked = Vec::new();

@@ -1565,13 +1565,13 @@ fn shell_case_cuts_the_moss_strikes_the_plate_and_bursts_where_it_stops() {
     // The figures the case's note gives.
     let figures = [
         (f64::from(hit.consumed[1]), 8310.71),
-        (f64::from(plate_blast), 2096.12),
-        (view.plate_remaining, 29593.16),
+        (f64::from(plate_blast), 2084.24),
+        (view.plate_remaining, 29605.05),
         (ledger.kinetic.delivered - ledger.kinetic.budget, 9.43),
         (ledger.kinetic.absorbed, 8314.31),
         (ledger.kinetic.excess, 1434.80),
-        (ledger.payload.delivered, 2266.87),
-        (ledger.payload.absorbed, 2097.32),
+        (ledger.payload.delivered, 2256.12),
+        (ledger.payload.absorbed, 2085.44),
     ];
     for (value, figure) in figures {
         assert!((value - figure).abs() < 0.005, "{value} against {figure}");
