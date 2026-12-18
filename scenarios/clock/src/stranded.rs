@@ -852,8 +852,16 @@ impl Stranded {
                 let drift = self.rng.random_range(-FLOOR_DRIFT..=FLOOR_DRIFT) * self.scale;
                 (from.x + drift).clamp(left, right)
             };
-            self.ground(world, around, x)
-                .filter(|spot| clear(self, *spot))
+            self.ground(world, around, x).filter(|spot| {
+                // The flight check ignores the takeoff perch. It will
+                // still be there beneath a step, so leave room to pass.
+                let pitch = self.layout.pitch;
+                clear(self, *spot)
+                    && !self.perch.is_some_and(|b| {
+                        (spot.x - b.feet.x).abs() < CELL_HALF * pitch + self.spaceling.spec().radius
+                            && b.holds_wood(world, around.grove, pitch)
+                    })
+            })
         } else {
             None
         };
@@ -996,6 +1004,7 @@ impl Stranded {
             for (slot, digit) in previous.iter().enumerate() {
                 if *digit != around.digits[slot] {
                     self.shelter.forget_digit(slot);
+                    self.notice_fall(slot);
                 }
             }
         }

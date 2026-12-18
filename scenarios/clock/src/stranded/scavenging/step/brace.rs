@@ -346,51 +346,76 @@ impl Stranded {
             .then_some(solid(step))
     }
 
-    /// Leave the secured piece on its own. Check the higher refuge
-    /// again in case the digit or the wood moved while we were away.
+    /// During a nearby repair the pilot can watch the higher step
+    /// and still get back to the work site on one full charge.
+    fn short_round_trip(&self, there: Block) -> bool {
+        let hop = there.feet - self.feet;
+        self.departure_energy(hop) + self.departure_energy(-hop) <= 1.
+    }
+
+    /// Resume the watch upstairs after fitting the block. Rain may
+    /// also interrupt the work, leaving both steps loose. When the
+    /// pilot is already holding one down, only risk a short trip
+    /// or complete a promised return to a proven refuge.
+    fn watch_after_build(
+        &self,
+        world: &PhysicsWorld,
+        trip: Trip,
+        raining: bool,
+    ) -> Option<(BodyId, Block)> {
+        let here = trip.site?;
+        if self.perch != Some(here) || self.still < STAND_TICKS {
+            return None;
+        }
+        let (refuge, loose) = match trip.plan {
+            Plan::Brace { refuge, .. } if trip.stage == Stage::Delivered => (refuge, None),
+            Plan::Brace {
+                step,
+                refuge,
+                reclaimed,
+                watch_until,
+                ..
+            } if raining && trip.stage == Stage::Abandoned && self.age < watch_until => {
+                (refuge, reclaimed.then_some(step))
+            }
+            Plan::Salvage { .. }
+                if raining && trip.stage == Stage::Delivered && self.age - trip.started < LIMIT =>
+            {
+                let (other, _) = self.shelter.steps().find(|&(wood, site)| {
+                    wood != trip.wood && site.feet.y > here.feet.y && site.headroom <= here.headroom
+                })?;
+                (other, Some(trip.wood))
+            }
+            _ => return None,
+        };
+        let there = self.shelter.delivery(refuge)?.site?;
+        if let Some(step) = loose
+            && self
+                .spaceling
+                .snapshot(world)?
+                .support
+                .is_some_and(|foot| foot.collider == solid(step))
+        {
+            let past = self.shelter.protection(there, Some(refuge));
+            let returning = trip.stage == Stage::Abandoned && past == Protection::Proven;
+            if past == Protection::RepeatedlyExposed
+                || (!returning && !self.short_round_trip(there))
+            {
+                return None;
+            }
+        }
+        Some((refuge, there))
+    }
+
     pub(in crate::stranded) fn return_from_build(
         &mut self,
         world: &PhysicsWorld,
         around: Surroundings<'_>,
         trip: Trip,
     ) -> bool {
-        let Plan::Brace {
-            step,
-            refuge,
-            watch_until,
-            reclaimed,
-            ..
-        } = trip.plan
-        else {
+        let Some((refuge, there)) = self.watch_after_build(world, trip, around.raining()) else {
             return false;
         };
-        // Rain can catch the pilot on the work site. Once steady,
-        // resume the watch upstairs even if the cut or fit was lost.
-        let interrupted =
-            around.raining() && trip.stage == Stage::Abandoned && self.age < watch_until;
-        if (trip.stage != Stage::Delivered && !interrupted)
-            || self.perch != trip.site
-            || self.still < STAND_TICKS
-        {
-            return false;
-        }
-        let Some(there) = self.shelter.delivery(refuge).and_then(|job| job.site) else {
-            return false;
-        };
-        // If the higher refuge has yet to prove itself, keep our
-        // weight on the recovered step. Rising water can still force
-        // a crossing once the two sites can be compared.
-        if interrupted
-            && reclaimed
-            && self.shelter.protection(there, Some(refuge)) != Protection::Proven
-            && self
-                .spaceling
-                .snapshot(world)
-                .and_then(|suit| suit.support)
-                .is_some_and(|foot| foot.collider == solid(step))
-        {
-            return false;
-        }
         let blocks = blocks(self.layout, around.surfaces);
         let Some((site, wood, top)) = self.step_landing(world, &blocks, around, there, refuge)
         else {

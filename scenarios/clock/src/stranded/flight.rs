@@ -7,7 +7,7 @@ use engine_rapier::{
 };
 
 /// Space for the boots to clear the near edge while crossing onto a perch.
-const CLEARANCE: f32 = 0.65;
+pub(super) const CLEARANCE: f32 = 0.65;
 /// Use less than the available acceleration to leave room for one more step.
 const BRAKING: f32 = 0.8;
 /// Keep enough energy to arrest a fall or meet a returning ledge.
@@ -28,6 +28,8 @@ pub(super) struct Flight {
     pub(super) step: Option<ColliderId>,
     /// Recheck the step after touching down at a recharge stop.
     continue_to_step: bool,
+    /// The jump already clears the ledge it starts on.
+    departure: Option<SurfaceId>,
     /// Which side to climb on when the destination itself is overhead.
     side: f32,
     /// Higher cruising height for an empty-handed crossing over fallen wood.
@@ -62,6 +64,7 @@ impl Flight {
             goal,
             step: None,
             continue_to_step: false,
+            departure: pilot.perch.map(|b| b.surface),
             side: (pilot.feet.x - goal.position.x).signum(),
             overflight: None,
             launched: false,
@@ -172,13 +175,17 @@ impl Flight {
                 + self.side * (CELL_HALF * pilot.layout.pitch + spec.radius + 0.45);
             // A branch can trap the helmet. Check the next stopping
             // distance at full airspeed, then look again next tick.
-            // Waiting to clear a distant tree before starting across
-            // can spend the landing reserve or miss a step in runoff.
             let stop = jetpack::AIR_SPEED * jetpack::AIR_SPEED
                 / (2. * BRAKING * jetpack::AIR_ACCELERATION);
             let ahead = lateral.clamp(-stop, stop);
-            if self.step.is_some()
-                && lateral * self.side < 0.
+            // A diversion from the floor can start among fallen
+            // branches. Climb clear before moving sideways. Higher
+            // up, waiting can spend the landing reserve, so only
+            // do this on the way across to a step.
+            let pitch = pilot.layout.pitch;
+            let leaving_floor =
+                pilot.feet.y < pilot.layout.floor_y + pitch && rise > pitch + CLEARANCE;
+            if (leaving_floor || (self.step.is_some() && lateral * self.side < 0.))
                 && !pilot.clear_crossing(world, pilot.feet + Vec2::new(ahead, rise))
                 && pilot.clear_crossing(world, pilot.feet + Vec2::Y * rise)
             {
@@ -215,6 +222,24 @@ impl Flight {
             )
         {
             height = spec.half_height() - hit.distance;
+        }
+        // A ray straight down can first see a second shelf too late
+        // to stop the fall. Brake above the wood until past its edge.
+        if above && height < 0. && climbing < 0. {
+            let edge = CELL_HALF * pilot.layout.pitch + spec.radius;
+            for (wood, site) in pilot.shelter.steps() {
+                let ahead = (site.feet.x - pilot.feet.x) * across.signum();
+                if Some(site.surface) != self.departure
+                    && ahead > -edge
+                    && ahead + edge < across.abs()
+                    && site.feet.y > self.goal.position.y
+                    && site.feet.y <= pilot.feet.y + LANDING_GAP
+                    && world.contains_body(BodyId::new(site.ledge(), BodyRole::PRIMARY))
+                    && let Some(top) = site.wood_top(world, wood, pilot.layout.pitch)
+                {
+                    height = height.max(top - pilot.feet.y + CLEARANCE);
+                }
+            }
         }
         let burn = if !above
             && !matches!(pilot.place, Place::Air(_))

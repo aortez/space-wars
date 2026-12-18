@@ -92,6 +92,35 @@ impl Stranded {
         .then_some(at)
     }
 
+    /// Check for a higher foothold overhead or on the way to the
+    /// search area. The pilot has to land there and pay for both legs.
+    pub(super) fn stop_above_search(
+        &mut self,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+        landing: Vec2,
+    ) -> bool {
+        let pitch = self.layout.pitch;
+        let blocks = blocks(self.layout, around.surfaces);
+        let stop = self.shelter.steps().find_map(|(wood, site)| {
+            let first = site.feet.x - self.feet.x;
+            let next = landing.x - site.feet.x;
+            let overhead = first.abs() <= CELL_HALF * pitch && next.abs() > pitch;
+            if self.perch == Some(site) || (first * next <= 0. && !overhead) {
+                return None;
+            }
+            self.step_landing(world, &blocks, around, site, wood)
+                .filter(|&(_, _, top)| {
+                    self.reachable(world, top) && self.departure_energy(landing - top) <= 1.
+                })
+        });
+        let Some((site, wood, top)) = stop else {
+            return false;
+        };
+        self.fly_to_step(site, wood, top);
+        true
+    }
+
     pub(super) fn find_wood(
         &mut self,
         world: &mut PhysicsWorld,
@@ -106,8 +135,10 @@ impl Stranded {
         };
         if self.phase == Phase::Standing {
             if self.place != Place::Floor(trip.landing) {
-                let landing = trip.landing;
-                self.approach_wood(world, landing, false);
+                let next = *trip;
+                if !self.send_for_wood(world, around, next) {
+                    self.abandon_wood(world);
+                }
             } else if self.still >= STAND_TICKS {
                 self.enter(Phase::Walking);
             }

@@ -337,7 +337,7 @@ fn rising_water_on_the_recovered_step_can_outweigh_an_earlier_failure_upstairs()
     assert_eq!(supported_by(&state, upper), high);
 }
 
-fn lift_after_rain(wait: u64, gap: u64, rain: ClockRainAmount) -> Build {
+fn lift_after_rain(wait: u64, rain: ClockRainAmount) -> Build {
     let mut build = tight_ledge(81 * SECOND);
     let state = &mut build.state;
     advance_to(state, build.start + wait);
@@ -346,8 +346,12 @@ fn lift_after_rain(wait: u64, gap: u64, rain: ClockRainAmount) -> Build {
     while state.event_kind().is_some() {
         advance_clock(state);
     }
-    let later = state.simulation_tick() + gap;
-    advance_to(state, later);
+    for _ in 0..120 * SECOND {
+        advance_clock(state);
+        if trip(state).stage == Stage::Carrying {
+            break;
+        }
+    }
     let pilot = spaceling(state);
     let world = state.arena.world().unwrap();
     assert_eq!(trip(state).stage, Stage::Carrying);
@@ -366,7 +370,7 @@ fn a_storm_at_takeoff_costs_the_step_but_keeps_the_upper_refuge() {
         upper,
         cleat,
         ..
-    } = lift_after_rain(5510, 5650, ClockRainAmount::Heavy);
+    } = lift_after_rain(5510, ClockRainAmount::Heavy);
     let pilot = spaceling(&state);
     let world = state.arena.world().unwrap();
     let foot = pilot.spaceling.snapshot(world).unwrap().support.unwrap();
@@ -387,11 +391,21 @@ fn a_storm_over_the_lip_still_allows_a_delivery_and_an_escape() {
         step,
         upper,
         ..
-    } = lift_after_rain(7237, 4002, ClockRainAmount::Medium);
+    } = lift_after_rain(7237, ClockRainAmount::Medium);
+    let landing = spaceling(&state).place.block().unwrap();
+    for _ in 0..8 * SECOND {
+        let pilot = spaceling(&state);
+        if pilot.feet.y > landing.feet.y
+            && (pilot.feet.x - landing.feet.x).abs() < pilot.spaceling.spec().radius
+        {
+            break;
+        }
+        advance_clock(&mut state);
+    }
     let pilot = spaceling(&state);
-    let landing = pilot.place.block().unwrap();
     assert_eq!(pilot.phase, Phase::Flying);
     assert!(pilot.feet.y > landing.feet.y);
+    assert!((pilot.feet.x - landing.feet.x).abs() < pilot.spaceling.spec().radius);
     let (mut aboard, mut wet) = (0, 0);
     start(&mut state, ClockEventKind::Rain);
     assert_eq!(trip(&state).stage, Stage::Carrying);

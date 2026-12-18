@@ -70,6 +70,10 @@ fn fitting() -> Build {
 }
 
 fn braced() -> Build {
+    braced_at(81 * SECOND)
+}
+
+fn braced_at(wait: u64) -> Build {
     let mut build = fitting();
     let Build {
         ref mut state,
@@ -95,7 +99,7 @@ fn braced() -> Build {
             .collider_body(ColliderId::new(home.ledge(), ColliderRole::PRIMARY, 0))
             .is_none()
     );
-    while state.simulation_tick() < start + 81 * SECOND {
+    while state.simulation_tick() < start + wait {
         tick(state);
     }
     assert_ne!(standing_on(state, upper), home);

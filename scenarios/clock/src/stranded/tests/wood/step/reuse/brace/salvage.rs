@@ -116,6 +116,122 @@ pub(super) fn rebuild(
     )
 }
 
+#[test]
+fn a_descent_to_the_fallen_pair_clears_the_other_step() {
+    let Build {
+        mut state,
+        home,
+        step,
+        upper,
+        cleat,
+        ..
+    } = braced_at(4085);
+    let shelf = standing_on(&state, upper);
+    shower(&mut state, upper, ClockRainAmount::Heavy);
+    for _ in 0..1174 {
+        tick(&mut state);
+    }
+    read(&mut state, [12, 33, 50]);
+    assert_eq!(
+        until_trip(&mut state, Stage::Approaching, 10 * SECOND).entity,
+        step.entity.value()
+    );
+    let pilot = spaceling(&state);
+    assert!(pilot.feet.x < shelf.feet.x && pilot.feet.y > shelf.feet.y);
+    let edge = CELL_HALF * pilot.layout.pitch;
+    let mut crossed = false;
+    for _ in 0..10 * SECOND {
+        tick(&mut state);
+        let pilot = spaceling(&state);
+        if (pilot.feet.x - shelf.feet.x).abs() <= edge {
+            let world = state.arena.world().unwrap();
+            let top = world.body_solid_bounds(upper).unwrap().1;
+            assert!(pilot.feet.y > top.y);
+            crossed = true;
+        }
+        if pilot.feet.x > shelf.feet.x + edge {
+            break;
+        }
+    }
+    assert!(crossed);
+    rebuild(&mut state, home, step, cleat, upper, tick);
+}
+
+#[test]
+fn a_pilot_that_notices_the_fall_can_rebuild_before_the_next_shower() {
+    let Build {
+        mut state,
+        step,
+        cleat,
+        home,
+        upper,
+        ..
+    } = braced_at(4133);
+    shower(&mut state, upper, ClockRainAmount::Light);
+    // Catch the builder on a fresh perch with a long wait still ahead.
+    for _ in 0..1143 {
+        tick(&mut state);
+    }
+    let pilot = spaceling(&state);
+    assert_eq!(pilot.phase, Phase::Standing);
+    assert!(pilot.until > pilot.age + 10 * SECOND);
+    read(&mut state, [12, 33, 50]);
+    let change = state.simulation_tick();
+    let job = until_trip(&mut state, Stage::Approaching, 3 * SECOND);
+    assert_eq!(job.entity, step.entity.value());
+    rebuild(&mut state, home, step, cleat, upper, tick);
+    assert!(state.simulation_tick() < change + 33 * SECOND);
+}
+
+#[test]
+fn the_pilot_can_climb_out_of_the_fallen_tree_after_an_interrupted_rebuild() {
+    use ClockRainAmount::{Heavy, Light, Medium};
+
+    let Build {
+        mut state,
+        upper,
+        cleat,
+        ..
+    } = braced_at(5507);
+    shower(&mut state, upper, Medium);
+    for _ in 0..2096 {
+        tick(&mut state);
+    }
+    read(&mut state, [12, 33, 50]);
+    // The downpour catches the return trip just off the ground.
+    for _ in 0..1894 {
+        tick(&mut state);
+    }
+    assert_eq!(trip(&state).stage, Stage::Carrying);
+    assert_eq!(trip(&state).entity, cleat.entity.value());
+    for amount in [Heavy, Light] {
+        state.config.rain_amount = amount;
+        start(&mut state, ClockEventKind::Rain);
+        while state.event_kind().is_some() {
+            tick(&mut state);
+        }
+        for _ in 0..3990 {
+            tick(&mut state);
+        }
+    }
+    let pilot = spaceling(&state);
+    assert!(matches!(pilot.place, Place::Floor(_)));
+    assert_eq!(trip(&state).stage, Stage::Abandoned);
+    // A diagonal takeoff here would catch the helmet under a branch.
+    state.config.rain_amount = Medium;
+    start(&mut state, ClockEventKind::Rain);
+    for _ in 0..8 * SECOND {
+        tick(&mut state);
+        if spaceling(&state).phase == Phase::Sheltering {
+            break;
+        }
+    }
+    let pilot = spaceling(&state);
+    assert_eq!(pilot.phase, Phase::Sheltering);
+    assert!(pilot.perch.unwrap().covered);
+    assert!(pilot.spaceling.energy() > 0.);
+}
+
 fn lost_pair() -> Build {
     let mut build = braced();
     let state = &mut build.state;

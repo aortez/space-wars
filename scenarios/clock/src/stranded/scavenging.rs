@@ -479,6 +479,14 @@ impl Stranded {
         trip: Trip,
     ) -> bool {
         let landing = trip.landing;
+        // A low search flight can run straight into the fallen tree.
+        // Climb via the other step or insist on a clear crossing.
+        let low_search = matches!(trip.plan, Plan::FindBase { .. })
+            && (self.feet.y - landing.y).abs() < flight::CLEARANCE;
+        if low_search && self.stop_above_search(world, around, landing) {
+            self.trip = Some(trip);
+            return true;
+        }
         // Split a long crossing at a real patch of floor where the pilot
         // can recharge. Only commit if both legs are within reach.
         let first = if self.reachable(world, landing) {
@@ -496,7 +504,9 @@ impl Stranded {
             }
             stop
         };
-        self.approach_wood(world, first, false);
+        if !self.approach_wood(world, first, low_search) {
+            return false;
+        }
         self.trip = Some(trip);
         true
     }
