@@ -3,8 +3,8 @@
 At 12:58 the spaceling can improve its shelter with one piece of wood.
 A step that worked in light rain floods twice. The pilot steps down,
 picks it up, flies to a different part of the 5 and climbs back on.
-In the next downpour it spends 11.45 fewer seconds in the water.
-It still has a dry place to come back to in light rain.
+The wood supports it throughout the next downpour and keeps its
+boots dry in three later light showers.
 
 ## What counts as progress
 
@@ -24,11 +24,19 @@ wood can lose the same piece if left unattended.
 ## The 12:58 visit
 
 Use the [first shower sequence](spaceling-scavenging.md#does-the-step-help)
-at 16:9 with seed 102139 and the time held at 12:58:50. Wait 81 seconds
-after the first delivery and after each drain. Start three heavy showers,
-then three light ones. The [replay tests](../../scenarios/clock/src/stranded/tests/wood/step/reuse/relocate.rs)
-use ordinary scenario actions for the weather. The pilot chooses its
-movements and the piece.
+at 16:9 with seed 102139 and the time held at 12:58:50. Start light rain
+252 ticks (4.2 seconds) after Tanks ends. As soon as the shower drains,
+preview Evergreen, then Falling after its ten seconds of growth. Wait
+81 seconds after the first delivery and after each drain. Start three
+heavy showers, then three light ones. The [relocation test](../../scenarios/clock/src/stranded/tests/wood/step/reuse/relocate.rs)
+follows this visit through the first of those light showers. The pilot
+chooses its movements and the piece.
+
+The opening matters. [Physical tank rounds](https://github.com/aortez/space-wars/pull/1083)
+changed where the pilot starts and which wood falls. With the original
+three-second pause the pilot survives the fight and rain, then dies
+during Falling on both versions. The 4.2-second pause gives it a chance
+to build. These comparisons measure what happens once it has a step.
 
 The first light rain reached 20.4 cm on the chosen half of the original
 ledge and 13.3 cm on the alternative. The 25 cm step could handle either.
@@ -64,15 +72,26 @@ On release, the wood leans against the suit, then rolls upright as
 the pilot jumps. The pilot follows the rolling top. The extra height
 helps here, but the pilot cannot count on landing a piece on end.
 
-| Same weather, 60 ticks per second | Keep the step in place | Move it |
-| --- | ---: | ---: |
-| Third downpour, wet boots | 24.80 s (1,488 ticks) | 13.35 s (801 ticks) |
-| Later light showers completely dry | 3 of 3 | 3 of 3 |
+We ran each schedule with the move enabled, with only that decision
+disabled, and on `62a02d4a` before relocation. The latter two runs
+agreed on boot exposure, support and destination for each storm.
+The comparison pilot can choose an alternative roof.
 
-In the new location the wood supports the pilot for all 3,575 ticks of
-the third storm and drain. It still floods. The move helps the pilot
-get clear of runoff sooner.
+| Pause after Tanks | Where the pilot went without the move | Wet in third downpour without the move | Wet after moving | Later light showers completely dry, without → with |
+| --- | --- | ---: | ---: | ---: |
+| 4.2 s | Another digit | 15.95 s | 13.35 s | 0 → 3 of 3 |
+| 6.6 s | Another digit | 11.20 s | 13.50 s | 0 → 3 of 3 |
+| 10.2 s | Original step | 23.12 s | 13.35 s | 3 → 3 of 3 |
 
+The 10.2-second opening compares standing on the same wood at the
+two sites. The move saves 586 wet ticks. The 6.6-second opening shows
+the tradeoff. The other roof kept the boots drier in the downpour,
+but the new step protected the pilot better in the light rain. In
+each opening the moved wood supports the pilot for all 3,575 ticks
+of the third storm and drain.
+
+Before the change to tank rounds, the three-second opening gave
+24.80 seconds of wet boots without moving and 13.35 after moving.
 To separate the effects of the move and the roll, we varied the target
 stance at pickup from 55 to 60 cm from the center of the wood, in 1 cm
 increments. The usual target is 58 cm. At 55 cm the wood stayed flat,
@@ -84,8 +103,8 @@ sets a piece upright.
 
 ## Interruptions and returns
 
-We started light rain at 19 different points around pickup, flight and
-landing. Before the hand closes, the pilot returns to the old step.
+In the original visit we started light rain at 19 different points
+around pickup, flight and landing. Before the hand closes, the pilot returns to the old step.
 With the wood in hand, it can finish the trip if the destination stays
 dry. In all 19 visits it finished on the same piece with dry boots.
 Losing the digit in flight still releases the wood with its own momentum.
@@ -99,18 +118,17 @@ proven step. It chooses a covered stop that minimizes the charge needed
 for the more expensive leg. In either case it checks the wood again
 and the suit has to recharge on actual support.
 
-One test holds 04:58:50 with the same seed. Wait 3,489 ticks after
-delivery, then 2,970 ticks after each drain. Run two medium showers and
-two light ones. The third shower proves the new step. The fourth finds
-the pilot on the floor with a full pack, still too far away. The pilot
-lands on the 5, recharges, then reaches the wood on the 8. Its boots
-stay dry. In a trial without the stop it spent 9.07 seconds wet on the 4.
+The ground return test uses the 4.2-second opening twice. After 81
+seconds the pilot gets one light or one heavy shower on the step.
+The test sends it via the 2 to the same far bank and gives it four
+seconds there. The next shower is light in both visits. From the
+floor it flies twice to reach the proven step, keeping dry, or once
+to a different roof if the step flooded.
 
 ## Matched visits
 
 We replayed the same seeds, clock readings, layouts and event times with
-and without the changes, using the shelter-memory revision `8f3f4b90`
-for comparison. The weather is staged. The counts below concern visits
+and without the changes. The weather is staged. The counts below concern visits
 that already produced a step. Varying timing on a single build tests
 returns from different places. It does not measure how often an
 arbitrary fight will leave a builder.
@@ -123,9 +141,40 @@ count. Flying over water earns no shelter time.
 At 12:58 we also tried 45, 56 and 81 seconds between storms, always
 starting 81 seconds after delivery. For each gap we tried three heavy
 then three light, two heavy then four light, and two light then three
-heavy then one light. All 30 light showers stayed dry in both versions.
-Four of six third downpours improved and two tied. Across all 24 heavy
-showers the pilot gained 52 seconds of dry time under cover.
+heavy then one light. In the 4.2-second opening the pilot gained dry
+time under cover in all nine visits. Five of six third downpours
+improved and one tied. The pilot stayed completely dry in all 30
+light showers, up from 25. Across those nine schedules the pilot
+gained 6,185 ticks (103 seconds) dry, balanced and under cover.
+
+We also repeated the 72 schedules below with the 4.2-second opening
+on `62a02d4a` and with relocation. All 72 pairs reached the same first
+delivery. The pilot finished all 63 moves it attempted.
+
+| Result across the 71 pairs that completed all five storms | Before | With relocation |
+| --- | ---: | ---: |
+| Dry and supported under cover | 917,742 ticks | 963,634 ticks |
+| Light showers with dry boots throughout | 126 of 143 | 132 of 143 |
+| Wet ticks in heavy rain | 207,777 | 178,828 |
+
+Dry shelter time improved in 60 pairs, tied in eight and fell in
+three. The largest loss was 833 ticks (13.88 seconds). Wait 3,881
+ticks after delivery and 2,501 between showers, then run two light,
+two heavy and one light.
+
+In the other pair the earlier pilot beamed out during the third
+shower. With relocation it finished all five. To see this, wait
+5,713 ticks after delivery and 4,349 between showers. Run two
+medium, two heavy and one light.
+
+### Earlier visits
+
+The broader survey below, the hour change and the initial spare
+experiments used the earlier tank fight. We compared `8f3f4b90` with
+`55995cbe`. To repeat them, use those revisions and start the first
+rain three seconds after Tanks ends. In the nine original 12:58
+visits all 30 light showers stayed dry in both versions. Four of six
+third downpours improved and two tied.
 
 We then varied the wait before the first shower and the gap between
 showers. Each row counts whole visits. A gain means more time balanced,

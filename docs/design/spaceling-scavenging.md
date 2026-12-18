@@ -615,9 +615,10 @@ can still take the rescue beam.
 
 In the [12:58 visit](spaceling-base.md#the-1258-visit) the pilot
 spends two storms on the same piece, then carries it along the bottom
-of the 5. In the third downpour, runoff reaches its boots for 13.35
-seconds, down from 24.80. The [next construction goals](spaceling-base.md#what-counts-as-progress)
-start with keeping another piece above the floor drain.
+of the 5. With light rain 4.2 seconds after Tanks, the pilot spends
+13.35 seconds wet in the third downpour, down from 15.95. It stays
+dry through all three later light showers. The
+[next construction goals](spaceling-base.md#what-counts-as-progress) start with keeping another piece above the floor drain.
 
 [repair]: ../../scenarios/clock/src/stranded/tests/wood/step/reuse/repair.rs
 
