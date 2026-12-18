@@ -73,11 +73,7 @@ impl crate::ClockState {
             .held(Owner::Visit)
             .ok_or("duck arena unavailable")?;
         let diameter = 2. * duck.radius;
-        let support = world.surface_contacts(DUCK_COLLIDER).find(|contact| {
-            !duck.ledge_attached()
-                && contact.normal.y > 0.7
-                && contact.separation <= duck.radius * 0.05
-        });
+        let support = duck.support_contact(world);
         let body = CreatureBody {
             id: DUCK_BODY,
             body_length: diameter,
