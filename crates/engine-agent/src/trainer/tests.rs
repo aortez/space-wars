@@ -345,6 +345,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
                 None,
                 job.state.portfolio.clone(),
                 job.state.champion_island,
+                &job.nes,
             )
             .unwrap();
         job.state.prune(&path).unwrap();
@@ -1582,4 +1583,64 @@ fn generations_can_be_extended_after_completion_and_seeded_into_a_new_run() {
         champ_seed.genomes[0].id(),
         Trainer::read_champion(&run_dir).unwrap().id()
     );
+}
+
+#[test]
+fn nes_and_unit_arms_breed_persist_prune_and_resume_deterministically() {
+    let strip_timing = |s: &GenerationSummary| {
+        let mut s = s.clone();
+        s.elapsed_seconds = 0.0;
+        s.episodes_per_second = 0.0;
+        s
+    };
+    let dir_continuous = tempfile::tempdir().unwrap();
+    let dir_resumed = tempfile::tempdir().unwrap();
+    let mut cfg = small(14, 4);
+    cfg.adaptive_mutation = true;
+    cfg.islands = 2;
+    cfg.workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+
+    let mut continuous = Trainer::new(cfg.clone(), dir_continuous.path().into()).unwrap();
+    let mut split = Trainer::new(cfg.clone(), dir_resumed.path().into()).unwrap();
+    for g in 1..=2 {
+        let a = continuous.run_generation().unwrap();
+        let b = split.run_generation().unwrap();
+        assert_eq!(
+            strip_timing(a.summary()),
+            strip_timing(b.summary()),
+            "gen {g} mismatch before split"
+        );
+    }
+    // Generation 2 bred NES mirrored pairs and Unit children, and pruned gen 1's NES file.
+    let ms2 = split.latest().unwrap().mutation_stats.as_ref().unwrap();
+    assert_eq!(ms2.arms.len(), MutationArm::COUNT);
+    assert!(
+        ms2.arms[MutationArm::Nes.index()].children >= 2,
+        "{:?}",
+        ms2.arms
+    );
+    assert!(
+        ms2.arms[MutationArm::Unit.index()].children >= 1,
+        "{:?}",
+        ms2.arms
+    );
+    assert!(dir_resumed.path().join("nes/2.bin").exists());
+    assert!(!dir_resumed.path().join("nes/1.bin").exists());
+    drop(split);
+
+    // Resume must restore the exact per-island NES gradient + evolution path bit-for-bit.
+    let mut resumed = Trainer::resume(dir_resumed.path().into()).unwrap();
+    assert_eq!(continuous.nes, resumed.nes);
+    for g in 3..=4 {
+        let a = continuous.run_generation().unwrap();
+        let b = resumed.run_generation().unwrap();
+        assert_eq!(
+            strip_timing(a.summary()),
+            strip_timing(b.summary()),
+            "gen {g} diverged after NES resume"
+        );
+        assert_eq!(continuous.nes, resumed.nes, "gen {g} NES state diverged");
+    }
+    assert!(dir_resumed.path().join("nes/4.bin").exists());
+    assert!(!dir_resumed.path().join("nes/3.bin").exists());
 }

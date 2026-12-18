@@ -360,38 +360,47 @@ replaces the island's weakest survivor instead of being evicted from the
 breeding pool. This prevents high mutation from drifting the entire gene pool
 below its own champion benchmark.
 
-By default (`--adaptive-mutation false`), every child uses the flat baseline
-mutation `(perturbations, resets, sigma)` (`200, 1, 0.05`) while still
-recording child-beats-parent and survival metrics; settings can be changed live
-mid-run via Steer or `engine-agent edit`. In our two-seed 300-generation 2D
-ablation (`~/phase1-ablation-20261213` on garden), flat baseline with champion
-pinning graduated T0→T1 on both seeds (gen 214 and gen 251; up to `87.5%`
-held-out T0 exits with unlatched Dive and `11.2%` ledge hanging on seed 2),
-whereas `5` islands of `10` genomes starved per-island progress (`0/2`
-graduations) and the optional portfolio over-allocated ~50% of children to
-`fine` micro-steps on noisy draws.
-
-Passing `--adaptive-mutation true` (at launch or mid-run via `engine-agent edit`)
-enables the optional **4-arm adaptive mutation portfolio** derived relative to
-the configured baseline, evenly interleaved across all islands:
+By default (`--adaptive-mutation true`, configurable at launch or mid-run via
+Steer / `engine-agent edit`), the trainer runs a **7-arm adaptive mutation
+portfolio** derived relative to the configured baseline `(perturbations, resets,
+sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
+`--adaptive-mutation false` falling back to flat baseline mutation):
 
 - **`fine`** (`0.25×` weights, `0` resets, `0.4× σ`, e.g. `50, 0, 0.02`):
   local refinement for edge-takeoff timing and narrow skill ridges.
 - **`base`** (`1×` baseline, e.g. `200, 1, 0.05`): DirtSim's balanced step.
-- **`explore`** (`2.5×` weights, `4×` resets, `1.6× σ`, e.g. `500, 4, 0.08`):
-  large whole-network jumps to escape local optima.
+- **`explore`** (`1.6×` weights, `2×` resets, `1.35× σ`, e.g. `320, 2, 0.0675`):
+  larger whole-network jumps without destroying locomotion.
 - **`layer`** (`1×` baseline, or `1.5× / 1.25× σ` when `Stuck`, focused into
-  one uniformly chosen logical layer): lets evolution adjust a decision head or
-  single sensory encoder without scrambling working layers elsewhere.
+  one uniformly chosen logical layer): adjusts a single sensory encoder or
+  recurrent layer without scrambling working layers elsewhere.
+- **`head`** (`actor` single-row operator: equal odds of `tune`,
+  `zero-recenter`, or `polarity flip`): unsticks saturated binary action rows
+  (such as `run` or `dive`) without touching the other three controls or trunk.
+- **`unit`** (coupled single `h2` unit: `fusion2` row `u`, `rec2` row+col `u`
+  and `leak[u]`, plus `actor` col `u`): rewires one recurrent feature end-to-end
+  from sensory input through memory timescale to motor output.
+- **`nes`** (per-island antithetic Rank-NES around each island's leader): pairs
+  mirrored dense perturbations `leader ± δ` (`0.20 × σ × √(64/fan_in)` across
+  every layer), aggregates tie-averaged centered lexicographic ranks from
+  `Fitness::cmp` into a consensus direction + evolution-path momentum (`β = 0.6`),
+  and proposes up to two consensus/path children while reserving at least one
+  mirrored pair every generation. Per-island NES state persists atomically in
+  `nes/<gen>.bin` and resets on eval/tier changes.
 
 Each generation measures every arm's **child-beats-parent rate** (strictly
-higher fitness than its own parent on the exact same courses) and **island
-survival rate**, records them in `generations.jsonl` (`mutation_stats`) and
-`engine-agent analyze`, and updates per-arm EMA credit (`α = 0.15`) mapped via
-softmax with a **12% minimum share floor per arm**. That way early runs and
-post-graduation tier jumps automatically lean into `base`/`explore`/`layer`,
-precision phases lean into `fine`/`layer`, and no regime is ever starved.
-Curriculum tier graduations reset the portfolio back to uniform shares.
+higher fitness than its own parent on the exact same courses), **island
+survival rate**, and leader-promotion bonus, records them in `generations.jsonl`
+(`mutation_stats`) and `engine-agent analyze`, and updates per-arm EMA credit
+(`α = 0.15`) mapped via softmax with a **6% minimum share floor per arm**. When
+stagnated (`Phase::Plateau` / `Phase::Stuck`), `fine` is capped (`16%` / `8%`)
+and `Stuck` enforces exploration floors (`nes ≥ 22%`, `layer ≥ 16%`,
+`unit ≥ 14%`, `head ≥ 10%`). Every adaptive child also receives a gentle **soft
+excess-RMS weight decay** (`0.001` baseline on `actor.*`/`query.*`, plus
+`0.004 × excess` above `2.5×` Xavier init RMS on any overgrown weight tensor;
+`*.leak` logits are never decayed) to prevent head saturation over multi-thousand
+generation runs. Curriculum tier graduations reset both the portfolio and NES
+evolution paths.
 [DirtSim breeding](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1756-L1834) ·
 [budget mutation](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/Mutation.cpp#L55-L166)
 
@@ -408,7 +417,7 @@ courses. Seeded courses repeat exactly, so the samples here use new seeds.
 The robust checks also drive the stagnation phase (`Normal`, `Plateau` after 5
 generations without a gain in robust fitness, `Stuck` after 10, `Recovery` for
 3 generations after improving), surfaced in the Training UI status badge and
-boosting the `layer` arm's single-layer reach when `Stuck`.
+boosting the `layer`, `head`, `unit`, and `nes` arms' reach and floors when `Stuck`.
 [DirtSim training phase](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/TrainingPhaseTracker.cpp#L67-L110) ·
 [adaptive mutation](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/AdaptiveMutation.cpp#L36-L154)
 

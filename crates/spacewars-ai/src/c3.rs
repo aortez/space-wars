@@ -228,6 +228,17 @@ pub struct ActionTrace {
     pub gate: [f32; RECURRENT_UNITS],
 }
 
+/// Dense-perturbation scale factor applied on top of `tensor_sigma_scale` when
+/// perturbing all weights simultaneously (antithetic Rank-NES probes and
+/// directional consensus/momentum steps). With `REFERENCE_FAN_IN = 64` and
+/// `sigma = 0.05`, each layer produces a uniform `~0.04` preactivation shift.
+pub const DENSE_SIGMA_FACTOR: f32 = 0.20;
+const REC1_DIAG_DECAY_TARGET_RMS: f32 = 0.35;
+const BIAS_DECAY_TARGET_RMS: f32 = 0.25;
+const EXCESS_RMS_THRESHOLD_MULT: f32 = 2.5;
+const READOUT_BASE_WEIGHT_DECAY: f32 = 0.001;
+const EXCESS_RMS_WEIGHT_DECAY: f32 = 0.004;
+
 /// Reference fan-in (`64`) where per-tensor mutation sigma equals the caller's
 /// configured `sigma` unchanged.
 const REFERENCE_FAN_IN: f32 = 64.0;
@@ -597,9 +608,10 @@ impl C3Genome {
     /// Surgically mutates a single uniformly chosen output row of `actor`
     /// (`Move`, `Jump`, `Run`, or `Dive` — `RECURRENT_UNITS` weights + 1 bias)
     /// without altering any other output row or upstream vision/memory layer.
-    /// Half of draws perform a polarity/re-centering escape (negating the row
-    /// weights and bias at dampened scale plus noise) so deeply saturated
-    /// binary heads (e.g. `Dive` stuck at 99.9% ON) can cross zero in one step.
+    /// Cycles three modes: gentle row tuning, zero-recentering (halving row
+    /// weights and centering bias near zero so dead heads like `Run` can wake
+    /// conditionally), and polarity-flip escape (negating dampened weights and
+    /// bias so deeply saturated heads can cross zero in one step).
     pub fn mutated_actor_row(
         &self,
         draws: &mut EvolutionDraws,
@@ -617,24 +629,201 @@ impl C3Genome {
             return Ok(Self::from_file(file));
         }
         let row = draws.index(rows);
-        let flip_escape = draws.index(2) == 0;
+        // 0 = tune, 1 = zero-recenter, 2 = polarity flip escape
+        let mode = draws.index(3);
         if let Some(weight_tensor) = file.weights.get_mut("actor.weight") {
             let cols = weight_tensor.shape.get(1).copied().unwrap_or(0);
             let row_slice = &mut weight_tensor.values[row * cols..(row + 1) * cols];
-            let weight_sigma = sigma * 1.25;
+            let weight_sigma = sigma * if mode == 0 { 1.0 } else { 1.25 };
             for w in row_slice {
-                let base = if flip_escape { -*w * 0.5 } else { *w };
+                let base = match mode {
+                    0 => *w,
+                    1 => *w * 0.5,
+                    _ => -*w * 0.5,
+                };
                 *w =
                     (base + draws.normal() * weight_sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
             }
         }
         if let Some(bias_tensor) = file.weights.get_mut("actor.bias") {
-            let bias_sigma = sigma * if flip_escape { 2.5 } else { 2.0 };
+            let bias_sigma = sigma
+                * match mode {
+                    0 => 1.5,
+                    1 => 2.0,
+                    _ => 2.5,
+                };
             let b = &mut bias_tensor.values[row];
-            let base = if flip_escape { -*b * 0.5 } else { *b };
+            let base = match mode {
+                0 => *b,
+                1 => 0.0,
+                _ => -*b * 0.5,
+            };
             *b = (base + draws.normal() * bias_sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
         }
         Ok(Self::from_file(file))
+    }
+
+    /// Mutates one uniformly chosen `h2` recurrent unit's complete coupled
+    /// circuit across `fusion2`, `rec2`, and `actor` simultaneously:
+    /// - `fusion2.weight[u, *]` + `fusion2.bias[u]` (sensory intake into unit `u`)
+    /// - `rec2.weight[u, *]` + `rec2.weight[*, u]` + `rec2.leak[u]` (recurrence & timescale)
+    /// - `actor.weight[*, u]` (action readout from unit `u`)
+    pub fn mutated_recurrent_unit(
+        &self,
+        draws: &mut EvolutionDraws,
+        sigma: f32,
+    ) -> Result<Self, ModelError> {
+        if !(0.0..=PARAMETER_LIMIT).contains(&sigma) {
+            return Err(ModelError("invalid C3 mutation sigma".into()));
+        }
+        let mut file = self.file.clone();
+        let unit = draws.index(RECURRENT_UNITS);
+        let perturb = |v: &mut f32, local_sigma: f32, draws: &mut EvolutionDraws| {
+            *v = (*v + draws.normal() * local_sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+        };
+        if let Some(f2_w) = file.weights.get_mut("fusion2.weight") {
+            let scale = tensor_sigma_scale("fusion2.weight", &f2_w.shape);
+            let cols = f2_w.shape[1];
+            for w in &mut f2_w.values[unit * cols..(unit + 1) * cols] {
+                perturb(w, sigma * scale, draws);
+            }
+        }
+        if let Some(f2_b) = file.weights.get_mut("fusion2.bias") {
+            perturb(&mut f2_b.values[unit], sigma, draws);
+        }
+        if let Some(r2_w) = file.weights.get_mut("rec2.weight") {
+            let scale = tensor_sigma_scale("rec2.weight", &r2_w.shape);
+            let cols = r2_w.shape[1];
+            for w in &mut r2_w.values[unit * cols..(unit + 1) * cols] {
+                perturb(w, sigma * scale, draws);
+            }
+            for row in 0..r2_w.shape[0] {
+                if row != unit {
+                    perturb(&mut r2_w.values[row * cols + unit], sigma * scale, draws);
+                }
+            }
+        }
+        if let Some(r2_l) = file.weights.get_mut("rec2.leak") {
+            perturb(&mut r2_l.values[unit], sigma * 1.5, draws);
+        }
+        if let Some(act_w) = file.weights.get_mut("actor.weight") {
+            let scale = tensor_sigma_scale("actor.weight", &act_w.shape);
+            let cols = act_w.shape[1];
+            for row in 0..act_w.shape[0] {
+                perturb(&mut act_w.values[row * cols + unit], sigma * scale, draws);
+            }
+        }
+        Ok(Self::from_file(file))
+    }
+
+    /// Generates an antithetic (mirrored) pair of dense full-genome probes
+    /// `(parent + step * eps, parent - step * eps)` together with the raw
+    /// unit-Gaussian perturbation vector `eps` for Rank-NES gradient estimation.
+    pub fn mutated_antithetic_pair(
+        &self,
+        draws: &mut EvolutionDraws,
+        sigma: f32,
+    ) -> Result<(Self, Self, Vec<f32>), ModelError> {
+        if !(0.0..=PARAMETER_LIMIT).contains(&sigma) {
+            return Err(ModelError("invalid C3 mutation sigma".into()));
+        }
+        let param_count = self.parameter_count();
+        let mut eps = Vec::with_capacity(param_count);
+        let mut plus = self.file.clone();
+        let mut minus = self.file.clone();
+        let dense_sigma = sigma * DENSE_SIGMA_FACTOR;
+        for ((name, t_plus), (_, t_minus)) in plus.weights.iter_mut().zip(minus.weights.iter_mut())
+        {
+            let step = dense_sigma * tensor_sigma_scale(name, &t_plus.shape);
+            for (vp, vm) in t_plus.values.iter_mut().zip(t_minus.values.iter_mut()) {
+                let z = draws.normal();
+                eps.push(z);
+                let delta = step * z;
+                let base = *vp;
+                *vp = (base + delta).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+                *vm = (base - delta).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+            }
+        }
+        Ok((Self::from_file(plus), Self::from_file(minus), eps))
+    }
+
+    /// Applies a dense parameter-space direction normalized to unit RMS and
+    /// scaled by `sigma * DENSE_SIGMA_FACTOR * tensor_sigma_scale`, used for
+    /// Rank-NES consensus and evolution-path momentum proposals.
+    pub fn with_scaled_direction(&self, direction: &[f32], sigma: f32) -> Result<Self, ModelError> {
+        if !(0.0..=PARAMETER_LIMIT).contains(&sigma) {
+            return Err(ModelError("invalid C3 mutation sigma".into()));
+        }
+        let param_count = self.parameter_count();
+        if direction.len() != param_count {
+            return Err(ModelError("C3 direction length mismatch".into()));
+        }
+        if sigma == 0.0 || param_count == 0 {
+            return Ok(self.clone());
+        }
+        let sum_sq: f64 = direction.iter().map(|&v| f64::from(v).powi(2)).sum();
+        let rms = (sum_sq / param_count as f64).sqrt();
+        if !rms.is_finite() || rms <= 1e-12 {
+            return Ok(self.clone());
+        }
+        let inv_rms = (1.0 / rms) as f32;
+        let dense_sigma = sigma * DENSE_SIGMA_FACTOR;
+        let mut file = self.file.clone();
+        let mut offset = 0usize;
+        for (name, tensor) in &mut file.weights {
+            let step = dense_sigma * tensor_sigma_scale(name, &tensor.shape) * inv_rms;
+            for v in &mut tensor.values {
+                *v = (*v + step * direction[offset]).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+                offset += 1;
+            }
+        }
+        Ok(Self::from_file(file))
+    }
+
+    /// Applies gentle weight decay to prevent readout layers (`actor`, `query`)
+    /// from saturating and locking out upstream recurrent/spatial learning.
+    /// Leak logits (`rec1.leak`, `rec2.leak`) are never decayed so evolved
+    /// multi-second retention timescales stay intact.
+    pub fn with_soft_weight_decay(&self) -> Self {
+        let mut file = self.file.clone();
+        let mut changed = false;
+        for (name, tensor) in &mut file.weights {
+            if name.ends_with(".leak") || tensor.values.is_empty() {
+                continue;
+            }
+            let target_rms = if name.ends_with(".bias") {
+                BIAS_DECAY_TARGET_RMS
+            } else if tensor.shape.len() < 2 {
+                REC1_DIAG_DECAY_TARGET_RMS
+            } else {
+                let fan_in: usize = tensor.shape[1..].iter().product();
+                (1.0 / fan_in.max(1) as f32).sqrt()
+            };
+            let sum_sq: f64 = tensor.values.iter().map(|&v| f64::from(v).powi(2)).sum();
+            let rms = (sum_sq / tensor.values.len() as f64).sqrt() as f32;
+            let mut decay = if name.starts_with("actor.") || name.starts_with("query.") {
+                READOUT_BASE_WEIGHT_DECAY
+            } else {
+                0.0
+            };
+            let threshold = target_rms * EXCESS_RMS_THRESHOLD_MULT;
+            if rms > threshold {
+                let excess = (rms / threshold - 1.0).min(2.0);
+                decay += EXCESS_RMS_WEIGHT_DECAY * excess;
+            }
+            if decay > 0.0 {
+                let keep = 1.0 - decay;
+                for v in &mut tensor.values {
+                    *v *= keep;
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            Self::from_file(file)
+        } else {
+            self.clone()
+        }
     }
 
     /// The root mean square difference between two genomes' weights.

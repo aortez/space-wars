@@ -2,7 +2,7 @@
 //! summary are durable before it advances. A crashed append is truncated on resume.
 use super::{
     Generation, GenerationSummary, TrainerConfig, reason,
-    selection::{Mutation, MutationPortfolio, PhaseTracker},
+    selection::{Mutation, MutationPortfolio, NesState, PhaseTracker},
 };
 use crate::{
     creature_task, duck_recipe,
@@ -33,6 +33,7 @@ const MANIFEST_LIMIT: usize = 1024 * 1024;
 /// ~708 KiB; 2 MiB leaves headroom for metadata or longer visits.
 const RECORD_LIMIT: usize = 2 * 1024 * 1024;
 const MODEL_LIMIT: usize = 2 * 1024 * 1024;
+const NES_STATE_LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Contract {
@@ -63,9 +64,9 @@ impl Default for Contract {
             profile: CREATURE_PROFILE.into(),
             architecture: ARCHITECTURE.into(),
             decision_ticks: DECISION_TICKS,
-            // Island demes with pinned robust champions and adaptive
-            // multi-scale mutation portfolio.
-            selection: "islands_pinned_portfolio_v2".into(),
+            // Island demes with pinned robust champions, soft weight decay,
+            // coupled recurrent-unit wiring, and antithetic Rank-NES + momentum.
+            selection: "islands_pinned_nes_v3".into(),
         }
     }
 }
@@ -160,7 +161,7 @@ pub(super) fn is_run_locked(dir: &Path) -> bool {
     )
 }
 pub(super) fn prepare(dir: &Path) -> Result<(), String> {
-    for child in ["genomes", "replays"] {
+    for child in ["genomes", "replays", "nes"] {
         fs::create_dir_all(dir.join(child)).map_err(reason)?;
     }
     atomic_write(&dir.join(HISTORY), b"").map_err(reason)
@@ -270,6 +271,15 @@ impl Checkpoint {
         }
         Ok(s)
     }
+    pub fn load_nes(&self, dir: &Path) -> Result<NesState, String> {
+        if self.completed == 0 {
+            return Ok(NesState::default());
+        }
+        let path = dir.join("nes").join(format!("{}.bin", self.completed));
+        let bytes =
+            read_bounded(&path, NES_STATE_LIMIT).map_err(|e| format!("{}: {e}", path.display()))?;
+        NesState::from_bytes(&bytes)
+    }
     pub fn edit(&self, dir: &Path) -> Result<Option<Edit>, String> {
         let path = dir.join(MAILBOX);
         if !path.try_exists().map_err(reason)? {
@@ -369,6 +379,7 @@ impl Checkpoint {
         champion_override: Option<duck_recipe::Fitness>,
         portfolio: MutationPortfolio,
         champion_island: usize,
+        nes: &NesState,
     ) -> Result<Self, String> {
         let mut next = self.clone();
         next.completed = record.generation;
@@ -393,6 +404,17 @@ impl Checkpoint {
             record,
             RECORD_LIMIT,
         )?;
+        let nes_bytes = nes.to_bytes();
+        if nes_bytes.len() > NES_STATE_LIMIT {
+            return Err("NES state exceeds size limit".into());
+        }
+        let nes_dir = dir.join("nes");
+        fs::create_dir_all(&nes_dir).map_err(reason)?;
+        atomic_write(
+            &nes_dir.join(format!("{}.bin", record.generation)),
+            &nes_bytes,
+        )
+        .map_err(reason)?;
         let mut history = restore_history(dir, self.history_bytes)?;
         let mut bytes = serde_json::to_vec(record.summary()).map_err(reason)?;
         bytes.push(b'\n');

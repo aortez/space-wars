@@ -866,3 +866,131 @@ fn ray_bearing_sin_cos_matches_independent_polar_quadrants_and_seam() {
     assert_eq!(s32, s31);
     assert_eq!(c32, -c31);
 }
+
+#[test]
+fn recurrent_unit_mutation_couples_one_h2_unit_across_fusion2_rec2_and_actor() {
+    let parent = C3Genome::random(17, 0);
+    let mut draws = EvolutionDraws::new(17, 1, 0, b"unit-mut");
+    let child = parent.mutated_recurrent_unit(&mut draws, 0.05).unwrap();
+    let mut changed_by_tensor = BTreeMap::new();
+    for (name, tensor) in &child.file.weights {
+        let before = &parent.file.weights[name].values;
+        let count = tensor
+            .values
+            .iter()
+            .zip(before)
+            .filter(|(a, b)| a != b)
+            .count();
+        if count > 0 {
+            changed_by_tensor.insert(name.as_str(), count);
+        }
+    }
+    assert_eq!(
+        changed_by_tensor.keys().copied().collect::<Vec<_>>(),
+        vec![
+            "actor.weight",
+            "fusion2.bias",
+            "fusion2.weight",
+            "rec2.leak",
+            "rec2.weight",
+        ]
+    );
+    assert_eq!(changed_by_tensor["fusion2.weight"], TRUNK_UNITS);
+    assert_eq!(changed_by_tensor["fusion2.bias"], 1);
+    assert_eq!(changed_by_tensor["rec2.weight"], RECURRENT_UNITS * 2 - 1);
+    assert_eq!(changed_by_tensor["rec2.leak"], 1);
+    assert_eq!(changed_by_tensor["actor.weight"], 4);
+
+    // Exact determinism on reload.
+    let reloaded = C3Genome::from_json(&parent.to_json().unwrap()).unwrap();
+    let a = parent
+        .mutated_recurrent_unit(&mut EvolutionDraws::new(17, 2, 3, b"det"), 0.05)
+        .unwrap();
+    let b = reloaded
+        .mutated_recurrent_unit(&mut EvolutionDraws::new(17, 2, 3, b"det"), 0.05)
+        .unwrap();
+    assert_eq!(a.id(), b.id());
+}
+
+#[test]
+fn antithetic_pair_and_scaled_direction_are_symmetric_and_scale_invariant() {
+    let parent = C3Genome::random(23, 0);
+    let mut draws = EvolutionDraws::new(23, 1, 0, b"nes-pair");
+    let (plus, minus, eps) = parent.mutated_antithetic_pair(&mut draws, 0.05).unwrap();
+    assert_eq!(eps.len(), parent.parameter_count());
+    assert_ne!(plus.id(), parent.id());
+    assert_ne!(minus.id(), parent.id());
+    assert_ne!(plus.id(), minus.id());
+
+    // Antithetic probes sit symmetrically opposite around unclamped parent weights.
+    let mut checked = 0usize;
+    for (((_, pw), (_, pl)), (_, mn)) in parent
+        .file
+        .weights
+        .iter()
+        .zip(&plus.file.weights)
+        .zip(&minus.file.weights)
+    {
+        for ((&p, &a), &b) in pw.values.iter().zip(&pl.values).zip(&mn.values) {
+            if a.abs() < PARAMETER_LIMIT - 1e-3 && b.abs() < PARAMETER_LIMIT - 1e-3 {
+                assert!(((a + b) * 0.5 - p).abs() < 1e-5);
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 10_000);
+
+    // Direction scaling is normalized to unit RMS, so scaling `eps` by 5.0 gives the exact same step.
+    let step_a = parent.with_scaled_direction(&eps, 0.05).unwrap();
+    let scaled_eps: Vec<f32> = eps.iter().map(|&v| v * 5.0).collect();
+    let step_b = parent.with_scaled_direction(&scaled_eps, 0.05).unwrap();
+    assert!(step_a.distance(&step_b) < 1e-6);
+
+    // Zero direction is a no-op.
+    let zero_dir = vec![0.0_f32; parent.parameter_count()];
+    let unchanged = parent.with_scaled_direction(&zero_dir, 0.05).unwrap();
+    assert_eq!(unchanged.id(), parent.id());
+}
+
+#[test]
+fn soft_weight_decay_preserves_leak_logits_and_pulls_back_overgrown_actor() {
+    let mut file = C3Genome::random(31, 0).file;
+    // Inflate actor.weight to ~6x its Xavier init RMS so excess-RMS decay triggers.
+    for w in &mut file.weights.get_mut("actor.weight").unwrap().values {
+        *w *= 6.0;
+    }
+    let inflated = C3Genome::from_file(file);
+    let decayed = inflated.with_soft_weight_decay();
+
+    // Leak logits are bit-identical (never pulled toward zero).
+    assert_eq!(
+        decayed.file.weights["rec1.leak"].values,
+        inflated.file.weights["rec1.leak"].values
+    );
+    assert_eq!(
+        decayed.file.weights["rec2.leak"].values,
+        inflated.file.weights["rec2.leak"].values
+    );
+    // Uninflated non-readout layers stay untouched at init RMS.
+    assert_eq!(
+        decayed.file.weights["rec2.weight"].values,
+        inflated.file.weights["rec2.weight"].values
+    );
+    // Inflated actor shrinks measurably (>0.5% pull when at 6x init RMS).
+    let rms_before = inflated
+        .layer_rms()
+        .into_iter()
+        .find(|(n, _)| n == "actor")
+        .unwrap()
+        .1;
+    let rms_after = decayed
+        .layer_rms()
+        .into_iter()
+        .find(|(n, _)| n == "actor")
+        .unwrap()
+        .1;
+    assert!(
+        rms_after < rms_before * 0.994,
+        "expected overgrown actor RMS {rms_before} to shrink, got {rms_after}"
+    );
+}
