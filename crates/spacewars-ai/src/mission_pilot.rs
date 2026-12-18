@@ -117,6 +117,8 @@ mod defended_recovery;
 mod disengagement;
 #[path = "mission_keep_out.rs"]
 mod keep_out;
+#[path = "mission_pod_survival.rs"]
+mod pod_survival;
 pub use disengagement::{
     ContinuationReport, DisengagementAttempt, MissionDisengagement, Successor, SuccessorComparison,
     SuccessorComparisonJob, SuccessorContinuation,
@@ -369,6 +371,7 @@ pub struct MaterialMissionPilot {
     /// When the launch that climbed out of a gap, as a launch does beside a
     /// tank, began, so that it goes on doing so for the rest of that launch.
     gap_launch: Option<u64>,
+    pod_survival: pod_survival::PodSurvival,
     multi_seat: crate::multi_seat::MultiSeatView,
 }
 
@@ -470,6 +473,7 @@ impl MaterialMissionPilot {
             leaving: None,
             combat_withheld: None,
             gap_launch: None,
+            pod_survival: pod_survival::PodSurvival::default(),
             multi_seat: crate::multi_seat::MultiSeatView::default(),
         }
     }
@@ -588,11 +592,12 @@ impl MaterialMissionPilot {
                 .as_ref()
                 .map_or(self.telemetry.goal.label(), |c| c.label())
         } else if self.telemetry.goal == MissionGoal::Recover {
-            // A pod's departure from a defended planet has no recovery task.
-            self.telemetry.recovery.as_ref().map_or(
-                self.telemetry.reason.unwrap_or(self.telemetry.goal.label()),
-                |r| r.label(),
-            )
+            // Active survival or departure reasons take precedence over a
+            // retained recovery task's last phase label.
+            self.telemetry
+                .reason
+                .or_else(|| self.telemetry.recovery.as_ref().map(|r| r.label()))
+                .unwrap_or_else(|| self.telemetry.goal.label())
         } else if let Some(combat) = &self.telemetry.combat {
             combat.goal
         } else {
@@ -1075,6 +1080,7 @@ impl MaterialMissionPilot {
             }
         }
         self.seen_losses = losses;
+        self.observe_pod_survival(o);
         // A destination that opposing ground units come to hold is dropped
         // here, before sun avoidance, disarmed controls or anything else below
         // can return and keep it. A pilot out of its ship there leaves its
@@ -1129,7 +1135,7 @@ impl MaterialMissionPilot {
                     obstacle: MissionObstacleId::Sun,
                     waypoint: sun.position + up * (sun.radius + 110.0),
                 });
-                return self.guide(o, up * 25.0);
+                return self.pod_sun_escape_intent(o, up);
             }
         }
         if let Some(intent) = self.keep_out_intent(o) {
@@ -1143,7 +1149,16 @@ impl MaterialMissionPilot {
         {
             return intent;
         }
+        if let Some(intent) = self.pod_boundary_intent(o) {
+            return intent;
+        }
         if let Some(intent) = self.pod_departure_intent(o) {
+            return intent;
+        }
+        if let Some(intent) = self.pod_return_intent(o) {
+            return intent;
+        }
+        if let Some(intent) = self.airborne_pilot_intent(o) {
             return intent;
         }
         if let Some(recovery) = &mut self.recovery {
@@ -1935,7 +1950,8 @@ impl MaterialMissionPilot {
         if (matches!(
             self.telemetry.goal,
             MissionGoal::Hunt | MissionGoal::Watch | MissionGoal::Transfer | MissionGoal::Disengage
-        ) || self.pod_departure.is_some())
+        ) || self.pod_departure.is_some()
+            || self.pod_survival.fast_return.is_some())
             && let Some(avoidance) = self.telemetry.avoidance
         {
             match avoidance.obstacle {
