@@ -47,6 +47,11 @@ struct WaterMark {
     samples: u64,
 }
 
+pub(super) enum Refuge {
+    Roof(Block),
+    Step(Block, ColliderId, Vec2),
+}
+
 #[derive(Default)]
 pub(super) struct Shelter {
     visits: BTreeMap<Footing, ShelterHistory>,
@@ -295,7 +300,8 @@ impl Shelter {
         !self.runoff[slot].contains(cell)
     }
 
-    fn watch(&mut self, blocks: &[Block], rain: &RainEvent) {
+    fn watch(&mut self, blocks: &[Block], rain: &RainEvent, suit: SpacelingSpec) {
+        let visor = suit.half_height() + suit.half_segment;
         let pitch = rain.layout.pitch;
         for &block in blocks {
             if !block.covered {
@@ -314,7 +320,7 @@ impl Shelter {
                         if step.site.key == block.key
                             && let Some(gauge) = &mut step.installed
                         {
-                            gauge.observe(i, depth);
+                            gauge.observe_step(i, depth, visor);
                         }
                         if let Some(gauge) = step.gauges.get_mut(&block.key) {
                             gauge.observe(i, depth);
@@ -511,13 +517,13 @@ impl Stranded {
         world: &PhysicsWorld,
         blocks: &[Block],
         around: Surroundings<'_>,
-    ) -> Option<Block> {
+    ) -> Option<Refuge> {
         let rain = around.rain_step?;
         // Another shower can find it still standing under the last roof.
         if self.phase == Phase::Standing && self.place.block().is_some_and(|block| block.covered) {
             self.enter(Phase::Sheltering);
         }
-        self.shelter.watch(blocks, rain);
+        self.shelter.watch(blocks, rain, self.spaceling.spec());
         // One move for runoff per shower. A lost foothold, a crow or
         // rising floor water still gets its usual response.
         if self.shelter.moved {
@@ -537,9 +543,9 @@ impl Stranded {
         }
         let here = here?;
         let away = |block: &Block| block.key[0].abs_diff(here.key[0]);
-        // A brief puddle can drain before the crossing is over. Only leave
-        // this digit for waist-deep water, after at least a second of wet
-        // boots and at least as long as the flight would take.
+        // A brief puddle can drain before the crossing is over. Only
+        // cross to another bare roof for waist-deep water, after at
+        // least a second of wet boots and the expected flight time.
         let leave_digit = wet >= SECOND && here.runoff_reaches(rain, self.motion().position);
         let worth_trip = |block: &Block| match away(block) {
             0 => true,
@@ -556,6 +562,63 @@ impl Stranded {
                 && worth_trip(block)
                 && self.accessible_cover(world, block, around)
         });
-        self.preferred_cover(roofs, away)
+        if let Some(roof) = self.preferred_cover(roofs, away) {
+            return Some(Refuge::Roof(roof));
+        }
+        self.step_out_of_runoff(world, blocks, around, here)
+    }
+
+    /// The stone under an installed step can flood while its top
+    /// stays dry. Check the wood itself. Keep the pilot's weight on
+    /// a loose step, which can float away if left unattended.
+    fn step_out_of_runoff(
+        &self,
+        world: &PhysicsWorld,
+        blocks: &[Block],
+        around: Surroundings<'_>,
+        here: Block,
+    ) -> Option<Refuge> {
+        if self.shelter.steps().all(|(_, site)| site.key == here.key) {
+            return None;
+        }
+        let support = self.spaceling.snapshot(world)?.support?.collider;
+        let from = if support.entity == perch() {
+            None
+        } else {
+            let step = self.supporting_step(world, here, support)?;
+            if !here.braced(world, step) {
+                return None;
+            }
+            Some(step)
+        };
+        let landing = |(id, site): (BodyId, Block)| {
+            if site.key == here.key || site.feet.y < here.feet.y || site.headroom > here.headroom {
+                return None;
+            }
+            // Only cross to the next digit after a second of wet
+            // boots and evidence that its step offers better shelter.
+            let away = site.key[0].abs_diff(here.key[0]);
+            match away {
+                0 => {}
+                1 if self.shelter.wet_ticks >= SECOND => {
+                    let better = match from {
+                        Some(step) => self.shelter.compare_steps(id, step).is_gt(),
+                        None => self.shelter.protection(site, Some(id)) == Protection::Proven,
+                    };
+                    if !better {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+            let (site, wood, top) = self.step_landing(world, blocks, around, site, id)?;
+            self.reachable(world, top)
+                .then_some((away, Refuge::Step(site, wood, top)))
+        };
+        self.shelter
+            .steps()
+            .filter_map(landing)
+            .min_by_key(|(away, _)| *away)
+            .map(|(_, step)| step)
     }
 }

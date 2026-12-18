@@ -12,7 +12,7 @@ fn reach(state: &mut ClockState, stage: Stage) -> ClockWoodTrip {
     panic!("wanted {stage:?}, got {:?}", trip(state));
 }
 
-fn tight_ledge() -> Build {
+fn tight_ledge(wait: u64) -> Build {
     let TwoSteps {
         mut state,
         home,
@@ -67,7 +67,7 @@ fn tight_ledge() -> Build {
     assert_eq!(fittings(&state), 0);
     reach(&mut state, Stage::Delivered);
     assert_eq!(fittings(&state), 2);
-    advance_to(&mut state, start + 81 * SECOND);
+    advance_to(&mut state, start + wait);
     assert_eq!(standing_on(&state, upper), shelf);
     assert_eq!(spaceling(&state).shelter.steps().len(), 2);
     assert!(home.braced(state.arena.world().unwrap(), step));
@@ -89,7 +89,7 @@ fn a_step_on_a_previously_dry_shelf_can_still_win_the_next_comparison() {
         step,
         upper,
         ..
-    } = tight_ledge();
+    } = tight_ledge(81 * SECOND);
     let shelf = standing_on(&state, upper);
     state.config.rain_amount = ClockRainAmount::Medium;
     start(&mut state, ClockEventKind::Rain);
@@ -147,7 +147,7 @@ fn the_builder_takes_off_as_the_braced_step_loses_its_digit_at_six() {
         upper,
         cleat,
         ..
-    } = tight_ledge();
+    } = tight_ledge(81 * SECOND);
     let shelf = standing_on(&state, upper);
     state.config.rain_amount = ClockRainAmount::Heavy;
     start(&mut state, ClockEventKind::Rain);
@@ -213,4 +213,65 @@ fn the_builder_takes_off_as_the_braced_step_loses_its_digit_at_six() {
     assert_eq!(pilot.phase, Phase::Standing);
     assert_eq!(pilot.perch.unwrap().key, [1, 0, 3]);
     assert!(pilot.shelter.knows_step(upper, shelf));
+}
+
+#[test]
+fn after_six_a_wet_landing_sends_the_pilot_back_to_the_proven_step() {
+    let Build {
+        mut state,
+        step,
+        upper,
+        ..
+    } = tight_ledge(3633);
+    let shelf = standing_on(&state, upper);
+    for amount in [ClockRainAmount::Heavy, ClockRainAmount::Medium] {
+        state.config.rain_amount = amount;
+        start(&mut state, ClockEventKind::Rain);
+        while state.event_kind().is_some() {
+            advance_clock(&mut state);
+        }
+        assert_eq!(supported_by(&state, upper), shelf);
+        let later = state.simulation_tick() + 1273;
+        advance_to(&mut state, later);
+    }
+    let pilot = spaceling(&state);
+    assert_eq!(
+        pilot.shelter.protection(shelf, Some(upper)),
+        Protection::Proven
+    );
+    let flights = pilot.flights;
+    state.config.rain_amount = ClockRainAmount::Light;
+    start(&mut state, ClockEventKind::Rain);
+    let mut wet = 0;
+    let mut back = 0;
+    let mut landings = Vec::new();
+    while let Some(ActiveEvent::Rain(rain)) = &state.active_event {
+        let pilot = spaceling(&state);
+        let suit = pilot
+            .spaceling
+            .snapshot(state.arena.world().unwrap())
+            .unwrap();
+        // The launch decision precedes the last tick of contact.
+        if pilot
+            .perch
+            .is_some_and(|b| b.wet_boot(rain, pilot.feet, pilot.angle))
+        {
+            assert_eq!(suit.support.unwrap().collider.entity, perch());
+            assert_eq!(state.reading().unwrap().hour(), 6);
+            wet += 1;
+        }
+        if pilot.phase == Phase::Sheltering {
+            let foot = suit.support.unwrap().collider.entity;
+            if landings.last() != Some(&foot) {
+                landings.push(foot);
+            }
+            back += u64::from(foot == upper.entity);
+        }
+        advance_clock(&mut state);
+    }
+    assert_eq!(landings, [step.entity, perch(), upper.entity]);
+    assert_eq!(spaceling(&state).flights, flights + 3);
+    assert_eq!(wet, SECOND);
+    assert!(back > 44 * SECOND);
+    assert_eq!(supported_by(&state, upper), shelf);
 }

@@ -157,6 +157,7 @@ fn rain_on_the_last_tick_of_fitting_leaves_two_loose_pieces() {
         home,
         step,
         cleat,
+        upper,
         ..
     } = fitting();
     start(&mut state, ClockEventKind::Rain);
@@ -171,6 +172,19 @@ fn rain_on_the_last_tick_of_fitting_leaves_two_loose_pieces() {
     assert_eq!(fittings(&state), 0);
     assert!(spaceling(&state).shelter.knows_step(step, home));
     assert!(!spaceling(&state).shelter.knows_step(cleat, home));
+
+    // The interrupted job still leaves the pilot on the cleat.
+    // Leave the loose wood and get back to the higher step.
+    for _ in 0..flight::TRIP_TICKS {
+        tick(&mut state);
+        let pilot = spaceling(&state);
+        if pilot.phase == Phase::Sheltering {
+            assert_ne!(supported_by(&state, upper), home);
+            assert_eq!(fittings(&state), 0);
+            return;
+        }
+    }
+    panic!("did not get back upstairs after the interruption");
 }
 
 #[test]
@@ -433,4 +447,92 @@ fn a_low_diversion_climbs_while_crossing_to_the_braced_step() {
         tick(&mut state);
     }
     panic!("failed to reach the step above the tree");
+}
+
+#[test]
+fn with_two_untested_steps_the_pilots_weight_can_hold_the_loose_one() {
+    let Build {
+        mut state,
+        home,
+        step,
+        upper,
+        start: delivered,
+        ..
+    } = braced();
+    let above = standing_on(&state, upper);
+    while state.simulation_tick() < delivered + 7441 {
+        tick(&mut state);
+    }
+    let pilot = spaceling(&state);
+    assert!(pilot.shelter.compare_steps(step, upper).is_eq());
+    assert!(
+        pilot.departure_energy(home.feet - pilot.feet)
+            < pilot.departure_energy(above.feet - pilot.feet)
+    );
+    assert_eq!(shower(&mut state, upper, ClockRainAmount::Light), 0);
+    for _ in 0..2200 {
+        tick(&mut state);
+    }
+    assert!(shower(&mut state, upper, ClockRainAmount::Medium) < 8 * SECOND);
+    assert!(home.braced(state.arena.world().unwrap(), step));
+    assert_eq!(supported_by(&state, upper), above);
+}
+
+#[test]
+fn a_flooded_bare_perch_sends_the_pilot_to_the_step_above_it() {
+    let Build {
+        mut state,
+        home,
+        step,
+        upper,
+        start: delivered,
+        ..
+    } = braced();
+    let above = standing_on(&state, upper);
+    while state.simulation_tick() < delivered + 5350 {
+        tick(&mut state);
+    }
+    for amount in [ClockRainAmount::Heavy, ClockRainAmount::Medium] {
+        shower(&mut state, upper, amount);
+        for _ in 0..3458 {
+            tick(&mut state);
+        }
+    }
+    let pilot = spaceling(&state);
+    let ledge = pilot.perch.unwrap();
+    assert!(ledge.covered && ledge.feet.y < above.feet.y);
+    assert_eq!(ledge.key[0], above.key[0]);
+    let suit = pilot
+        .spaceling
+        .snapshot(state.arena.world().unwrap())
+        .unwrap();
+    assert_eq!(suit.support.unwrap().collider.entity, perch());
+    let flights = pilot.flights;
+    // Rain starts on dry stone. Wait for real runoff before spending
+    // fuel. Once the pilot lands upstairs, verify every remaining tick.
+    state.config.rain_amount = ClockRainAmount::Light;
+    start(&mut state, ClockEventKind::Rain);
+    let (mut wet, mut upstairs) = (0, 0);
+    while let Some(ActiveEvent::Rain(rain)) = &state.active_event {
+        let pilot = spaceling(&state);
+        if pilot
+            .perch
+            .is_some_and(|b| b.wet_boot(rain, pilot.feet, pilot.angle))
+        {
+            wet += 1;
+        }
+        if pilot.phase == Phase::Flying {
+            assert!(wet >= SECOND / 2);
+        }
+        if upstairs > 0 || (pilot.phase == Phase::Sheltering && pilot.perch == Some(above)) {
+            assert_eq!(supported_by(&state, upper), above);
+            upstairs += 1;
+        }
+        tick(&mut state);
+    }
+    assert!(upstairs > 40 * SECOND);
+    assert!((SECOND / 2..SECOND).contains(&wet));
+    assert_eq!(spaceling(&state).flights, flights + 1);
+    assert_eq!(supported_by(&state, upper), above);
+    assert!(home.braced(state.arena.world().unwrap(), step));
 }

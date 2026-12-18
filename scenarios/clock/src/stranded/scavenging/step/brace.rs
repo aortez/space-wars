@@ -244,16 +244,28 @@ impl Stranded {
 
     /// Leave the secured piece on its own. Check the higher refuge
     /// again in case the digit or the wood moved while we were away.
-    pub(in crate::stranded::scavenging) fn return_from_build(
+    pub(in crate::stranded) fn return_from_build(
         &mut self,
         world: &PhysicsWorld,
         around: Surroundings<'_>,
         trip: Trip,
     ) -> bool {
-        let Plan::Brace { refuge, .. } = trip.plan else {
+        let Plan::Brace {
+            refuge,
+            watch_until,
+            ..
+        } = trip.plan
+        else {
             return false;
         };
-        if trip.stage != Stage::Delivered || self.perch != trip.site || self.still < STAND_TICKS {
+        // Rain can catch the pilot on the work site. Once steady,
+        // resume the watch upstairs even if the cut or fit was lost.
+        let interrupted =
+            around.raining() && trip.stage == Stage::Abandoned && self.age < watch_until;
+        if (trip.stage != Stage::Delivered && !interrupted)
+            || self.perch != trip.site
+            || self.still < STAND_TICKS
+        {
             return false;
         }
         let Some(there) = self.shelter.delivery(refuge).and_then(|job| job.site) else {

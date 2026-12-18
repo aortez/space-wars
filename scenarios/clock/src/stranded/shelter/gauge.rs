@@ -7,6 +7,7 @@ struct Flood {
     peak: f32,
     observed: u64,
     wet: u64,
+    submerged: u64,
 }
 
 impl Flood {
@@ -64,6 +65,13 @@ impl StepGauge {
         self.previous = Flood::default();
     }
 
+    pub(super) fn observe_step(&mut self, column: usize, depth: f32, visor: f32) {
+        self.observe(column, depth);
+        if column == self.column && depth >= self.boot - BOOT_HEIGHT + visor {
+            self.current.submerged += 1;
+        }
+    }
+
     pub(super) fn observe(&mut self, column: usize, depth: f32) {
         if column != self.column {
             return;
@@ -83,7 +91,13 @@ impl StepGauge {
         } else {
             (self.previous, other.previous)
         };
-        a.observed >= full && b.saved(a).is_some_and(|ticks| ticks >= super::SECOND)
+        // When both steps already exist, compare how long the water
+        // would reach the boots and visor at each installed height.
+        // A single splash can set the peak for the whole storm.
+        a.observed >= full
+            && a.observed == b.observed
+            && a.submerged <= b.submerged
+            && a.wet + super::SECOND <= b.wet
     }
 
     pub(super) fn saved(&self, other: &Self) -> Option<u64> {
@@ -163,6 +177,27 @@ mod tests {
         }
         assert!(!a.drier_than(&b));
         assert!(!b.drier_than(&a)); // Only one wet tick.
+    }
+
+    #[test]
+    fn choose_between_built_steps_by_time_at_the_boots_and_visor() {
+        let make = |height| StepGauge::installed([0.; 2], engine_core::Vec2::new(0.1, height));
+        let mut low = make(0.25);
+        let mut high = make(0.5);
+        let suit = engine_rapier::spaceling::SpacelingSpec::default();
+        let visor = suit.half_height() + suit.half_segment;
+        for tick in 0..crate::rain::RAINING_TICKS {
+            high.observe_step(1, if tick == 0 { 4. } else { 0.5 }, visor);
+            low.observe_step(1, 0.4, visor);
+        }
+        // A wet visor up high and just wet boots below.
+        assert!(!high.drier_than(&low));
+        high.observe_step(1, 0., visor);
+        low.observe_step(1, 2., visor);
+        // Now equally long over the face. The higher splash should
+        // not outweigh a whole shower with wet boots.
+        assert!(high.drier_than(&low));
+        assert!(!low.drier_than(&high));
     }
 
     #[test]

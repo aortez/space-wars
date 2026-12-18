@@ -237,8 +237,8 @@ impl Stranded {
     }
 
     /// Prefer a direct return. Among reachable steps, compare actual
-    /// protection and flight cost. Keep following the chosen body in
-    /// flight instead of switching targets as the distances change.
+    /// protection, the need for ballast and flight cost. Keep following
+    /// the chosen body in flight as the distances change.
     pub(in crate::stranded) fn find_step(
         &self,
         world: &PhysicsWorld,
@@ -266,6 +266,12 @@ impl Stranded {
             rank(a)
                 .cmp(&rank(b))
                 .then_with(|| self.shelter.compare_steps(body(a.1), body(b.1)))
+                // With equally good footing, put the pilot's weight
+                // on the loose piece. The peg can hold the other one.
+                .then_with(|| {
+                    b.0.braced(world, body(b.1))
+                        .cmp(&a.0.braced(world, body(a.1)))
+                })
                 .then_with(|| energy(b.2).total_cmp(&energy(a.2)))
         })
     }
@@ -273,7 +279,7 @@ impl Stranded {
     /// The step can shift after takeoff. Look for a level top on the
     /// same piece and real support underneath it before committing and
     /// throughout the return flight.
-    fn step_landing(
+    pub(in crate::stranded) fn step_landing(
         &self,
         world: &PhysicsWorld,
         blocks: &[Block],

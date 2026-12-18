@@ -1062,9 +1062,19 @@ impl Stranded {
                 self.pause_on_floor();
             } else if self.off_place() {
                 self.fly(self.place);
-            } else if let Some(block) = drier {
+            } else if let Some(refuge) = drier {
                 self.shelter.moved = true;
-                self.fly(Place::Block(block));
+                match refuge {
+                    shelter::Refuge::Roof(block) => self.fly(Place::Block(block)),
+                    shelter::Refuge::Step(site, wood, top) => self.fly_to_step(site, wood, top),
+                }
+            } else if self.phase == Phase::Sheltering
+                && self.still == STAND_TICKS
+                && around.rain_step.is_some()
+                && !self.shelter.moved
+                && let Some(trip) = self.trip
+            {
+                self.return_from_build(world, around, trip);
             }
             return;
         }
