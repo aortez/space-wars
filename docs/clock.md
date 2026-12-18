@@ -2250,15 +2250,24 @@ bare ledge and the piece of wood on it.
 
 Some roofs drip. If water reaches 5 cm up its boots for half a second
 straight, it looks for a drier ledge on the same digit. A puddle can drain
-in the time it takes to cross to another digit. The pilot will try either
-neighbor only when the water reaches its waist and its boots have been wet
-for at least a second and at least the time needed to cross at full speed.
+in the time it takes to cross to another digit. To try a bare ledge on
+a neighboring digit the pilot waits for waist-deep water, at least a
+second of wet boots and at least the time needed to cross at full speed.
 
 It will fly level or up, to a gap no taller than its own, clear of crows
 and the floor pools. It remembers where it has seen a centimeter of water
 on the ledge or its roof, or a drop in the gap, and rules those places out
 for the shower. It tries its own digit first, then either neighbor.
 Within each group, the same allowance for a better roof applies.
+
+If none of those roofs qualify, a wooden step may still rise above
+the runoff. From bare stone or a braced step the pilot checks for a
+reachable dry top on another cell at least as high, under a roof at
+least as low. It tries its own digit first. After a full second of
+wet boots it can cross to a step on the next digit. From stone it
+needs a step that kept it dry before. From a braced step it needs a
+better one. The pilot avoids leaving a loose step for another piece
+of wood in a flood.
 
 It keeps the peak water depth on each half of each covered ledge for
 the next wood trip. A new shower replaces these readings. When a digit
@@ -2413,12 +2422,44 @@ path up, it flies the same piece to the higher ledge. Rain can interrupt
 the job. With the wood in hand it may finish a lift to a dry landing.
 Without a useful cut the pilot can scout a promising roof on its own.
 
+**Securing the first step.** While the pilot is upstairs, the empty
+step can float. If both halves of its ledge flooded deeply enough,
+the pilot can [build a brace](design/spaceling-joinery.md). It cuts
+a smaller block from the matching remnant on the floor. It can land
+beside the step or land on top and tip the block over the edge. The
+pilot jumps onto the new block, turns to reach the old step and works
+for one second with a free hand. Both pieces must stay level on the
+same support with their edges within a centimeter.
+
+Two gold inlays mark the peg into the ledge and the joint between
+the pieces. Both carry load and can break. The pilot can return to
+the upper step and leave the brace to hold through a flood. A change
+of digit releases the peg even if the same square lights up again.
+The two pieces can fall together. The pilot cannot take them apart.
+If rain interrupts the work, the pilot can still leave the loose
+pieces and return to its higher step once it has steady footing.
+
+Up to six pieces can turn drops aside on the digits. Each ledge
+accounts for the pieces together when displacing runoff. The water
+solver reserves a quarter of the width for flow. Excess pieces still
+feel buoyancy.
+
 **Coming back.** When rain finds the pilot out in the open, it checks
 its [remembered steps](design/spaceling-scavenging.md#back-before-0330)
 first. Each needs the same piece on the same covered cell, a stable
 top high enough to keep its boots dry and room to land. The pilot
-favors a step at its feet, then a direct flight, past protection and
-lower charge cost. It aims for the wood where it lies now. If the wood
+favors a step at its feet, then a direct flight and better protection.
+On a tie it favors the loose step over a braced one. The pilot's weight
+can hold the loose piece down. Lower charge cost breaks any remaining
+tie.
+
+Between two steps that have yet to prove themselves, the pilot compares
+the same complete storm at both installed heights. A step wins that
+comparison if water reached boot height for at least a second less and
+visor height for no longer. Only a visit can earn a dry record. The
+stricter peak depth test still applies to moving wood to a new site.
+
+The pilot aims for the wood where it lies now. If the wood
 moves during the approach, the pilot looks for other shelter. After
 two showers soak it on the step, the pilot will try a nearby roof that
 previously kept it dry if the roof is at least as low.
@@ -2429,7 +2470,10 @@ a safe turn. If the wood is out of reach, the pilot can land on a
 closer block in the same row and recharge for the last hop. It can
 also finish braking over a dry floor panel to recharge. From the
 ground it will plan two flights for a proven step, choosing a covered
-stop along the way. It checks the step again before leaving.
+stop along the way. It checks the step again before leaving. On a
+climbing approach to a step, the pilot looks ahead one braking
+distance each tick to clear branches without delaying the crossing
+for a distant tree.
 
 A change from 03:27 to 03:28 leaves a step on the 2 alone. At 03:30
 the 3 replaces every cell of the 2, including the bottom row that
@@ -2470,14 +2514,17 @@ still reads `abandoned`. Floor deliveries stay one-off jobs.
 The optional `stranded.spaceling.wood_trip` in `clock state` shows
 the latest job and identifies its wood by `entity`. Its `stage` is
 `approaching`, `cutting`, `pulling`, `carrying`, `settling`, `climbing`,
-`delivered` or `abandoned`. A step trip includes `step_on`, the zero-based
-digit slot, column and row of the target ledge. A floor delivery omits
-it. When the pilot flies the bare piece, `entity` follows that piece
-and `cut_from` names the original log. When it pulls the shortened tip,
+`fitting`, `delivered` or `abandoned`. A step trip includes `step_on`,
+the zero-based digit slot, column and row of the target ledge. A floor
+delivery omits it. When the pilot flies the bare piece, `entity` follows
+that piece and `cut_from` names the original log. When it pulls the shortened tip,
 `entity` stays with the original log and `offcut` names the bare half
 left behind. The three horizontal positions `from_milli`, `goal_milli`
-and `at_milli` give the start, target and last observation in millimeters. The last observation stops
-updating when the trip ends.
+and `at_milli` give the start, target and last observation in millimeters.
+The last observation stops updating when the trip ends. While fitting,
+`entity` names the smaller block. Landing back on the upper step after
+building restores that step's delivery record.
+
 Returning for shelter leaves the delivery record alone. Moving a step
 changes the target and keeps both wood IDs. A repair starts a new trip.
 During the search, `approaching` shows the missing piece
@@ -7493,10 +7540,10 @@ The arena still steps once per moving frame. A pause advances neither timer.
 **Limits.** The fixture uses a single tree. A second admission returns
 `residents`, even after death. An occupied site returns `placement`.
 The same arena claim covers the entire grove in the event. The trees
-and their offcuts reserve 582 bodies, 582 colliders and 393 joints,
+and their offcuts reserve 585 bodies, 585 colliders and 399 joints,
 with up to 192 extra needle colliders during snow. The grove also
 reserves a body and collider for each of the 216 digit cells. Only
-cells still holding loose wood need their own square after the visitor
+cells still holding wood need their own square after the visitor
 leaves. A resize translates the trees and fallen wood together.
 A tree that falls entirely below the room leaves on its own. The last
 one out releases the claim.
@@ -7504,13 +7551,14 @@ one out releases the claim.
 | Work | Limit per tree |
 | --- | --- |
 | Wood, including shed and detached segments | 96 bodies over the stay, with at most 96 hinges |
-| Loose offcuts | At most one per segment, up to 96 extra bodies without hinges or tissue |
+| Loose offcuts | One per segment and one extra block for a brace, up to 97 bodies without tissue |
+| Joinery | One peg and one timber joint |
 | Roots | 35 cells in the ball, at most 35 anchors |
 | Shoots and cones together | 64, including retained foliage on shed wood |
 | Tissue | 195 across all pieces, with the conifer policy's own 160 limit |
-| Arena reservation | 194 bodies, 194 colliders and 131 joints |
+| Arena reservation | 195 bodies, 195 colliders and 133 joints |
 | Light per biological second | 64 living needle tips and 64 candidate sites, in batches of up to 64 |
-| Immersion per moving frame with water | One box query per solid, at most 193 |
+| Immersion per moving frame with water | One box query per solid, at most 194 |
 
 **Reproduction.** Run the focused physics and biology tests, then the
 render checks and the idle measurement. Set `SPACEWARS_CLOCK_ARTIFACTS`
