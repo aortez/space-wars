@@ -1634,8 +1634,8 @@ fn nes_and_unit_arms_breed_persist_prune_and_resume_deterministically() {
             .nes
             .islands
             .iter()
-            .any(|isl| isl.last_grad.len() == dim && isl.path.len() == dim),
-        "expected populated NES vectors on gen 2"
+            .all(|isl| isl.last_grad.len() == dim && isl.path.len() == dim),
+        "expected populated NES vectors on both islands at gen 2"
     );
     let nes_path_2 = dir_resumed.path().join("nes/2.bin");
     assert!(nes_path_2.exists());
@@ -1695,15 +1695,21 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
         .map(|g| g.id().to_owned())
         .collect();
     let empty_nes = selection::NesState::default();
-    let plan = ztrainer.breed(&zcfg, 2, &empty_nes).unwrap();
-    for (c_idx, meta) in plan.children.iter().enumerate() {
-        let parent_id = plan.population[meta.parent_slot].id();
-        let child_id = plan.population[plan.first_child + c_idx].id();
-        assert_eq!(
-            child_id, parent_id,
-            "zero-budget arm {:?} altered child {c_idx}",
-            meta.arm
-        );
+    for (pert, resets, sigma) in [(0, 0, 0.0), (0, 0, 0.05), (200, 0, 0.0)] {
+        let mut check_cfg = zcfg.clone();
+        check_cfg.perturbations = pert;
+        check_cfg.resets = resets;
+        check_cfg.sigma = sigma;
+        let plan = ztrainer.breed(&check_cfg, 2, &empty_nes).unwrap();
+        for (c_idx, meta) in plan.children.iter().enumerate() {
+            let parent_id = plan.population[meta.parent_slot].id();
+            let child_id = plan.population[plan.first_child + c_idx].id();
+            assert_eq!(
+                child_id, parent_id,
+                "zero-effect budget ({pert},{resets},{sigma}) arm {:?} altered child {c_idx}",
+                meta.arm
+            );
+        }
     }
     ztrainer.run_generation().unwrap();
     for g in &ztrainer.population {
@@ -1726,7 +1732,9 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
     let prev_grad_0 = trainer.nes.islands[0].last_grad.clone();
     assert_eq!(prev_grad_0.len(), dim);
 
-    // Edit islands 2 -> 4 before gen 3: must match a control run whose NES state was cleared.
+    // Edit islands 2 -> 1 before gen 3 (8 NES slots on island 0, so stale NES state WOULD
+    // breed momentum proposals if not cleared): verify the stale plan differs, then verify
+    // `run_generation` matches a control run whose NES state was explicitly cleared.
     let dir_ctrl = tempfile::tempdir().unwrap();
     let mut ctrl = Trainer::new(cfg.clone(), dir_ctrl.path().into()).unwrap();
     ctrl.run_generation().unwrap();
@@ -1734,12 +1742,27 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
     ctrl.nes.reset();
 
     let mut edit_isl = cfg.clone();
-    edit_isl.islands = 4;
+    edit_isl.islands = 1;
+    let stale_plan = trainer.breed(&edit_isl, 3, &trainer.nes).unwrap();
+    let clean_plan = trainer.breed(&edit_isl, 3, &empty_nes).unwrap();
+    let stale_ids: Vec<&str> = stale_plan.population[stale_plan.first_child..]
+        .iter()
+        .map(|g| g.id())
+        .collect();
+    let clean_ids: Vec<&str> = clean_plan.population[clean_plan.first_child..]
+        .iter()
+        .map(|g| g.id())
+        .collect();
+    assert_ne!(
+        stale_ids, clean_ids,
+        "fixture must allocate enough NES slots for stale momentum to alter offspring"
+    );
+
     trainer.queue_edit(edit_isl.clone()).unwrap();
     ctrl.queue_edit(edit_isl.clone()).unwrap();
     trainer.run_generation().unwrap();
     ctrl.run_generation().unwrap();
-    assert_eq!(trainer.nes.islands.len(), 4);
+    assert_eq!(trainer.nes.islands.len(), 1);
     assert_eq!(trainer.nes, ctrl.nes);
     assert_eq!(
         trainer
@@ -1748,19 +1771,33 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
             .map(|g| g.id())
             .collect::<Vec<_>>(),
         ctrl.population.iter().map(|g| g.id()).collect::<Vec<_>>(),
-        "stale 2-island NES momentum leaked into 4-island breeding"
+        "stale 2-island NES momentum leaked into 1-island breeding"
     );
 
-    // Edit course mix Parkour -> Platforms with islands unchanged before gen 4: must also match
-    // a cleared-NES control while retaining the fresh Platforms gradients computed during gen 4.
+    // Edit course mix Parkour -> Platforms with islands unchanged (1 island, >= 8 NES slots)
+    // before gen 4: verify stale state would alter offspring, then confirm cleared-NES match
+    // while retaining the fresh Platforms gradients computed during gen 4.
     ctrl.nes.reset();
     let mut edit_mix = edit_isl.clone();
     edit_mix.case_mix = vec![duck_pat(ClockDuckCoursePattern::Platforms)];
+    let stale_mix = trainer.breed(&edit_mix, 4, &trainer.nes).unwrap();
+    let clean_mix = trainer.breed(&edit_mix, 4, &empty_nes).unwrap();
+    assert_ne!(
+        stale_mix.population[stale_mix.first_child..]
+            .iter()
+            .map(|g| g.id())
+            .collect::<Vec<_>>(),
+        clean_mix.population[clean_mix.first_child..]
+            .iter()
+            .map(|g| g.id())
+            .collect::<Vec<_>>(),
+        "course-edit fixture must consume NES momentum when not reset"
+    );
     trainer.queue_edit(edit_mix.clone()).unwrap();
     ctrl.queue_edit(edit_mix).unwrap();
     trainer.run_generation().unwrap();
     ctrl.run_generation().unwrap();
-    assert_eq!(trainer.nes.islands.len(), 4);
+    assert_eq!(trainer.nes.islands.len(), 1);
     assert_eq!(trainer.nes, ctrl.nes);
     assert_eq!(
         trainer
@@ -1777,7 +1814,7 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
             .nes
             .islands
             .iter()
-            .any(|isl| isl.last_grad.len() == dim && isl.path.len() == dim),
+            .all(|isl| isl.last_grad.len() == dim && isl.path.len() == dim),
         "expected fresh Platforms NES gradients to be retained after eval-change edit"
     );
 }

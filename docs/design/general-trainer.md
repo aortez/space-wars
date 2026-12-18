@@ -346,7 +346,7 @@ all on the same courses, so every genome is rated on the same scale. To keep dis
 `--islands 1..16` and clamped to `population / 2` for small populations). Each
 island breeds its own children via three-genome tournaments among its own kept
 genomes and runs survival ranking locally (children first on ties, best plus
-tie-diversity elite, then rank order). Every 25 generations, a simultaneous
+tie-diversity elite, then rank order). Every 100 generations, a simultaneous
 **rotating ring migration** copies each island's local leader into the weakest
 non-leader, non-champion slot of another island so breakthroughs spread without
 erasing independent basins. A run's first generation scores only its starting
@@ -388,16 +388,17 @@ sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
   consensus/path children while reserving at least one mirrored pair whenever
   an island receives `≥ 2` local NES slots (falling back to a single proposal
   or probe when an island gets only 1 slot). In generation summaries,
-  `effective_mutation.perturbations` counts a sparse-equivalent nominal budget
-  for `nes` while the operator itself perturbs all parameters densely at
+  `mutation.perturbations` is a rounded, share-weighted nominal budget while
+  the `nes` operator itself perturbs all 17,012 parameters densely at
   `0.20 × σ`. Per-island NES state persists atomically in `nes/<gen>.bin` and
   resets before breeding on evaluation/island-partition edits and after
   curriculum graduations.
 
 Each generation measures every arm's **child-beats-parent rate** (strictly
 higher fitness than its own parent on the exact same courses), **island
-survival rate**, and training-leader bonus, records them in `generations.jsonl`
-(`mutation_stats`) and `engine-agent analyze`, and updates per-arm EMA credit
+survival rate**, and training-leader bonus (`mutation_stats.leader_arm`; while
+`engine-agent analyze` separately reports robust champion promotions per arm),
+records them in `generations.jsonl` (`mutation_stats`), and updates per-arm EMA credit
 (`α = 0.15`) mapped via softmax with a **6% minimum share floor per arm**. When
 stagnated (`Phase::Plateau` / `Phase::Stuck`), `fine` is capped (`30%` / `12%`)
 and `Stuck` enforces exploration floors (`nes ≥ 22%`, `layer ≥ 16%`,

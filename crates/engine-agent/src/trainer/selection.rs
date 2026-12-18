@@ -359,7 +359,9 @@ pub(super) fn arm_spec(arm: MutationArm, baseline: Mutation, phase: Phase) -> Mu
             arm,
             mutation: Mutation {
                 perturbations: scale_budget(baseline.perturbations, 1.6, 80),
-                resets: if baseline.resets == 0 && baseline.perturbations == 0 {
+                resets: if baseline.resets == 0
+                    && (baseline.perturbations == 0 || baseline.sigma == 0.0)
+                {
                     0
                 } else {
                     baseline
