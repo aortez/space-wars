@@ -362,6 +362,14 @@ enum Ground {
     Pit,
 }
 
+/// Collision groups for survivor ground/sky probes: everything a spaceling
+/// meets, minus flying cannon rounds so a parting shell cannot spoof a floor
+/// or block the sky.
+pub(super) const PROBE_GROUPS: CollisionGroups = CollisionGroups {
+    memberships: wreck::GROUPS.memberships,
+    filter: wreck::GROUPS.filter & !scenario_scorched_earth::host::SHELL,
+};
+
 /// The ground under `x` for a spaceling whose feet stand at `feet`. The ray
 /// comes down from just above the highest step it could take, so the face
 /// high above never answers. It finds only what a spaceling meets, and never
@@ -373,7 +381,7 @@ fn ground(world: &PhysicsWorld, x: f32, feet: f32, scale: f32, spaceling: Physic
         Vec2::new(0.0, -1.0),
         RayCastOptions {
             max_distance: above + MAX_DROP * scale,
-            collision_groups: wreck::GROUPS,
+            collision_groups: PROBE_GROUPS,
             exclude_entity: Some(spaceling),
             ..Default::default()
         },
@@ -559,7 +567,7 @@ fn take_way(world: &PhysicsWorld, from: Vec2, to: Vec2, top: f32, scale: f32) ->
                     Vec2::new(x, top),
                     Vec2::new(0.0, -1.0),
                     RayCastOptions {
-                        collision_groups: wreck::GROUPS,
+                        collision_groups: PROBE_GROUPS,
                         ..Default::default()
                     },
                 )
@@ -650,7 +658,7 @@ fn sky_clear(
                 direction,
                 RayCastOptions {
                     max_distance: (top - at.y) / direction.y + spec(scale).half_height(),
-                    collision_groups: wreck::GROUPS,
+                    collision_groups: PROBE_GROUPS,
                     exclude_entity: Some(spaceling),
                     ..Default::default()
                 },

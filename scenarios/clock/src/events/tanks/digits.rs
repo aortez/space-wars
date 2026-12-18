@@ -1,8 +1,9 @@
 //! The face as the duel meets it: one fixed body with a box for every lit
 //! digit cell that stands, both colon cells and the AM/PM pixels, rebuilt when
-//! the reading changes or a cell comes loose. Rays meet the boxes, so shells
-//! burst on them and a plotting CPU plots around them. Contacts with them push
-//! nothing, so dirt and tanks pass the face as they always have.
+//! the reading changes or a cell comes loose. Rounds solve against the boxes so
+//! shells burst on them and a plotting CPU plots around them, while ordinary
+//! bodies (dirt, tanks, wreck pieces, spacelings) pass the face without solver
+//! contacts.
 use super::*;
 use crate::{
     DIGIT_SLOT_COUNT,
@@ -103,7 +104,7 @@ impl Solids {
                     cell.half,
                 );
                 collider.local_position = cell.center;
-                collider.solver_groups = CollisionGroups::NONE;
+                collider.solver_groups = scenario_scorched_earth::host::ROUND_SOLVER_SURFACE;
                 collider
             })
             .collect();

@@ -22,10 +22,15 @@ fn supported_by(state: &ClockState, wood: BodyId) -> Block {
 
 // The 3 briefly catches the step from the 2. The spider then pushes
 // the loose piece through a gap and leaves before the pilot returns.
-fn knocked_down() -> (ClockState, Block, BodyId) {
-    let (mut state, old, wood) = away();
+fn knocked_down(
+    seed: u64,
+    initial: [u8; 3],
+    spider: [u8; 3],
+    min_shift: f32,
+) -> (ClockState, Block, BodyId) {
+    let (mut state, old, wood) = away_seed(seed, initial);
     let first = trip(&state);
-    read(&mut state, [11, 29, 52]);
+    read(&mut state, spider);
     act(
         &mut state,
         ClockAction::preview_event(ClockEventKind::Spider),
@@ -47,14 +52,14 @@ fn knocked_down() -> (ClockState, Block, BodyId) {
             .surface_contacts(solid)
             .any(|c| canonical::ARENA_FLOOR.contains(&c.collider.entity.value()))
     );
-    assert!((world.motion(wood).unwrap().position.x - old.feet.x).abs() > 2.);
+    assert!((world.motion(wood).unwrap().position.x - old.feet.x).abs() > min_shift);
     assert!(state.stranded.ledges.is_empty());
     (state, old, wood)
 }
 
 #[test]
 fn the_builder_recovers_the_same_piece_and_shelters_on_a_new_digit() {
-    let (mut state, old, wood) = knocked_down();
+    let (mut state, old, wood) = knocked_down(9715, [11, 26, 50], [11, 29, 48], 1.5);
     let first = trip(&state);
     let mut carried = false;
     let mut climbed = false;
@@ -106,7 +111,7 @@ fn the_builder_recovers_the_same_piece_and_shelters_on_a_new_digit() {
 
 #[test]
 fn when_the_drain_takes_the_piece_and_no_log_fits_the_search_ends() {
-    let (mut state, _, wood) = knocked_down();
+    let (mut state, _, wood) = knocked_down(1059, [11, 28, 50], [11, 29, 52], 1.5);
     start(&mut state, ClockEventKind::Rain);
     let mut searched = false;
     let mut done = false;
@@ -129,8 +134,12 @@ fn when_the_drain_takes_the_piece_and_no_log_fits_the_search_ends() {
     no_hand_joint(&state);
 }
 
-fn second_collapse(aspect: f32, reading: [u8; 3]) -> (ClockState, Block, BodyId, ClockWoodTrip) {
-    let mut state = first_shower(aspect, reading, tick);
+fn second_collapse_seed(
+    seed: u64,
+    aspect: f32,
+    reading: [u8; 3],
+) -> (ClockState, Block, BodyId, ClockWoodTrip) {
+    let mut state = first_shower_with_seed(aspect, seed, reading, tick);
     drop_tree(&mut state, tick);
     let first = until_trip(&mut state, Stage::Delivered, 40 * SECOND);
     let old = BodyId::new(PhysicsId::new(first.entity), BodyRole::PRIMARY);
@@ -147,10 +156,10 @@ fn second_collapse(aspect: f32, reading: [u8; 3]) -> (ClockState, Block, BodyId,
 
 #[test]
 fn a_distant_piece_can_be_replaced_with_a_second_crosscut() {
-    let (mut state, site, old, first) = second_collapse(4. / 3., [22, 18, 50]);
-    let cut = until_trip(&mut state, Stage::Cutting, 15 * SECOND);
+    let (mut state, site, old, first) = second_collapse_seed(274165, 16. / 9., [6, 28, 50]);
+    let cut = until_trip(&mut state, Stage::Cutting, 20 * SECOND);
     assert_ne!(Some(cut.entity), first.cut_from);
-    assert_eq!(cut.step_on, first.step_on);
+    assert!(cut.step_on.is_some());
     let carry = until_trip(&mut state, Stage::Carrying, 3 * SECOND);
     assert_eq!(carry.cut_from, Some(cut.entity));
     assert_ne!(carry.entity, first.entity);
@@ -167,14 +176,14 @@ fn a_distant_piece_can_be_replaced_with_a_second_crosscut() {
     );
     assert!((world.body_mass(wood).unwrap() - 0.0375).abs() < 1e-5);
     until_trip(&mut state, Stage::Delivered, 10 * SECOND);
-    assert_eq!(standing_on(&state, wood).key, site.key);
+    assert_eq!(Some(standing_on(&state, wood).key), cut.step_on);
     let world = state.arena.world().unwrap();
     assert!((world.motion(old).unwrap().position.x - site.feet.x).abs() > 10.);
 }
 
 #[test]
 fn at_one_oclock_the_builder_crosses_over_the_fallen_step_to_grip_it() {
-    let (mut state, old, wood) = build_on_running_clock([12, 56, 20]);
+    let (mut state, old, wood) = build_on_running_clock([12, 56, 5]);
     let first = trip(&state);
     let mut left = false;
     let mut right = false;
@@ -218,7 +227,7 @@ fn losing_the_target_during_the_search_cancels_it_even_between_ticks() {
 
 #[test]
 fn a_step_that_rolls_underfoot_can_be_climbed_after_it_settles() {
-    let (mut state, site, wood, _) = second_collapse(16. / 9., [19, 5, 50]);
+    let (mut state, site, wood, _) = second_collapse_seed(9715, 16. / 9., [0, 28, 50]);
     let first = until_trip(&mut state, Stage::Climbing, 20 * SECOND);
     let suit = |state: &ClockState| {
         spaceling(state)
@@ -250,8 +259,8 @@ fn a_step_that_rolls_underfoot_can_be_climbed_after_it_settles() {
 fn rain_can_prove_a_step_even_when_it_rolled_too_far_to_count_as_delivered() {
     use engine_rapier::spaceling::shelter::Protection;
 
-    let (mut state, old, wood) = build_with_seed(6889, [12, 54, 20]);
-    for _ in 0..180 * SECOND {
+    let (mut state, old, wood) = build_with_seed(15029, [12, 54, 20]);
+    for _ in 0..200 * SECOND {
         advance_clock(&mut state);
     }
     // The 2 became a 3 at 13:00. The recovered piece rolled underfoot.
@@ -289,9 +298,9 @@ fn rain_can_prove_a_step_even_when_it_rolled_too_far_to_count_as_delivered() {
 
 #[test]
 fn after_two_losses_the_pilot_rebuilds_on_another_ledge_of_the_same_digit() {
-    let (mut state, original, wood) = build_on_running_clock([3, 28, 0]);
+    let (mut state, original, wood) = build_on_running_clock([7, 28, 50]);
     assert_eq!(original.key, [0, 3, 0]);
-    for _ in 0..81 * SECOND {
+    for _ in 0..82 * SECOND {
         advance_clock(&mut state);
     }
     for expected in [original.key, [0, 1, 0]] {

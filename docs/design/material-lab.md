@@ -378,18 +378,18 @@ pauses at step 65 (0.015869140625 s).
 Run again, and the shell strikes the plate at step 108 (0.0263671875 s). The
 hit is the impact law's outcome for the shell's casing against the armor at
 200: the plate takes 8310.71, and the casing, of capacity 150, is spent. The
-shell bursts where the solver stopped it, at x = 5.261, and the source retires.
-The plate absorbs 2096.12 of the blast, and the blast cuts the tuft in the open.
+shell bursts at its swept contact center, x = 5.250, and the source retires.
+The plate absorbs 2084.24 of the blast, and the blast cuts the tuft in the open.
 The plate shadows the tuft behind it, which keeps its whole capacity. The plate
-is left with 29593.16, and the run is complete.
+is left with 29605.05, and the run is complete.
 
 The ledger keeps the two parts apart. The kinetic part delivers the passes'
 9.43 and the hit's 10000, more than its budget: the moss is a weak coupling
 that leaves the shell's motion to physics, so the hit is measured at full
 speed. It absorbs 8314.31, the passes and the plate's share of the hit, and
 1434.80 is excess the spent casing could not take. The payload delivers
-2266.87 of its 5000, and the rest leaves through open directions. It absorbs
-2097.32.
+2256.12 of its 5000, and the rest leaves through open directions. It absorbs
+2085.44.
 
 The schematic draws the shell, its path, the moss and the plate to scale.
 Intact moss is green, cut moss a grey ring, and an amber star marks the burst.

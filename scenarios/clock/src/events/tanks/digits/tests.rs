@@ -56,6 +56,24 @@ fn rays_meet_the_face_and_bodies_fall_through_it() {
             1.0,
         )],
     ));
+    world.exclude_solver_surface(
+        scenario_scorched_earth::host::ROUND_SURFACE,
+        scenario_scorched_earth::host::SHELL,
+    );
+    // A round-solver ball dropped onto the same cell stops against the face.
+    let round = BodyId::new(PhysicsId::new(2), BodyRole::PRIMARY);
+    let mut round_collider =
+        ColliderSpec::ball(ColliderId::new(round.entity, ColliderRole::PRIMARY, 0), 0.5);
+    round_collider.solver_groups = scenario_scorched_earth::host::ROUND_SOLVER;
+    assert!(world.insert_body(
+        round,
+        BodySpec {
+            kind: BodyKind::Dynamic,
+            position: top.center + Vec2::Y * (top.half + 2.0),
+            ..BodySpec::default()
+        },
+        &[round_collider],
+    ));
     for _ in 0..60 {
         world.step(1.0 / 60.0);
     }
@@ -69,6 +87,11 @@ fn rays_meet_the_face_and_bodies_fall_through_it() {
     let fallen = world.motion(ball).unwrap().position;
     assert!(fallen.y < top.center.y - top.half - 1.0, "{fallen:?}");
     assert!((fallen.x - top.center.x).abs() < 1e-3, "{fallen:?}");
+    let stopped = world.motion(round).unwrap().position;
+    assert!(
+        stopped.y >= top.center.y + top.half,
+        "round should rest on face cell: {stopped:?} vs {top:?}"
+    );
 }
 
 #[test]

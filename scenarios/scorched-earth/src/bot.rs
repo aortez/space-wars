@@ -8,7 +8,7 @@ mod plot;
 mod position;
 mod priority;
 use aim::{Aim, Geometry};
-pub(crate) use plot::Plot;
+pub(crate) use plot::{Plot, firing_power};
 #[cfg(test)]
 mod tests;
 
@@ -138,6 +138,9 @@ pub(super) struct Bot {
     pub outcomes: u64,
     pub useful_shots: u64,
     pub last_shot: Option<ShotObservation>,
+    /// True when `last_shot` ended in a midair CPU-vs-CPU round interception.
+    #[serde(skip)]
+    pub(crate) last_interception_cpu: bool,
     last_hit: Option<(u64, f32)>,
     hit_serial: u64,
     considered_hit: u64,
@@ -444,7 +447,8 @@ impl Duel {
         shell: Shell,
         point: Vec2,
         kind: &'static str,
-        health_before: [f32; 2],
+        damage: [f32; 2],
+        cpu_interception: bool,
     ) {
         let Some(flight) = shell.flight else {
             return;
@@ -458,7 +462,7 @@ impl Duel {
             closest: flight.closest,
             crossing_height: flight.crossing_height,
             target_moved: flight.target_moved,
-            damage: std::array::from_fn(|i| health_before[i] - self.tanks[i].health),
+            damage,
         };
         result.assessment = aim::assess(&result, shell.velocity);
         let bot = &mut self.bots[shell.owner];
@@ -481,6 +485,7 @@ impl Duel {
             }
         }
         bot.last_shot = Some(result);
+        bot.last_interception_cpu = cpu_interception;
         bot.priority_observed(&result);
         // Diagnostics are bounded even when a match cannot reach an outcome.
         if self.shot_observations.len() == 64 {

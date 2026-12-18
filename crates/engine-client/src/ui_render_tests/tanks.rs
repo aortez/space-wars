@@ -451,8 +451,8 @@ fn tanks_dodge_the_next_shell_after_a_hit() {
     // On the Picade's 4:3, a plotting tank that dodges against one that moves
     // after hits. On the HyperPixel's 5:3, two plotting tanks that dodge.
     for (size, seed, cpu) in [
-        ((1024, 768), 201, ["Plotting + dodge", "Plotting + move"]),
-        ((800, 480), 786, ["Plotting + dodge", "Plotting + dodge"]),
+        ((1024, 768), 30, ["Plotting + dodge", "Plotting + move"]),
+        ((800, 480), 4170, ["Plotting + dodge", "Plotting + dodge"]),
     ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         let state = face_fight(viewport, seed);
@@ -511,9 +511,10 @@ fn tanks_blow_apart_and_turn_to_dirt() {
     // On the Picade's 4:3, the left tank comes apart in six pieces: its
     // turret, both wheels and three pieces of hull. On the HyperPixel's 5:3,
     // in five, with two of hull.
-    for (size, seed, patch, pieces) in
-        [((1024, 768), 3, (96, 72), 6), ((800, 480), 50, (64, 48), 5)]
-    {
+    for (size, seed, patch, pieces) in [
+        ((1024, 768), 2084, (96, 72), 6),
+        ((800, 480), 50, (64, 48), 5),
+    ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         let end = record(face_fight(viewport, seed), |_| ()).len();
         // As the tank blows up, as its pieces fly, as they land burning, and
@@ -769,7 +770,7 @@ fn tanks_spacelings_stow_away_or_surrender() {
 fn tanks_the_winner_takes_a_parting_shot_and_the_spaceling_flees() {
     use engine_common::{ClockTanksEnding as Ending, ClockTanksSurvivorPhase as Phase};
     let camera = Camera::new();
-    let seed = 12454;
+    let seed = 284;
     // At both sizes this fight's loser is thrown clear and draws the parting
     // shot, so the winner fires one last shell at its spaceling, which dodges
     // it, then runs off the side of the battlefield at 4:3, and rises out of
@@ -874,15 +875,14 @@ fn tanks_a_spaceling_rebuilds_its_tank_for_a_sudden_death() {
         ClockTanksSurvivorPhase as Phase,
     };
     let camera = Camera::new();
-    let seed = 495;
-    // The left side of this fight is thrown clear and draws the rebuild, and
-    // the winner lets the dirt be. The left tank loses at both sizes, so its
-    // spaceling runs back to the tank's dirt, sees it crawl home and climbs
-    // in, and once rebuilt, the tank fires first in the sudden death and
-    // destroys the winner. glibc 2.43's atan2 and acos can differ in the last
-    // bit from those of CI's 2.39, which can change a fight; this one plays
-    // the same under both.
-    for (size, patch, scale) in [((1024, 768), (112, 64), 5), ((800, 480), (88, 48), 6)] {
+    // On both sizes, the left side is thrown clear and draws the rebuild, and
+    // the winner lets the dirt be. The left tank loses, its spaceling runs back
+    // to the tank's dirt, sees it crawl home and climbs in, and once rebuilt,
+    // the tank fires first in the sudden death and destroys the winner.
+    for (size, seed, patch, scale) in [
+        ((1024, 768), 495, (112, 64), 5),
+        ((800, 480), 7989, (88, 48), 6),
+    ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         let name = format!("{}x{}", size.0, size.1);
         let readings = record_through(face_fight(viewport, seed), |tanks| {
@@ -1147,7 +1147,7 @@ fn tanks_a_stranded_spaceling_flies_a_cut_piece_after_falling() {
     let camera = Camera::new();
     let viewport = Viewport::new(1024., 768.);
     camera.window.set_size(PhysicalSize::new(1024, 768));
-    let mut state = wood_after_falling(viewport, [20, 10, 50]);
+    let mut state = wood_after_falling(viewport, [20, 40, 50]);
     let mut shots = Vec::new();
     let mut source: Option<(u64, f32, f32)> = None;
     let mut center = 0.;
@@ -1222,7 +1222,7 @@ fn tanks_a_stranded_spaceling_hauls_wood_after_falling() {
     let camera = Camera::new();
     let viewport = Viewport::new(1024., 768.);
     camera.window.set_size(PhysicalSize::new(1024, 768));
-    let mut state = wood_after_falling(viewport, [12, 28, 50]);
+    let mut state = wood_after_falling(viewport, [18, 0, 50]);
     // Take three shots of the same patch of floor, at pickup,
     // halfway back and as the visitor leaves by jetpack.
     let mut shots = Vec::new();

@@ -3,8 +3,8 @@ use super::*;
 
 mod repair;
 
-fn away() -> (ClockState, Block, BodyId) {
-    let (mut state, wood) = stand_on_step();
+fn away_seed(seed: u64, reading: [u8; 3]) -> (ClockState, Block, BodyId) {
+    let (mut state, wood) = stand_on_step_seed(seed, reading);
     let block = spaceling(&state).place.block().unwrap();
     until_phase(&mut state, Phase::Flying, 76 * SECOND);
     until_phase(&mut state, Phase::Standing, flight::TRIP_TICKS);
@@ -15,6 +15,10 @@ fn away() -> (ClockState, Block, BodyId) {
     assert!(ledges::supports(world, block.ledge(), wood));
     assert!(!ledges::supports(world, perch(), wood));
     (state, block, wood)
+}
+
+fn away() -> (ClockState, Block, BodyId) {
+    away_seed(9715, [11, 26, 50])
 }
 
 #[test]
@@ -283,9 +287,9 @@ fn build_with_seed(seed: u64, reading: [u8; 3]) -> (ClockState, Block, BodyId) {
 
 #[test]
 fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
-    let (mut state, site, wood) = build_on_running_clock([3, 24, 0]);
-    assert_eq!(site.key, [2, 3, 0]);
-    for _ in 0..180 * SECOND {
+    let (mut state, site, wood) = build_with_seed(9556, [3, 24, 0]);
+    assert_eq!(site.key, [2, 2, 0]);
+    for _ in 0..154 * SECOND {
         advance_clock(&mut state);
     }
     let pilot = spaceling(&state);
@@ -326,7 +330,7 @@ fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
 fn a_roof_that_worked_can_beat_a_step_after_two_floods() {
     use engine_rapier::spaceling::shelter::Protection;
 
-    let mut state = first_shower(16. / 9., [19, 5, 50], tick);
+    let mut state = first_shower_with_seed(16. / 9., 4029, [19, 5, 50], tick);
     let roof = spaceling(&state).perch.unwrap();
     assert_eq!(
         spaceling(&state).shelter.protection(roof, None),

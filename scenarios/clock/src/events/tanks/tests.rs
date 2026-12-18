@@ -1079,7 +1079,7 @@ fn pieces_remain(state: &ClockState) -> bool {
 
 #[test]
 fn a_loser_blows_apart_and_each_piece_turns_to_dirt_where_it_comes_to_rest() {
-    for (aspect, seed) in [(4.0 / 3.0, 43), (5.0 / 3.0, 69), (16.0 / 9.0, 7)] {
+    for (aspect, seed) in [(4.0 / 3.0, 13), (5.0 / 3.0, 2), (16.0 / 9.0, 2)] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwentyFourHour);
         start_fighting(&mut state);
         to_the_result(&mut state);
@@ -1184,8 +1184,9 @@ fn a_loser_blows_apart_and_each_piece_turns_to_dirt_where_it_comes_to_rest() {
 
 #[test]
 fn a_fight_with_no_survivors_blows_up_both_tanks_then_withdraws() {
-    let mut state = ready(4.0 / 3.0, 372, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 15, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
+    event(&mut state).survivors.rolls = [None; 2];
     to_the_result(&mut state);
     assert_eq!(tanks(&state).result, Some(ResultKind::Neither));
     assert_eq!(state.event_phase(), Some(EventPhase::BlowingUp));
@@ -1812,7 +1813,7 @@ fn a_fight_cut_short_at_any_stage_of_a_survivor_leaves_nothing_behind() {
         for stage in 0..=phases.len() {
             // A parting shot that ends in a jetpack hop.
             let seed = if ending == Ending::PartingShot {
-                46
+                47
             } else {
                 43
             };
@@ -2001,7 +2002,7 @@ fn a_survivor_draws_its_ending_evenly_from_those_that_fit_the_fight() {
     // A fight that leaves no winner gives a spaceling that drew an ending
     // with the winner the rescue beam, and waits no longer than a rescue
     // takes.
-    let mut state = ready(4.0 / 3.0, 372, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 15, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     event(&mut state).survivors.rolls = [Some(Ejection::Thrown); 2];
     event(&mut state).survivors.ending_rolls =
@@ -2214,7 +2215,7 @@ fn a_stowaway_with_no_way_to_the_winner_waves_for_the_rescue_beam() {
 #[test]
 fn a_spaceling_that_surrenders_raises_a_white_flag_and_goes_up_beside_the_winner() {
     use survivor::{Ending, Phase};
-    let (mut state, loser) = survival(5.0 / 3.0, 42, survivor::Ejection::Thrown, Ending::Surrender);
+    let (mut state, loser) = survival(5.0 / 3.0, 1, survivor::Ejection::Thrown, Ending::Surrender);
     let scale = tanks(&state).duel.placement().scale;
     assert_eq!(
         tanks(&state).survivors.aftermath_ticks(),
@@ -2326,7 +2327,7 @@ fn a_spaceling_that_surrenders_raises_a_white_flag_and_goes_up_beside_the_winner
 #[test]
 fn the_winners_beam_lifts_a_spaceling_it_takes_over_what_stands_between() {
     use survivor::{Ending, Phase};
-    let (mut state, loser) = survival(5.0 / 3.0, 42, survivor::Ejection::Thrown, Ending::Surrender);
+    let (mut state, loser) = survival(5.0 / 3.0, 1, survivor::Ejection::Thrown, Ending::Surrender);
     let scale = tanks(&state).duel.placement().scale;
     until_phase(&mut state, loser, Phase::LookingAround, 5 * 60);
     until_phase(
@@ -2527,7 +2528,7 @@ fn a_spaceling_the_parting_shell_knocks_over_gets_up_and_rises_out_of_view_on_it
     use survivor::{Ending, Phase};
     let (mut state, loser) = survival(
         16.0 / 9.0,
-        256,
+        326,
         survivor::Ejection::Thrown,
         Ending::PartingShot,
     );
@@ -2764,7 +2765,7 @@ fn a_parting_shell_still_in_the_air_holds_the_aftermath_until_it_lands() {
     use survivor::{Ending, Phase};
     let (mut state, loser) = survival(
         4.0 / 3.0,
-        43,
+        1,
         survivor::Ejection::Thrown,
         Ending::PartingShot,
     );
@@ -2858,7 +2859,7 @@ fn win_for(slot: usize) -> ResultKind {
 #[test]
 fn a_spaceling_rebuilds_its_tank_from_its_dirt_and_the_fight_reopens_for_a_sudden_death() {
     use survivor::{Ending, Phase};
-    let (mut state, loser) = rebuilding(5.0 / 3.0, 5, false);
+    let (mut state, loser) = rebuilding(5.0 / 3.0, 1, false);
     let scale = tanks(&state).duel.placement().scale;
     let winner = 1 - loser;
     assert_eq!(survivor(&state, loser).drawn, Ending::Rebuild);
@@ -3082,7 +3083,7 @@ fn a_sudden_death_that_runs_out_goes_to_the_tank_with_more_armor_left() {
     use survivor::Phase;
     // One winner kept all its armor, the other less than the rebuilt tank's
     // quarter.
-    for (seed, rebuilt_wins) in [(43, false), (3, true)] {
+    for (seed, rebuilt_wins) in [(43, false), (9, true)] {
         let (mut state, loser) = rebuilding(5.0 / 3.0, seed, false);
         let winner = 1 - loser;
         until_phase(&mut state, loser, Phase::Aboard, 15 * 60);
@@ -3609,10 +3610,10 @@ fn a_rebuild_cut_short_at_any_stage_leaves_nothing_behind() {
     }
 }
 
-/// The fight at 4:3 from seed 372, in which each tank's last shell is in
+/// The fight at 4:3 from seed 15, in which each tank's last shell is in
 /// flight at once, ready to fight.
 fn last_shells_together() -> ClockState {
-    let mut state = ready(4.0 / 3.0, 372, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 15, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     state
 }
