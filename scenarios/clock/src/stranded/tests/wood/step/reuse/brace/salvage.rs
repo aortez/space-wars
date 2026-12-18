@@ -232,27 +232,27 @@ fn the_pilot_can_climb_out_of_the_fallen_tree_after_an_interrupted_rebuild() {
     assert!(pilot.spaceling.energy() > 0.);
 }
 
-fn lost_pair() -> Build {
-    let mut build = braced();
+fn remove_support(build: &mut Build, minute: u8) {
     let state = &mut build.state;
     shower(state, build.upper, ClockRainAmount::Heavy);
     for _ in 0..400 {
         tick(state);
     }
-    read(state, [12, 33, 50]);
+    read(state, [12, minute, 50]);
     assert_eq!(fittings(state), 1);
     assert!(!spaceling(state).shelter.knows_step(build.step, build.home));
-    build
 }
 
 #[test]
 fn rain_on_the_last_tick_of_dismantling_preserves_the_pair() {
+    let mut build = braced();
+    remove_support(&mut build, 33);
     let Build {
         mut state,
         step,
         cleat,
         ..
-    } = lost_pair();
+    } = build;
     until_trip(&mut state, Stage::Dismantling, 25 * SECOND);
     for _ in 1..SECOND {
         tick(&mut state);
@@ -272,20 +272,35 @@ fn rain_on_the_last_tick_of_dismantling_preserves_the_pair() {
     );
 }
 
-fn after_flood(release: bool) -> (u64, u64) {
+fn after_flood(minutes: &[u8], release: bool) -> (u64, u64) {
+    let mut build = braced();
+    let inventory = boards(&build.state);
+    for &minute in minutes {
+        remove_support(&mut build, minute);
+        let state = &mut build.state;
+        let flood_at = state.simulation_tick() + 3500;
+        build.home = rebuild(
+            state,
+            build.home,
+            build.step,
+            build.cleat,
+            build.upper,
+            tick,
+        );
+        assert_eq!(boards(state), inventory);
+        assert!(state.simulation_tick() < flood_at);
+        while state.simulation_tick() < flood_at {
+            tick(state);
+        }
+        standing_on(state, build.upper);
+    }
     let Build {
         mut state,
-        home,
+        home: restored,
         step,
-        cleat,
         upper,
         ..
-    } = lost_pair();
-    let flood_at = state.simulation_tick() + 3500;
-    let restored = rebuild(&mut state, home, step, cleat, upper, tick);
-    while state.simulation_tick() < flood_at {
-        tick(&mut state);
-    }
+    } = build;
     let high = standing_on(&state, upper);
     if release {
         let world = state.arena.world_mut().unwrap();
@@ -301,7 +316,9 @@ fn after_flood(release: bool) -> (u64, u64) {
     for _ in 0..1770 {
         tick(&mut state);
     }
-    read(&mut state, [12, 43, 50]);
+    // Remove the refuge, leaving the latest work site lit.
+    let minute = state.reading().unwrap().minute();
+    read(&mut state, [12, minute + 10, 50]);
     for _ in 0..3 * SECOND {
         tick(&mut state);
     }
@@ -332,9 +349,15 @@ fn after_flood(release: bool) -> (u64, u64) {
 
 #[test]
 fn rebuilding_both_joints_gives_the_pilot_a_way_back_after_a_flood() {
-    let (aboard, wet) = after_flood(false);
-    let (loose, exposed) = after_flood(true);
+    let (aboard, wet) = after_flood(&[33], false);
+    let (loose, exposed) = after_flood(&[33], true);
     assert!(aboard > 55 * SECOND && wet < SECOND);
     assert_eq!(loose, 0);
     assert!(exposed > wet + 9 * SECOND);
+}
+
+#[test]
+fn the_same_two_boards_can_serve_through_repeated_rebuilds() {
+    let (aboard, wet) = after_flood(&[33, 35], false);
+    assert!(aboard > 55 * SECOND && wet < SECOND);
 }
