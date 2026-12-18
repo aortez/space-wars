@@ -125,3 +125,78 @@ fn overload_can_tear_the_joinery_apart() {
             && world.connection_pose(id).is_none()
     }));
 }
+
+#[test]
+fn recovering_a_free_pair_preserves_both_boards_on_a_moving_floor() {
+    let (mut world, pilot, job) = bench(0.7, 2., 0.002);
+    assert!(job.fasten(&pilot, &mut world, -1., FOOT, SEAM));
+    assert!(job.dismantling_point(&pilot, &world, -1., SEAM).is_none());
+    assert!(!job.dismantle(&pilot, &mut world, -1., SEAM));
+    assert_eq!(world.joint_count(), 2);
+    assert!(world.remove_connection(FOOT));
+    let point = job.dismantling_point(&pilot, &world, -1., SEAM).unwrap();
+    assert_eq!(Some(point), job.fitting_point(&pilot, &world, -1.));
+    assert!(!job.dismantle(&pilot, &mut world, 1., SEAM));
+    assert!(!job.dismantle(&pilot, &mut world, -1., FOOT));
+    let boards = |w: &PhysicsWorld| {
+        [job.block.body, job.step.body].map(|id| (w.motion(id).unwrap(), w.body_mass(id).unwrap()))
+    };
+    let before = boards(&world);
+    assert!(job.dismantle(&pilot, &mut world, -1., SEAM));
+    assert_eq!(boards(&world), before);
+    assert!(world.connection(SEAM).is_none());
+    assert!(!job.dismantle(&pilot, &mut world, -1., SEAM));
+    assert_eq!(world.identity_fault(), None);
+    assert!(job.fasten(&pilot, &mut world, -1., FOOT, SEAM));
+}
+
+#[test]
+fn the_last_moment_still_needs_the_same_seam_and_a_free_hand() {
+    let (mut world, mut pilot, job) = bench(0., 0., 0.002);
+    assert!(job.fasten(&pilot, &mut world, -1., FOOT, SEAM));
+    assert!(world.remove_connection(FOOT));
+    assert!(job.dismantling_point(&pilot, &world, -1., SEAM).is_some());
+    let reversed = Cleat {
+        block: job.step,
+        step: job.block,
+        ..job
+    };
+    assert!(!reversed.dismantle(&pilot, &mut world, -1., SEAM));
+    let face = ColliderId::new(job.step.body.entity, ColliderRole::PRIMARY, 0);
+    assert!(pilot.try_grip(&mut world, face, -1.));
+    assert!(!job.dismantle(&pilot, &mut world, -1., SEAM));
+    assert!(pilot.release_grip(&mut world));
+    assert!(world.remove_entity(FLOOR));
+    assert!(!job.dismantle(&pilot, &mut world, -1., SEAM));
+    assert!(world.contains_joint(SEAM));
+}
+
+#[test]
+fn the_hand_cannot_use_a_known_joint_id_to_open_a_different_weld() {
+    use crate::world::ConnectionSpec;
+
+    let (mut world, pilot, job) = bench(0., 0., 0.002);
+    assert!(job.fasten(&pilot, &mut world, -1., FOOT, SEAM));
+    let connection = world.connection(SEAM).unwrap().connection;
+    let (root, _) = world.connection_pose(SEAM).unwrap();
+    assert!(world.remove_connection(FOOT));
+    for (point, axis) in [(root + Vec2::X, -Vec2::X), (root, Vec2::Y)] {
+        assert!(world.remove_connection(SEAM));
+        world
+            .insert_connection(
+                SEAM,
+                ConnectionSpec {
+                    root_body: job.block.body,
+                    body: job.step.body,
+                    root: point,
+                    axis,
+                    connection,
+                    bends: false,
+                },
+            )
+            .unwrap();
+        assert!(job.fitting_point(&pilot, &world, -1.).is_some());
+        assert!(!job.dismantle(&pilot, &mut world, -1., SEAM));
+        assert!(world.contains_joint(SEAM));
+    }
+}

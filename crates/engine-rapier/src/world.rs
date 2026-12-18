@@ -1209,6 +1209,18 @@ impl PhysicsWorld {
         self.joint_indices.contains_key(&id)
     }
 
+    /// Live joints touching this body, including those owned by other entities.
+    pub(crate) fn joints_on(&self, body: BodyId) -> impl Iterator<Item = JointId> + '_ {
+        self.entities
+            .get(&body.entity)
+            .into_iter()
+            .flat_map(|entity| entity.joints.iter().copied())
+            .filter(move |id| {
+                let joint = &self.joints[self.joint_indices[id]];
+                joint.body_a == body || joint.body_b == body
+            })
+    }
+
     pub fn insert_body(&mut self, id: BodyId, spec: BodySpec, colliders: &[ColliderSpec]) -> bool {
         if self.body_indices.contains_key(&id)
             || !valid_body_spec(spec)
