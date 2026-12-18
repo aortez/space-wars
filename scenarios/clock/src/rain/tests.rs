@@ -864,26 +864,43 @@ fn submerged_digit_puddle_does_not_double_count_duck_buoyancy() {
     // Rain's own passive floating duck must ignore digit runoff ledges too.
     let layout = Layout::new(4.0);
     let mut standalone = RainEvent::new(layout, 35, ClockRainAmount::Heavy, display());
-    let cell_spec = standalone.water.pools()[cell_pool].spec().clone();
+    let (standalone_floor, standalone_cell, x, bed) = (standalone.surfaces.floor_pools
+        ..standalone.water.pools().len())
+        .filter_map(|cell_idx| {
+            let cell = &standalone.water.pools()[cell_idx];
+            if !cell.enabled() {
+                return None;
+            }
+            let cx = cell.spec().left + cell.spec().column_width;
+            let cbed = cell.spec().bed[0];
+            let floor_idx = (0..standalone.surfaces.floor_pools).find(|&f| {
+                let fp = &standalone.water.pools()[f];
+                let left = fp.spec().left;
+                let right = left + fp.spec().column_width * fp.spec().bed.len() as f64;
+                cx > left && cx < right && fp.spec().bed[0] < cbed
+            })?;
+            Some((floor_idx, cell_idx, cx, cbed))
+        })
+        .min_by(|a, b| a.3.total_cmp(&b.3))
+        .expect("standalone 4:1 rain has a lit digit cell above a floor basin");
+    let cell_spec = standalone.water.pools()[standalone_cell].spec().clone();
     for i in 0..cell_spec.bed.len() {
         standalone
             .water
             .add_to_pool(
-                cell_pool,
+                standalone_cell,
                 cell_spec.left + (i as f64 + 0.5) * cell_spec.column_width,
                 cell_spec.column_width * 0.5,
             )
             .unwrap();
     }
-    let floor_spec = standalone.water.pools()[0].spec().clone();
-    let x = cell_spec.left + cell_spec.column_width;
-    let bed = cell_spec.bed[0];
+    let floor_spec = standalone.water.pools()[standalone_floor].spec().clone();
     for i in 0..floor_spec.bed.len() {
-        let depth = (bed - floor_spec.bed[i]) + 2.0;
+        let depth = (bed - floor_spec.bed[i]) + 4.0;
         standalone
             .water
             .add_to_pool(
-                0,
+                standalone_floor,
                 floor_spec.left + (i as f64 + 0.5) * floor_spec.column_width,
                 floor_spec.column_width * depth,
             )
@@ -896,7 +913,54 @@ fn submerged_digit_puddle_does_not_double_count_duck_buoyancy() {
     floats.spawn(Vec2::new(x as f32, bed as f32 - 0.2), 0.0);
     standalone.floats = Some(floats);
     standalone.phase = ClockRainDuckPhase::Floating;
-    for _ in 0..10 {
+    standalone.step();
+    let passive_submerged = standalone.diagnostics().submerged_milli;
+    assert!(
+        (900..=1000).contains(&passive_submerged),
+        "passive duck feels the covering floor basin without double-counting the digit puddle: {passive_submerged}"
+    );
+    for _ in 0..9 {
         standalone.step();
     }
+
+    // A passive duck placed on a wet high digit cell above the floor basin
+    // must report zero immersion.
+    let (high_cell, high_cx, high_cbed) = (standalone.surfaces.floor_pools
+        ..standalone.water.pools().len())
+        .filter_map(|cell_idx| {
+            let cell = &standalone.water.pools()[cell_idx];
+            cell.enabled().then(|| {
+                (
+                    cell_idx,
+                    cell.spec().left + cell.spec().column_width,
+                    cell.spec().bed[0],
+                )
+            })
+        })
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .expect("standalone 4:1 rain has a high lit digit cell");
+    let high_cspec = standalone.water.pools()[high_cell].spec().clone();
+    for i in 0..high_cspec.bed.len() {
+        standalone
+            .water
+            .add_to_pool(
+                high_cell,
+                high_cspec.left + (i as f64 + 0.5) * high_cspec.column_width,
+                high_cspec.column_width * 0.5,
+            )
+            .unwrap();
+    }
+    let RainArena::Responsive(floor) = &standalone.arena else {
+        unreachable!()
+    };
+    let mut high_floats = FloatWorld::responsive(layout, floor);
+    high_floats.spawn(Vec2::new(high_cx as f32, high_cbed as f32 + 0.1), 0.0);
+    standalone.floats = Some(high_floats);
+    standalone.phase = ClockRainDuckPhase::Floating;
+    standalone.step();
+    assert_eq!(
+        standalone.diagnostics().submerged_milli,
+        0,
+        "passive duck must not float in digit runoff above the floor basin"
+    );
 }

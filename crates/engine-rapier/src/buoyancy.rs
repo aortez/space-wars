@@ -201,6 +201,12 @@ impl BuoyantBody {
 
     /// Measure only the pools this body can enter, excluding separate surfaces
     /// such as runoff on the clock face.
+    ///
+    /// Callers must supply non-overlapping occupied water regions: lift and
+    /// drag are summed across every supplied pool, and the built-in overlap
+    /// guard only rejects totals that exceed the full hull area. See
+    /// [`Self::apply_forces`] for per-step force-application timing and gravity
+    /// invariants.
     pub fn apply_pool_forces(
         &self,
         world: &mut PhysicsWorld,
