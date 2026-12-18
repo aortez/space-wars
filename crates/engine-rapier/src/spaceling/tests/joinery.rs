@@ -207,6 +207,9 @@ fn a_short_pull_can_close_a_gap_on_a_moving_surface() {
     let up = pilot.snapshot(&world).unwrap().up;
     let right = Vec2::new(up.y, -up.x);
     let stance = job.pull_offset(&world, up).unwrap();
+    let from_gravity = job.pull_offset(&world, -world.gravity()).unwrap();
+    assert!(stance.distance_to(from_gravity) < 1e-5);
+    assert!(job.pull_offset(&world, Vec2::ZERO).is_none());
     assert!(stance.dot(up).abs() < 1e-5);
     assert!(stance.dot(right) > 0.);
     assert!(!job.fasten(&pilot, &mut world, -1., FOOT, SEAM));

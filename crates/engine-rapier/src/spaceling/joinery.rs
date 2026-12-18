@@ -131,6 +131,7 @@ impl Cleat {
     /// The caller has to walk there, take a real grip and check the fit
     /// after letting go. This survey neither moves nor joins the boards.
     pub fn pull_offset(self, world: &PhysicsWorld, up: Vec2) -> Option<Vec2> {
+        let up = up.normalized();
         if world.joints_on(self.step.body).next().is_some()
             || world.joints_on(self.block.body).next().is_some()
         {
