@@ -422,8 +422,17 @@ and try one more short jump. It checks for a level top within reach
 and time to land and stand for half a second. Both jumps share the
 original three seconds for the climb.
 
-The [repair tests][repair] include these visits. Use seed 9715 and the
-[first shower sequence](#does-the-step-help) for each.
+The [replacement test][repair] now holds 06:28:50 at 16:9 with seed
+274165. Use the [first shower sequence](#does-the-step-help). Start
+Falling half a second after delivery, before the pilot can cut a spare.
+A quarter of a second later the test gives the falling wood a sideways
+impulse of 0.9 kN·s to the left. The original piece lands over 12 m
+from the site. The pilot looks for it, cuts a different log and carries
+a 37.5 kg replacement to a ledge. The test supplies the impact. The
+pilot chooses the search, log, cut and flight.
+
+The earlier visits below predate [physical tank rounds](https://github.com/aortez/space-wars/pull/1083).
+They used seed 9715 and the first shower sequence.
 
 | Setup | What to watch |
 | --- | --- |

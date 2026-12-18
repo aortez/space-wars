@@ -369,56 +369,61 @@ still starts from the latest delivery.
 
 ### Did the wood help?
 
-Use the same [initial storm and fallen tree](spaceling-scavenging.md#does-the-step-help)
-at 16:9. Start at 05:53:40 with seed 9715, advancing every 60 ticks, or
-hold 12:32:50 with seed 6889. Wait 81 seconds after first delivery. Run
-each rain amount from a fresh start. Values are seconds with wet boots
-through the shower and drain, at 60 Hz. The first column of results is
-the one-step controller at `55995cbe`. For the middle column only, give
-that controller the upper destination seven seconds before rain with
-no second piece. In the last column the pilot picks every destination
-and action.
+These visits use the [physical tank rounds](https://github.com/aortez/space-wars/pull/1083).
+Use a 16:9 clock at 60 Hz. Start Tanks, then one light shower. Let it
+drain. Preview Evergreen, wait ten seconds and start Falling. The two
+[replays](../../scenarios/clock/src/stranded/tests/wood/step/reuse/backup.rs)
+differ in their timing.
+
+- At 05:53:00 use seed 9715. Advance the clock every second. Start
+  rain when Tanks ends and Evergreen as soon as rain drains. The pilot
+  delivers the first step to the 5 and takes another piece up the 0.
+- Hold 12:32:50 with seed 6889. Wait two seconds after Tanks and 162
+  ticks after the drain before Evergreen. The pilot builds on the 2,
+  lands another piece low on the 3, then carries it up the same digit.
+
+Wait 81 seconds after the first delivery. Run each rain amount from a
+fresh start. The table measures seconds with wet boots through the
+shower and drain. The first two columns of results use the one-step
+controller in [#1082](https://github.com/aortez/space-wars/pull/1082). In the middle column alone, give that pilot the
+upper destination seven seconds before rain, leaving the ledge bare.
+The pilot chooses all the actions and destinations in the last column.
 
 | Start | Rain | One step | Bare upper ledge, assigned | Second step, autonomous |
 | --- | --- | ---: | ---: | ---: |
 | 05:53 | Light | 0.32 | 0.00 | 0.00 |
-| 05:53 | Medium | 8.83 | 1.20 | 0.53 |
-| 05:53 | Heavy | 7.03 | 1.08 | 0.48 |
+| 05:53 | Medium | 8.82 | 1.20 | 0.53 |
+| 05:53 | Heavy | 7.00 | 1.08 | 0.48 |
 | 12:32 | Light | 0.35 | 4.67 | 0.00 |
 | 12:32 | Medium | 20.82 | 14.28 | 4.70 |
-| 12:32 | Heavy | 25.78 | 21.25 | 12.95 |
+| 12:32 | Heavy | 25.78 | 21.25 | 11.27 |
 
-At 05:53 the site accounts for most of the gain. At 12:32 the wood
-contributes another 8.30 seconds in heavy rain. The piece rolls upright
-in both builds. Its orientation and the displaced water are part of the
-result. The first step still had real support after both light showers.
-It lost that support in all four medium and heavy showers.
+At 05:53 most of the protection comes from the site. At 12:32 the
+second piece saves another 599 wet ticks (9.98 seconds) over the bare
+ledge in heavy rain. Both empty first steps held through light rain.
+Both washed off in medium and heavy rain, even when the pilot went
+upstairs without cutting a second piece.
 
-Giving the bare ledge as a destination six or six and a half seconds
-before rain produced the same wet times in all six comparisons. At five
-and a half seconds the pilot was already on another flight. We excluded
-that start because the comparison needs an idle pilot.
+Assigning the bare destination six and a half seconds before rain
+gave the same wet times in all six comparisons. At six and five and
+a half seconds the pilot could no longer start the same direct flight
+from rest. Those starts are excluded.
 
 ### Two showers, two landings
 
-Hold 12:32:50 with seed 6889. In this
-[replay](../../scenarios/clock/src/stranded/tests/wood/step/reuse/backup.rs),
-start light rain 131 seconds after the first delivery. From the floor,
-the step on the last 2 costs less charge to reach. The pilot lands on
-it and gets wet for 21 ticks, just as it did with one step.
+Hold 12:32:50 as above. Start light rain 220 seconds after the first
+delivery. From the floor the lower step on the 2 costs less charge.
+The pilot lands there and gets wet for 21 ticks.
 
-Start a second light shower 492 ticks after the drain. This time the
-pilot is in flight above the 2 with 40% charge. Only the higher step
-on the 3 is in range. The pilot turns, lands with 9% left and stays dry
-through the shower and drain. With only the first step it got wet for
-96 ticks. The empty first step shifts about 40 cm, but both pieces
-still have support. The pilot now has a record of dry shelter on each.
+Start a second light shower 396 ticks after the drain. The pilot is
+now in flight with 39% charge. Only the higher step on the 3 is in
+range. It lands with 12% left and stays dry. The first piece still
+has support. With one step the pilot chose a bare roof and then its
+wood, getting wet for 697 and 97 ticks respectively.
 
 Starting that second shower six ticks earlier or later gives the same
-choice. Twelve ticks either way and the pilot returns to the first
-step instead. After a much longer pause of 508 seconds, the pilot is
-across the clock and takes a bare roof on the 1. Both steps survive
-that shower too. These timings were chosen to test the routes.
+choice. Twelve ticks later the pilot returns to the first step and gets
+wet for 96 ticks. These timings test different routes from one start.
 
 A separate test on the running clock changes the hour after light rain
 to retire the 0 while keeping the 5. The pilot loses the second step's
@@ -432,38 +437,32 @@ stays dry. A shower between lifts gives it fresh readings. If both
 halves of the lower shelf flooded above the flat piece, one side
 upstairs that stayed below that depth can justify finishing the lift.
 
-At 12:32 start light rain 1,395 ticks after delivery. The pilot is
-walking off the staging step to get a grip. Its boot still touches the
-wood. Accepting contact alone left it beside the step for the whole
-shower, wet for 811 ticks. Checking the usual landing speed and position
-brings it back onto the wood in 66 ticks. It gets wet for five ticks.
-The higher ledge saw peaks of 44 cm and 12 cm. The pilot places the
-same piece on the right, the drier half. Start heavy rain 1,190 ticks
-after the drain. It stays on the step and gets wet for 12.50 seconds.
+At 12:32 start light rain 1,400 ticks after delivery. The pilot is
+walking off the lower step on the 3 to get a grip. Its boot still
+touches the wood. It checks landing speed and position, comes back
+onto the piece and spends five ticks wet. It takes the same piece
+upstairs and lands on the drier half. Start heavy rain 1,190 ticks
+after the drain. The pilot spends 682 ticks (11.37 seconds) wet.
 
-An abandoned cut also leaves the original delivery available for work.
-At 12:32 wait 551 ticks, then use light, medium, heavy, medium and light
-rain, with 1,226 ticks after each drain. The pilot moves the first step
-up the last digit after two floods. The second medium shower costs 2.30
-seconds wet. In a trial that could only move the latest delivery, it
-spent 18.92 seconds wet on the original ledge.
+The pilot can still improve the first step after abandoning a second
+cut. At 12:32 wait 551 ticks, then use light, medium, heavy, medium
+and light rain with 1,226 ticks after each drain. The pilot moves
+the first piece up the last digit after two floods. It spends 2.30
+seconds wet in the next medium shower, matching the one-step pilot.
 
 ### Choosing a landing during a dive
 
-On the running 05:53 clock, wait 5,510 ticks after the first delivery.
-Use heavy, heavy, light and heavy rain, waiting 5,650 ticks after each
-drain. At 06:05:25 the fourth shower catches the pilot moving away from
-the second step at 10 m/s and falling at 19.25 m/s. Even with 88% charge
-it cannot turn back and make the crossing in one flight.
+On the running 05:53 clock wait 5,510 ticks after the first delivery.
+Use heavy, heavy, light and heavy rain. Wait 45 seconds after each of
+the first two drains and 8,900 ticks after the third. The last shower
+catches the pilot diving away from the higher step. Even with 88%
+charge it cannot turn back and reach that step directly.
 
 The [flight estimate](../../scenarios/clock/src/stranded/flight.rs)
 allows for the time and distance to reverse direction, and the thrust
 needed to stop falling. The pilot lands on a closer ledge in the same
-row of the 0, recharges and takes off again. It reaches shelter on the
-wood 552 ticks into the downpour with 8% left. In 17 replays with the
-last gap varied by up to 48 ticks in steps of six, four pilots needed
-the rescue beam when the estimate ignored the turn. All 17 completed
-the visit with the turn included.
+row of the 0, recharges and takes off again. It reaches the wood 562
+ticks into the downpour with 8% charge left.
 
 Even with room to stop, the speed already gained changes the cost of
 a landing. For a 24 m drop straight down, coasting and braking from
@@ -471,121 +470,77 @@ rest takes about 35% of a pack including the landing reserve. Starting
 at 20 m/s downward takes about 41%. A pilot with 40% left passes up
 that diversion.
 
-A second route tests which lower ledges are still safe. Wait 3,649
-ticks after delivery, then use medium, light and light rain with gaps
-of 5,095 ticks. At the start of the last shower the pilot is already
-braking over a dry floor panel. It can use the landing reserve to finish
-the descent, recharge and go for shelter. Starting the shower one
-second earlier puts a ledge just below its boots. Even full thrust
-cannot stop it before impact. The pilot passes up that landing. For
-a more distant ledge it can dip below the top and climb back up beside
-it, provided it has room to clear the edge and charge for the climb.
-
-We tried 72 starts for that third shower and 52 for the fourth on
-the other route. All 124 pilots completed the last storm without
-a knockdown or rescue. In the light rain 51 stayed completely dry.
-In the heavy rain every pilot got wet, for at most 2.80 seconds.
-These tests concentrate on two difficult approaches.
-
-To repeat them, vary only the wait before the last shower. For the
-third, use 5,035–5,161 ticks in steps of six and every tick from
-5,030 to 5,088. For the fourth, use 5,602–5,698 in steps of six and
-every tick from 5,645 to 5,685. Count each start once.
+A second route tests braking over a dry floor panel. On the same
+running clock wait 3,649 ticks after delivery. Use medium, light and
+light rain with gaps of 5,095 and 1,980 ticks. The pilot uses the
+landing reserve to finish the descent, recharges and reaches shelter
+on the upper step 448 ticks into the last shower. It stays dry.
 
 ### How often did the pilot find a second site?
 
-We replayed 55 visits in which the pilot had already built a step.
-There were 29 running clocks and 26 fixed ones. One fixed clock used
-a 4:3 display. The rest used 16:9. We started one downpour 81 seconds
-after the first delivery.
+The first survey predates #1083. We replayed 55 visits in which the
+pilot had already built a step, 29 on running clocks and 26 on fixed
+ones. One fixed clock used a 4:3 display. The rest used 16:9. We
+started one downpour 81 seconds after delivery. Two pilots built a
+second refuge and six others scouted a bare roof. All eight gained
+dry time under cover over `55995cbe`. The other 47 tied. These are
+selected builders. They cannot tell us how often a fight will leave
+a pilot, suitable wood and two usable sites.
 
-Two pilots built a second refuge. Six others scouted a different roof
-without moving more wood. All eight gained dry shelter time compared
-with `55995cbe`. The other 47 tied. These counts describe a selection
-of builders. They cannot tell us how often a fight will leave a pilot,
-suitable wood and two usable sites.
-
-We then varied the rain and the timing. As in the [earlier comparison](#matched-visits),
+We repeated the two-site and relocation schedules after #1083. The
+[one-step pilot](#the-1258-visit) and the new pilot made the same
+first delivery in each pair. As in the [earlier comparison](#matched-visits),
 a gain means more ticks dry and balanced on real support under a roof.
-A flight can keep boots dry while costing shelter time. The rows below
-count completed pairs. Some use the same starts, so read each row
-separately. The last column counts every shower, including the
-downpours.
+Flying over water can keep boots dry while costing shelter time.
+The table counts complete pairs. The last column counts entire showers
+and drains, including the downpours. Read each row separately.
 
 | Compared with one step | Complete pairs | Gained | Tied | Lost | Showers with no wet ticks, before → after |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 05:53 and 12:32, five showers with varied waits | 119 | 105 | 4 | 10 | 130 → 258 of 595 |
-| 05:53 and 12:32, one light shower | 30 | 16 | 2 | 12 | 0 → 16 of 30 |
-| 20 fixed clocks, three heavy then two light | 20 | 3 | 15 | 2 | 35 → 34 of 100 |
-| 18 running clocks, three heavy then two light | 18 | 4 | 13 | 1 | 35 → 39 of 90 |
-| Ten storms on eight clocks | 24 | 6 | 17 | 1 | 69 → 85 of 240 |
+| 05:53 and 12:32, five showers with varied waits | 115 | 98 | 1 | 16 | 129 → 257 of 575 |
+| 05:53 and 12:32, one light shower | 30 | 17 | 2 | 11 | 0 → 16 of 30 |
 | 12:58, six showers with fixed waits | 9 | 0 | 2 | 7 | 30 → 30 of 54 |
-| 12:58, five showers with varied waits | 72 | 4 | 55 | 13 | 139 → 139 of 360 |
+| 12:58, five showers with varied waits | 72 | 2 | 53 | 17 | 133 → 131 of 360 |
 
-For the two starts where we saw both lifts, we drew 120 schedules of
-five showers each. The earlier pilot left during the second shower in
-one visit at 05:53. The new one finished all five. We set that pair
-aside. In the other 119 pairs, total wet time fell from 4,913 to 2,583
-seconds.
-
-**Timing mattered.** When the pilot had finished both lifts before
-the first shower, it gained shelter time in 83 of 86 pairs. In the 33
-pairs where rain came sooner, it gained in 22.
+Of the 120 schedules in the first row, both pilots finished 115.
+Over those pairs wet time fell from 4,613.48 to 2,390.08 seconds.
+The five incomplete pairs all started at 12:32. The rescue beam took
+only the original pilot in three, both pilots in one and only the
+new pilot in one. In each case the pilot ran out of reachable landings.
+To see the new pilot stall, wait 6,889 ticks after delivery and 2,287
+after each drain. Use heavy, medium, medium, heavy and heavy rain.
 
 ### Losing both pieces
 
-The last 24 schedules varied the rain amounts at random. The pilot
-gained dry shelter time in 21 visits, tied in two and lost in one.
-Total wet time fell from 960.20 to 491.75 seconds. The loss shows why
-a second site alone cannot guarantee shelter.
-
-At 12:32, start medium rain 772 ticks after delivery. Wait 4,389 ticks
-after each drain and follow with heavy, heavy, light and medium rain.
-The pilot is carrying the second piece when the first shower starts.
-It lands on the lower shelf and gets wet for 10.20 seconds, down from
-20.82 on the original step. The empty original step washes off its
-ledge. That stops the second lift. The upper ledge has also flooded.
-In the initial light rain it collected 20 cm on one side and 9 cm on
-the other. This time the depths reached 1.91 m and 2.60 m. A 25 cm
-step would flood on either side.
-
-By the end of the third shower, both pieces are gone. With one step
-the pilot had stayed on it long enough to move it after two floods.
-Over all five showers the new pilot lost 22.57 seconds of dry shelter
-time and spent 16.10 seconds longer wet.
+The largest loss in the first row came at 12:32. Start medium rain 772
+ticks after delivery. Wait 4,389 ticks after each drain and follow with
+heavy, heavy, light and medium rain. The pilot is carrying the second
+piece when the first shower starts. It lands on the lower shelf and
+gets wet for 10.22 seconds, down from 20.82 on the original step.
+The empty first step washes away, ruling out the next lift. The second
+piece stops supporting the pilot during the third shower. Neither piece
+shelters it in the last two. Across all five showers the new pilot lost
+32.90 seconds of dry shelter time and spent 22.68 seconds longer wet.
 
 ### Other tradeoffs
 
 In 26 of the 30 visits with one light shower, the pilot got less wet.
-Total wet time dropped from 10.30 seconds to 2.08. The pilot also
-spent 15.53 fewer seconds dry under cover across those visits.
+Wet time dropped from 10 seconds to 2.08 across those visits. The extra
+travel also cost 14.18 seconds of dry shelter time.
 
-The choice of landing also has a cost. Hold 17:58:50 with seed 6889.
-The second downpour finds the pilot flying right with 43% charge. The
-former controller turned left and reached the 7 with only 2% remaining.
-It stayed dry. Allowing for the turn makes that flight too expensive.
-The pilot lands on the 5 with 18% left and spends 18.32 seconds wet.
-The estimate allows for the landing reserve. The pilot cannot predict
-which roof will keep shedding water.
-
-At 12:58 with 81 seconds between storms, the pilot still got wet for
-13.35 seconds in the third downpour and stayed dry through all three
-light showers. Across the nine visits with waits of 45, 56 and 81
-seconds, the pilot stayed dry in all 30 light showers. Over the full
-54 showers it spent 1.32 seconds less wet and 7.85 seconds less under
-dry cover than at `55995cbe`.
-
-Across the 72 schedules with varied waits at 12:58, the pilot lost
-3.50 seconds of dry shelter time in total and spent 0.57 seconds
-longer wet. All 144 light showers matched the previous wet counts
-exactly, including the 139 that kept the pilot dry throughout.
+At 12:58 the pilot still spent 13.35 seconds wet in the third downpour
+and stayed dry through the three light showers on the 81-second schedule.
+All 30 light showers across the nine fixed schedules stayed dry. The
+pilot spent 8.80 fewer seconds dry under cover across those nine visits.
+Across the 72 varied schedules it lost 1.18 seconds of dry shelter time
+and spent 1.35 fewer seconds wet. Two fewer light showers stayed dry
+throughout.
 
 <details>
 <summary>How to repeat the two-site visits</summary>
 
-For the 20 fixed and 18 running clocks, wait 81 seconds after the
-first delivery and after every drain. Use the [earlier schedules](#matched-visits)
-for the ten-storm visits and both series at 12:58.
+Use the [earlier schedules](#matched-visits) with the 4.2-second
+opening for both series at 12:58.
 
 For the first two rows use the starts from [the wood comparison](#did-the-wood-help).
 For each set of five-shower visits, seed Python's `random.Random`
