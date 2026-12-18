@@ -253,14 +253,22 @@ impl Trip {
             }
             _ => &[body().entity, self.wood.entity],
         };
-        let end = mark + self.way() * ROOM_BEYOND;
+        // The grip fixes which edge to climb past. A fallen pair may
+        // have drifted beyond the landing mark. Check the full sweep
+        // from takeoff to the edge and back in over the ledge.
+        let way = self.way();
+        let far = if matches!(self.plan, Plan::Salvage { .. }) && (self.at - mark) * way > 0. {
+            self.at
+        } else {
+            mark
+        };
+        let end = far + way * ROOM_BEYOND;
         let height = rise + Carry::RISE + 1.5;
         if lane_clear(world, except, start, end, floor, height) {
             return true;
         }
         // On a lift from under the ledge the suit first gains height,
         // then crosses the bank and swings the load over the lip.
-        let way = self.way();
         if (self.at - start) * way <= ROOM_BEYOND || rise <= Carry::RISE {
             return false;
         }

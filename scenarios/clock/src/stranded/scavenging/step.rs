@@ -150,11 +150,6 @@ impl Trip {
             Plan::Salvage { .. } | Plan::Brace { lip: Some(_), .. } => self.way(),
             _ => (self.goal - self.at).signum(),
         };
-        // With the pilot standing on the cleat, the pickup fixes the
-        // side of the grip. Only back out onto a reachable approach.
-        if matches!(self.plan, Plan::Salvage { .. }) && (self.goal - self.at) * way < -TOLERANCE {
-            return None;
-        }
         let approach = edge(site, way, pilot.layout.pitch);
         let below = (approach - self.at) * way < 0.;
         if self.needs_cut() && below {
@@ -368,10 +363,20 @@ impl Stranded {
         };
         let top = level_top(world, wood, motion)?;
         if site.braced(world, wood) {
-            // The spring can rock briefly as the perch takes over.
-            // Check the actual landing point on the supported span.
+            // A landing can briefly flex the joints under the boots.
+            // Keep aiming at that same step through the impact. The
+            // usual balance and arrival checks still have to pass.
             if world.velocity_at_point(wood, top)?.length() >= STILL_SPEED {
-                return None;
+                let touching_down = self.perch == Some(site)
+                    && self.flight.is_some_and(|f| f.step == Some(solid(wood)))
+                    && self
+                        .spaceling
+                        .snapshot(world)?
+                        .support
+                        .is_some_and(|s| s.collider == solid(wood));
+                if !touching_down {
+                    return None;
+                }
             }
         } else if !still(motion) || !ledges::supports(world, support, wood) {
             return None;
