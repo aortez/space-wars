@@ -331,8 +331,7 @@ impl Stranded {
     }
 
     /// When the second trip is cut short below the work, the
-    /// pilot needs to climb past the step before crossing to the
-    /// higher shelter. Use that climb as a chance to recharge.
+    /// recovered step offers a chance to recharge on the way up.
     pub(super) fn stop_at_worksite(&self) -> Option<ColliderId> {
         let trip = self.trip?;
         let Plan::Brace {

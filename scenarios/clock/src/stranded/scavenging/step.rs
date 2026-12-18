@@ -261,6 +261,32 @@ impl Stranded {
         Some((wood, level_top(world, wood, motion)?))
     }
 
+    /// An empty step can float away while we recharge on the other
+    /// one. From the floor, keep a proven refuge in the running if
+    /// we can launch now. Check the first cell toward it. The flight
+    /// controller steers around the step overhead during the climb.
+    fn can_skip_recharge(
+        &self,
+        world: &PhysicsWorld,
+        site: Block,
+        wood: BodyId,
+        top: Vec2,
+    ) -> bool {
+        let offset = top - self.feet;
+        let pitch = self.layout.pitch;
+        self.shelter.protection(site, Some(wood)) == Protection::Proven
+            && self.spaceling.energy() >= self.departure_energy(offset)
+            && self
+                .spaceling
+                .snapshot(world)
+                .and_then(|s| s.support)
+                .is_some_and(|s| canonical::ARENA_FLOOR.contains(&s.collider.entity.value()))
+            && self.clear_crossing(
+                world,
+                self.feet + Vec2::new(offset.x.clamp(-pitch, pitch), pitch),
+            )
+    }
+
     /// Prefer a direct return. Among reachable steps, compare actual
     /// protection, the need for ballast and flight cost. Keep following
     /// the chosen body in flight as the distances change.
@@ -279,15 +305,17 @@ impl Stranded {
             .shelter
             .steps()
             .filter_map(|(wood, built)| self.step_landing(world, blocks, around, built, wood));
+        let body = |piece: ColliderId| BodyId::new(piece.entity, BodyRole::PRIMARY);
         let rank = |&(site, piece, top): &(Block, ColliderId, Vec2)| {
             (
                 Some(piece) == returning,
                 self.perch == Some(site),
                 self.reachable(world, top),
-                stop == Some(piece),
+                stop.is_some_and(|work| {
+                    work == piece || self.can_skip_recharge(world, site, body(piece), top)
+                }),
             )
         };
-        let body = |piece: ColliderId| BodyId::new(piece.entity, BodyRole::PRIMARY);
         let energy = |feet| self.departure_energy(feet - self.feet);
         choices.max_by(|a, b| {
             rank(a)

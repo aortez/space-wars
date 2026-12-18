@@ -383,6 +383,61 @@ fn the_same_two_boards_can_serve_through_repeated_rebuilds() {
 }
 
 #[test]
+fn enough_charge_on_the_floor_can_save_a_proven_step_before_it_floats() {
+    let Build {
+        mut state,
+        start: delivered,
+        upper,
+        step,
+        cleat,
+        ..
+    } = braced();
+    while state.simulation_tick() < delivered + 6430 {
+        tick(&mut state);
+    }
+    assert_eq!(shower(&mut state, upper, ClockRainAmount::Light), 0);
+    let high = standing_on(&state, upper);
+    let before = 989;
+    for _ in 0..5745 - before {
+        tick(&mut state);
+    }
+    read(&mut state, [12, 33, 50]);
+    for _ in 0..before {
+        tick(&mut state);
+    }
+
+    // The step is back upstairs. Rain catches the pilot walking
+    // toward the block with enough charge to fly straight home.
+    let job = trip(&state);
+    assert_eq!(job.stage, Stage::Approaching);
+    assert_eq!(job.entity, cleat.entity.value());
+    let pilot = spaceling(&state);
+    let world = state.arena.world().unwrap();
+    let suit = pilot.spaceling.snapshot(world).unwrap();
+    assert!(canonical::ARENA_FLOOR.contains(&suit.support.unwrap().collider.entity.value()));
+    assert_eq!(
+        pilot.shelter.protection(high, Some(upper)),
+        Protection::Proven
+    );
+    assert!(pilot.shelter.steps().any(|(id, _)| id == step));
+
+    state.config.rain_amount = ClockRainAmount::Heavy;
+    start(&mut state, ClockEventKind::Rain);
+    assert_eq!(trip(&state).stage, Stage::Abandoned);
+    no_hand_joint(&state);
+    let target = spaceling(&state).flight.and_then(|f| f.step);
+    assert_eq!(target.map(|c| c.entity), Some(upper.entity));
+    for _ in 0..5 * SECOND {
+        tick(&mut state);
+    }
+    assert_eq!(supported_by(&state, upper), high);
+    while state.event_kind().is_some() {
+        tick(&mut state);
+    }
+    assert_eq!(supported_by(&state, upper), high);
+}
+
+#[test]
 fn a_recharge_stop_leaves_room_to_divert_if_the_higher_step_floats_away() {
     use ClockRainAmount::{Heavy, Light};
 
