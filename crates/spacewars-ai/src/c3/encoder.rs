@@ -20,15 +20,60 @@ pub struct Tensor {
     pub values: Vec<f32>,
 }
 
-/// Deterministic `(sin, cos)` of polar ray `index` (`0..128`), matching
-/// [`PolarSensor`](engine_rapier::world::polar::PolarSensor)'s mid-subsector
-/// bearings `(index + 0.5) * TAU / 128`. Computed in `f64` before narrowing to
-/// `f32` so results are bit-identical across `libm` implementations.
+/// Exact `f32` values of `sin((j + 0.5) * TAU / 128)` for quadrant 0 (`j = 0..32`),
+/// matching [`PolarSensor`](engine_rapier::world::polar::PolarSensor)'s mid-subsector
+/// ray bearings. All 128 `(sin, cos)` pairs follow by exact quadrant symmetry with
+/// zero `libm` calls, guaranteeing bit-identical compilation across platforms.
+const RAY_QUADRANT_SIN: [f32; 32] = [
+    0.024541229009628296_f32,
+    0.0735645666718483_f32,
+    0.12241067737340927_f32,
+    0.1709618866443634_f32,
+    0.21910123527050018_f32,
+    0.2667127549648285_f32,
+    0.3136817514896393_f32,
+    0.3598950505256653_f32,
+    0.40524131059646606_f32,
+    0.4496113359928131_f32,
+    0.49289819598197937_f32,
+    0.5349976420402527_f32,
+    0.5758081674575806_f32,
+    0.6152315735816956_f32,
+    0.6531728506088257_f32,
+    0.6895405650138855_f32,
+    0.7242470979690552_f32,
+    0.7572088241577148_f32,
+    0.7883464097976685_f32,
+    0.8175848126411438_f32,
+    0.8448535799980164_f32,
+    0.8700869679450989_f32,
+    0.89322429895401_f32,
+    0.91420978307724_f32,
+    0.9329928159713745_f32,
+    0.949528157711029_f32,
+    0.9637760519981384_f32,
+    0.9757021069526672_f32,
+    0.9852776527404785_f32,
+    0.9924795627593994_f32,
+    0.9972904324531555_f32,
+    0.99969881772995_f32,
+];
+
+/// Deterministic `(sin, cos)` of polar ray `index` (`0..128`), derived from
+/// [`RAY_QUADRANT_SIN`] by exact quadrant symmetry.
 #[inline]
-pub(crate) fn ray_bearing_sin_cos(index: usize) -> (f32, f32) {
-    let angle = (index as f64 + 0.5) * (std::f64::consts::TAU / 128.0);
-    let (s, c) = angle.sin_cos();
-    (s as f32, c as f32)
+pub(crate) const fn ray_bearing_sin_cos(index: usize) -> (f32, f32) {
+    let idx = index & 127;
+    let q = idx >> 5;
+    let j = idx & 31;
+    let s = RAY_QUADRANT_SIN[j];
+    let c = RAY_QUADRANT_SIN[31 - j];
+    match q {
+        0 => (s, c),
+        1 => (c, -s),
+        2 => (-s, -c),
+        _ => (-c, s),
+    }
 }
 
 pub(crate) fn shapes(

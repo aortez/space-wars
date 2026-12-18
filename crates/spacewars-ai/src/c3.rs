@@ -228,16 +228,17 @@ pub struct ActionTrace {
     pub gate: [f32; RECURRENT_UNITS],
 }
 
-/// Reference fan-in (`fusion2`, `actor`, `query`) where per-tensor mutation
-/// sigma equals the caller's configured `sigma` unchanged.
+/// Reference fan-in (`64`) where per-tensor mutation sigma equals the caller's
+/// configured `sigma` unchanged.
 const REFERENCE_FAN_IN: f32 = 64.0;
 const MIN_TENSOR_SIGMA_SCALE: f32 = 0.35;
 const MAX_TENSOR_SIGMA_SCALE: f32 = 2.0;
 
-/// Fan-in-normalized step multiplier derived from a tensor's shape so wide
-/// projections (`rays_fc`, `fan_in = 512` -> `0.35x`) do not inflate with noise
-/// while narrow layers (`object_fc1`, `fan_in = 16` -> `2.0x`) move at the same
-/// relative share of their Xavier init RMS. Biases keep `1.0x`.
+/// Fan-in-normalized step multiplier derived from a tensor's shape so wider
+/// projections (`map_fc`, `fan_in = 192` -> `0.58x`) do not inflate with noise
+/// while narrow layers (`object_fc1`, `fan_in = 17` -> `1.94x`) move at the
+/// same relative share of their Xavier init RMS. Biases and 1D tensors
+/// (`rec1.weight`, `*.leak`) keep `1.0x`.
 fn tensor_sigma_scale(name: &str, shape: &[usize]) -> f32 {
     if name.ends_with(".bias") || shape.len() < 2 {
         return 1.0;
@@ -254,8 +255,8 @@ fn tensor_sigma_scale(name: &str, shape: &[usize]) -> f32 {
 /// Splits a perturbation budget across logical layers: one per non-empty layer
 /// while the budget lasts, then the rest weighted by `sqrt(layer_size)` (capped
 /// at each layer's capacity) so compact decision, recurrent, and spatial layers
-/// (`actor`, `conv1`, `object_fc1`, `rec_*`) keep evolving alongside wide dense
-/// projections (`rays_fc`, `fusion1`) instead of being starved 60:1.
+/// (`actor`, `conv1`, `ray_conv1`, `rec1`, `rec2`) keep evolving alongside
+/// wider dense projections (`fusion1`, `map_fc`, `ray_fc`).
 fn layer_budgets(sizes: &[usize], budget: usize) -> Vec<usize> {
     let total_cap: usize = sizes.iter().sum();
     let target = budget.min(total_cap);
@@ -594,8 +595,8 @@ impl C3Genome {
     }
 
     /// Surgically mutates a single uniformly chosen output row of `actor`
-    /// (`Move`, `Jump`, `Run`, or `Dive` — 64 weights + 1 bias) without
-    /// altering any other output row or upstream vision/memory layer.
+    /// (`Move`, `Jump`, `Run`, or `Dive` — `RECURRENT_UNITS` weights + 1 bias)
+    /// without altering any other output row or upstream vision/memory layer.
     /// Half of draws perform a polarity/re-centering escape (negating the row
     /// weights and bias at dampened scale plus noise) so deeply saturated
     /// binary heads (e.g. `Dive` stuck at 99.9% ON) can cross zero in one step.

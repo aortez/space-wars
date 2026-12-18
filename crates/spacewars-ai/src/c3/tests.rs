@@ -837,3 +837,32 @@ fn lesions_clamp_targeted_subsystems_and_preserve_intact_behavior() {
             .all(|&z| (LEAK_ALPHA_MIN..=LEAK_ALPHA_MAX).contains(&z))
     );
 }
+
+#[test]
+fn ray_bearing_sin_cos_matches_independent_polar_quadrants_and_seam() {
+    // Independent check against std f64 trig, quadrant signs, antipodal symmetry,
+    // and wrap-around continuity across the 127 -> 0 seam.
+    for i in 0..128 {
+        let (s, c) = encoder::ray_bearing_sin_cos(i);
+        let angle = (i as f64 + 0.5) * (std::f64::consts::TAU / 128.0);
+        let (ref_s, ref_c) = angle.sin_cos();
+        assert_eq!(s.to_bits(), (ref_s as f32).to_bits(), "ray {i} sin");
+        assert_eq!(c.to_bits(), (ref_c as f32).to_bits(), "ray {i} cos");
+        assert!((s * s + c * c - 1.0).abs() < 1e-6, "ray {i} norm");
+        let (opp_s, opp_c) = encoder::ray_bearing_sin_cos(i + 64);
+        assert_eq!(opp_s, -s, "antipodal ray {i} sin");
+        assert_eq!(opp_c, -c, "antipodal ray {i} cos");
+    }
+    // Seam symmetry around 0 rad: ray 0 (+pi/128) and ray 127 (-pi/128).
+    let (s0, c0) = encoder::ray_bearing_sin_cos(0);
+    let (s127, c127) = encoder::ray_bearing_sin_cos(127);
+    assert!(s0 > 0.0 && c0 > 0.999);
+    assert_eq!(s127, -s0);
+    assert_eq!(c127, c0);
+    // Quadrant boundaries around pi/2: rays 31 and 32.
+    let (s31, c31) = encoder::ray_bearing_sin_cos(31);
+    let (s32, c32) = encoder::ray_bearing_sin_cos(32);
+    assert!(s31 > 0.999 && c31 > 0.0);
+    assert_eq!(s32, s31);
+    assert_eq!(c32, -c31);
+}
