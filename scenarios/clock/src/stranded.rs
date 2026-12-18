@@ -1103,7 +1103,9 @@ impl Stranded {
         self.wary = self.age + WARY_TICKS;
         match self.choose(world, &blocks, around) {
             Some(place) if place == self.place => {
-                if self.off_place() || returning {
+                if returning {
+                    self.land_on_ledge();
+                } else if self.off_place() {
                     self.fly(place);
                 }
             }

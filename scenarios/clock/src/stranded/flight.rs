@@ -519,6 +519,17 @@ impl Stranded {
         true
     }
 
+    /// The step moved, but the pilot chose the very same block. Keep
+    /// the launch, approach side and time in flight. If the wood still
+    /// catches the boots, check_flight measures arrival on its top.
+    pub(super) fn land_on_ledge(&mut self) {
+        let center = self.middle(self.place.feet(), 0.);
+        if let Some(flight) = &mut self.flight {
+            flight.step = None;
+            flight.goal.position = center;
+        }
+    }
+
     pub(super) fn fly_to_step(&mut self, site: Block, wood: ColliderId, feet: Vec2) {
         self.fly_to_mark(site, feet, None);
         self.flight.as_mut().expect("just launched").step = Some(wood);
