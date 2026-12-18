@@ -1,4 +1,5 @@
 //! Start at 05:53:10 and keep the seconds ticking through construction.
+mod alignment;
 mod recovery;
 
 use super::*;

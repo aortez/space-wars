@@ -36,6 +36,16 @@ const SETTLE_TICKS: u64 = 3 * SECOND;
 // Include the crossing and a possible recharge on the way to the wood.
 const LIMIT: u64 = 30 * SECOND;
 
+// A storm can stop the return for the original block. If both
+// boards landed on the shelf, try one pull after the drain.
+#[derive(Clone, Copy)]
+enum Reclaim {
+    Collecting,
+    Interrupted(u64),
+    Positioning(f32),
+    Pulled(u64),
+}
+
 // Only the first pull on a whole log gets a second chance. After a cut,
 // the tip keeps its original body and the trip remembers both pieces.
 #[derive(Clone, Copy)]
@@ -68,7 +78,7 @@ enum Plan {
         /// On a tight ledge or with a reclaimed block, land on the step
         /// and work over this corner, back toward the approach.
         lip: Option<Vec2>,
-        reclaimed: bool,
+        reclaimed: Option<Reclaim>,
         refuge: BodyId,
         watch_until: u64,
     },
@@ -227,7 +237,7 @@ impl Trip {
             (
                 Plan::Brace {
                     step,
-                    reclaimed: true,
+                    reclaimed: Some(_),
                     ..
                 },
                 Some(site),
@@ -265,7 +275,7 @@ impl Trip {
                 if way < 0. { lo.x } else { hi.x }
             }
             Plan::Brace {
-                reclaimed: true, ..
+                reclaimed: Some(_), ..
             } => end,
             _ => return false,
         };
@@ -456,7 +466,9 @@ impl Stranded {
             return false;
         }
         if let Some(trip) = self.trip {
-            if self.return_from_build(world, around, trip) {
+            if self.resume_fitting(world, around, trip)
+                || self.return_from_build(world, around, trip)
+            {
                 return true;
             }
             if let Some(roof) = self.scout_shelter(world, around) {
@@ -609,19 +621,29 @@ impl Stranded {
         }
         let mut step_back = false;
         if around.raining()
-            && let Some(trip) = self.trip
+            && let Some(trip) = self.trip.as_mut()
             && let Some(site) = trip.site
         {
             // A recovered step already over the lip can still be put
             // down. Let the boots settle into contact before judging
             // the height. On the return trip the mark is for tipping
             // the block, so aim for actual footing after letting go.
-            step_back = match trip.plan {
+            step_back = match &mut trip.plan {
                 Plan::MoveStep { .. } => trip.stage == Stage::Approaching,
                 Plan::Salvage { .. } => {
                     trip.stage == Stage::Carrying && self.feet.y + LANDING_GAP < site.feet.y
                 }
-                Plan::Brace { reclaimed, .. } => reclaimed && trip.stage == Stage::Carrying,
+                Plan::Brace {
+                    reclaimed: Some(work @ Reclaim::Collecting),
+                    ..
+                } if matches!(
+                    trip.stage,
+                    Stage::Carrying | Stage::Settling | Stage::Climbing | Stage::Fitting
+                ) =>
+                {
+                    *work = Reclaim::Interrupted(self.age);
+                    trip.stage == Stage::Carrying
+                }
                 _ => false,
             };
             let placing = matches!(
@@ -688,7 +710,7 @@ impl Stranded {
         if matches!(
             job.plan,
             Plan::Brace {
-                reclaimed: true,
+                reclaimed: Some(_),
                 ..
             }
         ) && !self.can_reclaim(world, job, motion)
@@ -919,6 +941,11 @@ impl Stranded {
                 }
             }
             Stage::Climbing => self.climb_step(world, snapshot, motion, around.grove),
+            Stage::Aligning => {
+                if !self.align_step(world, snapshot, around.grove) {
+                    self.abandon_wood(world);
+                }
+            }
             Stage::Fitting => self.fit_cleat(world, around.grove),
             Stage::Delivered | Stage::Abandoned => unreachable!(),
         }

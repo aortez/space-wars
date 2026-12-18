@@ -54,7 +54,7 @@ impl Stranded {
         self.restored_step() == Some(wood)
             || self.trip.is_some_and(|job| {
                 matches!(job.plan,
-                Plan::Brace { reclaimed: true, step, .. } if step == wood)
+                Plan::Brace { reclaimed: Some(_), step, .. } if step == wood)
             })
     }
 

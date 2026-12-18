@@ -1,5 +1,7 @@
 //! An unoccupied step can float long before the other shelf floods.
 //! Bring a smaller block beside it and work from that block to secure it.
+mod alignment;
+
 use super::*;
 use engine_rapier::{buoyancy::BuoyancyConfig, spaceling::joinery::Cleat};
 
@@ -69,7 +71,7 @@ impl Trip {
         };
         let edge = world.motion(step)?.position.x + (lip.x - center.x);
         let inset = self.way() * (self.at - edge);
-        if reclaimed {
+        if reclaimed.is_some() {
             // A flat block picked up by a corner hangs the opposite
             // way to a fresh cut. Walk it out until the whole width
             // clears the edge by half a boot, then let it swing down.
@@ -244,7 +246,7 @@ impl Stranded {
                 step,
                 center: pose.position,
                 lip,
-                reclaimed,
+                reclaimed: reclaimed.then_some(Reclaim::Collecting),
                 refuge,
                 watch_until: self.until,
             },
@@ -265,17 +267,8 @@ impl Stranded {
             unreachable!()
         };
         let site = trip.site.expect("fitting on a ledge");
-        let (Some(first), Some(block), Some(target)) = (
-            offcut(grove, step),
-            offcut(grove, trip.wood),
-            world.motion(step),
-        ) else {
+        let (Some(cleat), Some(target)) = (trip.cleat(grove, perch()), world.motion(step)) else {
             return self.abandon_wood(world);
-        };
-        let cleat = Cleat {
-            step: first,
-            block,
-            support: ColliderId::new(perch(), ColliderRole::PRIMARY, 0),
         };
         // Turn back toward the step after hopping onto the block.
         self.facing = (target.position.x - self.feet.x).signum();
@@ -336,7 +329,7 @@ impl Stranded {
         let trip = self.trip?;
         let Plan::Brace {
             step,
-            reclaimed: true,
+            reclaimed: Some(_),
             watch_until,
             ..
         } = trip.plan
@@ -379,7 +372,7 @@ impl Stranded {
                 watch_until,
                 ..
             } if raining && trip.stage == Stage::Abandoned && self.age < watch_until => {
-                (refuge, reclaimed.then_some(step))
+                (refuge, reclaimed.map(|_| step))
             }
             Plan::Salvage { .. }
                 if raining && trip.stage == Stage::Delivered && self.age - trip.started < LIMIT =>

@@ -453,10 +453,11 @@ impl Stranded {
     /// The landing mark for the boots is offset from the center of
     /// the supporting block. Keep the perch itself under the whole cell.
     pub(super) fn carry_to_ledge(&mut self, site: Block, mark: Vec2, approach: f32) {
-        self.start_flight(
-            Place::Block(site),
-            Some(jetpack::Carry::over_ledge(approach)),
-        );
+        self.fly_to_mark(site, mark, Some(jetpack::Carry::over_ledge(approach)));
+    }
+
+    pub(super) fn fly_to_mark(&mut self, site: Block, mark: Vec2, load: Option<jetpack::Carry>) {
+        self.start_flight(Place::Block(site), load);
         self.flight.as_mut().expect("just launched").goal.position = self.middle(mark, 0.);
     }
 
@@ -519,11 +520,8 @@ impl Stranded {
     }
 
     pub(super) fn fly_to_step(&mut self, site: Block, wood: ColliderId, feet: Vec2) {
-        self.fly(Place::Block(site));
-        let position = self.middle(feet, 0.);
-        let flight = self.flight.as_mut().expect("just launched");
-        flight.step = Some(wood);
-        flight.goal.position = position;
+        self.fly_to_mark(site, feet, None);
+        self.flight.as_mut().expect("just launched").step = Some(wood);
     }
 
     /// A diversion in midair can land short on the same row of the
