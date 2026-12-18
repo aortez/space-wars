@@ -137,6 +137,10 @@ impl Trip {
         floor: f32,
     ) -> Option<f32> {
         let site = self.site?;
+        let floor = match self.plan {
+            Plan::Salvage { block, .. } => salvage::work_surface(world, block, floor)?.1,
+            _ => floor,
+        };
         let gravity = world.gravity().length();
         if !Carry::can_lift(load, gravity) {
             return None;

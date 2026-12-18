@@ -248,25 +248,33 @@ impl Trip {
         if lane_clear(world, except, start, end, floor, height) {
             return true;
         }
-        // When taking off under the ledge with either recovered piece,
-        // the loaded suit rises before it crosses the far end of this
-        // lane. Leave the full launch space clear and allow a low bank
-        // only under the part of the crossing beyond that space.
-        if !matches!(
-            self.plan,
-            Plan::Salvage { .. }
-                | Plan::Brace {
-                    reclaimed: true,
-                    ..
-                }
-        ) || (self.at - start) * self.way() <= ROOM_BEYOND
-        {
+        // On a lift from under the ledge the suit first gains height,
+        // then crosses the bank and swings the load over the lip.
+        let way = self.way();
+        if (self.at - start) * way <= ROOM_BEYOND || rise <= Carry::RISE {
             return false;
         }
-        let launch = self.at - self.way() * ROOM_BEYOND;
+        let back = match self.plan {
+            Plan::Salvage { block, .. } => {
+                // The pilot stands on the block and climbs away from
+                // its outer edge. Keep room for the wider swing only
+                // at the top, when the pilot crosses back to land.
+                let Some((lo, hi)) = world.body_solid_bounds(block) else {
+                    return false;
+                };
+                if way < 0. { lo.x } else { hi.x }
+            }
+            Plan::Brace {
+                reclaimed: true, ..
+            } => end,
+            _ => return false,
+        };
+        let launch = self.at - way * ROOM_BEYOND;
         let bank = flight::CLEARANCE - FLOOR_GAP;
-        lane_clear(world, except, launch, end, floor, height)
-            && lane_clear(world, except, start, end, floor + bank, height - bank)
+        let swing = rise - Carry::RISE;
+        lane_clear(world, except, launch, back, floor, height)
+            && lane_clear(world, except, start, back, floor + bank, height - bank)
+            && lane_clear(world, except, start, end, floor + swing, height - swing)
     }
 
     fn can_cut(

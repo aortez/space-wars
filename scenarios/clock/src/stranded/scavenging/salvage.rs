@@ -115,7 +115,7 @@ impl Stranded {
         if joint.failure.is_some() || joint.body != trip.wood || joint.root_body != block {
             return false;
         }
-        let Some(motion) = world.motion(block).filter(|&m| resting(world, block, m)) else {
+        let Some(motion) = world.motion(block).filter(|&m| still(m)) else {
             return false;
         };
         let Some(top) = step::level_top(world, block, motion) else {
@@ -145,7 +145,7 @@ impl Stranded {
         let Plan::Salvage { block, .. } = trip.plan else {
             return None;
         };
-        let pair = floor_pair(world, grove, trip.wood, block)?;
+        let pair = resting_pair(world, grove, trip.wood, block, self.layout.floor_y)?;
         if suit.support?.collider != solid(block) {
             return None;
         }
@@ -194,16 +194,39 @@ impl Stranded {
     }
 }
 
-fn floor_pair(
+/// Both pieces can land on a low bank. Only trust a level surface
+/// resting on the arena floor. The hand checks the shared support
+/// again at the seam before it can undo the joint.
+pub(super) fn work_surface(
+    world: &PhysicsWorld,
+    wood: BodyId,
+    floor: f32,
+) -> Option<(ColliderId, f32)> {
+    let contact = world
+        .surface_contacts(solid(wood))
+        .find(|c| c.normal.y > 0.8)?;
+    let support = contact.collider;
+    if canonical::ARENA_FLOOR.contains(&support.entity.value()) {
+        return Some((support, floor));
+    }
+    let base = world.collider_body(support)?;
+    let (_, top) = world.body_solid_bounds(base)?;
+    (contact.normal.y > 0.98
+        && (top.y - contact.position.y).abs() <= FLOOR_GAP
+        && top.y > floor
+        && top.y <= floor + flight::CLEARANCE
+        && resting(world, base, world.motion(base)?))
+    .then_some((support, top.y))
+}
+
+fn resting_pair(
     world: &PhysicsWorld,
     grove: &[Evergreen],
     step: BodyId,
     block: BodyId,
+    floor: f32,
 ) -> Option<Cleat> {
-    let support = world
-        .surface_contacts(solid(block))
-        .find(|c| canonical::ARENA_FLOOR.contains(&c.collider.entity.value()) && c.normal.y > 0.8)?
-        .collider;
+    let (support, _) = work_surface(world, block, floor)?;
     Some(Cleat {
         step: offcut(grove, step)?,
         block: offcut(grove, block)?,

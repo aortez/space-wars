@@ -445,3 +445,75 @@ fn a_recharge_stop_leaves_room_to_divert_if_the_higher_step_floats_away() {
     assert!(spaceling(&state).leaving.is_none());
     assert_eq!(spaceling(&state).phase, Phase::Standing);
 }
+
+#[test]
+fn the_pair_can_be_opened_on_a_low_bank_even_when_the_step_lands_on_end() {
+    let mut build = braced();
+    let inventory = boards(&build.state);
+    for minute in [33, 35, 36, 38] {
+        rebuild_after_change(&mut build, minute);
+    }
+    remove_support(&mut build, 39);
+    let Build {
+        mut state,
+        step,
+        cleat,
+        ..
+    } = build;
+    let flood = state.simulation_tick() + 3500;
+    until_trip(&mut state, Stage::Dismantling, 25 * SECOND);
+    let world = state.arena.world().unwrap();
+    let floor = spaceling(&state).layout.floor_y;
+    let bank = world
+        .surface_contacts(ColliderId::new(cleat.entity, ColliderRole::PRIMARY, 0))
+        .find(|s| s.normal.y > 0.98 && s.position.y > floor + 0.4)
+        .expect("the block rests on the bank");
+    assert!(
+        world
+            .surface_contacts(ColliderId::new(step.entity, ColliderRole::PRIMARY, 0))
+            .any(|s| s.collider == bank.collider && s.normal.y > 0.98)
+    );
+    let pilot = spaceling(&state);
+    assert_eq!(
+        pilot
+            .spaceling
+            .snapshot(world)
+            .unwrap()
+            .support
+            .unwrap()
+            .collider
+            .entity,
+        cleat.entity
+    );
+    until_trip(&mut state, Stage::Delivered, 15 * SECOND);
+    let site = standing_on(&state, step);
+    let world = state.arena.world().unwrap();
+    let (lo, hi) = world.body_solid_bounds(step).unwrap();
+    assert!(hi.y - lo.y > hi.x - lo.x);
+    assert_eq!(boards(&state), inventory);
+
+    // A tall, narrow end is a poor place to land with a second
+    // piece. Stay aboard as ballast until the downpour passes.
+    assert!(state.simulation_tick() < flood);
+    while state.simulation_tick() < flood {
+        tick(&mut state);
+    }
+    assert_eq!(fittings(&state), 0);
+    shower(&mut state, step, ClockRainAmount::Heavy);
+    for _ in 0..1770 {
+        tick(&mut state);
+    }
+    read(&mut state, [12, 49, 50]);
+    for _ in 0..3 * SECOND {
+        tick(&mut state);
+    }
+    assert_eq!(shower(&mut state, step, ClockRainAmount::Light), 0);
+    assert_eq!(standing_on(&state, step), site);
+    // The empty upper step can wash out of the room. Both pieces
+    // from the fallen pair must still be here, unchanged.
+    let remaining = boards(&state);
+    assert!(remaining.iter().all(|piece| inventory.contains(piece)));
+    for id in [step, cleat] {
+        assert!(remaining.iter().any(|piece| piece.0 == id));
+    }
+}

@@ -401,7 +401,16 @@ impl Stranded {
             if can_climb && self.clear_crossing_at(world, to, higher) {
                 overflight = Some(higher);
             } else if require_clear {
-                return false;
+                // The destination can itself be above the low route.
+                // Check space for the jump and the crossing at the
+                // height the pilot actually aims for over the block.
+                let up = self.feet + Vec2::Y * delta.y;
+                if delta.y <= 0.
+                    || !self.clear_crossing(world, up)
+                    || !self.clear_crossing_at(world, to, standard + delta.y)
+                {
+                    return false;
+                }
             }
         }
         self.fly(Place::Floor(to));

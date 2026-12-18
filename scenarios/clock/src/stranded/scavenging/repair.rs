@@ -196,10 +196,12 @@ impl Stranded {
         mut trip: Trip,
         block: Option<BodyId>,
     ) -> bool {
-        let Some(motion) = world
-            .motion(trip.wood)
-            .filter(|&m| resting(world, trip.wood, m))
-        else {
+        let Some(motion) = world.motion(trip.wood).filter(|&m| match block {
+            Some(_) => {
+                still(m) && salvage::work_surface(world, trip.wood, self.layout.floor_y).is_some()
+            }
+            None => resting(world, trip.wood, m),
+        }) else {
             return false;
         };
         let Some(piece) = offcut(around.grove, trip.wood) else {
