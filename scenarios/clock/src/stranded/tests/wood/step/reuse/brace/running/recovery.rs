@@ -277,12 +277,28 @@ fn an_empty_search_after_the_drain_takes_the_pair_costs_no_fresh_wood() {
     panic!("the pilot kept looking for the lost pair");
 }
 
+// A bouncing board can briefly lose contact even in the sheltering
+// phase. Count only balanced ticks with the right wood underfoot.
+fn sheltered_on(state: &ClockState, wood: BodyId) -> bool {
+    let pilot = spaceling(state);
+    let suit = pilot
+        .spaceling
+        .snapshot(state.arena.world().unwrap())
+        .unwrap();
+    pilot.phase == Phase::Sheltering
+        && suit.balance == SpacelingBalance::Balanced
+        && suit
+            .support
+            .is_some_and(|s| s.collider.entity == wood.entity)
+}
+
 #[test]
 fn rising_water_on_the_recovered_step_can_outweigh_an_earlier_failure_upstairs() {
     let Build {
         mut state,
         step,
         upper,
+        cleat,
         ..
     } = tight_ledge(5711);
     let high = standing_on(&state, upper);
@@ -291,9 +307,13 @@ fn rising_water_on_the_recovered_step_can_outweigh_an_earlier_failure_upstairs()
     while state.event_kind().is_some() {
         advance_clock(&mut state);
     }
-    let later = state.simulation_tick() + 5910;
+    // Catch the pilot on the way down for the block, before pickup.
+    let later = state.simulation_tick() + 5579;
     advance_to(&mut state, later);
     let pilot = spaceling(&state);
+    assert_eq!(trip(&state).stage, Stage::Approaching);
+    assert_eq!(trip(&state).entity, cleat.entity.value());
+    assert_eq!(pilot.phase, Phase::Flying);
     assert_eq!(
         pilot.shelter.protection(high, Some(upper)),
         Protection::Exposed
@@ -310,7 +330,7 @@ fn rising_water_on_the_recovered_step_can_outweigh_an_earlier_failure_upstairs()
     }
     assert_eq!(trip(&state).stage, Stage::Abandoned);
     assert_eq!(supported_by(&state, step), restored);
-    let later = state.simulation_tick() + 5910;
+    let later = state.simulation_tick() + 6241;
     advance_to(&mut state, later);
     state.config.rain_amount = ClockRainAmount::Medium;
     start(&mut state, ClockEventKind::Rain);
@@ -325,15 +345,16 @@ fn rising_water_on_the_recovered_step_can_outweigh_an_earlier_failure_upstairs()
             .is_some_and(|site| site.wet_boot(rain, pilot.feet, pilot.angle))
         {
             assert_eq!(supported_by(&state, step), restored);
+            // The completed storms alone would still leave it here.
+            assert!(!pilot.shelter.compare_steps(upper, step).is_gt());
             wet += 1;
-        } else if pilot.phase == Phase::Sheltering && pilot.perch == Some(high) {
-            assert_eq!(supported_by(&state, upper), high);
+        } else if pilot.perch == Some(high) && sheltered_on(&state, upper) {
             dry_above += 1;
         }
         advance_clock(&mut state);
     }
     assert_eq!(wet, SECOND);
-    assert!(dry_above > 45 * SECOND);
+    assert!(dry_above > 47 * SECOND);
     assert_eq!(supported_by(&state, upper), high);
 }
 
@@ -385,7 +406,7 @@ fn a_storm_at_takeoff_costs_the_step_but_keeps_the_upper_refuge() {
 }
 
 #[test]
-fn a_storm_over_the_lip_still_allows_a_delivery_and_an_escape() {
+fn a_storm_over_the_lip_allows_a_delivery_before_guarding_the_proven_step() {
     let Build {
         mut state,
         step,
@@ -406,7 +427,7 @@ fn a_storm_over_the_lip_still_allows_a_delivery_and_an_escape() {
     assert_eq!(pilot.phase, Phase::Flying);
     assert!(pilot.feet.y > landing.feet.y);
     assert!((pilot.feet.x - landing.feet.x).abs() < pilot.spaceling.spec().radius);
-    let (mut aboard, mut wet) = (0, 0);
+    let (mut aboard, mut wet, mut dry_above) = (0, 0, 0);
     start(&mut state, ClockEventKind::Rain);
     assert_eq!(trip(&state).stage, Stage::Carrying);
     while let Some(ActiveEvent::Rain(rain)) = &state.active_event {
@@ -417,14 +438,20 @@ fn a_storm_over_the_lip_still_allows_a_delivery_and_an_escape() {
             assert_eq!(supported_by(&state, step), landing);
             aboard += 1;
         }
-        wet += u64::from(
-            pilot
-                .perch
-                .is_some_and(|b| b.wet_boot(rain, pilot.feet, pilot.angle)),
-        );
+        if pilot
+            .perch
+            .is_some_and(|b| b.wet_boot(rain, pilot.feet, pilot.angle))
+        {
+            wet += 1;
+        } else if sheltered_on(&state, upper) {
+            dry_above += 1;
+        }
         advance_clock(&mut state);
     }
-    assert!(aboard > 8 * SECOND);
+    // A real landing on the recovered wood, then an early return
+    // before the unoccupied upper step can float away.
+    assert!(aboard >= STAND_TICKS);
+    assert!(dry_above > 50 * SECOND);
     assert!(wet <= SECOND);
     supported_by(&state, upper);
 }

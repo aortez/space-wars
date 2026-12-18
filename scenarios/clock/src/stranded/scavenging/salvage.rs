@@ -5,13 +5,13 @@ use super::*;
 use engine_rapier::spaceling::joinery::Cleat;
 
 impl Stranded {
-    /// A pilot standing watch can see the support disappear. Bring
-    /// the next survey forward. Keep a flight or walk in progress.
-    pub(in crate::stranded) fn notice_fall(&mut self, slot: usize) {
+    /// Look for the missing footing at the next watch. Finish a flight
+    /// or walk in progress before deciding where to search.
+    pub(in crate::stranded) fn notice_fall(&mut self) {
         if self.phase == Phase::Standing
             && self
                 .fastened
-                .is_some_and(|(step, _)| usize::from(step.site.key[0]) == slot)
+                .is_some_and(|(step, _)| !self.shelter.knows_step(step.wood, step.site))
         {
             self.until = self.until.min(self.age + WORK_PAUSE);
         }
@@ -40,14 +40,12 @@ impl Stranded {
         let Some((step, block)) = self.fastened else {
             return false;
         };
-        if self.shelter.knows_step(step.wood, step.site)
-            || world.contains_joint(step.site.anchor())
-            || !self.repair_step(world, around, step, Some(block))
+        if self.shelter.knows_step(step.wood, step.site) || world.contains_joint(step.site.anchor())
         {
             return false;
         }
         self.fastened = None;
-        true
+        self.repair_step(world, around, step, Some(block))
     }
 
     /// Rain can catch the pilot on the loose step on either side of

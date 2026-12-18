@@ -718,6 +718,12 @@ impl Stranded {
         self.enter(Phase::BeamedUp);
     }
 
+    fn watch_block(&mut self) {
+        self.until = self.age + self.rng.random_range(BLOCK_STAY);
+        self.enter(Phase::Standing);
+        self.notice_fall();
+    }
+
     /// What it does where it has come to stand: out of the rain there, it
     /// shelters. On a digit with no flag standing, it plants one. Otherwise
     /// it stands a while, and on the floor it has some walks ahead of it. In
@@ -729,10 +735,7 @@ impl Stranded {
             Place::Block(block) if !raining && !flagged && !block.covered => {
                 self.enter(Phase::Planting);
             }
-            Place::Block(_) => {
-                self.until = self.age + self.rng.random_range(BLOCK_STAY);
-                self.enter(Phase::Standing);
-            }
+            Place::Block(_) => self.watch_block(),
             Place::Floor(_) => {
                 self.walks = self.rng.random_range(WALKS);
                 self.until = self.age + self.rng.random_range(FLOOR_PAUSE);
@@ -1004,11 +1007,13 @@ impl Stranded {
             for (slot, digit) in previous.iter().enumerate() {
                 if *digit != around.digits[slot] {
                     self.shelter.forget_digit(slot);
-                    self.notice_fall(slot);
                 }
             }
         }
         self.forget_washed_pair(around);
+        if changed {
+            self.notice_fall();
+        }
         if self.evicted(around) {
             return self.leave(world, Departure::Event);
         }
@@ -1339,8 +1344,7 @@ impl Stranded {
                         planted: around.tick,
                     });
                     self.flags += 1;
-                    self.until = self.age + self.rng.random_range(BLOCK_STAY);
-                    self.enter(Phase::Standing);
+                    self.watch_block();
                 }
             }
             Phase::Sheltering => {

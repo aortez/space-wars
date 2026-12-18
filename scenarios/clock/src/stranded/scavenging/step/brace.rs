@@ -356,7 +356,7 @@ impl Stranded {
     /// Resume the watch upstairs after fitting the block. Rain may
     /// also interrupt the work, leaving both steps loose. When the
     /// pilot is already holding one down, only risk a short trip
-    /// or complete a promised return to a proven refuge.
+    /// or a return to a proven refuge.
     fn watch_after_build(
         &self,
         world: &PhysicsWorld,
@@ -397,9 +397,8 @@ impl Stranded {
                 .is_some_and(|foot| foot.collider == solid(step))
         {
             let past = self.shelter.protection(there, Some(refuge));
-            let returning = trip.stage == Stage::Abandoned && past == Protection::Proven;
             if past == Protection::RepeatedlyExposed
-                || (!returning && !self.short_round_trip(there))
+                || (past != Protection::Proven && !self.short_round_trip(there))
             {
                 return None;
             }
