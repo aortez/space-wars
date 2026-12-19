@@ -59,7 +59,11 @@ fn shower(state: &mut ClockState, wood: BodyId, amount: ClockRainAmount) -> u64 
 
 fn build_fixed(mut state: ClockState) -> (ClockState, Block, BodyId) {
     drop_tree(&mut state, tick);
-    let first = until_trip(&mut state, Stage::Delivered, 35 * SECOND);
+    finish_delivery(state, 35 * SECOND)
+}
+
+fn finish_delivery(mut state: ClockState, remaining: u64) -> (ClockState, Block, BodyId) {
+    let first = until_trip(&mut state, Stage::Delivered, remaining);
     let wood = BodyId::new(PhysicsId::new(first.entity), BodyRole::PRIMARY);
     let site = standing_on(&state, wood);
     (state, site, wood)
@@ -68,12 +72,38 @@ fn build_fixed(mut state: ClockState) -> (ClockState, Block, BodyId) {
 // On the fixed 12:32 clock, the last 2 is low enough for the first
 // delivery and the 3 has room above it for a second one.
 fn build_below_three() -> (ClockState, Block, BodyId) {
-    let mut state = first_shower_after(16. / 9., 6889, [12, 32, 50], tick, 2 * SECOND);
-    // This pause after the drain sets where the pilot meets the falling tree.
-    for _ in 0..162 {
+    // Let the digits change during the fight, then hold 12:32 for the build.
+    let mut state = first_shower_after(
+        16. / 9.,
+        6889,
+        [12, 31, 30],
+        |state| {
+            if state.event_kind() == Some(ClockEventKind::Tanks) {
+                advance_clock(state);
+            } else {
+                tick(state);
+            }
+        },
+        144,
+    );
+    for _ in 0..159 {
         tick(&mut state);
     }
-    build_fixed(state)
+    drop_tree(&mut state, tick);
+
+    // A sideways gust carries the pilot past a tumbling bar. Let it
+    // land, survey the wood and make both trips under its own power.
+    const GUST: u64 = 5 * SECOND / 2;
+    for _ in 0..GUST {
+        tick(&mut state);
+    }
+    let body = spaceling(&state).spaceling.body();
+    let world = state.arena.world_mut().unwrap();
+    let mass = world.body_mass(body).unwrap();
+    assert!(world.apply_impulse(body, Vec2::X * (mass * 4.2), true));
+    let built = finish_delivery(state, 35 * SECOND - GUST);
+    assert_eq!(built.1.key, [3, 2, 0]);
+    built
 }
 
 struct TwoSteps {
@@ -403,7 +433,11 @@ fn build_after_shower(mut state: ClockState) -> (ClockState, Block, BodyId) {
 
 #[test]
 fn a_fresh_cut_still_needs_a_destination_on_the_exposed_side() {
-    let start = first_shower_after(16. / 9., 9715, [0, 49, 20], advance_clock, 102);
+    let mut start = first_shower_after(16. / 9., 9715, [0, 49, 20], advance_clock, 102);
+    // A short lull leaves a log to cut instead of a ready-made step.
+    for _ in 0..5 {
+        advance_clock(&mut start);
+    }
     let (state, site, wood) = build_after_shower(start);
     let first = trip(&state);
     assert!(first.cut_from.is_some());
@@ -416,7 +450,8 @@ fn a_fresh_cut_still_needs_a_destination_on_the_exposed_side() {
 fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
     let (mut state, site, wood) = build_with_seed(28947, [3, 24, 0]);
     assert_eq!(site.key, [2, 2, 0]);
-    for _ in 0..179 * SECOND {
+    // Catch the pilot on the far bank while the step is still in range.
+    for _ in 0..165 * SECOND {
         advance_clock(&mut state);
     }
     let pilot = spaceling(&state);

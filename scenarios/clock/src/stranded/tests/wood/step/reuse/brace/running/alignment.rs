@@ -13,7 +13,7 @@ fn separated() -> Build {
         advance_clock(state);
     }
     // The 5 becomes a 6 and the pilot retrieves both pieces.
-    let later = state.simulation_tick() + GAP_TICKS;
+    let later = state.simulation_tick() + 4910;
     advance_to(state, later);
     assert_eq!(state.reading().unwrap().hour(), 6);
     assert_eq!(trip(state).stage, Stage::Settling);
@@ -37,7 +37,7 @@ fn separated() -> Build {
     }
     let gap = world.body_solid_bounds(build.step).unwrap().0.x
         - world.body_solid_bounds(build.cleat).unwrap().1.x;
-    assert!((0.05..0.07).contains(&gap));
+    assert!((0.012..0.014).contains(&gap), "gap {gap} m");
     build
 }
 

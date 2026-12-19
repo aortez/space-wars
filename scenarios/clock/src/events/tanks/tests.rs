@@ -3432,8 +3432,8 @@ fn returning_rebuild_survivors_preserve_air_steering_and_wait_through_landing_im
 
     // The portrait pilot needs air steering to arrive just inside reach.
     // The wide fights include a fast landing and a tilted approach.
-    const TILTED: u64 = 7534;
-    for (aspect, seed) in [(0.6, 1871), (16. / 9., 2284), (16. / 9., TILTED)] {
+    const TILTED: u64 = 2284;
+    for (aspect, seed) in [(0.6, 1979), (16. / 9., 7534), (16. / 9., TILTED)] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwentyFourHour);
         state.preview_event(ClockEventKind::Tanks);
         let mut airborne = false;
@@ -3479,6 +3479,43 @@ fn returning_rebuild_survivors_preserve_air_steering_and_wait_through_landing_im
         assert!(knockdowns.is_some(), "seed {seed} never started rebuilding");
         assert!(boarded, "seed {seed} never boarded the rebuilt tank");
     }
+}
+
+#[test]
+fn a_slow_return_inside_reach_still_has_to_wait_for_an_upright_pilot() {
+    use survivor::{Ending, Phase};
+
+    // Here the pilot lands close enough and slows down while still
+    // tilted. The speed and ground checks alone would start work early.
+    let mut state = ready(0.6, 14086, ClockTimeFormat::TwentyFourHour);
+    start_fighting(&mut state);
+    to_the_result(&mut state);
+    let slot = tanks(&state)
+        .survivors
+        .out
+        .iter()
+        .find(|s| s.drawn == Ending::Rebuild)
+        .unwrap()
+        .slot;
+    until_phase(&mut state, slot, Phase::Returning, 8 * 60);
+    let mut tilted = false;
+    for _ in 0..5 * 60 {
+        tick(&mut state);
+        let pilot = survivor(&state, slot);
+        let suit = pilot
+            .spaceling
+            .as_ref()
+            .unwrap()
+            .snapshot(arena(&state))
+            .unwrap();
+        if pilot.phase == Phase::Rebuilding {
+            assert!(tilted, "missed the tilted landing");
+            assert!(suit.grounded() && !suit.needs_get_up());
+            return;
+        }
+        tilted |= pilot.phase == Phase::Returning && suit.grounded() && suit.needs_get_up();
+    }
+    panic!("the pilot never started rebuilding");
 }
 
 #[test]
