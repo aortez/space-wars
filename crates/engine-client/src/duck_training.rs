@@ -2649,8 +2649,13 @@ fn behavior_summary_and_alert(
             } else {
                 String::new()
             };
+            let ws = if b.wall_slide_fraction >= 0.005 {
+                format!(" · WS {:.0}%", b.wall_slide_fraction * 100.0)
+            } else {
+                String::new()
+            };
             format!(
-                "Pop · Run {:.0}% · Jmp {:.1}/s ({:.0}%g) · Ledge {:.0}%{wj} · Goal {:.0}% · Fall {:.0}%",
+                "Pop · Run {:.0}% · Jmp {:.1}/s ({:.0}%g) · Ledge {:.0}%{wj}{ws} · Goal {:.0}% · Fall {:.0}%",
                 b.run_fraction * 100.0,
                 b.jump_press_hz,
                 b.grounded_jump_fraction * 100.0,
@@ -3353,8 +3358,36 @@ mod tests {
         );
         assert!(summary.contains("Run 99%"));
         assert!(summary.contains("Ledge 0%"));
+        assert!(!summary.contains("WJ "));
+        assert!(!summary.contains("WS "));
         assert_eq!(alert, "Dive 100% latched");
         assert_eq!(tone, 2);
+
+        // Nonzero wall-jump and wall-slide telemetry surface in the live Clock summary.
+        let (wall_summary, wall_alert, wall_tone) = behavior_summary_and_alert(
+            CreatureTask::ClockDuck,
+            Some(GenerationBehavior {
+                run_fraction: 0.35,
+                jump_fraction: 0.20,
+                jump_press_hz: 0.9,
+                grounded_jump_fraction: 0.70,
+                dive_fraction: 0.05,
+                ledge_fraction: 0.04,
+                airborne_fraction: 0.30,
+                fall_fraction: 0.0,
+                goal_push_fraction: 0.80,
+                left_exit_fraction: 0.5,
+                right_exit_fraction: 0.5,
+                wall_jumps_per_visit: 1.4,
+                wall_slide_fraction: 0.04,
+            }),
+        );
+        assert!(
+            wall_summary.contains("· WJ 1.4 · WS 4%"),
+            "expected WJ and WS tokens in summary: {wall_summary}"
+        );
+        assert_eq!(wall_alert, "");
+        assert_eq!(wall_tone, 0);
         assert_eq!(curriculum_badge(&cfg, None, None), "");
 
         let auto_2d = TrainerConfig::curriculum_2d();

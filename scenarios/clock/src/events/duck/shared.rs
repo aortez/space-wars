@@ -127,11 +127,10 @@ impl DuckEvent {
         let mut duck = Self::with_player(Self::on_terrain(terrain), session_id, seat);
         duck.arena_claimed = true;
         duck.preserve_arena_opacity(opacity);
-        if duck.terrain.course.is_some() {
-            // An automatic visitor did not need side walls, but a new player
-            // needs the same entrance and far-lintel walls as an ordinary player spawn.
-            duck.insert_room_walls(world);
-        }
+        // Reconcile room walls with this new player visit (covering rejoined
+        // courses whose previous exit opened, and panel-only responsive leases
+        // without a course) while leaving Falling's drain walls intact.
+        duck.sync_room_walls(world);
         Some(duck)
     }
 

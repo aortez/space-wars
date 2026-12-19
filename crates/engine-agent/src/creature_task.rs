@@ -193,6 +193,7 @@ pub struct CreatureTickSample {
     pub grounded: bool,
     pub ledge_attached: bool,
     pub wall_jumps: u32,
+    pub wall_slide_ticks: u32,
     pub wall_sliding: bool,
 }
 
@@ -276,6 +277,13 @@ impl CreatureEpisode {
         }
     }
 
+    pub fn wall_slide_ticks(&self) -> u32 {
+        match self {
+            Self::ClockDuck(ep) => ep.wall_slide_ticks(),
+            Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => 0,
+        }
+    }
+
     pub fn wall_sliding(&self) -> bool {
         match self {
             Self::ClockDuck(ep) => ep.wall_sliding(),
@@ -335,6 +343,7 @@ impl CreatureEpisode {
                 grounded: s.grounded,
                 ledge_attached: s.ledge_attached,
                 wall_jumps: s.wall_jumps,
+                wall_slide_ticks: s.wall_slide_ticks,
                 wall_sliding: s.wall_sliding,
             }),
             Self::SpacelingFlat(ep) => ep.tick_sample().map(|s| CreatureTickSample {
@@ -345,6 +354,7 @@ impl CreatureEpisode {
                 grounded: s.grounded,
                 ledge_attached: s.knocked_down,
                 wall_jumps: 0,
+                wall_slide_ticks: 0,
                 wall_sliding: false,
             }),
             Self::SpacelingPlanet(ep) => ep.tick_sample().map(|s| CreatureTickSample {
@@ -355,6 +365,7 @@ impl CreatureEpisode {
                 grounded: s.grounded,
                 ledge_attached: s.knocked_down,
                 wall_jumps: 0,
+                wall_slide_ticks: 0,
                 wall_sliding: false,
             }),
         }

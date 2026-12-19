@@ -845,6 +845,9 @@ impl SpacelingAssembly {
         let mut support: Option<SurfaceContact> = None;
         let mut contacts = 0;
         for contact in physics.surface_contacts(self.collider) {
+            if !contact.impulses_enabled {
+                continue;
+            }
             contacts += 1;
             let offset = contact.position - motion.position;
             let point_velocity =
