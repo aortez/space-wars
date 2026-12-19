@@ -394,12 +394,13 @@ the reaction at the wheels.
 `scenarios/spacewars/src/contact_charges.rs` is Spacewars' host, and every
 game world has it on. It lists each step's impacts, as priced, in
 `SpacewarsState::contact_hits`, and it charges asteroids, tanks and physical
-bases for theirs. Ships, pods, pilots and rovers keep their existing contact
+bases for theirs. Ships, pods and pilots keep their existing contact
 damage rules. The probe below gives the reasons. It predates
-[physical base damage](../spacewars-terrain.md#base-integrity-and-destruction-243).
+[physical base damage](../spacewars-terrain.md#base-integrity-and-destruction-243)
+and the #766 retirement of Spacewars's patrol rovers.
 
 - **Regions.** Each body a crash can harm, or that a crash strikes, has a
-  region: a ship or a pod, a pilot on foot, each of a rover's or a tank's
+  region: a ship or a pod, a pilot on foot, each of a tank's
   three bodies, an asteroid, a base, the sun and each planet. Every collider of such a
   body is bound to its region, sensors included, which never touch. A landing
   foot is a patch of its own. A base shares one patch across its six solids.
@@ -424,10 +425,9 @@ damage rules. The probe below gives the reasons. It predates
   [weapon sources](material-sources.md#spacewars-bodies), at a fixed depth:
   the health it brought into the step, less what the step's earlier impacts
   consumed. A hull meets others with a radius of 1, an estimate. A pilot meets
-  them with the capsule's radius, each rover body with its wheels' 0.75,
-  and debris with its own radius. Tanks use Scorched's rule. The hull
-  meets other bodies at a corner of radius 0.5 m and each wheel at its
-  own radius, currently 0.75 m in Spacewars. The sun and the planets
+  them with the capsule's radius, and debris with its own radius. Tanks use
+  Scorched's rule: the hull meets other bodies at a corner of radius 0.5 m and
+  each wheel at its own radius, 0.65 m. The sun and the planets
   are rock as a half-space, with their own radius, holding as much as a
   region can so that nothing wears them.
 - **Shielding.** The sun and the planets are always shielded. So are a pod
@@ -455,12 +455,13 @@ damage rules. The probe below gives the reasons. It predates
   In play, about as many asteroids break as today, since most strikes are
   fast and charges no longer wear asteroids in lasting contact.
 - **When wear lands.** The wear lands just after today's rules. They size a
-  ship's or a rover's damage by the asteroid's mass as the step's physics had
+  ship's damage by the asteroid's mass as the step's physics had
   it, so a laser that breaks the asteroid earlier in the step doesn't change
-  what its strike costs (#714). They still charge a ship or a rover for each
+  what its strike costs (#714). They still charge a ship for each
   contact, but an asteroid that now breaks on its first strike can't strike
-  again. Dropped on a parked rover at 80 u/s, a radius-5 asteroid cost it
-  6.06 in two strikes under today's rules and 1.20 in one under charges.
+  again. (Before patrol rovers were retired in #766, dropping a radius-5
+  asteroid on a parked rover at 80 u/s cost it 6.06 in two strikes under the
+  legacy rules and 1.20 in one under charges.)
 - **What wears.** Only an impact wears an asteroid: one left pressing on a
   planet, which today's rules wore by each step's impulse, wears no more
   once it has struck. Its chips fly from the side away from what struck it,
@@ -535,7 +536,7 @@ Its records are in
   Pi, and charges 0.03 to 0.5 ms a step on the Pi. With everything bound,
   Deathmatch peaked at 1,577 regions.
 
-So ships, pods, pilots and rovers keep today's contact rules, as a gameplay
+So ships, pods and pilots keep today's contact rules, as a gameplay
 policy rather than a weaker material. Their materials hold weapon fire as
 #330 calibrated them, and the same materials can't also give today's crashes.
 Charging those crashes would take new materials, which would move weapon

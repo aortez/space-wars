@@ -382,6 +382,26 @@ fn tank_has_no_hidden_circular_surface_after_ground_is_removed() {
 }
 
 #[test]
+fn planet_capture_and_recapture_spawn_no_free_vehicles_or_debris() {
+    let mut state = SpacewarsScenario::init_terrain_fixture(42);
+    state.planets[0].radius = 60.0;
+    state.planets[0].mass = surface_mass(state.planets[0].radius);
+    state.ships[0].position = Vec2::new(700.0, 700.0);
+    state.ships[1].position = Vec2::new(800.0, 500.0);
+    step(&mut state);
+    let initial_bodies = state.physics.world.body_count();
+    for owner in [Some(0), Some(1), None, Some(0)] {
+        state.planets[0].owner_id = owner;
+        for _ in 0..450 {
+            step(&mut state);
+            assert_eq!(state.tank_ids().count(), 0);
+            assert!(state.debris.is_empty());
+            assert_eq!(state.physics.world.body_count(), initial_bodies);
+        }
+    }
+}
+
+#[test]
 fn pause_keeps_pending_edits_and_fixture_controls_require_release() {
     let mut state = fixture();
     let action = fixture_controls(true, false);

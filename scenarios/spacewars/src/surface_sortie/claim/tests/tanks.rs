@@ -665,8 +665,8 @@ fn a_claim_completes_on_the_tick_its_last_defender_dies() {
         ticks += 1;
         assert!(ticks <= 600, "{:?}", wreck(&state));
         assert!(state.claim_observation(0, 0).unwrap().opposition.is_empty());
-        // Its wheels' pieces start overlapping its chassis's a little, as a
-        // rover's do, and its first steps part them gently.
+        // Its wheels' pieces start overlapping its chassis's a little, and its
+        // first steps part them gently.
         if ticks <= 10 {
             let debris = state.world.debris.iter();
             for fragment in debris.filter(|debris| debris.kind == DebrisKind::Fragment) {

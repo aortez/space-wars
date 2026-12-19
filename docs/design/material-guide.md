@@ -150,7 +150,6 @@ measures. Spacewars and Scorched are the two worked hosts:
 | --- | --- | --- | --- | --- |
 | Spacewars ships | shells and lasers charge the hull | priced and listed; the crash rules set the damage, as a gameplay policy | not priced | #330 |
 | Spacewars escape pods and pilots on foot | in a match, shells and lasers charge the hull or the tissue unless ejection protection covers it; outside a match, outside the model | as for ships | not priced | #330 |
-| Spacewars rovers | shells and lasers charge the hull | as for ships | not priced | #330 |
 | Spacewars asteroids | shells and lasers charge the rock | charged: an asteroid wears by its contacts | not priced | #330 |
 | Spacewars chips, breakup fragments and cannon shells | shells and lasers charge their rock or shell | not bound, so not priced | not priced | #330 |
 | Spacewars sun and planets | outside the model | rock that nothing wears | not priced | #330 |

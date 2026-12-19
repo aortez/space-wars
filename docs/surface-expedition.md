@@ -186,14 +186,14 @@ holds only what happened, and predicts nothing.
   and how it moves. The step that stops a round leaves it turned back from what
   it met, so an ended shot's flight tells of the rebound.
 - **End.** The tick, where the shot ended, and how. It burst on a tank, a ship
-  or pod, a pilot on foot, a rover, a piece of debris, the ground or something
+  or pod, a pilot on foot, a piece of debris, the ground or something
   else, or in flight where its shell died another way. Or it expired after its
   600 ticks, or its shell was removed. The end also tells what the shot's hit
   and blast together charged each body it harmed, in that body's health, the
   worst harmed first, for up to 8 bodies, and where the shot's energy went. A
   body is charged no more than it had left.
 
-A command can name a target: a ship or pod, a pilot on foot, a tank, a rover or
+A command can name a target: a ship or pod, a pilot on foot, a tank or
 a piece of debris, by the id that `DebrisState::id` tells. The target only
 labels the records of the shots fired under that command. Such a record adds
 where the target was and how it moved as the tank fired and after each step of
@@ -216,8 +216,8 @@ share an id, and a record that has ended never changes.
 
 A tank can tell which units near it oppose it, for its own control to choose
 among. `tank_opponents` gives the units of other sides whose centers of mass
-lie within a range of the barrel's pivot: the nearest 8, nearest first. Ships
-and pods, pilots on foot and rovers fight for their players, and tanks for
+lie within a range of the barrel's pivot: the nearest 8, nearest first. Ships,
+pods and pilots on foot fight for their players, and tanks for
 their own sides, so a government's tank opposes every player's unit and none
 of its own government's. A unit counts while the game holds it and the world
 holds its body. A ship the game holds dead is no opponent, though its body
@@ -240,7 +240,7 @@ the next, so lines told between steps count with the step before them.
 The world answers a line as its last step left it, less the bodies it has let
 go since, and may miss a body it has taken up or moved since until the next
 step. Between steps it may still hold the bodies of some of what left the
-game in the last step, such as a rover destroyed then. Once a step has brought
+game in the last step, such as a destroyed ship or debris. Once a step has brought
 the world to just what the game holds, it holds none of them.
 
 Sensing regressions on the material planet cover the nearest opponents and
@@ -289,8 +289,8 @@ where the guard would aim ahead of it. A guard begins at 50°, raised 10° at a
 time up to 80° while the target is too close, or for a ship, until it can aim
 ahead of it. A round that strikes an opponent bursts within a quarter unit of
 its hull, and its blast reaches 5 from there. A tank's hull reaches about 2.6
-from its center of mass, as do the circles a blast meets it as, a rover's as far
-and a pilot's on foot less, and a ship's about 5.9 with its wings closed. So a
+from its center of mass, as do the circles a blast meets it as, a pilot's on
+foot less, and a ship's about 5.9 with its wings closed. So a
 friend counts as near within about 10.7 of an opponent's center of mass, or 14
 of a ship's, since a government's friends are tanks. The guard also checks where
 a round that misses would come down to tank height, holding its fire if a friend
@@ -327,7 +327,7 @@ way out from the muzzle while still within about 8 of the tank. It follows the
 round a 120th of a second at a time, for at most a second, against where each
 other opponent stands and how it moves against the ground, and takes each
 opponent's hull to fill all it reaches from its center of mass: 6 for a ship,
-2.7 for a tank, a rover or a pilot. A ship's hull fills only part of its reach,
+2.7 for a tank or a pilot. A ship's hull fills only part of its reach,
 but its player may turn it as the round comes by. From rest, an ordinary
 Spacewars ship turns a right angle in 0.37 s with its wings open, or 1.18 s with
 them closed, and a ship in surface flight in about 1 s, or 3 s or more with its
@@ -346,7 +346,7 @@ opponent, or where the guard would aim ahead of a ship, stands within the
 clearance, and whether another opponent stands in the round's way, the guard
 judges afresh at each plan, so it fights a ship that comes to hang clear of the
 tank, and a tank beyond a ship once the ship is out of the way. So a guard fires
-neither at a pilot or a rover beside its tank, nor at a ship flying low beside
+neither at a pilot beside its tank, nor at a ship flying low beside
 it, nor at a tank beyond a ship beside it, nor a round at a ship overhead that
 would come down beside the tank if it missed. It judges only opponents in its
 round's way, not friends, and in a crowd of guards, a round that misses can
@@ -427,7 +427,7 @@ planet:
 - a long round expired, or stopped on the ground or a tank more than 1.5 past
   the target along the ground, and a short one more than 1.5 short of it;
 - any other round tells nothing of the power, including one that met another
-  round, a ship, a spaceling, a rover or debris, which it met by chance.
+  round, a ship, a spaceling or debris, which it met by chance.
 
 The guard reads what a round showed against the reckoning of the plan that
 fired it, so a push to its tank while the round flies changes nothing it
@@ -1365,8 +1365,7 @@ its last tick; a round that outlives the tank that fired it; the last four
 ended shots, kept by when they ended; removal, clearing and a rebuilt world; a
 named target that changes nothing but its shots' records and blocks no claim;
 and the same records from a second run and from a clone taken with rounds in
-flight. A round that stops on a rover is covered in the arcade world, beside
-the shots' own tests.
+flight.
 
 The firing fixture is the tank fixture's third case, `FixtureCase::Fire`, on
 the same proving ground, whose planet turns and is carried along. A government
@@ -1394,9 +1393,9 @@ the script. The script fires:
   planet at 8 units a second, its hull about 24 units up. The round meets it
   after 65 steps for 8.6 life.
 
-These are the seed 42 results for `planetary-tank-237-v7`. Both dirt shapes
-replay all five shots. The proving ground's rover drives behind the landed
-ship and no burst reaches it. The fixture's checks, which its unit test,
+These are the seed 42 results for `planetary-tank-237-v8` (updated from v7 when
+patrol rovers were retired in #766). Both dirt shapes
+replay all five shots. The fixture's checks, which its unit test,
 the lab example and the launcher entries all run, hold for both dirt shapes:
 
 - every shot ended as its record tells, its target lost in that step what the

@@ -4061,13 +4061,12 @@ fn debris_breakup_fragments(
 
 /// The six fragments a tank assembly that `spec` shapes breaks into: two from
 /// its chassis and two from each wheel, given in `bodies` in that order. Each
-/// fragment moves as the point of its body it came from, and a body whose mass
-/// is given shares it between its two.
+/// fragment moves as the point of its body it came from and takes half its
+/// body's mass.
 fn tank_breakup_fragments(
     spec: &RoverSpec,
-    bodies: [(BodyMotion, Option<f32>); 3],
+    bodies: [(BodyMotion, f32); 3],
     color: Color,
-    owner_id: Option<usize>,
     seed: u64,
     tick: u64,
     salt: u64,
@@ -4111,9 +4110,9 @@ fn tank_breakup_fragments(
                 color.random_variation(0.08, &mut rng),
             );
             fragment.rotation_radians = motion.angle;
-            fragment.owner_id = owner_id;
+            fragment.owner_id = None;
             fragment.spawn_tick = tick;
-            fragment.inertial_mass = mass.map(|mass| mass * 0.5);
+            fragment.inertial_mass = Some(mass * 0.5);
             fragment
         })
         .collect()
@@ -4971,9 +4970,8 @@ fn handle_tank_deaths(
         pieces.wheel_radius *= 0.5;
         let fragments = tank_breakup_fragments(
             &pieces,
-            bodies.map(|(motion, mass)| (motion, Some(mass))),
+            bodies,
             tank_color(state, wreck.loss.allegiance),
-            None,
             state.seed,
             state.tick,
             0xDEAD_7A4C ^ wreck.loss.id.entity(),
