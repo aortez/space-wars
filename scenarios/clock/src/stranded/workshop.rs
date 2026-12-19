@@ -20,11 +20,15 @@ const SET_PIN: u64 = SECOND;
 const SET_CLAMP: u64 = 3 * SECOND / 10;
 const TEST: u64 = SECOND / 2;
 const RETREAT: f32 = 2.5;
+/// Allow for the slow approach, clamp, retreat and proof burn.
+const FINISH: u64 = 5 * SECOND;
 
 pub(crate) struct Workshop {
     pub jet: Thruster,
     /// The spot where the pilot left its pod. The part can roll away.
     mark: f32,
+    /// Where to resume the search after touching down to recharge.
+    after_stop: Option<Vec2>,
     pub(super) stage: Stage,
     pub stand: Option<TestStand>,
     started: u64,
@@ -47,6 +51,7 @@ impl Workshop {
         Self {
             jet,
             mark,
+            after_stop: None,
             stage: Stage::Loose,
             stand: None,
             started: 0,
@@ -105,10 +110,42 @@ impl Workshop {
         self.ready(near && pilot.still >= STAND_TICKS, SECOND)
     }
 
-    // When the timber is on the right, approach the jet from the left.
-    // Leave enough room to lower the hand without stepping on the jet.
-    fn pickup(&self, pilot: &Stranded, side: f32) -> Vec2 {
-        Vec2::new(self.mark - side, pilot.layout.floor_y)
+    /// Aim a meter past the remembered location to leave the hand
+    /// room to lower. When that costs more than a full pack, approach
+    /// from the near side and allow one recharge on the way there.
+    fn pickup(
+        &self,
+        pilot: &Stranded,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+        from: Vec2,
+    ) -> Option<(Vec2, Option<Vec2>)> {
+        let side = (from.x - self.mark).signum();
+        let mut landing = Vec2::new(self.mark - side, pilot.layout.floor_y);
+        if pilot.departure_energy(landing - from) > 1. {
+            landing.x = self.mark + side;
+        }
+        if around.wet(landing) || around.near_crow(landing, pilot.layout.pitch) {
+            return None;
+        }
+        if pilot.departure_energy(landing - from) <= 1. {
+            return Some((landing, None));
+        }
+        let stop = pilot.pickup_stop(world, around, from.x, landing)?;
+        let first = pilot.departure_energy(stop - from);
+        if first > 1. {
+            return None;
+        }
+        // A recharge stop buys range, but the pilot still has to walk
+        // the engine back. Budget for accelerating and braking on each
+        // leg, one second to find a grip, and just one landing reserve.
+        let charge = first - flight::RESERVE + pilot.departure_energy(landing - stop);
+        let recharge = (charge - 1.).max(0.) * jetpack::RECHARGE_SECONDS;
+        let fly = (landing.x - from.x).abs() / jetpack::AIR_SPEED
+            + 2. * jetpack::AIR_SPEED / jetpack::AIR_ACCELERATION;
+        let walk = (self.mark - from.x).abs() / pilot.spaceling.spec().walk_speed;
+        let budget = (scavenging::LIMIT - SET_PIN - SECOND - FINISH) as f32 * DT;
+        (fly + recharge + walk <= budget).then_some((stop, Some(landing)))
     }
 
     /// Check the trip back to the pod before committing either the
@@ -122,19 +159,17 @@ impl Workshop {
         at: f32,
     ) -> bool {
         let side = (at - self.mark).signum();
-        let landing = self.pickup(pilot, side);
+        let from = Vec2::new(at, pilot.layout.floor_y);
         self.stage == Stage::Loose
             && world.contains_body(self.jet.body())
             && (self.mark - at).abs() >= RETREAT + 1.
-            && pilot.departure_energy(Vec2::new(landing.x - at, 0.)) <= 1.
-            && !around.wet(landing)
-            && !around.near_crow(landing, pilot.layout.pitch)
+            && self.pickup(pilot, world, around, from).is_some()
             && scavenging::lane_clear(
                 world,
                 &[body().entity, self.jet.body().entity, wood.entity],
-                landing.x - 0.5 * side,
+                self.mark - side * 1.5,
                 at,
-                landing.y,
+                from.y,
                 scavenging::WALK_HEIGHT,
             )
     }
@@ -236,6 +271,16 @@ impl Workshop {
         Some(())
     }
 
+    // A long return may need a faster walk while the way is clear.
+    fn haul_walk(&self, pilot: &Stranded, dx: f32) -> f32 {
+        let left = scavenging::LIMIT - (pilot.age - self.started);
+        let ticks = left.saturating_sub(FINISH).max(1);
+        let distance = (dx.abs() - RETREAT).max(0.);
+        let speed = distance * SECOND as f32 / ticks as f32;
+        let pace = (speed / pilot.spaceling.spec().walk_speed).clamp(0.6, 1.);
+        (dx * 1.4).clamp(-pace, pace)
+    }
+
     fn carry(
         &mut self,
         pilot: &mut Stranded,
@@ -264,7 +309,7 @@ impl Workshop {
             // the wood. Keep the same hand closed throughout.
             let dx = far + side * 1.15 - pilot.feet.x;
             if dx.abs() > 0.12 {
-                pilot.control.walk = (dx * 1.4).clamp(-0.6, 0.6);
+                pilot.control.walk = self.haul_walk(pilot, dx);
             } else {
                 let landing = Vec2::new(edge - side * 1.35, pilot.layout.floor_y);
                 pilot.start_flight(Place::Floor(landing), Some(jetpack::Carry::default()));
@@ -274,7 +319,7 @@ impl Workshop {
         // A light push with the hand against the side of the
         // pegged timber turns the suspended engine nozzle up.
         let dx = edge - side * (HAND_OFFSET - 0.01) - pilot.feet.x;
-        pilot.control.walk = (dx * 1.4).clamp(-0.6, 0.6);
+        pilot.control.walk = self.haul_walk(pilot, dx);
         if self.ready(bench.fits(&pilot.spaceling, world, &self.jet), SET_CLAMP) {
             if !bench.mount(&mut pilot.spaceling, world, &self.jet) {
                 return None;
@@ -331,16 +376,30 @@ impl Workshop {
                     pilot.enter(Phase::Standing);
                 }
                 if age - self.since >= SET_PIN {
-                    let side = (left.x + right.x - 2. * self.mark).signum();
+                    let (first, next) = self.pickup(pilot, world, around, pilot.feet)?;
                     if !bench.fasten(&pilot.spaceling, world, pilot.facing)
-                        || !pilot.approach_wood(world, self.pickup(pilot, side), true)
+                        || !pilot.approach_wood(world, first, true)
                     {
                         return None;
                     }
+                    self.after_stop = next;
                     self.enter(Stage::Fetching, age);
                 }
             }
-            Stage::Fetching => self.fetch(pilot, world, suit, bench)?,
+            Stage::Fetching => {
+                if let Some(landing) = self.after_stop.take() {
+                    if !suit.grounded()
+                        || !pilot.reachable(world, landing)
+                        || around.wet(landing)
+                        || around.near_crow(landing, pilot.layout.pitch)
+                        || !pilot.approach_wood(world, landing, true)
+                    {
+                        return None;
+                    }
+                } else {
+                    self.fetch(pilot, world, suit, bench)?;
+                }
+            }
             Stage::Tipping => self.turn(pilot, world, None)?,
             Stage::Carrying => self.carry(pilot, world, bench, left.x, right.x)?,
             Stage::Retreating => {

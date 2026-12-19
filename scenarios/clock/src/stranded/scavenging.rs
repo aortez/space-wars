@@ -606,6 +606,22 @@ impl Stranded {
             })
     }
 
+    /// A long pickup flight can stop on real ground halfway. The
+    /// caller checks the first leg from the current or planned takeoff.
+    pub(super) fn pickup_stop(
+        &self,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+        from_x: f32,
+        landing: Vec2,
+    ) -> Option<Vec2> {
+        let stop = self.ground(world, around, (from_x + landing.x) * 0.5)?;
+        (self.departure_energy(landing - stop) <= 1.
+            && !around.wet(stop)
+            && !around.near_crow(stop, self.layout.pitch))
+        .then_some(stop)
+    }
+
     fn send_for_wood(
         &mut self,
         world: &PhysicsWorld,
@@ -626,14 +642,10 @@ impl Stranded {
         let first = if self.reachable(world, landing) {
             landing
         } else {
-            let Some(stop) = self.ground(world, around, (self.feet.x + landing.x) * 0.5) else {
+            let Some(stop) = self.pickup_stop(world, around, self.feet.x, landing) else {
                 return false;
             };
-            if !self.reachable(world, stop)
-                || self.departure_energy(landing - stop) > 1.
-                || around.wet(stop)
-                || around.near_crow(stop, self.layout.pitch)
-            {
+            if !self.reachable(world, stop) {
                 return false;
             }
             stop

@@ -2,7 +2,7 @@
 //! weather, the tree and Falling are requested after the duel.
 use super::*;
 use crate::stranded::workshop::{Stage as Work, Workshop};
-use engine_rapier::thruster;
+use engine_rapier::{spaceling::joinery::TestStand, thruster};
 
 mod sled;
 
@@ -235,4 +235,111 @@ fn losing_the_foot_in_mid_burn_shuts_the_valve_before_the_next_step() {
     let shop = workshop(&state);
     assert_eq!(shop.stage, Work::Stopped);
     assert_eq!(shop.jet.remaining(), charge);
+}
+
+fn distant_engine(gap: f32) -> (ClockState, TestStand, Vec2) {
+    let mut state = until(Work::Pinning);
+    let pilot = state.stranded.spaceling.as_mut().unwrap();
+    let prior = pilot.workshop.take().unwrap();
+    let stand = prior.stand.unwrap();
+    let jet = prior.jet.body();
+    let floor = pilot.layout.floor_y;
+    let world = state.arena.held_mut(Owner::Stranded).unwrap();
+    assert!(!stand.anchored(world));
+    // Reproduce the long gap in visit 102911. Leave the original
+    // delivery alone and put the same loose engine on its bell.
+    let site = world.motion(stand.timber.body).unwrap().position.x;
+    let at = site - gap;
+    let near = Vec2::new(at + 1., floor);
+    assert!(pilot.departure_energy(near - pilot.feet) > 1.);
+    assert!(world.set_pose(
+        jet,
+        Vec2::new(at, floor + thruster::HALF.x),
+        std::f32::consts::FRAC_PI_2,
+        true
+    ));
+    assert!(world.set_velocity(jet, Vec2::ZERO, 0., true));
+    pilot.workshop = Some(Workshop::new(prior.jet, world));
+
+    (state, stand, near)
+}
+
+#[test]
+fn a_possible_flight_is_not_enough_if_the_walk_back_would_take_too_long() {
+    let (mut state, stand, near) = distant_engine(75.);
+    let world = state.arena.world().unwrap();
+    let pilot = spaceling(&state);
+    let view = state.stranded_view();
+    let site = world.motion(stand.timber.body).unwrap().position.x;
+    let stop = pilot.pickup_stop(world, view, site, near).unwrap();
+    assert!(pilot.reachable(world, stop));
+    assert!(!workshop(&state).can_retrieve(pilot, world, view, stand.timber.body, site));
+    for _ in 0..2 * SECOND {
+        advance_clock(&mut state);
+        assert!(!stand.anchored(state.arena.world().unwrap()));
+        assert_eq!(workshop(&state).stage, Work::Loose);
+    }
+}
+
+#[test]
+fn a_pickup_beyond_one_charge_uses_a_floor_stop_and_a_brisk_return() {
+    let (mut state, stand, near) = distant_engine(60.);
+    let jet = workshop(&state).jet.body();
+    let world = state.arena.world().unwrap();
+    let site = world.motion(stand.timber.body).unwrap().position.x;
+    let pilot = spaceling(&state);
+    let midway = (pilot.feet + near) * 0.5;
+    let clear = state.stranded_view();
+    let blocked = around(&state, one_crow(Some(midway), None));
+    let shop = workshop(&state);
+    assert!(shop.can_retrieve(pilot, world, clear, stand.timber.body, site));
+    assert!(!shop.can_retrieve(pilot, world, blocked, stand.timber.body, site));
+
+    let mut arrival = None;
+    let mut charged = false;
+    let mut brisk = false;
+    let mut eased_off = false;
+    let mut tested = false;
+    for tick in 1..=60 * SECOND {
+        advance_clock(&mut state);
+        let pilot = spaceling(&state);
+        let shop = workshop(&state);
+        let world = state.arena.world().unwrap();
+        let suit = pilot.spaceling.snapshot(world).unwrap();
+        assert_eq!(shop.jet.body(), jet);
+        match shop.stage {
+            Work::Fetching if (pilot.feet.x - midway.x).abs() < 0.5 && suit.grounded() => {
+                let initial = *arrival.get_or_insert(suit.energy);
+                charged |= suit.energy > initial + 0.1;
+                assert!(stand.anchored(world));
+            }
+            Work::Tipping => assert!(charged && pilot.feet.x > near.x - 1.),
+            Work::Carrying => {
+                assert!(charged);
+                assert_eq!(
+                    pilot.spaceling.grip(world).unwrap().collider,
+                    shop.jet.collider()
+                );
+                if site - pilot.feet.x > 10. {
+                    brisk |= suit.relative_speed > 4.;
+                } else if site - pilot.feet.x < 1.5 {
+                    eased_off |= suit.relative_speed.abs() < 3.;
+                }
+            }
+            Work::Tested => {
+                assert!(brisk && eased_off);
+                if !tested {
+                    assert!(tick <= scavenging::LIMIT);
+                    tested = true;
+                }
+            }
+            Work::Parked | Work::Stopped => break,
+            _ => {}
+        }
+    }
+    let shop = workshop(&state);
+    assert!(tested);
+    assert_eq!(shop.stage, Work::Parked);
+    assert_eq!(shop.stand.unwrap().timber.body, stand.timber.body);
+    assert_eq!(shop.jet.remaining(), 0.);
 }
