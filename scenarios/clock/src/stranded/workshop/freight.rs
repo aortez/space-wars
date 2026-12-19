@@ -27,6 +27,11 @@ impl Delivery {
         self.route == Route::Direct
     }
 
+    pub(super) fn reset_dwell(&mut self) {
+        self.progress = GoalProgress::default();
+        self.error_mm = None;
+    }
+
     pub(super) fn present(&self, layout: Layout, around: Surroundings<'_>) -> bool {
         blocks(layout, around.surfaces).contains(&self.site)
     }
@@ -83,9 +88,14 @@ impl Delivery {
         run: SledRun,
         jet: &Thruster,
         bench: TestStand,
+        around: Surroundings<'_>,
     ) -> Option<Stage> {
         if !self.ready(world, run, jet) {
             return None;
+        }
+        if !self.present(pilot.layout, around) {
+            pilot.pause_on_floor();
+            return Some(Stage::AwaitingPickup);
         }
         let side = self.direction();
         pilot.facing = -side;
@@ -95,6 +105,8 @@ impl Delivery {
                 pilot.enter(Phase::Walking);
             }
             pilot.control.walk = (1.4 * dx).clamp(-0.15, 0.15);
+        } else if pilot.phase != Phase::Standing {
+            pilot.enter(Phase::Standing);
         } else if pilot.still >= STAND_TICKS {
             if pilot.spaceling.snapshot(world)?.support?.collider != bench.support {
                 return None;
@@ -146,6 +158,7 @@ impl Workshop {
         around: Surroundings<'_>,
         bench: TestStand,
     ) -> Option<()> {
+        let time_to_fire = self.time_to_fire(pilot.age);
         let job = self.delivery.as_mut()?;
         let staged = match self.run {
             Some(run) if run.at_start(world, &self.jet) => run,
@@ -168,7 +181,7 @@ impl Workshop {
             None
         };
         let Some(route) = route else {
-            job.progress = GoalProgress::default();
+            job.reset_dwell();
             self.enter(Stage::AwaitingLedge, pilot.age);
             pilot.pause_on_floor();
             return Some(());
@@ -182,6 +195,11 @@ impl Workshop {
                 self.enter(next, pilot.age);
             }
         } else {
+            // The route can change right up to ignition. A hand lift
+            // needs time for its dwell alone.
+            if !time_to_fire {
+                return None;
+            }
             self.run = Some(bench.launch(&pilot.spaceling, world, &self.jet, Some(job.plank))?);
             self.travel_mm = Some(0);
             self.enter(Stage::Driving, pilot.age);

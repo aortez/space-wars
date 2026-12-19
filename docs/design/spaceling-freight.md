@@ -49,8 +49,10 @@ the route, destination, burn or minute changes.
    constrains the pilot to one side. The pilot needs room to refit
    the motor on the bottom piece and reach the peg. For a direct
    lift it can leave the deck where it is, even with a blocked
-   runway. A powered trip needs a clear run of its own. The pilot
-   checks the plan again before pulling the peg.
+   runway. A powered trip needs two meters of clear floor ahead of
+   the deck for the run and braking. The pilot checks the whole lane
+   before pulling the peg and again when returning to the controls.
+   A temporary blockage can leave the rig pinned or the load waiting.
 3. **Make the load.** The [saw](../../crates/engine-rapier/src/spaceling/joinery/freight.rs)
    must stay in reach above the casing for one second. The 75 kg
    block becomes a 50 × 20 cm plank and a 45 kg deck measuring 50 × 30 cm.
@@ -71,7 +73,9 @@ the route, destination, burn or minute changes.
    damping. There is no powered brake or correction after cutoff.
 5. **Come back for the plank.** Either pickup needs 15 consecutive ticks
    within 70 mm of the mark, at most 0.05 m/s and 0.25 rad/s, level
-   and supported on the deck. The [navigation goal](../../crates/engine-rapier/src/navigation.rs)
+   and supported on the deck. Losing footing during a direct pickup
+   restarts the observation. Only ignition requires half a second
+   left in the work period. The [navigation goal](../../crates/engine-rapier/src/navigation.rs)
    expires after two seconds. The pilot can leave the parked sled.
    On return it checks the plank, walks into reach and uses the
    [usual grip, ascent and step](../../scenarios/clock/src/stranded/scavenging/step.rs).
@@ -84,8 +88,11 @@ that digit during the last 15 seconds of the minute. It estimates
 elapsed time from the simulation, so a paused or accelerated display
 can surprise it. A new surface must offer cover at the same cell
 and allow a safe takeoff. Until ignition the pilot can reconsider
-the route. After ignition the pickup mark stays fixed. If the pilot
-has since crossed the room, it can land to recharge on the way back.
+the route. After ignition the pickup mark stays fixed. If the digit
+turns during coasting, the pilot watches the plank settle at that
+mark. If the ledge disappears before the pilot closes its hand, the
+plank can wait on the deck for another attempt. A pilot that has
+crossed the room can land to recharge on the way back.
 
 With the same start and a 680-tick pause before the first rain, the
 roof disappears during the refit. The pilot leaves the plank on the

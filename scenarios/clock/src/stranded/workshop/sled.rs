@@ -147,8 +147,11 @@ impl Workshop {
         }
         if !pinned {
             let job = self.delivery.as_ref()?;
-            let staging = matches!(self.stage, Stage::Sawing | Stage::Clearing);
-            if !job.safe(pilot.layout, around) || (!staging && !job.present(pilot.layout, around)) {
+            // Under power the destination must be present. After cutoff
+            // coast to the original mark even if the digit turns.
+            if !job.safe(pilot.layout, around)
+                || (self.stage == Stage::Driving && !job.present(pilot.layout, around))
+            {
                 return None;
             }
         }
@@ -236,12 +239,14 @@ impl Workshop {
                 if site.cross(pilot, suit, false) {
                     // A bump can lift the pilot even after the saw is in contact.
                     self.reset_action();
-                    return Some(());
-                }
-                if self.stage == Stage::Sawing {
+                } else if self.stage == Stage::Sawing {
                     self.saw(pilot, world, bench, site.back, side);
                 } else if self.clear_of_exhaust(pilot, site.back, side) {
-                    self.dispatch(pilot, world, around, bench)?;
+                    return self.dispatch(pilot, world, around, bench);
+                }
+                // A direct lift needs consecutive sightings at the mark.
+                if self.stage == Stage::Clearing {
+                    self.delivery.as_mut()?.reset_dwell();
                 }
             }
             Stage::Driving | Stage::Coasting | Stage::Unloading => {
@@ -252,7 +257,7 @@ impl Workshop {
                     self.travel_mm = Some((distance * 1000.).round() as i32);
                 }
                 let next = if self.stage == Stage::Unloading {
-                    delivery.unload(pilot, world, run, &self.jet, bench)?
+                    delivery.unload(pilot, world, run, &self.jet, bench, around)?
                 } else {
                     delivery.drive(pilot, world, run, &self.jet, self.stage)?
                 };

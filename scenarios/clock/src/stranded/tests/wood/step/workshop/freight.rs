@@ -181,6 +181,7 @@ fn deliver() -> (ClockState, BodyId) {
         .unwrap();
     let mut gone = false;
     let mut gripped = false;
+    let mut standing_at_pickup = false;
     for _ in 0..115 * SECOND {
         advance_clock(&mut state);
         let pilot = spaceling(&state);
@@ -195,8 +196,14 @@ fn deliver() -> (ClockState, BodyId) {
             assert!(!blocks_of(&state).contains(&old));
             gone = true;
         }
+        if workshop(&state).stage == Work::Unloading
+            && (pilot.feet.x * 1000. - job.pickup_mm as f32).abs() < 10.
+            && pilot.phase == Phase::Standing
+        {
+            standing_at_pickup = true;
+        }
         if trip.stage == Stage::Carrying {
-            assert!(gone);
+            assert!(gone && standing_at_pickup);
             assert_eq!(
                 pilot.spaceling.grip(world).unwrap().collider.entity,
                 plank.entity
@@ -343,6 +350,80 @@ fn a_blocked_braking_lane_keeps_the_peg_in_until_clear() {
     let world = state.arena.world_mut().unwrap();
     assert!(world.remove_entity(PhysicsId::new(canonical::TEST_OBSTACLES.start)));
     wait_for(&mut state, Work::Driving, 15);
+}
+
+#[test]
+fn a_direct_lift_restarts_its_dwell_after_losing_footing() {
+    let mut state = planned();
+    wait_for(&mut state, Work::Clearing, 10);
+    assert_eq!(target(&state).route, Route::Direct);
+    for _ in 0..5 * SECOND {
+        advance_clock(&mut state);
+        if target(&state).error_mm.is_some() {
+            break;
+        }
+    }
+    assert!(target(&state).error_mm.is_some());
+    assert_eq!(workshop(&state).stage, Work::Clearing);
+    spaceling_mut(&mut state).still = STAND_TICKS - 2;
+    for _ in 0..SECOND + SECOND / 4 - 1 {
+        advance_clock(&mut state);
+        assert_eq!(workshop(&state).stage, Work::Clearing);
+    }
+    wait_for(&mut state, Work::AwaitingPickup, 1);
+    assert_eq!(workshop(&state).fired, SECOND / 2);
+}
+
+#[test]
+fn only_a_powered_pickup_needs_half_a_second_left_to_burn() {
+    for powered in [false, true] {
+        let mut state = proven(240);
+        wait_for(&mut state, Work::Unclamping, 10);
+        let deadline = spaceling(&state).age + scavenging::LIMIT;
+        wait_for(&mut state, Work::Clearing, 15);
+        assert_eq!(target(&state).route, Route::Direct);
+        if powered {
+            gate(&mut state);
+        }
+        // Hold the operator short of steady, then allow time to settle,
+        // watch for a second and finish a 15-tick dwell, but not a burn.
+        let left = u64::from(STAND_TICKS) + SECOND + 24;
+        while spaceling(&state).age + left < deadline {
+            spaceling_mut(&mut state).still = 0;
+            tick(&mut state);
+        }
+        assert_eq!(workshop(&state).stage, Work::Clearing);
+        while spaceling(&state).age <= deadline && workshop(&state).stage == Work::Clearing {
+            tick(&mut state);
+        }
+        assert_eq!(workshop(&state).fired, SECOND / 2);
+        if powered {
+            assert_eq!(workshop(&state).stage, Work::Stopped);
+        } else {
+            assert_eq!(workshop(&state).stage, Work::AwaitingPickup);
+            assert!(spaceling(&state).age <= deadline);
+        }
+    }
+}
+
+#[test]
+fn the_digit_can_turn_during_coasting_and_again_before_pickup() {
+    let (mut state, _) = with_gate();
+    wait_for(&mut state, Work::Coasting, 20);
+    let goal = target(&state);
+    let charge = workshop(&state).jet.remaining();
+    read(&mut state, [12, 31, 0]);
+    wait_for(&mut state, Work::AwaitingPickup, 2);
+    read(&mut state, [12, 32, 0]);
+    wait_for(&mut state, Work::Unloading, 30);
+    read(&mut state, [12, 31, 0]);
+    wait_for(&mut state, Work::AwaitingPickup, 10);
+    no_hand_joint(&state);
+    read(&mut state, [12, 32, 0]);
+    wait_for(&mut state, Work::Parked, 35);
+    assert_eq!(target(&state).plank, goal.plank);
+    assert_eq!(target(&state).target_mm, goal.target_mm);
+    assert_eq!(workshop(&state).jet.remaining(), charge);
 }
 
 #[test]

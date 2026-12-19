@@ -123,10 +123,12 @@ impl Workshop {
         if near && pilot.phase != Phase::Standing {
             pilot.enter(Phase::Standing);
         }
-        // Budget the full half-second even for a short run. Never fire when
-        // the job's own deadline would cut the burn short.
         self.ready(near && pilot.still >= STAND_TICKS, SECOND)
-            && pilot.age - self.started + TEST <= scavenging::LIMIT
+    }
+
+    // Even a short powered run must allow for the full half-second.
+    fn time_to_fire(&self, age: u64) -> bool {
+        age - self.started + TEST <= scavenging::LIMIT
     }
 
     /// Aim a meter past the remembered location to leave the hand
@@ -429,7 +431,7 @@ impl Workshop {
                 if !bench.secured(world, &self.jet) {
                     return None;
                 }
-                if self.clear_of_exhaust(pilot, edge, side) {
+                if self.clear_of_exhaust(pilot, edge, side) && self.time_to_fire(age) {
                     self.enter(Stage::Firing, age);
                 }
             }
