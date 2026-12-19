@@ -419,6 +419,10 @@ pub struct VisitBehavior {
     pub airborne_ticks: u32,
     pub goal_far_ticks: u32,
     pub goal_push_ticks: u32,
+    #[serde(default)]
+    pub wall_jumps: u32,
+    #[serde(default)]
+    pub wall_slide_ticks: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -483,6 +487,8 @@ pub(crate) fn record_visit_behavior(
     behavior: &mut VisitBehavior,
     observation: &spacewars_ai::c3::CreatureObservation,
     ledge: bool,
+    wall_sliding: bool,
+    wall_jumps: u32,
     controls: DuckControls,
     prev_jump: &mut bool,
 ) {
@@ -492,6 +498,8 @@ pub(crate) fn record_visit_behavior(
     behavior.jump_ticks += u32::from(controls.jump);
     behavior.dive_ticks += u32::from(controls.dive);
     behavior.ledge_ticks += u32::from(ledge);
+    behavior.wall_slide_ticks += u32::from(wall_sliding);
+    behavior.wall_jumps = behavior.wall_jumps.max(wall_jumps);
     behavior.airborne_ticks += u32::from(!grounded);
     if controls.jump && !*prev_jump {
         behavior.jump_presses += 1;
@@ -537,6 +545,8 @@ pub fn run_model(
             &mut behavior,
             &observation,
             episode.secondary_posture(),
+            episode.wall_sliding(),
+            episode.wall_jumps(),
             decision.controls,
             &mut prev_jump,
         );

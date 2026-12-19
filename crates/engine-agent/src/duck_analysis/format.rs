@@ -369,6 +369,8 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
     write_spread_pct(out, "Dive held", &ps.dive_fraction);
     write_spread_pct(out, "Airborne time", &ps.airborne_fraction);
     write_spread_pct(out, "Ledge hang time", &ps.ledge_fraction);
+    write_spread_num(out, "Wall jumps / visit", &ps.wall_jumps_per_visit, 2);
+    write_spread_pct(out, "Wall slide time", &ps.wall_slide_fraction);
     let _ = writeln!(out);
 
     // Diversity & Archetypes.

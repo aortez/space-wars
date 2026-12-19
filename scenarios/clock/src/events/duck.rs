@@ -843,6 +843,10 @@ impl DuckEvent {
         self.support_contact(world).is_some()
     }
 
+    pub fn wall_jumps(&self) -> u32 {
+        self.wall_jumps
+    }
+
     pub fn wall_sliding(&self) -> bool {
         self.wall_sliding
     }

@@ -2643,15 +2643,22 @@ fn behavior_summary_and_alert(
         return (String::new(), String::new(), 0);
     };
     let summary = match task {
-        CreatureTask::ClockDuck => format!(
-            "Pop · Run {:.0}% · Jmp {:.1}/s ({:.0}%g) · Ledge {:.0}% · Goal {:.0}% · Fall {:.0}%",
-            b.run_fraction * 100.0,
-            b.jump_press_hz,
-            b.grounded_jump_fraction * 100.0,
-            b.ledge_fraction * 100.0,
-            b.goal_push_fraction * 100.0,
-            b.fall_fraction * 100.0,
-        ),
+        CreatureTask::ClockDuck => {
+            let wj = if b.wall_jumps_per_visit >= 0.05 {
+                format!(" · WJ {:.1}", b.wall_jumps_per_visit)
+            } else {
+                String::new()
+            };
+            format!(
+                "Pop · Run {:.0}% · Jmp {:.1}/s ({:.0}%g) · Ledge {:.0}%{wj} · Goal {:.0}% · Fall {:.0}%",
+                b.run_fraction * 100.0,
+                b.jump_press_hz,
+                b.grounded_jump_fraction * 100.0,
+                b.ledge_fraction * 100.0,
+                b.goal_push_fraction * 100.0,
+                b.fall_fraction * 100.0,
+            )
+        }
         CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => format!(
             "Pop · Jmp {:.1}/s ({:.0}%g) · Air {:.0}% · Knock {:.0}% · Goal {:.0}% · Fall {:.0}%",
             b.jump_press_hz,
@@ -3340,6 +3347,8 @@ mod tests {
                 goal_push_fraction: 0.5,
                 left_exit_fraction: 0.2,
                 right_exit_fraction: 0.2,
+                wall_jumps_per_visit: 0.0,
+                wall_slide_fraction: 0.0,
             }),
         );
         assert!(summary.contains("Run 99%"));

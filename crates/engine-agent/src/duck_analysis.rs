@@ -127,6 +127,8 @@ pub struct VisitTelemetry {
     pub active_ticks: u64,
     pub airborne_ticks: u64,
     pub ledge_ticks: u64,
+    pub wall_jumps: u64,
+    pub wall_slide_ticks: u64,
     pub speed_x_bl_sum: f64,
     pub vel_goal_aligned_ticks: u64,
     pub goal_far_ticks: u64,
@@ -243,6 +245,12 @@ pub struct BehaviorProfile {
     pub fitness: Fitness,
     pub airborne_fraction: f64,
     pub ledge_fraction: f64,
+    #[serde(default)]
+    pub wall_jumps: u64,
+    #[serde(default)]
+    pub wall_jumps_per_visit: f64,
+    #[serde(default)]
+    pub wall_slide_fraction: f64,
     /// Mean horizontal speed in body lengths per second.
     pub mean_speed_x_bl_s: f64,
     /// Share of distant-goal ticks moving horizontally toward `goal.x`.
@@ -414,6 +422,10 @@ pub struct PopulationSpread {
     pub dive_fraction: ScalarSpread,
     pub airborne_fraction: ScalarSpread,
     pub ledge_fraction: ScalarSpread,
+    #[serde(default)]
+    pub wall_jumps_per_visit: ScalarSpread,
+    #[serde(default)]
+    pub wall_slide_fraction: ScalarSpread,
 }
 
 /// Pairwise genotypic (weight) and phenotypic (action) diversity within a population.
@@ -716,6 +728,8 @@ fn run_profiled_model_with_options(
             &mut behavior,
             &observation,
             episode.secondary_posture(),
+            episode.wall_sliding(),
+            episode.wall_jumps(),
             decision.controls,
             &mut prev_jump,
         );
@@ -1021,6 +1035,10 @@ impl RolloutAccumulator {
         if sample.ledge_attached {
             t.ledge_ticks += 1;
         }
+        t.wall_jumps = t.wall_jumps.max(u64::from(sample.wall_jumps));
+        if sample.wall_sliding {
+            t.wall_slide_ticks += 1;
+        }
         t.speed_x_bl_sum += f64::from(sample.velocity.x.abs()) / body_len;
         let dx_goal = sample.goal.x - sample.position.x;
         let goal_far = dx_goal.abs() > sample.radius;
@@ -1106,6 +1124,8 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
     let mut active_ticks = 0_u64;
     let mut airborne_ticks = 0_u64;
     let mut ledge_ticks = 0_u64;
+    let mut wall_jumps = 0_u64;
+    let mut wall_slide_ticks = 0_u64;
     let mut speed_x_bl_sum = 0.0_f64;
     let mut vel_goal_aligned = 0_u64;
     let mut goal_far_ticks = 0_u64;
@@ -1178,6 +1198,8 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
             active_ticks += t.active_ticks;
             airborne_ticks += t.airborne_ticks;
             ledge_ticks += t.ledge_ticks;
+            wall_jumps += t.wall_jumps;
+            wall_slide_ticks += t.wall_slide_ticks;
             speed_x_bl_sum += t.speed_x_bl_sum;
             vel_goal_aligned += t.vel_goal_aligned_ticks;
             goal_far_ticks += t.goal_far_ticks;
@@ -1269,6 +1291,9 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
         fitness,
         airborne_fraction: ratio(airborne_ticks as f64, active_ticks as f64),
         ledge_fraction: ratio(ledge_ticks as f64, active_ticks as f64),
+        wall_jumps,
+        wall_jumps_per_visit: ratio(wall_jumps as f64, episodes as f64),
+        wall_slide_fraction: ratio(wall_slide_ticks as f64, active_ticks as f64),
         mean_speed_x_bl_s: ratio(speed_x_bl_sum, active_ticks as f64),
         vel_goal_aligned_fraction: ratio(vel_goal_aligned as f64, goal_far_ticks as f64),
         mean_horizontal_travel_bl: ratio(horiz_travel_sum, episodes as f64),
@@ -2560,6 +2585,8 @@ fn summarize_population_spread(
         dive_fraction: ctrl_or_zero(|c| c.dive_fraction),
         airborne_fraction: extract(|b| b.airborne_fraction),
         ledge_fraction: extract(|b| b.ledge_fraction),
+        wall_jumps_per_visit: extract(|b| b.wall_jumps_per_visit),
+        wall_slide_fraction: extract(|b| b.wall_slide_fraction),
     }
 }
 
