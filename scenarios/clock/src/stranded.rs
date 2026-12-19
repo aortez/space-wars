@@ -547,6 +547,9 @@ pub(crate) struct Stranded {
     knockdowns: u32,
     dodges: u32,
     trip: Option<scavenging::Trip>,
+    /// Last fastened step and the block used to secure it. Keep the
+    /// search mark separately from the shelters we can still land on.
+    fastened: Option<(scavenging::StepMark, BodyId)>,
 }
 
 impl Stranded {
@@ -617,6 +620,7 @@ impl Stranded {
             knockdowns: 0,
             dodges: 0,
             trip: None,
+            fastened: None,
         };
         let nearest = blocks(layout, around.surfaces)
             .into_iter()
@@ -714,6 +718,12 @@ impl Stranded {
         self.enter(Phase::BeamedUp);
     }
 
+    fn watch_block(&mut self) {
+        self.until = self.age + self.rng.random_range(BLOCK_STAY);
+        self.enter(Phase::Standing);
+        self.notice_fall();
+    }
+
     /// What it does where it has come to stand: out of the rain there, it
     /// shelters. On a digit with no flag standing, it plants one. Otherwise
     /// it stands a while, and on the floor it has some walks ahead of it. In
@@ -725,10 +735,7 @@ impl Stranded {
             Place::Block(block) if !raining && !flagged && !block.covered => {
                 self.enter(Phase::Planting);
             }
-            Place::Block(_) => {
-                self.until = self.age + self.rng.random_range(BLOCK_STAY);
-                self.enter(Phase::Standing);
-            }
+            Place::Block(_) => self.watch_block(),
             Place::Floor(_) => {
                 self.walks = self.rng.random_range(WALKS);
                 self.until = self.age + self.rng.random_range(FLOOR_PAUSE);
@@ -848,8 +855,16 @@ impl Stranded {
                 let drift = self.rng.random_range(-FLOOR_DRIFT..=FLOOR_DRIFT) * self.scale;
                 (from.x + drift).clamp(left, right)
             };
-            self.ground(world, around, x)
-                .filter(|spot| clear(self, *spot))
+            self.ground(world, around, x).filter(|spot| {
+                // The flight check ignores the takeoff perch. It will
+                // still be there beneath a step, so leave room to pass.
+                let pitch = self.layout.pitch;
+                clear(self, *spot)
+                    && !self.perch.is_some_and(|b| {
+                        (spot.x - b.feet.x).abs() < CELL_HALF * pitch + self.spaceling.spec().radius
+                            && b.holds_wood(world, around.grove, pitch)
+                    })
+            })
         } else {
             None
         };
@@ -995,6 +1010,10 @@ impl Stranded {
                 }
             }
         }
+        self.forget_washed_pair(around);
+        if changed {
+            self.notice_fall();
+        }
         if self.evicted(around) {
             return self.leave(world, Departure::Event);
         }
@@ -1084,14 +1103,23 @@ impl Stranded {
         self.wary = self.age + WARY_TICKS;
         match self.choose(world, &blocks, around) {
             Some(place) if place == self.place => {
-                if self.off_place() || returning {
+                if returning {
+                    self.land_on_ledge();
+                } else if self.off_place() {
                     self.fly(place);
                 }
             }
             Some(place) => {
                 self.fly(place);
             }
-            None => self.hover(world),
+            None => {
+                if let Some(block) = self.replacement_below(world, &blocks, around) {
+                    self.place = Place::Block(block);
+                    self.land_on_ledge();
+                } else {
+                    self.hover(world);
+                }
+            }
         }
     }
 
@@ -1325,8 +1353,7 @@ impl Stranded {
                         planted: around.tick,
                     });
                     self.flags += 1;
-                    self.until = self.age + self.rng.random_range(BLOCK_STAY);
-                    self.enter(Phase::Standing);
+                    self.watch_block();
                 }
             }
             Phase::Sheltering => {
@@ -1357,9 +1384,14 @@ impl Stranded {
                     self.facing = -self.facing;
                     self.look = self.age + self.rng.random_range(LOOK);
                 }
-                // Look for a second job once during the watch. After a
-                // shower the pause can end sooner, on the lower ledge.
-                let check = self.until.min(self.since + *BLOCK_STAY.start());
+                // Look for a second job once during the watch. A
+                // block left on the floor is already part of this job.
+                let pause = if self.restored_step().is_some() {
+                    scavenging::WORK_PAUSE
+                } else {
+                    *BLOCK_STAY.start()
+                };
+                let check = self.until.min(self.since + pause);
                 if self.age == check && self.consider_spare(world, around) {
                     return;
                 }

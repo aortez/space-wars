@@ -4,6 +4,7 @@ use super::*;
 use engine_rapier::spaceling::shelter::Protection;
 
 mod running;
+mod salvage;
 
 struct Build {
     state: ClockState,
@@ -69,6 +70,10 @@ fn fitting() -> Build {
 }
 
 fn braced() -> Build {
+    braced_at(81 * SECOND)
+}
+
+fn braced_at(wait: u64) -> Build {
     let mut build = fitting();
     let Build {
         ref mut state,
@@ -94,7 +99,7 @@ fn braced() -> Build {
             .collider_body(ColliderId::new(home.ledge(), ColliderRole::PRIMARY, 0))
             .is_none()
     );
-    while state.simulation_tick() < start + 81 * SECOND {
+    while state.simulation_tick() < start + wait {
         tick(state);
     }
     assert_ne!(standing_on(state, upper), home);
@@ -115,6 +120,59 @@ fn braced() -> Build {
     assert_eq!(world.body_kind(cleat), Some(BodyKind::Dynamic));
     assert!(home.braced(world, step));
     build
+}
+
+#[test]
+fn landing_beside_the_upper_step_can_end_a_blocked_flight_to_the_floor() {
+    let Build {
+        mut state,
+        start: built,
+        upper,
+        ..
+    } = braced();
+    let shelf = standing_on(&state, upper);
+    while state.simulation_tick() < built + 7904 {
+        tick(&mut state);
+    }
+    state.config.rain_amount = ClockRainAmount::Light;
+    start(&mut state, ClockEventKind::Rain);
+    while state.event_kind().is_some() {
+        tick(&mut state);
+    }
+    for _ in 0..3463 {
+        tick(&mut state);
+    }
+    read(&mut state, [12, 33, 50]);
+    let pilot = spaceling(&state);
+    assert!(matches!(pilot.place, Place::Floor(_)));
+    assert_eq!(pilot.phase, Phase::Flying);
+
+    // A persistent wood ledge can block a dive. At the deadline
+    // the pilot is already standing safely beside its other board.
+    let mut caught = false;
+    for _ in 0..=flight::TRIP_TICKS {
+        tick(&mut state);
+        let pilot = spaceling(&state);
+        let suit = pilot
+            .spaceling
+            .snapshot(state.arena.world().unwrap())
+            .unwrap();
+        caught |= suit
+            .support
+            .is_some_and(|s| s.collider.entity == shelf.ledge());
+        if pilot.phase != Phase::Flying {
+            break;
+        }
+    }
+    assert!(caught);
+    assert_eq!(spaceling(&state).phase, Phase::Standing);
+    assert_eq!(spaceling(&state).place, Place::Block(shelf));
+    tick(&mut state);
+    let pilot = spaceling(&state);
+    assert_eq!(pilot.perch, Some(shelf));
+    let world = state.arena.world().unwrap();
+    assert!(ledges::supports(world, perch(), upper));
+    assert!(!world.contains_entity(shelf.ledge()));
 }
 
 #[test]

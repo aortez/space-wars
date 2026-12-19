@@ -83,14 +83,26 @@ impl Block {
             .expect("new cleat on this perch");
     }
 
+    /// A loaded square stays solid when the pilot takes off.
+    pub(super) fn holds_wood(self, world: &PhysicsWorld, grove: &[Evergreen], pitch: f32) -> bool {
+        grove
+            .iter()
+            .flat_map(Evergreen::offcuts)
+            .any(|piece| self.overlaps(world, piece.body, pitch))
+    }
+
     pub(super) fn overlaps(self, world: &PhysicsWorld, wood: BodyId, pitch: f32) -> bool {
+        self.wood_top(world, wood, pitch).is_some()
+    }
+
+    pub(super) fn wood_top(self, world: &PhysicsWorld, wood: BodyId, pitch: f32) -> Option<f32> {
         let half = pitch * CELL_HALF;
-        world.body_solid_bounds(wood).is_some_and(|(lo, hi)| {
-            lo.x < self.feet.x + half
-                && hi.x > self.feet.x - half
-                && hi.y > self.feet.y
-                && lo.y < self.feet.y + pitch
-        })
+        let (lo, hi) = world.body_solid_bounds(wood)?;
+        (lo.x < self.feet.x + half
+            && hi.x > self.feet.x - half
+            && hi.y > self.feet.y
+            && lo.y < self.feet.y + pitch)
+            .then_some(hi.y)
     }
 
     fn anchored(self, surfaces: &[DigitSurface], layout: Layout) -> bool {
@@ -117,17 +129,17 @@ impl Scene {
         surfaces: &[DigitSurface],
         grove: &[Evergreen],
     ) {
-        let pieces = || grove.iter().flat_map(Evergreen::offcuts);
         if let Some(block) = self.spaceling.as_ref().and_then(|p| p.perch)
             && !self.ledges.iter().any(|b| b.surface == block.surface)
-            && pieces().any(|piece| supports(world, perch(), piece.body))
+            && grove
+                .iter()
+                .flat_map(Evergreen::offcuts)
+                .any(|piece| supports(world, perch(), piece.body))
         {
             self.ledges.push(block);
         }
         self.ledges.retain(|block| {
-            if block.anchored(surfaces, layout)
-                && pieces().any(|piece| block.overlaps(world, piece.body, layout.pitch))
-            {
+            if block.anchored(surfaces, layout) && block.holds_wood(world, grove, layout.pitch) {
                 return true;
             }
             world.remove_entity(block.ledge());

@@ -2435,7 +2435,14 @@ Two gold inlays mark the peg into the ledge and the joint between
 the pieces. Both carry load and can break. The pilot can return to
 the upper step and leave the brace to hold through a flood. A change
 of digit releases the peg even if the same square lights up again.
-The two pieces can fall together. The pilot cannot take them apart.
+The two pieces can fall together.
+
+**Rebuilding.** When the water drains, the pilot can
+[look below the old ledge](design/spaceling-salvage.md) for the joined
+pair. If both pieces have settled together on the floor or a low bank,
+it can stand on the block and spend a second opening the joint. It
+carries the step up first. With the upper refuge still available, it
+can come back for the block and brace the step on the new digit.
 If rain interrupts the work, the pilot can still leave the loose
 pieces and return to its higher step once it has steady footing.
 
@@ -2459,18 +2466,25 @@ comparison if water reached boot height for at least a second less and
 visor height for no longer. Only a visit can earn a dry record. The
 stricter peak depth test still applies to moving wood to a new site.
 
-The pilot aims for the wood where it lies now. If the wood
-moves during the approach, the pilot looks for other shelter. After
-two showers soak it on the step, the pilot will try a nearby roof that
-previously kept it dry if the roof is at least as low.
+Once the pilot has spent a second with wet boots, it can use readings
+from the current shower to decide whether to cross to a step on the
+next digit. Both steps need readings over the same span. The same
+boot and visor limits apply.
+
+The pilot aims for the wood where it lies now. If the wood rolls
+during the approach, it can land on the supporting ledge and try the
+step again once it settles. After two showers soak it on the step,
+the pilot will try a nearby roof that previously kept it dry if the
+roof is at least as low.
 
 The pilot [checks how far it will fall](design/spaceling-base.md#choosing-a-landing-during-a-dive)
 before the pack can stop a dive. It passes up a landing too close for
 a safe turn. If the wood is out of reach, the pilot can land on a
 closer block in the same row and recharge for the last hop. It can
 also finish braking over a dry floor panel to recharge. From the
-ground it will plan two flights for a proven step, choosing a covered
-stop along the way. It checks the step again before leaving. On a
+ground it can fly straight to a proven step if there is room to climb
+or brake before a bank and enough charge for the flight. Otherwise it
+can choose a covered stop and check the step again before leaving. On a
 climbing approach to a step, the pilot looks ahead one braking
 distance each tick to clear branches without delaying the crossing
 for a distant tree.
@@ -2482,6 +2496,13 @@ spider is visiting, its new cell can catch the wood. The pilot still
 loses the old site. Once the spider leaves, that cell goes with it.
 A resize also retires the support before the grove moves to fit the
 new view.
+
+If a digit changes just as the pilot is landing, the new digit can
+[catch the pilot](design/spaceling-salvage.md#two-interrupted-landings)
+on a fresh, dry block under both boots. The pilot can also land
+beside a step on the way down to the floor. When the flight times
+out, it checks for a solid ledge supporting the suit before calling
+for a rescue.
 
 **Moving a step.** If the wood is still there but the pilot got wet
 on it in two showers, it can [move the same piece](design/spaceling-base.md)

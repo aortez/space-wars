@@ -7,9 +7,12 @@ use engine_rapier::{
 };
 
 /// Space for the boots to clear the near edge while crossing onto a perch.
-const CLEARANCE: f32 = 0.65;
+pub(super) const CLEARANCE: f32 = 0.65;
 /// Use less than the available acceleration to leave room for one more step.
 const BRAKING: f32 = 0.8;
+/// Horizontal distance needed to brake from full airspeed.
+const STOPPING_DISTANCE: f32 =
+    jetpack::AIR_SPEED * jetpack::AIR_SPEED / (2. * BRAKING * jetpack::AIR_ACCELERATION);
 /// Keep enough energy to arrest a fall or meet a returning ledge.
 pub(super) const RESERVE: f32 = 0.06;
 /// A stalled trip cannot keep the visitor pushing against a wall indefinitely.
@@ -28,6 +31,8 @@ pub(super) struct Flight {
     pub(super) step: Option<ColliderId>,
     /// Recheck the step after touching down at a recharge stop.
     continue_to_step: bool,
+    /// The jump already clears the ledge it starts on.
+    departure: Option<SurfaceId>,
     /// Which side to climb on when the destination itself is overhead.
     side: f32,
     /// Higher cruising height for an empty-handed crossing over fallen wood.
@@ -62,6 +67,7 @@ impl Flight {
             goal,
             step: None,
             continue_to_step: false,
+            departure: pilot.perch.map(|b| b.surface),
             side: (pilot.feet.x - goal.position.x).signum(),
             overflight: None,
             launched: false,
@@ -93,7 +99,9 @@ impl Flight {
             Place::Floor(_) if self.carry.is_some() => suit
                 .support
                 .is_some_and(|s| canonical::ARENA_FLOOR.contains(&s.collider.entity.value())),
-            Place::Floor(_) => suit.grounded(),
+            Place::Floor(_) => suit
+                .support
+                .is_some_and(|s| pilot.boarding().is_none_or(|(b, _)| s.collider == b)),
             Place::Air(_) => !suit.grounded(),
             Place::Water(_) => false,
         }
@@ -147,10 +155,30 @@ impl Flight {
         // last of a low charge. An actual fall needs thrust immediately.
         let resting =
             suit.grounded() || (!self.launched && pilot.age == pilot.since && climbing.abs() < 0.5);
-        if resting
-            && (suit.energy < pilot.departure_energy(offset).min(1.) || pilot.control.jump_held)
-        {
-            return SpacelingControl::default();
+        if resting {
+            let mut charge = pilot.departure_energy(offset);
+            // A step can float away during the climb. At a
+            // covered stop, budget for a turn back when the round
+            // trip fits in one pack. A level crossing can land short.
+            if rise > CLEARANCE
+                && self.step.is_some()
+                && !self.launched
+                && suit.support.is_some_and(|s| s.collider.entity == perch())
+                && pilot.perch.is_some_and(|block| block.covered)
+            {
+                let both = charge + pilot.flight_charge(-offset, Vec2::ZERO);
+                if both <= 1. {
+                    charge = both;
+                }
+            }
+            if let Some((_, refuge)) = pilot.boarding() {
+                // The floor can flood mid-hop. Allow a diversion to
+                // shelter without another chance to charge on the wood.
+                charge += pilot.flight_charge(refuge.feet - pilot.place.feet(), Vec2::ZERO);
+            }
+            if suit.energy < charge.min(1.) || pilot.control.jump_held {
+                return SpacelingControl::default();
+            }
         }
 
         // Climb beside the square, then move over its top. A vertical approach
@@ -164,13 +192,15 @@ impl Flight {
                 + self.side * (CELL_HALF * pilot.layout.pitch + spec.radius + 0.45);
             // A branch can trap the helmet. Check the next stopping
             // distance at full airspeed, then look again next tick.
-            // Waiting to clear a distant tree before starting across
-            // can spend the landing reserve or miss a step in runoff.
-            let stop = jetpack::AIR_SPEED * jetpack::AIR_SPEED
-                / (2. * BRAKING * jetpack::AIR_ACCELERATION);
-            let ahead = lateral.clamp(-stop, stop);
-            if self.step.is_some()
-                && lateral * self.side < 0.
+            let ahead = lateral.clamp(-STOPPING_DISTANCE, STOPPING_DISTANCE);
+            // A diversion from the floor can start among fallen
+            // branches. Climb clear before moving sideways. Higher
+            // up, waiting can spend the landing reserve, so only
+            // do this on the way across to a step.
+            let pitch = pilot.layout.pitch;
+            let leaving_floor =
+                pilot.feet.y < pilot.layout.floor_y + pitch && rise > pitch + CLEARANCE;
+            if (leaving_floor || (self.step.is_some() && lateral * self.side < 0.))
                 && !pilot.clear_crossing(world, pilot.feet + Vec2::new(ahead, rise))
                 && pilot.clear_crossing(world, pilot.feet + Vec2::Y * rise)
             {
@@ -207,6 +237,24 @@ impl Flight {
             )
         {
             height = spec.half_height() - hit.distance;
+        }
+        // A ray straight down can first see a second shelf too late
+        // to stop the fall. Brake above the wood until past its edge.
+        if above && height < 0. && climbing < 0. {
+            let edge = CELL_HALF * pilot.layout.pitch + spec.radius;
+            for (wood, site) in pilot.shelter.steps() {
+                let ahead = (site.feet.x - pilot.feet.x) * across.signum();
+                if Some(site.surface) != self.departure
+                    && ahead > -edge
+                    && ahead + edge < across.abs()
+                    && site.feet.y > self.goal.position.y
+                    && site.feet.y <= pilot.feet.y + LANDING_GAP
+                    && world.contains_body(BodyId::new(site.ledge(), BodyRole::PRIMARY))
+                    && let Some(top) = site.wood_top(world, wood, pilot.layout.pitch)
+                {
+                    height = height.max(top - pilot.feet.y + CLEARANCE);
+                }
+            }
         }
         let burn = if !above
             && !matches!(pilot.place, Place::Air(_))
@@ -331,6 +379,26 @@ impl Stranded {
         self.clear_crossing_at(world, to, 0.)
     }
 
+    /// A low bank can block the first cell at boot height. Check the
+    /// crossing above it. The pilot needs either a clear vertical climb
+    /// or room to brake before the bank while climbing under a shelf.
+    pub(super) fn clear_step_launch(&self, world: &PhysicsWorld, offset: Vec2) -> bool {
+        let pitch = self.layout.pitch;
+        let first = self.feet + Vec2::new(offset.x.clamp(-pitch, pitch), pitch);
+        if self.clear_crossing(world, first) {
+            return true;
+        }
+        let ahead = offset.x.clamp(-STOPPING_DISTANCE, STOPPING_DISTANCE);
+        offset.y > pitch
+            && self.clear_crossing_at(world, first, self.crossing_height())
+            && (self.clear_crossing(world, self.feet + Vec2::Y * offset.y)
+                || self.clear_crossing(world, self.feet + Vec2::new(ahead, pitch)))
+    }
+
+    fn crossing_height(&self) -> f32 {
+        2. * self.spaceling.spec().half_height() + CLEARANCE
+    }
+
     /// Try a second path one suit and its headroom above a blocked crossing.
     /// A pilot at a recharge stop needs a clear path over the log before
     /// committing to a landing on the far side.
@@ -342,7 +410,7 @@ impl Stranded {
     ) -> bool {
         let delta = to - self.feet;
         let standard = floor_clearance(delta.x);
-        let extra = 2. * self.spaceling.spec().half_height() + CLEARANCE;
+        let extra = self.crossing_height();
         let higher = standard + extra;
         let climb = extra / (jetpack::RISE_SPEED * jetpack::BURN_SECONDS);
         // Leave room to climb and descend, and keep the landing reserve.
@@ -354,7 +422,16 @@ impl Stranded {
             if can_climb && self.clear_crossing_at(world, to, higher) {
                 overflight = Some(higher);
             } else if require_clear {
-                return false;
+                // The destination can itself be above the low route.
+                // Check space for the jump and the crossing at the
+                // height the pilot actually aims for over the block.
+                let up = self.feet + Vec2::Y * delta.y;
+                if delta.y <= 0.
+                    || !self.clear_crossing(world, up)
+                    || !self.clear_crossing_at(world, to, standard + delta.y)
+                {
+                    return false;
+                }
             }
         }
         self.fly(Place::Floor(to));
@@ -397,10 +474,11 @@ impl Stranded {
     /// The landing mark for the boots is offset from the center of
     /// the supporting block. Keep the perch itself under the whole cell.
     pub(super) fn carry_to_ledge(&mut self, site: Block, mark: Vec2, approach: f32) {
-        self.start_flight(
-            Place::Block(site),
-            Some(jetpack::Carry::over_ledge(approach)),
-        );
+        self.fly_to_mark(site, mark, Some(jetpack::Carry::over_ledge(approach)));
+    }
+
+    pub(super) fn fly_to_mark(&mut self, site: Block, mark: Vec2, load: Option<jetpack::Carry>) {
+        self.start_flight(Place::Block(site), load);
         self.flight.as_mut().expect("just launched").goal.position = self.middle(mark, 0.);
     }
 
@@ -462,12 +540,46 @@ impl Stranded {
         true
     }
 
+    /// A new digit can light a fresh block directly under both boots.
+    /// Finishing the same descent takes less charge than a diversion.
+    pub(super) fn replacement_below(
+        &self,
+        world: &PhysicsWorld,
+        blocks: &[Block],
+        around: Surroundings<'_>,
+    ) -> Option<Block> {
+        let old = self.place.block()?;
+        let offset = self.feet - old.feet;
+        if !self.flight?.launched
+            || self.perch != Some(old)
+            || around.bars_falling()
+            || offset.y < 0.
+            || offset.x.abs() + self.spaceling.spec().radius > CELL_HALF * self.layout.pitch
+            || around.near_crow(old.feet, self.layout.pitch)
+            || around.wet(old.feet)
+        {
+            return None;
+        }
+        blocks
+            .iter()
+            .copied()
+            .find(|b| b.surface != old.surface && b.feet == old.feet && self.clear_perch(world, b))
+    }
+
+    /// The wood moved or the digit changed under the landing. Keep
+    /// the launch, approach side and time in flight. If the wood still
+    /// catches the boots, check_flight measures arrival on its top.
+    pub(super) fn land_on_ledge(&mut self) {
+        let center = self.middle(self.place.feet(), 0.);
+        if let Some(flight) = &mut self.flight {
+            flight.step = None;
+            flight.goal.position = center;
+        }
+    }
+
     pub(super) fn fly_to_step(&mut self, site: Block, wood: ColliderId, feet: Vec2) {
-        self.fly(Place::Block(site));
-        let position = self.middle(feet, 0.);
-        let flight = self.flight.as_mut().expect("just launched");
-        flight.step = Some(wood);
-        flight.goal.position = position;
+        self.fly_to_mark(site, feet, None);
+        self.flight.as_mut().expect("just launched").step = Some(wood);
     }
 
     /// A diversion in midair can land short on the same row of the
@@ -545,7 +657,10 @@ impl Stranded {
         let Some(mut flight) = self.flight else {
             return;
         };
+        // A low cleat is within an ordinary floor landing's tolerance.
+        // Keep aiming for its top until that specific piece bears the boots.
         if matches!(self.place, Place::Floor(_))
+            && self.boarding().is_none()
             && let Some(support) = suit.support
             && around.floor_surface(support.collider)
             && (suit.motion.position.x - flight.goal.position.x).abs()
@@ -614,6 +729,16 @@ impl Stranded {
                 && (self.feet.y - self.place.feet().y).abs() < 0.2
                 && (self.feet.x - self.place.feet().x).abs() < CELL_HALF * self.layout.pitch
             {
+                self.settle(around.raining(), flagged);
+            } else if !around.bars_falling()
+                && let Some(support) = suit.support
+                && let Some(block) = blocks(self.layout, around.surfaces)
+                    .into_iter()
+                    .find(|b| b.ledge() == support.collider.entity)
+            {
+                // A step on another digit keeps its own ledge solid.
+                // The boots can come to rest on it en route to the floor.
+                self.place = Place::Block(block);
                 self.settle(around.raining(), flagged);
             } else {
                 self.leave(world, Departure::NoPlace);

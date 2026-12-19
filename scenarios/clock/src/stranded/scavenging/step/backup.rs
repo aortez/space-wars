@@ -66,6 +66,18 @@ impl Stranded {
         }
         let site = old.site.expect("standing on a step");
         let first = self.shelter.steps().find(|&(id, _)| id != old.wood);
+        // The pilot has just put the old step down. Use its one
+        // follow-up opportunity for the block left on the floor.
+        if self.restored_step() == Some(old.wood) {
+            let Some((wood, home)) = first else {
+                return false;
+            };
+            let Some(refuge) = self.shelter.delivery(wood) else {
+                return false;
+            };
+            return ledges::supports(world, home.ledge(), wood)
+                && self.brace_step(world, around, site, old.wood, refuge);
+        }
         if let Some((wood, home)) = first {
             if !ledges::supports(world, home.ledge(), wood) {
                 return false;
@@ -111,11 +123,7 @@ impl Stranded {
                 (cut.mass.mass, cut.width.min(cut.length))
             }
             Plan::FlyBase { .. } => {
-                let piece = around
-                    .grove
-                    .iter()
-                    .flat_map(Evergreen::offcuts)
-                    .find(|w| w.body == trip.wood)?;
+                let piece = offcut(around.grove, trip.wood)?;
                 (
                     world.body_mass(trip.wood)?,
                     2. * piece.half.x.min(piece.half.y),
