@@ -3,6 +3,7 @@ use engine_rapier::{terrain::PreparedRelease, world::ContactPoint};
 use engine_terrain::CellCoord;
 
 mod cascade;
+mod crossing;
 mod erosion;
 mod fault;
 mod fines;
@@ -364,6 +365,7 @@ fn trial_controls_reset_only_the_trial_and_preserve_the_seats() {
         Landscape::Press(Press::Heavy),
         Landscape::Fracture(Span::BRIDGE),
         Landscape::Faults(Outcrop::Right),
+        Landscape::Crossing(Crossing::Upper),
         Landscape::Bank,
     ] {
         s.command(Command::Demo);

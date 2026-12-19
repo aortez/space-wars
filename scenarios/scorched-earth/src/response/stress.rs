@@ -6,9 +6,13 @@ use engine_terrain::CellCoord;
 
 // Effective line capacities of the 2D section in kN/m. These are experimental
 // beam strengths, distinct from the work to pulverize a cell with a laser.
-const TENSION: f32 = 13_000.;
-const COMPRESSION: f32 = 3. * TENSION;
-const QUANTUM: u8 = 5;
+pub(super) const TENSION: f32 = 13_000.;
+pub(super) const COMPRESSION: f32 = 3. * TENSION;
+pub(super) const QUANTUM: u8 = 5;
+
+pub(super) fn wear(ratio: f32) -> f32 {
+    DT * (65. * (ratio - 1.).max(0.).sqrt()).min(140.)
+}
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct SupportReport {
@@ -89,12 +93,13 @@ impl Duel {
             .map_or(&[], |s| &s.bearings)
     }
 
-    // Quasi-static wheel loads, not the transient impulse of a landing.
-    // Share the actual vehicle mass among its supported wheels. Count only
-    // the portion borne directly by fixed terrain, never airborne weight.
-    fn wheel_loads(&self, physics: &PhysicsWorld) -> Vec<PointLoad> {
-        let base = &self.terrain[0];
-        let mut loads = Vec::with_capacity(4);
+    // Only wheels with actual support share the vehicle mass. Keep
+    // quasi-static wheel loads separate from transient impact impulses.
+    pub(super) fn supported_wheels(
+        &self,
+        physics: &PhysicsWorld,
+        mut apply: impl FnMut(engine_rapier::world::SurfaceContact, f32),
+    ) {
         for gear in &self.running_gear {
             let contacts = gear.wheel_colliders().map(|wheel| {
                 physics
@@ -112,24 +117,29 @@ impl Duel {
                 .filter_map(|&body| physics.body_mass(body))
                 .sum::<f32>()
                 / n as f32;
-            for contact in contacts
-                .into_iter()
-                .flatten()
-                .filter(|c| c.collider.entity == base.id)
-            {
-                let p = contact.local_surface;
-                if let Some(at) = base
-                    .geometry
-                    .contact_cell(&base.terrain, p.position, p.normal)
-                {
-                    loads.push(PointLoad {
-                        at,
-                        x: p.position.x,
-                        mass,
-                    });
-                }
+            for contact in contacts.into_iter().flatten() {
+                apply(contact, mass);
             }
         }
+    }
+
+    fn wheel_loads(&self, physics: &PhysicsWorld) -> Vec<PointLoad> {
+        let base = &self.terrain[0];
+        let mut loads = Vec::with_capacity(4);
+        self.supported_wheels(physics, |contact, mass| {
+            let p = contact.local_surface;
+            if contact.collider.entity == base.id
+                && let Some(at) = base
+                    .geometry
+                    .contact_cell(&base.terrain, p.position, p.normal)
+            {
+                loads.push(PointLoad {
+                    at,
+                    x: p.position.x,
+                    mass,
+                });
+            }
+        });
         loads
     }
 
@@ -214,7 +224,7 @@ impl Support {
         self.front = peak.filter(|_| ratio > 1.);
         let at = self.front?;
         // Rate in durability points per second, capped near rupture.
-        self.progress = (self.progress + DT * (65. * (ratio - 1.).sqrt()).min(140.)).min(8.);
+        self.progress = (self.progress + wear(ratio)).min(8.);
         (self.progress >= f32::from(QUANTUM.min(field.cell(at)?.durability))).then_some(at)
     }
 

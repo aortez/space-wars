@@ -158,7 +158,7 @@ pub(super) fn dust(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial
     }
 }
 
-const TAB_HALF_WIDTH: f32 = 1.83;
+const TAB_HALF_WIDTH: f32 = 1.69;
 
 fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
     Landscape::ALL
@@ -177,12 +177,13 @@ fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
             Command::Press,
             Command::Fracture,
             Command::Faults,
+            Command::Crossing,
         ])
         .enumerate()
         .map(|(i, (scene, command))| {
             (
                 scene,
-                Vec2::new((i as f32 - 6.) * (2. * TAB_HALF_WIDTH + 0.1), 13.5),
+                Vec2::new((i as f32 - 6.5) * (2. * TAB_HALF_WIDTH + 0.1), 13.5),
                 command,
             )
         })
@@ -388,11 +389,57 @@ fn fracture_panel(frame: &mut RenderFrame, f: &crate::FractureReport) {
     }
 }
 
+fn crossing_panel(frame: &mut RenderFrame, released: bool, r: &crate::CrossingReport) {
+    let tint = if r.ratio > 1. {
+        RenderColor::rgb(1., 0.34, 0.26)
+    } else if r.ratio > 0.8 {
+        GOLD
+    } else {
+        MINT
+    };
+    if r.ratio > 0. {
+        for [x, y] in [r.left, r.right] {
+            let foot = Vec2::new(x, y);
+            for dx in [-0.24, 0.24] {
+                line(frame, foot, foot + Vec2::new(dx, -0.35), MINT, 2.);
+            }
+        }
+        let at = Vec2::new(r.axis[0], r.axis[1]);
+        let bar = Vec2::new(0.27, 0.07);
+        rect(frame, 9, at - bar, at + bar, tint);
+    }
+    let status = if r.refused {
+        "At capacity".to_owned()
+    } else if r.split != 0 {
+        format!("Split  {:.2} t", r.split_tonnes)
+    } else if r.ratio > 0. {
+        format!("Stress  {:.2}x", r.ratio)
+    } else if r.landed > 0 {
+        "Unseated".to_owned()
+    } else if released {
+        "Falling".to_owned()
+    } else {
+        "Cut the foot".to_owned()
+    };
+    for (x, txt) in [
+        (1., status),
+        (16., format!("Load {:.1} t   Wear {}", r.borne, r.damage)),
+    ] {
+        let pos = Vec2::new(x, 7.);
+        let d = Vec2::new(7., 0.95);
+        rect(frame, 10, pos - d, pos + d, PLATE);
+        text(frame, pos, txt, 14., tint);
+    }
+}
+
 fn pillar_panel(frame: &mut RenderFrame, state: &ScorchedState) {
     let at = Vec2::new(-17., 7.);
     let d = Vec2::new(6.5, 0.95);
     let report = state.support_report();
-    let mode = if let Some(f) = state.fault_report() {
+    let mode = if let Some(r) = state.crossing_report() {
+        crossing_panel(frame, state.terrain.len() > 1, r);
+        r.mode.label()
+    } else if let Some(f) = state.fault_report() {
         fault_panel(frame, f, state.tick);
         f.kind.label()
     } else if let Some(f) = state.fracture_report() {

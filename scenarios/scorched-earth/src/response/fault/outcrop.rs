@@ -125,15 +125,8 @@ impl ScorchedState {
     }
 }
 impl ScorchedState {
-    /// Mass, centre of mass and angle of each moving terrain body.
+    /// Moving terrain in the Fault Lines trial.
     pub fn fault_pieces(&self) -> impl Iterator<Item = (f32, Vec2, f32)> + '_ {
-        self.terrain.iter().skip(1).map(|p| {
-            let body = p.assembly.body();
-            (
-                self.physics.body_mass(body).unwrap(),
-                self.physics.center_of_mass(body).unwrap(),
-                self.physics.motion(body).unwrap().angle,
-            )
-        })
+        self.moving_terrain()
     }
 }

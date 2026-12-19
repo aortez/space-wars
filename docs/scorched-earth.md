@@ -39,6 +39,8 @@ In [Fracture](quarry-fracture.md), cut a bridge loose and see whether
 it can carry its own weight. Try a shorter span or a harder stone.
 In [Fault Lines](quarry-fault-lines.md), shoot the underside of the ledge.
 Flip the clay seam, hit the scar twice or drop the rock on a stone spur.
+In [The Fallen Bridge](quarry-fallen-bridge.md), topple a spire across
+a ravine and drive the other tank over it.
 
 ## Controls
 

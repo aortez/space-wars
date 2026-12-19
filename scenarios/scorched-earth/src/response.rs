@@ -4,7 +4,9 @@ use super::*;
 
 mod cascade;
 pub use cascade::{CascadeMode, CascadeReport};
+mod crossing;
 mod dust;
+pub use crossing::{Crossing, CrossingReport};
 pub use dust::DustReport;
 
 mod fault;
@@ -58,10 +60,11 @@ pub enum Landscape {
     Press(Press),
     Fracture(Span),
     Faults(Outcrop),
+    Crossing(Crossing),
 }
 
 impl Landscape {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Bank,
         Self::Ridge,
         Self::Canopy,
@@ -75,6 +78,7 @@ impl Landscape {
         Self::Press(Press::Heavy),
         Self::Fracture(Span::BRIDGE),
         Self::Faults(Outcrop::Right),
+        Self::Crossing(Crossing::Upper),
     ];
 
     pub(super) fn has_laser(self) -> bool {
@@ -87,6 +91,7 @@ impl Landscape {
                 | Self::Press(_)
                 | Self::Fracture(_)
                 | Self::Faults(_)
+                | Self::Crossing(_)
         )
     }
 
@@ -109,10 +114,14 @@ impl Landscape {
             Self::Press(_) => "Press",
             Self::Fracture(_) => "Fracture",
             Self::Faults(_) => "Faults",
+            Self::Crossing(_) => "Bridge",
         }
     }
 
     pub(super) fn terrain(self) -> Terrain {
+        if let Self::Crossing(scene) = self {
+            return scene.terrain();
+        }
         if let Self::Faults(scene) = self {
             return scene.terrain();
         }
@@ -144,7 +153,8 @@ impl Landscape {
                     | Self::Seam(_)
                     | Self::Press(_)
                     | Self::Fracture(_)
-                    | Self::Faults(_) => false,
+                    | Self::Faults(_)
+                    | Self::Crossing(_) => false,
                     Self::Quarry | Self::Flooded => laser::rock(x, y),
                     Self::Cascade => laser::rock(x, y) || cascade::rock(x, y),
                     Self::Bank => bank,
@@ -181,6 +191,9 @@ impl Landscape {
     }
 
     pub(super) fn spawn(self, seat: usize) -> Vec2 {
+        if matches!(self, Self::Crossing(_)) {
+            return Crossing::spawn(seat);
+        }
         if let Self::Faults(scene) = self {
             return scene.spawn(seat);
         }
@@ -264,6 +277,7 @@ pub(super) struct Trial {
     pub guns: Option<[DirtGun; 2]>,
     pub flood: Option<Box<flood::Flood>>,
     pub seam: Option<Box<seam::Seam>>,
+    pub crossing: Option<Box<crossing::SpanLoad>>,
     pub fault: Option<Box<fault::Fault>>,
     pub fracture: Option<Box<fracture::Bridge>>,
     pub press: Option<Box<PressReport>>,
@@ -278,6 +292,7 @@ impl Trial {
             flood: None,
             seam: None,
             fault: None,
+            crossing: None,
             fracture: if let Landscape::Fracture(span) = scene {
                 Some(Box::new(fracture::Bridge::new(span)))
             } else {
@@ -289,6 +304,7 @@ impl Trial {
                     | Landscape::Seam(_)
                     | Landscape::Fracture(_)
                     | Landscape::Faults(_)
+                    | Landscape::Crossing(_)
             )
             .then(|| Box::new(PressReport::new())),
             support: None,
@@ -335,6 +351,7 @@ impl ScorchedState {
                     | Landscape::Seam(_)
                     | Landscape::Fracture(_)
                     | Landscape::Faults(_)
+                    | Landscape::Crossing(_)
             ) {
                 let rotation = engine_rapier::terrain::GrainRotation::Wide;
                 state.loose.set_grain_rotation(rotation);
@@ -343,7 +360,9 @@ impl ScorchedState {
             if let Landscape::Fracture(span) = scene {
                 span.seat(&mut state);
             }
-            if let Landscape::Faults(outcrop) = scene {
+            if let Landscape::Crossing(mode) = scene {
+                state.enable_crossing(mode);
+            } else if let Landscape::Faults(outcrop) = scene {
                 state.enable_faults(outcrop);
             } else if let Landscape::Seam(formation) = scene {
                 state.enable_seam(formation);
@@ -396,6 +415,10 @@ impl ScorchedState {
             Command::Quarry => Landscape::Quarry,
             Command::Cascade => Landscape::Cascade,
             Command::Flooded => Landscape::Flooded,
+            Command::Crossing => Landscape::Crossing(Crossing::Upper),
+            Command::Strength if let Landscape::Crossing(kind) = scene => {
+                Landscape::Crossing(kind.next())
+            }
             Command::Faults => Landscape::Faults(Outcrop::Right),
             Command::Strength if let Landscape::Faults(kind) = scene => {
                 Landscape::Faults(kind.next())
@@ -445,7 +468,8 @@ impl ScorchedState {
                 Landscape::Seam(_) => Landscape::Press(Press::Heavy),
                 Landscape::Press(_) => Landscape::Fracture(Span::BRIDGE),
                 Landscape::Fracture(_) => Landscape::Faults(Outcrop::Right),
-                Landscape::Faults(_) => Landscape::Bank,
+                Landscape::Faults(_) => Landscape::Crossing(Crossing::Upper),
+                Landscape::Crossing(_) => Landscape::Bank,
             },
             Command::Strength
                 if !matches!(
@@ -484,6 +508,7 @@ impl ScorchedState {
                 | Landscape::Press(_)
                 | Landscape::Fracture(_)
                 | Landscape::Faults(_)
+                | Landscape::Crossing(_)
         ) || command == Command::Strength
             || (previous.enabled ^ (command == Command::Barrage));
         let coat = fine
@@ -561,5 +586,19 @@ impl ScorchedState {
         self.set_two_player(two);
         self.set_seat_labels(labels);
         true
+    }
+}
+
+impl ScorchedState {
+    /// Mass, centre of mass and angle of each moving terrain body.
+    pub fn moving_terrain(&self) -> impl Iterator<Item = (f32, Vec2, f32)> + '_ {
+        self.terrain.iter().skip(1).map(|p| {
+            let body = p.assembly.body();
+            (
+                self.physics.body_mass(body).unwrap(),
+                self.physics.center_of_mass(body).unwrap(),
+                self.physics.motion(body).unwrap().angle,
+            )
+        })
     }
 }

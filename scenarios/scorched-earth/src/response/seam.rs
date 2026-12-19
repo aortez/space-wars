@@ -177,6 +177,7 @@ impl Duel {
             .seam_report()
             .map(|r| r.initial)
             .or_else(|| self.fault_report().map(|r| r.initial))
+            .or_else(|| self.crossing_report().map(|r| r.initial))
         else {
             return Ok(());
         };

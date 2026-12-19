@@ -18,7 +18,9 @@ and **32 m/s**. Tap **Space** once. Watch for gold marks at the crack
 tip. Mint shows an old tip reopening. Orange shows damage from landing.
 
 **Tab + K** or a click on the rock setting cycles through the seven
-setups below. **T** resets the current one. **V** goes back to Bank.
+setups below. **T** resets the current one. **V** goes to
+[The Fallen Bridge](quarry-fallen-bridge.md), where a fallen spire
+can carry a tank.
 **J** switches to a cutting laser. Tap **Tab** to switch tanks and use
 **A / D** to drive. The trial stays playable after one tank goes down.
 
