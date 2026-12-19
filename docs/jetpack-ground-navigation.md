@@ -11,9 +11,10 @@ Capture and recovery already use this task, so the same route option serves
 flags, returning to a hatch, and reachable rebuild destinations.
 
 Tap A/Space to jump or get up, hold in the air for lift, and use left/right to
-steer. Stand still on support with jump released to recharge. Boarding preserves
-charge. The nozzles, flames and charge HUD use the same equipment for humans and
-bots. The dedicated `spacewars-terrain-jetpack` trial remains available.
+steer. Release jump on the ground to recharge. The [shared reserve](design/spacelings.md#walking-jumping-and-jetpack-charge)
+refills while walking and recovers fastest at rest. Boarding preserves charge.
+The nozzles, flames and charge HUD use the same equipment for humans and bots.
+The dedicated `spacewars-terrain-jetpack` trial remains available.
 
 ## Route choice and control
 
