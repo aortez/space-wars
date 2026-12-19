@@ -26,7 +26,7 @@ SPACEWARS_SCORCHED_TRIAL=bridge cargo run --locked --profile ci -p engine-client
 
 **Tab + K** or a click on the rock setting cycles through the four
 spires. **T** resets the current one. **J** switches between the laser
-and ordinary shells. **V** goes back to Bank.
+and ordinary shells. **V** goes to Wreck for [Demolition](quarry-demolition.md).
 
 ### Take over the offline replay
 

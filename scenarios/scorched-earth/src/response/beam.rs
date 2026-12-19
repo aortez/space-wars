@@ -1,5 +1,7 @@
 //! A quasi-static beam calculation on the current body-local grid.
 use super::*;
+use engine_terrain::CellCoord;
+use std::collections::{BTreeMap, BTreeSet};
 use stress::{COMPRESSION, TENSION};
 
 #[derive(Clone, Copy)]
@@ -23,7 +25,7 @@ pub(super) struct Sample {
 // reactions. Balance total weight and its first moment about the mean
 // contact position. A bearing can push but cannot pull. Discard a
 // lifting end and solve again. A single point cannot span a gap.
-fn reactions(sites: &mut Vec<Vec2>, mass: f32, first: f32) -> Option<Vec<Force>> {
+pub(super) fn reactions(sites: &mut Vec<Vec2>, mass: f32, first: f32) -> Option<Vec<Force>> {
     sites.sort_by(|a, b| a.x.total_cmp(&b.x));
     sites.dedup_by(|a, b| (a.x - b.x).abs() < 0.05);
     while sites.len() >= 2 {
@@ -79,6 +81,18 @@ pub(super) fn measure(
     let first =
         world.center_of_mass(body)?.x * mass + carried.iter().map(|w| w.x * w.mass).sum::<f32>();
     let reactions = reactions(&mut feet, mass + borne, first)?;
+    section(p, world, carried, &feet, &reactions)
+}
+
+pub(super) fn section(
+    p: &TerrainFragment,
+    world: &PhysicsWorld,
+    carried: Vec<Force>,
+    feet: &[Vec2],
+    reactions: &[Force],
+) -> Option<Sample> {
+    let pose = world.motion(p.assembly.body())?;
+    let borne = carried.iter().fold(0., |v, w| v + w.mass);
     let left = feet[0];
     let right = *feet.last()?;
     if right.x - left.x < 2. * CELL_SIZE {
@@ -131,7 +145,7 @@ pub(super) fn measure(
             continue;
         }
         let sum = |load: &[Force]| load.iter().map(|a| (x - a.x).max(0.) * a.mass).sum::<f32>();
-        let moment = (sum(&reactions) - sum(&gravity)) * GRAVITY;
+        let moment = (sum(reactions) - sum(&gravity)) * GRAVITY;
         let axis = band.iter().map(|e| e.3).sum::<f32>() / count;
         let inertia = band
             .iter()
@@ -153,6 +167,104 @@ pub(super) fn measure(
         }
     }
     Some(best)
+}
+
+pub(super) fn slow(pose: engine_rapier::world::BodyMotion) -> bool {
+    pose.linear_velocity.length_squared() <= 0.8 * 0.8 && pose.angular_velocity.abs() <= 0.35
+}
+
+impl Duel {
+    // Debris can hold an end off the bank. Follow upward contacts from
+    // fixed ground through resting grains. Never let the slab complete
+    // its own support path through a loose grain riding on it.
+    pub(super) fn resting_rubble(&self, world: &PhysicsWorld) -> BTreeSet<PhysicsId> {
+        let base = self.terrain[0].id;
+        let mut anchored = BTreeSet::from([base]);
+        let dust = &self.response.as_ref().unwrap().dust;
+        let grains: BTreeSet<_> = self
+            .loose
+            .iter()
+            .map(|g| g.body())
+            .chain(dust.packets.iter().map(|p| p.grain.body()))
+            .filter(|&id| world.motion(id).is_some_and(slow))
+            .map(|b| b.entity)
+            .collect();
+        if grains.is_empty() {
+            return anchored;
+        }
+        let mut above: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for id in world
+            .collider_ids()
+            .filter(|id| grains.contains(&id.entity))
+        {
+            for c in world
+                .surface_contacts(id)
+                .filter(|c| c.normal.y > 0.5 && c.separation <= 0.025)
+            {
+                above.entry(c.collider.entity).or_default().push(id.entity);
+            }
+        }
+        let mut todo = vec![base];
+        while let Some(id) = todo.pop() {
+            for &next in above.get(&id).into_iter().flatten() {
+                if anchored.insert(next) {
+                    todo.push(next);
+                }
+            }
+        }
+        anchored
+    }
+}
+
+#[derive(Clone, Default, Serialize)]
+pub(super) struct Crack {
+    front: Option<(PhysicsId, CellCoord)>,
+    progress: f32,
+}
+pub(super) struct Damage {
+    pub amount: u8,
+    pub shed: bool,
+    pub release: release::Abrasion,
+}
+
+impl Crack {
+    // Fractional wear belongs to one actual cell. Unloading arrests
+    // growth. Committed damage persists on the moving field.
+    pub(super) fn grow(
+        &mut self,
+        best: &Sample,
+        i: usize,
+        g: &mut crate::material::Ground<'_>,
+        world: &mut PhysicsWorld,
+        dust: &mut dust::Dust,
+    ) -> Result<Option<Damage>, ()> {
+        let tip = best
+            .at
+            .filter(|_| best.ratio > 1.)
+            .map(|at| (g.terrain[i].id, at));
+        if self.front != tip {
+            self.front = tip;
+            self.progress = 0.;
+        }
+        let Some((_, at)) = tip else { return Ok(None) };
+        self.progress = (self.progress + stress::wear(best.ratio)).min(8.);
+        let cell = g.terrain[i].terrain.cell(at).unwrap();
+        let amount = cell.durability.min(stress::QUANTUM);
+        if self.progress < f32::from(amount) {
+            return Ok(None);
+        }
+        let release = g.abrade(world, dust, i, at, amount, Vec2::ZERO).ok_or(())?;
+        self.progress -= f32::from(amount);
+        let shed = cell.durability == amount;
+        if shed {
+            *self = Self::default();
+        }
+        Ok(Some(Damage {
+            amount,
+            shed,
+            release,
+        }))
+    }
 }
 
 #[cfg(test)]

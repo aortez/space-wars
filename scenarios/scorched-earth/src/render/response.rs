@@ -158,7 +158,7 @@ pub(super) fn dust(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial
     }
 }
 
-const TAB_HALF_WIDTH: f32 = 1.69;
+const TAB_HALF_WIDTH: f32 = 1.57;
 
 fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
     Landscape::ALL
@@ -178,12 +178,13 @@ fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
             Command::Fracture,
             Command::Faults,
             Command::Crossing,
+            Command::Demolition,
         ])
         .enumerate()
         .map(|(i, (scene, command))| {
             (
                 scene,
-                Vec2::new((i as f32 - 6.5) * (2. * TAB_HALF_WIDTH + 0.1), 13.5),
+                Vec2::new((i as f32 - 7.) * (2. * TAB_HALF_WIDTH + 0.1), 13.5),
                 command,
             )
         })
@@ -432,11 +433,62 @@ fn crossing_panel(frame: &mut RenderFrame, released: bool, r: &crate::CrossingRe
     }
 }
 
+fn demolition_panel(frame: &mut RenderFrame, r: &crate::DemolitionReport, integrity: f32) {
+    for path in &r.paths {
+        let tip = Vec2::new(path.point[0], path.point[1]);
+        let h = (0.11 * path.tonnes.sqrt()).clamp(0.22, 1.1);
+        let color = if path.ground { MINT } else { GOLD };
+        let half = Vec2::new(0.045, 0.);
+        rect(frame, 9, tip - half, tip + half + Vec2::new(0., h), color);
+        for i in 0..3 {
+            let y = i as f32 * 0.08;
+            let size = Vec2::new(0.07 + y, 0.);
+            let at = tip + Vec2::new(0., y);
+            rect(frame, 9, at - size, at + size + Vec2::new(0., 0.08), color);
+        }
+    }
+    let tint = if r.ratio > 1. || integrity == 0. {
+        TEAMS[1]
+    } else {
+        MINT
+    };
+    if r.ratio > 0. {
+        let at = Vec2::new(r.axis[0], r.axis[1]);
+        let bar = Vec2::new(0.25, 0.06);
+        rect(
+            frame,
+            9,
+            at - bar,
+            at + bar,
+            if r.ratio > 1. { TEAMS[1] } else { GOLD },
+        );
+    }
+    let status = if r.refused {
+        "At capacity".to_owned()
+    } else if integrity < 1. {
+        format!("Frame {:.0}%", integrity * 100.)
+    } else {
+        format!("{} levels   {:.1} t", r.depth, r.borne)
+    };
+    for (x, txt) in [
+        (1., status),
+        (16., format!("{:.2}x   Splits {}", r.ratio, r.breaks)),
+    ] {
+        let pos = Vec2::new(x, 7.7);
+        let d = Vec2::new(7., 0.7);
+        rect(frame, 10, pos - d, pos + d, PLATE);
+        text(frame, pos, txt, 14., tint);
+    }
+}
+
 fn pillar_panel(frame: &mut RenderFrame, state: &ScorchedState) {
     let at = Vec2::new(-17., 7.);
     let d = Vec2::new(6.5, 0.95);
     let report = state.support_report();
-    let mode = if let Some(r) = state.crossing_report() {
+    let mode = if let Some(r) = state.demolition_report() {
+        demolition_panel(frame, r, state.press_report().unwrap().integrity);
+        r.site.label()
+    } else if let Some(r) = state.crossing_report() {
         crossing_panel(frame, state.terrain.len() > 1, r);
         r.mode.label()
     } else if let Some(f) = state.fault_report() {
@@ -917,7 +969,14 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
         } else {
             text(
                 frame,
-                Vec2::new(0., 8.85),
+                Vec2::new(
+                    0.,
+                    if trial.demolition.is_some() {
+                        9.2
+                    } else {
+                        8.85
+                    },
+                ),
                 format!(
                     "Cuts {cuts}     {mass:.2} t detached     {} fine     {} packed",
                     dust.packets, dust.packed_cells

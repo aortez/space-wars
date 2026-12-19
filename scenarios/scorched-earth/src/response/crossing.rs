@@ -2,11 +2,8 @@
 //! Slow bending uses the real resting contacts, shape and wheel loads.
 //! Neither the direction of the fall nor a particular break is prescribed.
 use super::*;
-use engine_terrain::CellCoord;
 use seam::{BEDROCK, SANDSTONE};
-use std::collections::{BTreeMap, BTreeSet};
 
-mod beam;
 use beam::{Force, Sample, measure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
@@ -146,56 +143,11 @@ pub struct CrossingReport {
 #[derive(Clone, Default, Serialize)]
 pub(crate) struct SpanLoad {
     report: CrossingReport,
-    front: Option<(PhysicsId, CellCoord)>,
-    progress: f32,
-}
-
-fn slow(pose: engine_rapier::world::BodyMotion) -> bool {
-    pose.linear_velocity.length_squared() <= 0.8 * 0.8 && pose.angular_velocity.abs() <= 0.35
+    #[serde(flatten)]
+    crack: beam::Crack,
 }
 
 impl Duel {
-    // Debris can hold an end off the bank. Follow upward contacts from
-    // fixed ground through resting grains. Never let the slab complete
-    // its own support path through a loose grain riding on it.
-    fn resting_rubble(&self, world: &PhysicsWorld) -> BTreeSet<PhysicsId> {
-        let base = self.terrain[0].id;
-        let mut anchored = BTreeSet::from([base]);
-        let dust = &self.response.as_ref().unwrap().dust;
-        let grains: BTreeSet<_> = self
-            .loose
-            .iter()
-            .map(|g| g.body())
-            .chain(dust.packets.iter().map(|p| p.grain.body()))
-            .filter(|&id| world.motion(id).is_some_and(slow))
-            .map(|b| b.entity)
-            .collect();
-        if grains.is_empty() {
-            return anchored;
-        }
-        let mut above: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for id in world
-            .collider_ids()
-            .filter(|id| grains.contains(&id.entity))
-        {
-            for c in world
-                .surface_contacts(id)
-                .filter(|c| c.normal.y > 0.5 && c.separation <= 0.025)
-            {
-                above.entry(c.collider.entity).or_default().push(id.entity);
-            }
-        }
-        let mut todo = vec![base];
-        while let Some(id) = todo.pop() {
-            for &next in above.get(&id).into_iter().flatten() {
-                if anchored.insert(next) {
-                    todo.push(next);
-                }
-            }
-        }
-        anchored
-    }
-
     pub fn crossing_report(&self) -> Option<&CrossingReport> {
         Some(&self.response.as_ref()?.crossing.as_ref()?.report)
     }
@@ -245,37 +197,20 @@ impl Duel {
         if r.loaded == 0 && r.borne > 0. {
             r.loaded = tick;
         }
-        // Fractional wear belongs to just one physical cell. Unloading
-        // arrests growth. Wear already committed to the field persists.
-        let tip = best
-            .at
-            .filter(|_| r.ratio > 1.)
-            .map(|at| (g.terrain[i].id, at));
-        if s.front != tip {
-            s.front = tip;
-            s.progress = 0.;
-        }
-        let Some((_, at)) = tip else { return };
-        s.progress = (s.progress + stress::wear(r.ratio)).min(8.);
-        let cell = g.terrain[i].terrain.cell(at).unwrap();
-        let amount = cell.durability.min(stress::QUANTUM);
-        if s.progress < f32::from(amount) {
-            return;
-        }
-        let Some(out) = g.abrade(world, &mut trial.dust, i, at, amount, Vec2::ZERO) else {
-            r.refused = true;
-            return;
+        let damage = match s.crack.grow(&best, i, &mut g, world, &mut trial.dust) {
+            Ok(Some(damage)) => damage,
+            Ok(None) => return,
+            Err(()) => {
+                r.refused = true;
+                return;
+            }
         };
         if r.cracked == 0 {
             r.cracked = tick;
         }
-        r.damage += u32::from(amount);
-        s.progress -= f32::from(amount);
-        if amount == cell.durability {
-            s.front = None;
-            s.progress = 0.;
-            r.shed += 1;
-        }
+        r.damage += u32::from(damage.amount);
+        r.shed += u32::from(damage.shed);
+        let out = damage.release;
         if out.detached > 0 {
             if r.split == 0 {
                 r.split = tick;

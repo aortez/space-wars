@@ -2,9 +2,12 @@
 //! contact law, and release path. Valley also offers a dirt load.
 use super::*;
 
+mod beam;
 mod cascade;
 pub use cascade::{CascadeMode, CascadeReport};
 mod crossing;
+mod demolition;
+pub use demolition::{DemolitionReport, LoadPath, Site};
 mod dust;
 pub use crossing::{Crossing, CrossingReport};
 pub use dust::DustReport;
@@ -61,10 +64,11 @@ pub enum Landscape {
     Fracture(Span),
     Faults(Outcrop),
     Crossing(Crossing),
+    Demolition(Site),
 }
 
 impl Landscape {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Bank,
         Self::Ridge,
         Self::Canopy,
@@ -79,6 +83,7 @@ impl Landscape {
         Self::Fracture(Span::BRIDGE),
         Self::Faults(Outcrop::Right),
         Self::Crossing(Crossing::Upper),
+        Self::Demolition(Site::Tower),
     ];
 
     pub(super) fn has_laser(self) -> bool {
@@ -92,6 +97,7 @@ impl Landscape {
                 | Self::Fracture(_)
                 | Self::Faults(_)
                 | Self::Crossing(_)
+                | Self::Demolition(_)
         )
     }
 
@@ -115,10 +121,14 @@ impl Landscape {
             Self::Fracture(_) => "Fracture",
             Self::Faults(_) => "Faults",
             Self::Crossing(_) => "Bridge",
+            Self::Demolition(_) => "Wreck",
         }
     }
 
     pub(super) fn terrain(self) -> Terrain {
+        if let Self::Demolition(site) = self {
+            return site.terrain();
+        }
         if let Self::Crossing(scene) = self {
             return scene.terrain();
         }
@@ -154,7 +164,8 @@ impl Landscape {
                     | Self::Press(_)
                     | Self::Fracture(_)
                     | Self::Faults(_)
-                    | Self::Crossing(_) => false,
+                    | Self::Crossing(_)
+                    | Self::Demolition(_) => false,
                     Self::Quarry | Self::Flooded => laser::rock(x, y),
                     Self::Cascade => laser::rock(x, y) || cascade::rock(x, y),
                     Self::Bank => bank,
@@ -191,6 +202,9 @@ impl Landscape {
     }
 
     pub(super) fn spawn(self, seat: usize) -> Vec2 {
+        if let Self::Demolition(site) = self {
+            return site.spawn(seat);
+        }
         if matches!(self, Self::Crossing(_)) {
             return Crossing::spawn(seat);
         }
@@ -277,6 +291,7 @@ pub(super) struct Trial {
     pub guns: Option<[DirtGun; 2]>,
     pub flood: Option<Box<flood::Flood>>,
     pub seam: Option<Box<seam::Seam>>,
+    pub demolition: Option<Box<demolition::Structure>>,
     pub crossing: Option<Box<crossing::SpanLoad>>,
     pub fault: Option<Box<fault::Fault>>,
     pub fracture: Option<Box<fracture::Bridge>>,
@@ -293,6 +308,7 @@ impl Trial {
             seam: None,
             fault: None,
             crossing: None,
+            demolition: None,
             fracture: if let Landscape::Fracture(span) = scene {
                 Some(Box::new(fracture::Bridge::new(span)))
             } else {
@@ -305,6 +321,7 @@ impl Trial {
                     | Landscape::Fracture(_)
                     | Landscape::Faults(_)
                     | Landscape::Crossing(_)
+                    | Landscape::Demolition(_)
             )
             .then(|| Box::new(PressReport::new())),
             support: None,
@@ -352,6 +369,7 @@ impl ScorchedState {
                     | Landscape::Fracture(_)
                     | Landscape::Faults(_)
                     | Landscape::Crossing(_)
+                    | Landscape::Demolition(_)
             ) {
                 let rotation = engine_rapier::terrain::GrainRotation::Wide;
                 state.loose.set_grain_rotation(rotation);
@@ -360,7 +378,9 @@ impl ScorchedState {
             if let Landscape::Fracture(span) = scene {
                 span.seat(&mut state);
             }
-            if let Landscape::Crossing(mode) = scene {
+            if let Landscape::Demolition(site) = scene {
+                state.enable_demolition(site);
+            } else if let Landscape::Crossing(mode) = scene {
                 state.enable_crossing(mode);
             } else if let Landscape::Faults(outcrop) = scene {
                 state.enable_faults(outcrop);
@@ -415,6 +435,10 @@ impl ScorchedState {
             Command::Quarry => Landscape::Quarry,
             Command::Cascade => Landscape::Cascade,
             Command::Flooded => Landscape::Flooded,
+            Command::Demolition => Landscape::Demolition(Site::Tower),
+            Command::Strength if let Landscape::Demolition(kind) = scene => {
+                Landscape::Demolition(kind.next())
+            }
             Command::Crossing => Landscape::Crossing(Crossing::Upper),
             Command::Strength if let Landscape::Crossing(kind) = scene => {
                 Landscape::Crossing(kind.next())
@@ -469,7 +493,8 @@ impl ScorchedState {
                 Landscape::Press(_) => Landscape::Fracture(Span::BRIDGE),
                 Landscape::Fracture(_) => Landscape::Faults(Outcrop::Right),
                 Landscape::Faults(_) => Landscape::Crossing(Crossing::Upper),
-                Landscape::Crossing(_) => Landscape::Bank,
+                Landscape::Crossing(_) => Landscape::Demolition(Site::Tower),
+                Landscape::Demolition(_) => Landscape::Bank,
             },
             Command::Strength
                 if !matches!(
@@ -509,6 +534,7 @@ impl ScorchedState {
                 | Landscape::Fracture(_)
                 | Landscape::Faults(_)
                 | Landscape::Crossing(_)
+                | Landscape::Demolition(_)
         ) || command == Command::Strength
             || (previous.enabled ^ (command == Command::Barrage));
         let coat = fine

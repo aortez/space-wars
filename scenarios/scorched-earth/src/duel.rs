@@ -990,6 +990,7 @@ impl Duel {
             self.fracture_span(physics);
             self.advance_faults(physics);
             self.load_crossings(physics);
+            self.load_structure(physics);
         }
         for (slot, tank) in self.tanks.iter_mut().enumerate() {
             let position = self.placement.point_from_world(
@@ -1065,6 +1066,9 @@ impl Duel {
             }
             if let Some(lasers) = trial.lasers {
                 payload["lasers"] = serde_json::json!(lasers);
+            }
+            if let Some(d) = &trial.demolition {
+                payload["demolition"] = serde_json::json!(d);
             }
             if let Some(c) = &trial.crossing {
                 payload["bridge"] = serde_json::json!(c);

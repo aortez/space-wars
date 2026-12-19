@@ -41,6 +41,8 @@ In [Fault Lines](quarry-fault-lines.md), shoot the underside of the ledge.
 Flip the clay seam, hit the scar twice or drop the rock on a stone spur.
 In [The Fallen Bridge](quarry-fallen-bridge.md), topple a spire across
 a ravine and drive the other tank over it.
+In [Demolition](quarry-demolition.md), take out a post beneath six
+levels of stone. See whether the rubble leaves room for the other tank.
 
 ## Controls
 

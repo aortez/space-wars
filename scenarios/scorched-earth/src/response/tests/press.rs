@@ -98,6 +98,8 @@ fn changing_the_rig_clears_the_last_reading_and_keeps_the_trial_opt_in() {
     s.command(Command::Demo);
     assert!(s.fault_report().is_none() && s.crossing_report().is_some());
     s.command(Command::Demo);
-    assert!(s.crossing_report().is_none());
+    assert!(s.crossing_report().is_none() && s.demolition_report().is_some());
+    s.command(Command::Demo);
+    assert!(s.demolition_report().is_none());
     assert!(s.press_report().is_none());
 }
