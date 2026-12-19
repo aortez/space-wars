@@ -15,6 +15,17 @@ fn jump_over_the_engine_bring_it_back_and_fire_on_moving_ground() {
 }
 
 fn cycle(angle: f32, speed: f32, side: f32) {
+    let (mut world, pilot, job, mut jet) = tested(angle, speed, side);
+    assert!(world.remove_connection(job.foot));
+    assert!(!job.secured(&world, &jet));
+    assert_eq!(job.test_fire(&pilot, &mut world, &mut jet, DT), 0.);
+}
+
+fn tested(
+    angle: f32,
+    speed: f32,
+    side: f32,
+) -> (PhysicsWorld, SpacelingAssembly, TestStand, Thruster) {
     let rotate = |v: Vec2| v.rotate_radians(angle);
     let right = rotate(Vec2::X) * side;
     let velocity = rotate(Vec2::X * speed);
@@ -180,7 +191,174 @@ fn cycle(angle: f32, speed: f32, side: f32) {
     }
     assert!((change - thruster::THRUST).abs() < 0.05, "{change} kN");
     assert!((jet.remaining() - 0.5).abs() < 0.0001);
-    assert!(world.remove_connection(job.foot));
-    assert!(!job.secured(&world, &jet));
-    assert_eq!(job.test_fire(&pilot, &mut world, &mut jet, DT), 0.);
+    (world, pilot, job, jet)
+}
+
+#[test]
+fn the_hand_turns_the_test_stand_into_a_sled_on_either_bank() {
+    for (angle, speed) in [(0., 0.), (0.7, 2.)] {
+        for side in [-1., 1.] {
+            run_sled(angle, speed, side);
+        }
+    }
+}
+
+fn ready_to_launch(
+    angle: f32,
+    speed: f32,
+    side: f32,
+) -> (
+    PhysicsWorld,
+    SpacelingAssembly,
+    TestStand,
+    Thruster,
+    crate::spaceling::joinery::SledRun,
+) {
+    let (mut world, mut pilot, rig, mut jet) = tested(angle, speed, side);
+    let right = Vec2::X.rotate_radians(angle) * side;
+    let casing = jet.body();
+    let step = |w: &mut PhysicsWorld, p: &mut SpacelingAssembly, target: f32| {
+        let center = w.motion(rig.timber.body).unwrap().position;
+        let x = (w.motion(p.body()).unwrap().position - center).dot(right) + 0.25;
+        let walk = ((target - x) * 1.4).clamp(-0.45, 0.18) * side;
+        p.apply_control(
+            w,
+            SpacelingControl {
+                walk,
+                jump_held: false,
+            },
+            GRAVITY.rotate_radians(angle),
+            DT,
+        );
+        w.step(DT);
+        w.clear_body_forces(casing);
+    };
+    let pose = |w: &PhysicsWorld| [rig.timber.body, casing].map(|id| w.motion(id).unwrap());
+    assert!(!rig.unmount(&mut pilot, &mut world, &jet, side));
+    assert!(rig.secured(&world, &jet));
+    for _ in 0..170 {
+        step(&mut world, &mut pilot, -0.82);
+    }
+    assert!(!rig.unmount(&mut pilot, &mut world, &jet, -side));
+    let before = pose(&world);
+    assert!(rig.unmount(&mut pilot, &mut world, &jet, side));
+    assert_eq!(pose(&world), before);
+    assert!(rig.anchored(&world));
+    assert_eq!(pilot.grip(&world).unwrap().collider, jet.collider());
+    assert!(!rig.mount_low(&pilot, &mut world, &jet, side));
+    // A short tug starts the turn. Let gravity and the floor finish it.
+    step(&mut world, &mut pilot, -1.12);
+    assert!(world.motion(jet.body()).unwrap().angular_velocity * side > 1.);
+    assert!(pilot.release_grip(&mut world));
+    for _ in 0..68 {
+        step(&mut world, &mut pilot, -0.98);
+    }
+    assert!(!rig.mount_low(&pilot, &mut world, &jet, side));
+    let mut flush = 0;
+    for _ in 0..180 {
+        let reach = 2. * thruster::HALF.x + pilot.spec().radius;
+        step(&mut world, &mut pilot, 0.006 - reach);
+        if rig
+            .sled_mounting_point(&pilot, &world, &jet, side)
+            .is_some()
+        {
+            flush += 1;
+            if flush == 18 {
+                break;
+            }
+        } else {
+            flush = 0;
+        }
+    }
+    assert_eq!(flush, 18, "{angle} {speed} {side} {:?}", pose(&world));
+    let before = pose(&world);
+    assert!(rig.mount_low(&pilot, &mut world, &jet, side));
+    assert_eq!(pose(&world), before);
+    assert!(!rig.unpin(&pilot, &mut world, -side));
+    for _ in 0..122 {
+        step(&mut world, &mut pilot, -2.5);
+    }
+    assert_eq!(rig.test_fire(&pilot, &mut world, &mut jet, DT), 0.);
+    assert!(rig.launch(&pilot, &world, &jet).is_none());
+    assert!(!rig.unpin(&pilot, &mut world, side));
+    for _ in 0..188 {
+        step(&mut world, &mut pilot, -0.53);
+    }
+    let before = pose(&world);
+    assert!(
+        rig.unpin(&pilot, &mut world, side),
+        "{angle} {side} {before:?}"
+    );
+    assert_eq!(pose(&world), before);
+    assert!(rig.launch(&pilot, &world, &jet).is_none());
+    for _ in 0..105 {
+        step(&mut world, &mut pilot, -2.5);
+    }
+    let run = rig.launch(&pilot, &world, &jet).expect("clear runway");
+    assert!(!run.parked(&world, &jet));
+    (world, pilot, rig, jet, run)
+}
+
+#[test]
+fn a_lost_mount_cuts_the_engine_even_with_a_charge() {
+    let (mut world, pilot, rig, mut jet, run) = ready_to_launch(0., 0., 1.);
+    assert_eq!(run.fire(&pilot, &mut world, &mut jet, DT), DT);
+    world.step(DT);
+    world.clear_body_forces(jet.body());
+    let charge = jet.remaining();
+    assert!(charge > 0.);
+    assert!(world.remove_connection(rig.clamp));
+    assert_eq!(run.fire(&pilot, &mut world, &mut jet, DT), 0.);
+    assert_eq!(jet.remaining(), charge);
+    assert!(!run.parked(&world, &jet));
+}
+
+fn run_sled(angle: f32, speed: f32, side: f32) {
+    let (mut world, mut pilot, rig, mut jet, run) = ready_to_launch(angle, speed, side);
+    let up = Vec2::Y.rotate_radians(angle);
+    let right = Vec2::X.rotate_radians(angle) * side;
+    let launch = world.motion(rig.timber.body).unwrap().position;
+    for n in 0..90 {
+        if n == 8 {
+            // A fresh obstacle on either side closes the valve immediately.
+            for offset in [1.2, -1.2] {
+                let block = PhysicsId::new(9);
+                let at = world.motion(rig.timber.body).unwrap().position;
+                assert!(world.insert_body(
+                    BodyId::new(block, BodyRole::PRIMARY),
+                    BodySpec {
+                        kind: BodyKind::Fixed,
+                        position: at + right * offset - up * 0.1,
+                        ..Default::default()
+                    },
+                    &[ColliderSpec::ball(
+                        ColliderId::new(block, ColliderRole::PRIMARY, 0),
+                        0.08
+                    )]
+                ));
+                let fuel = jet.remaining();
+                assert_eq!(run.fire(&pilot, &mut world, &mut jet, DT), 0.);
+                assert_eq!(jet.remaining(), fuel);
+                assert!(world.remove_entity(block));
+            }
+        }
+        let burn = run.fire(&pilot, &mut world, &mut jet, DT);
+        assert_eq!(burn > 0., n < 30, "{angle} {side} {n}");
+        pilot.apply_control(
+            &mut world,
+            SpacelingControl::default(),
+            GRAVITY.rotate_radians(angle),
+            DT,
+        );
+        world.step(DT);
+        world.clear_body_forces(jet.body());
+        assert!(rig.clamped(&world, &jet));
+    }
+    let (distance, pace) = run.motion(&world).unwrap();
+    assert!((1.0..1.6).contains(&distance), "{distance} {pace}");
+    let actual = world.motion(rig.timber.body).unwrap().position - launch;
+    assert!((actual.dot(right) - side * speed * 90. * DT - distance).abs() < 0.002);
+    assert!(pace.abs() < 0.02);
+    assert!(run.parked(&world, &jet));
+    assert_eq!(jet.remaining(), 0.);
 }

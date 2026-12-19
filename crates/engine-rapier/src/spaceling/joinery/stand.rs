@@ -1,6 +1,7 @@
 //! A peg through a timber and a clamp holding the side of a recovered jet.
 //! Neither operation moves a body. The pilot brings the parts into contact.
 use super::{Board, GAP, REACH, SpacelingAssembly, right, solid};
+use crate::spaceling::SpacelingSnapshot;
 use crate::{
     thruster::{self, Thruster},
     tree::LooseWood,
@@ -158,13 +159,53 @@ impl TestStand {
         true
     }
 
+    pub fn clamped(self, world: &PhysicsWorld, jet: &Thruster) -> bool {
+        world.connection(self.clamp).is_some_and(|joint| {
+            joint.failure.is_none()
+                && joint.root_body == self.timber.body
+                && joint.body == jet.body()
+        })
+    }
+
     pub fn secured(self, world: &PhysicsWorld, jet: &Thruster) -> bool {
-        self.anchored(world)
-            && world.connection(self.clamp).is_some_and(|joint| {
-                joint.failure.is_none()
-                    && joint.root_body == self.timber.body
-                    && joint.body == jet.body()
-            })
+        self.anchored(world) && self.clamped(world, jet)
+    }
+
+    pub(super) fn operator(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+    ) -> Option<SpacelingSnapshot> {
+        let suit = pilot.snapshot(world)?;
+        (suit.support?.collider == self.support
+            && !suit.needs_get_up()
+            && suit.relative_speed.abs() <= 0.12
+            && pilot.grip(world).is_none())
+        .then_some(suit)
+    }
+
+    /// Both kinds of firing need a steady operator clear of the jet
+    /// and open space behind the actual nozzle for the whole pulse.
+    pub(super) fn firing_axis(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        jet: &Thruster,
+    ) -> Option<(SpacelingSnapshot, Vec2)> {
+        let suit = self.operator(pilot, world)?;
+        let pose = world.motion(jet.body())?;
+        let axis = Vec2::from_radians(pose.angle);
+        let half = thruster::EXHAUST_LENGTH * 0.5;
+        (self.clamped(world, jet)
+            && pose.position.distance_to(suit.motion.position) >= 2.
+            && world.current_cuboid_is_clear(
+                pose.position - axis * (thruster::HALF.x + half),
+                pose.angle,
+                Vec2::new(half, thruster::NOZZLE_RADIUS),
+                CollisionGroups::ALL,
+                &[jet.body().entity],
+            ))
+        .then_some((suit, axis))
     }
 
     /// A bench firing is a separate action from powering a vehicle.
@@ -177,29 +218,10 @@ impl TestStand {
         jet: &mut Thruster,
         dt: f32,
     ) -> f32 {
-        let Some(suit) = pilot.snapshot(world) else {
+        let Some((suit, axis)) = self.firing_axis(pilot, world, jet) else {
             return 0.;
         };
-        let Some(pose) = world.motion(jet.body()) else {
-            return 0.;
-        };
-        let exhaust = -Vec2::from_radians(pose.angle);
-        let half = thruster::EXHAUST_LENGTH * 0.5;
-        if !self.secured(world, jet)
-            || suit.needs_get_up()
-            || suit.relative_speed.abs() > 0.12
-            || suit.support.is_none_or(|s| s.collider != self.support)
-            || pilot.grip(world).is_some()
-            || pose.position.distance_to(suit.motion.position) < 2.
-            || exhaust.dot(suit.up) < 0.98
-            || !world.current_cuboid_is_clear(
-                pose.position + exhaust * (thruster::HALF.x + half),
-                pose.angle,
-                Vec2::new(half, thruster::NOZZLE_RADIUS),
-                CollisionGroups::ALL,
-                &[jet.body().entity],
-            )
-        {
+        if !self.anchored(world) || axis.dot(suit.up) > -0.98 {
             return 0.;
         }
         jet.fire(world, dt)
