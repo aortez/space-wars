@@ -15,6 +15,9 @@ use engine_rapier::{
 };
 use engine_terrain::{CellCoord, TerrainError};
 
+mod quarry;
+pub use quarry::{Block, Gallery, GalleryReport};
+
 #[cfg(test)]
 mod tests;
 
@@ -25,7 +28,7 @@ const DRIFT: Vec2 = Vec2::new(0.7, -0.3);
 const SUBSTEPS: usize = 2;
 const ROUND: BodyId = BodyId::new(PhysicsId::new(2), BodyRole::PRIMARY);
 
-fn gravity(center: Vec2, at: Vec2) -> Vec2 {
+pub(super) fn gravity(center: Vec2, at: Vec2) -> Vec2 {
     let source = GravityParticipant::spherical_source(
         GravityId::new(1),
         center,
@@ -74,6 +77,10 @@ fn crust(world: &mut PhysicsWorld) -> TerrainFragment {
     .unwrap()
     .with_surface_distances(profile)
     .unwrap();
+    carrier(world, terrain)
+}
+
+fn carrier(world: &mut PhysicsWorld, terrain: Terrain) -> TerrainFragment {
     let surface = TerrainSurface::Interpolated;
     let geometry = TerrainGeometry::with_surface(&terrain, surface);
     let assembly = TerrainAssembly::insert(
@@ -142,19 +149,34 @@ pub struct PlanetTrial {
     shots: u64,
     tick: u64,
     impact: Option<Impact>,
+    gallery: Option<quarry::Masonry>,
 }
 
 impl PlanetTrial {
     /// Angular speed in radians per second, positive counterclockwise.
     /// Panics outside the trial's range of -1 to 1 rad/s.
     pub fn new(spin: f32) -> Self {
+        Self::build(spin, None)
+    }
+
+    pub fn quarry(spin: f32, layout: Gallery) -> Self {
+        Self::build(spin, Some(layout))
+    }
+
+    fn build(spin: f32, layout: Option<Gallery>) -> Self {
         assert!(spin.is_finite() && spin.abs() <= 1.);
         let mut world = ScorchedState::mechanics();
         world.set_gravity(Vec2::ZERO);
-        let field = crust(&mut world);
+        let (field, gallery) = match layout {
+            Some(site) => {
+                let (rock, parts) = site.parts();
+                (carrier(&mut world, rock), Some((site, parts)))
+            }
+            None => (crust(&mut world), None),
+        };
         let initial = count(&field);
         let dust = dust::Dust::on_planet(field.assembly.body());
-        Self {
+        let mut state = Self {
             world,
             terrain: vec![field],
             loose: LooseTerrain::new(LooseTerrainConfig {
@@ -171,7 +193,12 @@ impl PlanetTrial {
             shots: 0,
             tick: 0,
             impact: None,
+            gallery: None,
+        };
+        if let Some((site, parts)) = gallery {
+            state.build_gallery(site, parts);
         }
+        state
     }
 
     fn materials(&mut self) -> (Ground<'_>, &mut PhysicsWorld, &mut dust::Dust) {
@@ -246,6 +273,10 @@ impl PlanetTrial {
         self.impact.as_ref()
     }
 
+    pub fn launch_radius(&self) -> f32 {
+        RADIUS + if self.gallery.is_some() { 11. } else { 6. }
+    }
+
     /// Aim at a local longitude in radians clockwise from north. Lead the
     /// moving site by giving the shell its tangential velocity at launch.
     /// There is no correction in flight.
@@ -260,7 +291,7 @@ impl PlanetTrial {
         let pose = self.pose();
         let up = Vec2::Y.rotate_radians(pose.angle - longitude);
         let tangent = Vec2::new(-up.y, up.x);
-        let position = pose.position + up * (RADIUS + 6.);
+        let position = pose.position + up * self.launch_radius();
         let velocity = DRIFT + tangent * (RADIUS * self.spin) - up * speed;
         duel::insert_round(&mut self.world, ROUND, position, velocity, 1.);
         self.weapons
@@ -296,13 +327,27 @@ impl PlanetTrial {
                 .chain(self.dust.packets.iter().map(|p| p.grain.body()))
                 .chain(round)
             {
-                let at = self.world.motion(id).unwrap().position;
+                let at = if self.gallery.is_some() {
+                    self.world.center_of_mass(id).unwrap()
+                } else {
+                    self.world.motion(id).unwrap().position
+                };
                 self.world.apply_acceleration(id, gravity(center, at), true);
             }
             let prepared = round.map(|_| self.weapons.prepare(&self.world, dt));
+            if let Some(q) = &mut self.gallery {
+                q.contacts.bind_masonry(&mut self.world, &self.terrain);
+            }
             self.world.step(dt);
+            let impacts = self
+                .gallery
+                .as_mut()
+                .map(|q| q.contacts.masonry_impacts(&mut self.world, &self.terrain));
             if let Some(prepared) = prepared {
                 self.resolve(prepared, dt);
+            }
+            if let Some(hits) = impacts {
+                self.land(hits);
             }
         }
         let center = self.pose().position;
@@ -310,6 +355,9 @@ impl PlanetTrial {
         let (mut ground, world, dust) = self.materials();
         ground.settle(world, |_, p| gravity(center, p));
         dust.settle(world, &mut ground.terrain[0], tick);
+        if self.gallery.is_some() {
+            self.load_gallery();
+        }
     }
 
     fn resolve(&mut self, prepared: Prepared, dt: f32) {
@@ -366,6 +414,9 @@ impl PlanetTrial {
     pub fn audit(&self) -> Result<MaterialBalance, TerrainError> {
         self.loose.audit(&self.world)?;
         self.dust.audit(&self.world, &self.terrain[0].terrain)?;
+        if let Some(r) = self.gallery_report() {
+            seam::audit_materials(r.initial, &self.terrain, &self.loose, &self.dust)?;
+        }
         let mut solid = 0;
         for (_, f) in self.fields() {
             if !f.geometry.is_current(&f.terrain) || f.hash != f.terrain.hash() {

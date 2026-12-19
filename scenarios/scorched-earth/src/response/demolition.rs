@@ -65,127 +65,166 @@ fn order(base: PhysicsId, above: &BTreeMap<PhysicsId, Vec<PhysicsId>>) -> Vec<Ph
     list
 }
 
+#[derive(Default)]
+pub(super) struct Balance {
+    pub paths: Vec<LoadPath>,
+    pub depth: usize,
+    pub borne: f32,
+    pub best: (usize, Sample),
+}
+
+// Reactions are in surface-weight equivalents. Preserve each world
+// position and direction until the receiving piece chooses its tangent.
+pub(super) fn balance(
+    world: &PhysicsWorld,
+    terrain: &[TerrainFragment],
+    loose: &LooseTerrain,
+    dust: &dust::Dust,
+    reference: beam::Reference,
+    wheels: Vec<(PhysicsId, Vec2, f32)>,
+) -> Balance {
+    let mut r = Balance::default();
+    let base = terrain[0].id;
+    let fixed = reference.resting_rubble(world, base, loose, dust);
+    let mut pieces = BTreeMap::new();
+    for (i, p) in terrain.iter().enumerate().skip(1) {
+        if reference.resting(world, p.assembly.body()) {
+            pieces.insert(p.id, i);
+        }
+    }
+    let mut above: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    let mut bearings: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for key in world
+        .collider_ids()
+        .filter(|id| pieces.contains_key(&id.entity))
+    {
+        for c in world.surface_contacts(key).filter(|c| reference.support(c)) {
+            let mut foot = c.collider.entity;
+            if fixed.contains(&foot) {
+                foot = base
+            } else if !pieces.contains_key(&foot) {
+                continue;
+            }
+            above.entry(foot).or_default().push(key.entity);
+            bearings
+                .entry(key.entity)
+                .or_default()
+                .push((foot, c.position));
+        }
+    }
+    let mut loads: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (id, at, mass) in wheels {
+        loads.entry(id).or_default().push((at, Vec2::Y, mass));
+    }
+    let mut depth = BTreeMap::new();
+    let mut done = BTreeSet::new();
+    let mut best = (0, Sample::default());
+    for id in order(base, &above) {
+        done.insert(id);
+        let i = pieces[&id];
+        let p = &terrain[i];
+        let body = p.assembly.body();
+        let center = world.center_of_mass(body).unwrap();
+        let basis = reference.tangent(center);
+        let carried: Vec<_> = loads
+            .remove(&id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(pos, up, weight)| Force {
+                x: basis.point(pos).x,
+                mass: weight * up.dot(basis.up).clamp(0., 1.),
+            })
+            .collect();
+        let borne = carried.iter().map(|a| a.mass).sum::<f32>();
+        let mass = world.body_mass(body).unwrap() * basis.weight;
+        let first =
+            basis.point(center).x * mass + carried.iter().map(|a| a.mass * a.x).sum::<f32>();
+        let supports = &bearings[&id];
+        let mut feet: Vec<_> = supports
+            .iter()
+            .filter(|(k, _)| !done.contains(k))
+            .map(|(_, pt)| basis.point(*pt))
+            .collect();
+        let Some(reactions) = beam::reactions(&mut feet, mass + borne, first) else {
+            continue;
+        };
+        let levels = depth.get(&id).copied().unwrap_or(0) + 1;
+        r.borne = r.borne.max(borne);
+        r.depth = r.depth.max(levels);
+        // Individual forces, with their original moment arms, go to
+        // the next piece. Only the overlay combines adjacent points.
+        let mut last = None;
+        for (foot, f) in feet.iter().zip(&reactions) {
+            let (target, foot) = supports
+                .iter()
+                .find(|(id, at)| !done.contains(id) && basis.point(*at) == *foot)
+                .unwrap();
+            let target = *target;
+            if target != base {
+                loads
+                    .entry(target)
+                    .or_default()
+                    .push((*foot, basis.up, f.mass));
+                let n = depth.entry(target).or_insert(0);
+                *n = (*n).max(levels);
+            }
+            let join = last.is_some_and(|(id, prev): (PhysicsId, Vec2)| {
+                id == target && (prev - *foot).length_squared() <= CELL_SIZE * CELL_SIZE * 1.1
+            });
+            last = Some((target, *foot));
+            if join && f.mass > 0. {
+                let path = r.paths.last_mut().unwrap();
+                path.tonnes += f.mass;
+                for (p, v) in path.point.iter_mut().zip([foot.x, foot.y]) {
+                    *p += (v - *p) * f.mass / path.tonnes;
+                }
+                continue;
+            }
+            r.paths.push(LoadPath {
+                point: [foot.x, foot.y],
+                tonnes: f.mass,
+                ground: target == base,
+            });
+        }
+        if let Some(v) = beam::section(p, world, carried, &feet, &reactions, basis)
+            && v.ratio > best.1.ratio
+        {
+            best = (i, v);
+        }
+    }
+    r.best = best;
+    r
+}
+
 impl Duel {
     pub fn demolition_report(&self) -> Option<&DemolitionReport> {
         Some(&self.response.as_ref()?.demolition.as_ref()?.report)
-    }
-
-    fn structure_loads(&self, world: &PhysicsWorld, r: &mut DemolitionReport) -> (usize, Sample) {
-        let base = self.terrain[0].id;
-        let fixed = self.resting_rubble(world);
-        let mut pieces = BTreeMap::new();
-        for (i, p) in self.terrain.iter().enumerate().skip(1) {
-            if world.motion(p.assembly.body()).is_some_and(beam::slow) {
-                pieces.insert(p.id, i);
-            }
-        }
-        let mut above: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        let mut bearings: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for key in world
-            .collider_ids()
-            .filter(|id| pieces.contains_key(&id.entity))
-        {
-            for c in world
-                .surface_contacts(key)
-                .filter(|c| c.normal.y > 0.5 && c.separation <= 0.025)
-            {
-                let mut foot = c.collider.entity;
-                if fixed.contains(&foot) {
-                    foot = base
-                } else if !pieces.contains_key(&foot) {
-                    continue;
-                }
-                above.entry(foot).or_default().push(key.entity);
-                bearings
-                    .entry(key.entity)
-                    .or_default()
-                    .push((foot, c.position));
-            }
-        }
-        let mut loads: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        self.supported_wheels(world, |c, mass| {
-            loads.entry(c.collider.entity).or_default().push(Force {
-                x: c.position.x,
-                mass,
-            });
-        });
-        let mut depth = BTreeMap::new();
-        let mut done = BTreeSet::new();
-        let mut best = (0, Sample::default());
-        for id in order(base, &above) {
-            done.insert(id);
-            let i = pieces[&id];
-            let p = &self.terrain[i];
-            let body = p.assembly.body();
-            let carried = loads.remove(&id).unwrap_or_default();
-            let borne = carried.iter().map(|a| a.mass).sum::<f32>();
-            let mass = world.body_mass(body).unwrap();
-            let first = world.center_of_mass(body).unwrap().x * mass
-                + carried.iter().map(|a| a.mass * a.x).sum::<f32>();
-            let supports = &bearings[&id];
-            let mut feet: Vec<_> = supports
-                .iter()
-                .filter(|(k, _)| !done.contains(k))
-                .map(|(_, pt)| *pt)
-                .collect();
-            let Some(reactions) = beam::reactions(&mut feet, mass + borne, first) else {
-                continue;
-            };
-            let levels = depth.get(&id).copied().unwrap_or(0) + 1;
-            r.borne = r.borne.max(borne);
-            r.depth = r.depth.max(levels);
-            // Individual forces, with their original moment arms, go to
-            // the next piece. Only the overlay combines adjacent points.
-            let mut last = None;
-            for (foot, f) in feet.iter().zip(&reactions) {
-                let target = supports
-                    .iter()
-                    .find(|(id, at)| !done.contains(id) && at == foot)
-                    .unwrap()
-                    .0;
-                if target != base {
-                    loads.entry(target).or_default().push(*f);
-                    let n = depth.entry(target).or_insert(0);
-                    *n = (*n).max(levels);
-                }
-                let join = last.is_some_and(|(id, prev): (PhysicsId, Vec2)| {
-                    id == target && (prev - *foot).length_squared() <= CELL_SIZE * CELL_SIZE * 1.1
-                });
-                last = Some((target, *foot));
-                if join && f.mass > 0. {
-                    let path = r.paths.last_mut().unwrap();
-                    path.tonnes += f.mass;
-                    for (p, v) in path.point.iter_mut().zip([foot.x, foot.y]) {
-                        *p += (v - *p) * f.mass / path.tonnes;
-                    }
-                    continue;
-                }
-                r.paths.push(LoadPath {
-                    point: [foot.x, foot.y],
-                    tonnes: f.mass,
-                    ground: target == base,
-                });
-            }
-            if let Some(v) = beam::section(p, world, carried, &feet, &reactions)
-                && v.ratio > best.1.ratio
-            {
-                best = (i, v);
-            }
-        }
-        best
     }
 
     pub(crate) fn load_structure(&mut self, world: &mut PhysicsWorld) {
         let Some(previous) = self.demolition_report() else {
             return;
         };
-        let mut report = DemolitionReport {
-            paths: vec![],
-            depth: 0,
-            borne: 0.,
+
+        let mut wheels = Vec::with_capacity(4);
+        self.supported_wheels(world, |c, mass| {
+            wheels.push((c.collider.entity, c.position, mass))
+        });
+        let state = balance(
+            world,
+            &self.terrain,
+            &self.loose,
+            &self.response.as_ref().unwrap().dust,
+            beam::Reference::Level,
+            wheels,
+        );
+        let report = DemolitionReport {
+            paths: state.paths,
+            borne: state.borne,
+            depth: state.depth,
             ..*previous
         };
-        let (i, best) = self.structure_loads(world, &mut report);
+        let (i, best) = state.best;
         let tick = self.tick + 1;
         let (mut g, Some(trial)) = self.materials() else {
             return;

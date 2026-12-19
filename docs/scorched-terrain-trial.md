@@ -201,6 +201,7 @@ at 60 Hz. Other jobs shared the workstation during this test.
 The packets stand for batches of dirt in two dimensions. The lattice
 lasts for a single impact. There is no long-term sag, atmospheric
 transport or liquid flow. The separate [planetary trial](planetary-terrain-trial.md)
-tests deposition on rotating ground.
+tests deposition on rotating ground. [The high quarry](planetfall-quarry.md)
+takes the stacked decks and falling rock onto that turning moon.
 The banks end 48.25 m from the centre. A grain that flies past an edge
 keeps falling outside the map and still occupies a slot.

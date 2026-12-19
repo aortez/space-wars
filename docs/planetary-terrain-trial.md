@@ -98,3 +98,6 @@ every run kept its original mass. Four rounds came to rest on fines.
 Fines exchange momentum without lighting a fuse, so these rounds blocked
 the launcher until the shared ten-second lifetime elapsed. Sustained fire
 and the fate of escaping matter need further work before use in a match.
+
+[The high quarry](planetfall-quarry.md) adds moving decks, bending
+failures and secondary impacts to a separate site on this moon.

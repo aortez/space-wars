@@ -16,7 +16,7 @@ impl Dust {
             .filter(|p| p.resting())
             .map(|p| {
                 let point = world.motion(p.grain.body()).unwrap().position;
-                let local = (point - pose.position).rotate_radians(-pose.angle);
+                let local = self.rotation.rotate(point - pose.position, -pose.angle);
                 let height = if self.frame.planet.is_some() {
                     local.length_squared()
                 } else {
@@ -55,7 +55,7 @@ impl Dust {
             if on_floor {
                 // A cell needs a solid face on its downhill side. On a
                 // diagonal both grid directions can carry that load.
-                let radial = up.rotate_radians(-pose.angle);
+                let radial = self.rotation.rotate(up, -pose.angle);
                 for (dx, dy) in [(0, 1), (0, -1), (1, 0), (-1, 0)] {
                     if radial.dot(Vec2::new(dx as f32, dy as f32)) <= 0.5 {
                         continue;

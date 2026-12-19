@@ -223,3 +223,5 @@ fn repeated_shots_keep_material_when_the_fine_pool_fills() {
     assert!(trial.dust_report().kept_coarse > 0);
     assert!(trial.clods().count() > 0);
 }
+
+mod quarry;

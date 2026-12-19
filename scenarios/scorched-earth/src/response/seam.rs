@@ -182,36 +182,12 @@ impl Duel {
         else {
             return Ok(());
         };
-        let mut counts = [0u64; 3];
-        let mut add = |id: MaterialId, n: u64| -> Result<(), TerrainError> {
-            let i = MATERIALS
-                .iter()
-                .position(|m| *m == id)
-                .ok_or(TerrainError("unknown stratum"))?;
-            counts[i] += n;
-            Ok(())
-        };
-        let packets = dust::PER_CELL as u64;
-        for f in &self.terrain {
-            for c in f
-                .terrain
-                .cells()
-                .iter()
-                .filter(|c| c.material != MaterialId::VOID)
-            {
-                add(c.material, packets)?;
-            }
-        }
-        for g in self.loose.iter() {
-            add(g.cell().material, packets)?;
-        }
-        for p in &self.response.as_ref().unwrap().dust.packets {
-            add(p.grain.cell().material, 1)?;
-        }
-        if counts != initial.map(|n| n * packets) {
-            return Err(TerrainError("stratum lost or converted"));
-        }
-        Ok(())
+        audit_materials(
+            initial,
+            &self.terrain,
+            &self.loose,
+            &self.response.as_ref().unwrap().dust,
+        )
     }
 
     // Slaking in water consumes real durability. A current accelerates
@@ -290,4 +266,42 @@ impl Duel {
             }
         }
     }
+}
+
+pub(super) fn audit_materials(
+    initial: [u64; 3],
+    terrain: &[TerrainFragment],
+    loose: &LooseTerrain,
+    dust: &dust::Dust,
+) -> Result<(), TerrainError> {
+    let mut counts = [0u64; 3];
+    let mut add = |id: MaterialId, n: u64| -> Result<(), TerrainError> {
+        let i = MATERIALS
+            .iter()
+            .position(|m| *m == id)
+            .ok_or(TerrainError("unknown stratum"))?;
+        counts[i] += n;
+        Ok(())
+    };
+    let packets = dust::PER_CELL as u64;
+    for f in terrain {
+        for c in f
+            .terrain
+            .cells()
+            .iter()
+            .filter(|c| c.material != MaterialId::VOID)
+        {
+            add(c.material, packets)?;
+        }
+    }
+    for g in loose.iter() {
+        add(g.cell().material, packets)?;
+    }
+    for p in &dust.packets {
+        add(p.grain.cell().material, 1)?;
+    }
+    if counts != initial.map(|n| n * packets) {
+        return Err(TerrainError("stratum lost or converted"));
+    }
+    Ok(())
 }

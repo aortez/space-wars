@@ -119,3 +119,6 @@ browser runs agreed with the native runs within 0.0001 in the reported
 units. The cannon shot has its own regression test. Small changes to
 where or when a shot hits can change the landing. Device timing remains
 unmeasured.
+
+[The high quarry](planetfall-quarry.md) takes the load calculation
+onto a rotating moon. Try the same second shot one degree apart.

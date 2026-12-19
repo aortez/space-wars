@@ -444,7 +444,9 @@ impl Dust {
         for p in &self.packets {
             let id = p.grain.body();
             let m = world.motion(id).unwrap();
-            let point = (m.position - pose.position).rotate_radians(-pose.angle);
+            let point = self
+                .rotation
+                .rotate(m.position - pose.position, -pose.angle);
             let Some(cell) = ground.geometry.source_cell(field, point) else {
                 continue;
             };
@@ -452,8 +454,8 @@ impl Dust {
             else {
                 continue;
             };
-            let outside = pose.position + outside.rotate_radians(pose.angle);
-            let normal = normal.rotate_radians(pose.angle);
+            let outside = pose.position + self.rotation.rotate(outside, pose.angle);
+            let normal = self.rotation.rotate(normal, pose.angle);
             let into = (m.linear_velocity - self.frame.velocity(world, outside))
                 .dot(normal)
                 .min(0.);

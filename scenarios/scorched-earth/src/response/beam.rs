@@ -3,6 +3,8 @@ use super::*;
 use engine_terrain::CellCoord;
 use std::collections::{BTreeMap, BTreeSet};
 use stress::{COMPRESSION, TENSION};
+mod frame;
+pub(super) use frame::{Reference, Tangent};
 
 #[derive(Clone, Copy)]
 pub(super) struct Force {
@@ -81,7 +83,7 @@ pub(super) fn measure(
     let first =
         world.center_of_mass(body)?.x * mass + carried.iter().map(|w| w.x * w.mass).sum::<f32>();
     let reactions = reactions(&mut feet, mass + borne, first)?;
-    section(p, world, carried, &feet, &reactions)
+    section(p, world, carried, &feet, &reactions, Tangent::LEVEL)
 }
 
 pub(super) fn section(
@@ -90,6 +92,7 @@ pub(super) fn section(
     carried: Vec<Force>,
     feet: &[Vec2],
     reactions: &[Force],
+    basis: Tangent,
 ) -> Option<Sample> {
     let pose = world.motion(p.assembly.body())?;
     let borne = carried.iter().fold(0., |v, w| v + w.mass);
@@ -99,9 +102,9 @@ pub(super) fn section(
         return None;
     }
     let f = &p.terrain;
-    // Choose the local axis closest to horizontal. Use world x for
+    // Choose the local axis closest to horizontal. Use tangential x for
     // vertical force arms, and signed local depth for bending stress.
-    let turn = Vec2::X.rotate_radians(pose.angle);
+    let turn = basis.vector(Vec2::X.rotate_radians(pose.angle));
     let swap = turn.y.abs() > turn.x.abs();
     let up = if swap { turn.y } else { turn.x };
     let (wide, high) = if swap {
@@ -131,8 +134,8 @@ pub(super) fn section(
             let pos = pose.position + f.cell_center(at).rotate_radians(pose.angle);
             bands[a as usize].push((at, pos, cell, b as f32 * CELL_SIZE));
             gravity.push(Force {
-                x: pos.x,
-                mass: CELL_SIZE * CELL_SIZE,
+                x: basis.point(pos).x,
+                mass: CELL_SIZE * CELL_SIZE * basis.weight,
             });
         }
     }
@@ -140,7 +143,7 @@ pub(super) fn section(
     // parallel axis theorem so a missing cell adds no stiffness.
     for band in bands.iter().filter(|r| !r.is_empty()) {
         let count = band.len() as f32;
-        let x = band.iter().map(|e| e.1.x).sum::<f32>() / count;
+        let x = band.iter().map(|e| basis.point(e.1).x).sum::<f32>() / count;
         if x <= left.x || x >= right.x {
             continue;
         }
@@ -173,20 +176,23 @@ pub(super) fn slow(pose: engine_rapier::world::BodyMotion) -> bool {
     pose.linear_velocity.length_squared() <= 0.8 * 0.8 && pose.angular_velocity.abs() <= 0.35
 }
 
-impl Duel {
+impl Reference {
     // Debris can hold an end off the bank. Follow upward contacts from
     // fixed ground through resting grains. Never let the slab complete
     // its own support path through a loose grain riding on it.
-    pub(super) fn resting_rubble(&self, world: &PhysicsWorld) -> BTreeSet<PhysicsId> {
-        let base = self.terrain[0].id;
+    pub(super) fn resting_rubble(
+        self,
+        world: &PhysicsWorld,
+        base: PhysicsId,
+        loose: &LooseTerrain,
+        dust: &dust::Dust,
+    ) -> BTreeSet<PhysicsId> {
         let mut anchored = BTreeSet::from([base]);
-        let dust = &self.response.as_ref().unwrap().dust;
-        let grains: BTreeSet<_> = self
-            .loose
+        let grains: BTreeSet<_> = loose
             .iter()
             .map(|g| g.body())
             .chain(dust.packets.iter().map(|p| p.grain.body()))
-            .filter(|&id| world.motion(id).is_some_and(slow))
+            .filter(|&id| self.resting(world, id))
             .map(|b| b.entity)
             .collect();
         if grains.is_empty() {
@@ -197,10 +203,7 @@ impl Duel {
             .collider_ids()
             .filter(|id| grains.contains(&id.entity))
         {
-            for c in world
-                .surface_contacts(id)
-                .filter(|c| c.normal.y > 0.5 && c.separation <= 0.025)
-            {
+            for c in world.surface_contacts(id).filter(|c| self.support(c)) {
                 above.entry(c.collider.entity).or_default().push(id.entity);
             }
         }

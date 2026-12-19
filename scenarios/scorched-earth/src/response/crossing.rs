@@ -167,7 +167,12 @@ impl Duel {
                 },
             ))
         });
-        let anchored = self.resting_rubble(world);
+        let anchored = beam::Reference::Level.resting_rubble(
+            world,
+            self.terrain[0].id,
+            &self.loose,
+            &self.response.as_ref().unwrap().dust,
+        );
         let (mut g, Some(trial)) = self.materials() else {
             return;
         };

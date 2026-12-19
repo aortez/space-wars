@@ -115,6 +115,29 @@ struct GroundStrike {
 
 impl GroundStrike {
     fn locate(self, duel: &Duel, world: &PhysicsWorld) -> Option<GroundImpact> {
+        let field = duel.terrain.iter().find(|field| field.id == self.target)?;
+        let kind = if self.target == duel.placement.ground() {
+            BodyKind::Fixed
+        } else {
+            BodyKind::Dynamic
+        };
+        if world.body_kind(field.assembly.body()) != Some(kind) {
+            return None;
+        }
+        self.on_field(
+            world,
+            field,
+            duel.placement.scale,
+            duel.loose.grain_rotation(),
+        )
+    }
+    fn on_field(
+        self,
+        world: &PhysicsWorld,
+        field: &TerrainFragment,
+        scale: f32,
+        rotation: engine_rapier::terrain::GrainRotation,
+    ) -> Option<GroundImpact> {
         let Self {
             target,
             episode,
@@ -122,8 +145,7 @@ impl GroundStrike {
             speed,
             work,
         } = self;
-        let scale = duel.placement.scale;
-        let ground = duel.placement.ground();
+
         let batch = world.loading_batches().iter().find(|batch| {
             batch
                 .events
@@ -135,26 +157,15 @@ impl GroundStrike {
             .iter()
             .filter(|c| c.episode == Some(episode))
             .max_by(|a, b| a.closing_speed.total_cmp(&b.closing_speed))?;
-        let field = duel.terrain.iter().find(|field| field.id == target)?;
+        debug_assert_eq!(field.id, target);
         let id = field.assembly.body();
-        let kind = if target == ground {
-            BodyKind::Fixed
-        } else {
-            BodyKind::Dynamic
-        };
-        if world.body_kind(id) != Some(kind) {
-            return None;
-        }
         let pose = world.motion(id)?;
         let outward = if side == 0 { hit.normal } else { -hit.normal };
         Some(GroundImpact {
             revision: field.terrain.revision(),
             contact: ContactPoint {
-                position: duel
-                    .loose
-                    .grain_rotation()
-                    .rotate(hit.point - pose.position, -pose.angle),
-                normal: duel.loose.grain_rotation().rotate(outward, -pose.angle),
+                position: rotation.rotate(hit.point - pose.position, -pose.angle),
+                normal: rotation.rotate(outward, -pose.angle),
             },
             speed: speed / scale,
             work: (f64::from(work) * f64::from(scale).powi(-4)) as f32,
@@ -162,7 +173,57 @@ impl GroundStrike {
     }
 }
 
+mod masonry;
+
+fn stone_surface(volume: f32, scale: f32) -> Option<ContactSurface> {
+    Some(ContactSurface {
+        region: Region::new(scaled(ROCK, scale), volume).ok()?,
+        thickness: ARMOR_SECTION.thickness * scale,
+        depth: Depth::Patch(None),
+        radius: None,
+    })
+}
+
 impl Contacts {
+    fn rock_volumes(
+        &mut self,
+        world: &PhysicsWorld,
+        terrain: &[TerrainFragment],
+        ground: PhysicsId,
+        scale: f32,
+    ) {
+        for fragment in terrain {
+            let body = fragment.assembly.body();
+            if body.entity == ground {
+                continue;
+            }
+            if let Some(token) = self.regions.get(&body)
+                && let Some(Part::Ground { volume }) = self.parts.get_mut(token)
+                && let Some(mass) = world.body_mass(body)
+                && mass > 0.0
+            {
+                *volume = mass / scaled(ROCK, scale).density;
+            }
+        }
+    }
+
+    fn bind_parts(
+        &mut self,
+        world: &mut PhysicsWorld,
+        part: impl Fn(&PhysicsWorld, ColliderId) -> Option<Part>,
+    ) {
+        let unbound: Vec<(ColliderId, BodyId, Part)> = world
+            .collider_ids()
+            .filter_map(|collider| Some((collider, part(world, collider)?)))
+            .filter(|&(collider, _)| world.loading_binding(collider).is_none())
+            .filter_map(|(collider, part)| Some((collider, world.collider_body(collider)?, part)))
+            .collect();
+        for (collider, body, part) in unbound {
+            self.bind(world, collider, body, part);
+        }
+        self.prune(world);
+    }
+
     /// Binds `collider` to the region of `body`, its parent, making the
     /// region if the body has none. A sprung tank's bodies have a region
     /// each.
@@ -329,12 +390,7 @@ impl<H: ContactSurfaces> ContactSurfaces for Surfaces<'_, H> {
             Part::Hull(slot) => (slot, HULL_RADIUS),
             Part::Wheel(slot) => (slot, self.wheel_radius),
             Part::Ground { volume } => {
-                return Some(ContactSurface {
-                    region: Region::new(scaled(ROCK, scale), volume).ok()?,
-                    thickness: ARMOR_SECTION.thickness * scale,
-                    depth: Depth::Patch(None),
-                    radius: None,
-                });
+                return stone_surface(volume, scale);
             }
         };
         let (region, _) = armor_at(&self.tanks[slot].armor, scale)?;
@@ -391,7 +447,8 @@ impl Duel {
                 engine_rapier::tank::Frame::observe(world, gear);
             }
         }
-        let part = |collider: ColliderId| {
+        let contacts = &mut self.contacts;
+        contacts.bind_parts(world, |world, collider| {
             let slot = (0..2).find(|&slot| {
                 self.retired[slot].is_none() && collider.entity == self.tanks[slot].body.entity
             });
@@ -409,17 +466,7 @@ impl Duel {
                 .then_some(Part::Ground {
                     volume: UNWORN_VOLUME,
                 })
-        };
-        let unbound: Vec<(ColliderId, BodyId, Part)> = world
-            .collider_ids()
-            .filter_map(|collider| Some((collider, part(collider)?)))
-            .filter(|&(collider, _)| world.loading_binding(collider).is_none())
-            .filter_map(|(collider, part)| Some((collider, world.collider_body(collider)?, part)))
-            .collect();
-        for (collider, body, part) in unbound {
-            self.contacts.bind(world, collider, body, part);
-        }
-        self.contacts.prune(world);
+        });
     }
 
     /// Prices the step's new impacts, charges each tank's armor with what
@@ -458,19 +505,7 @@ impl Duel {
         let charges = if impacts {
             // A detached piece can lose more dirt between contacts while
             // keeping the same region. Use the mass it brings to this hit.
-            for fragment in &self.terrain {
-                let body = fragment.assembly.body();
-                if body.entity == ground {
-                    continue;
-                }
-                if let Some(token) = contacts.regions.get(&body)
-                    && let Some(Part::Ground { volume }) = contacts.parts.get_mut(token)
-                    && let Some(mass) = world.body_mass(body)
-                    && mass > 0.0
-                {
-                    *volume = mass / scaled(ROCK, scale).density;
-                }
-            }
+            contacts.rock_volumes(world, &self.terrain, ground, scale);
             world
                 .charge_contact_impacts(&mut Surfaces {
                     parts: &contacts.parts,
