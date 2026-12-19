@@ -125,7 +125,7 @@ On 2D portal courses, each visit runs:
    on `wp.surface`), preventing ceiling-underside tagging.
 3. After the final waypoint, open the exit portal and point `goal` at it.
 
-Scoring preserves the six-term lexicographic `Score` layout (`clock_duck_arrival_v16`)
+Scoring preserves the six-term lexicographic `Score` layout (`clock_duck_arrival_v17`)
 so the existing UI plot, score table, and both-doors fitness ranking work across
 both legacy 1D and new 2D courses:
 

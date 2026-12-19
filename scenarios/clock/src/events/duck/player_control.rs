@@ -17,13 +17,18 @@ pub(super) const DIVE_TICKS: u32 = 4 * 60;
 pub(super) const JUMP_CUT_VELOCITY_SCALE: f32 = 0.5;
 /// Unified organism energy rates at the duck's full pace (`movement.pace == 1.0`):
 /// - Standing still on dry ground refills empty -> full in 2.0 s (`+0.50/s`).
-/// - Full walk (`Gait::Pace(1.0)` / `Gait::Run`) is break-even (`0.0/s`).
+/// - Full walk (`Gait::Pace(1.0)` / `Gait::Run`) recovers gently at
+///   `WALK_REGEN_FRACTION` (`30%` of standing = `+0.15/s`, ~6.7 s empty -> full),
+///   linearly tapering from `+0.50/s` at rest so walking between obstacles
+///   recharges burst-sprints and jumps without requiring a full stop.
 /// - Running (`Gait::Sprint`) while grounded drains `-0.25/s` (~4.0 s sprint),
-///   degrading cleanly to walk speed when exhausted.
+///   degrading cleanly to walk speed when exhausted (and staying at `0` until
+///   Run is released).
 /// - Ledge hanging drains `-0.25/s` (4.0 s from full -> `OutOfGrip`).
-/// - Jumping spends `0.15` upfront plus `0.12/s` while holding Jump through
-///   ascent (~`0.25` full jump, ~`0.16` short hop). Jumping below `0.25` energy
+/// - Jumping spends `0.12` upfront plus `0.19/s` while holding Jump through
+///   ascent (~`0.20` full jump, ~`0.12` short hop). Jumping below `0.20` energy
 ///   smoothly scales launch velocity down to `0.65x` (`~42%` height).
+pub(super) const WALK_REGEN_FRACTION: f32 = 0.30;
 pub(super) const SPRINT_DRAIN_PER_SECOND: f32 = 0.25;
 pub(super) const JUMP_TAKEOFF_ENERGY: f32 = 0.12;
 /// Ascent-hold energy drain at full pace (`pace = 1.0`, where full rise takes

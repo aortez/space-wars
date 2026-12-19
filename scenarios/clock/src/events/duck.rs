@@ -1031,6 +1031,9 @@ impl DuckEvent {
             self.controller
                 .decide(observed, &self.terrain.obstacles, self.width, self.radius)
         };
+        // Track whether Sprint was requested before exhaustion degrades it to Pace
+        // so holding Run at 0 energy does not micro-oscillate with walk regen.
+        let sprint_requested = matches!(command.gait, Gait::Sprint(share) if share > 0.0);
         // Exhausted sprinting smoothly degrades back to walk speed.
         if let Gait::Sprint(share) = command.gait
             && self.energy <= 0.0
@@ -1073,9 +1076,13 @@ impl DuckEvent {
                         * self.movement.pace;
                     self.energy = (self.energy - drain).max(0.0);
                 }
+                _ if sprint_requested => {
+                    // Exhausted sprint degraded to Pace: hold at 0 until Run is released.
+                }
                 _ if self.water_report.submerged_fraction <= 0.55 => {
-                    // Standing still refills from empty in half of `GRIP_TICKS` (2 s);
-                    // walking linearly tapers recovery to break-even (0/s) at full walk.
+                    // Standing still refills from empty in half of `GRIP_TICKS` (2 s, +0.50/s);
+                    // walking linearly tapers recovery down to `WALK_REGEN_FRACTION` (+0.15/s)
+                    // at full walk speed.
                     let cmd_effort = (self.movement.speed(command.gait) / self.movement.run_speed)
                         .clamp(0.0, 1.0);
                     let v_ratio = observed.velocity.x.abs() / self.movement.run_speed;
@@ -1085,7 +1092,8 @@ impl DuckEvent {
                         v_ratio.min(1.0)
                     };
                     let effort = cmd_effort.max(speed_effort);
-                    self.energy = (self.energy + (1.0 - effort) * 2.0 / full).min(1.0);
+                    let regen_scale = 1.0 - effort * (1.0 - player_control::WALK_REGEN_FRACTION);
+                    self.energy = (self.energy + regen_scale * 2.0 / full).min(1.0);
                 }
                 _ => {}
             }
