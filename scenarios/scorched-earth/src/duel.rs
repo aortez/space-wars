@@ -795,6 +795,7 @@ impl Duel {
         surfaces: &mut impl ContactSurfaces,
     ) {
         let started = std::time::Instant::now();
+        self.span_contact(physics);
         let ground_impact = self.charge_contacts(physics, surfaces);
         self.contacts.times.price = started.elapsed();
         self.loose.sample_impact_contacts(physics);
@@ -986,6 +987,7 @@ impl Duel {
             self.weather_seam(physics);
             self.settle_water(physics);
             self.stress_support(physics);
+            self.fracture_span(physics);
         }
         for (slot, tank) in self.tanks.iter_mut().enumerate() {
             let position = self.placement.point_from_world(
@@ -1061,6 +1063,9 @@ impl Duel {
             }
             if let Some(lasers) = trial.lasers {
                 payload["lasers"] = serde_json::json!(lasers);
+            }
+            if let Some(f) = state.fracture_report() {
+                payload["fracture"] = serde_json::json!(f);
             }
             if let Some(press) = state.press_report() {
                 payload["press"] = serde_json::json!(press);

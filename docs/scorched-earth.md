@@ -35,6 +35,8 @@ a clay support. Try driving the tank on top toward the support before
 the sandstone shelf falls.
 In [Under Pressure](quarry-press.md), cut a pin to drop a sandstone
 block onto P2. Compare what happens to its armor and its frame.
+In [Fracture](quarry-fracture.md), cut a bridge loose and see whether
+it can carry its own weight. Try a shorter span or a harder stone.
 
 ## Controls
 

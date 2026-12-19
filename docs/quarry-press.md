@@ -20,7 +20,8 @@ The pin is a deliberate release mechanism. The separate quarry rule
 that lets a weakened support tear under its own weight is off here.
 
 - **Tab + K** or a click on the rig name cycles through the six setups
-  below. **T** resets the same rig. **V** returns to Bank.
+  below. **T** resets the same rig. **V** advances to
+  [Fracture](quarry-fracture.md).
 - **Tab** takes the other tank. Drive with **A / D**. **J** switches
   between laser and shells. Use **Left / Right** for elevation and
   **Up / Down** for shell speed.

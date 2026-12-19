@@ -92,5 +92,7 @@ fn changing_the_rig_clears_the_last_reading_and_keeps_the_trial_opt_in() {
         assert!(s.water().is_none() && s.support_report().is_none());
     }
     s.command(Command::Demo);
+    assert!(s.fracture_report().is_some());
+    s.command(Command::Demo);
     assert!(s.press_report().is_none());
 }

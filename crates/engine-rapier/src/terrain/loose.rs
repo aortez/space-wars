@@ -112,6 +112,40 @@ impl PreparedRelease {
             discarded_cells,
         })
     }
+    /// Transfer each group of cells into its own cropped bodies. The original
+    /// field retains its coordinates and its largest remaining island. The
+    /// caller can join the bodies along the new faces before the next step.
+    /// As with a normal cut, no cells or bodies change until commit.
+    pub fn partition(
+        source: &Terrain,
+        groups: impl IntoIterator<Item = Vec<engine_terrain::CellCoord>>,
+    ) -> Result<Self, TerrainError> {
+        let mut terrain = source.clone();
+        let mut detached = Vec::new();
+        for coordinates in groups {
+            detached.extend(terrain.extract_cells(&coordinates)?);
+        }
+        detached.extend(terrain.detach_disconnected()?);
+        let changed_cells = detached
+            .iter()
+            .map(|p| {
+                p.terrain
+                    .cells()
+                    .iter()
+                    .filter(|c| c.material != MaterialId::VOID)
+                    .count() as u64
+            })
+            .sum();
+        Ok(Self {
+            source: source.clone(),
+            terrain,
+            grains: Vec::new(),
+            detached,
+            changed_cells,
+            discarded_cells: 0,
+        })
+    }
+
     pub fn grain_count(&self) -> usize {
         self.grains.len()
     }

@@ -228,3 +228,76 @@ fn a_launched_cell_keeps_its_material_and_motion_and_fails_atomically() {
     assert!(!world.contains_entity(PhysicsId::new(3)));
     pool.audit(&world).unwrap();
 }
+
+#[test]
+fn partition_transfers_a_spinning_field_and_a_fracture_adds_no_kick() {
+    use crate::world::{Flexure, JointId, JointRole};
+    use engine_material::{Beam, ROCK};
+    let (mut world, mut source) = fixture(TerrainSurface::Blocks);
+    let a = source.assembly.body();
+    let origin = world.center_of_mass(a).unwrap();
+    let quantities = |w: &PhysicsWorld, id| {
+        let mass = w.body_mass(id).unwrap();
+        let m = w.motion(id).unwrap();
+        let offset = w.center_of_mass(id).unwrap() - origin;
+        let p = m.linear_velocity * mass;
+        let spin = w.dynamic_body_inertia(id).unwrap() * m.angular_velocity;
+        [mass, p.x, p.y, spin + offset.x * p.y - offset.y * p.x]
+    };
+    let total = quantities(&world, a);
+    let right = (0..9)
+        .flat_map(|y| (6..13).map(move |x| CellCoord::new(x, y)))
+        .collect();
+    let plan = PreparedRelease::partition(&source.terrain, [right]).unwrap();
+    assert_eq!(plan.fragment_count(), 1);
+    assert_eq!((plan.grain_count(), plan.discarded_cells()), (0, 0));
+    let mut loose = LooseTerrain::new(Default::default()).unwrap();
+    let mut next = 2;
+    let split = loose
+        .commit(&mut world, body(&mut source), plan, &mut next)
+        .unwrap();
+    let b = split.fragments[0].assembly.body();
+    let left = quantities(&world, a);
+    let right = quantities(&world, b);
+    for i in 0..4 {
+        assert!(
+            (left[i] + right[i] - total[i]).abs() < 0.001,
+            "{left:?} + {right:?} vs {total:?}"
+        );
+    }
+    let joint = JointId::new(b.entity, JointRole::new(1));
+    let join = |w: &mut PhysicsWorld| {
+        Flexure::insert(
+            w,
+            joint,
+            [a, b],
+            origin,
+            Vec2::X,
+            ROCK,
+            Beam::new(0.4, 2., 3.),
+        )
+        .unwrap()
+    };
+    let mut link = join(&mut world);
+    assert!(link.sample(&world).unwrap().turn.abs() < 1e-6);
+    let m = world.motion(b).unwrap();
+    world.set_pose(b, m.position, m.angle + 0.1, true);
+    let before = [a, b].map(|id| world.motion(id));
+    let s = link.sample(&world).unwrap();
+    assert!((s.turn - 0.1).abs() < 1e-6);
+    let energy = 0.5 * s.stiffness * s.turn * s.turn;
+    let first = link.soften(&mut world, 0.5).unwrap();
+    assert_eq!(link.soften(&mut world, 0.5), Some(0.));
+    assert_eq!(link.soften(&mut world, 0.75), None);
+    assert_eq!(link.soften(&mut world, f32::NAN), None);
+    assert_eq!(link.sample(&world).unwrap().turn, s.turn);
+    let mut stale = link.clone();
+    let last = link.soften(&mut world, 0.).unwrap();
+    assert!((first + last - energy).abs() < 1e-5 * energy);
+    assert_eq!(world.joint_count(), 0);
+    assert_eq!(before, [a, b].map(|id| world.motion(id)));
+    let mut replacement = join(&mut world);
+    replacement.soften(&mut world, 0.5).unwrap();
+    assert_eq!(stale.soften(&mut world, 0.), None);
+    assert_eq!(world.joint_count(), 1);
+}

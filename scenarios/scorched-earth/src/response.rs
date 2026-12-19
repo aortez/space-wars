@@ -8,6 +8,8 @@ mod dust;
 pub use dust::DustReport;
 
 mod flood;
+mod fracture;
+pub use fracture::{FractureReport, JointReading, Span, Stone, SupportLayout};
 mod laser;
 pub use laser::{BeamTrace, Laser, LaserStop};
 pub mod planet;
@@ -52,10 +54,11 @@ pub enum Landscape {
     Flooded,
     Seam(Formation),
     Press(Press),
+    Fracture(Span),
 }
 
 impl Landscape {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Bank,
         Self::Ridge,
         Self::Canopy,
@@ -67,12 +70,18 @@ impl Landscape {
         Self::Flooded,
         Self::Seam(Formation::Clay),
         Self::Press(Press::Heavy),
+        Self::Fracture(Span::BRIDGE),
     ];
 
     pub(super) fn has_laser(self) -> bool {
         matches!(
             self,
-            Self::Quarry | Self::Cascade | Self::Flooded | Self::Seam(_) | Self::Press(_)
+            Self::Quarry
+                | Self::Cascade
+                | Self::Flooded
+                | Self::Seam(_)
+                | Self::Press(_)
+                | Self::Fracture(_)
         )
     }
 
@@ -93,10 +102,14 @@ impl Landscape {
             Self::Flooded => "Flooded",
             Self::Seam(_) => "Seam",
             Self::Press(_) => "Press",
+            Self::Fracture(_) => "Fracture",
         }
     }
 
     pub(super) fn terrain(self) -> Terrain {
+        if let Self::Fracture(span) = self {
+            return span.terrain();
+        }
         if let Self::Press(press) = self {
             return press.terrain();
         }
@@ -117,7 +130,11 @@ impl Landscape {
                 let y = c.y - FIELD_HEIGHT as i32 / 2;
                 let bank = x >= -7 && y <= 6 - (x - 4).max(0);
                 let feature = match self {
-                    Self::Valley | Self::Dam | Self::Seam(_) | Self::Press(_) => false,
+                    Self::Valley
+                    | Self::Dam
+                    | Self::Seam(_)
+                    | Self::Press(_)
+                    | Self::Fracture(_) => false,
                     Self::Quarry | Self::Flooded => laser::rock(x, y),
                     Self::Cascade => laser::rock(x, y) || cascade::rock(x, y),
                     Self::Bank => bank,
@@ -154,6 +171,9 @@ impl Landscape {
     }
 
     pub(super) fn spawn(self, seat: usize) -> Vec2 {
+        if let Self::Fracture(span) = self {
+            return span.spawn(seat);
+        }
         if let Self::Press(mode) = self {
             return if seat == 0 {
                 Vec2::new(-18., 1.1)
@@ -231,6 +251,7 @@ pub(super) struct Trial {
     pub guns: Option<[DirtGun; 2]>,
     pub flood: Option<Box<flood::Flood>>,
     pub seam: Option<Box<seam::Seam>>,
+    pub fracture: Option<Box<fracture::Bridge>>,
     pub press: Option<Box<PressReport>>,
 }
 
@@ -242,8 +263,16 @@ impl Trial {
             dust: dust::Dust::new(),
             flood: None,
             seam: None,
-            press: matches!(scene, Landscape::Press(_) | Landscape::Seam(_))
-                .then(|| Box::new(PressReport::new())),
+            fracture: if let Landscape::Fracture(span) = scene {
+                Some(Box::new(fracture::Bridge::new(span)))
+            } else {
+                None
+            },
+            press: matches!(
+                scene,
+                Landscape::Press(_) | Landscape::Seam(_) | Landscape::Fracture(_)
+            )
+            .then(|| Box::new(PressReport::new())),
             support: None,
             cascade: (scene == Landscape::Cascade).then(CascadeReport::default),
             lasers: scene.has_laser().then(|| [Laser::new(); 2]),
@@ -282,10 +311,16 @@ impl ScorchedState {
             ) {
                 state.enable_support(false);
             }
-            if matches!(scene, Landscape::Flooded | Landscape::Seam(_)) {
+            if matches!(
+                scene,
+                Landscape::Flooded | Landscape::Seam(_) | Landscape::Fracture(_)
+            ) {
                 let rotation = engine_rapier::terrain::GrainRotation::Wide;
                 state.loose.set_grain_rotation(rotation);
                 state.response.as_mut().unwrap().dust.rotation = rotation;
+            }
+            if let Landscape::Fracture(span) = scene {
+                span.seat(&mut state);
             }
             if let Landscape::Seam(formation) = scene {
                 state.enable_seam(formation);
@@ -294,11 +329,12 @@ impl ScorchedState {
                     let water = flood::Flood::reservoir(&state.terrain[0], reservoir);
                     state.response.as_mut().unwrap().flood = Some(Box::new(water));
                 }
-                state.tanks[0].elevation = if matches!(scene, Landscape::Press(_)) {
-                    cannon::MIN_ELEVATION
-                } else {
-                    14f32.to_radians()
-                };
+                state.tanks[0].elevation =
+                    if matches!(scene, Landscape::Press(_) | Landscape::Fracture(_)) {
+                        cannon::MIN_ELEVATION
+                    } else {
+                        14f32.to_radians()
+                    };
             }
         } else if scene == Landscape::Valley {
             state.tanks[0].elevation = 62f32.to_radians();
@@ -337,6 +373,10 @@ impl ScorchedState {
             Command::Quarry => Landscape::Quarry,
             Command::Cascade => Landscape::Cascade,
             Command::Flooded => Landscape::Flooded,
+            Command::Fracture => Landscape::Fracture(Span::BRIDGE),
+            Command::Strength if let Landscape::Fracture(span) = scene => {
+                Landscape::Fracture(span.next())
+            }
             Command::Press => Landscape::Press(Press::Heavy),
             Command::Seam => Landscape::Seam(Formation::Clay),
             Command::Strength if let Landscape::Press(mode) = scene => {
@@ -376,7 +416,8 @@ impl ScorchedState {
                 Landscape::Cascade => Landscape::Flooded,
                 Landscape::Flooded => Landscape::Seam(Formation::Clay),
                 Landscape::Seam(_) => Landscape::Press(Press::Heavy),
-                Landscape::Press(_) => Landscape::Bank,
+                Landscape::Press(_) => Landscape::Fracture(Span::BRIDGE),
+                Landscape::Fracture(_) => Landscape::Bank,
             },
             Command::Strength
                 if !matches!(
@@ -413,6 +454,7 @@ impl ScorchedState {
                 | Landscape::Flooded
                 | Landscape::Seam(_)
                 | Landscape::Press(_)
+                | Landscape::Fracture(_)
         ) || command == Command::Strength
             || (previous.enabled ^ (command == Command::Barrage));
         let coat = fine

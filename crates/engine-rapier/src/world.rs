@@ -32,7 +32,7 @@ mod compression;
 mod connection;
 pub use connection::{
     AnchorSpec, ConnectionFailure, ConnectionLoadSample, ConnectionRejection, ConnectionSpec,
-    ConnectionState, anchor_stiffness, hinge_stiffness,
+    ConnectionState, Flexure, FlexureSample, anchor_stiffness, hinge_stiffness,
 };
 #[cfg(feature = "query-diagnostics")]
 mod connectivity;

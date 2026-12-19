@@ -158,7 +158,7 @@ pub(super) fn dust(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial
     }
 }
 
-const TAB_HALF_WIDTH: f32 = 2.18;
+const TAB_HALF_WIDTH: f32 = 1.99;
 
 fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
     Landscape::ALL
@@ -175,12 +175,13 @@ fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
             Command::Flooded,
             Command::Seam,
             Command::Press,
+            Command::Fracture,
         ])
         .enumerate()
         .map(|(i, (scene, command))| {
             (
                 scene,
-                Vec2::new((i as f32 - 5.) * (2. * TAB_HALF_WIDTH + 0.1), 13.5),
+                Vec2::new((i as f32 - 5.5) * (2. * TAB_HALF_WIDTH + 0.1), 13.5),
                 command,
             )
         })
@@ -297,11 +298,61 @@ fn crest_detail(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial) {
     }
 }
 
+fn fracture_panel(frame: &mut RenderFrame, f: &crate::FractureReport) {
+    use crate::SupportLayout;
+    let label = match f.span.layout {
+        SupportLayout::Long => "Wide",
+        SupportLayout::Short => "Close",
+        SupportLayout::Anvil => "Anvil",
+        SupportLayout::Drop => "Drop",
+    };
+    for j in &f.joints {
+        if j.broke != 0 {
+            continue;
+        }
+        let at = Vec2::new(j.x, j.y);
+        let normal = Vec2::Y.rotate_radians(j.angle);
+        let tint = if j.integrity < 1. {
+            TEAMS[1]
+        } else if j.load > 0.5 {
+            GOLD
+        } else {
+            MINT
+        };
+        frame.push_primitive(
+            7,
+            RenderPrimitive::Line(RenderLine::new(
+                point(at - normal),
+                point(at + normal),
+                Stroke::new(tint, 1.5),
+            )),
+        );
+    }
+    for (x, value) in [
+        (0., format!("{label}   {} / 7 broken", f.breaks)),
+        (16., format!("Peak bend   {:.2}°", f.max_turn.to_degrees())),
+    ] {
+        let pos = Vec2::new(x, 7.);
+        let half = Vec2::new(7.85, 0.95);
+        rect(frame, 10, pos - half, pos + half, PLATE);
+        text(
+            frame,
+            pos,
+            value,
+            14.,
+            if f.breaks == 0 { MINT } else { GOLD },
+        );
+    }
+}
+
 fn pillar_panel(frame: &mut RenderFrame, state: &ScorchedState) {
     let at = Vec2::new(-17., 7.);
     let d = Vec2::new(6.5, 0.95);
     let report = state.support_report();
-    let mode = if let Some(Landscape::Press(mode)) = state.response.as_ref().map(|t| t.scene) {
+    let mode = if let Some(f) = state.fracture_report() {
+        fracture_panel(frame, f);
+        f.span.label()
+    } else if let Some(Landscape::Press(mode)) = state.response.as_ref().map(|t| t.scene) {
         let p = state.press_report().unwrap();
         let force = p.load.map_or(0., |l| l.roof_kn.min(l.underside_kn));
         let limit = crate::PressReport::YIELD_KN;
