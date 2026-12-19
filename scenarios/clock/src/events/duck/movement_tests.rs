@@ -1418,6 +1418,30 @@ fn wall_jump_supports_short_wall_hops_and_wall_slide_damping() {
 }
 
 #[test]
+fn entrance_wall_stops_duck_flush_with_visible_wooden_frame() {
+    for direction in [-1.0_f32, 1.0] {
+        let mut duck = flat_player(4.0 / 3.0, direction);
+        let back = (-direction * 1000.0) as i16;
+        duck.set_player_input(back, false, false, false);
+        for _ in 0..duck.movement.ticks(120) {
+            duck.step();
+        }
+        let x = duck.position().unwrap().x;
+        let expected = duck.layout.frame_width + duck.radius;
+        assert!(
+            (x - expected).abs() < duck.radius * 0.05,
+            "duck should stop flush with visible frame_width ({expected:.3}), got x={x:.3} (dir={direction})"
+        );
+        let world = duck.arena.world().unwrap();
+        assert_eq!(
+            duck.duck.wall_touch_normal(world),
+            1.0,
+            "touching entrance wall should report outward course normal +1 (dir={direction})"
+        );
+    }
+}
+
+#[test]
 fn polar_observation_agrees_with_grounded_state_in_a_settled_wedge() {
     use crate::{ClockConfig, ClockScenario};
     use engine_common::{ClockTimeFormat, Scenario};

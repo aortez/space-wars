@@ -261,11 +261,7 @@ impl DuckEvent {
         if let Some(world) = world {
             self.insert_entrance_wall(world);
             if !self.uses_portals() && !self.exit_visible() {
-                self.insert_edge_wall(
-                    world,
-                    PhysicsId::new(canonical::FAR_WALL.start),
-                    self.width + self.radius,
-                );
+                self.insert_far_wall(world);
             }
         }
         true
@@ -634,21 +630,13 @@ impl DuckEvent {
         self.terrain.insert_bodies(world);
         if self.uses_portals() {
             self.insert_entrance_wall(world);
-            self.insert_edge_wall(
-                world,
-                PhysicsId::new(canonical::FAR_WALL.start),
-                self.width + self.radius,
-            );
+            self.insert_far_wall(world);
         } else {
             if self.player.is_some() {
                 self.insert_entrance_wall(world);
             }
             if self.brain_driven() {
-                self.insert_edge_wall(
-                    world,
-                    PhysicsId::new(canonical::FAR_WALL.start),
-                    self.width + self.radius,
-                );
+                self.insert_far_wall(world);
             }
         }
         world
@@ -669,24 +657,32 @@ impl DuckEvent {
     }
 
     fn insert_entrance_wall(&self, world: &mut PhysicsWorld) {
-        // A physical screen-edge wall replaces the bot's turnaround rule. The
-        // floor runs on past the edge, so without it the duck walks off view.
+        // Align the physical entrance boundary with the visible inner face of
+        // the wooden surround (`[0, layout.frame_width]`), so touching the wall
+        // does not bury the duck behind the border frame.
         let entity = PhysicsId::new(canonical::ENTRANCE_WALL.start);
-        self.insert_edge_wall(world, entity, -self.radius);
+        self.insert_edge_wall(world, entity, self.layout.frame_width * 0.5);
+    }
+
+    fn insert_far_wall(&self, world: &mut PhysicsWorld) {
+        let entity = PhysicsId::new(canonical::FAR_WALL.start);
+        self.insert_edge_wall(world, entity, self.width - self.layout.frame_width * 0.5);
     }
 
     /// Close the course at course-frame `x`, the wall's centre, over the
-    /// whole view height. An existing wall with the same id is kept.
+    /// whole view height matching the visible wooden frame thickness.
+    /// An existing wall with the same id is kept.
     fn insert_edge_wall(&self, world: &mut PhysicsWorld, entity: PhysicsId, x: f32) {
         let id = BodyId::new(entity, BodyRole::PRIMARY);
         if world.motion(id).is_some() {
             return;
         }
         let height = self.layout.bounds_max.y - self.layout.bounds_min.y;
+        let half_width = self.layout.frame_width * 0.5;
         let position = self.physics_position(Vec2::new(x, self.layout.bounds_min.y + height * 0.5));
         let mut wall = ColliderSpec::cuboid(
             ColliderId::new(entity, ColliderRole::PRIMARY, 0),
-            self.radius,
+            half_width,
             height * 0.5,
         );
         wall.friction = 0.0;
@@ -717,7 +713,7 @@ impl DuckEvent {
         let middle = (self.layout.bounds_min.y + top) * 0.5;
         assert!(world.set_cuboid(
             ColliderId::new(entity, ColliderRole::PRIMARY, 0),
-            Vec2::new(self.radius, (top - lintel) * 0.5),
+            Vec2::new(self.layout.frame_width * 0.5, (top - lintel) * 0.5),
             Vec2::new(0.0, (top + lintel) * 0.5 - middle),
         ));
     }
@@ -855,6 +851,33 @@ impl DuckEvent {
 
     pub fn grounded(&self, world: &PhysicsWorld) -> bool {
         self.support_contact(world).is_some()
+    }
+
+    pub fn wall_sliding(&self) -> bool {
+        self.wall_sliding
+    }
+
+    /// Outward course-frame horizontal normal (`+1` or `-1`) of any steep
+    /// vertical wall currently in physical touch, or `0` when free of walls.
+    pub fn wall_touch_normal(&self, world: &PhysicsWorld) -> f32 {
+        if self.ledge_attached() {
+            return 0.0;
+        }
+        let touch_sep = self.radius * 0.015;
+        let mut best: Option<(f32, f32)> = None;
+        for contact in world.surface_contacts(DUCK_COLLIDER) {
+            if contact.separation > touch_sep
+                || contact.normal.x.abs() <= 0.7
+                || contact.normal.y.abs() > 0.4
+            {
+                continue;
+            }
+            let course_nx = (contact.normal.x * self.direction).signum();
+            if best.is_none_or(|(best_sep, _)| contact.separation < best_sep) {
+                best = Some((contact.separation, course_nx));
+            }
+        }
+        best.map_or(0.0, |(_, nx)| nx)
     }
 
     fn contact_surface_velocity(
