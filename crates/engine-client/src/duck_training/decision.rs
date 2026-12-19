@@ -34,7 +34,7 @@ pub(super) struct Decision {
     pub ledge_attached: bool,
     pub waypoints: u32,
     pub velocity: Vec2,
-    contributions: [[f32; 64]; 4],
+    contributions: [[f32; RECURRENT_UNITS]; 4],
     biases: [f32; 4],
     /// Signed single-tick causal shift `raw[action] - ablated[action]` per pathway
     /// in [`SENSORY_LABELS`] order (`[Rays, Body, Cells, Goal, Objects, Prev, Nearest, Memory]`).
@@ -151,7 +151,7 @@ impl Decision {
         })
     }
 
-    pub fn contributions(&self, action: usize) -> &[f32; 64] {
+    pub fn contributions(&self, action: usize) -> &[f32; RECURRENT_UNITS] {
         &self.contributions[action]
     }
 

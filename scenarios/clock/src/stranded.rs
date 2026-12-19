@@ -25,8 +25,9 @@
 //! reels turn, its jetpack holds it aloft where it is.
 //!
 //! On a quiet floor it can use the same hand as in Spaceling Lab to haul
-//! one loose piece of evergreen to a clear spot. A step left on a digit can
-//! support it again in a later storm, until the wood or the cell goes.
+//! loose wood or build a step. With another log and a route to higher
+//! ground, it can build on a second digit. Either step can support it
+//! again in a later storm, until the wood or the cell goes.
 //!
 //! Falling's bars fall in its world. On a digit it takes off as its block
 //! drops away, and on the floor it runs from the bars it sees coming down
@@ -546,6 +547,9 @@ pub(crate) struct Stranded {
     knockdowns: u32,
     dodges: u32,
     trip: Option<scavenging::Trip>,
+    /// Last fastened step and the block used to secure it. Keep the
+    /// search mark separately from the shelters we can still land on.
+    fastened: Option<(scavenging::StepMark, BodyId)>,
 }
 
 impl Stranded {
@@ -616,6 +620,7 @@ impl Stranded {
             knockdowns: 0,
             dodges: 0,
             trip: None,
+            fastened: None,
         };
         let nearest = blocks(layout, around.surfaces)
             .into_iter()
@@ -713,6 +718,12 @@ impl Stranded {
         self.enter(Phase::BeamedUp);
     }
 
+    fn watch_block(&mut self) {
+        self.until = self.age + self.rng.random_range(BLOCK_STAY);
+        self.enter(Phase::Standing);
+        self.notice_fall();
+    }
+
     /// What it does where it has come to stand: out of the rain there, it
     /// shelters. On a digit with no flag standing, it plants one. Otherwise
     /// it stands a while, and on the floor it has some walks ahead of it. In
@@ -724,10 +735,7 @@ impl Stranded {
             Place::Block(block) if !raining && !flagged && !block.covered => {
                 self.enter(Phase::Planting);
             }
-            Place::Block(_) => {
-                self.until = self.age + self.rng.random_range(BLOCK_STAY);
-                self.enter(Phase::Standing);
-            }
+            Place::Block(_) => self.watch_block(),
             Place::Floor(_) => {
                 self.walks = self.rng.random_range(WALKS);
                 self.until = self.age + self.rng.random_range(FLOOR_PAUSE);
@@ -847,8 +855,16 @@ impl Stranded {
                 let drift = self.rng.random_range(-FLOOR_DRIFT..=FLOOR_DRIFT) * self.scale;
                 (from.x + drift).clamp(left, right)
             };
-            self.ground(world, around, x)
-                .filter(|spot| clear(self, *spot))
+            self.ground(world, around, x).filter(|spot| {
+                // The flight check ignores the takeoff perch. It will
+                // still be there beneath a step, so leave room to pass.
+                let pitch = self.layout.pitch;
+                clear(self, *spot)
+                    && !self.perch.is_some_and(|b| {
+                        (spot.x - b.feet.x).abs() < CELL_HALF * pitch + self.spaceling.spec().radius
+                            && b.holds_wood(world, around.grove, pitch)
+                    })
+            })
         } else {
             None
         };
@@ -981,9 +997,7 @@ impl Stranded {
         if self.leaving.is_some() || self.phase == Phase::Dead {
             return;
         }
-        if !around.floor || around.event.is_some() {
-            self.abandon_wood(world);
-        }
+        let step_back = self.interrupt_wood(world, around);
         if around.event != Some(ClockEventKind::Tanks) {
             self.home = false;
         }
@@ -995,6 +1009,10 @@ impl Stranded {
                     self.shelter.forget_digit(slot);
                 }
             }
+        }
+        self.forget_washed_pair(around);
+        if changed {
+            self.notice_fall();
         }
         if self.evicted(around) {
             return self.leave(world, Departure::Event);
@@ -1011,9 +1029,7 @@ impl Stranded {
             }
         }
         let blocks = blocks(self.layout, around.surfaces);
-        if let Some(site) = self.step_site()
-            && !blocks.contains(&site)
-        {
+        if self.lost_step_site(world, &blocks) {
             self.abandon_wood(world);
         }
         // Give it the launch press on the last step of a vanishing
@@ -1050,7 +1066,7 @@ impl Stranded {
         let covered = self.place.block().is_some_and(|block| block.covered);
         let returning = self.flight.is_some_and(|f| f.step.is_some());
         if !crowded
-            && (returning || (around.raining() && !covered))
+            && (returning || step_back || (around.raining() && !covered))
             && self.return_to_step(world, &blocks, around)
         {
             return;
@@ -1065,9 +1081,19 @@ impl Stranded {
                 self.pause_on_floor();
             } else if self.off_place() {
                 self.fly(self.place);
-            } else if let Some(block) = drier {
+            } else if let Some(refuge) = drier {
                 self.shelter.moved = true;
-                self.fly(Place::Block(block));
+                match refuge {
+                    shelter::Refuge::Roof(block) => self.fly(Place::Block(block)),
+                    shelter::Refuge::Step(site, wood, top) => self.fly_to_step(site, wood, top),
+                }
+            } else if self.phase == Phase::Sheltering
+                && self.still == STAND_TICKS
+                && around.rain_step.is_some()
+                && !self.shelter.moved
+                && let Some(trip) = self.trip
+            {
+                self.return_from_build(world, around, trip);
             }
             return;
         }
@@ -1077,14 +1103,23 @@ impl Stranded {
         self.wary = self.age + WARY_TICKS;
         match self.choose(world, &blocks, around) {
             Some(place) if place == self.place => {
-                if self.off_place() || returning {
+                if returning {
+                    self.land_on_ledge();
+                } else if self.off_place() {
                     self.fly(place);
                 }
             }
             Some(place) => {
                 self.fly(place);
             }
-            None => self.hover(world),
+            None => {
+                if let Some(block) = self.replacement_below(world, &blocks, around) {
+                    self.place = Place::Block(block);
+                    self.land_on_ledge();
+                } else {
+                    self.hover(world);
+                }
+            }
         }
     }
 
@@ -1318,12 +1353,13 @@ impl Stranded {
                         planted: around.tick,
                     });
                     self.flags += 1;
-                    self.until = self.age + self.rng.random_range(BLOCK_STAY);
-                    self.enter(Phase::Standing);
+                    self.watch_block();
                 }
             }
             Phase::Sheltering => {
-                if !raining {
+                if raining {
+                    self.balance_on_step(world, snapshot);
+                } else {
                     self.until = self.age + self.rng.random_range(AFTER_RAIN);
                     self.enter(Phase::Standing);
                 }
@@ -1347,6 +1383,17 @@ impl Stranded {
                 if self.age >= self.look {
                     self.facing = -self.facing;
                     self.look = self.age + self.rng.random_range(LOOK);
+                }
+                // Look for a second job once during the watch. A
+                // block left on the floor is already part of this job.
+                let pause = if self.restored_step().is_some() {
+                    scavenging::WORK_PAUSE
+                } else {
+                    *BLOCK_STAY.start()
+                };
+                let check = self.until.min(self.since + pause);
+                if self.age == check && self.consider_spare(world, around) {
+                    return;
                 }
                 // It waits out the rain where it is.
                 if self.age < self.until || raining {

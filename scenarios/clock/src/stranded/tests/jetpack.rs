@@ -91,6 +91,61 @@ fn the_pilot_recharges_on_its_old_perch_and_lands_with_the_same_pack() {
 }
 
 #[test]
+fn a_new_digit_can_catch_the_same_descent_without_a_diversion() {
+    let mut state = stranded(5. / 3., 42);
+    until_phase(&mut state, Phase::Standing, 10 * SECOND);
+    read(&mut state, [12, 35, 59]);
+    // The 5 and 6 share this top cell. Change the minute as the suit brakes.
+    let old = blocks_of(&state)
+        .into_iter()
+        .find(|b| b.key == [3, 4, 8])
+        .unwrap();
+    spaceling_mut(&mut state).fly(Place::Block(old));
+    for _ in 0..flight::TRIP_TICKS {
+        tick(&mut state);
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        let distance = pilot.feet - old.feet;
+        if (0.1..0.4).contains(&distance.y)
+            && distance.x.abs() < 0.5
+            && world.motion(body()).unwrap().linear_velocity.y < 0.
+        {
+            break;
+        }
+    }
+    // A new flight is too expensive even to this same point.
+    let pilot = spaceling_mut(&mut state);
+    assert!(pilot.feet.distance_to(old.feet) < flight::CLEARANCE);
+    assert_eq!(pilot.phase, Phase::Flying);
+    assert_eq!(pilot.perch, Some(old));
+    let flights = pilot.flights;
+    assert!(pilot.spaceling.set_energy(0.13));
+    assert!(!spaceling(&state).reachable(state.arena.world().unwrap(), old.feet));
+    read(&mut state, [12, 36, 0]);
+    let new = spaceling(&state).place.block().expect("finish the landing");
+    assert_ne!(new.surface, old.surface);
+    assert_eq!(new.feet, old.feet);
+    assert!(blocks_of(&state).contains(&new));
+    for _ in 0..SECOND {
+        tick(&mut state);
+        let pilot = spaceling(&state);
+        if pilot.phase != Phase::Flying {
+            assert!(matches!(pilot.phase, Phase::Standing | Phase::Planting));
+            assert_eq!(pilot.flights, flights);
+            assert_eq!(pilot.perch, Some(new));
+            let suit = pilot
+                .spaceling
+                .snapshot(state.arena.world().unwrap())
+                .unwrap();
+            assert_eq!(suit.support.unwrap().collider.entity, perch());
+            assert!(suit.energy > 0.);
+            return;
+        }
+    }
+    panic!("still flying");
+}
+
+#[test]
 fn a_solid_ceiling_stops_the_pack_and_removing_it_allows_the_climb() {
     let mut state = stranded(5. / 3., 42);
     until_phase(&mut state, Phase::Standing, 10 * SECOND);
@@ -252,8 +307,7 @@ fn below_the_digits_the_pilot_lands_recharges_and_rides_the_snow_panel_down() {
     assert_eq!(pilot.phase, Phase::Standing);
 }
 
-#[test]
-fn turning_back_up_from_a_dive_needs_more_charge_than_the_climb_alone() {
+fn diving_toward_the_floor() -> ClockState {
     let mut state = stranded(5. / 3., 42);
     until_phase(&mut state, Phase::Standing, 10 * SECOND);
     let pilot = spaceling_mut(&mut state);
@@ -261,20 +315,50 @@ fn turning_back_up_from_a_dive_needs_more_charge_than_the_climb_alone() {
     pilot.fly(Place::Floor(Vec2::new(pilot.feet.x, pilot.layout.floor_y)));
     for _ in 0..flight::TRIP_TICKS {
         tick(&mut state);
-        let pilot = spaceling(&state);
         let world = state.arena.world().unwrap();
-        let suit = pilot.spaceling.snapshot(world).unwrap();
+        let suit = spaceling(&state).spaceling.snapshot(world).unwrap();
         if suit.motion.linear_velocity.y < -20. {
-            // From rest the pilot could afford the climb even with a
-            // takeoff jump. It cannot also pay to reverse this descent.
-            let climb = Vec2::Y * 20.;
-            assert!(pilot.departure_energy(climb) < suit.energy);
-            assert!(!pilot.reachable(world, pilot.feet + climb));
-            assert!(pilot.reachable(world, pilot.place.feet()));
-            return;
+            return state;
         }
     }
     panic!("the suit never coasted down to the floor");
+}
+
+#[test]
+fn turning_back_up_from_a_dive_needs_more_charge_than_the_climb_alone() {
+    let state = diving_toward_the_floor();
+    let pilot = spaceling(&state);
+    let world = state.arena.world().unwrap();
+    let climb = Vec2::Y * 20.;
+    // From rest the pilot could afford the climb even with a takeoff jump.
+    assert!(pilot.departure_energy(climb) < pilot.spaceling.energy());
+    assert!(!pilot.reachable(world, pilot.feet + climb));
+    assert!(pilot.reachable(world, pilot.place.feet()));
+}
+
+#[test]
+fn diverting_to_a_lower_ledge_needs_braking_room_and_charge() {
+    let mut state = diving_toward_the_floor();
+    let pilot = spaceling(&state);
+    let world = state.arena.world().unwrap();
+    // The boots will cross this height before the pack can stop the
+    // fall. Only the farther ledge leaves room to climb up beside it.
+    let below = pilot.feet - Vec2::Y * 3.;
+    assert!(!pilot.reachable(world, below));
+    assert!(!pilot.reachable(world, below + Vec2::X * 2.));
+    let ledge = below + Vec2::X * 6.;
+    assert!(pilot.reachable(world, ledge));
+
+    // A deeper drop needs no climb. With 40% charge the pilot still
+    // cannot brake from this speed and keep its landing reserve.
+    let deep = pilot.feet - Vec2::Y * 24.;
+    assert!(pilot.reachable(world, deep));
+    assert!(pilot.departure_energy(ledge - pilot.feet) < 0.4);
+    assert!(spaceling_mut(&mut state).spaceling.set_energy(0.4));
+    let pilot = spaceling(&state);
+    let world = state.arena.world().unwrap();
+    assert!(!pilot.reachable(world, ledge));
+    assert!(!pilot.reachable(world, deep));
 }
 
 #[test]

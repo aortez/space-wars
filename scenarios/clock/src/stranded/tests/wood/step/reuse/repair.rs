@@ -1,25 +1,6 @@
 //! A finished step can become work again.
 use super::*;
 
-fn trip(state: &ClockState) -> ClockWoodTrip {
-    spaceling(state).diagnostics().wood_trip.unwrap()
-}
-
-fn standing_on(state: &ClockState, wood: BodyId) -> Block {
-    assert_eq!(trip(state).stage, Stage::Delivered);
-    supported_by(state, wood)
-}
-
-fn supported_by(state: &ClockState, wood: BodyId) -> Block {
-    let pilot = spaceling(state);
-    let world = state.arena.world().unwrap();
-    assert!(ledges::supports(world, perch(), wood));
-    let suit = pilot.spaceling.snapshot(world).unwrap();
-    assert_eq!(suit.support.unwrap().collider.entity, wood.entity);
-    no_hand_joint(state);
-    pilot.perch.unwrap()
-}
-
 // The 3 briefly catches the step from the 2. The spider then pushes
 // the loose piece through a gap and leaves before the pilot returns.
 fn knocked_down(
@@ -157,6 +138,8 @@ fn second_collapse_seed(
 #[test]
 fn a_distant_piece_can_be_replaced_with_a_second_crosscut() {
     let (mut state, site, old, first) = second_collapse_seed(677022, 16. / 9., [6, 28, 50]);
+    let world = state.arena.world().unwrap();
+    assert!((world.motion(old).unwrap().position.x - site.feet.x).abs() > 10.);
     let cut = until_trip(&mut state, Stage::Cutting, 20 * SECOND);
     assert_ne!(Some(cut.entity), first.cut_from);
     assert!(cut.step_on.is_some());

@@ -571,3 +571,147 @@ pub(super) fn pool_into(x: &[[[f32; 16]; 6]; 8], out: &mut [f32; 192]) {
         }
     }
 }
+
+/// Stride-two kernel-5 1D circular convolution for `ray_conv1`: 4 dynamic ray
+/// channels (`[hit, dist, rel_vx, rel_vy]`) over 128 polar rays plus pre-folded
+/// `(sin, cos)` angular coordinate bias (`coord_bias`), writing `8 × 64`.
+/// Output `p` is centered on input ray `2*p`, tapping `(2*p + k - 2) mod 128`
+/// for `k = 0..5`.
+pub(super) fn ray_conv1_into(
+    rays: &[[f32; 4]],
+    weights: &[[[f32; 5]; 4]; 8],
+    coord_bias: &[[f32; 64]; 8],
+    out: &mut [[f32; 64]; 8],
+) {
+    debug_assert_eq!(rays.len(), 128);
+    let mut even = [[0.0_f32; 66]; 4];
+    let mut odd = [[0.0_f32; 66]; 4];
+    for p in 0..64 {
+        let e = rays[p * 2];
+        let o = rays[p * 2 + 1];
+        for ic in 0..4 {
+            even[ic][p + 1] = e[ic];
+            odd[ic][p + 1] = o[ic];
+        }
+    }
+    for ic in 0..4 {
+        even[ic][0] = even[ic][64];
+        even[ic][65] = even[ic][1];
+        odd[ic][0] = odd[ic][64];
+        odd[ic][65] = odd[ic][1];
+    }
+
+    for ch in 0..8 {
+        let w = &weights[ch];
+        let cb = &coord_bias[ch];
+        for half in 0..2 {
+            let base0 = half * 32;
+            let base1 = base0 + 16;
+            let mut s0: [f32; 16] = (&cb[base0..base0 + 16]).try_into().unwrap();
+            let mut s1: [f32; 16] = (&cb[base1..base1 + 16]).try_into().unwrap();
+            for ic in 0..4 {
+                let e = &even[ic];
+                let o = &odd[ic];
+                let [a0, a1, a2, a3, a4] = w[ic];
+                let e0a: &[f32; 16] = (&e[base0..base0 + 16]).try_into().unwrap();
+                let o0a: &[f32; 16] = (&o[base0..base0 + 16]).try_into().unwrap();
+                let e1a: &[f32; 16] = (&e[base0 + 1..base0 + 17]).try_into().unwrap();
+                let o1a: &[f32; 16] = (&o[base0 + 1..base0 + 17]).try_into().unwrap();
+                let e2a: &[f32; 16] = (&e[base0 + 2..base0 + 18]).try_into().unwrap();
+                for p in 0..16 {
+                    let v = s0[p] + a0 * e0a[p];
+                    let v = v + a1 * o0a[p];
+                    let v = v + a2 * e1a[p];
+                    let v = v + a3 * o1a[p];
+                    s0[p] = v + a4 * e2a[p];
+                }
+                let e0b: &[f32; 16] = (&e[base1..base1 + 16]).try_into().unwrap();
+                let o0b: &[f32; 16] = (&o[base1..base1 + 16]).try_into().unwrap();
+                let e1b: &[f32; 16] = (&e[base1 + 1..base1 + 17]).try_into().unwrap();
+                let o1b: &[f32; 16] = (&o[base1 + 1..base1 + 17]).try_into().unwrap();
+                let e2b: &[f32; 16] = (&e[base1 + 2..base1 + 18]).try_into().unwrap();
+                for p in 0..16 {
+                    let v = s1[p] + a0 * e0b[p];
+                    let v = v + a1 * o0b[p];
+                    let v = v + a2 * e1b[p];
+                    let v = v + a3 * o1b[p];
+                    s1[p] = v + a4 * e2b[p];
+                }
+            }
+            let (d0, d1) = out[ch][base0..base0 + 32].split_at_mut(16);
+            fast_tanh_pair16_into(&s0, &s1, d0.try_into().unwrap(), d1.try_into().unwrap());
+        }
+    }
+}
+
+/// Stride-two kernel-5 1D circular convolution for `ray_conv2`: 8 channels of
+/// length 64, writing `8 × 32`. Output `p` taps `(2*p + k - 2) mod 64`.
+pub(super) fn ray_conv2_into(
+    x: &[[f32; 64]; 8],
+    weights: &[[[f32; 5]; 8]; 8],
+    bias: &[f32; 8],
+    out: &mut [[f32; 32]; 8],
+) {
+    let mut even = [[0.0_f32; 34]; 8];
+    let mut odd = [[0.0_f32; 34]; 8];
+    for ic in 0..8 {
+        let src = &x[ic];
+        for p in 0..32 {
+            even[ic][p + 1] = src[p * 2];
+            odd[ic][p + 1] = src[p * 2 + 1];
+        }
+        even[ic][0] = even[ic][32];
+        even[ic][33] = even[ic][1];
+        odd[ic][0] = odd[ic][32];
+        odd[ic][33] = odd[ic][1];
+    }
+
+    for ch in 0..8 {
+        let w = &weights[ch];
+        let mut s0 = [bias[ch]; 16];
+        let mut s1 = [bias[ch]; 16];
+        for ic in 0..8 {
+            let e = &even[ic];
+            let o = &odd[ic];
+            let [a0, a1, a2, a3, a4] = w[ic];
+            let e0a: &[f32; 16] = (&e[0..16]).try_into().unwrap();
+            let o0a: &[f32; 16] = (&o[0..16]).try_into().unwrap();
+            let e1a: &[f32; 16] = (&e[1..17]).try_into().unwrap();
+            let o1a: &[f32; 16] = (&o[1..17]).try_into().unwrap();
+            let e2a: &[f32; 16] = (&e[2..18]).try_into().unwrap();
+            for p in 0..16 {
+                let v = s0[p] + a0 * e0a[p];
+                let v = v + a1 * o0a[p];
+                let v = v + a2 * e1a[p];
+                let v = v + a3 * o1a[p];
+                s0[p] = v + a4 * e2a[p];
+            }
+            let e0b: &[f32; 16] = (&e[16..32]).try_into().unwrap();
+            let o0b: &[f32; 16] = (&o[16..32]).try_into().unwrap();
+            let e1b: &[f32; 16] = (&e[17..33]).try_into().unwrap();
+            let o1b: &[f32; 16] = (&o[17..33]).try_into().unwrap();
+            let e2b: &[f32; 16] = (&e[18..34]).try_into().unwrap();
+            for p in 0..16 {
+                let v = s1[p] + a0 * e0b[p];
+                let v = v + a1 * o0b[p];
+                let v = v + a2 * e1b[p];
+                let v = v + a3 * o1b[p];
+                s1[p] = v + a4 * e2b[p];
+            }
+        }
+        let (d0, d1) = out[ch].split_at_mut(16);
+        fast_tanh_pair16_into(&s0, &s1, d0.try_into().unwrap(), d1.try_into().unwrap());
+    }
+}
+
+/// Stride-two 1D max pool reducing `8 × 32` circular ray features to `8 × 16`
+/// (`22.5°` angular sectors) while preserving narrow gap and corner spikes.
+pub(super) fn ray_max_pool_into(x: &[[f32; 32]; 8], out: &mut [f32; 128]) {
+    let mut dst = 0;
+    for plane in x {
+        for s in 0..16 {
+            out[dst] = plane[s * 2].max(plane[s * 2 + 1]);
+            dst += 1;
+        }
+    }
+}

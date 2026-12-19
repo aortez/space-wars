@@ -1959,6 +1959,12 @@ pub enum ClockWoodStage {
     Climbing,
     Delivered,
     Abandoned,
+    /// Fitting a wooden cleat from the top of the delivered block.
+    Fitting,
+    /// Working the seam of a fallen pair before taking up the step.
+    Dismantling,
+    /// Drawing a loose step toward the block before fitting the two.
+    Aligning,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

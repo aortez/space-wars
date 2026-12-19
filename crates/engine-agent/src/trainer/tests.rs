@@ -132,10 +132,10 @@ fn kept_genomes_play_the_childrens_courses_and_the_fittest_stay() {
 #[test]
 fn a_leader_becomes_champion_only_when_its_robust_median_beats_the_champions() {
     let root = tempfile::tempdir().unwrap();
-    // On every pattern, seed 1 leaves a champion unchecked, loses a check
+    // On every pattern, seed 3 leaves a champion unchecked, loses a check
     // and promotes more than once.
     let config = TrainerConfig {
-        seed: 1,
+        seed: 3,
         case_mix: duck_recipe::PATTERNS
             .into_iter()
             .map(CoursePattern::ClockDuck)

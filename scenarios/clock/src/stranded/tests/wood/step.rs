@@ -77,11 +77,23 @@ fn first_shower_with_seed(
     reading: [u8; 3],
     advance: fn(&mut ClockState),
 ) -> ClockState {
+    first_shower_after(aspect, seed, reading, advance, 3 * SECOND)
+}
+
+/// Keep the real duel. Its length and the pilot's path affect which
+/// branches Falling breaks, so a visit can specify when the rain starts.
+fn first_shower_after(
+    aspect: f32,
+    seed: u64,
+    reading: [u8; 3],
+    advance: fn(&mut ClockState),
+    delay: u64,
+) -> ClockState {
     let mut state = ready_with(aspect, seed, reading, false);
     state.config.rain_amount = ClockRainAmount::Light;
     for kind in [ClockEventKind::Tanks, ClockEventKind::Rain] {
         if kind == ClockEventKind::Rain {
-            for _ in 0..3 * SECOND {
+            for _ in 0..delay {
                 advance(&mut state);
             }
         }

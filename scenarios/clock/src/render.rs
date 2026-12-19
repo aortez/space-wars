@@ -352,6 +352,9 @@ fn compose(state: &ClockState) -> RenderFrame {
                 cut,
             );
         }
+        for (at, angle) in state.stranded.fastenings(world, &state.grove) {
+            stranded::inlay(&mut frame, at, angle);
+        }
     }
     for fixture in state.arena_fixtures() {
         for ball in &fixture.balls {

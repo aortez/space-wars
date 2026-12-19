@@ -224,7 +224,7 @@ fn analyze_runs_single_and_multi_run_is_deterministic_across_workers() {
         assert!(run.champion.is_some());
         assert!(run.champion_sensory.is_some());
         assert!(run.population_mean_sensory.is_some());
-        assert_eq!(run.layers.len(), 12);
+        assert_eq!(run.layers.len(), C3Genome::random(0, 0).layer_rms().len());
         assert_eq!(
             run.lesions.len(),
             spacewars_ai::c3::C3Lesion::KNOCKOUTS.len()
@@ -265,7 +265,10 @@ fn analyze_runs_single_and_multi_run_is_deterministic_across_workers() {
     assert!(md.contains("## Cross-Run Population Comparison"));
     assert!(md.contains("Sensory Pathway Sensitivity"));
     assert!(md.contains("Closed-Loop Lesion Matrix"));
-    assert!(md.contains("Leaky-64 Memory Unit Dynamics"));
+    assert!(md.contains(&format!(
+        "Leaky-{} Memory Unit Dynamics",
+        spacewars_ai::c3::RECURRENT_UNITS
+    )));
     assert!(md.contains("Per-Layer Weight RMS"));
     assert!(md.contains("Behavioral Archetypes"));
     assert!(md.contains("Abs Move"));
@@ -310,7 +313,7 @@ fn gen_zero_checkpoint_omits_champion_layer_metrics_and_keeps_population_spread(
     assert_eq!(run.completed, 0);
     assert!(run.champion.is_none());
     assert!(run.champion_genome_id.is_none());
-    assert_eq!(run.layers.len(), 12);
+    assert_eq!(run.layers.len(), C3Genome::random(0, 0).layer_rms().len());
     for layer in &run.layers {
         assert!(layer.untrained_rms > 0.0);
         assert!(layer.champion_rms.is_none());

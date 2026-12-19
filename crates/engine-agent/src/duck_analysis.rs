@@ -158,7 +158,7 @@ pub struct ControlTelemetry {
     pub grounded_jump_presses: u64,
 }
 
-/// Raw per-visit leaky-64 recurrent memory accumulators collected on champion rollouts.
+/// Raw per-visit leaky-recurrent memory accumulators collected on champion rollouts.
 #[derive(Debug, Clone)]
 pub struct MemoryDynamicsAccum {
     pub ticks: u64,
@@ -282,13 +282,13 @@ pub enum SensoryPathway {
     PrevControls,
     /// `geometry.cells`: 23x64 polar occupancy grid (`conv1 -> conv2 -> map_fc`).
     Cells,
-    /// `geometry.rays`: 128 polar depth rays (`rays_fc`).
+    /// `geometry.rays`: 128 polar depth rays (`ray_conv1 -> ray_conv2 -> max-pool -> ray_fc`).
     Rays,
     /// `geometry.nearest`: 6 nearest-surface features.
     Nearest,
     /// `objects`: 32 masked object records (`object_fc1 -> object_fc2 -> query` attention).
     Objects,
-    /// `state.h1` + `state.hidden`: 64-unit carried leaky-recurrent working memory.
+    /// `state.h1` + `state.hidden`: carried leaky-recurrent working memory.
     Memory,
 }
 
@@ -523,7 +523,7 @@ pub struct LesionReportRow {
     pub behavior: BehaviorProfile,
 }
 
-/// Aggregated leaky-64 recurrent unit dynamics across a champion's held-out rollouts.
+/// Aggregated leaky-recurrent unit dynamics across a champion's held-out rollouts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryUnitDynamics {
     pub unit: usize,

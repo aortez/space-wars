@@ -1,4 +1,8 @@
 //! Carry a step up the side of a sheltered digit and climb onto it.
+mod backup;
+mod brace;
+mod relocate;
+
 use super::*;
 use engine_rapier::spaceling::{jetpack, shelter::Protection};
 
@@ -6,7 +10,7 @@ use engine_rapier::spaceling::{jetpack, shelter::Protection};
 const WATCH_TICKS: u64 = 75 * SECOND;
 const LANDING_OFFSET: f32 = 0.4;
 /// Space for the pilot and the suspended load beyond the near edge.
-const EDGE_GAP: f32 = 1.1;
+pub(super) const EDGE_GAP: f32 = 1.1;
 // About 0.4 seconds in the air from a short tap at surface gravity.
 const CLIMB_SPEED: f32 = 2.;
 const CLIMB_REACH: f32 = 0.4 * CLIMB_SPEED;
@@ -17,6 +21,20 @@ fn edge(site: Block, way: f32, pitch: f32) -> f32 {
 
 fn boots(goal: f32, way: f32, spec: SpacelingSpec) -> f32 {
     goal + way * (HAND_OFFSET + spec.radius)
+}
+
+pub(super) fn level_top(world: &PhysicsWorld, wood: BodyId, motion: BodyMotion) -> Option<Vec2> {
+    let (_, high) = world.body_solid_bounds(wood)?;
+    let top = world.cast_ray(
+        Vec2::new(motion.position.x, high.y + LANDING_GAP),
+        -Vec2::Y,
+        RayCastOptions {
+            max_distance: high.y - motion.position.y + LANDING_GAP,
+            exclude_entity: Some(body().entity),
+            ..Default::default()
+        },
+    )?;
+    (top.collider == solid(wood) && top.normal.y >= 0.98).then_some(top.point)
 }
 
 impl Trip {
@@ -32,7 +50,7 @@ impl Trip {
         }
         let Some(cut) = grove
             .iter()
-            .find_map(|tree| tree.offcut(world, self.wood, Crosscut::Quarter))
+            .find_map(|tree| tree.offcut(world, self.wood, Cut::Log(Crosscut::Quarter)))
         else {
             return;
         };
@@ -53,21 +71,16 @@ impl Trip {
         height: f32,
         sites: &[Block],
     ) -> bool {
-        let layout = pilot.layout;
-        let spec = pilot.spaceling.spec();
-        let Some(mass) = world.body_mass(body()) else {
-            return false;
-        };
-        let gravity = world.gravity().length();
-        if !Carry::can_lift(load, gravity) {
-            return false;
-        }
         // Only a repair can have a site already. If the glyph changed,
         // try the same mark in a matching recess until fresh runoff
         // measurements supersede it.
         let previous = self
             .site
-            .filter(|&b| !pilot.shelter.measured(b))
+            .filter(|&b| {
+                !pilot.shelter.measured(b)
+                    || (matches!(self.plan, Plan::Salvage { .. })
+                        && pilot.shelter.depths(b).is_none())
+            })
             .map(|b| (b, self.goal));
         let measured = sites.iter().filter_map(|&b| {
             let side = pilot.shelter.step_side(b, height)?;
@@ -77,31 +90,19 @@ impl Trip {
             .into_iter()
             .chain(measured)
             .filter_map(|(b, goal)| {
-                // A fresh cut has a fixed approach side. A recovered piece
-                // can be picked up on either side, even below the lip.
-                let way = (goal - self.at).signum();
-                let approach = edge(b, way, layout.pitch);
-                let below = (approach - self.at) * way < 0.;
-                if matches!(self.plan, Plan::FirstPickup) && (way != self.way() || below) {
+                // A fresh cut must leave from the exposed end of the log.
+                // Check the approach before replacing the original haul goal.
+                if matches!(self.plan, Plan::FirstPickup) && (goal - self.at).signum() != self.way()
+                {
                     return None;
                 }
-                let from = boots(self.at, way, spec);
-                let x = boots(goal, way, spec);
-                let rise = b.feet.y - layout.floor_y;
-                let energy =
-                    Carry::ascent_energy(x - from, rise, approach - x, gravity, load / mass);
-                if energy + flight::RESERVE > 1. {
-                    return None;
-                }
-                let start = if below { approach } else { self.at };
                 let proposed = Trip {
                     site: Some(b),
                     goal,
                     ..*self
                 };
-                proposed
-                    .lift_clear(world, layout.floor_y, start)
-                    .then_some((b, goal, energy))
+                let energy = proposed.lift_cost(world, pilot, load, pilot.layout.floor_y)?;
+                Some((b, goal, energy))
             })
             .collect();
         // A better shelter can justify a small detour. Every option
@@ -127,18 +128,47 @@ impl Trip {
         false
     }
 
-    fn level_top(&self, world: &PhysicsWorld, motion: BodyMotion) -> Option<Vec2> {
-        let (_, high) = world.body_solid_bounds(self.wood)?;
-        let top = world.cast_ray(
-            Vec2::new(motion.position.x, high.y + LANDING_GAP),
-            -Vec2::Y,
-            RayCastOptions {
-                max_distance: high.y - motion.position.y + LANDING_GAP,
-                exclude_entity: Some(body().entity),
-                ..Default::default()
-            },
-        )?;
-        (top.collider == solid(self.wood) && top.normal.y >= 0.98).then_some(top.point)
+    /// The same loaded crossing from the floor or a previous build.
+    pub(super) fn lift_cost(
+        &self,
+        world: &PhysicsWorld,
+        pilot: &Stranded,
+        load: f32,
+        floor: f32,
+    ) -> Option<f32> {
+        let site = self.site?;
+        let floor = match self.plan {
+            Plan::Salvage { block, .. } => salvage::work_surface(world, block, floor)?.1,
+            _ => floor,
+        };
+        let gravity = world.gravity().length();
+        if !Carry::can_lift(load, gravity) {
+            return None;
+        }
+        // The pilot can pick up an existing piece below the lip.
+        let way = match self.plan {
+            Plan::Salvage { .. } | Plan::Brace { lip: Some(_), .. } => self.way(),
+            _ => (self.goal - self.at).signum(),
+        };
+        let approach = edge(site, way, pilot.layout.pitch);
+        let below = (approach - self.at) * way < 0.;
+        if self.needs_cut() && below {
+            return None;
+        }
+        let spec = pilot.spaceling.spec();
+        let from = boots(self.at, way, spec);
+        let mark = self.set_down(site, spec);
+        let x = mark.x;
+        let rise = mark.y - floor;
+        let energy = Carry::ascent_energy(
+            x - from,
+            rise,
+            approach - x,
+            gravity,
+            load / world.body_mass(body())?,
+        );
+        let start = if below { approach } else { self.at };
+        (energy + flight::RESERVE <= 1. && self.lift_clear(world, floor, start)).then_some(energy)
     }
 
     pub(super) fn supported(&self, world: &PhysicsWorld, motion: BodyMotion) -> bool {
@@ -152,8 +182,39 @@ impl Trip {
 }
 
 impl Stranded {
-    pub(in crate::stranded) fn step_site(&self) -> Option<Block> {
-        self.trip.filter(Trip::active)?.site
+    pub(in crate::stranded) fn lost_step_site(
+        &self,
+        world: &PhysicsWorld,
+        blocks: &[Block],
+    ) -> bool {
+        let Some(trip) = self.trip.filter(Trip::active) else {
+            return false;
+        };
+        let Some(site) = trip.site else {
+            return false;
+        };
+        if !blocks.contains(&site) {
+            return true;
+        }
+        // Don't spend a cut or take off for a step that has shifted
+        // since the survey. Once in flight, the perch can take over
+        // the support. Check the fit again after setting the block down.
+        if let Plan::Brace { step, center, .. } = trip.plan
+            && matches!(trip.stage, Stage::Approaching | Stage::Cutting)
+        {
+            return !ledges::supports(
+                world,
+                if self.perch == Some(site) {
+                    perch()
+                } else {
+                    site.ledge()
+                },
+                step,
+            ) || world
+                .motion(step)
+                .is_none_or(|m| !still(m) || m.position.distance_to(center) > LANDING_GAP);
+        }
+        false
     }
 
     /// An interrupted climb can still leave a working step. Only the
@@ -164,58 +225,169 @@ impl Stranded {
         site: Block,
         support: ColliderId,
     ) -> Option<BodyId> {
-        let trip = self.trip?;
-        (matches!(trip.plan, Plan::FlyBase { .. })
-            && trip.site == Some(site)
-            && support == solid(trip.wood)
-            && ledges::supports(world, perch(), trip.wood))
-        .then_some(trip.wood)
+        let wood = BodyId::new(support.entity, BodyRole::PRIMARY);
+        let known = self.shelter.knows_step(wood, site);
+        let building = self.trip.is_some_and(|trip| {
+            matches!(
+                trip.plan,
+                Plan::FlyBase { .. } | Plan::MoveStep { .. } | Plan::Salvage { .. }
+            ) && trip.site == Some(site)
+                && trip.wood == wood
+        });
+        ((known || building)
+            && support == solid(wood)
+            && (ledges::supports(world, perch(), wood) || site.braced(world, wood)))
+        .then_some(wood)
     }
 
-    /// The step can shift after takeoff. Look for a level top on the
-    /// same piece and real support underneath it before committing and
-    /// throughout the return flight.
+    /// A ledge landing can finish on one of our steps even when
+    /// runoff made us abandon the original target on approach.
+    pub(in crate::stranded) fn step_underfoot(
+        &self,
+        world: &PhysicsWorld,
+        suit: SpacelingSnapshot,
+    ) -> Option<(BodyId, Vec2)> {
+        let site = self.perch?;
+        if self.place.block() != Some(site) {
+            return None;
+        }
+        let wood = self.supporting_step(world, site, suit.support?.collider)?;
+        let motion = world.motion(wood).filter(|&m| still(m))?;
+        Some((wood, level_top(world, wood, motion)?))
+    }
+
+    /// An empty step can float away while we recharge on the other
+    /// one. From the floor, keep a proven refuge in the running if
+    /// we can launch now. Check the first cell toward it. The flight
+    /// controller steers around the step overhead during the climb.
+    fn can_skip_recharge(
+        &self,
+        world: &PhysicsWorld,
+        site: Block,
+        wood: BodyId,
+        top: Vec2,
+    ) -> bool {
+        let offset = top - self.feet;
+        self.shelter.protection(site, Some(wood)) == Protection::Proven
+            && self.spaceling.energy() >= self.departure_energy(offset)
+            && self
+                .spaceling
+                .snapshot(world)
+                .and_then(|s| s.support)
+                .is_some_and(|s| canonical::ARENA_FLOOR.contains(&s.collider.entity.value()))
+            && self.clear_step_launch(world, offset)
+    }
+
+    /// Prefer a direct return. Among reachable steps, compare actual
+    /// protection, the need for ballast and flight cost. Keep following
+    /// the chosen body in flight as the distances change.
     pub(in crate::stranded) fn find_step(
         &self,
         world: &PhysicsWorld,
         blocks: &[Block],
         around: Surroundings<'_>,
     ) -> Option<(Block, ColliderId, Vec2)> {
-        let trip = self.trip?;
-        let built = trip.site?;
-        // Keep the job record intact. Standing dry on this piece in
-        // real rain can prove its value even if the job was interrupted.
-        let protection = self.shelter.protection(built, Some(trip.wood));
-        if trip.stage != Stage::Delivered
-            && !(trip.stage == Stage::Abandoned && protection == Protection::Proven)
-        {
+        if around.bars_falling() {
             return None;
         }
+        let returning = self.flight.and_then(|f| f.step);
+        let stop = self.stop_at_worksite();
+        let choices = self
+            .shelter
+            .steps()
+            .filter_map(|(wood, built)| self.step_landing(world, blocks, around, built, wood));
+        let body = |piece: ColliderId| BodyId::new(piece.entity, BodyRole::PRIMARY);
+        let rank = |&(site, piece, top): &(Block, ColliderId, Vec2)| {
+            (
+                Some(piece) == returning,
+                self.perch == Some(site),
+                self.reachable(world, top),
+                stop.is_some_and(|work| {
+                    work == piece || self.can_skip_recharge(world, site, body(piece), top)
+                }),
+            )
+        };
+        // One wet shower can make an untried lower step look better.
+        // If the peg can hold it, give the loose upper step another
+        // chance before risking both shelters on that comparison.
+        let guard = |&(high, loose, _): &(Block, ColliderId, Vec2),
+                     &(low, fixed, _): &(Block, ColliderId, Vec2)| {
+            high.feet.y > low.feet.y
+                && self.shelter.protection(high, Some(body(loose))) == Protection::Exposed
+                && self.shelter.protection(low, Some(body(fixed))) == Protection::Untested
+                && !high.braced(world, body(loose))
+                && low.braced(world, body(fixed))
+        };
+        let energy = |feet| self.departure_energy(feet - self.feet);
+        choices.max_by(|a, b| {
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| guard(a, b).cmp(&guard(b, a)))
+                .then_with(|| self.shelter.compare_steps(body(a.1), body(b.1)))
+                // With equally good footing, put the pilot's weight
+                // on the loose piece. The peg can hold the other one.
+                .then_with(|| {
+                    b.0.braced(world, body(b.1))
+                        .cmp(&a.0.braced(world, body(a.1)))
+                })
+                .then_with(|| energy(b.2).total_cmp(&energy(a.2)))
+        })
+    }
+
+    /// The step can shift after takeoff. Look for a level top on the
+    /// same piece and real support underneath it before committing and
+    /// throughout the return flight.
+    pub(in crate::stranded) fn step_landing(
+        &self,
+        world: &PhysicsWorld,
+        blocks: &[Block],
+        around: Surroundings<'_>,
+        built: Block,
+        wood: BodyId,
+    ) -> Option<(Block, ColliderId, Vec2)> {
         let site = *blocks
             .iter()
             .find(|b| b.surface == built.surface && b.key == built.key && b.covered)?;
-        if around.bars_falling() || around.near_crow(site.feet, self.layout.pitch) {
+        if around.near_crow(site.feet, self.layout.pitch) {
             return None;
         }
-        let motion = world.motion(trip.wood)?;
+        let motion = world.motion(wood)?;
         let support = if self.perch.is_some_and(|b| b.surface == site.surface) {
             perch()
         } else {
             site.ledge()
         };
-        if !still(motion) || !ledges::supports(world, support, trip.wood) {
+        let top = level_top(world, wood, motion)?;
+        if site.braced(world, wood) {
+            // A landing can briefly flex the joints under the boots.
+            // Keep aiming at that same step through the impact. The
+            // usual balance and arrival checks still have to pass.
+            if world.velocity_at_point(wood, top)?.length() >= STILL_SPEED {
+                let touching_down = self.perch == Some(site)
+                    && self.flight.is_some_and(|f| f.step == Some(solid(wood)))
+                    && self
+                        .spaceling
+                        .snapshot(world)?
+                        .support
+                        .is_some_and(|s| s.collider == solid(wood));
+                if !touching_down {
+                    return None;
+                }
+            }
+        } else if !still(motion) || !ledges::supports(world, support, wood) {
             return None;
         }
-        let top = trip.level_top(world, motion)?;
         if (top.x - site.feet.x).abs() + self.spaceling.spec().radius
             > CELL_HALF * self.layout.pitch
             || around.wet(top)
             || around
                 .rain_step
                 .is_some_and(|rain| site.wet_boot(rain, top, 0.))
+            || !self.clear_landing(world, top)
         {
             return None;
         }
+        let protection = self.shelter.protection(site, Some(wood));
         // Before committing, a proven roof can beat a step that flooded
         // twice. Keep the landing if already aboard or on the way back.
         if protection == Protection::RepeatedlyExposed
@@ -229,15 +401,16 @@ impl Stranded {
         {
             return None;
         }
-        Some((site, solid(trip.wood), top))
+        Some((site, solid(wood), top))
     }
 
     pub(super) fn lift(&mut self, trip: Trip) {
-        let x = boots(trip.goal, trip.way(), self.spaceling.spec());
         if let Some(site) = trip.site {
-            let approach = edge(site, trip.way(), self.layout.pitch) - x;
-            self.carry_to_ledge(site, x, approach);
+            let mark = trip.set_down(site, self.spaceling.spec());
+            let approach = edge(site, trip.way(), self.layout.pitch) - mark.x;
+            self.carry_to_ledge(site, mark, approach);
         } else {
+            let x = boots(trip.goal, trip.way(), self.spaceling.spec());
             let to = Place::Floor(Vec2::new(x, self.layout.floor_y));
             self.start_flight(to, Some(Carry::default()));
         }
@@ -248,18 +421,49 @@ impl Stranded {
         world: &mut PhysicsWorld,
         suit: SpacelingSnapshot,
         motion: BodyMotion,
+        grove: &[Evergreen],
     ) {
         let trip = self.trip.as_mut().expect("climbing with a trip");
         let aboard = suit.support.is_some_and(|s| s.collider == solid(trip.wood));
         if trip.rested(aboard && self.still > 0 && trip.supported(world, motion)) {
+            if matches!(trip.plan, Plan::Brace { .. }) {
+                trip.stage = Stage::Fitting;
+                self.enter(Phase::Standing);
+                return self.fit_cleat(world, grove);
+            }
             trip.stage = Stage::Delivered;
+            let site = trip.site.expect("climbing onto a ledge");
+            let top = level_top(world, trip.wood, motion);
+            if let Plan::MoveStep { log, .. } = trip.plan {
+                // This is still the original step. Keep the water marks
+                // from the shower it was built for.
+                trip.plan = Plan::FlyBase { log };
+            } else {
+                self.shelter
+                    .remember_step(trip.wood, site, top.map(|point| point.y - site.feet.y));
+            }
+            // The pilot remembers where it left the loose block for
+            // the follow-up trip. The step itself is an ordinary delivery.
+            let mut delivery = *trip;
+            if let Plan::Salvage { log, .. } = trip.plan {
+                delivery.plan = Plan::FlyBase { log };
+            }
+            self.shelter.delivered(trip.wood, site, delivery, top);
             self.settle(false, false);
             self.until = self.age + WATCH_TICKS;
         } else if self.age - self.since > SETTLE_TICKS {
             self.abandon_wood(world);
         } else if !suit.grounded() {
             let dx = trip.at - self.feet.x;
-            self.control.walk = (8. * dx).clamp(-CLIMB_SPEED, CLIMB_SPEED) / jetpack::AIR_SPEED;
+            // Regripping a flat step can leave it leaning against the
+            // pilot. Follow the rolling top as it comes free on takeoff.
+            let drift = if matches!(trip.plan, Plan::MoveStep { .. }) {
+                motion.linear_velocity.x
+            } else {
+                0.
+            };
+            self.control.walk =
+                (drift + 8. * dx).clamp(-CLIMB_SPEED, CLIMB_SPEED) / jetpack::AIR_SPEED;
         } else if self.still >= STAND_TICKS
             && self.age - self.since <= SETTLE_TICKS - SECOND
             && self.age - trip.started <= LIMIT - SECOND
@@ -269,7 +473,7 @@ impl Stranded {
                 .is_some_and(|x| (x - trip.at).abs() > self.spaceling.spec().radius)
             && (trip.at - self.feet.x).abs() <= CLIMB_REACH
             && trip.supported(world, motion)
-            && trip.level_top(world, motion).is_some()
+            && level_top(world, trip.wood, motion).is_some()
         {
             // A tilted step can roll under the boots. Try the new
             // foothold once if there's still time to land and balance.

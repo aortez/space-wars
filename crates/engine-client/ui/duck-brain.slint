@@ -80,7 +80,7 @@ component SignedPlot inherits Rectangle {
 component SensoryDriversCard inherits Rectangle {
     in property <[DuckSenseDriver]> drivers;
     in property <float> scale: 1;
-    in property <string> toggle-label: "64 Mem";
+    in property <string> toggle-label: "32 Mem";
     callback show-units();
     background: #0c1723; border-radius: 4px; clip: true;
     private property <bool> compact: self.height < 160px;
@@ -145,7 +145,7 @@ export component DuckBrainPanel inherits Rectangle {
     in property <image> polar;
     in property <[float]> units;
     in property <[float]> memory-units;
-    in property <string> memory-summary: "64 memory";
+    in property <string> memory-summary: "32 memory";
     in property <[float]> signal;
     in property <float> unit-scale: 1;
     in property <float> signal-scale: 1;
@@ -162,7 +162,7 @@ export component DuckBrainPanel inherits Rectangle {
     callback scrub(float);
     callback brain-action(string);
 
-    // 0 = causal Sensory Drivers, 1 = 64 leaky memory units, 2 = 64 fusion2 contributions.
+    // 0 = causal Sensory Drivers, 1 = 32 leaky memory units, 2 = 32 fusion2 contributions.
     private property <int> center-view: 0;
     private property <bool> wide: self.width > 620px;
     private property <bool> short: self.height < 230px;
@@ -199,14 +199,14 @@ export component DuckBrainPanel inherits Rectangle {
             horizontal-alignment: center;
         }
     }
-    // Center card cycles: causal Sensory Drivers -> 64 leaky memory units -> 64 fusion2 contributions.
+    // Center card cycles: causal Sensory Drivers -> 32 leaky memory units -> 32 fusion2 contributions.
     if root.center-view == 0: SensoryDriversCard {
         x: root.wide ? root.mid-x : 7px;
         y: root.wide ? root.body-top : root.body-top + root.map-height + 5px;
         width: root.wide ? root.mid-w : parent.width - 14px;
         height: root.wide ? root.body-height : root.body-height - root.map-height - 5px;
         drivers: root.drivers; scale: root.driver-scale;
-        toggle-label: "64 Mem";
+        toggle-label: "32 Mem";
         show-units => { root.center-view = 1; }
     }
     if root.center-view == 1: SignedPlot {
@@ -215,19 +215,19 @@ export component DuckBrainPanel inherits Rectangle {
         width: root.wide ? root.mid-w : parent.width - 14px;
         height: root.wide ? root.body-height : root.body-height - root.map-height - 5px;
         heading: root.memory-summary; values: root.memory-units; scale: 1;
-        toggle-label: "64 Units";
+        toggle-label: "32 Units";
         toggle-clicked => { root.center-view = 2; }
-        first: "u00 fast"; last: "u63 slow";
+        first: "u00 fast"; last: "u31 slow";
     }
     if root.center-view == 2: SignedPlot {
         x: root.wide ? root.mid-x : 7px;
         y: root.wide ? root.body-top : root.body-top + root.map-height + 5px;
         width: root.wide ? root.mid-w : parent.width - 14px;
         height: root.wide ? root.body-height : root.body-height - root.map-height - 5px;
-        heading: "64 unit contributions"; values: root.units; scale: root.unit-scale;
+        heading: "32 unit contributions"; values: root.units; scale: root.unit-scale;
         toggle-label: "Drivers";
         toggle-clicked => { root.center-view = 0; }
-        first: "Unit 1"; last: "Unit 64";
+        first: "Unit 1"; last: "Unit 32";
     }
     SignedPlot {
         x: root.wide ? root.mid-x + root.mid-w + 6px : root.map-width + 12px;

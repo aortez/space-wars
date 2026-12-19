@@ -15,27 +15,33 @@ use std::collections::BTreeMap;
 pub use crate::evolution_draws::EvolutionDraws;
 pub(crate) mod encoder;
 pub(crate) mod layers;
-use encoder::{CompiledEncoder, Inputs, Tensor};
-use layers::{DenseLinear, PackedLinear, all_finite, fast_sigmoid_16_into};
+use encoder::{CREATURE_FEATURE_EXTRAS, CompiledCreatureEncoder, Inputs, Tensor};
+use layers::{
+    DenseLinear, PackedLinear, all_finite, fast_sigmoid_16_into, fast_tanh_16_into,
+    fast_tanh_pair16_into,
+};
 use std::sync::Arc;
 
-pub const ARCHITECTURE: &str = "polar-conv8x8-coordinates-set-attention32-leaky64x64-v3";
+pub const ARCHITECTURE: &str = "polar-conv8x8-rayconv-diagrec48-leaky32-v4";
 pub const DECISION_TICKS: u32 = 1;
 pub const PARAMETER_LIMIT: f32 = 8.0;
-pub const TRUNK_UNITS: usize = 64;
-pub const RECURRENT_UNITS: usize = 64;
+pub const TRUNK_UNITS: usize = 48;
+pub const RECURRENT_UNITS: usize = 32;
 /// Minimum per-unit leaky update rate `alpha` (~0.57 s half-life at 60 Hz).
 pub const LEAK_ALPHA_MIN: f32 = 0.02;
 /// Maximum per-unit leaky update rate `alpha` (~1-tick reactive update).
 pub const LEAK_ALPHA_MAX: f32 = 0.98;
 /// Initial leak logit for the fastest unit (`u00`, `alpha ≈ 0.90`).
 pub const LEAK_LOGIT_FAST: f32 = 2.2;
-/// Initial leak logit for the slowest unit (`u63`, `alpha ≈ 0.02`).
+/// Initial leak logit for the slowest unit (`u31`, `alpha ≈ 0.02`).
 pub const LEAK_LOGIT_SLOW: f32 = -3.9;
+/// Initial uniform bound for diagonal `h1` self-recurrence (`rec1.weight`).
+const REC1_DIAG_INIT_LIMIT: f32 = 0.25;
 
 /// Per-episode recurrent working memory carried across ticks for one [`C3Genome`] rollout:
-/// two 64-unit leaky-integrated recurrent layers (`h1` sensory fusion and `hidden` = `h2`
-/// decision trunk). Starts at zero on episode entry and resets between visits.
+/// a 48-unit diagonal leaky sensory-fusion layer (`h1`) feeding a 32-unit dense
+/// leaky-recurrent decision trunk (`hidden` = `h2`). Starts at zero on episode
+/// entry and resets between visits.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct C3State {
     pub h1: [f32; TRUNK_UNITS],
@@ -58,11 +64,11 @@ impl Default for C3State {
 pub enum C3Lesion {
     #[default]
     None,
-    /// Disable recurrent carry across all 64 units in both `h1` and `h2` (stateless feedforward).
+    /// Disable recurrent carry across all units in both `h1` and `h2` (stateless feedforward).
     NoMemory,
-    /// Disable recurrent carry on the 32 slower units (`u32..u63`), keeping fast units intact.
+    /// Disable recurrent carry on the slower half of units in `h1` and `h2`, keeping fast units intact.
     NoSlowMem,
-    /// Disable recurrent carry on the 32 faster units (`u00..u31`), keeping slow units intact.
+    /// Disable recurrent carry on the faster half of units in `h1` and `h2`, keeping slow units intact.
     NoFastMem,
     /// Zero the 23x64 polar occupancy grid (`geometry.cells`).
     NoCells,
@@ -145,14 +151,26 @@ impl C3Lesion {
         }
     }
 
-    /// Bitmask of recurrent hidden units kept active (`bit i == 1` keeps unit `i`).
-    pub const fn hidden_mask(self) -> u64 {
+    /// Bitmask of recurrent hidden units kept active (`bit i == 1` keeps unit `i`)
+    /// for a recurrent layer of `units` width (`units <= 64`, split into equal fast/slow halves).
+    pub const fn hidden_mask_for(self, units: usize) -> u64 {
+        let half = units / 2;
+        let low = if half >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << half) - 1
+        };
         match self {
             Self::NoMemory => 0,
-            Self::NoSlowMem => 0x0000_0000_FFFF_FFFF,
-            Self::NoFastMem => 0xFFFF_FFFF_0000_0000,
+            Self::NoSlowMem => low,
+            Self::NoFastMem => low << half,
             _ => u64::MAX,
         }
+    }
+
+    /// Bitmask of `h2` decision-trunk units kept active (`bit i == 1` keeps unit `i`).
+    pub const fn hidden_mask(self) -> u64 {
+        self.hidden_mask_for(RECURRENT_UNITS)
     }
 
     /// Applies any sensory-input knockout to `observation` in place.
@@ -188,8 +206,9 @@ pub struct C3Genome {
 
 #[derive(Debug)]
 struct CompiledGenome {
-    encoder: CompiledEncoder,
-    fusion1_rec: PackedLinear,
+    encoder: CompiledCreatureEncoder,
+    fusion1: PackedLinear,
+    rec1_diag: [f32; TRUNK_UNITS],
     alpha1: [f32; TRUNK_UNITS],
     fusion2_rec: PackedLinear,
     alpha2: [f32; RECURRENT_UNITS],
@@ -203,22 +222,23 @@ struct CompiledGenome {
 pub struct ActionTrace {
     pub outputs: [f32; 4],
     pub biases: [f32; 4],
-    pub contributions: [[f32; 64]; 4],
+    pub contributions: [[f32; RECURRENT_UNITS]; 4],
     pub prev_hidden: [f32; RECURRENT_UNITS],
     pub hidden: [f32; RECURRENT_UNITS],
     pub gate: [f32; RECURRENT_UNITS],
 }
 
-/// Reference fan-in (`fusion2`, `actor`, `query`) where per-tensor mutation
-/// sigma equals the caller's configured `sigma` unchanged.
+/// Reference fan-in (`64`) where per-tensor mutation sigma equals the caller's
+/// configured `sigma` unchanged.
 const REFERENCE_FAN_IN: f32 = 64.0;
 const MIN_TENSOR_SIGMA_SCALE: f32 = 0.35;
 const MAX_TENSOR_SIGMA_SCALE: f32 = 2.0;
 
-/// Fan-in-normalized step multiplier derived from a tensor's shape so wide
-/// projections (`rays_fc`, `fan_in = 512` -> `0.35x`) do not inflate with noise
-/// while narrow layers (`object_fc1`, `fan_in = 16` -> `2.0x`) move at the same
-/// relative share of their Xavier init RMS. Biases keep `1.0x`.
+/// Fan-in-normalized step multiplier derived from a tensor's shape so wider
+/// projections (`map_fc`, `fan_in = 192` -> `0.58x`) do not inflate with noise
+/// while narrow layers (`object_fc1`, `fan_in = 17` -> `1.94x`) move at the
+/// same relative share of their Xavier init RMS. Biases and 1D tensors
+/// (`rec1.weight`, `*.leak`) keep `1.0x`.
 fn tensor_sigma_scale(name: &str, shape: &[usize]) -> f32 {
     if name.ends_with(".bias") || shape.len() < 2 {
         return 1.0;
@@ -235,8 +255,8 @@ fn tensor_sigma_scale(name: &str, shape: &[usize]) -> f32 {
 /// Splits a perturbation budget across logical layers: one per non-empty layer
 /// while the budget lasts, then the rest weighted by `sqrt(layer_size)` (capped
 /// at each layer's capacity) so compact decision, recurrent, and spatial layers
-/// (`actor`, `conv1`, `object_fc1`, `rec_*`) keep evolving alongside wide dense
-/// projections (`rays_fc`, `fusion1`) instead of being starved 60:1.
+/// (`actor`, `conv1`, `ray_conv1`, `rec1`, `rec2`) keep evolving alongside
+/// wider dense projections (`fusion1`, `map_fc`, `ray_fc`).
 fn layer_budgets(sizes: &[usize], budget: usize) -> Vec<usize> {
     let total_cap: usize = sizes.iter().sum();
     let target = budget.min(total_cap);
@@ -316,9 +336,11 @@ fn layer_budgets(sizes: &[usize], budget: usize) -> Vec<usize> {
     shares
 }
 
-fn leak_alphas_from_logits(logits: &[f32]) -> [f32; RECURRENT_UNITS] {
-    let mut out = [0.0_f32; RECURRENT_UNITS];
-    for block in 0..(RECURRENT_UNITS / 16) {
+fn leak_alphas_from_logits<const N: usize>(logits: &[f32]) -> [f32; N] {
+    debug_assert_eq!(logits.len(), N);
+    debug_assert!(N.is_multiple_of(16));
+    let mut out = [0.0_f32; N];
+    for block in 0..(N / 16) {
         let base = block * 16;
         let inp: &[f32; 16] = logits[base..base + 16].try_into().unwrap();
         let mut sig = [0.0_f32; 16];
@@ -330,13 +352,26 @@ fn leak_alphas_from_logits(logits: &[f32]) -> [f32; RECURRENT_UNITS] {
     out
 }
 
+#[inline]
+fn tanh_trunk_into(pre: &[f32; TRUNK_UNITS], out: &mut [f32; TRUNK_UNITS]) {
+    let a: &[f32; 16] = (&pre[0..16]).try_into().unwrap();
+    let b: &[f32; 16] = (&pre[16..32]).try_into().unwrap();
+    let c: &[f32; 16] = (&pre[32..48]).try_into().unwrap();
+    let (ab, c_dst) = out.split_at_mut(32);
+    let (a_dst, b_dst) = ab.split_at_mut(16);
+    fast_tanh_pair16_into(a, b, a_dst.try_into().unwrap(), b_dst.try_into().unwrap());
+    fast_tanh_16_into(c, c_dst.try_into().unwrap());
+}
+
 fn shapes() -> BTreeMap<String, Vec<usize>> {
-    let mut expected = encoder::shapes(
+    let mut expected = encoder::creature_shapes(
         CREATURE_SELF_FEATURES.len(),
         CREATURE_OBJECT_WIDTH,
+        TRUNK_UNITS,
+        RECURRENT_UNITS,
         CREATURE_SLOTS.len(),
     );
-    expected.insert("rec1.weight".into(), vec![TRUNK_UNITS, TRUNK_UNITS]);
+    expected.insert("rec1.weight".into(), vec![TRUNK_UNITS]);
     expected.insert("rec1.leak".into(), vec![TRUNK_UNITS]);
     expected.insert("rec2.weight".into(), vec![RECURRENT_UNITS, RECURRENT_UNITS]);
     expected.insert("rec2.leak".into(), vec![RECURRENT_UNITS]);
@@ -349,9 +384,10 @@ impl C3Genome {
         let weights = shapes()
             .into_iter()
             .map(|(name, shape)| {
-                // A fan-in scaled uniform initialization keeps large ray and fusion
+                // A fan-in scaled uniform initialization keeps wide spatial and fusion
                 // layers responsive to input. Leaky recurrent rates span reactive
-                // (~1-tick) to multi-second retention at 60 Hz; biases start at zero.
+                // (~1-tick) to multi-second retention at 60 Hz; diagonal `rec1.weight`
+                // starts modestly scaled so `h1` stays stable; biases start at zero.
                 let fan_in = shape[1..].iter().product::<usize>();
                 let limit = (3.0 / fan_in as f32).sqrt();
                 let count = shape.iter().product::<usize>();
@@ -360,6 +396,10 @@ impl C3Genome {
                     let span = LEAK_LOGIT_FAST - LEAK_LOGIT_SLOW;
                     (0..count)
                         .map(|i| LEAK_LOGIT_FAST - span * (i as f32 / denom))
+                        .collect()
+                } else if name == "rec1.weight" {
+                    (0..count)
+                        .map(|_| rng.signed() * REC1_DIAG_INIT_LIMIT)
                         .collect()
                 } else if shape.len() == 1 {
                     vec![0.0; count]
@@ -385,21 +425,26 @@ impl C3Genome {
         let mut hash = Sha256::new();
         hash.update(b"spacewars.c3_genome.v1\0");
         hash.update(bytes);
-        let encoder = CompiledEncoder::new(&file.weights).expect("validated C3 encoder weights");
-        let fusion1_rec = PackedLinear::from_concat(
+        let encoder =
+            CompiledCreatureEncoder::new(&file.weights).expect("validated C3 encoder weights");
+        let fusion1 = PackedLinear::from_tensors(
             &file.weights["fusion1.weight"],
-            &file.weights["rec1.weight"],
             &file.weights["fusion1.bias"],
         )
-        .expect("validated C3 fusion1/rec1 weights");
-        let alpha1 = leak_alphas_from_logits(&file.weights["rec1.leak"].values);
+        .expect("validated C3 fusion1 weights");
+        let rec1_diag: [f32; TRUNK_UNITS] = file.weights["rec1.weight"]
+            .values
+            .as_slice()
+            .try_into()
+            .expect("validated C3 rec1 diagonal weights");
+        let alpha1 = leak_alphas_from_logits::<TRUNK_UNITS>(&file.weights["rec1.leak"].values);
         let fusion2_rec = PackedLinear::from_concat(
             &file.weights["fusion2.weight"],
             &file.weights["rec2.weight"],
             &file.weights["fusion2.bias"],
         )
         .expect("validated C3 fusion2/rec2 weights");
-        let alpha2 = leak_alphas_from_logits(&file.weights["rec2.leak"].values);
+        let alpha2 = leak_alphas_from_logits::<RECURRENT_UNITS>(&file.weights["rec2.leak"].values);
         let actor =
             DenseLinear::from_tensors(&file.weights["actor.weight"], &file.weights["actor.bias"])
                 .expect("validated C3 actor weights");
@@ -408,7 +453,8 @@ impl C3Genome {
             id: format!("{:x}", hash.finalize()),
             compiled: Arc::new(CompiledGenome {
                 encoder,
-                fusion1_rec,
+                fusion1,
+                rec1_diag,
                 alpha1,
                 fusion2_rec,
                 alpha2,
@@ -549,8 +595,8 @@ impl C3Genome {
     }
 
     /// Surgically mutates a single uniformly chosen output row of `actor`
-    /// (`Move`, `Jump`, `Run`, or `Dive` — 64 weights + 1 bias) without
-    /// altering any other output row or upstream vision/memory layer.
+    /// (`Move`, `Jump`, `Run`, or `Dive` — `RECURRENT_UNITS` weights + 1 bias)
+    /// without altering any other output row or upstream vision/memory layer.
     /// Half of draws perform a polarity/re-centering escape (negating the row
     /// weights and bias at dampened scale plus noise) so deeply saturated
     /// binary heads (e.g. `Dive` stuck at 99.9% ON) can cross zero in one step.
@@ -715,7 +761,7 @@ impl C3Genome {
         Ok(Self::from_file(file))
     }
 
-    /// Returns `(rec2_leak_logit, outgoing_actor_rms)` for each of the 64
+    /// Returns `(rec2_leak_logit, outgoing_actor_rms)` for each of the
     /// decision-layer leaky-recurrent units so offline and live analysis tools
     /// can inspect evolved retention timescales and actor readout strength.
     pub fn recurrent_unit_stats(&self) -> [(f32, f32); RECURRENT_UNITS] {
@@ -836,8 +882,8 @@ impl C3Genome {
         if !all_finite(&state.h1) || !all_finite(&state.hidden) {
             return Err(ModelError("invalid C3 recurrent state".into()));
         }
-        const FEAT_WIDTH: usize = CREATURE_SELF_FEATURES.len() + 102;
-        let mut f1_in = [0.0_f32; FEAT_WIDTH + TRUNK_UNITS];
+        const FEAT_WIDTH: usize = CREATURE_SELF_FEATURES.len() + CREATURE_FEATURE_EXTRAS;
+        let mut feat = [0.0_f32; FEAT_WIDTH];
         let feat_len = self
             .compiled
             .encoder
@@ -849,15 +895,19 @@ impl C3Genome {
                     nearest: &observation.geometry.nearest,
                     objects: &observation.objects,
                 },
-                &mut f1_in[..FEAT_WIDTH],
+                &mut feat,
             )
             .map_err(|err| ModelError(err.into()))?;
-        f1_in[feat_len..feat_len + TRUNK_UNITS].copy_from_slice(&state.h1);
 
-        let mut cand1 = [0.0_f32; TRUNK_UNITS];
+        let mut pre1 = [0.0_f32; TRUNK_UNITS];
         self.compiled
-            .fusion1_rec
-            .run_into(&f1_in[..feat_len + TRUNK_UNITS], &mut cand1, true);
+            .fusion1
+            .run_into(&feat[..feat_len], &mut pre1, false);
+        for i in 0..TRUNK_UNITS {
+            pre1[i] += self.compiled.rec1_diag[i] * state.h1[i];
+        }
+        let mut cand1 = [0.0_f32; TRUNK_UNITS];
+        tanh_trunk_into(&pre1, &mut cand1);
         let mut next_h1 = [0.0_f32; TRUNK_UNITS];
         for i in 0..TRUNK_UNITS {
             let prev = state.h1[i];
@@ -911,18 +961,23 @@ impl C3Genome {
             }
             _ => observation,
         };
-        let mask = lesion.hidden_mask();
+        let mask1 = lesion.hidden_mask_for(TRUNK_UNITS);
+        let mask2 = lesion.hidden_mask_for(RECURRENT_UNITS);
         let mut prev_h1 = state.h1;
         let mut prev_h2 = state.hidden;
-        for i in 0..TRUNK_UNITS {
-            if (mask >> i) & 1 == 0 {
-                prev_h1[i] = 0.0;
-                prev_h2[i] = 0.0;
+        for (i, slot) in prev_h1.iter_mut().enumerate() {
+            if (mask1 >> i) & 1 == 0 {
+                *slot = 0.0;
+            }
+        }
+        for (i, slot) in prev_h2.iter_mut().enumerate() {
+            if (mask2 >> i) & 1 == 0 {
+                *slot = 0.0;
             }
         }
 
-        const FEAT_WIDTH: usize = CREATURE_SELF_FEATURES.len() + 102;
-        let mut f1_in = [0.0_f32; FEAT_WIDTH + TRUNK_UNITS];
+        const FEAT_WIDTH: usize = CREATURE_SELF_FEATURES.len() + CREATURE_FEATURE_EXTRAS;
+        let mut feat = [0.0_f32; FEAT_WIDTH];
         let feat_len = self
             .compiled
             .encoder
@@ -934,19 +989,23 @@ impl C3Genome {
                     nearest: &obs_ref.geometry.nearest,
                     objects: &obs_ref.objects,
                 },
-                &mut f1_in[..FEAT_WIDTH],
+                &mut feat,
             )
             .map_err(|err| ModelError(err.into()))?;
-        f1_in[feat_len..feat_len + TRUNK_UNITS].copy_from_slice(&prev_h1);
 
-        let mut cand1 = [0.0_f32; TRUNK_UNITS];
+        let mut pre1 = [0.0_f32; TRUNK_UNITS];
         self.compiled
-            .fusion1_rec
-            .run_into(&f1_in[..feat_len + TRUNK_UNITS], &mut cand1, true);
+            .fusion1
+            .run_into(&feat[..feat_len], &mut pre1, false);
+        for i in 0..TRUNK_UNITS {
+            pre1[i] += self.compiled.rec1_diag[i] * prev_h1[i];
+        }
+        let mut cand1 = [0.0_f32; TRUNK_UNITS];
+        tanh_trunk_into(&pre1, &mut cand1);
         let mut active_h1 = [0.0_f32; TRUNK_UNITS];
         let mut carried_h1 = [0.0_f32; TRUNK_UNITS];
         for i in 0..TRUNK_UNITS {
-            if (mask >> i) & 1 == 0 {
+            if (mask1 >> i) & 1 == 0 {
                 // Lesioned units keep instantaneous feedforward sensory flow
                 // while carrying zero recurrent state into the next tick.
                 active_h1[i] = cand1[i];
@@ -968,7 +1027,7 @@ impl C3Genome {
         let mut carried_h2 = [0.0_f32; RECURRENT_UNITS];
         let mut eff_alpha2 = self.compiled.alpha2;
         for i in 0..RECURRENT_UNITS {
-            if (mask >> i) & 1 == 0 {
+            if (mask2 >> i) & 1 == 0 {
                 active_h2[i] = cand2[i];
                 carried_h2[i] = 0.0;
                 eff_alpha2[i] = 0.0;
@@ -995,7 +1054,12 @@ impl C3Genome {
 }
 
 /// `(active_h2, action_outputs, next_recurrent_state, effective_leak_alphas)`
-type ForwardOutput = ([f32; 64], [f32; 4], C3State, [f32; RECURRENT_UNITS]);
+type ForwardOutput = (
+    [f32; RECURRENT_UNITS],
+    [f32; 4],
+    C3State,
+    [f32; RECURRENT_UNITS],
+);
 
 #[cfg(test)]
 mod tests;
