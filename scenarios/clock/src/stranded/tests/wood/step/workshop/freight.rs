@@ -3,8 +3,8 @@
 use super::*;
 use engine_common::ClockSledDelivery;
 
-fn planned() -> ClockState {
-    for delay in [150, 220] {
+fn proven(first_delay: u64) -> ClockState {
+    for delay in [first_delay, 220] {
         let mut state = first_shower_after(4. / 3., 3268, [12, 28, 6], advance_clock, delay);
         drop_tree(&mut state, advance_clock);
         for _ in 0..60 * SECOND {
@@ -17,12 +17,17 @@ fn planned() -> ClockState {
                 .as_ref()
                 .is_some_and(|s| s.stage == Work::Tested)
             {
-                wait_for(&mut state, Work::Sawing, 15);
                 return state;
             }
         }
     }
     panic!("neither opening supplied a test stand")
+}
+
+fn planned() -> ClockState {
+    let mut state = proven(150);
+    wait_for(&mut state, Work::Sawing, 15);
+    state
 }
 
 fn wait_for(state: &mut ClockState, stage: Work, seconds: u64) {
@@ -42,6 +47,47 @@ fn target(state: &ClockState) -> ClockSledDelivery {
         .unwrap()
         .delivery
         .unwrap()
+}
+
+#[test]
+fn a_near_peg_lets_the_pilot_send_the_sled_through_a_low_opening() {
+    let mut state = proven(240);
+    let shop = workshop(&state);
+    let bench = shop.stand.unwrap();
+    let world = state.arena.world().unwrap();
+    let start = world.motion(bench.timber.body).unwrap().position;
+    let side = (start.x - world.motion(shop.jet.body()).unwrap().position.x).signum();
+    assert!((bench.peg_head(world).unwrap().x - start.x) * side < 0.);
+    // A 60 cm opening admits the 50 cm sled. The operator is 90 cm tall.
+    let floor = spaceling(&state).layout.floor_y;
+    let id = PhysicsId::new(canonical::TEST_OBSTACLES.start);
+    let gate = ColliderId::new(id, ColliderRole::PRIMARY, 0);
+    let world = state.arena.held_mut(Owner::Stranded).unwrap();
+    assert!(world.insert_body(
+        BodyId::new(id, BodyRole::PRIMARY),
+        BodySpec {
+            kind: BodyKind::Fixed,
+            position: Vec2::new(start.x + side * 0.35, floor + 1.),
+            ..Default::default()
+        },
+        &[ColliderSpec::cuboid(gate, 0.05, 0.4)]
+    ));
+    wait_for(&mut state, Work::Driving, 20);
+    let sled = workshop(&state).stand.unwrap();
+    for _ in 0..2 * SECOND {
+        advance_clock(&mut state);
+        let world = state.arena.world().unwrap();
+        assert!(world.surface_contacts(gate).next().is_none());
+        let shop = workshop(&state);
+        if matches!(shop.stage, Work::AwaitingPickup | Work::Parked) {
+            assert!(sled.clamped(world, &shop.jet));
+            // Even the trailing edge of the original timber is through.
+            let x = world.motion(bench.timber.body).unwrap().position.x;
+            assert!((x - start.x) * side > 0.40 + bench.timber.half.x);
+            return;
+        }
+    }
+    panic!("sled failed to clear the opening")
 }
 
 fn deliver() -> (ClockState, BodyId) {

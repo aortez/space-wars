@@ -470,8 +470,7 @@ impl Stranded {
         } else {
             None
         };
-        let convert =
-            idle && shop.stage == Stage::Tested && shop.can_convert(self, world, around, suit);
+        let convert = idle && shop.stage == Stage::Tested && shop.can_convert(self, world, around);
         if plan.is_none() && !convert && !shop.active() {
             return false;
         }

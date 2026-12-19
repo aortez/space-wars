@@ -6,7 +6,7 @@ use crate::{
     navigation::NavigationSample,
     thruster::{self, Thruster},
     tree::LooseWood,
-    world::{BodyId, CollisionGroups, ConnectionSpec, PhysicsWorld},
+    world::{BodyId, ColliderId, CollisionGroups, ConnectionSpec, PhysicsId, PhysicsWorld},
 };
 use engine_core::Vec2;
 use engine_material::Beam;
@@ -14,6 +14,31 @@ use engine_material::Beam;
 impl Board {
     pub(super) fn seat(&self, forward: Vec2, up: Vec2) -> Vec2 {
         self.center - forward * self.half_width - up * (self.half_height - thruster::HALF.y)
+    }
+
+    /// Sweep the full height of the timber, including anything cut
+    /// from it and still riding on top. Leave 2 cm for floor contact.
+    fn runway_clear(
+        &self,
+        world: &PhysicsWorld,
+        support: ColliderId,
+        forward: Vec2,
+        up: Vec2,
+        room: f32,
+        except: &[PhysicsId],
+    ) -> bool {
+        let front = self.center + forward * self.half_width;
+        let end = front + forward * room - up * self.half_height;
+        world
+            .nearest_boundary_point(support, end)
+            .is_some_and(|(p, _)| p.distance_to(end) < 0.03)
+            && world.current_cuboid_is_clear(
+                front + forward * (room * 0.5) + up * 0.02,
+                forward.y.atan2(forward.x),
+                Vec2::new(room * 0.5, self.half_height),
+                CollisionGroups::ALL,
+                except,
+            )
     }
 }
 
@@ -188,6 +213,49 @@ pub struct SledRun {
 pub const RUNOUT: f32 = 2.;
 
 impl TestStand {
+    /// Survey the run before taking the proven stand apart. The motor
+    /// will sit low on this same end. Sawing leaves the overall height
+    /// unchanged. The operator checks walking and jumping room separately.
+    pub fn sled_path_clear(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        jet: &Thruster,
+    ) -> bool {
+        let Some(suit) = self.operator(pilot, world) else {
+            return false;
+        };
+        let (Some(pose), Some(half), Some(motor)) = (
+            world.motion(self.timber.body),
+            world.centered_box(self.timber.body),
+            world.motion(jet.body()),
+        ) else {
+            return false;
+        };
+        // The peg can still be flexing after the proof burn. Survey
+        // the whole tilted box now. Mounting and launching separately
+        // require the timber to have settled level.
+        let across = right(suit.up);
+        let axis = Vec2::from_radians(pose.angle);
+        let c = axis.dot(across).abs();
+        let s = axis.dot(suit.up).abs();
+        let board = Board {
+            center: pose.position,
+            half_width: half.x * c + half.y * s,
+            half_height: half.x * s + half.y * c,
+        };
+        let side = (pose.position - motor.position).dot(across).signum();
+        self.secured(world, jet)
+            && board.runway_clear(
+                world,
+                self.support,
+                across * side,
+                suit.up,
+                RUNOUT,
+                &[self.timber.body.entity, jet.body().entity],
+            )
+    }
+
     /// Arm a horizontal run from rest. This never fires the motor.
     pub fn launch(
         self,
@@ -395,7 +463,6 @@ impl SledRun {
         {
             return None;
         }
-        let front = center + forward * self.half.x;
         let deck = rig.timber.body.entity;
         let motor = jet.body().entity;
         let (load, except): (f32, &[_]) = if let Some(plank) = self.plank {
@@ -405,18 +472,14 @@ impl SledRun {
             (0., &[deck, motor])
         };
         let room = (RUNOUT - travel).max(0.5);
-        let end = front + forward * room - suit.up * self.half.y;
-        (world
-            .nearest_boundary_point(rig.support, end)
-            .is_some_and(|(p, _)| p.distance_to(end) < 0.03)
-            && world.current_cuboid_is_clear(
-                front + forward * (room * 0.5) + suit.up * (0.02 + load * 0.5),
-                forward.y.atan2(forward.x),
-                Vec2::new(room * 0.5, self.half.y + load * 0.5),
-                CollisionGroups::ALL,
-                except,
-            ))
-        .then_some(())
+        let loaded = Board {
+            center: center + suit.up * (load * 0.5),
+            half_width: self.half.x,
+            half_height: self.half.y + load * 0.5,
+        };
+        loaded
+            .runway_clear(world, rig.support, forward, suit.up, room, except)
+            .then_some(())
     }
 
     /// Recheck the operator, mounting, exhaust and path on every step.

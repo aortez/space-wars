@@ -3,6 +3,40 @@
 use super::*;
 use crate::spaceling::joinery::SledRun;
 
+#[test]
+fn check_the_height_of_the_load_before_dismantling_the_stand() {
+    for (angle, speed) in [(0., 0.), (0.7, 2.)] {
+        for side in [-1., 1.] {
+            let (mut world, pilot, rig, jet) = tested(angle, speed, side);
+            let up = Vec2::Y.rotate_radians(angle);
+            let right = Vec2::X.rotate_radians(angle);
+            let block = world.motion(rig.timber.body).unwrap().position;
+            let foot = block - up * rig.timber.half.y;
+            let gate = PhysicsId::new(9);
+            for (height, fits) in [(0.45, false), (0.60, true)] {
+                assert!(world.insert_body(
+                    BodyId::new(gate, BodyRole::PRIMARY),
+                    BodySpec {
+                        kind: BodyKind::KinematicVelocity,
+                        position: foot + right * (side * 0.35) + up * (height + 0.4),
+                        angle,
+                        linear_velocity: right * speed,
+                        ..Default::default()
+                    },
+                    &[ColliderSpec::cuboid(
+                        ColliderId::new(gate, ColliderRole::PRIMARY, 0),
+                        0.05,
+                        0.4,
+                    )]
+                ));
+                assert_eq!(rig.sled_path_clear(&pilot, &world, &jet), fits);
+                assert!(rig.secured(&world, &jet));
+                assert!(world.remove_entity(gate));
+            }
+        }
+    }
+}
+
 fn laden(
     angle: f32,
     speed: f32,

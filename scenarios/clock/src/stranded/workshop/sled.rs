@@ -84,7 +84,6 @@ impl Workshop {
         pilot: &Stranded,
         world: &PhysicsWorld,
         around: Surroundings<'_>,
-        suit: SpacelingSnapshot,
     ) -> bool {
         let Some(bench) = self.stand else {
             return false;
@@ -104,9 +103,7 @@ impl Workshop {
             self.jet.body().entity,
             bench.timber.body.entity,
         ];
-        bench.secured(world, &self.jet)
-            && self.jet.remaining() > 0.
-            && suit.support.is_some_and(|s| s.collider == bench.support)
+        self.jet.remaining() > 0.
             && (pilot.feet.x - rear).abs() < 1.
             && [rear, end, site.back, site.front].into_iter().all(|x| {
                 let at = Vec2::new(x, floor);
@@ -114,7 +111,10 @@ impl Workshop {
                     && !around.wet(at)
                     && !around.near_crow(at, pilot.layout.pitch)
             })
-            && scavenging::lane_clear(world, &except, rear, end, floor, scavenging::WALK_HEIGHT)
+            // Only the sled has to fit beyond the front of the block,
+            // unless the operator must jump across to pull the peg.
+            && bench.sled_path_clear(&pilot.spaceling, world, &self.jet)
+            && scavenging::lane_clear(world, &except, rear, site.front, floor, scavenging::WALK_HEIGHT)
             && (!site.far_pin(head)
                 || scavenging::lane_clear(
                     world,
