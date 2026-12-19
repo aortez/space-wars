@@ -429,6 +429,11 @@ fn mirrored(case: CreatureCase) -> [CreatureCase; 2] {
     ]
 }
 
+/// Constructs a single seeded course for `pattern` and entrance side.
+pub fn seeded_case(seed: u64, pattern: CoursePattern, entrance_right: bool) -> CreatureCase {
+    build_case(seed, pattern).with_entrance_right(entrance_right)
+}
+
 fn build_case(seed: u64, pattern: CoursePattern) -> CreatureCase {
     match pattern {
         CoursePattern::ClockDuck(p) => {

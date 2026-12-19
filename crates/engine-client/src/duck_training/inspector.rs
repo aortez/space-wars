@@ -28,6 +28,51 @@ fn set_speed(w: &MainWindow, index: i32) {
     w.set_training_preview_speed_label(["1×", "2×", "4×", "Still"][index as usize].into());
 }
 
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum BestLens {
+    #[default]
+    Best,
+    Challenge,
+    Random,
+}
+
+impl BestLens {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Best => Self::Challenge,
+            Self::Challenge => Self::Random,
+            Self::Random => Self::Best,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Best => "Best",
+            Self::Challenge => "Challenge",
+            Self::Random => "Random",
+        }
+    }
+
+    pub const fn heading(self) -> &'static str {
+        match self {
+            Self::Best => "Best replay",
+            Self::Challenge => "Challenge replay",
+            Self::Random => "Random course",
+        }
+    }
+
+    pub const fn is_live(self) -> bool {
+        !matches!(self, Self::Best)
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct ChallengeKey {
     pub run_id: String,
@@ -335,11 +380,7 @@ impl View {
         let (left_h, right_h, banner, mode_code, archive_label) = match &self.compare {
             None => (
                 "Latest replay".into(),
-                if self.best_lens_challenge {
-                    "Challenge replay".into()
-                } else {
-                    "Best replay".into()
-                },
+                self.best_lens.heading().into(),
                 String::new(),
                 0,
                 String::new(),
@@ -394,14 +435,7 @@ impl View {
         w.set_duck_compare_banner(banner.into());
         w.set_duck_compare_mode(mode_code);
         w.set_duck_archive_label(archive_label.into());
-        w.set_duck_best_lens_label(
-            if self.best_lens_challenge {
-                "Challenge"
-            } else {
-                "Best"
-            }
-            .into(),
-        );
+        w.set_duck_best_lens_label(self.best_lens.label().into());
         w.set_duck_lesion_label(self.brain_lesion.short_label().into());
         w.set_duck_lesion_active(self.brain_lesion != C3Lesion::None);
     }
@@ -416,7 +450,7 @@ impl View {
             self.restore_comparison(w, compare);
         }
         self.pinned = Default::default();
-        self.pinned_challenge = None;
+        self.pinned_live_best = None;
         self.paired_nav = None;
         self.pending_step = false;
         let index = i32::from(w.get_training_preview_mode() == 2);
@@ -512,7 +546,7 @@ impl View {
             .map(|replay| replay.genome_id.clone())
     }
 
-    fn active_pattern(&self) -> CoursePattern {
+    pub(super) fn active_pattern(&self) -> CoursePattern {
         self.config.case_mix.first().copied().unwrap_or_else(|| {
             CoursePattern::from_task_tier(self.config.task, 0)
                 .expect("every creature task has tier 0")
@@ -578,6 +612,36 @@ impl View {
         Ok(entry.slug)
     }
 
+    pub(super) fn roll_random_course(&mut self) -> CreatureCase {
+        self.random_seq = self.random_seq.wrapping_add(1);
+        let seed = splitmix64(self.random_salt ^ self.random_seq);
+        let entrance_right = self.random_seq.is_multiple_of(2);
+        let case = creature_task::seeded_case(seed, self.active_pattern(), entrance_right);
+        self.random_course = Some(case);
+        case
+    }
+
+    pub(super) fn advance_random_course(&mut self, w: &MainWindow) {
+        self.best_lens = BestLens::Random;
+        self.pinned_live_best = None;
+        self.pending_challenge_adopt = false;
+        self.roll_random_course();
+        if self.compare.is_none() {
+            self.playing[1] = None;
+        }
+        if w.get_duck_result() {
+            if w.get_training_preview_speed() == 3 {
+                set_speed(w, self.resume_speed);
+            }
+            w.set_duck_review_playing(true);
+        } else if w.get_training_preview_speed() == 3 {
+            set_speed(w, self.resume_speed);
+        }
+        self.fraction = 0.;
+        self.previous = Instant::now();
+        self.sync_compare_properties(w);
+    }
+
     pub(super) fn refresh_challenge_case(&mut self) {
         let Ok((_, genome)) = self.load_current_champion() else {
             return;
@@ -596,6 +660,11 @@ impl View {
     }
 
     fn active_comparison_case(&self) -> CreatureCase {
+        if self.best_lens == BestLens::Random
+            && let Some(case) = self.random_course
+        {
+            return case;
+        }
         if let Some(key) = self.current_challenge_key()
             && let Some(case) = self.challenge.cached(&key)
         {
@@ -651,11 +720,21 @@ impl View {
             | "training.preview.current"
             | "training.duck.brain.best"
             | "training.preview.best" => {
+                let mut index = i32::from(id.ends_with(".best"));
+                if matches!(self.compare, Some(CompareMode::VsScripted { .. })) {
+                    // Scripted reference has no neural brain; always inspect Champion.
+                    index = 0;
+                }
+                if id.starts_with("training.duck.brain.") && w.get_duck_inspect() == index {
+                    self.brain_save_notice = None;
+                    self.close_inspector(w);
+                    return Ok(());
+                }
                 if w.get_duck_inspect() < 0 {
                     let selected = usize::from(w.get_training_preview_mode() == 2);
-                    // Preserve the exact displayed live Challenge target across inspection
-                    // so generation/curriculum transitions never replace an inspected Challenge.
-                    self.pinned_challenge = if self.best_lens_challenge {
+                    // Preserve the exact displayed live Challenge/Random target across
+                    // inspection so generation/curriculum transitions never replace it.
+                    self.pinned_live_best = if self.best_lens.is_live() {
                         self.playing[1]
                             .as_ref()
                             .map(|p| (p.target().clone(), p.entrance_right()))
@@ -663,7 +742,7 @@ impl View {
                         None
                     };
                     self.pinned = std::array::from_fn(|i| {
-                        if i == 1 && self.pinned_challenge.is_some() {
+                        if i == 1 && self.pinned_live_best.is_some() {
                             return None;
                         }
                         self.playing[i]
@@ -675,11 +754,6 @@ impl View {
                     self.follow_after_inspection = w.get_training_preview_follow();
                     self.pending_challenge_adopt = false;
                     w.set_training_preview_follow(false);
-                }
-                let mut index = i32::from(id.ends_with(".best"));
-                if matches!(self.compare, Some(CompareMode::VsScripted { .. })) {
-                    // Scripted reference has no neural brain; always inspect Champion.
-                    index = 0;
                 }
                 self.inspect_active.store(true, Ordering::Relaxed);
                 w.set_duck_inspect(index);
@@ -907,34 +981,47 @@ impl View {
                     let play = w.get_duck_replay_paused();
                     if play && self.paired_nav.is_none() && self.visible_replays_finished(w) {
                         let selected = usize::from(w.get_training_preview_mode() == 2);
-                        let resolved_challenge = self
-                            .best_lens_challenge
-                            .then(|| {
-                                let key = self.current_challenge_key()?;
-                                let case = self.challenge.cached(&key)?;
+                        let resolved_live_best = match self.best_lens {
+                            BestLens::Challenge => self
+                                .current_challenge_key()
+                                .and_then(|key| self.challenge.cached(&key))
+                                .and_then(|case| {
+                                    let (gen_at, genome) = self.load_current_champion().ok()?;
+                                    Some((
+                                        PlaybackTarget::LiveGenome {
+                                            label: "Challenge".into(),
+                                            generation: gen_at,
+                                            genome,
+                                            case,
+                                        },
+                                        case.entrance_right(),
+                                    ))
+                                }),
+                            BestLens::Random => self.random_course.and_then(|case| {
                                 let (gen_at, genome) = self.load_current_champion().ok()?;
                                 Some((
                                     PlaybackTarget::LiveGenome {
-                                        label: "Challenge".into(),
+                                        label: "Random".into(),
                                         generation: gen_at,
                                         genome,
                                         case,
                                     },
                                     case.entrance_right(),
                                 ))
-                            })
-                            .flatten();
+                            }),
+                            BestLens::Best => None,
+                        };
                         for (i, slot) in self.playing.iter_mut().enumerate() {
                             let Some(player) = slot else { continue };
                             let newer = if !w.get_training_preview_follow() {
                                 false
-                            } else if i == 1 && self.best_lens_challenge {
+                            } else if i == 1 && self.best_lens.is_live() {
                                 let pane_lesion = if w.get_duck_inspect() == 1 {
                                     self.brain_lesion
                                 } else {
                                     C3Lesion::None
                                 };
-                                resolved_challenge.as_ref().is_some_and(|(target, side)| {
+                                resolved_live_best.as_ref().is_some_and(|(target, side)| {
                                     !player.matches_target(target, *side, pane_lesion)
                                 })
                             } else {
@@ -1016,13 +1103,24 @@ impl View {
             self.pending_challenge_adopt = false;
         }
         self.last_follow = follow;
-        if self.best_lens_challenge
+        if self.best_lens == BestLens::Challenge
             && self.compare.is_none()
             && (follow || self.pending_challenge_adopt)
             && let Some(key) = self.current_challenge_key()
             && self.challenge.needs_request(&key)
         {
             self.refresh_challenge_case();
+        }
+        if self.best_lens == BestLens::Random
+            && self.compare.is_none()
+            && self.pinned_live_best.is_none()
+            && (self.random_course.is_none()
+                || (follow
+                    && self
+                        .random_course
+                        .is_some_and(|c| c.pattern() != self.active_pattern())))
+        {
+            self.roll_random_course();
         }
         let Some(run_source) = &self.source else {
             return;
@@ -1147,13 +1245,13 @@ impl View {
                 }
                 if focused.is_some()
                     && self.pinned[i].is_none()
-                    && !(i == 1 && self.pinned_challenge.is_some())
+                    && !(i == 1 && self.pinned_live_best.is_some())
                 {
                     self.pinned[i] = self.latest[i].clone();
                 }
-                if i == 1 && self.best_lens_challenge {
+                if i == 1 && self.best_lens == BestLens::Challenge {
                     // Preserve an inspected Challenge target verbatim across curriculum/generation updates.
-                    if let Some((target, side)) = &self.pinned_challenge {
+                    if let Some((target, side)) = &self.pinned_live_best {
                         *out = Some((target.clone(), *side));
                         continue;
                     }
@@ -1186,6 +1284,36 @@ impl View {
                     }
                     continue;
                 }
+                if i == 1 && self.best_lens == BestLens::Random {
+                    if let Some((target, side)) = &self.pinned_live_best {
+                        *out = Some((target.clone(), *side));
+                        continue;
+                    }
+                    if let Some(case) = self.random_course
+                        && let Ok((champ_gen, champ_genome)) = self.load_current_champion()
+                    {
+                        *out = Some((
+                            PlaybackTarget::LiveGenome {
+                                label: "Random".into(),
+                                generation: champ_gen,
+                                genome: champ_genome,
+                                case,
+                            },
+                            case.entrance_right(),
+                        ));
+                    } else if self.playing[1].is_none()
+                        && let Some(replay) = self.pinned[1].as_ref().or(self.latest[1].as_ref())
+                    {
+                        *out = Some((
+                            PlaybackTarget::Recorded {
+                                replay: Arc::clone(replay),
+                                source: run_source.clone(),
+                            },
+                            replay.case.entrance_right(),
+                        ));
+                    }
+                    continue;
+                }
                 if let Some(replay) = self.pinned[i].as_ref().or(self.latest[i].as_ref()) {
                     *out = Some((
                         PlaybackTarget::Recorded {
@@ -1207,8 +1335,10 @@ impl View {
                 continue;
             };
             // Let a Latest visit finish even when workers score faster than playback.
-            let adopt_challenge =
-                !paired && i == 1 && self.best_lens_challenge && self.pending_challenge_adopt;
+            let adopt_challenge = !paired
+                && i == 1
+                && self.best_lens == BestLens::Challenge
+                && self.pending_challenge_adopt;
             let pane_lesion = if focused == Some(i) {
                 self.brain_lesion
             } else {
@@ -1218,7 +1348,7 @@ impl View {
                 let can_follow = w.get_training_preview_follow()
                     && (i == 1 || (p.terminal() && !w.get_duck_replay_paused()));
                 let pinned_recorded =
-                    self.pinned[i].is_some() && !(i == 1 && self.best_lens_challenge);
+                    self.pinned[i].is_some() && !(i == 1 && self.best_lens.is_live());
                 let lesion_changed = p.lesion() != pane_lesion;
                 lesion_changed
                     || (!p.matches_target(target, *side, pane_lesion)
@@ -1374,6 +1504,7 @@ impl View {
                     .playing
                     .iter()
                     .all(|p| p.as_ref().is_some_and(Playback::terminal));
+            let mut advance_random = false;
             for (i, player) in self.playing.iter_mut().enumerate() {
                 let Some(player) = player else {
                     continue;
@@ -1387,8 +1518,35 @@ impl View {
                 {
                     player.terminal_time += elapsed;
                     if manual || player.terminal_time >= Duration::from_secs(2) {
-                        player.reset();
+                        if !paired
+                            && !manual
+                            && i == 1
+                            && self.best_lens == BestLens::Random
+                            && w.get_training_preview_follow()
+                            && focused.is_none()
+                        {
+                            advance_random = true;
+                        } else {
+                            player.reset();
+                        }
                     }
+                }
+            }
+            if advance_random {
+                let case = self.roll_random_course();
+                if let Ok((champ_gen, champ_genome)) = self.load_current_champion()
+                    && let Ok(next_player) = Playback::new_live(
+                        "Random".into(),
+                        champ_gen,
+                        champ_genome,
+                        case,
+                        C3Lesion::None,
+                        Arc::clone(&self.inspect_active),
+                    )
+                {
+                    self.playing[1] = Some(next_player);
+                } else if let Some(player) = &mut self.playing[1] {
+                    player.reset();
                 }
             }
             self.fraction += elapsed.as_secs_f64() * speed * 60.;

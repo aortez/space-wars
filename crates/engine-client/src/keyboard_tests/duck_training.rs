@@ -697,6 +697,8 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
     let best_nav = reachable_actions();
     for expected in [
         "training.duck.lens",
+        "training.duck.brain.vs_scripted",
+        "training.duck.replay.toggle",
         "training.duck.chart_view",
         "training.duck.chart_scope",
         "training.duck.insights",
@@ -750,17 +752,42 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
     activate("training.duck.chart_scope");
     assert_eq!(viewer.get_duck_chart_scope_label(), "All");
 
-    // 2. B2 regression: toggling Challenge -> Best -> Inspector must NOT reset the
-    //    paused Best replay when the background Challenge search finishes later.
+    // 2. B2 regression + Random course lens: cycling Best -> Challenge -> Random -> Best
+    //    rolls fresh champion courses on Random and must NOT reset the paused Best replay
+    //    when the background Challenge search finishes later.
     assert_eq!(viewer.get_duck_best_lens_label(), "Best");
     activate("training.duck.lens");
     assert_eq!(viewer.get_duck_best_lens_label(), "Challenge");
     activate("training.duck.lens");
+    assert_eq!(viewer.get_duck_best_lens_label(), "Random");
+    assert_eq!(viewer.get_duck_right_heading(), "Random course");
+    wait(&|| viewer.get_duck_best_id().starts_with("Random "));
+    let first_random_details = viewer.get_duck_best_details().to_string();
+    assert!(
+        reachable_actions().contains("training.duck.random_next"),
+        "expected Next random course reachable via D-pad in Random lens"
+    );
+    save_all_viewports("01e-random");
+    activate("training.duck.random_next");
+    wait(&|| viewer.get_duck_best_details().as_str() != first_random_details);
+    let second_random_details = viewer.get_duck_best_details().to_string();
+    assert_ne!(
+        first_random_details.contains("Left door"),
+        second_random_details.contains("Left door"),
+        "random_next should alternate door sides: {first_random_details} -> {second_random_details}"
+    );
+    activate("training.duck.lens");
     assert_eq!(viewer.get_duck_best_lens_label(), "Best");
 
-    // 3. Brain Inspector: B1 exact midpoint seek, delayed trace convergence, Next Event,
+    // 3. Brain Inspector: clicking Brain again on the active pane toggles it closed;
+    //    reopening verifies B1 exact midpoint seek, delayed trace convergence, Next Event,
     //    and full D-pad reachability across timeline & comparison controls.
     activate("training.duck.brain.best");
+    assert_eq!(viewer.get_duck_inspect(), 1);
+    activate("training.duck.brain.best");
+    assert_eq!(viewer.get_duck_inspect(), -1);
+    activate("training.duck.brain.best");
+    assert_eq!(viewer.get_duck_inspect(), 1);
     activate("training.duck.brain.step");
     wait(&|| viewer.get_duck_drivers().row_count() == 8);
     assert_eq!(
