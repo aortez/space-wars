@@ -368,9 +368,9 @@ plate can survive a blow that buckles the frame beneath it.
    A one-sided shove moves the tank without straining its frame. Discard
    both impulses and any unspent work at the boundary.
 3. Price that force as a sustained load on two hull members, each 0.2 m
-   wide, 2 m into the screen and 0.9 m tall. This models a load path in
+   wide, 2 m into the screen and 0.8 m tall. This models a load path in
    the existing chassis mass. The members yield at a combined force of
-   4,800 and can absorb 1,440 units of work. The material law estimates
+   4,800 kN and can absorb 1,280 kJ. The material law estimates
    plastic displacement. No extra spring or force acts on the bodies.
 4. For a blow, cap the frame's cost at the **excess** left after pricing
    both surfaces in the shared impact budget. Use the squared normal

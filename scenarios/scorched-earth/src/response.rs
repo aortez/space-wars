@@ -11,6 +11,8 @@ mod flood;
 mod laser;
 pub use laser::{BeamTrace, Laser, LaserStop};
 pub mod planet;
+mod press;
+pub use press::{Press, PressReport};
 mod pulse;
 mod release;
 pub(super) mod seam;
@@ -49,10 +51,11 @@ pub enum Landscape {
     Cascade,
     Flooded,
     Seam(Formation),
+    Press(Press),
 }
 
 impl Landscape {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Bank,
         Self::Ridge,
         Self::Canopy,
@@ -63,12 +66,13 @@ impl Landscape {
         Self::Cascade,
         Self::Flooded,
         Self::Seam(Formation::Clay),
+        Self::Press(Press::Heavy),
     ];
 
     pub(super) fn has_laser(self) -> bool {
         matches!(
             self,
-            Self::Quarry | Self::Cascade | Self::Flooded | Self::Seam(_)
+            Self::Quarry | Self::Cascade | Self::Flooded | Self::Seam(_) | Self::Press(_)
         )
     }
 
@@ -88,10 +92,14 @@ impl Landscape {
             Self::Cascade => "Cascade",
             Self::Flooded => "Flooded",
             Self::Seam(_) => "Seam",
+            Self::Press(_) => "Press",
         }
     }
 
     pub(super) fn terrain(self) -> Terrain {
+        if let Self::Press(press) = self {
+            return press.terrain();
+        }
         if let Self::Seam(formation) = self {
             return formation.terrain();
         }
@@ -109,7 +117,7 @@ impl Landscape {
                 let y = c.y - FIELD_HEIGHT as i32 / 2;
                 let bank = x >= -7 && y <= 6 - (x - 4).max(0);
                 let feature = match self {
-                    Self::Valley | Self::Dam | Self::Seam(_) => false,
+                    Self::Valley | Self::Dam | Self::Seam(_) | Self::Press(_) => false,
                     Self::Quarry | Self::Flooded => laser::rock(x, y),
                     Self::Cascade => laser::rock(x, y) || cascade::rock(x, y),
                     Self::Bank => bank,
@@ -146,6 +154,13 @@ impl Landscape {
     }
 
     pub(super) fn spawn(self, seat: usize) -> Vec2 {
+        if let Self::Press(mode) = self {
+            return if seat == 0 {
+                Vec2::new(-18., 1.1)
+            } else {
+                Vec2::new(if mode == Press::Offset { 8.25 } else { 3.25 }, -15.4)
+            };
+        }
         if matches!(self, Self::Seam(_)) {
             return if seat == 0 {
                 Vec2::new(-18., 1.1)
@@ -216,6 +231,7 @@ pub(super) struct Trial {
     pub guns: Option<[DirtGun; 2]>,
     pub flood: Option<Box<flood::Flood>>,
     pub seam: Option<Box<seam::Seam>>,
+    pub press: Option<Box<PressReport>>,
 }
 
 impl Trial {
@@ -226,6 +242,8 @@ impl Trial {
             dust: dust::Dust::new(),
             flood: None,
             seam: None,
+            press: matches!(scene, Landscape::Press(_) | Landscape::Seam(_))
+                .then(|| Box::new(PressReport::new())),
             support: None,
             cascade: (scene == Landscape::Cascade).then(CascadeReport::default),
             lasers: scene.has_laser().then(|| [Laser::new(); 2]),
@@ -276,7 +294,11 @@ impl ScorchedState {
                     let water = flood::Flood::reservoir(&state.terrain[0], reservoir);
                     state.response.as_mut().unwrap().flood = Some(Box::new(water));
                 }
-                state.tanks[0].elevation = 14f32.to_radians();
+                state.tanks[0].elevation = if matches!(scene, Landscape::Press(_)) {
+                    cannon::MIN_ELEVATION
+                } else {
+                    14f32.to_radians()
+                };
             }
         } else if scene == Landscape::Valley {
             state.tanks[0].elevation = 62f32.to_radians();
@@ -315,10 +337,12 @@ impl ScorchedState {
             Command::Quarry => Landscape::Quarry,
             Command::Cascade => Landscape::Cascade,
             Command::Flooded => Landscape::Flooded,
+            Command::Press => Landscape::Press(Press::Heavy),
             Command::Seam => Landscape::Seam(Formation::Clay),
-            Command::Strength if matches!(scene, Landscape::Seam(_)) => {
-                Landscape::Seam(self.seam_report().unwrap().formation.next())
+            Command::Strength if let Landscape::Press(mode) = scene => {
+                Landscape::Press(mode.next())
             }
+            Command::Strength if let Landscape::Seam(mode) = scene => Landscape::Seam(mode.next()),
             Command::Mud | Command::Debris | Command::Ruts | Command::Slides
                 if scene == Landscape::Dam =>
             {
@@ -351,7 +375,8 @@ impl ScorchedState {
                 Landscape::Quarry => Landscape::Cascade,
                 Landscape::Cascade => Landscape::Flooded,
                 Landscape::Flooded => Landscape::Seam(Formation::Clay),
-                Landscape::Seam(_) => Landscape::Bank,
+                Landscape::Seam(_) => Landscape::Press(Press::Heavy),
+                Landscape::Press(_) => Landscape::Bank,
             },
             Command::Strength
                 if !matches!(
@@ -387,6 +412,7 @@ impl ScorchedState {
                 | Landscape::Cascade
                 | Landscape::Flooded
                 | Landscape::Seam(_)
+                | Landscape::Press(_)
         ) || command == Command::Strength
             || (previous.enabled ^ (command == Command::Barrage));
         let coat = fine

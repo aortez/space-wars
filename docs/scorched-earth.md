@@ -33,6 +33,8 @@ The surge can wash away the lip and bring down a wall behind the other tank.
 In [The Seam](quarry-seam.md), a shell opens a path for water to reach
 a clay support. Try driving the tank on top toward the support before
 the sandstone shelf falls.
+In [Under Pressure](quarry-press.md), cut a pin to drop a sandstone
+block onto P2. Compare what happens to its armor and its frame.
 
 ## Controls
 

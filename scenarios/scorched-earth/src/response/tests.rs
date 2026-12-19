@@ -9,6 +9,7 @@ mod flood;
 mod flooded;
 mod laser;
 mod mud;
+mod press;
 mod ruts;
 mod seam;
 mod stress;
@@ -358,6 +359,7 @@ fn trial_controls_reset_only_the_trial_and_preserve_the_seats() {
         Landscape::Cascade,
         Landscape::Flooded,
         Landscape::Seam(Formation::Clay),
+        Landscape::Press(Press::Heavy),
         Landscape::Bank,
     ] {
         s.command(Command::Demo);

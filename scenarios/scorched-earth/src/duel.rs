@@ -1062,6 +1062,9 @@ impl Duel {
             if let Some(lasers) = trial.lasers {
                 payload["lasers"] = serde_json::json!(lasers);
             }
+            if let Some(press) = state.press_report() {
+                payload["press"] = serde_json::json!(press);
+            }
             if let Some(seam) = &trial.seam {
                 payload["seam"] = serde_json::json!(seam);
             }

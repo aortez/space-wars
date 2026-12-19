@@ -158,6 +158,8 @@ pub(super) fn dust(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial
     }
 }
 
+const TAB_HALF_WIDTH: f32 = 2.18;
+
 fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
     Landscape::ALL
         .into_iter()
@@ -172,9 +174,16 @@ fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
             Command::Cascade,
             Command::Flooded,
             Command::Seam,
+            Command::Press,
         ])
         .enumerate()
-        .map(|(i, (scene, command))| (scene, Vec2::new((i as f32 - 4.5) * 4.94, 13.5), command))
+        .map(|(i, (scene, command))| {
+            (
+                scene,
+                Vec2::new((i as f32 - 5.) * (2. * TAB_HALF_WIDTH + 0.1), 13.5),
+                command,
+            )
+        })
 }
 
 fn toggle(scene: Landscape) -> Vec2 {
@@ -211,7 +220,7 @@ pub(crate) fn response_button(at: Vec2, scene: Landscape) -> Option<Command> {
     }
     tabs().find_map(|(_, center, command)| {
         let d = at - center;
-        (d.x.abs() <= 2.4 && d.y.abs() <= 1.25).then_some(command)
+        (d.x.abs() <= TAB_HALF_WIDTH && d.y.abs() <= 1.25).then_some(command)
     })
 }
 
@@ -292,7 +301,36 @@ fn pillar_panel(frame: &mut RenderFrame, state: &ScorchedState) {
     let at = Vec2::new(-17., 7.);
     let d = Vec2::new(6.5, 0.95);
     let report = state.support_report();
-    let mode = if let Some(r) = state.seam_report() {
+    let mode = if let Some(Landscape::Press(mode)) = state.response.as_ref().map(|t| t.scene) {
+        let p = state.press_report().unwrap();
+        let force = p.load.map_or(0., |l| l.roof_kn.min(l.underside_kn));
+        let limit = crate::PressReport::YIELD_KN;
+        let tint = if p.integrity == 0. {
+            TEAMS[1]
+        } else if force > limit {
+            GOLD
+        } else {
+            MINT
+        };
+        let when = if state.tanks[1].health <= 0. {
+            "Last"
+        } else {
+            "P2"
+        };
+        for (x, value) in [
+            (0., format!("{when}  {force:.0} / {limit:.0} kN")),
+            (
+                16.,
+                format!("Frame {:.0}%   Plate {:.0}%", 100. * p.integrity, p.armor),
+            ),
+        ] {
+            let pos = Vec2::new(x, 7.);
+            let half = Vec2::new(7.85, 0.95);
+            rect(frame, 10, pos - half, pos + half, PLATE);
+            text(frame, pos, value, 14., tint);
+        }
+        mode.label()
+    } else if let Some(r) = state.seam_report() {
         r.formation.label()
     } else if let Some(r) = state.reservoir_report() {
         match r.mode {
@@ -543,11 +581,11 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
         rect(
             frame,
             10,
-            at - Vec2::new(2.4, 1.25),
-            at + Vec2::new(2.4, 1.25),
+            at - Vec2::new(TAB_HALF_WIDTH, 1.25),
+            at + Vec2::new(TAB_HALF_WIDTH, 1.25),
             if on { GOLD } else { RIDGE_COLOR },
         );
-        text(frame, at, scene.label(), 16., if on { PLATE } else { INK });
+        text(frame, at, scene.label(), 14., if on { PLATE } else { INK });
     }
     let r = &trial.last;
     if let Some(guns) = &trial.lasers {

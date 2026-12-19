@@ -18,9 +18,17 @@ fn a_blow_can_reach_the_wheels_later_but_spends_its_surplus_only_once() {
     let impulse = f64::from(SAFE_FORCE * TRANSFER_SECONDS * 5.0);
     // The first contact alone would have enough force to wreck it.
     // Only a quarter of the work to do so survived the surface charges.
-    frame.integrate(dt, [impulse, 0.0], f64::from(capacity / 4.0), false);
+    assert!(
+        frame
+            .integrate(dt, [impulse, 0.0], f64::from(capacity / 4.0), false)
+            .is_none()
+    );
     assert_eq!(frame.integrity(), 1.0);
-    frame.integrate(dt, [0.0, impulse], 0.0, true);
+    let w = frame.integrate(dt, [0.0, impulse], 0.0, true).unwrap();
+    assert!(!w.steady);
+    assert_eq!(w.seconds, TRANSFER_SECONDS);
+    assert_eq!(w.work_kj, capacity / 4.0);
+    assert!((w.transmitted_kn - 5. * Frame::YIELD_KN).abs() < 0.01);
     assert_eq!(frame.integrity(), 0.75);
     // No new impact budget, then two blows too far apart to transmit.
     frame.integrate(TRANSFER_SECONDS, [impulse; 2], 0.0, false);
@@ -292,4 +300,47 @@ fn two_blows_share_one_budget_and_only_the_priced_surplus_can_buckle_the_frame()
         (0.99 * excess..=excess + 0.001).contains(&spent),
         "{spent} {excess}"
     );
+}
+
+#[test]
+fn a_loaded_wheel_or_missing_sample_cannot_be_discarded_as_rolling_off() {
+    let (mut world, gear) = setup(0., true);
+    Frame::observe(&mut world, &gear);
+    world.step(1. / 60.);
+    let mut frame = Frame::default();
+    let load = frame
+        .advance_measured(&mut world, &gear, &[], 1., FrameSupport::LoadedWheels)
+        .unwrap();
+    assert_eq!(load.roof_kn, 0.);
+    assert!(load.underside_kn > 0. && load.window.is_none());
+    assert!(
+        frame
+            .advance_measured(&mut world, &gear, &[], 1., FrameSupport::AllContacts)
+            .is_none()
+    );
+
+    let [batch] = world.loading_batches() else {
+        panic!("expected a single resting solve")
+    };
+    let mut sample = *batch
+        .contacts
+        .iter()
+        .find(|r| {
+            r.colliders
+                .iter()
+                .any(|c| gear.wheel_colliders().contains(c))
+                && !world.unloaded_contact(r)
+        })
+        .unwrap();
+    sample.closing_speed = -0.2;
+    sample.tangent_speed = 0.;
+    assert!(sample.rolling_off(world.length_unit()));
+    assert!(!world.unloaded_contact(&sample));
+    sample.point.x += 1.;
+    assert!(!world.unloaded_contact(&sample));
+    sample.tangent_speed = 0.2;
+    assert!(!sample.rolling_off(world.length_unit()));
+    sample.tangent_speed = 0.;
+    sample.closing_speed = 0.2;
+    assert!(!sample.rolling_off(world.length_unit()));
 }

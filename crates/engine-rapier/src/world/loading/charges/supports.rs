@@ -20,6 +20,14 @@ impl ContactRecord {
             && self.relative_speed() <= STEADY_SPEED * unit
     }
 
+    /// A wheel can roll off one point without sliding against the surface.
+    pub(crate) fn rolling_off(&self, unit: f32) -> bool {
+        let unit = f64::from(unit);
+        self.closing_speed < 0.0
+            && f64::from(self.separation) <= COINCIDENT * unit
+            && f64::from(self.tangent_speed).abs() <= STEADY_SPEED * unit
+    }
+
     fn relative_speed(&self) -> f64 {
         f64::from(self.closing_speed).hypot(f64::from(self.tangent_speed))
     }

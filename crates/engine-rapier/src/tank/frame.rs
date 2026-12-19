@@ -4,7 +4,7 @@ use super::{ARMOR_SECTION, CHASSIS_HEIGHT};
 use crate::{
     rover::RoverAssembly,
     world::{
-        BodyId, PhysicsWorld,
+        BodyId, ColliderId, PhysicsWorld,
         loading::{EpisodeTransition, charges::ContactCharge},
     },
 };
@@ -28,6 +28,36 @@ struct Pulse {
     moving: bool,
 }
 
+/// The quarry trial compares this experimental support test with the
+/// live games' requirement that every point of contact be steady.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameSupport {
+    AllContacts,
+    LoadedWheels,
+}
+
+/// Contact readings for one successful solve, in the tank's own units.
+/// The two faces follow the chassis even when it turns upside down.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct FrameLoad {
+    /// Mean inward forces over this step, including every collision substep.
+    pub roof_kn: f32,
+    pub underside_kn: f32,
+    /// Only a completed transfer window can spend work on the frame.
+    pub window: Option<FrameWindow>,
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct FrameWindow {
+    pub seconds: f32,
+    /// The smaller of the two accumulated impulses divided by elapsed time.
+    pub transmitted_kn: f32,
+    /// Every step had steady support on both faces.
+    pub steady: bool,
+    /// Work actually absorbed after the impact budget and frame limits.
+    pub work_kj: f32,
+}
+
 /// A tank keeps its own frame beside its armor. A new or rebuilt tank
 /// starts with both members intact and no load in transit.
 #[derive(Clone, Copy, Debug)]
@@ -47,6 +77,9 @@ impl Default for Frame {
 }
 
 impl Frame {
+    /// Combined yield load of both frame members, in kN.
+    pub const YIELD_KN: f32 = SAFE_FORCE;
+
     /// Before the step, include the chassis and both wheels in one reading.
     pub fn observe(world: &mut PhysicsWorld, gear: &RoverAssembly) {
         let [left, right] = gear.wheel_colliders();
@@ -71,26 +104,43 @@ impl Frame {
         charges: &[ContactCharge],
         scale: f32,
     ) {
+        let _ = self.advance_measured(world, gear, charges, scale, FrameSupport::AllContacts);
+    }
+
+    /// Advance once and return the same loads used for damage. This consumes
+    /// the observation in place of `advance`. Re-reading it returns `None`.
+    pub fn advance_measured(
+        &mut self,
+        world: &mut PhysicsWorld,
+        gear: &RoverAssembly,
+        charges: &[ContactCharge],
+        scale: f32,
+        support: FrameSupport,
+    ) -> Option<FrameLoad> {
         let root = gear.bodies()[0];
-        let Some(inward) = world.take_compression(root) else {
-            return;
-        };
+        let inward = world.take_compression(root)?;
         if self.failed() || world.loading_diagnostics().rejected_batches > 0 {
             self.pulse = Pulse::default();
-            return;
+            return None;
         }
         let seconds: f32 = world.loading_batches().iter().map(|b| b.duration).sum();
         if seconds <= 0.0 || !(scale.is_finite() && scale > 0.0) {
             self.pulse = Pulse::default();
-            return;
+            return None;
         }
         // A hosted duel's mass varies with area. Speeds vary with length,
         // so an impulse varies with length cubed and work with its fourth power.
         let scale = f64::from(scale);
         let inward = inward.map(|j| j / scale.powi(3));
+        let [roof_kn, underside_kn] = inward.map(|j| (j / f64::from(seconds)) as f32);
+        let mut reading = FrameLoad {
+            roof_kn,
+            underside_kn,
+            window: None,
+        };
         if self.pulse.seconds == 0.0 && inward.iter().all(|&j| j <= f64::from(SAFE_FORCE * seconds))
         {
-            return;
+            return Some(reading);
         }
         let pose = world.motion(root).expect("measured chassis");
         let up = Vec2::Y.rotate_radians(pose.angle);
@@ -99,26 +149,46 @@ impl Frame {
             .map(|c| surplus(world, root, up, c))
             .sum::<f64>()
             / scale.powi(4);
-        let steady = !self.pulse.moving && steady_press(world, root, pose.position, up);
-        self.integrate(seconds, inward, excess, steady);
+        let steady = !self.pulse.moving
+            && steady_press(
+                world,
+                root,
+                pose.position,
+                up,
+                (support == FrameSupport::LoadedWheels).then(|| gear.wheel_colliders()),
+            );
+        reading.window = self.integrate(seconds, inward, excess, steady);
+        Some(reading)
     }
 
-    fn integrate(&mut self, seconds: f32, inward: [f64; 2], excess: f64, steady: bool) {
+    fn integrate(
+        &mut self,
+        seconds: f32,
+        inward: [f64; 2],
+        excess: f64,
+        steady: bool,
+    ) -> Option<FrameWindow> {
         self.pulse.seconds += seconds;
         self.pulse.inward[0] += inward[0];
         self.pulse.inward[1] += inward[1];
         self.pulse.excess += excess;
         self.pulse.moving |= !steady;
         if self.pulse.seconds < TRANSFER_SECONDS {
-            return;
+            return None;
         }
         let pulse = std::mem::take(&mut self.pulse);
         let [roof, wheels] = pulse.inward;
         // The unmatched part accelerates or turns the tank. Only the
         // part transmitted across it can do work on its frame.
         let force = (roof.min(wheels) / f64::from(pulse.seconds)) as f32;
+        let mut window = FrameWindow {
+            seconds: pulse.seconds,
+            transmitted_kn: force,
+            steady: !pulse.moving,
+            work_kj: 0.,
+        };
         if force <= SAFE_FORCE {
-            return;
+            return Some(window);
         }
         let load = SustainedLoad {
             force,
@@ -133,7 +203,9 @@ impl Frame {
                 work = work.min(pulse.excess as f32);
             }
             self.members.absorb(work).expect("bounded frame work");
+            window.work_kj = work;
         }
+        Some(window)
     }
 }
 
@@ -183,7 +255,13 @@ fn surplus(world: &PhysicsWorld, root: BodyId, up: Vec2, charge: &ContactCharge)
 
 /// A stationary weight may keep the frame yielding after the impact
 /// has ended. Do not treat a landing, slide or rebound as a new press.
-fn steady_press(world: &PhysicsWorld, root: BodyId, center: Vec2, up: Vec2) -> bool {
+fn steady_press(
+    world: &PhysicsWorld,
+    root: BodyId,
+    center: Vec2,
+    up: Vec2,
+    wheels: Option<[ColliderId; 2]>,
+) -> bool {
     let [batch] = world.loading_batches() else {
         return false;
     };
@@ -202,7 +280,19 @@ fn steady_press(world: &PhysicsWorld, root: BodyId, center: Vec2, up: Vec2) -> b
         if (r.point - center).dot(up) * direction <= 0.0 {
             continue;
         }
-        if r.episode.is_none() || !r.steady_contact(world.length_unit()) {
+        if r.episode.is_none() {
+            return false;
+        }
+        if !r.steady_contact(world.length_unit()) {
+            // A point leaving the ground can remain in the manifold
+            // alongside the new footprint as the wheel turns.
+            if direction < 0.
+                && r.rolling_off(world.length_unit())
+                && wheels.is_some_and(|w| w.contains(&r.colliders[side]))
+                && world.unloaded_contact(r)
+            {
+                continue;
+            }
             return false;
         }
         faces[usize::from(direction < 0.0)] = true;

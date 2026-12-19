@@ -47,9 +47,10 @@ pub enum Command {
     Cascade,
     Flooded,
     Seam,
+    Press,
 }
 impl Command {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::AimDown,
         Self::AimUp,
         Self::PowerDown,
@@ -79,6 +80,7 @@ impl Command {
         Self::Cascade,
         Self::Flooded,
         Self::Seam,
+        Self::Press,
     ];
 }
 

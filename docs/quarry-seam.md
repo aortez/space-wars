@@ -21,7 +21,8 @@ in contact with water. Gold indicates tension, blue compression and red
 a load above the local strength.
 
 - **Tab + K** or a click on the formation name restarts with the next
-  support. **T** repeats the current formation. **V** goes back to Bank.
+  support. **T** repeats the current formation. **V** goes to
+  [Under Pressure](quarry-press.md).
 - Release the drive keys before tapping **Tab** to change tanks. Drive
   with **A / D**, aim with **Left / Right** and adjust shell speed with
   **Up / Down**. **J** switches the selected tank to a cutting laser

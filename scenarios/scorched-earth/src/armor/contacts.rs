@@ -484,9 +484,25 @@ impl Duel {
             Vec::new()
         };
         // Load can reach the wheels after the step that priced the hit.
-        for (tank, gear) in tanks.iter_mut().zip(&self.running_gear) {
+        for (seat, (tank, gear)) in tanks.iter_mut().zip(&self.running_gear).enumerate() {
             if tank.health > 0.0 {
-                tank.frame.advance(world, gear, &charges, scale);
+                if seat == 1
+                    && let Some(trial) = &mut self.response
+                    && let Some(press) = trial.press.as_deref_mut()
+                {
+                    use engine_rapier::tank::FrameSupport;
+                    let support = if trial.scene == crate::Landscape::Press(crate::Press::Rolling) {
+                        FrameSupport::LoadedWheels
+                    } else {
+                        FrameSupport::AllContacts
+                    };
+                    press.record(
+                        tank.frame
+                            .advance_measured(world, gear, &charges, scale, support),
+                    );
+                } else {
+                    tank.frame.advance(world, gear, &charges, scale);
+                }
                 if tank.frame.failed() {
                     tank.health = 0.0;
                     gear.release_wheels(world, tank.body.entity.value());
