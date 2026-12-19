@@ -305,7 +305,8 @@ fn unit_coupled_mean() -> f64 {
         + spacewars_ai::c3::TRUNK_UNITS
         + spacewars_ai::c3::RECURRENT_UNITS
         + spacewars_ai::c3::LATCH_UNITS
-        - 1;
+        - 1
+        + spacewars_ai::c3::OBJECT_QUERY_UNITS;
     (spacewars_ai::c3::FAST_RECURRENT_UNITS * fast + spacewars_ai::c3::LATCH_UNITS * latch) as f64
         / spacewars_ai::c3::RECURRENT_UNITS as f64
 }
@@ -428,7 +429,8 @@ pub(super) fn arm_spec(arm: MutationArm, baseline: Mutation, phase: Phase) -> Mu
             } else {
                 baseline.sigma
             };
-            // Exact coupled counts: 133 params for a fast leaky unit, 212 for an MGU latch (mean 172.5).
+            // Exact coupled counts: 133 params for a fast leaky unit, 244 for an MGU latch
+            // (including its 32 top-down `query.weight` attention weights; mean 188.5).
             MutationSpec {
                 arm,
                 mutation: Mutation {

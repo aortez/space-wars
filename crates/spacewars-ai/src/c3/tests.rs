@@ -6,7 +6,7 @@ fn saved_genome_reproduces_tournament_draws_and_mutation() {
     let parent = C3Genome::random(42, 0);
     let restored = C3Genome::from_json(&parent.to_json().unwrap()).unwrap();
     assert_eq!(parent.id(), restored.id());
-    assert_eq!(parent.parameter_count(), 18_292);
+    assert_eq!(parent.parameter_count(), 18_804);
     assert_ne!(parent.id(), C3Genome::random(42, 1).id());
     let offspring = |genome: &C3Genome| {
         let mut draws = EvolutionDraws::new(42, 4, 2, b"offspring");
@@ -393,9 +393,7 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         }
     }
     let rf = ref_linear(&pooled_rays, &w["ray_fc.weight"], &w["ray_fc.bias"], true);
-    let q = ref_linear(&obs.self_goal, &w["query.weight"], &w["query.bias"], false);
     let mut objs = Vec::new();
-    let mut sc = Vec::new();
     for row in &obs.objects {
         if row[0] == 0.0 {
             continue;
@@ -407,23 +405,8 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
             true,
         );
         let o = ref_linear(&h, &w["object_fc2.weight"], &w["object_fc2.bias"], true);
-        sc.push(o.iter().zip(&q).map(|(a, b)| a * b).sum::<f32>() / (32.0_f32).sqrt());
         objs.push(o);
     }
-    let max = sc.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let ew: Vec<_> = sc.iter().map(|s| (s - max).exp()).collect();
-    let tot: f32 = ew.iter().sum();
-    let mut op = vec![0.0; 32];
-    for (o, weight) in objs.iter().zip(ew) {
-        for (dst, v) in op.iter_mut().zip(o) {
-            *dst += v * (weight / tot);
-        }
-    }
-    let mut x = obs.self_goal.to_vec();
-    x.extend(mf);
-    x.extend(rf);
-    x.extend(obs.geometry.nearest);
-    x.extend(op);
     let mut ref_h1 = [0.0_f32; TRUNK_UNITS];
     let mut ref_h2 = [0.0_f32; RECURRENT_UNITS];
     let alpha1: Vec<f32> = w["rec1.leak"]
@@ -437,8 +420,9 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         .map(|&l| (1.0 / (1.0 + (-l).exp())).clamp(LEAK_ALPHA_MIN, LEAK_ALPHA_MAX))
         .collect();
     let mut state = C3State::default();
-    // Run two consecutive steps so non-zero recurrent state in h1 (diagonal leaky)
-    // and h2 (16 fast leaky + 16 MGU latches) is verified against scalar f32 math.
+    // Run two consecutive steps so non-zero recurrent state in h1 (diagonal leaky),
+    // h2 (16 fast leaky + 16 MGU latches), AND top-down latch-conditioned object
+    // attention (`query` reading `[self_goal, prev_latch]`) are verified against scalar math.
     let zero_bias2 = Tensor {
         shape: vec![RECURRENT_UNITS],
         values: vec![0.0; RECURRENT_UNITS],
@@ -448,6 +432,27 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         values: vec![0.0; LATCH_UNITS],
     };
     for step in 0..2 {
+        let mut q_in = obs.self_goal.to_vec();
+        q_in.extend_from_slice(&ref_h2[FAST_RECURRENT_UNITS..]);
+        let q = ref_linear(&q_in, &w["query.weight"], &w["query.bias"], false);
+        let sc: Vec<f32> = objs
+            .iter()
+            .map(|o| o.iter().zip(&q).map(|(a, b)| a * b).sum::<f32>() / (32.0_f32).sqrt())
+            .collect();
+        let max = sc.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let ew: Vec<_> = sc.iter().map(|s| (s - max).exp()).collect();
+        let tot: f32 = ew.iter().sum();
+        let mut op = vec![0.0; 32];
+        for (o, weight) in objs.iter().zip(ew) {
+            for (dst, v) in op.iter_mut().zip(o) {
+                *dst += v * (weight / tot);
+            }
+        }
+        let mut x = obs.self_goal.to_vec();
+        x.extend(&mf);
+        x.extend(&rf);
+        x.extend(obs.geometry.nearest);
+        x.extend(op);
         let f1_x = ref_linear(&x, &w["fusion1.weight"], &w["fusion1.bias"], false);
         let rec1_w = &w["rec1.weight"].values;
         for i in 0..TRUNK_UNITS {
@@ -996,6 +1001,7 @@ fn recurrent_unit_mutation_couples_one_h2_unit_across_fusion2_rec2_and_actor() {
                     "latch_gate.bias",
                     "latch_gate.r_weight",
                     "latch_gate.x_weight",
+                    "query.weight",
                     "rec2.weight",
                 ]
             );
@@ -1005,6 +1011,7 @@ fn recurrent_unit_mutation_couples_one_h2_unit_across_fusion2_rec2_and_actor() {
                 changed_by_tensor["latch_gate.r_weight"],
                 RECURRENT_UNITS + LATCH_UNITS - 1
             );
+            assert_eq!(changed_by_tensor["query.weight"], OBJECT_QUERY_UNITS);
         }
     }
     assert!(
@@ -1173,4 +1180,77 @@ fn soft_weight_decay_preserves_leak_logits_and_pulls_back_overgrown_actor() {
         rms_after < rms_before * 0.994,
         "expected overgrown actor RMS {rms_before} to shrink, got {rms_after}"
     );
+}
+
+#[test]
+fn topdown_latch_attention_steers_object_selection_and_respects_lesions() {
+    // Wire a minimal deterministic circuit where ONLY top-down query attention
+    // connects latch u31 to the actor output (rec2 and latch_gate stay zero):
+    // - objects[0] carries payload +1 -> embedding +e0
+    // - objects[1] carries payload -1 -> embedding -e0
+    // - latch u31 (+1 vs -1) flips query[0] sign -> softmax selects objects[0] vs objects[1]
+    // - pooled[0] passes through fusion1[0] -> fusion2[0] -> actor[0].
+    let mut file = C3Genome::random(53, 0).file;
+    for t in file.weights.values_mut() {
+        t.values.fill(0.0);
+    }
+    file.weights.get_mut("object_fc1.weight").unwrap().values[0] = 4.0;
+    file.weights.get_mut("object_fc2.weight").unwrap().values[0] = 4.0;
+    let q_cols = CREATURE_SELF_FEATURES.len() + LATCH_UNITS;
+    let m = LATCH_UNITS - 1;
+    let u = FAST_RECURRENT_UNITS + m;
+    file.weights.get_mut("query.weight").unwrap().values[CREATURE_SELF_FEATURES.len() + m] = 8.0;
+    let pooled_offset = CREATURE_SELF_FEATURES.len() + 16 + 16 + 6;
+    file.weights.get_mut("fusion1.weight").unwrap().values[pooled_offset] = 4.0;
+    file.weights.get_mut("rec1.leak").unwrap().values.fill(4.0);
+    file.weights.get_mut("fusion2.weight").unwrap().values[0] = 4.0;
+    file.weights.get_mut("rec2.leak").unwrap().values.fill(4.0);
+    file.weights.get_mut("actor.weight").unwrap().values[0] = 4.0;
+    assert_eq!(
+        file.weights["query.weight"].shape,
+        vec![OBJECT_QUERY_UNITS, q_cols]
+    );
+    let genome = C3Genome::from_file(file);
+
+    let mut obs = observation();
+    obs.objects[0][0] = 1.0;
+    obs.objects[0][1] = 1.0;
+    obs.objects[1][0] = 1.0;
+    obs.objects[1][1] = -1.0;
+
+    let mut pos_state = C3State::default();
+    pos_state.hidden[u] = 1.0;
+    let mut neg_state = C3State::default();
+    neg_state.hidden[u] = -1.0;
+
+    let out_pos = genome.infer_with_state(&obs, &pos_state).unwrap();
+    let out_neg = genome.infer_with_state(&obs, &neg_state).unwrap();
+    assert!(
+        out_pos[0] > 0.7 && out_neg[0] < -0.7,
+        "latch state should steer top-down attention across competing objects: pos={:?} neg={:?}",
+        out_pos,
+        out_neg
+    );
+
+    // NoSlowMem zeroes prev_h2[16..32] before encoding, removing the top-down attention shift.
+    let les_pos = genome
+        .infer_with_lesioned_state(&obs, &pos_state, C3Lesion::NoSlowMem)
+        .unwrap();
+    let les_neg = genome
+        .infer_with_lesioned_state(&obs, &neg_state, C3Lesion::NoSlowMem)
+        .unwrap();
+    assert_eq!(les_pos, les_neg);
+    assert!(
+        les_pos[0].abs() < 1e-5,
+        "neutral attention should cancel symmetric objects: {les_pos:?}"
+    );
+
+    // NoFastMem keeps latches intact, preserving the top-down attention shift through active_h2[0].
+    let fast_pos = genome
+        .infer_with_lesioned_state(&obs, &pos_state, C3Lesion::NoFastMem)
+        .unwrap();
+    let fast_neg = genome
+        .infer_with_lesioned_state(&obs, &neg_state, C3Lesion::NoFastMem)
+        .unwrap();
+    assert!(fast_pos[0] > 0.7 && fast_neg[0] < -0.7);
 }

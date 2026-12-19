@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 /// Spatial/object features appended after `self_goal` by [`CompiledCreatureEncoder`]:
 /// `16` map + `16` rays + `6` nearest + `32` object attention = `70`.
 pub(crate) const CREATURE_FEATURE_EXTRAS: usize = 70;
+/// Output width of the object-attention `query` projection (matching `object_fc2`).
+pub(crate) const OBJECT_QUERY_UNITS: usize = 32;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,6 +106,7 @@ pub(crate) fn shapes(
 
 pub(crate) fn creature_shapes(
     self_width: usize,
+    query_context_width: usize,
     object_width: usize,
     trunk_units: usize,
     recurrent_units: usize,
@@ -113,9 +116,13 @@ pub(crate) fn creature_shapes(
     for (name, input, output) in [
         ("map_fc", 192, 16),
         ("ray_fc", 128, 16),
-        ("object_fc1", object_width - 1, 32),
-        ("object_fc2", 32, 32),
-        ("query", self_width, 32),
+        ("object_fc1", object_width - 1, OBJECT_QUERY_UNITS),
+        ("object_fc2", OBJECT_QUERY_UNITS, OBJECT_QUERY_UNITS),
+        (
+            "query",
+            self_width + query_context_width,
+            OBJECT_QUERY_UNITS,
+        ),
         ("fusion1", self_width + CREATURE_FEATURE_EXTRAS, trunk_units),
         ("fusion2", trunk_units, recurrent_units),
         ("actor", recurrent_units, heads),
@@ -143,6 +150,7 @@ pub(crate) struct Inputs<'a, const N: usize> {
 }
 
 const MAX_SELF_WIDTH: usize = 64;
+const MAX_QUERY_WIDTH: usize = MAX_SELF_WIDTH + 32;
 const MAX_FUSION_INPUT: usize = MAX_SELF_WIDTH + 102;
 
 /// Shared 2-layer circular polar-grid CNN (`conv1 -> conv2 -> pool -> map_fc`).
@@ -310,6 +318,10 @@ impl CompiledObjectAttention {
             object_fc2: packed("object_fc2")?,
             query: packed("query")?,
         })
+    }
+
+    fn query_width(&self) -> usize {
+        self.query.in_dim()
     }
 
     fn self_width(&self) -> usize {
@@ -530,14 +542,16 @@ impl CompiledEncoder {
     }
 }
 
-/// Pre-indexed, packed lean structured creature encoder (`C3 v4`):
+/// Pre-indexed, packed lean structured creature encoder (`C3 v6`):
 /// - `cells`: 2D circular polar conv (`conv1 -> conv2 -> pool -> map_fc` 192->16)
 /// - `rays`: 1D circular conv with pre-folded `(sin, cos)` bearings
 ///   (`ray_conv1 -> ray_conv2 -> max-pool 16 sectors -> ray_fc` 128->16)
-/// - `objects`: masked set attention (`object_fc1 -> object_fc2` attended by `query`)
+/// - `objects`: masked set attention (`object_fc1 -> object_fc2`) driven by a
+///   top-down `query` conditioned on `[self_goal, prev_latch]`
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledCreatureEncoder {
     self_width: usize,
+    query_context_width: usize,
     object_payload_width: usize,
     map: CompiledMapConv,
     ray_conv1_weight: [[[f32; 5]; 4]; 8],
@@ -551,7 +565,10 @@ pub(crate) struct CompiledCreatureEncoder {
 }
 
 impl CompiledCreatureEncoder {
-    pub(crate) fn new(weights: &BTreeMap<String, Tensor>) -> Result<Self, &'static str> {
+    pub(crate) fn new(
+        weights: &BTreeMap<String, Tensor>,
+        query_context_width: usize,
+    ) -> Result<Self, &'static str> {
         let get = |name: &str| {
             weights
                 .get(name)
@@ -626,13 +643,21 @@ impl CompiledCreatureEncoder {
         }
 
         let objects = CompiledObjectAttention::new(weights)?;
-        let self_width = objects.self_width();
-        if self_width > MAX_SELF_WIDTH {
-            return Err("unsupported C3 self feature width");
+        let query_width = objects.query_width();
+        let self_width = query_width
+            .checked_sub(query_context_width)
+            .ok_or("query width smaller than query context width")?;
+        if self_width == 0 || self_width > MAX_SELF_WIDTH || query_width > MAX_QUERY_WIDTH {
+            return Err("unsupported C3 self or query feature width");
+        }
+        let fusion1_in = get("fusion1.weight")?.shape.get(1).copied().unwrap_or(0);
+        if fusion1_in != self_width + CREATURE_FEATURE_EXTRAS {
+            return Err("C3 query self width does not match fusion1 input width");
         }
 
         Ok(Self {
             self_width,
+            query_context_width,
             object_payload_width: objects.object_payload_width(),
             map,
             ray_conv1_weight,
@@ -644,22 +669,26 @@ impl CompiledCreatureEncoder {
         })
     }
 
-    /// Runs the polar map conv, 1D circular ray conv, and object-attention
-    /// encoders, writing `[self_goal, map_feat(16), ray_feat(16), nearest(6), pooled(32)]`
+    /// Runs the polar map conv, 1D circular ray conv, and top-down object-attention
+    /// encoders (`query` driven by `[self_goal, query_context]`), writing
+    /// `[self_goal, map_feat(16), ray_feat(16), nearest(6), pooled(32)]`
     /// into `out` and returning its length (`self_width + 70`).
     pub(crate) fn encode_features<const N: usize>(
         &self,
         inputs: Inputs<'_, N>,
+        query_context: &[f32],
         out: &mut [f32],
     ) -> Result<usize, &'static str> {
         let len = self.self_width + CREATURE_FEATURE_EXTRAS;
         if out.len() < len
             || inputs.self_goal.len() != self.self_width
+            || query_context.len() != self.query_context_width
             || N != self.object_payload_width + 1
             || inputs.cells.len() != 1472
             || inputs.rays.len() != 128
             || inputs.objects.len() != 32
             || !all_finite(inputs.self_goal)
+            || !all_finite(query_context)
             || !all_finite(inputs.cells.as_flattened())
             || !all_finite(inputs.rays.as_flattened())
             || !all_finite(inputs.nearest)
@@ -693,11 +722,15 @@ impl CompiledCreatureEncoder {
         let mut ray_feat = [0.0_f32; 16];
         self.ray_fc.run_into(&pooled_rays, &mut ray_feat, true);
 
+        let s = self.self_width;
+        let query_len = s + self.query_context_width;
+        let mut query_in = [0.0_f32; MAX_QUERY_WIDTH];
+        query_in[..s].copy_from_slice(inputs.self_goal);
+        query_in[s..query_len].copy_from_slice(query_context);
         let mut pooled = [0.0_f32; 32];
         self.objects
-            .encode_into(inputs.self_goal, inputs.objects, &mut pooled);
+            .encode_into(&query_in[..query_len], inputs.objects, &mut pooled);
 
-        let s = self.self_width;
         out[..s].copy_from_slice(inputs.self_goal);
         out[s..s + 16].copy_from_slice(&map_feat);
         out[s + 16..s + 32].copy_from_slice(&ray_feat);

@@ -22,10 +22,12 @@ use layers::{
 };
 use std::sync::Arc;
 
-pub const ARCHITECTURE: &str = "polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-v5";
+pub const ARCHITECTURE: &str = "polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-topdown-v6";
 pub const DECISION_TICKS: u32 = 1;
 pub const PARAMETER_LIMIT: f32 = 8.0;
 pub const TRUNK_UNITS: usize = 48;
+/// Output width of the object-attention `query` projection (matching `object_fc2`).
+pub const OBJECT_QUERY_UNITS: usize = encoder::OBJECT_QUERY_UNITS;
 /// Fast fixed-leak units in `h2[0..16]` dedicated to reactive motor timing.
 pub const FAST_RECURRENT_UNITS: usize = 16;
 /// Minimal Gated Unit (MGU) input-gated latches in `h2[16..32]` for multi-second
@@ -391,6 +393,7 @@ fn tanh_trunk_into(pre: &[f32; TRUNK_UNITS], out: &mut [f32; TRUNK_UNITS]) {
 fn shapes() -> BTreeMap<String, Vec<usize>> {
     let mut expected = encoder::creature_shapes(
         CREATURE_SELF_FEATURES.len(),
+        LATCH_UNITS,
         CREATURE_OBJECT_WIDTH,
         TRUNK_UNITS,
         RECURRENT_UNITS,
@@ -469,8 +472,8 @@ impl C3Genome {
         let mut hash = Sha256::new();
         hash.update(b"spacewars.c3_genome.v1\0");
         hash.update(bytes);
-        let encoder =
-            CompiledCreatureEncoder::new(&file.weights).expect("validated C3 encoder weights");
+        let encoder = CompiledCreatureEncoder::new(&file.weights, LATCH_UNITS)
+            .expect("validated C3 encoder weights");
         let fusion1 = PackedLinear::from_tensors(
             &file.weights["fusion1.weight"],
             &file.weights["fusion1.bias"],
@@ -722,7 +725,8 @@ impl C3Genome {
     /// - `rec2.weight[u, *]` + `rec2.weight[*, u]` (recurrence)
     /// - fast leaky (`u < 16`): `rec2.leak[u]` + `latch_gate.r_weight[*, u]`
     /// - MGU latch (`u >= 16`, `m = u - 16`): `latch_gate.x_weight[m, *]` +
-    ///   `latch_gate.r_weight[m, *]` + `latch_gate.r_weight[*, u]` + `latch_gate.bias[m]`
+    ///   `latch_gate.r_weight[m, *]` + `latch_gate.r_weight[*, u]` + `latch_gate.bias[m]` +
+    ///   top-down attention column `query.weight[*, self_width + m]`
     /// - `actor.weight[*, u]` (action readout from unit `u`)
     pub fn mutated_recurrent_unit(
         &self,
@@ -796,6 +800,14 @@ impl C3Genome {
             }
             if let Some(lg_b) = file.weights.get_mut("latch_gate.bias") {
                 perturb(&mut lg_b.values[m], sigma * 1.5, draws);
+            }
+            if let Some(q_w) = file.weights.get_mut("query.weight") {
+                let scale = tensor_sigma_scale("query.weight", &q_w.shape);
+                let cols = q_w.shape[1];
+                let q_col = CREATURE_SELF_FEATURES.len() + m;
+                for row in 0..q_w.shape[0] {
+                    perturb(&mut q_w.values[row * cols + q_col], sigma * scale, draws);
+                }
             }
         }
         if let Some(act_w) = file.weights.get_mut("actor.weight") {
@@ -1183,6 +1195,7 @@ impl C3Genome {
                     nearest: &observation.geometry.nearest,
                     objects: &observation.objects,
                 },
+                &state.hidden[FAST_RECURRENT_UNITS..],
                 &mut feat,
             )
             .map_err(|err| ModelError(err.into()))?;
@@ -1306,6 +1319,7 @@ impl C3Genome {
                     nearest: &obs_ref.geometry.nearest,
                     objects: &obs_ref.objects,
                 },
+                &prev_h2[FAST_RECURRENT_UNITS..],
                 &mut feat,
             )
             .map_err(|err| ModelError(err.into()))?;

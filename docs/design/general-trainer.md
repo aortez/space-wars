@@ -179,17 +179,20 @@ lips and shortens edge-triggered re-jump latency. The genome and replay record
 the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
 · [#753](https://github.com/aortez/space-wars/issues/753)
 
-The creature C3 currently has 18,292 parameters across 15 logical layers
-(`polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-v5`, replacing the earlier
-17,012-parameter `leaky32-v4`, 47,444-parameter `leaky64x64-v3`,
-42,740-parameter MGU-16 sidecar, and 39,124-parameter stateless trunk): `cells`
-uses `conv1 -> conv2 -> pool -> map_fc (192->16)`, `rays` uses a 2-layer 1D
-circular conv with pre-folded `(sin, cos)` bearings (`ray_conv1 -> ray_conv2 ->
-16-sector max-pool -> ray_fc (128->16)`), `h1` has 48 diagonal leaky units, and
-`h2` has 32 hybrid recurrent units: 16 fast leaky units (`u00..u15`,
-`α ∈ [0.02, 0.98]`) paired with 16 Minimal Gated Unit (MGU) input-gated latches
-(`u16..u31`, `latch_gate` with closed-by-default hold biases `[-1.0, -4.5]`)
-capable of holding multi-second branch memory and writing new state in 1–2 ticks. The closed-loop benchmark drives
+The creature C3 currently has 18,804 parameters across 15 logical layers
+(`polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-topdown-v6`, building on the
+earlier 18,292-parameter `hybrid16mgu16-v5`, 17,012-parameter `leaky32-v4`,
+47,444-parameter `leaky64x64-v3`, 42,740-parameter MGU-16 sidecar, and
+39,124-parameter stateless trunk): `cells` uses `conv1 -> conv2 -> pool ->
+map_fc (192->16)`, `rays` uses a 2-layer 1D circular conv with pre-folded
+`(sin, cos)` bearings (`ray_conv1 -> ray_conv2 -> 16-sector max-pool -> ray_fc
+(128->16)`), `objects` uses masked set attention whose `query` (`47->32`) reads
+`[self_goal(31), prev_latch(16)]` for top-down memory-steered object selection,
+`h1` has 48 diagonal leaky units, and `h2` has 32 hybrid recurrent units: 16
+fast leaky units (`u00..u15`, `α ∈ [0.02, 0.98]`) paired with 16 Minimal Gated
+Unit (MGU) input-gated latches (`u16..u31`, `latch_gate` with closed-by-default
+hold biases `[-1.0, -4.5]`) capable of holding multi-second branch memory and
+writing new state in 1–2 ticks. The closed-loop benchmark drives
 one random genome through two Platforms cases from both doors. In an earlier
 20 Hz (`39,028`-parameter) measurement, those four short visits took 567 physics
 ticks and 142 decisions on each host: across three single-worker runs with the
@@ -382,8 +385,9 @@ sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
   (such as `run` or `dive`) without touching the other three controls or trunk.
 - **`unit`** (coupled single `h2` unit: `fusion2` row `u`, `rec2` row+col `u`,
   `actor` col `u`, plus `rec2.leak[u]` + `latch_gate.r_weight[*, u]` for fast
-  units or `latch_gate` row/col/bias for MGU latches): rewires one recurrent
-  feature end-to-end from sensory input through memory gate to motor output.
+  units or `latch_gate` row/col/bias + top-down `query` col for MGU latches):
+  rewires one recurrent feature end-to-end from sensory/attention input through
+  memory gate to motor output.
 - **`nes`** (per-island antithetic Rank-NES around each island's leader): pairs
   mirrored dense perturbations `leader ± δ` (`0.08 × σ × √(64/fan_in)` across
   every layer), aggregates tie-averaged centered lexicographic ranks from
@@ -393,7 +397,7 @@ sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
   an island receives `≥ 2` local NES slots (falling back to a single proposal
   or probe when an island gets only 1 slot). In generation summaries,
   `mutation.perturbations` is a rounded, share-weighted nominal budget while
-  the `nes` operator itself perturbs all 18,292 parameters densely at
+  the `nes` operator itself perturbs all 18,804 parameters densely at
   `0.08 × σ`. Per-island NES state persists atomically in `nes/<gen>.bin` and
   resets before breeding on evaluation/island-partition edits and after
   curriculum graduations.
