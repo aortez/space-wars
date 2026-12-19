@@ -279,7 +279,8 @@ Replaying those 256 seeds on both revisions changed just one
 outcome. The pilot in 83359 tipped the engine, crossed over it,
 brought it back 16 m, fired the stand and drove the block 1.210 m.
 The first two columns include that repair. We then tried the first
-512 qualifying seeds from 100000 without changing the behavior.
+512 qualifying seeds from 100000 with the same behavior. The table
+records both sets before the [recharge stop](#a-stop-on-the-way-to-the-pod).
 
 | Reached this point | First set, a67bfa12 | First set, #1089 | New set, a67bfa12 | New set, #1089 |
 | --- | ---: | ---: | ---: | ---: |
@@ -291,10 +292,10 @@ The first two columns include that repair. We then tried the first
 | Pegged a block | 0 | 1 | 0 | 1 |
 | Tested the engine and parked the sled | 0 | 1 | 0 | 1 |
 
-In the new set, the only pilot to peg a block was in 107335 on
-#1089. It could reach the peg directly. The block traveled 734 mm
-under power and 358 mm more as it coasted. The two revisions replay
-the same selected duels with scripted weather.
+In the new set the pilot in 107335 on #1089 could reach the peg
+directly. The block traveled 734 mm under power and 358 mm more
+as it coasted. The two revisions replay the same selected duels
+with scripted weather.
 
 We followed all 91 pilots who had a loose engine in the new set.
 
@@ -309,21 +310,80 @@ We followed all 91 pilots who had a loose engine in the new set.
   of a full pack including the landing reserve. In 107335 the pilot
   made three trips and launched the sled.
 
+### A stop on the way to the pod
+
+The engine in 102911 landed 60.9 m from the bench. The pilot now
+tries the near side when flying past the engine would take more
+than a full pack. If it still needs a stop, it looks for the same
+[dry foothold](../../scenarios/clock/src/stranded/scavenging.rs)
+it uses on a long trip for wood. A crow near the stop rules it out.
+
+The [plan](../../scenarios/clock/src/stranded/workshop.rs) has to
+allow time for the walk back. The pilot estimates flight time,
+including acceleration and braking on both legs, and how much it
+needs to recharge. It allows a second to find a grip and five seconds
+for the final approach, clamp, retreat and test. With the engine
+in hand it adjusts its walking speed to the distance and time left.
+If it has to walk backward, it allows three more seconds to lift the
+engine over the block. Both firings need enough time left for the
+whole half second before the valve opens.
+
+In 102911 the pilot landed halfway at 47% charge. It took off again
+0.7 seconds later at 64% and reached the engine with 11% left.
+It tipped the casing, crossed to the nozzle and walked back at up
+to 4.6 m/s. From starting the peg to finishing the proof burn took
+29.1 seconds. The sled then traveled 731 mm under power and 356 mm
+after cutoff.
+
+The [running tests](../../scenarios/clock/src/stranded/tests/wood/step/workshop.rs)
+move the loose engine before the pilot makes its plan. They check
+60 m pickups with the engine standing on either end, a crow at the
+stop and a 75 m gap where both flights are possible but the pilot
+leaves the wood unpegged. A delayed retreat checks that the pilot
+saves its charge. The seed replays leave every body where it lands.
+
+We replayed all 1,536 starts in the table. The only recorded outcome
+that changed was 102911 on #1089. Both 75 kg deliveries in the new
+set now led to a launch. We used that visit to develop the route,
+so the improvement describes these replays only.
+
+### Where the return trip runs out of time
+
+We also varied the gap on the 3268 floor with the original tanks.
+We placed the loose engine at rest on each of its four faces and
+kept the same block and pilot. The first plan allowed equal time
+for a forward carry and a backward carry. Reserving the extra time
+for the lift changed twelve outcomes. The 30-second limit stayed
+the same.
+
+| Engine to block | Parked before | Parked with time for the lift |
+| --- | ---: | ---: |
+| 50, 55, 57, 58, 60 and 62 m | 12 of 24 | 24 of 24 |
+| 65 m | 2 of 4 | 2 of 4 |
+| 69 m | 1 of 4 | 1 of 4 |
+| 70 and 75 m | 0 of 8 | 0 of 8 |
+
+At 65 m both backward carries still ran out of time. At 69 m only
+the flat engine that could be carried forward made it. At the two
+longest distances the pilot declined every trip before pegging the
+wood. Orientation becomes clear when the pilot sees the casing, so
+the estimate at the bench can still be optimistic.
+
 ### Does the engine do the work?
 
 We repeated the twelve visits that had already produced a successful
-test firing, seven on a67bfa12 and five on #1089, plus 83359 and
-107335 on #1089. For each visit we ran a control with the horizontal
-valve held shut. The pilot, motor and block had identical poses and
+test firing, seven on a67bfa12 and five on #1089, plus 83359, 102911
+and 107335 on #1089. For each visit we ran a control with the
+horizontal valve held shut. The pilot, motor and block had identical poses and
 velocities at the launch decision in each pair. Settling during the
 refit shifted the block by up to 13 mm before that decision. We
 excluded that shift from the distance.
 
-- All fourteen unpowered blocks stayed still for the next 90 ticks.
+- All fifteen unpowered blocks stayed still for the next 90 ticks.
   Each engine kept its last half-second of charge.
-- All fourteen powered blocks traveled 1.087–1.211 m. Peak speed
+- All fifteen powered blocks traveled 1.087–1.211 m. Peak speed
   was 2.73–2.93 m/s. The largest change in block angle during a
-  run was 0.11°. Eight pilots crossed twice and six could reach
+  run was 0.11°. Eight pilots crossed twice and seven could reach
   the peg directly.
 - The [running regression](../../scenarios/clock/src/stranded/tests/wood/step/workshop/sled.rs)
   also stops one pilot just before ignition. It follows the original
@@ -338,11 +398,11 @@ no distance.
 
 ### Why one sled travels another 12 cm
 
-All eight far-peg runs traveled about 1.21 m. All six near-peg runs
+All eight far-peg runs traveled about 1.21 m. All seven near-peg runs
 traveled about 1.09 m. The pilot is out of the way in both cases.
 The difference shows up under the casing.
 
-In the seven runs on #1089, the timber tilted about 0.44° while
+Across all fifteen runs, the timber tilted about 0.44° while
 pegged, with opposite slopes depending on the peg's position. The
 pilot clamps the motor while it rests on the floor. When the peg
 comes out, the timber settles and takes the casing with it. The
@@ -352,7 +412,7 @@ same pattern held in the floor contacts across both revisions.
 | --- | ---: | ---: |
 | Average share of upward contact impulse on the casing | 0% | 41% |
 | Peak speed, mean across runs | 2.93 m/s | 2.73 m/s |
-| Mean distance at rest | 1.211 m | 1.091 m |
+| Mean distance at rest | 1.211 m | 1.090 m |
 
 On the longer runs the casing cleared the floor by about 1 mm.
 On the shorter runs it slid against the floor. The ratio of sliding
