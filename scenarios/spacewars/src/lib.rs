@@ -55,7 +55,7 @@ use engine_gravity::{
 };
 use engine_rapier::{
     cannon,
-    rover::{RoverControl, RoverSnapshot, RoverSpec},
+    rover::RoverSpec,
     world::{BodyMotion, PhysicsStepMetrics, weapon::Blast},
 };
 use physics::{MechanicalContact, MechanicalEntity};
@@ -73,7 +73,7 @@ const PLANET_LAYER: i32 = -10;
 const SPACEPORT_LAYER: i32 = -5;
 const SPACEPORT_FEEDBACK_LAYER: i32 = -4;
 const PLANET_OWNERSHIP_LAYER: i32 = -3;
-const ROVER_LAYER: i32 = -2;
+const TANK_LAYER: i32 = -2;
 const EXHAUST_LAYER: i32 = -1;
 const SHIP_LAYER: i32 = 0;
 const DEBRIS_LAYER: i32 = 1;
@@ -112,14 +112,6 @@ const FLAG_WIDTH_FACTOR: f32 = 0.45;
 const FLAG_STEM_FACTOR: f32 = 0.7;
 const FLAG_RADIUS_DIVISOR: f32 = 15.0;
 const OVERVIEW_OWNERSHIP_STROKE_WIDTH: f32 = 2.25;
-const ROVER_MIN_PLANET_RADIUS: f32 = 45.0;
-const ROVER_PATROL_SPEED: f32 = 6.0;
-const ROVER_PATROL_SPEED_ERROR_SCALE: f32 = 3.0;
-const ROVER_OVERVIEW_RADIUS: f32 = 4.0;
-const ROVER_LIFE_MAX: f32 = 25.0;
-const ROVER_BUILD_SECS: f32 = 6.0;
-const ROVER_BUILD_COMPLETION_EPSILON: f32 = 1.0e-5;
-const ROVER_BREAKUP_SURFACE_MARGIN: f32 = 1.0;
 const PLANET_CAPTURE_SECS: f32 = 4.0;
 const PLANET_CAPTURE_DECAY_RATE: f32 = 0.5;
 const POD_REBUILD_SECS: f32 = 8.0;
@@ -204,13 +196,10 @@ const GRAVITY_BODY_TAG: u64 = 1;
 const GRAVITY_SHIP_TAG: u64 = 2;
 const GRAVITY_DEBRIS_TAG: u64 = 3;
 const GRAVITY_PARTICLE_TAG: u64 = 4;
-const GRAVITY_ROVER_TAG: u64 = 5;
-const GRAVITY_ROVER_FRAME_TAG: u64 = 6;
 const GRAVITY_SURFACE_PILOT_TAG: u64 = 7;
 const GRAVITY_TERRAIN_FRAGMENT_TAG: u64 = 8;
 const GRAVITY_TANK_TAG: u64 = 9;
 const GRAVITY_BASE_TAG: u64 = 10;
-const ROVER_BODY_COUNT: u64 = 3;
 
 pub const SPACEWARS_PLAYER_COUNT: usize = 2;
 pub const MAX_SPACEWARS_SEATS: usize = 4;
@@ -540,14 +529,11 @@ pub struct SpacewarsState {
     pub debris: Vec<DebrisState>,
     pub sun: Option<SunState>,
     pub planets: Vec<PlanetState>,
-    pub rovers: Vec<RoverState>,
-    pub rover_builds: Vec<RoverBuildState>,
     pub starfield: Option<StarFieldState>,
     pub particles: Vec<ParticleState>,
     pub laser_hits: Vec<LaserHit>,
     pub ship_collisions: Vec<ShipCollision>,
     pub ship_debris_collisions: Vec<ShipDebrisCollision>,
-    pub rover_debris_collisions: Vec<RoverDebrisCollision>,
     pub debris_collisions: Vec<DebrisCollision>,
     pub debris_body_collisions: Vec<DebrisBodyCollision>,
     pub body_collisions: Vec<BodyCollision>,
@@ -649,84 +635,6 @@ pub struct PlanetState {
     pub orbit_omega: f32,
     pub wrapper_angle: f32,
     pub wrapper_omega: f32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RoverState {
-    pub id: u64,
-    pub planet: usize,
-    pub owner_id: usize,
-    pub deployed_tick: u64,
-    pub intent: RoverIntent,
-    pub life: f32,
-    pub life_max: f32,
-    pub dead: bool,
-}
-
-impl RoverState {
-    fn new(id: u64, planet: usize, owner_id: usize, deployed_tick: u64) -> Self {
-        Self {
-            id,
-            planet,
-            owner_id,
-            deployed_tick,
-            intent: RoverIntent::default(),
-            life: ROVER_LIFE_MAX,
-            life_max: ROVER_LIFE_MAX,
-            dead: false,
-        }
-    }
-
-    fn apply_damage(&mut self, damage: f32) {
-        if self.dead || !damage.is_finite() || damage <= 0.0 {
-            return;
-        }
-        self.life = (self.life - damage).max(0.0);
-        self.dead = self.life <= 0.0;
-    }
-
-    fn life_fraction(self) -> f32 {
-        if self.life_max > 0.0 {
-            (self.life / self.life_max).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct RoverBuildState {
-    pub owner_id: Option<usize>,
-    /// Normalized deterministic construction progress in the range 0..=1.
-    pub progress: f32,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct RoverIntent {
-    pub throttle: f32,
-    pub brake: bool,
-}
-
-impl RoverIntent {
-    fn control(self) -> RoverControl {
-        RoverControl {
-            throttle: self.throttle,
-            brake: self.brake,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RoverObservation {
-    pub id: u64,
-    pub planet: usize,
-    pub owner_id: usize,
-    pub chassis_position: Vec2,
-    pub surface_relative_speed: f32,
-    pub grounded_wheels: u8,
-    pub suspension_lengths: [f32; 2],
-    pub life: f32,
-    pub life_max: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -840,7 +748,6 @@ pub struct LaserHit {
 pub enum LaserTarget {
     Ship(usize),
     Spaceling(usize),
-    Rover(u64),
     Tank(tanks::TankId),
     Base(bases::BaseId),
     Debris(usize),
@@ -851,12 +758,6 @@ pub enum LaserTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShipDebrisCollision {
     pub ship: usize,
-    pub debris: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RoverDebrisCollision {
-    pub rover: u64,
     pub debris: usize,
 }
 
@@ -1492,7 +1393,6 @@ impl Scenario for SpacewarsScenario {
         .to_vec();
         let physics =
             physics::SpacewarsPhysics::new(config.universe_radius as f32, &ships, sun, &planets);
-        let rover_builds = vec![RoverBuildState::default(); planets.len()];
 
         SpacewarsState {
             config,
@@ -1505,14 +1405,11 @@ impl Scenario for SpacewarsScenario {
             debris: Vec::new(),
             sun,
             planets,
-            rovers: Vec::new(),
-            rover_builds,
             starfield,
             particles: Vec::new(),
             laser_hits: Vec::new(),
             ship_collisions: Vec::new(),
             ship_debris_collisions: Vec::new(),
-            rover_debris_collisions: Vec::new(),
             debris_collisions: Vec::new(),
             debris_body_collisions: Vec::new(),
             body_collisions: Vec::new(),
@@ -1606,7 +1503,6 @@ impl SpacewarsScenario {
                 }
             }
             update_spaceports(state, dt);
-            reconcile_rover_deployments(state, dt);
         }
         if !experimental
             && state.sun.is_none()
@@ -1617,7 +1513,6 @@ impl SpacewarsScenario {
             }
         }
         state.physics.tanks.begin_sight_step();
-        update_rover_patrol(state);
 
         let universe_radius = state.config.universe_radius as f32;
         for (index, ship) in state.ships.iter_mut().enumerate() {
@@ -1692,7 +1587,7 @@ impl SpacewarsScenario {
         // game holds, so nothing that has left the game stands in a barrel.
         // Their guards aim them first, against the same world. Their rounds
         // then take bodies as the rest of the debris did.
-        let mut lifecycle = reconcile_physics(state, dt);
+        let mut lifecycle = reconcile_physics(state);
         let guards_started = Instant::now();
         state.guard_tanks();
         let guard_time = guards_started.elapsed();
@@ -1801,7 +1696,6 @@ impl SpacewarsScenario {
         surface_sortie::solar::apply_damage(state, surface_pilots, dt);
         surface_sortie::match_rules::apply_heat(state, surface_pilots, dt);
         handle_ship_deaths_with_surface_pilots(state, surface_pilots);
-        handle_rover_deaths(state);
         if let Some(forces) = surface_forces {
             forces.record_crew_support(state, surface_pilots);
         }
@@ -2045,27 +1939,6 @@ impl SpacewarsScenario {
                 counts
             },
         )
-    }
-
-    pub fn observe_rover(state: &SpacewarsState, rover_id: u64) -> Option<RoverObservation> {
-        let rover = state.rovers.iter().find(|rover| rover.id == rover_id)?;
-        let planet = state.planets.get(rover.planet)?;
-        let snapshot = state.physics.rover_snapshot(rover)?;
-        let radial = (snapshot.chassis.position - planet.position).normalized();
-        let tangent = radial.rotate_radians(core::f32::consts::FRAC_PI_2);
-        let surface_velocity = planet_surface_velocity(planet, snapshot.chassis.position);
-        Some(RoverObservation {
-            id: rover.id,
-            planet: rover.planet,
-            owner_id: rover.owner_id,
-            chassis_position: snapshot.chassis.position,
-            surface_relative_speed: (snapshot.chassis.linear_velocity - surface_velocity)
-                .dot(tangent),
-            grounded_wheels: u8::try_from(snapshot.grounded_wheel_count()).unwrap_or(u8::MAX),
-            suspension_lengths: snapshot.suspension_lengths,
-            life: rover.life,
-            life_max: rover.life_max,
-        })
     }
 
     /// Build the stable, versioned controller view for one ship.
@@ -2614,12 +2487,6 @@ fn resolve_laser_hits(
             Some(MechanicalEntity::TerrainFragment(id)) => LaserTarget::TerrainFragment(id),
             Some(MechanicalEntity::Ship(ship)) => LaserTarget::Ship(ship),
             Some(MechanicalEntity::Spaceling(player)) => LaserTarget::Spaceling(player),
-            Some(MechanicalEntity::Rover(id)) => {
-                if !state.rovers.iter().any(|rover| rover.id == id) {
-                    continue;
-                }
-                LaserTarget::Rover(id)
-            }
             Some(MechanicalEntity::Tank(entity)) => {
                 let Some(id) = state.physics.tanks.by_entity(entity) else {
                     continue;
@@ -2665,11 +2532,6 @@ fn apply_laser_hit(state: &mut SpacewarsState, hit: LaserHit) {
         LaserTarget::Ship(ship) => {
             let impulse = state.ships[hit.shooter].direction * hit.damage;
             state.ships[ship].translate_life_with_impulse(-hit.damage, impulse);
-        }
-        LaserTarget::Rover(id) => {
-            if let Some(rover) = state.rovers.iter_mut().find(|rover| rover.id == id) {
-                rover.apply_damage(hit.damage);
-            }
         }
         LaserTarget::Tank(id) => {
             let shooter = state.ships[hit.shooter].owner_id;
@@ -2734,12 +2596,6 @@ fn impact_target_data(state: &SpacewarsState, target: LaserTarget) -> Option<(Ve
             .ships
             .get(ship)
             .map(|ship| (ship.position, ship.color, 10.0)),
-        LaserTarget::Rover(id) => {
-            let rover = state.rovers.iter().find(|rover| rover.id == id)?;
-            let position = state.physics.rover_snapshot(rover)?.chassis.position;
-            let color = state.players.get(rover.owner_id)?.color;
-            Some((position, color, 8.0))
-        }
         LaserTarget::Tank(id) => {
             let (position, allegiance) = state.physics.tanks.chassis(&state.physics.world, id)?;
             Some((position, tank_color(state, allegiance), 8.0))
@@ -2773,7 +2629,6 @@ fn laser_target_salt(target: LaserTarget) -> u64 {
     match target {
         LaserTarget::Ship(ship) => 0x5100_0000 ^ ship as u64,
         LaserTarget::Spaceling(player) => 0x5ACE_0000 ^ player as u64,
-        LaserTarget::Rover(id) => 0x707E_0000 ^ id,
         LaserTarget::Tank(id) => 0x7A4C_0000 ^ id.entity(),
         LaserTarget::Base(id) => 0xBA5E_0000 ^ id.serial(),
         LaserTarget::Debris(debris) => 0xDEB0_0000 ^ debris as u64,
@@ -3032,7 +2887,6 @@ fn apply_world_gravity_with_pilots(
         debris,
         sun,
         planets,
-        rovers,
         particles,
         physics,
         gravity_solver,
@@ -3124,30 +2978,6 @@ fn apply_world_gravity_with_pilots(
             1.0,
         ));
     }
-    for rover in rovers {
-        let Some(motions) = physics.rover_body_motions(rover) else {
-            continue;
-        };
-        for (body_index, motion) in motions.into_iter().enumerate() {
-            gravity_participants.push(GravityParticipant::target(
-                tagged_gravity_id(
-                    GRAVITY_ROVER_TAG,
-                    rover_gravity_payload(rover.id, body_index),
-                ),
-                motion.position,
-                1.0,
-            ));
-        }
-        // The host planet follows a scripted kinematic orbit and therefore
-        // does not receive gravity. Measure its common external acceleration
-        // at the center (the coincident host source is ignored) so rover bodies
-        // retain local/tidal gravity without being pulled out of that frame.
-        gravity_participants.push(GravityParticipant::target(
-            tagged_gravity_id(GRAVITY_ROVER_FRAME_TAG, rover.id),
-            planets[rover.planet].position,
-            1.0,
-        ));
-    }
 
     for body in terrain
         .fragments
@@ -3210,17 +3040,9 @@ fn apply_world_gravity_with_pilots(
             },
         )
         .expect("Spacewars mechanics produce valid gravity participants");
-    let rover_frame_deltas = outputs
-        .iter()
-        .filter_map(|output| {
-            let (tag, rover_id) = split_gravity_id(output.id);
-            (tag == GRAVITY_ROVER_FRAME_TAG).then_some((rover_id, output.velocity_delta))
-        })
-        .collect::<BTreeMap<_, _>>();
     for output in outputs {
         let (tag, payload) = split_gravity_id(output.id);
         if output.velocity_delta == Vec2::ZERO
-            && tag != GRAVITY_ROVER_TAG
             && tag != GRAVITY_TANK_TAG
             && tag != GRAVITY_BASE_TAG
             && tag != GRAVITY_SURFACE_PILOT_TAG
@@ -3280,19 +3102,6 @@ fn apply_world_gravity_with_pilots(
                 let index = usize::try_from(payload).expect("particle gravity id fits usize");
                 particles[index].velocity += output.velocity_delta;
             }
-            GRAVITY_ROVER_TAG => {
-                let (rover_id, body_index) = split_rover_gravity_payload(payload);
-                let frame_delta = rover_frame_deltas
-                    .get(&rover_id)
-                    .copied()
-                    .unwrap_or(Vec2::ZERO);
-                assert!(physics.apply_rover_gravity_delta(
-                    rover_id,
-                    body_index,
-                    output.velocity_delta - frame_delta,
-                    dt,
-                ));
-            }
             GRAVITY_TERRAIN_FRAGMENT_TAG => {
                 assert!(physics.apply_gravity_delta(
                     physics::primary_body(engine_rapier::world::PhysicsId::new(payload)),
@@ -3300,22 +3109,11 @@ fn apply_world_gravity_with_pilots(
                     dt,
                 ));
             }
-            GRAVITY_BODY_TAG | GRAVITY_ROVER_FRAME_TAG => {}
+            GRAVITY_BODY_TAG => {}
             _ => unreachable!("gravity ids use known Spacewars tags"),
         }
     }
     gravity_solver.metrics()
-}
-
-fn rover_gravity_payload(rover_id: u64, body_index: usize) -> u64 {
-    rover_id * ROVER_BODY_COUNT + body_index as u64
-}
-
-fn split_rover_gravity_payload(payload: u64) -> (u64, usize) {
-    (
-        payload / ROVER_BODY_COUNT,
-        (payload % ROVER_BODY_COUNT) as usize,
-    )
 }
 
 fn tagged_gravity_id(tag: u64, payload: u64) -> GravityId {
@@ -3331,7 +3129,7 @@ fn split_gravity_id(id: GravityId) -> (u64, u64) {
     )
 }
 
-fn reconcile_physics(state: &mut SpacewarsState, dt_seconds: f32) -> physics::PhysicsLifecycle {
+fn reconcile_physics(state: &mut SpacewarsState) -> physics::PhysicsLifecycle {
     #[cfg(feature = "ccd-diagnostics")]
     let _span = step_diagnostics::Scope::new("lifecycle.reconcile");
     let mut docked_planets = [None; MAX_SPACEWARS_SEATS];
@@ -3346,12 +3144,10 @@ fn reconcile_physics(state: &mut SpacewarsState, dt_seconds: f32) -> physics::Ph
 
     state.physics.reconcile(physics::PhysicsReconcileInput {
         tick: state.tick,
-        dt_seconds,
         ships: &mut state.ships,
         debris: &mut state.debris,
         sun: state.sun,
         planets: &state.planets,
-        rovers: &state.rovers,
         docked_planets: &docked_planets,
     })
 }
@@ -3430,7 +3226,6 @@ fn resolve_physics_collisions(
 ) {
     state.ship_collisions.clear();
     state.ship_debris_collisions.clear();
-    state.rover_debris_collisions.clear();
     state.debris_collisions.clear();
     state.debris_body_collisions.clear();
     state.body_impacts.clear();
@@ -3570,67 +3365,6 @@ fn resolve_physics_collisions(
                     sparks,
                     10.0,
                     0x51DE_BA5E ^ ship as u64 ^ ((debris_index as u64) << 16),
-                );
-            }
-            (MechanicalEntity::Rover(rover_id), MechanicalEntity::Debris(debris_id)) => {
-                let Ok(rover_index) = state
-                    .rovers
-                    .binary_search_by_key(&rover_id, |rover| rover.id)
-                else {
-                    continue;
-                };
-                let Some(&debris_index) = debris_indices.get(&debris_id) else {
-                    continue;
-                };
-                let rover = state.rovers[rover_index];
-                let debris = state.debris[debris_index];
-                let Some(rover_mass) = state.physics.rover_total_mass(&rover) else {
-                    continue;
-                };
-                let speed = impact_speed(
-                    contact.impulse_magnitude,
-                    rover_mass,
-                    Some(masses.of(debris_index, &debris)),
-                );
-                // A shell's hit is its shot's, and its sparks keep the old
-                // shell's size.
-                let (damage, sparks) = if debris.kind == DebrisKind::Shell {
-                    let Some(damage) =
-                        shots::charged(state, debris_id, MechanicalEntity::Rover(rover_id))
-                    else {
-                        continue;
-                    };
-                    (damage, speed * CANNON_SHELL_SPARK_STRENGTH)
-                } else {
-                    let damage = speed * debris.damage_scalar;
-                    (damage, damage)
-                };
-                let rover_position = state
-                    .physics
-                    .rover_snapshot(&rover)
-                    .map(|snapshot| snapshot.chassis.position)
-                    .unwrap_or(state.planets[rover.planet].position);
-                let rover_color = state.players[rover.owner_id].color;
-                let normal = contact.normal;
-                let intercept = contact.point.unwrap_or(rover_position);
-
-                state.rovers[rover_index].apply_damage(damage);
-                if !contact_charges::wears(state, &debris) {
-                    damage_debris(state, debris_index, damage, normal, 0x707E_D000 ^ rover_id);
-                }
-                state.rover_debris_collisions.push(RoverDebrisCollision {
-                    rover: rover_id,
-                    debris: debris_index,
-                });
-                spawn_impact_particles(
-                    state,
-                    -normal,
-                    rover_position,
-                    intercept,
-                    rover_color,
-                    sparks,
-                    10.0,
-                    0x707E_BA5E ^ rover_id ^ ((debris_index as u64) << 16),
                 );
             }
             (MechanicalEntity::Tank(entity), MechanicalEntity::Debris(debris_id)) => {
@@ -4325,56 +4059,14 @@ fn debris_breakup_fragments(
     fragments
 }
 
-fn rover_breakup_fragments_for_state(
-    state: &SpacewarsState,
-    rover: &RoverState,
-    salt: u64,
-) -> Vec<DebrisState> {
-    let Some(motions) = state.physics.rover_body_motions(rover) else {
-        return Vec::new();
-    };
-    let color = state
-        .players
-        .get(rover.owner_id)
-        .map(|player| player.color)
-        .unwrap_or(Color::DIM_GREY);
-    let mut fragments = rover_breakup_fragments(
-        &physics::spacewars_rover_spec(),
-        motions.map(|motion| (motion, None)),
-        color,
-        Some(rover.owner_id),
-        state.seed,
-        state.tick,
-        salt,
-    );
-    if let Some(planet) = state.planets.get(rover.planet) {
-        for fragment in &mut fragments {
-            let offset = fragment.position - planet.position;
-            let outward = if offset.length_squared() > REALLY_SMALL {
-                offset.normalized()
-            } else {
-                Vec2::X
-            };
-            let minimum_radius = planet.radius * BODY_BOUNDS_RADIUS_SCALE
-                + fragment.radius
-                + ROVER_BREAKUP_SURFACE_MARGIN;
-            if offset.length() < minimum_radius {
-                fragment.position = planet.position + outward * minimum_radius;
-            }
-        }
-    }
-    fragments
-}
-
-/// The six fragments an assembly that `spec` shapes breaks into: two from its
-/// chassis and two from each wheel, given in `bodies` in that order. Each
-/// fragment moves as the point of its body it came from, and a body whose mass
-/// is given shares it between its two.
-fn rover_breakup_fragments(
+/// The six fragments a tank assembly that `spec` shapes breaks into: two from
+/// its chassis and two from each wheel, given in `bodies` in that order. Each
+/// fragment moves as the point of its body it came from and takes half its
+/// body's mass.
+fn tank_breakup_fragments(
     spec: &RoverSpec,
-    bodies: [(BodyMotion, Option<f32>); 3],
+    bodies: [(BodyMotion, f32); 3],
     color: Color,
-    owner_id: Option<usize>,
     seed: u64,
     tick: u64,
     salt: u64,
@@ -4418,9 +4110,9 @@ fn rover_breakup_fragments(
                 color.random_variation(0.08, &mut rng),
             );
             fragment.rotation_radians = motion.angle;
-            fragment.owner_id = owner_id;
+            fragment.owner_id = None;
             fragment.spawn_tick = tick;
-            fragment.inertial_mass = mass.map(|mass| mass * 0.5);
+            fragment.inertial_mass = Some(mass * 0.5);
             fragment
         })
         .collect()
@@ -5259,133 +4951,6 @@ fn refresh_player_planet_counts(state: &mut SpacewarsState) {
     }
 }
 
-fn reconcile_rover_deployments(state: &mut SpacewarsState, dt: f32) {
-    if state.rover_builds.len() > state.planets.len() {
-        state.rover_builds.truncate(state.planets.len());
-    } else {
-        state
-            .rover_builds
-            .resize(state.planets.len(), RoverBuildState::default());
-    }
-
-    let retired = state
-        .rovers
-        .iter()
-        .copied()
-        .filter(|rover| {
-            state
-                .planets
-                .get(rover.planet)
-                .map(|planet| {
-                    planet.radius < ROVER_MIN_PLANET_RADIUS
-                        || planet.owner_id != Some(rover.owner_id)
-                })
-                .unwrap_or(true)
-        })
-        .collect::<Vec<_>>();
-    let mut fragments = Vec::new();
-    for rover in &retired {
-        fragments.extend(rover_breakup_fragments_for_state(
-            state,
-            rover,
-            0x5C07_71E0 ^ rover.id,
-        ));
-    }
-    if !retired.is_empty() {
-        let retired_ids = retired
-            .iter()
-            .map(|rover| rover.id)
-            .collect::<BTreeSet<_>>();
-        state
-            .rovers
-            .retain(|rover| !retired_ids.contains(&rover.id));
-        state.debris.extend(fragments);
-    }
-
-    let mut deployed_planets = state
-        .rovers
-        .iter()
-        .map(|rover| rover.planet)
-        .collect::<BTreeSet<_>>();
-    let progress_delta = if dt.is_finite() && dt > 0.0 {
-        dt / ROVER_BUILD_SECS
-    } else {
-        0.0
-    };
-    for planet_index in 0..state.planets.len() {
-        let planet = state.planets[planet_index];
-        let eligible_owner = planet.owner_id.filter(|owner| {
-            *owner < state.players.len()
-                && planet.radius >= ROVER_MIN_PLANET_RADIUS
-                && state.terrain.supported(planet_index)
-        });
-        let build = &mut state.rover_builds[planet_index];
-        if build.owner_id != eligible_owner {
-            *build = RoverBuildState {
-                owner_id: eligible_owner,
-                progress: 0.0,
-            };
-        }
-
-        let Some(owner_id) = eligible_owner else {
-            continue;
-        };
-        if deployed_planets.contains(&planet_index) {
-            build.progress = 1.0;
-            continue;
-        }
-
-        build.progress = (build.progress.clamp(0.0, 1.0) + progress_delta).min(1.0);
-        if build.progress >= 1.0 - ROVER_BUILD_COMPLETION_EPSILON {
-            build.progress = 1.0;
-            deployed_planets.insert(planet_index);
-            state.rovers.push(RoverState::new(
-                planet_index as u64,
-                planet_index,
-                owner_id,
-                state.tick,
-            ));
-        }
-    }
-    state.rovers.sort_unstable_by_key(|rover| rover.id);
-}
-
-fn handle_rover_deaths(state: &mut SpacewarsState) {
-    let dead = state
-        .rovers
-        .iter()
-        .copied()
-        .filter(|rover| rover.dead)
-        .collect::<Vec<_>>();
-    if dead.is_empty() {
-        return;
-    }
-
-    let mut fragments = Vec::new();
-    for rover in &dead {
-        fragments.extend(rover_breakup_fragments_for_state(
-            state,
-            rover,
-            0xDEAD_7000 ^ rover.id,
-        ));
-        if let Some(build) = state.rover_builds.get_mut(rover.planet) {
-            let owner_id = state
-                .planets
-                .get(rover.planet)
-                .and_then(|planet| planet.owner_id)
-                .filter(|owner| *owner < state.players.len());
-            *build = RoverBuildState {
-                owner_id,
-                progress: 0.0,
-            };
-        }
-    }
-
-    let dead_ids = dead.iter().map(|rover| rover.id).collect::<BTreeSet<_>>();
-    state.rovers.retain(|rover| !dead_ids.contains(&rover.id));
-    state.debris.extend(fragments);
-}
-
 /// Break each failed tank into six ownerless fragments that inherit its motion
 /// and share its mass. Outpost wrecks wait for the other debris to be counted.
 fn handle_tank_deaths(
@@ -5403,11 +4968,10 @@ fn handle_tank_deaths(
         // the low chassis and kicks its fragments up as they separate.
         let mut pieces = physics::tank_spec();
         pieces.wheel_radius *= 0.5;
-        let fragments = rover_breakup_fragments(
+        let fragments = tank_breakup_fragments(
             &pieces,
-            bodies.map(|(motion, mass)| (motion, Some(mass))),
+            bodies,
             tank_color(state, wreck.loss.allegiance),
-            None,
             state.seed,
             state.tick,
             0xDEAD_7A4C ^ wreck.loss.id.entity(),
@@ -5426,46 +4990,6 @@ fn handle_tank_deaths(
         }
     }
     outpost_wrecks
-}
-
-fn update_rover_patrol(state: &mut SpacewarsState) {
-    let intents = state
-        .rovers
-        .iter()
-        .map(|rover| {
-            SpacewarsScenario::observe_rover(state, rover.id)
-                .map(rover_patrol_intent)
-                .unwrap_or_default()
-        })
-        .collect::<Vec<_>>();
-    for (rover, intent) in state.rovers.iter_mut().zip(intents) {
-        rover.intent = intent;
-    }
-}
-
-fn rover_patrol_intent(observation: RoverObservation) -> RoverIntent {
-    if observation.grounded_wheels == 0 {
-        return RoverIntent::default();
-    }
-
-    let direction = if observation.owner_id.is_multiple_of(2) {
-        1.0
-    } else {
-        -1.0
-    };
-    let directed_speed = observation.surface_relative_speed * direction;
-    if directed_speed > ROVER_PATROL_SPEED + 1.0 {
-        return RoverIntent {
-            throttle: 0.0,
-            brake: true,
-        };
-    }
-    RoverIntent {
-        throttle: direction
-            * ((ROVER_PATROL_SPEED - directed_speed) / ROVER_PATROL_SPEED_ERROR_SCALE)
-                .clamp(0.0, 1.0),
-        brake: false,
-    }
 }
 
 fn collision_normal(ship_position: Vec2, body_position: Vec2) -> Vec2 {
@@ -6853,7 +6377,6 @@ fn render_state_with_camera_and_viewport(
         } else {
             render_planet_flags(&mut frame, state, planet);
         }
-        render_rover_build_marker(&mut frame, state, planet_index, planet, options.rover_style);
     }
 
     for fragment in state.terrain.fragments.values() {
@@ -6875,28 +6398,6 @@ fn render_state_with_camera_and_viewport(
         viewport_height,
         &mut frame,
     );
-
-    for rover in &state.rovers {
-        let Some(snapshot) = state.physics.rover_snapshot(rover) else {
-            continue;
-        };
-        let color = state
-            .players
-            .get(rover.owner_id)
-            .map(|player| render_color(player.color))
-            .unwrap_or(RenderColor::WHITE);
-        match options.rover_style {
-            RoverRenderStyle::Full => {
-                render_rover(&mut frame, snapshot, color, rover.life_fraction())
-            }
-            RoverRenderStyle::SimpleMark => render_rover_mark(
-                &mut frame,
-                snapshot.chassis.position,
-                color,
-                rover.life_fraction(),
-            ),
-        }
-    }
 
     state.physics.bases.draw(&state.physics.world, &mut frame);
     for id in state.tank_ids() {
@@ -6955,7 +6456,6 @@ struct RenderOptions {
     show_particles: bool,
     show_planet_ownership_halo: bool,
     debris_style: DebrisRenderStyle,
-    rover_style: RoverRenderStyle,
     player_view: Option<(usize, f32)>,
 }
 
@@ -6968,7 +6468,6 @@ impl RenderOptions {
             show_particles: true,
             show_planet_ownership_halo: false,
             debris_style: DebrisRenderStyle::Full,
-            rover_style: RoverRenderStyle::Full,
             player_view: None,
         }
     }
@@ -6981,7 +6480,6 @@ impl RenderOptions {
             show_particles: false,
             show_planet_ownership_halo: true,
             debris_style: DebrisRenderStyle::SimpleMarks,
-            rover_style: RoverRenderStyle::SimpleMark,
             player_view: Some((player, player_view_aspect_ratio)),
         }
     }
@@ -6994,7 +6492,6 @@ impl RenderOptions {
             show_particles: true,
             show_planet_ownership_halo: false,
             debris_style: DebrisRenderStyle::Full,
-            rover_style: RoverRenderStyle::Full,
             player_view: None,
         }
     }
@@ -7007,7 +6504,6 @@ impl RenderOptions {
             show_particles: false,
             show_planet_ownership_halo: true,
             debris_style: DebrisRenderStyle::SimpleMarks,
-            rover_style: RoverRenderStyle::SimpleMark,
             player_view: Some((player, player_view_aspect_ratio)),
         }
     }
@@ -7017,12 +6513,6 @@ impl RenderOptions {
 enum DebrisRenderStyle {
     Full,
     SimpleMarks,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum RoverRenderStyle {
-    Full,
-    SimpleMark,
 }
 
 fn render_player_view_rectangle(
@@ -7680,7 +7170,7 @@ fn render_tank(frame: &mut RenderFrame, tank: &tanks::TankSnapshot, color: Rende
     };
     match tank.phase {
         tanks::TankPhase::Assembling(build) => build.draw(frame, drawing),
-        tanks::TankPhase::Operational { .. } => drawing.draw(frame, ROVER_LAYER),
+        tanks::TankPhase::Operational { .. } => drawing.draw(frame, TANK_LAYER),
     }
     let up = tank.up;
     let along = Vec2::new(up.y, -up.x);
@@ -7688,7 +7178,7 @@ fn render_tank(frame: &mut RenderFrame, tank: &tanks::TankSnapshot, color: Rende
     let length = 2.0 * spec.chassis_half_width;
     let start = chassis.position + up * TANK_HEALTH_BAR_HEIGHT - along * length * 0.5;
     frame.push_primitive(
-        ROVER_LAYER + 1,
+        TANK_LAYER + 1,
         RenderPrimitive::Line(engine_common::RenderLine::new(
             render_point(start),
             render_point(start + along * length),
@@ -7698,189 +7188,13 @@ fn render_tank(frame: &mut RenderFrame, tank: &tanks::TankSnapshot, color: Rende
     let health = (tank.health / tanks::TANK_HEALTH).clamp(0.0, 1.0);
     if health > 0.0 {
         frame.push_primitive(
-            ROVER_LAYER + 1,
+            TANK_LAYER + 1,
             RenderPrimitive::Line(engine_common::RenderLine::new(
                 render_point(start),
                 render_point(start + along * length * health),
                 Stroke::new(color, 0.35),
             )),
         );
-    }
-}
-
-fn render_rover(
-    frame: &mut RenderFrame,
-    rover: RoverSnapshot,
-    owner_color: RenderColor,
-    life_fraction: f32,
-) {
-    let spec = physics::spacewars_rover_spec();
-    let outline = RenderColor::rgba(0.02, 0.02, 0.03, 0.95);
-    let owner_color = blend_color(dim(owner_color, 0.35), owner_color, life_fraction);
-    let suspension_color = with_alpha(owner_color, 0.9);
-    for index in 0..2 {
-        let wheel = rover.wheels[index];
-        frame.push_primitive(
-            ROVER_LAYER,
-            RenderPrimitive::Line(engine_common::RenderLine::new(
-                render_point(rover.suspension_anchors[index]),
-                render_point(wheel.position),
-                Stroke::new(suspension_color, 0.3),
-            )),
-        );
-        frame.push_primitive(
-            ROVER_LAYER,
-            RenderPrimitive::Circle(RenderCircle {
-                center: render_point(wheel.position),
-                radius: spec.wheel_radius,
-                fill: Some(Fill::new(dim(owner_color, 0.22))),
-                stroke: Some(Stroke::new(owner_color, 0.24)),
-            }),
-        );
-        let spoke = Vec2::from_radians(wheel.angle) * (spec.wheel_radius * 0.75);
-        frame.push_primitive(
-            ROVER_LAYER,
-            RenderPrimitive::Line(engine_common::RenderLine::new(
-                render_point(wheel.position - spoke),
-                render_point(wheel.position + spoke),
-                Stroke::new(owner_color, 0.18),
-            )),
-        );
-    }
-
-    let chassis_points = [
-        Vec2::new(-spec.chassis_half_width, -spec.chassis_half_height),
-        Vec2::new(spec.chassis_half_width, -spec.chassis_half_height),
-        Vec2::new(spec.chassis_half_width, spec.chassis_half_height),
-        Vec2::new(-spec.chassis_half_width, spec.chassis_half_height),
-    ]
-    .map(|point| rover.chassis.position + point.rotate_radians(rover.chassis.angle));
-    frame.push_primitive(
-        ROVER_LAYER,
-        RenderPrimitive::Polygon(RenderPolygon {
-            points: chassis_points.map(render_point).to_vec(),
-            fill: Some(Fill::new(owner_color)),
-            stroke: Some(Stroke::new(outline, 0.35)),
-        }),
-    );
-
-    let bar_y = spec.chassis_half_height + 0.55;
-    let bar_start = rover.chassis.position
-        + Vec2::new(-spec.chassis_half_width, bar_y).rotate_radians(rover.chassis.angle);
-    let bar_end = rover.chassis.position
-        + Vec2::new(spec.chassis_half_width, bar_y).rotate_radians(rover.chassis.angle);
-    let health_end = bar_start + (bar_end - bar_start) * life_fraction.clamp(0.0, 1.0);
-    frame.push_primitive(
-        ROVER_LAYER,
-        RenderPrimitive::Line(engine_common::RenderLine::new(
-            render_point(bar_start),
-            render_point(bar_end),
-            Stroke::new(outline, 0.55),
-        )),
-    );
-    frame.push_primitive(
-        ROVER_LAYER,
-        RenderPrimitive::Line(engine_common::RenderLine::new(
-            render_point(bar_start),
-            render_point(health_end),
-            Stroke::new(owner_color, 0.32),
-        )),
-    );
-}
-
-fn render_rover_mark(
-    frame: &mut RenderFrame,
-    position: Vec2,
-    owner_color: RenderColor,
-    life_fraction: f32,
-) {
-    let color = blend_color(dim(owner_color, 0.35), owner_color, life_fraction);
-    frame.push_primitive(
-        ROVER_LAYER,
-        RenderPrimitive::Circle(RenderCircle {
-            center: render_point(position),
-            radius: ROVER_OVERVIEW_RADIUS,
-            fill: Some(Fill::new(color)),
-            stroke: Some(Stroke::new(RenderColor::WHITE, 0.75)),
-        }),
-    );
-}
-
-fn render_rover_build_marker(
-    frame: &mut RenderFrame,
-    state: &SpacewarsState,
-    planet_index: usize,
-    planet: &PlanetState,
-    style: RoverRenderStyle,
-) {
-    let Some(build) = state.rover_builds.get(planet_index).copied() else {
-        return;
-    };
-    let Some(owner_id) = build.owner_id else {
-        return;
-    };
-    if build.progress >= 1.0
-        || state
-            .rovers
-            .iter()
-            .any(|rover| rover.planet == planet_index)
-    {
-        return;
-    }
-    let Some(player) = state.players.get(owner_id) else {
-        return;
-    };
-
-    let progress = build.progress.clamp(0.0, 1.0);
-    let spec = physics::spacewars_rover_spec();
-    let spawn = physics::spacewars_rover_spawn_pose(planet);
-    let up = Vec2::from_radians(spawn.up_angle);
-    let position =
-        spawn.wheel_center + up * (spec.suspension_rest_length - spec.suspension_anchor_height);
-    let color = render_color(player.color);
-
-    match style {
-        RoverRenderStyle::SimpleMark => {
-            frame.push_primitive(
-                ROVER_LAYER,
-                RenderPrimitive::Circle(RenderCircle {
-                    center: render_point(position),
-                    radius: ROVER_OVERVIEW_RADIUS * (0.5 + progress * 0.5),
-                    fill: Some(Fill::new(with_alpha(color, 0.12 + progress * 0.38))),
-                    stroke: Some(Stroke::new(with_alpha(color, 0.8), 0.6)),
-                }),
-            );
-        }
-        RoverRenderStyle::Full => {
-            frame.push_primitive(
-                ROVER_LAYER,
-                RenderPrimitive::Circle(RenderCircle {
-                    center: render_point(position),
-                    radius: spec.chassis_half_width,
-                    fill: Some(Fill::new(with_alpha(color, 0.08 + progress * 0.12))),
-                    stroke: Some(Stroke::new(with_alpha(color, 0.75), 0.25)),
-                }),
-            );
-            let tangent = up.rotate_radians(core::f32::consts::FRAC_PI_2);
-            let start = position - tangent * spec.chassis_half_width;
-            let end = position + tangent * spec.chassis_half_width;
-            frame.push_primitive(
-                ROVER_LAYER,
-                RenderPrimitive::Line(engine_common::RenderLine::new(
-                    render_point(start),
-                    render_point(end),
-                    Stroke::new(with_alpha(RenderColor::BLACK, 0.85), 0.5),
-                )),
-            );
-            frame.push_primitive(
-                ROVER_LAYER,
-                RenderPrimitive::Line(engine_common::RenderLine::new(
-                    render_point(start),
-                    render_point(start + (end - start) * progress),
-                    Stroke::new(color, 0.3),
-                )),
-            );
-        }
     }
 }
 
@@ -8138,7 +7452,7 @@ mod tests {
         SpacewarsScenario::init(SpacewarsConfig::default(), seed)
     }
 
-    fn init_rover_world(seed: u64) -> SpacewarsState {
+    fn init_quiet_world(seed: u64) -> SpacewarsState {
         let config = SpacewarsConfig {
             asteroid_probability_per_sec: 0.0,
             use_starfield: false,
@@ -8147,27 +7461,14 @@ mod tests {
         SpacewarsScenario::init(config, seed)
     }
 
-    fn largest_rover_planet(state: &SpacewarsState) -> usize {
+    fn largest_planet(state: &SpacewarsState) -> usize {
         state
             .planets
             .iter()
             .enumerate()
-            .filter(|(_, planet)| planet.radius >= ROVER_MIN_PLANET_RADIUS)
             .max_by(|(_, left), (_, right)| left.radius.total_cmp(&right.radius))
             .map(|(index, _)| index)
-            .expect("default world should contain a rover-sized planet")
-    }
-
-    fn deploy_rover_on_next_step(state: &mut SpacewarsState, planet: usize, owner_id: usize) {
-        state.planets[planet].owner_id = Some(owner_id);
-        state.rover_builds[planet] = RoverBuildState {
-            owner_id: Some(owner_id),
-            progress: 1.0,
-        };
-        step(state, &[]);
-        assert_eq!(state.rovers.len(), 1);
-        assert_eq!(state.rovers[0].planet, planet);
-        assert_eq!(state.rovers[0].owner_id, owner_id);
+            .expect("default world should contain a planet")
     }
 
     fn step(state: &mut SpacewarsState, actions: &[Action]) -> StepResult {
@@ -11018,7 +10319,7 @@ mod tests {
         let head_offset = desired_head - ship_mount_center(&state.ships[0]);
         state.ships[0].position += head_offset;
         let direction = state.ships[0].direction;
-        reconcile_physics(&mut state, 1.0 / 60.0);
+        reconcile_physics(&mut state);
         state.physics.step(1.0 / 60.0);
 
         state.apply_action(SpacewarsAction::SetLaser {
@@ -11458,7 +10759,7 @@ mod tests {
             // Positive grazing damage below one health ULP still applies the
             // established breakup shrink; it must eventually retire the body.
             state.debris[0].apply_damage(f32::EPSILON * 0.01);
-            reconcile_physics(&mut state, 1.0 / 60.0);
+            reconcile_physics(&mut state);
             let fragment = state.debris[0];
             if fragment.dead {
                 assert!(fragment.fragmented);
@@ -11681,7 +10982,7 @@ mod tests {
         state
             .debris
             .push(debris_breakup_fragments(&round, 42, 1, 0, 0)[0]);
-        reconcile_physics(&mut state, 1.0 / 60.0);
+        reconcile_physics(&mut state);
         // The asteroid's chip, one of its pieces and the round's piece.
         for index in [1, 4, 5] {
             let fragment = state.debris[index];
@@ -11691,7 +10992,7 @@ mod tests {
                 let wear = -0.05 * state.debris[index].life_max;
                 state.debris[index].translate_life(wear);
             }
-            reconcile_physics(&mut state, 1.0 / 60.0);
+            reconcile_physics(&mut state);
             let fragment = state.debris[index];
             assert!(!fragment.dead && fragment.radius < 0.8 * radius, "{index}");
             let worn = share * fragment.radius / radius;
@@ -12616,361 +11917,49 @@ mod tests {
     }
 
     #[test]
-    fn owned_planet_deploys_rover_into_canonical_physics_and_gravity() {
-        let mut state = init_rover_world(123);
-        let planet = largest_rover_planet(&state);
-        let baseline_bodies = state.physics.body_count();
-
-        step(&mut state, &[]);
-        let baseline_gravity_targets = state.last_step_metrics.gravity.target_count;
-        assert!(state.rovers.is_empty());
-
-        state.planets[planet].owner_id = Some(0);
-        step(&mut state, &[]);
-
-        assert!(state.rovers.is_empty());
-        assert_eq!(state.rover_builds[planet].owner_id, Some(0));
-        assert_close(
-            state.rover_builds[planet].progress,
-            1.0 / 60.0 / ROVER_BUILD_SECS,
-        );
-        assert_eq!(state.physics.body_count(), baseline_bodies);
-
-        state.rover_builds[planet].progress = 1.0;
-        step(&mut state, &[]);
-
-        assert_eq!(state.rovers.len(), 1);
-        assert_eq!(
-            state.rovers[0],
-            RoverState::new(planet as u64, planet, 0, 2)
-        );
-        assert_eq!(state.rover_builds[planet].progress, 1.0);
-        assert!(SpacewarsScenario::observe_rover(&state, planet as u64).is_some());
-        assert_eq!(state.physics.body_count(), baseline_bodies + 3);
-        assert_eq!(
-            state.last_step_metrics.gravity.target_count,
-            baseline_gravity_targets + 4
-        );
-    }
-
-    #[test]
-    fn planets_below_rover_size_threshold_do_not_deploy_one() {
-        let mut state = init_rover_world(123);
-        let planet = largest_rover_planet(&state);
-        state.planets[planet].radius = ROVER_MIN_PLANET_RADIUS - 0.01;
-        state.planets[planet].mass = body_mass(state.planets[planet].radius);
-        state.planets[planet].owner_id = Some(0);
-
-        step(&mut state, &[]);
-
-        assert!(state.rovers.is_empty());
-    }
-
-    #[test]
-    fn rover_is_replaced_on_capture_and_removed_when_planet_becomes_unowned() {
-        let mut state = init_rover_world(123);
-        let planet = largest_rover_planet(&state);
-        let baseline_bodies = state.physics.body_count();
-        deploy_rover_on_next_step(&mut state, planet, 0);
-        assert_eq!(state.physics.body_count(), baseline_bodies + 3);
-
-        state.planets[planet].owner_id = Some(1);
-        step(&mut state, &[]);
-
-        assert!(state.rovers.is_empty());
-        assert_eq!(state.rover_builds[planet].owner_id, Some(1));
-        assert!(state.rover_builds[planet].progress > 0.0);
-        assert!(state.rover_builds[planet].progress < 1.0);
-        assert_eq!(state.debris.len(), 6);
-        assert_eq!(state.physics.body_count(), baseline_bodies + 6);
-        assert!(SpacewarsScenario::observe_rover(&state, planet as u64).is_none());
-
-        state.rover_builds[planet].progress = 1.0;
-        step(&mut state, &[]);
-
-        assert_eq!(state.rovers.len(), 1);
-        assert_eq!(state.rovers[0].id, planet as u64);
-        assert_eq!(state.rovers[0].owner_id, 1);
-        assert_eq!(state.rovers[0].deployed_tick, 2);
-        assert_eq!(state.physics.body_count(), baseline_bodies + 9);
-        assert!(SpacewarsScenario::observe_rover(&state, planet as u64).is_some());
-
-        state.planets[planet].owner_id = None;
-        step(&mut state, &[]);
-
-        assert!(state.rovers.is_empty());
-        assert!(SpacewarsScenario::observe_rover(&state, planet as u64).is_none());
-        assert_eq!(state.debris.len(), 12);
-        assert_eq!(state.physics.body_count(), baseline_bodies + 12);
-    }
-
-    #[test]
-    fn rover_patrol_stays_attached_to_moving_spinning_planet() {
-        let mut state = init_rover_world(123);
-        let planet_index = largest_rover_planet(&state);
-        deploy_rover_on_next_step(&mut state, planet_index, 0);
-
-        let start_planet = state.planets[planet_index];
-        let start = SpacewarsScenario::observe_rover(&state, planet_index as u64)
-            .expect("deployed rover should be observable");
-        let start_offset = start.chassis_position - start_planet.position;
-        let mut previous_surface_angle =
-            start_offset.y.atan2(start_offset.x) - start_planet.wrapper_angle;
-        let mut accumulated_surface_travel = 0.0_f32;
-        let mut grounded_ticks = 0;
-        let mut controlled_ticks = 0;
-        let mut minimum_radial_distance = f32::INFINITY;
-        let mut maximum_radial_distance = 0.0_f32;
-
-        for _ in 0..600 {
-            step(&mut state, &[]);
-            let planet = state.planets[planet_index];
-            let observation = SpacewarsScenario::observe_rover(&state, planet_index as u64)
-                .expect("active rover should remain observable");
-            let radial_distance = observation.chassis_position.distance_to(planet.position);
-            minimum_radial_distance = minimum_radial_distance.min(radial_distance);
-            maximum_radial_distance = maximum_radial_distance.max(radial_distance);
-            grounded_ticks += usize::from(observation.grounded_wheels > 0);
-            controlled_ticks += usize::from(
-                state.rovers[0].intent.throttle.abs() > 0.01 || state.rovers[0].intent.brake,
-            );
-            let offset = observation.chassis_position - planet.position;
-            let surface_angle = offset.y.atan2(offset.x) - planet.wrapper_angle;
-            let angle_delta = (surface_angle - previous_surface_angle + core::f32::consts::PI)
-                .rem_euclid(core::f32::consts::TAU)
-                - core::f32::consts::PI;
-            accumulated_surface_travel += angle_delta.abs();
-            previous_surface_angle = surface_angle;
-        }
-
-        let end_planet = state.planets[planet_index];
-        let surface_radius = end_planet.radius * BODY_BOUNDS_RADIUS_SCALE;
-
-        assert!(
-            minimum_radial_distance > surface_radius - 3.0,
-            "rover sank below planet surface: minimum {minimum_radial_distance}, surface {surface_radius}"
-        );
-        assert!(
-            maximum_radial_distance < surface_radius + 15.0,
-            "rover drifted away from planet: maximum {maximum_radial_distance}, surface {surface_radius}"
-        );
-        assert!(grounded_ticks > 500, "rover should remain grounded");
-        assert!(
-            controlled_ticks > 500,
-            "patrol should keep driving or braking the rover"
-        );
-        assert!(
-            accumulated_surface_travel > 0.05,
-            "patrol should travel around the planet surface"
-        );
-    }
-
-    #[test]
-    fn rover_deployment_and_patrol_replay_bit_for_bit() {
-        let mut first = init_rover_world(123);
-        let mut replay = init_rover_world(123);
-        let planet = largest_rover_planet(&first);
-        deploy_rover_on_next_step(&mut first, planet, 0);
-        deploy_rover_on_next_step(&mut replay, planet, 0);
-
-        for _ in 0..180 {
-            step(&mut first, &[]);
-            step(&mut replay, &[]);
-
-            assert_eq!(first.rovers, replay.rovers);
-            assert_eq!(
-                SpacewarsScenario::observe_rover(&first, planet as u64),
-                SpacewarsScenario::observe_rover(&replay, planet as u64)
-            );
-            assert_eq!(
-                first.physics.snapshot_bytes(),
-                replay.physics.snapshot_bytes()
-            );
-        }
-    }
-
-    #[test]
-    fn rover_build_progress_is_deterministic_and_only_deploys_when_complete() {
-        let mut state = init_rover_world(123);
-        let planet = largest_rover_planet(&state);
-        state.planets[planet].owner_id = Some(0);
-
-        for _ in 0..359 {
-            reconcile_rover_deployments(&mut state, 1.0 / 60.0);
-        }
-
-        assert!(state.rovers.is_empty());
-        assert!(state.rover_builds[planet].progress < 1.0);
-
-        reconcile_rover_deployments(&mut state, 1.0 / 60.0);
-        assert_eq!(state.rover_builds[planet].progress, 1.0);
-        assert_eq!(
-            state.rovers,
-            vec![RoverState::new(planet as u64, planet, 0, 0)]
-        );
-    }
-
-    #[test]
-    fn rover_build_progress_is_visible_before_deployment() {
-        let mut state = init_rover_world(123);
-        let planet = largest_rover_planet(&state);
-        state.planets[planet].owner_id = Some(0);
-        step(&mut state, &[]);
-
-        let player_frame = SpacewarsScenario::render_frame(&state);
-        let rover_layer = player_frame
-            .layers
-            .iter()
-            .find(|layer| layer.z == ROVER_LAYER)
-            .expect("player view should show rover construction");
-        assert_eq!(rover_layer.primitives.len(), 3);
-        assert_eq!(
-            rover_layer
-                .primitives
-                .iter()
-                .filter(|primitive| matches!(primitive, RenderPrimitive::Circle(_)))
-                .count(),
-            1
-        );
-        assert_eq!(
-            rover_layer
-                .primitives
-                .iter()
-                .filter(|primitive| matches!(primitive, RenderPrimitive::Line(_)))
-                .count(),
-            2
-        );
-
-        let overview = render_overview_state(&state, 0, 0.75);
-        let overview_layer = overview
-            .layers
-            .iter()
-            .find(|layer| layer.z == ROVER_LAYER)
-            .expect("overview should show rover construction");
-        assert_eq!(overview_layer.primitives.len(), 1);
-        let RenderPrimitive::Circle(mark) = &overview_layer.primitives[0] else {
-            panic!("overview construction marker should be circular");
-        };
-        assert!(mark.radius >= ROVER_OVERVIEW_RADIUS * 0.5);
-        assert!(mark.radius < ROVER_OVERVIEW_RADIUS);
-    }
-
-    #[test]
-    fn laser_damages_and_destroys_rover_then_restarts_construction() {
-        let mut state = init_rover_world(123);
-        let planet = largest_rover_planet(&state);
-        deploy_rover_on_next_step(&mut state, planet, 0);
-        let rover_id = state.rovers[0].id;
-        let snapshot = state
-            .physics
-            .rover_snapshot(&state.rovers[0])
-            .expect("deployed rover should have physics");
-        let radial = (snapshot.chassis.position - state.planets[planet].position).normalized();
-        let origin = snapshot.chassis.position + radial * 20.0;
-        let beam = LaserBeamState {
-            head: origin,
-            tail: origin - radial * 40.0,
-            direction: -radial,
-        };
-        state.ships[1].laser_beam = Some(beam);
-        let initial_life = state.rovers[0].life;
-
-        let hits = resolve_laser_hits(&mut state, &[]);
-
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].target, LaserTarget::Rover(rover_id));
-        assert!(hits[0].damage > 0.0);
-        assert_close(state.rovers[0].life, initial_life - hits[0].damage);
-        assert!(!state.rovers[0].dead);
-
-        state.rovers[0].life = hits[0].damage * 0.5;
-        state.ships[1].laser_beam = Some(beam);
-        let hits = resolve_laser_hits(&mut state, &[]);
-        assert_eq!(hits[0].target, LaserTarget::Rover(rover_id));
-        assert!(state.rovers[0].dead);
-
-        handle_rover_deaths(&mut state);
-
-        assert!(state.rovers.is_empty());
-        assert_eq!(state.debris.len(), 6);
-        assert!(state.debris.iter().all(|debris| {
-            debris.kind == DebrisKind::Fragment
-                && debris.owner_id == Some(0)
-                && debris.spawn_tick == state.tick
-        }));
-        assert_eq!(state.rover_builds[planet].owner_id, Some(0));
-        assert_eq!(state.rover_builds[planet].progress, 0.0);
-
-        step(&mut state, &[]);
-        assert!(state.rovers.is_empty());
-        assert!(state.rover_builds[planet].progress > 0.0);
-        state.rover_builds[planet].progress = 1.0;
-        step(&mut state, &[]);
-
-        assert_eq!(state.rovers.len(), 1);
-        assert_eq!(state.rovers[0].id, rover_id);
-        assert_eq!(state.rovers[0].life, ROVER_LIFE_MAX);
-        assert!(!state.rovers[0].dead);
-    }
-
-    #[test]
     fn a_shell_contact_without_a_shot_charges_nothing() {
-        let mut state = init_rover_world(123);
-        let planet = largest_rover_planet(&state);
-        deploy_rover_on_next_step(&mut state, planet, 0);
-        let rover = state.rovers[0];
-        let rover_position = state
-            .physics
-            .rover_snapshot(&rover)
-            .expect("deployed rover should have physics")
-            .chassis
-            .position;
+        let mut state = init_quiet_world(123);
+        let ship_position = state.ships[0].position;
         state.debris.push(DebrisState::new_shell(
             1,
             state.tick.saturating_sub(1),
-            rover_position + Vec2::X * 20.0,
+            ship_position + Vec2::X * 20.0,
             -Vec2::X * CANNON_SHELL_SPEED,
             0.0,
         ));
         // The shell has a body, but no shot carries it.
-        let _ = reconcile_physics(&mut state, 1.0 / 60.0);
+        let _ = reconcile_physics(&mut state);
         let shell = state.debris[0].physics_id;
         assert_ne!(shell, 0);
         assert!(!state.debris[0].shot);
         let ship_life = state.ships[0].life;
-        let contact = |a| MechanicalContact {
-            a,
-            b: MechanicalEntity::Debris(shell),
-            point: Some(rover_position),
-            normal: Vec2::X,
-            impulse_magnitude: 2_000.0,
-            closing_speed: 100.0,
-            started: true,
-        };
         let masses = DebrisMasses::before_damage(&state.debris);
 
         resolve_physics_collisions(
             &mut state,
-            &[
-                contact(MechanicalEntity::Rover(rover.id)),
-                contact(MechanicalEntity::Ship(0)),
-            ],
+            &[MechanicalContact {
+                a: MechanicalEntity::Ship(0),
+                b: MechanicalEntity::Debris(shell),
+                point: Some(ship_position),
+                normal: Vec2::X,
+                impulse_magnitude: 2_000.0,
+                closing_speed: 100.0,
+                started: true,
+            }],
             &BTreeSet::new(),
             &masses,
         );
 
         // A shell's hit is its shot's, so however hard the contact pushes, it
         // costs nothing and records nothing.
-        assert!(state.rover_debris_collisions.is_empty());
         assert!(state.ship_debris_collisions.is_empty());
-        assert_eq!(state.rovers[0].life, rover.life);
         assert_eq!(state.ships[0].life, ship_life);
         assert_eq!(state.debris[0].life, 1.0);
     }
 
     #[test]
     fn a_shot_that_charges_a_ship_nothing_still_sparks_as_a_shell_did() {
-        let mut state = init_rover_world(123);
+        let mut state = init_quiet_world(123);
         let ship_position = state.ships[1].position;
         let mut shell = DebrisState::new_shell(
             0,
@@ -12981,7 +11970,7 @@ mod tests {
         );
         shell.inertial_mass = Some(weapons::ROUND_MASS);
         state.debris.push(shell);
-        let _ = reconcile_physics(&mut state, 1.0 / 60.0);
+        let _ = reconcile_physics(&mut state);
         let shell = state.debris[0].physics_id;
         // The shot stopped on ship 1 uncharged, as protection or a pod outside
         // a match would leave it.
@@ -13025,8 +12014,8 @@ mod tests {
 
     #[test]
     fn debris_sparks_on_a_body_only_when_it_strikes_it() {
-        let mut state = init_rover_world(123);
-        let planet = largest_rover_planet(&state);
+        let mut state = init_quiet_world(123);
+        let planet = largest_planet(&state);
         let surface = state.planets[planet].position + Vec2::X * state.planets[planet].radius;
         state.debris.push(DebrisState::new(
             DebrisKind::Asteroid,
@@ -13036,7 +12025,7 @@ mod tests {
             ASTEROID_DAMAGE_SCALAR,
             Color::DIM_GREY,
         ));
-        let _ = reconcile_physics(&mut state, 1.0 / 60.0);
+        let _ = reconcile_physics(&mut state);
         let rock = state.debris[0].physics_id;
         assert_ne!(rock, 0);
         state.particles.clear();
@@ -13074,39 +12063,32 @@ mod tests {
     }
 
     #[test]
-    fn an_asteroid_broken_earlier_in_the_step_strikes_a_rover_as_hard_as_a_whole_one() {
-        let mut state = init_rover_world(123);
-        let planet = largest_rover_planet(&state);
-        deploy_rover_on_next_step(&mut state, planet, 0);
-        let rover = state.rovers[0];
-        let rover_position = state
-            .physics
-            .rover_snapshot(&rover)
-            .expect("deployed rover should have physics")
-            .chassis
-            .position;
+    fn an_asteroid_broken_earlier_in_the_step_strikes_a_ship_as_hard_as_a_whole_one() {
+        let mut state = init_quiet_world(123);
+        let ship_position = state.ships[0].position;
+        let ship_life = state.ships[0].life;
         state.debris.push(DebrisState::new(
             DebrisKind::Asteroid,
-            rover_position + Vec2::X * 20.0,
+            ship_position + Vec2::X * 20.0,
             -Vec2::X * 100.0,
             5.0,
             ASTEROID_DAMAGE_SCALAR,
             Color::DIM_GREY,
         ));
-        let _ = reconcile_physics(&mut state, 1.0 / 60.0);
+        let _ = reconcile_physics(&mut state);
         let rock = state.debris[0].physics_id;
-        let rover_mass = state.physics.rover_total_mass(&rover).unwrap();
+        let ship_mass = state.ships[0].mass();
         let rock_mass = state.debris[0].mass();
         // About what a 100 u/s strike that bounces straight back gives.
-        let impulse = 2.0 * 100.0 * rover_mass * rock_mass / (rover_mass + rock_mass);
+        let impulse = 2.0 * 100.0 * ship_mass * rock_mass / (ship_mass + rock_mass);
         let masses = DebrisMasses::before_damage(&state.debris);
         let strike = |mut state: SpacewarsState| {
             resolve_physics_collisions(
                 &mut state,
                 &[MechanicalContact {
-                    a: MechanicalEntity::Rover(rover.id),
+                    a: MechanicalEntity::Ship(0),
                     b: MechanicalEntity::Debris(rock),
-                    point: Some(rover_position),
+                    point: Some(ship_position),
                     normal: Vec2::X,
                     impulse_magnitude: impulse,
                     closing_speed: 100.0,
@@ -13115,111 +12097,15 @@ mod tests {
                 &BTreeSet::new(),
                 &masses,
             );
-            state.rovers[0].life
+            state.ships[0].life
         };
         let whole = strike(state.clone());
-        assert!(whole < rover.life);
+        assert!(whole < ship_life);
         // As a beam that breaks the rock earlier in the step would.
         let fatal = state.debris[0].life_max;
         damage_debris(&mut state, 0, fatal, -Vec2::X, 0x1A5E_0000);
         assert!(state.debris[0].dead);
         assert_eq!(strike(state), whole);
-    }
-
-    #[test]
-    fn armed_shell_reaches_rover_through_rapier_contact_pipeline() {
-        let mut state = init_rover_world(123);
-        let planet = largest_rover_planet(&state);
-        deploy_rover_on_next_step(&mut state, planet, 0);
-        let rover = state.rovers[0];
-        let snapshot = state
-            .physics
-            .rover_snapshot(&rover)
-            .expect("deployed rover should have physics");
-        let radial = (snapshot.chassis.position - state.planets[planet].position).normalized();
-        state.debris.push(DebrisState::new_shell(
-            1,
-            state.tick.saturating_sub(1),
-            snapshot.chassis.position + radial * 12.0,
-            -radial * CANNON_SHELL_SPEED,
-            0.0,
-        ));
-
-        let mut collision = None;
-        for _ in 0..6 {
-            step(&mut state, &[]);
-            if let Some(hit) = state.rover_debris_collisions.first().copied() {
-                collision = Some(hit);
-                break;
-            }
-        }
-
-        assert_eq!(
-            collision,
-            Some(RoverDebrisCollision {
-                rover: rover.id,
-                debris: 0,
-            })
-        );
-        assert!(
-            state.rovers.is_empty(),
-            "a direct cannon hit should be lethal"
-        );
-        assert_eq!(state.rover_builds[planet].progress, 0.0);
-    }
-
-    #[test]
-    fn rover_has_detailed_player_rendering_and_simplified_overview_mark() {
-        let mut state = init_rover_world(123);
-        let planet = largest_rover_planet(&state);
-        deploy_rover_on_next_step(&mut state, planet, 0);
-        let owner_color = render_color(state.players[0].color);
-
-        let player_frame = SpacewarsScenario::render_frame(&state);
-        let rover_layer = player_frame
-            .layers
-            .iter()
-            .find(|layer| layer.z == ROVER_LAYER)
-            .expect("player view should render the rover");
-        assert_eq!(rover_layer.primitives.len(), 9);
-        assert_eq!(
-            rover_layer
-                .primitives
-                .iter()
-                .filter(|primitive| matches!(primitive, RenderPrimitive::Circle(_)))
-                .count(),
-            2
-        );
-        assert_eq!(
-            rover_layer
-                .primitives
-                .iter()
-                .filter(|primitive| matches!(primitive, RenderPrimitive::Line(_)))
-                .count(),
-            6
-        );
-        assert_eq!(
-            rover_layer
-                .primitives
-                .iter()
-                .filter(|primitive| matches!(primitive, RenderPrimitive::Polygon(_)))
-                .count(),
-            1
-        );
-
-        let overview = render_overview_state(&state, 0, 0.75);
-        let overview_layer = overview
-            .layers
-            .iter()
-            .find(|layer| layer.z == ROVER_LAYER)
-            .expect("overview should retain a rover mark");
-        assert_eq!(overview_layer.primitives.len(), 1);
-        let RenderPrimitive::Circle(mark) = &overview_layer.primitives[0] else {
-            panic!("overview rover should be a simple circular mark");
-        };
-        assert_eq!(mark.radius, ROVER_OVERVIEW_RADIUS);
-        assert_eq!(mark.fill, Some(Fill::new(owner_color)));
-        assert_eq!(mark.stroke, Some(Stroke::new(RenderColor::WHITE, 0.75)));
     }
 
     #[test]

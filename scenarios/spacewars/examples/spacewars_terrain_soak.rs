@@ -622,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn grid_cut_and_rover_remain_bounded_through_the_original_runaway_window() {
+    fn grid_cut_remains_bounded_through_the_original_runaway_window() {
         let run = run_case(
             Case::Fragments,
             42,

@@ -317,11 +317,10 @@ around its collision shape's perimeter.
 | Ship hull | ship hull | plate around the open-winged hull's 28.35 perimeter, 2 deep into the screen | 88,455, for 100 health | 884.6 |
 | Escape pod hull, in a match | pod hull | plate around the pod's 7.39 perimeter, 1 deep | 17,724, for 100 health | 177.2 |
 | Pilot on foot | pilot tissue | the pilot's capsule, 0.3 deep | 2,632, for 100 health | 26.3 |
-| Asteroid, or a breakup piece weighed by its size, such as a ship's or a rover's | asteroid rock | what the body weighed when made, giving way 1 deep behind a struck face | 4,398 per unit of radius | 1,400 |
+| Asteroid, or a breakup piece weighed by its size, such as a ship's | asteroid rock | what the body weighed when made, giving way 1 deep behind a struck face | 4,398 per unit of radius | 1,400 |
 | Asteroid's chip or breakup piece | asteroid rock | its share of what the asteroid weighed, giving way 1 deep behind a struck face | 700 per unit of that share | 56 to 654 |
 | Cannon shell | shell | what the shell weighed when fired | 375 for a round, or 4,712 for a classic shell, for 1 health | 375 or 4,712 |
 | Tank's round | shell | the shared cannon's casing, 0.025 | 75, for 1 health | 75 |
-| Rover hull | hull | plate around the chassis's 11.2 perimeter, 2 deep | 8,960, for 25 health | 358.4 |
 | Tank armor | armor | [Scorched's plate](#scorched-tanks), 3.411 m³ | 34,109, for 100 health | 341.1 |
 | Physical base or scaffold | base frame | [six solids](../spacewars-terrain.md#base-integrity-and-destruction-243), 0.7872 m³ | 177.12 | 1.7712 per percentage point |
 
@@ -336,7 +335,7 @@ energy would need ([#246](https://github.com/aortez/space-wars/issues/246)).
 - **Debris breaks early.** By the game's rule, debris breaks once it loses a
   fifth of its health. So a fifth of the capacity in the table breaks it, and
   its region never fails.
-- **Work per point.** A ship or a rover built with more health has more hull,
+- **Work per point.** A ship built with more health has more hull,
   not tougher hull, so a point of its health stands for the same work however
   it was built. An asteroid takes the same work per point at any size,
   because its health and its weight both grow with its radius, and so does
@@ -371,9 +370,9 @@ toughness raised, for the laser, as [Lasers as beams](#lasers-as-beams) says.
   in open space, where the old rules took 17.9. At 500 it takes 51.4, where
   they took 29.4. Shells carry the firing ship's velocity, so a kill takes
   about 2 to 19 rounds, against about 3 to 6 before.
-- **Estimates.** The rover keeps the reference hull, and a round still
-  destroys one. The plate depths and the depths into the screen are estimates
-  from each body's size, which the toughness absorbs.
+- **Estimates.** The plate depths and the depths into the screen are estimates
+  from each body's size, which the toughness absorbs. The legacy Spacewars
+  patrol rover has been retired in favor of the shared tank (#766).
 - **Tank armor.** In the match fixture the tank is held still before
   each round. The 3.7 m tank loses 21.74 health per full hit and breaks
   up on the fifth. A ship in the same test breaks up on the fourth.
@@ -514,9 +513,6 @@ keep their old size.
   on planets, the sun, terrain and the edge of the universe.
 - **Other bodies.** The rest keep their materials, and the beam wears them at
   its own rate:
-  - A rover keeps the reference hull, so each pulse costs it 2.5 times the old
-    damage. A rover 40 units off lasts 1.5 seconds in the beam, where it lasted
-    3.7 in the old laser.
   - Rock takes 0.64 times the old damage from each pulse, so an asteroid lasts
     about 1.6 times as long in the beam.
   - Each point of tank health stands for 341.1 work. A tank 40 m
@@ -755,7 +751,7 @@ Scorched's shells:
 
 `scenarios/spacewars/src/integrity.rs` covers:
 
-- the hulls' perimeters, measured on the ship's, the pod's and the rover's
+- the hulls' perimeters, measured on the ship's and the pod's
   collision shapes, the area of the pilot's capsule, and each section the
   plate or tissue its volume counts;
 - the capacities, work per point and sections of the table above, and each
@@ -765,14 +761,14 @@ Scorched's shells:
   health that is zero, negative or not finite;
 - work and health converting both ways, with full health standing for the
   whole capacity;
-- a ship built with five times the health, and a rover with twice, having
-  that much more hull at the same work per point;
+- a ship built with five times the health having that much more hull at the
+  same work per point;
 - debris regions weighing what the debris weighed when made, rock taking the
   same work per point at any size, and chipping and shrinking leaving the
   region alone;
 - debris breaking by the game's rule while its region is still nearly four
   fifths whole;
-- a contact's damage, a repair and a rover's damage moving the region;
+- a contact's damage and a repair moving the region;
 - the calibrated materials differing from the reference ones only in
   toughness.
 
@@ -789,7 +785,7 @@ shells as shots:
   leaves the game;
 - a round that a laser destroys in the step it strikes a ship or a pod landing
   no hit and counting none;
-- a shot recording no contact with a ship or a rover it did not charge;
+- a shot recording no contact with a ship it did not charge;
 - a shell contact that no shot carries costing neither the body nor the shell
   and recording nothing, however hard it pushes;
 - a shot that charges a ship nothing still counting its hit and throwing the
@@ -797,8 +793,6 @@ shells as shots:
 - two shots in one step charging a ship no more than it has;
 - a round costing asteroids of radius 10, 40 and 100 what it did under the
   old rules, with the same chips and exactly what its shot charged;
-- a round destroying a rover as a shell did, and a slow round costing a rover
-  what its shot charged;
 - a game with rounds in flight playing the same twice and from a clone made
   mid-game, with a hit landing after the clone;
 - a round failing a match's ship on the 4th hit, a pod on the 2nd and a pilot
@@ -815,8 +809,6 @@ shells as shots:
   does and its sparks the old laser's size;
 - a beam ending on the first body it meets;
 - two beams in one step charging a body no more than it has;
-- a beam wearing a rover by its hull, and a rover with less left than a pulse
-  takes losing what it has and dying;
 - a game with lasers playing the same twice and from a clone;
 - the laser failing a match's ship in 13.87 seconds from 40 units off, a pod in
   5.75 and a pilot on foot in 2.87, each step's loss what the beam charged and

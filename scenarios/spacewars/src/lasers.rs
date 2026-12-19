@@ -94,12 +94,11 @@ pub(super) fn fire(
     let SpacewarsState {
         ships,
         debris,
-        rovers,
         physics,
         ..
     } = state;
     // One view for every beam, so two beams on one body share what it has.
-    let mut bodies = Bodies::new(ships, debris, rovers, tanks, exposed, &physics.bases);
+    let mut bodies = Bodies::new(ships, debris, tanks, exposed, &physics.bases);
     let mut fired = Vec::new();
     for (shooter, beam) in beams {
         let length = beam.length();
@@ -341,55 +340,6 @@ mod tests {
         // The physics step struck with the whole rock, and the ship pays for
         // that rather than for what the beam left of it.
         assert_eq!(life, whole);
-    }
-
-    #[test]
-    fn a_beam_wears_a_rover_by_its_hull_and_destroys_it() {
-        let config = SpacewarsConfig {
-            asteroid_probability_per_sec: 0.0,
-            use_starfield: false,
-            ..SpacewarsConfig::default()
-        };
-        let mut state = SpacewarsScenario::init(config, 123);
-        let planet = (0..state.planets.len())
-            .filter(|&at| state.planets[at].radius >= ROVER_MIN_PLANET_RADIUS)
-            .max_by(|&a, &b| state.planets[a].radius.total_cmp(&state.planets[b].radius))
-            .unwrap();
-        state.planets[planet].owner_id = Some(0);
-        state.rover_builds[planet] = RoverBuildState {
-            owner_id: Some(0),
-            progress: 1.0,
-        };
-        step(&mut state);
-        let rover = state.rovers[0];
-        let chassis = state.physics.rover_snapshot(&rover).unwrap().chassis;
-        let radial = (chassis.position - state.planets[planet].position).normalized();
-        // Ship 1's beam, from 20 units over the chassis down at it.
-        let head = chassis.position + radial * 20.0;
-        let beam = LaserBeamState {
-            head,
-            tail: head - radial * 40.0,
-            direction: -radial,
-        };
-        state.ships[1].laser_beam = Some(beam);
-        let hits = resolve_laser_hits(&mut state, &[]);
-        let [hit] = hits[..] else {
-            panic!("{hits:?}");
-        };
-        assert_eq!(hit.target, LaserTarget::Rover(rover.id));
-        let expected = cost(rover.health_map(), rover.life, beam.length());
-        assert!((hit.damage - expected).abs() < 1.0e-6, "{hit:?} {expected}");
-        assert!((rover.life - state.rovers[0].life - hit.damage).abs() < 1.0e-5);
-        // A rover with less left than a pulse takes loses what it has, and
-        // dies.
-        state.rovers[0].life = hit.damage * 0.5;
-        state.ships[1].laser_beam = Some(beam);
-        let hits = resolve_laser_hits(&mut state, &[]);
-        assert!(
-            (hits[0].damage - hit.damage * 0.5).abs() < 1.0e-5,
-            "{hits:?}"
-        );
-        assert!(state.rovers[0].dead);
     }
 
     #[test]
