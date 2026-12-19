@@ -1464,7 +1464,7 @@ fn it_pulses_the_pack_until_the_landing_reserve_calls_the_beam() {
     let world = state.arena.held_mut(Owner::Stranded).unwrap();
     let visitor = state.stranded.spaceling.as_mut().unwrap();
     for _ in 0..flight::TRIP_TICKS + BEAM_TICKS {
-        visitor.drive(world, &[]);
+        visitor.drive(world, nowhere);
         world.step(DT);
         if let Some(gone) = visitor.step(world, nowhere, &mut flag) {
             assert_eq!(gone, Gone::Left(Departure::NoPlace));

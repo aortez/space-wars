@@ -214,6 +214,30 @@ fn a_shower_interrupts_the_return_without_spending_the_charge() {
 }
 
 #[test]
+fn an_automatic_event_shuts_the_valve_before_its_first_step() {
+    let mut state = until(Work::Firing);
+    advance_clock(&mut state);
+    let charge = workshop(&state).jet.remaining();
+    assert_eq!(workshop(&state).fired, 1);
+    // Leave the floor and clamp intact. Unlike a preview, the scheduler
+    // starts the event inside the same tick that would fire the motor.
+    state.config.event_profile = ClockEventProfile::Demo;
+    state.config.events = ClockEvents {
+        color_cycle: true,
+        digit_slide: false,
+        ..DIGIT_SLIDE_ONLY
+    };
+    state.sync_event_schedule();
+    state.schedule.next_event_tick = Some(state.simulation_tick() + 1);
+    advance_clock(&mut state);
+    assert_eq!(state.event_kind(), Some(ClockEventKind::ColorCycle));
+    assert_eq!(workshop(&state).stage, Work::Stopped);
+    assert_eq!(workshop(&state).jet.remaining(), charge);
+    assert_eq!(workshop(&state).fired, 1);
+    assert!(!spaceling(&state).diagnostics().workshop.unwrap().firing);
+}
+
+#[test]
 fn losing_the_foot_in_mid_burn_shuts_the_valve_before_the_next_step() {
     let mut state = until(Work::Firing);
     for _ in 0..5 {

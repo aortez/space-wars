@@ -3287,12 +3287,19 @@ impl ClockState {
         }
         // A stranded spaceling's perch goes where it stands or is going, and
         // its body takes what it does next.
+        let around = self.stranded_view();
         if let Some(spaceling) = &mut self.stranded.spaceling {
             let world = self
                 .arena
                 .held_mut(arena::Owner::Stranded)
                 .expect("the stranded spaceling's claim keeps a world");
-            spaceling.drive(world, Self::stranded_pools(self.active_event.as_ref()));
+            spaceling.drive(
+                world,
+                stranded::Surroundings {
+                    pools: Self::stranded_pools(self.active_event.as_ref()),
+                    ..around
+                },
+            );
         }
         self.stranded
             .drive_ledges(&mut self.arena, layout, self.spider.as_ref());

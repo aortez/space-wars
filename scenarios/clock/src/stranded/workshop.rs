@@ -361,8 +361,7 @@ impl Workshop {
         let bench = self.stand?;
         let age = pilot.age;
         if age - self.started > scavenging::LIMIT
-            || around.event.is_some()
-            || !around.floor
+            || !around.quiet_floor()
             || !matches!(pilot.place, Place::Floor(_))
             || !world.contains_body(self.jet.body())
         {
@@ -462,10 +461,7 @@ impl Stranded {
         let Some(shop) = &self.workshop else {
             return false;
         };
-        let free = self.phase == Phase::Standing
-            && self.age >= self.until
-            && around.floor
-            && around.event.is_none();
+        let free = self.phase == Phase::Standing && self.age >= self.until && around.quiet_floor();
         if free && matches!(shop.stage, Stage::AwaitingLedge | Stage::AwaitingPickup) {
             let mut shop = self.workshop.take().expect("loaded sled");
             let going = shop.revisit(self, world, around).is_some();
@@ -545,20 +541,21 @@ impl Stranded {
 
     /// Check again at the step boundary. Another event may have
     /// started, or a joint broken, since the decision to fire.
-    pub(super) fn run_engine(&mut self, world: &mut PhysicsWorld) {
+    pub(super) fn run_engine(&mut self, world: &mut PhysicsWorld, around: Surroundings<'_>) {
         let Some(shop) = self.workshop.as_mut() else {
             return;
         };
+        let ready = around.quiet_floor() && self.still >= STAND_TICKS;
         let fired = match shop.stage {
             Stage::Firing => {
-                self.still >= STAND_TICKS
+                ready
                     && shop.fired < TEST
                     && shop.stand.is_some_and(|stand| {
                         stand.test_fire(&self.spaceling, world, &mut shop.jet, DT) > 0.
                     })
             }
             Stage::Driving => {
-                self.still >= STAND_TICKS
+                ready
                     && shop
                         .run
                         .is_some_and(|run| run.fire(&self.spaceling, world, &mut shop.jet, DT) > 0.)

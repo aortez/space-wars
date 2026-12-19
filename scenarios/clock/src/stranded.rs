@@ -395,6 +395,10 @@ pub(crate) struct Surroundings<'a> {
 }
 
 impl Surroundings<'_> {
+    fn quiet_floor(&self) -> bool {
+        self.floor && self.event.is_none()
+    }
+
     fn near_crow(&self, at: Vec2, pitch: f32) -> bool {
         self.birds
             .iter()
@@ -1145,9 +1149,9 @@ impl Stranded {
     /// Its part of the tick before the arena's step: its perch goes under
     /// the block it stands on or is going to, and its body takes what its
     /// jetpack, its beam or its own legs do next.
-    pub fn drive(&mut self, world: &mut PhysicsWorld, pools: &[engine_water::Pool]) {
+    pub fn drive(&mut self, world: &mut PhysicsWorld, around: Surroundings<'_>) {
         let body = self.spaceling.body();
-        self.run_engine(world);
+        self.run_engine(world, around);
         if let Some((_, from)) = self.leaving {
             self.bring_perch(world);
             let feet =
@@ -1165,8 +1169,8 @@ impl Stranded {
         // Keep the takeoff support through the actual launch press. The next
         // step needs the destination collider so the boots can land on it.
         self.bring_perch(world);
-        if !pools.is_empty() {
-            self.water_forces(world, pools);
+        if !around.pools.is_empty() {
+            self.water_forces(world, around.pools);
         }
         self.expected = world
             .motion(body)

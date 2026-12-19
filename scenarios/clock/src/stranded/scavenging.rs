@@ -729,7 +729,7 @@ impl Stranded {
         world: &mut PhysicsWorld,
         around: Surroundings<'_>,
     ) -> bool {
-        if around.floor && around.event.is_none() {
+        if around.quiet_floor() {
             return false;
         }
         let mut step_back = false;
