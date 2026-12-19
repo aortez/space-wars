@@ -1,4 +1,6 @@
 use super::*;
+use crate::material::{Ground, Refusal};
+use dust::Dust;
 use engine_material::ROCK;
 use engine_rapier::{
     terrain::{GrainSeed, MaterialEdit, PreparedRelease},
@@ -10,12 +12,12 @@ use engine_rapier::{
 pub(crate) struct Surfaces<'a> {
     pub terrain: &'a [TerrainFragment],
     pub loose: &'a LooseTerrain,
-    pub trial: &'a Trial,
+    pub dust: &'a Dust,
 }
 
 impl Surfaces<'_> {
     pub fn contact(&self, body: BodyId) -> ShotContact {
-        if self.trial.dust.contains(body.entity) {
+        if self.dust.contains(body.entity) {
             ShotContact::Pass
         } else if self.terrain.iter().any(|f| f.assembly.body() == body)
             || self.loose.iter().any(|g| g.body() == body)
@@ -59,14 +61,71 @@ impl Duel {
         if physics.motion(body).is_none() {
             return;
         }
+        let (mut ground, trial) = self.materials();
+        let trial = trial.unwrap();
+        let mut report = ResponseReport {
+            work,
+            ..Default::default()
+        };
+        let result = ground.displace(physics, &mut trial.dust, body, contact, &mut report);
+        report.refused = result.is_err();
+        trial.last = report;
+        if result.is_err() {
+            self.record_release(result);
+        }
+    }
+
+    /// Apply only the fresh work charged to this falling body. Its
+    /// collision response is already in the solver's post-impact motion.
+    /// A simultaneous shell may have changed or removed the contact.
+    pub(crate) fn land_fragment(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        target: PhysicsId,
+        impact: armor::contacts::GroundImpact,
+    ) {
+        let Some(index) = self
+            .terrain
+            .iter()
+            .position(|f| f.id == target && f.terrain.revision() == impact.revision)
+        else {
+            return;
+        };
+        let mut report = ResponseReport {
+            work: impact.work,
+            ..Default::default()
+        };
+        let (mut ground, trial) = self.materials();
+        let result = ground.apply_pulse(
+            physics,
+            &mut trial.unwrap().dust,
+            index,
+            impact.contact,
+            &mut report,
+        );
+        if result.is_err() {
+            self.record_release(result);
+        }
+        let totals = &mut self.response.as_mut().unwrap().dust.totals;
+        totals.landing_cells += report.released as u64;
+        totals.landing_fines += report.pulverized as u64;
+    }
+}
+
+impl Ground<'_> {
+    pub(super) fn displace(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        dust: &mut Dust,
+        body: BodyId,
+        contact: ContactPoint,
+        report: &mut ResponseReport,
+    ) -> Result<(), Refusal> {
+        let work = report.work;
         let hit = Surface {
             body,
             point: contact.position,
             normal: contact.normal,
-        };
-        let mut report = ResponseReport {
-            work,
-            ..Default::default()
         };
         if work.is_finite() && work > 0. {
             if let Some(index) = self
@@ -79,25 +138,26 @@ impl Duel {
                     position: (hit.point - motion.position).rotate_radians(-motion.angle),
                     normal: hit.normal.rotate_radians(-motion.angle),
                 };
-                self.apply_pulse(physics, index, contact, &mut report);
+                self.apply_pulse(physics, dust, index, contact, report)?;
                 if report.fracture == 0.
                     && report.kinetic == 0.
-                    && !report.refused
-                    && hit.body.entity != self.placement.ground()
+                    && hit.body.entity != self.terrain[0].id
                 {
                     report.kinetic = hit.recoil(physics, work);
                 }
             } else {
-                if let Some((index, contact, share)) = self.supporting_field(physics, &hit) {
+                let mut result = Ok(());
+                if let Some((index, contact, share)) = self.supporting_field(physics, dust, &hit) {
                     report.transmitted = work * share;
                     report.work = report.transmitted;
-                    self.apply_pulse(physics, index, contact, &mut report);
+                    result = self.apply_pulse(physics, dust, index, contact, report);
                     report.work = work;
                 }
                 report.kinetic += hit.recoil(physics, work - report.transmitted);
+                return result;
             }
         }
-        self.response.as_mut().unwrap().last = report;
+        Ok(())
     }
 
     /// A jammed clod can transmit compression to the bank. Follow one
@@ -107,9 +167,10 @@ impl Duel {
     fn supporting_field(
         &self,
         world: &PhysicsWorld,
+        dust: &Dust,
         hit: &Surface,
     ) -> Option<(usize, ContactPoint, f32)> {
-        if !self.response.as_ref()?.dust.totals.enabled {
+        if !dust.totals.enabled {
             return None;
         }
         let mut body = hit.body;
@@ -135,39 +196,14 @@ impl Duel {
         None
     }
 
-    /// Apply only the fresh work charged to this falling body. Its
-    /// collision response is already in the solver's post-impact motion.
-    /// A simultaneous shell may have changed or removed the contact.
-    pub(crate) fn land_fragment(
-        &mut self,
-        physics: &mut PhysicsWorld,
-        target: PhysicsId,
-        impact: armor::contacts::GroundImpact,
-    ) {
-        let Some(index) = self
-            .terrain
-            .iter()
-            .position(|f| f.id == target && f.terrain.revision() == impact.revision)
-        else {
-            return;
-        };
-        let mut report = ResponseReport {
-            work: impact.work,
-            ..Default::default()
-        };
-        self.apply_pulse(physics, index, impact.contact, &mut report);
-        let totals = &mut self.response.as_mut().unwrap().dust.totals;
-        totals.landing_cells += report.released as u64;
-        totals.landing_fines += report.pulverized as u64;
-    }
-
     fn apply_pulse(
         &mut self,
         physics: &mut PhysicsWorld,
+        dust: &mut Dust,
         index: usize,
         contact: ContactPoint,
         report: &mut ResponseReport,
-    ) {
+    ) -> Result<(), Refusal> {
         let source = &self.terrain[index];
         let body = source.assembly.body();
         let motion = physics.motion(body).unwrap();
@@ -176,9 +212,8 @@ impl Duel {
             .geometry
             .contact_cell(&source.terrain, contact.position, normal)
         else {
-            return;
+            return Ok(());
         };
-        let dust = &self.response.as_ref().unwrap().dust;
         let mut lifts = dust.supported(physics, source);
         let result = pulse::solve(
             &source.terrain,
@@ -192,7 +227,7 @@ impl Duel {
             for lift in lifts {
                 lift.apply(physics, motion.angle, report);
             }
-            return;
+            return Ok(());
         }
         // Reserve the subcell samples and retain the source's original
         // material, durability and pose before a cut can empty its parent.
@@ -230,20 +265,13 @@ impl Duel {
         let before = self.loose.len();
         let detached = plan.fragment_count();
         let needed = detached + plan.grain_count() + fine.len() * dust::PER_CELL;
-        if !self.material_ids_available()
-            || self.next_id.checked_add(needed as u64).is_none_or(|end| {
-                end > self.placement.ids.end
-                    || (self.next_id..end).any(|id| physics.contains_entity(PhysicsId::new(id)))
-            })
-        {
-            self.rejected_blasts += 1;
-            report.refused = true;
-            return;
+        if self.next_id.checked_add(needed as u64).is_none_or(|end| {
+            end > self.ids_end
+                || (*self.next_id..end).any(|id| physics.contains_entity(PhysicsId::new(id)))
+        }) {
+            return Err(Refusal::Ids);
         }
-        if !self.commit_releases(physics, vec![(index, plan)]) {
-            report.refused = true;
-            return;
-        }
+        self.commit(physics, vec![(index, plan)])?;
         report.cracked = result.edits.len() - released;
         report.released = released;
         report.detached = detached;
@@ -268,7 +296,6 @@ impl Duel {
             physics.apply_velocity_delta(body, delta, true);
         }
         report.pulverized = fine.len();
-        let dust = &mut self.response.as_mut().unwrap().dust;
         if index == 0 {
             dust.deposits.retain(|&(x, y)| {
                 self.terrain[0]
@@ -279,8 +306,8 @@ impl Duel {
         }
         dust.totals.kept_coarse += result.limited as u64;
         for (seed, velocity) in fine {
-            report.kinetic +=
-                dust.scatter(physics, &mut self.next_id, motion, center, seed, velocity);
+            report.kinetic += dust.scatter(physics, self.next_id, motion, center, seed, velocity);
         }
+        Ok(())
     }
 }

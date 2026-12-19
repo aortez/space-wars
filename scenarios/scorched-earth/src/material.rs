@@ -11,6 +11,107 @@ pub struct MaterialBalance {
     pub loose: u64,
 }
 
+/// The solid fields, loose pool and IDs of one physical terrain experiment.
+/// The parent field always occupies slot zero, even after a complete cut.
+pub(super) struct Ground<'a> {
+    pub terrain: &'a mut Vec<TerrainFragment>,
+    pub loose: &'a mut LooseTerrain,
+    pub next_id: &'a mut u64,
+    pub ids_end: u64,
+}
+
+pub(super) enum Refusal {
+    Grains(engine_rapier::terrain::ReleaseCapacity),
+    Fragments,
+    Ids,
+}
+
+impl Ground<'_> {
+    pub fn commit(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        plans: Vec<(usize, PreparedRelease)>,
+    ) -> Result<(), Refusal> {
+        let ground = self.terrain[0].id;
+        let mut grains = 0;
+        let mut fragments = 0;
+        let mut emptied = 0;
+        for (index, plan) in &plans {
+            grains += plan.grain_count();
+            fragments += plan.fragment_count();
+            emptied += usize::from(self.terrain[*index].id != ground && plan.source_empty());
+        }
+        // Admit the whole material transfer before touching any field or ID.
+        // The caller still applies the impact to existing bodies if it cannot fit.
+        let capacity = self.loose.release_capacity(grains);
+        if !capacity.fits() {
+            return Err(Refusal::Grains(capacity));
+        }
+        if self.terrain.len() - 1 - emptied + fragments > MAX_TERRAIN_FRAGMENTS {
+            return Err(Refusal::Fragments);
+        }
+        let mut new_fragments = Vec::new();
+        for (index, plan) in plans {
+            let body = &mut self.terrain[index];
+            let commit = self
+                .loose
+                .commit(
+                    physics,
+                    TerrainBodyMut {
+                        terrain: &mut body.terrain,
+                        geometry: &mut body.geometry,
+                        assembly: &mut body.assembly,
+                    },
+                    plan,
+                    self.next_id,
+                )
+                .expect("pre-admitted material transfer");
+            body.hash = body.terrain.hash();
+            body.edited_chunks = commit.dirty_chunks;
+            new_fragments.extend(commit.fragments);
+        }
+        self.terrain.retain(|body| {
+            if body.id != ground && body.geometry.shape_count() == 0 {
+                physics.remove_entity(body.id);
+                false
+            } else {
+                true
+            }
+        });
+        self.terrain.extend(new_fragments);
+        Ok(())
+    }
+
+    pub fn settle(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        gravity: impl FnMut(BodyId, Vec2) -> Vec2,
+    ) {
+        let commits = self
+            .loose
+            .settle_with_gravity(
+                physics,
+                self.terrain.iter_mut().map(|body| TerrainBodyMut {
+                    terrain: &mut body.terrain,
+                    geometry: &mut body.geometry,
+                    assembly: &mut body.assembly,
+                }),
+                gravity,
+                DT,
+            )
+            .expect("valid shared deposition");
+        for commit in commits {
+            let body = self
+                .terrain
+                .iter_mut()
+                .find(|b| b.assembly.body() == commit.body)
+                .unwrap();
+            body.hash = body.terrain.hash();
+            body.edited_chunks = commit.dirty_chunks;
+        }
+    }
+}
+
 impl Duel {
     /// Development capture, outside simulation timing. No scenario state changes.
     pub fn capture_packing(
@@ -72,22 +173,25 @@ impl Duel {
         physics: &mut PhysicsWorld,
         plans: Vec<(usize, PreparedRelease)>,
     ) -> bool {
-        let mut grains = 0;
-        let mut fragments = 0;
-        let mut emptied = 0;
-        for (index, plan) in &plans {
-            grains += plan.grain_count();
-            fragments += plan.fragment_count();
-            emptied += usize::from(
-                self.terrain[*index].id != self.placement.ground() && plan.source_empty(),
-            );
-        }
-        // Admit the whole material transfer before touching any field or ID.
-        // The caller still applies the impact to existing bodies if it cannot fit.
-        let capacity = self.loose.release_capacity(grains);
-        if !capacity.fits() || self.terrain.len() - 1 - emptied + fragments > MAX_TERRAIN_FRAGMENTS
-        {
-            if !capacity.fits() {
+        let result = self.materials().0.commit(physics, plans);
+        self.record_release(result)
+    }
+
+    pub(super) fn materials(&mut self) -> (Ground<'_>, Option<&mut response::Trial>) {
+        (
+            Ground {
+                terrain: &mut self.terrain,
+                loose: &mut self.loose,
+                next_id: &mut self.next_id,
+                ids_end: self.placement.material_ids_end(),
+            },
+            self.response.as_deref_mut(),
+        )
+    }
+
+    pub(super) fn record_release(&mut self, result: Result<(), Refusal>) -> bool {
+        if let Err(reason) = result {
+            if let Refusal::Grains(capacity) = reason {
                 self.last_capacity_rejection = Some(capacity);
             }
             self.rejected_blasts += 1;
@@ -95,35 +199,6 @@ impl Duel {
                 "Dirt capacity reached; ground retained. Loose dirt and tanks still react.";
             return false;
         }
-        let mut new_fragments = Vec::new();
-        for (index, plan) in plans {
-            let body = &mut self.terrain[index];
-            let commit = self
-                .loose
-                .commit(
-                    physics,
-                    TerrainBodyMut {
-                        terrain: &mut body.terrain,
-                        geometry: &mut body.geometry,
-                        assembly: &mut body.assembly,
-                    },
-                    plan,
-                    &mut self.next_id,
-                )
-                .expect("pre-admitted material transfer");
-            body.hash = body.terrain.hash();
-            body.edited_chunks = commit.dirty_chunks;
-            new_fragments.extend(commit.fragments);
-        }
-        self.terrain.retain(|body| {
-            if body.id != self.placement.ground() && body.geometry.shape_count() == 0 {
-                physics.remove_entity(body.id);
-                false
-            } else {
-                true
-            }
-        });
-        self.terrain.extend(new_fragments);
         self.status = "Impact: displaced dirt falls, piles up and returns to the ground.";
         true
     }
@@ -420,28 +495,8 @@ impl Duel {
     }
 
     pub(super) fn settle(&mut self, physics: &mut PhysicsWorld) {
-        let commits = self
-            .loose
-            .settle_with_gravity(
-                physics,
-                self.terrain.iter_mut().map(|body| TerrainBodyMut {
-                    terrain: &mut body.terrain,
-                    geometry: &mut body.geometry,
-                    assembly: &mut body.assembly,
-                }),
-                |_, _| Vec2::new(0.0, -GRAVITY * self.placement.scale),
-                DT,
-            )
-            .expect("valid shared deposition");
-        for commit in commits {
-            let body = self
-                .terrain
-                .iter_mut()
-                .find(|b| b.assembly.body() == commit.body)
-                .unwrap();
-            body.hash = body.terrain.hash();
-            body.edited_chunks = commit.dirty_chunks;
-        }
+        let down = Vec2::new(0.0, -GRAVITY * self.placement.scale);
+        self.materials().0.settle(physics, |_, _| down);
     }
 
     /// Kept outside timed simulation steps. Offscreen dirt remains conserved.

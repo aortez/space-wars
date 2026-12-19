@@ -16,7 +16,13 @@ impl Dust {
             .filter(|p| p.resting())
             .map(|p| {
                 let point = world.motion(p.grain.body()).unwrap().position;
-                (&p.grain, point)
+                let local = (point - pose.position).rotate_radians(-pose.angle);
+                let height = if self.frame.planet.is_some() {
+                    local.length_squared()
+                } else {
+                    local.y
+                };
+                (&p.grain, point, local, height)
             })
             .collect();
         if resting.len() < PER_CELL {
@@ -25,10 +31,10 @@ impl Dust {
         // The lowest grains stand directly on the bank. Work upwards so
         // only grains supported by that bank or this resting pile qualify.
         // A tank, falling slab or unrelated ledge cannot donate its dust.
-        resting.sort_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.0.id().cmp(&b.0.id())));
+        resting.sort_by(|a, b| a.3.total_cmp(&b.3).then(a.0.id().cmp(&b.0.id())));
         let mut supported = BTreeSet::new();
-        for (grain, pos) in resting {
-            let point = (pos - pose.position).rotate_radians(-pose.angle);
+        for (grain, pos, point, _) in resting {
+            let up = self.frame.up(world, pos);
             let Some(cell) = field.local_to_cell(point) else {
                 continue;
             };
@@ -36,9 +42,9 @@ impl Dust {
             let mut on_pile = false;
             for c in world
                 .surface_contacts(grain.collider())
-                .filter(quiet_support)
+                .filter(|c| self.frame.supports(world, c, up))
             {
-                on_floor |= c.collider.entity == id.entity && c.normal.y > 0.5;
+                on_floor |= c.collider.entity == id.entity && c.normal.dot(up) > 0.5;
                 on_pile |= supported.contains(&c.collider.entity);
             }
             if !on_floor && !on_pile {
@@ -47,14 +53,22 @@ impl Dust {
             supported.insert(grain.id());
             ready.push((grain.id(), point, grain.cell()));
             if on_floor {
-                for x in cell.x - 1..=cell.x + 1 {
-                    let at = CellCoord::new(x, cell.y);
-                    if field.cell(at) == Some(Cell::VOID)
-                        && field
-                            .cell(CellCoord::new(at.x, at.y - 1))
-                            .is_some_and(|c| c.material != MaterialId::VOID)
-                    {
-                        sites.insert((at.y, at.x));
+                // A cell needs a solid face on its downhill side. On a
+                // diagonal both grid directions can carry that load.
+                let radial = up.rotate_radians(-pose.angle);
+                for (dx, dy) in [(0, 1), (0, -1), (1, 0), (-1, 0)] {
+                    if radial.dot(Vec2::new(dx as f32, dy as f32)) <= 0.5 {
+                        continue;
+                    }
+                    for side in -1..=1 {
+                        let at = CellCoord::new(cell.x + dy * side, cell.y - dx * side);
+                        if field.cell(at) == Some(Cell::VOID)
+                            && field
+                                .cell(CellCoord::new(at.x - dx, at.y - dy))
+                                .is_some_and(|c| c.material != MaterialId::VOID)
+                        {
+                            sites.insert((at.y, at.x, dx != 0));
+                        }
                     }
                 }
             }
@@ -65,7 +79,7 @@ impl Dust {
         // Rotate a small preview budget so one permanently blocked pile
         // cannot starve all the others. Publish at most one cell per pass.
         let start = self.cursor % sites.len();
-        for &(y, x) in sites.iter().cycle().skip(start).take(sites.len().min(3)) {
+        for &(y, x, sideways) in sites.iter().cycle().skip(start).take(sites.len().min(3)) {
             self.cursor = (self.cursor + 1) % sites.len();
             let at = CellCoord::new(x, y);
             let center = field.cell_center(at);
@@ -73,11 +87,9 @@ impl Dust {
                 .iter()
                 .filter_map(|&(id, p, c)| {
                     let d = p - center;
-                    (d.x.abs() <= CELL_SIZE * 1.5 && d.y.abs() <= CELL_SIZE * 0.65).then_some((
-                        id,
-                        d.x.abs().max(d.y.abs()),
-                        c,
-                    ))
+                    let (across, above) = if sideways { (d.y, d.x) } else { (d.x, d.y) };
+                    (across.abs() <= CELL_SIZE * 1.5 && above.abs() <= CELL_SIZE * 0.65)
+                        .then_some((id, d.x.abs().max(d.y.abs()), c))
                 })
                 .collect();
             if local.len() < PER_CELL {

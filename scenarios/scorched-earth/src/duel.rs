@@ -78,6 +78,41 @@ pub(crate) fn flight_end(
     }
 }
 
+pub(super) fn insert_round(
+    physics: &mut PhysicsWorld,
+    body: BodyId,
+    position: Vec2,
+    velocity: Vec2,
+    scale: f32,
+) {
+    let entity = body.entity;
+    let mut collider = ColliderSpec::ball(
+        ColliderId::new(entity, ColliderRole::PRIMARY, 0),
+        cannon::ROUND_RADIUS * scale,
+    );
+    collider.density =
+        cannon::ROUND_MASS / (std::f32::consts::PI * cannon::ROUND_RADIUS * cannon::ROUND_RADIUS);
+    collider.friction = 0.0;
+    collider.restitution = 0.0;
+    collider.collision_groups = host::SHELL_BODY;
+    collider.solver_groups = host::ROUND_SOLVER;
+    assert!(physics.insert_body(
+        body,
+        BodySpec {
+            kind: BodyKind::Dynamic,
+            position,
+            linear_velocity: velocity,
+            can_sleep: false,
+            ccd_enabled: true,
+            // Predict contacts ahead of a full tick's travel so rounds stop
+            // cleanly on surfaces without first sinking into them.
+            soft_ccd_prediction: 2.0 * scale,
+            ..Default::default()
+        },
+        &[collider],
+    ));
+}
+
 impl Duel {
     pub(crate) fn insert(
         physics: &mut PhysicsWorld,
@@ -433,31 +468,13 @@ impl Duel {
         let entity = PhysicsId::new(self.placement.ids.start + 20 + slot as u64);
         let body = BodyId::new(entity, BodyRole::PRIMARY);
         let scale = self.placement.scale;
-        let mut collider = ColliderSpec::ball(
-            ColliderId::new(entity, ColliderRole::PRIMARY, 0),
-            cannon::ROUND_RADIUS * scale,
-        );
-        collider.density = cannon::ROUND_MASS
-            / (std::f32::consts::PI * cannon::ROUND_RADIUS * cannon::ROUND_RADIUS);
-        collider.friction = 0.0;
-        collider.restitution = 0.0;
-        collider.collision_groups = host::SHELL_BODY;
-        collider.solver_groups = host::ROUND_SOLVER;
-        assert!(physics.insert_body(
+        insert_round(
+            physics,
             body,
-            BodySpec {
-                kind: BodyKind::Dynamic,
-                position: self.placement.point_to_world(position),
-                linear_velocity: velocity * scale,
-                can_sleep: false,
-                ccd_enabled: true,
-                // Predict contacts ahead of a full tick's travel so rounds stop
-                // cleanly on surfaces without first sinking into them.
-                soft_ccd_prediction: 2.0 * scale,
-                ..Default::default()
-            },
-            &[collider],
-        ));
+            self.placement.point_to_world(position),
+            velocity * scale,
+            scale,
+        );
         if age < cannon::CLEARANCE_TICKS && self.retired[owner].is_none() {
             physics.pass_through(entity, self.tanks[owner].body.entity);
         }
@@ -785,7 +802,7 @@ impl Duel {
             duel_recipients.surfaces = self.response.as_deref().map(|trial| response::Surfaces {
                 terrain: &self.terrain,
                 loose: &self.loose,
-                trial,
+                dust: &trial.dust,
             });
             self.weapons
                 .settle(prepared, physics, DT, &mut duel_recipients);

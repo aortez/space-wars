@@ -5,6 +5,7 @@ use super::*;
 mod dust;
 pub use dust::DustReport;
 
+pub mod planet;
 mod pulse;
 mod release;
 pub(super) use release::Surfaces;

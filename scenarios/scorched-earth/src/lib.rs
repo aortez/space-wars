@@ -49,6 +49,7 @@ pub use driving::{DrivingDiagnostics, FiringRange};
 pub use drop_test::DropHeight;
 pub use engine_rapier::terrain::DirtStrength as BankStrength;
 pub use material::MaterialBalance;
+pub use response::planet;
 pub use response::{DustReport, Landscape, ResponseReport};
 pub use suspension::WheelTuning;
 

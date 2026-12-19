@@ -180,7 +180,7 @@ impl Placement {
         PhysicsId::new(self.ids.start + 1)
     }
 
-    fn material_ids_end(&self) -> u64 {
+    pub(crate) fn material_ids_end(&self) -> u64 {
         self.ids.end - self.reserved_grains as u64
     }
 

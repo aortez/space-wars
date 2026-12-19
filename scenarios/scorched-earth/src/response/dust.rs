@@ -88,6 +88,7 @@ pub(super) struct Lift {
     pub speed: f32,
     body: BodyId,
     from_crest: bool,
+    up: Vec2,
 }
 
 impl Lift {
@@ -109,12 +110,48 @@ impl Lift {
 
     pub fn apply(&self, world: &mut PhysicsWorld, angle: f32, report: &mut ResponseReport) {
         let delta = self.normal.rotate_radians(angle) * self.speed;
-        if delta.y > LIFT_SPEED {
+        if delta.dot(self.up) > LIFT_SPEED {
             world.apply_velocity_delta(self.body, delta, true);
             report.kinetic += self.energy();
             report.shaken += 1;
             report.crest_shaken += usize::from(self.from_crest);
         }
+    }
+}
+
+/// The reference body supplies both the local vertical and the velocity
+/// at each contact. A rotating crust can move metres during the quiet wait.
+#[derive(Clone, Copy, Default)]
+struct Frame {
+    planet: Option<BodyId>,
+}
+
+impl Frame {
+    fn up(self, world: &PhysicsWorld, point: Vec2) -> Vec2 {
+        self.planet.map_or(Vec2::Y, |id| {
+            (point - world.motion(id).unwrap().position).normalized()
+        })
+    }
+
+    fn velocity(self, world: &PhysicsWorld, point: Vec2) -> Vec2 {
+        self.planet
+            .map_or(Vec2::ZERO, |id| world.velocity_at_point(id, point).unwrap())
+    }
+
+    fn supports(
+        self,
+        world: &PhysicsWorld,
+        c: &engine_rapier::world::SurfaceContact,
+        up: Vec2,
+    ) -> bool {
+        // A grain wedged between two neighbors on a curved surface may
+        // transfer its load through very shallow contacts. Require actual
+        // compression for these. Packing still traces a path of decreasing
+        // radius to a solid footing with a substantial upward normal.
+        let lift = c.normal.dot(up);
+        (lift > 0.25 || (self.planet.is_some() && c.separation <= 0. && lift > 0.))
+            && c.separation <= 0.005
+            && (c.velocity - self.velocity(world, c.position)).length_squared() < 0.22 * 0.22
     }
 }
 
@@ -125,6 +162,7 @@ pub(crate) struct Dust {
     // Only for marking deposited cells while they still belong to the floor.
     pub deposits: BTreeSet<(i32, i32)>,
     cursor: usize,
+    frame: Frame,
 }
 
 impl Dust {
@@ -137,6 +175,14 @@ impl Dust {
             },
             deposits: BTreeSet::new(),
             cursor: 0,
+            frame: Frame::default(),
+        }
+    }
+
+    pub(super) fn on_planet(body: BodyId) -> Self {
+        Self {
+            frame: Frame { planet: Some(body) },
+            ..Self::new()
         }
     }
 
@@ -171,10 +217,13 @@ impl Dust {
             .iter()
             .filter(|p| p.resting())
             .filter_map(|p| {
+                let up = self
+                    .frame
+                    .up(world, world.motion(p.grain.body()).unwrap().position);
                 let contact = world
                     .surface_contacts(p.grain.collider())
-                    .filter(|c| c.collider.entity == field.id && quiet_support(c))
-                    .max_by(|a, b| a.normal.y.total_cmp(&b.normal.y))?
+                    .filter(|c| c.collider.entity == field.id && self.frame.supports(world, c, up))
+                    .max_by(|a, b| a.normal.dot(up).total_cmp(&b.normal.dot(up)))?
                     .local_surface;
                 let cell = field.geometry.contact_cell(
                     &field.terrain,
@@ -184,6 +233,7 @@ impl Dust {
                 Some(Lift {
                     body: p.grain.body(),
                     from_crest: p.on_starting_strip,
+                    up,
                     cell,
                     normal: contact.normal,
                     speed: 0.,
@@ -276,7 +326,11 @@ impl Dust {
         *next_id += 1;
         let id = grain.body();
         // Small grains lose speed faster than whole clods, with the same gravity.
-        world.set_damping(id, 1.6, 3.);
+        // World-space drag would brake grains against a moving crust and
+        // bring escaping material back. The planetary trial has no air.
+        if self.frame.planet.is_none() {
+            world.set_damping(id, 1.6, 3.);
+        }
         self.packets.push(Packet {
             grain,
             quiet: 0,
@@ -347,31 +401,26 @@ impl Dust {
     // A fast grain can cross the floor in one step. A grain just released
     // from a falling cell's square corner can start inside the floor too.
     // Use the exposed surface of the owning cell, never an internal triangle
-    // edge. The trial's fixed bank is at the world origin without rotation.
+    // edge. Probe in the support frame and remove only relative inward speed.
     fn constrain(&self, world: &mut PhysicsWorld, ground: &TerrainFragment) {
         let field = &ground.terrain;
+        let pose = world.motion(ground.assembly.body()).unwrap();
         for p in &self.packets {
             let id = p.grain.body();
             let m = world.motion(id).unwrap();
-            let Some(cell) = ground.geometry.source_cell(field, m.position) else {
+            let point = (m.position - pose.position).rotate_radians(-pose.angle);
+            let Some(cell) = ground.geometry.source_cell(field, point) else {
                 continue;
             };
-            let outward = (m.position - field.cell_center(cell)).normalized();
-            let Some((at, normal)) = ground
-                .geometry
-                .project_source_surface(field, cell, m.position, outward)
+            let Some((outside, normal)) = self.clearance(ground, point, cell, p.grain.radius())
             else {
                 continue;
             };
-            let r = p.grain.radius();
-            if at.distance_to(m.position) > CELL_SIZE * 0.5 {
-                continue;
-            }
-            let outside = at + normal * r;
-            if ground.geometry.source_cell(field, outside).is_some() {
-                continue;
-            }
-            let into = m.linear_velocity.dot(normal).min(0.);
+            let outside = pose.position + outside.rotate_radians(pose.angle);
+            let normal = normal.rotate_radians(pose.angle);
+            let into = (m.linear_velocity - self.frame.velocity(world, outside))
+                .dot(normal)
+                .min(0.);
             world.set_pose(id, outside, m.angle, true);
             world.set_velocity(
                 id,
@@ -380,6 +429,49 @@ impl Dust {
                 true,
             );
         }
+    }
+
+    // Interpolated planet surfaces partition a slope among nearby
+    // samples. In a narrow groove the owner of a penetrating point can
+    // have no exposed edge. Only accept a real exterior face, within
+    // half a cell, with space for the center on its outward side.
+    fn clearance(
+        &self,
+        ground: &TerrainFragment,
+        point: Vec2,
+        owner: CellCoord,
+        radius: f32,
+    ) -> Option<(Vec2, Vec2)> {
+        let field = &ground.terrain;
+        let check = |cell, direction| {
+            let (at, normal) = ground
+                .geometry
+                .project_source_surface(field, cell, point, direction)?;
+            let outside = at + normal * radius;
+            (at.distance_to(point) <= CELL_SIZE * 0.5
+                && ground.geometry.source_cell(field, outside).is_none())
+            .then_some((outside, normal))
+        };
+        let outward = (point - field.cell_center(owner)).normalized();
+        let direct = check(owner, outward);
+        if direct.is_some() || self.frame.planet.is_none() {
+            return direct;
+        }
+        let mut best = None;
+        for y in owner.y - 1..=owner.y + 1 {
+            for x in owner.x - 1..=owner.x + 1 {
+                let cell = CellCoord::new(x, y);
+                for direction in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+                    if let Some((outside, normal)) = check(cell, direction) {
+                        let d = outside.distance_to(point);
+                        if best.is_none_or(|(previous, _, _)| d < previous) {
+                            best = Some((d, outside, normal));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, p, n)| (p, n))
     }
 
     pub(crate) fn settle(
@@ -392,13 +484,19 @@ impl Dust {
             return;
         }
         self.constrain(world, ground);
+        let spin = world
+            .motion(ground.assembly.body())
+            .unwrap()
+            .angular_velocity;
         for p in &mut self.packets {
             let m = world.motion(p.grain.body()).unwrap();
-            let still = m.linear_velocity.length_squared() < 0.22 * 0.22
-                && m.angular_velocity.abs() * WIDTH < 0.35
+            let up = self.frame.up(world, m.position);
+            let relative = m.linear_velocity - self.frame.velocity(world, m.position);
+            let still = relative.length_squared() < 0.22 * 0.22
+                && (m.angular_velocity - spin).abs() * WIDTH < 0.35
                 && world
                     .surface_contacts(p.grain.collider())
-                    .any(|c| quiet_support(&c));
+                    .any(|c| self.frame.supports(world, &c, up));
             if still {
                 p.quiet = p.quiet.saturating_add(1).min(WAIT);
                 if p.resting() {
@@ -406,7 +504,7 @@ impl Dust {
                 }
             } else {
                 p.quiet = 0;
-                if p.landed && m.linear_velocity.y > LIFT_SPEED {
+                if p.landed && relative.dot(up) > LIFT_SPEED {
                     self.totals.relifted += 1;
                     p.landed = false;
                 }
@@ -416,8 +514,4 @@ impl Dust {
             self.pack(world, ground);
         }
     }
-}
-
-fn quiet_support(c: &engine_rapier::world::SurfaceContact) -> bool {
-    c.normal.y > 0.25 && c.separation <= 0.005 && c.velocity.length_squared() < 0.22 * 0.22
 }
