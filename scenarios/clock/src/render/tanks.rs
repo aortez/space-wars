@@ -337,7 +337,13 @@ pub(super) fn trail(
 /// The losers' spacelings that got out: the smoke behind each pod in
 /// flight, the pods, the beams that come down for the spacelings, and the
 /// spacelings themselves, standing, tumbling or lying where they landed.
-fn survivors(frame: &mut RenderFrame, event: &TanksEvent, world: &PhysicsWorld, bounds: Bounds) {
+fn survivors(
+    frame: &mut RenderFrame,
+    event: &TanksEvent,
+    world: &PhysicsWorld,
+    bounds: Bounds,
+    beam_bounds: Bounds,
+) {
     let scale = event.duel.placement().scale;
     let survivors = &event.survivors;
     // A jetpack's smoke rises in front of the face, with the spaceling.
@@ -386,7 +392,7 @@ fn survivors(frame: &mut RenderFrame, event: &TanksEvent, world: &PhysicsWorld, 
             }
         }
         if beaming && survivor.phase == Phase::BeamedUp {
-            rescue_beam(frame, survivor, event.phase_tick, scale, bounds);
+            rescue_beam(frame, survivor, event.phase_tick, scale, beam_bounds);
         }
         // The winner's beam comes down on a spaceling that surrendered and
         // draws it in, until the winner's own beam takes them up together.
@@ -399,7 +405,7 @@ fn survivors(frame: &mut RenderFrame, event: &TanksEvent, world: &PhysicsWorld, 
                 (event.tick - survivor.since) as f32 / survivor::TAKE_DESCENT_TICKS as f32,
                 team,
                 scale,
-                bounds,
+                beam_bounds,
             );
         }
         let Some(spaceling) = &survivor.spaceling else {
@@ -862,13 +868,16 @@ pub(super) fn render(
     world: &PhysicsWorld,
     layout: Layout,
 ) {
-    // The battlefield is drawn behind the face, up to the canopy: a tank on a
-    // crest passes behind the digits and shows through their gaps, and
-    // transport uses a clear lane through the face. Shells and their bursts
-    // fly in front of it.
+    // The battlefield is drawn behind the face, up to the canopy; transporter
+    // and rescue beams originate from the underside of the clock face so they
+    // never cross the standing digits. Shells and their bursts fly in front.
     let bounds = Bounds {
         min: Vec2::new(layout.bounds_min.x + layout.frame_width, layout.floor_y),
         max: Vec2::new(layout.bounds_max.x - layout.frame_width, layout.canopy_y),
+    };
+    let beam_bounds = Bounds {
+        max: Vec2::new(bounds.max.x, layout.face_origin.y),
+        ..bounds
     };
     let scale = event.duel.placement().scale;
     for field in event.duel.terrain() {
@@ -929,14 +938,6 @@ pub(super) fn render(
         }
     }
     if event.phase != EventPhase::Raising {
-        let tank_bounds = if event.phase == EventPhase::BeamDown {
-            Bounds {
-                max: Vec2::new(bounds.max.x, layout.bounds_max.y - layout.frame_width),
-                ..bounds
-            }
-        } else {
-            bounds
-        };
         for (slot, tank) in event
             .duel
             .tanks(world)
@@ -984,10 +985,10 @@ pub(super) fn render(
                     vec![
                         Vec2::new(left, bottom),
                         Vec2::new(right, bottom),
-                        Vec2::new(right, tank_bounds.max.y),
-                        Vec2::new(left, tank_bounds.max.y),
+                        Vec2::new(right, beam_bounds.max.y),
+                        Vec2::new(left, beam_bounds.max.y),
                     ],
-                    tank_bounds,
+                    beam_bounds,
                     beam,
                 );
             }
@@ -1011,10 +1012,7 @@ pub(super) fn render(
                 },
                 color,
             };
-            drawing.hull(&mut Arena {
-                frame,
-                bounds: tank_bounds,
-            });
+            drawing.hull(&mut Arena { frame, bounds });
             // A tank rebuilt from its dirt shows the dirt in patches across
             // its hull, where the cells went back in.
             if event
@@ -1043,19 +1041,16 @@ pub(super) fn render(
                         ]
                         .map(|corner| local(middle + corner))
                         .to_vec(),
-                        tank_bounds,
+                        bounds,
                         patch,
                     );
                 }
             }
-            drawing.gear(&mut Arena {
-                frame,
-                bounds: tank_bounds,
-            });
+            drawing.gear(&mut Arena { frame, bounds });
         }
     }
     wreck(frame, event, world, bounds);
-    survivors(frame, event, world, bounds);
+    survivors(frame, event, world, bounds, beam_bounds);
     for shell in event.duel.shells() {
         disc(
             frame,

@@ -1,26 +1,9 @@
 use super::*;
-use crate::digits::DisplaySnapshot;
 
 pub const BEAM_HALF_WIDTH: f32 = 2.1;
 
-/// Project the face's cells onto x: a lane must pass every row of the face.
-/// The tanks arrive before any shell flies, so the face is whole.
-fn ink(layout: Layout, display: DisplaySnapshot) -> Vec<[f32; 2]> {
-    super::digits::cells(layout, display, [None; crate::DIGIT_SLOT_COUNT])
-        .into_iter()
-        .map(|cell| [cell.center.x - cell.half, cell.center.x + cell.half])
-        .collect()
-}
-
-pub fn clear(layout: Layout, display: DisplaySnapshot, scale: f32, x: f32) -> bool {
-    let half = BEAM_HALF_WIDTH * scale + layout.pitch * 0.05;
-    ink(layout, display)
-        .iter()
-        .all(|span| x + half <= span[0] || x - half >= span[1])
-}
-
-/// What the tanks' lanes and the hills need not be clear of: the floor, the
-/// event's own bodies, and a stranded spaceling with its perch, which its
+/// What the tanks' below-face lanes and hills need not be clear of: the floor,
+/// the event's own bodies, and a stranded spaceling with its perch, which its
 /// beam lifts out as the hills rise.
 fn excluded(world: Option<&PhysicsWorld>) -> Vec<PhysicsId> {
     world
@@ -37,63 +20,57 @@ fn excluded(world: Option<&PhysicsWorld>) -> Vec<PhysicsId> {
         .collect()
 }
 
-pub fn lanes(
-    layout: Layout,
-    display: DisplaySnapshot,
-    world: Option<&PhysicsWorld>,
-    scale: f32,
-) -> Option<[f32; 2]> {
-    // Leave rounding room when the chosen world x travels through native units.
-    let half = BEAM_HALF_WIDTH * scale + layout.pitch * 0.05 + 0.01;
-    // A lane runs through a gap in the face, never beside it. Every reading
-    // in every font leaves each half at least two gaps, and no resident that
-    // may share the arena with Tanks stands in them: the spider, the crows
-    // and a visit keep Tanks out, soil or a fixture's ball standing over the
-    // floor stands where the hills would, which keeps it out too, and the
-    // lanes need not be clear of a stranded spaceling.
-    let left = layout.face_origin.x;
-    let right = -layout.face_origin.x;
-    let mut blocked = ink(layout, display);
-    blocked.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    let mut free = Vec::new();
-    let mut start = left;
-    for [low, high] in blocked {
-        if low - half > start {
-            free.push([start, (low - half).min(right)]);
-        }
-        start = start.max(high + half);
-    }
-    if start < right {
-        free.push([start, right]);
+/// Below-face landing x coordinates for both tanks, preferring `±LANDING_X`
+/// and staying strictly clear of the frame, AM/PM, and any live floor
+/// residents below the standing digits.
+pub fn lanes(layout: Layout, world: Option<&PhysicsWorld>, scale: f32) -> Option<[f32; 2]> {
+    let half = BEAM_HALF_WIDTH * scale + 0.01;
+    let left_edge = (layout.bounds_min.x + layout.frame_width + half).max(layout.face_origin.x);
+    // Stay left of the AM/PM block (which hangs below row 0 near the right
+    // edge of the face) so 12-hour landings never overlap AM/PM pixels.
+    let meridiem_left = layout.face_origin.x + 28.0 * layout.pitch - half;
+    let right_edge = (layout.bounds_max.x - layout.frame_width - half).min(meridiem_left);
+    let bottom = layout.floor_y + 0.1065;
+    let top = super::digits::bottom(layout);
+    if top <= bottom {
+        return None;
     }
     let excluded = excluded(world);
+    let is_clear = |x: f32| {
+        world.is_none_or(|w| {
+            w.current_cuboid_is_clear(
+                Vec2::new(x, (bottom + top) * 0.5),
+                0.0,
+                Vec2::new(half, (top - bottom) * 0.5),
+                CollisionGroups::ALL,
+                &excluded,
+            )
+        })
+    };
     let candidates: [Option<f32>; 2] = std::array::from_fn(|slot| {
-        let direction = if slot == 0 { -1.0 } else { 1.0 };
-        free.iter()
-            .filter_map(|&[a, b]| {
-                let low = if slot == 0 { a } else { a.max(6.0 * scale) };
-                let high = if slot == 0 { b.min(-6.0 * scale) } else { b };
-                if high < low {
-                    return None;
+        let (low, high, preferred) = if slot == 0 {
+            (left_edge, -6.0 * scale, -LANDING_X * scale)
+        } else {
+            (6.0 * scale, right_edge, LANDING_X * scale)
+        };
+        if high < low {
+            return None;
+        }
+        let target = preferred.clamp(low, high);
+        if is_clear(target) {
+            return Some(target);
+        }
+        let step = 1.0 * scale;
+        let max_steps = ((high - low) / step).ceil() as usize + 1;
+        for offset in 1..=max_steps {
+            let delta = offset as f32 * step;
+            for candidate in [target - delta, target + delta] {
+                if (low..=high).contains(&candidate) && is_clear(candidate) {
+                    return Some(candidate);
                 }
-                let x = (direction * LANDING_X * scale).clamp(low, high);
-                let bottom = layout.floor_y + 0.1065;
-                let top = layout.bounds_max.y;
-                if world.is_some_and(|w| {
-                    !w.current_cuboid_is_clear(
-                        Vec2::new(x, (bottom + top) * 0.5),
-                        0.0,
-                        Vec2::new(half, (top - bottom) * 0.5),
-                        CollisionGroups::ALL,
-                        &excluded,
-                    )
-                }) {
-                    return None;
-                }
-                Some(((x - direction * LANDING_X * scale).abs(), x))
-            })
-            .min_by(|(a, _), (b, _)| a.total_cmp(b))
-            .map(|(_, x)| x)
+            }
+        }
+        None
     });
     Some([candidates[0]?, candidates[1]?])
 }
@@ -105,16 +82,12 @@ const ORIGIN: f32 = 12.0;
 const HILLS_TOP: f32 = ORIGIN + 0.1;
 
 /// Full-width terrain at the camera's scale, with two supported, unobstructed
-/// transport lanes. The tanks are their own size on every display, so a
-/// display whose hills would not stand wholly under the field's top, 0.85 m
-/// under the face's underside, has no Tanks. Nor has a room more
+/// below-face transport lanes. The tanks are their own size on every display,
+/// so a display whose hills would not stand wholly under the field's top,
+/// 0.85 m under the face's underside, has no Tanks. Nor has a room more
 /// than 160 pitches tall, 640 m, as on a display of 1:4 or narrower, which
 /// would draw its tanks too small.
-pub fn placement(
-    layout: Layout,
-    display: DisplaySnapshot,
-    world: Option<&PhysicsWorld>,
-) -> Option<Placement> {
+pub fn placement(layout: Layout, world: Option<&PhysicsWorld>) -> Option<Placement> {
     // The duel is in meters, as the room is.
     let scale = 1.0;
     let width = layout.bounds_max.x - layout.bounds_min.x - 2.0 * layout.frame_width;
@@ -140,7 +113,7 @@ pub fn placement(
     }) {
         return None;
     }
-    let spawn_x = lanes(layout, display, world, scale)?.map(|x| x / scale);
+    let spawn_x = lanes(layout, world, scale)?.map(|x| x / scale);
     let mut place = Placement::new(canonical::TANKS, BUDGET);
     place.scale = scale;
     place.origin = Vec2::new(0.0, layout.floor_y + ORIGIN * scale);

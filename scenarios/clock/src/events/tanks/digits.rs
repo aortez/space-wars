@@ -1,18 +1,20 @@
 //! The face as the duel meets it: one fixed body with a box for every lit
 //! digit cell that stands, both colon cells and the AM/PM pixels, rebuilt when
-//! the reading changes or a cell comes loose. Rounds solve against the boxes so
-//! shells burst on them and a plotting CPU plots around them, while ordinary
-//! bodies (dirt, tanks, wreck pieces, spacelings) pass the face without solver
-//! contacts.
+//! the reading changes or a cell comes loose. Every solid actor in the duel
+//! (tanks, shells, loose blocks, dirt, wreck pieces and spacelings) solves
+//! against the boxes, and a plotting CPU plots around them.
 use super::*;
 use crate::{
-    DIGIT_SLOT_COUNT,
-    digit_surfaces::CELL_HALF,
+    DIGIT_SLOT_COUNT, GridCell,
+    digit_surfaces::{CELL_HALF, bit},
     digits::DisplaySnapshot,
     fonts::{self, CellMask},
     meridiem,
 };
-use engine_rapier::world::{BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec};
+use engine_rapier::world::{
+    BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec,
+    loading::{ContactSource, RegionId, RegionToken},
+};
 
 pub(super) const BODY: PhysicsId = PhysicsId::new(canonical::TANKS_DIGITS.start);
 
@@ -25,11 +27,42 @@ const COLON_ROWS: [f32; 2] = [2.75, 6.25];
 /// AM/PM pixels.
 pub const MAX_CELLS: usize = fonts::MAX_DIGIT_CELLS + COLON_ROWS.len() + meridiem::MAX_CELLS;
 
-/// One square the face draws: its middle and half its width.
+/// The underside of row-0 standing digit cells in world coordinates.
+pub(super) fn bottom(layout: Layout) -> f32 {
+    layout.face_origin.y + (0.5 - CELL_HALF) * layout.pitch
+}
+
+/// Encodes a standing cell's `(slot, cell)` into a non-zero loading patch;
+/// fixed colon and AM/PM cells encode to `0`.
+pub(super) fn encode_patch(home: Option<(u8, GridCell)>) -> u32 {
+    match home {
+        Some((slot, cell)) => 1 + (u32::from(slot) << 8) + bit(cell) as u32,
+        None => 0,
+    }
+}
+
+/// Decodes a standing digit collider's loading patch back into `(slot, cell)`.
+#[cfg(test)]
+pub(super) fn decode_patch(patch: u32) -> Option<(usize, GridCell)> {
+    let encoded = patch.checked_sub(1)?;
+    let slot = (encoded >> 8) as usize;
+    let index = (encoded & 0xff) as usize;
+    (slot < DIGIT_SLOT_COUNT && index < crate::digit_surfaces::GRID_CELLS).then_some((
+        slot,
+        GridCell {
+            x: (index % 6) as i8,
+            y: (index / 6) as i8,
+        },
+    ))
+}
+
+/// One square the face draws: its middle, half its width, and the digit cell
+/// it belongs to (or `None` for the fixed colon and AM/PM).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cell {
     pub center: Vec2,
     pub half: f32,
+    pub home: Option<(u8, GridCell)>,
 }
 
 /// The squares the face draws for `display`: the lit digit cells, both colon
@@ -47,6 +80,7 @@ pub fn cells(
             cells.push(Cell {
                 center: layout.slot_cell_center(slot, cell),
                 half: CELL_HALF * layout.pitch,
+                home: Some((slot as u8, cell)),
             });
         }
     }
@@ -57,6 +91,7 @@ pub fn cells(
                 layout.face_origin.y + row * layout.pitch,
             ),
             half: CELL_HALF * layout.pitch,
+            home: None,
         });
     }
     if let Some(label) = display.meridiem {
@@ -65,6 +100,7 @@ pub fn cells(
                 cells.push(Cell {
                     center: glyph.cell_center(layout, cell),
                     half: meridiem::PIXEL_SIZE * layout.pitch * 0.5,
+                    home: None,
                 });
             }
         }
@@ -76,6 +112,7 @@ pub fn cells(
 #[derive(Default)]
 pub struct Solids {
     cells: Vec<Cell>,
+    region: Option<RegionToken>,
 }
 
 impl Solids {
@@ -104,7 +141,8 @@ impl Solids {
                     cell.half,
                 );
                 collider.local_position = cell.center;
-                collider.solver_groups = scenario_scorched_earth::host::ROUND_SOLVER_SURFACE;
+                collider.friction = 1.0;
+                collider.restitution = 0.0;
                 collider
             })
             .collect();
@@ -121,7 +159,54 @@ impl Solids {
                 &colliders
             ));
         }
+        if !self
+            .region
+            .is_some_and(|token| world.loading_region_is_live(token))
+        {
+            self.region = world
+                .create_loading_region(
+                    RegionId {
+                        entity: BODY,
+                        part: 0,
+                    },
+                    body,
+                )
+                .ok();
+        }
+        if let Some(region) = self.region {
+            for (index, cell) in cells.iter().enumerate() {
+                let id = ColliderId::new(BODY, ColliderRole::PRIMARY, index as u16);
+                let source = ContactSource {
+                    region,
+                    patch: encode_patch(cell.home),
+                };
+                world
+                    .bind_loading_collider(id, source)
+                    .expect("a standing face cell's collider");
+            }
+        }
         self.cells = cells;
+    }
+
+    /// The standing cell that owns collider `part`, if any.
+    pub(super) fn cell_at_part(&self, part: u16) -> Option<Cell> {
+        self.cells.get(usize::from(part)).copied()
+    }
+
+    /// Whether `(slot, cell)` already had a standing collider on the face.
+    pub(super) fn contains_home(&self, slot: usize, cell: GridCell) -> bool {
+        let home = Some((slot as u8, cell));
+        self.cells.iter().any(|existing| existing.home == home)
+    }
+
+    /// Removes the standing face body and retires its loading region once the
+    /// fight and beaming are over (before withdrawal or on release).
+    pub(super) fn release(&mut self, world: &mut PhysicsWorld) {
+        if let Some(region) = self.region.take() {
+            world.retire_loading_region(region);
+        }
+        world.remove_entity(BODY);
+        self.cells.clear();
     }
 
     /// The squares the boxes stand for.

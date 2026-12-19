@@ -41,12 +41,18 @@ fn place(state: &mut ClockState, id: BodyId, at: Vec2, angle: f32) {
 
 #[test]
 fn a_falling_cell_charges_the_armor_through_contact_alone() {
-    for (height, offset) in [(25.0, 0.0), (0.1, 0.0), (25.0, 20.0)] {
+    // Drop from below the standing clock face so the block falls unobstructed
+    // onto tank 0 (or misses beside it).
+    for (height, offset) in [(10.0, 0.0), (0.1, 0.0), (10.0, 20.0)] {
         let (mut state, id) = quiet();
         let target = tanks(&state).duel.tanks(arena(&state))[0];
         let half = CELL_HALF * tanks(&state).layout.pitch;
         let x = target.motion.position.x + offset;
         let y = target.bounds.unwrap().max.y + half + height;
+        assert!(
+            y + half < digits::bottom(tanks(&state).layout),
+            "test drop starts below the face"
+        );
         place(&mut state, id, Vec2::new(x, y), 0.0);
         let mut contacts = 0;
         let mut expected = tank::armor();
@@ -77,25 +83,18 @@ fn a_falling_cell_charges_the_armor_through_contact_alone() {
 }
 
 #[test]
-fn a_cell_pins_the_right_tank_and_its_cold_panels_still_become_dirt() {
-    // Let the tanks fight. A loose cell pins and crushes the right tank
-    // while its own shot is still flying, buckling its frame long before
-    // its armor plate would fail.
-    let mut state = ready(16.0 / 9.0, 94, ClockTimeFormat::TwentyFourHour);
+fn a_cell_pins_the_left_tank_and_its_cold_panels_still_become_dirt() {
+    // Let the tanks fight. A loose cell pins and crushes the left tank,
+    // buckling its frame long before its armor plate would fail.
+    let mut state = ready(16.0 / 9.0, 119, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
+    event(&mut state).survivors.rolls = [None; 2];
     let mut pinned = false;
-    let mut waiting = false;
     while tanks(&state).result.is_none() {
         tick(&mut state);
         let duel = &tanks(&state).duel;
-        let right = duel.tanks(arena(&state))[1];
-        if right.frame_integrity == 0.0 && duel.active_shells() > 0 {
-            assert!(!right.present);
-            assert_eq!(tanks(&state).wreck.pieces.len(), wreck::PIECES_PER_TANK);
-            waiting = true;
-        }
         if let Some(hit) = duel.contacts().iter().find(|hit| {
-            hit.tanks.contains(&Some(1))
+            hit.tanks.contains(&Some(0))
                 && hit
                     .entities
                     .iter()
@@ -103,20 +102,20 @@ fn a_cell_pins_the_right_tank_and_its_cold_panels_still_become_dirt() {
         }) {
             assert_eq!(hit.unpriced, None);
             assert!(
-                hit.absorbed[1] < 0.02 * tank::armor().capacity() as f32,
+                hit.absorbed[0] < 0.02 * tank::armor().capacity() as f32,
                 "{:?}",
                 hit.absorbed
             );
             pinned = true;
         }
     }
-    assert!(pinned && waiting);
+    assert!(pinned);
     let t = tanks(&state);
-    assert_eq!(t.result, Some(ResultKind::Left));
-    let right = t.duel.tanks(arena(&state))[1];
-    assert_eq!(right.frame_integrity, 0.0);
-    assert_eq!(right.health, 0.0);
-    assert!(!right.present);
+    assert_eq!(t.result, Some(ResultKind::Right));
+    let left = t.duel.tanks(arena(&state))[0];
+    assert_eq!(left.frame_integrity, 0.0);
+    assert_eq!(left.health, 0.0);
+    assert!(!left.present);
     assert!(t.wreck.blasts.is_empty());
     assert_eq!(t.wreck.pieces.len(), wreck::PIECES_PER_TANK);
     for piece in &t.wreck.pieces {
@@ -141,7 +140,7 @@ fn a_cell_pins_the_right_tank_and_its_cold_panels_still_become_dirt() {
         tick(&mut state);
         assert!(tanks(&state).wreck.puffs.is_empty());
     }
-    assert!(tanks(&state).wreck.all_dirt(1));
+    assert!(tanks(&state).wreck.all_dirt(0));
     assert_eq!(tanks(&state).converted.len(), DIRT_PER_TANK);
     while state.event_kind().is_some() {
         tick(&mut state);
@@ -426,7 +425,7 @@ fn to_a_split(seed: u64) -> (ClockState, BodyId) {
 
 #[test]
 fn the_four_pieces_keep_their_surfaces_into_the_return_then_merge() {
-    let (mut state, id) = to_a_split(161);
+    let (mut state, id) = to_a_split(2);
     let before = state.digit_surfaces();
     let mark = *before.iter().find(|s| s.body == Some(id)).unwrap();
     let group: Vec<_> = before
@@ -490,7 +489,7 @@ fn the_four_pieces_keep_their_surfaces_into_the_return_then_merge() {
 
 #[test]
 fn a_paused_reading_change_then_cancel_retires_all_the_pieces() {
-    let (mut state, _) = to_a_split(83);
+    let (mut state, _) = to_a_split(4);
     // A quarter of the second broken cell takes another pair of hits.
     // One of its chips then strikes a tank before the reading changes.
     let mut marked = Vec::new();
