@@ -1,16 +1,18 @@
 //! Reusing a test stand. Take the jet off with the hand, let it turn,
 //! seat the pressure vessel against the timber and withdraw the peg.
 //! Releasing a joint never supplies the force that moves either part.
-use super::{Board, GAP, REACH, SpacelingAssembly, TestStand, right, solid};
+use super::{Board, GAP, PLANK_THICKNESS, REACH, SpacelingAssembly, TestStand, right, solid};
 use crate::{
+    navigation::NavigationSample,
     thruster::{self, Thruster},
+    tree::LooseWood,
     world::{BodyId, CollisionGroups, ConnectionSpec, PhysicsWorld},
 };
 use engine_core::Vec2;
 use engine_material::Beam;
 
 impl Board {
-    fn seat(&self, forward: Vec2, up: Vec2) -> Vec2 {
+    pub(super) fn seat(&self, forward: Vec2, up: Vec2) -> Vec2 {
         self.center - forward * self.half_width - up * (self.half_height - thruster::HALF.y)
     }
 }
@@ -174,6 +176,7 @@ impl TestStand {
 pub struct SledRun {
     rig: TestStand,
     engine: BodyId,
+    plank: Option<LooseWood>,
     surface: BodyId,
     origin: Vec2,
     forward: Vec2,
@@ -191,6 +194,7 @@ impl TestStand {
         pilot: &SpacelingAssembly,
         world: &PhysicsWorld,
         jet: &Thruster,
+        plank: Option<LooseWood>,
     ) -> Option<SledRun> {
         let suit = self.operator(pilot, world)?;
         let board = Board::resting(world, self.timber, self.support, suit.up)?;
@@ -208,6 +212,7 @@ impl TestStand {
         let run = SledRun {
             rig: self,
             engine: jet.body(),
+            plank,
             surface,
             origin: world.world_point_to_body(surface, board.center)?,
             forward: world.world_vector_to_body(surface, forward)?,
@@ -229,6 +234,97 @@ impl SledRun {
         Some(((body.position - start).dot(forward), speed.dot(forward)))
     }
 
+    /// A loose plank has to ride on this deck, in the same pose it
+    /// can be collected in. Keep checking after the last pulse too.
+    pub fn load_sample(self, world: &PhysicsWorld) -> Option<NavigationSample> {
+        let plank = self.plank?;
+        let up = world.body_vector_to_world(self.surface, self.up)?;
+        let forward = world.body_vector_to_world(self.surface, self.forward)?;
+        let board = Board::level(world, plank, up)?;
+        let deck = world.motion(self.rig.timber.body)?;
+        let offset = board.center - deck.position;
+        if world.joints_on(plank.body).next().is_some()
+            || board.half_width > self.half.x + GAP
+            || (2. * board.half_height - PLANK_THICKNESS).abs() > GAP
+            || offset.dot(forward).abs() > 0.05
+            || (offset.dot(up) - (self.half.y + board.half_height)).abs() > GAP
+            || !world.surface_contacts(solid(plank)).any(|c| {
+                c.collider == solid(self.rig.timber)
+                    && c.normal.dot(up) > 0.99
+                    && c.separation.abs() <= GAP
+            })
+        {
+            return None;
+        }
+        let pose = world.motion(plank.body)?;
+        Some(NavigationSample {
+            position: pose.position,
+            velocity: pose.linear_velocity,
+            spin: pose.angular_velocity,
+            grounded: true,
+            balanced: true,
+            facing: None,
+        })
+    }
+
+    /// Choose the nearer stop, closing the valve now or after one more
+    /// pulse. Recalculate from the plank's actual motion each step.
+    /// The mark moves with the bank. Supply local gravity at the sled,
+    /// including when a planet applies its own attraction to each body.
+    pub fn should_coast(
+        self,
+        world: &PhysicsWorld,
+        target: Vec2,
+        gravity: Vec2,
+        dt: f32,
+    ) -> Option<bool> {
+        if !target.x.is_finite() || !target.y.is_finite() || !dt.is_finite() || dt <= 0. {
+            return None;
+        }
+        let plank = self.load_sample(world)?;
+        let forward = world.body_vector_to_world(self.surface, self.forward)?;
+        let up = world.body_vector_to_world(self.surface, self.up)?;
+        let surface_speed = world.velocity_at_point(self.surface, plank.position)?;
+        let speed = (plank.velocity - surface_speed).dot(forward).max(0.);
+        let friction = 0.5
+            * (world.collider_friction(solid(self.rig.timber))?
+                + world.collider_friction(self.rig.support)?);
+        let braking = -gravity.dot(up) * friction - gravity.dot(forward);
+        if !braking.is_finite() || braking <= 0. {
+            return None;
+        }
+        let mut mass = 0.;
+        let mut drag = 0.;
+        for id in [self.rig.timber.body, self.plank?.body, self.engine] {
+            let m = world.body_mass(id)?;
+            mass += m;
+            drag += m * world.damping(id)?.0;
+        }
+        // Linear damping acts in world space. For constant deceleration
+        // the distance-weighted mean speed is two thirds of entry speed.
+        let bank = surface_speed.dot(forward);
+        let slow = |v| braking + (bank + v) * drag / mass;
+        let coast = |v| v * v / (2. * slow(v * (2. / 3.)));
+        if mass <= 0. || slow(0.) <= 0. {
+            return None;
+        }
+        let next = (speed + (thruster::THRUST / mass - slow(speed)) * dt).max(0.);
+        let further = 0.5 * (speed + next) * dt + coast(next);
+        let remaining = (target - plank.position).dot(forward);
+        if remaining <= 0. {
+            return Some(true);
+        }
+        if remaining > 0.5 * (coast(speed) + further) {
+            return Some(false);
+        }
+        // The loose load can slide ahead as the sled stops. The deck
+        // also has to clear its starting footprint. Allow half a tick
+        // of uncertainty in the predicted stopping point.
+        let (travel, deck_speed) = self.motion(world)?;
+        let v = deck_speed.max(0.);
+        Some(travel + coast(v) >= 2. * self.half.x + 0.5 * dt * v)
+    }
+
     /// Neither an extra joint nor a replacement for a lost motor
     /// belongs to this run.
     fn intact(self, world: &PhysicsWorld, jet: &Thruster) -> bool {
@@ -247,6 +343,21 @@ impl SledRun {
         let Some(forward) = world.body_vector_to_world(self.surface, self.forward) else {
             return false;
         };
+        if self.plank.is_some() {
+            let Some(load) = self.load_sample(world) else {
+                return false;
+            };
+            let Some(ground) = world.velocity_at_point(self.surface, load.position) else {
+                return false;
+            };
+            if load.velocity.distance_to(ground) > 0.05
+                || world
+                    .motion(self.surface)
+                    .is_none_or(|s| (load.spin - s.angular_velocity).abs() > 0.25)
+            {
+                return false;
+            }
+        }
         self.intact(world, jet)
             && self.rig.clamped(world, jet)
             && world
@@ -285,17 +396,25 @@ impl SledRun {
             return None;
         }
         let front = center + forward * self.half.x;
+        let deck = rig.timber.body.entity;
+        let motor = jet.body().entity;
+        let (load, except): (f32, &[_]) = if let Some(plank) = self.plank {
+            self.load_sample(world)?;
+            (PLANK_THICKNESS, &[deck, motor, plank.body.entity])
+        } else {
+            (0., &[deck, motor])
+        };
         let room = (RUNOUT - travel).max(0.5);
         let end = front + forward * room - suit.up * self.half.y;
         (world
             .nearest_boundary_point(rig.support, end)
             .is_some_and(|(p, _)| p.distance_to(end) < 0.03)
             && world.current_cuboid_is_clear(
-                front + forward * (room * 0.5) + suit.up * 0.02,
+                front + forward * (room * 0.5) + suit.up * (0.02 + load * 0.5),
                 forward.y.atan2(forward.x),
-                Vec2::new(room * 0.5, self.half.y),
+                Vec2::new(room * 0.5, self.half.y + load * 0.5),
                 CollisionGroups::ALL,
-                &[rig.timber.body.entity, jet.body().entity],
+                except,
             ))
         .then_some(())
     }

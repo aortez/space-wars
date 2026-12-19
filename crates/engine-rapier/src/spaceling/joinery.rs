@@ -13,8 +13,10 @@ use crate::{
 use engine_core::Vec2;
 use engine_material::{Beam, Connection, WOOD};
 
+mod freight;
 mod sled;
 mod stand;
+pub use freight::PLANK_THICKNESS;
 pub use sled::{RUNOUT, SledRun};
 pub use stand::TestStand;
 

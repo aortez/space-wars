@@ -6,6 +6,8 @@ use crate::{
     world::{JointId, JointRole},
 };
 
+mod freight;
+
 #[test]
 fn jump_over_the_engine_bring_it_back_and_fire_on_moving_ground() {
     for side in [-1., 1.] {
@@ -279,22 +281,26 @@ fn ready_to_launch(
         step(&mut world, &mut pilot, -2.5);
     }
     assert_eq!(rig.test_fire(&pilot, &mut world, &mut jet, DT), 0.);
-    assert!(rig.launch(&pilot, &world, &jet).is_none());
+    assert!(rig.launch(&pilot, &world, &jet, None).is_none());
     assert!(!rig.unpin(&pilot, &mut world, side));
     for _ in 0..188 {
         step(&mut world, &mut pilot, -0.53);
     }
     let before = pose(&world);
+    // The hand reaches the peg, but the saw would run into it.
+    assert!(rig.sawing_point(&pilot, &world, &jet, side).is_none());
     assert!(
         rig.unpin(&pilot, &mut world, side),
         "{angle} {side} {before:?}"
     );
     assert_eq!(pose(&world), before);
-    assert!(rig.launch(&pilot, &world, &jet).is_none());
+    assert!(rig.launch(&pilot, &world, &jet, None).is_none());
     for _ in 0..105 {
         step(&mut world, &mut pilot, -2.5);
     }
-    let run = rig.launch(&pilot, &world, &jet).expect("clear runway");
+    let run = rig
+        .launch(&pilot, &world, &jet, None)
+        .expect("clear runway");
     assert!(!run.parked(&world, &jet));
     (world, pilot, rig, jet, run)
 }

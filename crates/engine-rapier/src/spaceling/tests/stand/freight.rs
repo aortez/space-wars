@@ -1,0 +1,176 @@
+//! A loose load. Pull up to different pickup points with a finite charge
+//! in either direction, including on a rotating planet's moving bank.
+use super::*;
+use crate::spaceling::joinery::SledRun;
+
+fn laden(
+    angle: f32,
+    speed: f32,
+    side: f32,
+) -> (
+    PhysicsWorld,
+    SpacelingAssembly,
+    TestStand,
+    Thruster,
+    LooseWood,
+    SledRun,
+) {
+    let (mut world, mut pilot, mut rig, jet, _) = ready_to_launch(angle, speed, side);
+    let forward = Vec2::X.rotate_radians(angle) * side;
+    let original = rig.timber.body;
+    let deck = BodyId::new(PhysicsId::new(8), BodyRole::PRIMARY);
+    let walk = |world: &mut PhysicsWorld, pilot: &mut SpacelingAssembly, offset: f32| {
+        let gap =
+            world.motion(original).unwrap().position - world.motion(pilot.body()).unwrap().position;
+        let walk = ((gap.dot(forward) - offset) * 1.4).clamp(-0.4, 0.4) * side;
+        pilot.apply_control(
+            world,
+            SpacelingControl {
+                walk,
+                jump_held: false,
+            },
+            GRAVITY.rotate_radians(angle),
+            DT,
+        );
+        world.step(DT);
+    };
+    assert!(
+        rig.saw_plank(&pilot, &mut world, &jet, side, deck)
+            .is_none()
+    );
+    for _ in 0..135 {
+        walk(&mut world, &mut pilot, 0.8);
+    }
+    let before = world.motion(original).unwrap();
+    let clamp = world.connection_pose(rig.clamp).unwrap();
+    let moment = world.dynamic_body_inertia(original).unwrap();
+    let mass = world.body_mass(original).unwrap();
+    let motor = world.motion(jet.body());
+    assert!(
+        rig.saw_plank(&pilot, &mut world, &jet, -side, deck)
+            .is_none()
+    );
+    assert!(
+        rig.saw_plank(&pilot, &mut world, &jet, side, jet.body())
+            .is_none()
+    );
+    assert_eq!(world.motion(original).unwrap(), before);
+    let plank = rig.saw_plank(&pilot, &mut world, &jet, side, deck).unwrap();
+    assert_eq!(plank.body, original);
+    assert_eq!(rig.timber.body, deck);
+    assert_eq!(world.motion(jet.body()), motor);
+    assert!(
+        world
+            .connection_pose(rig.clamp)
+            .unwrap()
+            .0
+            .distance_to(clamp.0)
+            < 1e-5
+    );
+    assert!(rig.clamped(&world, &jet));
+    let mut total = 0.;
+    let mut inertia = 0.;
+    let mut center = Vec2::ZERO;
+    for (id, kg) in [(plank.body, 30.), (deck, 45.)] {
+        let pose = world.motion(id).unwrap();
+        let m = world.body_mass(id).unwrap();
+        assert!((1000. * m - kg).abs() < 0.001);
+        let r = pose.position - before.position;
+        center += r * m;
+        total += m;
+        inertia += world.dynamic_body_inertia(id).unwrap() + m * r.length_squared();
+        let v = before.linear_velocity + Vec2::new(-r.y, r.x) * before.angular_velocity;
+        assert!(pose.linear_velocity.distance_to(v) < 1e-5);
+        assert_eq!(pose.angular_velocity, before.angular_velocity);
+    }
+    assert!(center.length() < 1e-6);
+    assert!((mass - total).abs() < 1e-6);
+    assert!((moment - inertia).abs() < 1e-6);
+    assert!(world.joints_on(plank.body).next().is_none());
+    for _ in 0..135 {
+        walk(&mut world, &mut pilot, 2.75);
+    }
+    let run = rig.launch(&pilot, &world, &jet, Some(plank)).unwrap();
+    (world, pilot, rig, jet, plank, run)
+}
+
+#[test]
+fn different_marks_need_different_burns_on_both_banks() {
+    for (angle, speed) in [(0., 0.), (0.7, 2.)] {
+        for side in [-1., 1.] {
+            let mut previous = 0;
+            // At one deck length the plank can arrive before the deck has
+            // cleared the start. Both conditions must hold after coasting.
+            for distance in [0.50, 0.61, 0.80, 0.96] {
+                let (mut w, mut p, _, mut jet, plank, run) = laden(angle, speed, side);
+                let forward = Vec2::X.rotate_radians(angle) * side;
+                let current = run.load_sample(&w).unwrap();
+                let mark = current.position + forward * distance;
+                let drift = Vec2::X.rotate_radians(angle) * speed;
+                let mut pulses = 0;
+                let mut coast = false;
+                let gravity = GRAVITY.rotate_radians(angle);
+                for n in 0..90 {
+                    let target = mark + drift * (n as f32 * DT);
+                    if !coast && run.should_coast(&w, target, gravity, DT) == Some(false) {
+                        assert_eq!(run.fire(&p, &mut w, &mut jet, DT), DT);
+                        pulses += 1;
+                    } else {
+                        coast = true;
+                    }
+                    p.apply_control(&mut w, SpacelingControl::default(), gravity, DT);
+                    w.step(DT);
+                    w.clear_body_forces(jet.body());
+                }
+                let sample = run.load_sample(&w).unwrap();
+                let gap = sample.position.distance_to(mark + drift * (90. * DT));
+                assert!(
+                    gap < 0.07,
+                    "{angle} {side} {speed} {distance} {gap} {pulses}"
+                );
+                assert!(sample.velocity.distance_to(drift) < 0.05);
+                assert!(run.parked(&w, &jet));
+                assert!(pulses > previous && pulses < 30);
+                previous = pulses;
+                // Even an upright piece still touching the deck can
+                // be sliding off when the deck itself has stopped.
+                assert!(w.set_velocity(plank.body, drift + forward, 0., true));
+                assert!(!run.parked(&w, &jet));
+            }
+        }
+    }
+}
+
+#[test]
+fn look_above_the_deck_and_stop_if_the_plank_is_lost() {
+    let (mut w, p, rig, mut jet, plank, run) = laden(0., 0., 1.);
+    let start = w.motion(plank.body).unwrap().position;
+    assert!(run.should_coast(&w, start, GRAVITY, 0.).is_none());
+    assert!(run.should_coast(&w, start, Vec2::ZERO, DT).is_none());
+    assert!(
+        run.should_coast(&w, start * f32::NAN, GRAVITY, DT)
+            .is_none()
+    );
+    let high = PhysicsId::new(9);
+    assert!(w.insert_body(
+        BodyId::new(high, BodyRole::PRIMARY),
+        BodySpec {
+            kind: BodyKind::Fixed,
+            position: start + Vec2::X,
+            ..Default::default()
+        },
+        &[ColliderSpec::ball(
+            ColliderId::new(high, ColliderRole::PRIMARY, 0),
+            0.05
+        )]
+    ));
+    let before = jet.remaining();
+    assert_eq!(run.fire(&p, &mut w, &mut jet, DT), 0.);
+    assert!(w.remove_entity(high));
+    assert!(w.remove_entity(plank.body.entity));
+    assert!(rig.clamped(&w, &jet));
+    assert_eq!(run.fire(&p, &mut w, &mut jet, DT), 0.);
+    assert!(run.load_sample(&w).is_none());
+    assert!(!run.parked(&w, &jet));
+    assert_eq!(jet.remaining(), before);
+}

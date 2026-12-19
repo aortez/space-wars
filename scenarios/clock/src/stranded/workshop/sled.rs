@@ -213,7 +213,7 @@ impl Workshop {
                     return Some(());
                 }
                 if self.clear_of_exhaust(pilot, site.back, side) {
-                    self.run = Some(bench.launch(&pilot.spaceling, world, &self.jet)?);
+                    self.run = Some(bench.launch(&pilot.spaceling, world, &self.jet, None)?);
                     self.travel_mm = Some(0);
                     self.enter(Stage::Driving, age);
                 }
