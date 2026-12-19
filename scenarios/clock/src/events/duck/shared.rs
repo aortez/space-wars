@@ -128,9 +128,9 @@ impl DuckEvent {
         duck.arena_claimed = true;
         duck.preserve_arena_opacity(opacity);
         if duck.terrain.course.is_some() {
-            // An automatic visitor did not need this wall, but a new player
-            // needs the same entrance boundary as an ordinary player spawn.
-            duck.insert_entrance_wall(world);
+            // An automatic visitor did not need side walls, but a new player
+            // needs the same entrance and far-lintel walls as an ordinary player spawn.
+            duck.insert_room_walls(world);
         }
         Some(duck)
     }

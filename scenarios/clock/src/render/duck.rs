@@ -318,19 +318,34 @@ fn render_actor(
     };
     let ledge = event.ledge_state();
     let attached = event.ledge_anchor().is_some();
+    let wall_normal = if attached {
+        0.0
+    } else {
+        event.wall_touch_normal()
+    };
+    let wall_sliding = !attached && wall_normal != 0.0 && event.wall_sliding();
+    // Pose-only wall bracing: pull the wider pixel silhouette 1 art-pixel off
+    // the touched face and tuck the head back when facing into a wall so the
+    // duck reads cleanly at the exact physical contact boundary.
+    let pose_position = position + Vec2::new(wall_normal * pixel, 0.0);
+    let wall_lean = if wall_normal != 0.0 && event.facing() * wall_normal < 0.0 {
+        -1.0
+    } else {
+        0.0
+    };
     silhouette_on_layer(
         frame,
         &Pose {
-            position,
+            position: pose_position,
             radius,
             facing: event.facing(),
-            stride: if !attached && event.feet_moving() {
+            stride: if !attached && !wall_sliding && event.feet_moving() {
                 ((event.tick / 6) % 2) as f32
             } else {
                 0.0
             },
-            hanging: attached,
-            lean: 0.0,
+            hanging: attached || wall_sliding,
+            lean: wall_lean,
             hop: 0.0,
             scarf: event
                 .visitor()
@@ -340,6 +355,29 @@ fn render_actor(
         actor_layer,
         &place,
     );
+    if wall_sliding {
+        let shoulder = pose_position + Vec2::new(-wall_normal * radius * 0.35, radius * 0.25);
+        let hand = position + Vec2::new(-wall_normal * radius, radius * 0.45);
+        let from = event.render_position(shoulder);
+        let to = event.render_position(hand);
+        frame.push_primitive(
+            actor_layer,
+            RenderPrimitive::Line(engine_common::RenderLine::new(
+                RenderPoint::new(from.x, from.y),
+                RenderPoint::new(to.x, to.y),
+                Stroke::new(YELLOW, pixel / layout.room_unit()),
+            )),
+        );
+        rect(
+            frame,
+            &place,
+            hand - Vec2::splat(pixel * 0.45),
+            hand + Vec2::splat(pixel * 0.45),
+            ORANGE,
+            actor_layer,
+            1.0,
+        );
+    }
     // Pose-only wings meet the authoritative anchor; they add no collision hull
     // or animation-driven movement. Both adapters consume these same primitives.
     if ledge.phase != engine_common::ClockDuckLedgePhase::Free {

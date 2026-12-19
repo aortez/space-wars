@@ -102,6 +102,10 @@ pub struct DuckTickSample {
     pub grounded: bool,
     /// True when hanging from a ledge.
     pub ledge_attached: bool,
+    /// Cumulative wall jumps executed so far during this visit.
+    pub wall_jumps: u32,
+    /// True while wall-slide downward braking is active against a vertical wall.
+    pub wall_sliding: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,6 +240,19 @@ impl DuckEpisode {
             .is_some_and(|v| v.ledge_attached())
     }
 
+    /// Cumulative wall jumps executed so far in this visit.
+    pub fn wall_jumps(&self) -> u32 {
+        self.state.duck_visit.as_ref().map_or(0, |v| v.wall_jumps())
+    }
+
+    /// True while actively wall-sliding against a steep vertical wall.
+    pub fn wall_sliding(&self) -> bool {
+        self.state
+            .duck_visit
+            .as_ref()
+            .is_some_and(|v| v.wall_sliding())
+    }
+
     /// Read-only world-space kinematic sample for offline behavioral analysis.
     /// Returns `None` before the body spawns or after the arena is released.
     pub fn tick_sample(&self) -> Option<DuckTickSample> {
@@ -250,6 +267,8 @@ impl DuckEpisode {
             radius: duck.radius,
             grounded: duck.grounded(world),
             ledge_attached: duck.ledge_attached(),
+            wall_jumps: duck.wall_jumps(),
+            wall_sliding: duck.wall_sliding(),
         })
     }
 

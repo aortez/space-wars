@@ -23,7 +23,7 @@ fn moving_panel_grounding_and_single_edge_jump_work_in_both_directions() {
             duck.step();
             grounded += usize::from(duck.grounded());
             assert!(!duck.feet_moving(), "riding a closing panel is not walking");
-            let count = 4 + duck.flap_body_count();
+            let count = 5 + duck.flap_body_count();
             assert_eq!(duck.physics_counts(), (count, count));
             let p = duck.position().unwrap();
             let x = duck.render_position(p).x;

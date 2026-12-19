@@ -329,6 +329,10 @@ pub struct GenerationBehavior {
     pub goal_push_fraction: f32,
     pub left_exit_fraction: f32,
     pub right_exit_fraction: f32,
+    #[serde(default)]
+    pub wall_jumps_per_visit: f32,
+    #[serde(default)]
+    pub wall_slide_fraction: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -502,6 +506,8 @@ fn summarize_generation_behavior<'a>(
     let mut airborne = 0_u64;
     let mut goal_far = 0_u64;
     let mut goal_push = 0_u64;
+    let mut wall_jumps = 0_u64;
+    let mut wall_slide = 0_u64;
 
     for visit in visits {
         total_visits += 1;
@@ -525,6 +531,8 @@ fn summarize_generation_behavior<'a>(
             airborne += u64::from(b.airborne_ticks);
             goal_far += u64::from(b.goal_far_ticks);
             goal_push += u64::from(b.goal_push_ticks);
+            wall_jumps += u64::from(b.wall_jumps);
+            wall_slide += u64::from(b.wall_slide_ticks);
         }
     }
     if active == 0 {
@@ -554,6 +562,8 @@ fn summarize_generation_behavior<'a>(
         goal_push_fraction: ratio(goal_push, goal_far),
         left_exit_fraction: ratio(left_exits, left_total),
         right_exit_fraction: ratio(right_exits, right_total),
+        wall_jumps_per_visit: ratio(wall_jumps, total_visits),
+        wall_slide_fraction: ratio(wall_slide, active),
     })
 }
 

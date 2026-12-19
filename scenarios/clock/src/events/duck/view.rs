@@ -31,6 +31,15 @@ impl<'a> DuckView<'a> {
         self.world.is_some_and(|world| self.duck.feet_moving(world))
     }
 
+    pub fn wall_touch_normal(&self) -> f32 {
+        self.world
+            .map_or(0.0, |world| self.duck.wall_touch_normal(world))
+    }
+
+    pub fn wall_sliding(&self) -> bool {
+        self.duck.wall_sliding()
+    }
+
     pub fn ledge_anchor(&self) -> Option<Vec2> {
         self.world.and_then(|world| self.duck.ledge_anchor(world))
     }

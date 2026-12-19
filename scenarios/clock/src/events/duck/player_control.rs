@@ -28,6 +28,11 @@ pub(super) const JUMP_CUT_VELOCITY_SCALE: f32 = 0.5;
 /// - Jumping spends `0.12` upfront plus `0.19/s` while holding Jump through
 ///   ascent (~`0.20` full jump, ~`0.12` short hop). Jumping below `0.20` energy
 ///   smoothly scales launch velocity down to `0.65x` (`~42%` height).
+/// - Wall-jumping requires live vertical wall contact (or a ledge hang) plus
+///   deliberate directional input away from the wall (`>= 0.5`) and at least
+///   `WALL_JUMP_MIN_ENERGY` (`0.08`). It spends `0.17` upfront plus the same
+///   `0.19/s` ascent hold (`~0.25` full kick, scaling down to `0.65x` between
+///   `0.08` and `0.25` and refusing kicks below `0.08` so climbs stay bounded).
 pub(super) const WALK_REGEN_FRACTION: f32 = 0.30;
 pub(super) const SPRINT_DRAIN_PER_SECOND: f32 = 0.25;
 pub(super) const JUMP_TAKEOFF_ENERGY: f32 = 0.12;
@@ -37,6 +42,17 @@ pub(super) const JUMP_TAKEOFF_ENERGY: f32 = 0.12;
 pub(super) const JUMP_HOLD_ENERGY_PER_SECOND: f32 = 0.19;
 pub(super) const JUMP_FULL_ENERGY: f32 = 0.20;
 pub(super) const JUMP_EXHAUSTED_VELOCITY_SCALE: f32 = 0.65;
+/// Strict Transformice-style wall-jump parameters (all scale with `movement.pace`).
+pub(super) const WALL_JUMP_AWAY_THRESHOLD: f32 = 0.5;
+pub(super) const WALL_JUMP_AWAY_SPEED_FRACTION: f32 = 0.45;
+pub(super) const WALL_JUMP_TAKEOFF_ENERGY: f32 = 0.17;
+pub(super) const WALL_JUMP_FULL_ENERGY: f32 = 0.25;
+pub(super) const WALL_JUMP_MIN_ENERGY: f32 = 0.08;
+/// Wall-slide downward braking applied only while airborne, dry, falling, and
+/// actively pushing into a steep vertical wall.
+pub(super) const WALL_SLIDE_PUSH_THRESHOLD: f32 = 0.1;
+pub(super) const WALL_SLIDE_MAX_FALL_RADII: f32 = 9.0;
+pub(super) const WALL_SLIDE_DAMPING: f32 = 14.0;
 // A stroke must overcome the fully submerged hull's buoyancy. Its duration
 // and downward speed are bounded; releasing restores ordinary flotation.
 const DIVE_GRAVITY_FRACTION: f32 = 2.5;

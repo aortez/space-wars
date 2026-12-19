@@ -1777,6 +1777,8 @@ mod tests {
                         goal_push_fraction: 0.65,
                         left_exit_fraction: 0.3,
                         right_exit_fraction: 0.55,
+                        wall_jumps_per_visit: 0.0,
+                        wall_slide_fraction: 0.0,
                     }),
                     mutation_arms: Some([0.22, 0.18, 0.10, 0.14, 0.10, 0.12, 0.14]),
                     migrated: g == 25 || g == 50,

@@ -464,6 +464,8 @@ fn jump_precision_telemetry_distinguishes_full_jumps_short_hops_and_ceiling_bonk
         radius: 1.364,
         grounded: true,
         ledge_attached: false,
+        wall_jumps: 0,
+        wall_sliding: false,
     };
     let hold_jump = Some(DuckControls {
         jump: true,
