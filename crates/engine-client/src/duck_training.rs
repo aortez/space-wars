@@ -46,7 +46,7 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub(super) const RECIPE: i32 = 2;
@@ -384,13 +384,16 @@ struct View {
     live_visits: Option<LatestVisit>,
     playing: [Option<Playback>; 2],
     pinned: [Option<Arc<Replay>>; 2],
-    pinned_challenge: Option<(playback::PlaybackTarget, bool)>,
+    pinned_live_best: Option<(playback::PlaybackTarget, bool)>,
     compare: Option<CompareMode>,
     paired_nav: Option<inspector::PairedNav>,
     inspect_active: Arc<AtomicBool>,
     brain_lesion: C3Lesion,
     brain_save_notice: Option<String>,
-    best_lens_challenge: bool,
+    best_lens: inspector::BestLens,
+    random_course: Option<CreatureCase>,
+    random_seq: u64,
+    random_salt: u64,
     pending_challenge_adopt: bool,
     last_follow: bool,
     challenge: inspector::ChallengeState,
@@ -866,16 +869,29 @@ impl Client {
                 view.chart_scope = view.chart_scope.next();
             }
             "training.duck.lens" => {
-                view.best_lens_challenge = !view.best_lens_challenge;
-                view.pending_challenge_adopt = view.best_lens_challenge;
-                view.pinned_challenge = None;
-                if view.best_lens_challenge {
-                    view.refresh_challenge_case();
+                view.best_lens = view.best_lens.next();
+                view.pending_challenge_adopt = view.best_lens == inspector::BestLens::Challenge;
+                view.pinned_live_best = None;
+                match view.best_lens {
+                    inspector::BestLens::Challenge => view.refresh_challenge_case(),
+                    inspector::BestLens::Random => {
+                        if view
+                            .random_course
+                            .is_none_or(|c| c.pattern() != view.active_pattern())
+                        {
+                            view.roll_random_course();
+                        }
+                    }
+                    inspector::BestLens::Best => {}
                 }
                 if view.compare.is_none() {
                     view.playing[1] = None;
                 }
                 view.sync_compare_properties(w);
+                view.play(w);
+            }
+            "training.duck.random_next" => {
+                view.advance_random_course(w);
                 view.play(w);
             }
             "training.duck.insights.watch_pair" => {
@@ -1221,13 +1237,19 @@ impl View {
             live_visits: None,
             playing: Default::default(),
             pinned: Default::default(),
-            pinned_challenge: None,
+            pinned_live_best: None,
             compare: None,
             paired_nav: None,
             inspect_active: Arc::new(AtomicBool::new(false)),
             brain_lesion: C3Lesion::None,
             brain_save_notice: None,
-            best_lens_challenge: false,
+            best_lens: inspector::BestLens::Best,
+            random_course: None,
+            random_seq: 0,
+            random_salt: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(1, |d| d.as_nanos() as u64)
+                | 1,
             pending_challenge_adopt: false,
             last_follow: true,
             challenge: inspector::ChallengeState::default(),
@@ -1342,13 +1364,14 @@ impl View {
         self.live_visits = None;
         self.playing = Default::default();
         self.pinned = Default::default();
-        self.pinned_challenge = None;
+        self.pinned_live_best = None;
         self.compare = None;
         self.paired_nav = None;
         self.inspect_active.store(false, Ordering::Relaxed);
         self.brain_lesion = C3Lesion::None;
         self.brain_save_notice = None;
-        self.best_lens_challenge = false;
+        self.best_lens = inspector::BestLens::Best;
+        self.random_course = None;
         self.pending_challenge_adopt = false;
         self.last_follow = true;
         self.challenge.reset();
@@ -1602,7 +1625,7 @@ impl View {
                     None
                 };
                 self.config = config;
-                if self.best_lens_challenge {
+                if self.best_lens == inspector::BestLens::Challenge {
                     self.refresh_challenge_case();
                 }
             }
@@ -1631,7 +1654,7 @@ impl View {
                     Some(Arc::new(generation.last_finished)),
                     Some(Arc::new(generation.best)),
                 ];
-                if self.best_lens_challenge {
+                if self.best_lens == inspector::BestLens::Challenge {
                     self.refresh_challenge_case();
                 }
             }
@@ -1771,7 +1794,7 @@ impl View {
                     remote.last_host_cpu = snap.host_cpu_percent;
                     remote.last_host_system = snap.host_system;
                 }
-                if self.best_lens_challenge {
+                if self.best_lens == inspector::BestLens::Challenge {
                     self.refresh_challenge_case();
                 }
             }
@@ -1831,7 +1854,7 @@ impl View {
                     None
                 };
                 self.config = config;
-                if self.best_lens_challenge {
+                if self.best_lens == inspector::BestLens::Challenge {
                     self.refresh_challenge_case();
                 }
             }
@@ -2008,6 +2031,8 @@ impl View {
         );
         let score_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
         w.set_duck_is_2d(is_2d_config(score_cfg));
+        w.set_duck_task_label(self.config.task.label().into());
+        w.set_duck_has_pending_edit(self.pending.is_some());
         w.set_training_error(self.error.as_str().into());
         w.set_training_launcher_label(
             if let Some(remote) = &self.remote {
@@ -2332,13 +2357,20 @@ impl View {
             return;
         };
         // A generation runs its training visits, then any robust check.
-        let progress = format!(
-            "{}/{} visits · {} active workers · {:.1} episodes/s",
-            snapshot.batch_completed,
-            snapshot.batch_size,
-            snapshot.active,
-            snapshot.episodes_per_second
-        );
+        let progress = if snapshot.batch_size > 0 {
+            format!(
+                "{}/{} visits · {} active workers · {:.1} episodes/s",
+                snapshot.batch_completed,
+                snapshot.batch_size,
+                snapshot.active,
+                snapshot.episodes_per_second
+            )
+        } else {
+            format!(
+                "{} active workers · {:.1} episodes/s",
+                snapshot.active, snapshot.episodes_per_second
+            )
+        };
         if self.last_progress != progress {
             w.set_training_worker_status(progress.as_str().into());
             self.last_progress = progress;
@@ -4340,7 +4372,7 @@ mod tests {
         view.event(&w, Event::Finished(Box::new(g1)));
 
         // Enable Challenge lens on Steps and wait for its Steps challenge course to load.
-        view.best_lens_challenge = true;
+        view.best_lens = inspector::BestLens::Challenge;
         view.pending_challenge_adopt = true;
         view.refresh_challenge_case();
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -4616,5 +4648,98 @@ mod tests {
                 .as_deref()
                 .is_some_and(|s| s.contains(&catalog.entries[0].slug))
         );
+    }
+
+    #[test]
+    fn random_course_lens_auto_advances_respects_pin_and_brain_button_toggles_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut trainer = Trainer::new(
+            TrainerConfig {
+                population: 4,
+                cases_per_generation: 1,
+                generations: 2,
+                seed: 19,
+                case_mix: vec![CoursePattern::ClockDuck(Pattern::Steps)],
+                auto_curriculum: true,
+                ..Default::default()
+            },
+            dir.path().to_path_buf(),
+        )
+        .unwrap();
+        let g1 = trainer.run_generation().unwrap();
+
+        let (w, mut view) = make_test_view();
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_history(false);
+        w.set_duck_job(true);
+        w.set_training_preview_mode(2);
+        w.set_training_preview_speed(0);
+        w.set_training_preview_follow(true);
+        view.source = Some(RunSource::Local(dir.path().to_path_buf()));
+        view.event(&w, Event::Finished(Box::new(g1)));
+        view.state = State::Running;
+        view.publish(&w);
+
+        // Switching into Random rolls a fresh course on the active tier.
+        view.best_lens = inspector::BestLens::Random;
+        view.roll_random_course();
+        view.sync_compare_properties(&w);
+        view.play(&w);
+        assert_eq!(w.get_duck_best_lens_label(), "Random");
+        assert_eq!(w.get_duck_right_heading(), "Random course");
+        let first_case = view.random_course.expect("first random course");
+        assert_eq!(
+            first_case.pattern(),
+            CoursePattern::ClockDuck(Pattern::Steps)
+        );
+
+        // Drive playback until terminal and trigger 2s post-visit dwell -> rolls a new course.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !view.playing[1].as_ref().is_some_and(Playback::terminal) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out finishing random course"
+            );
+            let player = view.playing[1].as_mut().unwrap();
+            if player.ready() {
+                player.step();
+            } else {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        view.playing[1].as_mut().unwrap().terminal_time = Duration::from_secs(3);
+        view.play(&w);
+        let second_case = view.random_course.expect("auto-advanced random course");
+        assert_ne!(first_case.seed(), second_case.seed());
+        assert_ne!(first_case.entrance_right(), second_case.entrance_right());
+
+        // When pinned (`follow = false`), finishing loops instead of rolling a new course.
+        w.set_training_preview_follow(false);
+        while !view.playing[1].as_ref().is_some_and(Playback::terminal) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out finishing pinned random course"
+            );
+            let player = view.playing[1].as_mut().unwrap();
+            if player.ready() {
+                player.step();
+            } else {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        view.playing[1].as_mut().unwrap().terminal_time = Duration::from_secs(3);
+        view.play(&w);
+        assert_eq!(view.random_course, Some(second_case));
+
+        // Clicking Brain opens Brain Inspector; clicking Brain again on the same pane closes it,
+        // whereas clicking the Best rail tab keeps Brain Inspector open.
+        view.brain_command(&w, "training.duck.brain.best").unwrap();
+        assert_eq!(w.get_duck_inspect(), 1);
+        view.brain_command(&w, "training.preview.best").unwrap();
+        assert_eq!(w.get_duck_inspect(), 1);
+        view.brain_command(&w, "training.duck.brain.best").unwrap();
+        assert_eq!(w.get_duck_inspect(), -1);
     }
 }
