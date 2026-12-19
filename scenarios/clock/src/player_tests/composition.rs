@@ -44,7 +44,7 @@ fn visual_start_replace_finish_are_physically_transparent_during_movement_and_ju
                 assert_eq!(composed.floor_mode(), ClockFloorMode::EventOwned);
                 assert_eq!(composed.body_count(), baseline.body_count());
                 assert_eq!(composed.collider_count(), baseline.collider_count());
-                assert!(composed.body_count() <= 9);
+                assert!(composed.body_count() <= 10);
             }
             assert_eq!(
                 composed.event_kind(),

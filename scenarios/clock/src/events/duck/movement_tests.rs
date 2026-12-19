@@ -1438,6 +1438,37 @@ fn entrance_wall_stops_duck_flush_with_visible_wooden_frame() {
             1.0,
             "touching entrance wall should report outward course normal +1 (dir={direction})"
         );
+
+        // Above the open exit doorway, the far wooden rail must also stay
+        // physically solid and flush with `width - frame_width` so players can
+        // touch and wall-jump off it instead of passing through the wood.
+        let r = duck.radius;
+        let forward = (direction * 1000.0) as i16;
+        let far_surface_x = duck.width - duck.layout.frame_width;
+        let lintel_y = duck.doorway_top(duck.width) + r * 3.0;
+        let spawn_above = duck.physics_position(Vec2::new(far_surface_x - r * 1.4, lintel_y));
+        {
+            let world = duck.arena.world_mut().unwrap();
+            world.set_pose(DUCK_BODY, spawn_above, 0.0, true);
+            world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true);
+        }
+        assert!(duck.exit_visible(), "exit doorway should be open by now");
+        duck.set_player_input(forward, false, false, false);
+        for _ in 0..duck.movement.ticks(30) {
+            duck.step();
+        }
+        let far_x = duck.position().unwrap().x;
+        let expected_far = far_surface_x - r;
+        assert!(
+            far_x <= expected_far + r * 0.08,
+            "duck above open exit door must stop flush with far wood rail ({expected_far:.3}), got x={far_x:.3} (dir={direction})"
+        );
+        let world = duck.arena.world().unwrap();
+        assert_eq!(
+            duck.duck.wall_touch_normal(world),
+            -1.0,
+            "touching wall above open exit door should report outward course normal -1 (dir={direction})"
+        );
     }
 }
 

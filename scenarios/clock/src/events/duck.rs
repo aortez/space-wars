@@ -259,10 +259,7 @@ impl DuckEvent {
             &self.movement,
         ));
         if let Some(world) = world {
-            self.insert_entrance_wall(world);
-            if !self.uses_portals() && !self.exit_visible() {
-                self.insert_far_wall(world);
-            }
+            self.insert_room_walls(world);
         }
         true
     }
@@ -285,10 +282,8 @@ impl DuckEvent {
             existing.dive_held = false;
             existing.jump_held = false;
             existing.jump_pending = false;
-            if !self.uses_portals()
-                && let Some(world) = world
-            {
-                world.remove_entity(PhysicsId::new(canonical::FAR_WALL.start));
+            if let Some(world) = world {
+                self.insert_room_walls(world);
             }
             return true;
         }
@@ -311,7 +306,7 @@ impl DuckEvent {
             &self.movement,
         ));
         if let Some(world) = world {
-            self.insert_entrance_wall(world);
+            self.insert_room_walls(world);
         }
         true
     }
@@ -612,11 +607,11 @@ impl DuckEvent {
             .as_ref()
             .map_or(5, |course| course.surfaces.len() + 1);
         let count = if self.terrain.responsive_floor.is_some() {
-            4
-        } else if self.uses_portals() {
+            4 + usize::from(self.player.is_some()) * 2
+        } else if self.uses_portals() || self.player.is_some() {
             count + 2
         } else {
-            count + usize::from(self.player.is_some()) + usize::from(self.brain_driven())
+            count
         };
         let world = if arena.idle() {
             let config = crate::arena::mechanics_config(self.layout);
@@ -628,23 +623,10 @@ impl DuckEvent {
         debug_assert_eq!(world.gravity().y, -self.movement.gravity);
         world.reserve(count + 2, count + 2, 0);
         self.terrain.insert_bodies(world);
-        if self.uses_portals() {
-            self.insert_entrance_wall(world);
-            self.insert_far_wall(world);
-        } else {
-            if self.player.is_some() {
-                self.insert_entrance_wall(world);
-            }
-            if self.brain_driven() {
-                self.insert_far_wall(world);
-            }
+        if self.uses_portals() || self.player.is_some() {
+            self.insert_room_walls(world);
         }
         world
-    }
-
-    /// A brain sends commands without a session, and has no turnaround rule.
-    fn brain_driven(&self) -> bool {
-        self.player.as_ref().is_some_and(|p| p.session.is_none())
     }
 
     /// Opens a brain's exit from this tick on. It has no timer: its episode
@@ -653,6 +635,14 @@ impl DuckEvent {
         let tick = self.tick;
         if let Some(player) = self.player.as_mut().filter(|p| p.session.is_none()) {
             player.exit_at_tick = player.exit_at_tick.min(tick);
+        }
+    }
+
+    fn insert_room_walls(&self, world: &mut PhysicsWorld) {
+        self.insert_entrance_wall(world);
+        self.insert_far_wall(world);
+        if !self.uses_portals() && self.exit_visible() {
+            self.open_far_doorway(world);
         }
     }
 
@@ -1384,9 +1374,10 @@ impl DuckEvent {
         }
         if self.phase == EventPhase::Running && self.exit_visible() {
             self.enter(EventPhase::Exiting);
-            // A player's far end is always open. A brain's opens with the
-            // exit, and only at its door. Portal courses keep room walls closed.
-            if self.brain_driven()
+            // Open the far doorway under its lintel so both human players and
+            // brains exit through the open door while the solid wooden rail
+            // above the doorway stays touchable. Portal courses keep room walls closed.
+            if self.player.is_some()
                 && !self.uses_portals()
                 && let Some(world) = arena.held_mut(Owner::Visit)
             {
