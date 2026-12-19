@@ -58,7 +58,7 @@ pub const CREATURE_OBJECT_WIDTH: usize = OBJECT_MOTION_START + 11;
 /// Goal and applied controls supplied by the controller host at decision time.
 #[derive(Debug, Clone, Copy)]
 pub struct CreatureContext {
-    /// v2 exposes only the target point and its velocity to the network.
+    /// The creature schema exposes only the target point and its velocity to the network.
     pub goal: NavigationGoal,
     /// The enclosing task's clock. A change of waypoint does not restart it.
     pub remaining_seconds: f32,
@@ -224,11 +224,11 @@ impl CreatureBody {
         let max_sep = self.body_length * 0.025;
         let touch_sep = self.body_length * 0.0075;
         let sep_vel_tol = self.body_length * 0.05;
-        for contact in world.body_surface_contacts(self.id) {
+        for contact in world.body_surface_contacts(self.id).chain(self.support) {
             if !contact.impulses_enabled || contact.separation > max_sep {
                 continue;
             }
-            let offset = contact.position - motion.position;
+            let offset = contact.position - center;
             let point_vel =
                 motion.linear_velocity + Vec2::new(-offset.y, offset.x) * motion.angular_velocity;
             let rel_n = (point_vel - contact.velocity).dot(contact.normal);
@@ -241,11 +241,6 @@ impl CreatureBody {
                 continue;
             }
             accumulate_touch_sector(&mut touch, observer.local(-contact.normal));
-        }
-        if let Some(support) = self.support
-            && support.impulses_enabled
-        {
-            accumulate_touch_sector(&mut touch, observer.local(-support.normal));
         }
 
         let mut self_goal = [0.0; CREATURE_SELF_FEATURES.len()];

@@ -410,6 +410,133 @@ fn creature_eight_sector_touch_ring_reports_walls_chimneys_slopes_and_rotates_wi
             "separating rotating tip must not trigger touch ring: {ring:?}"
         );
     }
+
+    // 7. Supplied `support` must go through the same separation filter (e.g., rising
+    //    off the floor on jump takeoff does not inject a phantom `touch_s = 1.0`).
+    {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let actor = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            actor,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::ZERO,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(
+                ColliderId::new(actor.entity, ColliderRole::PRIMARY, 0),
+                1.0,
+            )],
+        ));
+        let floor = BodyId::new(PhysicsId::new(2), BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            floor,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(0.0, -1.495),
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(
+                ColliderId::new(floor.entity, ColliderRole::PRIMARY, 0),
+                2.0,
+                0.5,
+            )],
+        ));
+        world.step(1.0 / 60.0);
+        let support = world
+            .body_surface_contacts(actor)
+            .find(|c| c.impulses_enabled && c.normal.y > 0.7)
+            .expect("initial floor support");
+        // Immediately after jump takeoff, actor rises rapidly away from the floor.
+        world.set_velocity(actor, Vec2::new(0.0, 14.0), 0.0, true);
+        let body = CreatureBody {
+            id: actor,
+            body_length: 2.0,
+            width: 2.0,
+            height: 2.0,
+            top_speed: 10.0,
+            jump_height: 4.5,
+            gravity: Vec2::new(0.0, -18.0),
+            health_fraction: 1.0,
+            support: Some(support),
+            energy_fraction: 1.0,
+            ledge_grip: 0.0,
+            can_run: true,
+            can_dive: true,
+        };
+        let sensor = PolarSensor::for_body_length(2.0).unwrap();
+        let obs = body
+            .observe(
+                &world,
+                &sensor,
+                CreatureContext {
+                    goal: crate::navigation::NavigationGoal::target(
+                        0,
+                        Vec2::new(10.0, 0.0),
+                        Vec2::ZERO,
+                    ),
+                    remaining_seconds: 10.0,
+                    previous_move: 0.0,
+                    previous_jump: true,
+                    previous_run: false,
+                    previous_dive: false,
+                },
+                |_| ObjectKind::OtherSolid,
+            )
+            .unwrap();
+        assert!(
+            obs.self_goal[31..39].iter().all(|&v| v == 0.0),
+            "departing jump takeoff must filter supplied support from touch ring: {:?}",
+            &obs.self_goal[31..39]
+        );
+    }
+
+    // 8. Offset-CoM rotating body must compute contact velocity around center of mass,
+    //    not the body origin (so a ball displaced +1 m from body origin spinning at 3 rad/s
+    //    keeps its valid floor contact where CoM-relative normal velocity is zero).
+    {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let actor = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+        let mut offset_ball =
+            ColliderSpec::ball(ColliderId::new(actor.entity, ColliderRole::PRIMARY, 0), 1.0);
+        offset_ball.local_position = Vec2::new(1.0, 0.0);
+        assert!(world.insert_body(
+            actor,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::ZERO,
+                ..Default::default()
+            },
+            &[offset_ball],
+        ));
+        let floor = BodyId::new(PhysicsId::new(2), BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            floor,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(1.0, -1.495),
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(
+                ColliderId::new(floor.entity, ColliderRole::PRIMARY, 0),
+                2.0,
+                0.5,
+            )],
+        ));
+        world.step(1.0 / 60.0);
+        world.set_velocity(actor, Vec2::ZERO, 3.0, true);
+        let ring = observe_touch(&world, actor, 2.0, 2.0, 2.0);
+        assert!(
+            ring[6] > 0.99,
+            "offset-CoM spinning ball must keep its south floor touch: {ring:?}"
+        );
+    }
 }
 #[test]
 fn hit_velocities_include_rotation_and_preserve_misses_and_inside_hits() {

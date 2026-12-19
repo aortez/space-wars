@@ -28,10 +28,11 @@ The player visit has an earlier exit and its own lifetime. Keep the choice of
 input source independent of those rules.
 
 The floor runs on past both edges of the view, and the scripted duck turns
-back by rule. Any other driver gets physical walls instead: a wall behind the
-entrance, and for a brain one at the far end. Without them a brain walked
-back out of the view and fell, or waited off screen for the exit to open.
-When the exit opens, the far wall opens at its doorway only. The opening
+back by rule. Any player- or brain-controlled visit gets physical edge walls
+aligned with the wooden frame instead (`sync_room_walls`): an entrance wall and
+a far wall. Without them a brain walked back out of the view and fell, or
+waited off screen for the exit to open. When the exit opens, the far wall opens
+at its doorway only, keeping the wooden lintel above the door solid. The opening
 flap pushes a duck that stands at the wall aside, and it walks out under the
 flap. A duck in the air above the doorway is lifted onto the flap, and has
 to come back down to leave through the door.
