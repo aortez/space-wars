@@ -1993,6 +1993,8 @@ pub enum ClockWorkshopStage {
     Loose,
     Pinning,
     Fetching,
+    /// Tip a loose engine off its end before taking the hauling grip.
+    Tipping,
     Carrying,
     Retreating,
     Firing,

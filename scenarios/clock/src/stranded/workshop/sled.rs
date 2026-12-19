@@ -124,37 +124,6 @@ impl Workshop {
                 ))
     }
 
-    fn turn(&mut self, pilot: &mut Stranded, world: &mut PhysicsWorld, site: &Site) -> Option<()> {
-        let motion = world.motion(self.jet.body())?;
-        let axis = Vec2::from_radians(motion.angle);
-        let side = site.side;
-        if self.hand.is_some() {
-            let grip = pilot.spaceling.grip(world)?;
-            if grip.collider != self.jet.collider() {
-                return None;
-            }
-            // The off-center grip starts the roll. Let go while the
-            // engine is turning, before the arm lifts it off the bank.
-            if motion.angular_velocity * side < 2. && axis.x * side < 0.06 {
-                self.hand = Some(grip.point);
-                pilot.control.walk = -0.4 * side;
-                return Some(());
-            }
-            pilot.spaceling.release_grip(world);
-            self.hand = None;
-            pilot.enter(Phase::Walking);
-        }
-        let dx = site.back - side * 0.98 - pilot.feet.x;
-        pilot.control.walk = (dx * 1.4).clamp(-0.45, 0.45);
-        if self.ready(
-            axis.x * side > 0.995 && motion.angular_velocity.abs() < 0.25,
-            SECOND / 4,
-        ) {
-            self.enter(Stage::Seating, pilot.age);
-        }
-        Some(())
-    }
-
     pub(super) fn work_on_sled(
         &mut self,
         pilot: &mut Stranded,
@@ -193,13 +162,11 @@ impl Workshop {
                         if !bench.unmount(&mut pilot.spaceling, world, &self.jet, side) {
                             return None;
                         }
-                        self.enter(Stage::Turning, age);
-                        self.hand = Some(pilot.spaceling.grip(world)?.point);
-                        pilot.control.walk = -side * 0.4;
+                        self.start_turn(pilot, world, Stage::Turning, side)?;
                     }
                 }
             }
-            Stage::Turning => self.turn(pilot, world, &site)?,
+            Stage::Turning => self.turn(pilot, world, Some(site.back))?,
             Stage::Seating => {
                 // Nudge the loose casing with a boot. Ease off as soon
                 // as its end bears against the timber.

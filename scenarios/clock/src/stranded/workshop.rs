@@ -1,6 +1,7 @@
 //! A delivered block on the bank can hold a small engine. Leave the
 //! digit steps alone. Work only in quiet weather, with a clear path back.
 mod sled;
+mod turn;
 
 use super::*;
 use engine_common::ClockWorkshop;
@@ -188,7 +189,7 @@ impl Workshop {
         let motion = world.motion(self.jet.body())?;
         let axis = Vec2::from_radians(motion.angle);
         if axis.x.abs() < 0.95 {
-            return None;
+            return self.tip_for_pickup(pilot, world, suit, bench, motion);
         }
         let side = axis.x.signum();
         let gap = (motion.position.x - pilot.feet.x) * side;
@@ -340,6 +341,7 @@ impl Workshop {
                 }
             }
             Stage::Fetching => self.fetch(pilot, world, suit, bench)?,
+            Stage::Tipping => self.turn(pilot, world, None)?,
             Stage::Carrying => self.carry(pilot, world, bench, left.x, right.x)?,
             Stage::Retreating => {
                 let side = pilot.facing;

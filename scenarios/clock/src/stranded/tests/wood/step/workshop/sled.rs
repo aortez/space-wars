@@ -204,3 +204,63 @@ fn an_interrupted_turn_releases_the_engine_and_keeps_the_peg() {
     assert!(world.contains_body(shop.jet.body()));
     assert!((shop.jet.remaining() - 0.5).abs() < 1e-5);
 }
+
+#[test]
+fn tip_an_engine_resting_on_either_end_before_hauling_it() {
+    for sign in [-1., 1.] {
+        let mut state = until(Work::Fetching);
+        let jet = workshop(&state).jet.body();
+        let floor = spaceling(&state).layout.floor_y;
+        // The opening above leaves the jet horizontal. Reproduce the
+        // two end-on landings while the pilot is away at the stand.
+        let world = state.arena.held_mut(Owner::Stranded).unwrap();
+        let x = world.motion(jet).unwrap().position.x;
+        assert!(world.set_pose(
+            jet,
+            Vec2::new(x, floor + thruster::HALF.x),
+            sign * std::f32::consts::FRAC_PI_2,
+            true
+        ));
+        assert!(world.set_velocity(jet, Vec2::ZERO, 0., true));
+
+        let mut gripped = false;
+        let mut tumbled = false;
+        let mut picked_up = false;
+        for _ in 0..30 * SECOND {
+            advance_clock(&mut state);
+            let shop = workshop(&state);
+            let world = state.arena.world().unwrap();
+            let pilot = spaceling(&state);
+            let grip = pilot.spaceling.grip(world);
+            let motion = world.motion(jet).unwrap();
+            let axis = Vec2::from_radians(motion.angle);
+            match shop.stage {
+                Work::Tipping => {
+                    if let Some(hand) = grip {
+                        assert_eq!(hand.collider, shop.jet.collider());
+                        assert!(axis.y * sign > 0.99);
+                        gripped = true;
+                    } else if axis.x.abs() > 0.99 {
+                        tumbled = true;
+                    }
+                }
+                Work::Carrying => {
+                    assert!(gripped && tumbled);
+                    let hand = grip.unwrap();
+                    assert_eq!(hand.collider, shop.jet.collider());
+                    if !picked_up {
+                        assert!(axis.x * hand.side > 0.95);
+                    }
+                    picked_up = true;
+                }
+                Work::Tested | Work::Stopped => break,
+                _ => {}
+            }
+        }
+        let shop = workshop(&state);
+        assert!(picked_up);
+        assert_eq!(shop.stage, Work::Tested);
+        assert_eq!(shop.jet.body(), jet);
+        assert_eq!(shop.fired, SECOND / 2);
+    }
+}
