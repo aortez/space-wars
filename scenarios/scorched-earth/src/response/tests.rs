@@ -2,6 +2,7 @@ use super::*;
 use engine_rapier::{terrain::PreparedRelease, world::ContactPoint};
 use engine_terrain::CellCoord;
 
+mod erosion;
 mod fines;
 mod flood;
 mod valley;

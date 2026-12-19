@@ -51,7 +51,7 @@ pub use engine_rapier::terrain::DirtStrength as BankStrength;
 pub use material::MaterialBalance;
 pub use response::planet;
 pub use response::{
-    DirtFeed, DirtGun, DustReport, FloodReport, Landscape, ResponseReport, WaterGun,
+    DirtFeed, DirtGun, DustReport, FloodReport, Landscape, ResponseReport, SedimentReport, WaterGun,
 };
 pub use suspension::WheelTuning;
 

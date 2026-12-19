@@ -5,6 +5,10 @@ use engine_terrain::TerrainError;
 use engine_water::immersion::{HullShape, WaterHull};
 use engine_water::{Boundary, Parcel, PoolSpec, WaterConfig, WaterProfile, WaterWorld};
 
+mod sediment;
+use sediment::Sediment;
+pub use sediment::SedimentReport;
+
 const STEP: f64 = 1. / FIXED_HZ as f64;
 const WIDTH: f64 = CELL_SIZE as f64;
 const DOWNSTREAM: f64 = 2.75;
@@ -52,6 +56,7 @@ pub(crate) struct Flood {
     world: WaterWorld,
     last_hash: u64,
     immersed: [f64; 2],
+    sediment: Option<Sediment>,
 }
 
 /// Volumes are in cubic metres. Downstream is the part of the current pool
@@ -129,13 +134,22 @@ impl Flood {
             guns: [WaterGun::new(true), WaterGun::new(false)],
             last_hash: ground.hash,
             immersed: [0.; 2],
+            sediment: None,
         }
     }
 
-    pub(crate) fn refresh(&mut self, ground: &TerrainFragment) {
+    pub(super) fn enable_erosion(&mut self) {
+        self.sediment = Some(Sediment::new());
+    }
+
+    fn refresh(&mut self, ground: &TerrainFragment) {
         if self.last_hash != ground.hash {
+            let next = bed(&ground.terrain);
+            if let Some(silt) = &mut self.sediment {
+                silt.bed_changed(&self.world.pools()[0], &next, &ground.terrain);
+            }
             self.world
-                .set_terrain_bed(0, &bed(&ground.terrain))
+                .set_terrain_bed(0, &next)
                 .expect("bounded Scorched field");
             self.last_hash = ground.hash;
         }
@@ -172,11 +186,63 @@ impl Flood {
             .iter()
             .map(|d| (d.position, d.velocity, d.volume))
             .collect();
-        serde_json::json!({"guns":self.guns,"balance":self.report(),"columns":columns,"jets":jets})
+        let mut value = serde_json::json!({"guns":self.guns,"balance":self.report(),"columns":columns,"jets":jets});
+        if let Some(silt) = &self.sediment {
+            value["sediment"] = serde_json::json!(silt);
+        }
+        value
     }
 }
 
 impl Duel {
+    fn sediment(&self) -> Option<&Sediment> {
+        self.response.as_ref()?.flood.as_ref()?.sediment.as_ref()
+    }
+    pub fn sediment_report(&self) -> Option<SedimentReport> {
+        Some(self.sediment()?.report())
+    }
+    /// Positions of suspended and resting samples, and whether each is at rest.
+    pub fn sediment_grains(&self) -> impl Iterator<Item = (Vec2, bool)> + '_ {
+        self.sediment()
+            .into_iter()
+            .flat_map(|s| s.points(&self.water().unwrap().pools()[0]))
+    }
+    pub fn sediment_deposits(&self) -> impl Iterator<Item = Vec2> + '_ {
+        self.sediment().into_iter().flat_map(|s| {
+            s.deposits
+                .iter()
+                .map(|&c| self.terrain[0].terrain.cell_center(c))
+        })
+    }
+    pub(crate) fn sediment_cells(&self) -> usize {
+        self.sediment().map_or(0, Sediment::cells)
+    }
+    pub(crate) fn audit_sediment(&self) -> Result<(), TerrainError> {
+        if let Some(silt) = self.sediment() {
+            silt.audit(&self.terrain[0].terrain)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn settle_water(&mut self, physics: &mut PhysicsWorld) {
+        let tick = self.tick;
+        let (mut ground, Some(trial)) = self.materials() else {
+            return;
+        };
+        let Some(flood) = trial.flood.as_mut() else {
+            return;
+        };
+        flood.refresh(&ground.terrain[0]);
+        if let Some(silt) = &mut flood.sediment {
+            silt.exchange(
+                physics,
+                &mut ground,
+                &mut trial.dust,
+                &flood.world.pools()[0],
+                tick,
+            );
+            flood.refresh(&ground.terrain[0]);
+        }
+    }
     pub(super) fn flood_mut(&mut self) -> Option<&mut Flood> {
         self.response.as_mut()?.flood.as_deref_mut()
     }
@@ -224,7 +290,14 @@ impl Duel {
         };
         // Only the standalone Dam trial owns this world and its force pass.
         physics.clear_forces();
-        flood.world.step(STEP).unwrap();
+        if let Some(silt) = &mut flood.sediment {
+            flood
+                .world
+                .step_with_terrain_flow(STEP, &mut |flow| silt.transport(flow))
+                .unwrap();
+        } else {
+            flood.world.step(STEP).unwrap();
+        }
         let circle = |radius| WaterHull::new(HullShape::Circle { radius }).unwrap();
         let wheel = circle(self.config.wheel_tuning.radius);
         let clod = circle(CELL_SIZE * 0.5);

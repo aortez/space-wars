@@ -10,7 +10,7 @@ pub mod planet;
 mod pulse;
 mod release;
 mod valley;
-pub use flood::{FloodReport, WaterGun};
+pub use flood::{FloodReport, SedimentReport, WaterGun};
 pub(super) use release::Surfaces;
 pub use valley::{DirtFeed, DirtGun};
 
@@ -243,7 +243,9 @@ impl ScorchedState {
                 Landscape::Valley => Landscape::Dam,
                 Landscape::Dam => Landscape::Bank,
             },
-            Command::Strength if !matches!(scene, Landscape::Bank | Landscape::Split) => {
+            Command::Strength
+                if !matches!(scene, Landscape::Bank | Landscape::Split | Landscape::Dam) =>
+            {
                 return true;
             }
             Command::Reset | Command::Shape | Command::Barrage | Command::Strength => scene,
@@ -266,7 +268,12 @@ impl ScorchedState {
             && matches!(next, Landscape::Bank | Landscape::Split)
             && ((previous.initial_cells > 0) ^ (command == Command::Strength));
         let labels = std::mem::take(&mut self.duel.seat_labels);
+        let erosion = next == Landscape::Dam
+            && (self.sediment_report().is_some() ^ (command == Command::Strength));
         *self = Self::terrain_trial(next, self.seed);
+        if erosion {
+            self.flood_mut().unwrap().enable_erosion();
+        }
         let dust = &mut self.duel.response.as_mut().unwrap().dust;
         dust.totals.enabled = fine;
         if coat {

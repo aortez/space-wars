@@ -29,6 +29,7 @@ mod supports;
 mod terrain;
 use spill::{Section, Spill};
 pub use spill::{SpillRibbon, SpillSource};
+pub use terrain::TerrainFlow;
 
 // Many small separated ledges share the SAME column/parcel budgets; this is not
 // 128 full-sized water grids. Scratch is sized to actual pools at construction.
@@ -775,6 +776,17 @@ impl WaterWorld {
     }
 
     pub fn step(&mut self, dt: f64) -> Result<(), WaterError> {
+        self.step_with_terrain_flow(dt, &mut |_| {})
+    }
+
+    /// Observe the actual, donor-limited transfers after each substep of
+    /// each enabled terrain pool. A tracer can follow those transfers even
+    /// when the flow reverses within one frame. Other pools stay private.
+    pub fn step_with_terrain_flow(
+        &mut self,
+        dt: f64,
+        observe: &mut dyn FnMut(TerrainFlow<'_>),
+    ) -> Result<(), WaterError> {
         if !dt.is_finite() || dt <= 0.0 || dt > MAX_STEP {
             return Err(WaterError::InvalidInput);
         }
@@ -867,6 +879,14 @@ impl WaterWorld {
                     sum.volume += emission.volume;
                     sum.height += emission.height * emission.volume;
                     sum.speed += emission.speed * emission.volume;
+                }
+                if pool.terrain {
+                    observe(TerrainFlow {
+                        pool: pool_index,
+                        dt: subdt,
+                        volumes: &pool.volume,
+                        transfers: &pool.flux,
+                    });
                 }
             }
             for (edge, emission) in total.into_iter().enumerate() {

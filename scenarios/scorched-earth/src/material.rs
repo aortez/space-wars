@@ -535,6 +535,7 @@ impl Duel {
         }
         if let Some(water) = self.flood_report() {
             water.audit()?;
+            self.audit_sediment()?;
         }
         let balance = MaterialBalance {
             initial: self.initial_cells,

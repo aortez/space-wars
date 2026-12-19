@@ -1,6 +1,18 @@
 //! A closed height field whose solid surface can be excavated or built up.
 use super::*;
 
+/// Read-only transport in a closed terrain pool over one water substep.
+#[derive(Clone, Copy)]
+pub struct TerrainFlow<'a> {
+    pub pool: usize,
+    pub dt: f64,
+    /// Liquid volume in each column after the transfer, in cubic metres.
+    pub volumes: &'a [f64],
+    /// Cubic metres transferred across each face, positive to the right.
+    /// Column i gains transfers[i] and loses transfers[i + 1].
+    pub transfers: &'a [f64],
+}
+
 impl WaterWorld {
     /// Use this stepped pool as solid ground, including vertical faces. Change
     /// the bed in place, preserving water volume in each column and face
@@ -85,6 +97,48 @@ mod tests {
         .unwrap();
         world.set_terrain_bed(0, &bed).unwrap();
         world
+    }
+
+    #[test]
+    fn observers_receive_the_actual_transfers_without_changing_the_step() {
+        let mut w = reservoir();
+        w.add_to_pool(0, 0.5, 3.).unwrap();
+        w.add_to_pool(0, 4.5, 1.).unwrap();
+        let mut plain = w.clone();
+        let mut before = w.pools()[0].volume.clone();
+        let mut elapsed = 0.;
+        let mut calls = 0;
+        w.step_with_terrain_flow(DT, &mut |flow| {
+            calls += 1;
+            elapsed += flow.dt;
+            assert_eq!(flow.pool, 0);
+            let faces = flow.transfers;
+            assert_eq!(faces.len(), before.len() + 1);
+            // Flow toward the closed step from left and right. Nothing
+            // crosses either boundary or passes through the dry crest.
+            assert!(faces[1] > 0. && faces[4] < 0.);
+            for i in [0, 2, 3, 5] {
+                assert_eq!(faces[i], 0.);
+            }
+            for (i, v) in before.iter_mut().enumerate() {
+                assert!((*v + faces[i] - faces[i + 1] - flow.volumes[i]).abs() < 1e-12);
+                *v = flow.volumes[i];
+            }
+        })
+        .unwrap();
+        assert_eq!(calls, (DT / SUBSTEP).ceil() as usize);
+        assert!((elapsed - DT).abs() < 1e-12);
+        plain.step(DT).unwrap();
+        assert_eq!(w.pools(), plain.pools());
+        assert_eq!(before, w.pools()[0].volume);
+        let mut ledge = WaterWorld::new(
+            WaterConfig::default(),
+            vec![spec(0., 5., vec![0.; 5], [Boundary::Closed; 2])],
+        )
+        .unwrap();
+        ledge
+            .step_with_terrain_flow(DT, &mut |_| panic!("ordinary pool"))
+            .unwrap();
     }
 
     #[test]

@@ -19,6 +19,7 @@ It compares the same impact on a bank, a ridge, an overhang and a split bank.
 In [Valley](terrain-building-rounds.md) you can fire soil to build a hill
 and then test it against explosive rounds. In [Dam](spillway.md) you can
 fill a reservoir, shoot through the bank and watch the current reach a tank.
+[Washout](washout.md) lets the current erode the bank and deposit soil.
 
 ## Controls
 

@@ -46,6 +46,30 @@ pub(super) fn cracks(frame: &mut RenderFrame, terrain: &Terrain, center: Vec2, a
 /// Trail length follows the current velocity. The small dots are the
 /// actual contact proxies, including those now resting on a moving piece.
 pub(super) fn dust(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial) {
+    for at in state.sediment_deposits() {
+        rect(
+            frame,
+            9,
+            at - Vec2::new(0.20, 0.08),
+            at + Vec2::new(0.20, 0.08),
+            MINT,
+        );
+    }
+    for (at, resting) in state.sediment_grains() {
+        frame.push_primitive(
+            9,
+            RenderPrimitive::Circle(RenderCircle {
+                center: point(at),
+                radius: if resting { 0.055 } else { 0.04 },
+                fill: Some(Fill::new(if resting {
+                    GOLD
+                } else {
+                    RenderColor::rgb(1., 0.69, 0.35)
+                })),
+                stroke: None,
+            }),
+        );
+    }
     let dust = &trial.dust;
     let ground = &state.terrain[0];
     let pose = state.physics.motion(ground.assembly.body()).unwrap();
@@ -144,7 +168,7 @@ pub(crate) fn response_button(at: Vec2, scene: Landscape) -> Option<Command> {
     if d.x.abs() <= 5. && d.y.abs() <= 1. {
         return Some(Command::Barrage);
     }
-    if matches!(scene, Landscape::Bank | Landscape::Split)
+    if matches!(scene, Landscape::Bank | Landscape::Split | Landscape::Dam)
         && at.x.abs() <= 9.
         && (at.y - 7.).abs() < 0.85
     {
@@ -267,8 +291,31 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
         0.
     };
     let dust = trial.dust.report();
-    if matches!(trial.scene, Landscape::Bank | Landscape::Split) {
-        let label = if dust.initial_cells == 0 {
+    if matches!(
+        trial.scene,
+        Landscape::Bank | Landscape::Split | Landscape::Dam
+    ) {
+        let label = if trial.scene == Landscape::Dam {
+            if let Some(r) = state.sediment_report() {
+                text(
+                    frame,
+                    Vec2::new(-15., 7.),
+                    format!("{} cells scoured", r.eroded_cells),
+                    13.,
+                    GOLD,
+                );
+                text(
+                    frame,
+                    Vec2::new(15., 7.),
+                    format!("{} cells packed", r.packed_cells),
+                    13.,
+                    MINT,
+                );
+                format!("Tab + K   Erosion on   ·   {} suspended", r.suspended)
+            } else {
+                "Tab + K   Enable erosion".to_string()
+            }
+        } else if dust.initial_cells == 0 {
             "Tab + K   Add crest layer".to_string()
         } else {
             crest_detail(frame, state, trial);

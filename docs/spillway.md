@@ -27,6 +27,10 @@ Each tank has its own 24 m³ store. **Left / Right** adjust elevation,
 **Up / Down** change launch speed, **A / D** drive and **V** changes
 section. A change of load preserves the gun's reload time.
 
+The comparison below uses the default bed. To try [Washout](washout.md),
+press **Tab + K** in Dam. This restarts the scene and lets the current
+cut and rebuild the ground. Press the same keys to return to Spillway.
+
 ## What controls the flood
 
 Each tick at 60 Hz, a clear barrel can launch 0.125 m³ from the moving
@@ -96,6 +100,7 @@ a tunnel under a roof. Detached slabs and moving bodies do not displace
 water. The jet interacts with terrain and pooled water in flight. It
 does not knock tanks over directly. The supply adds no chassis mass
 or recoil. Explosions reshape the bed without applying a pressure pulse
-to the water. Flow can carry loose grains but cannot erode fixed cells.
+to the water. With erosion off, flow can carry loose grains but cannot
+erode fixed cells.
 The trial uses a flat field with downward gravity. Curved planetary
 basins and device timing remain untested.

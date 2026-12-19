@@ -14,7 +14,8 @@ Choose a tab or press **V** for the next section. **T** resets the current
 section. The launcher also accepts `ridge`, `overhang`, `split`, `valley`
 and `dam`. In [Valley](terrain-building-rounds.md) you can build cover
 with soil fired from the cannon. In [Dam](spillway.md) you can pour
-water into a reservoir and breach the bank with a shell.
+water into a reservoir and breach the bank with a shell. Enable
+[erosion](washout.md) to let the water keep digging after impact.
 
 | Control | Effect in the native trial |
 | --- | --- |
@@ -23,7 +24,7 @@ water into a reservoir and breach the bank with a shell.
 | **Left / Right** and **Up / Down** | Change elevation and power respectively. |
 | Tap **Tab** | Take the other seat. The survivor stays playable after a collapse. |
 | **J** | In Valley or Dam, switch the selected tank between shells and its soil or water supply. Elsewhere, restart with whole clods or with fine dirt. |
-| **Tab + K** | On Bank or Split, restart with or without the marked layer on the crest. Adding it enables fine dirt. |
+| **Tab + K** | On Bank or Split, restart with or without the marked crest layer. Adding it enables fine dirt. On Dam, restart with erosion on or off. |
 
 ## Things to try
 

@@ -373,7 +373,9 @@ impl Duel {
         (assembly.bodies()[0], assembly)
     }
     pub fn loose_cells(&self) -> usize {
-        self.loose.len() + self.response.as_ref().map_or(0, |t| t.dust.cells())
+        self.loose.len()
+            + self.response.as_ref().map_or(0, |t| t.dust.cells())
+            + self.sediment_cells()
     }
     /// The tanks' new impacts in the step just taken, as contact charges
     /// priced them.
@@ -395,6 +397,7 @@ impl Duel {
     }
     pub fn deposited_cells(&self) -> u64 {
         self.loose.deposited_cells()
+            + self.sediment_report().map_or(0, |s| s.packed_cells)
             + self
                 .response
                 .as_ref()
@@ -967,9 +970,7 @@ impl Duel {
         self.settle(physics);
         if let Some(trial) = &mut self.response {
             trial.dust.settle(physics, &mut self.terrain[0], self.tick);
-            if let Some(flood) = &mut trial.flood {
-                flood.refresh(&self.terrain[0]);
-            }
+            self.settle_water(physics);
         }
         for (slot, tank) in self.tanks.iter_mut().enumerate() {
             let position = self.placement.point_from_world(
