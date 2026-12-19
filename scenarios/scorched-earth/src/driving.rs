@@ -176,17 +176,10 @@ impl Duel {
         };
         let tank = self.tanks[player];
         let motion = self.motion(physics, tank.body).unwrap();
-        let clearance = if self.running_gear[player].is_some() {
-            1.2 + (self.config.wheel_tuning.radius - WheelTuning::default().radius)
-        } else {
-            0.8
-        };
+        let clearance = engine_rapier::tank::SETTLED_CHASSIS_HEIGHT
+            + (self.config.wheel_tuning.radius - WheelTuning::default().radius);
         let foot = motion.position + Vec2::new(0.0, -clearance).rotate_radians(motion.angle);
-        let support_span = if self.running_gear[player].is_some() {
-            suspension::spec(self.config.wheel_tuning).wheel_offset * 2.0
-        } else {
-            3.0 // Width of the rigid hull's lower contact face.
-        };
+        let support_span = suspension::spec(self.config.wheel_tuning).wheel_offset * 2.0;
         // Sample actual collision surfaces at cell-sized intervals. Small 45°
         // interpolation faces need not make the whole route a 45° hill.
         for index in 0..ROUTE_SAMPLES {
@@ -385,7 +378,7 @@ impl Duel {
             && self.config.bombardment_seconds == 0;
         let cpu_enabled =
             playable && self.config.cpu_driving && !self.config.hillside && !self.config.roof;
-        let mut drives = Vec::new();
+        let drives = Vec::new();
         for (player, ground_check) in ground_checks.into_iter().enumerate() {
             if self.retired[player].is_some() || self.tanks[player].frame.failed() {
                 continue;
@@ -419,10 +412,7 @@ impl Duel {
             } else {
                 0.0
             };
-            let supported = (axis != 0.0
-                || self.driving[player].diagnostics.track_speed != 0.0
-                || self.running_gear[player].is_some())
-                && support_checks[player](self, physics, player);
+            let supported = support_checks[player](self, physics, player);
             let motion = self.motion(physics, self.tanks[player].body).unwrap();
             let drive = &mut self.driving[player];
             if drive.diagnostics.track_speed != 0.0 {
@@ -437,41 +427,18 @@ impl Duel {
                 drive.diagnostics.track_speed += (target - drive.diagnostics.track_speed)
                     .clamp(-DRIVE_ACCELERATION * DT, DRIVE_ACCELERATION * DT);
             }
-            if let Some(gear) = &self.running_gear[player] {
-                let moving = drive.diagnostics.track_speed.abs() > 0.001;
-                if moving {
-                    drive.diagnostics.powered_ticks += 1;
-                }
-                gear.set_control(
-                    physics,
-                    RoverControl {
-                        throttle: drive.diagnostics.track_speed / DRIVE_SPEED,
-                        brake: playable && supported && !moving,
-                    },
-                );
-                continue;
-            }
-            if drive.diagnostics.track_speed.abs() > 0.001 {
+            let gear = &self.running_gear[player];
+            let moving = drive.diagnostics.track_speed.abs() > 0.001;
+            if moving {
                 drive.diagnostics.powered_ticks += 1;
-                drives.push(SurfaceDrive {
-                    collider: ColliderId::new(
-                        self.tanks[player].body.entity,
-                        ColliderRole::PRIMARY,
-                        0,
-                    ),
-                    local_velocity: Vec2::new(
-                        -drive.diagnostics.track_speed * self.placement.scale,
-                        0.0,
-                    ),
-                    local_normal: -Vec2::Y,
-                    min_normal_dot: 0.5,
-                    world_up: Vec2::Y,
-                    // The lower bevel wraps the track around its nose. It can
-                    // touch a flat tile corner with a steep manifold normal;
-                    // the separate live support gate enforces the slope limit.
-                    min_up_dot: 0.0,
-                });
             }
+            gear.set_control(
+                physics,
+                RoverControl {
+                    throttle: drive.diagnostics.track_speed / DRIVE_SPEED,
+                    brake: playable && supported && !moving,
+                },
+            );
         }
         drives
     }

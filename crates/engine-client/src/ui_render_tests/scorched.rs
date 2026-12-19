@@ -94,14 +94,13 @@ fn duel(dodging: bool) -> ScorchedState {
     ScorchedState::new(
         ScorchedConfig {
             demo: true,
-            suspension: true,
             cpu_footing: [true; 2],
             cpu_policy: [CpuPolicy::Plotted; 2],
             cpu_dodging: [dodging; 2],
             course_goal_driving: true,
             ..Default::default()
         },
-        5,
+        7,
     )
 }
 

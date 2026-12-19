@@ -37,12 +37,11 @@ pub enum Command {
     DriveLeft,
     DriveRight,
     CpuDrive,
-    Suspension,
     Course,
     CpuAim,
 }
 impl Command {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 21] = [
         Self::AimDown,
         Self::AimUp,
         Self::PowerDown,
@@ -62,7 +61,6 @@ impl Command {
         Self::DriveLeft,
         Self::DriveRight,
         Self::CpuDrive,
-        Self::Suspension,
         Self::Course,
         Self::CpuAim,
     ];

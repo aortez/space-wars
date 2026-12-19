@@ -1779,7 +1779,7 @@ impl super::SpacewarsState {
         if !clear(
             chassis,
             angle - std::f32::consts::PI,
-            spec.chassis_half_width,
+            (spec.chassis_half_width - spec.chassis_half_height).max(0.0),
             spec.chassis_half_height,
         ) {
             return None;

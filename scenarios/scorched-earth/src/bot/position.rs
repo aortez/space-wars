@@ -103,11 +103,9 @@ impl Duel {
                 return Some("loose firing footing");
             }
         }
-        let clearance = if self.running_gear[player].is_some() {
-            1.2 + self.config.wheel_tuning.radius - WheelTuning::default().radius
-        } else {
-            0.8
-        };
+        let clearance = engine_rapier::tank::SETTLED_CHASSIS_HEIGHT
+            + self.config.wheel_tuning.radius
+            - WheelTuning::default().radius;
         let y = first[1] + grade * (site.x - first[0]);
         let facing = (Geometry::read(self, physics, player).target.x - site.x).signum();
         let direction = cannon::direction(elevation, facing, Vec2::Y);

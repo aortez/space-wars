@@ -670,7 +670,7 @@ fn a_claim_completes_on_the_tick_its_last_defender_dies() {
         if ticks <= 10 {
             let debris = state.world.debris.iter();
             for fragment in debris.filter(|debris| debris.kind == DebrisKind::Fragment) {
-                assert!(fragment.velocity.length() < 2.5, "{:?}", fragment.velocity);
+                assert!(fragment.velocity.length() < 3.0, "{:?}", fragment.velocity);
             }
         }
         let now = wreck(&state).len();

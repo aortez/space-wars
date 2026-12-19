@@ -38,17 +38,14 @@ struct Args {
     /// Omit to capture an ordinary duel; those runs require --blocked.
     #[arg(long, value_parser = parse_course, required_unless_present = "blocked")]
     course: Option<DrivingCourse>,
-    /// Use rigid tracks instead of the default sprung wheels.
-    #[arg(long)]
-    rigid: bool,
     /// Compare a drive torque while preserving speed, brakes and suspension.
-    #[arg(long, conflicts_with = "rigid")]
+    #[arg(long)]
     wheel_torque: Option<f32>,
     /// Compare motor response, or use 80 to reproduce retained wheel captures.
-    #[arg(long, conflicts_with = "rigid")]
+    #[arg(long)]
     wheel_damping: Option<f32>,
     /// Compare wheel geometry at constant wheel mass and cruising speed.
-    #[arg(long, conflicts_with = "rigid")]
+    #[arg(long)]
     wheel_radius: Option<f32>,
     /// Add a goal-seeking continuation that stops at the course flag.
     #[arg(long, requires = "course")]
@@ -95,7 +92,6 @@ fn capture(args: &Args) -> Result<ScorchedState, String> {
             Shape::Round => GrainShape::Round,
             Shape::Angular => GrainShape::Hexagon,
         },
-        suspension: !args.rigid,
         wheel_tuning: WheelTuning {
             radius: args.wheel_radius.unwrap_or(WheelTuning::default().radius),
             motor_torque: args
@@ -390,7 +386,7 @@ fn main() -> Result<(), String> {
     let mut report = json!({
         "workload": "scorched-driving-course-v2", "seed": args.seed, "course": args.course,
         "shape": match args.shape { Shape::Round => "round", Shape::Angular => "angular" },
-        "strength": start.config.cohesion.label(), "suspension": !args.rigid,
+        "strength": start.config.cohesion.label(),
         "player": args.player, "direction": direction, "captured_blocked": args.blocked,
         "reference_prefix": args.reference_prefix,
         "reference_support": args.reference_support,

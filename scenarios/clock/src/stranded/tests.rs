@@ -333,7 +333,7 @@ fn the_hills_leave_a_spaceling_that_drew_no_beam_behind_on_the_clock() {
 #[test]
 fn only_one_of_a_fights_two_spacelings_is_left_behind() {
     // Neither tank survives this fight, and both spacelings roll no beam.
-    let mut state = ready_with(4.0 / 3.0, 15, [23, 59, 58], false);
+    let mut state = ready_with(4.0 / 3.0, 105, [23, 59, 58], false);
     fight(&mut state);
     let mut saw_two = false;
     while state.event_kind().is_some() {
@@ -717,8 +717,8 @@ fn a_bar_that_knocks_it_down_on_the_floor_leaves_it_to_get_up() {
 
 #[test]
 fn a_bar_that_comes_down_on_it_kills_it_and_it_turns_to_dirt_where_grass_takes_root() {
-    // Seed 10 brings a bar down on it squarely.
-    let mut state = falling_on_the_floor(10, 218.4);
+    // Seed 3 brings a bar down on it squarely.
+    let mut state = falling_on_the_floor(3, 218.4);
     state.config.events.grass = true;
     let added = state
         .soil
@@ -780,9 +780,9 @@ fn a_bar_that_comes_down_on_it_kills_it_and_it_turns_to_dirt_where_grass_takes_r
 
 #[test]
 fn killed_it_goes_limp_and_its_remains_come_to_rest_where_the_blow_leaves_them() {
-    // Seed 7's bar knocks it down and kills it, which would have sent it gliding
+    // Seed 13's bar knocks it down and kills it, which would have sent it gliding
     // along the floor with no grip but its controller's.
-    let mut state = falling_on_the_floor(7, 109.2);
+    let mut state = falling_on_the_floor(13, 109.2);
     until_phase(&mut state, Phase::Dead, 10 * 60);
     let world = state.arena.held(Owner::Stranded).unwrap();
     assert_eq!(
@@ -869,7 +869,7 @@ fn remains_under_a_side_of_the_frame_turn_to_dirt_where_the_floor_shows() {
 #[test]
 fn a_stay_through_falling_replays_alike_from_its_seed() {
     let run = || {
-        let mut state = falling_on_the_floor(2, 109.2);
+        let mut state = falling_on_the_floor(1, 109.2);
         let mut seen = Vec::new();
         for _ in 0..12 * 60 {
             tick(&mut state);
@@ -1265,7 +1265,7 @@ fn a_resize_ends_its_stay_and_takes_its_flag() {
 
 #[test]
 fn the_next_fight_starts_with_it_on_the_floor_and_its_beam_takes_it_as_the_hills_rise() {
-    let mut state = stranded(5.0 / 3.0, 42);
+    let mut state = stranded(5.0 / 3.0, 1);
     until_phase(&mut state, Phase::Standing, 10 * 60);
     send_to_floor(&mut state);
     // The arena has room for both, and the hills' place need not be clear

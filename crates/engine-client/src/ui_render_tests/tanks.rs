@@ -451,8 +451,8 @@ fn tanks_dodge_the_next_shell_after_a_hit() {
     // On the Picade's 4:3, a plotting tank that dodges against one that moves
     // after hits. On the HyperPixel's 5:3, two plotting tanks that dodge.
     for (size, seed, cpu) in [
-        ((1024, 768), 30, ["Plotting + dodge", "Plotting + move"]),
-        ((800, 480), 4170, ["Plotting + dodge", "Plotting + dodge"]),
+        ((1024, 768), 174, ["Plotting + dodge", "Plotting + move"]),
+        ((800, 480), 90, ["Plotting + dodge", "Plotting + dodge"]),
     ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         let state = face_fight(viewport, seed);
@@ -880,7 +880,7 @@ fn tanks_a_spaceling_rebuilds_its_tank_for_a_sudden_death() {
     // to the tank's dirt, sees it crawl home and climbs in, and once rebuilt,
     // the tank fires first in the sudden death and destroys the winner.
     for (size, seed, patch, scale) in [
-        ((1024, 768), 495, (112, 64), 5),
+        ((1024, 768), 1347, (112, 64), 5),
         ((800, 480), 7989, (88, 48), 6),
     ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
@@ -1147,7 +1147,7 @@ fn tanks_a_stranded_spaceling_flies_a_cut_piece_after_falling() {
     let camera = Camera::new();
     let viewport = Viewport::new(1024., 768.);
     camera.window.set_size(PhysicalSize::new(1024, 768));
-    let mut state = wood_after_falling(viewport, [20, 40, 50]);
+    let mut state = wood_after_falling(viewport, [18, 50, 50]);
     let mut shots = Vec::new();
     let mut source: Option<(u64, f32, f32)> = None;
     let mut center = 0.;
@@ -1278,8 +1278,8 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
     // `fatal`th, a bar kills it.
     let seed = 9715;
     for (size, patch, scale, clear, fatal) in [
-        ((1024, 768), (72, 60), 5, (2, 0), (6, 75)),
-        ((800, 480), (60, 48), 6, (8, 75), (3, 75)),
+        ((1024, 768), (72, 60), 5, (8, 30), (1, 0)),
+        ((800, 480), (60, 48), 6, (8, 30), (2, 75)),
     ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         camera.window.set_size(PhysicalSize::new(size.0, size.1));

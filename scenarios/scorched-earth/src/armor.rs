@@ -31,20 +31,13 @@ use engine_rapier::world::weapon::{
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Circles standing in for the rigid hull, in its body's frame. Like the
-/// chassis's, they lie within the collider, so a shell bursting off the hull
-/// is outside them.
-const HULL: [(Vec2, f32); 3] = [
-    (Vec2::new(-1.1, -0.1), 0.7),
-    (Vec2::new(0.0, -0.1), 0.7),
-    (Vec2::new(1.1, -0.1), 0.7),
-];
-/// Circles standing in for the sprung chassis, in its body's frame. The wheels
-/// are circles of their own.
+/// Circles standing in for the sprung chassis, in its body's frame. They lie
+/// within the 3.2 by 0.8 m hull collider, so a shell bursting off the hull is
+/// outside them. The wheels are circles of their own.
 const CHASSIS: [(Vec2, f32); 3] = [
-    (Vec2::new(-1.15, 0.0), 0.45),
-    (Vec2::new(0.0, 0.0), 0.45),
-    (Vec2::new(1.15, 0.0), 0.45),
+    (Vec2::new(-1.2, 0.0), 0.4),
+    (Vec2::new(0.0, 0.0), 0.4),
+    (Vec2::new(1.2, 0.0), 0.4),
 ];
 
 /// Maps arbitrary host recipient `u64` keys onto internal keys `2..` so tank
@@ -449,12 +442,7 @@ impl Duel {
                 key: tank_key(slot),
                 entity: tank.body.entity,
             };
-            let hull = if self.running_gear[slot].is_some() {
-                CHASSIS
-            } else {
-                HULL
-            };
-            for (offset, radius) in hull {
+            for (offset, radius) in CHASSIS {
                 circles.push(Reachable {
                     recipient,
                     center: motion.position + (offset * scale).rotate_radians(motion.angle),
@@ -462,10 +450,7 @@ impl Duel {
                     thickness,
                 });
             }
-            for wheel in self.running_gear[slot]
-                .iter()
-                .flat_map(|gear| gear.bodies().into_iter().skip(1))
-            {
+            for wheel in self.running_gear[slot].bodies().into_iter().skip(1) {
                 if let Some(wheel) = physics.motion(wheel) {
                     circles.push(Reachable {
                         recipient,

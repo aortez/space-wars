@@ -149,7 +149,7 @@ fn the_visitor_flies_from_a_flooding_perch_to_dry_cover() {
 #[test]
 fn it_can_reach_a_neighbor_but_does_not_hop_back_when_the_landing_floods() {
     for (seed, time, first, last, floods) in [
-        (3243, [8, 18, 50], [1, 0, 3], [0, 0, 3], false),
+        (405, [8, 18, 50], [1, 0, 3], [0, 0, 3], false),
         (6889, [20, 8, 50], [2, 5, 3], [2, 0, 3], true),
     ] {
         let mut state = shower(ClockFont::Classic, seed, time);
@@ -173,7 +173,7 @@ fn it_can_reach_a_neighbor_but_does_not_hop_back_when_the_landing_floods() {
 
 #[test]
 fn a_short_soaking_is_not_worth_a_long_flight() {
-    let mut state = shower(ClockFont::Classic, 15029, [8, 0, 50]);
+    let mut state = shower(ClockFont::Classic, 7693, [8, 0, 50]);
     let pilot = spaceling(&state);
     assert_eq!(pilot.diagnostics().perch, Some([2, 0, 3]));
     // The far side of the next zero looks dry, but the puddle underfoot

@@ -371,9 +371,7 @@ impl Duel {
             return;
         }
         for (tank, gear) in self.tanks.iter().zip(&self.running_gear) {
-            if let Some(gear) = gear
-                && tank.health > 0.0
-            {
+            if tank.health > 0.0 {
                 engine_rapier::tank::Frame::observe(world, gear);
             }
         }
@@ -467,9 +465,7 @@ impl Duel {
         };
         // Load can reach the wheels after the step that priced the hit.
         for (tank, gear) in tanks.iter_mut().zip(&self.running_gear) {
-            if let Some(gear) = gear
-                && tank.health > 0.0
-            {
+            if tank.health > 0.0 {
                 tank.frame.advance(world, gear, &charges, scale);
                 if tank.frame.failed() {
                     tank.health = 0.0;

@@ -1,21 +1,19 @@
 use super::*;
 use crate::driving_lab::{physics_snapshot, snapshot, step_support_trial, step_trial};
 
-fn settled(course: DrivingCourse, shape: GrainShape, suspension: bool) -> ScorchedState {
-    settled_with_tuning(course, shape, suspension, WheelTuning::default())
+fn settled(course: DrivingCourse, shape: GrainShape) -> ScorchedState {
+    settled_with_tuning(course, shape, WheelTuning::default())
 }
 
 fn settled_with_tuning(
     course: DrivingCourse,
     shape: GrainShape,
-    suspension: bool,
     wheel_tuning: WheelTuning,
 ) -> ScorchedState {
     let mut state = ScorchedState::new(
         ScorchedConfig {
             course: Some(course),
             shape,
-            suspension,
             wheel_tuning,
             demo: true,
             ..Default::default()
@@ -31,51 +29,46 @@ fn settled_with_tuning(
 #[test]
 fn goal_driving_reaches_the_flag_slows_for_steps_and_stays_stopped_with_replay() {
     for shape in [GrainShape::Round, GrainShape::Hexagon] {
-        for suspension in [false, true] {
-            for course in [
-                DrivingCourse::Flat,
-                DrivingCourse::Step,
-                DrivingCourse::Slope,
-                DrivingCourse::Rubble,
-            ] {
-                let mut state = settled(course, shape, suspension);
-                let mut goal = TravelGoal::new(course.finish_x(), 2.5);
-                let mut replay = state.clone();
-                let mut replay_goal = goal.clone();
-                let mut arrived = 0;
-                let mut rough = 0;
-                for tick in 0..1200 {
-                    let decision = goal.decide(&state, 0);
-                    let repeated = replay_goal.decide(&replay, 0);
-                    assert_eq!(
-                        serde_json::to_value(&decision).unwrap(),
-                        serde_json::to_value(repeated).unwrap()
-                    );
-                    arrived += usize::from(decision.mode == "arrived");
-                    if decision.mode == "rough ground" {
-                        rough += 1;
-                        assert!(decision.desired_speed <= 1.5);
-                    }
-                    step_trial(&mut state, 0, Some(decision.axis));
-                    step_trial(&mut replay, 0, Some(decision.axis));
-                    if tick % 60 == 0 {
-                        assert_eq!(state.observation_hash(), replay.observation_hash());
-                        state.audit().unwrap();
-                    }
-                }
-                let last = snapshot(&state, 0, 1.0);
-                assert!(
-                    arrived >= 120,
-                    "{shape:?} {suspension} {course:?}: {last:?}"
-                );
-                assert!((last.position[0] - course.finish_x()).abs() <= ARRIVAL_DISTANCE);
-                assert!(last.velocity[0].abs() < 0.15 && last.pitch_degrees.abs() < 10.0);
-                assert_eq!(rough > 0, course != DrivingCourse::Flat);
+        for course in [
+            DrivingCourse::Flat,
+            DrivingCourse::Step,
+            DrivingCourse::Slope,
+            DrivingCourse::Rubble,
+        ] {
+            let mut state = settled(course, shape);
+            let mut goal = TravelGoal::new(course.finish_x(), 2.5);
+            let mut replay = state.clone();
+            let mut replay_goal = goal.clone();
+            let mut arrived = 0;
+            let mut rough = 0;
+            for tick in 0..1200 {
+                let decision = goal.decide(&state, 0);
+                let repeated = replay_goal.decide(&replay, 0);
                 assert_eq!(
-                    serde_json::to_value(goal).unwrap(),
-                    serde_json::to_value(replay_goal).unwrap()
+                    serde_json::to_value(&decision).unwrap(),
+                    serde_json::to_value(repeated).unwrap()
                 );
+                arrived += usize::from(decision.mode == "arrived");
+                if decision.mode == "rough ground" {
+                    rough += 1;
+                    assert!(decision.desired_speed <= 1.5);
+                }
+                step_trial(&mut state, 0, Some(decision.axis));
+                step_trial(&mut replay, 0, Some(decision.axis));
+                if tick % 60 == 0 {
+                    assert_eq!(state.observation_hash(), replay.observation_hash());
+                    state.audit().unwrap();
+                }
             }
+            let last = snapshot(&state, 0, 1.0);
+            assert!(arrived >= 120, "{shape:?} {course:?}: {last:?}");
+            assert!((last.position[0] - course.finish_x()).abs() <= ARRIVAL_DISTANCE);
+            assert!(last.velocity[0].abs() < 0.15 && last.pitch_degrees.abs() < 10.0);
+            assert_eq!(rough > 0, course != DrivingCourse::Flat);
+            assert_eq!(
+                serde_json::to_value(goal).unwrap(),
+                serde_json::to_value(replay_goal).unwrap()
+            );
         }
     }
 }
@@ -83,7 +76,7 @@ fn goal_driving_reaches_the_flag_slows_for_steps_and_stays_stopped_with_replay()
 #[test]
 fn a_goal_behind_the_tank_and_a_lower_cruise_speed_work_without_reversing_the_world() {
     for (destination, speed) in [(-39.0, 1.2), (-28.2, 0.1)] {
-        let mut state = settled(DrivingCourse::Flat, GrainShape::Round, true);
+        let mut state = settled(DrivingCourse::Flat, GrainShape::Round);
         let mut goal = TravelGoal::new(destination, speed);
         let mut cruising_speeds = Vec::new();
         for tick in 0..1000 {
@@ -113,8 +106,7 @@ fn a_goal_behind_the_tank_and_a_lower_cruise_speed_work_without_reversing_the_wo
 #[test]
 fn goal_refuses_the_trench_and_rocking_does_not_extend_a_stalled_attempt_forever() {
     for course in [DrivingCourse::Trench, DrivingCourse::Slope] {
-        let mut state =
-            settled_with_tuning(course, GrainShape::Hexagon, true, WheelTuning::REFERENCE);
+        let mut state = settled_with_tuning(course, GrainShape::Hexagon, WheelTuning::REFERENCE);
         let mut goal = TravelGoal::new(course.finish_x(), 2.5);
         let mut blocked = 0;
         for _ in 0..3600 {
@@ -147,7 +139,6 @@ fn retained_corner(course: DrivingCourse, shape: GrainShape) -> (ScorchedState, 
     let mut state = settled_with_tuning(
         course,
         shape,
-        true,
         WheelTuning {
             motor_torque: 120.0,
             ..WheelTuning::REFERENCE
@@ -173,10 +164,11 @@ fn a_paid_retreat_recovers_captured_stalls_without_resetting_world_or_goal_histo
             let (mut state, mut goal) = retained_corner(course, shape);
             assert_eq!(
                 state.tick,
-                if course == DrivingCourse::Slope {
-                    552
-                } else {
-                    516
+                match (course, shape) {
+                    (DrivingCourse::Slope, _) => 550,
+                    (DrivingCourse::Rubble, GrainShape::Round) => 512,
+                    (DrivingCourse::Rubble, GrainShape::Hexagon) => 513,
+                    _ => unreachable!(),
                 }
             );
             let mut reference = state.clone();
@@ -261,8 +253,8 @@ fn retreat_rechecks_new_holes_and_keeps_its_spent_retry() {
 
 #[test]
 fn reaching_goal_x_in_midair_is_not_arrival() {
-    let mut state = settled(DrivingCourse::Flat, GrainShape::Round, true);
-    let gear = state.running_gear[0].clone().unwrap();
+    let mut state = settled(DrivingCourse::Flat, GrainShape::Round);
+    let gear = state.running_gear[0].clone();
     let x = state
         .physics
         .motion(state.tanks[0].body)

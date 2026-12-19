@@ -54,11 +54,8 @@ pub const MAX_GRAINS: usize = 192;
 /// Authored conversion: 24 half-unit square cells (six native area units).
 pub const DIRT_PER_TANK: usize = 24;
 const OWNER: Owner = Owner::Event(ClockEventKind::Tanks);
-const BUDGET: Budget = Budget::for_terrain(
-    MAX_GRAINS,
-    true,
-    scenario_scorched_earth::host::MAX_TERRAIN_WIDTH,
-);
+const BUDGET: Budget =
+    Budget::for_terrain(MAX_GRAINS, scenario_scorched_earth::host::MAX_TERRAIN_WIDTH);
 /// The duel's budget, the face's fixed body of boxes, the cells the shells
 /// knock loose, the pieces the losers blow apart into, and the spacelings
 /// that get out and their pods.
@@ -113,7 +110,6 @@ pub fn config(shape: GrainShape, seed: u64) -> ScorchedConfig {
         first_to_fire: (seed / 3 % 2) as usize,
         slumping: true,
         cohesion: BankStrength::Weak,
-        suspension: true,
         ..Default::default()
     }
 }

@@ -49,14 +49,11 @@ struct Args {
     /// Dodge the next shell after each hit, in place of the move after a hit.
     #[arg(long, requires = "cpu_driving")]
     dodge: bool,
-    /// Use larger physical wheels with native spring/damper suspension.
-    #[arg(long)]
-    suspension: bool,
     /// Fix drive torque explicitly when comparing old and new wheel settings.
-    #[arg(long, requires = "suspension")]
+    #[arg(long)]
     wheel_torque: Option<f32>,
     /// Fix motor response; 80 reproduces retained wheel benchmark settings.
-    #[arg(long, requires = "suspension")]
+    #[arg(long)]
     wheel_damping: Option<f32>,
     /// Rain shells independently of tank health, then measure a quiet tail.
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=600))]
@@ -139,7 +136,6 @@ fn main() {
         }; 2],
         cpu_range: FiringRange::default(),
         first_to_fire: 0,
-        suspension: args.suspension,
         wheel_tuning: WheelTuning {
             motor_torque: args
                 .wheel_torque
@@ -308,12 +304,11 @@ fn main() {
     }
     timings.sort_by(f64::total_cmp);
     let mut report = serde_json::json!({
-        "workload": if args.roof { "scorched-earth-roof-v1" } else if args.hillside { "scorched-earth-hillside-v2" } else if args.drop.is_some() { "scorched-earth-drop-v1" } else if args.undercut { "scorched-earth-undercut-v1" } else if args.bombardment_seconds > 0 { "scorched-earth-bombardment-v1" } else if args.suspension { "scorched-earth-wheeled-duel-v1" } else if args.cpu_driving { "scorched-earth-driving-duel-v1" } else { "scorched-earth-scripted-duel-v2" },
+        "workload": if args.roof { "scorched-earth-roof-v1" } else if args.hillside { "scorched-earth-hillside-v2" } else if args.drop.is_some() { "scorched-earth-drop-v1" } else if args.undercut { "scorched-earth-undercut-v1" } else if args.bombardment_seconds > 0 { "scorched-earth-bombardment-v1" } else if args.cpu_driving { "scorched-earth-driving-duel-v1" } else { "scorched-earth-wheeled-duel-v1" },
         "cpu_driving": args.cpu_driving, "cpu_footing": args.cpu_footing,
         "driving": state.driving_diagnostics(),
         "footing": args.cpu_footing.then(|| scenario_scorched_earth::driving_lab::combat_tanks(&state).map(|tank| tank.controller["footing"].clone())),
-        "suspension": args.suspension,
-        "wheel_tuning": args.suspension.then_some(config.wheel_tuning),
+        "wheel_tuning": config.wheel_tuning,
         "slumping_enabled": state.config.slumping,
         "cohesion_strength": state.config.cohesion.label(),
         "drop": state.config.drop_height.map(DropHeight::label), "breakup": state.config.breakup,

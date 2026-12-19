@@ -549,7 +549,6 @@ pub fn run_scorched_barrage(out_dir: Option<&Path>) -> WorkloadSummary {
     let name = "scorched-barrage";
     let config = ScorchedConfig {
         demo: true,
-        suspension: true,
         cpu_footing: [true; 2],
         cpu_policy: [CpuPolicy::Reactive; 2],
         course_goal_driving: true,

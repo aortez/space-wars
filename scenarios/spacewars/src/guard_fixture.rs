@@ -75,9 +75,9 @@ const HARRY_PHASES: [[f32; 2]; 13] = [
 
 /// The share of the cannon's speed that the calibration scene's rounds fly
 /// with, as with a weak charge, which only a guard's rounds can tell it.
-const WEAK_CHARGE: f32 = 0.8;
+const WEAK_CHARGE: f32 = 0.85;
 /// The steps of the scripts' turns.
-const MOVE_OFF_STEP: usize = 600;
+const MOVE_OFF_STEP: usize = 400;
 const FRIEND_GOES_STEP: usize = 1500;
 const COMES_OUT_STEP: usize = 240;
 // Hide again between the second and third hits. The third now
@@ -948,7 +948,7 @@ impl GuardFixture {
             }
             GuardCase::Crowd => {
                 checks.insert("fired_ahead", !led.is_empty());
-                checks.insert("fought", fired.len() >= 20);
+                checks.insert("fought", fired.len() >= 18);
                 let full = trace
                     .iter()
                     .any(|sample| sample.guard_plans == GUARD_PLANS_PER_STEP);

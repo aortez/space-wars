@@ -223,7 +223,6 @@ mod tests {
             demo: true,
             cpu_policy: [CpuPolicy::Reactive; 2],
             cpu_footing: [true; 2],
-            suspension: true,
             ..Default::default()
         }
     }
@@ -238,8 +237,8 @@ mod tests {
 
     #[test]
     fn post_hit_forks_preserve_physics_inflight_shots_and_learned_history() {
-        let state = capture(GrainShape::Round, 2, 1035);
-        assert_eq!(state.observation_hash(), 0xb10bb5d4a93de8c3);
+        let state = capture(GrainShape::Round, 1, 1033);
+        assert_eq!(state.observation_hash(), 0xbfd1c9a281d1cdb6);
         assert!(state.bots[0].pending.is_some());
         assert_eq!(state.bots[0].aim.observations, 3);
         for choice in [Choice::ContinueAiming, Choice::Reference, Choice::Current] {
@@ -283,18 +282,18 @@ mod tests {
 
     #[test]
     fn selected_native_firing_patch_is_reached_and_shooting_resumes() {
-        let state = capture(GrainShape::Hexagon, 2, 1493);
-        let report = continuation(&state, 1, Choice::Current, 7);
+        let state = capture(GrainShape::Round, 3, 1663);
+        let report = continuation(&state, 0, Choice::Current, 7);
         assert_eq!(report["relocation"]["reason"], "arrived");
         assert!(report["max_displacement_x"].as_f64().unwrap() > 1.5);
         assert!(report["first_useful_shot_seconds"].as_f64().unwrap() < 6.0);
         assert!(report["relocation"]["ended"].as_u64().unwrap() <= state.tick + 240);
-        assert_eq!(report, continuation(&state, 1, Choice::Current, 7));
+        assert_eq!(report, continuation(&state, 0, Choice::Current, 7));
     }
 
     #[test]
     fn a_retained_correction_gets_one_real_shot_and_preserves_the_firing_schedule() {
-        let state = capture(GrainShape::Hexagon, 31, 1090);
+        let state = capture(GrainShape::Hexagon, 232, 1932);
         let mut candidate = fork(&state, 0, Choice::Current);
         assert_eq!(json!(candidate.tanks), json!(state.tanks));
         assert_eq!(json!(candidate.bots[0].aim), json!(state.bots[0].aim));
@@ -330,7 +329,7 @@ mod tests {
 
     #[test]
     fn repeated_hits_cannot_extend_an_unfired_correction_or_rearm_it() {
-        let state = capture(GrainShape::Hexagon, 31, 1090);
+        let state = capture(GrainShape::Hexagon, 232, 1932);
         let mut candidate = fork(&state, 0, Choice::Current);
         let deadline = candidate.bots[0]
             .shot_priority
@@ -372,7 +371,7 @@ mod tests {
 
     #[test]
     fn changed_target_or_new_barrel_obstruction_cancels_the_preference() {
-        let state = capture(GrainShape::Hexagon, 31, 1090);
+        let state = capture(GrainShape::Hexagon, 232, 1932);
         let mut moved = fork(&state, 0, Choice::Current);
         let body = moved.tanks[1].body;
         let motion = moved.physics.motion(body).unwrap();
@@ -424,7 +423,7 @@ mod tests {
 
     #[test]
     fn driving_toggle_and_expired_observation_do_not_extend_the_preference() {
-        let state = capture(GrainShape::Hexagon, 31, 1090);
+        let state = capture(GrainShape::Hexagon, 232, 1932);
         let mut candidate = fork(&state, 0, Choice::Current);
         let deadline = candidate.bots[0].shot_priority.as_ref().unwrap().deadline;
         candidate.command(Command::CpuDrive);
