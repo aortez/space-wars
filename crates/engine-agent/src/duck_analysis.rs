@@ -728,13 +728,19 @@ fn run_profiled_model_with_options(
             &mut behavior,
             &observation,
             episode.secondary_posture(),
-            episode.wall_sliding(),
+            episode.wall_slide_ticks(),
             episode.wall_jumps(),
             decision.controls,
             &mut prev_jump,
         );
         Ok(decision)
     })?;
+    behavior.wall_jumps = behavior
+        .wall_jumps
+        .max(telemetry.wall_jumps.min(u64::from(u32::MAX)) as u32);
+    behavior.wall_slide_ticks = behavior
+        .wall_slide_ticks
+        .max(telemetry.wall_slide_ticks.min(u64::from(u32::MAX)) as u32);
     if behavior.active_ticks > 0 {
         visit.behavior = Some(behavior);
     }
@@ -819,6 +825,7 @@ pub fn run_profiled_reference(
         }
         let progress = episode.step(controls);
         if progress.outcome.is_some() {
+            state.finalize_wall_totals(episode.wall_jumps(), episode.wall_slide_ticks());
             break progress;
         }
     };
@@ -872,6 +879,7 @@ fn run_profiled(
         }
         let progress = episode.step(controls);
         if progress.outcome.is_some() {
+            state.finalize_wall_totals(episode.wall_jumps(), episode.wall_slide_ticks());
             break progress;
         }
     };
@@ -898,6 +906,7 @@ struct ActiveJump {
     cut_applied: bool,
     ceiling_bonked: bool,
     ledge_caught: bool,
+    wall_kicked: bool,
     reached_apex: bool,
 }
 
@@ -953,10 +962,18 @@ impl RolloutAccumulator {
         if jump.ceiling_bonked {
             t.ceiling_bonks += 1;
         }
-        if jump.reached_apex && !jump.ceiling_bonked && !jump.ledge_caught {
+        if jump.reached_apex && !jump.ceiling_bonked && !jump.ledge_caught && !jump.wall_kicked {
             let rise_bl = ((jump.max_alt - jump.takeoff_alt).max(0.0) / jump.body_len) as f64;
             t.pure_apex_rises_bl.push(rise_bl);
         }
+    }
+
+    fn finalize_wall_totals(&mut self, wall_jumps: u32, wall_slide_ticks: u32) {
+        self.telemetry.wall_jumps = self.telemetry.wall_jumps.max(u64::from(wall_jumps));
+        self.telemetry.wall_slide_ticks = self
+            .telemetry
+            .wall_slide_ticks
+            .max(u64::from(wall_slide_ticks));
     }
 
     fn record(&mut self, sample: CreatureTickSample, controls: Option<DuckControls>) {
@@ -966,45 +983,54 @@ impl RolloutAccumulator {
 
         if let Some(prev) = self.prev_sample {
             let (prev_alt, prev_vy) = self.altitude_and_vy(prev);
+            let wall_kicked_this_tick = sample.wall_jumps > prev.wall_jumps;
             self.telemetry.horizontal_travel_bl +=
                 f64::from((sample.position.x - prev.position.x).abs()) / body_len;
             self.telemetry.vertical_travel_bl +=
                 f64::from((sample.position.y - prev.position.y).abs()) / body_len;
 
             if let Some(jump) = self.active_jump.as_mut() {
-                jump.max_alt = jump.max_alt.max(cur_alt);
-                if sample.ledge_attached {
-                    jump.ledge_caught = true;
-                } else if !sample.grounded && prev_vy > 2.2 && cur_vy <= 0.15 {
-                    // Under 18 m/s² gravity, a 0.5 jump cut from >2.2 m/s leaves >=0.8 m/s,
-                    // so a single-tick slam to <=0.15 m/s while airborne is an overhead bonk.
-                    jump.ceiling_bonked = true;
-                } else if !jump.cut_applied
-                    && !sample.grounded
-                    && prev_vy > 1.2
-                    && cur_vy > 0.15
-                    && cur_vy < prev_vy * 0.65
-                    && (prev_vy - cur_vy) > 0.75
-                    && self.prev_controls.is_none_or(|c| !c.jump)
-                {
-                    let shaved_m = 0.75 * prev_vy * prev_vy / (2.0 * SURFACE_GRAVITY_M_S2);
-                    jump.cut_shaved_bl = shaved_m / jump.body_len;
-                    jump.cut_applied = true;
-                }
-                if prev_vy > 0.0
-                    && cur_vy <= 0.0
-                    && !sample.grounded
-                    && !sample.ledge_attached
-                    && !jump.ceiling_bonked
-                {
-                    jump.reached_apex = true;
-                }
-                if (sample.grounded && cur_vy <= 0.5) || sample.ledge_attached {
+                if wall_kicked_this_tick {
+                    if !jump.reached_apex {
+                        jump.wall_kicked = true;
+                    }
                     self.flush_jump();
+                } else {
+                    jump.max_alt = jump.max_alt.max(cur_alt);
+                    if sample.ledge_attached {
+                        jump.ledge_caught = true;
+                    } else if !sample.grounded && prev_vy > 2.2 && cur_vy <= 0.15 {
+                        // Under 18 m/s² gravity, a 0.5 jump cut from >2.2 m/s leaves >=0.8 m/s,
+                        // so a single-tick slam to <=0.15 m/s while airborne is an overhead bonk.
+                        jump.ceiling_bonked = true;
+                    } else if !jump.cut_applied
+                        && !sample.grounded
+                        && prev_vy > 1.2
+                        && cur_vy > 0.15
+                        && cur_vy < prev_vy * 0.65
+                        && (prev_vy - cur_vy) > 0.75
+                        && self.prev_controls.is_none_or(|c| !c.jump)
+                    {
+                        let shaved_m = 0.75 * prev_vy * prev_vy / (2.0 * SURFACE_GRAVITY_M_S2);
+                        jump.cut_shaved_bl = shaved_m / jump.body_len;
+                        jump.cut_applied = true;
+                    }
+                    if prev_vy > 0.0
+                        && cur_vy <= 0.0
+                        && !sample.grounded
+                        && !sample.ledge_attached
+                        && !jump.ceiling_bonked
+                    {
+                        jump.reached_apex = true;
+                    }
+                    if (sample.grounded && cur_vy <= 0.5) || sample.ledge_attached {
+                        self.flush_jump();
+                    }
                 }
             }
 
             if self.active_jump.is_none()
+                && !wall_kicked_this_tick
                 && !prev.ledge_attached
                 && !sample.ledge_attached
                 && cur_vy > 2.0 * body_len_f32
@@ -1018,6 +1044,7 @@ impl RolloutAccumulator {
                     cut_applied: false,
                     ceiling_bonked: false,
                     ledge_caught: false,
+                    wall_kicked: false,
                     reached_apex: false,
                 });
             }
@@ -1036,9 +1063,7 @@ impl RolloutAccumulator {
             t.ledge_ticks += 1;
         }
         t.wall_jumps = t.wall_jumps.max(u64::from(sample.wall_jumps));
-        if sample.wall_sliding {
-            t.wall_slide_ticks += 1;
-        }
+        t.wall_slide_ticks = t.wall_slide_ticks.max(u64::from(sample.wall_slide_ticks));
         t.speed_x_bl_sum += f64::from(sample.velocity.x.abs()) / body_len;
         let dx_goal = sample.goal.x - sample.position.x;
         let goal_far = dx_goal.abs() > sample.radius;

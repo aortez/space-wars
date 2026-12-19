@@ -1044,46 +1044,185 @@ fn speculative_falling_and_departing_wedge_contacts_do_not_grant_midair_jumps() 
         "must not jump from departing speculative contacts"
     );
 
-    // 3. A departing vertical wall with speculative positive separation must
-    //    reject even deliberate Away + Jump wall-kick input.
-    let mut receding_wall = TestDuck::new_player(layout, 1, None, 1, 1);
-    let r = receding_wall.radius;
-    receding_wall.face(1.0);
-    receding_wall.terrain.course.as_mut().unwrap().surfaces = vec![];
-    let center = receding_wall.physics_position(Vec2::new(
-        receding_wall.width * 0.5,
-        receding_wall.layout.floor_y + r * 6.0,
-    ));
-    receding_wall.spawn_motion = Some((center, Vec2::ZERO));
-    for _ in 0..OPENING_TICKS + 2 {
+    // 3. A departing vertical wall with speculative positive separation (~1 mm,
+    //    well within `0.015r`) must reject Away + Jump wall kicks, wall-slide
+    //    braking, and wall-touch pose even while Rapier reports a live contact.
+    for recession_speed in [2.0_f32, 10.0_f32] {
+        let mut receding_wall = TestDuck::new_player(layout, 1, None, 1, 1);
+        let r = receding_wall.radius;
+        receding_wall.face(1.0);
+        receding_wall.terrain.course.as_mut().unwrap().surfaces = vec![];
+        let center = receding_wall.physics_position(Vec2::new(
+            receding_wall.width * 0.5,
+            receding_wall.layout.floor_y + r * 6.0,
+        ));
+        receding_wall.spawn_motion = Some((center, Vec2::ZERO));
+        for _ in 0..OPENING_TICKS + 2 {
+            receding_wall.step();
+        }
+        let world = receding_wall.arena.world_mut().expect("duck arena");
+        let duck_pos = world.motion(DUCK_BODY).expect("duck spawned").position;
+        world.set_velocity(DUCK_BODY, Vec2::new(0.0, -r * 11.0), 0.0, true);
+        let entity = PhysicsId::new(crate::arena::ids::canonical::TEST_OBSTACLES.start + 10);
+        let half_w = r * 0.5;
+        let wall_body = BodyId::new(entity, BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            wall_body,
+            BodySpec {
+                kind: BodyKind::KinematicVelocity,
+                position: duck_pos + Vec2::new(r + half_w + 0.001, 0.0),
+                linear_velocity: Vec2::ZERO,
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(
+                ColliderId::new(entity, ColliderRole::PRIMARY, 0),
+                half_w,
+                r * 4.0,
+            )],
+        ));
+        // Step physics once to create the clean +1 mm speculative contact, then
+        // assign the wall's outward recession velocity before testing reactions.
+        world.step(DT);
+        world.set_velocity(wall_body, Vec2::new(recession_speed, 0.0), 0.0, true);
+        let contacts: Vec<_> = world.surface_contacts(DUCK_COLLIDER).collect();
+        assert!(
+            contacts.iter().any(|c| {
+                c.impulses_enabled
+                    && c.normal.x < -0.7
+                    && c.separation > 0.0
+                    && c.separation < r * 0.015
+            }),
+            "fixture (recession={recession_speed}) must produce a live speculative vertical contact: {contacts:?}"
+        );
+        assert_eq!(
+            receding_wall.duck.wall_touch_normal(world),
+            0.0,
+            "departing speculative wall (recession={recession_speed}) must not trigger wall-touch pose"
+        );
+        // Check wall-slide rejection while pushing into the receding wall.
+        let jumps_before = receding_wall.jumps;
+        receding_wall.set_player_input(1000, false, false, false);
         receding_wall.step();
+        assert!(
+            !receding_wall.duck.wall_sliding,
+            "departing speculative wall (recession={recession_speed}) must not trigger wall-slide braking"
+        );
+        // Re-arm the ~1 mm receding speculative contact and test Away + Jump rejection.
+        let world = receding_wall.arena.world_mut().expect("duck arena");
+        let duck_pos = world.motion(DUCK_BODY).expect("duck spawned").position;
+        world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true);
+        world.set_pose(
+            wall_body,
+            duck_pos + Vec2::new(r + half_w + 0.001, 0.0),
+            0.0,
+            true,
+        );
+        world.set_velocity(wall_body, Vec2::ZERO, 0.0, true);
+        world.step(DT);
+        world.set_velocity(wall_body, Vec2::new(recession_speed, 0.0), 0.0, true);
+        assert!(
+            world.surface_contacts(DUCK_COLLIDER).any(|c| {
+                c.impulses_enabled
+                    && c.normal.x < -0.7
+                    && c.separation > 0.0
+                    && c.separation < r * 0.015
+            }),
+            "re-armed fixture must retain a live speculative vertical contact"
+        );
+        receding_wall.set_player_input(-1000, true, false, false);
+        receding_wall.step();
+        assert_eq!(
+            receding_wall.jumps, jumps_before,
+            "speculative receding vertical wall (recession={recession_speed}) must not permit a wall jump"
+        );
     }
-    let world = receding_wall.arena.world_mut().expect("duck arena");
-    let duck_pos = world.motion(DUCK_BODY).expect("duck spawned").position;
-    world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true);
-    let entity = PhysicsId::new(crate::arena::ids::canonical::TEST_OBSTACLES.start + 10);
-    assert!(world.insert_body(
-        BodyId::new(entity, BodyRole::PRIMARY),
-        BodySpec {
-            kind: BodyKind::KinematicVelocity,
-            position: duck_pos + Vec2::new(r * 1.53, 0.0),
-            linear_velocity: Vec2::new(r * 4.0, 0.0),
-            ..Default::default()
-        },
-        &[ColliderSpec::cuboid(
-            ColliderId::new(entity, ColliderRole::PRIMARY, 0),
+
+    // 4. Nonphysical colliders (solver_groups disabled, e.g. Snow CATCH/ORDINARY)
+    //    still report narrow-phase contacts, so wall jumps, wall slides, wall-touch
+    //    pose, and grounded support must ignore them.
+    {
+        let mut ghost = TestDuck::new_player(layout, 1, None, 1, 1);
+        let r = ghost.radius;
+        ghost.face(1.0);
+        ghost.terrain.course.as_mut().unwrap().surfaces = vec![];
+        let center =
+            ghost.physics_position(Vec2::new(ghost.width * 0.5, ghost.layout.floor_y + r * 6.0));
+        ghost.spawn_motion = Some((center, Vec2::ZERO));
+        for _ in 0..OPENING_TICKS + 2 {
+            ghost.step();
+        }
+        let world = ghost.arena.world_mut().expect("duck arena");
+        let duck_pos = world.motion(DUCK_BODY).expect("duck spawned").position;
+        world.set_velocity(DUCK_BODY, Vec2::new(0.0, -r * 11.0), 0.0, true);
+        let wall_entity = PhysicsId::new(crate::arena::ids::canonical::TEST_OBSTACLES.start + 11);
+        let mut wall_col = ColliderSpec::cuboid(
+            ColliderId::new(wall_entity, ColliderRole::PRIMARY, 0),
             r * 0.5,
             r * 4.0,
-        )],
-    ));
-    receding_wall.step();
-    let jumps_before = receding_wall.jumps;
-    receding_wall.set_player_input(-1000, true, false, false);
-    receding_wall.step();
-    assert_eq!(
-        receding_wall.jumps, jumps_before,
-        "speculative receding vertical wall must not permit a wall jump"
-    );
+        );
+        wall_col.solver_groups = engine_rapier::world::CollisionGroups::NONE;
+        assert!(world.insert_body(
+            BodyId::new(wall_entity, BodyRole::PRIMARY),
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: duck_pos + Vec2::new(r * 1.45, 0.0),
+                ..Default::default()
+            },
+            &[wall_col],
+        ));
+        let floor_entity = PhysicsId::new(crate::arena::ids::canonical::TEST_OBSTACLES.start + 12);
+        let mut floor_col = ColliderSpec::cuboid(
+            ColliderId::new(floor_entity, ColliderRole::PRIMARY, 0),
+            r * 4.0,
+            r * 0.5,
+        );
+        floor_col.solver_groups = engine_rapier::world::CollisionGroups::NONE;
+        assert!(world.insert_body(
+            BodyId::new(floor_entity, BodyRole::PRIMARY),
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: duck_pos + Vec2::new(0.0, -r * 1.45),
+                ..Default::default()
+            },
+            &[floor_col],
+        ));
+        world.step(DT);
+        let contacts: Vec<_> = world.surface_contacts(DUCK_COLLIDER).collect();
+        assert!(
+            contacts
+                .iter()
+                .any(|c| !c.impulses_enabled && c.normal.x < -0.7),
+            "fixture must produce a nonphysical vertical contact: {contacts:?}"
+        );
+        assert!(
+            contacts
+                .iter()
+                .any(|c| !c.impulses_enabled && c.normal.y > 0.7),
+            "fixture must produce a nonphysical floor contact: {contacts:?}"
+        );
+        assert!(
+            !ghost.duck.grounded(world),
+            "nonphysical floor must not count as grounded support"
+        );
+        assert_eq!(
+            ghost.duck.wall_touch_normal(world),
+            0.0,
+            "nonphysical wall must not trigger wall-touch pose"
+        );
+        let jumps_before = ghost.jumps;
+        ghost.set_player_input(-1000, true, false, false);
+        ghost.step();
+        assert_eq!(
+            ghost.jumps, jumps_before,
+            "nonphysical wall must not permit a wall jump"
+        );
+        ghost.set_player_input(1000, false, false, false);
+        ghost.step();
+        assert!(
+            !ghost.duck.wall_sliding,
+            "nonphysical wall must not trigger wall-slide braking"
+        );
+    }
 }
 
 fn single_wall_arena(aspect: f32, direction: f32) -> (TestDuck, f32) {

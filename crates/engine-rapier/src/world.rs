@@ -17,7 +17,8 @@ use rapier2d::prelude::{
     ImpulseJointHandle, ImpulseJointSet, IntegrationParameters, InteractionGroups,
     InteractionTestMode, IslandManager, LockedAxes, MassProperties, MultibodyJointSet, NarrowPhase,
     PhysicsPipeline, PhysicsWorld as RapierWorld, Pose, QueryFilter, QueryFilterFlags, Ray,
-    RigidBody, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType, SharedShape, Vector,
+    RigidBody, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType, SharedShape,
+    SolverFlags, Vector,
 };
 use serde::{Deserialize, Serialize};
 
@@ -544,6 +545,10 @@ pub struct SurfaceContact {
     pub angular_velocity: f32,
     /// Signed separation used by the latest solver; positive is speculative.
     pub separation: f32,
+    /// True when the solver computes impulses for this manifold
+    /// (`SolverFlags::COMPUTE_IMPULSES`); false for contact-only pairs whose
+    /// solver groups disable physical response.
+    pub impulses_enabled: bool,
 }
 
 /// One solver-backed contact pair observed during the latest step, normalized
@@ -2668,6 +2673,10 @@ impl PhysicsWorld {
                             .iter()
                             .take_while(move |_| consume())
                             .flat_map(move |manifold| {
+                                let impulses_enabled = manifold
+                                    .data
+                                    .solver_flags
+                                    .contains(SolverFlags::COMPUTE_IMPULSES);
                                 manifold
                                     .data
                                     .solver_contacts
@@ -2709,6 +2718,7 @@ impl PhysicsWorld {
                                             ),
                                             angular_velocity: body.angvel(),
                                             separation: contact.dist,
+                                            impulses_enabled,
                                         })
                                     })
                             })
@@ -5883,7 +5893,63 @@ mod tests {
             let current =
                 motion.position + contact.local_surface.position.rotate_radians(motion.angle);
             assert!(current.distance_to(contact.position) > 0.1);
+            assert!(contact.impulses_enabled);
             assert_eq!(world.snapshot_bytes().unwrap(), before);
         }
+    }
+
+    #[test]
+    fn surface_contacts_distinguish_solver_disabled_colliders() {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..PhysicsWorldConfig::default()
+        });
+        let actor = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+        let actor_col = ColliderId::new(PhysicsId::new(1), ColliderRole::PRIMARY, 0);
+        assert!(world.insert_body(
+            actor,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::ZERO,
+                ..BodySpec::default()
+            },
+            &[ColliderSpec::ball(actor_col, 1.0)],
+        ));
+        let solid = BodyId::new(PhysicsId::new(2), BodyRole::PRIMARY);
+        let solid_col = ColliderId::new(PhysicsId::new(2), ColliderRole::PRIMARY, 0);
+        assert!(world.insert_body(
+            solid,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(-1.4, 0.0),
+                ..BodySpec::default()
+            },
+            &[ColliderSpec::cuboid(solid_col, 0.5, 2.0)],
+        ));
+        let nonphysical = BodyId::new(PhysicsId::new(3), BodyRole::PRIMARY);
+        let nonphysical_col = ColliderId::new(PhysicsId::new(3), ColliderRole::PRIMARY, 0);
+        let mut ghost = ColliderSpec::cuboid(nonphysical_col, 0.5, 2.0);
+        ghost.solver_groups = CollisionGroups::NONE;
+        assert!(world.insert_body(
+            nonphysical,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(1.4, 0.0),
+                ..BodySpec::default()
+            },
+            &[ghost],
+        ));
+        world.step(1.0 / 60.0);
+        let contacts: Vec<_> = world.surface_contacts(actor_col).collect();
+        let solid_contact = contacts
+            .iter()
+            .find(|c| c.collider == solid_col)
+            .expect("solid collider should report contact");
+        let ghost_contact = contacts
+            .iter()
+            .find(|c| c.collider == nonphysical_col)
+            .expect("solver-disabled collider still reports contact-only pair");
+        assert!(solid_contact.impulses_enabled);
+        assert!(!ghost_contact.impulses_enabled);
     }
 }

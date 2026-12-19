@@ -487,7 +487,7 @@ pub(crate) fn record_visit_behavior(
     behavior: &mut VisitBehavior,
     observation: &spacewars_ai::c3::CreatureObservation,
     ledge: bool,
-    wall_sliding: bool,
+    wall_slide_ticks: u32,
     wall_jumps: u32,
     controls: DuckControls,
     prev_jump: &mut bool,
@@ -498,7 +498,7 @@ pub(crate) fn record_visit_behavior(
     behavior.jump_ticks += u32::from(controls.jump);
     behavior.dive_ticks += u32::from(controls.dive);
     behavior.ledge_ticks += u32::from(ledge);
-    behavior.wall_slide_ticks += u32::from(wall_sliding);
+    behavior.wall_slide_ticks = behavior.wall_slide_ticks.max(wall_slide_ticks);
     behavior.wall_jumps = behavior.wall_jumps.max(wall_jumps);
     behavior.airborne_ticks += u32::from(!grounded);
     if controls.jump && !*prev_jump {
@@ -533,25 +533,28 @@ pub fn run_model(
     let mut state = C3State::default();
     let mut behavior = VisitBehavior::default();
     let mut prev_jump = false;
-    let mut visit = run(episode, case, None, capture, |episode| {
-        episode
-            .observation_into(&sensor, &mut observation)
-            .map_err(|e| EvolutionError(e.into()))?;
-        let output = model
-            .infer(&observation, &mut state)
-            .map_err(|e| EvolutionError(e.to_string()))?;
-        let decision = CreatureControls::decode(&output, &body);
-        record_visit_behavior(
-            &mut behavior,
-            &observation,
-            episode.secondary_posture(),
-            episode.wall_sliding(),
-            episode.wall_jumps(),
-            decision.controls,
-            &mut prev_jump,
-        );
-        Ok(decision)
-    })?;
+    let (mut visit, final_wall_jumps, final_wall_slide_ticks) =
+        run_with_wall_totals(episode, case, None, capture, |episode| {
+            episode
+                .observation_into(&sensor, &mut observation)
+                .map_err(|e| EvolutionError(e.into()))?;
+            let output = model
+                .infer(&observation, &mut state)
+                .map_err(|e| EvolutionError(e.to_string()))?;
+            let decision = CreatureControls::decode(&output, &body);
+            record_visit_behavior(
+                &mut behavior,
+                &observation,
+                episode.secondary_posture(),
+                episode.wall_slide_ticks(),
+                episode.wall_jumps(),
+                decision.controls,
+                &mut prev_jump,
+            );
+            Ok(decision)
+        })?;
+    behavior.wall_jumps = behavior.wall_jumps.max(final_wall_jumps);
+    behavior.wall_slide_ticks = behavior.wall_slide_ticks.max(final_wall_slide_ticks);
     if behavior.active_ticks > 0 {
         visit.behavior = Some(behavior);
     }
@@ -583,12 +586,22 @@ pub fn run_reference(
 }
 
 fn run(
+    episode: CreatureEpisode,
+    case: CreatureCase,
+    reference: Option<Reference>,
+    capture: bool,
+    decide: impl FnMut(&CreatureEpisode) -> Result<CreatureDecision, EvolutionError>,
+) -> Result<Visit, EvolutionError> {
+    run_with_wall_totals(episode, case, reference, capture, decide).map(|(visit, _, _)| visit)
+}
+
+fn run_with_wall_totals(
     mut episode: CreatureEpisode,
     case: CreatureCase,
     reference: Option<Reference>,
     capture: bool,
     mut decide: impl FnMut(&CreatureEpisode) -> Result<CreatureDecision, EvolutionError>,
-) -> Result<Visit, EvolutionError> {
+) -> Result<(Visit, u32, u32), EvolutionError> {
     let mut controls = DuckControls::default();
     let mut trace = Vec::new();
     let mut invalid_decisions = 0;
@@ -613,16 +626,22 @@ fn run(
             break progress;
         }
     };
-    Ok(Visit {
-        case,
-        reference,
-        progress,
-        score: Score::of_for_case(progress, case),
-        invalid_decisions,
-        decision_ticks: DECISION_TICKS,
-        controls: trace,
-        behavior: None,
-    })
+    let final_wall_jumps = episode.wall_jumps();
+    let final_wall_slide_ticks = episode.wall_slide_ticks();
+    Ok((
+        Visit {
+            case,
+            reference,
+            progress,
+            score: Score::of_for_case(progress, case),
+            invalid_decisions,
+            decision_ticks: DECISION_TICKS,
+            controls: trace,
+            behavior: None,
+        },
+        final_wall_jumps,
+        final_wall_slide_ticks,
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

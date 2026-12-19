@@ -16,7 +16,9 @@ Stage 1 of moving Clock duck training from 1D heightfield execution to genuine
    spends `0.12` takeoff + `0.19/s` ascent hold with soft `0.65x` low-energy
    velocity fatigue below `0.20`, and wall-jumping spends `0.17` takeoff +
    `0.19/s` ascent hold with a hard `0.08` energy minimum so wall climbs stay
-   bounded) identically for brains, people, and the scripted baseline.
+   bounded) identically for brains and human players (`PlayerControl` path; the
+   scripted baseline runs the older planned-jump driver without wall kicks or
+   wall slides).
 2. **Unchanged C3 senses and recurrent working memory.** Courses stay inside Clock's
    `PhysicsWorld` and reuse `creature_polar_v2` without changing input dimensions,
    so `goal_com_y` plus full 360° polar geometry drive decisions directly. The v4
@@ -129,7 +131,7 @@ On 2D portal courses, each visit runs:
    on `wp.surface`), preventing ceiling-underside tagging.
 3. After the final waypoint, open the exit portal and point `goal` at it.
 
-Scoring preserves the six-term lexicographic `Score` layout (`clock_duck_arrival_v17`)
+Scoring preserves the six-term lexicographic `Score` layout (`clock_duck_arrival_v18`)
 so the existing UI plot, score table, and both-doors fitness ranking work across
 both legacy 1D and new 2D courses:
 

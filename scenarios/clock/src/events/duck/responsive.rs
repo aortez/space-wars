@@ -37,9 +37,12 @@ impl DuckEvent {
             position.y = position.y.max(self.terrain.panel_spawn_y(position.x));
         }
         self.spawn_motion = Some((position, velocity));
-        self.spawn(arena);
         self.tick = OPENING_TICKS + PLAYER_EXIT_DELAY_TICKS;
         self.enter(EventPhase::Exiting);
+        self.spawn(arena);
+        if let Some(world) = arena.held_mut(Owner::Visit) {
+            self.sync_room_walls(world);
+        }
     }
 
     /// Only one character can own this arena, so clearance is one bounded hull.
