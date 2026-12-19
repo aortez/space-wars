@@ -173,14 +173,14 @@ fn it_can_reach_a_neighbor_but_does_not_hop_back_when_the_landing_floods() {
 
 #[test]
 fn a_short_soaking_is_not_worth_a_long_flight() {
-    let mut state = shower(ClockFont::Classic, 7693, [8, 0, 50]);
+    let mut state = shower(ClockFont::Classic, 520, [8, 0, 50]);
     let pilot = spaceling(&state);
-    assert_eq!(pilot.diagnostics().perch, Some([2, 0, 3]));
-    // The far side of the next zero looks dry, but the puddle underfoot
+    assert_eq!(pilot.diagnostics().perch, Some([3, 0, 3]));
+    // The far side of the neighboring zero looks dry, but the puddle underfoot
     // will have cleared before it could get there.
     let across = blocks_of(&state)
         .into_iter()
-        .find(|b| b.key == [3, 5, 3])
+        .find(|b| b.key == [2, 0, 3])
         .unwrap();
     let crossing = Flight::crossing_ticks(across.feet - pilot.feet);
     assert!(crossing > SECOND);
@@ -199,12 +199,8 @@ fn shallow_water_alone_does_not_send_it_across_digits() {
 
 #[test]
 fn it_will_cross_a_long_gap_if_the_water_persists() {
-    let mut state = shower_with_amount(
-        ClockFont::Classic,
-        11304,
-        [20, 8, 50],
-        ClockRainAmount::Heavy,
-    );
+    let mut state =
+        shower_with_amount(ClockFont::Classic, 126, [20, 8, 50], ClockRainAmount::Heavy);
     assert_eq!(spaceling(&state).diagnostics().perch, Some([2, 5, 3]));
     let across = blocks_of(&state)
         .into_iter()

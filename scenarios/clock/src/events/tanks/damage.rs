@@ -106,6 +106,9 @@ struct Block {
     crack: Option<Crack>,
     position: Vec2,
     angle: f32,
+    /// Dynamic actor this freshly detached overlap block is passing through
+    /// until their shapes separate, avoiding depenetration spikes.
+    clearing: Option<PhysicsId>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -194,15 +197,17 @@ pub struct Damage {
     // The first slots carry the original markings. Grow the rest only as
     // cells split, reusing slots freed when a digit starts home.
     blocks: Vec<Option<Block>>,
+    pitch: f32,
     rng: StdRng,
     knocked_loose: u32,
 }
 
 impl Damage {
-    pub fn new(seed: u64) -> Self {
+    pub fn new(seed: u64, pitch: f32) -> Self {
         Self {
             wrecks: Default::default(),
             blocks: vec![None; MAX_LOOSE],
+            pitch,
             // Its own stream, so the blocks never move the duel's.
             rng: StdRng::seed_from_u64(seed ^ 0x4b4e_4f43_4b45_4400),
             knocked_loose: 0,
@@ -281,32 +286,12 @@ impl Damage {
         }
         beside.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, slot, cell, center) in beside {
-            let Some(index) = self.blocks[..MAX_LOOSE].iter().position(Option::is_none) else {
+            if self.blocks[..MAX_LOOSE].iter().all(Option::is_some) {
                 break;
-            };
+            }
             if !self.may_lose(segments, slot, cell) {
                 continue;
             }
-            if self.wrecks[slot].is_none() {
-                // The face hands the digit over as it reads, with the
-                // surfaces it has.
-                let glyph = Glyph::anchored(segments, slot);
-                let standing = surfaces.take(slot, glyph, SurfaceSource::Anchored);
-                for segment in segments.iter_mut().filter(in_slot(slot)) {
-                    segment.representation = SegmentRepresentation::Disintegrated;
-                }
-                self.wrecks[slot] = Some(Wreck {
-                    glyph,
-                    standing,
-                    loose: CellMask(0),
-                    way_home: None,
-                });
-            }
-            let wreck = self.wrecks[slot].as_mut().expect("the wreck just taken");
-            let surface = wreck.standing[bit(cell)]
-                .take()
-                .expect("a standing cell has a surface");
-            wreck.loose.0 |= 1 << bit(cell);
             let away = center - burst;
             let away = if away.length_squared() > 1e-6 {
                 away.normalized()
@@ -324,29 +309,158 @@ impl Damage {
                 + along * self.rng.random_range(0.2..0.6)
                 + Vec2::Y * HOP)
                 * layout.pitch;
-            let side = 2.0 * CELL_HALF * layout.pitch;
-            let contact = insert_block(
-                world,
-                index,
-                side,
-                BodyMotion {
-                    position: center,
-                    angle: 0.0,
-                    linear_velocity: launch,
-                    angular_velocity: self.rng.random_range(-4.0..4.0),
-                },
+            let spin = self.rng.random_range(-4.0..4.0);
+            self.detach_cell(
+                world, layout, segments, surfaces, slot, cell, launch, spin, false, None,
             );
-            self.blocks[index] = Some(Block {
-                home: (slot as u8, cell),
-                surface,
-                contact,
-                side,
-                crack: Some(Crack::default()),
+        }
+    }
+
+    /// Knocks loose a single standing digit cell struck hard by a dynamic
+    /// actor (such as a ramming tank, flying wreck piece, or falling block),
+    /// respecting readability and the `MAX_LOOSE` budget.
+    #[allow(clippy::too_many_arguments)]
+    pub fn knock_rammed(
+        &mut self,
+        world: &mut PhysicsWorld,
+        layout: Layout,
+        segments: &mut [SegmentState],
+        surfaces: &mut SurfaceLedger,
+        slot: usize,
+        cell: GridCell,
+        push_dir: Vec2,
+    ) -> bool {
+        if !self.is_standing(segments, slot, cell) || !self.may_lose(segments, slot, cell) {
+            return false;
+        }
+        let dir = if push_dir.length_squared() > 1e-6 {
+            push_dir.normalized()
+        } else {
+            Vec2::Y
+        };
+        let launch = (dir * 0.6 + Vec2::Y * HOP) * layout.pitch;
+        let spin = self.rng.random_range(-3.0..3.0);
+        self.detach_cell(
+            world, layout, segments, surfaces, slot, cell, launch, spin, false, None,
+        )
+    }
+
+    /// Immediately breaks free a newly-lit standing digit cell that overlaps a
+    /// dynamic actor on a minute/reading change, giving it a gentle separating
+    /// velocity and temporary pass-through against `actor` until clear so it
+    /// tumbles away without a depenetration spike.
+    #[allow(clippy::too_many_arguments)]
+    pub fn break_overlap(
+        &mut self,
+        world: &mut PhysicsWorld,
+        layout: Layout,
+        segments: &mut [SegmentState],
+        surfaces: &mut SurfaceLedger,
+        slot: usize,
+        cell: GridCell,
+        actor: PhysicsId,
+        actor_position: Vec2,
+        actor_velocity: Vec2,
+    ) -> bool {
+        if !self.is_standing(segments, slot, cell) {
+            return false;
+        }
+        let center = layout.slot_cell_center(slot, cell);
+        let away = center - actor_position;
+        let away = if away.length_squared() > 1e-6 {
+            away.normalized()
+        } else {
+            Vec2::Y
+        };
+        let launch = actor_velocity + away * (0.8 * layout.pitch) + Vec2::Y * (HOP * layout.pitch);
+        let spin = self.rng.random_range(-2.0..2.0);
+        self.detach_cell(
+            world,
+            layout,
+            segments,
+            surfaces,
+            slot,
+            cell,
+            launch,
+            spin,
+            true,
+            Some(actor),
+        )
+    }
+
+    fn is_standing(&self, segments: &[SegmentState], slot: usize, cell: GridCell) -> bool {
+        match &self.wrecks[slot] {
+            Some(wreck) if wreck.way_home.is_some() => false,
+            Some(wreck) => wreck.stands().contains(cell),
+            None => Glyph::anchored(segments, slot).mask.contains(cell),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn detach_cell(
+        &mut self,
+        world: &mut PhysicsWorld,
+        layout: Layout,
+        segments: &mut [SegmentState],
+        surfaces: &mut SurfaceLedger,
+        slot: usize,
+        cell: GridCell,
+        launch: Vec2,
+        spin: f32,
+        allow_spare: bool,
+        clearing: Option<PhysicsId>,
+    ) -> bool {
+        let index = match self.blocks[..MAX_LOOSE].iter().position(Option::is_none) {
+            Some(index) => index,
+            None if allow_spare => self.spare_slot(),
+            None => return false,
+        };
+        if self.wrecks[slot].is_none() {
+            // The face hands the digit over as it reads, with the
+            // surfaces it has.
+            let glyph = Glyph::anchored(segments, slot);
+            let standing = surfaces.take(slot, glyph, SurfaceSource::Anchored);
+            for segment in segments.iter_mut().filter(in_slot(slot)) {
+                segment.representation = SegmentRepresentation::Disintegrated;
+            }
+            self.wrecks[slot] = Some(Wreck {
+                glyph,
+                standing,
+                loose: CellMask(0),
+                way_home: None,
+            });
+        }
+        let wreck = self.wrecks[slot].as_mut().expect("the wreck just taken");
+        let Some(surface) = wreck.standing[bit(cell)].take() else {
+            return false;
+        };
+        wreck.loose.0 |= 1 << bit(cell);
+        let center = layout.slot_cell_center(slot, cell);
+        let side = 2.0 * CELL_HALF * layout.pitch;
+        let contact = insert_block(
+            world,
+            index,
+            side,
+            BodyMotion {
                 position: center,
                 angle: 0.0,
-            });
-            self.knocked_loose += 1;
-        }
+                linear_velocity: launch,
+                angular_velocity: spin,
+            },
+        );
+        let clearing = clearing.filter(|&actor| world.pass_through(body(index).entity, actor));
+        self.blocks[index] = Some(Block {
+            home: (slot as u8, cell),
+            surface,
+            contact,
+            side,
+            crack: Some(Crack::default()),
+            position: center,
+            angle: 0.0,
+            clearing,
+        });
+        self.knocked_loose += 1;
+        true
     }
 
     /// Whether `slot` can lose `cell` and still read: none of the segments
@@ -375,11 +489,37 @@ impl Damage {
     pub fn observe(&mut self, world: &mut PhysicsWorld, layout: Layout) {
         for (index, block) in self.blocks.iter_mut().enumerate() {
             if let Some(block) = block {
-                let motion = world.motion(body(index)).expect("a loose block");
+                let id = body(index);
+                let motion = world.motion(id).expect("a loose block");
                 block.position = motion.position;
                 block.angle = motion.angle;
+                if let Some(actor) = block.clearing {
+                    let half = block.side * 0.5;
+                    let square = vec![
+                        Vec2::new(-half, -half),
+                        Vec2::new(half, -half),
+                        Vec2::new(half, half),
+                        Vec2::new(-half, half),
+                    ];
+                    let excluded = [id.entity];
+                    let overlaps = world
+                        .current_polygon_obstacles(
+                            motion.position,
+                            motion.angle,
+                            &[square],
+                            CollisionGroups::ALL,
+                            &excluded,
+                        )
+                        .into_iter()
+                        .next()
+                        .is_some_and(|(_, blockers)| blockers.iter().any(|c| c.entity == actor));
+                    if !overlaps {
+                        world.end_pass_through(id.entity);
+                        block.clearing = None;
+                    }
+                }
                 if motion.position.y < layout.bounds_min.y - layout.pitch {
-                    world.set_body_kind(body(index), BodyKind::Fixed, false);
+                    world.set_body_kind(id, BodyKind::Fixed, false);
                 }
             }
         }

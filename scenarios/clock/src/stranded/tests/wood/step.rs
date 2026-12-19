@@ -11,8 +11,8 @@ fn a_known_dry_roof_wins_a_close_choice_but_not_a_long_detour() {
     use engine_rapier::spaceling::shelter::Protection;
 
     for (aspect, seed, reading, nearest, remembered) in [
-        (4. / 3., 9715, [0, 8, 50], [3, 0, 3], true),
-        (16. / 9., 1522, [5, 18, 50], [0, 5, 3], false),
+        (4. / 3., 295, [0, 8, 50], [3, 0, 3], true),
+        (16. / 9., 1, [5, 18, 50], [0, 5, 3], false),
     ] {
         let mut state = first_shower_with_seed(aspect, seed, reading, tick);
         let roof = spaceling(&state).perch.unwrap();
@@ -182,7 +182,7 @@ fn advance_reading(state: &mut ClockState, elapsed: u64) {
 #[test]
 fn the_pilot_flies_over_a_standing_snag_to_build_a_step_as_the_clock_runs() {
     // Two minute changes take place during the visit. The hour digits keep their wet ledges.
-    let mut state = first_shower_with_seed(16. / 9., 11370, [0, 27, 50], advance_clock);
+    let mut state = first_shower_with_seed(16. / 9., 77930, [15, 10, 0], advance_clock);
     drop_tree(&mut state, advance_clock);
     let mut crossed = false;
     for _ in 0..35 * SECOND {
@@ -198,7 +198,7 @@ fn the_pilot_flies_over_a_standing_snag_to_build_a_step_as_the_clock_runs() {
         }
         if trip.stage == Stage::Delivered {
             assert!(crossed);
-            assert_eq!(trip.step_on, Some([1, 2, 0]));
+            assert_eq!(trip.step_on, Some([1, 3, 0]));
             let world = state.arena.world().unwrap();
             let support = pilot.spaceling.snapshot(world).unwrap().support.unwrap();
             assert_eq!(support.collider.entity.value(), trip.entity);
@@ -228,7 +228,7 @@ fn only_the_changed_digit_loses_its_high_water_marks() {
 
 #[test]
 fn a_wet_ledge_out_of_range_still_allows_a_floor_delivery() {
-    let mut state = first_shower_with_seed(4. / 3., 1360, [12, 28, 50], tick);
+    let mut state = first_shower_with_seed(4. / 3., 4265, [12, 28, 50], tick);
     let pilot = spaceling(&state);
     assert!(
         blocks_of(&state)
@@ -309,7 +309,7 @@ fn a_real_step_keeps_boots_above_runoff_that_wets_the_bare_ledge() {
 
 #[test]
 fn an_overwhelmed_step_can_be_left_for_another_shelter() {
-    let (mut state, wood) = stand_on_step_at([11, 27, 50]);
+    let (mut state, wood) = stand_on_step_at([11, 22, 50]);
     let block = spaceling(&state).place.block().unwrap();
     state.config.rain_amount = ClockRainAmount::Heavy;
     start(&mut state, ClockEventKind::Rain);

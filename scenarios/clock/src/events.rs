@@ -613,7 +613,9 @@ impl ActiveEvent {
         match self {
             Self::Snow(event) => event.step(visit, arena),
             Self::Grass(event) => event.step(),
-            Self::Tanks(event) => event.step(arena, context.display, context.surfaces),
+            Self::Tanks(event) => {
+                event.step(arena, context.display, context.segments, context.surfaces)
+            }
             Self::Aquarium(event) => event.step(context, visit, arena),
             Self::Falling(event) => event.step(context),
             Self::Explosion(event) | Self::Coins(event) => {

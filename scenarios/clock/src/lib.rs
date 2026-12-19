@@ -2098,12 +2098,8 @@ impl ClockState {
             return Some(Unavailable::Placement);
         }
         if kind == ClockEventKind::Tanks
-            && events::tanks::placement(
-                Layout::new(self.aspect_ratio()),
-                self.display,
-                self.arena.world(),
-            )
-            .is_none()
+            && events::tanks::placement(Layout::new(self.aspect_ratio()), self.arena.world())
+                .is_none()
         {
             return Some(Unavailable::Placement);
         }
@@ -3755,15 +3751,20 @@ impl ClockState {
             // but never advances time, consumes rain RNG, or integrates motion.
             event.synchronize(self.display, &mut self.segments);
         }
-        if let Some(ActiveEvent::Tanks(event)) = &mut self.active_event {
-            event.synchronize(&mut self.arena, self.display, &mut self.surfaces);
-        }
         if !self
             .active_event
             .as_ref()
             .is_some_and(ActiveEvent::holds_lit_segments)
         {
             digits::apply_snapshot(&mut self.segments, self.display);
+        }
+        if let Some(ActiveEvent::Tanks(event)) = &mut self.active_event {
+            event.synchronize(
+                &mut self.arena,
+                self.display,
+                &mut self.segments,
+                &mut self.surfaces,
+            );
         }
         if let Some(ActiveEvent::Meltdown(event)) = &mut self.active_event {
             event.synchronize(&self.segments, &mut self.surfaces);

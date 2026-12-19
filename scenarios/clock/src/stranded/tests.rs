@@ -333,7 +333,7 @@ fn the_hills_leave_a_spaceling_that_drew_no_beam_behind_on_the_clock() {
 #[test]
 fn only_one_of_a_fights_two_spacelings_is_left_behind() {
     // Neither tank survives this fight, and both spacelings roll no beam.
-    let mut state = ready_with(4.0 / 3.0, 105, [23, 59, 58], false);
+    let mut state = ready_with(4.0 / 3.0, 360, [23, 59, 58], false);
     fight(&mut state);
     let mut saw_two = false;
     while state.event_kind().is_some() {
@@ -681,7 +681,7 @@ fn fallings_bars_come_down_in_its_world_as_it_takes_off_from_its_digit() {
 #[test]
 fn on_the_floor_it_runs_out_from_under_the_bars_it_can_get_clear_of() {
     // Seed 5's bars come down on it, a few steps from a stretch they miss.
-    let mut state = falling_on_the_floor(5, -218.4);
+    let mut state = falling_on_the_floor(5, -150.0);
     let start = spaceling(&state).feet;
     // It takes a moment to see them.
     for _ in 1..DODGE_REACTION {
