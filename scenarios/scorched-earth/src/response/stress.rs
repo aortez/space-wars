@@ -1,0 +1,298 @@
+//! Slow fracture under sustained bending in Quarry. Inspect horizontal
+//! sections of the fixed rock above the road. Each connected mass above
+//! a section loads only its own bearings. Free bodies never load themselves.
+use super::*;
+use engine_terrain::CellCoord;
+
+// Effective line capacities of the 2D section in kN/m. These are experimental
+// beam strengths, distinct from the work to pulverize a cell with a laser.
+const TENSION: f32 = 13_000.;
+const COMPRESSION: f32 = 3. * TENSION;
+const QUANTUM: u8 = 5;
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct SupportReport {
+    pub on_top: bool,
+    /// Worst local stress divided by the remaining strength on that face.
+    pub ratio: f32,
+    pub moment_kn_m: f32,
+    pub rock_tonnes: f32,
+    pub tank_tonnes: f32,
+    pub bearings: usize,
+    pub damage: u32,
+    pub shed: u32,
+    pub detached: u32,
+    pub detached_tonnes: f32,
+    pub refused: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Bearing {
+    pub center: Vec2,
+    pub ratio: f32,
+    pub tension: bool,
+    pub durability: u8,
+}
+
+#[derive(Clone, Default, Serialize)]
+pub(crate) struct Support {
+    report: SupportReport,
+    // Only the dominant crack grows. Until the next damage quantum its
+    // progress belongs to this particular bearing and cannot jump a gap.
+    front: Option<CellCoord>,
+    progress: f32,
+    #[serde(skip)]
+    bearings: Vec<Bearing>,
+}
+
+impl ScorchedState {
+    pub(super) fn enable_support(&mut self, on_top: bool) {
+        if on_top {
+            let target = Vec2::new(-1.75, 6.6);
+            let delta = target - self.physics.motion(self.tanks[1].body).unwrap().position;
+            for body in self.running_gear[1].bodies() {
+                let m = self.physics.motion(body).unwrap();
+                self.physics
+                    .set_pose(body, m.position + delta, m.angle, true);
+            }
+            self.driving[1] = driving::TankDrive::new(target);
+        }
+        let mut support = Support {
+            report: SupportReport {
+                on_top,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        support.measure(&self.terrain[0].terrain, &[]);
+        self.response.as_mut().unwrap().support = Some(support);
+    }
+}
+
+struct Wheel {
+    at: CellCoord,
+    x: f32,
+    mass: f32,
+}
+
+impl Duel {
+    pub fn support_report(&self) -> Option<SupportReport> {
+        Some(self.response.as_ref()?.support.as_ref()?.report)
+    }
+
+    pub fn bearings(&self) -> &[Bearing] {
+        self.response
+            .as_ref()
+            .and_then(|t| t.support.as_ref())
+            .map_or(&[], |s| &s.bearings)
+    }
+
+    // Quasi-static wheel loads, not the transient impulse of a landing.
+    // Share the actual vehicle mass among its supported wheels. Count only
+    // the portion borne directly by fixed terrain, never airborne weight.
+    fn wheel_loads(&self, physics: &PhysicsWorld) -> Vec<Wheel> {
+        let base = &self.terrain[0];
+        let mut loads = Vec::with_capacity(4);
+        for gear in &self.running_gear {
+            let contacts = gear.wheel_colliders().map(|wheel| {
+                physics
+                    .surface_contacts(wheel)
+                    .filter(|c| c.normal.y > 0.5 && c.separation <= 0.025)
+                    .min_by(|a, b| a.separation.total_cmp(&b.separation))
+            });
+            let n = contacts.iter().flatten().count();
+            if n == 0 {
+                continue;
+            }
+            let mass = gear
+                .bodies()
+                .iter()
+                .filter_map(|&body| physics.body_mass(body))
+                .sum::<f32>()
+                / n as f32;
+            for contact in contacts
+                .into_iter()
+                .flatten()
+                .filter(|c| c.collider.entity == base.id)
+            {
+                let p = contact.local_surface;
+                if let Some(at) = base
+                    .geometry
+                    .contact_cell(&base.terrain, p.position, p.normal)
+                {
+                    loads.push(Wheel {
+                        at,
+                        x: p.position.x,
+                        mass,
+                    });
+                }
+            }
+        }
+        loads
+    }
+
+    pub(crate) fn stress_support(&mut self, physics: &mut PhysicsWorld) {
+        if self.support_report().is_none() {
+            return;
+        }
+        let loads = self.wheel_loads(physics);
+        let (mut ground, Some(trial)) = self.materials() else {
+            return;
+        };
+        let s = trial.support.as_mut().unwrap();
+        let Some(at) = s.inspect(&ground.terrain[0].terrain, &loads) else {
+            return;
+        };
+        let cell = ground.terrain[0].terrain.cell(at).unwrap();
+        let amount = QUANTUM.min(cell.durability);
+        // No blast or launch impulse. The old support sheds its own mass.
+        let Some(release) = ground.abrade(physics, &mut trial.dust, 0, at, amount, Vec2::ZERO)
+        else {
+            s.report.refused = true;
+            return;
+        };
+        s.progress -= f32::from(amount);
+        s.report.damage += u32::from(amount);
+        if amount == cell.durability {
+            s.report.shed += 1;
+            s.report.detached += release.detached;
+            s.report.detached_tonnes += release.tonnes;
+            s.front = None;
+            s.progress = 0.;
+        }
+        // Keep the overlay and the reported load on the surviving geometry.
+        // This second reading must not advance the fracture clock.
+        s.measure(&ground.terrain[0].terrain, &loads);
+    }
+}
+
+#[derive(Default)]
+struct Load {
+    rock: f32,
+    tanks: f32,
+    first_moment: f32,
+}
+
+impl Support {
+    fn inspect(&mut self, field: &Terrain, wheels: &[Wheel]) -> Option<CellCoord> {
+        let peak = self.measure(field, wheels);
+        let ratio = self.report.ratio;
+        if ratio <= 1. || peak != self.front {
+            self.progress = 0.;
+        }
+        self.front = peak.filter(|_| ratio > 1.);
+        let at = self.front?;
+        // Rate in durability points per second, capped near rupture.
+        self.progress = (self.progress + DT * (65. * (ratio - 1.).sqrt()).min(140.)).min(8.);
+        (self.progress >= f32::from(QUANTUM.min(field.cell(at)?.durability))).then_some(at)
+    }
+
+    fn measure(&mut self, field: &Terrain, wheels: &[Wheel]) -> Option<CellCoord> {
+        self.bearings.clear();
+        self.report = SupportReport {
+            ratio: 0.,
+            tank_tonnes: 0.,
+            rock_tonnes: 0.,
+            bearings: 0,
+            moment_kn_m: 0.,
+            refused: false,
+            ..self.report
+        };
+        let mut peak = None;
+        // Mark visits by row. At most one visit per solid cell above a
+        // given cut, regardless of how many feet support the same crown.
+        let width = field.width() as usize;
+        let mut seen = vec![0u32; field.cells().len()];
+        let solid = |at| field.cell(at).is_some_and(|cell| cell.material == DIRT);
+        let mut stack = Vec::new();
+        let mut base = Vec::new();
+        for y in (field.height() as i32 / 2 + ROAD + 1)..field.height() as i32 {
+            for x in 0..field.width() as i32 {
+                let root = CellCoord::new(x, y);
+                if !solid(root) || seen[y as usize * width + x as usize] == y as u32 {
+                    continue;
+                }
+                base.clear();
+                stack.push(root);
+                let mut load = Load::default();
+                while let Some(at) = stack.pop() {
+                    if at.y < y || !solid(at) {
+                        continue;
+                    }
+                    let mark = &mut seen[at.y as usize * width + at.x as usize];
+                    if *mark == y as u32 {
+                        continue;
+                    }
+                    *mark = y as u32;
+                    let mass = CELL_SIZE * CELL_SIZE;
+                    load.rock += mass;
+                    load.first_moment += mass * field.cell_center(at).x;
+                    for wheel in wheels.iter().filter(|w| w.at == at) {
+                        load.tanks += wheel.mass;
+                        load.first_moment += wheel.x * wheel.mass;
+                    }
+                    let below = CellCoord::new(at.x, at.y - 1);
+                    if at.y == y && solid(below) {
+                        base.push(at);
+                    }
+                    stack.extend([
+                        below,
+                        CellCoord::new(at.x, at.y + 1),
+                        CellCoord::new(at.x - 1, at.y),
+                        CellCoord::new(at.x + 1, at.y),
+                    ]);
+                }
+                if !base.is_empty() {
+                    self.section(field, &base, &load, &mut peak);
+                }
+            }
+        }
+        peak
+    }
+
+    fn section(
+        &mut self,
+        field: &Terrain,
+        base: &[CellCoord],
+        load: &Load,
+        peak: &mut Option<CellCoord>,
+    ) {
+        let count = base.len() as f32;
+        let axis = base.iter().map(|&c| field.cell_center(c).x).sum::<f32>() / count;
+        let mass = load.rock + load.tanks;
+        let moment = (load.first_moment - mass * axis) * GRAVITY;
+        let pressure = mass * GRAVITY / (count * CELL_SIZE);
+        // Parallel axis theorem for disjoint strips. For a solid section
+        // this gives the same extreme bending stress 6 M / width² as a ledge.
+        let inertia = base
+            .iter()
+            .map(|&at| {
+                let x = field.cell_center(at).x - axis;
+                CELL_SIZE * (x * x + CELL_SIZE * CELL_SIZE / 12.)
+            })
+            .sum::<f32>();
+        for &at in base {
+            let center = field.cell_center(at);
+            let durability = field.cell(at).unwrap().durability;
+            let mean = pressure + moment * (center.x - axis) / inertia;
+            let edge = moment.abs() * CELL_SIZE * 0.5 / inertia;
+            let pull = (edge - mean) / TENSION;
+            let push = (edge + mean) / COMPRESSION;
+            let ratio = push.max(pull) * f32::from(HARDNESS) / f32::from(durability);
+            self.bearings.push(Bearing {
+                center,
+                ratio,
+                tension: pull > push,
+                durability,
+            });
+            if ratio > self.report.ratio {
+                *peak = Some(at);
+                self.report.ratio = ratio;
+                self.report.moment_kn_m = moment;
+                self.report.rock_tonnes = load.rock;
+                self.report.tank_tonnes = load.tanks;
+                self.report.bearings = base.len();
+            }
+        }
+    }
+}

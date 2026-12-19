@@ -2,11 +2,8 @@
 //! traces the current physics world. Reaching a new face takes a new pulse.
 use super::*;
 use crate::material::Ground;
-use engine_rapier::{
-    terrain::{GrainSeed, MaterialEdit, PreparedRelease},
-    world::RayHit,
-};
-use engine_terrain::{Brush, EditMode, TerrainEdit, TerrainError};
+use engine_rapier::world::RayHit;
+use engine_terrain::TerrainError;
 
 pub(super) fn rock(x: i32, y: i32) -> bool {
     // A flared foot, narrow waist and broad cantilever over the lower road.
@@ -177,33 +174,9 @@ impl Laser {
         if cut && self.charge_kj < Self::BREAK {
             return LaserStop::LowCharge;
         }
-        if cut && dust.room().unwrap_or_default() == 0 {
+        let Some(result) = ground.abrade(physics, dust, index, at, damage, normal * 3.) else {
             return LaserStop::Full;
-        }
-        let op = TerrainEdit {
-            brush: Brush::Circle {
-                center: at,
-                radius: 0,
-            },
-            mode: EditMode::Damage(damage),
         };
-        let plan = PreparedRelease::from_edits(&part.terrain, [MaterialEdit::Discard(op)])
-            .expect("beam surface");
-        let detached = plan.fragment_count();
-        let packets = if cut { dust::PER_CELL } else { 0 };
-        let seed = GrainSeed {
-            cell,
-            cell_size: CELL_SIZE,
-            parent_offset: part.terrain.cell_center(at),
-        };
-        let center = physics.center_of_mass(body).unwrap();
-        if plan.discarded_cells() != u64::from(cut)
-            || ground
-                .commit_cut(physics, index, plan, dust, packets)
-                .is_err()
-        {
-            return LaserStop::Full;
-        }
         *durability = Some(cell.durability - damage);
         let work = engine_material::ROCK.toughness * CELL_SIZE * CELL_SIZE * pulse::DEPTH;
         self.fracture_kj += work * f32::from(damage) / f32::from(HARDNESS);
@@ -212,12 +185,10 @@ impl Laser {
         }
         self.charge_kj -= Self::BREAK;
         self.cuts += 1;
-        self.detached += detached as u32;
-        for piece in ground.terrain.iter().rev().take(detached) {
-            self.detached_tonnes += physics.body_mass(piece.assembly.body()).unwrap();
-        }
+        self.detached += result.detached;
+        self.detached_tonnes += result.tonnes;
         self.fracture_kj += work * (2 * (dust::DIVISIONS - 1)) as f32;
-        self.ejection_kj += dust.scatter(physics, ground.next_id, pose, center, seed, normal * 3.);
+        self.ejection_kj += result.kinetic;
         LaserStop::Cut
     }
 }

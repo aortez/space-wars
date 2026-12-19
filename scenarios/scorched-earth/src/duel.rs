@@ -975,6 +975,7 @@ impl Duel {
         if let Some(trial) = &mut self.response {
             trial.dust.settle(physics, &mut self.terrain[0], self.tick);
             self.settle_water(physics);
+            self.stress_support(physics);
         }
         for (slot, tank) in self.tanks.iter_mut().enumerate() {
             let position = self.placement.point_from_world(
@@ -1050,6 +1051,9 @@ impl Duel {
             }
             if let Some(lasers) = trial.lasers {
                 payload["lasers"] = serde_json::json!(lasers);
+            }
+            if let Some(support) = &trial.support {
+                payload["support"] = serde_json::json!(support);
             }
             if let Some(guns) = trial.guns {
                 payload["dirt_guns"] = serde_json::json!(guns);

@@ -24,7 +24,8 @@ In [Mud Run](mud-run.md), wheels churn wet deposits and rubble displaces water.
 In [Ruts and slides](ruts.md), spinning wheels excavate the bed and
 soaked banks collapse under their own weight.
 In [Quarry](quarry.md), a cutting laser can sever a support and drop
-a ledge onto the tank below.
+a ledge onto the tank below. Switch on [Breaking Point](quarry-stress.md)
+and a partial cut can start a crack that spreads after the laser stops.
 
 ## Controls
 

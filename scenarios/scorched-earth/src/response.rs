@@ -11,6 +11,8 @@ pub use laser::{BeamTrace, Laser, LaserStop};
 pub mod planet;
 mod pulse;
 mod release;
+mod stress;
+pub use stress::{Bearing, SupportReport};
 mod valley;
 pub use flood::{FloodReport, MudReport, SedimentReport, SoilReport, WaterGun};
 pub(super) use release::Surfaces;
@@ -23,6 +25,8 @@ pub(super) const FINES: u32 = 1 << 27;
 mod tests;
 
 pub(super) const HARDNESS: u8 = 100;
+/// Cell row of the upper road, relative to the centre of the field.
+const ROAD: i32 = -10;
 /// Original surface under the marked strip on the two bank profiles.
 pub(super) const CREST: Vec2 = Vec2::new(0.5 * CELL_SIZE, 6.5 * CELL_SIZE);
 
@@ -99,7 +103,7 @@ impl Landscape {
                 } else if self == Self::Dam {
                     flood::floor(x)
                 } else {
-                    -10
+                    ROAD
                 };
                 if y <= floor || feature {
                     DIRT
@@ -168,6 +172,7 @@ pub(super) struct Trial {
     pub last: ResponseReport,
     pub dust: dust::Dust,
     pub lasers: Option<[Laser; 2]>,
+    pub support: Option<stress::Support>,
     pub guns: Option<[DirtGun; 2]>,
     pub flood: Option<Box<flood::Flood>>,
 }
@@ -179,6 +184,7 @@ impl Trial {
             last: ResponseReport::default(),
             dust: dust::Dust::new(),
             flood: None,
+            support: None,
             lasers: (scene == Landscape::Quarry).then(|| [Laser::new(); 2]),
             guns: (scene == Landscape::Valley).then(|| [DirtGun::new(true), DirtGun::new(false)]),
         }
@@ -273,7 +279,10 @@ impl ScorchedState {
                 Landscape::Quarry => Landscape::Bank,
             },
             Command::Strength
-                if !matches!(scene, Landscape::Bank | Landscape::Split | Landscape::Dam) =>
+                if !matches!(
+                    scene,
+                    Landscape::Bank | Landscape::Split | Landscape::Dam | Landscape::Quarry
+                ) =>
             {
                 return true;
             }
@@ -307,7 +316,20 @@ impl ScorchedState {
         let slides = soil.slides ^ (command == Command::Slides);
         let mud = ruts || (self.mud_report().is_some() ^ (command == Command::Mud));
         let debris = self.debris_displaced().is_some() ^ (command == Command::Debris);
+        let mut support = self.support_report().map(|s| s.on_top);
+        if command == Command::Strength && scene == Landscape::Quarry {
+            support = match support {
+                None => Some(false),
+                Some(false) => Some(true),
+                Some(true) => None,
+            };
+        }
         *self = Self::terrain_trial(next, self.seed);
+        if next == Landscape::Quarry
+            && let Some(on_top) = support
+        {
+            self.enable_support(on_top);
+        }
         if erosion {
             let flood = self.flood_mut().unwrap();
             flood.enable_erosion();

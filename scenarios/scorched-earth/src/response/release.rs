@@ -6,6 +6,7 @@ use engine_rapier::{
     terrain::{GrainSeed, MaterialEdit, PreparedRelease},
     world::{ContactPoint, weapon::ShotContact},
 };
+use engine_terrain::{Brush, CellCoord, EditMode, TerrainEdit};
 
 /// Only the standalone trial adds dirt to the blast geometry. A round
 /// exchanges momentum with the fines directly through the physics solver.
@@ -112,7 +113,72 @@ impl Duel {
     }
 }
 
+pub(super) struct Abrasion {
+    pub detached: u32,
+    pub tonnes: f32,
+    pub kinetic: f32,
+}
+
 impl Ground<'_> {
+    /// A laser and a growing crack both weaken the actual cell. On breakthrough
+    /// the cell becomes sixteen physical grains and any islands become bodies.
+    pub(super) fn abrade(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        dust: &mut Dust,
+        index: usize,
+        at: CellCoord,
+        damage: u8,
+        velocity: Vec2,
+    ) -> Option<Abrasion> {
+        let part = &self.terrain[index];
+        let body = part.assembly.body();
+        let pose = physics.motion(body).unwrap();
+        let cell = part.terrain.cell(at).unwrap();
+        let cut = damage == cell.durability;
+        if cut && dust.room().unwrap_or_default() == 0 {
+            return None;
+        }
+        let op = TerrainEdit {
+            brush: Brush::Circle {
+                center: at,
+                radius: 0,
+            },
+            mode: EditMode::Damage(damage),
+        };
+        let plan = PreparedRelease::from_edits(&part.terrain, [MaterialEdit::Discard(op)])
+            .expect("exposed cell");
+        let detached = plan.fragment_count();
+        let packets = if cut { dust::PER_CELL } else { 0 };
+        let seed = GrainSeed {
+            cell,
+            cell_size: CELL_SIZE,
+            parent_offset: part.terrain.cell_center(at),
+        };
+        let center = physics.center_of_mass(body).unwrap();
+        if plan.discarded_cells() != u64::from(cut)
+            || self
+                .commit_cut(physics, index, plan, dust, packets)
+                .is_err()
+        {
+            return None;
+        }
+        let mut tonnes = 0.;
+        for piece in self.terrain.iter().rev().take(detached) {
+            tonnes += physics.body_mass(piece.assembly.body()).unwrap();
+        }
+        let kinetic = if cut {
+            dust.scatter(physics, self.next_id, pose, center, seed, velocity)
+        } else {
+            0.
+        };
+        Some(Abrasion {
+            detached: detached as u32,
+            tonnes,
+            kinetic,
+        })
+    }
+
     // Admit all bodies before editing the field, including any fine packets
     // that the caller will scatter immediately after the ordinary release.
     // A cut can also remove a previous deposit or detach it with a slab.

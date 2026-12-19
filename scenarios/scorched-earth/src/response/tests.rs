@@ -8,6 +8,7 @@ mod flood;
 mod laser;
 mod mud;
 mod ruts;
+mod stress;
 mod valley;
 
 fn step(state: &mut ScorchedState, fire: bool, drive: f32) {

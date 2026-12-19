@@ -20,6 +20,8 @@ The [Mud Run](mud-run.md) switches add wheel drag in wet sediment and
 displacement from falling debris. In [Ruts and slides](ruts.md), the
 wheels can dig into wet ground and a soaked face can fall without a shot.
 In [Quarry](quarry.md) you can cut through the support holding up a ledge.
+[Breaking Point](quarry-stress.md) lets the rock fail under its own weight
+or the weight of a tank.
 
 | Control | Effect in the native trial |
 | --- | --- |
@@ -28,7 +30,7 @@ In [Quarry](quarry.md) you can cut through the support holding up a ledge.
 | **Left / Right** and **Up / Down** | Change elevation and power respectively. |
 | Tap **Tab** | Take the other seat. The survivor stays playable after a collapse. |
 | **J** | Switch the selected tank between shells and soil in Valley, water in Dam or a laser in Quarry. Elsewhere, restart with whole clods or with fine dirt. |
-| **Tab + K** | On Bank or Split, restart with or without the marked crest layer. Adding it enables fine dirt. On Dam, restart with erosion on or off. |
+| **Tab + K** | On Bank or Split, switch the crest layer on or off. Adding it enables fine dirt. On Dam, switch erosion on or off. On Quarry, cycle through stress off, P2 below and P2 on top. Each change restarts the section. |
 
 ## Things to try
 

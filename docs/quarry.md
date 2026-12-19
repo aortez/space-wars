@@ -24,6 +24,9 @@ SPACEWARS_SCORCHED_TRIAL=quarry cargo run --locked --profile ci -p engine-client
 4. Tap **J** to switch the selected tank between laser and shells.
    **Up / Down** adjust shell speed. Switching preserves the charge and
    the cut. **A / D** drive either tank. **V** returns to Bank.
+5. Press **Tab + K** to try [Breaking Point](quarry-stress.md). Cut part
+   of the way through, release the trigger and watch the crack. Press
+   **Tab + K** again to start P2 on the ledge and drive it toward the edge.
 
 ## What a pulse does
 
@@ -47,8 +50,8 @@ settle, pack into ground and be cut again. Six complete cuts spend
 dissipates. This model uses rock toughness and a fixed discharge.
 It does not simulate heat flow or melting.
 
-A single connected cell can hold the ledge. The trial does not model
-gradual bending of the support. Once the last connection breaks, gravity
+With stress off, a single connected cell can hold the ledge. This is the
+default for all the shots below. Once the last connection breaks, gravity
 pulls the detached rock down. Contact with the stump can turn it. The
 slab's motion and collisions determine whether the tank gets crushed.
 

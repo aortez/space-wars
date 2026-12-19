@@ -171,6 +171,9 @@ fn toggle(scene: Landscape) -> Vec2 {
 }
 
 pub(crate) fn response_button(at: Vec2, scene: Landscape) -> Option<Command> {
+    if scene == Landscape::Quarry && (at.x + 17.).abs() <= 6.5 && (at.y - 7.).abs() <= 0.95 {
+        return Some(Command::Strength);
+    }
     let d = at - toggle(scene);
     if d.x.abs() <= 5. && d.y.abs() <= 1. {
         return Some(Command::Barrage);
@@ -274,6 +277,63 @@ fn crest_detail(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial) {
     }
 }
 
+fn pillar_panel(frame: &mut RenderFrame, state: &ScorchedState) {
+    let at = Vec2::new(-17., 7.);
+    let d = Vec2::new(6.5, 0.95);
+    let report = state.support_report();
+    let mode = match report {
+        None => "Stress off",
+        Some(r) if r.on_top => "P2 on top",
+        _ => "P2 below",
+    };
+    rect(frame, 10, at - d, at + d, RIDGE_COLOR);
+    text(frame, at, format!("Tab+K   {mode}"), 14., GOLD);
+    let Some(load) = report else { return };
+    let alert = RenderColor::rgb(1., 0.34, 0.26);
+    for b in state.bearings() {
+        if b.ratio < 0.1 {
+            continue;
+        }
+        let tint = if b.ratio > 1. {
+            alert
+        } else if b.tension {
+            GOLD
+        } else {
+            WATER_LINE
+        };
+        let bar = Vec2::new(0.20 * b.ratio.min(1.), 0.067);
+        rect(frame, -4, b.center - bar, b.center + bar, tint);
+    }
+    let status = if load.refused {
+        "No room for debris".to_owned()
+    } else if load.detached > 0 {
+        format!("{:.2} t fell", load.detached_tonnes)
+    } else {
+        format!("Peak {:.2}x   {} shed", load.ratio, load.shed)
+    };
+    text(
+        frame,
+        at - Vec2::new(0., 1.8),
+        status,
+        14.,
+        if load.ratio > 1. { alert } else { INK },
+    );
+    text(
+        frame,
+        at - Vec2::new(0., 3.15),
+        "Gold pulls   Blue presses",
+        13.,
+        FAINT,
+    );
+    text(
+        frame,
+        at - Vec2::new(0., 4.4),
+        "Red exceeds strength",
+        13.,
+        alert,
+    );
+}
+
 fn laser_panel(frame: &mut RenderFrame, state: &ScorchedState, guns: &[Laser; 2]) {
     let mut status = "Hold Space to cut".to_owned();
     for (i, gun) in guns.iter().enumerate() {
@@ -354,7 +414,12 @@ fn laser_panel(frame: &mut RenderFrame, state: &ScorchedState, guns: &[Laser; 2]
             );
         }
     }
-    text(frame, Vec2::new(0., 10.65), status, 14., GOLD);
+    let at = if state.support_report().is_some_and(|r| r.on_top) {
+        Vec2::new(17., 7.)
+    } else {
+        Vec2::new(0., 10.65)
+    };
+    text(frame, at, status, 14., GOLD);
 }
 
 pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial) {
@@ -372,6 +437,7 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
     let r = &trial.last;
     if let Some(guns) = &trial.lasers {
         laser_panel(frame, state, guns);
+        pillar_panel(frame, state);
     } else if r.refused {
         text(
             frame,
@@ -514,17 +580,35 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
         );
     } else if let Some(guns) = &trial.lasers {
         let cuts = guns.iter().map(|g| g.cuts).sum::<u32>();
-        let mass = guns.iter().map(|g| g.detached_tonnes).sum::<f32>();
-        text(
-            frame,
-            Vec2::new(0., 8.85),
-            format!(
-                "Total cuts {cuts}     {mass:.2} t detached     {} fine     {} packed",
-                dust.packets, dust.packed_cells
-            ),
-            13.,
-            FAINT,
-        );
+        let mass = guns.iter().map(|g| g.detached_tonnes).sum::<f32>()
+            + state.support_report().map_or(0., |s| s.detached_tonnes);
+        if state.support_report().is_some_and(|r| r.on_top) {
+            text(
+                frame,
+                Vec2::new(17., 5.2),
+                format!("{cuts} cut    {mass:.2} t free"),
+                14.,
+                FAINT,
+            );
+            text(
+                frame,
+                Vec2::new(17., 3.85),
+                format!("{} fine    {} packed", dust.packets, dust.packed_cells),
+                13.,
+                FAINT,
+            );
+        } else {
+            text(
+                frame,
+                Vec2::new(0., 8.85),
+                format!(
+                    "Cuts {cuts}     {mass:.2} t detached     {} fine     {} packed",
+                    dust.packets, dust.packed_cells
+                ),
+                13.,
+                FAINT,
+            );
+        }
     } else if dust.enabled {
         let detail = if dust.kept_coarse > 0 {
             format!("{} kept coarse", dust.kept_coarse)
