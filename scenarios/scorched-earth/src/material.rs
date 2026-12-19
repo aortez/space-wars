@@ -33,9 +33,6 @@ impl Duel {
             return false;
         }
         let mut plans = Vec::new();
-        let mut grains = 0;
-        let mut fragments = 0;
-        let mut emptied = 0;
         for (index, body) in self.terrain.iter().enumerate() {
             let motion = self.motion(physics, body.assembly.body()).unwrap();
             let Some(center) = body.terrain.local_to_cell(
@@ -65,10 +62,25 @@ impl Duel {
                 }],
             )
             .expect("valid release plan");
+            plans.push((index, plan));
+        }
+        self.commit_releases(physics, plans)
+    }
+
+    pub(super) fn commit_releases(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        plans: Vec<(usize, PreparedRelease)>,
+    ) -> bool {
+        let mut grains = 0;
+        let mut fragments = 0;
+        let mut emptied = 0;
+        for (index, plan) in &plans {
             grains += plan.grain_count();
             fragments += plan.fragment_count();
-            emptied += usize::from(body.id != self.placement.ground() && plan.source_empty());
-            plans.push((index, plan));
+            emptied += usize::from(
+                self.terrain[*index].id != self.placement.ground() && plan.source_empty(),
+            );
         }
         // Admit the whole material transfer before touching any field or ID.
         // The caller still applies the impact to existing bodies if it cannot fit.
@@ -121,6 +133,12 @@ impl Duel {
     pub(super) fn crater(&mut self, physics: &mut PhysicsWorld, point: Vec2, world_point: Vec2) {
         self.impacts += 1;
         self.flashes.push((point, self.tick));
+        // A trial spends the work intercepted at the actual stop. A second
+        // circular cut or a blanket impulse would spend the same burst twice.
+        if let Some(trial) = &mut self.response {
+            trial.last = ResponseReport::default();
+            return;
+        }
         self.release_material(physics, point);
         // A refused crater retains its cells, but cannot shield existing dirt.
         // Apply once after admission so newly released bodies share the impulse.
@@ -429,6 +447,9 @@ impl Duel {
     /// Kept outside timed simulation steps. Offscreen dirt remains conserved.
     pub fn audit(&self, physics: &PhysicsWorld) -> Result<MaterialBalance, TerrainError> {
         self.loose.audit(physics)?;
+        if let Some(trial) = &self.response {
+            trial.dust.audit(physics, &self.terrain[0].terrain)?;
+        }
         let mut solid = 0;
         for body in &self.terrain {
             if !body.geometry.is_current(&body.terrain) || body.hash != body.terrain.hash() {
@@ -458,7 +479,7 @@ impl Duel {
         let balance = MaterialBalance {
             initial: self.initial_cells,
             solid,
-            loose: self.loose.len() as u64,
+            loose: self.loose_cells() as u64,
         };
         if balance.solid + balance.loose != balance.initial {
             return Err(TerrainError("material conservation failed"));

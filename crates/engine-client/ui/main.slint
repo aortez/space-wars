@@ -2128,6 +2128,12 @@ export component MainWindow inherits Window {
                 return accept;
             }
             if (root.launcher-busy) { return accept; }
+            // Winit has already delivered the seat key to Scorched. Moving
+            // focus here would swallow the next press on a game button.
+            if (root.launcher-scenario == "scorched-earth" && scenario-pointer-area.enabled
+                && (event.text == Key.Tab || event.text == Key.Backtab)) {
+                return accept;
+            }
             if (root.network-visible && root.network-password-visible) {
                 if (event.text == Key.Backspace) { root.network-command("network.erase"); return accept; }
                 if (event.text == Key.Return) { root.network-command("network.connect-password"); return accept; }

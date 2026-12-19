@@ -37,6 +37,7 @@ mod hillside;
 pub mod host;
 mod material;
 mod render;
+mod response;
 mod roof;
 mod suspension;
 #[cfg(test)]
@@ -48,6 +49,7 @@ pub use driving::{DrivingDiagnostics, FiringRange};
 pub use drop_test::DropHeight;
 pub use engine_rapier::terrain::DirtStrength as BankStrength;
 pub use material::MaterialBalance;
+pub use response::{DustReport, Landscape, ResponseReport};
 pub use suspension::WheelTuning;
 
 pub const FIXED_HZ: u32 = 60;
@@ -186,6 +188,7 @@ struct Shell {
 /// available through `ScorchedState`; hosts use `host::HostedDuel`.
 pub struct Duel {
     pub tick: u64,
+    response: Option<Box<response::Trial>>,
     pub config: ScorchedConfig,
     pub impacts: u64,
     pub rejected_blasts: u64,
@@ -273,8 +276,22 @@ impl ScorchedState {
     }
     /// A duel in `physics`, a world from [`Self::mechanics`]. Its contacts
     /// charge the tanks only if the world captures them.
-    fn in_world(mut physics: PhysicsWorld, config: ScorchedConfig, seed: u64) -> Self {
-        let mut duel = Duel::insert(&mut physics, config, seed, host::Placement::standalone());
+    fn in_world(physics: PhysicsWorld, config: ScorchedConfig, seed: u64) -> Self {
+        Self::standalone(physics, config, seed, None)
+    }
+    fn standalone(
+        mut physics: PhysicsWorld,
+        config: ScorchedConfig,
+        seed: u64,
+        landscape: Option<Landscape>,
+    ) -> Self {
+        let mut duel = Duel::insert(
+            &mut physics,
+            config,
+            seed,
+            host::Placement::standalone(),
+            landscape,
+        );
         physics.step(DT);
         duel.driving = std::array::from_fn(|i| {
             driving::TankDrive::new(physics.motion(duel.tanks[i].body).unwrap().position)
@@ -354,6 +371,13 @@ impl ScorchedState {
     }
 
     pub fn camera(&self) -> Camera2 {
+        if let Some(trial) = &self.response {
+            return if trial.scene == Landscape::Canopy {
+                Camera2::new(RenderPoint::new(0., -5.), 40.)
+            } else {
+                Camera2::new(RenderPoint::new(0., 0.), 32.)
+            };
+        }
         Camera2::new(RenderPoint::new(0.0, 0.0), 64.0)
     }
     pub fn body_count(&self) -> usize {
@@ -363,6 +387,9 @@ impl ScorchedState {
         self.physics.collider_count()
     }
     pub fn command(&mut self, command: Command) {
+        if self.response.is_some() && self.trial_command(command) {
+            return;
+        }
         match command {
             Command::AimDown => {
                 self.duel.tanks[self.duel.selected].elevation -= 3.0_f32.to_radians()
@@ -599,7 +626,12 @@ impl Scenario for ScorchedScenario {
                 None => {}
             }
             if let Action::Pointer(p) = action {
-                let command = render::button_at(Vec2::new(p.position.x, p.position.y));
+                let at = Vec2::new(p.position.x, p.position.y);
+                let command = if let Some(trial) = &state.response {
+                    render::response_button(at, trial.scene)
+                } else {
+                    render::button_at(at)
+                };
                 match p.phase {
                     PointerPhase::Press => match command {
                         Some(Command::DriveLeft | Command::DriveRight) => {

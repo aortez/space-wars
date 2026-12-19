@@ -1,0 +1,247 @@
+//! Short elastic response of the field at a real contact. A half-metre cell
+//! weighs 0.25 t in the terrain solver. Match that mass with a slice of rock.
+use super::*;
+use engine_material::ROCK;
+use engine_terrain::{Brush, CellCoord, EditMode, TerrainEdit};
+
+pub(super) const DEPTH: f32 = 1. / ROCK.density;
+// A quarter cell per integration step. In the time followed here a
+// longitudinal wave travels 7 m. A guard ring keeps the window edge away
+// from the wave front. The patch only lives for this impact.
+const RADIUS: i32 = 18;
+const SIDE: usize = (RADIUS * 2 + 1) as usize;
+const STEPS: usize = 56;
+const COURANT: f32 = 0.25;
+
+struct Node {
+    cell: CellCoord,
+    durability: u8,
+    // Displacement multiplied by wave speed / cell width. This gives the
+    // spring extension and velocity the same units.
+    offset: Vec2,
+    velocity: Vec2,
+    impulse: Vec2,
+    peak: Vec2,
+    strain_sq: f32,
+}
+
+pub(super) struct Response {
+    pub edits: Vec<TerrainEdit>,
+    pub kicks: Vec<Kick>,
+    pub fracture: f32,
+    pub limited: usize,
+}
+
+/// One source cell and its motion in the frame of the struck field.
+pub(super) struct Kick {
+    pub edit: usize,
+    pub cell: CellCoord,
+    pub velocity: Vec2,
+    excess: f32,
+    pub fine: bool,
+}
+
+pub(super) fn solve(
+    field: &Terrain,
+    entry: CellCoord,
+    normal: Vec2,
+    work: f32,
+    fine_room: Option<usize>,
+    lifts: &mut [dust::Lift],
+) -> Response {
+    let width = field.cell_size();
+    let mass = width * width;
+    let mut nodes = Vec::with_capacity(SIDE * SIDE);
+    let mut bonds = Vec::with_capacity(SIDE * SIDE * 4);
+    let mut index = [usize::MAX; SIDE * SIDE];
+    let mut weight = 0.;
+    for y in -RADIUS..=RADIUS {
+        for x in -RADIUS..=RADIUS {
+            let at = CellCoord::new(entry.x + x, entry.y + y);
+            let Some(cell) = field.cell(at).filter(|c| c.material != MaterialId::VOID) else {
+                continue;
+            };
+            let i = nodes.len();
+            let pos = (y + RADIUS) as usize * SIDE + (x + RADIUS) as usize;
+            index[pos] = i;
+            if x > -RADIUS && index[pos - 1] != usize::MAX {
+                bonds.push((index[pos - 1], i, Vec2::X, 2. / 3.));
+            }
+            if y > -RADIUS && index[pos - SIDE] != usize::MAX {
+                bonds.push((index[pos - SIDE], i, Vec2::Y, 2. / 3.));
+            }
+            // Diagonal braces transmit shear only inside a full square.
+            // Two corners meeting across empty space cannot carry a load.
+            if x > -RADIUS
+                && y > -RADIUS
+                && [pos - 1, pos - SIDE, pos - SIDE - 1]
+                    .iter()
+                    .all(|&p| index[p] != usize::MAX)
+            {
+                let unit = std::f32::consts::FRAC_1_SQRT_2;
+                bonds.push((index[pos - SIDE - 1], i, Vec2::new(unit, unit), 1. / 3.));
+                bonds.push((
+                    index[pos - SIDE],
+                    index[pos - 1],
+                    Vec2::new(-unit, unit),
+                    1. / 3.,
+                ));
+            }
+            // The contact and its immediate face neighbours share a single
+            // expansion, centred half a cell into the struck face. From here
+            // only bonds between occupied faces can carry the disturbance.
+            let velocity = if x.abs() + y.abs() <= 1 {
+                (Vec2::new(x as f32, y as f32) + normal * 0.5).normalized()
+            } else {
+                Vec2::ZERO
+            };
+            weight += velocity.length_squared();
+            nodes.push(Node {
+                cell: at,
+                durability: cell.durability,
+                offset: Vec2::ZERO,
+                velocity,
+                impulse: Vec2::ZERO,
+                peak: Vec2::ZERO,
+                strain_sq: 0.,
+            });
+        }
+    }
+    // Follow the actual supporting cells. Only the outward half of
+    // their motion can launch dirt resting on the surface.
+    let mut supports: Vec<_> = lifts
+        .iter_mut()
+        .filter_map(|lift| {
+            let x = lift.cell.x - entry.x + RADIUS;
+            let y = lift.cell.y - entry.y + RADIUS;
+            if !(0..SIDE as i32).contains(&x) || !(0..SIDE as i32).contains(&y) {
+                return None;
+            }
+            let i = index[y as usize * SIDE + x as usize];
+            (i != usize::MAX).then_some((i, lift))
+        })
+        .collect();
+    let speed = (2. * work / (mass * weight)).sqrt();
+    for node in &mut nodes {
+        node.velocity *= speed;
+        node.peak = node.velocity;
+    }
+    // Calibrate a viscous loss to one cycle at the reference frequency
+    // (wave speed / cell width). The transient is integrated in these units.
+    let loss = -(1. - ROCK.damping).ln() / std::f32::consts::TAU;
+    for _ in 0..STEPS {
+        for (i, lift) in &mut supports {
+            lift.press(&mut nodes[*i].velocity, mass);
+        }
+        for node in &mut nodes {
+            node.offset += node.velocity * COURANT;
+            node.impulse = Vec2::ZERO;
+        }
+        for &(a, b, axis, k) in &bonds {
+            let stretch = (nodes[b].offset - nodes[a].offset).dot(axis);
+            let rate = (nodes[b].velocity - nodes[a].velocity).dot(axis);
+            let impulse = axis * (k * (stretch + rate * loss) * COURANT);
+            nodes[a].impulse += impulse;
+            nodes[b].impulse -= impulse;
+            let strain_sq = stretch * stretch * k * 1.5;
+            nodes[a].strain_sq = nodes[a].strain_sq.max(strain_sq);
+            nodes[b].strain_sq = nodes[b].strain_sq.max(strain_sq);
+        }
+        for node in &mut nodes {
+            node.velocity += node.impulse;
+            if node.velocity.length_squared() > node.peak.length_squared() {
+                node.peak = node.velocity;
+            }
+        }
+    }
+
+    let mut response = Response {
+        edits: Vec::new(),
+        kicks: Vec::new(),
+        fracture: 0.,
+        limited: 0,
+    };
+    // A packet exchanged momentum during the solve. Debit that delivery
+    // once, before competing peaks can spend work on cuts and ejection.
+    let lifted = lifts.iter().map(dust::Lift::energy).sum::<f32>();
+    if lifted > work {
+        let scale = (work / lifted).sqrt();
+        for lift in lifts {
+            lift.speed *= scale;
+        }
+        return response;
+    }
+    let work = work - lifted;
+    let limit_sq = ROCK.strength.powi(2) / (ROCK.stiffness * ROCK.density);
+    let cost = ROCK.toughness * width * width * DEPTH / f32::from(HARDNESS);
+    // Stress below the elastic limit leaves no damage. Peaks occur at
+    // different instants, so their sum can exceed the whole incoming budget.
+    let load = |node: &Node| 0.5 * mass * (node.strain_sq - limit_sq).max(0.);
+    let demand = |node: &Node| load(node).min(cost * node.durability as f32);
+    let total: f32 = nodes.iter().map(demand).sum();
+    let fraction = if total > work { work / total } else { 1. };
+    for node in nodes {
+        let spent = (demand(&node) * fraction / cost + 1e-5).floor() as u8;
+        if spent == 0 {
+            continue;
+        }
+        response.fracture += spent as f32 * cost;
+        response.edits.push(TerrainEdit {
+            brush: Brush::Circle {
+                center: node.cell,
+                radius: 0,
+            },
+            mode: EditMode::Damage(spent),
+        });
+        if spent >= node.durability {
+            response.kicks.push(Kick {
+                edit: response.edits.len() - 1,
+                cell: node.cell,
+                velocity: node.peak,
+                excess: (load(&node) * fraction - spent as f32 * cost).max(0.),
+                fine: false,
+            });
+        }
+    }
+    if let Some(room) = fine_room {
+        response.subdivide(room, work, cost * f32::from(HARDNESS));
+    }
+    let kinetic: f32 = response
+        .kicks
+        .iter()
+        .map(|k| 0.5 * mass * k.velocity.length_squared())
+        .sum();
+    if kinetic > 0. {
+        // The peaks are not simultaneous. Cap their combined launch energy
+        // at the unspent work surviving half a reference cycle.
+        let recovered = (work - response.fracture).max(0.) * (1. - ROCK.damping).sqrt();
+        let scale = (recovered / kinetic).min(1.).sqrt();
+        for k in &mut response.kicks {
+            k.velocity *= scale;
+        }
+    }
+    response
+}
+
+impl Response {
+    /// Split only when the local peak can pay for the extra fracture planes.
+    /// A peak is a test for eligibility, never a second supply of energy.
+    fn subdivide(&mut self, room: usize, work: f32, break_cost: f32) {
+        let cost = (2 * (dust::DIVISIONS - 1)) as f32 * break_cost;
+        let mut eligible: Vec<_> = self.kicks.iter_mut().filter(|k| k.excess >= cost).collect();
+        // Prefer the most strained cells when the pool is nearly full.
+        // The edit list itself must stay in terrain release order.
+        eligible.sort_by(|a, b| b.excess.total_cmp(&a.excess));
+        for (i, kick) in eligible.into_iter().enumerate() {
+            if self.fracture + cost > work {
+                break;
+            }
+            if i >= room {
+                self.limited += 1;
+                continue;
+            }
+            self.fracture += cost;
+            kick.fine = true;
+        }
+    }
+}

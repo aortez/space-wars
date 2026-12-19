@@ -114,6 +114,8 @@ impl TerrainArtCache {
 }
 
 const INK: RenderColor = RenderColor::rgb(0.91, 0.94, 0.89);
+mod response;
+pub(super) use response::response_button;
 const TEAMS: [RenderColor; 2] = [
     RenderColor::rgb(0.38, 0.81, 0.67),
     RenderColor::rgb(0.96, 0.53, 0.31),
@@ -256,6 +258,9 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
     }
     for body in &state.terrain {
         let motion = state.physics.motion(body.assembly.body()).unwrap();
+        if state.response.is_some() {
+            response::cracks(&mut frame, &body.terrain, motion.position, motion.angle);
+        }
         for chunk in body.geometry.chunks() {
             if chunk.rectangles.is_empty() && chunk.polygons.is_empty() {
                 continue;
@@ -303,6 +308,9 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
         }
     }
     drop(art_cache);
+    if let Some(trial) = &state.response {
+        response::dust(&mut frame, state, trial);
+    }
     for grain in state.loose.iter() {
         let m = state.physics.motion(grain.body()).unwrap();
         let color = RenderColor::rgb(0.77, 0.59, 0.34);
@@ -351,6 +359,10 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
             color,
         }
         .draw(&mut frame, 4);
+        if state.response.is_some() {
+            response::marker(&mut frame, state, i, m.position, color);
+            continue;
+        }
         let label = if state.config.course.is_some() && i == 1 {
             "PARKED"
         } else if state.is_cpu_controlled(i) {
@@ -385,14 +397,21 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
         }
     }
     for shell in &state.shells {
+        // In the trial the visible edge is the contact radius. The streak
+        // shortens as a shell gives up speed to a cloud of grains.
+        let (tail, radius) = if state.response.is_some() {
+            (shell.velocity * (3. * DT), cannon::ROUND_RADIUS)
+        } else {
+            (shell.velocity.normalized() * 1.4, 0.19)
+        };
         line(
             &mut frame,
-            shell.position - shell.velocity.normalized() * 1.4,
+            shell.position - tail,
             shell.position,
             TEAMS[shell.owner],
             1.6,
         );
-        circle(&mut frame, shell.position, 0.19, INK);
+        circle(&mut frame, shell.position, radius, INK);
     }
     for (position, tick) in &state.flashes {
         let t = (state.tick - tick) as f32 / 22.0;
@@ -408,6 +427,10 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                 )),
             }),
         );
+    }
+    if let Some(trial) = &state.response {
+        response::panel(&mut frame, state, trial);
+        return frame;
     }
     text(
         &mut frame,

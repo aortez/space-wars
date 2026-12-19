@@ -1,0 +1,151 @@
+//! Build one supported terrain cell from a patch of settled grains.
+use super::*;
+use engine_rapier::world::CollisionGroups;
+use engine_terrain::{Cell, CellDeposit};
+
+impl Dust {
+    pub(super) fn pack(&mut self, world: &mut PhysicsWorld, ground: &mut TerrainFragment) {
+        let id = ground.assembly.body();
+        let pose = world.motion(id).unwrap();
+        let field = &ground.terrain;
+        let mut sites = BTreeSet::new();
+        let mut ready = Vec::new();
+        let mut resting: Vec<_> = self
+            .packets
+            .iter()
+            .filter(|p| p.resting())
+            .map(|p| {
+                let point = world.motion(p.grain.body()).unwrap().position;
+                (&p.grain, point)
+            })
+            .collect();
+        if resting.len() < PER_CELL {
+            return;
+        }
+        // The lowest grains stand directly on the bank. Work upwards so
+        // only grains supported by that bank or this resting pile qualify.
+        // A tank, falling slab or unrelated ledge cannot donate its dust.
+        resting.sort_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.0.id().cmp(&b.0.id())));
+        let mut supported = BTreeSet::new();
+        for (grain, pos) in resting {
+            let point = (pos - pose.position).rotate_radians(-pose.angle);
+            let Some(cell) = field.local_to_cell(point) else {
+                continue;
+            };
+            let mut on_floor = false;
+            let mut on_pile = false;
+            for c in world
+                .surface_contacts(grain.collider())
+                .filter(quiet_support)
+            {
+                on_floor |= c.collider.entity == id.entity && c.normal.y > 0.5;
+                on_pile |= supported.contains(&c.collider.entity);
+            }
+            if !on_floor && !on_pile {
+                continue;
+            }
+            supported.insert(grain.id());
+            ready.push((grain.id(), point, grain.cell()));
+            if on_floor {
+                for x in cell.x - 1..=cell.x + 1 {
+                    let at = CellCoord::new(x, cell.y);
+                    if field.cell(at) == Some(Cell::VOID)
+                        && field
+                            .cell(CellCoord::new(at.x, at.y - 1))
+                            .is_some_and(|c| c.material != MaterialId::VOID)
+                    {
+                        sites.insert((at.y, at.x));
+                    }
+                }
+            }
+        }
+        if ready.len() < PER_CELL || sites.is_empty() {
+            return;
+        }
+        // Rotate a small preview budget so one permanently blocked pile
+        // cannot starve all the others. Publish at most one cell per pass.
+        let start = self.cursor % sites.len();
+        for &(y, x) in sites.iter().cycle().skip(start).take(sites.len().min(3)) {
+            self.cursor = (self.cursor + 1) % sites.len();
+            let at = CellCoord::new(x, y);
+            let center = field.cell_center(at);
+            let mut local: Vec<_> = ready
+                .iter()
+                .filter_map(|&(id, p, c)| {
+                    let d = p - center;
+                    (d.x.abs() <= CELL_SIZE * 1.5 && d.y.abs() <= CELL_SIZE * 0.65).then_some((
+                        id,
+                        d.x.abs().max(d.y.abs()),
+                        c,
+                    ))
+                })
+                .collect();
+            if local.len() < PER_CELL {
+                continue;
+            }
+            local.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+            let cell = local[0].2;
+            local.retain(|g| g.2 == cell);
+            if local.len() < PER_CELL {
+                continue;
+            }
+            // The reconstructed surface may reach beyond the square.
+            // Prioritize every grain it covers, including corner contacts.
+            let mut proposed = field.clone();
+            proposed
+                .deposit_cells(&[CellDeposit {
+                    coordinate: at,
+                    cell,
+                    cell_size: CELL_SIZE,
+                }])
+                .expect("vacant, supported deposit");
+            let patches = ground
+                .geometry
+                .surface()
+                .added_surface(field, &proposed, &[at]);
+            let overlaps = world.current_polygon_obstacles(
+                pose.position,
+                pose.angle,
+                &patches,
+                CollisionGroups::ALL,
+                &[id.entity],
+            );
+            let inside = overlaps
+                .iter()
+                .flat_map(|(_, cs)| cs.iter().map(|c| c.entity))
+                .collect::<BTreeSet<_>>();
+            if inside.is_empty() || inside.len() > PER_CELL {
+                continue;
+            }
+            local.sort_by_key(|g| !inside.contains(&g.0));
+            // A moving grain, a tank, or any other obstacle outside the
+            // selected sixteen vetoes this deposit, even on a patch edge.
+            let mut excluded = vec![id.entity];
+            excluded.extend(local.iter().take(PER_CELL).map(|g| g.0));
+            if !world.current_polygons_are_clear(
+                pose.position,
+                pose.angle,
+                &patches,
+                CollisionGroups::ALL,
+                &excluded,
+            ) {
+                continue;
+            }
+            ground.terrain = proposed;
+            ground.edited_chunks = ground.geometry.refresh(&ground.terrain);
+            ground
+                .assembly
+                .synchronize(world, &ground.terrain, &ground.geometry)
+                .expect("valid deposit");
+            ground.hash = ground.terrain.hash();
+            self.packets
+                .retain(|p| !excluded[1..].contains(&p.grain.id()));
+            for id in &excluded[1..] {
+                assert!(world.remove_entity(*id));
+            }
+            self.totals.packed_cells += 1;
+            self.deposits.insert((x, y));
+            break;
+        }
+    }
+}

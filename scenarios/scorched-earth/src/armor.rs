@@ -7,8 +7,8 @@
 //! its body's mass and launch speed, and an explosive payload. A shell that
 //! stops on a tank charges that tank's armor once, then bursts outside nearby
 //! bodies, dividing its payload among the tanks and host recipients within
-//! reach. Terrain, loose dirt and fragments neither take blast shares nor
-//! shield the tanks.
+//! reach. Ordinary duels leave dirt out of the blast geometry. The standalone
+//! terrain trial includes the patch of dirt that actually stopped the shot.
 //!
 //! A host can put its own recipients in the shells' way through the engine's
 //! [`Recipients`]: tissue that a shell passes on its way and that a burst
@@ -25,8 +25,10 @@ use super::*;
 use engine_material::{Part, PartLedger, Section, SourceId, SourceLedger};
 pub(crate) use engine_rapier::tank::armor;
 use engine_rapier::tank::{ARMOR_SECTION, FULL_HEALTH};
+use engine_rapier::world::ContactPoint;
 use engine_rapier::world::weapon::{
-    Blast, BlastPush, Exclusion, Reachable, Recipient, Recipients, ShotSpec, WeaponEvent,
+    Blast, BlastPush, Exclusion, Reachable, Recipient, Recipients, ShotContact, ShotSpec,
+    WeaponEvent,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -145,8 +147,8 @@ impl Tank {
 /// What one shell's hit and burst did, summarized in Scorched's native units.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct ShotSummary {
-    /// The collider and world-space point where the round stopped, if it hit a body.
-    pub stopped: Option<(ColliderId, Vec2)>,
+    /// The struck collider and its world-space contact, with the outward normal.
+    pub stopped: Option<(ColliderId, ContactPoint)>,
     /// Whether the engine weapon source retired this step (stopped or expired).
     pub retired: bool,
     /// Where the shell's energy went, in Scorched's native units.
@@ -187,8 +189,9 @@ pub(super) struct DuelRecipients<'a, H> {
     scale: f32,
     host_keys: RefCell<&'a mut HostKeys>,
     host: &'a mut H,
-    /// Host bodies declared as `Recipient::Unmodeled` during `near` queries.
+    /// Bodies declared as unmodeled by the host or the trial's contact patch.
     host_unmodeled: RefCell<BTreeSet<BodyId>>,
+    pub(super) surfaces: Option<response::Surfaces<'a>>,
 }
 
 impl<'a, H: Recipients> DuelRecipients<'a, H> {
@@ -208,6 +211,7 @@ impl<'a, H: Recipients> DuelRecipients<'a, H> {
             host_keys: RefCell::new(host_keys),
             host,
             host_unmodeled: RefCell::new(BTreeSet::new()),
+            surfaces: None,
         }
     }
 
@@ -217,6 +221,17 @@ impl<'a, H: Recipients> DuelRecipients<'a, H> {
 }
 
 impl<H: Recipients> Recipients for DuelRecipients<'_, H> {
+    fn shot_contact(&self, body: BodyId) -> ShotContact {
+        let contact = match &self.surfaces {
+            Some(surfaces) => surfaces.contact(body),
+            None => self.host.shot_contact(body),
+        };
+        if matches!(contact, ShotContact::Surface { .. }) {
+            self.host_unmodeled.borrow_mut().insert(body);
+        }
+        contact
+    }
+
     fn near(&self, center: Vec2, radius: f32) -> Vec<Reachable> {
         let mut reachable: Vec<Reachable> = self
             .tank_circles
@@ -353,9 +368,16 @@ pub(super) fn summarize_events(
                 source,
                 collider,
                 point,
+                normal,
                 ..
             } => {
-                summaries.entry(*source).or_default().stopped = Some((*collider, *point));
+                summaries.entry(*source).or_default().stopped = Some((
+                    *collider,
+                    ContactPoint {
+                        position: *point,
+                        normal: *normal,
+                    },
+                ));
             }
             WeaponEvent::Delivered {
                 source,

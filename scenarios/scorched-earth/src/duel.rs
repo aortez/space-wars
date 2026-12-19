@@ -84,6 +84,7 @@ impl Duel {
         mut config: ScorchedConfig,
         seed: u64,
         placement: host::Placement,
+        landscape: Option<Landscape>,
     ) -> Self {
         config.wheel_tuning = config.wheel_tuning.bounded();
         config.max_grains = config.max_grains.clamp(1, 512);
@@ -110,7 +111,9 @@ impl Duel {
             config.demo = false;
             config.bombardment_seconds = 0;
         }
-        let field = if let Some(course) = config.course {
+        let field = if let Some(scene) = landscape {
+            scene.terrain()
+        } else if let Some(course) = config.course {
             course.terrain()
         } else if config.roof {
             roof::terrain()
@@ -206,6 +209,7 @@ impl Duel {
                     placement.hill(x, seed) + 2.0
                 },
             );
+            let position = landscape.map_or(position, |scene| scene.spawn(index));
             let (body, gear) = Self::insert_tank(physics, config, &placement, index, position);
             running_gear.push(gear);
             Tank {
@@ -219,6 +223,7 @@ impl Duel {
                 next_shot: if config.course.is_some() {
                     u64::MAX
                 } else if config.two_player
+                    || landscape.is_some()
                     || config.hillside
                     || config.roof
                     || index == config.first_to_fire
@@ -248,6 +253,7 @@ impl Duel {
         });
         Self {
             tick: 0,
+            response: landscape.map(|scene| Box::new(response::Trial::new(scene))),
             config,
             impacts: 0,
             rejected_blasts: 0,
@@ -332,7 +338,7 @@ impl Duel {
         (assembly.bodies()[0], assembly)
     }
     pub fn loose_cells(&self) -> usize {
-        self.loose.len()
+        self.loose.len() + self.response.as_ref().map_or(0, |t| t.dust.cells())
     }
     /// The tanks' new impacts in the step just taken, as contact charges
     /// priced them.
@@ -347,6 +353,10 @@ impl Duel {
     }
     pub fn deposited_cells(&self) -> u64 {
         self.loose.deposited_cells()
+            + self
+                .response
+                .as_ref()
+                .map_or(0, |t| t.dust.totals.packed_cells)
     }
     pub fn settling_diagnostics(&self) -> engine_rapier::terrain::SettlingDiagnostics {
         self.loose.settling_diagnostics()
@@ -364,6 +374,10 @@ impl Duel {
     pub(crate) fn fighting(&self) -> bool {
         self.tanks.iter().all(|t| t.health > 0.0)
     }
+    /// Leave the surviving tank available to explore a trial after a collapse.
+    pub(super) fn playable(&self, player: usize) -> bool {
+        self.fighting() || (self.response.is_some() && self.tanks[player].health > 0.)
+    }
     pub(crate) fn barrel(&self, physics: &PhysicsWorld, player: usize) -> Barrel {
         let tank = self.tanks[player];
         let motion = self.motion(physics, tank.body).unwrap();
@@ -375,7 +389,7 @@ impl Duel {
             || self.config.drop_height.is_some()
             || self.config.bombardment_seconds > 0
             || !self.firing
-            || !self.fighting()
+            || !self.playable(player)
             || cannon::may_fire(
                 self.tick,
                 self.tanks[player].next_shot,
@@ -508,6 +522,10 @@ impl Duel {
         if length <= 1e-6 {
             return None;
         }
+        let mut groups = host::SHELL_QUERY;
+        if self.response.is_some() {
+            groups.filter &= !response::FINES;
+        }
         physics.cast_ball(
             self.placement.point_to_world(barrel.pivot),
             cannon::ROUND_RADIUS * self.placement.scale,
@@ -515,7 +533,7 @@ impl Duel {
             BallCastOptions {
                 max_distance: length * self.placement.scale,
                 include_sensors: false,
-                collision_groups: host::SHELL_QUERY,
+                collision_groups: groups,
                 exclude_entity: Some(shooter),
             },
         )
@@ -688,7 +706,11 @@ impl Duel {
                 );
                 self.shots += 1;
             }
-        } else if self.config.course.is_none() && self.firing && self.fighting() {
+        } else if self.response.is_none()
+            && self.config.course.is_none()
+            && self.firing
+            && self.fighting()
+        {
             for (player, support_check) in support_checks.into_iter().enumerate() {
                 self.advance_plot(physics, player);
                 if self.is_cpu_controlled(player)
@@ -760,6 +782,11 @@ impl Duel {
                 &mut self.host_keys,
                 recipients,
             );
+            duel_recipients.surfaces = self.response.as_deref().map(|trial| response::Surfaces {
+                terrain: &self.terrain,
+                loose: &self.loose,
+                trial,
+            });
             self.weapons
                 .settle(prepared, physics, DT, &mut duel_recipients);
             let host_unmodeled = duel_recipients.into_host_unmodeled();
@@ -787,13 +814,22 @@ impl Duel {
                     .motion(physics, self.tanks[1 - shell.owner].body)
                     .expect("opponent motion")
                     .position;
-                if let Some((collider, world_point)) = summary.stopped {
+                if let Some((collider, contact)) = summary.stopped {
+                    let world_point = contact.position;
                     stopped_seen += 1;
                     let native_point = self.placement.point_from_world(world_point);
                     if let Some(flight) = &mut shell.flight {
                         flight.observe(shell.position, native_point, target);
                     }
                     self.crater(physics, native_point, world_point);
+                    if self.response.is_some()
+                        && let Some(&(body, work)) = summary
+                            .intercepted
+                            .iter()
+                            .find(|(id, _)| id.entity == collider.entity)
+                    {
+                        self.displace(physics, body, contact, work);
+                    }
                     let after = if stopped_seen == stopped_count {
                         final_health
                     } else {
@@ -885,13 +921,20 @@ impl Duel {
             }
             self.shells = remaining;
         }
-        if let Some(impact) = ground_impact {
-            self.chip_ground(physics, impact);
+        if let Some((target, impact)) = ground_impact {
+            if target == self.placement.ground() {
+                self.chip_ground(physics, impact);
+            } else {
+                self.land_fragment(physics, target, impact);
+            }
         }
         self.slump(physics);
         self.fracture_banks(physics);
         self.fracture_impacts(physics);
         self.settle(physics);
+        if let Some(trial) = &mut self.response {
+            trial.dust.settle(physics, &mut self.terrain[0], self.tick);
+        }
         for (slot, tank) in self.tanks.iter_mut().enumerate() {
             let position = self.placement.point_from_world(
                 physics
@@ -959,6 +1002,9 @@ impl Duel {
             "tanks": tanks, "shells": state.shells,
         });
         // Preserve existing observations when the experiment is disabled.
+        if let Some(trial) = &state.response {
+            payload["dust"] = trial.dust.observe(physics);
+        }
         if let Some(course) = state.config.course {
             payload["course"] = serde_json::json!(course);
             // History remains part of replay even while manual/range driving

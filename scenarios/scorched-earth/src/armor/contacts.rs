@@ -88,7 +88,7 @@ pub(crate) struct Contacts {
     pub(crate) ground_strikers: std::ops::Range<u64>,
 }
 
-/// One new impact on the fixed bank. Its point and outward normal are
+/// One new impact on a terrain field. Its point and outward normal are
 /// local to that field. Speed and work are in Scorched's units.
 pub(crate) struct GroundImpact {
     pub revision: u64,
@@ -97,9 +97,10 @@ pub(crate) struct GroundImpact {
     pub work: f32,
 }
 
-/// The ground's share in world units. Look up a point only for the one
-/// charge that can change the bank this step.
+/// One side's share in world units. Look up a point only for the one
+/// charge that can change a field this step.
 struct GroundStrike {
+    target: PhysicsId,
     episode: EpisodeId,
     side: usize,
     speed: f32,
@@ -109,6 +110,7 @@ struct GroundStrike {
 impl GroundStrike {
     fn locate(self, duel: &Duel, world: &PhysicsWorld) -> Option<GroundImpact> {
         let Self {
+            target,
             episode,
             side,
             speed,
@@ -127,9 +129,14 @@ impl GroundStrike {
             .iter()
             .filter(|c| c.episode == Some(episode))
             .max_by(|a, b| a.closing_speed.total_cmp(&b.closing_speed))?;
-        let field = duel.terrain.iter().find(|field| field.id == ground)?;
+        let field = duel.terrain.iter().find(|field| field.id == target)?;
         let id = field.assembly.body();
-        if world.body_kind(id) != Some(BodyKind::Fixed) {
+        let kind = if target == ground {
+            BodyKind::Fixed
+        } else {
+            BodyKind::Dynamic
+        };
+        if world.body_kind(id) != Some(kind) {
             return None;
         }
         let pose = world.motion(id)?;
@@ -415,12 +422,16 @@ impl Duel {
         &mut self,
         world: &mut PhysicsWorld,
         host: &mut impl ContactSurfaces,
-    ) -> Option<GroundImpact> {
+    ) -> Option<(PhysicsId, GroundImpact)> {
         if !world.admits_speculative_arrivals() {
             return None;
         }
         let scale = self.placement.scale;
         let ground = self.placement.ground();
+        let falling_terrain = self
+            .response
+            .as_ref()
+            .is_some_and(|t| t.dust.totals.enabled);
         let Self {
             contacts,
             contact_events,
@@ -494,27 +505,35 @@ impl Duel {
             let (sources, closing_speed) = (*sources, *closing_speed);
             let slots = sources.map(slot);
             if slots == [None, None] {
-                // Keep only the strongest fresh hit on the bank. A
-                // support, a loose clump or a refused charge cuts nothing.
-                if !contacts.ground_strikers.is_empty()
+                // A host nominates bodies that can chip its bank. The
+                // standalone trial spends the falling piece's share on
+                // that piece alone. A resting contact pays nothing.
+                if (falling_terrain || !contacts.ground_strikers.is_empty())
                     && let ContactCharge::Charged {
                         episode, outcome, ..
                     } = charge
-                    && let Some(side) = sources.iter().position(|s| s.region.id.entity == ground)
-                    && contacts
-                        .ground_strikers
-                        .contains(&sources[1 - side].region.id.entity.value())
+                    && let Some(bank) = sources.iter().position(|s| s.region.id.entity == ground)
                     && closing_speed
                         > engine_rapier::terrain::ImpactFractureConfig::default().yield_speed
                             * scale
-                    && outcome.consumed[side] > strongest.as_ref().map_or(0.0, |hit| hit.work)
                 {
-                    strongest = Some(GroundStrike {
-                        episode,
-                        side,
-                        speed: closing_speed,
-                        work: outcome.consumed[side],
-                    });
+                    let other = sources[1 - bank].region.id.entity;
+                    let side = if falling_terrain && self.terrain.iter().any(|f| f.id == other) {
+                        1 - bank
+                    } else if contacts.ground_strikers.contains(&other.value()) {
+                        bank
+                    } else {
+                        continue;
+                    };
+                    if outcome.consumed[side] > strongest.as_ref().map_or(0.0, |hit| hit.work) {
+                        strongest = Some(GroundStrike {
+                            target: sources[side].region.id.entity,
+                            episode,
+                            side,
+                            speed: closing_speed,
+                            work: outcome.consumed[side],
+                        });
+                    }
                 }
                 continue;
             }
@@ -542,7 +561,8 @@ impl Duel {
             }
             contact_events.push(contact);
         }
-        strongest?.locate(self, world)
+        let strike = strongest?;
+        Some((strike.target, strike.locate(self, world)?))
     }
 }
 

@@ -1,0 +1,338 @@
+use super::*;
+use crate::response::{CREST, HARDNESS, Trial};
+
+const GOLD: RenderColor = RenderColor::rgb(1., 0.78, 0.41);
+const PLATE: RenderColor = RenderColor::rgb(0.055, 0.10, 0.145);
+const FAINT: RenderColor = RenderColor::rgb(0.56, 0.69, 0.72);
+const MINT: RenderColor = RenderColor::rgb(0.49, 0.93, 0.78);
+
+/// Mark lasting damage on the cell that owns it, including a piece that
+/// already fell or a grain that has since settled back into the field.
+pub(super) fn cracks(frame: &mut RenderFrame, terrain: &Terrain, center: Vec2, angle: f32) {
+    let width = terrain.width() as usize;
+    for (i, cell) in terrain.cells().iter().enumerate() {
+        if cell.material == MaterialId::VOID || cell.durability == HARDNESS {
+            continue;
+        }
+        let at = terrain.cell_center(engine_terrain::CellCoord::new(
+            (i % width) as i32,
+            (i / width) as i32,
+        ));
+        // Vary the direction by position, never by frame. A deeper crack
+        // occupies more of the damaged cell.
+        let direction = (i % 13) as f32 * 2.4;
+        let size = 0.2 + 0.24 * (1. - f32::from(cell.durability) / f32::from(HARDNESS));
+        let to_world = |offset: Vec2| {
+            let line = offset.rotate_radians(direction) * (size * terrain.cell_size());
+            point(center + (at + line).rotate_radians(angle))
+        };
+        let ink = Stroke::new(GOLD, 1.);
+        let points = [
+            Vec2::new(-1., 0.15),
+            Vec2::new(-0.15, -0.3),
+            Vec2::new(0.1, 0.32),
+            Vec2::new(1., -0.15),
+        ]
+        .map(to_world);
+        for segment in points.windows(2) {
+            frame.push_primitive(
+                -3,
+                RenderPrimitive::Line(RenderLine::new(segment[0], segment[1], ink)),
+            );
+        }
+    }
+}
+
+/// Trail length follows the current velocity. The small dots are the
+/// actual contact proxies, including those now resting on a moving piece.
+pub(super) fn dust(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial) {
+    let dust = &trial.dust;
+    let ground = &state.terrain[0];
+    let pose = state.physics.motion(ground.assembly.body()).unwrap();
+    for &(x, y) in &dust.deposits {
+        let at = ground
+            .terrain
+            .cell_center(engine_terrain::CellCoord::new(x, y));
+        let world =
+            |v: Vec2| point(pose.position + (at + v * CELL_SIZE).rotate_radians(pose.angle));
+        for dy in [-0.13, 0.13] {
+            frame.push_primitive(
+                1,
+                RenderPrimitive::Line(RenderLine::new(
+                    world(Vec2::new(-0.26, dy)),
+                    world(Vec2::new(0.26, dy)),
+                    Stroke::new(MINT, 1.4),
+                )),
+            );
+        }
+    }
+    for p in &dust.packets {
+        let motion = state.physics.motion(p.grain.body()).unwrap();
+        let at = motion.position;
+        let speed = motion.linear_velocity.length();
+        if speed > 3. {
+            let tail = motion.linear_velocity * (1. / 60.0_f32).min(0.55 / speed);
+            frame.push_primitive(
+                1,
+                RenderPrimitive::Line(RenderLine::new(
+                    point(at - tail),
+                    point(at),
+                    Stroke::new(RenderColor::rgba(1., 0.76, 0.4, 0.4), 1.),
+                )),
+            );
+        }
+        let color = if p.on_starting_strip {
+            MINT
+        } else if p.resting() {
+            GOLD
+        } else {
+            RenderColor::rgb(1., 0.92, 0.72)
+        };
+        frame.push_primitive(
+            if p.on_starting_strip { 0 } else { 1 },
+            RenderPrimitive::Circle(RenderCircle {
+                center: point(at),
+                radius: p.grain.radius(),
+                fill: Some(Fill::new(color)),
+                stroke: None,
+            }),
+        );
+    }
+}
+
+fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
+    Landscape::ALL
+        .into_iter()
+        .zip([
+            Command::Bank,
+            Command::Hillside,
+            Command::Roof,
+            Command::Collapse,
+        ])
+        .enumerate()
+        .map(|(i, (scene, command))| (scene, Vec2::new((i as f32 - 1.5) * 12., 13.5), command))
+}
+
+fn toggle(scene: Landscape) -> Vec2 {
+    Vec2::new(
+        0.,
+        if scene == Landscape::Canopy {
+            -20.1
+        } else {
+            -11.1
+        },
+    )
+}
+
+pub(crate) fn response_button(at: Vec2, scene: Landscape) -> Option<Command> {
+    let d = at - toggle(scene);
+    if d.x.abs() <= 5. && d.y.abs() <= 1. {
+        return Some(Command::Barrage);
+    }
+    if matches!(scene, Landscape::Bank | Landscape::Split)
+        && at.x.abs() <= 9.
+        && (at.y - 7.).abs() < 0.85
+    {
+        return Some(Command::Strength);
+    }
+    tabs().find_map(|(_, center, command)| {
+        let d = at - center;
+        (d.x.abs() <= 5.7 && d.y.abs() <= 1.25).then_some(command)
+    })
+}
+
+pub(super) fn marker(
+    frame: &mut RenderFrame,
+    state: &ScorchedState,
+    i: usize,
+    at: Vec2,
+    color: RenderColor,
+) {
+    let health = state.tanks[i].health;
+    if health <= 0. {
+        return;
+    }
+    let bar = at + Vec2::Y * 4.05;
+    rect(
+        frame,
+        7,
+        bar - Vec2::new(1.75, 0.1),
+        bar + Vec2::new(1.75, 0.1),
+        PLATE,
+    );
+    let start = bar - Vec2::new(1.7, 0.06);
+    rect(
+        frame,
+        8,
+        start,
+        start + Vec2::new(3.4 * health / 100., 0.12),
+        color,
+    );
+    if i == state.selected || state.config.two_player {
+        polygon(
+            frame,
+            8,
+            [
+                bar + Vec2::new(-0.26, 0.7),
+                bar + Vec2::new(0.26, 0.7),
+                bar + Vec2::new(0., 0.32),
+            ],
+            color,
+        );
+    }
+}
+
+/// On a small screen the whole hop is about one pixel high. Use the same
+/// magnification on both axes and a fixed line at the original surface.
+fn crest_detail(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial) {
+    const ZOOM: f32 = 6.;
+    const BASE: f32 = 4.5;
+    rect(frame, 10, Vec2::new(-9., 4.), Vec2::new(9., 6.15), PLATE);
+    frame.push_primitive(
+        11,
+        RenderPrimitive::Line(RenderLine::new(
+            point(Vec2::new(-9., BASE)),
+            point(Vec2::new(9., BASE)),
+            Stroke::new(FAINT, 1.),
+        )),
+    );
+    for p in trial.dust.packets.iter().filter(|p| p.on_starting_strip) {
+        let m = state.physics.motion(p.grain.body()).unwrap();
+        let at = (m.position - CREST) * ZOOM + Vec2::Y * BASE;
+        let radius = p.grain.radius() * ZOOM;
+        if at.x.abs() + radius <= 9. && at.y - radius >= 4. && at.y + radius <= 6.15 {
+            frame.push_primitive(
+                12,
+                RenderPrimitive::Circle(RenderCircle {
+                    center: point(at),
+                    radius,
+                    fill: Some(Fill::new(MINT)),
+                    stroke: None,
+                }),
+            );
+        }
+    }
+}
+
+pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial) {
+    for (scene, at, _) in tabs() {
+        let on = scene == trial.scene;
+        rect(
+            frame,
+            10,
+            at - Vec2::new(5.7, 1.25),
+            at + Vec2::new(5.7, 1.25),
+            if on { GOLD } else { RIDGE_COLOR },
+        );
+        text(frame, at, scene.label(), 16., if on { PLATE } else { INK });
+    }
+    let r = &trial.last;
+    if r.refused {
+        text(
+            frame,
+            Vec2::new(0., 10.65),
+            "At capacity. Ground retained.",
+            14.,
+            GOLD,
+        );
+    } else {
+        for (x, value) in [
+            (-19., format!("{} cracked", r.cracked)),
+            (-10., format!("{} released", r.released)),
+            (0., format!("{:.2} t detached", r.detached_tonnes)),
+            (10., format!("{} loose", state.loose_cells())),
+            (19., format!("{} settled", state.deposited_cells())),
+        ] {
+            text(frame, Vec2::new(x, 10.65), value, 14., FAINT);
+        }
+    }
+    let floor = if trial.scene == Landscape::Canopy {
+        -9.
+    } else {
+        0.
+    };
+    let dust = trial.dust.report();
+    if matches!(trial.scene, Landscape::Bank | Landscape::Split) {
+        let label = if dust.initial_cells == 0 {
+            "Tab + K   Add crest layer".to_string()
+        } else {
+            crest_detail(frame, state, trial);
+            format!("Tab + K   Crest 6×    {} shaken", r.crest_shaken)
+        };
+        rect(
+            frame,
+            10,
+            Vec2::new(-9., 6.15),
+            Vec2::new(9., 7.85),
+            RIDGE_COLOR,
+        );
+        text(frame, Vec2::new(0., 7.), label, 13., MINT);
+    }
+    if dust.enabled {
+        let detail = if dust.kept_coarse > 0 {
+            format!("{} kept coarse", dust.kept_coarse)
+        } else {
+            format!("{} on landing", dust.landing_cells)
+        };
+        for (x, value) in [
+            (-19., format!("{} fine", dust.packets)),
+            (-10., format!("{} at rest", dust.resting)),
+            (0., format!("{} packed", dust.packed_cells)),
+            (10., format!("{} lifted", dust.relifted)),
+            (19., detail),
+        ] {
+            text(frame, Vec2::new(x, 8.95), value, 13., GOLD);
+        }
+    }
+    rect(
+        frame,
+        10,
+        Vec2::new(-24., floor - 15.),
+        Vec2::new(24., floor - 9.7),
+        PLATE,
+    );
+    for (i, x) in [(0, -15.5), (1, 15.5)] {
+        let (hp, angle, power, _) = state.tank_summary(i);
+        let label = if hp <= 0. {
+            format!("P{} OUT", i + 1)
+        } else {
+            format!(
+                "P{}  {:.0} HP   {:.0}°   {:.1} m/s",
+                i + 1,
+                hp,
+                angle,
+                power
+            )
+        };
+        text(frame, Vec2::new(x, floor - 11.1), label, 14., TEAMS[i]);
+    }
+    let at = toggle(trial.scene);
+    rect(
+        frame,
+        10,
+        at - Vec2::new(5., 1.),
+        at + Vec2::new(5., 1.),
+        RIDGE_COLOR,
+    );
+    text(
+        frame,
+        at,
+        if dust.enabled {
+            "J  FINE DUST"
+        } else {
+            "J  COARSE"
+        },
+        14.,
+        GOLD,
+    );
+    for (x, label) in [
+        (-19.5, "A/D drive"),
+        (-10., "Arrows aim / power"),
+        (0., "Space fire"),
+        (7.5, "Tab tank"),
+        (14., "V next"),
+        (20., "T reset"),
+    ] {
+        text(frame, Vec2::new(x, floor - 13.45), label, 13., INK);
+    }
+}

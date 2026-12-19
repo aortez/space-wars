@@ -451,7 +451,7 @@ impl HostedDuel {
             return Err(HostError::Capacity);
         }
         config.demo = true;
-        let duel = Duel::insert(world, config, seed, placement);
+        let duel = Duel::insert(world, config, seed, placement, None);
         Ok(Self {
             duel,
             prepared: false,
@@ -873,6 +873,11 @@ impl Duel {
             .iter()
             .map(|t| t.assembly.body())
             .chain(self.loose.iter().map(|g| g.body()))
+            .chain(
+                self.response
+                    .iter()
+                    .flat_map(|t| t.dust.packets.iter().map(|p| p.grain.body())),
+            )
             .chain((0..2).flat_map(|slot| self.tank_bodies(slot)))
             .chain(self.shells.iter().map(|shell| shell.body))
     }

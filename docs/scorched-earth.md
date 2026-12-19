@@ -14,6 +14,9 @@ the same hills. A simultaneous destruction is a draw.
 
 ![Angular dirt after repeated shell impacts on the Picade](screenshots/scorched-earth/picade-angular-impact.png)
 
+The [terrain trial](scorched-terrain-trial.md) is a separate local experiment.
+It compares the same impact on a bank, a ridge, an overhang and a split bank.
+
 ## Controls
 
 | Action | Keyboard | Controller |

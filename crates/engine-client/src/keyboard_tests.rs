@@ -1381,6 +1381,45 @@ fn click(window: &MainWindow, x: f32, y: f32) {
 }
 
 #[test]
+fn scorched_seat_key_keeps_pointer_buttons_and_pause_available() {
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let window = MainWindow::new().unwrap();
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(800.0, 480.0));
+    window.set_launcher_scenario("scorched-earth".into());
+    window.set_launcher_visible(false);
+    window.set_scenario_pointer_enabled(true);
+    let presses = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&presses);
+    window.on_scenario_pointer(move |_, _, phase| {
+        if phase == 0 {
+            seen.set(seen.get() + 1);
+        }
+    });
+    let paused = Rc::new(Cell::new(false));
+    let pause = Rc::clone(&paused);
+    window.on_keyboard_action(move |action, _| pause.set(action == 5));
+    window.show().unwrap();
+
+    // A tap selects a tank. Holding the same key with K toggles the crest.
+    key(&window, Key::Tab);
+    click(&window, 670., 38.);
+    assert_eq!(presses.get(), 1);
+    window.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Tab.into(),
+    });
+    key(&window, "k");
+    window.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Tab.into(),
+    });
+    key(&window, Key::Escape);
+    assert!(paused.get());
+    click(&window, 400., 135.);
+    assert_eq!(presses.get(), 2);
+}
+
+#[test]
 fn clock_tap_opens_only_on_release_without_clicking_through_or_repeating() {
     slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
     let window = MainWindow::new().unwrap();
