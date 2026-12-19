@@ -284,9 +284,12 @@ fn print_stranded(stranded: &engine_common::ClockStrandedState) {
             let stand = job
                 .timber
                 .map_or_else(String::new, |wood| format!(" on wood {wood}"));
+            let travel = job
+                .travel_mm
+                .map_or_else(String::new, |mm| format!(", travel={mm} mm"));
             println!(
-                "Engine {}{} {:?}  {} ms of thrust left, firing={}",
-                job.engine, stand, job.stage, job.remaining_ms, job.firing
+                "Engine {}{} {:?}  {} ms of thrust left, firing={}{}",
+                job.engine, stand, job.stage, job.remaining_ms, job.firing, travel
             );
         }
     }

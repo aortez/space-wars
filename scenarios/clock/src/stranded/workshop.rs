@@ -1,10 +1,16 @@
 //! A delivered block on the bank can hold a small engine. Leave the
 //! digit steps alone. Work only in quiet weather, with a clear path back.
+mod sled;
+
 use super::*;
 use engine_common::ClockWorkshop;
 pub(super) use engine_common::ClockWorkshopStage as Stage;
 use engine_rapier::{
-    spaceling::{grip::HAND_OFFSET, jetpack, joinery::TestStand},
+    spaceling::{
+        grip::HAND_OFFSET,
+        jetpack,
+        joinery::{SledRun, TestStand},
+    },
     thruster::Thruster,
     world::{JointId, JointRole},
 };
@@ -26,6 +32,8 @@ pub(crate) struct Workshop {
     pub(super) hand: Option<Vec2>,
     pub fired: u64,
     pub last_pulse: Option<u64>,
+    run: Option<SledRun>,
+    travel_mm: Option<i32>,
 }
 
 impl Workshop {
@@ -46,6 +54,8 @@ impl Workshop {
             hand: None,
             fired: 0,
             last_pulse: None,
+            run: None,
+            travel_mm: None,
         }
     }
 
@@ -56,6 +66,7 @@ impl Workshop {
             timber: self.stand.map(|s| s.timber.body.entity.value()),
             remaining_ms: (self.jet.remaining() * 1000.).round() as u16,
             firing: self.last_pulse == Some(age),
+            travel_mm: self.travel_mm,
         }
     }
 
@@ -72,7 +83,25 @@ impl Workshop {
     }
 
     fn active(&self) -> bool {
-        !matches!(self.stage, Stage::Loose | Stage::Tested | Stage::Stopped)
+        !matches!(
+            self.stage,
+            Stage::Loose | Stage::Tested | Stage::Parked | Stage::Stopped
+        )
+    }
+
+    // Both the proof burn and launch need a steady operator behind
+    // the motor. Give the pilot a second to watch the settled rig.
+    fn clear_of_exhaust(&mut self, pilot: &mut Stranded, edge: f32, side: f32) -> bool {
+        let dx = edge - side * RETREAT - pilot.feet.x;
+        let near = dx.abs() < 0.1;
+        if !near && pilot.phase != Phase::Walking {
+            pilot.enter(Phase::Walking);
+        }
+        pilot.control.walk = (dx * 1.4).clamp(-0.45, 0.45);
+        if near && pilot.phase != Phase::Standing {
+            pilot.enter(Phase::Standing);
+        }
+        self.ready(near && pilot.still >= STAND_TICKS, SECOND)
     }
 
     // When the timber is on the right, approach the jet from the left.
@@ -262,19 +291,22 @@ impl Workshop {
         around: Surroundings<'_>,
     ) -> Option<()> {
         let bench = self.stand?;
-        let (left, right) = world.body_solid_bounds(bench.timber.body)?;
-        let side = (left.x + right.x - 2. * self.mark).signum();
         let age = pilot.age;
-        let elapsed = age - self.since;
         if age - self.started > scavenging::LIMIT
             || around.event.is_some()
             || !around.floor
             || !matches!(pilot.place, Place::Floor(_))
             || !world.contains_body(self.jet.body())
-            || (self.stage != Stage::Pinning && !bench.anchored(world))
         {
             return None;
         }
+        if self.converting() {
+            return self.work_on_sled(pilot, world, suit, bench);
+        }
+        if self.stage != Stage::Pinning && !bench.anchored(world) {
+            return None;
+        }
+        let (left, right) = world.body_solid_bounds(bench.timber.body)?;
         match self.stage {
             Stage::Pinning => {
                 pilot.facing = (0.5 * (left.x + right.x) - pilot.feet.x).signum();
@@ -297,7 +329,8 @@ impl Workshop {
                 if pilot.phase != Phase::Standing {
                     pilot.enter(Phase::Standing);
                 }
-                if elapsed >= SET_PIN {
+                if age - self.since >= SET_PIN {
+                    let side = (left.x + right.x - 2. * self.mark).signum();
                     if !bench.fasten(&pilot.spaceling, world, pilot.facing)
                         || !pilot.approach_wood(world, self.pickup(pilot, side), true)
                     {
@@ -314,12 +347,7 @@ impl Workshop {
                 if !bench.secured(world, &self.jet) {
                     return None;
                 }
-                let dx = edge - side * RETREAT - pilot.feet.x;
-                pilot.control.walk = (dx * 1.4).clamp(-0.45, 0.45);
-                if dx.abs() < 0.1 && pilot.phase != Phase::Standing {
-                    pilot.enter(Phase::Standing);
-                }
-                if self.ready(dx.abs() < 0.1 && pilot.still >= STAND_TICKS, SECOND) {
+                if self.clear_of_exhaust(pilot, edge, side) {
                     self.enter(Stage::Firing, age);
                 }
             }
@@ -348,18 +376,19 @@ impl Stranded {
         let Some(shop) = &self.workshop else {
             return false;
         };
-        let plan = if shop.stage == Stage::Loose
-            && self.phase == Phase::Standing
+        let idle = self.phase == Phase::Standing
             && matches!(self.place, Place::Floor(_))
             && self.age >= self.until
             && around.floor
-            && around.event.is_none()
-        {
+            && around.event.is_none();
+        let plan = if idle && shop.stage == Stage::Loose {
             shop.plan(self, world, around, suit)
         } else {
             None
         };
-        if plan.is_none() && !shop.active() {
+        let convert =
+            idle && shop.stage == Stage::Tested && shop.can_convert(self, world, around, suit);
+        if plan.is_none() && !convert && !shop.active() {
             return false;
         }
         // The job can direct the suit and launch a flight.
@@ -368,6 +397,9 @@ impl Stranded {
             shop.stand = Some(stand);
             shop.started = self.age;
             shop.enter(Stage::Pinning, self.age);
+        } else if convert {
+            shop.started = self.age;
+            shop.enter(Stage::Unclamping, self.age);
         }
         let ongoing = shop.work(self, world, suit, around).is_some();
         self.workshop = Some(shop);
@@ -398,7 +430,8 @@ impl Stranded {
         let Some(shop) = self.workshop.as_mut().filter(|s| s.active()) else {
             return;
         };
-        if let Some(stand) = shop.stand
+        if !shop.converting()
+            && let Some(stand) = shop.stand
             && !stand.secured(world, &shop.jet)
         {
             world.remove_connection(stand.foot);
@@ -414,17 +447,28 @@ impl Stranded {
     }
 
     /// Check again at the step boundary. Another event may have
-    /// started, or a joint broken, since the decision to test.
+    /// started, or a joint broken, since the decision to fire.
     pub(super) fn run_engine(&mut self, world: &mut PhysicsWorld) {
-        let Some(shop) = self.workshop.as_mut().filter(|s| s.stage == Stage::Firing) else {
+        let Some(shop) = self.workshop.as_mut() else {
             return;
         };
-        if self.still >= STAND_TICKS
-            && shop.fired < TEST
-            && shop.stand.is_some_and(|stand| {
-                stand.test_fire(&self.spaceling, world, &mut shop.jet, DT) > 0.
-            })
-        {
+        let fired = match shop.stage {
+            Stage::Firing => {
+                self.still >= STAND_TICKS
+                    && shop.fired < TEST
+                    && shop.stand.is_some_and(|stand| {
+                        stand.test_fire(&self.spaceling, world, &mut shop.jet, DT) > 0.
+                    })
+            }
+            Stage::Driving => {
+                self.still >= STAND_TICKS
+                    && shop
+                        .run
+                        .is_some_and(|run| run.fire(&self.spaceling, world, &mut shop.jet, DT) > 0.)
+            }
+            _ => return,
+        };
+        if fired {
             shop.last_pulse = Some(self.age + 1);
             shop.fired += 1;
         } else {

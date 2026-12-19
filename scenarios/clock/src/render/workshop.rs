@@ -101,7 +101,7 @@ fn exhaust(frame: &mut RenderFrame, bounds: Bounds, nozzle: Vec2, out: Vec2, tic
     let sway = 0.034 * (t * 1.37).sin();
     let at = |x, y| nozzle + out * (height * y) + across * (x + sway * y);
     for (width, length, color) in [
-        (0.145, 1., faded(RenderColor::rgb(0.15, 0.57, 1.), 0.34)),
+        (0.11, 1., faded(RenderColor::rgb(0.15, 0.57, 1.), 0.34)),
         (0.095, 0.92, RenderColor::rgb(0.12, 0.74, 1.)),
         (0.069, 0.68, RenderColor::rgb(0.51, 0.97, 1.)),
         (0.047, 0.44, CERAMIC),
@@ -133,10 +133,9 @@ pub(super) fn render(
     };
     let layer = CREATURE_LAYER;
     if let Some(stand) = shop.stand
-        && let Some((foot, angle)) = world.connection_pose(stand.foot)
+        && let Some((foot, _)) = world.connection_pose(stand.foot)
+        && let Some(head) = stand.peg_head(world)
     {
-        let up = Vec2::from_radians(angle);
-        let head = foot + up * 0.47;
         strip(frame, layer, foot, head, 0.09, bounds, STEEL);
         strip(frame, layer, foot, head, 0.052, bounds, BRASS);
         disc(frame, layer, head, 0.067, bounds, STEEL);
@@ -164,10 +163,22 @@ pub(super) fn render(
     {
         let axis = Vec2::from_radians(angle);
         let anchor = root - axis * 0.085;
-        let end = root + axis * (2. * thruster::HALF.y);
+        // An end clamp stops at the tank band. Keep the valve and
+        // exhaust bell clear when the pilot turns the motor on its side.
+        let end_mounted = axis.dot(Vec2::from_radians(pose.angle)).abs() > 0.9;
+        let length = if end_mounted {
+            thruster::HALF.x - 0.065
+        } else {
+            2. * thruster::HALF.y
+        };
+        let end = root + axis * length;
         strip(frame, layer, anchor, end, 0.062, bounds, STEEL);
         strip(frame, layer, anchor, end, 0.025, bounds, EDGE);
         disc(frame, layer, anchor, 0.049, bounds, STEEL);
         disc(frame, layer, anchor, 0.025, bounds, BRASS);
+        if end_mounted {
+            disc(frame, layer, end, 0.04, bounds, STEEL);
+            disc(frame, layer, end, 0.019, bounds, EDGE);
+        }
     }
 }

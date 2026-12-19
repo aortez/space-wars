@@ -1997,6 +1997,14 @@ pub enum ClockWorkshopStage {
     Retreating,
     Firing,
     Tested,
+    Unclamping,
+    Turning,
+    Seating,
+    Unpinning,
+    Clearing,
+    Driving,
+    Coasting,
+    Parked,
     Stopped,
 }
 
@@ -2011,6 +2019,9 @@ pub struct ClockWorkshop {
     pub remaining_ms: u16,
     /// The engine delivered thrust during this physics step.
     pub firing: bool,
+    /// Block displacement along the launch direction in the floor's frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub travel_mm: Option<i32>,
 }
 
 /// A losing tank's spaceling that the hills left behind, staying on the

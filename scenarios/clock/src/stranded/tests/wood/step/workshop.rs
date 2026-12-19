@@ -4,6 +4,8 @@ use super::*;
 use crate::stranded::workshop::{Stage as Work, Workshop};
 use engine_rapier::thruster;
 
+mod sled;
+
 fn visit() -> ClockState {
     let mut state = first_shower_after(4. / 3., 3268, [12, 28, 6], advance_clock, 9 * SECOND);
     drop_tree(&mut state, advance_clock);
@@ -19,7 +21,7 @@ fn workshop(state: &ClockState) -> &Workshop {
 
 fn until(stage: Work) -> ClockState {
     let mut state = visit();
-    for _ in 0..45 * SECOND {
+    for _ in 0..70 * SECOND {
         if workshop(&state).stage == stage {
             return state;
         }
