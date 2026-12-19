@@ -44,9 +44,10 @@ pub enum Command {
     Ruts,
     Slides,
     Quarry,
+    Cascade,
 }
 impl Command {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::AimDown,
         Self::AimUp,
         Self::PowerDown,
@@ -73,6 +74,7 @@ impl Command {
         Self::Ruts,
         Self::Slides,
         Self::Quarry,
+        Self::Cascade,
     ];
 }
 

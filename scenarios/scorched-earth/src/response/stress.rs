@@ -37,6 +37,7 @@ pub struct Bearing {
 #[derive(Clone, Default, Serialize)]
 pub(crate) struct Support {
     report: SupportReport,
+    cascade: bool,
     // Only the dominant crack grows. Until the next damage quantum its
     // progress belongs to this particular bearing and cannot jump a gap.
     front: Option<CellCoord>,
@@ -58,21 +59,22 @@ impl ScorchedState {
             self.driving[1] = driving::TankDrive::new(target);
         }
         let mut support = Support {
+            cascade: self.cascade_report().is_some(),
             report: SupportReport {
                 on_top,
                 ..Default::default()
             },
             ..Default::default()
         };
-        support.measure(&self.terrain[0].terrain, &[]);
+        support.measure(&self.terrain[0].terrain, &[], &[]);
         self.response.as_mut().unwrap().support = Some(support);
     }
 }
 
-struct Wheel {
-    at: CellCoord,
-    x: f32,
-    mass: f32,
+pub(super) struct PointLoad {
+    pub at: CellCoord,
+    pub x: f32,
+    pub mass: f32,
 }
 
 impl Duel {
@@ -90,7 +92,7 @@ impl Duel {
     // Quasi-static wheel loads, not the transient impulse of a landing.
     // Share the actual vehicle mass among its supported wheels. Count only
     // the portion borne directly by fixed terrain, never airborne weight.
-    fn wheel_loads(&self, physics: &PhysicsWorld) -> Vec<Wheel> {
+    fn wheel_loads(&self, physics: &PhysicsWorld) -> Vec<PointLoad> {
         let base = &self.terrain[0];
         let mut loads = Vec::with_capacity(4);
         for gear in &self.running_gear {
@@ -120,7 +122,7 @@ impl Duel {
                     .geometry
                     .contact_cell(&base.terrain, p.position, p.normal)
                 {
-                    loads.push(Wheel {
+                    loads.push(PointLoad {
                         at,
                         x: p.position.x,
                         mass,
@@ -135,12 +137,26 @@ impl Duel {
         if self.support_report().is_none() {
             return;
         }
-        let loads = self.wheel_loads(physics);
+        let wheels = self.wheel_loads(physics);
+        let mut rubble = Vec::new();
+        if self
+            .cascade_report()
+            .is_some_and(|c| matches!(c.mode, CascadeMode::Weight | CascadeMode::Both))
+        {
+            self.pile_loads(physics, &mut rubble);
+        }
         let (mut ground, Some(trial)) = self.materials() else {
             return;
         };
+        if let Some(c) = &mut trial.cascade {
+            c.carried_tonnes = rubble
+                .iter()
+                .filter(|w| cascade::lower(w.at))
+                .fold(0., |sum, w| sum + w.mass);
+            c.peak_tonnes = c.peak_tonnes.max(c.carried_tonnes);
+        }
         let s = trial.support.as_mut().unwrap();
-        let Some(at) = s.inspect(&ground.terrain[0].terrain, &loads) else {
+        let Some(at) = s.inspect(&ground.terrain[0].terrain, &wheels, &rubble) else {
             return;
         };
         let cell = ground.terrain[0].terrain.cell(at).unwrap();
@@ -153,6 +169,15 @@ impl Duel {
         };
         s.progress -= f32::from(amount);
         s.report.damage += u32::from(amount);
+        if let Some(c) = &mut trial.cascade
+            && cascade::lower(at)
+        {
+            c.lower_damage += u32::from(amount);
+            if amount == cell.durability {
+                c.lower_shed += 1;
+                c.secondary_tonnes += release.tonnes;
+            }
+        }
         if amount == cell.durability {
             s.report.shed += 1;
             s.report.detached += release.detached;
@@ -162,7 +187,7 @@ impl Duel {
         }
         // Keep the overlay and the reported load on the surviving geometry.
         // This second reading must not advance the fracture clock.
-        s.measure(&ground.terrain[0].terrain, &loads);
+        s.measure(&ground.terrain[0].terrain, &wheels, &rubble);
     }
 }
 
@@ -170,12 +195,18 @@ impl Duel {
 struct Load {
     rock: f32,
     tanks: f32,
+    rubble: f32,
     first_moment: f32,
 }
 
 impl Support {
-    fn inspect(&mut self, field: &Terrain, wheels: &[Wheel]) -> Option<CellCoord> {
-        let peak = self.measure(field, wheels);
+    fn inspect(
+        &mut self,
+        field: &Terrain,
+        wheels: &[PointLoad],
+        rubble: &[PointLoad],
+    ) -> Option<CellCoord> {
+        let peak = self.measure(field, wheels, rubble);
         let ratio = self.report.ratio;
         if ratio <= 1. || peak != self.front {
             self.progress = 0.;
@@ -187,7 +218,12 @@ impl Support {
         (self.progress >= f32::from(QUANTUM.min(field.cell(at)?.durability))).then_some(at)
     }
 
-    fn measure(&mut self, field: &Terrain, wheels: &[Wheel]) -> Option<CellCoord> {
+    fn measure(
+        &mut self,
+        field: &Terrain,
+        wheels: &[PointLoad],
+        rubble: &[PointLoad],
+    ) -> Option<CellCoord> {
         self.bearings.clear();
         self.report = SupportReport {
             ratio: 0.,
@@ -203,15 +239,26 @@ impl Support {
         // given cut, regardless of how many feet support the same crown.
         let width = field.width() as usize;
         let mut seen = vec![0u32; field.cells().len()];
+        let mut group = 0;
         let solid = |at| field.cell(at).is_some_and(|cell| cell.material == DIRT);
         let mut stack = Vec::new();
         let mut base = Vec::new();
-        for y in (field.height() as i32 / 2 + ROAD + 1)..field.height() as i32 {
-            for x in 0..field.width() as i32 {
+        let road = if self.cascade { PIT_FLOOR } else { ROAD };
+        for y in (field.height() as i32 / 2 + road + 1)..field.height() as i32 {
+            let row = group;
+            // Below the road only the right-hand pit contains a structure.
+            // Still follow any real connection across the lip of the pit.
+            let start = if y <= field.height() as i32 / 2 + ROAD {
+                field.width() as i32 / 2
+            } else {
+                0
+            };
+            for x in start..field.width() as i32 {
                 let root = CellCoord::new(x, y);
-                if !solid(root) || seen[y as usize * width + x as usize] == y as u32 {
+                if !solid(root) || seen[y as usize * width + x as usize] > row {
                     continue;
                 }
+                group += 1;
                 base.clear();
                 stack.push(root);
                 let mut load = Load::default();
@@ -220,10 +267,10 @@ impl Support {
                         continue;
                     }
                     let mark = &mut seen[at.y as usize * width + at.x as usize];
-                    if *mark == y as u32 {
+                    if *mark > row {
                         continue;
                     }
-                    *mark = y as u32;
+                    *mark = group;
                     let mass = CELL_SIZE * CELL_SIZE;
                     load.rock += mass;
                     load.first_moment += mass * field.cell_center(at).x;
@@ -243,6 +290,14 @@ impl Support {
                     ]);
                 }
                 if !base.is_empty() {
+                    // Unlike the wheels, a pile can have hundreds of feet.
+                    // Count them once per connected mass, not once per cell.
+                    for p in rubble {
+                        if seen[p.at.y as usize * width + p.at.x as usize] == group {
+                            load.rubble += p.mass;
+                            load.first_moment += p.x * p.mass;
+                        }
+                    }
                     self.section(field, &base, &load, &mut peak);
                 }
             }
@@ -259,7 +314,7 @@ impl Support {
     ) {
         let count = base.len() as f32;
         let axis = base.iter().map(|&c| field.cell_center(c).x).sum::<f32>() / count;
-        let mass = load.rock + load.tanks;
+        let mass = load.rock + load.tanks + load.rubble;
         let moment = (load.first_moment - mass * axis) * GRAVITY;
         let pressure = mass * GRAVITY / (count * CELL_SIZE);
         // Parallel axis theorem for disjoint strips. For a solid section

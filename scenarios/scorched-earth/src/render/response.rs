@@ -161,9 +161,10 @@ fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
             Command::Drop,
             Command::Course,
             Command::Quarry,
+            Command::Cascade,
         ])
         .enumerate()
-        .map(|(i, (scene, command))| (scene, Vec2::new((i as f32 - 3.) * 6.85, 13.5), command))
+        .map(|(i, (scene, command))| (scene, Vec2::new((i as f32 - 3.5) * 6., 13.5), command))
 }
 
 fn toggle(scene: Landscape) -> Vec2 {
@@ -171,7 +172,10 @@ fn toggle(scene: Landscape) -> Vec2 {
 }
 
 pub(crate) fn response_button(at: Vec2, scene: Landscape) -> Option<Command> {
-    if scene == Landscape::Quarry && (at.x + 17.).abs() <= 6.5 && (at.y - 7.).abs() <= 0.95 {
+    if matches!(scene, Landscape::Quarry | Landscape::Cascade)
+        && (at.x + 17.).abs() <= 6.5
+        && (at.y - 7.).abs() <= 0.95
+    {
         return Some(Command::Strength);
     }
     let d = at - toggle(scene);
@@ -200,7 +204,7 @@ pub(crate) fn response_button(at: Vec2, scene: Landscape) -> Option<Command> {
     }
     tabs().find_map(|(_, center, command)| {
         let d = at - center;
-        (d.x.abs() <= 3.25 && d.y.abs() <= 1.25).then_some(command)
+        (d.x.abs() <= 2.85 && d.y.abs() <= 1.25).then_some(command)
     })
 }
 
@@ -281,10 +285,19 @@ fn pillar_panel(frame: &mut RenderFrame, state: &ScorchedState) {
     let at = Vec2::new(-17., 7.);
     let d = Vec2::new(6.5, 0.95);
     let report = state.support_report();
-    let mode = match report {
-        None => "Stress off",
-        Some(r) if r.on_top => "P2 on top",
-        _ => "P2 below",
+    let mode = if let Some(c) = state.cascade_report() {
+        match c.mode {
+            CascadeMode::Both => "Hit + load",
+            CascadeMode::Impact => "Hit only",
+            CascadeMode::Weight => "Load only",
+            CascadeMode::Off => "Neither",
+        }
+    } else {
+        match report {
+            None => "Stress off",
+            Some(r) if r.on_top => "P2 on top",
+            _ => "P2 below",
+        }
     };
     rect(frame, 10, at - d, at + d, RIDGE_COLOR);
     text(frame, at, format!("Tab+K   {mode}"), 14., GOLD);
@@ -303,6 +316,40 @@ fn pillar_panel(frame: &mut RenderFrame, state: &ScorchedState) {
         };
         let bar = Vec2::new(0.20 * b.ratio.min(1.), 0.067);
         rect(frame, -4, b.center - bar, b.center + bar, tint);
+    }
+    if let Some(c) = state.cascade_report() {
+        let lines = [
+            (
+                format!("Peak {:.2}x   {:.1} t load", load.ratio, c.carried_tonnes),
+                if load.ratio > 1. { alert } else { INK },
+            ),
+            (
+                if c.lower_hits == 0 {
+                    "No shelf hit yet".to_owned()
+                } else {
+                    format!("Hit {:.1} m/s", c.first_speed)
+                },
+                FAINT,
+            ),
+            (
+                if c.refused > 0 || load.refused {
+                    "No room for debris".to_owned()
+                } else {
+                    format!("Lower fall {:.2} t", c.secondary_tonnes)
+                },
+                GOLD,
+            ),
+        ];
+        for (i, (line, tint)) in lines.into_iter().enumerate() {
+            text(
+                frame,
+                at - Vec2::new(0., 1.8 + i as f32 * 1.3),
+                line,
+                13.,
+                tint,
+            );
+        }
+        return;
     }
     let status = if load.refused {
         "No room for debris".to_owned()
@@ -428,8 +475,8 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
         rect(
             frame,
             10,
-            at - Vec2::new(3.25, 1.25),
-            at + Vec2::new(3.25, 1.25),
+            at - Vec2::new(2.85, 1.25),
+            at + Vec2::new(2.85, 1.25),
             if on { GOLD } else { RIDGE_COLOR },
         );
         text(frame, at, scene.label(), 16., if on { PLATE } else { INK });
@@ -581,7 +628,8 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
     } else if let Some(guns) = &trial.lasers {
         let cuts = guns.iter().map(|g| g.cuts).sum::<u32>();
         let mass = guns.iter().map(|g| g.detached_tonnes).sum::<f32>()
-            + state.support_report().map_or(0., |s| s.detached_tonnes);
+            + state.support_report().map_or(0., |s| s.detached_tonnes)
+            + trial.cascade.map_or(0., |c| c.detached_tonnes);
         if state.support_report().is_some_and(|r| r.on_top) {
             text(
                 frame,

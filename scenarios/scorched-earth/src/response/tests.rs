@@ -2,6 +2,7 @@ use super::*;
 use engine_rapier::{terrain::PreparedRelease, world::ContactPoint};
 use engine_terrain::CellCoord;
 
+mod cascade;
 mod erosion;
 mod fines;
 mod flood;
@@ -352,6 +353,7 @@ fn trial_controls_reset_only_the_trial_and_preserve_the_seats() {
         Landscape::Valley,
         Landscape::Dam,
         Landscape::Quarry,
+        Landscape::Cascade,
         Landscape::Bank,
     ] {
         s.command(Command::Demo);

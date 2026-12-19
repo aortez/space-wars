@@ -292,7 +292,7 @@ impl Ground<'_> {
         None
     }
 
-    fn apply_pulse(
+    pub(super) fn apply_pulse(
         &mut self,
         physics: &mut PhysicsWorld,
         dust: &mut Dust,

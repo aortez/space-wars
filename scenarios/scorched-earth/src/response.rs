@@ -2,6 +2,8 @@
 //! contact law, and release path. Valley also offers a dirt load.
 use super::*;
 
+mod cascade;
+pub use cascade::{CascadeMode, CascadeReport};
 mod dust;
 pub use dust::DustReport;
 
@@ -27,6 +29,7 @@ mod tests;
 pub(super) const HARDNESS: u8 = 100;
 /// Cell row of the upper road, relative to the centre of the field.
 const ROAD: i32 = -10;
+const PIT_FLOOR: i32 = -34;
 /// Original surface under the marked strip on the two bank profiles.
 pub(super) const CREST: Vec2 = Vec2::new(0.5 * CELL_SIZE, 6.5 * CELL_SIZE);
 
@@ -39,10 +42,11 @@ pub enum Landscape {
     Valley,
     Dam,
     Quarry,
+    Cascade,
 }
 
 impl Landscape {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Bank,
         Self::Ridge,
         Self::Canopy,
@@ -50,10 +54,11 @@ impl Landscape {
         Self::Valley,
         Self::Dam,
         Self::Quarry,
+        Self::Cascade,
     ];
 
     pub(super) fn deep(self) -> bool {
-        matches!(self, Self::Canopy | Self::Quarry)
+        matches!(self, Self::Canopy | Self::Quarry | Self::Cascade)
     }
 
     pub fn label(self) -> &'static str {
@@ -65,6 +70,7 @@ impl Landscape {
             Self::Valley => "Valley",
             Self::Dam => "Dam",
             Self::Quarry => "Quarry",
+            Self::Cascade => "Cascade",
         }
     }
 
@@ -85,6 +91,7 @@ impl Landscape {
                 let feature = match self {
                     Self::Valley | Self::Dam => false,
                     Self::Quarry => laser::rock(x, y),
+                    Self::Cascade => laser::rock(x, y) || cascade::rock(x, y),
                     Self::Bank => bank,
                     Self::Split => bank && !(-5..=-4).contains(&x),
                     Self::Ridge => {
@@ -95,9 +102,10 @@ impl Landscape {
                             || ((-4..=21).contains(&x) && (1..=10).contains(&y))
                     }
                 };
-                let floor = if (self == Self::Canopy && x >= -4) || (self == Self::Quarry && x >= 0)
+                let floor = if (self == Self::Canopy && x >= -4)
+                    || (matches!(self, Self::Quarry | Self::Cascade) && x >= 0)
                 {
-                    -34
+                    PIT_FLOOR
                 } else if self == Self::Valley {
                     valley::floor(x)
                 } else if self == Self::Dam {
@@ -128,6 +136,7 @@ impl Landscape {
             (_, Self::Valley) => 11.,
             (0, _) => -18.,
             (_, Self::Canopy | Self::Quarry) => 8.,
+            (_, Self::Cascade) => 6.5,
             _ => 18.,
         };
         Vec2::new(
@@ -173,6 +182,7 @@ pub(super) struct Trial {
     pub dust: dust::Dust,
     pub lasers: Option<[Laser; 2]>,
     pub support: Option<stress::Support>,
+    pub cascade: Option<CascadeReport>,
     pub guns: Option<[DirtGun; 2]>,
     pub flood: Option<Box<flood::Flood>>,
 }
@@ -185,7 +195,9 @@ impl Trial {
             dust: dust::Dust::new(),
             flood: None,
             support: None,
-            lasers: (scene == Landscape::Quarry).then(|| [Laser::new(); 2]),
+            cascade: (scene == Landscape::Cascade).then(CascadeReport::default),
+            lasers: matches!(scene, Landscape::Quarry | Landscape::Cascade)
+                .then(|| [Laser::new(); 2]),
             guns: (scene == Landscape::Valley).then(|| [DirtGun::new(true), DirtGun::new(false)]),
         }
     }
@@ -210,7 +222,10 @@ impl ScorchedState {
         // sections with one tap. Only physical encounters change the path.
         state.tanks[0].elevation = 24.0_f32.to_radians();
         state.tanks[0].speed = 20.;
-        if scene == Landscape::Quarry {
+        if matches!(scene, Landscape::Quarry | Landscape::Cascade) {
+            if scene == Landscape::Cascade {
+                state.enable_support(false);
+            }
             state.tanks[0].elevation = 14f32.to_radians();
         } else if scene == Landscape::Valley {
             state.tanks[0].elevation = 62f32.to_radians();
@@ -247,12 +262,13 @@ impl ScorchedState {
             Command::Drop => Landscape::Valley,
             Command::Course => Landscape::Dam,
             Command::Quarry => Landscape::Quarry,
+            Command::Cascade => Landscape::Cascade,
             Command::Mud | Command::Debris | Command::Ruts | Command::Slides
                 if scene == Landscape::Dam =>
             {
                 scene
             }
-            Command::Barrage if scene == Landscape::Quarry => {
+            Command::Barrage if matches!(scene, Landscape::Quarry | Landscape::Cascade) => {
                 let selected = self.selected;
                 let gun = &mut self.response.as_mut().unwrap().lasers.as_mut().unwrap()[selected];
                 gun.enabled = !gun.enabled;
@@ -276,12 +292,17 @@ impl ScorchedState {
                 Landscape::Split => Landscape::Valley,
                 Landscape::Valley => Landscape::Dam,
                 Landscape::Dam => Landscape::Quarry,
-                Landscape::Quarry => Landscape::Bank,
+                Landscape::Quarry => Landscape::Cascade,
+                Landscape::Cascade => Landscape::Bank,
             },
             Command::Strength
                 if !matches!(
                     scene,
-                    Landscape::Bank | Landscape::Split | Landscape::Dam | Landscape::Quarry
+                    Landscape::Bank
+                        | Landscape::Split
+                        | Landscape::Dam
+                        | Landscape::Quarry
+                        | Landscape::Cascade
                 ) =>
             {
                 return true;
@@ -299,8 +320,10 @@ impl ScorchedState {
         };
         let two = self.config.two_player;
         let previous = &self.response.as_ref().unwrap().dust.totals;
-        let fine = matches!(next, Landscape::Valley | Landscape::Dam | Landscape::Quarry)
-            || command == Command::Strength
+        let fine = matches!(
+            next,
+            Landscape::Valley | Landscape::Dam | Landscape::Quarry | Landscape::Cascade
+        ) || command == Command::Strength
             || (previous.enabled ^ (command == Command::Barrage));
         let coat = fine
             && matches!(next, Landscape::Bank | Landscape::Split)
@@ -324,8 +347,22 @@ impl ScorchedState {
                 Some(true) => None,
             };
         }
+        let cascade = self.cascade_report().map(|c| {
+            if command == Command::Strength {
+                c.mode.next()
+            } else {
+                c.mode
+            }
+        });
         *self = Self::terrain_trial(next, self.seed);
-        if next == Landscape::Quarry
+        if let Some(mode) = cascade
+            && let Some(trial) = self.response.as_mut()
+            && let Some(report) = trial.cascade.as_mut()
+        {
+            report.mode = mode;
+        }
+        if scene == next
+            && next == Landscape::Quarry
             && let Some(on_top) = support
         {
             self.enable_support(on_top);

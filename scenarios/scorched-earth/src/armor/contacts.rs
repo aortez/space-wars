@@ -97,8 +97,14 @@ pub(crate) struct GroundImpact {
     pub work: f32,
 }
 
-/// One side's share in world units. Look up a point only for the one
-/// charge that can change a field this step.
+pub(crate) struct TerrainHit {
+    pub target: PhysicsId,
+    pub impact: GroundImpact,
+    /// Cascade also uses the bank's own share of this same contact.
+    pub receiver: Option<GroundImpact>,
+}
+
+/// One side's share in world units. Only locate the strongest impact.
 struct GroundStrike {
     target: PhysicsId,
     episode: EpisodeId,
@@ -422,7 +428,7 @@ impl Duel {
         &mut self,
         world: &mut PhysicsWorld,
         host: &mut impl ContactSurfaces,
-    ) -> Option<(PhysicsId, GroundImpact)> {
+    ) -> Option<TerrainHit> {
         if !world.admits_speculative_arrivals() {
             return None;
         }
@@ -491,6 +497,7 @@ impl Duel {
         // Work and energy in Scorched's units.
         let back = f64::from(scale).powi(-4);
         let mut strongest: Option<GroundStrike> = None;
+        let mut receiver = None;
         for charge in charges {
             let (ContactCharge::Charged {
                 sources,
@@ -506,8 +513,8 @@ impl Duel {
             let slots = sources.map(slot);
             if slots == [None, None] {
                 // A host nominates bodies that can chip its bank. The
-                // standalone trial spends the falling piece's share on
-                // that piece alone. A resting contact pays nothing.
+                // standalone trial can also spend each rock surface's
+                // own share. A resting contact pays nothing.
                 if (falling_terrain || !contacts.ground_strikers.is_empty())
                     && let ContactCharge::Charged {
                         episode, outcome, ..
@@ -526,6 +533,16 @@ impl Duel {
                         continue;
                     };
                     if outcome.consumed[side] > strongest.as_ref().map_or(0.0, |hit| hit.work) {
+                        receiver = (side != bank
+                            && self.response.as_ref().is_some_and(|t| t.cascade.is_some())
+                            && outcome.consumed[bank] > 0.)
+                            .then_some(GroundStrike {
+                                target: ground,
+                                episode,
+                                side: bank,
+                                speed: closing_speed,
+                                work: outcome.consumed[bank],
+                            });
                         strongest = Some(GroundStrike {
                             target: sources[side].region.id.entity,
                             episode,
@@ -562,7 +579,11 @@ impl Duel {
             contact_events.push(contact);
         }
         let strike = strongest?;
-        Some((strike.target, strike.locate(self, world)?))
+        Some(TerrainHit {
+            target: strike.target,
+            impact: strike.locate(self, world)?,
+            receiver: receiver.and_then(|r| r.locate(self, world)),
+        })
     }
 }
 

@@ -26,6 +26,8 @@ soaked banks collapse under their own weight.
 In [Quarry](quarry.md), a cutting laser can sever a support and drop
 a ledge onto the tank below. Switch on [Breaking Point](quarry-stress.md)
 and a partial cut can start a crack that spreads after the laser stops.
+In [The Cascade](quarry-cascade.md), the falling rock can smash through
+another shelf or break its support under the weight of the debris.
 
 ## Controls
 

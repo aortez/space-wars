@@ -51,8 +51,9 @@ pub use engine_rapier::terrain::DirtStrength as BankStrength;
 pub use material::MaterialBalance;
 pub use response::planet;
 pub use response::{
-    BeamTrace, Bearing, DirtFeed, DirtGun, DustReport, FloodReport, Landscape, Laser, LaserStop,
-    MudReport, ResponseReport, SedimentReport, SoilReport, SupportReport, WaterGun,
+    BeamTrace, Bearing, CascadeMode, CascadeReport, DirtFeed, DirtGun, DustReport, FloodReport,
+    Landscape, Laser, LaserStop, MudReport, ResponseReport, SedimentReport, SoilReport,
+    SupportReport, WaterGun,
 };
 pub use suspension::WheelTuning;
 
@@ -556,7 +557,12 @@ impl ScorchedState {
                 self.nudge_until = self.tick + 20;
                 self.manual_drive_armed = true;
             }
-            Command::Mud | Command::Debris | Command::Ruts | Command::Slides | Command::Quarry => {
+            Command::Mud
+            | Command::Debris
+            | Command::Ruts
+            | Command::Slides
+            | Command::Quarry
+            | Command::Cascade => {
                 return;
             }
             Command::CpuDrive => {

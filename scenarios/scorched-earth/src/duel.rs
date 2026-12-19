@@ -961,11 +961,20 @@ impl Duel {
             }
             self.shells = remaining;
         }
-        if let Some((target, impact)) = ground_impact {
+        if let Some(armor::contacts::TerrainHit {
+            target,
+            impact,
+            receiver,
+        }) = ground_impact
+        {
             if target == self.placement.ground() {
                 self.chip_ground(physics, impact);
             } else {
+                let work = impact.work;
                 self.land_fragment(physics, target, impact);
+                if let Some(bank) = receiver {
+                    self.receive_impact(physics, bank, work);
+                }
             }
         }
         self.slump(physics);
@@ -1051,6 +1060,9 @@ impl Duel {
             }
             if let Some(lasers) = trial.lasers {
                 payload["lasers"] = serde_json::json!(lasers);
+            }
+            if let Some(cascade) = &trial.cascade {
+                payload["cascade"] = serde_json::json!(cascade);
             }
             if let Some(support) = &trial.support {
                 payload["support"] = serde_json::json!(support);

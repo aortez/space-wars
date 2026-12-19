@@ -14,7 +14,8 @@ SPACEWARS_SCORCHED_TRIAL=quarry cargo run --locked --profile ci -p engine-client
 
 Tap **Tab + K** or click the stress button to cycle through three setups.
 Each change restarts the quarry. **T** resets the current setup. Leaving
-Quarry clears the setting.
+Quarry clears the setting. Press **V** for [The Cascade](quarry-cascade.md)
+to see a falling slab break a second shelf.
 
 | Setup | What to try |
 | --- | --- |

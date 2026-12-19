@@ -23,7 +23,7 @@ SPACEWARS_SCORCHED_TRIAL=quarry cargo run --locked --profile ci -p engine-client
    one near the head of the support.
 4. Tap **J** to switch the selected tank between laser and shells.
    **Up / Down** adjust shell speed. Switching preserves the charge and
-   the cut. **A / D** drive either tank. **V** returns to Bank.
+   the cut. **A / D** drive either tank. **V** opens [The Cascade](quarry-cascade.md).
 5. Press **Tab + K** to try [Breaking Point](quarry-stress.md). Cut part
    of the way through, release the trigger and watch the crack. Press
    **Tab + K** again to start P2 on the ledge and drive it toward the edge.
