@@ -2016,15 +2016,24 @@ pub enum ClockWorkshopStage {
     Stopped,
 }
 
-/// A plank bound for a sheltered digit. The pilot chooses both ground
-/// marks before making the cut. All positions are world X in millimeters.
+/// How the pilot intends to get the plank to the start of its climb.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClockSledDelivery {
+#[serde(rename_all = "kebab-case")]
+pub enum ClockPlankRoute {
+    Direct,
+    Sled,
+}
+
+/// The first survey can change as the pilot fits the motor and checks
+/// the bank. All positions are world X in millimeters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockPlankDelivery {
+    pub route: ClockPlankRoute,
     pub site: [u8; 3],
     pub plank: u64,
     pub target_mm: i32,
     pub pickup_mm: i32,
-    /// Signed miss along the launch direction until the hand closes.
+    /// Signed miss toward the pickup until the hand closes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_mm: Option<i32>,
 }
@@ -2044,7 +2053,7 @@ pub struct ClockWorkshop {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub travel_mm: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery: Option<ClockSledDelivery>,
+    pub delivery: Option<ClockPlankDelivery>,
 }
 
 /// A losing tank's spaceling that the hills left behind, staying on the

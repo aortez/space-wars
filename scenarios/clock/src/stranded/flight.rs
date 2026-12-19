@@ -439,6 +439,16 @@ impl Stranded {
         true
     }
 
+    /// A sled may have passed under a gate just short of the landing.
+    /// Stay at the surveyed height until the steeper final descent.
+    pub(super) fn cross_gate(&mut self, to: Vec2) {
+        if let Some(flight) = self.flight.as_mut() {
+            flight
+                .overflight
+                .get_or_insert(floor_clearance(to.x - self.feet.x));
+        }
+    }
+
     fn clear_crossing_at(&self, world: &PhysicsWorld, to: Vec2, rise: f32) -> bool {
         let spec = self.spaceling.spec();
         let low = self.feet.y.min(to.y) + rise + LANDING_GAP;
@@ -657,12 +667,17 @@ impl Stranded {
         let Some(mut flight) = self.flight else {
             return;
         };
-        // A low cleat is within an ordinary floor landing's tolerance.
-        // Keep aiming for its top until that specific piece bears the boots.
+        // A loose motor can roll under the landing mark. If the boots
+        // actually land on it, aim for its top so the pilot can step off
+        // and approach the nozzle. Keep a cleat's own boarding check.
         if matches!(self.place, Place::Floor(_))
             && self.boarding().is_none()
             && let Some(support) = suit.support
-            && around.floor_surface(support.collider)
+            && (around.floor_surface(support.collider)
+                || self.workshop.as_ref().is_some_and(|shop| {
+                    shop.stage == workshop::Stage::Fetching
+                        && support.collider == shop.jet.collider()
+                }))
             && (suit.motion.position.x - flight.goal.position.x).abs()
                 < CELL_HALF * self.layout.pitch
         {

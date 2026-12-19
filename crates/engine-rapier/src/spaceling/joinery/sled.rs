@@ -264,6 +264,31 @@ impl TestStand {
         jet: &Thruster,
         plank: Option<LooseWood>,
     ) -> Option<SledRun> {
+        let run = self.sled(pilot, world, jet, plank)?;
+        run.clearance(pilot, world, jet)?;
+        Some(run)
+    }
+
+    /// Survey a stationary load for pickup. Neither a runway nor a
+    /// clear exhaust is needed to lift by hand. Firing still checks both.
+    pub fn staged(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        jet: &Thruster,
+        plank: LooseWood,
+    ) -> Option<SledRun> {
+        let run = self.sled(pilot, world, jet, Some(plank))?;
+        run.at_start(world, jet).then_some(run)
+    }
+
+    fn sled(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        jet: &Thruster,
+        plank: Option<LooseWood>,
+    ) -> Option<SledRun> {
         let suit = self.operator(pilot, world)?;
         let board = Board::resting(world, self.timber, self.support, suit.up)?;
         let surface = world.collider_body(self.support)?;
@@ -277,7 +302,7 @@ impl TestStand {
         if Vec2::from_radians(angle).dot(forward) > -0.995 || anchor.distance_to(seat) > GAP {
             return None;
         }
-        let run = SledRun {
+        Some(SledRun {
             rig: self,
             engine: jet.body(),
             plank,
@@ -286,9 +311,7 @@ impl TestStand {
             forward: world.world_vector_to_body(surface, forward)?,
             up: world.world_vector_to_body(surface, suit.up)?,
             half: Vec2::new(board.half_width, board.half_height),
-        };
-        run.clearance(pilot, world, jet)?;
-        Some(run)
+        })
     }
 }
 
@@ -402,9 +425,22 @@ impl SledRun {
             && world.joints_on(self.engine).eq([self.rig.clamp])
     }
 
-    /// Count a delivery only after the load has come to rest, upright
-    /// on the same surface, with its motor still attached.
+    /// A stationary pickup or a postponed launch still needs the same
+    /// load resting at its original location relative to the bank.
+    pub fn at_start(self, world: &PhysicsWorld, jet: &Thruster) -> bool {
+        self.plank.is_some()
+            && self.motion(world).is_some_and(|(x, _)| x.abs() < GAP)
+            && self.settled(world, jet)
+    }
+
+    /// A powered delivery has to clear the starting footprint.
     pub fn parked(self, world: &PhysicsWorld, jet: &Thruster) -> bool {
+        self.motion(world)
+            .is_some_and(|(x, _)| x >= 2. * self.half.x)
+            && self.settled(world, jet)
+    }
+
+    fn settled(self, world: &PhysicsWorld, jet: &Thruster) -> bool {
         let Some(up) = world.body_vector_to_world(self.surface, self.up) else {
             return false;
         };
@@ -431,9 +467,7 @@ impl SledRun {
             && world
                 .motion(self.engine)
                 .is_some_and(|p| Vec2::from_radians(p.angle).dot(forward) > 0.995)
-            && self
-                .motion(world)
-                .is_some_and(|(x, v)| x >= 2. * self.half.x && v.abs() < 0.05)
+            && self.motion(world).is_some_and(|(_, v)| v.abs() < 0.05)
             && Board::resting(world, self.rig.timber, self.rig.support, up).is_some()
     }
 

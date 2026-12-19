@@ -10,6 +10,7 @@ impl Workshop {
         suit: SpacelingSnapshot,
         bench: TestStand,
         motion: BodyMotion,
+        around: Surroundings<'_>,
     ) -> Option<()> {
         let floor = pilot.layout.floor_y;
         let at = motion.position.x;
@@ -30,6 +31,33 @@ impl Workshop {
             )
         {
             return None;
+        }
+        // Pulling the high end toward the suit decides which end of
+        // the stand the motor will occupy. If this side rules out the
+        // climb, go over the casing and pull from the other side.
+        let forward = -side * Vec2::from_radians(motion.angle).y.signum();
+        let other = Vec2::new(at + side * 1.1, floor);
+        let [low, high] = pilot.floor_span();
+        if let Some(job) = &self.delivery
+            && job.direction() != forward
+            && job.present(pilot.layout, around)
+            && job.safe(pilot.layout, around)
+            && freight::Delivery::plan(pilot, world, around, bench, Some(forward), None).is_none()
+            && freight::Delivery::plan(pilot, world, around, bench, Some(-forward), None).is_some()
+            && (low..=high).contains(&other.x)
+            && !around.wet(other)
+            && !around.near_crow(other, pilot.layout.pitch)
+            && scavenging::lane_clear(
+                world,
+                &[body().entity, self.jet.body().entity],
+                at - side * 0.5,
+                at + side * 1.55,
+                floor,
+                scavenging::WALK_HEIGHT,
+            )
+            && pilot.approach_wood(world, other, true)
+        {
+            return Some(());
         }
         pilot.facing = side;
         // Reach the high corner with the wrist behind it. Pulling

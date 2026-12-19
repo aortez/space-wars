@@ -296,8 +296,8 @@ fn print_stranded(stranded: &engine_common::ClockStrandedState) {
                     .error_mm
                     .map_or_else(String::new, |mm| format!(", error={mm:+} mm"));
                 println!(
-                    "Plank {} for {:?}  target={} mm, pickup={} mm{}",
-                    load.plank, load.site, load.target_mm, load.pickup_mm, error
+                    "Plank {} for {:?} via {:?}  target={} mm, pickup={} mm{}",
+                    load.plank, load.site, load.route, load.target_mm, load.pickup_mm, error
                 );
             }
         }

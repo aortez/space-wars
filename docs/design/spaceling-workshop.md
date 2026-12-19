@@ -4,11 +4,12 @@ A stranded pilot can recover the auxiliary engine from its escape
 pod, fasten it to a block cut from a tree and fire it. The test
 succeeds when the same engine and block stay joined to the floor
 through half a second of thrust. The pilot must be clear of the
-stand and the nozzle must have room to vent. Given a clear runway,
-the pilot then [turns the stand into a sled](#turning-the-stand-into-a-sled)
-and uses the remaining charge to move the wood. If a covered ledge
-lines up, the pilot [cuts a plank and delivers it](spaceling-freight.md)
-to the point where it can pick it up for the climb.
+stand and the nozzle must have room to vent. The pilot surveys
+both sides of the block before fetching the motor. If a covered
+ledge offers a useful [place for a plank](spaceling-freight.md),
+the pilot can refit the stand, cut a step and lift it from the bank.
+A blocked lift can justify [sending the sled](#turning-the-stand-into-a-sled)
+to a better pickup. Without a job the stand stays anchored.
 
 ## Watch the nozzle
 
@@ -186,10 +187,11 @@ its ID, the chosen timber ID when available, the stage, milliseconds
 of burn time left and whether the last step applied thrust.
 At sled ignition `travel_mm` starts at zero. It records signed
 displacement up to the end of the attempt. `tested` marks a
-successful proof burn. On a loaded run, `delivery` gives the plank,
-target and pickup point. The pilot can leave it at `awaiting-pickup`.
-The stage reaches `parked` after an ordinary run or when the hand
-takes the plank from a loaded sled.
+successful proof burn. The provisional `delivery` helps with the
+fetch. The pilot surveys again at the tested stand. Follow
+`delivery.route` for a direct lift or a sled run. The pilot can leave
+a settled load at `awaiting-pickup`. Either route reaches `parked`
+when the pilot takes the plank. A direct lift leaves `travel_mm` unset.
 
 A new event, lost grip or broken mounting can stop the job. The
 pilot allows 30 seconds for building and testing the stand, then
@@ -225,13 +227,14 @@ gravity](world-scale.md). The engine cannot lift the pair, even
 without a rider. It can push them along a floor.
 
 The [pilot](../../scenarios/clock/src/stranded/workshop/sled.rs)
-looks for two meters of clear floor ahead of the block, space for
+checks for a useful destination. A powered run needs two meters
+of clear floor ahead of the block, space for
 the exhaust and walking room on the operator's side. It checks the
 full height of the load along the run, including any tilt while
 the peg is still flexing. A [low opening](spaceling-freight.md#when-does-the-sled-help)
-can admit the sled. If the peg is at the far end the pilot also
+can admit the sled even when the pilot cannot lift through it. If the peg is at the far end the pilot also
 needs 3.2 m of headroom for the jumps across and back. A blocked
-route leaves the stand intact.
+runway still allows a direct lift with clear working space.
 
 1. Take the load in the hand before releasing the clamp. Pull back,
    then let go as the casing starts to turn. Gravity and the floor
@@ -243,7 +246,7 @@ route leaves the stand intact.
 3. Reach the head of the peg from its own end of the block. Hop over
    if needed, pull for a second and return to the nozzle side. The
    hops use the usual jump, a brief jetpack burn and air steering.
-4. Step clear and watch the load settle. The [shared launch
+4. Saw the plank, step clear and watch the load settle. The [shared launch
    check](../../crates/engine-rapier/src/spaceling/joinery/sled.rs)
    requires a level block, a low end mount and an empty hand.
    Each pulse checks footing, alignment, the clamp, the operator's
@@ -264,6 +267,10 @@ the pilot can already reach the peg and skips both jumps.
 | Travel while coasting | 424 mm | 356 mm |
 | Distance at rest | 1.210 m | 1.087 m |
 | Parked at tick | 10,356 | 10,009 |
+
+The following measurements record the development of the motor
+and sled with intact blocks. The [transport comparison](spaceling-freight.md#comparing-the-two-routes)
+covers the pilot deciding when to fire for a real delivery.
 
 ### When the engine lands on end
 

@@ -79,23 +79,22 @@ impl Workshop {
         )
     }
 
-    pub(super) fn can_convert(
+    pub(super) fn plan_conversion(
         &self,
         pilot: &Stranded,
         world: &PhysicsWorld,
         around: Surroundings<'_>,
-    ) -> bool {
-        let Some(bench) = self.stand else {
-            return false;
-        };
-        let Some(site) = Site::locate(world, bench, &self.jet) else {
-            return false;
-        };
-        let Some(head) = bench.peg_head(world) else {
-            return false;
-        };
+    ) -> Option<freight::Delivery> {
+        let bench = self.stand?;
+        let site = Site::locate(world, bench, &self.jet)?;
+        let head = bench.peg_head(world)?;
+        let route = freight::Delivery::plan(pilot, world, around, bench, Some(site.side), None)?;
         let rear = site.back - site.side * (RETREAT + 0.35);
-        let end = site.front + site.side * RUNOUT;
+        let end = if route.direct() {
+            site.front
+        } else {
+            site.front + site.side * RUNOUT
+        };
         let floor = pilot.layout.floor_y;
         let [low, high] = pilot.floor_span();
         let except = [
@@ -103,7 +102,7 @@ impl Workshop {
             self.jet.body().entity,
             bench.timber.body.entity,
         ];
-        self.jet.remaining() > 0.
+        (self.jet.remaining() > 0.
             && (pilot.feet.x - rear).abs() < 1.
             && [rear, end, site.back, site.front].into_iter().all(|x| {
                 let at = Vec2::new(x, floor);
@@ -113,7 +112,7 @@ impl Workshop {
             })
             // Only the sled has to fit beyond the front of the block,
             // unless the operator must jump across to pull the peg.
-            && bench.sled_path_clear(&pilot.spaceling, world, &self.jet)
+            && (route.direct() || bench.sled_path_clear(&pilot.spaceling, world, &self.jet))
             && scavenging::lane_clear(world, &except, rear, site.front, floor, scavenging::WALK_HEIGHT)
             && (!site.far_pin(head)
                 || scavenging::lane_clear(
@@ -123,7 +122,7 @@ impl Workshop {
                     site.front + site.side,
                     floor,
                     3.2,
-                ))
+                ))).then_some(route)
     }
 
     pub(super) fn work_on_sled(
@@ -146,18 +145,11 @@ impl Workshop {
         if pinned != bench.anchored(world) || clamped != bench.clamped(world, &self.jet) {
             return None;
         }
-        let mut wait = false;
-        if let Some(job) = &self.delivery {
-            if !job.safe(pilot.layout, around) {
+        if !pinned {
+            let job = self.delivery.as_ref()?;
+            let staging = matches!(self.stage, Stage::Sawing | Stage::Clearing);
+            if !job.safe(pilot.layout, around) || (!staging && !job.present(pilot.layout, around)) {
                 return None;
-            }
-            if !job.present(pilot.layout, around) {
-                // Finish backing away from the motor, even if the
-                // destination disappeared after the cut.
-                if self.stage != Stage::Clearing {
-                    return None;
-                }
-                wait = true;
             }
         }
         match self.stage {
@@ -219,18 +211,19 @@ impl Workshop {
                 }
                 self.hand = bench.unpinning_point(&pilot.spaceling, world, pilot.facing);
                 if self.ready(self.hand.is_some(), SET_PIN) {
+                    let job = freight::Delivery::plan(
+                        pilot,
+                        world,
+                        around,
+                        bench,
+                        Some(side),
+                        self.delivery.as_ref(),
+                    )?;
                     if !bench.unpin(&pilot.spaceling, world, pilot.facing) {
                         return None;
                     }
-                    self.delivery = freight::Delivery::plan(pilot, world, around, bench, side);
-                    self.enter(
-                        if self.delivery.is_some() {
-                            Stage::Sawing
-                        } else {
-                            Stage::Clearing
-                        },
-                        age,
-                    );
+                    self.delivery = Some(job);
+                    self.enter(Stage::Sawing, age);
                 }
             }
             Stage::Sawing | Stage::Clearing => {
@@ -240,46 +233,23 @@ impl Workshop {
                 if self.stage == Stage::Sawing {
                     self.saw(pilot, world, bench, site.back, side);
                 } else if self.clear_of_exhaust(pilot, site.back, side) {
-                    if self
-                        .run
-                        .is_some_and(|run| !freight::Delivery::at_start(world, run))
-                    {
-                        return None;
-                    }
-                    let load = self.delivery.as_ref().map(|d| d.plank);
-                    self.run = Some(bench.launch(&pilot.spaceling, world, &self.jet, load)?);
-                    if wait {
-                        self.enter(Stage::AwaitingLedge, age);
-                        pilot.pause_on_floor();
-                    } else {
-                        self.travel_mm = Some(0);
-                        self.enter(Stage::Driving, age);
-                    }
+                    self.dispatch(pilot, world, around, bench)?;
                 }
             }
             Stage::Driving | Stage::Coasting | Stage::Unloading => {
                 let run = self.run?;
                 let (distance, _) = run.motion(world)?;
-                self.travel_mm = Some((distance * 1000.).round() as i32);
-                if let Some(delivery) = &mut self.delivery {
-                    let next = if self.stage == Stage::Unloading {
-                        delivery.unload(pilot, world, run, &self.jet, bench)?
-                    } else {
-                        delivery.drive(pilot, world, run, &self.jet, self.stage)?
-                    };
-                    if next != self.stage {
-                        self.enter(next, age);
-                    }
-                    return Some(());
+                let delivery = self.delivery.as_mut()?;
+                if !delivery.direct() {
+                    self.travel_mm = Some((distance * 1000.).round() as i32);
                 }
-                if self.stage == Stage::Driving && self.jet.remaining() <= 0. {
-                    self.enter(Stage::Coasting, age);
-                }
-                if self.stage == Stage::Coasting
-                    && self.ready(run.parked(world, &self.jet), SECOND / 4)
-                {
-                    self.enter(Stage::Parked, age);
-                    pilot.pause_on_floor();
+                let next = if self.stage == Stage::Unloading {
+                    delivery.unload(pilot, world, run, &self.jet, bench)?
+                } else {
+                    delivery.drive(pilot, world, run, &self.jet, self.stage)?
+                };
+                if next != self.stage {
+                    self.enter(next, age);
                 }
             }
             _ => unreachable!(),

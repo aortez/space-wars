@@ -182,51 +182,80 @@ impl Trip {
 }
 
 impl Stranded {
-    /// The sled must put the plank within reach from the start of a
-    /// vertical climb. The same edge and boot offsets drive the flight.
+    pub(in crate::stranded) fn plank_edge(&self, site: Block, way: f32) -> f32 {
+        edge(site, way, self.layout.pitch)
+    }
+
+    /// Start with the near end in a relaxed hand. The shared flight can
+    /// steer toward the edge while climbing. Check the whole approach,
+    /// including the wood below the hand and the return landing beside it.
     pub(in crate::stranded) fn plank_takeoff(
         &self,
         world: &PhysicsWorld,
         site: Block,
-        way: f32,
+        plank: LooseWood,
+        mark: Vec2,
         mass: f32,
+        remount: Option<PhysicsId>,
     ) -> Option<Vec2> {
         let gravity = world.gravity().length();
         let floor = self.layout.floor_y;
-        let pickup = edge(site, way, self.layout.pitch);
-        let across = boots(site.feet.x, way, self.spaceling.spec()) - pickup;
+        let way = (site.feet.x - mark.x).signum();
+        let half = plank.half.x.max(plank.half.y);
+        let pickup = mark.x + way * (half + HAND_OFFSET);
+        let lip = self.plank_edge(site, way);
+        let spec = self.spaceling.spec();
+        let goal = boots(site.feet.x, way, spec);
         let rise = site.feet.y - floor;
         let energy = Carry::ascent_energy(
-            across,
+            goal - pickup,
             rise,
-            -across,
+            lip - goal,
             gravity,
             mass / world.body_mass(body())?,
         );
         let [lo, hi] = self.floor_span();
         let swing = floor + rise - Carry::RISE;
-        // A temporary perch follows the pilot off the previous digit.
-        let clear = &[body().entity, perch()];
+        let back = mark.x - way * half;
+        let landing = pickup + way * (half + spec.radius);
+        let bottom = mark.y - 0.5 * engine_rapier::spaceling::joinery::PLANK_THICKNESS;
+        let top = site.feet.y + Carry::RISE + 1.5;
+        // An upright casing can touch the proposed cut. Before pickup
+        // it must be moved below the saw. Check its real pose again then.
+        let clear: &[PhysicsId] = match remount {
+            Some(motor) => &[body().entity, perch(), plank.body.entity, motor],
+            None => &[body().entity, perch(), plank.body.entity],
+        };
         (site.covered
-            && (lo..=hi).contains(&pickup)
-            && self.clear_perch(world, &site)
+            && (lo..=hi).contains(&landing)
+            && (pickup - lip) * way + spec.radius < EDGE_GAP
             && Carry::can_lift(mass, gravity)
             && energy + flight::RESERVE <= 1.
+            && self.clear_perch(world, &site)
             && lane_clear(
                 world,
                 clear,
-                pickup - way * EDGE_GAP,
-                pickup + way * EDGE_GAP,
+                pickup - way * spec.radius,
+                landing,
+                floor,
+                WALK_HEIGHT,
+            )
+            && lane_clear(world, clear, back, landing, bottom, top - bottom)
+            && lane_clear(
+                world,
+                clear,
+                back,
+                lip + way * EDGE_GAP,
                 floor + flight::CLEARANCE,
-                rise + Carry::RISE + 1.5,
+                top - floor - flight::CLEARANCE,
             )
             && lane_clear(
                 world,
                 clear,
-                pickup,
+                lip,
                 site.feet.x + way * ROOM_BEYOND,
                 swing,
-                2. * Carry::RISE + 1.5,
+                top - swing,
             ))
         .then_some(Vec2::new(pickup, floor))
     }

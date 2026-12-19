@@ -8,9 +8,15 @@ fn load(state: &ClockState) -> [BodyMotion; 2] {
     [shop.stand.unwrap().timber.body, shop.jet.body()].map(|id| world.motion(id).unwrap())
 }
 
+fn launching() -> ClockState {
+    let (mut state, _) = freight::with_gate();
+    freight::wait_for(&mut state, Work::Driving, 20);
+    state
+}
+
 #[test]
-fn refit_the_same_motor_and_move_the_block_without_a_push_at_launch() {
-    let mut state = until(Work::Tested);
+fn refit_the_same_motor_and_move_the_loaded_deck_without_a_push_at_launch() {
+    let (mut state, _) = freight::with_gate();
     let shop = workshop(&state);
     let bench = shop.stand.unwrap();
     let engine = shop.jet.body();
@@ -33,7 +39,10 @@ fn refit_the_same_motor_and_move_the_block_without_a_push_at_launch() {
         assert_eq!(info.remaining_ms, 500);
         assert!(!info.firing);
         assert_eq!(shop.jet.body(), engine);
-        assert_eq!(shop.stand.unwrap().timber.body, bench.timber.body);
+        let rig = shop.stand.unwrap();
+        assert_eq!(rig.clamp, bench.clamp);
+        let sawn = matches!(shop.stage, Work::Clearing | Work::Driving);
+        assert_eq!(rig.timber.body != bench.timber.body, sawn);
         let [block, motor] = load(&state);
         let grip = pilot.spaceling.grip(world);
         match shop.stage {
@@ -61,10 +70,14 @@ fn refit_the_same_motor_and_move_the_block_without_a_push_at_launch() {
                     at_pin = true;
                 }
             }
-            Work::Clearing | Work::Driving => {
+            Work::Sawing | Work::Clearing | Work::Driving => {
                 assert!(fitted && at_pin);
                 assert!(world.connection(bench.foot).is_none());
-                assert!(bench.clamped(world, &shop.jet));
+                assert!(rig.clamped(world, &shop.jet));
+                assert_eq!(
+                    info.delivery.unwrap().plank,
+                    bench.timber.body.entity.value()
+                );
                 if shop.stage == Work::Driving {
                     assert_eq!(info.travel_mm, Some(0));
                     let suit = pilot.spaceling.snapshot(world).unwrap();
@@ -78,6 +91,7 @@ fn refit_the_same_motor_and_move_the_block_without_a_push_at_launch() {
     }
     assert_eq!(workshop(&state).stage, Work::Driving);
     let start = load(&state);
+    let bench = workshop(&state).stand.unwrap();
     let mut pulses = 0;
     let mut burnout = None;
     for _ in 0..90 {
@@ -98,20 +112,20 @@ fn refit_the_same_motor_and_move_the_block_without_a_push_at_launch() {
             pulses += 1;
             burnout = Some(travel);
         }
-        if shop.stage == Work::Parked {
-            assert!(travel > 1.);
+        if shop.stage == Work::AwaitingPickup {
+            assert!(travel >= 0.5);
             assert!(travel > burnout.unwrap() + 0.2);
             assert!(block.linear_velocity.length() < 0.05);
-            assert_eq!(info.remaining_ms, 0);
+            assert!((1..500).contains(&info.remaining_ms));
             break;
         }
     }
-    assert_eq!(workshop(&state).stage, Work::Parked);
-    assert_eq!(pulses, SECOND / 2);
+    assert_eq!(workshop(&state).stage, Work::AwaitingPickup);
+    assert!((1..SECOND / 2).contains(&pulses));
 
     // Stop the job before the first horizontal pulse. Neither the
     // unclamping nor the pilot's return trip should propel the load.
-    let mut idle = until(Work::Driving);
+    let mut idle = launching();
     assert_eq!(load(&idle), start);
     let pilot = idle.stranded.spaceling.as_mut().unwrap();
     pilot.interrupt_workshop(idle.arena.held_mut(Owner::Stranded).unwrap());
@@ -146,14 +160,22 @@ pub(super) fn block_lane(state: &mut ClockState) {
 }
 
 #[test]
-fn leave_the_proven_stand_intact_if_the_runway_is_blocked() {
-    let mut state = until(Work::Tested);
+fn leave_the_proven_stand_intact_if_both_lift_and_runway_are_blocked() {
+    let (mut state, _) = freight::with_gate();
     block_lane(&mut state);
     for _ in 0..8 * SECOND {
         advance_clock(&mut state);
     }
     let shop = workshop(&state);
     assert_eq!(shop.stage, Work::Tested);
+    assert!(
+        spaceling(&state)
+            .diagnostics()
+            .workshop
+            .unwrap()
+            .delivery
+            .is_none()
+    );
     assert!(
         shop.stand
             .unwrap()
@@ -164,7 +186,7 @@ fn leave_the_proven_stand_intact_if_the_runway_is_blocked() {
 
 #[test]
 fn a_new_obstacle_cuts_thrust_before_the_next_physics_step() {
-    let mut state = until(Work::Driving);
+    let mut state = launching();
     for _ in 0..5 {
         advance_clock(&mut state);
     }
@@ -263,4 +285,42 @@ fn tip_an_engine_resting_on_either_end_before_hauling_it() {
         assert_eq!(shop.jet.body(), jet);
         assert_eq!(shop.fired, SECOND / 2);
     }
+}
+
+#[test]
+fn landing_on_the_motor_still_leaves_a_way_to_pick_it_up() {
+    let mut state = until(Work::Fetching);
+    let pilot = spaceling(&state);
+    let shop = workshop(&state);
+    let jet = shop.jet.body();
+    let casing = shop.jet.collider();
+    let target = pilot.place.feet();
+    let world = state.arena.held_mut(Owner::Stranded).unwrap();
+    // A loose motor can move after the pilot chooses the landing.
+    assert!(world.set_pose(jet, target + Vec2::Y * thruster::HALF.y, 0., true));
+    assert!(world.set_velocity(jet, Vec2::ZERO, 0., true));
+
+    let mut aboard = false;
+    let mut held = false;
+    for _ in 0..scavenging::LIMIT {
+        advance_clock(&mut state);
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        let suit = pilot.spaceling.snapshot(world).unwrap();
+        if suit.support.is_some_and(|s| s.collider == casing) {
+            aboard = true;
+        }
+        if let Some(grip) = pilot.spaceling.grip(world) {
+            assert!(aboard);
+            assert_eq!(grip.collider, casing);
+            assert!(suit.support.is_none_or(|s| s.collider != casing));
+            held = true;
+        }
+        if workshop(&state).stage == Work::Tested {
+            assert!(aboard && held);
+            assert_eq!(workshop(&state).jet.body(), jet);
+            return;
+        }
+    }
+    panic!("the pilot never brought back the motor");
 }

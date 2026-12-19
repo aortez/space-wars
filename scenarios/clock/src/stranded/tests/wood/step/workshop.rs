@@ -341,15 +341,23 @@ fn long_pickup(side: f32) {
                     tested = true;
                 }
             }
-            Work::Parked | Work::Stopped => break,
+            Work::AwaitingPickup | Work::AwaitingLedge | Work::Stopped => break,
             _ => {}
         }
     }
     let shop = workshop(&state);
     assert!(tested);
-    assert_eq!(shop.stage, Work::Parked);
-    assert_eq!(shop.stand.unwrap().timber.body, stand.timber.body);
-    assert_eq!(shop.jet.remaining(), 0.);
+    assert!(matches!(
+        shop.stage,
+        Work::Tested | Work::AwaitingLedge | Work::AwaitingPickup
+    ));
+    assert_eq!(shop.fired, SECOND / 2);
+    assert!((shop.jet.remaining() - 0.5).abs() < 1e-5);
+    assert!(
+        shop.stand
+            .unwrap()
+            .clamped(state.arena.world().unwrap(), &shop.jet)
+    );
 }
 
 #[test]

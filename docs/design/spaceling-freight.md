@@ -1,20 +1,18 @@
 # A plank for the rain
 
-The Clock pilot can use its [rocket sled](spaceling-workshop.md) to
-stage a step for a covered ledge. The sled has one short, straight
-run. It needs to stop with a loose plank where the pilot can pick it
-up and fly past the lip. The step kept the pilot drier in 30 paired
-showers. On [open ground](#could-the-pilot-skip-the-sled) the pilot
-could also carry the plank straight from the stand. A [low opening
-in a test rig](#when-does-the-sled-help) gave the sled a job the
-pilot usually couldn't do by hand.
+The pilot wants a step on a sheltered digit. It surveys the climb
+before fetching the motor and checks it again after the proof burn.
+A clear path means it can pick up the plank right where it cuts it.
+A low obstruction can justify spending the rest of the charge to
+slide the plank to a better launch point. Without a useful trip the
+pilot leaves the tested stand pegged to the bank.
 
 ## Watch one delivery
 
 Set Clock to 4∶3, seed 3268, 24-hour time starting at 12:28:06.
 Disable automatic events and advance one second per 60 physics ticks.
 
-1. Preview Tanks and let it finish. Wait 150 ticks (2.5 seconds).
+1. Preview Tanks and let it finish. Wait 240 ticks (4 seconds).
 2. Preview light rain. After it drains, preview Evergreen. Let it grow
    for 600 ticks, then preview Falling.
 3. Keep the clock running. Watch the pilot pull the peg and saw through
@@ -23,44 +21,55 @@ Disable automatic events and advance one second per 60 physics ticks.
 4. Once the pilot has landed on the plank, wait a second and preview
    another light shower.
 
-With the tank physics at [a67bfa12](https://github.com/aortez/space-wars/commit/a67bfa1203b489c25615e7ee6647a1bcf980281f),
-the pilot puts a 30 kg plank about 19 mm past the intended
-pickup mark. It waits out the missing ledge, returns to the bank and carries
-the same plank about 28.5 m up. One jump puts its boots 49 cm above
-the ledge. Runoff wets the bare ledge for nearly 13 seconds and never
-reaches those boots.
+With the tanks from [a67bfa12](https://github.com/aortez/space-wars/commit/a67bfa1203b489c25615e7ee6647a1bcf980281f),
+the deck stays put. The pilot returns to collect the same 30 kg
+plank and flies it about 28.5 m up. One jump puts its boots 49 cm
+above the ledge. At 12:33 the ledge disappears, the pilot flies
+clear and the plank falls.
 
-The [running test](../../scenarios/clock/src/stranded/tests/wood/step/workshop/freight.rs)
-also has a 220-tick opening for the alternate tank landing in
+The [running tests](../../scenarios/clock/src/stranded/tests/wood/step/workshop/freight.rs)
+use a 150-tick wait for the open lift, 240 for a low gate and a
+220-tick opening for the alternate tank landing in
 [#1089](https://github.com/aortez/space-wars/pull/1089/commits/d39309275f9bf5853c9c82b3e3bb6d5b62ab889b).
-The inputs set the time and events. The pilot chooses the block, the
-destination and the burn.
+The gate is a test obstacle. The pilot receives no instructions about
+the route, destination, burn or minute changes.
 
 ## Work backward from the ledge
 
-1. **Choose a pickup.** After testing the motor, fitting it low and
-   pulling the peg, the [pilot](../../scenarios/clock/src/stranded/workshop/freight.rs)
-   looks ahead for a covered cell. The loaded flight needs room to
-   rise beside the lip, swing the plank over it and land with a fuel
-   reserve. The pilot needs a clear, dry takeoff with no crow nearby.
-   It aims the center of the plank 65 cm behind the takeoff point,
-   leaving 40 cm from the suit centerline to the near end. A
-   target 0.50–1.00 m ahead is a candidate. Without one the pilot
-   keeps the original block intact for the ordinary sled run.
-2. **Make the load.** The [saw](../../crates/engine-rapier/src/spaceling/joinery/freight.rs)
+1. **Survey both sides.** At the proposed stand, the
+   [pilot](../../scenarios/clock/src/stranded/workshop/freight/survey.rs)
+   checks covered cells, the space for a loaded climb, the landing
+   beside the plank and the energy to clear the lip with a reserve.
+   It rejects wet pickups and nearby crows. It prefers a direct lift,
+   then uses what it knows about the shelter and the crossing distance.
+   The pilot can go around an upright motor to tip it toward the
+   side that leaves the climb open. The first block still has to
+   reach the floor before this survey.
+2. **Check the mount.** After the proof burn, the mounted engine
+   constrains the pilot to one side. The pilot needs room to refit
+   the motor on the bottom piece and reach the peg. For a direct
+   lift it can leave the deck where it is, even with a blocked
+   runway. A powered trip needs a clear run of its own. The pilot
+   checks the plan again before pulling the peg.
+3. **Make the load.** The [saw](../../crates/engine-rapier/src/spaceling/joinery/freight.rs)
    must stay in reach above the casing for one second. The 75 kg
    block becomes a 50 × 20 cm plank and a 45 kg deck measuring 50 × 30 cm.
    The plank keeps the original body ID. The deck uses the tree's
    spare cut, which could otherwise make a cleat. Both pieces inherit
    the original velocity field. The clamp stays in place on the lower
    piece, holding the 37.5 kg engine. Friction carries the loose plank.
-3. **Stop at the mark.** At 60 Hz the [sled](../../crates/engine-rapier/src/spaceling/joinery/sled.rs)
+4. **Decide whether to fire.** The pilot checks the actual plank
+   and motor after cutting. A direct pickup has the plank at the
+   original mark and the pilot 65 cm from its center, with 40 cm
+   between the suit centerline and the near end. If the climb is
+   obstructed the pilot considers a launch near the lip or a full
+   meter away. A powered trip must clear the deck’s starting footprint.
+   At 60 Hz the [sled](../../crates/engine-rapier/src/spaceling/joinery/sled.rs)
    compares the predicted stop on closing the valve now with the stop
    after one more tick of thrust. It uses actual plank speed relative
    to the bank, local gravity, surface friction and mass-weighted
-   damping. The deck also has to clear its starting footprint. There
-   is no powered brake or correction after cutoff.
-4. **Come back for the plank.** Delivery requires 15 consecutive ticks
+   damping. There is no powered brake or correction after cutoff.
+5. **Come back for the plank.** Either pickup needs 15 consecutive ticks
    within 70 mm of the mark, at most 0.05 m/s and 0.25 rad/s, level
    and supported on the deck. The [navigation goal](../../crates/engine-rapier/src/navigation.rs)
    expires after two seconds. The pilot can leave the parked sled.
@@ -74,22 +83,65 @@ A pilot that saw the minute turn avoids committing to a pickup on
 that digit during the last 15 seconds of the minute. It estimates
 elapsed time from the simulation, so a paused or accelerated display
 can surprise it. A new surface must offer cover at the same cell
-and allow the original takeoff. The target never moves with the load.
+and allow a safe takeoff. Until ignition the pilot can reconsider
+the route. After ignition the pickup mark stays fixed. If the pilot
+has since crossed the room, it can land to recharge on the way back.
 
-With a 680-tick pause before the first rain, the roof disappears
-while the pilot backs away from the nozzle. The pilot leaves the
-plank on the unlit sled. When cover returns it checks the start,
-runway and exhaust again. This time the motor fires for 25 ticks
-and keeps 83 ms of charge. A displaced load, a blocked path at
-ignition or a broken mounting can still end the attempt.
+With the same start and a 680-tick pause before the first rain, the
+roof disappears during the refit. The pilot leaves the plank on the
+stationary deck. When cover returns it checks the original load and
+lifts directly. A displaced load, unsafe launch or broken mounting can
+still end the attempt.
 
 In `spacewars-cli clock state --json`, follow
-`stranded.spaceling.workshop.delivery`. It names the cell, plank,
-target and takeoff coordinates. Positive `error_mm` means past
-the mark along the launch direction. `travel_mm` tracks the deck.
-`awaiting-ledge` is a hold before launch and `awaiting-pickup` is a
-hold after parking. The handoff to the normal wood trip happens
-at `parked`. Check the actual support under the boots for success.
+`stranded.spaceling.workshop.delivery`. The first survey is provisional.
+The chosen `route` is `direct` or `sled`. Positive `error_mm` means
+past the mark toward the pilot's pickup. Only a motor run sets
+`travel_mm`. The pilot can wait for a missing cell in
+`awaiting-ledge` or leave a settled load in `awaiting-pickup`.
+At `parked` the hand takes over. Check the support under the boots
+to tell whether the plank actually became a step.
+
+## Comparing the two routes
+
+Start at 12:28:06. For seed 3268, vary the delay before rain from
+0 to 900 ticks in steps of ten. For four more seeds with the alternate
+tanks, use steps of 30 ticks over the same range. Allow 95 seconds
+after Falling for a stand proposal. Follow those attempts through
+pickup and require the original plank to support the pilot on the
+destination ledge.
+
+| Tanks | Seed | Starts | Deliveries at `ccc596cf` | With the survey |
+| --- | --- | ---: | ---: | ---: |
+| a67bfa12 | 3268 | 91 | 6 | 10 |
+| d3930927 | 3268 | 91 | 1 | 10 |
+| d3930927 | 52441, 83359, 107335, 102911 | 124 | 0 | 13 |
+
+All 33 deliveries were direct. They include 24 openings where the
+earlier pilot sent an intact block down the bank without a delivery.
+Two more pilots had been unable to complete the return flight after
+landing on the loose motor. They can now step off it. These are
+replays of particular tank duels. Most starts still produce no
+workshop, and none of the natural sites here needed propulsion.
+
+For a controlled obstruction, put a 10 cm wide plate 30 cm ahead of
+the timber center just after the proof burn. Keep the top at 1.34 m.
+Repeat the 240-tick opening above and the 220-tick alternate with
+14 clearances each. At 45 and 50 cm both pilots kept the stand
+intact. At all 12 tested heights from 53 cm to 1 m the pilot fired,
+collected the load and stood on it. Nothing touched the gate through
+delivery. A direct pickup saved all 500 ms left after the test.
+
+| Tank landing | Ticks of thrust | Deck travel | Plank error | Burn left |
+| --- | ---: | ---: | ---: | ---: |
+| a67bfa12 | 28 | 976 mm | −21 mm | 33 ms |
+| d3930927 | 27 | 916 mm | +12 mm | 50 ms |
+
+## Earlier experiments with a powered delivery
+
+The following comparisons through the timing survey used
+`ccc596cf`, when the pilot first looked for a destination after
+committing to a sled. They explain why it now checks the lift first.
 
 ## What the motor buys
 
@@ -283,7 +335,7 @@ and how much runoff reaches each roof before deciding what to recover.
 
 ## How often is there a delivery?
 
-These are selected visits with a working stand and a useful target.
+Those were selected visits with a working stand and a useful target.
 To check how much the timing matters, keep the 12:28:06 start and
 try waits from 0 through 900 ticks in steps of ten. Watch the first
 95 seconds after Falling for a plan, then follow any active delivery.
@@ -296,12 +348,6 @@ try waits from 0 through 900 ticks in steps of ten. Watch the first
   107335 and 102911 with waits every 30 ticks over the same range.
   In 124 visits there were 13 ordinary sled runs and no deliveries.
 
-The stand is built before the pilot looks for a destination. The
-nozzle determines direction, and very few ledges line up. The pilot
-could compare routes earlier, while it can still choose where to set
-down the block. Trying that across different duels would tell us
-whether the sled can help outside this opening.
-
 ## Run the regression tests
 
 ```sh
@@ -310,8 +356,9 @@ cargo test --locked --profile ci -p engine-rapier --lib spaceling::tests::stand
 cargo test --locked --profile ci -p scenario-clock --lib step::workshop
 ```
 
-The tests cover the cut and clamp, missing cargo, clearance above
-the deck, a lost and restored roof, and pickup after a digit change.
+The tests cover the cut and clamp, a displaced load, a change of
+route before ignition, a lost and restored roof, an intact stand
+without a delivery, and pickup after a digit change.
 The Clock gate test uses a 60 cm opening with a 1.40 m top and checks
 the sled crossing. The paired rain test checks the first 20 seconds
 of the light shower. The larger comparisons were separate replay runs.

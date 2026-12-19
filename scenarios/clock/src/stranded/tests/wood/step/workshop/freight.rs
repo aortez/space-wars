@@ -1,7 +1,7 @@
 //! Two openings reach the same job with different tank landings. Keep
 //! the duel, the fall, the operator, the material and the running face.
 use super::*;
-use engine_common::ClockSledDelivery;
+use engine_common::{ClockPlankDelivery, ClockPlankRoute as Route};
 
 fn proven(first_delay: u64) -> ClockState {
     for delay in [first_delay, 220] {
@@ -30,7 +30,7 @@ fn planned() -> ClockState {
     state
 }
 
-fn wait_for(state: &mut ClockState, stage: Work, seconds: u64) {
+pub(super) fn wait_for(state: &mut ClockState, stage: Work, seconds: u64) {
     for _ in 0..seconds * SECOND {
         if workshop(state).stage == stage {
             return;
@@ -40,7 +40,7 @@ fn wait_for(state: &mut ClockState, stage: Work, seconds: u64) {
     panic!("wanted {stage:?}, got {:?}", spaceling(state).diagnostics())
 }
 
-fn target(state: &ClockState) -> ClockSledDelivery {
+fn target(state: &ClockState) -> ClockPlankDelivery {
     spaceling(state)
         .diagnostics()
         .workshop
@@ -49,18 +49,17 @@ fn target(state: &ClockState) -> ClockSledDelivery {
         .unwrap()
 }
 
-#[test]
-fn a_near_peg_lets_the_pilot_send_the_sled_through_a_low_opening() {
-    let mut state = proven(240);
-    let shop = workshop(&state);
+// Both routes start from the same tested rig. Use the opening with
+// the peg next to the motor, so the pilot need not jump across the gate.
+fn gate(state: &mut ClockState) -> ColliderId {
+    let shop = workshop(state);
     let bench = shop.stand.unwrap();
     let world = state.arena.world().unwrap();
     let start = world.motion(bench.timber.body).unwrap().position;
     let side = (start.x - world.motion(shop.jet.body()).unwrap().position.x).signum();
-    assert!((bench.peg_head(world).unwrap().x - start.x) * side < 0.);
     // A 60 cm opening admits the 50 cm sled. The operator is 90 cm tall.
-    let floor = spaceling(&state).layout.floor_y;
-    let id = PhysicsId::new(canonical::TEST_OBSTACLES.start);
+    let floor = spaceling(state).layout.floor_y;
+    let id = PhysicsId::new(canonical::TEST_OBSTACLES.start + 1);
     let gate = ColliderId::new(id, ColliderRole::PRIMARY, 0);
     let world = state.arena.held_mut(Owner::Stranded).unwrap();
     assert!(world.insert_body(
@@ -72,22 +71,63 @@ fn a_near_peg_lets_the_pilot_send_the_sled_through_a_low_opening() {
         },
         &[ColliderSpec::cuboid(gate, 0.05, 0.4)]
     ));
+    gate
+}
+
+pub(super) fn with_gate() -> (ClockState, ColliderId) {
+    let mut state = proven(240);
+    let shop = workshop(&state);
+    let bench = shop.stand.unwrap();
+    let world = state.arena.world().unwrap();
+    let x = world.motion(bench.timber.body).unwrap().position.x;
+    let side = (x - world.motion(shop.jet.body()).unwrap().position.x).signum();
+    assert!((bench.peg_head(world).unwrap().x - x) * side < 0.);
+    let gate = gate(&mut state);
+    (state, gate)
+}
+
+#[test]
+fn send_the_sled_under_a_low_gate_and_fly_back_over_it_for_the_plank() {
+    let (mut state, gate) = with_gate();
+    let original = workshop(&state).stand.unwrap().timber;
+    let world = state.arena.world().unwrap();
+    let start = world.motion(original.body).unwrap().position.x;
     wait_for(&mut state, Work::Driving, 20);
+    let job = target(&state);
+    assert_eq!(job.route, Route::Sled);
+    let side = (job.pickup_mm - job.target_mm).signum() as f32;
     let sled = workshop(&state).stand.unwrap();
-    for _ in 0..2 * SECOND {
+    let mut through = false;
+    let mut lifted = false;
+    for _ in 0..130 * SECOND {
         advance_clock(&mut state);
+        let pilot = spaceling(&state);
         let world = state.arena.world().unwrap();
         assert!(world.surface_contacts(gate).next().is_none());
         let shop = workshop(&state);
-        if matches!(shop.stage, Work::AwaitingPickup | Work::Parked) {
-            assert!(sled.clamped(world, &shop.jet));
+        assert!(sled.clamped(world, &shop.jet));
+        let x = world.motion(original.body).unwrap().position.x;
+        if shop.stage == Work::AwaitingPickup {
             // Even the trailing edge of the original timber is through.
-            let x = world.motion(bench.timber.body).unwrap().position.x;
-            assert!((x - start.x) * side > 0.40 + bench.timber.half.x);
-            return;
+            assert!((x - start) * side > 0.40 + original.half.x);
+            assert!((x * 1000. - job.target_mm as f32).abs() <= 70.);
+            through = true;
+        }
+        if shop.stage == Work::Parked {
+            if let Some(grip) = pilot.spaceling.grip(world) {
+                assert_eq!(grip.collider.entity, original.body.entity);
+                lifted |= pilot.feet.y > pilot.layout.floor_y + 10.;
+            }
+            let trip = pilot.diagnostics().wood_trip.unwrap();
+            if trip.stage == Stage::Delivered && trip.step_on == Some(job.site) {
+                assert!(through && lifted);
+                let suit = pilot.spaceling.snapshot(world).unwrap();
+                assert_eq!(suit.support.unwrap().collider.entity, original.body.entity);
+                return;
+            }
         }
     }
-    panic!("sled failed to clear the opening")
+    panic!("never stood on the plank beyond the gate")
 }
 
 fn deliver() -> (ClockState, BodyId) {
@@ -99,7 +139,8 @@ fn deliver() -> (ClockState, BodyId) {
     assert_eq!(job.error_mm, None);
     assert_eq!(job.pickup_mm.abs_diff(job.target_mm), 650);
     assert!(!original.anchored(state.arena.world().unwrap()));
-    wait_for(&mut state, Work::Driving, 10);
+    assert_eq!(job.route, Route::Direct);
+    wait_for(&mut state, Work::Clearing, 10);
     let rig = workshop(&state).stand.unwrap();
     let deck = rig.timber.body;
     assert_ne!(plank, deck);
@@ -112,7 +153,7 @@ fn deliver() -> (ClockState, BodyId) {
             .all(|id| tree.offcuts().iter().any(|w| w.body == *id))
     }));
     let initial = world.motion(plank).unwrap().position.x;
-    wait_for(&mut state, Work::AwaitingPickup, 2);
+    wait_for(&mut state, Work::AwaitingPickup, 6);
     let pilot = spaceling(&state);
     let info = pilot.diagnostics().workshop.unwrap();
     let world = state.arena.world().unwrap();
@@ -125,9 +166,11 @@ fn deliver() -> (ClockState, BodyId) {
     );
     assert!(pilot.spaceling.grip(world).is_none());
     let x = world.motion(plank).unwrap().position.x;
-    assert!((x - initial).abs() >= 0.5);
+    assert!((x - initial).abs() < 0.01);
     assert!((x * 1000. - job.target_mm as f32).abs() <= 70.);
-    assert!((1..500).contains(&info.remaining_ms));
+    assert_eq!(info.travel_mm, None);
+    assert_eq!(info.remaining_ms, 500);
+    assert_eq!(workshop(&state).fired, SECOND / 2);
     assert_eq!(target(&state).target_mm, job.target_mm);
     assert!(target(&state).error_mm.unwrap().abs() <= 70);
 
@@ -178,7 +221,7 @@ fn deliver() -> (ClockState, BodyId) {
 }
 
 #[test]
-fn the_plank_that_rode_the_sled_keeps_boots_dry_on_a_later_digit() {
+fn a_direct_lift_saves_the_motor_and_keeps_boots_dry_on_a_later_digit() {
     let mut first = None;
     for keep in [true, false] {
         let (mut state, plank) = deliver();
@@ -227,7 +270,9 @@ fn the_plank_that_rode_the_sled_keeps_boots_dry_on_a_later_digit() {
 }
 
 fn interrupted_launch() -> ClockState {
-    let mut state = planned();
+    let (mut state, _) = with_gate();
+    wait_for(&mut state, Work::Sawing, 15);
+    assert_eq!(target(&state).route, Route::Sled);
     wait_for(&mut state, Work::Clearing, 10);
     read(&mut state, [12, 31, 0]);
     wait_for(&mut state, Work::AwaitingLedge, 5);
@@ -263,10 +308,18 @@ fn an_obstruction_while_the_sled_waits_prevents_a_restart() {
     let mut state = interrupted_launch();
     sled::block_lane(&mut state);
     read(&mut state, [12, 32, 0]);
-    wait_for(&mut state, Work::Stopped, 30);
-    let info = spaceling(&state).diagnostics().workshop.unwrap();
-    assert_eq!(info.remaining_ms, 500);
-    assert_eq!(info.travel_mm, None);
+    for _ in 0..10 * SECOND {
+        advance_clock(&mut state);
+        let info = spaceling(&state).diagnostics().workshop.unwrap();
+        assert_eq!(info.stage, Work::AwaitingLedge);
+        assert_eq!(info.remaining_ms, 500);
+        assert_eq!(info.travel_mm, None);
+    }
+    let world = state.arena.world_mut().unwrap();
+    assert!(world.remove_entity(PhysicsId::new(canonical::TEST_OBSTACLES.start)));
+    wait_for(&mut state, Work::Driving, 35);
+    wait_for(&mut state, Work::AwaitingPickup, 2);
+    assert!(target(&state).error_mm.unwrap().abs() <= 70);
 }
 
 #[test]
@@ -282,4 +335,155 @@ fn a_load_knocked_off_during_the_return_cannot_be_collected() {
         spaceling(&state).diagnostics().wood_trip.unwrap().step_on,
         None
     );
+}
+
+#[test]
+fn a_shift_during_the_retreat_cannot_move_the_starting_mark() {
+    let mut state = proven(240);
+    wait_for(&mut state, Work::Clearing, 20);
+    let job = target(&state);
+    assert_eq!(job.route, Route::Direct);
+    let shop = workshop(&state);
+    let bench = shop.stand.unwrap();
+    let plank = BodyId::new(PhysicsId::new(job.plank), BodyRole::PRIMARY);
+    let motor = shop.jet.body();
+    let side = (job.pickup_mm - job.target_mm).signum() as f32;
+    // Move all three together. The mount and the plank still fit when
+    // the pilot first inspects the load, but at the wrong location.
+    let world = state.arena.world_mut().unwrap();
+    for part in [plank, bench.timber.body, motor] {
+        let pose = world.motion(part).unwrap();
+        assert!(world.set_pose(
+            part,
+            pose.position + Vec2::X * (side * 0.12),
+            pose.angle,
+            true
+        ));
+    }
+    wait_for(&mut state, Work::Stopped, 5);
+    let shop = workshop(&state);
+    assert_eq!(target(&state).target_mm, job.target_mm);
+    assert_eq!(shop.fired, SECOND / 2);
+    let world = state.arena.world().unwrap();
+    let pilot = spaceling(&state);
+    let wood = pilot.trip.unwrap().floor_board(&state.grove).unwrap();
+    assert_eq!(wood.body, plank);
+    assert!(
+        bench
+            .staged(&pilot.spaceling, world, &shop.jet, wood)
+            .is_some()
+    );
+    no_hand_joint(&state);
+}
+
+#[test]
+fn a_blocked_runway_still_allows_a_direct_pickup() {
+    let mut state = proven(240);
+    sled::block_lane(&mut state);
+    wait_for(&mut state, Work::AwaitingPickup, 20);
+    let shop = workshop(&state);
+    assert_eq!(target(&state).route, Route::Direct);
+    assert_eq!(shop.fired, SECOND / 2);
+    assert_eq!(
+        spaceling(&state).diagnostics().workshop.unwrap().travel_mm,
+        None
+    );
+}
+
+#[test]
+fn reconsider_the_route_when_the_gate_changes_after_the_cut() {
+    for add in [true, false] {
+        let mut state = proven(240);
+        let before = (!add).then(|| gate(&mut state));
+        wait_for(&mut state, Work::Clearing, 20);
+        let first = target(&state);
+        assert_eq!(first.route == Route::Direct, add);
+        if let Some(obstacle) = before {
+            assert!(
+                state
+                    .arena
+                    .world_mut()
+                    .unwrap()
+                    .remove_entity(obstacle.entity)
+            );
+        } else {
+            gate(&mut state);
+        }
+        wait_for(&mut state, Work::AwaitingPickup, 8);
+        let final_job = target(&state);
+        assert_eq!(first.plank, final_job.plank);
+        assert_eq!(first.site, final_job.site);
+        assert_eq!(final_job.route == Route::Sled, add);
+        assert_eq!(workshop(&state).fired > SECOND / 2, add);
+        assert!(final_job.error_mm.unwrap().abs() <= 70);
+    }
+}
+
+#[test]
+fn finish_the_cut_but_wait_if_the_roof_disappears_while_pulling_the_pin() {
+    let mut state = proven(240);
+    wait_for(&mut state, Work::Unpinning, 10);
+    let order = target(&state);
+    read(&mut state, [12, 31, 0]);
+    wait_for(&mut state, Work::AwaitingLedge, 10);
+    let shop = workshop(&state);
+    assert_ne!(shop.stand.unwrap().timber.body.entity.value(), order.plank);
+    assert_eq!(shop.fired, SECOND / 2);
+    read(&mut state, [12, 32, 0]);
+    wait_for(&mut state, Work::AwaitingPickup, 35);
+    let job = target(&state);
+    assert_eq!(job.plank, order.plank);
+    assert_eq!(job.route, Route::Direct);
+    assert_eq!(workshop(&state).fired, SECOND / 2);
+}
+
+#[test]
+fn choose_which_way_to_tip_an_upright_jet_before_hauling_it_home() {
+    let mut state = until(Work::Fetching);
+    let plan = target(&state);
+    let way = (plan.pickup_mm - plan.target_mm).signum() as f32;
+    let floor = spaceling(&state).layout.floor_y;
+    let approach = spaceling(&state).place.feet().x;
+    let jet = workshop(&state).jet.body();
+    let block = workshop(&state).stand.unwrap().timber.body;
+    let world = state.arena.held_mut(Owner::Stranded).unwrap();
+    let x = world.motion(jet).unwrap().position.x;
+    let at = world.motion(block).unwrap().position.x;
+    let side = (x - approach).signum();
+    // Pulling from the first landing would leave the motor facing
+    // the blocked side. Only the planned side has a clear climb.
+    assert!(world.set_pose(
+        jet,
+        Vec2::new(x, floor + thruster::HALF.x),
+        side * way * std::f32::consts::FRAC_PI_2,
+        true,
+    ));
+    assert!(world.set_velocity(jet, Vec2::ZERO, 0., true));
+    let id = PhysicsId::new(canonical::TEST_OBSTACLES.start);
+    assert!(world.insert_body(
+        BodyId::new(id, BodyRole::PRIMARY),
+        BodySpec {
+            kind: BodyKind::Fixed,
+            position: Vec2::new(at - way, floor + 6.),
+            ..Default::default()
+        },
+        &[ColliderSpec::cuboid(
+            ColliderId::new(id, ColliderRole::PRIMARY, 0),
+            0.6,
+            0.1
+        )]
+    ));
+
+    wait_for(&mut state, Work::Tipping, 12);
+    let world = state.arena.world().unwrap();
+    let pilot = spaceling(&state);
+    assert_eq!(pilot.spaceling.grip(world).unwrap().side, -side);
+    assert!((pilot.feet.x - x) * side > 0.);
+    wait_for(&mut state, Work::Sawing, 25);
+    let end = target(&state);
+    assert_eq!(end.plank, plan.plank);
+    assert_eq!(end.site, plan.site);
+    assert_eq!(end.route, Route::Direct);
+    let world = state.arena.world().unwrap();
+    assert!((at - world.motion(jet).unwrap().position.x) * way > 0.);
 }

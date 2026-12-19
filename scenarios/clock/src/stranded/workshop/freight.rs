@@ -1,8 +1,10 @@
-//! Use a short sled run to stage a lighter step at the foot of a climb.
-//! The pickup mark comes from the ledge and never follows the sled.
+//! Carry the plank from the saw if possible. Otherwise send the sled
+//! to a clear pickup at the foot of the climb. Keep the mark fixed.
+mod survey;
+
 use super::*;
 use crate::evergreen::Evergreen;
-use engine_common::ClockSledDelivery;
+use engine_common::{ClockPlankDelivery, ClockPlankRoute as Route};
 use engine_rapier::{
     navigation::{ArrivalCriteria, GoalOutcome, GoalProgress, NavigationGoal, NavigationSample},
     spaceling::joinery::PLANK_THICKNESS,
@@ -11,7 +13,9 @@ use engine_rapier::{
 
 pub(super) struct Delivery {
     pub(super) plank: LooseWood,
+    start: Vec2,
     site: Block,
+    route: Route,
     pickup: Vec2,
     target: NavigationGoal,
     progress: GoalProgress,
@@ -19,69 +23,8 @@ pub(super) struct Delivery {
 }
 
 impl Delivery {
-    /// Bring the forward end to the relaxed hand position, with room
-    /// for the pilot's boots beyond it. The half-second charge can
-    /// move this stock about a meter on the bank.
-    pub(super) fn plan(
-        pilot: &Stranded,
-        world: &PhysicsWorld,
-        around: Surroundings<'_>,
-        stand: TestStand,
-        side: f32,
-    ) -> Option<Self> {
-        let plank = stand.timber;
-        if !around.grove.iter().any(|t| t.can_saw(world, plank.body))
-            || plank.half.x != plank.half.y
-        {
-            return None;
-        }
-        let length = 2. * plank.half.x;
-        let mass = world.body_mass(plank.body)? * PLANK_THICKNESS / length;
-        let from = world.motion(plank.body)?.position.x;
-        blocks(pilot.layout, around.surfaces)
-            .into_iter()
-            .filter(|site| site.covered && (site.feet.x - from) * side > 0.)
-            .find_map(|site| {
-                let pickup = pilot.plank_takeoff(world, site, side, mass)?;
-                let x = pickup.x - side * (HAND_OFFSET + plank.half.x);
-                let distance = (x - from) * side;
-                if !(length..=1.).contains(&distance)
-                    || around.wet(pickup)
-                    || around.near_crow(pickup, pilot.layout.pitch)
-                    || around.near_crow(site.feet, pilot.layout.pitch)
-                    || !scavenging::lane_clear(
-                        world,
-                        &[body().entity],
-                        pickup.x - 0.25,
-                        pickup.x + 0.25,
-                        pickup.y,
-                        scavenging::WALK_HEIGHT,
-                    )
-                {
-                    return None;
-                }
-                Some(Self {
-                    plank,
-                    site,
-                    pickup,
-                    target: NavigationGoal {
-                        id: plank.body.entity.value(),
-                        position: Vec2::new(x, pickup.y + length - 0.5 * PLANK_THICKNESS),
-                        velocity: Vec2::ZERO,
-                        arrival: Some(ArrivalCriteria {
-                            max_speed: Some(0.05),
-                            max_spin: Some(0.25),
-                            require_grounded: true,
-                            require_balanced: true,
-                            dwell_ticks: FIXED_HZ / 4,
-                            ..ArrivalCriteria::within(0.07)
-                        }),
-                        deadline_ticks: Some(2 * FIXED_HZ),
-                    },
-                    progress: GoalProgress::default(),
-                    error_mm: None,
-                })
-            })
+    pub(super) fn direct(&self) -> bool {
+        self.route == Route::Direct
     }
 
     pub(super) fn present(&self, layout: Layout, around: Surroundings<'_>) -> bool {
@@ -94,8 +37,9 @@ impl Delivery {
             && !around.wet(self.pickup)
     }
 
-    pub(super) fn diagnostics(&self) -> ClockSledDelivery {
-        ClockSledDelivery {
+    pub(super) fn diagnostics(&self) -> ClockPlankDelivery {
+        ClockPlankDelivery {
+            route: self.route,
             site: self.site.key,
             plank: self.plank.body.entity.value(),
             target_mm: (self.target.position.x * 1000.).round() as i32,
@@ -104,12 +48,7 @@ impl Delivery {
         }
     }
 
-    // The operator may be away long enough for the sled to be bumped.
-    pub(super) fn at_start(world: &PhysicsWorld, run: SledRun) -> bool {
-        run.motion(world).is_some_and(|(x, _)| x.abs() < 0.01) && run.load_sample(world).is_some()
-    }
-
-    fn direction(&self) -> f32 {
+    pub(super) fn direction(&self) -> f32 {
         (self.pickup.x - self.target.position.x).signum()
     }
 
@@ -126,7 +65,15 @@ impl Delivery {
     /// Recheck the load on landing and until the hand actually closes.
     fn ready(&mut self, world: &PhysicsWorld, run: SledRun, jet: &Thruster) -> bool {
         self.sample(world, run)
-            .is_some_and(|s| self.target.qualifies(s) && run.parked(world, jet))
+            .is_some_and(|s| self.target.qualifies(s))
+            && self.resting(world, run, jet)
+    }
+
+    fn resting(&self, world: &PhysicsWorld, run: SledRun, jet: &Thruster) -> bool {
+        match self.route {
+            Route::Direct => run.at_start(world, jet),
+            Route::Sled => run.parked(world, jet),
+        }
     }
 
     pub(super) fn unload(
@@ -152,8 +99,7 @@ impl Delivery {
             if pilot.spaceling.snapshot(world)?.support?.collider != bench.support {
                 return None;
             }
-            let mass = world.body_mass(self.plank.body)?;
-            pilot.plank_takeoff(world, self.site, side, mass)?;
+            self.check_takeoff(pilot, world, self.site)?;
             pilot.take_plank(world, self.site, self.plank.body, self.pickup)?;
             return Some(Stage::Parked);
         }
@@ -163,7 +109,7 @@ impl Delivery {
     pub(super) fn drive(
         &mut self,
         pilot: &mut Stranded,
-        world: &mut PhysicsWorld,
+        world: &PhysicsWorld,
         run: SledRun,
         jet: &Thruster,
         stage: Stage,
@@ -172,7 +118,7 @@ impl Delivery {
         self.progress.observe(pilot.age, self.target, sample).ok()?;
         match self.progress.outcome {
             Some(GoalOutcome::Arrived) => {
-                if !run.parked(world, jet) {
+                if !self.resting(world, run, jet) {
                     return None;
                 }
                 pilot.pause_on_floor();
@@ -191,6 +137,54 @@ impl Delivery {
 }
 
 impl Workshop {
+    /// The operator is now clear of the exhaust. A stationary pickup
+    /// uses the same load, footing and dwell checks as a powered one.
+    pub(super) fn dispatch(
+        &mut self,
+        pilot: &mut Stranded,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+        bench: TestStand,
+    ) -> Option<()> {
+        let job = self.delivery.as_mut()?;
+        let staged = match self.run {
+            Some(run) if run.at_start(world, &self.jet) => run,
+            Some(_) => return None,
+            None => bench.staged(&pilot.spaceling, world, &self.jet, job.plank)?,
+        };
+        // A shove during the retreat must not redefine the starting
+        // mark, even on the first inspection after the cut.
+        let start = NavigationGoal {
+            position: job.start,
+            ..job.target
+        };
+        if !start.qualifies(staged.load_sample(world)?) {
+            return None;
+        }
+        self.run = Some(staged);
+        if !job.present(pilot.layout, around) {
+            job.progress = GoalProgress::default();
+            self.enter(Stage::AwaitingLedge, pilot.age);
+            pilot.pause_on_floor();
+            return Some(());
+        }
+        let route = job.resurvey(pilot, world, around, job.site)?;
+        if !job.direct() || !route.direct() {
+            *job = route;
+        }
+        if job.direct() {
+            let next = job.drive(pilot, world, staged, &self.jet, self.stage)?;
+            if next != self.stage {
+                self.enter(next, pilot.age);
+            }
+        } else {
+            self.run = Some(bench.launch(&pilot.spaceling, world, &self.jet, Some(job.plank))?);
+            self.travel_mm = Some(0);
+            self.enter(Stage::Driving, pilot.age);
+        }
+        Some(())
+    }
+
     /// Look again at the end of a pause. If the minute digit is about
     /// to turn, leave the load on the sled. Return when a fresh, covered
     /// ledge offers the same takeoff, even if it belongs to another glyph.
@@ -206,7 +200,7 @@ impl Workshop {
         let run = self.run?;
         let waiting = self.stage == Stage::AwaitingLedge;
         let in_place = if waiting {
-            Delivery::at_start(world, run) && self.stand?.clamped(world, &self.jet)
+            run.at_start(world, &self.jet)
         } else {
             delivery.ready(world, run, &self.jet)
         };
@@ -228,28 +222,51 @@ impl Workshop {
         let site = blocks(pilot.layout, around.surfaces)
             .into_iter()
             .find(|b| b.key == delivery.site.key && b.covered)?;
-        let pickup = pilot.plank_takeoff(world, site, side, world.body_mass(wood)?)?;
-        let half = delivery.plank.half.x.max(delivery.plank.half.y);
-        let (land, next) = if waiting {
-            // Revisit the firing position. A fresh launch checks the
-            // load, runway, operator and exhaust all over again.
+        // Before a motor pulse the pilot can still change its mind.
+        // After launch a new ledge has to fit the original pickup mark.
+        let alternative = if self.travel_mm.is_none() {
+            Some(delivery.resurvey(pilot, world, around, site)?)
+        } else {
+            delivery.check_takeoff(pilot, world, site)?;
+            None
+        };
+        let job = alternative.as_ref().unwrap_or(delivery);
+        let half = job.plank.half.x.max(job.plank.half.y);
+        let (land, next) = if waiting || (delivery.direct() && !job.direct()) {
+            // Return to the controls. Check the rig, runway and exhaust
+            // afresh, including after a change from a lift to a launch.
             let deck = world.motion(self.stand?.timber.body)?.position;
             (
-                Vec2::new(deck.x - side * (RETREAT + half), pickup.y),
+                Vec2::new(deck.x - side * (RETREAT + half), job.pickup.y),
                 Stage::Clearing,
             )
         } else {
             // Touch down beyond the mark to clear the plank with both boots.
-            (pickup + Vec2::X * (side * half), Stage::Unloading)
+            (job.pickup + Vec2::X * (side * half), Stage::Unloading)
         };
-        if pickup != delivery.pickup
-            || !delivery.safe(pilot.layout, around)
+        if !job.safe(pilot.layout, around)
             || around.wet(land)
             || around.near_crow(land, pilot.layout.pitch)
-            || !pilot.reachable(world, land)
-            || !pilot.approach_wood(world, land, true)
         {
             return None;
+        }
+        // The missing digit may have sent the pilot across the clock.
+        // Stop on real ground and check the job again after recharging.
+        if !pilot.reachable(world, land) {
+            let stop = pilot.pickup_stop(world, around, pilot.feet.x, land)?;
+            return (pilot.reachable(world, stop) && pilot.approach_wood(world, stop, true))
+                .then_some(());
+        }
+        if !pilot.approach_wood(world, land, true) {
+            return None;
+        }
+        if next == Stage::Unloading && !job.direct() {
+            pilot.cross_gate(land);
+        }
+        if let Some(job) = alternative
+            && (waiting || delivery.direct() != job.direct())
+        {
+            *delivery = job;
         }
         delivery.site = site;
         self.started = pilot.age;
@@ -274,7 +291,9 @@ impl Workshop {
     ) {
         let reach = 2. * engine_rapier::thruster::HALF.x + pilot.spaceling.spec().radius + 0.04;
         let dx = back - side * reach - pilot.feet.x;
-        if dx.abs() > 0.01 {
+        // A boot touching the motor can prevent the last centimeter.
+        // The saw still needs a full second of actual, uninterrupted reach.
+        if dx.abs() > 0.02 {
             self.steady = 0;
             self.hand = None;
             if pilot.phase != Phase::Walking {

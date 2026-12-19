@@ -124,6 +124,9 @@ fn laden(
     for _ in 0..135 {
         walk(&mut world, &mut pilot, 2.75);
     }
+    let staged = rig.staged(&pilot, &world, &jet, plank).unwrap();
+    assert!(staged.at_start(&world, &jet));
+    assert!(!staged.parked(&world, &jet));
     let run = rig.launch(&pilot, &world, &jet, Some(plank)).unwrap();
     (world, pilot, rig, jet, plank, run)
 }
@@ -164,6 +167,7 @@ fn different_marks_need_different_burns_on_both_banks() {
                 );
                 assert!(sample.velocity.distance_to(drift) < 0.05);
                 assert!(run.parked(&w, &jet));
+                assert!(!run.at_start(&w, &jet));
                 assert!(pulses > previous && pulses < 30);
                 previous = pulses;
                 // Even an upright piece still touching the deck can
@@ -199,9 +203,14 @@ fn look_above_the_deck_and_stop_if_the_plank_is_lost() {
         )]
     ));
     let before = jet.remaining();
+    assert!(rig.launch(&p, &w, &jet, Some(plank)).is_none());
+    let staged = rig.staged(&p, &w, &jet, plank).unwrap();
+    assert_eq!(staged.fire(&p, &mut w, &mut jet, DT), 0.);
     assert_eq!(run.fire(&p, &mut w, &mut jet, DT), 0.);
     assert!(w.remove_entity(high));
     assert!(w.remove_entity(plank.body.entity));
+    assert!(!staged.at_start(&w, &jet));
+    assert!(rig.staged(&p, &w, &jet, plank).is_none());
     assert!(rig.clamped(&w, &jet));
     assert_eq!(run.fire(&p, &mut w, &mut jet, DT), 0.);
     assert!(run.load_sample(&w).is_none());

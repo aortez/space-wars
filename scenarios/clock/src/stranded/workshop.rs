@@ -221,6 +221,7 @@ impl Workshop {
         world: &mut PhysicsWorld,
         suit: SpacelingSnapshot,
         bench: TestStand,
+        around: Surroundings<'_>,
     ) -> Option<()> {
         let floor = pilot.layout.floor_y;
         let id = self.jet.collider();
@@ -239,7 +240,7 @@ impl Workshop {
         let motion = world.motion(self.jet.body())?;
         let axis = Vec2::from_radians(motion.angle);
         if axis.x.abs() < 0.95 {
-            return self.tip_for_pickup(pilot, world, suit, bench, motion);
+            return self.tip_for_pickup(pilot, world, suit, bench, motion, around);
         }
         let side = axis.x.signum();
         let gap = (motion.position.x - pilot.feet.x) * side;
@@ -414,7 +415,7 @@ impl Workshop {
                         return None;
                     }
                 } else {
-                    self.fetch(pilot, world, suit, bench)?;
+                    self.fetch(pilot, world, suit, bench, around)?;
                 }
             }
             Stage::Tipping => self.turn(pilot, world, None)?,
@@ -434,6 +435,9 @@ impl Workshop {
                     return None;
                 }
                 if self.fired >= TEST {
+                    // The first survey guided the fetch. Retire it until
+                    // the pilot inspects the actual mount and bank.
+                    self.delivery = None;
                     self.enter(Stage::Tested, age);
                     pilot.pause_on_floor();
                 }
@@ -470,17 +474,23 @@ impl Stranded {
         } else {
             None
         };
-        let convert = idle && shop.stage == Stage::Tested && shop.can_convert(self, world, around);
-        if plan.is_none() && !convert && !shop.active() {
+        let route = if idle && shop.stage == Stage::Tested {
+            shop.plan_conversion(self, world, around)
+        } else {
+            None
+        };
+        if plan.is_none() && route.is_none() && !shop.active() {
             return false;
         }
         // The job can direct the suit and launch a flight.
         let mut shop = self.workshop.take().expect("a released jet");
         if let Some(stand) = plan {
+            shop.delivery = freight::Delivery::plan(self, world, around, stand, None, None);
             shop.stand = Some(stand);
             shop.started = self.age;
             shop.enter(Stage::Pinning, self.age);
-        } else if convert {
+        } else if let Some(route) = route {
+            shop.delivery = Some(route);
             shop.started = self.age;
             shop.enter(Stage::Unclamping, self.age);
         }
