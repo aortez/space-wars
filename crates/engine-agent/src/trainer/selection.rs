@@ -359,7 +359,7 @@ pub(super) fn arm_spec(arm: MutationArm, baseline: Mutation, phase: Phase) -> Mu
             MutationSpec {
                 arm,
                 mutation: Mutation {
-                    perturbations: 65,
+                    perturbations: spacewars_ai::c3::RECURRENT_UNITS + 1,
                     resets: 0,
                     sigma,
                 },

@@ -179,10 +179,14 @@ lips and shortens edge-triggered re-jump latency. The genome and replay record
 the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
 · [#753](https://github.com/aortez/space-wars/issues/753)
 
-The creature C3 currently has 47,444 parameters (upgrading the trunk to two
-64-unit leaky-recurrent layers `rec1`/`rec2` with per-unit learned leak rates
-`α ∈ [0.02, 0.98]`, replacing the earlier 42,740-parameter MGU-16 sidecar and
-39,124-parameter stateless trunk). The closed-loop benchmark drives
+The creature C3 currently has 17,012 parameters across 14 logical layers
+(`polar-conv8x8-rayconv-diagrec48-leaky32-v4`, replacing the earlier
+47,444-parameter `leaky64x64-v3`, 42,740-parameter MGU-16 sidecar, and
+39,124-parameter stateless trunk): `cells` uses `conv1 -> conv2 -> pool ->
+map_fc (192->16)`, `rays` uses a 2-layer 1D circular conv with pre-folded
+`(sin, cos)` bearings (`ray_conv1 -> ray_conv2 -> 16-sector max-pool -> ray_fc
+(128->16)`), `h1` has 48 diagonal leaky units, and `h2` has 32 dense
+leaky-recurrent units (`α ∈ [0.02, 0.98]`). The closed-loop benchmark drives
 one random genome through two Platforms cases from both doors. In an earlier
 20 Hz (`39,028`-parameter) measurement, those four short visits took 567 physics
 ticks and 142 decisions on each host: across three single-worker runs with the
@@ -693,7 +697,7 @@ training continues. **Step decision** advances to the next applied decision
 The polar map centers the duck, draws nearby geometry in cyan and points a
 gold arrow toward the current goal. Select an output to see its last 32
 decisions and the signed contribution of each final hidden unit. Each of the
-64 bars is the unit's activation multiplied by its weight into that output.
+32 bars is the unit's activation multiplied by its weight into that output.
 Adding the head bias gives the displayed pre-activation. Applying tanh gives
 the output passed to the creature decoder.
 

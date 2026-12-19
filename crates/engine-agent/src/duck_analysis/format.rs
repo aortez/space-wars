@@ -490,7 +490,7 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
         write_lesion_table(out, baseline, &run.lesions);
     }
 
-    // Brain Internals: Leaky-64 Memory Unit Dynamics.
+    // Brain Internals: Leaky-recurrent Memory Unit Dynamics.
     if !run.memory_units.is_empty() {
         write_memory_dynamics_table(out, &run.memory_units);
     }
@@ -693,7 +693,7 @@ fn write_memory_dynamics_table(out: &mut String, units: &[MemoryUnitDynamics]) {
     );
     let _ = writeln!(out, "|---|---:|---:|---:|---:|---:|---:|---:|");
     // When there are more than 16 units, show the 8 most dynamic/active from
-    // each timescale half (fast and slow) in index order; JSON retains all 64.
+    // each timescale half (fast and slow) in index order; JSON retains all units.
     let selected: Vec<&MemoryUnitDynamics> = if units.len() > 16 {
         fn pick_top(slice: &[MemoryUnitDynamics]) -> Vec<&MemoryUnitDynamics> {
             let mut ranked: Vec<&MemoryUnitDynamics> = slice.iter().collect();

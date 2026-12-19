@@ -518,15 +518,21 @@ impl Playback {
             && self.target.key(self.case.entrance_right()) == target.key(entrance_right)
     }
 
+    /// Returns the recorded replay only when playback is intact (unlesioned)
+    /// and running on the recorded side, so lesioned inspections never step
+    /// physics or clamp termination against the intact recording.
+    fn recorded_source(&self) -> Option<&Replay> {
+        (self.lesion == C3Lesion::None)
+            .then(|| self.source.as_deref().filter(|src| self.case == src.case))
+            .flatten()
+    }
+
     pub fn current_tick(&self) -> u64 {
         self.episode.progress().tick
     }
 
     pub fn total_ticks(&self) -> u64 {
-        let base = if self.lesion == C3Lesion::None
-            && let Some(src) = &self.source
-            && self.case == src.case
-        {
+        let base = if let Some(src) = self.recorded_source() {
             src.ticks().max(1)
         } else if let Some((tick, _)) = self.terminal_outcome {
             tick.max(1)
@@ -541,10 +547,7 @@ impl Playback {
     }
 
     fn seek_upper_bound(&self) -> u64 {
-        if self.lesion == C3Lesion::None
-            && let Some(src) = &self.source
-            && self.case == src.case
-        {
+        if let Some(src) = self.recorded_source() {
             src.ticks()
         } else if let Some((term, _)) = self.terminal_outcome {
             term
@@ -579,10 +582,9 @@ impl Playback {
         let progress = self.episode.progress();
         progress.outcome.is_some()
             || self
-                .source
-                .as_ref()
-                .is_some_and(|s| self.case == s.case && progress.tick >= s.ticks())
-            || (self.source.as_ref().is_none_or(|s| self.case != s.case) && self.error.is_some())
+                .recorded_source()
+                .is_some_and(|s| progress.tick >= s.ticks())
+            || (self.recorded_source().is_none() && self.error.is_some())
     }
 
     pub fn reset(&mut self) {
@@ -662,9 +664,7 @@ impl Playback {
         let tick = self.episode.progress().tick;
         let controls = if self.driver == EpisodeDriver::Scripted {
             DuckControls::default()
-        } else if let Some(src) = &self.source
-            && self.case == src.case
-        {
+        } else if let Some(src) = self.recorded_source() {
             src.controls_at(tick)
         } else {
             self.decisions
@@ -682,8 +682,7 @@ impl Playback {
                 });
             }
         }
-        if let Some(src) = &self.source
-            && self.case == src.case
+        if let Some(src) = self.recorded_source()
             && self.terminal()
             && progress != src.progress
         {
@@ -1119,9 +1118,7 @@ impl Playback {
         } else {
             "Left"
         };
-        let clock = if let Some(src) = &self.source
-            && case == src.case
-        {
+        let clock = if let Some(src) = self.recorded_source() {
             format!("{} / {}", progress.tick, src.ticks())
         } else if let Some((term, _)) = self.terminal_outcome {
             format!("{} / {}", progress.tick, term)
@@ -1521,5 +1518,90 @@ mod tests {
             scripted.step();
         }
         assert_eq!(scripted.current_tick(), 30);
+    }
+
+    #[test]
+    fn recorded_lesioned_playback_advances_lesioned_physics_matching_live() {
+        let case = CreatureCase::ClockDuck(DuckCase {
+            pattern: ClockDuckCoursePattern::Steps,
+            entrance_right: false,
+            ..DuckCase::seeded(11)
+        });
+        let genome = Arc::new(C3Genome::random(42, 0));
+        let visit = engine_agent::duck_recipe::run_model(case, &genome, true).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let genomes_dir = dir.path().join("genomes");
+        std::fs::create_dir_all(&genomes_dir).unwrap();
+        std::fs::write(
+            genomes_dir.join(format!("{}.json", genome.id())),
+            genome.to_json().unwrap(),
+        )
+        .unwrap();
+        let mut raw = serde_json::to_value(&visit).unwrap();
+        raw.as_object_mut()
+            .unwrap()
+            .insert("generation".into(), 1.into());
+        raw.as_object_mut()
+            .unwrap()
+            .insert("genome_id".into(), genome.id().into());
+        let replay: Arc<Replay> = Arc::new(serde_json::from_value(raw).unwrap());
+        let source = RunSource::Local(dir.path().to_path_buf());
+
+        let mut recorded = Playback::new(
+            Arc::clone(&replay),
+            case.entrance_right(),
+            source,
+            C3Lesion::NoMemory,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let mut live = Playback::new_live(
+            "Live".into(),
+            1,
+            Arc::clone(&genome),
+            case,
+            C3Lesion::NoMemory,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while recorded.current_tick() < 80 || live.current_tick() < 80 {
+            assert!(std::time::Instant::now() < deadline);
+            if recorded.current_tick() < 80 && recorded.ready() {
+                recorded.step();
+            }
+            if live.current_tick() < 80 && live.ready() {
+                live.step();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(recorded.error, None);
+        assert_eq!(live.error, None);
+        // Verify the lesion actually diverged from the intact recorded visit.
+        assert_ne!(
+            recorded.episode.progress(),
+            {
+                let mut ep = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
+                for tick in 0..80 {
+                    ep.step(replay.controls_at(tick));
+                }
+                ep.progress()
+            },
+            "NoMemory lesion should diverge from intact recorded controls by tick 80"
+        );
+        assert_eq!(
+            recorded.episode.progress(),
+            live.episode.progress(),
+            "recorded playback under a lesion must step the lesioned controls, not the intact recording"
+        );
+        let rec_d = recorded.decision().expect("recorded decision");
+        let live_d = live.decision().expect("live decision");
+        assert_eq!(rec_d.applied, live_d.applied);
+        assert_eq!(rec_d.outputs, live_d.outputs);
+        assert_eq!(
+            rec_d.memory_units(),
+            &[0.0; spacewars_ai::c3::RECURRENT_UNITS]
+        );
     }
 }

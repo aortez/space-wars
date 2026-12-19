@@ -1357,7 +1357,7 @@ impl View {
         self.sync_compare_properties(w);
         w.set_duck_drivers(Default::default());
         w.set_duck_memory_units(Default::default());
-        w.set_duck_memory_summary("64 memory".into());
+        w.set_duck_memory_summary(format!("{} memory", spacewars_ai::c3::RECURRENT_UNITS).into());
         w.set_duck_timeline_fraction(0.0);
         w.set_duck_timeline_label("".into());
         w.set_duck_timeline_pins(Default::default());
@@ -4235,7 +4235,7 @@ mod tests {
 
         // 4. Unequal terminal lengths: seeking past the shorter episode stops it at its
         //    terminal tick, and rewinding earlier brings both back in lockstep.
-        let (unequal_case, short_ticks) = (1_u64..40)
+        let (unequal_case, short_genome, long_genome, short_ticks) = (1_u64..40)
             .flat_map(|seed| {
                 engine_agent::creature_task::qualification_cases(
                     CreatureTask::ClockDuck,
@@ -4252,8 +4252,23 @@ mod tests {
             .find_map(|c| {
                 let a = engine_agent::duck_recipe::run_model(c, &left_genome, false).ok()?;
                 let b = engine_agent::duck_recipe::run_model(c, &right_genome, false).ok()?;
-                (a.progress.tick > 60 && a.progress.tick + 40 < b.progress.tick)
-                    .then_some((c, a.progress.tick))
+                if a.progress.tick > 60 && a.progress.tick + 40 < b.progress.tick {
+                    Some((
+                        c,
+                        Arc::clone(&left_genome),
+                        Arc::clone(&right_genome),
+                        a.progress.tick,
+                    ))
+                } else if b.progress.tick > 60 && b.progress.tick + 40 < a.progress.tick {
+                    Some((
+                        c,
+                        Arc::clone(&right_genome),
+                        Arc::clone(&left_genome),
+                        b.progress.tick,
+                    ))
+                } else {
+                    None
+                }
             })
             .expect("expected case with unequal terminal lengths");
         view.playing = Default::default();
@@ -4261,11 +4276,11 @@ mod tests {
             left_heading: "Short".into(),
             left_label: "Short".into(),
             left_gen: 1,
-            left_genome,
+            left_genome: short_genome,
             right_heading: "Long".into(),
             right_label: "Long".into(),
             right_gen: 1,
-            right_genome,
+            right_genome: long_genome,
             case: unequal_case,
             return_mode: 2,
             original: Default::default(),

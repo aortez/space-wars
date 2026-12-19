@@ -1283,7 +1283,9 @@ impl View {
             w.set_duck_inspect_status("Waiting for a scored visit".into());
             w.set_duck_units(Default::default());
             w.set_duck_memory_units(Default::default());
-            w.set_duck_memory_summary("64 memory".into());
+            w.set_duck_memory_summary(
+                format!("{} memory", spacewars_ai::c3::RECURRENT_UNITS).into(),
+            );
             w.set_duck_signal(Default::default());
             w.set_duck_polar(Default::default());
             w.set_duck_drivers(Default::default());
@@ -1600,7 +1602,7 @@ fn publish_decision(w: &MainWindow, player: &mut Playback, save_notice: Option<&
         );
         w.set_duck_units(Default::default());
         w.set_duck_memory_units(Default::default());
-        w.set_duck_memory_summary("64 memory".into());
+        w.set_duck_memory_summary(format!("{} memory", spacewars_ai::c3::RECURRENT_UNITS).into());
         w.set_duck_signal(Default::default());
         w.set_duck_polar(Default::default());
         w.set_duck_drivers(Default::default());
