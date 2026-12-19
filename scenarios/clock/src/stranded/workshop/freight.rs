@@ -162,13 +162,17 @@ impl Workshop {
             return None;
         }
         self.run = Some(staged);
-        if !job.present(pilot.layout, around) {
+        let route = if job.present(pilot.layout, around) {
+            job.resurvey(pilot, world, around, job.site, staged)
+        } else {
+            None
+        };
+        let Some(route) = route else {
             job.progress = GoalProgress::default();
             self.enter(Stage::AwaitingLedge, pilot.age);
             pilot.pause_on_floor();
             return Some(());
-        }
-        let route = job.resurvey(pilot, world, around, job.site)?;
+        };
         if !job.direct() || !route.direct() {
             *job = route;
         }
@@ -225,7 +229,7 @@ impl Workshop {
         // Before a motor pulse the pilot can still change its mind.
         // After launch a new ledge has to fit the original pickup mark.
         let alternative = if self.travel_mm.is_none() {
-            Some(delivery.resurvey(pilot, world, around, site)?)
+            Some(delivery.resurvey(pilot, world, around, site, run)?)
         } else {
             delivery.check_takeoff(pilot, world, site)?;
             None

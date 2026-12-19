@@ -146,9 +146,13 @@ impl Delivery {
         world: &PhysicsWorld,
         around: Surroundings<'_>,
         site: Block,
+        run: SledRun,
     ) -> Option<Self> {
         let job = Load::aboard(world, self)?.for_site(pilot, world, around, site)?;
-        (job.direction() == self.direction()).then_some(job)
+        // The sled needs braking room beyond the pilot's landing.
+        (job.direction() == self.direction()
+            && (job.direct() || run.runway_clear(&pilot.spaceling, world)))
+            .then_some(job)
     }
 
     pub(super) fn check_takeoff(

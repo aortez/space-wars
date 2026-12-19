@@ -213,9 +213,9 @@ pub struct SledRun {
 pub const RUNOUT: f32 = 2.;
 
 impl TestStand {
-    /// Survey the run before taking the proven stand apart. The motor
-    /// will sit low on this same end. Sawing leaves the overall height
-    /// unchanged. The operator checks walking and jumping room separately.
+    /// Survey before refitting and again before pulling the peg. Sawing
+    /// leaves the overall height unchanged. The operator may be at the
+    /// front peg now and must retreat before firing.
     pub fn sled_path_clear(
         self,
         pilot: &SpacelingAssembly,
@@ -252,7 +252,11 @@ impl TestStand {
                 across * side,
                 suit.up,
                 RUNOUT,
-                &[self.timber.body.entity, jet.body().entity],
+                &[
+                    self.timber.body.entity,
+                    jet.body().entity,
+                    pilot.body().entity,
+                ],
             )
     }
 
@@ -486,9 +490,6 @@ impl SledRun {
         let (suit, axis) = rig.firing_axis(pilot, world, jet)?;
         let forward = world.body_vector_to_world(self.surface, self.forward)?;
         let pose = world.motion(jet.body())?;
-        let center = world.motion(rig.timber.body)?.position;
-        let start = world.body_point_to_world(self.surface, self.origin)?;
-        let travel = (center - start).dot(forward);
         if !self.intact(world, jet)
             || jet.remaining() <= 0.
             || axis.dot(forward) < 0.995
@@ -502,22 +503,48 @@ impl SledRun {
         {
             return None;
         }
-        let deck = rig.timber.body.entity;
-        let motor = jet.body().entity;
+        self.check_runway(pilot, world, forward, suit.up)
+    }
+
+    /// Survey the loaded sled's braking lane before returning to the
+    /// controls. Launch and each pulse still require a safe operator.
+    pub fn runway_clear(self, pilot: &SpacelingAssembly, world: &PhysicsWorld) -> bool {
+        let Some(forward) = world.body_vector_to_world(self.surface, self.forward) else {
+            return false;
+        };
+        let Some(up) = world.body_vector_to_world(self.surface, self.up) else {
+            return false;
+        };
+        self.check_runway(pilot, world, forward, up).is_some()
+    }
+
+    fn check_runway(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        forward: Vec2,
+        up: Vec2,
+    ) -> Option<()> {
+        let center = world.motion(self.rig.timber.body)?.position;
+        let start = world.body_point_to_world(self.surface, self.origin)?;
+        let travel = (center - start).dot(forward);
+        let deck = self.rig.timber.body.entity;
+        let motor = self.engine.entity;
+        let operator = pilot.body().entity;
         let (load, except): (f32, &[_]) = if let Some(plank) = self.plank {
             self.load_sample(world)?;
-            (PLANK_THICKNESS, &[deck, motor, plank.body.entity])
+            (PLANK_THICKNESS, &[deck, motor, operator, plank.body.entity])
         } else {
-            (0., &[deck, motor])
+            (0., &[deck, motor, operator])
         };
         let room = (RUNOUT - travel).max(0.5);
         let loaded = Board {
-            center: center + suit.up * (load * 0.5),
+            center: center + up * (load * 0.5),
             half_width: self.half.x,
             half_height: self.half.y + load * 0.5,
         };
         loaded
-            .runway_clear(world, rig.support, forward, suit.up, room, except)
+            .runway_clear(world, self.rig.support, forward, up, room, except)
             .then_some(())
     }
 

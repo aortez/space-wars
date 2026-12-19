@@ -216,7 +216,15 @@ impl Workshop {
                         bench,
                         Some(side),
                         self.delivery.as_ref(),
-                    )?;
+                    );
+                    // A gate or debris can arrive while the motor is being
+                    // turned. Keep the peg in until the route is usable.
+                    let Some(job) = job.filter(|job| {
+                        job.direct() || bench.sled_path_clear(&pilot.spaceling, world, &self.jet)
+                    }) else {
+                        self.reset_action();
+                        return Some(());
+                    };
                     if !bench.unpin(&pilot.spaceling, world, pilot.facing) {
                         return None;
                     }

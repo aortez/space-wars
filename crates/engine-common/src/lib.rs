@@ -2007,7 +2007,7 @@ pub enum ClockWorkshopStage {
     Clearing,
     Driving,
     Coasting,
-    /// Loaded, with the motor still cold. The destination disappeared.
+    /// Loaded, with the motor still cold. Waiting for a usable route to the ledge.
     AwaitingLedge,
     /// The sled has settled. The pilot may leave and come back for the load.
     AwaitingPickup,

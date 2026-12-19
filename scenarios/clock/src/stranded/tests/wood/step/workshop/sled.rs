@@ -141,6 +141,10 @@ fn refit_the_same_motor_and_move_the_loaded_deck_without_a_push_at_launch() {
 }
 
 pub(super) fn block_lane(state: &mut ClockState) {
+    block_at(state, 1.55);
+}
+
+pub(super) fn block_at(state: &mut ClockState, distance: f32) {
     let [block, jet] = load(state);
     let side = (block.position.x - jet.position.x).signum();
     let id = PhysicsId::new(canonical::TEST_OBSTACLES.start);
@@ -149,7 +153,7 @@ pub(super) fn block_lane(state: &mut ClockState) {
         BodyId::new(id, BodyRole::PRIMARY),
         BodySpec {
             kind: BodyKind::Fixed,
-            position: block.position + Vec2::X * (1.55 * side),
+            position: block.position + Vec2::X * (distance * side),
             ..Default::default()
         },
         &[ColliderSpec::ball(

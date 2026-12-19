@@ -269,13 +269,19 @@ fn a_direct_lift_saves_the_motor_and_keeps_boots_dry_on_a_later_digit() {
     }
 }
 
-fn interrupted_launch() -> ClockState {
+fn waiting_sled() -> ClockState {
     let (mut state, _) = with_gate();
     wait_for(&mut state, Work::Sawing, 15);
     assert_eq!(target(&state).route, Route::Sled);
     wait_for(&mut state, Work::Clearing, 10);
     read(&mut state, [12, 31, 0]);
     wait_for(&mut state, Work::AwaitingLedge, 5);
+    state
+}
+
+#[test]
+fn a_digit_change_before_ignition_saves_the_charge_for_a_fresh_ledge() {
+    let mut state = waiting_sled();
     for _ in 0..5 * SECOND {
         advance_clock(&mut state);
         assert_eq!(workshop(&state).stage, Work::AwaitingLedge);
@@ -289,12 +295,6 @@ fn interrupted_launch() -> ClockState {
         500
     );
     no_hand_joint(&state);
-    state
-}
-
-#[test]
-fn a_digit_change_before_ignition_saves_the_charge_for_a_fresh_ledge() {
-    let mut state = interrupted_launch();
     let goal = target(&state);
     read(&mut state, [12, 32, 0]);
     wait_for(&mut state, Work::Driving, 30);
@@ -305,9 +305,16 @@ fn a_digit_change_before_ignition_saves_the_charge_for_a_fresh_ledge() {
 
 #[test]
 fn an_obstruction_while_the_sled_waits_prevents_a_restart() {
-    let mut state = interrupted_launch();
-    sled::block_lane(&mut state);
+    check_obstruction(1.55);
+    // Beyond the pilot's touchdown, still in the sled's braking lane.
+    check_obstruction(2.23);
+}
+
+fn check_obstruction(distance: f32) {
+    let mut state = waiting_sled();
+    sled::block_at(&mut state, distance);
     read(&mut state, [12, 32, 0]);
+    assert_eq!(spaceling(&state).phase, Phase::Standing);
     for _ in 0..10 * SECOND {
         advance_clock(&mut state);
         let info = spaceling(&state).diagnostics().workshop.unwrap();
@@ -320,6 +327,22 @@ fn an_obstruction_while_the_sled_waits_prevents_a_restart() {
     wait_for(&mut state, Work::Driving, 35);
     wait_for(&mut state, Work::AwaitingPickup, 2);
     assert!(target(&state).error_mm.unwrap().abs() <= 70);
+}
+
+#[test]
+fn a_blocked_braking_lane_keeps_the_peg_in_until_clear() {
+    let (mut state, _) = with_gate();
+    wait_for(&mut state, Work::Unpinning, 15);
+    let stand = workshop(&state).stand.unwrap();
+    sled::block_at(&mut state, 2.23);
+    for _ in 0..2 * SECOND {
+        advance_clock(&mut state);
+        assert!(stand.anchored(state.arena.world().unwrap()));
+        assert_eq!(workshop(&state).stage, Work::Unpinning);
+    }
+    let world = state.arena.world_mut().unwrap();
+    assert!(world.remove_entity(PhysicsId::new(canonical::TEST_OBSTACLES.start)));
+    wait_for(&mut state, Work::Driving, 15);
 }
 
 #[test]
