@@ -27,7 +27,9 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-pub use selection::{ArmStats, MIGRATION_INTERVAL, Mutation, MutationArm, MutationStats, Phase};
+pub use selection::{
+    ArmStats, MIGRATION_INTERVAL, MIN_ARM_SHARE, Mutation, MutationArm, MutationStats, Phase,
+};
 pub use store::Contract as TrainerContract;
 
 /// Outcome of attempting to persist a generation edit under the boundary lock.
@@ -593,6 +595,7 @@ fn reason(err: impl std::fmt::Display) -> String {
 pub struct Trainer {
     dir: PathBuf,
     state: store::Checkpoint,
+    nes: selection::NesState,
     pending: Option<store::Edit>,
     pool: EpisodePool,
     /// The kept genomes in their checkpoint order, or a new run's starting ones.
@@ -631,6 +634,7 @@ impl Trainer {
         Ok(Self {
             dir,
             state,
+            nes: selection::NesState::default(),
             pending: None,
             pool,
             population,
@@ -650,6 +654,10 @@ impl Trainer {
             .iter()
             .map(|id| store::load_genome(&dir, id).map(Arc::new))
             .collect::<Result<Vec<_>, _>>()?;
+        let expected_dim = population
+            .first()
+            .map_or(0, |genome| genome.parameter_count());
+        let nes = state.load_nes(&dir, expected_dim)?;
         let pending = state.edit(&dir)?;
         let mut latest = state.latest(&dir)?;
         if let Some(record) = &mut latest {
@@ -661,6 +669,7 @@ impl Trainer {
         Ok(Self {
             dir,
             state,
+            nes,
             pending,
             pool,
             population,
@@ -1142,7 +1151,28 @@ impl Trainer {
             .control()
             .configure(config.worker_config())
             .map_err(reason)?;
-        let plan = self.breed(&config, generation)?;
+        let prev_effective = self.state.effective_config();
+        let eval_changed = self.latest.is_some()
+            && (config.cases_per_generation != prev_effective.cases_per_generation
+                || config.auto_curriculum != prev_effective.auto_curriculum
+                || active_tier != self.state.curriculum_tier
+                || config.case_mix != prev_effective.case_mix);
+        let islands_changed = self.latest.is_some() && {
+            let parent_count = self.population.len();
+            let prev_n = prev_effective
+                .effective_islands()
+                .min((parent_count / 2).max(1));
+            let next_n = config.effective_islands().min((parent_count / 2).max(1));
+            prev_n != next_n || (!self.nes.islands.is_empty() && self.nes.islands.len() != next_n)
+        };
+        let reset_nes_before_breed = eval_changed || islands_changed || !config.adaptive_mutation;
+        let empty_nes = selection::NesState::default();
+        let breed_nes = if reset_nes_before_breed {
+            &empty_nes
+        } else {
+            &self.nes
+        };
+        let plan = self.breed(&config, generation, breed_nes)?;
         let population = plan.population;
         let first_child = plan.first_child;
         let mutation = plan.effective_mutation;
@@ -1225,12 +1255,6 @@ impl Trainer {
         let mut phase = self.state.phase.clone();
         let mut checked = 0usize;
         let mut effective_override = self.state.champion_override;
-        let prev_effective = self.state.effective_config();
-        let eval_changed = self.latest.is_some()
-            && (config.cases_per_generation != prev_effective.cases_per_generation
-                || config.auto_curriculum != prev_effective.auto_curriculum
-                || active_tier != self.state.curriculum_tier
-                || config.case_mix != prev_effective.case_mix);
         let mut rebaselined_best = None;
         if eval_changed && let Some(last) = self.latest.as_ref() {
             let champ_genome = Arc::new(store::load_genome(&self.dir, &last.champion.genome)?);
@@ -1489,10 +1513,39 @@ impl Trainer {
             },
         });
         let mut next_portfolio = self.state.portfolio.clone();
+        let mut next_nes = if reset_nes_before_breed {
+            selection::NesState::default()
+        } else {
+            self.nes.clone()
+        };
         if eval_changed || curriculum_graduation.is_some() {
             next_portfolio.reset();
-        } else if config.adaptive_mutation && !plan.children.is_empty() {
-            next_portfolio.observe(&arm_stats, leader_arm);
+        }
+        if curriculum_graduation.is_some() || !config.adaptive_mutation {
+            next_nes.reset();
+        } else if !plan.children.is_empty() {
+            if !eval_changed {
+                next_portfolio.observe(&arm_stats, leader_arm);
+            }
+            if next_nes.islands.len() > num_islands {
+                next_nes.islands.truncate(num_islands);
+            }
+            for island_idx in 0..num_islands {
+                let pairs: Vec<(Fitness, Fitness, &[f32])> = plan
+                    .nes_pairs
+                    .iter()
+                    .filter(|p| p.island == island_idx)
+                    .map(|p| {
+                        (
+                            fitness[first_child + p.plus_child],
+                            fitness[first_child + p.minus_child],
+                            p.eps.as_slice(),
+                        )
+                    })
+                    .collect();
+                let grad = selection::rank_nes_gradient(&pairs);
+                next_nes.update_island(island_idx, grad);
+            }
         }
 
         // The kept genomes, and the children that the record replays.
@@ -1535,9 +1588,11 @@ impl Trainer {
             next_override,
             next_portfolio,
             champion_island,
+            &next_nes,
         )?;
         self.population = survivors;
         self.state = next;
+        self.nes = next_nes;
         self.latest = Some(record.clone());
         self.pending = self.state.edit(&self.dir)?;
         self.state.prune(&self.dir)?;
@@ -1739,7 +1794,12 @@ impl Trainer {
     /// The genomes a generation scores: the kept ones laid out by island, then
     /// as many children as `config.population`, each bred inside its own island
     /// from a tournament winner and mutated according to the active arm.
-    fn breed(&self, config: &TrainerConfig, generation: u32) -> Result<BreedPlan, String> {
+    fn breed(
+        &self,
+        config: &TrainerConfig,
+        generation: u32,
+        nes_state: &selection::NesState,
+    ) -> Result<BreedPlan, String> {
         let baseline = config.mutation();
         if self.completed() == 0 {
             let mut result = self
@@ -1757,7 +1817,9 @@ impl Trainer {
             let arm_shares = if config.adaptive_mutation {
                 self.state.portfolio.shares_for_phase(Phase::Normal)
             } else {
-                [0.0, 1.0, 0.0, 0.0, 0.0]
+                let mut fixed = [0.0; MutationArm::COUNT];
+                fixed[MutationArm::Base.index()] = 1.0;
+                fixed
             };
             return Ok(BreedPlan {
                 population: result,
@@ -1765,6 +1827,7 @@ impl Trainer {
                 parent_ranges,
                 child_ranges: Vec::new(),
                 children: Vec::new(),
+                nes_pairs: Vec::new(),
                 effective_mutation: baseline,
                 arm_shares,
             });
@@ -1782,23 +1845,141 @@ impl Trainer {
                 self.state.portfolio.effective_mutation(baseline, phase_now),
             )
         } else {
-            (
-                [0.0, 1.0, 0.0, 0.0, 0.0],
-                vec![MutationArm::Base; child_count],
-                baseline,
-            )
+            let mut fixed = [0.0; MutationArm::COUNT];
+            fixed[MutationArm::Base.index()] = 1.0;
+            (fixed, vec![MutationArm::Base; child_count], baseline)
         };
+        let apply_decay = config.adaptive_mutation
+            && baseline.sigma > 0.0
+            && (baseline.perturbations > 0 || baseline.resets > 0);
         let mut result = self.population.clone();
         let mut children = Vec::with_capacity(child_count);
+        let mut nes_pairs = Vec::new();
         for (island_idx, (p_range, c_range)) in parent_ranges.iter().zip(&child_ranges).enumerate()
         {
             let p_fit = &self.state.fitness[p_range.clone()];
+            let leader_slot = p_range
+                .clone()
+                .max_by(|&a, &b| {
+                    self.state.fitness[a]
+                        .cmp(&self.state.fitness[b])
+                        .then(b.cmp(&a))
+                })
+                .unwrap_or(p_range.start);
+            let nes_slots: Vec<usize> = c_range
+                .clone()
+                .filter(|&ci| arm_plan[ci] == MutationArm::Nes)
+                .collect();
+            let mut nes_bred: Vec<(usize, Arc<C3Genome>)> = Vec::with_capacity(nes_slots.len());
+            if !nes_slots.is_empty() {
+                let nes_sigma = selection::arm_spec(MutationArm::Nes, baseline, phase_now)
+                    .mutation
+                    .sigma;
+                if nes_sigma == 0.0 {
+                    for &slot in &nes_slots {
+                        nes_bred.push((slot, Arc::clone(&self.population[leader_slot])));
+                    }
+                } else {
+                    let base_leader = if apply_decay {
+                        self.population[leader_slot].with_soft_weight_decay()
+                    } else {
+                        (*self.population[leader_slot]).clone()
+                    };
+                    let isl_state = nes_state.island(island_idx);
+                    let last_grad = isl_state
+                        .map(|s| s.last_grad.as_slice())
+                        .filter(|g| !g.is_empty());
+                    let path = isl_state
+                        .filter(|s| !s.path.is_empty())
+                        .map(|s| (s.path.as_slice(), s.path_rms()));
+                    // Whenever >= 2 NES slots exist, reserve at least one mirrored pair (2 slots)
+                    // so Rank-NES always produces fresh antithetic gradients.
+                    let k = nes_slots.len();
+                    let max_proposals = if k == 1 {
+                        1
+                    } else {
+                        k.saturating_sub(2).min(2)
+                    };
+                    let mut cursor = 0usize;
+                    if cursor < max_proposals
+                        && let Some(g) = last_grad
+                    {
+                        let sigma_step = (nes_sigma * 1.25).min(spacewars_ai::c3::PARAMETER_LIMIT);
+                        let child = base_leader
+                            .with_scaled_direction(g, sigma_step)
+                            .map_err(reason)?;
+                        nes_bred.push((nes_slots[cursor], Arc::new(child)));
+                        cursor += 1;
+                    }
+                    if cursor < max_proposals
+                        && let Some((p, path_rms)) = path
+                    {
+                        let path_sigma =
+                            nes_sigma * path_rms.clamp(selection::NES_PATH_MIN_RMS, 1.0);
+                        let child = base_leader
+                            .with_scaled_direction(p, path_sigma)
+                            .map_err(reason)?;
+                        nes_bred.push((nes_slots[cursor], Arc::new(child)));
+                        cursor += 1;
+                    }
+                    let mut pair_idx = 0usize;
+                    while cursor + 1 < k {
+                        let plus_slot = nes_slots[cursor];
+                        let minus_slot = nes_slots[cursor + 1];
+                        let mut draws = EvolutionDraws::new(
+                            config.seed,
+                            generation as usize,
+                            island_idx * 1024 + pair_idx,
+                            b"nes-pair",
+                        );
+                        let (plus, minus, eps) = base_leader
+                            .mutated_antithetic_pair(&mut draws, nes_sigma)
+                            .map_err(reason)?;
+                        nes_bred.push((plus_slot, Arc::new(plus)));
+                        nes_bred.push((minus_slot, Arc::new(minus)));
+                        nes_pairs.push(NesPair {
+                            island: island_idx,
+                            plus_child: plus_slot,
+                            minus_child: minus_slot,
+                            eps,
+                        });
+                        cursor += 2;
+                        pair_idx += 1;
+                    }
+                    if cursor < k {
+                        let single_slot = nes_slots[cursor];
+                        let mut draws = EvolutionDraws::new(
+                            config.seed,
+                            generation as usize,
+                            single_slot,
+                            b"nes-single",
+                        );
+                        let (plus, _, _) = base_leader
+                            .mutated_antithetic_pair(&mut draws, nes_sigma)
+                            .map_err(reason)?;
+                        nes_bred.push((single_slot, Arc::new(plus)));
+                    }
+                }
+            }
+            let mut nes_pos = 0usize;
             for child_idx in c_range.clone() {
+                let arm = arm_plan[child_idx];
+                if arm == MutationArm::Nes {
+                    let (expected_slot, genome) = &nes_bred[nes_pos];
+                    debug_assert_eq!(*expected_slot, child_idx);
+                    nes_pos += 1;
+                    result.push(Arc::clone(genome));
+                    children.push(ChildOrigin {
+                        island: island_idx,
+                        parent_slot: leader_slot,
+                        arm,
+                    });
+                    continue;
+                }
                 let mut draws =
                     EvolutionDraws::new(config.seed, generation as usize, child_idx, b"offspring");
                 let local_parent = selection::tournament(p_fit, config.tournament, &mut draws);
                 let parent_slot = p_range.start + local_parent;
-                let arm = arm_plan[child_idx];
                 let spec = if config.adaptive_mutation {
                     selection::arm_spec(arm, baseline, phase_now)
                 } else {
@@ -1808,8 +1989,13 @@ impl Trainer {
                         scope: selection::MutationScope::AllLayers,
                     }
                 };
+                let parent_genome = if apply_decay {
+                    self.population[parent_slot].with_soft_weight_decay()
+                } else {
+                    (*self.population[parent_slot]).clone()
+                };
                 let child_genome = match spec.scope {
-                    selection::MutationScope::AllLayers => self.population[parent_slot]
+                    selection::MutationScope::AllLayers => parent_genome
                         .mutated(
                             &mut draws,
                             spec.mutation.perturbations,
@@ -1817,7 +2003,7 @@ impl Trainer {
                             spec.mutation.sigma,
                         )
                         .map_err(reason)?,
-                    selection::MutationScope::SingleLayer => self.population[parent_slot]
+                    selection::MutationScope::SingleLayer => parent_genome
                         .mutated_single_layer(
                             &mut draws,
                             spec.mutation.perturbations,
@@ -1825,9 +2011,13 @@ impl Trainer {
                             spec.mutation.sigma,
                         )
                         .map_err(reason)?,
-                    selection::MutationScope::ActorRow => self.population[parent_slot]
+                    selection::MutationScope::ActorRow => parent_genome
                         .mutated_actor_row(&mut draws, spec.mutation.sigma)
                         .map_err(reason)?,
+                    selection::MutationScope::RecurrentUnit => parent_genome
+                        .mutated_recurrent_unit(&mut draws, spec.mutation.sigma)
+                        .map_err(reason)?,
+                    selection::MutationScope::RankNes => unreachable!("handled above"),
                 };
                 result.push(Arc::new(child_genome));
                 children.push(ChildOrigin {
@@ -1843,6 +2033,7 @@ impl Trainer {
             parent_ranges,
             child_ranges,
             children,
+            nes_pairs,
             effective_mutation,
             arm_shares,
         })
@@ -1855,12 +2046,20 @@ struct ChildOrigin {
     arm: MutationArm,
 }
 
+struct NesPair {
+    island: usize,
+    plus_child: usize,
+    minus_child: usize,
+    eps: Vec<f32>,
+}
+
 struct BreedPlan {
     population: Vec<Arc<C3Genome>>,
     first_child: usize,
     parent_ranges: Vec<std::ops::Range<usize>>,
     child_ranges: Vec<std::ops::Range<usize>>,
     children: Vec<ChildOrigin>,
+    nes_pairs: Vec<NesPair>,
     effective_mutation: Mutation,
-    arm_shares: [f64; 5],
+    arm_shares: [f64; MutationArm::COUNT],
 }
