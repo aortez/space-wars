@@ -604,7 +604,7 @@ support underfoot at the same time. The last target vanished within
 ten ticks. We never closed the hand.
 
 At 16:9 from 03:52:25 with seed 6889 and the survey waits, the
-[pod](../../scenarios/clock/src/events/tanks/survivor.rs) had a mass
+[pod](../../scenarios/clock/src/events/tanks/pod.rs) had a mass
 of 0.79 t. Its body origin was 0.67 m from the pilot's feet. Even
 with time to grip, the whole pod is too heavy. At 18 m/s² the
 shared [lift check](../../crates/engine-rapier/src/spaceling/jetpack/carry.rs)
@@ -614,12 +614,10 @@ In the [shared flight test](../../crates/engine-rapier/src/spaceling/tests/jetpa
 the pilot carries a 75 kg piece of wood toward a target 3.8 m away
 on both a stationary floor and a tilted, moving one.
 
-A next experiment could give the pod a removable component. Count
-its mass as part of the pod, let it settle clear of the pilot as
-the empty shell withdraws and see whether the pilot can retrieve
-and deliver it. Track the same part through release and landing,
-as in the [outpost plan](spaceling-scavenging.md#starting-over-in-spacewars).
-Use the 05:53:10 visit as a control. That pilot left no pod.
+In the [first workshop](spaceling-workshop.md) a 37.5 kg engine
+can now leave the hatch as the pod withdraws. A pilot that has
+already delivered a block to the floor can use it for a test stand.
+The 05:53:10 pilot still builds its shelter without a pod.
 
 ## Running the checks
 

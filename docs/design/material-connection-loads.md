@@ -441,8 +441,10 @@ a unit square and a unit long.
   it goes unseen.
 - **Extra solver iterations:** as for a tether, the reading assumes the world's
   substep count. A weld whose island has a body asking for additional solver
-  iterations under-reports by the ratio of the counts, and only the rover asks
-  for them.
+  iterations under-reports by the ratio of the counts. The rover and
+  Clock's evergreens both use extra iterations. See the
+  [test stand measurements](spaceling-workshop.md#reading-the-load)
+  for the effect on a piece cut from a tree.
 - **No native response:** ordinary steps refuse the native material response
   while the world has any joint, as they do under gravity. Regions in a world
   with welds take no native impact charges.
