@@ -51,8 +51,8 @@ pub use engine_rapier::terrain::DirtStrength as BankStrength;
 pub use material::MaterialBalance;
 pub use response::planet;
 pub use response::{
-    DirtFeed, DirtGun, DustReport, FloodReport, Landscape, MudReport, ResponseReport,
-    SedimentReport, SoilReport, WaterGun,
+    BeamTrace, DirtFeed, DirtGun, DustReport, FloodReport, Landscape, Laser, LaserStop, MudReport,
+    ResponseReport, SedimentReport, SoilReport, WaterGun,
 };
 pub use suspension::WheelTuning;
 
@@ -376,7 +376,7 @@ impl ScorchedState {
 
     pub fn camera(&self) -> Camera2 {
         if let Some(trial) = &self.response {
-            return if trial.scene == Landscape::Canopy {
+            return if trial.scene.deep() {
                 Camera2::new(RenderPoint::new(0., -5.), 40.)
             } else {
                 Camera2::new(RenderPoint::new(0., 0.), 32.)
@@ -556,7 +556,9 @@ impl ScorchedState {
                 self.nudge_until = self.tick + 20;
                 self.manual_drive_armed = true;
             }
-            Command::Mud | Command::Debris | Command::Ruts | Command::Slides => return,
+            Command::Mud | Command::Debris | Command::Ruts | Command::Slides | Command::Quarry => {
+                return;
+            }
             Command::CpuDrive => {
                 if self.config.course.is_some()
                     && self.config.cpu_driving

@@ -445,6 +445,10 @@ impl Duel {
         {
             return;
         }
+        if self.lasers().is_some_and(|lasers| lasers[player].enabled) {
+            self.fire_laser(physics, player);
+            return;
+        }
         if self.water_guns().is_some_and(|guns| guns[player].water) {
             self.fire_water(physics, player);
             return;
@@ -1043,6 +1047,9 @@ impl Duel {
             payload["dust"] = trial.dust.observe(physics);
             if let Some(flood) = &trial.flood {
                 payload["water"] = flood.observe();
+            }
+            if let Some(lasers) = trial.lasers {
+                payload["lasers"] = serde_json::json!(lasers);
             }
             if let Some(guns) = trial.guns {
                 payload["dirt_guns"] = serde_json::json!(guns);

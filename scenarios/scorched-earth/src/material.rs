@@ -533,6 +533,11 @@ impl Duel {
                 return Err(TerrainError("nonfinite motion"));
             }
         }
+        if let Some(guns) = self.lasers() {
+            for gun in guns {
+                gun.audit()?;
+            }
+        }
         if let Some(water) = self.flood_report() {
             water.audit()?;
             self.audit_sediment()?;

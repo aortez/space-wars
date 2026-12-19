@@ -5,6 +5,7 @@ use engine_terrain::CellCoord;
 mod erosion;
 mod fines;
 mod flood;
+mod laser;
 mod mud;
 mod ruts;
 mod valley;
@@ -349,6 +350,7 @@ fn trial_controls_reset_only_the_trial_and_preserve_the_seats() {
         Landscape::Split,
         Landscape::Valley,
         Landscape::Dam,
+        Landscape::Quarry,
         Landscape::Bank,
     ] {
         s.command(Command::Demo);

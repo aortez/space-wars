@@ -121,7 +121,7 @@ impl Soil {
         let plan = PreparedRelease::new(field, &path).expect("wet face");
         let grains = plan.grain_count();
         let pieces = plan.fragment_count();
-        if !commit_cut(physics, ground, dust, plan, 0) {
+        if ground.commit_cut(physics, 0, plan, dust, 0).is_err() {
             return false;
         }
         self.report.slips += 1;

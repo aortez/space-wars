@@ -6,6 +6,8 @@ mod dust;
 pub use dust::DustReport;
 
 mod flood;
+mod laser;
+pub use laser::{BeamTrace, Laser, LaserStop};
 pub mod planet;
 mod pulse;
 mod release;
@@ -32,17 +34,23 @@ pub enum Landscape {
     Split,
     Valley,
     Dam,
+    Quarry,
 }
 
 impl Landscape {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Bank,
         Self::Ridge,
         Self::Canopy,
         Self::Split,
         Self::Valley,
         Self::Dam,
+        Self::Quarry,
     ];
+
+    pub(super) fn deep(self) -> bool {
+        matches!(self, Self::Canopy | Self::Quarry)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -52,6 +60,7 @@ impl Landscape {
             Self::Split => "Split",
             Self::Valley => "Valley",
             Self::Dam => "Dam",
+            Self::Quarry => "Quarry",
         }
     }
 
@@ -71,6 +80,7 @@ impl Landscape {
                 let bank = x >= -7 && y <= 6 - (x - 4).max(0);
                 let feature = match self {
                     Self::Valley | Self::Dam => false,
+                    Self::Quarry => laser::rock(x, y),
                     Self::Bank => bank,
                     Self::Split => bank && !(-5..=-4).contains(&x),
                     Self::Ridge => {
@@ -81,7 +91,8 @@ impl Landscape {
                             || ((-4..=21).contains(&x) && (1..=10).contains(&y))
                     }
                 };
-                let floor = if self == Self::Canopy && x >= -4 {
+                let floor = if (self == Self::Canopy && x >= -4) || (self == Self::Quarry && x >= 0)
+                {
                     -34
                 } else if self == Self::Valley {
                     valley::floor(x)
@@ -112,12 +123,12 @@ impl Landscape {
             (0, Self::Valley) => -11.,
             (_, Self::Valley) => 11.,
             (0, _) => -18.,
-            (_, Self::Canopy) => 8.,
+            (_, Self::Canopy | Self::Quarry) => 8.,
             _ => 18.,
         };
         Vec2::new(
             x,
-            if seat == 1 && self == Self::Canopy {
+            if seat == 1 && self.deep() {
                 -15.4
             } else {
                 -3.4
@@ -156,6 +167,7 @@ pub(super) struct Trial {
     pub scene: Landscape,
     pub last: ResponseReport,
     pub dust: dust::Dust,
+    pub lasers: Option<[Laser; 2]>,
     pub guns: Option<[DirtGun; 2]>,
     pub flood: Option<Box<flood::Flood>>,
 }
@@ -167,6 +179,7 @@ impl Trial {
             last: ResponseReport::default(),
             dust: dust::Dust::new(),
             flood: None,
+            lasers: (scene == Landscape::Quarry).then(|| [Laser::new(); 2]),
             guns: (scene == Landscape::Valley).then(|| [DirtGun::new(true), DirtGun::new(false)]),
         }
     }
@@ -191,7 +204,9 @@ impl ScorchedState {
         // sections with one tap. Only physical encounters change the path.
         state.tanks[0].elevation = 24.0_f32.to_radians();
         state.tanks[0].speed = 20.;
-        if scene == Landscape::Valley {
+        if scene == Landscape::Quarry {
+            state.tanks[0].elevation = 14f32.to_radians();
+        } else if scene == Landscape::Valley {
             state.tanks[0].elevation = 62f32.to_radians();
             state.tanks[0].speed = 14.;
             state.tanks[1].elevation = cannon::MIN_ELEVATION;
@@ -225,10 +240,18 @@ impl ScorchedState {
             Command::Collapse => Landscape::Split,
             Command::Drop => Landscape::Valley,
             Command::Course => Landscape::Dam,
+            Command::Quarry => Landscape::Quarry,
             Command::Mud | Command::Debris | Command::Ruts | Command::Slides
                 if scene == Landscape::Dam =>
             {
                 scene
+            }
+            Command::Barrage if scene == Landscape::Quarry => {
+                let selected = self.selected;
+                let gun = &mut self.response.as_mut().unwrap().lasers.as_mut().unwrap()[selected];
+                gun.enabled = !gun.enabled;
+                gun.beam = None;
+                return true;
             }
             Command::Barrage if scene == Landscape::Dam => {
                 let selected = self.selected;
@@ -246,7 +269,8 @@ impl ScorchedState {
                 Landscape::Canopy => Landscape::Split,
                 Landscape::Split => Landscape::Valley,
                 Landscape::Valley => Landscape::Dam,
-                Landscape::Dam => Landscape::Bank,
+                Landscape::Dam => Landscape::Quarry,
+                Landscape::Quarry => Landscape::Bank,
             },
             Command::Strength
                 if !matches!(scene, Landscape::Bank | Landscape::Split | Landscape::Dam) =>
@@ -266,7 +290,7 @@ impl ScorchedState {
         };
         let two = self.config.two_player;
         let previous = &self.response.as_ref().unwrap().dust.totals;
-        let fine = matches!(next, Landscape::Valley | Landscape::Dam)
+        let fine = matches!(next, Landscape::Valley | Landscape::Dam | Landscape::Quarry)
             || command == Command::Strength
             || (previous.enabled ^ (command == Command::Barrage));
         let coat = fine

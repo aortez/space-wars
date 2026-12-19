@@ -160,20 +160,14 @@ fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
             Command::Collapse,
             Command::Drop,
             Command::Course,
+            Command::Quarry,
         ])
         .enumerate()
-        .map(|(i, (scene, command))| (scene, Vec2::new((i as f32 - 2.5) * 8., 13.5), command))
+        .map(|(i, (scene, command))| (scene, Vec2::new((i as f32 - 3.) * 6.85, 13.5), command))
 }
 
 fn toggle(scene: Landscape) -> Vec2 {
-    Vec2::new(
-        0.,
-        if scene == Landscape::Canopy {
-            -20.1
-        } else {
-            -11.1
-        },
-    )
+    Vec2::new(0., if scene.deep() { -20.1 } else { -11.1 })
 }
 
 pub(crate) fn response_button(at: Vec2, scene: Landscape) -> Option<Command> {
@@ -203,7 +197,7 @@ pub(crate) fn response_button(at: Vec2, scene: Landscape) -> Option<Command> {
     }
     tabs().find_map(|(_, center, command)| {
         let d = at - center;
-        (d.x.abs() <= 3.8 && d.y.abs() <= 1.25).then_some(command)
+        (d.x.abs() <= 3.25 && d.y.abs() <= 1.25).then_some(command)
     })
 }
 
@@ -280,20 +274,105 @@ fn crest_detail(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial) {
     }
 }
 
+fn laser_panel(frame: &mut RenderFrame, state: &ScorchedState, guns: &[Laser; 2]) {
+    let mut status = "Hold Space to cut".to_owned();
+    for (i, gun) in guns.iter().enumerate() {
+        let x = if i == 0 { -16. } else { 16. };
+        let tool = if gun.enabled { "LASER" } else { "SHELL" };
+        text(
+            frame,
+            Vec2::new(x, 10.65),
+            format!("P{}  {tool}   {:.1} kJ", i + 1, gun.charge_kj),
+            14.,
+            TEAMS[i],
+        );
+        let lo = Vec2::new(x - 5., 9.9);
+        rect(frame, 10, lo, lo + Vec2::new(10., 0.1), RIDGE_COLOR);
+        if gun.charge_kj > 0. {
+            rect(
+                frame,
+                10,
+                lo,
+                lo + Vec2::new(10. * gun.charge_kj / Laser::CAPACITY_KJ, 0.1),
+                TEAMS[i],
+            );
+        }
+        if i == state.selected {
+            status = if !gun.enabled {
+                "J  Select laser".into()
+            } else if gun.charge_kj == Laser::CAPACITY_KJ {
+                "Hold Space to cut".into()
+            } else if gun.charge_kj == 0. {
+                "Laser empty".into()
+            } else {
+                format!("Cuts {}   {:.2} t freed", gun.cuts, gun.detached_tonnes)
+            };
+        }
+        let Some(beam) = gun.active_beam(state.tick) else {
+            continue;
+        };
+        if i == state.selected {
+            status = match beam.stop {
+                LaserStop::Clear => "Clear".into(),
+                LaserStop::Blocked => "Beam blocked".into(),
+                LaserStop::Scored => format!(
+                    "Cuts {}   {}% left in cell",
+                    gun.cuts,
+                    beam.durability.unwrap()
+                ),
+                LaserStop::Cut => format!("Cuts {}   {:.2} t freed", gun.cuts, gun.detached_tonnes),
+                LaserStop::LowCharge => "Too little charge to cut".into(),
+                LaserStop::Full => "At capacity. Ground retained.".into(),
+            };
+        }
+        for (color, width) in [
+            (RenderColor::rgba(0.2, 0.95, 1., 0.30), 6.),
+            (RenderColor::rgb(0.74, 1., 1.), 1.8),
+        ] {
+            frame.push_primitive(
+                7,
+                RenderPrimitive::Line(RenderLine::new(
+                    point(beam.from),
+                    point(beam.to),
+                    Stroke::new(color, width),
+                )),
+            );
+        }
+        if beam.stop != LaserStop::Clear {
+            frame.push_primitive(
+                7,
+                RenderPrimitive::Circle(RenderCircle {
+                    center: point(beam.to),
+                    radius: if beam.stop == LaserStop::Cut {
+                        0.23
+                    } else {
+                        0.13
+                    },
+                    fill: Some(Fill::new(GOLD)),
+                    stroke: None,
+                }),
+            );
+        }
+    }
+    text(frame, Vec2::new(0., 10.65), status, 14., GOLD);
+}
+
 pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial) {
     for (scene, at, _) in tabs() {
         let on = scene == trial.scene;
         rect(
             frame,
             10,
-            at - Vec2::new(3.8, 1.25),
-            at + Vec2::new(3.8, 1.25),
+            at - Vec2::new(3.25, 1.25),
+            at + Vec2::new(3.25, 1.25),
             if on { GOLD } else { RIDGE_COLOR },
         );
         text(frame, at, scene.label(), 16., if on { PLATE } else { INK });
     }
     let r = &trial.last;
-    if r.refused {
+    if let Some(guns) = &trial.lasers {
+        laser_panel(frame, state, guns);
+    } else if r.refused {
         text(
             frame,
             Vec2::new(0., 10.65),
@@ -312,11 +391,7 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
             text(frame, Vec2::new(x, 10.65), value, 14., FAINT);
         }
     }
-    let floor = if trial.scene == Landscape::Canopy {
-        -9.
-    } else {
-        0.
-    };
+    let floor = if trial.scene.deep() { -9. } else { 0. };
     let dust = trial.dust.report();
     if matches!(
         trial.scene,
@@ -437,6 +512,19 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
             14.,
             WATER_LINE,
         );
+    } else if let Some(guns) = &trial.lasers {
+        let cuts = guns.iter().map(|g| g.cuts).sum::<u32>();
+        let mass = guns.iter().map(|g| g.detached_tonnes).sum::<f32>();
+        text(
+            frame,
+            Vec2::new(0., 8.85),
+            format!(
+                "Total cuts {cuts}     {mass:.2} t detached     {} fine     {} packed",
+                dust.packets, dust.packed_cells
+            ),
+            13.,
+            FAINT,
+        );
     } else if dust.enabled {
         let detail = if dust.kept_coarse > 0 {
             format!("{} kept coarse", dust.kept_coarse)
@@ -464,6 +552,8 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
         let (hp, angle, power, _) = state.tank_summary(i);
         let label = if hp <= 0. {
             format!("P{} OUT", i + 1)
+        } else if trial.lasers.is_some_and(|guns| guns[i].enabled) {
+            format!("P{}  {:.0} HP   {:.1}°   LASER", i + 1, hp, angle)
         } else {
             format!(
                 "P{}  {:.0} HP   {:.0}°   {:.1} m/s",
@@ -486,7 +576,7 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
     text(
         frame,
         at,
-        if trial.guns.is_some() || trial.flood.is_some() {
+        if trial.guns.is_some() || trial.flood.is_some() || trial.lasers.is_some() {
             "J  SWITCH LOAD"
         } else if dust.enabled {
             "J  FINE DUST"
@@ -498,7 +588,14 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
     );
     for (x, label) in [
         (-19.5, "A/D drive"),
-        (-10., "Arrows aim / power"),
+        (
+            -10.,
+            if trial.lasers.is_some() {
+                "Arrows aim / shell"
+            } else {
+                "Arrows aim / power"
+            },
+        ),
         (0., "Space fire"),
         (7.5, "Tab tank"),
         (14., "V next"),

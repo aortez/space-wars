@@ -23,6 +23,8 @@ fill a reservoir, shoot through the bank and watch the current reach a tank.
 In [Mud Run](mud-run.md), wheels churn wet deposits and rubble displaces water.
 In [Ruts and slides](ruts.md), spinning wheels excavate the bed and
 soaked banks collapse under their own weight.
+In [Quarry](quarry.md), a cutting laser can sever a support and drop
+a ledge onto the tank below.
 
 ## Controls
 

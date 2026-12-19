@@ -43,34 +43,7 @@ fn take_cell(
         [MaterialEdit::Discard(remove(at))],
     )
     .expect("exposed cell");
-    plan.discarded_cells() == 1 && commit_cut(physics, ground, dust, plan, packets)
-}
-
-fn commit_cut(
-    physics: &mut PhysicsWorld,
-    ground: &mut Ground<'_>,
-    dust: &mut dust::Dust,
-    plan: PreparedRelease,
-    packets: usize,
-) -> bool {
-    // Reserve room for the fine packets as well as the ordinary fragments
-    // and clods. Refusing the transfer leaves the entire bank intact.
-    let count = plan.fragment_count() + plan.grain_count() + packets;
-    let end = ground.next_id.checked_add(count as u64);
-    if end.is_none_or(|end| {
-        end > ground.ids_end
-            || (*ground.next_id..end).any(|id| physics.contains_entity(PhysicsId::new(id)))
-    }) || ground.commit(physics, vec![(0, plan)]).is_err()
-    {
-        return false;
-    }
-    let field = &ground.terrain[0].terrain;
-    dust.deposits.retain(|&(x, y)| {
-        field
-            .cell(CellCoord::new(x, y))
-            .is_some_and(|c| c.material == DIRT)
-    });
-    true
+    plan.discarded_cells() == 1 && ground.commit_cut(physics, 0, plan, dust, packets).is_ok()
 }
 
 /// Cell centres relative to the field origin.

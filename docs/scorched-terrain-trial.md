@@ -11,14 +11,15 @@ SPACEWARS_SCORCHED_TRIAL=bank cargo run --locked --profile ci -p engine-client -
 ```
 
 Choose a tab or press **V** for the next section. **T** resets the current
-section. The launcher also accepts `ridge`, `overhang`, `split`, `valley`
-and `dam`. In [Valley](terrain-building-rounds.md) you can build cover
+section. The launcher also accepts `ridge`, `overhang`, `split`, `valley`,
+`dam` and `quarry`. In [Valley](terrain-building-rounds.md) you can build cover
 with soil fired from the cannon. In [Dam](spillway.md) you can pour
 water into a reservoir and breach the bank with a shell. Enable
 [erosion](washout.md) to let the water keep digging after impact.
 The [Mud Run](mud-run.md) switches add wheel drag in wet sediment and
 displacement from falling debris. In [Ruts and slides](ruts.md), the
 wheels can dig into wet ground and a soaked face can fall without a shot.
+In [Quarry](quarry.md) you can cut through the support holding up a ledge.
 
 | Control | Effect in the native trial |
 | --- | --- |
@@ -26,7 +27,7 @@ wheels can dig into wet ground and a soaked face can fall without a shot.
 | **A / D** | Drive. Release before changing tanks. |
 | **Left / Right** and **Up / Down** | Change elevation and power respectively. |
 | Tap **Tab** | Take the other seat. The survivor stays playable after a collapse. |
-| **J** | In Valley or Dam, switch the selected tank between shells and its soil or water supply. Elsewhere, restart with whole clods or with fine dirt. |
+| **J** | Switch the selected tank between shells and soil in Valley, water in Dam or a laser in Quarry. Elsewhere, restart with whole clods or with fine dirt. |
 | **Tab + K** | On Bank or Split, restart with or without the marked crest layer. Adding it enables fine dirt. On Dam, restart with erosion on or off. |
 
 ## Things to try
@@ -49,6 +50,9 @@ wheels can dig into wet ground and a soaked face can fall without a shot.
    parked. Reset, fire again, tap **Tab** immediately and drive right for
    three seconds. Watch the lower corner of the falling slab hit the floor.
    A hard landing can chip the slab itself.
+5. **Make the last cut.** On Quarry, leave the barrel at 14° and hold
+   **Space** until the charge runs out. Watch which edge hits the stump.
+   Reset and try 11°. A heavier slab can miss the same tank.
 
 **Cracked**, **released** and **detached** describe the last direct hit.
 **Loose** counts the material still moving or resting outside the terrain,

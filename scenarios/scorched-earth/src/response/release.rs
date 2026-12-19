@@ -113,6 +113,36 @@ impl Duel {
 }
 
 impl Ground<'_> {
+    // Admit all bodies before editing the field, including any fine packets
+    // that the caller will scatter immediately after the ordinary release.
+    // A cut can also remove a previous deposit or detach it with a slab.
+    pub(super) fn commit_cut(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        index: usize,
+        plan: PreparedRelease,
+        dust: &mut Dust,
+        packets: usize,
+    ) -> Result<(), Refusal> {
+        let needed = plan.fragment_count() + plan.grain_count() + packets;
+        if self.next_id.checked_add(needed as u64).is_none_or(|end| {
+            end > self.ids_end
+                || (*self.next_id..end).any(|id| physics.contains_entity(PhysicsId::new(id)))
+        }) {
+            return Err(Refusal::Ids);
+        }
+        self.commit(physics, vec![(index, plan)])?;
+        if index == 0 {
+            dust.deposits.retain(|&(x, y)| {
+                self.terrain[0]
+                    .terrain
+                    .cell(engine_terrain::CellCoord::new(x, y))
+                    .is_some_and(|c| c.material == DIRT)
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn displace(
         &mut self,
         physics: &mut PhysicsWorld,
@@ -264,14 +294,7 @@ impl Ground<'_> {
         assert_eq!(plan.grain_count() + fine.len(), released);
         let before = self.loose.len();
         let detached = plan.fragment_count();
-        let needed = detached + plan.grain_count() + fine.len() * dust::PER_CELL;
-        if self.next_id.checked_add(needed as u64).is_none_or(|end| {
-            end > self.ids_end
-                || (*self.next_id..end).any(|id| physics.contains_entity(PhysicsId::new(id)))
-        }) {
-            return Err(Refusal::Ids);
-        }
-        self.commit(physics, vec![(index, plan)])?;
+        self.commit_cut(physics, index, plan, dust, fine.len() * dust::PER_CELL)?;
         report.cracked = result.edits.len() - released;
         report.released = released;
         report.detached = detached;
@@ -296,14 +319,6 @@ impl Ground<'_> {
             physics.apply_velocity_delta(body, delta, true);
         }
         report.pulverized = fine.len();
-        if index == 0 {
-            dust.deposits.retain(|&(x, y)| {
-                self.terrain[0]
-                    .terrain
-                    .cell(engine_terrain::CellCoord::new(x, y))
-                    .is_some_and(|c| c.material == DIRT)
-            });
-        }
         dust.totals.kept_coarse += result.limited as u64;
         for (seed, velocity) in fine {
             report.kinetic += dust.scatter(physics, self.next_id, motion, center, seed, velocity);
