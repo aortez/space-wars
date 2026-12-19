@@ -24,11 +24,11 @@ use spacewars_ai::c3::{CreatureObservation, PolarSensor};
 use std::sync::Arc;
 
 pub const CLOCK_DUCK_RECIPE: &str = crate::duck_recipe::RECIPE;
-/// Version 2 unifies Spaceling organism energy across ground jumps and jetpack
-/// lift (`energy_fraction` in `CreatureBody`, break-even walking, standing
-/// recovery, jump takeoff + ascent-hold cost with low-energy jump fatigue).
-pub const SPACELING_FLAT_RECIPE: &str = "spaceling_flat_arrival_v2";
-pub const SPACELING_PLANET_RECIPE: &str = "spaceling_planet_arrival_v2";
+/// Version 3 adds gentle `+0.15/s` organism energy recovery while walking at
+/// full speed (linearly tapering from `+0.25/s` standing, matching Clock duck's
+/// walk regen while keeping jump takeoff + ascent-hold and jetpack lift drain).
+pub const SPACELING_FLAT_RECIPE: &str = "spaceling_flat_arrival_v3";
+pub const SPACELING_PLANET_RECIPE: &str = "spaceling_planet_arrival_v3";
 pub const SHARED_SCORE_ID: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
 
 /// Unified case descriptor across all creature training tasks.

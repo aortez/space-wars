@@ -1210,7 +1210,7 @@ impl Controller {
             }
             // Far from a slow drop edge, cross the slab at full run speed and
             // only settle into `plan.cruise` once inside the approach run-up.
-            // Cross long approach slabs at break-even run speed instead of
+            // Cross long approach slabs at full walk pace instead of
             // draining sprint energy before entering the final run-up zone.
             if remaining > run_dist + radius * 3.0 {
                 return if is_portal {
@@ -1276,7 +1276,7 @@ impl Controller {
                     jump: true,
                 };
             }
-            // Cross long approach slabs at break-even run speed instead of
+            // Cross long approach slabs at full walk pace instead of
             // draining sprint energy before entering the final run-up zone.
             if remaining > run_dist + radius * 3.0 {
                 return if is_portal {

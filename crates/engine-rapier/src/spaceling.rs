@@ -31,9 +31,12 @@ const BALANCE_CONTACT_FADE_SECONDS: f32 = 0.15;
 /// full 1.78 m height when held to apex).
 pub const JUMP_CUT_VELOCITY_SCALE: f32 = 0.5;
 /// Seconds to regenerate organism energy from 0 to 1 while standing still and
-/// balanced on support (matches jetpack recharge). Walking tapers recovery
-/// down to break-even (`0.0/s`) at full walk speed.
+/// balanced on support (`+0.25/s`, matching jetpack recharge). Walking tapers
+/// recovery down to `WALK_REGEN_FRACTION` (`60%` of standing = `+0.15/s`,
+/// ~6.7 s empty -> full) at full walk speed.
 pub const ENERGY_RECHARGE_SECONDS: f32 = jetpack::RECHARGE_SECONDS;
+/// Share of standing recovery retained at full walk speed (`0.60 / 4.0 = +0.15/s`).
+pub const WALK_REGEN_FRACTION: f32 = 0.60;
 /// Energy consumed on a ground jump launch.
 pub const JUMP_TAKEOFF_ENERGY: f32 = 0.12;
 /// Additional energy drained per second while holding Jump through unboosted
@@ -502,12 +505,14 @@ impl SpacelingAssembly {
             }
         }
         if snapshot.grounded() && !control.jump_held && self.balance == SpacelingBalance::Balanced {
-            // Standing still refills from empty in ENERGY_RECHARGE_SECONDS;
-            // walking linearly tapers recovery to break-even (0/s) at full walk.
+            // Standing still refills from empty in ENERGY_RECHARGE_SECONDS (+0.25/s);
+            // walking linearly tapers recovery down to WALK_REGEN_FRACTION (+0.15/s)
+            // at full walk speed.
             let speed_effort =
                 (snapshot.relative_speed.abs() / self.spec.walk_speed).clamp(0.0, 1.0);
             let effort = walk_cmd.max(speed_effort);
-            self.energy = (self.energy + (1.0 - effort) * dt / ENERGY_RECHARGE_SECONDS).min(1.0);
+            let regen_scale = 1.0 - effort * (1.0 - WALK_REGEN_FRACTION);
+            self.energy = (self.energy + regen_scale * dt / ENERGY_RECHARGE_SECONDS).min(1.0);
         } else if self.swim.active
             && !self.swim.visor_submerged
             && !control.jump_held
