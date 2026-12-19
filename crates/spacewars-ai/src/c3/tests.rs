@@ -1012,6 +1012,26 @@ fn recurrent_unit_mutation_couples_one_h2_unit_across_fusion2_rec2_and_actor() {
                 RECURRENT_UNITS + LATCH_UNITS - 1
             );
             assert_eq!(changed_by_tensor["query.weight"], OBJECT_QUERY_UNITS);
+            let unit = child.file.weights["fusion2.bias"]
+                .values
+                .iter()
+                .zip(&parent.file.weights["fusion2.bias"].values)
+                .position(|(a, b)| a != b)
+                .expect("mutated fusion2.bias unit");
+            assert!(unit >= FAST_RECURRENT_UNITS);
+            let m = unit - FAST_RECURRENT_UNITS;
+            let q_cols = CREATURE_SELF_FEATURES.len() + LATCH_UNITS;
+            let changed_query_indices: Vec<usize> = child.file.weights["query.weight"]
+                .values
+                .iter()
+                .zip(&parent.file.weights["query.weight"].values)
+                .enumerate()
+                .filter_map(|(idx, (a, b))| (a != b).then_some(idx))
+                .collect();
+            let expected_query_indices: Vec<usize> = (0..OBJECT_QUERY_UNITS)
+                .map(|row| row * q_cols + CREATURE_SELF_FEATURES.len() + m)
+                .collect();
+            assert_eq!(changed_query_indices, expected_query_indices);
         }
     }
     assert!(
@@ -1180,6 +1200,31 @@ fn soft_weight_decay_preserves_leak_logits_and_pulls_back_overgrown_actor() {
         rms_after < rms_before * 0.994,
         "expected overgrown actor RMS {rms_before} to shrink, got {rms_after}"
     );
+
+    // `query.weight` receives baseline readout decay at init RMS (0.15%) and
+    // stronger excess-RMS decay once inflated above 2x its fan-in=47 Xavier scale.
+    let q_init_before = inflated.file.weights["query.weight"].values[0];
+    let q_init_after = decayed.file.weights["query.weight"].values[0];
+    assert!(
+        (q_init_after - q_init_before * (1.0 - READOUT_BASE_WEIGHT_DECAY)).abs() < 1e-6,
+        "expected baseline readout decay on init-scale query.weight: {q_init_before} -> {q_init_after}"
+    );
+    let mut q_file = C3Genome::random(31, 0).file;
+    for w in &mut q_file.weights.get_mut("query.weight").unwrap().values {
+        *w *= 6.0;
+    }
+    let q_inflated = C3Genome::from_file(q_file);
+    let q_decayed = q_inflated.with_soft_weight_decay();
+    let q_rms = |g: &C3Genome| -> f32 {
+        let vals = &g.file.weights["query.weight"].values;
+        (vals.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / vals.len() as f64).sqrt() as f32
+    };
+    let q_rms_before = q_rms(&q_inflated);
+    let q_rms_after = q_rms(&q_decayed);
+    assert!(
+        q_rms_after < q_rms_before * 0.994,
+        "expected overgrown query.weight (fan-in 47) RMS {q_rms_before} to shrink, got {q_rms_after}"
+    );
 }
 
 #[test]
@@ -1232,18 +1277,20 @@ fn topdown_latch_attention_steers_object_selection_and_respects_lesions() {
         out_neg
     );
 
-    // NoSlowMem zeroes prev_h2[16..32] before encoding, removing the top-down attention shift.
-    let les_pos = genome
-        .infer_with_lesioned_state(&obs, &pos_state, C3Lesion::NoSlowMem)
-        .unwrap();
-    let les_neg = genome
-        .infer_with_lesioned_state(&obs, &neg_state, C3Lesion::NoSlowMem)
-        .unwrap();
-    assert_eq!(les_pos, les_neg);
-    assert!(
-        les_pos[0].abs() < 1e-5,
-        "neutral attention should cancel symmetric objects: {les_pos:?}"
-    );
+    // NoSlowMem and NoMemory zero prev_h2[16..32] before encoding, removing the top-down shift.
+    for lesion in [C3Lesion::NoSlowMem, C3Lesion::NoMemory] {
+        let les_pos = genome
+            .infer_with_lesioned_state(&obs, &pos_state, lesion)
+            .unwrap();
+        let les_neg = genome
+            .infer_with_lesioned_state(&obs, &neg_state, lesion)
+            .unwrap();
+        assert_eq!(les_pos, les_neg);
+        assert!(
+            les_pos[0].abs() < 1e-5,
+            "{lesion:?}: neutral attention should cancel symmetric objects: {les_pos:?}"
+        );
+    }
 
     // NoFastMem keeps latches intact, preserving the top-down attention shift through active_h2[0].
     let fast_pos = genome
@@ -1253,4 +1300,17 @@ fn topdown_latch_attention_steers_object_selection_and_respects_lesions() {
         .infer_with_lesioned_state(&obs, &neg_state, C3Lesion::NoFastMem)
         .unwrap();
     assert!(fast_pos[0] > 0.7 && fast_neg[0] < -0.7);
+
+    // Out-of-range finite latch states (which could overflow query softmax) are rejected cleanly.
+    let mut bad_state = C3State::default();
+    bad_state.hidden[u] = f32::MAX;
+    let saved = bad_state;
+    assert!(genome.infer(&obs, &mut bad_state).is_err());
+    assert_eq!(bad_state, saved);
+    assert!(
+        genome
+            .infer_lesioned(&obs, &mut bad_state, C3Lesion::NoFastMem)
+            .is_err()
+    );
+    assert_eq!(bad_state, saved);
 }

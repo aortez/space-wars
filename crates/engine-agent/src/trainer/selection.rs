@@ -662,6 +662,7 @@ impl MutationPortfolio {
     /// Share-weighted effective mutation summary across the portfolio arms.
     pub fn effective_mutation(&self, baseline: Mutation, phase: Phase) -> Mutation {
         let shares = self.shares_for_phase(phase);
+        let uniform = shares.iter().all(|&s| s == shares[0]);
         let (mut pert, mut resets, mut sigma) = (0.0_f64, 0.0_f64, 0.0_f64);
         for (i, arm) in MutationArm::ALL.into_iter().enumerate() {
             let m = arm_spec(arm, baseline, phase).mutation;
@@ -670,9 +671,16 @@ impl MutationPortfolio {
             } else {
                 m.perturbations as f64
             };
-            pert += shares[i] * pert_f;
-            resets += shares[i] * m.resets as f64;
-            sigma += shares[i] * f64::from(m.sigma);
+            let w = if uniform { 1.0 } else { shares[i] };
+            pert += w * pert_f;
+            resets += w * m.resets as f64;
+            sigma += w * f64::from(m.sigma);
+        }
+        if uniform {
+            let n = shares.len() as f64;
+            pert /= n;
+            resets /= n;
+            sigma /= n;
         }
         Mutation {
             perturbations: pert.round() as usize,
@@ -1205,5 +1213,19 @@ mod tests {
             state.update_island(0, None);
         }
         assert!(state.island(0).unwrap().path.is_empty());
+    }
+
+    #[test]
+    fn effective_mutation_rounds_uniform_half_integer_budgets_without_ulp_drift() {
+        let portfolio = MutationPortfolio::default();
+        let baseline = Mutation {
+            perturbations: 225,
+            resets: 1,
+            sigma: 0.05,
+        };
+        // Nominal Normal-phase arm budgets: [56, 225, 360, 225, 33, 188.5, 225];
+        // exact mean = 1312.5 / 7 = 187.5 -> rounds to 188.
+        let eff = portfolio.effective_mutation(baseline, Phase::Normal);
+        assert_eq!(eff.perturbations, 188);
     }
 }

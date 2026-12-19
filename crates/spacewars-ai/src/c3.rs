@@ -1179,7 +1179,7 @@ impl C3Genome {
         observation: &CreatureObservation,
         state: &C3State,
     ) -> Result<ForwardOutput, ModelError> {
-        if !all_finite(&state.h1) || !all_finite(&state.hidden) {
+        if !valid_recurrent_state(state) {
             return Err(ModelError("invalid C3 recurrent state".into()));
         }
         const FEAT_WIDTH: usize = CREATURE_SELF_FEATURES.len() + CREATURE_FEATURE_EXTRAS;
@@ -1199,6 +1199,9 @@ impl C3Genome {
                 &mut feat,
             )
             .map_err(|err| ModelError(err.into()))?;
+        if !all_finite(&feat[..feat_len]) {
+            return Err(ModelError("non-finite encoded C3 features".into()));
+        }
 
         let mut pre1 = [0.0_f32; TRUNK_UNITS];
         self.compiled
@@ -1275,7 +1278,7 @@ impl C3Genome {
         state: &C3State,
         lesion: C3Lesion,
     ) -> Result<ForwardOutput, ModelError> {
-        if !all_finite(&state.h1) || !all_finite(&state.hidden) {
+        if !valid_recurrent_state(state) {
             return Err(ModelError("invalid C3 recurrent state".into()));
         }
         let mut masked_obs;
@@ -1323,6 +1326,9 @@ impl C3Genome {
                 &mut feat,
             )
             .map_err(|err| ModelError(err.into()))?;
+        if !all_finite(&feat[..feat_len]) {
+            return Err(ModelError("non-finite encoded C3 features".into()));
+        }
 
         let mut pre1 = [0.0_f32; TRUNK_UNITS];
         self.compiled
@@ -1418,6 +1424,15 @@ impl C3Genome {
             eff_gate,
         ))
     }
+}
+
+/// Valid recurrent states are finite and stay within the clamped `[-1, 1]` range.
+fn valid_recurrent_state(state: &C3State) -> bool {
+    state
+        .h1
+        .iter()
+        .chain(&state.hidden)
+        .all(|v| v.is_finite() && v.abs() <= 1.0)
 }
 
 /// `(active_h2, action_outputs, next_recurrent_state, effective_leak_alphas)`

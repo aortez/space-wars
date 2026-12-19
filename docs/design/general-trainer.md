@@ -151,12 +151,12 @@ delivery and balance alongside waypoint crossings.
 ## Evolving the polar network
 
 Use C3's polar convolution, ray encoder, masked attention over objects and
-two 64-wide fusion layers. Size the self and object inputs and the action
-head from the observation and control contracts. The existing flight model
-has 39,447 parameters. The creature has four action outputs and its own input
-widths. Store tensor shapes, schema and decoder identity with the weights and
-hash the versioned genome with SHA-256. Breed it with DirtSim's selection
-and mutation, described under [Generations](#generations). Order tensor
+two fusion layers (64-wide in the 39,447-parameter legacy flight baseline;
+leaner recurrent `48 -> 32` in the current creature model described below).
+Size the self and object inputs and the action head from the observation and
+control contracts. Store tensor shapes, schema and decoder identity with the
+weights and hash the versioned genome with SHA-256. Breed it with DirtSim's
+selection and mutation, described under [Generations](#generations). Order tensor
 traversal explicitly so a save and exact resume consume the same random
 draws. The trainer uses mutation alone.
 
@@ -198,8 +198,10 @@ one random genome through two Platforms cases from both doors. In an earlier
 ticks and 142 decisions on each host: across three single-worker runs with the
 optimized CI profile, median inference took 72–73 µs on a Ryzen 7 9800X3D and
 622–630 µs on sw-picade-2 (Pi 4), with throughput of 14.7–23.8 episodes/s on the
-desktop and 6.92–7.13 episodes/s on the Pi. At 60 Hz under the current 68-second
-visit budget, the four visits run 11,832 physics ticks (11,688 decisions):
+desktop and 6.92–7.13 episodes/s on the Pi. In the earlier 60 Hz stateless
+benchmark under the 68-second visit budget, those four visits ran 11,832 physics
+ticks (11,688 decisions; exact visit lengths vary by architecture and random
+seed, e.g. 8,642 ticks / 8,498 decisions for the v6 random seed):
 after pre-compiling packed weights, folding `conv1`'s constant radial-coordinate
 channels, vectorizing `tanh`, and optimizing the polar sensor, single-worker
 workstation throughput improved from 0.61 to 3.96 episodes/s in `ci` (~34 µs
@@ -436,9 +438,10 @@ boosting the `layer`, `head`, `unit`, and `nes` arms' reach and floors when `Stu
 [DirtSim training phase](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/TrainingPhaseTracker.cpp#L67-L110) ·
 [adaptive mutation](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/AdaptiveMutation.cpp#L36-L154)
 
-A population of random genomes needs steps this large. The duck jumps on a
-new press of the button, and this network has no memory, so most starting
-genomes hold their jump output on one side of zero for a whole visit. In 169
+A population of random genomes needs steps this large. In the earlier stateless
+network (before recurrent memory was added), the duck jumped on a new press of
+the button, so most starting genomes held their jump output on one side of zero
+for a whole visit. In 169
 of 200 visits by one run's 50 starting genomes the duck never jumped, and
 one genome cleared a gap, from one door. With DirtSim's budget, three
 Platforms runs had a leader clear its first gap from both doors in
