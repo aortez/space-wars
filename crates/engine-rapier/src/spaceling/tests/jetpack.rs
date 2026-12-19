@@ -217,7 +217,7 @@ fn jetpack_charge_is_finite_consumed_by_lift_and_recharged_only_after_landing() 
 }
 
 #[test]
-fn spaceling_energy_nerfs_exhausted_jumps_saves_on_short_hops_and_recovers_while_walking() {
+fn spaceling_energy_nerfs_exhausted_jumps_saves_on_short_hops_and_breaks_even_walking() {
     let (mut world, mut actor) = floor_fixture(0.0, Vec2::ZERO);
     settle(&mut world, &mut actor);
     let ground_y = actor.snapshot(&world).unwrap().motion.position.y;
@@ -264,7 +264,7 @@ fn spaceling_energy_nerfs_exhausted_jumps_saves_on_short_hops_and_recovers_while
         "exhausted jump ({last_rise:.2} m) should be noticeably nerfed vs fresh ({first_full_rise:.2} m): {rises:?}"
     );
 
-    // Full-speed walking recovers gently (~+0.15/s); standing refills faster (+0.25/s).
+    // Full-speed walking is break-even (neither drains nor refills); standing refills.
     let depleted = actor.energy();
     let walk = SpacelingControl {
         walk: 1.0,
@@ -273,22 +273,12 @@ fn spaceling_energy_nerfs_exhausted_jumps_saves_on_short_hops_and_recovers_while
     for _ in 0..60 {
         tick(&mut world, &mut actor, walk, GRAVITY);
     }
-    let walk_gain = actor.energy() - depleted;
     assert!(
-        (0.11..=0.19).contains(&walk_gain),
-        "1 s of full walk should gently recover ~0.15 energy: before={depleted:.3} after={:.3} (gain={walk_gain:.3})",
+        (actor.energy() - depleted).abs() < 0.02,
+        "full walk should be break-even: before={depleted:.3} after={:.3}",
         actor.energy()
     );
-    let after_walk = actor.energy();
-    for _ in 0..60 {
-        tick(&mut world, &mut actor, SpacelingControl::default(), GRAVITY);
-    }
-    let stand_gain = actor.energy() - after_walk;
-    assert!(
-        stand_gain > walk_gain + 0.04,
-        "standing should recover faster than full walk: stand={stand_gain:.3} walk={walk_gain:.3}"
-    );
-    for _ in 0..240 {
+    for _ in 0..300 {
         tick(&mut world, &mut actor, SpacelingControl::default(), GRAVITY);
     }
     assert_eq!(actor.energy(), 1.0, "standing refills to full energy");
