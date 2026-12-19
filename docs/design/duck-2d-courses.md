@@ -7,13 +7,16 @@ Stage 1 of moving Clock duck training from 1D heightfield execution to genuine
 ## Goals and constraints
 
 1. **No gameplay cheats.** The duck keeps its ordinary moveset, controls
-   (`move`, `jump`, `run`, `dive`, ledge catch/climb/release), and unified
+   (`move`, `jump`, `run`, `dive`, ledge catch/climb/release, strict
+   Transformice-style `Away + Jump` wall-jumps and ledge wall-kicks, and
+   wall-slide damping while pushing into a vertical wall), and unified
    regenerating organism energy (`energy_fraction` in `CreatureBody`:
    standing refills in 2 s at `+0.50/s`, full walking recovers gently at
-   `+0.15/s`, sprinting and ledge hanging drain at `-0.25/s`, jumping spends
-   `0.12` takeoff + `0.19/s` ascent hold with soft `0.65x` low-energy velocity
-   fatigue below `0.20`)
-   identically for brains, people, and the scripted baseline.
+   `+0.15/s`, sprinting and ledge hanging drain at `-0.25/s`, ground jumping
+   spends `0.12` takeoff + `0.19/s` ascent hold with soft `0.65x` low-energy
+   velocity fatigue below `0.20`, and wall-jumping spends `0.17` takeoff +
+   `0.19/s` ascent hold with a hard `0.08` energy minimum so wall climbs stay
+   bounded) identically for brains, people, and the scripted baseline.
 2. **Unchanged C3 senses and recurrent working memory.** Courses stay inside Clock's
    `PhysicsWorld` and reuse `creature_polar_v2` without changing input dimensions,
    so `goal_com_y` plus full 360° polar geometry drive decisions directly. The v4

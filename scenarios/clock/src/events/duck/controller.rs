@@ -195,6 +195,11 @@ impl Movement {
         push > friction
     }
 
+    /// Full-energy vertical launch speed for a standard jump.
+    pub fn jump_speed(&self) -> f32 {
+        (2.0 * self.gravity * self.jump_height).sqrt()
+    }
+
     fn jump_delta_scaled(
         &self,
         observed: Observation,
@@ -202,8 +207,7 @@ impl Movement {
         jump_velocity_scale: f32,
     ) -> f32 {
         if command.jump && observed.grounded {
-            (2.0 * self.gravity * self.jump_height).sqrt() * jump_velocity_scale
-                - observed.velocity.y
+            self.jump_speed() * jump_velocity_scale - observed.velocity.y
         } else {
             0.0
         }

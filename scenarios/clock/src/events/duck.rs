@@ -95,6 +95,14 @@ const PLAYER_EXIT_DELAY_TICKS: u64 = 44;
 // relative speed; enough authority to paddle against ordinary course runoff.
 const PADDLE_ACCELERATION: f32 = 2.0;
 
+#[derive(Clone, Copy)]
+pub(super) struct WallContact {
+    /// Outward horizontal wall normal (`-1.0` or `+1.0`) in world/screen X.
+    pub normal_x: f32,
+    /// Wall surface velocity in world/screen coordinates.
+    pub velocity: Vec2,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Obstacle {
     pub start: f32,
@@ -179,8 +187,10 @@ pub(crate) struct DuckEvent {
     movement: Movement,
     controller: Controller,
     jumps: u32,
+    wall_jumps: u32,
+    wall_sliding: bool,
     /// Unified regenerating organism energy in `[0.0, 1.0]` shared across
-    /// running, jumping, and ledge hanging.
+    /// running, jumping, wall-jumping, and ledge hanging.
     energy: f32,
     outcome: Option<ClockDuckOutcome>,
     player: Option<PlayerControl>,
@@ -493,6 +503,8 @@ impl DuckEvent {
             spawn_motion: None,
             controller: Controller::new(),
             jumps: 0,
+            wall_jumps: 0,
+            wall_sliding: false,
             energy: 1.0,
             outcome: None,
             player: None,
@@ -845,6 +857,78 @@ impl DuckEvent {
         self.support_contact(world).is_some()
     }
 
+    fn contact_surface_velocity(
+        &self,
+        world: &PhysicsWorld,
+        contact: engine_rapier::world::SurfaceContact,
+    ) -> Vec2 {
+        // A held flap has stopped for this solve. Its previous angular
+        // velocity must not give the next jump a spurious boost or penalty.
+        let body = world.collider_body(contact.collider);
+        if body == Some(flaps::body(0)) || body == Some(flaps::body(1)) {
+            let motion = world.incoming_motion(body.unwrap(), DT).unwrap();
+            let offset = contact.position - motion.position;
+            motion.linear_velocity + Vec2::new(-offset.y, offset.x) * motion.angular_velocity
+        } else {
+            contact.velocity
+        }
+    }
+
+    /// A steep vertical wall contact (`|normal.x| > 0.7`, `|normal.y| <= 0.4`)
+    /// whose outward horizontal normal matches `desired_normal_sign` in screen X.
+    fn wall_contact(
+        &self,
+        world: &PhysicsWorld,
+        desired_normal_sign: f32,
+        require_non_receding: bool,
+    ) -> Option<WallContact> {
+        if self.ledge_attached() || desired_normal_sign == 0.0 {
+            return None;
+        }
+        let max_sep = self.radius * 0.05;
+        let touch_sep = self.radius * 0.015;
+        let sep_vel_tol = self.radius * 0.1;
+        let max_receding = self.movement.run_speed * 0.25;
+        let duck_vel = world
+            .motion(DUCK_BODY)
+            .map_or(Vec2::ZERO, |motion| motion.linear_velocity);
+        let mut best: Option<(f32, ColliderId, WallContact)> = None;
+        for contact in world.surface_contacts(DUCK_COLLIDER) {
+            if contact.separation > max_sep
+                || contact.normal.x.abs() <= 0.7
+                || contact.normal.y.abs() > 0.4
+                || contact.normal.x * desired_normal_sign <= 0.0
+            {
+                continue;
+            }
+            let velocity = self.contact_surface_velocity(world, contact);
+            let rel_n = (duck_vel - velocity).dot(contact.normal);
+            // Ignore speculative contacts unless the duck is actually closing on the wall.
+            if contact.separation > touch_sep && rel_n >= -sep_vel_tol {
+                continue;
+            }
+            if require_non_receding && rel_n > max_receding {
+                continue;
+            }
+            let candidate = WallContact {
+                normal_x: contact.normal.x.signum(),
+                velocity,
+            };
+            let better = match best {
+                None => true,
+                Some((best_sep, best_id, _)) => contact
+                    .separation
+                    .total_cmp(&best_sep)
+                    .then_with(|| contact.collider.cmp(&best_id))
+                    .is_lt(),
+            };
+            if better {
+                best = Some((contact.separation, contact.collider, candidate));
+            }
+        }
+        best.map(|(_, _, wall)| wall)
+    }
+
     pub fn feet_moving(&self, world: &PhysicsWorld) -> bool {
         let Some(motion) = world.motion(DUCK_BODY) else {
             return false;
@@ -931,13 +1015,34 @@ impl DuckEvent {
             self.controller
                 .notice_exit(self.tick, near_wall, &self.movement);
         }
-        self.decide_player_ledge();
+        let ledge_kick = self.try_ledge_wall_kick(world);
+        let wall_kick_candidate = if ledge_kick.is_none()
+            && !self.ledge_attached()
+            && !self.grounded(world)
+            && self.water_report.submerged_fraction < player_control::SWIM_MIN_IMMERSION
+            && self.energy >= player_control::WALL_JUMP_MIN_ENERGY
+        {
+            self.player.as_ref().and_then(|player| {
+                let move_screen = f32::from(player.move_milli) / 1000.0;
+                if player.jump_pending
+                    && move_screen.abs() >= player_control::WALL_JUMP_AWAY_THRESHOLD
+                {
+                    self.wall_contact(world, move_screen.signum(), true)
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        self.decide_player_ledge(wall_kick_candidate.is_some());
         self.decide_automatic_ledge(world);
         let detour_command = self.decide_flap_detour(world, pools);
         let ledge_driven = self.drive_ledge(world);
         self.observe_automatic_ledge();
         if ledge_driven {
             self.paddling = false;
+            self.wall_sliding = false;
             self.controller.disarm_jump_cut();
             if let Some(player) = &mut self.player {
                 player.jump_pending = false;
@@ -951,18 +1056,8 @@ impl DuckEvent {
         let support = self.supported_surface(world);
         let motion = world.motion(DUCK_BODY).expect("live duck body");
         let screen = self.direction;
-        let support_velocity = contact.map_or(Vec2::ZERO, |c| {
-            // A held flap has stopped for this solve. Its previous angular
-            // velocity must not give the next jump a spurious boost or penalty.
-            let body = world.collider_body(c.collider);
-            if body == Some(flaps::body(0)) || body == Some(flaps::body(1)) {
-                let motion = world.incoming_motion(body.unwrap(), DT).unwrap();
-                let offset = c.position - motion.position;
-                motion.linear_velocity + Vec2::new(-offset.y, offset.x) * motion.angular_velocity
-            } else {
-                c.velocity
-            }
-        });
+        let support_velocity =
+            contact.map_or(Vec2::ZERO, |c| self.contact_surface_velocity(world, c));
         let debris = if self.player.is_none() && support.is_none() {
             contact
                 .and_then(|c| world.collider_body(c.collider))
@@ -1041,6 +1136,17 @@ impl DuckEvent {
             command.gait = Gait::Pace(share);
         }
         let jumped_this_tick = command.jump && grounded;
+        let wall_kick = if !grounded
+            && command.jump
+            && self.water_report.submerged_fraction < player_control::SWIM_MIN_IMMERSION
+            && self.energy >= player_control::WALL_JUMP_MIN_ENERGY
+        {
+            ledge_kick.or(wall_kick_candidate)
+        } else {
+            None
+        };
+        let wall_jumped_this_tick = wall_kick.is_some();
+        let any_jumped_this_tick = jumped_this_tick || wall_jumped_this_tick;
         let jump_velocity_scale = if jumped_this_tick {
             let strength = (self.energy / player_control::JUMP_FULL_ENERGY).clamp(0.0, 1.0);
             player_control::JUMP_EXHAUSTED_VELOCITY_SCALE
@@ -1056,16 +1162,62 @@ impl DuckEvent {
                 .velocity_delta_scaled(observed, &command, jump_velocity_scale)
         };
         self.paddling = false;
-        if self.water_report.submerged_fraction > 0.05 && !grounded {
+        self.wall_sliding = false;
+        if let Some(wall) = wall_kick {
+            let strength = ((self.energy - player_control::WALL_JUMP_MIN_ENERGY)
+                / (player_control::WALL_JUMP_FULL_ENERGY - player_control::WALL_JUMP_MIN_ENERGY))
+                .clamp(0.0, 1.0);
+            let wall_scale = player_control::JUMP_EXHAUSTED_VELOCITY_SCALE
+                + (1.0 - player_control::JUMP_EXHAUSTED_VELOCITY_SCALE) * strength;
+            let v_up = self.movement.jump_speed() * wall_scale;
+            let v_away = self.movement.run_speed
+                * player_control::WALL_JUMP_AWAY_SPEED_FRACTION
+                * wall_scale;
+            let current_away = (motion.linear_velocity.x - wall.velocity.x) * wall.normal_x;
+            let target_world_vx = wall.velocity.x + wall.normal_x * v_away.max(current_away);
+            let target_world_vy = (wall.velocity.y + v_up).max(motion.linear_velocity.y);
+            delta.x = (target_world_vx - motion.linear_velocity.x) * screen;
+            delta.y = target_world_vy - motion.linear_velocity.y;
+        } else if self.water_report.submerged_fraction > 0.05 && !grounded {
             // In water, input supplies a bounded paddling acceleration instead
             // of cancelling flow with a zero-velocity target. Neutral drifts.
             delta.x =
                 command.direction * self.movement.speed(command.gait) * DT * PADDLE_ACCELERATION;
             self.paddling = delta.x != 0.0;
+        } else if !grounded
+            && self.water_report.submerged_fraction < player_control::SWIM_MIN_IMMERSION
+            && let Some(player) = &self.player
+        {
+            let move_screen = f32::from(player.move_milli) / 1000.0;
+            if move_screen.abs() > player_control::WALL_SLIDE_PUSH_THRESHOLD
+                && let Some(wall) = self.wall_contact(world, -move_screen.signum(), false)
+            {
+                let rel_vy = motion.linear_velocity.y - wall.velocity.y;
+                if rel_vy < 0.0 {
+                    let into_push = (-move_screen * wall.normal_x).clamp(0.0, 1.0);
+                    let max_slide = self.radius
+                        * player_control::WALL_SLIDE_MAX_FALL_RADII
+                        * self.movement.pace;
+                    let next_rel_vy = rel_vy - self.movement.gravity * DT;
+                    if next_rel_vy < -max_slide {
+                        let damp =
+                            (player_control::WALL_SLIDE_DAMPING * self.movement.pace * DT).min(1.0);
+                        let excess = (-max_slide) - rel_vy;
+                        let brake =
+                            (excess.max(0.0) * damp + self.movement.gravity * DT) * into_push;
+                        delta.y += brake.min((-next_rel_vy).max(0.0));
+                    }
+                    self.wall_sliding = true;
+                }
+            }
         }
         if jumped_this_tick {
             self.jumps += 1;
             self.energy = (self.energy - player_control::JUMP_TAKEOFF_ENERGY).max(0.0);
+        } else if wall_jumped_this_tick {
+            self.jumps += 1;
+            self.wall_jumps += 1;
+            self.energy = (self.energy - player_control::WALL_JUMP_TAKEOFF_ENERGY).max(0.0);
         } else if grounded {
             let full = self.full_grip() as f32;
             match command.gait {
@@ -1102,10 +1254,10 @@ impl DuckEvent {
             let cut = player.jump_cut_delta(
                 observed,
                 self.water_report.submerged_fraction,
-                jumped_this_tick,
+                any_jumped_this_tick,
             );
             delta.y += cut;
-            if !jumped_this_tick
+            if !any_jumped_this_tick
                 && !grounded
                 && observed.velocity.y > 0.0
                 && player.jump_cut_armed
@@ -1169,6 +1321,7 @@ impl DuckEvent {
         self.buoyant = None;
         self.water_report = BuoyancyReport::default();
         self.paddling = false;
+        self.wall_sliding = false;
         if let Some(player) = &mut self.player {
             player.move_milli = 0;
             player.jump_held = false;

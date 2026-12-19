@@ -53,7 +53,11 @@ use std::{cmp::Ordering, ops::Add};
 /// (`+0.15/s`, linearly tapering from `+0.50/s` standing) so walking between
 /// obstacles recharges burst-sprints and jumps while keeping exhausted
 /// held-sprinting at `0` until Run is released.
-pub const RECIPE: &str = "clock_duck_arrival_v17";
+/// Version 18 adds strict Transformice-style wall-jumping (`Away + Jump` on
+/// live vertical wall contact or from a ledge hang, spending `0.17` takeoff +
+/// `0.19/s` ascent hold with a hard `0.08` energy floor so climbs stay bounded)
+/// and downward wall-slide damping while pushing into a vertical wall.
+pub const RECIPE: &str = "clock_duck_arrival_v18";
 pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
 pub const PATTERNS: [ClockDuckCoursePattern; 10] = ClockDuckCoursePattern::ALL;
 
