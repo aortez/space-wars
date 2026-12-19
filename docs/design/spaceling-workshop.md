@@ -1,11 +1,12 @@
-# The first test stand
+# From test stand to rocket sled
 
 A stranded pilot can recover the auxiliary engine from its escape
 pod, fasten it to a block cut from a tree and fire it. The test
 succeeds when the same engine and block stay joined to the floor
 through half a second of thrust. The pilot must be clear of the
-stand and the nozzle must have room to vent. The engine keeps the
-rest of its charge.
+stand and the nozzle must have room to vent. Given a clear runway,
+the pilot then [turns the stand into a sled](#turning-the-stand-into-a-sled)
+and uses the rest of the charge to move the wood.
 
 ## Watch the nozzle
 
@@ -14,8 +15,7 @@ automatic events off. Advance the reading once every 60 physics ticks.
 Preview Tanks and wait for it to finish. After 540 more ticks, preview
 light rain. Let the shower drain, preview Evergreen, then preview
 Falling after 600 ticks of growth. The [running visit](../../scenarios/clock/src/stranded/tests/wood/step/workshop.rs)
-uses only these inputs. No control chooses a tree, places a part or
-directs the pilot.
+uses only these inputs. The pilot chooses the wood and does the work.
 
 With the tank physics from [a67bfa12](https://github.com/aortez/space-wars/commit/a67bfa1203b489c25615e7ee6647a1bcf980281f),
 the engine lands near the middle of the floor's right half. Rain shifts
@@ -181,12 +181,16 @@ is rare even under those conditions.
 Run `spacewars-cli clock state --json` against a running client.
 When a pod releases an engine, `stranded.spaceling.workshop` reports
 its ID, the chosen timber ID when available, the stage, milliseconds
-of burn time left and whether the last step applied thrust. A new
-event can stop the job. A lost grip or broken mounting stops it too.
-Once the pilot starts pegging the block it allows 30 seconds for
-the job. It makes one attempt. When the pilot leaves, the engine and
-its fastenings go with it. The wood belongs to the tree and stays
-behind.
+of burn time left and whether the last step applied thrust.
+At sled ignition `travel_mm` starts at zero. It records signed
+displacement up to the end of the attempt. `tested` marks a
+successful proof burn and `parked` marks a completed sled run.
+
+A new event, lost grip or broken mounting can stop the job. The
+pilot allows 30 seconds for building and testing the stand, then
+up to 30 seconds for one conversion attempt after its usual pause.
+When the pilot leaves, the engine and its fastenings go with it.
+The wood belongs to the tree and stays behind.
 
 ### Reading the load
 
@@ -198,28 +202,177 @@ eight. In a separate fixed-floor check, asking for zero, two and four
 extra iterations gave mean added shear of 1.82, 1.20 and 0.90 kN.
 The engine applied the same force each time.
 
-For all twelve successful visits we ran the peg and clamp loads
-through the [material law](../../crates/engine-material/src/sustained.rs)
+We also checked joint loads in the [matched runs](#does-the-engine-do-the-work).
+We ran the peg and clamp loads through the [material law](../../crates/engine-material/src/sustained.rs)
 again with twice the reported forces and moments, from attachment
-through the last firing tick. The peg takes the resultant force.
-The clamp takes axial force. Both take bending moment. Peak stress
-reached 84.4% of the peg's limit and 14.0% of the clamp's. Neither
-lost strength. Clock still uses the original load readings when
-it decides damage.
+until release or the end of the observation. The peg takes the
+resultant force. The clamp takes axial force. Both take bending
+moment. We tracked the upright mount and low mount separately.
+Peak stress reached 84.4% of the peg's limit, 14.0% of the upright
+mount's and 17.3% of the low mount's. None lost strength. Clock
+still uses the original load readings when it decides damage.
 
-### What the remaining charge can do
+## Turning the stand into a sled
 
-The pilot still has 0.5 seconds at 1.8 kN, enough for 0.9 kN·s of
-impulse. In [surface gravity](world-scale.md) this engine can just
-support 100 kg including its own mass. The engine and the 75 kg
-block together weigh 2.025 kN. A single engine cannot lift the pair
-off the ground, even without a rider.
+The same engine has 0.5 seconds left at 1.8 kN, or 0.9 kN·s of
+impulse. The timber and engine together weigh 2.025 kN in [surface
+gravity](world-scale.md). The engine cannot lift the pair, even
+without a rider. It can push them along a floor.
 
-A useful next test would be to move that wood along the floor.
-Fired horizontally through the center of mass in free space, the
-remaining charge would change the pair's speed by 8 m/s. On the
-floor the pilot would need to overcome friction and keep the load
-from tipping. The current job ends at the bench test.
+The [pilot](../../scenarios/clock/src/stranded/workshop/sled.rs)
+looks for two meters of clear floor ahead of the block, space for
+the exhaust and a way back. If the peg is at the other end it also
+needs room overhead. A blocked route leaves the stand intact.
+
+1. Take the load in the hand before releasing the clamp. Pull back,
+   then let go as the casing starts to turn. Gravity and the floor
+   bring the motor down on its side.
+2. Nudge the casing with a boot and ease off at contact. The motor
+   needs to rest on the floor with both corners of its flat end
+   against the timber for 18 ticks. This puts thrust through the
+   new clamp close to the floor.
+3. Reach the head of the peg from its own end of the block. Hop over
+   if needed, pull for a second and return to the nozzle side. The
+   hops use the usual jump, a brief jetpack burn and air steering.
+4. Step clear and watch the load settle. The [shared launch
+   check](../../crates/engine-rapier/src/spaceling/joinery/sled.rs)
+   requires a level block, a low end mount and an empty hand.
+   Each pulse checks footing, alignment, the clamp, the operator's
+   position, the runway and the space behind the nozzle. An obstacle
+   can cut power mid-run. A moving sled still has to coast to a stop.
+
+The wall clock keeps advancing. In the 3268 visit above the hand
+takes the motor at tick 9,874, the low clamp closes at 9,979 and
+the peg comes out at 10,123. The pilot makes two crossings because
+the peg is on the far side. With the [other tank stance](https://github.com/aortez/space-wars/pull/1089/commits/d39309275f9bf5853c9c82b3e3bb6d5b62ab889b)
+the pilot can already reach the peg and skips both jumps.
+
+| Seed 3268, wait 540 ticks | Far peg on a67bfa12 | Near peg on #1089 |
+| --- | ---: | ---: |
+| Powered ticks | 10,295–10,324 | 9,950–9,979 |
+| Direction | Left | Right |
+| Travel under power | 786 mm | 731 mm |
+| Travel while coasting | 424 mm | 356 mm |
+| Distance at rest | 1.210 m | 1.087 m |
+| Parked at tick | 10,356 | 10,009 |
+
+### When the engine lands on end
+
+We kept the same [seed filter](#a-check-with-new-seeds), start time
+of 12:28:06 and 540-tick wait before rain. We stopped after Tanks
+if no engine came loose. Otherwise we followed the attempt for up
+to 90 seconds from Falling. For these checks and the sled results,
+#1089 means d3930927.
+
+The first 256 qualifying seeds from 80000 exposed a stalled pickup.
+In seed 83359 on #1089 the engine was standing on its nozzle. The
+pilot could see it but could not take the usual hauling grip.
+
+The pilot now [pulls a high corner](../../scenarios/clock/src/stranded/workshop/turn.rs)
+and steps back, just as it does when freeing the motor from the
+upright clamp. This needs a settled casing, an open lane and room
+to back up. Once the engine lies flat the pilot approaches the
+nozzle again. The [pickup test](../../scenarios/clock/src/stranded/tests/wood/step/workshop/sled.rs)
+exercises both end-on landings.
+
+Replaying those 256 seeds on both revisions changed just one
+outcome. The pilot in 83359 tipped the engine, crossed over it,
+brought it back 16 m, fired the stand and drove the block 1.210 m.
+The first two columns include that repair. We then tried the first
+512 qualifying seeds from 100000 without changing the behavior.
+
+| Reached this point | First set, a67bfa12 | First set, #1089 | New set, a67bfa12 | New set, #1089 |
+| --- | ---: | ---: | ---: | ---: |
+| Openings tested | 256 | 256 | 512 | 512 |
+| Stranded pilot with a pod | 140 | 143 | 274 | 265 |
+| Released engine | 17 | 26 | 50 | 41 |
+| Started a wood trip with an engine available | 2 | 9 | 4 | 3 |
+| Delivered wood with an engine available | 0 | 5 | 4 | 2 |
+| Pegged a block | 0 | 1 | 0 | 1 |
+| Tested the engine and parked the sled | 0 | 1 | 0 | 1 |
+
+In the new set, the only pilot to peg a block was in 107335 on
+#1089. It could reach the peg directly. The block traveled 734 mm
+under power and 358 mm more as it coasted. The two revisions replay
+the same selected duels with scripted weather.
+
+We followed all 91 pilots who had a loose engine in the new set.
+
+- Before a wood trip could start, 37 pilots ran out of landing
+  options and left by beam. Another 33 died.
+- Of the 21 others, two never found loose wood touching the floor,
+  eleven found resting wood but no clear haul route, and one found a
+  route but could not reach the pickup.
+- Seven began a trip. One abandoned it and four finished with a
+  220 kg branch or a 245 kg tip. Two delivered a bare 75 kg block.
+  In 102911 on #1089 the direct trip back to the pod needed 106%
+  of a full pack including the landing reserve. In 107335 the pilot
+  made three trips and launched the sled.
+
+### Does the engine do the work?
+
+We repeated the twelve visits that had already produced a successful
+test firing, seven on a67bfa12 and five on #1089, plus 83359 and
+107335 on #1089. For each visit we ran a control with the horizontal
+valve held shut. The pilot, motor and block had identical poses and
+velocities at the launch decision in each pair. Settling during the
+refit shifted the block by up to 13 mm before that decision. We
+excluded that shift from the distance.
+
+- All fourteen unpowered blocks stayed still for the next 90 ticks.
+  Each engine kept its last half-second of charge.
+- All fourteen powered blocks traveled 1.087–1.211 m. Peak speed
+  was 2.73–2.93 m/s. The largest change in block angle during a
+  run was 0.11°. Eight pilots crossed twice and six could reach
+  the peg directly.
+- The [running regression](../../scenarios/clock/src/stranded/tests/wood/step/workshop/sled.rs)
+  also stops one pilot just before ignition. It follows the original
+  block for 90 ticks and checks that the charge stays in the casing.
+
+Distance is forward displacement from ignition in the frame of the
+starting surface. A successful run needs at least one block length
+and 15 consecutive ticks resting upright on that surface with the
+motor attached. In the shared test the entire bank moves at 2 m/s
+and the frame is rotated by 0.7 radians. The bank's own travel earns
+no distance.
+
+### Why one sled travels another 12 cm
+
+All eight far-peg runs traveled about 1.21 m. All six near-peg runs
+traveled about 1.09 m. The pilot is out of the way in both cases.
+The difference shows up under the casing.
+
+In the seven runs on #1089, the timber tilted about 0.44° while
+pegged, with opposite slopes depending on the peg's position. The
+pilot clamps the motor while it rests on the floor. When the peg
+comes out, the timber settles and takes the casing with it. The
+same pattern held in the floor contacts across both revisions.
+
+| During the 30 powered ticks | Far peg | Near peg |
+| --- | ---: | ---: |
+| Average share of upward contact impulse on the casing | 0% | 41% |
+| Peak speed, mean across runs | 2.93 m/s | 2.73 m/s |
+| Mean distance at rest | 1.211 m | 1.091 m |
+
+On the longer runs the casing cleared the floor by about 1 mm.
+On the shorter runs it slid against the floor. The ratio of sliding
+friction to normal impulse was 0.575 at the casing and 0.500 at
+the wood. The horizontal thrust impulse was about 0.900 kN·s in
+both groups.
+
+As a check, we estimated motion along the floor for one second.
+At each tick we used the measured motor angle, the share of
+[contact impulse](../../crates/engine-rapier/src/world.rs) on each
+part, the two friction ratios and the
+[timber's damping](../../crates/engine-rapier/src/tree/structure.rs).
+We estimated the normal force from weight and vertical thrust.
+With those inputs a sliding mass of 112.5 kg gave mean distances
+of 1.200 m and 1.081 m. That accounts for 119 mm of separation
+against 120 mm measured. These are estimates for this particular
+solver and fit. A one-millimeter clearance is sensitive to both.
+
+The empty engine stays on the timber until the pilot leaves.
+There is no steering, refueling, rider or choice of destination yet.
 
 ## Run the checks
 

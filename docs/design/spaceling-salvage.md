@@ -617,6 +617,9 @@ on both a stationary floor and a tilted, moving one.
 In the [first workshop](spaceling-workshop.md) a 37.5 kg engine
 can now leave the hatch as the pod withdraws. A pilot that has
 already delivered a block to the floor can use it for a test stand.
+With room to launch, it [turns the motor sideways](spaceling-workshop.md#turning-the-stand-into-a-sled),
+pulls the peg and sends the block along the floor on the remaining
+charge.
 The 05:53:10 pilot still builds its shelter without a pod.
 
 ## Running the checks
