@@ -78,6 +78,12 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
         | "training.duck.chart_scope" => scores,
         id if id.starts_with("training.duck.term.") => scores,
         "training.duck.lens" => scores && !w.get_duck_compare() && has_points,
+        "training.duck.random_next" => {
+            scores
+                && !w.get_duck_compare()
+                && has_points
+                && w.get_duck_best_lens_label() == "Random"
+        }
         "training.duck.insights" => true,
         "training.duck.runs" => w.get_duck_runs_count() > 1 || runs_open,
         "training.duck.runs.metric" | "training.duck.runs.race_reset" => runs_open,
@@ -227,6 +233,7 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
         ("training.duck.term.5", "Plot score term 6"),
         ("training.duck.chart_scope", "Chart scope"),
         ("training.duck.lens", "Best replay lens"),
+        ("training.duck.random_next", "Next random course"),
         ("training.duck.steer", "Generation settings"),
         ("training.duck.insights", "Population and brain insights"),
         ("training.duck.insights.refresh", "Refresh insights"),
@@ -277,17 +284,15 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
     ] {
         controls.push(UiControl::new(id, label, enabled(w, id)));
     }
-    if w.get_duck_result() {
-        controls.push(UiControl::new(
-            "training.duck.replay.toggle",
-            if w.get_duck_replay_paused() {
-                "Play replay"
-            } else {
-                "Pause replay"
-            },
-            enabled(w, "training.duck.replay.toggle"),
-        ));
-    }
+    controls.push(UiControl::new(
+        "training.duck.replay.toggle",
+        if w.get_duck_replay_paused() {
+            "Play replay"
+        } else {
+            "Pause replay"
+        },
+        enabled(w, "training.duck.replay.toggle"),
+    ));
     if !w.get_duck_steering() && !w.get_duck_insights() && w.get_duck_inspect() >= 0 {
         for (id, label) in BRAIN_ACTIONS {
             if !controls.iter().any(|c| c.id == id) {
@@ -417,6 +422,8 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
         66 => return "training.duck.brain.lesion",
         67 => return "training.duck.brain.save",
         68 => return "training.duck.generations.next",
+        69 => return "training.duck.random_next",
+        70 => return "training.duck.replay.toggle",
         _ => {}
     }
     let focus = focus as usize;
@@ -512,13 +519,20 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                     score_content.push(10);
                 }
                 if paired || selected_best {
+                    score_content.push(70);
                     score_content.push(11);
                 }
             } else if selected_best {
+                score_content.push(28);
                 score_content.push(29);
+                if w.get_duck_best_lens_label() == "Random" {
+                    score_content.push(69);
+                }
+                score_content.push(70);
                 score_content.push(11);
             } else {
                 score_content.push(28);
+                score_content.push(70);
                 score_content.push(10);
             }
             score_content.push(39);
