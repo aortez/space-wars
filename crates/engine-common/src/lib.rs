@@ -1986,6 +1986,33 @@ pub struct ClockWoodTrip {
     pub at_milli: i32,
 }
 
+/// What the stranded pilot is doing with the engine from its escape pod.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockWorkshopStage {
+    Loose,
+    Pinning,
+    Fetching,
+    Carrying,
+    Retreating,
+    Firing,
+    Tested,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockWorkshop {
+    pub stage: ClockWorkshopStage,
+    pub engine: u64,
+    /// The block chosen for the stand, including a stopped attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timber: Option<u64>,
+    /// Milliseconds of thrust remaining in the engine's own charge.
+    pub remaining_ms: u16,
+    /// The engine delivered thrust during this physics step.
+    pub firing: bool,
+}
+
 /// A losing tank's spaceling that the hills left behind, staying on the
 /// clock for a while.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2006,6 +2033,9 @@ pub struct ClockStrandedSpaceling {
     /// The current or last attempt, if this visitor has found loose wood.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wood_trip: Option<ClockWoodTrip>,
+    /// Present when this pilot's pod released its auxiliary engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workshop: Option<ClockWorkshop>,
     /// The flags it has planted.
     pub flags: u32,
     /// The times its jetpack has carried it to another place.

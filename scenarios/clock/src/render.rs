@@ -38,6 +38,7 @@ mod spider;
 mod stranded;
 mod string_lights;
 mod tanks;
+mod workshop;
 
 const BACKGROUND_LAYER: i32 = 0;
 pub(crate) const ARENA_LAYER: i32 = 1;
@@ -715,7 +716,7 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
             crow::render(frame, crow, layout);
         }
     }
-    stranded::render(frame, &state.stranded, state.simulation_tick(), layout);
+    stranded::render(frame, state, layout);
     if let Some(fixture) = &state.spider {
         spider::render(
             frame,

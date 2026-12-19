@@ -2416,7 +2416,11 @@ impl ClockState {
         }
         self.stranded.flag = None;
         if self.stranded.spaceling.is_some() {
-            self.stranded.end(stranded::Gone::Cleared);
+            let world = self
+                .arena
+                .held_mut(arena::Owner::Stranded)
+                .expect("the stranded pilot holds the arena");
+            self.stranded.end(world, stranded::Gone::Cleared);
             self.arena.release(arena::Owner::Stranded);
         }
     }

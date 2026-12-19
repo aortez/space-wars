@@ -1,0 +1,236 @@
+//! The running clock supplies both parts and the pilot. Only the
+//! weather, the tree and Falling are requested after the duel.
+use super::*;
+use crate::stranded::workshop::{Stage as Work, Workshop};
+use engine_rapier::thruster;
+
+fn visit() -> ClockState {
+    let mut state = first_shower_after(4. / 3., 3268, [12, 28, 6], advance_clock, 9 * SECOND);
+    drop_tree(&mut state, advance_clock);
+    state
+}
+
+fn workshop(state: &ClockState) -> &Workshop {
+    spaceling(state)
+        .workshop
+        .as_ref()
+        .expect("a released pod jet")
+}
+
+fn until(stage: Work) -> ClockState {
+    let mut state = visit();
+    for _ in 0..45 * SECOND {
+        if workshop(&state).stage == stage {
+            return state;
+        }
+        advance_clock(&mut state);
+    }
+    panic!("wanted {stage:?}, got {:?}", workshop(&state).stage)
+}
+
+#[test]
+fn the_pilot_tests_its_pod_jet_on_the_block_it_cut_and_delivered() {
+    let mut state = until(Work::Pinning);
+    let shop = workshop(&state);
+    let jet = shop.jet.body();
+    let stand = shop.stand.unwrap();
+    let wood = stand.timber.body;
+    let trip = spaceling(&state).diagnostics().wood_trip.unwrap();
+    assert_eq!(trip.stage, Stage::Delivered);
+    assert_eq!(trip.step_on, None);
+    assert!(trip.cut_from.is_some());
+    assert_eq!(trip.entity, wood.entity.value());
+    let world = state.arena.world().unwrap();
+    assert!((world.body_mass(wood).unwrap() - 0.075).abs() < 1e-5);
+    assert!((world.body_mass(jet).unwrap() - thruster::MASS).abs() < 1e-5);
+    assert!(!stand.anchored(world));
+    let start = world.motion(jet).unwrap();
+    let goal = world.motion(wood).unwrap().position.x;
+    assert!((goal - start.position.x).abs() > 15.);
+    // Runoff can roll the engine over. Keep the nozzle end in the hand,
+    // even if that means lifting the engine over the block on the way back.
+    let side = Vec2::from_radians(start.angle).x.signum();
+    let mut lifted = false;
+    let mut carried = 0;
+    let mut pulses = 0;
+    let mut shear = 0.;
+    for _ in 0..30 * SECOND {
+        advance_clock(&mut state);
+        let shop = workshop(&state);
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        let pose = world.motion(jet).unwrap();
+        let grip = pilot.spaceling.grip(world);
+        let info = pilot.diagnostics().workshop.unwrap();
+        assert_eq!(info.engine, jet.entity.value());
+        assert_eq!(info.timber, Some(trip.entity));
+        if info.firing {
+            assert!(stand.secured(world, &shop.jet));
+            assert!(grip.is_none());
+            assert!(pilot.feet.distance_to(pose.position) > 2.);
+            assert!(Vec2::from_radians(pose.angle).y < -0.98);
+            shear += world.connection(stand.clamp).unwrap().load.shear.abs();
+            pulses += 1;
+        }
+        match shop.stage {
+            Work::Pinning => assert!(grip.is_none()),
+            Work::Fetching => assert!(stand.anchored(world)),
+            Work::Carrying => {
+                let hand = grip.unwrap();
+                assert_eq!(hand.collider, shop.jet.collider());
+                assert_eq!(hand.side, side);
+                assert!(world.connection(stand.clamp).is_none());
+                carried += 1;
+                lifted |= pilot.feet.y > pilot.layout.floor_y + 0.5;
+            }
+            Work::Retreating | Work::Firing => {
+                assert!(stand.secured(world, &shop.jet));
+                assert!(grip.is_none());
+                assert!(side * (goal - pose.position.x) > 0.);
+            }
+            Work::Tested => break,
+            other => panic!("work interrupted at {other:?}"),
+        }
+    }
+    assert_eq!(workshop(&state).stage, Work::Tested);
+    assert!(carried > 4 * SECOND);
+    assert_eq!(lifted, side * (goal - start.position.x) < 0.);
+    assert_eq!(pulses, SECOND / 2);
+    assert_eq!(
+        spaceling(&state)
+            .diagnostics()
+            .workshop
+            .unwrap()
+            .remaining_ms,
+        500
+    );
+    assert!(shear / pulses as f32 > 1.);
+    for _ in 0..3 * SECOND {
+        advance_clock(&mut state);
+    }
+    let shop = workshop(&state);
+    assert!((shop.jet.remaining() - 0.5).abs() < 1e-5);
+    assert!(stand.secured(state.arena.world().unwrap(), &shop.jet));
+
+    // The floor and wood belong to other owners. The pilot takes
+    // the fastenings with the engine, leaving the timber in the world.
+    state.clear_stranded();
+    let world = state.arena.world().unwrap();
+    assert!(!world.contains_body(jet));
+    assert!(world.connection(stand.clamp).is_none());
+    assert!(world.connection(stand.foot).is_none());
+    assert!(world.contains_body(wood));
+}
+
+#[test]
+fn the_pilot_returns_for_the_bare_block_after_delivering_the_leafy_tip() {
+    // Which pod opens depends on the duel. Select on a released engine
+    // before growing a tree, then require every trip in that same visit.
+    let mut state = [(41660, 9), (41647, 15)]
+        .into_iter()
+        .map(|(seed, delay)| {
+            first_shower_after(4. / 3., seed, [12, 28, 6], advance_clock, delay * SECOND)
+        })
+        .find(|s| {
+            s.stranded
+                .spaceling
+                .as_ref()
+                .is_some_and(|p| p.workshop.is_some())
+        })
+        .expect("a pilot with a loose engine");
+    let engine = workshop(&state).jet.body();
+    drop_tree(&mut state, advance_clock);
+
+    let first = (0..32 * SECOND)
+        .find_map(|_| {
+            advance_clock(&mut state);
+            spaceling(&state)
+                .diagnostics()
+                .wood_trip
+                .filter(|t| t.stage == Stage::Delivered)
+        })
+        .expect("dragged the shortened tip home");
+    let body = |id| BodyId::new(PhysicsId::new(id), BodyRole::PRIMARY);
+    let tip = body(first.entity);
+    let block = body(first.offcut.expect("bare half left at the cut"));
+    let world = state.arena.world().unwrap();
+    assert!((world.body_mass(tip).unwrap() - 0.245).abs() < 1e-5);
+    assert!((world.body_mass(block).unwrap() - 0.075).abs() < 1e-5);
+    let start = world.motion(block).unwrap().position.x;
+    let home = world.motion(tip).unwrap().position.x;
+    assert!((start - home).abs() > 3.);
+    assert_eq!(workshop(&state).stage, Work::Loose);
+
+    let mut over_tip = false;
+    for _ in 0..35 * SECOND {
+        advance_clock(&mut state);
+        let pilot = spaceling(&state);
+        let world = state.arena.world().unwrap();
+        let trip = pilot.diagnostics().wood_trip.unwrap();
+        if trip.stage == Stage::Carrying {
+            assert_eq!(trip.cut_from, Some(first.entity));
+            assert_eq!(trip.entity, block.entity.value());
+            assert_eq!(
+                pilot.spaceling.grip(world).unwrap().collider.entity,
+                block.entity
+            );
+            let pos = world.motion(block).unwrap().position;
+            over_tip |= (pos.x - home).abs() < 0.25 && pos.y > pilot.layout.floor_y + 0.8;
+        }
+        if workshop(&state).stage == Work::Tested {
+            break;
+        }
+    }
+    let shop = workshop(&state);
+    let world = state.arena.world().unwrap();
+    assert!(over_tip);
+    assert_eq!(shop.stage, Work::Tested);
+    assert_eq!(shop.jet.body(), engine);
+    assert_eq!(shop.fired, SECOND / 2);
+    let stand = shop.stand.unwrap();
+    assert_eq!(stand.timber.body, block);
+    assert!(stand.secured(world, &shop.jet));
+    assert!((world.motion(tip).unwrap().position.x - home).abs() < 0.1);
+    let end = world.motion(block).unwrap().position.x;
+    assert!((home - start) * (end - home) > 0.);
+    assert!((end - home).abs() > 3.);
+}
+
+#[test]
+fn a_shower_interrupts_the_return_without_spending_the_charge() {
+    let mut state = until(Work::Carrying);
+    let stand = workshop(&state).stand.unwrap();
+    start(&mut state, ClockEventKind::Rain);
+    let shop = workshop(&state);
+    let world = state.arena.world().unwrap();
+    assert_eq!(shop.stage, Work::Stopped);
+    assert!(spaceling(&state).spaceling.grip(world).is_none());
+    assert!(!stand.anchored(world));
+    assert_eq!(shop.jet.remaining(), thruster::BURN_SECONDS);
+    assert!(world.contains_body(shop.jet.body()));
+}
+
+#[test]
+fn losing_the_foot_in_mid_burn_shuts_the_valve_before_the_next_step() {
+    let mut state = until(Work::Firing);
+    for _ in 0..5 {
+        advance_clock(&mut state);
+    }
+    let shop = workshop(&state);
+    let charge = shop.jet.remaining();
+    assert_eq!(shop.fired, 5);
+    let stand = shop.stand.unwrap();
+    assert!(
+        state
+            .arena
+            .held_mut(Owner::Stranded)
+            .unwrap()
+            .remove_connection(stand.foot)
+    );
+    for _ in 0..SECOND {
+        advance_clock(&mut state);
+    }
+    let shop = workshop(&state);
+    assert_eq!(shop.stage, Work::Stopped);
+    assert_eq!(shop.jet.remaining(), charge);
+}

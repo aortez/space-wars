@@ -23,6 +23,7 @@ fn the_handoff_keeps_the_incoming_velocity_and_partial_charge() {
         fall: -world.gravity().y,
         scale: 1.,
         energy: 0.74,
+        pod: None,
         seed: 42,
     };
     let pilot = Stranded::new(world, layout, strand, 1, around);

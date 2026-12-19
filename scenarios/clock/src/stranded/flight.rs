@@ -681,7 +681,7 @@ impl Stranded {
         // disables the pack and requires a recovery on support.
         if suit.balance != SpacelingBalance::Balanced || (suit.grounded() && suit.needs_get_up()) {
             self.flight = None;
-            self.abandon_wood(world);
+            self.abandon_work(world);
             self.knockdowns += 1;
             self.pressed = None;
             self.enter(Phase::GettingUp);
@@ -715,7 +715,7 @@ impl Stranded {
                 .deadline_ticks
                 .is_some_and(|n| self.age - self.since >= u64::from(n))
         {
-            self.abandon_wood(world);
+            self.abandon_work(world);
             self.flight = None;
             // Snow and fallen branches can keep the boots off the exact
             // mark. A sound footing is still better than calling the beam.

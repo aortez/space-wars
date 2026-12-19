@@ -18,7 +18,7 @@ use engine_rapier::tree::{Crosscut, LooseWood};
 // All distances are in meters.
 const APPROACH_PACE: f32 = 0.25;
 const HAUL: f32 = 4.0;
-const WALK_HEIGHT: f32 = 1.14;
+pub(super) const WALK_HEIGHT: f32 = 1.14;
 // Leave space for the pilot beyond the drop and for floor contact slop.
 const ROOM_BEYOND: f32 = 1.5;
 const FLOOR_GAP: f32 = 0.03;
@@ -34,7 +34,7 @@ const CUT_TICKS: u64 = SECOND;
 pub(super) const WORK_PAUSE: u64 = 2 * SECOND;
 const SETTLE_TICKS: u64 = 3 * SECOND;
 // Include the crossing and a possible recharge on the way to the wood.
-const LIMIT: u64 = 30 * SECOND;
+pub(super) const LIMIT: u64 = 30 * SECOND;
 
 // A storm can stop the return for the original block. If both
 // boards landed on the shelf, try one pull after the drain.
@@ -54,6 +54,7 @@ enum Plan {
     Retry,
     PullTip {
         offcut: BodyId,
+        cut_at: f32,
     },
     FindBase {
         log: BodyId,
@@ -123,6 +124,82 @@ pub(super) struct StepMark {
 }
 
 impl Trip {
+    pub(super) fn floor_board(self, grove: &[Evergreen]) -> Option<LooseWood> {
+        if self.stage != Stage::Delivered || self.site.is_some() {
+            return None;
+        }
+        offcut(grove, self.wood)
+    }
+
+    /// A stuck log can leave the clean half behind. If there is room
+    /// to carry it over the tip, set it down one haul farther along.
+    /// Aim at the cut mark. The usual approach checks catch a shifted
+    /// or missing piece before the hand can close.
+    fn stand_trip(
+        self,
+        pilot: &Stranded,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+    ) -> Option<Self> {
+        let Plan::PullTip { offcut, cut_at } = self.plan else {
+            return None;
+        };
+        if self.site.is_some()
+            || self.stage != Stage::Delivered
+            || !matches!(pilot.place, Place::Floor(_))
+        {
+            return None;
+        }
+        let shop = pilot.workshop.as_ref()?;
+        let way = self.way();
+        let floor = pilot.layout.floor_y;
+        let goal = self.at + way * HAUL;
+        let landing = Vec2::new(cut_at + way * 2., floor);
+        let end = goal + way * ROOM_BEYOND;
+        let [left, right] = pilot.floor_span();
+        let load = world.body_mass(offcut)?;
+        let gravity = world.gravity().length();
+        let energy = Carry::ascent_energy(
+            goal - cut_at,
+            0.,
+            0.,
+            gravity,
+            load / world.body_mass(body())?,
+        );
+        let except = [body().entity, offcut.entity];
+        if !(left..=right).contains(&end)
+            || !(left..=right).contains(&landing.x)
+            || !Carry::can_lift(load, gravity)
+            || energy + flight::RESERVE > 1.
+            || !pilot.reachable(world, landing)
+            || around.wet(landing)
+            || around.near_crow(landing, pilot.layout.pitch)
+            || !shop.can_retrieve(pilot, world, around, offcut, goal)
+            || !lane_clear(world, &except, cut_at, landing.x, floor, WALK_HEIGHT)
+            || !lane_clear(
+                world,
+                &except,
+                goal - way * ROOM_BEYOND,
+                end,
+                floor,
+                WALK_HEIGHT,
+            )
+            || !lane_clear(
+                world,
+                &except,
+                cut_at,
+                end,
+                floor + flight::CLEARANCE,
+                Carry::RISE + 1.5 - flight::CLEARANCE,
+            )
+        {
+            return None;
+        }
+        let mut trip = Self::pickup(offcut, cut_at, goal, landing, pilot.age);
+        trip.plan = Plan::FlyBase { log: self.wood };
+        Some(trip)
+    }
+
     fn step_mark(self) -> Option<StepMark> {
         let (Stage::Delivered, Plan::FlyBase { log } | Plan::Salvage { log, .. }) =
             (self.stage, self.plan)
@@ -181,7 +258,7 @@ impl Trip {
         let (cut_from, offcut) = match self.plan {
             Plan::FirstPickup | Plan::Retry => (None, None),
             Plan::Brace { log, .. } => ((log != self.wood).then_some(log.entity.value()), None),
-            Plan::PullTip { offcut } => (None, Some(offcut.entity.value())),
+            Plan::PullTip { offcut, .. } => (None, Some(offcut.entity.value())),
             Plan::Salvage { log, .. }
             | Plan::FindBase { log, .. }
             | Plan::MoveStep { log, .. }
@@ -347,7 +424,7 @@ impl Trip {
     }
 }
 
-fn lane_clear(
+pub(super) fn lane_clear(
     world: &PhysicsWorld,
     except: &[PhysicsId],
     from: f32,
@@ -389,7 +466,10 @@ fn resting(world: &PhysicsWorld, wood: BodyId, motion: BodyMotion) -> bool {
 
 impl Stranded {
     pub(crate) fn hand(&self) -> Option<Vec2> {
-        self.trip?.hand
+        self.workshop
+            .as_ref()
+            .and_then(|shop| shop.hand)
+            .or_else(|| self.trip?.hand)
     }
 
     pub(crate) fn cutting(&self) -> Option<(BodyId, Vec2, f32, Crosscut)> {
@@ -478,6 +558,12 @@ impl Stranded {
             return false;
         }
         if let Some(trip) = self.trip {
+            if let Some(spare) = trip.stand_trip(self, world, around)
+                && self.approach_wood(world, spare.landing, true)
+            {
+                self.trip = Some(spare);
+                return true;
+            }
             if self.resume_fitting(world, around, trip)
                 || self.return_from_build(world, around, trip)
             {
@@ -583,7 +669,10 @@ impl Stranded {
         };
         let at = if matches!(trip.plan, Plan::Retry) {
             // Keep the old mark and the original body, now a shorter tip.
-            trip.plan = Plan::PullTip { offcut: piece.body };
+            trip.plan = Plan::PullTip {
+                offcut: piece.body,
+                cut_at: world.motion(piece.body).unwrap().position.x,
+            };
             world.motion(log).unwrap().position.x
         } else {
             if !matches!(trip.plan, Plan::Brace { .. }) {
@@ -623,7 +712,7 @@ impl Stranded {
     /// step back onto the old footing. Once the wood is in hand, finish
     /// the crossing if the new ledge is still dry. All the usual reasons
     /// to divert in flight (a crow, a changing digit) still apply.
-    pub(super) fn interrupt_wood(
+    pub(super) fn interrupt_work(
         &mut self,
         world: &mut PhysicsWorld,
         around: Surroundings<'_>,
@@ -675,7 +764,7 @@ impl Stranded {
                 }
             }
         }
-        self.abandon_wood(world);
+        self.abandon_work(world);
         step_back
     }
 

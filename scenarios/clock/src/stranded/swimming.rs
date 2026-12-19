@@ -85,7 +85,7 @@ impl Stranded {
             }
             // Enter the pool with the velocity the suit actually had.
             self.flight = None;
-            self.abandon_wood(world);
+            self.abandon_work(world);
             self.swim.surfaced = 0;
             self.enter(Phase::Swimming);
         }

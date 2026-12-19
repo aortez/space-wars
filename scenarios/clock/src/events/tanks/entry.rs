@@ -31,6 +31,7 @@ fn excluded(world: Option<&PhysicsWorld>) -> Vec<PhysicsId> {
                 || canonical::TANKS.contains(&id.value())
                 || canonical::TANKS_DIGITS.contains(&id.value())
                 || canonical::STRANDED.contains(&id.value())
+                || canonical::STRANDED_THRUSTER.contains(&id.value())
                 || canonical::STRANDED_PERCHES.contains(&id.value())
         })
         .collect()

@@ -3,7 +3,7 @@ use crate::{
     events::{
         EventPhase, FIXED_HZ,
         tanks::{
-            BEAM_DOWN_TICKS, BEAM_UP_TICKS, TanksEvent,
+            BEAM_DOWN_TICKS, BEAM_UP_TICKS, TanksEvent, pod,
             survivor::{self, Phase, Survivor},
             wreck::{Blast, Puff, Shape},
         },
@@ -183,7 +183,7 @@ pub(super) fn polygon(
     }
 }
 
-fn disc(
+pub(super) fn disc(
     frame: &mut RenderFrame,
     layer: i32,
     center: Vec2,
@@ -375,6 +375,15 @@ fn survivors(frame: &mut RenderFrame, event: &TanksEvent, world: &PhysicsWorld, 
                 scale,
                 bounds,
             );
+            let detached = survivor.phase == Phase::Stranded
+                && survivor.spaceling.is_none()
+                && world.contains_entity(pod::POD_JET);
+            if !detached
+                && survivor.hatch(event.tick) > 0.
+                && let Some(center) = world.center_of_mass(pod)
+            {
+                workshop::engine(frame, ARENA_LAYER, bounds, center, motion.angle, false);
+            }
         }
         if beaming && survivor.phase == Phase::BeamedUp {
             rescue_beam(frame, survivor, event.phase_tick, scale, bounds);
@@ -504,10 +513,10 @@ fn escape_pod(
     bounds: Bounds,
 ) {
     let at = |p: Vec2| motion.position + (p * scale).rotate_radians(motion.angle);
-    let hinge = survivor::HINGE;
+    let hinge = pod::HINGE;
     let [body, hatch]: [Vec<Vec2>; 2] = {
         let (low, high): (Vec<Vec2>, Vec<Vec2>) =
-            survivor::POD.iter().partition(|corner| corner.y <= hinge.y);
+            pod::POD.iter().partition(|corner| corner.y <= hinge.y);
         [low, high]
     };
     // The lower shell, closed across at the hinge's height.
@@ -545,8 +554,7 @@ fn escape_pod(
             POD_INSIDE,
         );
     }
-    let swing = open * 1.9;
-    let swung = |p: Vec2| hinge + (p - hinge).rotate_radians(swing);
+    let swung = |p| pod::swung(p, open);
     polygon(
         frame,
         ARENA_LAYER,

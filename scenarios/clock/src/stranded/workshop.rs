@@ -1,0 +1,434 @@
+//! A delivered block on the bank can hold a small engine. Leave the
+//! digit steps alone. Work only in quiet weather, with a clear path back.
+use super::*;
+use engine_common::ClockWorkshop;
+pub(super) use engine_common::ClockWorkshopStage as Stage;
+use engine_rapier::{
+    spaceling::{grip::HAND_OFFSET, jetpack, joinery::TestStand},
+    thruster::Thruster,
+    world::{JointId, JointRole},
+};
+
+const SET_PIN: u64 = SECOND;
+const SET_CLAMP: u64 = 3 * SECOND / 10;
+const TEST: u64 = SECOND / 2;
+const RETREAT: f32 = 2.5;
+
+pub(crate) struct Workshop {
+    pub jet: Thruster,
+    /// The spot where the pilot left its pod. The part can roll away.
+    mark: f32,
+    pub(super) stage: Stage,
+    pub stand: Option<TestStand>,
+    started: u64,
+    since: u64,
+    steady: u64,
+    pub(super) hand: Option<Vec2>,
+    pub fired: u64,
+    pub last_pulse: Option<u64>,
+}
+
+impl Workshop {
+    pub(super) fn new(jet: Thruster, world: &PhysicsWorld) -> Self {
+        let mark = world
+            .motion(jet.body())
+            .expect("newly released jet")
+            .position
+            .x;
+        Self {
+            jet,
+            mark,
+            stage: Stage::Loose,
+            stand: None,
+            started: 0,
+            since: 0,
+            steady: 0,
+            hand: None,
+            fired: 0,
+            last_pulse: None,
+        }
+    }
+
+    pub(super) fn diagnostics(&self, age: u64) -> ClockWorkshop {
+        ClockWorkshop {
+            stage: self.stage,
+            engine: self.jet.body().entity.value(),
+            timber: self.stand.map(|s| s.timber.body.entity.value()),
+            remaining_ms: (self.jet.remaining() * 1000.).round() as u16,
+            firing: self.last_pulse == Some(age),
+        }
+    }
+
+    fn enter(&mut self, stage: Stage, age: u64) {
+        self.stage = stage;
+        self.since = age;
+        self.steady = 0;
+        self.hand = None;
+    }
+
+    fn ready(&mut self, still: bool, ticks: u64) -> bool {
+        self.steady = if still { self.steady + 1 } else { 0 };
+        self.steady >= ticks
+    }
+
+    fn active(&self) -> bool {
+        !matches!(self.stage, Stage::Loose | Stage::Tested | Stage::Stopped)
+    }
+
+    // When the timber is on the right, approach the jet from the left.
+    // Leave enough room to lower the hand without stepping on the jet.
+    fn pickup(&self, pilot: &Stranded, side: f32) -> Vec2 {
+        Vec2::new(self.mark - side, pilot.layout.floor_y)
+    }
+
+    /// Check the trip back to the pod before committing either the
+    /// timber or a second flight to collect it.
+    pub(super) fn can_retrieve(
+        &self,
+        pilot: &Stranded,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+        wood: BodyId,
+        at: f32,
+    ) -> bool {
+        let side = (at - self.mark).signum();
+        let landing = self.pickup(pilot, side);
+        self.stage == Stage::Loose
+            && world.contains_body(self.jet.body())
+            && (self.mark - at).abs() >= RETREAT + 1.
+            && pilot.departure_energy(Vec2::new(landing.x - at, 0.)) <= 1.
+            && !around.wet(landing)
+            && !around.near_crow(landing, pilot.layout.pitch)
+            && scavenging::lane_clear(
+                world,
+                &[body().entity, self.jet.body().entity, wood.entity],
+                landing.x - 0.5 * side,
+                at,
+                landing.y,
+                scavenging::WALK_HEIGHT,
+            )
+    }
+
+    fn plan(
+        &self,
+        pilot: &Stranded,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+        suit: SpacelingSnapshot,
+    ) -> Option<TestStand> {
+        let timber = pilot.trip?.floor_board(around.grove)?;
+        let support = suit.support?.collider;
+        let at = world.motion(timber.body)?.position.x;
+        if !around.floor_surface(support)
+            || !self.can_retrieve(pilot, world, around, timber.body, at)
+        {
+            return None;
+        }
+        let id = self.jet.body().entity;
+        Some(TestStand {
+            timber,
+            support,
+            foot: JointId::new(id, JointRole::new(1)),
+            clamp: JointId::new(id, JointRole::PRIMARY),
+        })
+    }
+
+    /// Search the last known location. Once within sight,
+    /// approach the nozzle end so that it hangs above the pressure vessel.
+    fn fetch(
+        &mut self,
+        pilot: &mut Stranded,
+        world: &mut PhysicsWorld,
+        suit: SpacelingSnapshot,
+        bench: TestStand,
+    ) -> Option<()> {
+        let floor = pilot.layout.floor_y;
+        let id = self.jet.collider();
+        let spotted = !pilot
+            .spaceling
+            .visible_material(world, |c| c == id)
+            .is_empty();
+        if !spotted {
+            let dx = self.mark - pilot.feet.x;
+            if dx.abs() < 0.1 || dx.abs() > 3. {
+                return None;
+            }
+            pilot.control.walk = dx.clamp(-0.35, 0.35);
+            return Some(());
+        }
+        let motion = world.motion(self.jet.body())?;
+        let axis = Vec2::from_radians(motion.angle);
+        if axis.x.abs() < 0.95 {
+            return None;
+        }
+        let side = axis.x.signum();
+        let gap = (motion.position.x - pilot.feet.x) * side;
+        if gap < 0.25 {
+            let landing = motion.position.x - 1.1 * side;
+            let clear = scavenging::lane_clear(
+                world,
+                &[body().entity],
+                landing - 0.4,
+                landing + 0.4,
+                floor,
+                1.4,
+            );
+            return (clear && pilot.approach_wood(world, Vec2::new(landing, floor), true))
+                .then_some(());
+        }
+        pilot.facing = side;
+        if pilot.phase != Phase::Walking {
+            pilot.enter(Phase::Walking);
+        }
+        if gap <= 0.64 && suit.grounded() {
+            let x = world.motion(bench.timber.body)?.position.x;
+            // With the nozzle toward the bench, the grip will trail
+            // the pilot. Check space to hop over and work from that side.
+            if (x - pilot.feet.x) * side < 0.
+                && !scavenging::lane_clear(
+                    world,
+                    &[body().entity, bench.timber.body.entity],
+                    x + side * 1.75,
+                    x - side * 3.25,
+                    floor,
+                    3.2,
+                )
+            {
+                return None;
+            }
+            if pilot.spaceling.try_grip(world, id, side) {
+                self.enter(Stage::Carrying, pilot.age);
+                self.hand = Some(pilot.spaceling.grip(world)?.point);
+                return Some(());
+            }
+        }
+        pilot.control.walk = side * (gap - 0.54).clamp(0.04, 0.35);
+        Some(())
+    }
+
+    fn carry(
+        &mut self,
+        pilot: &mut Stranded,
+        world: &mut PhysicsWorld,
+        bench: TestStand,
+        left: f32,
+        right: f32,
+    ) -> Option<()> {
+        let grip = pilot.spaceling.grip(world)?;
+        if grip.collider != self.jet.collider() {
+            return None;
+        }
+        self.hand = Some(grip.point);
+        let side = grip.side;
+        pilot.facing = side;
+        if pilot.phase != Phase::Walking {
+            pilot.enter(Phase::Walking);
+        }
+        let (edge, far) = if side > 0. {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        if side * (edge - pilot.feet.x) < 0. {
+            // Walk backwards to the bench, then lift the load over
+            // the wood. Keep the same hand closed throughout.
+            let dx = far + side * 1.15 - pilot.feet.x;
+            if dx.abs() > 0.12 {
+                pilot.control.walk = (dx * 1.4).clamp(-0.6, 0.6);
+            } else {
+                let landing = Vec2::new(edge - side * 1.35, pilot.layout.floor_y);
+                pilot.start_flight(Place::Floor(landing), Some(jetpack::Carry::default()));
+            }
+            return Some(());
+        }
+        // A light push with the hand against the side of the
+        // pegged timber turns the suspended engine nozzle up.
+        let dx = edge - side * (HAND_OFFSET - 0.01) - pilot.feet.x;
+        pilot.control.walk = (dx * 1.4).clamp(-0.6, 0.6);
+        if self.ready(bench.fits(&pilot.spaceling, world, &self.jet), SET_CLAMP) {
+            if !bench.mount(&mut pilot.spaceling, world, &self.jet) {
+                return None;
+            }
+            self.enter(Stage::Retreating, pilot.age);
+        }
+        Some(())
+    }
+
+    fn work(
+        &mut self,
+        pilot: &mut Stranded,
+        world: &mut PhysicsWorld,
+        suit: SpacelingSnapshot,
+        around: Surroundings<'_>,
+    ) -> Option<()> {
+        let bench = self.stand?;
+        let (left, right) = world.body_solid_bounds(bench.timber.body)?;
+        let side = (left.x + right.x - 2. * self.mark).signum();
+        let age = pilot.age;
+        let elapsed = age - self.since;
+        if age - self.started > scavenging::LIMIT
+            || around.event.is_some()
+            || !around.floor
+            || !matches!(pilot.place, Place::Floor(_))
+            || !world.contains_body(self.jet.body())
+            || (self.stage != Stage::Pinning && !bench.anchored(world))
+        {
+            return None;
+        }
+        match self.stage {
+            Stage::Pinning => {
+                pilot.facing = (0.5 * (left.x + right.x) - pilot.feet.x).signum();
+                self.hand = bench.fastening_point(&pilot.spaceling, world, pilot.facing);
+                if self.hand.is_none() {
+                    // The block can settle just beyond arm's reach. Step in
+                    // from the landing spot and start the pin again at rest.
+                    let edge = if pilot.facing > 0. { left.x } else { right.x };
+                    let gap = (edge - pilot.feet.x) * pilot.facing;
+                    if !suit.grounded() || gap > 1. || age - self.started >= 3 * SECOND {
+                        return None;
+                    }
+                    if pilot.phase != Phase::Walking {
+                        pilot.enter(Phase::Walking);
+                    }
+                    pilot.control.walk = pilot.facing * (gap - 0.32).clamp(0., 0.15);
+                    self.since = age;
+                    return Some(());
+                }
+                if pilot.phase != Phase::Standing {
+                    pilot.enter(Phase::Standing);
+                }
+                if elapsed >= SET_PIN {
+                    if !bench.fasten(&pilot.spaceling, world, pilot.facing)
+                        || !pilot.approach_wood(world, self.pickup(pilot, side), true)
+                    {
+                        return None;
+                    }
+                    self.enter(Stage::Fetching, age);
+                }
+            }
+            Stage::Fetching => self.fetch(pilot, world, suit, bench)?,
+            Stage::Carrying => self.carry(pilot, world, bench, left.x, right.x)?,
+            Stage::Retreating => {
+                let side = pilot.facing;
+                let edge = if side > 0. { left.x } else { right.x };
+                if !bench.secured(world, &self.jet) {
+                    return None;
+                }
+                let dx = edge - side * RETREAT - pilot.feet.x;
+                pilot.control.walk = (dx * 1.4).clamp(-0.45, 0.45);
+                if dx.abs() < 0.1 && pilot.phase != Phase::Standing {
+                    pilot.enter(Phase::Standing);
+                }
+                if self.ready(dx.abs() < 0.1 && pilot.still >= STAND_TICKS, SECOND) {
+                    self.enter(Stage::Firing, age);
+                }
+            }
+            Stage::Firing => {
+                if !bench.secured(world, &self.jet) {
+                    return None;
+                }
+                if self.fired >= TEST {
+                    self.enter(Stage::Tested, age);
+                    pilot.pause_on_floor();
+                }
+            }
+            _ => unreachable!(),
+        }
+        Some(())
+    }
+}
+
+impl Stranded {
+    pub(super) fn tend_workshop(
+        &mut self,
+        world: &mut PhysicsWorld,
+        suit: SpacelingSnapshot,
+        around: Surroundings<'_>,
+    ) -> bool {
+        let Some(shop) = &self.workshop else {
+            return false;
+        };
+        let plan = if shop.stage == Stage::Loose
+            && self.phase == Phase::Standing
+            && matches!(self.place, Place::Floor(_))
+            && self.age >= self.until
+            && around.floor
+            && around.event.is_none()
+        {
+            shop.plan(self, world, around, suit)
+        } else {
+            None
+        };
+        if plan.is_none() && !shop.active() {
+            return false;
+        }
+        // The job can direct the suit and launch a flight.
+        let mut shop = self.workshop.take().expect("a released jet");
+        if let Some(stand) = plan {
+            shop.stand = Some(stand);
+            shop.started = self.age;
+            shop.enter(Stage::Pinning, self.age);
+        }
+        let ongoing = shop.work(self, world, suit, around).is_some();
+        self.workshop = Some(shop);
+        if !ongoing {
+            self.interrupt_workshop(world);
+        }
+        true
+    }
+
+    /// Loaded flights skip the walking controller. A slipping grip
+    /// must still release the load and cancel the job in midair.
+    pub(super) fn track_engine(&mut self, world: &mut PhysicsWorld) {
+        if let Some(work) = &mut self.workshop
+            && work.stage == Stage::Carrying
+        {
+            if let Some(grip) = self.spaceling.grip(world)
+                && grip.collider == work.jet.collider()
+            {
+                work.hand = Some(grip.point);
+                self.facing = grip.side;
+            } else {
+                self.interrupt_workshop(world);
+            }
+        }
+    }
+
+    pub(super) fn interrupt_workshop(&mut self, world: &mut PhysicsWorld) {
+        let Some(shop) = self.workshop.as_mut().filter(|s| s.active()) else {
+            return;
+        };
+        if let Some(stand) = shop.stand
+            && !stand.secured(world, &shop.jet)
+        {
+            world.remove_connection(stand.foot);
+        }
+        shop.enter(Stage::Stopped, self.age);
+        self.spaceling.release_grip(world);
+        if let Some(flight) = &mut self.flight {
+            flight.carry = None;
+        }
+        if matches!(self.phase, Phase::Standing | Phase::Walking) {
+            self.pause_on_floor();
+        }
+    }
+
+    /// Check again at the step boundary. Another event may have
+    /// started, or a joint broken, since the decision to test.
+    pub(super) fn run_engine(&mut self, world: &mut PhysicsWorld) {
+        let Some(shop) = self.workshop.as_mut().filter(|s| s.stage == Stage::Firing) else {
+            return;
+        };
+        if self.still >= STAND_TICKS
+            && shop.fired < TEST
+            && shop.stand.is_some_and(|stand| {
+                stand.test_fire(&self.spaceling, world, &mut shop.jet, DT) > 0.
+            })
+        {
+            shop.last_pulse = Some(self.age + 1);
+            shop.fired += 1;
+        } else {
+            self.interrupt_workshop(world);
+        }
+    }
+}
