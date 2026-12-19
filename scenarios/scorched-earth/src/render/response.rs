@@ -162,9 +162,10 @@ fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
             Command::Course,
             Command::Quarry,
             Command::Cascade,
+            Command::Flooded,
         ])
         .enumerate()
-        .map(|(i, (scene, command))| (scene, Vec2::new((i as f32 - 3.5) * 6., 13.5), command))
+        .map(|(i, (scene, command))| (scene, Vec2::new((i as f32 - 4.) * 5.35, 13.5), command))
 }
 
 fn toggle(scene: Landscape) -> Vec2 {
@@ -172,10 +173,7 @@ fn toggle(scene: Landscape) -> Vec2 {
 }
 
 pub(crate) fn response_button(at: Vec2, scene: Landscape) -> Option<Command> {
-    if matches!(scene, Landscape::Quarry | Landscape::Cascade)
-        && (at.x + 17.).abs() <= 6.5
-        && (at.y - 7.).abs() <= 0.95
-    {
+    if scene.has_laser() && (at.x + 17.).abs() <= 6.5 && (at.y - 7.).abs() <= 0.95 {
         return Some(Command::Strength);
     }
     let d = at - toggle(scene);
@@ -204,7 +202,7 @@ pub(crate) fn response_button(at: Vec2, scene: Landscape) -> Option<Command> {
     }
     tabs().find_map(|(_, center, command)| {
         let d = at - center;
-        (d.x.abs() <= 2.85 && d.y.abs() <= 1.25).then_some(command)
+        (d.x.abs() <= 2.55 && d.y.abs() <= 1.25).then_some(command)
     })
 }
 
@@ -285,7 +283,14 @@ fn pillar_panel(frame: &mut RenderFrame, state: &ScorchedState) {
     let at = Vec2::new(-17., 7.);
     let d = Vec2::new(6.5, 0.95);
     let report = state.support_report();
-    let mode = if let Some(c) = state.cascade_report() {
+    let mode = if let Some(r) = state.reservoir_report() {
+        match r.mode {
+            ReservoirMode::Coupled => "Full",
+            ReservoirMode::OneWay => "One way",
+            ReservoirMode::Still => "No surge",
+            ReservoirMode::NoScour => "No scour",
+        }
+    } else if let Some(c) = state.cascade_report() {
         match c.mode {
             CascadeMode::Both => "Hit + load",
             CascadeMode::Impact => "Hit only",
@@ -316,6 +321,44 @@ fn pillar_panel(frame: &mut RenderFrame, state: &ScorchedState) {
         };
         let bar = Vec2::new(0.20 * b.ratio.min(1.), 0.067);
         rect(frame, -4, b.center - bar, b.center + bar, tint);
+    }
+    if let Some(r) = state.reservoir_report() {
+        let water = state.flood_report().unwrap();
+        let lines = [
+            (
+                format!(
+                    "{:.1} m³ displaced",
+                    state.debris_displaced().unwrap_or_default()
+                ),
+                WATER_LINE,
+            ),
+            (format!("{:.2} m³ past bank", water.downstream), INK),
+            (
+                format!(
+                    "{} eroded   {} slides",
+                    state.sediment_report().unwrap_or_default().eroded_cells,
+                    state.soil_report().unwrap_or_default().slips
+                ),
+                GOLD,
+            ),
+        ];
+        for (i, (line, tint)) in lines.into_iter().enumerate() {
+            text(
+                frame,
+                at - Vec2::new(0., 1.8 + 1.3 * i as f32),
+                line,
+                13.,
+                tint,
+            );
+        }
+        text(
+            frame,
+            Vec2::new(17., 7.),
+            format!("Peak lift {:.0} kN", r.peak_lift_kn),
+            14.,
+            WATER_LINE,
+        );
+        return;
     }
     if let Some(c) = state.cascade_report() {
         let lines = [
@@ -475,8 +518,8 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
         rect(
             frame,
             10,
-            at - Vec2::new(2.85, 1.25),
-            at + Vec2::new(2.85, 1.25),
+            at - Vec2::new(2.55, 1.25),
+            at + Vec2::new(2.55, 1.25),
             if on { GOLD } else { RIDGE_COLOR },
         );
         text(frame, at, scene.label(), 16., if on { PLATE } else { INK });

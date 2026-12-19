@@ -14,7 +14,8 @@ const LEFT: f64 = -(FIELD_WIDTH as f64) * WIDTH * 0.5;
 
 #[derive(Default)]
 struct Raster {
-    rows: Vec<(usize, i32, u16)>,
+    rows: Vec<(usize, i32, u16, usize)>,
+    owner: usize,
 }
 
 impl Raster {
@@ -33,7 +34,7 @@ impl Raster {
                     }
                 }
                 if bits != 0 {
-                    self.rows.push((i, j, bits));
+                    self.rows.push((i, j, bits, self.owner));
                 }
             }
         }
@@ -51,16 +52,32 @@ impl Raster {
         self.stamp(at, radius, |d| d.length_squared() <= radius * radius);
     }
 
-    fn layers(mut self, bed: &[f64]) -> Vec<TerrainLayer> {
-        self.rows.sort_unstable_by_key(|&(i, j, _)| (i, j));
+    fn layers(mut self, bed: &[f64], mut spans: Option<&mut Vec<Span>>) -> Vec<TerrainLayer> {
+        self.rows
+            .sort_unstable_by_key(|&(i, j, _, owner)| (i, j, owner));
         let mut result: Vec<TerrainLayer> = Vec::new();
         for row in self.rows.chunk_by(|a, b| a.0 == b.0 && a.1 == b.1) {
-            let (column, j, _) = row[0];
+            let (column, j, _, _) = row[0];
             let bottom = f64::from(j) * PITCH;
             if bottom < bed[column] {
                 continue;
             }
-            let cover = row.iter().fold(0u16, |bits, r| bits | r.2);
+            let mut cover = 0u16;
+            for &(_, _, bits, owner) in row {
+                let fresh = bits & !cover;
+                if fresh != 0
+                    && owner != 0
+                    && let Some(out) = &mut spans
+                {
+                    out.push(Span {
+                        column,
+                        bottom,
+                        bits: fresh,
+                        index: owner - 1,
+                    });
+                }
+                cover |= bits;
+            }
             let fraction = SOLID * f64::from(cover.count_ones()) / LANES as f64;
             if let Some(last) = result.last_mut()
                 && last.column == column
@@ -78,6 +95,43 @@ impl Raster {
             }
         }
         result
+    }
+}
+
+/// A slab owns only its share of a row, even where grain outlines overlap.
+/// Clip to the current waterline after flow. Each small rectangle contributes
+/// its own second moment as well as its lever arm about the slab's centre.
+#[derive(Clone, Copy)]
+pub(super) struct Span {
+    pub column: usize,
+    pub index: usize,
+    bottom: f64,
+    bits: u16,
+}
+impl Span {
+    pub(super) fn integrate(
+        &self,
+        c: &engine_water::Column,
+        center: Vec2,
+        m: &mut engine_water::immersion::Immersion,
+    ) {
+        let height = (c.surface - self.bottom).clamp(0., PITCH);
+        if height == 0. {
+            return;
+        }
+        let area = height * PITCH * SOLID;
+        let y = self.bottom + height * 0.5 - f64::from(center.y);
+        let mut bits = self.bits;
+        while bits != 0 {
+            let x = c.left + (f64::from(bits.trailing_zeros()) + 0.5) * PITCH - f64::from(center.x);
+            bits &= bits - 1;
+            m.area += area;
+            m.first_moment[0] += x * area;
+            m.first_moment[1] += y * area;
+            m.polar_moment += area * (x * x + y * y + (height * height + PITCH * PITCH) / 12.);
+            m.flow[0] += c.velocity * area;
+            m.flow_torque -= c.velocity * area * y;
+        }
     }
 }
 
@@ -99,7 +153,16 @@ impl Flood {
         }
         // Fixed terrain is already the bed. Project every occupied cell of
         // a detached body, including holes and rotation, in its local frame.
+        if let Some(r) = &mut self.reservoir {
+            r.bodies.clear();
+            r.spans.clear();
+        }
         for part in &ground.terrain[1..] {
+            if let Some(r) = &mut self.reservoir {
+                r.bodies
+                    .push((part.assembly.body(), part.terrain.revision()));
+                raster.owner = r.bodies.len();
+            }
             let pose = physics.motion(part.assembly.body()).unwrap();
             let field = &part.terrain;
             let width = field.width() as usize;
@@ -112,7 +175,13 @@ impl Flood {
                 raster.tile(pose.position + local.rotate_radians(pose.angle), pose.angle);
             }
         }
-        let layers = raster.layers(&self.world.pools()[0].spec().bed);
+        let layers = raster.layers(
+            &self.world.pools()[0].spec().bed,
+            self.reservoir.as_mut().map(|r| &mut r.spans),
+        );
+        if !self.debris {
+            return;
+        }
         self.world
             .set_terrain_layers(0, &layers)
             .expect("ordered bands above the bed");
@@ -129,7 +198,7 @@ mod tests {
         let mut raster = Raster::default();
         raster.tile(Vec2::new(0., 0.25), 0.);
         raster.circle(Vec2::new(0., 0.25), 0.25);
-        let layers = raster.layers(&bed);
+        let layers = raster.layers(&bed, None);
         assert_eq!(
             layers,
             vec![TerrainLayer {
@@ -142,7 +211,7 @@ mod tests {
         let mut raster = Raster::default();
         raster.tile(Vec2::ZERO, std::f32::consts::FRAC_PI_4);
         let area: f64 = raster
-            .layers(&bed)
+            .layers(&bed, None)
             .iter()
             .map(|b| (b.top - b.bottom) * b.fraction * WIDTH)
             .sum();
@@ -150,6 +219,48 @@ mod tests {
         bed.fill(1.);
         let mut raster = Raster::default();
         raster.tile(Vec2::ZERO, 0.);
-        assert!(raster.layers(&bed).is_empty());
+        assert!(raster.layers(&bed, None).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod footprint_tests {
+    use super::*;
+    use engine_water::{Column, immersion::Immersion};
+
+    #[test]
+    fn overlapping_tiles_share_one_footprint_and_the_waterline_clips_its_moments() {
+        let mut raster = Raster {
+            owner: 1,
+            ..Default::default()
+        };
+        raster.tile(Vec2::new(0., 0.25), 0.);
+        raster.owner = 2;
+        raster.tile(Vec2::new(0., 0.25), 0.);
+        let mut spans = Vec::new();
+        let layers = raster.layers(&[0.; FIELD_WIDTH as usize], Some(&mut spans));
+        assert_eq!(layers.len(), 1);
+        let h = 0.237;
+        let water = Column {
+            left: -0.25,
+            width: 0.5,
+            bed: 0.,
+            bed_edges: [0.; 2],
+            surface: h,
+            volume: 0.5 * h * (1. - SOLID),
+            displaced: 0.5 * h * SOLID,
+            velocity: 2.,
+        };
+        let mut m = Immersion::default();
+        for span in spans {
+            assert_eq!(span.index, 0);
+            span.integrate(&water, Vec2::ZERO, &mut m);
+        }
+        let area = water.displaced;
+        assert!((m.area - area).abs() < 1e-10);
+        assert!(m.first_moment[0].abs() < 1e-10);
+        assert!((m.first_moment[1] - h * area / 2.).abs() < 1e-10);
+        assert!((m.polar_moment - area * (h * h / 3. + 0.25 / 12.)).abs() < 1e-10);
+        assert!((m.flow_torque + h * area).abs() < 1e-10);
     }
 }

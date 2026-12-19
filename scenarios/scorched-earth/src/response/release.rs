@@ -380,7 +380,7 @@ impl Ground<'_> {
             .zip(result.kicks.iter().filter(|k| !k.fine))
         {
             let body = grain.body();
-            let delta = kick.velocity.rotate_radians(motion.angle);
+            let delta = dust.rotation.rotate(kick.velocity, motion.angle);
             report.kinetic += 0.5 * physics.body_mass(body).unwrap() * delta.length_squared();
             physics.apply_velocity_delta(body, delta, true);
         }

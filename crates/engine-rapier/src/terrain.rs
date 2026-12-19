@@ -14,7 +14,7 @@ use crate::world::{
 use std::sync::Arc;
 
 mod grain;
-pub use grain::{GrainSeed, GrainShape, TerrainGrain};
+pub use grain::{GrainRotation, GrainSeed, GrainShape, TerrainGrain};
 mod loose;
 pub use loose::{
     CohesionConfig, CohesionDiagnostics, DepositCommit, DirtStrength, ImpactFractureConfig,

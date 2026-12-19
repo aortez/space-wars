@@ -28,6 +28,8 @@ a ledge onto the tank below. Switch on [Breaking Point](quarry-stress.md)
 and a partial cut can start a crack that spreads after the laser stops.
 In [The Cascade](quarry-cascade.md), the falling rock can smash through
 another shelf or break its support under the weight of the debris.
+In [Flooded Quarry](flooded-quarry.md), drop the slab into a reservoir.
+The surge can wash away the lip and bring down a wall behind the other tank.
 
 ## Controls
 

@@ -12,7 +12,7 @@ SPACEWARS_SCORCHED_TRIAL=bank cargo run --locked --profile ci -p engine-client -
 
 Choose a tab or press **V** for the next section. **T** resets the current
 section. The launcher also accepts `ridge`, `overhang`, `split`, `valley`,
-`dam`, `quarry` and `cascade`. In [Valley](terrain-building-rounds.md) you can build cover
+`dam`, `quarry`, `cascade` and `flooded`. In [Valley](terrain-building-rounds.md) you can build cover
 with soil fired from the cannon. In [Dam](spillway.md) you can pour
 water into a reservoir and breach the bank with a shell. Enable
 [erosion](washout.md) to let the water keep digging after impact.
@@ -23,6 +23,8 @@ In [Quarry](quarry.md) you can cut through the support holding up a ledge.
 [Breaking Point](quarry-stress.md) lets the rock fail under its own weight
 or the weight of a tank. In [The Cascade](quarry-cascade.md) the
 falling slab can break a lower shelf on impact or overload its support.
+In [Flooded Quarry](flooded-quarry.md) it plunges into water. The surge
+can erode a ridge, fill a second pit and loosen a wall behind P2.
 
 | Control | Effect in the native trial |
 | --- | --- |
@@ -30,8 +32,8 @@ falling slab can break a lower shelf on impact or overload its support.
 | **A / D** | Drive. Release before changing tanks. |
 | **Left / Right** and **Up / Down** | Change elevation and power respectively. |
 | Tap **Tab** | Take the other seat. The survivor stays playable after a collapse. |
-| **J** | Switch the selected tank between shells and soil in Valley, water in Dam or a laser in Quarry and Cascade. Elsewhere, restart with whole clods or with fine dirt. |
-| **Tab + K** | On Bank or Split, switch the crest layer on or off. Adding it enables fine dirt. On Dam, switch erosion on or off. On Quarry, cycle through stress off, P2 below and P2 on top. On Cascade, cycle through both effects, hit only, load only and neither. Each change restarts the section. |
+| **J** | Switch the selected tank between shells and soil in Valley, water in Dam or a laser in Quarry, Cascade and Flooded. Elsewhere, restart with whole clods or with fine dirt. |
+| **Tab + K** | On Bank or Split, switch the crest layer on or off. Adding it enables fine dirt. On Dam, switch erosion on or off. On Quarry, cycle through stress off, P2 below and P2 on top. On Cascade, cycle through both effects, hit only, load only and neither. On Flooded, cycle through Full, One way, No surge and No scour. Each change restarts the section. |
 
 ## Things to try
 
@@ -59,6 +61,10 @@ falling slab can break a lower shelf on impact or overload its support.
 6. **Break a second shelf.** In Cascade, fire at 14° for half a second.
    Compare the immediate break with the delayed collapse in Load only.
    In Neither, the falling slab can still chip on the shelf.
+7. **Flood the other pit.** In Flooded, cut at 14° for just under half
+   a second. Watch the rock turn in the reservoir. Follow the water
+   over the ridge and look for a slip behind P2. Repeat with No scour
+   to see how much water the intact ridge holds back.
 
 **Cracked**, **released** and **detached** describe the last direct hit.
 **Loose** counts the material still moving or resting outside the terrain,

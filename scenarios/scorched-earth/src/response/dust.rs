@@ -3,7 +3,7 @@
 //! grain with its own motion, contacts and support.
 use super::*;
 use engine_rapier::{
-    terrain::{GrainSeed, TerrainGrain},
+    terrain::{GrainRotation, GrainSeed, TerrainGrain},
     world::BodyMotion,
 };
 use engine_terrain::{Cell, CellCoord, TerrainError};
@@ -157,6 +157,7 @@ impl Frame {
 
 #[derive(Clone)]
 pub(crate) struct Dust {
+    pub(super) rotation: GrainRotation,
     pub packets: Vec<Packet>,
     pub totals: DustReport,
     // Only for marking deposited cells while they still belong to the floor.
@@ -168,6 +169,7 @@ pub(crate) struct Dust {
 impl Dust {
     pub(super) fn new() -> Self {
         Self {
+            rotation: GrainRotation::default(),
             packets: Vec::new(),
             totals: DustReport {
                 enabled: true,
@@ -307,14 +309,18 @@ impl Dust {
         cell: Cell,
         offset: Vec2,
     ) -> BodyId {
-        let grain = TerrainGrain::insert(
-            world,
-            PhysicsId::new(*next_id),
+        let (seed, parent) = self.rotation.project(
             GrainSeed {
                 cell,
                 cell_size: WIDTH,
                 parent_offset: offset,
             },
+            parent,
+        );
+        let grain = TerrainGrain::insert(
+            world,
+            PhysicsId::new(*next_id),
+            seed,
             parent,
             center,
             TerrainSpec {
@@ -389,7 +395,9 @@ impl Dust {
                     seed.cell,
                     seed.parent_offset + offset,
                 );
-                let delta = (drift + spread[row * DIVISIONS + column]).rotate_radians(parent.angle);
+                let delta = self
+                    .rotation
+                    .rotate(drift + spread[row * DIVISIONS + column], parent.angle);
                 energy += 0.5 * WIDTH * WIDTH * delta.length_squared();
                 world.apply_velocity_delta(id, delta, true);
             }

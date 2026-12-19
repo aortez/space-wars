@@ -150,8 +150,11 @@ impl GroundStrike {
         Some(GroundImpact {
             revision: field.terrain.revision(),
             contact: ContactPoint {
-                position: (hit.point - pose.position).rotate_radians(-pose.angle),
-                normal: outward.rotate_radians(-pose.angle),
+                position: duel
+                    .loose
+                    .grain_rotation()
+                    .rotate(hit.point - pose.position, -pose.angle),
+                normal: duel.loose.grain_rotation().rotate(outward, -pose.angle),
             },
             speed: speed / scale,
             work: (f64::from(work) * f64::from(scale).powi(-4)) as f32,

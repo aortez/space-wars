@@ -6,6 +6,9 @@ A wheel turning in that wet deposit has to work harder. The same wheel
 can stir the soil back into the current. A second switch lets pieces of
 the dam displace water as they fall.
 
+In [Flooded Quarry](flooded-quarry.md), a slab drops into a full reservoir.
+Try the Lift comparison to see how the water changes the rock's motion.
+
 ## Play the trial
 
 ```sh

@@ -187,6 +187,7 @@ pub struct MaterialQuantity {
 
 #[derive(Debug, Clone)]
 pub struct LooseTerrain {
+    grain_rotation: GrainRotation,
     config: LooseTerrainConfig,
     grains: Vec<TerrainGrain>,
     settling: BTreeMap<PhysicsId, deposition::SettlingState>,
@@ -214,6 +215,7 @@ impl LooseTerrain {
             return Err(TerrainError("invalid loose material configuration"));
         }
         Ok(Self {
+            grain_rotation: GrainRotation::default(),
             config,
             grains: Vec::new(),
             settling: BTreeMap::new(),
@@ -226,6 +228,14 @@ impl LooseTerrain {
             impact: impact::ImpactState::default(),
         })
     }
+    pub fn set_grain_rotation(&mut self, rotation: GrainRotation) {
+        self.grain_rotation = rotation;
+    }
+
+    pub fn grain_rotation(&self) -> GrainRotation {
+        self.grain_rotation
+    }
+
     pub fn config(&self) -> LooseTerrainConfig {
         self.config
     }
@@ -373,6 +383,7 @@ impl LooseTerrain {
                 ..source.assembly.spec
             };
             for seed in plan.grains {
+                let (seed, parent) = self.grain_rotation.project(seed, parent);
                 grains.push(TerrainGrain::insert_with_shape(
                     world,
                     PhysicsId::new(id),

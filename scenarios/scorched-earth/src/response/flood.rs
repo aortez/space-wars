@@ -8,6 +8,10 @@ use engine_water::immersion::{HullShape, WaterHull};
 use engine_water::{Boundary, Parcel, PoolSpec, WaterConfig, WaterProfile, WaterWorld};
 
 mod debris;
+mod reservoir;
+use reservoir::Reservoir;
+pub(super) use reservoir::quarry_floor;
+pub use reservoir::{ReservoirMode, ReservoirReport};
 mod sediment;
 mod soil;
 use sediment::Sediment;
@@ -86,6 +90,7 @@ impl WaterGun {
 pub(crate) struct Flood {
     pub guns: [WaterGun; 2],
     world: WaterWorld,
+    reservoir: Option<Reservoir>,
     last_hash: u64,
     immersed: [f64; 2],
     sediment: Option<Sediment>,
@@ -129,13 +134,18 @@ impl FloodReport {
     }
 }
 
-fn bed(field: &Terrain) -> [f64; FIELD_WIDTH as usize] {
+fn bed(field: &Terrain, quarry: bool) -> [f64; FIELD_WIDTH as usize] {
     let mut bed = [-(FIELD_HEIGHT as f64) * WIDTH * 0.5; FIELD_WIDTH as usize];
     let (rows, remainder) = field.cells().as_chunks::<{ FIELD_WIDTH as usize }>();
     debug_assert!(remainder.is_empty());
     for (y, row) in rows.iter().enumerate() {
         let top = (y as f64 + 1. - FIELD_HEIGHT as f64 * 0.5) * WIDTH;
         for (i, cell) in row.iter().enumerate() {
+            // The hanging shelf is a roof above the water, not the bed.
+            if quarry && i >= FIELD_WIDTH as usize / 2 && y as i32 > FIELD_HEIGHT as i32 / 2 + ROAD
+            {
+                continue;
+            }
             if cell.material != MaterialId::VOID {
                 bed[i] = top;
             }
@@ -146,7 +156,9 @@ fn bed(field: &Terrain) -> [f64; FIELD_WIDTH as usize] {
 
 impl Flood {
     pub(super) fn new(ground: &TerrainFragment) -> Self {
-        let profile = bed(&ground.terrain);
+        Self::with_profile(ground, bed(&ground.terrain, false))
+    }
+    fn with_profile(ground: &TerrainFragment, profile: [f64; FIELD_WIDTH as usize]) -> Self {
         let config = WaterProfile::CandidateV1.apply(WaterConfig {
             gravity: GRAVITY as f64,
             max_parcels: CAPACITY,
@@ -167,6 +179,7 @@ impl Flood {
         Self {
             world,
             guns: [WaterGun::new(true), WaterGun::new(false)],
+            reservoir: None,
             last_hash: ground.hash,
             immersed: [0.; 2],
             sediment: None,
@@ -189,7 +202,7 @@ impl Flood {
     }
     fn refresh(&mut self, ground: &TerrainFragment) {
         if self.last_hash != ground.hash {
-            let next = bed(&ground.terrain);
+            let next = bed(&ground.terrain, self.reservoir.is_some());
             if let Some(soil) = &mut self.soil {
                 soil.refresh(&self.world.pools()[0].spec().bed, &next, &ground.terrain);
             }
@@ -202,13 +215,21 @@ impl Flood {
             self.last_hash = ground.hash;
         }
     }
+    fn past_bank(world: &WaterWorld, boundary: f64) -> f64 {
+        world.pools()[0]
+            .columns()
+            .filter(|c| c.left >= boundary)
+            .map(|c| c.volume)
+            .sum()
+    }
+
     fn report(&self) -> FloodReport {
         let s = self.world.stats();
-        let downstream = self.world.pools()[0]
-            .columns()
-            .filter(|c| c.left >= DOWNSTREAM)
-            .map(|c| c.volume)
-            .sum();
+        let boundary = if self.reservoir.is_some() {
+            reservoir::OUTLET
+        } else {
+            DOWNSTREAM
+        };
         FloodReport {
             stored: self
                 .guns
@@ -218,7 +239,7 @@ impl Flood {
             pooled: s.pooled,
             in_flight: s.in_flight,
             drained: s.drained,
-            downstream,
+            downstream: Self::past_bank(&self.world, boundary),
             immersed: self.immersed,
         }
     }
@@ -235,6 +256,9 @@ impl Flood {
             .map(|d| (d.position, d.velocity, d.volume))
             .collect();
         let mut value = serde_json::json!({"guns":self.guns,"balance":self.report(),"columns":columns,"jets":jets});
+        if let Some(r) = &self.reservoir {
+            value["reservoir"] = serde_json::json!(r.report);
+        }
         if let Some(silt) = &self.sediment {
             value["sediment"] = serde_json::json!(silt);
         }
@@ -347,20 +371,33 @@ impl Duel {
                     wheels.filter(|_| same_bed),
                 )
             });
-            if !changed {
+            if !changed
+                && !flood
+                    .reservoir
+                    .as_ref()
+                    .is_some_and(|r| r.report.mode == ReservoirMode::NoScour)
+            {
                 silt.exchange(physics, &mut ground, &mut trial.dust, pool, tick);
             }
             flood.refresh(&ground.terrain[0]);
         }
-        if flood.debris {
+        if flood.debris || flood.reservoir.is_some() {
             flood.sync_debris(physics, &ground, &trial.dust);
+        }
+        if let Some(reservoir) = &mut flood.reservoir {
+            let r = &mut reservoir.report;
+            let past = Flood::past_bank(&flood.world, reservoir::OUTLET);
+            r.peak_immersed = r.peak_immersed.max(flood.immersed[1]);
+            r.peak_downstream_m3 = r.peak_downstream_m3.max(past);
+            r.peak_displaced_m3 = r.peak_displaced_m3.max(flood.world.stats().displaced);
         }
     }
     pub(super) fn flood_mut(&mut self) -> Option<&mut Flood> {
         self.response.as_mut()?.flood.as_deref_mut()
     }
     pub fn water_guns(&self) -> Option<&[WaterGun; 2]> {
-        Some(&self.response.as_ref()?.flood.as_ref()?.guns)
+        let flood = self.response.as_ref()?.flood.as_ref()?;
+        flood.reservoir.is_none().then_some(&flood.guns)
     }
     pub fn flood_report(&self) -> Option<FloodReport> {
         Some(self.response.as_ref()?.flood.as_ref()?.report())
@@ -401,7 +438,7 @@ impl Duel {
         let Some(flood) = trial.flood.as_mut() else {
             return;
         };
-        // Only the standalone Dam trial owns this world and its force pass.
+        // Only standalone water trials own this world and its force pass.
         physics.clear_forces();
         if let Some(silt) = &mut flood.sediment {
             flood
@@ -419,6 +456,9 @@ impl Duel {
             }
         } else {
             flood.world.step(STEP).unwrap();
+        }
+        if let Some(r) = &mut flood.reservoir {
+            r.apply(physics, &flood.world.pools()[0], &self.terrain);
         }
         let circle = |radius| WaterHull::new(HullShape::Circle { radius }).unwrap();
         let wheel = circle(self.config.wheel_tuning.radius);

@@ -29,8 +29,8 @@ In every mode a landing can chip the moving slab. The tanks, laser,
 shells, gravity, wheel loads and [progressive cracking](quarry-stress.md)
 work in all four. **T** resets the current mode. **Tab** changes tanks.
 **A / D** drive. **J** switches between laser and shells. **Left / Right**
-adjust elevation and **Up / Down** adjust shell speed. **V** returns
-to Bank.
+adjust elevation and **Up / Down** adjust shell speed. **V** advances
+to [Flooded Quarry](flooded-quarry.md), where the slab lands in water.
 
 For the offline player, **Impact** and **Weight** each compare one
 effect against the control. **Both** compares both effects together

@@ -6,6 +6,7 @@ mod cascade;
 mod erosion;
 mod fines;
 mod flood;
+mod flooded;
 mod laser;
 mod mud;
 mod ruts;
@@ -354,6 +355,7 @@ fn trial_controls_reset_only_the_trial_and_preserve_the_seats() {
         Landscape::Dam,
         Landscape::Quarry,
         Landscape::Cascade,
+        Landscape::Flooded,
         Landscape::Bank,
     ] {
         s.command(Command::Demo);
