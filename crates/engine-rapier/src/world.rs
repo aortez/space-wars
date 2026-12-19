@@ -2727,7 +2727,6 @@ impl PhysicsWorld {
                                 })
                             })
                     })
-                    })
             })
     }
 

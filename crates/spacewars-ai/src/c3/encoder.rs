@@ -580,12 +580,12 @@ impl CompiledEncoder {
     }
 }
 
-/// Pre-indexed, packed lean structured creature encoder (`C3 v6`):
+/// Pre-indexed, packed lean structured creature encoder (`C3 v7`):
 /// - `cells`: 2D circular polar conv (`conv1 -> conv2 -> pool -> map_fc` 192->16)
-/// - `rays`: 1D circular conv with pre-folded `(sin, cos)` bearings
-///   (`ray_conv1 -> ray_conv2 -> max-pool 16 sectors -> ray_fc` 128->16)
+/// - `rays`: near-field inverse-proximity 1D circular conv with pre-folded
+///   `(sin, cos)` bearings (`ray_conv1 -> ray_conv2 -> max-pool 16 sectors -> ray_fc` 128->16)
 /// - `objects`: masked set attention (`object_fc1 -> object_fc2`) driven by a
-///   top-down `query` conditioned on `[self_goal, prev_latch]`
+///   top-down `query` conditioned on `[self_goal(40), prev_latch(16)]`
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledCreatureEncoder {
     self_width: usize,

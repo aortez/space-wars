@@ -225,16 +225,26 @@ impl CreatureBody {
         let touch_sep = self.body_length * 0.0075;
         let sep_vel_tol = self.body_length * 0.05;
         for contact in world.body_surface_contacts(self.id) {
-            if contact.separation > max_sep {
+            if !contact.impulses_enabled || contact.separation > max_sep {
                 continue;
             }
-            let rel_n = (motion.linear_velocity - contact.velocity).dot(contact.normal);
+            let offset = contact.position - motion.position;
+            let point_vel =
+                motion.linear_velocity + Vec2::new(-offset.y, offset.x) * motion.angular_velocity;
+            let rel_n = (point_vel - contact.velocity).dot(contact.normal);
+            // Reject separating contacts (including speculative contacts within `touch_sep`)
+            // and require wider speculative contacts to be actively closing.
+            if rel_n > sep_vel_tol {
+                continue;
+            }
             if contact.separation > touch_sep && rel_n >= -sep_vel_tol {
                 continue;
             }
             accumulate_touch_sector(&mut touch, observer.local(-contact.normal));
         }
-        if let Some(support) = self.support {
+        if let Some(support) = self.support
+            && support.impulses_enabled
+        {
             accumulate_touch_sector(&mut touch, observer.local(-support.normal));
         }
 

@@ -4169,10 +4169,39 @@ mod tests {
         w.set_training_preview_mode(2);
         view.source = Some(RunSource::Local(PathBuf::from(".")));
 
-        // Pick two genomes on a Steps case where pane 1 has a future event well
-        // past tick 441 so Next Event spans multiple asynchronous polls.
-        let left_genome = Arc::new(C3Genome::random(51, 0));
-        let right_genome = Arc::new(C3Genome::random(52, 0));
+        // Build deterministic constant-action genomes independent of C3 parameter layout:
+        // - `right_genome` stands still without jumping, grabbing ledges, or reaching
+        //   waypoints, so its only future event is the pre-terminal marker (~4020 ticks),
+        //   guaranteeing Next Event spans many asynchronous polls.
+        // - `left_genome` sprints steadily rightward so it falls quickly into the first
+        //   Parkour gap for the unequal-length synchronization check below.
+        let constant_genome = |seed: u64, bias: [f32; 4]| {
+            let mut doc: serde_json::Value =
+                serde_json::from_slice(&C3Genome::random(seed, 0).to_json().unwrap()).unwrap();
+            let weights = doc
+                .get_mut("weights")
+                .and_then(serde_json::Value::as_object_mut)
+                .expect("C3 JSON weights object");
+            for (name, tensor) in weights.iter_mut() {
+                let values = tensor
+                    .get_mut("values")
+                    .and_then(serde_json::Value::as_array_mut)
+                    .expect("tensor values array");
+                if name == "actor.bias" {
+                    for (slot, val) in values.iter_mut().zip(bias) {
+                        *slot = serde_json::json!(val);
+                    }
+                } else {
+                    for slot in values.iter_mut() {
+                        *slot = serde_json::json!(0.0);
+                    }
+                }
+            }
+            let bytes = serde_json::to_vec(&doc).unwrap();
+            Arc::new(C3Genome::from_json(&bytes).unwrap())
+        };
+        let left_genome = constant_genome(51, [1.0, -1.0, 1.0, 0.0]);
+        let right_genome = constant_genome(52, [0.0, -1.0, 0.0, 0.0]);
         let case = engine_agent::creature_task::qualification_cases(
             CreatureTask::ClockDuck,
             1,

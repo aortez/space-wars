@@ -215,6 +215,201 @@ fn creature_eight_sector_touch_ring_reports_walls_chimneys_slopes_and_rotates_wi
         diag[1] > 0.99 && diag[8] == 1.0,
         "expected rotated 45-deg NE contact in touch_ne + ledge_grip=+1, got {diag:?}"
     );
+
+    let observe_touch =
+        |world: &PhysicsWorld, actor: BodyId, body_length: f32, width: f32, height: f32| {
+            let body = CreatureBody {
+                id: actor,
+                body_length,
+                width,
+                height,
+                top_speed: 10.0,
+                jump_height: 4.5,
+                gravity: Vec2::new(0.0, -18.0),
+                health_fraction: 1.0,
+                support: None,
+                energy_fraction: 1.0,
+                ledge_grip: 0.0,
+                can_run: true,
+                can_dive: true,
+            };
+            let sensor = PolarSensor::for_body_length(body_length).unwrap();
+            let obs = body
+                .observe(
+                    world,
+                    &sensor,
+                    CreatureContext {
+                        goal: crate::navigation::NavigationGoal::target(
+                            0,
+                            Vec2::new(10.0, 0.0),
+                            Vec2::ZERO,
+                        ),
+                        remaining_seconds: 10.0,
+                        previous_move: 0.0,
+                        previous_jump: false,
+                        previous_run: false,
+                        previous_dive: false,
+                    },
+                    |_| ObjectKind::OtherSolid,
+                )
+                .unwrap();
+            let mut ring = [0.0_f32; 8];
+            ring.copy_from_slice(&obs.self_goal[31..39]);
+            ring
+        };
+
+    // 4. Nonphysical colliders (solver impulses disabled) must NOT generate touch signals.
+    {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let actor = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            actor,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::ZERO,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(
+                ColliderId::new(actor.entity, ColliderRole::PRIMARY, 0),
+                1.0,
+            )],
+        ));
+        let ghost_body = BodyId::new(PhysicsId::new(2), BodyRole::PRIMARY);
+        let mut ghost_col = ColliderSpec::cuboid(
+            ColliderId::new(ghost_body.entity, ColliderRole::PRIMARY, 0),
+            0.5,
+            2.0,
+        );
+        ghost_col.solver_groups = CollisionGroups::NONE;
+        assert!(world.insert_body(
+            ghost_body,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(1.45, 0.0),
+                ..Default::default()
+            },
+            &[ghost_col],
+        ));
+        world.step(1.0 / 60.0);
+        assert!(
+            world
+                .body_surface_contacts(actor)
+                .any(|c| !c.impulses_enabled),
+            "fixture must produce a solver-disabled narrow-phase contact"
+        );
+        let ring = observe_touch(&world, actor, 2.0, 2.0, 2.0);
+        assert!(
+            ring.iter().all(|&v| v == 0.0),
+            "nonphysical collider must not trigger touch ring: {ring:?}"
+        );
+    }
+
+    // 5. Departing speculative contacts (~1 mm gap) must NOT generate touch signals.
+    for recession_speed in [2.0_f32, 10.0_f32] {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let actor = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            actor,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::ZERO,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(
+                ColliderId::new(actor.entity, ColliderRole::PRIMARY, 0),
+                1.0,
+            )],
+        ));
+        let wall = BodyId::new(PhysicsId::new(2), BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            wall,
+            BodySpec {
+                kind: BodyKind::KinematicVelocity,
+                position: Vec2::new(1.501, 0.0),
+                linear_velocity: Vec2::ZERO,
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(
+                ColliderId::new(wall.entity, ColliderRole::PRIMARY, 0),
+                0.5,
+                2.0,
+            )],
+        ));
+        world.step(1.0 / 60.0);
+        world.set_velocity(wall, Vec2::new(recession_speed, 0.0), 0.0, true);
+        assert!(
+            world
+                .body_surface_contacts(actor)
+                .any(|c| c.impulses_enabled && c.separation > 0.0 && c.separation < 0.015),
+            "fixture must produce a live +1 mm speculative contact"
+        );
+        let ring = observe_touch(&world, actor, 2.0, 2.0, 2.0);
+        assert!(
+            ring.iter().all(|&v| v == 0.0),
+            "departing speculative wall (recession={recession_speed}) must not trigger touch ring: {ring:?}"
+        );
+    }
+
+    // 6. Rotating elongated body separating at its contact tip must use
+    //    contact-point velocity (`v + omega x r`) rather than CoM velocity.
+    {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let actor = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+        // Horizontal capsule along X (half_segment = 1.0, radius = 0.5 -> tip at x = 1.5),
+        // with a static wall just below the right tip at y = -0.501.
+        assert!(world.insert_body(
+            actor,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::ZERO,
+                angle: std::f32::consts::FRAC_PI_2,
+                ..Default::default()
+            },
+            &[ColliderSpec::capsule(
+                ColliderId::new(actor.entity, ColliderRole::PRIMARY, 0),
+                1.0,
+                0.5,
+            )],
+        ));
+        let floor = BodyId::new(PhysicsId::new(2), BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            floor,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(1.0, -1.001),
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(
+                ColliderId::new(floor.entity, ColliderRole::PRIMARY, 0),
+                0.5,
+                0.5,
+            )],
+        ));
+        world.step(1.0 / 60.0);
+        // Counter-clockwise spin swings the right tip (+x) upward (+y, away from floor)
+        // even though linear CoM velocity is zero.
+        world.set_velocity(actor, Vec2::ZERO, 3.0, true);
+        assert!(
+            world
+                .body_surface_contacts(actor)
+                .any(|c| c.impulses_enabled && c.normal.y > 0.7 && c.separation > 0.0),
+            "fixture must produce a live speculative contact under the rotating tip"
+        );
+        let ring = observe_touch(&world, actor, 3.0, 3.0, 1.0);
+        assert!(
+            ring.iter().all(|&v| v == 0.0),
+            "separating rotating tip must not trigger touch ring: {ring:?}"
+        );
+    }
 }
 #[test]
 fn hit_velocities_include_rotation_and_preserve_misses_and_inside_hits() {
