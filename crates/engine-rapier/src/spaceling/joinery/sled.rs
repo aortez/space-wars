@@ -7,7 +7,7 @@ use crate::{
     world::{BodyId, CollisionGroups, ConnectionSpec, PhysicsWorld},
 };
 use engine_core::Vec2;
-use engine_material::{Beam, Connection, WOOD};
+use engine_material::Beam;
 
 impl Board {
     fn seat(&self, forward: Vec2, up: Vec2) -> Vec2 {
@@ -111,31 +111,14 @@ impl TestStand {
         {
             return None;
         }
-        let contact = world.surface_contacts(jet.collider()).find(|c| {
-            c.collider == wood && c.normal.dot(forward) < -0.99 && c.separation.abs() <= GAP
-        })?;
-        let relative = world.velocity_at_point(jet.body(), contact.position)? - contact.velocity;
-        if relative.length() > 0.15
-            || (pose.angular_velocity - contact.angular_velocity).abs() > 0.5
-        {
-            return None;
-        }
-        let half = right(axis) * thruster::HALF.y;
-        for point in [root - half, root + half] {
-            let (face, _) = world.nearest_boundary_point(wood, point)?;
-            if point.distance_to(face) > GAP {
-                return None;
-            }
-        }
-        let beam = Beam::new(0.10, thruster::HALF.y, thruster::HALF.x);
-        Some(ConnectionSpec {
-            root_body: self.timber.body,
-            body: jet.body(),
+        self.face_clamp(
+            world,
+            jet,
             root,
-            axis: -forward,
-            connection: Connection::new(WOOD, beam).ok()?,
-            bends: false,
-        })
+            forward,
+            right(axis) * thruster::HALF.y,
+            Beam::new(0.10, thruster::HALF.y, thruster::HALF.x),
+        )
     }
 
     pub fn sled_mounting_point(

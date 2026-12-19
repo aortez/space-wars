@@ -104,30 +104,47 @@ impl TestStand {
         let pose = world.motion(jet.body())?;
         let axis = Vec2::from_radians(pose.angle);
         let inward = -right(axis) * grip.side;
+        let root = pose.position + inward * thruster::HALF.y;
+        if axis.dot(suit.up) > -0.999 || root.distance_to(suit.motion.position) > REACH {
+            return None;
+        }
+        self.face_clamp(
+            world,
+            jet,
+            root,
+            inward,
+            axis * thruster::HALF.x,
+            Beam::new(0.10, thruster::HALF.x, thruster::HALF.y),
+        )
+    }
+
+    /// A clamp on either face needs a steady contact and room on the
+    /// timber for both corners of the casing. Never snap the bodies flush.
+    pub(super) fn face_clamp(
+        self,
+        world: &PhysicsWorld,
+        jet: &Thruster,
+        root: Vec2,
+        inward: Vec2,
+        half_span: Vec2,
+        beam: Beam,
+    ) -> Option<ConnectionSpec> {
         let wall = solid(self.timber);
         let hit = world.surface_contacts(jet.collider()).find(|c| {
             c.collider == wall && c.normal.dot(inward) < -0.99 && c.separation.abs() <= GAP
         })?;
         let relative = world.velocity_at_point(jet.body(), hit.position)? - hit.velocity;
-        let root = pose.position + inward * thruster::HALF.y;
-        if axis.dot(suit.up) > -0.999
-            || relative.length() > 0.15
-            || (pose.angular_velocity - hit.angular_velocity).abs() > 0.5
-            || root.distance_to(suit.motion.position) > REACH
+        if relative.length() > 0.15
+            || (world.motion(jet.body())?.angular_velocity - hit.angular_velocity).abs() > 0.5
         {
             return None;
         }
-        for point in [
-            root + axis * thruster::HALF.x,
-            root - axis * thruster::HALF.x,
-        ] {
+        for point in [root - half_span, root + half_span] {
             let (face, _) = world.nearest_boundary_point(wall, point)?;
             if point.distance_to(face) > GAP {
                 return None;
             }
         }
-        // The timber around the clamp carries the load.
-        let beam = Beam::new(0.10, thruster::HALF.x, thruster::HALF.y);
         Some(ConnectionSpec {
             root_body: self.timber.body,
             body: jet.body(),
