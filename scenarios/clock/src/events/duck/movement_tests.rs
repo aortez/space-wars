@@ -572,7 +572,7 @@ fn a_held_profile_jump_must_release_and_press_again_after_landing() {
 }
 
 #[test]
-fn unified_duck_energy_governs_walk_break_even_sprint_drain_and_jump_fatigue() {
+fn unified_duck_energy_governs_walk_regen_sprint_drain_and_jump_fatigue() {
     let mut duck = flat_player(5.0 / 3.0, 1.0);
     assert_eq!(duck.energy_fraction(), 1.0);
     assert_eq!(duck.energy_meter(), None);
@@ -619,15 +619,16 @@ fn unified_duck_energy_governs_walk_break_even_sprint_drain_and_jump_fatigue() {
         "exhausted jump ({fatigued_rise:.2} m) should be winded vs fresh ({fresh_rise:.2} m): {rises:?}"
     );
 
-    // 3. Full-speed walking is break-even; standing refills to full in <= 2 s paced.
+    // 3. Full-speed walking recovers gently (~+0.15/s paced); standing refills faster (+0.50/s).
     let depleted = duck.energy_fraction();
     duck.set_player_input(1000, false, false, false);
-    for _ in 0..duck.movement.ticks(45) {
+    for _ in 0..duck.movement.ticks(60) {
         duck.step();
     }
+    let walk_gain = duck.energy_fraction() - depleted;
     assert!(
-        (duck.energy_fraction() - depleted).abs() < 0.02,
-        "walking at full pace should be break-even: before={depleted:.3} after={:.3}",
+        (0.11..=0.20).contains(&walk_gain),
+        "1 s of full walk should gently recover ~0.15 energy: before={depleted:.3} after={:.3} (gain={walk_gain:.3})",
         duck.energy_fraction()
     );
     duck.set_player_input(0, false, false, false);
@@ -672,6 +673,16 @@ fn unified_duck_energy_governs_walk_break_even_sprint_drain_and_jump_fatigue() {
     assert!(
         exhausted_speed < 1.08,
         "exhausted sprint should degrade back to walk speed (~1.0x), got {exhausted_speed:.2}"
+    );
+    // Releasing Run while continuing to walk immediately resumes gentle recovery.
+    sprinter.set_player_input(-1000, false, false, false);
+    for _ in 0..sprinter.movement.ticks(60) {
+        sprinter.step();
+    }
+    let released_energy = sprinter.energy_fraction();
+    assert!(
+        (0.11..=0.20).contains(&released_energy),
+        "releasing Run into a full walk should recover ~0.15/s, got {released_energy:.3}"
     );
 }
 
