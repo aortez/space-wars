@@ -4,7 +4,7 @@
 use super::tank_shots::{FIRST, GOVERNMENT, LOB, field, fire, place, shots};
 use super::*;
 use crate::{
-    Allegiance, RoverState,
+    Allegiance,
     tanks::{MAX_OPPONENTS, ShotBody, ShotStop, Sight, TankId},
 };
 use std::collections::BTreeSet;
@@ -52,18 +52,16 @@ fn a_tank_tells_the_nearest_units_of_other_sides() {
     assert_eq!(told, nearest);
 }
 
-/// Ships and pods, pilots on foot and rovers fight for their players. A unit
-/// counts while the game holds it: not a ship or a rover that the game holds
-/// dead, though the world still holds its body, not a tank removed from the
-/// game, and nothing of a player the game holds eliminated.
+/// Ships, pods and pilots on foot fight for their players. A unit counts
+/// while the game holds it: not a ship that the game holds dead, though the
+/// world still holds its body, not a tank removed from the game, and nothing
+/// of a player the game holds eliminated.
 #[test]
 fn a_tank_tells_units_of_every_kind_while_the_game_holds_them() {
     let mut state = field();
     let tank = place(&mut state, 0.0, GOVERNMENT);
     let other_tank = place(&mut state, 12.0, FIRST);
     let other = ShotBody::Tank(other_tank);
-    let tick = state.world.tick;
-    state.world.rovers.push(RoverState::new(7, 0, 1, tick));
     idle(&mut state, 60);
     let s = state.world.tank_snapshot(tank).unwrap();
     external(&mut state, 1, s.mount_position + s.up * 4.0);
@@ -77,9 +75,8 @@ fn a_tank_tells_units_of_every_kind_while_the_game_holds_them() {
         opponents(state, tank, 200.0).into_iter().collect()
     };
     let pilot = ShotBody::Spaceling(1);
-    let rover = ShotBody::Rover(7);
     let ships = [ShotBody::Ship(0), ShotBody::Ship(1)];
-    let all = BTreeSet::from([pilot, other, rover, ships[0], ships[1]]);
+    let all = BTreeSet::from([pilot, other, ships[0], ships[1]]);
     assert_eq!(bodies(&state), all);
     // The world still holds the pilot's body once the match eliminates the
     // pilot's player.
@@ -87,7 +84,6 @@ fn a_tank_tells_units_of_every_kind_while_the_game_holds_them() {
     assert_eq!(bodies(&state), BTreeSet::from([other, ships[0]]));
     state.world.players[1].eliminated = false;
     state.world.ships[0].dead = true;
-    state.world.rovers[0].dead = true;
     assert!(state.world.remove_tank(other_tank));
     assert_eq!(bodies(&state), BTreeSet::from([pilot, ships[1]]));
 }

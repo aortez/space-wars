@@ -539,8 +539,8 @@ fn a_round_on_the_ground_tells_how_far_it_fell_from_its_target() {
 /// in its way. One that expires flew too far, and one that leaves the game
 /// or bursts in flight tells nothing. Of rounds that stop well short and well
 /// above the target's height, one that met a tank met something in its arc,
-/// and one that met another round, a ship or a rover met it by chance and
-/// tells nothing.
+/// and one that met another round or a ship met it by chance and tells
+/// nothing.
 #[test]
 fn a_round_tells_a_strike_a_block_or_nothing_by_how_it_ended() {
     let mut hit = record(
@@ -594,7 +594,7 @@ fn a_round_tells_a_strike_a_block_or_nothing_by_how_it_ended() {
         Outcome::Blocked
     );
     let round = ShotBody::Debris(crate::DebrisId::from_value(7).unwrap());
-    for body in [round, ShotBody::Ship(0), ShotBody::Rover(4)] {
+    for body in [round, ShotBody::Ship(0)] {
         let shot = record(ground(8.0, 3.0), on(body));
         assert_eq!(assessed(&shot), Outcome::Unclear, "{body:?}");
     }
@@ -1758,8 +1758,8 @@ fn a_guard_keeps_a_target_hidden_for_a_moment() {
 /// a round that strikes the target. The round bursts within a round's radius
 /// of the target's hull, and its blast meets a friend only within 5 of the
 /// friend's hull or of the circles a blast meets the friend as. A ship's hull
-/// reaches farthest, with its wings closed, and a tank's, a rover's or a
-/// pilot's on foot no farther than [`TANK_REACH`].
+/// reaches farthest, with its wings closed, and a tank's or a pilot's on
+/// foot no farther than [`TANK_REACH`].
 #[test]
 fn a_friend_beyond_the_clearance_stands_beyond_a_rounds_blast() {
     let mut state = planet();
@@ -1789,14 +1789,9 @@ fn a_friend_beyond_the_clearance_stands_beyond_a_rounds_blast() {
     };
     let tank_entity = state.physics.tanks.actors[&tank].assembly.entity();
     let tank = reach(ShotBody::Tank(tank), tank_entity);
-    let rover = state.rovers[0].id;
-    let rover = reach(ShotBody::Rover(rover), crate::physics::rover_entity(rover));
     let pilot = crate::spaceling_geometry::HALF_SEGMENT + crate::spaceling_geometry::RADIUS;
-    assert!(tank > 1.85 && rover > 2.5, "{tank} {rover}");
-    assert!(
-        tank.max(rover).max(pilot) <= TANK_REACH,
-        "{tank} {rover} {pilot}"
-    );
+    assert!(tank > 1.85, "{tank}");
+    assert!(tank.max(pilot) <= TANK_REACH, "{tank} {pilot}");
     // A ship's hull and its feet, from the hull's centroid, where its center
     // of mass is, in each form and at each angle of its wings.
     let mut ship: f32 = 0.0;
@@ -1819,13 +1814,9 @@ fn a_friend_beyond_the_clearance_stands_beyond_a_rounds_blast() {
     assert!(ship > 5.0 && ship <= SHIP_REACH, "{ship}");
     let burst = cannon::BLAST.radius + cannon::ROUND_RADIUS;
     assert!(friend_clearance(ShotBody::Ship(0)) >= burst + ship + tank);
-    let ground = [
-        ShotBody::Tank(TankId(0)),
-        ShotBody::Rover(0),
-        ShotBody::Spaceling(0),
-    ];
+    let ground = [ShotBody::Tank(TankId(0)), ShotBody::Spaceling(0)];
     for target in ground {
-        assert!(friend_clearance(target) >= burst + tank.max(rover).max(pilot) + tank);
+        assert!(friend_clearance(target) >= burst + tank.max(pilot) + tank);
     }
 }
 
@@ -2039,8 +2030,7 @@ fn a_guard_turns_from_a_target_its_rounds_cannot_serve() {
 }
 
 /// The proving ground with the smooth surface that the surface games'
-/// planets have, where a tank drives anywhere round the planet. The planet is
-/// nobody's, so no player's rover drives about on it.
+/// planets have, where a tank drives anywhere round the planet.
 fn smooth() -> SpacewarsState {
     let mut state = planet();
     state.planets[0].owner_id = None;

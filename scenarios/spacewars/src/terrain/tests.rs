@@ -314,15 +314,6 @@ fn removing_base_footing_releases_hold_and_disables_services_and_rebuilding() {
     assert_eq!(state.planets[0].owner_id, Some(0));
     assert_eq!(state.planets[0].building_new_ship_time, 0.0);
     assert!(!spaceport_accepts_ship(&state, 0, 0));
-    state.rovers.clear();
-    state.rover_builds[0].progress = 1.0;
-    for _ in 0..10 {
-        step(&mut state);
-    }
-    assert!(
-        state.rovers.is_empty(),
-        "offline base must not deploy a new rover"
-    );
     state.ships[0].form = ShipForm::EscapePod;
     state.ships[0].position = anchor;
     state.ships[0].life = 0.0;
@@ -338,13 +329,22 @@ fn removing_base_footing_releases_hold_and_disables_services_and_rebuilding() {
 }
 
 #[test]
-fn rover_has_no_hidden_circular_surface_after_ground_is_removed() {
+fn tank_has_no_hidden_circular_surface_after_ground_is_removed() {
     let mut state = SpacewarsScenario::init_terrain_fixture(42);
+    state.planets[0].mass = surface_mass(state.planets[0].radius);
+    step(&mut state);
+    let planet = state.planets[0];
+    let tank = state
+        .place_tank(
+            planet.position - Vec2::Y * (planet.radius + 2.0),
+            Vec2::Y,
+            Allegiance::INITIAL_GOVERNMENT,
+        )
+        .expect("tank should spawn on terrain fixture");
     for _ in 0..120 {
         step(&mut state);
     }
-    let rover = state.rovers[0];
-    let before = state.physics.rover_snapshot(&rover).unwrap();
+    let before = state.tank_snapshot(tank).unwrap().assembly;
     let planet = state.planets[0];
     let local = (before.chassis.position - planet.position).rotate_radians(-planet.wrapper_angle);
     cut(&mut state, local, local * 0.3, 12);
@@ -356,20 +356,20 @@ fn rover_has_no_hidden_circular_surface_after_ground_is_removed() {
         RayCastOptions {
             max_distance: 15.0,
             include_sensors: false,
-            collision_groups: CollisionGroups::new(1 << 9, 1 << 5 | 1 << 10),
+            collision_groups: CollisionGroups::new(u32::MAX, 1 << 5 | 1 << 10),
             ..RayCastOptions::default()
         },
     );
-    assert!(ray.is_none(), "the old rover-only circle must be gone");
+    assert!(ray.is_none(), "the old smooth planet circle must be gone");
     let old_radius = before.chassis.position.distance_to(planet.position);
     let mut minimum = old_radius;
-    for _ in 0..30 {
+    for _ in 0..60 {
         step(&mut state);
         minimum = minimum.min(
             state
-                .physics
-                .rover_snapshot(&rover)
+                .tank_snapshot(tank)
                 .unwrap()
+                .assembly
                 .chassis
                 .position
                 .distance_to(state.planets[0].position),
@@ -377,7 +377,7 @@ fn rover_has_no_hidden_circular_surface_after_ground_is_removed() {
     }
     assert!(
         minimum < old_radius - 4.0,
-        "rover should fall into the excavation: {old_radius} -> {minimum}"
+        "tank should fall into the excavation: {old_radius} -> {minimum}"
     );
 }
 
@@ -580,7 +580,7 @@ fn detached_terrain_collides_with_the_sun_ordinary_planets_and_world_boundary() 
                 PhysicsId::new(1),
             ),
         };
-        reconcile_physics(&mut state, 1.0 / 60.0);
+        reconcile_physics(&mut state);
         let field = Terrain::generate(
             1,
             1,

@@ -54,7 +54,7 @@ game builds its regions from them:
 
 | Game | Body | Material | Amount | Details |
 | --- | --- | --- | --- | --- |
-| Spacewars | ship, escape pod and rover hulls | hull, with toughness 7,800 for a ship and 12,000 for a pod | plate 0.2 deep around the collision shape's perimeter | [Spacewars bodies](material-sources.md#spacewars-bodies) |
+| Spacewars | ship and escape pod hulls | hull, with toughness 7,800 for a ship and 12,000 for a pod | plate 0.2 deep around the collision shape's perimeter | [Spacewars bodies](material-sources.md#spacewars-bodies) |
 | Spacewars | pilot on foot | soft tissue, with toughness 35,000 | the pilot's capsule | [Spacewars bodies](material-sources.md#spacewars-bodies) |
 | Spacewars | asteroid, chip and breakup fragment | rock, with toughness 1,750 | what the body weighed when made | [Spacewars bodies](material-sources.md#spacewars-bodies) |
 | Spacewars | cannon shell | shell | what the shell weighed when fired | [Spacewars bodies](material-sources.md#spacewars-bodies) |
@@ -66,8 +66,7 @@ game builds its regions from them:
 Contact charges also take the radius each surface meets others with. A
 ship's hull uses 1 m and a tank's hull 0.5 m, both estimates. Each tank
 wheel uses its own radius, 0.65 m on the shared tank.
-A pilot uses its capsule's radius, each rover body its wheels' 0.75 m,
-and debris its own radius.
+A pilot uses its capsule's radius, and debris its own radius.
 
 The weapons:
 

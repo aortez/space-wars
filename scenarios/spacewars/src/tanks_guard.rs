@@ -73,9 +73,8 @@ const LEAD_ERROR: f32 = 0.5;
 /// How many rounds a guard reckons at most, after the one to where an opponent
 /// that flies stands, as it seeks where to aim ahead of the opponent.
 const LEAD_STEPS: usize = 8;
-/// Allow the same room around all ground units. The rover reaches about 2.6 m
-/// from its center. A tank reaches 2.13 m at full extension, leaving a margin
-/// for a guard to move while its round flies.
+/// Allow room around ground units. A tank reaches 2.13 m at full extension,
+/// leaving a margin for a guard to move while its round flies.
 const TANK_REACH: f32 = 2.7;
 /// How far from its center of mass a ship's hull reaches: about 5.9 with its
 /// wings closed, and 5.5 with them open. A pod's reaches less.

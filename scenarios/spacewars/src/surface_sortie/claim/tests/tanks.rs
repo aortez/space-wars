@@ -224,7 +224,7 @@ fn tank_allegiance_is_claimant_relative_readable_and_adds_no_seat() {
     let fills: Vec<_> = frame
         .layers
         .iter()
-        .filter(|layer| layer.z == ROVER_LAYER)
+        .filter(|layer| layer.z == TANK_LAYER)
         .flat_map(|layer| &layer.primitives)
         .filter_map(|primitive| match primitive {
             // The hull has clipped ends. The trim and spokes are quads.
@@ -258,7 +258,7 @@ fn a_tank_health_bar_shows_what_is_left_above_it_even_on_its_back() {
     let lines: Vec<&RenderLine> = frame
         .layers
         .iter()
-        .filter(|layer| layer.z == ROVER_LAYER + 1)
+        .filter(|layer| layer.z == TANK_LAYER + 1)
         .flat_map(|layer| &layer.primitives)
         .filter_map(|primitive| match primitive {
             RenderPrimitive::Line(line) => Some(line),
