@@ -666,8 +666,6 @@ none of their rounds, and all survive. Scene by scene, a guard:
   slows each of its rounds as a weak charge would, finds the power that
   strikes the tank, and strikes it with its first round once the tank is
   carried from 18 m on one side of the guard to 21 m on the other;
-- `rover`: attacks a player's patrol rover as it drives by. Its rounds miss,
-  since a guard leads only what flies;
 - `ship`: strikes a landed ship;
 - `pass`: aims ahead of a ship that comes level over it and strikes it, and
   has no target once the ship has climbed out of range;

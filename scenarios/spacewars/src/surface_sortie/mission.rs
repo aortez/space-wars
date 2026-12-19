@@ -427,7 +427,6 @@ impl SurfaceSortieScenario {
         }
         world.terrain.colliders = colliders;
         world.planets.truncate(layout.planets);
-        world.rover_builds.truncate(layout.planets);
         let radius = world
             .planets
             .iter()
@@ -572,7 +571,6 @@ impl SurfaceSortieScenario {
             world.planets.push(third);
         }
         let planet_count = world.planets.len();
-        world.rover_builds = vec![RoverBuildState::default(); planet_count];
         let mut state = Self::on_surface(world, SurfaceMotionPreset::Stationary, 0, up, None);
         state.world.terrain.legacy_services = false;
         state.world.terrain.surface = surface;

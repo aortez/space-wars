@@ -27,8 +27,8 @@ use super::{
 };
 use crate::{
     BODY_BOUNDS_RADIUS_SCALE, DebrisKind, DebrisState, GRAVITY, PLANET_LAYER, PlanetState,
-    RenderOptions, RoverBuildState, ShipForm, SpacewarsScenario, SpacewarsState, SunState,
-    direction_from_rotation, physics, player_camera, refresh_player_planet_counts, render_point,
+    RenderOptions, ShipForm, SpacewarsScenario, SpacewarsState, SunState, direction_from_rotation,
+    physics, player_camera, refresh_player_planet_counts, render_point,
     render_state_with_camera_and_viewport, surface_mass, surface_sortie,
 };
 
@@ -37,8 +37,6 @@ const SHIP_WATER_RADIUS: f32 = 3.8;
 const POD_WATER_RADIUS: f32 = 0.9;
 const TANK_CHASSIS_WATER_RADIUS: f32 = 1.35;
 const TANK_WHEEL_WATER_RADIUS: f32 = 0.45;
-const ROVER_CHASSIS_WATER_RADIUS: f32 = 1.0;
-const ROVER_WHEEL_WATER_RADIUS: f32 = 0.4;
 const WOOD_WATER_RADIUS: f32 = 0.6;
 const WATER_WORLD_BASE_LAYER: i32 = PLANET_LAYER + 2;
 const MAX_WATER_VOLUME: f64 = 1.0e12;
@@ -786,20 +784,6 @@ pub(crate) fn apply_forces_before_physics(
         actors.push((key, body, radius, false));
     }
 
-    for rover in &state.rovers {
-        if let Some(bodies) = state.physics.rover_bodies(rover) {
-            for (idx, body) in bodies.into_iter().enumerate() {
-                let radius = if idx == 0 {
-                    ROVER_CHASSIS_WATER_RADIUS
-                } else {
-                    ROVER_WHEEL_WATER_RADIUS
-                };
-                let key = body.entity.value() ^ ((body.role.value() as u64) << 40);
-                actors.push((key, body, radius, false));
-            }
-        }
-    }
-
     for pilot in pilots {
         let Some(body) = pilot.body() else {
             continue;
@@ -1114,16 +1098,6 @@ impl SpacewarsScenario {
                 orbit_omega: 0.0,
                 wrapper_angle: 0.0,
                 wrapper_omega: -0.04,
-            },
-        ];
-        state.rover_builds = vec![
-            RoverBuildState {
-                owner_id: Some(0),
-                progress: 0.0,
-            },
-            RoverBuildState {
-                owner_id: None,
-                progress: 0.0,
             },
         ];
 

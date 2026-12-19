@@ -65,8 +65,7 @@ fn open_point(state: &SpacewarsState, clearance: f32) -> Vec2 {
 }
 
 /// Gives `player` the largest planet, as if they had captured it, and
-/// returns its index. A player with a planet stays in the game as a pod, and
-/// a rover drives only on a planet its owner holds.
+/// returns its index. A player with a planet stays in the game as a pod.
 fn give_planet(state: &mut SpacewarsState, player: usize) -> usize {
     let planet = (0..state.planets.len())
         .max_by(|&a, &b| state.planets[a].radius.total_cmp(&state.planets[b].radius))
@@ -128,7 +127,9 @@ fn asteroid_onto_planet(
 }
 
 #[test]
-fn ships_rovers_asteroids_the_sun_and_planets_have_regions() {
+fn ships_tanks_asteroids_the_sun_and_planets_have_regions() {
+    use engine_rapier::rover::RoverSpawnPose;
+
     let mut state = plain();
     let point = open_point(&state, 100.0);
     state.debris.push(asteroid(point, Vec2::ZERO, 3.0));
@@ -143,16 +144,25 @@ fn ships_rovers_asteroids_the_sun_and_planets_have_regions() {
         0.0,
         Color::DIM_GREY,
     ));
-    let planet = give_planet(&mut state, 0);
     state
-        .rovers
-        .push(RoverState::new(planet as u64, planet, 0, state.tick));
+        .physics
+        .tanks
+        .insert(
+            &mut state.physics.world,
+            RoverSpawnPose {
+                wheel_center: point + Vec2::Y * 40.0,
+                up_angle: core::f32::consts::FRAC_PI_2,
+            },
+            physics::tank_spec(),
+            Allegiance::INITIAL_GOVERNMENT,
+        )
+        .expect("room for tank");
     step(&mut state);
 
     let (rock, chip) = (state.debris[0].physics_id, state.debris[1].physics_id);
     let world = &state.physics.world;
     let mut seen = BTreeSet::new();
-    let mut rover_regions = BTreeSet::new();
+    let mut tank_regions = BTreeSet::new();
     for collider in world.collider_ids() {
         let body = world.collider_body(collider).unwrap();
         let kind = match classify_entity(body.entity).unwrap() {
@@ -160,7 +170,7 @@ fn ships_rovers_asteroids_the_sun_and_planets_have_regions() {
             MechanicalEntity::Body(BodyId::Sun) => "sun",
             MechanicalEntity::Body(BodyId::Planet(_)) => "planet",
             MechanicalEntity::Ship(_) => "ship",
-            MechanicalEntity::Rover(_) => "rover",
+            MechanicalEntity::Tank(_) => "tank",
             MechanicalEntity::Debris(id) if id == rock => "asteroid",
             MechanicalEntity::Debris(id) if id == chip => "chip",
             other => panic!("unexpected body {other:?}"),
@@ -183,18 +193,18 @@ fn ships_rovers_asteroids_the_sun_and_planets_have_regions() {
             }
         );
         assert!(world.loading_region_is_live(source.region));
-        if kind == "rover" {
-            rover_regions.insert(source.region);
+        if kind == "tank" {
+            tank_regions.insert(source.region);
         }
     }
     assert_eq!(
         seen,
         BTreeSet::from([
-            "asteroid", "boundary", "chip", "planet", "rover", "ship", "sun"
+            "asteroid", "boundary", "chip", "planet", "ship", "sun", "tank"
         ])
     );
     // The chassis and each wheel are bodies of their own.
-    assert_eq!(rover_regions.len(), 3);
+    assert_eq!(tank_regions.len(), 3);
 }
 
 #[test]

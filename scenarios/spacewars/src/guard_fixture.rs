@@ -110,10 +110,6 @@ pub enum GuardCase {
     /// strikes a player's tank, and strikes it again once the tank has moved
     /// off.
     Tank,
-    /// A guard attacks the patrol rover of a player's planet as it drives by.
-    /// The guard leads only what flies, and its rounds don't catch the rover
-    /// as it drives.
-    Rover,
     /// A guard strikes a player's landed ship.
     Ship,
     /// A ship passes over a guard and climbs away.
@@ -136,10 +132,9 @@ pub enum GuardCase {
 
 impl GuardCase {
     /// Every case, in the order the lab and the docs list them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 10] = [
         Self::Spaceling,
         Self::Tank,
-        Self::Rover,
         Self::Ship,
         Self::Pass,
         Self::Choice,
@@ -155,7 +150,6 @@ impl GuardCase {
         match self {
             Self::Spaceling => "spaceling",
             Self::Tank => "tank",
-            Self::Rover => "rover",
             Self::Ship => "ship",
             Self::Pass => "pass",
             Self::Choice => "choice",
@@ -173,7 +167,7 @@ impl GuardCase {
             Self::Spaceling | Self::Ship | Self::Gap | Self::Crowd => 900,
             Self::Occlusion => 1200,
             Self::Pursuit => 1500,
-            Self::Rover | Self::Tank => 1800,
+            Self::Tank => 1800,
             Self::Choice => 2400,
             Self::Pass => 3000,
             Self::Harry => 4200,
@@ -271,7 +265,6 @@ pub struct GuardSample {
     /// Each other tank's health, in the order the scene placed them.
     pub others: Vec<Option<f32>>,
     pub spacelings: Vec<[f32; 2]>,
-    pub rovers: Vec<(u64, f32)>,
     pub guard_plans: usize,
     pub sight_casts: usize,
     pub craters: u64,
@@ -301,10 +294,7 @@ impl GuardFixture {
     /// it until its guards begin.
     pub fn new(seed: u64, shape: DirtMode, case: GuardCase) -> Self {
         let mut state = SpacewarsScenario::init_tank_proving_ground(seed);
-        // A player's planet keeps a patrol rover, which only its scene wants.
-        if case != GuardCase::Rover {
-            state.planets[0].owner_id = None;
-        }
+        state.planets[0].owner_id = None;
         // The ground is smooth, as the surface games' planets are.
         state.terrain.planets.remove(&0);
         state.terrain.surface = TerrainSurface::Interpolated;
@@ -363,9 +353,7 @@ impl GuardFixture {
     fn place_cast(&mut self) {
         // Each guarded tank's arc, and each other tank's with its side.
         let (guards, others): (Vec<f32>, Vec<(f32, Allegiance)>) = match self.case {
-            GuardCase::Spaceling | GuardCase::Rover | GuardCase::Ship | GuardCase::Pass => {
-                (vec![0.0], vec![])
-            }
+            GuardCase::Spaceling | GuardCase::Ship | GuardCase::Pass => (vec![0.0], vec![]),
             GuardCase::Tank => (vec![0.0], vec![(CALIBRATION_ARCS[0], FIRST)]),
             GuardCase::Choice => (
                 vec![0.0],
@@ -745,12 +733,6 @@ impl GuardFixture {
                 .filter_map(|pilot| pilot.snapshot(&self.state.physics))
                 .map(|pilot| [pilot.motion.position.x, pilot.motion.position.y])
                 .collect(),
-            rovers: self
-                .state
-                .rovers
-                .iter()
-                .map(|rover| (rover.id, rover.life))
-                .collect(),
             guard_plans: work.guard_plans,
             sight_casts: work.sight_casts,
             craters: self.state.terrain_cannon_hits(),
@@ -849,12 +831,6 @@ impl GuardFixture {
                 let after = fired.iter().find(|&&(step, _)| step > MOVE_OFF_STEP);
                 let kept = after.is_some_and(|(_, after)| strikes(after.shot));
                 checks.insert("calibration_kept", kept);
-            }
-            GuardCase::Rover => {
-                let rover = |body| matches!(body, Some(ShotBody::Rover(_)));
-                let attacked = fired.iter().any(|(_, shot)| rover(shot.target));
-                checks.insert("acquired", seen.iter().any(|(_, g)| rover(g.target)));
-                checks.insert("attacked", attacked);
             }
             GuardCase::Ship => {
                 let body = ShotBody::Ship(0);

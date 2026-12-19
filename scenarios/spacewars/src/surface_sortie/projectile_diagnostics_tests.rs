@@ -13,7 +13,7 @@ fn fixture(offsets: &[Vec2]) -> SurfaceSortieState {
             0.4,
         ));
     }
-    reconcile_physics(&mut state.world, 1.0 / 60.0);
+    reconcile_physics(&mut state.world);
     state
 }
 
