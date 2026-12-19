@@ -199,12 +199,8 @@ fn shallow_water_alone_does_not_send_it_across_digits() {
 
 #[test]
 fn it_will_cross_a_long_gap_if_the_water_persists() {
-    let mut state = shower_with_amount(
-        ClockFont::Classic,
-        11304,
-        [20, 8, 50],
-        ClockRainAmount::Heavy,
-    );
+    let mut state =
+        shower_with_amount(ClockFont::Classic, 126, [20, 8, 50], ClockRainAmount::Heavy);
     assert_eq!(spaceling(&state).diagnostics().perch, Some([2, 5, 3]));
     let across = blocks_of(&state)
         .into_iter()

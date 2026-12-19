@@ -795,10 +795,13 @@ fn roof_shot_cracks_weak_material_and_preserves_a_strong_span() {
                 assert_eq!(d.roof_failures, 1);
                 assert!(d.failures > d.roof_failures);
                 assert!(s.impact_diagnostics().failures > 0);
-                assert!(s.deposited_cells() + s.loose_cells() as u64 > 0);
-                if shape == GrainShape::Hexagon {
-                    assert!(s.deposited_cells() > 0);
-                }
+                assert!(
+                    s.deposited_cells() > 0,
+                    "shape={shape:?} deposited={} loose={} settling={:?}",
+                    s.deposited_cells(),
+                    s.loose_cells(),
+                    s.settling_diagnostics()
+                );
                 assert!(s.physics.motion(s.tanks[0].body).unwrap().position.y < 8.0);
             } else {
                 assert_eq!(d.failures, 0);

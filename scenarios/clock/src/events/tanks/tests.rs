@@ -1184,7 +1184,7 @@ fn a_loser_blows_apart_and_each_piece_turns_to_dirt_where_it_comes_to_rest() {
 
 #[test]
 fn a_fight_with_no_survivors_blows_up_both_tanks_then_withdraws() {
-    let mut state = ready(4.0 / 3.0, 105, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 111, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     event(&mut state).survivors.rolls = [None; 2];
     to_the_result(&mut state);
@@ -2002,7 +2002,7 @@ fn a_survivor_draws_its_ending_evenly_from_those_that_fit_the_fight() {
     // A fight that leaves no winner gives a spaceling that drew an ending
     // with the winner the rescue beam, and waits no longer than a rescue
     // takes.
-    let mut state = ready(4.0 / 3.0, 105, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 111, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     event(&mut state).survivors.rolls = [Some(Ejection::Thrown); 2];
     event(&mut state).survivors.ending_rolls =
@@ -3589,10 +3589,10 @@ fn a_rebuild_cut_short_at_any_stage_leaves_nothing_behind() {
     }
 }
 
-/// The fight at 4:3 from seed 105, in which each tank's last shell is in
+/// The fight at 4:3 from seed 111, in which each tank's last shell is in
 /// flight at once, ready to fight.
 fn last_shells_together() -> ClockState {
-    let mut state = ready(4.0 / 3.0, 105, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 111, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     state
 }

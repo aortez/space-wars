@@ -316,3 +316,25 @@ fn a_near_miss_costs_less_the_farther_it_lands() {
     let beyond = drop_on(&mut state.clone(), Vec2::new(-7.5, 0.0), 25.0);
     assert_eq!(beyond, 0.0);
 }
+
+#[test]
+fn tank_circles_match_collider_derived_body_circles() {
+    use engine_rapier::world::weapon::{Recipient, body_circles};
+
+    let state = settled();
+    let thickness = ARMOR_SECTION.thickness * state.placement.scale;
+    let mut expected = Vec::new();
+    for (slot, tank) in state.duel.tanks.iter().enumerate() {
+        let recipient = Recipient::Body {
+            key: tank_key(slot),
+            entity: tank.body.entity,
+        };
+        for body in state.duel.running_gear[slot].bodies() {
+            expected.extend(body_circles(&state.physics, body, recipient, thickness));
+        }
+    }
+    let actual = state.duel.tank_circles(&state.physics);
+    assert_eq!(actual, expected);
+    // Four chassis circles + two wheels per tank across two tanks.
+    assert_eq!(actual.len(), 12);
+}

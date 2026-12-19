@@ -17,7 +17,7 @@ fn captured_crater() -> ScorchedState {
     for _ in 0..980 {
         step(&mut state);
     }
-    assert_eq!(state.observation_hash(), 0xb8565d2ac3ec8300);
+    assert_eq!(state.observation_hash(), 0x6bfd5c1de5102394);
     assert!(state.firing_footing_target(1).is_some());
     state
 }

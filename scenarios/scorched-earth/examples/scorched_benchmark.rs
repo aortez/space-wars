@@ -304,7 +304,7 @@ fn main() {
     }
     timings.sort_by(f64::total_cmp);
     let mut report = serde_json::json!({
-        "workload": if args.roof { "scorched-earth-roof-v1" } else if args.hillside { "scorched-earth-hillside-v2" } else if args.drop.is_some() { "scorched-earth-drop-v1" } else if args.undercut { "scorched-earth-undercut-v1" } else if args.bombardment_seconds > 0 { "scorched-earth-bombardment-v1" } else if args.cpu_driving { "scorched-earth-driving-duel-v1" } else { "scorched-earth-wheeled-duel-v1" },
+        "workload": if args.roof { "scorched-earth-roof-v2" } else if args.hillside { "scorched-earth-hillside-v2" } else if args.drop.is_some() { "scorched-earth-drop-v1" } else if args.undercut { "scorched-earth-undercut-v1" } else if args.bombardment_seconds > 0 { "scorched-earth-bombardment-v1" } else if args.cpu_driving { "scorched-earth-driving-duel-v1" } else { "scorched-earth-wheeled-duel-v1" },
         "cpu_driving": args.cpu_driving, "cpu_footing": args.cpu_footing,
         "driving": state.driving_diagnostics(),
         "footing": args.cpu_footing.then(|| scenario_scorched_earth::driving_lab::combat_tanks(&state).map(|tank| tank.controller["footing"].clone())),

@@ -1668,16 +1668,31 @@ fn a_duel_past_captures_bounds_counts_each_batch_it_refuses() {
         max_episodes: 2,
         ..CaptureConfig::default()
     };
+    let partial = CaptureConfig {
+        max_episodes: 3,
+        ..CaptureConfig::default()
+    };
     let (none, roomy, whole) = knock_in(None);
     assert_eq!(none, 0);
-    assert!(blows(&roomy) >= 1, "{roomy:?}");
-    assert!(whole[0] > 0.0, "{whole:?}");
-    // Past the room, the costing blow is in a refused batch and missing.
+    assert!(blows(&roomy) >= 2, "{roomy:?}");
+    assert!(whole[0] > 0.0 && whole[1] > 0.0, "{whole:?}");
+    // With room for only two episodes, every tank-on-tank blow is refused.
     let (refused, contacts, lost) = knock_in(Some(tight));
     assert!(refused > 0);
-    assert!(blows(&contacts) < blows(&roomy), "{contacts:?}");
+    assert_eq!(blows(&contacts), 0, "{contacts:?}");
+    assert_eq!(lost, [0.0, 0.0], "{lost:?}");
+    // With room for three episodes, one blow fits and damage is strictly partial.
+    let (partial_refused, partial_contacts, partial_lost) = knock_in(Some(partial));
+    assert!(partial_refused > 0);
+    assert!(
+        blows(&partial_contacts) > 0 && blows(&partial_contacts) < blows(&roomy),
+        "{partial_contacts:?}"
+    );
     for slot in 0..2 {
-        assert!(lost[slot] <= whole[slot], "{lost:?} {whole:?}");
+        assert!(
+            partial_lost[slot] > 0.0 && partial_lost[slot] < whole[slot],
+            "{partial_lost:?} {whole:?}"
+        );
     }
 }
 

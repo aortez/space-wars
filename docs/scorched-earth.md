@@ -35,20 +35,18 @@ the same hills. A simultaneous destruction is a draw.
 Hold the on-screen **Drive left/right** buttons to move; releasing, dragging off,
 or cancelling the pointer stops the command. **CPU drive ON / CPU stationary**
 switches between local repositioning and the retained stationary aiming policy.
-**Sprung wheels / Rigid tracks** resets the same scene with the selected running
-gear. The playable client initially uses sprung wheels. Scripted lab runs keep
-their original hulls and show **Wheels: lab off** when that override applies.
+Every playable and scripted scene uses the shared sprung-wheel tank.
 The other on-screen controls adjust aim/power, fire, select a tank, toggle Demo,
 switch dirt, and reset. The on-screen **Reset** retains the current dirt shape
-and Demo, CPU driving, running gear, collapse, scene and strength choices. Camera framing fits the entire battlefield in landscape and
+and Demo, CPU driving, collapse, scene and strength choices. Camera framing fits the entire battlefield in landscape and
 narrow windows. The host provides the normal launcher, pause, and renderer controls.
 
 **Drive course** opens the flat baseline and cycles through step, slope, trench,
 and rubble, then returns to the duel. **J / left shoulder** also advances these
 courses after Roof. **V / right shoulder** switches CPU/manual driving; **R**
 restarts the current course. The far tank stays parked, selection stays on the
-test tank, and firing is disabled. Dirt, physics and running-gear comparisons
-retain their existing controls.
+test tank, and firing is disabled. Dirt and physics comparisons retain their
+existing controls.
 
 In the playable courses, **Goal driver** travels to the flag and stops. Click
 that driver button to cycle **Goal driver → CPU stationary → Range driver**.
@@ -484,7 +482,7 @@ cargo +1.89.0 run --locked --profile ci -p scenario-scorched-earth \
   --example scorched_aim_lab -- --case ridge --shape angular --bot calibrated --replay
 cargo +1.89.0 run --locked --profile ci -p scenario-scorched-earth \
   --example scorched_benchmark -- --seed 42 --shape round --seconds 45 \
-  --cpu-driving --cpu-footing --suspension --bot reactive --replay
+  --cpu-driving --cpu-footing --bot reactive --replay
 ```
 
 Both runners accept `--bot sweep|calibrated|reactive|plotted`. The aiming lab emits
@@ -812,19 +810,20 @@ its first kill, which came within 120 s in every duel.
 
 The first pass for [#195](https://github.com/aortez/space-wars/issues/195) includes
 manual and CPU driving. The drive command ramps toward 2.5 world units/s at
-5 world units/s². In **Rigid tracks**, a moving contact surface in the shared native physics world
-supplies traction through ordinary friction. The solver determines chassis
-movement and transfers the opposite reaction to loose ground and falling clumps.
-There are no pose corrections, velocity overrides, added normal forces, or
-automatic righting. Releasing drive ramps the track command down; native friction
-then holds or slides the hull according to its contacts.
+5 world units/s². Drive force comes from the sprung wheels' torque-limited
+motors through ordinary tire-ground friction in the shared native physics world;
+the solver determines chassis movement and transfers the opposite reaction to
+loose ground and falling clumps. There are no pose corrections, velocity
+overrides, added normal forces, or automatic righting. Releasing drive ramps
+the command down and applies the wheel brakes; native friction then holds or
+slides the tank according to its contacts.
 
-Propulsion requires live native contacts beneath the hull. Rigid tracks require
-contact normals within 40° of upward ground; the lower bevel is powered too,
-so a track can move around tile corners. Sprung wheels apply that 40° limit to
-the wheelbase grade and chassis pitch, admitting short 45° cell faces on a
-shallower hill. They still require an upward-facing contact aligned beneath
-the chassis; terrain probes alone cannot enable the motors.
+Propulsion requires live native contacts beneath the hull. The wheels apply a
+40° limit to the wheelbase grade and chassis pitch, admitting short 45° cell
+faces on a shallower hill, and still require an upward-facing contact aligned
+beneath the chassis; terrain probes alone cannot enable the motors. (Earlier
+historical captures in this document also compared a now-retired rigid-track
+hull that drove via moving contact surfaces with a 40° contact-normal limit.)
 Airborne, inverted, and inadequately supported hulls receive no drive. This is a
 support threshold, not a guarantee of climbing every 40° slope: available
 friction, hull geometry, rubble and changing footing still matter. Pausing,
@@ -863,19 +862,19 @@ planning checks and final controller mode with `--diagnostics`.
 
 ### Sprung-wheel comparison
 
-The playable duel, Clock and Spacewars use `engine_rapier::tank::spec`
-for the sprung chassis, wheels and motors. At world scale the chassis
-weighs 28.8 t and each wheel weighs about 2.92 t. The wheels span 3.7 m
-from edge to edge. Each has its own spring and damper on
-`engine_rapier::rover::RoverAssembly`. The native joint model
-provides spring travel and torque-limited rotation ([Rapier joint documentation](https://rapier.rs/docs/user_guides/rust/joints/)).
+Scorched Earth, Clock and Spacewars all share `engine_rapier::tank::spec`
+for the sprung chassis, wheels and motors. At world scale the hollow-armor
+chassis weighs about 24.75 t and each hull-alloy wheel weighs about 4.14 t
+(33.02 t total). The wheels span 3.7 m from edge to edge and the settled tank
+stands about 1.5 m to the chassis top. Each wheel has its own spring and damper
+on `engine_rapier::rover::RoverAssembly`. The native joint model provides
+spring travel and torque-limited rotation ([Rapier joint documentation](https://rapier.rs/docs/user_guides/rust/joints/)).
 
 Scorched Earth, Clock and Spacewars draw the sprung tank with
 `engine_core::tank::Drawing`. The sloped ends and shaded lower plate follow
 the hull. Each wheel follows its own spring and angle, and the turret
 points along the barrel the simulation reports. The picture fits the
-body in play, including the comparison lab's different wheel sizes. The
-rigid test hull keeps its tracks.
+body in play, including the comparison lab's different wheel sizes.
 
 These frames show the three games on seed 42. In Spacewars, the pilot
 is driving forward with the turret pointing back.
@@ -896,35 +895,38 @@ the ground in ten seconds. Both wheels stayed grounded at the end of each
 run. The shared brakes and springs kept their Scorched Earth settings.
 
 The wheel radius is 0.65 world units, versus the old decorative wheel radius of
-0.30. Suspension rests at 0.55 with ±0.22 travel; stiffness is 3,500, damping 300,
-and each wheel has a drive-torque limit of 300 and braking limit of 120. Motor
-velocity-error damping is 240; this lets the heavier tank sustain useful drive
-under load while retaining the 2.5-unit/s target and command acceleration ramp. The
+0.30. Suspension rests at 0.52 with ±0.25 travel (anchored at chassis centerline);
+stiffness is 3,500, damping 300, and each wheel has a drive-torque limit of 300
+and braking limit of 120. Motor velocity-error damping is 240 and brake damping
+is 600; this lets the tank sustain useful drive under load and hold hills when
+braked while retaining the 2.5-unit/s target and command acceleration ramp. The
 visible hubs and spokes follow actual wheel position and rotation. The hull
 can pitch while the wheels move independently over a step. Drive force comes
 from tire contacts, so wheels can slip against loose dirt and transmit forces
 back into it. Releasing the controls applies the wheel brakes after the drive
 command ramps down. Unsupported and inverted tanks receive no motor drive.
 
-This comparison simulates wheels and suspension. There is no flexible belt,
+This assembly simulates wheels and suspension. There is no flexible belt,
 track tension, or individual link chain. A belt would add a continuous contact
 footprint and different behavior over gaps; that remains a separate comparison
-to consider after reviewing this prototype. Both player and CPU use the new
-running gear without changing the CPU's range/ground-check policy.
+to consider. Both player and CPU use the shared sprung running gear without
+changing the CPU's range/ground-check policy.
 
-The scenario/benchmark default stays rigid for retained fixtures. Use both
-`--suspension --cpu-driving` to benchmark moving sprung-wheel tanks, or only
-`--suspension` to compare stationary firing on the new suspension. The playable
-client starts with sprung wheels; the on-screen comparison button switches back.
+Every scenario and benchmark now uses the shared sprung-wheel tank (the rigid
+hull mode and its `--suspension` / `--rigid` switches were retired in `#766`).
+Use `--cpu-driving` to benchmark moving tanks, or omit it to compare stationary
+firing:
 
 ```sh
 cargo +1.89.0 run --locked --profile ci -p scenario-scorched-earth \
   --example scorched_benchmark -- --shape angular --seconds 30 --seed 42 \
-  --suspension --cpu-driving --replay --diagnostics
+  --cpu-driving --replay --diagnostics
 ```
 
-The original torque-90 [sprung-wheel results](data/tank-suspension-20261011.json) retain 36 desktop
-runs with source/binary identities and commands. Every run conserves material
+The historical 2026-10-11 torque-90 [sprung-wheel results](data/tank-suspension-20261011.json)
+below retain 36 desktop runs from before the rigid-hull retirement (when
+`--suspension` selected wheels against a rigid default and the chassis weighed
+28.8 t with 0.55 ± 0.22 suspension). Every run conserves material
 and passes full replay. Rigid stationary/moving duel, Hillside, Roof and Barrage
 hashes still match the prior driving build for both shapes. Across the affected
 packages, 1,464 unit tests pass; the Scorched display lifecycle test also passes
@@ -1040,7 +1042,7 @@ target/ci/examples/scorched_cpu_lab --shape angular --seed 310 \
 
 # Time normal updates separately from the detailed diagnostic traces.
 target/ci/examples/scorched_benchmark --shape round --seed 314 --seconds 30 \
-  --cpu-driving --cpu-footing --suspension --replay
+  --cpu-driving --cpu-footing --replay
 ```
 
 The [review receipt](data/tank-cpu-footing-20261011.json) and
@@ -1150,8 +1152,8 @@ cargo +1.89.0 run --locked --profile ci -p scenario-scorched-earth \
   --capture-dir /tmp/tank-blocked
 ```
 
-Use `--course flat|step|slope|trench|rubble`, `--rigid` for the original tracks,
-`--shape round`, or `--strength weak|strong`. Courses settle for 120 ticks before
+Use `--course flat|step|slope|trench|rubble`, `--shape round`, or
+`--strength weak|strong` (`--rigid` was retired with the rigid hull in `#766`). Courses settle for 120 ticks before
 the fork. `--blocked` instead captures after 60 consecutive blocked-ground ticks
 within a 30-second search, without resetting the controller. Add
 `--reference-prefix` to reproduce the older controller's failure state; omit it

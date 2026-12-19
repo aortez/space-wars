@@ -740,8 +740,8 @@ impl HostedDuel {
         self.duel.body_ids()
     }
 
-    /// One tank's bodies, the hull first: the hull alone, or with sprung
-    /// wheels the hull and both wheels, and none once the tank retires.
+    /// One tank's bodies, the hull first followed by both sprung wheels, and
+    /// none once the tank retires.
     pub fn tank_bodies(&self, slot: usize) -> impl Iterator<Item = BodyId> + '_ {
         self.duel.tank_bodies(slot)
     }

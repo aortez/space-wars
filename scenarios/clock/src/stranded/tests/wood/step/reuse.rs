@@ -448,12 +448,21 @@ fn a_fresh_cut_still_needs_a_destination_on_the_exposed_side() {
 
 #[test]
 fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
-    let (mut state, site, wood) = build_with_seed(28947, [3, 24, 0]);
+    let (mut state, site, wood) = build_after_shower(first_shower_after(
+        16. / 9.,
+        63484,
+        [3, 24, 0],
+        advance_clock,
+        120,
+    ));
     assert_eq!(site.key, [2, 2, 0]);
-    // Catch the pilot on the far bank while the step is still in range.
-    for _ in 0..165 * SECOND {
+    // Catch the pilot on the far bank while the step is still in range, then
+    // set the reading to 3:29:08 (keeping digit 2 intact) so the shower spans
+    // half-past.
+    for _ in 0..190 * SECOND {
         advance_clock(&mut state);
     }
+    read(&mut state, [3, 29, 8]);
     let pilot = spaceling(&state);
     assert_eq!(state.reading().unwrap().minute(), 29);
     assert!(pilot.feet.x < site.feet.x - 40.);

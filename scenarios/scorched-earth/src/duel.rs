@@ -176,7 +176,7 @@ impl Duel {
             let x = if config.course.is_some() {
                 if index == 0 { course::START_X } else { 38.0 }
             } else if config.roof {
-                if index == 0 { 0.0 } else { 4.0 }
+                if index == 0 { 0.0 } else { 5.0 }
             } else if index == 0 {
                 if config.hillside {
                     -1.0
@@ -191,7 +191,7 @@ impl Duel {
                 if let Some(course) = config.course {
                     course.floor(x) + 2.0
                 } else if config.roof {
-                    if index == 0 { 15.0 } else { -8.2 }
+                    if index == 0 { 16.0 } else { -8.2 }
                 } else if config.drop_height.is_some() {
                     -8.0
                 } else if config.undercut || config.hillside {
