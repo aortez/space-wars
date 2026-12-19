@@ -74,7 +74,9 @@ follows the original three bodies through the firing.
   the engine out. A tipped pod or a blocked hatch takes it away. A
   pilot thrown clear without a pod has no engine to collect.
 - The pilot remembers the release location and searches with the
-  shared hand's sight and reach. It only starts after delivering
+  shared hand's sight and reach. It looks for dry footing inside
+  the frame, away from crows. If there is no room beyond the motor,
+  it can land on the near side. It only starts after delivering
   a cut block to the floor in quiet weather. It leaves timber used for
   [shelter](spaceling-salvage.md) in place.
 - The [stand](../../crates/engine-rapier/src/spaceling/joinery/stand.rs)
@@ -87,8 +89,10 @@ follows the original three bodies through the firing.
 - The [engine](../../crates/engine-rapier/src/thruster.rs) pushes
   along its own axis at 1.8 kN. It has one second of burn time at
   constant mass. The nozzle points up on the stand. Before each
-  pulse the shared test checks both joints, steady footing, an empty
-  hand, at least 2 m of separation and 1.5 m of clear exhaust path.
+  pulse Clock checks that the floor is closed and no event has
+  started, even on that tick. The shared test checks both joints,
+  steady footing, an empty hand, at least 2 m of separation and
+  1.5 m of clear exhaust path.
   The host clears the casing's applied force after each physics step.
 
 The same [suit and hand](../../crates/engine-rapier/src/spaceling.rs)
@@ -289,7 +293,10 @@ and steps back, just as it does when freeing the motor from the
 upright clamp. This needs a settled casing, an open lane and room
 to back up. Once the engine lies flat the pilot approaches the
 nozzle again. The [pickup test](../../scenarios/clock/src/stranded/tests/wood/step/workshop/sled.rs)
-exercises both end-on landings.
+exercises both end-on landings. In the [leaning engine test](../../scenarios/clock/src/stranded/tests/wood/step/workshop/pickup.rs)
+a 22 mm chip props up either corner. The pilot reaches for the actual
+high end, measures rotation from the start of the pull and lets go
+if the loose casing lifts off the floor.
 
 Replaying those 256 seeds on both revisions changed just one
 outcome. The pilot in 83359 tipped the engine, crossed over it,

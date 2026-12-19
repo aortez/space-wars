@@ -36,6 +36,8 @@ pub(crate) struct Workshop {
     since: u64,
     steady: u64,
     pub(super) hand: Option<Vec2>,
+    /// Angle of the casing when the pilot took the turning grip.
+    turn_from: f32,
     pub fired: u64,
     pub last_pulse: Option<u64>,
     /// Last time the minute digit changed in sight of the pilot.
@@ -62,6 +64,7 @@ impl Workshop {
             since: 0,
             steady: 0,
             hand: None,
+            turn_from: 0.,
             fired: 0,
             last_pulse: None,
             run: None,
@@ -132,7 +135,7 @@ impl Workshop {
     }
 
     /// Aim a meter past the remembered location to leave the hand
-    /// room to lower. When that costs more than a full pack, approach
+    /// room to lower. If the far side is unsafe or out of range, approach
     /// from the near side and allow one recharge on the way there.
     fn pickup(
         &self,
@@ -142,11 +145,12 @@ impl Workshop {
         from: Vec2,
     ) -> Option<(Vec2, Option<Vec2>)> {
         let side = (from.x - self.mark).signum();
-        let mut landing = Vec2::new(self.mark - side, pilot.layout.floor_y);
-        if pilot.departure_energy(landing - from) > 1. {
-            landing.x = self.mark + side;
+        let far = Vec2::new(self.mark - side, pilot.layout.floor_y);
+        if pilot.safe_workshop_spot(far, around) && pilot.departure_energy(far - from) <= 1. {
+            return Some((far, None));
         }
-        if around.wet(landing) || around.near_crow(landing, pilot.layout.pitch) {
+        let landing = Vec2::new(self.mark + side, pilot.layout.floor_y);
+        if !pilot.safe_workshop_spot(landing, around) {
             return None;
         }
         if pilot.departure_energy(landing - from) <= 1. {
@@ -237,8 +241,15 @@ impl Workshop {
             .is_empty();
         if !spotted {
             let dx = self.mark - pilot.feet.x;
-            if dx.abs() < 0.1 || dx.abs() > 3. {
+            if dx.abs() < 0.1
+                || dx.abs() > 3.
+                || !pilot.safe_workshop_spot(Vec2::new(self.mark, floor), around)
+            {
                 return None;
+            }
+            pilot.facing = dx.signum();
+            if pilot.phase != Phase::Walking {
+                pilot.enter(Phase::Walking);
             }
             pilot.control.walk = dx.clamp(-0.35, 0.35);
             return Some(());
@@ -251,17 +262,17 @@ impl Workshop {
         let side = axis.x.signum();
         let gap = (motion.position.x - pilot.feet.x) * side;
         if gap < 0.25 {
-            let landing = motion.position.x - 1.1 * side;
-            let clear = scavenging::lane_clear(
-                world,
-                &[body().entity],
-                landing - 0.4,
-                landing + 0.4,
-                floor,
-                1.4,
-            );
-            return (clear && pilot.approach_wood(world, Vec2::new(landing, floor), true))
-                .then_some(());
+            let landing = Vec2::new(motion.position.x - 1.1 * side, floor);
+            let clear = pilot.safe_workshop_spot(landing, around)
+                && scavenging::lane_clear(
+                    world,
+                    &[body().entity],
+                    landing.x - 0.4,
+                    landing.x + 0.4,
+                    floor,
+                    1.4,
+                );
+            return (clear && pilot.approach_wood(world, landing, true)).then_some(());
         }
         pilot.facing = side;
         if pilot.phase != Phase::Walking {
@@ -413,8 +424,7 @@ impl Workshop {
                 if let Some(landing) = self.after_stop.take() {
                     if !suit.grounded()
                         || !pilot.reachable(world, landing)
-                        || around.wet(landing)
-                        || around.near_crow(landing, pilot.layout.pitch)
+                        || !pilot.safe_workshop_spot(landing, around)
                         || !pilot.approach_wood(world, landing, true)
                     {
                         return None;
@@ -454,6 +464,11 @@ impl Workshop {
 }
 
 impl Stranded {
+    fn safe_workshop_spot(&self, at: Vec2, around: Surroundings<'_>) -> bool {
+        let [low, high] = self.floor_span();
+        (low..=high).contains(&at.x) && !around.wet(at) && !around.near_crow(at, self.layout.pitch)
+    }
+
     pub(super) fn tend_workshop(
         &mut self,
         world: &mut PhysicsWorld,

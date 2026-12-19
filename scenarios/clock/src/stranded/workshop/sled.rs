@@ -96,7 +96,6 @@ impl Workshop {
             site.front + site.side * RUNOUT
         };
         let floor = pilot.layout.floor_y;
-        let [low, high] = pilot.floor_span();
         let except = [
             body().entity,
             self.jet.body().entity,
@@ -104,12 +103,8 @@ impl Workshop {
         ];
         (self.jet.remaining() > 0.
             && (pilot.feet.x - rear).abs() < 1.
-            && [rear, end, site.back, site.front].into_iter().all(|x| {
-                let at = Vec2::new(x, floor);
-                (low..=high).contains(&x)
-                    && !around.wet(at)
-                    && !around.near_crow(at, pilot.layout.pitch)
-            })
+            && [rear, end, site.back, site.front].into_iter()
+                .all(|x| pilot.safe_workshop_spot(Vec2::new(x, floor), around))
             // Only the sled has to fit beyond the front of the block,
             // unless the operator must jump across to pull the peg.
             && (route.direct() || bench.sled_path_clear(&pilot.spaceling, world, &self.jet))

@@ -152,7 +152,7 @@ impl Delivery {
         // The sled needs braking room beyond the pilot's landing.
         (job.direction() == self.direction()
             && (job.direct() || run.runway_clear(&pilot.spaceling, world)))
-            .then_some(job)
+        .then_some(job)
     }
 
     pub(super) fn check_takeoff(

@@ -266,10 +266,7 @@ impl Workshop {
             // Touch down beyond the mark to clear the plank with both boots.
             (job.pickup + Vec2::X * (side * half), Stage::Unloading)
         };
-        if !job.safe(pilot.layout, around)
-            || around.wet(land)
-            || around.near_crow(land, pilot.layout.pitch)
-        {
+        if !job.safe(pilot.layout, around) || !pilot.safe_workshop_spot(land, around) {
             return None;
         }
         // The missing digit may have sent the pilot across the clock.
