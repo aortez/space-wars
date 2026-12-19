@@ -1017,6 +1017,11 @@ impl Stranded {
         }
         let previous = std::mem::replace(&mut self.digits, around.digits);
         let changed = previous != around.digits;
+        if previous.last() != around.digits.last()
+            && let Some(shop) = &mut self.workshop
+        {
+            shop.last_minute = Some(self.age);
+        }
         if changed {
             for (slot, digit) in previous.iter().enumerate() {
                 if *digit != around.digits[slot] {

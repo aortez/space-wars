@@ -4,6 +4,7 @@ use super::*;
 use crate::stranded::workshop::{Stage as Work, Workshop};
 use engine_rapier::{spaceling::joinery::TestStand, thruster};
 
+mod freight;
 mod sled;
 
 fn visit() -> ClockState {

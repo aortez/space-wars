@@ -2003,18 +2003,37 @@ pub enum ClockWorkshopStage {
     Turning,
     Seating,
     Unpinning,
+    Sawing,
     Clearing,
     Driving,
     Coasting,
+    /// Loaded, with the motor still cold. The destination disappeared.
+    AwaitingLedge,
+    /// The sled has settled. The pilot may leave and come back for the load.
+    AwaitingPickup,
+    Unloading,
     Parked,
     Stopped,
+}
+
+/// A plank bound for a sheltered digit. The pilot chooses both ground
+/// marks before making the cut. All positions are world X in millimeters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockSledDelivery {
+    pub site: [u8; 3],
+    pub plank: u64,
+    pub target_mm: i32,
+    pub pickup_mm: i32,
+    /// Signed miss along the launch direction until the hand closes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_mm: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockWorkshop {
     pub stage: ClockWorkshopStage,
     pub engine: u64,
-    /// The block chosen for the stand, including a stopped attempt.
+    /// The wood holding the motor. A cut leaves the motor on the lower piece.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timber: Option<u64>,
     /// Milliseconds of thrust remaining in the engine's own charge.
@@ -2024,6 +2043,8 @@ pub struct ClockWorkshop {
     /// Block displacement along the launch direction in the floor's frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub travel_mm: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<ClockSledDelivery>,
 }
 
 /// A losing tank's spaceling that the hills left behind, staying on the

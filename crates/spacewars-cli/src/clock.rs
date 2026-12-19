@@ -291,6 +291,15 @@ fn print_stranded(stranded: &engine_common::ClockStrandedState) {
                 "Engine {}{} {:?}  {} ms of thrust left, firing={}{}",
                 job.engine, stand, job.stage, job.remaining_ms, job.firing, travel
             );
+            if let Some(load) = job.delivery {
+                let error = load
+                    .error_mm
+                    .map_or_else(String::new, |mm| format!(", error={mm:+} mm"));
+                println!(
+                    "Plank {} for {:?}  target={} mm, pickup={} mm{}",
+                    load.plank, load.site, load.target_mm, load.pickup_mm, error
+                );
+            }
         }
     }
     if let Some(flag) = &stranded.flag {

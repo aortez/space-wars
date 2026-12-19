@@ -71,6 +71,8 @@ impl Workshop {
                 | Stage::Turning
                 | Stage::Seating
                 | Stage::Unpinning
+                | Stage::Sawing
+                | Stage::Unloading
                 | Stage::Clearing
                 | Stage::Driving
                 | Stage::Coasting
@@ -130,6 +132,7 @@ impl Workshop {
         world: &mut PhysicsWorld,
         suit: SpacelingSnapshot,
         bench: TestStand,
+        around: Surroundings<'_>,
     ) -> Option<()> {
         let site = Site::locate(world, bench, &self.jet)?;
         let side = site.side;
@@ -142,6 +145,20 @@ impl Workshop {
         let clamped = !matches!(self.stage, Stage::Turning | Stage::Seating);
         if pinned != bench.anchored(world) || clamped != bench.clamped(world, &self.jet) {
             return None;
+        }
+        let mut wait = false;
+        if let Some(job) = &self.delivery {
+            if !job.safe(pilot.layout, around) {
+                return None;
+            }
+            if !job.present(pilot.layout, around) {
+                // Finish backing away from the motor, even if the
+                // destination disappeared after the cut.
+                if self.stage != Stage::Clearing {
+                    return None;
+                }
+                wait = true;
+            }
         }
         match self.stage {
             Stage::Unclamping => {
@@ -205,23 +222,56 @@ impl Workshop {
                     if !bench.unpin(&pilot.spaceling, world, pilot.facing) {
                         return None;
                     }
-                    self.enter(Stage::Clearing, age);
+                    self.delivery = freight::Delivery::plan(pilot, world, around, bench, side);
+                    self.enter(
+                        if self.delivery.is_some() {
+                            Stage::Sawing
+                        } else {
+                            Stage::Clearing
+                        },
+                        age,
+                    );
                 }
             }
-            Stage::Clearing => {
+            Stage::Sawing | Stage::Clearing => {
                 if site.cross(pilot, suit, false) {
                     return Some(());
                 }
-                if self.clear_of_exhaust(pilot, site.back, side) {
-                    self.run = Some(bench.launch(&pilot.spaceling, world, &self.jet, None)?);
-                    self.travel_mm = Some(0);
-                    self.enter(Stage::Driving, age);
+                if self.stage == Stage::Sawing {
+                    self.saw(pilot, world, bench, site.back, side);
+                } else if self.clear_of_exhaust(pilot, site.back, side) {
+                    if self
+                        .run
+                        .is_some_and(|run| !freight::Delivery::at_start(world, run))
+                    {
+                        return None;
+                    }
+                    let load = self.delivery.as_ref().map(|d| d.plank);
+                    self.run = Some(bench.launch(&pilot.spaceling, world, &self.jet, load)?);
+                    if wait {
+                        self.enter(Stage::AwaitingLedge, age);
+                        pilot.pause_on_floor();
+                    } else {
+                        self.travel_mm = Some(0);
+                        self.enter(Stage::Driving, age);
+                    }
                 }
             }
-            Stage::Driving | Stage::Coasting => {
+            Stage::Driving | Stage::Coasting | Stage::Unloading => {
                 let run = self.run?;
                 let (distance, _) = run.motion(world)?;
                 self.travel_mm = Some((distance * 1000.).round() as i32);
+                if let Some(delivery) = &mut self.delivery {
+                    let next = if self.stage == Stage::Unloading {
+                        delivery.unload(pilot, world, run, &self.jet, bench)?
+                    } else {
+                        delivery.drive(pilot, world, run, &self.jet, self.stage)?
+                    };
+                    if next != self.stage {
+                        self.enter(next, age);
+                    }
+                    return Some(());
+                }
                 if self.stage == Stage::Driving && self.jet.remaining() <= 0. {
                     self.enter(Stage::Coasting, age);
                 }

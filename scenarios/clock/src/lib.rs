@@ -2537,6 +2537,7 @@ impl ClockState {
             let gone = self.stranded.step(world, around);
             if let Some(pilot) = &mut self.stranded.spaceling {
                 pilot.finish_cut(world, &mut self.grove);
+                pilot.finish_plank(world, &mut self.grove);
             }
             if let Some(x) = self.stranded.take_burial() {
                 self.bury_stranded(x);

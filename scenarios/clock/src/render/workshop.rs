@@ -132,6 +132,16 @@ pub(super) fn render(
         return;
     };
     let layer = CREATURE_LAYER;
+    if let Some((entry, progress)) = shop.saw_progress() {
+        // Saw through from the motor end, just above the casing.
+        let along = Vec2::X * pilot.facing;
+        let stroke = (progress * 5. * std::f32::consts::TAU).sin();
+        let grip = entry - along * (0.13 + stroke * 0.055);
+        let tip = entry + along * (progress * 0.5);
+        strip(frame, layer, grip, tip, 0.052, bounds, STEEL);
+        strip(frame, layer, grip, tip, 0.023, bounds, EDGE);
+        disc(frame, layer, grip, 0.05, bounds, BRASS);
+    }
     if let Some(stand) = shop.stand
         && let Some((foot, _)) = world.connection_pose(stand.foot)
         && let Some(head) = stand.peg_head(world)

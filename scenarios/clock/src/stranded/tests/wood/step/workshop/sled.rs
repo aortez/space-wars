@@ -126,7 +126,7 @@ fn refit_the_same_motor_and_move_the_block_without_a_push_at_launch() {
     assert!(bench.clamped(idle.arena.world().unwrap(), &shop.jet));
 }
 
-fn block_lane(state: &mut ClockState) {
+pub(super) fn block_lane(state: &mut ClockState) {
     let [block, jet] = load(state);
     let side = (block.position.x - jet.position.x).signum();
     let id = PhysicsId::new(canonical::TEST_OBSTACLES.start);

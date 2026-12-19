@@ -182,6 +182,79 @@ impl Trip {
 }
 
 impl Stranded {
+    /// The sled must put the plank within reach from the start of a
+    /// vertical climb. The same edge and boot offsets drive the flight.
+    pub(in crate::stranded) fn plank_takeoff(
+        &self,
+        world: &PhysicsWorld,
+        site: Block,
+        way: f32,
+        mass: f32,
+    ) -> Option<Vec2> {
+        let gravity = world.gravity().length();
+        let floor = self.layout.floor_y;
+        let pickup = edge(site, way, self.layout.pitch);
+        let across = boots(site.feet.x, way, self.spaceling.spec()) - pickup;
+        let rise = site.feet.y - floor;
+        let energy = Carry::ascent_energy(
+            across,
+            rise,
+            -across,
+            gravity,
+            mass / world.body_mass(body())?,
+        );
+        let [lo, hi] = self.floor_span();
+        let swing = floor + rise - Carry::RISE;
+        // A temporary perch follows the pilot off the previous digit.
+        let clear = &[body().entity, perch()];
+        (site.covered
+            && (lo..=hi).contains(&pickup)
+            && self.clear_perch(world, &site)
+            && Carry::can_lift(mass, gravity)
+            && energy + flight::RESERVE <= 1.
+            && lane_clear(
+                world,
+                clear,
+                pickup - way * EDGE_GAP,
+                pickup + way * EDGE_GAP,
+                floor + flight::CLEARANCE,
+                rise + Carry::RISE + 1.5,
+            )
+            && lane_clear(
+                world,
+                clear,
+                pickup,
+                site.feet.x + way * ROOM_BEYOND,
+                swing,
+                2. * Carry::RISE + 1.5,
+            ))
+        .then_some(Vec2::new(pickup, floor))
+    }
+
+    /// The grip has to work at the surveyed takeoff. Once closed,
+    /// use the ordinary loaded ascent, set-down, climb and shelter memory.
+    pub(in crate::stranded) fn take_plank(
+        &mut self,
+        world: &mut PhysicsWorld,
+        site: Block,
+        wood: BodyId,
+        pickup: Vec2,
+    ) -> Option<()> {
+        let old = self.trip?;
+        let Plan::FlyBase { log } = old.plan else {
+            return None;
+        };
+        if old.wood != wood || old.stage != Stage::Delivered || old.site.is_some() {
+            return None;
+        }
+        let motion = world.motion(wood)?;
+        let mut trip = Trip::pickup(wood, motion.position.x, site.feet.x, pickup, self.age);
+        trip.plan = Plan::FlyBase { log };
+        trip.site = Some(site);
+        self.facing = -trip.way();
+        self.pick_up(world, trip, motion).then_some(())
+    }
+
     pub(in crate::stranded) fn lost_step_site(
         &self,
         world: &PhysicsWorld,

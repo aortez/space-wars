@@ -23,6 +23,36 @@ impl Evergreen {
         &self.offcuts
     }
 
+    /// One extra cut per tree. The cleat and the sled deck use the same
+    /// reserve. Both results of a cut stay with the grove.
+    fn spare(&self) -> BodyId {
+        let slot = EVERGREEN.start + (OFFCUT_END + self.slot) as u64;
+        BodyId::new(PhysicsId::new(slot), BodyRole::PRIMARY)
+    }
+
+    pub(crate) fn can_saw(&self, world: &PhysicsWorld, wood: BodyId) -> bool {
+        !world.contains_entity(self.spare().entity) && self.offcuts.iter().any(|p| p.body == wood)
+    }
+
+    pub(crate) fn saw_plank(
+        &mut self,
+        world: &mut PhysicsWorld,
+        pilot: &engine_rapier::spaceling::SpacelingAssembly,
+        stand: &mut engine_rapier::spaceling::joinery::TestStand,
+        jet: &engine_rapier::thruster::Thruster,
+        facing: f32,
+    ) -> Option<LooseWood> {
+        let deck = self.spare();
+        let wood = self
+            .offcuts
+            .iter_mut()
+            .find(|p| p.body == stand.timber.body)?;
+        let plank = stand.saw_plank(pilot, world, jet, facing, deck)?;
+        *wood = plank;
+        self.offcuts.push(stand.timber);
+        Some(plank)
+    }
+
     fn cut(
         &self,
         world: &PhysicsWorld,
@@ -47,8 +77,7 @@ impl Evergreen {
                 if (length - 3. * (2. * end.half.x)).abs() > 1e-5 {
                     return None;
                 }
-                let slot = EVERGREEN.start + (OFFCUT_END + self.slot) as u64;
-                BodyId::new(PhysicsId::new(slot), BodyRole::PRIMARY)
+                self.spare()
             }
             _ => return None,
         };

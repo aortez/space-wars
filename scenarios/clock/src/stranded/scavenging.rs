@@ -819,7 +819,7 @@ impl Stranded {
         }
     }
 
-    fn pick_up(&mut self, world: &mut PhysicsWorld, mut job: Trip, motion: BodyMotion) {
+    fn pick_up(&mut self, world: &mut PhysicsWorld, mut job: Trip, motion: BodyMotion) -> bool {
         if matches!(
             job.plan,
             Plan::Brace {
@@ -828,10 +828,12 @@ impl Stranded {
             }
         ) && !self.can_reclaim(world, job, motion)
         {
-            return self.abandon_wood(world);
+            self.abandon_wood(world);
+            return false;
         }
         if !self.spaceling.try_grip(world, solid(job.wood), self.facing) {
-            return self.abandon_wood(world);
+            self.abandon_wood(world);
+            return false;
         }
         job.hand = self.spaceling.grip(world).map(|g| g.point);
         if matches!(job.plan, Plan::FlyBase { .. } | Plan::Brace { .. }) {
@@ -847,6 +849,7 @@ impl Stranded {
             job.progress = (self.age, job.at);
         }
         self.trip = Some(job);
+        true
     }
 
     pub(super) fn tend_wood(

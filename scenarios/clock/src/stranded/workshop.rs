@@ -1,5 +1,6 @@
 //! A delivered block on the bank can hold a small engine. Leave the
 //! digit steps alone. Work only in quiet weather, with a clear path back.
+mod freight;
 mod sled;
 mod turn;
 
@@ -37,6 +38,9 @@ pub(crate) struct Workshop {
     pub(super) hand: Option<Vec2>,
     pub fired: u64,
     pub last_pulse: Option<u64>,
+    /// Last time the minute digit changed in sight of the pilot.
+    pub(super) last_minute: Option<u64>,
+    delivery: Option<freight::Delivery>,
     run: Option<SledRun>,
     travel_mm: Option<i32>,
 }
@@ -61,6 +65,8 @@ impl Workshop {
             fired: 0,
             last_pulse: None,
             run: None,
+            last_minute: None,
+            delivery: None,
             travel_mm: None,
         }
     }
@@ -73,6 +79,7 @@ impl Workshop {
             remaining_ms: (self.jet.remaining() * 1000.).round() as u16,
             firing: self.last_pulse == Some(age),
             travel_mm: self.travel_mm,
+            delivery: self.delivery.as_ref().map(freight::Delivery::diagnostics),
         }
     }
 
@@ -91,7 +98,12 @@ impl Workshop {
     fn active(&self) -> bool {
         !matches!(
             self.stage,
-            Stage::Loose | Stage::Tested | Stage::Parked | Stage::Stopped
+            Stage::Loose
+                | Stage::Tested
+                | Stage::AwaitingLedge
+                | Stage::AwaitingPickup
+                | Stage::Parked
+                | Stage::Stopped
         )
     }
 
@@ -107,7 +119,7 @@ impl Workshop {
         if near && pilot.phase != Phase::Standing {
             pilot.enter(Phase::Standing);
         }
-        // Both burns take half a second. Never open the valve when
+        // Budget the full half-second even for a short run. Never fire when
         // the job's own deadline would cut the burn short.
         self.ready(near && pilot.still >= STAND_TICKS, SECOND)
             && pilot.age - self.started + TEST <= scavenging::LIMIT
@@ -352,7 +364,7 @@ impl Workshop {
             return None;
         }
         if self.converting() {
-            return self.work_on_sled(pilot, world, suit, bench);
+            return self.work_on_sled(pilot, world, suit, bench, around);
         }
         if self.stage != Stage::Pinning && !bench.anchored(world) {
             return None;
@@ -442,11 +454,17 @@ impl Stranded {
         let Some(shop) = &self.workshop else {
             return false;
         };
-        let idle = self.phase == Phase::Standing
-            && matches!(self.place, Place::Floor(_))
+        let free = self.phase == Phase::Standing
             && self.age >= self.until
             && around.floor
             && around.event.is_none();
+        if free && matches!(shop.stage, Stage::AwaitingLedge | Stage::AwaitingPickup) {
+            let mut shop = self.workshop.take().expect("loaded sled");
+            let going = shop.revisit(self, world, around).is_some();
+            self.workshop = Some(shop);
+            return going;
+        }
+        let idle = free && matches!(self.place, Place::Floor(_));
         let plan = if idle && shop.stage == Stage::Loose {
             shop.plan(self, world, around, suit)
         } else {
