@@ -16,16 +16,16 @@ Stage 1 of moving Clock duck training from 1D heightfield execution to genuine
    identically for brains, people, and the scripted baseline.
 2. **Unchanged C3 senses and recurrent working memory.** Courses stay inside Clock's
    `PhysicsWorld` and reuse `creature_polar_v2` without changing input dimensions,
-   so `goal_com_y` plus full 360° polar geometry drive decisions directly. The v4
-   `17,012`-parameter `C3Genome` (`polar-conv8x8-rayconv-diagrec48-leaky32-v4`)
+   so `goal_com_y` plus full 360° polar geometry drive decisions directly. The v5
+   `18,292`-parameter `C3Genome` (`polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-v5`)
    encodes the 128 polar rays with a 2-layer 1D circular conv + 16-sector max pool
    (replacing the `16,416`-parameter dense `rays_fc`) and runs all senses and
    `prev_ctrl` through a 48-unit diagonal leaky sensory-fusion layer (`h1`) into
-   a 32-unit dense leaky-recurrent decision trunk (`h2`, each with per-unit
-   learned leak rates `α ∈ [0.02, 0.98]` initialized across reactive to
-   multi-second retention half-lives at 60 Hz) with no stateless bypass around
-   recurrence, matching DirtSim's leaky-recurrent duck design while keeping every
-   recurrent and spatial pathway compact enough for 50-genome ES to sculpt.
+   a 32-unit hybrid recurrent decision trunk (`h2`: 16 fast leaky units for
+   reactive motor timing plus 16 input-gated MGU latches initialized with
+   closed-by-default multi-second hold biases) with no stateless bypass around
+   recurrence, keeping every recurrent and spatial pathway compact enough for
+   50-genome ES to sculpt while supporting multi-second branch memory.
 3. **Path to physical clock digits.** Clock's `800×480` room is `136.4 m` wide
    (`100r`) and `68.7 m` tall (`50.4r`) from `floor_y` to `canopy_y`. Keeping
    digits dimmed in the background during Stage 1 training keeps courses

@@ -415,8 +415,16 @@ pub(super) fn arm_spec(arm: MutationArm, baseline: Mutation, phase: Phase) -> Mu
             } else {
                 baseline.sigma
             };
-            let coupled =
-                spacewars_ai::c3::TRUNK_UNITS + 1 + spacewars_ai::c3::RECURRENT_UNITS * 2 + 4;
+            // Average coupled parameter count across fast leaky (132) and MGU latch (212) units.
+            let base_coupled =
+                spacewars_ai::c3::TRUNK_UNITS + 1 + (spacewars_ai::c3::RECURRENT_UNITS * 2 - 1) + 4;
+            let fast_extra = 1 + spacewars_ai::c3::LATCH_UNITS;
+            let latch_extra = 1
+                + spacewars_ai::c3::TRUNK_UNITS
+                + spacewars_ai::c3::RECURRENT_UNITS
+                + spacewars_ai::c3::LATCH_UNITS
+                - 1;
+            let coupled = base_coupled + (fast_extra + latch_extra) / 2;
             MutationSpec {
                 arm,
                 mutation: Mutation {

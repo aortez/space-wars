@@ -266,7 +266,7 @@ fn analyze_runs_single_and_multi_run_is_deterministic_across_workers() {
     assert!(md.contains("Sensory Pathway Sensitivity"));
     assert!(md.contains("Closed-Loop Lesion Matrix"));
     assert!(md.contains(&format!(
-        "Leaky-{} Memory Unit Dynamics",
+        "Hybrid-{} Memory Unit Dynamics",
         spacewars_ai::c3::RECURRENT_UNITS
     )));
     assert!(md.contains("Per-Layer Weight RMS"));

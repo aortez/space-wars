@@ -169,13 +169,14 @@ impl Decision {
     }
 
     pub fn memory_summary(&self) -> String {
-        let (peak_u, peak_z) = self
-            .gate
+        let latch_start = spacewars_ai::c3::FAST_RECURRENT_UNITS;
+        let (peak_u, peak_z) = self.gate[latch_start..]
             .iter()
             .copied()
             .enumerate()
+            .map(|(i, z)| (latch_start + i, z))
             .max_by(|(_, a), (_, b)| a.total_cmp(b))
-            .unwrap_or((0, 0.0));
+            .unwrap_or((latch_start, 0.0));
         let (top_u, top_h) = self
             .hidden
             .iter()
@@ -184,7 +185,7 @@ impl Decision {
             .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
             .unwrap_or((0, 0.0));
         format!(
-            "{} memory · peak |h| u{top_u:02} {top_h:+.2} · α u{peak_u:02} {peak_z:.2}",
+            "{} memory · |h| u{top_u:02} {top_h:+.2} · latch z u{peak_u:02} {peak_z:.2}",
             RECURRENT_UNITS
         )
     }

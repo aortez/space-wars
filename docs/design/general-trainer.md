@@ -179,14 +179,17 @@ lips and shortens edge-triggered re-jump latency. The genome and replay record
 the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
 · [#753](https://github.com/aortez/space-wars/issues/753)
 
-The creature C3 currently has 17,012 parameters across 14 logical layers
-(`polar-conv8x8-rayconv-diagrec48-leaky32-v4`, replacing the earlier
-47,444-parameter `leaky64x64-v3`, 42,740-parameter MGU-16 sidecar, and
-39,124-parameter stateless trunk): `cells` uses `conv1 -> conv2 -> pool ->
-map_fc (192->16)`, `rays` uses a 2-layer 1D circular conv with pre-folded
-`(sin, cos)` bearings (`ray_conv1 -> ray_conv2 -> 16-sector max-pool -> ray_fc
-(128->16)`), `h1` has 48 diagonal leaky units, and `h2` has 32 dense
-leaky-recurrent units (`α ∈ [0.02, 0.98]`). The closed-loop benchmark drives
+The creature C3 currently has 18,292 parameters across 15 logical layers
+(`polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-v5`, replacing the earlier
+17,012-parameter `leaky32-v4`, 47,444-parameter `leaky64x64-v3`,
+42,740-parameter MGU-16 sidecar, and 39,124-parameter stateless trunk): `cells`
+uses `conv1 -> conv2 -> pool -> map_fc (192->16)`, `rays` uses a 2-layer 1D
+circular conv with pre-folded `(sin, cos)` bearings (`ray_conv1 -> ray_conv2 ->
+16-sector max-pool -> ray_fc (128->16)`), `h1` has 48 diagonal leaky units, and
+`h2` has 32 hybrid recurrent units: 16 fast leaky units (`u00..u15`,
+`α ∈ [0.02, 0.98]`) paired with 16 Minimal Gated Unit (MGU) input-gated latches
+(`u16..u31`, `latch_gate` with closed-by-default hold biases `[-1.0, -4.5]`)
+capable of holding multi-second branch memory and writing new state in 1–2 ticks. The closed-loop benchmark drives
 one random genome through two Platforms cases from both doors. In an earlier
 20 Hz (`39,028`-parameter) measurement, those four short visits took 567 physics
 ticks and 142 decisions on each host: across three single-worker runs with the
@@ -377,9 +380,10 @@ sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
 - **`head`** (`actor` single-row operator: equal odds of `tune`,
   `zero-recenter`, or `polarity flip`): unsticks saturated binary action rows
   (such as `run` or `dive`) without touching the other three controls or trunk.
-- **`unit`** (coupled single `h2` unit: `fusion2` row `u`, `rec2` row+col `u`
-  and `leak[u]`, plus `actor` col `u`): rewires one recurrent feature end-to-end
-  from sensory input through memory timescale to motor output.
+- **`unit`** (coupled single `h2` unit: `fusion2` row `u`, `rec2` row+col `u`,
+  `actor` col `u`, plus `rec2.leak[u]` + `latch_gate.r_weight[*, u]` for fast
+  units or `latch_gate` row/col/bias for MGU latches): rewires one recurrent
+  feature end-to-end from sensory input through memory gate to motor output.
 - **`nes`** (per-island antithetic Rank-NES around each island's leader): pairs
   mirrored dense perturbations `leader ± δ` (`0.08 × σ × √(64/fan_in)` across
   every layer), aggregates tie-averaged centered lexicographic ranks from
@@ -389,7 +393,7 @@ sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
   an island receives `≥ 2` local NES slots (falling back to a single proposal
   or probe when an island gets only 1 slot). In generation summaries,
   `mutation.perturbations` is a rounded, share-weighted nominal budget while
-  the `nes` operator itself perturbs all 17,012 parameters densely at
+  the `nes` operator itself perturbs all 18,292 parameters densely at
   `0.08 × σ`. Per-island NES state persists atomically in `nes/<gen>.bin` and
   resets before breeding on evaluation/island-partition edits and after
   curriculum graduations.
@@ -405,8 +409,8 @@ and `Stuck` enforces exploration floors (`layer ≥ 20%`, `nes ≥ 18%`,
 `unit ≥ 14%`, `head ≥ 10%`). Every adaptive child (when mutation is non-zero)
 also receives a gentle **soft excess-RMS weight decay** (`0.001` baseline on
 `actor.*`/`query.*`, plus `0.004 × excess` above `2.5×` Xavier init RMS on any
-overgrown weight tensor; `*.leak` logits are never decayed) to prevent head
-saturation over multi-thousand generation runs. Curriculum tier graduations
+overgrown weight tensor; `*.leak` logits and `latch_gate.bias` are never
+decayed) to prevent head saturation over multi-thousand generation runs. Curriculum tier graduations
 reset both the portfolio and NES evolution paths.
 [DirtSim breeding](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L1756-L1834) ·
 [budget mutation](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/Mutation.cpp#L55-L166)

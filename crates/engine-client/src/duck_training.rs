@@ -4188,17 +4188,33 @@ mod tests {
             sync_both_to(view, w, tick);
         };
 
+        // Find a tick on pane 1 whose next event sits beyond the buffered lookahead
+        // so Next Event spans multiple asynchronous polls regardless of genome init.
+        let origin_tick = [441_u64, 520, 620, 720, 820, 920, 120, 240]
+            .into_iter()
+            .find(|&t| {
+                fresh_pair_at(&mut view, &w, t);
+                view.brain_command(&w, "training.duck.brain.next_event")
+                    .unwrap();
+                view.paired_nav
+                    == Some(inspector::PairedNav::EventSearch {
+                        owner: 1,
+                        origin_tick: t,
+                    })
+            })
+            .expect("pane 1 must have a tick whose Next Event enters async EventSearch");
+
         // 1. Switch focus while a fresh Next Event EventSearch is in flight on pane 1.
-        fresh_pair_at(&mut view, &w, 441);
+        fresh_pair_at(&mut view, &w, origin_tick);
         view.brain_command(&w, "training.duck.brain.next_event")
             .unwrap();
         assert_eq!(
             view.paired_nav,
             Some(inspector::PairedNav::EventSearch {
                 owner: 1,
-                origin_tick: 441
+                origin_tick,
             }),
-            "fresh pair at 441 must enter EventSearch before interrupting"
+            "fresh pair at {origin_tick} must enter EventSearch before interrupting"
         );
         view.play(&w);
         view.brain_command(&w, "training.duck.brain.current")
@@ -4208,19 +4224,19 @@ mod tests {
         let t0 = view.playing[0].as_ref().unwrap().current_tick();
         let t1 = view.playing[1].as_ref().unwrap().current_tick();
         assert!(
-            t0 == t1 && t0 > 441,
+            t0 == t1 && t0 > origin_tick,
             "switching focus mid-EventSearch must land both panes on the future event ({t0} vs {t1})"
         );
 
         // 2. Resume then Pause while a fresh EventSearch is in flight reconciles to origin.
-        fresh_pair_at(&mut view, &w, 441);
+        fresh_pair_at(&mut view, &w, origin_tick);
         view.brain_command(&w, "training.duck.brain.next_event")
             .unwrap();
         assert_eq!(
             view.paired_nav,
             Some(inspector::PairedNav::EventSearch {
                 owner: 1,
-                origin_tick: 441
+                origin_tick,
             })
         );
         view.play(&w);
@@ -4233,19 +4249,19 @@ mod tests {
         let r0 = view.playing[0].as_ref().unwrap().current_tick();
         let r1 = view.playing[1].as_ref().unwrap().current_tick();
         assert!(
-            r0 == r1 && r0 >= 441 && r0 < t0,
-            "resuming during EventSearch must reconcile back to 441 and advance cleanly ({r0} vs {r1})"
+            r0 == r1 && r0 >= origin_tick && r0 < t0,
+            "resuming during EventSearch must reconcile back to {origin_tick} and advance cleanly ({r0} vs {r1})"
         );
 
-        // 3. Step while a fresh EventSearch is in flight reconciles to 441 and steps to 442 on both.
-        fresh_pair_at(&mut view, &w, 441);
+        // 3. Step while a fresh EventSearch is in flight reconciles to origin and steps +1 on both.
+        fresh_pair_at(&mut view, &w, origin_tick);
         view.brain_command(&w, "training.duck.brain.next_event")
             .unwrap();
         assert_eq!(
             view.paired_nav,
             Some(inspector::PairedNav::EventSearch {
                 owner: 1,
-                origin_tick: 441
+                origin_tick,
             })
         );
         view.play(&w);
@@ -4263,8 +4279,8 @@ mod tests {
         let s1 = view.playing[1].as_ref().unwrap().current_tick();
         assert_eq!(
             (s0, s1),
-            (442, 442),
-            "stepping during EventSearch must reconcile to 441 and advance +1 to (442, 442)"
+            (origin_tick + 1, origin_tick + 1),
+            "stepping during EventSearch must reconcile to {origin_tick} and advance +1"
         );
 
         // 4. Unequal terminal lengths: seeking past the shorter episode stops it at its
