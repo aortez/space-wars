@@ -11,7 +11,9 @@ SPACEWARS_SCORCHED_TRIAL=bank cargo run --locked --profile ci -p engine-client -
 ```
 
 Choose a tab or press **V** for the next section. **T** resets the current
-section. The launcher also accepts `ridge`, `overhang` and `split`.
+section. The launcher also accepts `ridge`, `overhang`, `split` and
+`valley`. In [Valley](terrain-building-rounds.md) you can build cover
+with soil fired from the cannon.
 
 | Control | Effect in the native trial |
 | --- | --- |
@@ -19,7 +21,7 @@ section. The launcher also accepts `ridge`, `overhang` and `split`.
 | **A / D** | Drive. Release before changing tanks. |
 | **Left / Right** and **Up / Down** | Change elevation and power respectively. |
 | Tap **Tab** | Take the other seat. The survivor stays playable after a collapse. |
-| **J** | Restart with whole clods or with fine dirt. The button shows the active model. |
+| **J** | In Valley, switch the selected tank between soil and shells. Elsewhere, restart with whole clods or with fine dirt. |
 | **Tab + K** | On Bank or Split, restart with or without the marked layer on the crest. Adding it enables fine dirt. |
 
 ## Things to try

@@ -247,6 +247,45 @@ impl LooseTerrain {
             available: self.config.max_grains.saturating_sub(self.len()),
         }
     }
+    /// Introduce a cell from a separate material store, with the same physical
+    /// properties and settling path as an excavated grain. The caller checks
+    /// clearance and debits the store only once insertion succeeds.
+    pub fn launch_cell(
+        &mut self,
+        world: &mut PhysicsWorld,
+        id: PhysicsId,
+        cell: engine_terrain::Cell,
+        cell_size: f32,
+        motion: BodyMotion,
+    ) -> Result<BodyId, ReleaseError> {
+        if !self.can_admit(1) {
+            return Err(ReleaseError::Capacity);
+        }
+        let grain = TerrainGrain::insert_with_shape(
+            world,
+            id,
+            GrainSeed {
+                cell,
+                cell_size,
+                parent_offset: Vec2::ZERO,
+            },
+            motion,
+            motion.position,
+            TerrainSpec {
+                friction: self.config.friction,
+                restitution: self.config.restitution,
+                ..Default::default()
+            },
+            self.config.shape,
+        )
+        .ok_or(ReleaseError::Invalid(TerrainError(
+            "invalid incoming grain",
+        )))?;
+        let body = grain.body();
+        self.grains.push(grain);
+        Ok(body)
+    }
+
     pub fn quantities(&self) -> Vec<MaterialQuantity> {
         let mut amounts = BTreeMap::<MaterialId, (u64, f64)>::new();
         for grain in self.iter() {

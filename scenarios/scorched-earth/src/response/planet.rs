@@ -379,6 +379,7 @@ impl PlanetTrial {
         }
         Ok(MaterialBalance {
             initial: self.initial,
+            stored: 0,
             solid,
             loose,
         })

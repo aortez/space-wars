@@ -1,5 +1,5 @@
-//! Opt-in, standalone encounter. All four cuts use the same material, tanks,
-//! trajectory, contact law, and release path. Only the starting field differs.
+//! Opt-in, standalone encounter. The trials use the same material, tanks,
+//! contact law, and release path. Valley also offers a dirt load.
 use super::*;
 
 mod dust;
@@ -8,7 +8,9 @@ pub use dust::DustReport;
 pub mod planet;
 mod pulse;
 mod release;
+mod valley;
 pub(super) use release::Surfaces;
+pub use valley::{DirtFeed, DirtGun};
 
 /// Fine grains touch rounds, but cannot obstruct a barrel.
 pub(super) const FINES: u32 = 1 << 27;
@@ -26,10 +28,17 @@ pub enum Landscape {
     Ridge,
     Canopy,
     Split,
+    Valley,
 }
 
 impl Landscape {
-    pub const ALL: [Self; 4] = [Self::Bank, Self::Ridge, Self::Canopy, Self::Split];
+    pub const ALL: [Self; 5] = [
+        Self::Bank,
+        Self::Ridge,
+        Self::Canopy,
+        Self::Split,
+        Self::Valley,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -37,6 +46,7 @@ impl Landscape {
             Self::Ridge => "Ridge",
             Self::Canopy => "Overhang",
             Self::Split => "Split",
+            Self::Valley => "Valley",
         }
     }
 
@@ -55,6 +65,7 @@ impl Landscape {
                 let y = c.y - FIELD_HEIGHT as i32 / 2;
                 let bank = x >= -7 && y <= 6 - (x - 4).max(0);
                 let feature = match self {
+                    Self::Valley => false,
                     Self::Bank => bank,
                     Self::Split => bank && !(-5..=-4).contains(&x),
                     Self::Ridge => {
@@ -67,6 +78,8 @@ impl Landscape {
                 };
                 let floor = if self == Self::Canopy && x >= -4 {
                     -34
+                } else if self == Self::Valley {
+                    valley::floor(x)
                 } else {
                     -10
                 };
@@ -82,6 +95,8 @@ impl Landscape {
 
     pub(super) fn spawn(self, seat: usize) -> Vec2 {
         let x = match (seat, self) {
+            (0, Self::Valley) => -11.,
+            (_, Self::Valley) => 11.,
             (0, _) => -18.,
             (_, Self::Canopy) => 8.,
             _ => 18.,
@@ -127,6 +142,7 @@ pub(super) struct Trial {
     pub scene: Landscape,
     pub last: ResponseReport,
     pub dust: dust::Dust,
+    pub guns: Option<[DirtGun; 2]>,
 }
 
 impl Trial {
@@ -135,12 +151,13 @@ impl Trial {
             scene,
             last: ResponseReport::default(),
             dust: dust::Dust::new(),
+            guns: (scene == Landscape::Valley).then(|| [DirtGun::new(true), DirtGun::new(false)]),
         }
     }
 }
 
 impl ScorchedState {
-    /// Opt in to the four terrain sections, with two manually controlled tanks.
+    /// Opt in to the terrain sections, with two manually controlled tanks.
     pub fn terrain_trial(scene: Landscape, seed: u64) -> Self {
         let mut physics = Self::mechanics();
         assert!(host::capture_contacts(&mut physics));
@@ -158,6 +175,13 @@ impl ScorchedState {
         // sections with one tap. Only physical encounters change the path.
         state.tanks[0].elevation = 24.0_f32.to_radians();
         state.tanks[0].speed = 20.;
+        if scene == Landscape::Valley {
+            state.tanks[0].elevation = 62f32.to_radians();
+            state.tanks[0].speed = 14.;
+            state.tanks[1].elevation = cannon::MIN_ELEVATION;
+            state.tanks[1].speed = 31.;
+            state.initial_cells += state.stored_cells();
+        }
         state
     }
 
@@ -176,11 +200,18 @@ impl ScorchedState {
             Command::Hillside => Landscape::Ridge,
             Command::Roof => Landscape::Canopy,
             Command::Collapse => Landscape::Split,
+            Command::Drop => Landscape::Valley,
+            Command::Barrage if scene == Landscape::Valley => {
+                let selected = self.selected;
+                self.valley_gun_mut(selected).switch();
+                return true;
+            }
             Command::Demo => match scene {
                 Landscape::Bank => Landscape::Ridge,
                 Landscape::Ridge => Landscape::Canopy,
                 Landscape::Canopy => Landscape::Split,
-                Landscape::Split => Landscape::Bank,
+                Landscape::Split => Landscape::Valley,
+                Landscape::Valley => Landscape::Bank,
             },
             Command::Strength if !matches!(scene, Landscape::Bank | Landscape::Split) => {
                 return true;
@@ -198,8 +229,9 @@ impl ScorchedState {
         };
         let two = self.config.two_player;
         let previous = &self.response.as_ref().unwrap().dust.totals;
-        let fine =
-            command == Command::Strength || (previous.enabled ^ (command == Command::Barrage));
+        let fine = next == Landscape::Valley
+            || command == Command::Strength
+            || (previous.enabled ^ (command == Command::Barrage));
         let coat = fine
             && matches!(next, Landscape::Bank | Landscape::Split)
             && ((previous.initial_cells > 0) ^ (command == Command::Strength));

@@ -16,6 +16,8 @@ the same hills. A simultaneous destruction is a draw.
 
 The [terrain trial](scorched-terrain-trial.md) is a separate local experiment.
 It compares the same impact on a bank, a ridge, an overhang and a split bank.
+In [Valley](terrain-building-rounds.md) you can fire soil to build a hill
+and then test it against explosive rounds.
 
 ## Controls
 

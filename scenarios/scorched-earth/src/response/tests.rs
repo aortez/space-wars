@@ -3,6 +3,7 @@ use engine_rapier::{terrain::PreparedRelease, world::ContactPoint};
 use engine_terrain::CellCoord;
 
 mod fines;
+mod valley;
 
 fn step(state: &mut ScorchedState, fire: bool, drive: f32) {
     let action = ScorchedAction::Controls(Controls {
@@ -342,6 +343,7 @@ fn trial_controls_reset_only_the_trial_and_preserve_the_seats() {
         Landscape::Ridge,
         Landscape::Canopy,
         Landscape::Split,
+        Landscape::Valley,
         Landscape::Bank,
     ] {
         s.command(Command::Demo);

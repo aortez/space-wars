@@ -176,3 +176,55 @@ fn capacity_stale_plans_and_duplicate_identities_cannot_publish_half_an_edit() {
     assert_eq!(source.terrain, damaged);
     assert_eq!(world.body_count(), 1);
 }
+
+#[test]
+fn a_launched_cell_keeps_its_material_and_motion_and_fails_atomically() {
+    use engine_terrain::Cell;
+
+    let (mut world, source) = fixture(TerrainSurface::Blocks);
+    let mut pool = LooseTerrain::new(LooseTerrainConfig {
+        max_grains: 1,
+        shape: GrainShape::Hexagon,
+        ..Default::default()
+    })
+    .unwrap();
+    let motion = BodyMotion {
+        position: Vec2::new(0., 3.),
+        angle: 0.4,
+        linear_velocity: Vec2::new(-7., 12.),
+        angular_velocity: 0.5,
+    };
+    let id = PhysicsId::new(2);
+    let cell = Cell {
+        material: MaterialId(1),
+        durability: 83,
+    };
+    let bodies = world.body_count();
+    for (key, grain) in [(id, Cell::VOID), (source.id, cell)] {
+        assert!(matches!(
+            pool.launch_cell(&mut world, key, grain, 0.5, motion),
+            Err(ReleaseError::Invalid(_))
+        ));
+        assert!(pool.is_empty());
+        assert_eq!(world.body_count(), bodies);
+    }
+
+    let body = pool.launch_cell(&mut world, id, cell, 0.5, motion).unwrap();
+    let g = pool.iter().next().unwrap();
+    assert_eq!(g.cell(), cell);
+    assert_eq!(g.body(), body);
+    assert_eq!(world.body_mass(body), Some(0.25));
+    let actual = world.motion(body).unwrap();
+    assert_eq!(actual.position, motion.position);
+    assert!((actual.angle - motion.angle).abs() < 1e-5);
+    assert_eq!(actual.angular_velocity, motion.angular_velocity);
+    assert_eq!(actual.linear_velocity, motion.linear_velocity);
+    assert_eq!(
+        pool.launch_cell(&mut world, PhysicsId::new(3), cell, 0.5, motion),
+        Err(ReleaseError::Capacity)
+    );
+    assert_eq!(pool.len(), 1);
+    assert_eq!(world.body_count(), bodies + 1);
+    assert!(!world.contains_entity(PhysicsId::new(3)));
+    pool.audit(&world).unwrap();
+}

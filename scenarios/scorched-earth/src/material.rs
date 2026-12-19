@@ -9,6 +9,8 @@ pub struct MaterialBalance {
     pub initial: u64,
     pub solid: u64,
     pub loose: u64,
+    /// Unfired material in the two Valley stores, zero elsewhere.
+    pub stored: u64,
 }
 
 /// The solid fields, loose pool and IDs of one physical terrain experiment.
@@ -533,10 +535,11 @@ impl Duel {
         }
         let balance = MaterialBalance {
             initial: self.initial_cells,
+            stored: self.stored_cells(),
             solid,
             loose: self.loose_cells() as u64,
         };
-        if balance.solid + balance.loose != balance.initial {
+        if balance.solid + balance.loose + balance.stored != balance.initial {
             return Err(TerrainError("material conservation failed"));
         }
         Ok(balance)

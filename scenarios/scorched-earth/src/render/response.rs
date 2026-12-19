@@ -49,6 +49,19 @@ pub(super) fn dust(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial
     let dust = &trial.dust;
     let ground = &state.terrain[0];
     let pose = state.physics.motion(ground.assembly.body()).unwrap();
+    if let Some(raised) = state.valley_fill() {
+        for at in raised {
+            let d = Vec2::new(0.14, 0.055);
+            frame.push_primitive(
+                1,
+                RenderPrimitive::Line(RenderLine::new(
+                    point(at - d),
+                    point(at + d),
+                    Stroke::new(MINT, 1.4),
+                )),
+            );
+        }
+    }
     for &(x, y) in &dust.deposits {
         let at = ground
             .terrain
@@ -108,9 +121,10 @@ fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
             Command::Hillside,
             Command::Roof,
             Command::Collapse,
+            Command::Drop,
         ])
         .enumerate()
-        .map(|(i, (scene, command))| (scene, Vec2::new((i as f32 - 1.5) * 12., 13.5), command))
+        .map(|(i, (scene, command))| (scene, Vec2::new((i as f32 - 2.) * 9.6, 13.5), command))
 }
 
 fn toggle(scene: Landscape) -> Vec2 {
@@ -137,7 +151,7 @@ pub(crate) fn response_button(at: Vec2, scene: Landscape) -> Option<Command> {
     }
     tabs().find_map(|(_, center, command)| {
         let d = at - center;
-        (d.x.abs() <= 5.7 && d.y.abs() <= 1.25).then_some(command)
+        (d.x.abs() <= 4.55 && d.y.abs() <= 1.25).then_some(command)
     })
 }
 
@@ -220,8 +234,8 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
         rect(
             frame,
             10,
-            at - Vec2::new(5.7, 1.25),
-            at + Vec2::new(5.7, 1.25),
+            at - Vec2::new(4.55, 1.25),
+            at + Vec2::new(4.55, 1.25),
             if on { GOLD } else { RIDGE_COLOR },
         );
         text(frame, at, scene.label(), 16., if on { PLATE } else { INK });
@@ -268,7 +282,24 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
         );
         text(frame, Vec2::new(0., 7.), label, 13., MINT);
     }
-    if dust.enabled {
+    if let Some(guns) = trial.guns {
+        for (i, gun) in guns.iter().enumerate() {
+            let load = if gun.dirt { "DIRT" } else { "SHELL" };
+            let status = match gun.feed {
+                DirtFeed::Full => "  at capacity",
+                DirtFeed::Blocked => "  blocked",
+                DirtFeed::Ready => "",
+            };
+            let label = format!("P{}  {}   {} clods{}", i + 1, load, gun.remaining, status);
+            text(
+                frame,
+                Vec2::new(if i == 0 { -12. } else { 12. }, 8.95),
+                label,
+                14.,
+                TEAMS[i],
+            );
+        }
+    } else if dust.enabled {
         let detail = if dust.kept_coarse > 0 {
             format!("{} kept coarse", dust.kept_coarse)
         } else {
@@ -317,7 +348,9 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
     text(
         frame,
         at,
-        if dust.enabled {
+        if trial.guns.is_some() {
+            "J  SWITCH LOAD"
+        } else if dust.enabled {
             "J  FINE DUST"
         } else {
             "J  COARSE"

@@ -380,6 +380,13 @@ impl Duel {
     pub fn contacts(&self) -> &[host::Contact] {
         &self.contact_events
     }
+    /// Round impacts during the most recent physics step.
+    pub fn impact_events(&self) -> &[host::Impact] {
+        &self.impact_events
+    }
+    pub fn reload_ticks(&self, player: usize) -> u64 {
+        self.tanks[player].next_shot.saturating_sub(self.tick)
+    }
     pub fn contact_diagnostics(&self) -> host::ContactDiagnostics {
         self.contacts.diagnostics
     }
@@ -433,6 +440,10 @@ impl Duel {
             )
             .is_err()
         {
+            return;
+        }
+        if self.dirt_guns().is_some_and(|guns| guns[player].dirt) {
+            self.fire_dirt(physics, player);
             return;
         }
         self.launch(physics, player, true);
@@ -1021,6 +1032,9 @@ impl Duel {
         // Preserve existing observations when the experiment is disabled.
         if let Some(trial) = &state.response {
             payload["dust"] = trial.dust.observe(physics);
+            if let Some(guns) = trial.guns {
+                payload["dirt_guns"] = serde_json::json!(guns);
+            }
         }
         if let Some(course) = state.config.course {
             payload["course"] = serde_json::json!(course);
