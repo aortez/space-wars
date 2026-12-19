@@ -217,7 +217,7 @@ fn jetpack_charge_is_finite_consumed_by_lift_and_recharged_only_after_landing() 
 }
 
 #[test]
-fn spaceling_energy_nerfs_exhausted_jumps_saves_on_short_hops_and_breaks_even_walking() {
+fn short_hops_save_energy_and_walking_restores_it_after_repeated_jumps() {
     let (mut world, mut actor) = floor_fixture(0.0, Vec2::ZERO);
     settle(&mut world, &mut actor);
     let ground_y = actor.snapshot(&world).unwrap().motion.position.y;
@@ -264,7 +264,8 @@ fn spaceling_energy_nerfs_exhausted_jumps_saves_on_short_hops_and_breaks_even_wa
         "exhausted jump ({last_rise:.2} m) should be noticeably nerfed vs fresh ({first_full_rise:.2} m): {rises:?}"
     );
 
-    // Full-speed walking is break-even (neither drains nor refills); standing refills.
+    // Even at full speed a pilot recovers enough for another full
+    // takeoff in just over a second.
     let depleted = actor.energy();
     let walk = SpacelingControl {
         walk: 1.0,
@@ -274,14 +275,55 @@ fn spaceling_energy_nerfs_exhausted_jumps_saves_on_short_hops_and_breaks_even_wa
         tick(&mut world, &mut actor, walk, GRAVITY);
     }
     assert!(
-        (actor.energy() - depleted).abs() < 0.02,
-        "full walk should be break-even: before={depleted:.3} after={:.3}",
+        (actor.energy() - depleted - 0.15).abs() < 1e-4,
+        "full walk should recover 0.15 in a second, before={depleted:.3} after={:.3}",
         actor.energy()
     );
     for _ in 0..300 {
         tick(&mut world, &mut actor, SpacelingControl::default(), GRAVITY);
     }
     assert_eq!(actor.energy(), 1.0, "standing refills to full energy");
+}
+
+#[test]
+fn walking_recharges_the_pack_relative_to_the_ground() {
+    // The moving floor carries a resting pilot at full walk speed.
+    // Walking against it brings world speed back to zero.
+    for (walk, rate) in [(0., 0.25), (0.5, 0.20), (-1., 0.15)] {
+        let angle = 1.2;
+        let up = Vec2::Y.rotate_radians(angle);
+        let velocity = right(up) * SpacelingSpec::default().walk_speed;
+        let (mut world, mut pilot) = floor_fixture(angle, velocity);
+        assert!(world.set_pose(pilot.body(), up * pilot.spec().half_height(), angle, true));
+        assert!(world.set_velocity(pilot.body(), velocity, 0., true));
+        let gravity = -up * crate::SURFACE_GRAVITY;
+        for _ in 0..60 {
+            tick(&mut world, &mut pilot, SpacelingControl::default(), gravity);
+        }
+        assert!(pilot.equip_jetpack(0.));
+        let control = SpacelingControl {
+            walk,
+            jump_held: false,
+        };
+        for _ in 0..60 {
+            tick(&mut world, &mut pilot, control, gravity);
+        }
+        let pack = pilot.jetpack().unwrap();
+        assert!(
+            (pack.charge - rate).abs() < 1e-4,
+            "walk {walk}, charge {}",
+            pack.charge
+        );
+        assert_eq!(pilot.energy(), pack.charge);
+        assert!(!pack.active);
+        if walk == -1. {
+            // Releasing the stick while still moving does not immediately
+            // restore the standing rate.
+            assert!(pilot.snapshot(&world).unwrap().relative_speed.abs() > 4.9);
+            tick(&mut world, &mut pilot, SpacelingControl::default(), gravity);
+            assert!((pilot.energy() - pack.charge - rate * DT).abs() < 1e-5);
+        }
+    }
 }
 
 #[test]

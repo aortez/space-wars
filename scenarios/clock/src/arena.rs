@@ -205,14 +205,16 @@ impl Owner {
                 let bodies = count(&ids::canonical::CROW) + count(&ids::canonical::CROW_PERCHES);
                 Population::new(bodies, bodies)
             }
-            // Its body, its perch and the hand joint on a loose branch.
+            // Suit, perch and optional pod jet. The hand, peg and clamp
+            // can all be connected until the pilot lets go.
             Self::Stranded => {
-                let bodies =
-                    count(&ids::canonical::STRANDED) + count(&ids::canonical::STRANDED_PERCHES);
+                let bodies = count(&ids::canonical::STRANDED)
+                    + count(&ids::canonical::STRANDED_PERCHES)
+                    + count(&ids::canonical::STRANDED_THRUSTER);
                 Population {
                     bodies,
                     colliders: bodies,
-                    joints: 1,
+                    joints: 3,
                 }
             }
             // The board, packed or set up, the duck and the crow, each with
@@ -272,7 +274,7 @@ impl Owner {
             Self::Fixture(index) => &FIXTURE_OWNER_BALLS[index as usize],
             Self::Spider => &[SPIDER, SPIDER_FRAME, SPIDER_SURFACES],
             Self::Crow => &[CROW, CROW_PERCHES],
-            Self::Stranded => &[STRANDED, STRANDED_PERCHES],
+            Self::Stranded => &[STRANDED, STRANDED_PERCHES, STRANDED_THRUSTER],
             Self::Chess => &[CHESS_BOARD, CHESS_CROW, CHESS_DUCK],
         }
     }
@@ -1667,6 +1669,8 @@ pub(crate) mod ids {
         pub(crate) const MAGPIE: Range<u64> = 8601..8602;
         /// A stranded spaceling's body.
         pub(crate) const STRANDED: Range<u64> = 8701..8702;
+        /// The auxiliary jet a stranded survivor can take from its pod.
+        pub(crate) const STRANDED_THRUSTER: Range<u64> = 8702..8703;
         /// A stranded spaceling's perches: the digit block it stands on, and
         /// the one it is going to.
         pub(crate) const STRANDED_PERCHES: Range<u64> =
@@ -1778,6 +1782,7 @@ pub(crate) mod ids {
             ("CROW_PERCHES", CROW_PERCHES),
             ("MAGPIE", MAGPIE),
             ("STRANDED", STRANDED),
+            ("STRANDED_THRUSTER", STRANDED_THRUSTER),
             ("STRANDED_PERCHES", STRANDED_PERCHES),
             ("CHESS_BOARD", CHESS_BOARD),
             ("CHESS_DUCK", CHESS_DUCK),

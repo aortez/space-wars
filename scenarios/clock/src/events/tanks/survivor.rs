@@ -40,10 +40,7 @@ use engine_rapier::{
         SpacelingControl, SpacelingGetUpResult, SpacelingSpec, jetpack,
     },
     terrain::RadialImpulse,
-    world::{
-        BodyRole, BodySpec, ColliderId, ColliderMassProperties, ColliderRole, ColliderSpec,
-        RayCastOptions,
-    },
+    world::{BodyRole, BodySpec, ColliderId, ColliderRole, RayCastOptions},
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use scenario_scorched_earth::host::{Aim, HostedDuel, ShotSource, TankState};
@@ -76,21 +73,6 @@ pub const BOARD_TICKS: u64 = 4 * FIXED_HZ as u64 / 5;
 /// The suit, its nozzle and its flag are drawn on a frame twice the
 /// spaceling's size.
 pub const SUIT_SCALE: f32 = 0.5;
-/// The pod's outline in the duel's units, around its body's origin: a flat
-/// base and a domed top. The dome above the hinge's height is the hatch.
-pub const POD: [Vec2; 7] = [
-    Vec2::new(-0.48, -0.45),
-    Vec2::new(0.48, -0.45),
-    Vec2::new(0.48, 0.05),
-    Vec2::new(0.34, 0.37),
-    Vec2::new(0.0, 0.5),
-    Vec2::new(-0.34, 0.37),
-    Vec2::new(-0.48, 0.05),
-];
-/// The area inside [`POD`], in the duel's units.
-const POD_AREA: f32 = 0.79;
-/// The hatch's hinge, on the pod's outline.
-pub const HINGE: Vec2 = Vec2::new(-0.48, 0.05);
 /// How long the hatch takes to swing open.
 pub const OPEN_TICKS: u64 = 2 * FIXED_HZ as u64 / 5;
 /// How long a spaceling looks around, then waves, before its beam may come.
@@ -1065,21 +1047,7 @@ impl Survivors {
         let scale = self.scale;
         let position = Self::clear_of(world, motion.position, Vec2::new(0.48, 0.5) * scale);
         let entity = PhysicsId::new(canonical::TANKS_SURVIVORS.start + 2 + slot as u64);
-        let mut shell = ColliderSpec::convex_polygon(
-            ColliderId::new(entity, ColliderRole::PRIMARY, 0),
-            POD.map(|corner| corner * scale).to_vec(),
-        );
-        shell.collision_groups = wreck::GROUPS;
-        shell.friction = 0.6;
-        shell.restitution = 0.0;
-        // Its weight lies in its base, so it takes a steep landing to tip it
-        // over, as a weighted toy's does.
-        let mass = POD_AREA * scale * scale;
-        shell.mass_properties = Some(ColliderMassProperties {
-            center: Vec2::new(0.0, -0.3) * scale,
-            mass,
-            inertia: mass * 0.15 * scale * scale,
-        });
+        let shell = pod::shell(entity, scale);
         let body = BodyId::new(entity, BodyRole::PRIMARY);
         assert!(
             world.insert_body(
@@ -2335,6 +2303,7 @@ impl Survivors {
             scale: self.scale,
             fall,
             energy: pilot.energy(),
+            pod: survivor.pod,
             seed,
         })
     }

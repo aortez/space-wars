@@ -10,7 +10,7 @@ fn lost_at_six() -> Build {
         upper,
         cleat,
         start: built,
-    } = tight_ledge(4550);
+    } = tight_ledge(4566);
     let shelf = standing_on(&state, upper);
     state.config.rain_amount = ClockRainAmount::Heavy;
     start(&mut state, ClockEventKind::Rain);
@@ -201,14 +201,20 @@ fn a_floor_search_keeps_enough_charge_to_divert_before_boarding() {
         cleat,
         step,
         ..
-    } = tight_ledge(81 * SECOND);
+    } = tight_ledge(4876);
     state.config.rain_amount = ClockRainAmount::Heavy;
     start(&mut state, ClockEventKind::Rain);
     while state.event_kind().is_some() {
         advance_clock(&mut state);
     }
-    let onset = state.simulation_tick() + 96 * SECOND;
-    advance_to(&mut state, onset);
+    // Catch the boarding decision itself. Walking can change the
+    // charge on arrival and how long the pilot rests before takeoff.
+    for _ in 0..100 * SECOND {
+        advance_clock(&mut state);
+        if spaceling(&state).boarding().is_some() {
+            break;
+        }
+    }
     let pilot = spaceling(&state);
     let suit = pilot
         .spaceling
@@ -300,7 +306,7 @@ fn rising_water_on_the_recovered_step_can_outweigh_an_earlier_failure_upstairs()
         upper,
         cleat,
         ..
-    } = tight_ledge(5960);
+    } = tight_ledge(100 * SECOND);
     let high = standing_on(&state, upper);
     state.config.rain_amount = ClockRainAmount::Heavy;
     start(&mut state, ClockEventKind::Rain);
@@ -391,7 +397,7 @@ fn a_storm_at_takeoff_costs_the_step_but_keeps_the_upper_refuge() {
         upper,
         cleat,
         ..
-    } = lift_after_rain(5510, ClockRainAmount::Heavy);
+    } = lift_after_rain(92 * SECOND, ClockRainAmount::Heavy);
     let pilot = spaceling(&state);
     let world = state.arena.world().unwrap();
     let foot = pilot.spaceling.snapshot(world).unwrap().support.unwrap();

@@ -414,7 +414,15 @@ fn a_fresh_cut_still_needs_a_destination_on_the_exposed_side() {
 
 #[test]
 fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
-    let (mut state, site, wood) = build_with_seed(9556, [3, 24, 0]);
+    // The three-second opening no longer produces a step. At 1.5 s
+    // the pilot builds on the 2 and reaches the far bank before 03:30.
+    let (mut state, site, wood) = build_after_shower(first_shower_after(
+        16. / 9.,
+        9556,
+        [3, 24, 0],
+        advance_clock,
+        SECOND + SECOND / 2,
+    ));
     assert_eq!(site.key, [2, 2, 0]);
     for _ in 0..154 * SECOND {
         advance_clock(&mut state);

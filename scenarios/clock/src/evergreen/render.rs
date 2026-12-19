@@ -142,13 +142,40 @@ impl Evergreen {
             let pose = Frame::of(world, piece.body);
             // Loose cargo crosses the face in the same plane as the hand.
             let layer = crate::render::CREATURE_LAYER;
-            frame.push_primitive(layer, board(pose, piece.half, Color::rgb(0.67, 0.41, 0.20)));
-            // A pale cut face keeps the moving piece legible as it turns.
+            // A plank can come off either face of a quarter-turned block.
+            // Keep the grain along the long edge as the cargo turns.
+            let (pose, half) = if piece.half.x < piece.half.y {
+                (
+                    Frame {
+                        angle: pose.angle + std::f32::consts::FRAC_PI_2,
+                        ..pose
+                    },
+                    Vec2::new(piece.half.y, piece.half.x),
+                )
+            } else {
+                (pose, piece.half)
+            };
+            let plank = half.y <= 0.5 * engine_rapier::spaceling::joinery::PLANK_THICKNESS;
+            let color = if plank {
+                Color::rgb(0.87, 0.54, 0.22)
+            } else {
+                Color::rgb(0.67, 0.41, 0.20)
+            };
+            frame.push_primitive(layer, board(pose, half, color));
+            if plank {
+                for (y, color) in [(0.75, CUT_FACE), (-0.75, Color::rgb(0.47, 0.24, 0.11))] {
+                    let line = Frame {
+                        at: pose.point(Vec2::Y * (half.y * y)),
+                        ..pose
+                    };
+                    frame.push_primitive(layer, board(line, Vec2::new(half.x, 0.012), color));
+                }
+            }
             let end = Frame {
-                at: pose.point(Vec2::X * (piece.half.x - 0.035)),
+                at: pose.point(Vec2::X * (half.x - 0.035)),
                 ..pose
             };
-            frame.push_primitive(layer, board(end, Vec2::new(0.035, piece.half.y), CUT_FACE));
+            frame.push_primitive(layer, board(end, Vec2::new(0.035, half.y), CUT_FACE));
         }
         let mut bulbs = Vec::new();
         for b in self.wood.values() {

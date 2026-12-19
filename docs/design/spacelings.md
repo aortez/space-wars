@@ -12,6 +12,29 @@ ship, or operate a rover. **Entity** remains the generic engine term for an
 object or assembly. The reusable mechanics live in `engine-rapier::spaceling`;
 the dedicated testbed is **Spaceling Lab** (`spaceling-lab`).
 
+## Walking, jumping and jetpack charge
+
+Clock, Spaceling Lab and Spacewars all use the
+[same suit](../../crates/engine-rapier/src/spaceling.rs). A jump and a
+jetpack burn draw on one reserve. A balanced pilot recovers energy on
+support with Jump released. Standing still restores 25% of a full
+reserve each second. Half speed restores 20% and full walking speed
+restores 15%. A pilot walking at full speed for two seconds earns
+enough for another full jump, even starting from empty.
+
+The rate tapers linearly with the greater of the requested pace and
+actual speed along the support, each measured as a fraction of walk
+speed. Standing on a moving platform still gets the full standing
+rate. Pushing into a wall at full input gets the walking rate. The
+[tests](../../crates/engine-rapier/src/spaceling/tests/jetpack.rs)
+also cover releasing the control while coasting, short hops, jump
+fatigue and holding Jump through touchdown.
+
+The [flat and planet training recipes](../../crates/engine-agent/src/creature_task.rs)
+use `spaceling_flat_arrival_v3` and `spaceling_planet_arrival_v3`.
+Start new runs for those tasks. Their v2 recipes used different recovery
+timing. The observation and control formats are unchanged.
+
 ## First slice
 
 Build a playable `spaceling-lab` scenario, using one dynamic capsule per spaceling in

@@ -1,5 +1,7 @@
 //! Bare pieces of wood. The host chooses where the piece starts and supplies
-//! gravity. Its length runs along local X and its depth equals its width.
+//! gravity. New stock runs along local X with depth equal to its width.
+//! Sawing can shorten either axis while preserving the stock's depth.
+//! Use the body's mass for an existing piece.
 use crate::world::{BodyId, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsWorld};
 use engine_core::Vec2;
 
