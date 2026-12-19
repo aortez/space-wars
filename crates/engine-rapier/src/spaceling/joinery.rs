@@ -13,6 +13,9 @@ use crate::{
 use engine_core::Vec2;
 use engine_material::{Beam, Connection, WOOD};
 
+mod stand;
+pub use stand::TestStand;
+
 /// Allow for solver contact slop, never pull the pieces into position.
 const GAP: f32 = 0.01;
 
