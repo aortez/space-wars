@@ -9,9 +9,10 @@ Stage 1 of moving Clock duck training from 1D heightfield execution to genuine
 1. **No gameplay cheats.** The duck keeps its ordinary moveset, controls
    (`move`, `jump`, `run`, `dive`, ledge catch/climb/release), and unified
    regenerating organism energy (`energy_fraction` in `CreatureBody`:
-   standing refills in 2 s, full walking is break-even, sprinting and ledge
-   hanging drain at `-0.25/s`, jumping spends `0.12` takeoff + `0.19/s`
-   ascent hold with soft `0.65x` low-energy velocity fatigue below `0.20`)
+   standing refills in 2 s at `+0.50/s`, full walking recovers gently at
+   `+0.15/s`, sprinting and ledge hanging drain at `-0.25/s`, jumping spends
+   `0.12` takeoff + `0.19/s` ascent hold with soft `0.65x` low-energy velocity
+   fatigue below `0.20`)
    identically for brains, people, and the scripted baseline.
 2. **Unchanged C3 senses and recurrent working memory.** Courses stay inside Clock's
    `PhysicsWorld` and reuse `creature_polar_v2` without changing input dimensions,
@@ -125,7 +126,7 @@ On 2D portal courses, each visit runs:
    on `wp.surface`), preventing ceiling-underside tagging.
 3. After the final waypoint, open the exit portal and point `goal` at it.
 
-Scoring preserves the six-term lexicographic `Score` layout (`clock_duck_arrival_v16`)
+Scoring preserves the six-term lexicographic `Score` layout (`clock_duck_arrival_v17`)
 so the existing UI plot, score table, and both-doors fitness ranking work across
 both legacy 1D and new 2D courses:
 

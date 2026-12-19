@@ -49,7 +49,11 @@ use std::{cmp::Ordering, ops::Add};
 /// (`energy_fraction` in `CreatureBody`, break-even walking, sprint/ledge
 /// drain, jump takeoff + ascent-hold cost with soft low-energy velocity
 /// fatigue, shared identically by human players, scripted duck, and brains).
-pub const RECIPE: &str = "clock_duck_arrival_v16";
+/// Version 17 adds gentle energy recovery while walking at full pace
+/// (`+0.15/s`, linearly tapering from `+0.50/s` standing) so walking between
+/// obstacles recharges burst-sprints and jumps while keeping exhausted
+/// held-sprinting at `0` until Run is released.
+pub const RECIPE: &str = "clock_duck_arrival_v17";
 pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
 pub const PATTERNS: [ClockDuckCoursePattern; 10] = ClockDuckCoursePattern::ALL;
 
