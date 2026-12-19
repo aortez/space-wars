@@ -122,9 +122,10 @@ fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
             Command::Roof,
             Command::Collapse,
             Command::Drop,
+            Command::Course,
         ])
         .enumerate()
-        .map(|(i, (scene, command))| (scene, Vec2::new((i as f32 - 2.) * 9.6, 13.5), command))
+        .map(|(i, (scene, command))| (scene, Vec2::new((i as f32 - 2.5) * 8., 13.5), command))
 }
 
 fn toggle(scene: Landscape) -> Vec2 {
@@ -151,7 +152,7 @@ pub(crate) fn response_button(at: Vec2, scene: Landscape) -> Option<Command> {
     }
     tabs().find_map(|(_, center, command)| {
         let d = at - center;
-        (d.x.abs() <= 4.55 && d.y.abs() <= 1.25).then_some(command)
+        (d.x.abs() <= 3.8 && d.y.abs() <= 1.25).then_some(command)
     })
 }
 
@@ -234,8 +235,8 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
         rect(
             frame,
             10,
-            at - Vec2::new(4.55, 1.25),
-            at + Vec2::new(4.55, 1.25),
+            at - Vec2::new(3.8, 1.25),
+            at + Vec2::new(3.8, 1.25),
             if on { GOLD } else { RIDGE_COLOR },
         );
         text(frame, at, scene.label(), 16., if on { PLATE } else { INK });
@@ -299,6 +300,42 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
                 TEAMS[i],
             );
         }
+    } else if let (Some(guns), Some(report)) = (state.water_guns(), state.flood_report()) {
+        for (i, gun) in guns.iter().enumerate() {
+            let label = if gun.blocked {
+                "BLOCKED"
+            } else if gun.water {
+                "JET"
+            } else {
+                "SHELL"
+            };
+            text(
+                frame,
+                Vec2::new(if i == 0 { -16. } else { 16. }, 8.95),
+                format!(
+                    "P{}  {}  {:.1} m³",
+                    i + 1,
+                    label,
+                    f64::from(gun.remaining) * WaterGun::VOLUME
+                ),
+                14.,
+                TEAMS[i],
+            );
+        }
+        let amount = if (0.0000005..0.001).contains(&report.downstream) {
+            format!("{:.0} mL", report.downstream * 1e6)
+        } else if (0.001..0.1).contains(&report.downstream) {
+            format!("{:.1} L", report.downstream * 1e3)
+        } else {
+            format!("{:.2} m³", report.downstream)
+        };
+        text(
+            frame,
+            Vec2::new(0., 8.95),
+            format!("{amount} downstream"),
+            14.,
+            WATER_LINE,
+        );
     } else if dust.enabled {
         let detail = if dust.kept_coarse > 0 {
             format!("{} kept coarse", dust.kept_coarse)
@@ -348,7 +385,7 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
     text(
         frame,
         at,
-        if trial.guns.is_some() {
+        if trial.guns.is_some() || trial.flood.is_some() {
             "J  SWITCH LOAD"
         } else if dust.enabled {
             "J  FINE DUST"
@@ -367,5 +404,63 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
         (20., "T reset"),
     ] {
         text(frame, Vec2::new(x, floor - 13.45), label, 13., INK);
+    }
+}
+
+const WATER_LINE: RenderColor = RenderColor::rgb(0.46, 0.93, 1.);
+
+pub(super) fn water(frame: &mut RenderFrame, water: &engine_water::WaterWorld) {
+    // Trace a single outline per connected sheet. Drawing a translucent
+    // rectangle for each cell leaves bright seams where their pixels overlap.
+    let tint = RenderColor::rgba(0.05, 0.54, 0.87, 0.48);
+    let mut wet = water.pools()[0]
+        .columns()
+        .filter(|c| c.surface - c.bed >= 0.02)
+        .peekable();
+    let mut bed = Vec::new();
+    let mut top = Vec::new();
+    while let Some(mut c) = wet.next() {
+        let mut x = c.left as f32;
+        bed.push(Vec2::new(x, c.bed as f32));
+        top.push(Vec2::new(x, c.surface as f32));
+        loop {
+            x = (c.left + c.width) as f32;
+            let next = wet
+                .next_if(|n| n.left == c.left + c.width && c.surface > n.bed && n.surface > c.bed);
+            let Some(n) = next else {
+                bed.push(Vec2::new(x, c.bed as f32));
+                top.push(Vec2::new(x, c.surface as f32));
+                break;
+            };
+            for (edge, a, b) in [(&mut bed, c.bed, n.bed), (&mut top, c.surface, n.surface)] {
+                if a as f32 != b as f32 {
+                    edge.push(Vec2::new(x, a as f32));
+                    edge.push(Vec2::new(x, b as f32));
+                }
+            }
+            c = n;
+        }
+        polygon(
+            frame,
+            7,
+            bed.drain(..).chain(top.iter().rev().copied()),
+            tint,
+        );
+        for pair in top.windows(2) {
+            frame.push_primitive(
+                7,
+                RenderPrimitive::Line(RenderLine::new(
+                    point(pair[0]),
+                    point(pair[1]),
+                    Stroke::new(WATER_LINE, 1.35),
+                )),
+            );
+        }
+        top.clear();
+    }
+    for i in 0..water.parcels().len() {
+        if let Some(engine_water::ParcelForm::Droplet(drop)) = water.parcel_form(i) {
+            polygon(frame, 3, drop.outline(), WATER_LINE);
+        }
     }
 }

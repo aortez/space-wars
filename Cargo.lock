@@ -5414,6 +5414,7 @@ dependencies = [
  "engine-material",
  "engine-rapier",
  "engine-terrain",
+ "engine-water",
  "serde",
  "serde_json",
 ]

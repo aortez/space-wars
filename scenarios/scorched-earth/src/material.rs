@@ -533,6 +533,9 @@ impl Duel {
                 return Err(TerrainError("nonfinite motion"));
             }
         }
+        if let Some(water) = self.flood_report() {
+            water.audit()?;
+        }
         let balance = MaterialBalance {
             initial: self.initial_cells,
             stored: self.stored_cells(),

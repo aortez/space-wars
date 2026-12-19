@@ -11,7 +11,7 @@ mod geometry;
 #[cfg(test)]
 mod tests;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Stats {
     pub pairs: u64,
     pub volume: f64,
@@ -29,6 +29,7 @@ struct Candidate {
     max: Vec2,
 }
 
+#[derive(Clone)]
 struct Group {
     sheet: Option<Sheet>,
     deep: bool,
@@ -80,6 +81,7 @@ impl Group {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Scratch {
     candidates: Vec<Candidate>,
     groups: Vec<Group>,

@@ -26,6 +26,7 @@ pub use splash::{SplashConfig, SplashVariation};
 mod deep_drain_tests;
 mod spill;
 mod supports;
+mod terrain;
 use spill::{Section, Spill};
 pub use spill::{SpillRibbon, SpillSource};
 
@@ -232,6 +233,7 @@ pub struct Column {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pool {
     enabled: bool,
+    terrain: bool,
     spec: PoolSpec,
     // Opt-in, fixed piecewise-linear beds. Keep the old flat/stepped hot path.
     slopes: Option<Vec<[f64; 2]>>,
@@ -516,6 +518,7 @@ pub struct WaterStats {
     pub stream_breakup_drops: u64,
 }
 
+#[derive(Clone)]
 pub struct WaterWorld {
     config: WaterConfig,
     pools: Vec<Pool>,
@@ -622,6 +625,7 @@ impl WaterWorld {
                     let n = spec.bed.len();
                     Pool {
                         enabled: true,
+                        terrain: false,
                         slopes: None,
                         geometry_scratch: Vec::new(),
                         spec,
@@ -1036,19 +1040,16 @@ impl WaterWorld {
         Ok(())
     }
 
-    /// Earliest descending swept intersection, including narrow receiving
-    /// columns crossed entirely within one tick. Upper ledges are not solid
-    /// below their beds, so parcels can reach an explicitly separate lower pool.
+    /// Earliest swept intersection, including narrow columns crossed in one
+    /// tick. Ledges only collect descending parcels and allow paths underneath.
+    /// Terrain is solid, so even a rising jet can hit a step.
     fn catch(&self, from: Vec2, to: Vec2, leaving_pool: Option<usize>) -> Option<(usize, usize)> {
-        if to.y > from.y {
-            return None;
-        }
         let mut hit = None;
         let mut earliest = f64::INFINITY;
         let min_x = from.x.min(to.x) as f64;
         let max_x = from.x.max(to.x) as f64;
         for (p, pool) in self.pools.iter().enumerate() {
-            if !pool.enabled || leaving_pool == Some(p) {
+            if !pool.enabled || leaving_pool == Some(p) || (!pool.terrain && to.y > from.y) {
                 continue;
             }
             let dx = pool.spec.column_width;
@@ -1065,6 +1066,15 @@ impl WaterWorld {
                 .clamp(0.0, (pool.volume.len() - 1) as f64) as usize;
             let last = ((max_x - pool.spec.left) / dx).floor().max(0.0) as usize;
             for i in first..=last.min(pool.volume.len() - 1) {
+                if pool.terrain {
+                    if let Some((t, column)) = pool.terrain_entry(i, from, to)
+                        && t < earliest
+                    {
+                        earliest = t;
+                        hit = Some((p, column));
+                    }
+                    continue;
+                }
                 if pool.slopes.is_some() {
                     if let Some(t) = pool.column(i).swept_entry(from, to)
                         && t < earliest

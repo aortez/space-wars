@@ -231,7 +231,10 @@ impl BuoyantBody {
         Self::apply_hull_forces(world, spaceling.body(), &hull, pools, config, dt)
     }
 
-    fn apply_hull_forces(
+    /// Sample an existing dynamic body with a caller-supplied hull in its
+    /// local coordinates. The same hull can serve many equal-sized grains.
+    /// Apply once per body per tick, using non-overlapping pools.
+    pub fn apply_hull_forces(
         world: &mut PhysicsWorld,
         body: BodyId,
         hull: &WaterHull,

@@ -5,10 +5,12 @@ use super::*;
 mod dust;
 pub use dust::DustReport;
 
+mod flood;
 pub mod planet;
 mod pulse;
 mod release;
 mod valley;
+pub use flood::{FloodReport, WaterGun};
 pub(super) use release::Surfaces;
 pub use valley::{DirtFeed, DirtGun};
 
@@ -29,15 +31,17 @@ pub enum Landscape {
     Canopy,
     Split,
     Valley,
+    Dam,
 }
 
 impl Landscape {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Bank,
         Self::Ridge,
         Self::Canopy,
         Self::Split,
         Self::Valley,
+        Self::Dam,
     ];
 
     pub fn label(self) -> &'static str {
@@ -47,6 +51,7 @@ impl Landscape {
             Self::Canopy => "Overhang",
             Self::Split => "Split",
             Self::Valley => "Valley",
+            Self::Dam => "Dam",
         }
     }
 
@@ -65,7 +70,7 @@ impl Landscape {
                 let y = c.y - FIELD_HEIGHT as i32 / 2;
                 let bank = x >= -7 && y <= 6 - (x - 4).max(0);
                 let feature = match self {
-                    Self::Valley => false,
+                    Self::Valley | Self::Dam => false,
                     Self::Bank => bank,
                     Self::Split => bank && !(-5..=-4).contains(&x),
                     Self::Ridge => {
@@ -80,6 +85,8 @@ impl Landscape {
                     -34
                 } else if self == Self::Valley {
                     valley::floor(x)
+                } else if self == Self::Dam {
+                    flood::floor(x)
                 } else {
                     -10
                 };
@@ -94,6 +101,13 @@ impl Landscape {
     }
 
     pub(super) fn spawn(self, seat: usize) -> Vec2 {
+        if self == Self::Dam {
+            let x = if seat == 0 { -36 } else { 20 };
+            return Vec2::new(
+                x as f32 * CELL_SIZE,
+                flood::floor(x) as f32 * CELL_SIZE + 1.6,
+            );
+        }
         let x = match (seat, self) {
             (0, Self::Valley) => -11.,
             (_, Self::Valley) => 11.,
@@ -143,6 +157,7 @@ pub(super) struct Trial {
     pub last: ResponseReport,
     pub dust: dust::Dust,
     pub guns: Option<[DirtGun; 2]>,
+    pub flood: Option<Box<flood::Flood>>,
 }
 
 impl Trial {
@@ -151,6 +166,7 @@ impl Trial {
             scene,
             last: ResponseReport::default(),
             dust: dust::Dust::new(),
+            flood: None,
             guns: (scene == Landscape::Valley).then(|| [DirtGun::new(true), DirtGun::new(false)]),
         }
     }
@@ -181,6 +197,13 @@ impl ScorchedState {
             state.tanks[1].elevation = cannon::MIN_ELEVATION;
             state.tanks[1].speed = 31.;
             state.initial_cells += state.stored_cells();
+        } else if scene == Landscape::Dam {
+            state.tanks[0].elevation = cannon::MIN_ELEVATION;
+            state.tanks[0].speed = 12.2;
+            state.tanks[1].elevation = 19f32.to_radians();
+            state.tanks[1].speed = 39.;
+            let water = flood::Flood::new(&state.terrain[0]);
+            state.response.as_mut().unwrap().flood = Some(Box::new(water));
         }
         state
     }
@@ -201,6 +224,12 @@ impl ScorchedState {
             Command::Roof => Landscape::Canopy,
             Command::Collapse => Landscape::Split,
             Command::Drop => Landscape::Valley,
+            Command::Course => Landscape::Dam,
+            Command::Barrage if scene == Landscape::Dam => {
+                let selected = self.selected;
+                self.flood_mut().unwrap().guns[selected].switch();
+                return true;
+            }
             Command::Barrage if scene == Landscape::Valley => {
                 let selected = self.selected;
                 self.valley_gun_mut(selected).switch();
@@ -211,7 +240,8 @@ impl ScorchedState {
                 Landscape::Ridge => Landscape::Canopy,
                 Landscape::Canopy => Landscape::Split,
                 Landscape::Split => Landscape::Valley,
-                Landscape::Valley => Landscape::Bank,
+                Landscape::Valley => Landscape::Dam,
+                Landscape::Dam => Landscape::Bank,
             },
             Command::Strength if !matches!(scene, Landscape::Bank | Landscape::Split) => {
                 return true;
@@ -229,7 +259,7 @@ impl ScorchedState {
         };
         let two = self.config.two_player;
         let previous = &self.response.as_ref().unwrap().dust.totals;
-        let fine = next == Landscape::Valley
+        let fine = matches!(next, Landscape::Valley | Landscape::Dam)
             || command == Command::Strength
             || (previous.enabled ^ (command == Command::Barrage));
         let coat = fine

@@ -1,0 +1,266 @@
+//! Finite jets, stepped terrain and a lower basin exposed by an actual cut.
+use super::*;
+use engine_rapier::buoyancy::{BuoyancyConfig, BuoyantBody};
+use engine_terrain::TerrainError;
+use engine_water::immersion::{HullShape, WaterHull};
+use engine_water::{Boundary, Parcel, PoolSpec, WaterConfig, WaterProfile, WaterWorld};
+
+const STEP: f64 = 1. / FIXED_HZ as f64;
+const WIDTH: f64 = CELL_SIZE as f64;
+const DOWNSTREAM: f64 = 2.75;
+const CAPACITY: usize = 256;
+
+/// Cell centres relative to the field origin.
+pub(super) fn floor(x: i32) -> i32 {
+    match x {
+        ..=-20 => 2,
+        -19..=-9 => 2 - (x + 20) * 2 / 3,
+        -8..=1 => -6,
+        2..=5 => 3,
+        6..=27 => -12,
+        _ => (x - 27 - 12).min(2),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct WaterGun {
+    pub water: bool,
+    pub remaining: u16,
+    pub blocked: bool,
+}
+
+impl WaterGun {
+    pub const STOCK: u16 = 192;
+    pub const VOLUME: f64 = 0.125;
+
+    fn new(water: bool) -> Self {
+        Self {
+            water,
+            remaining: Self::STOCK,
+            blocked: false,
+        }
+    }
+    pub(super) fn switch(&mut self) {
+        self.water = !self.water;
+        self.blocked = false;
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Flood {
+    pub guns: [WaterGun; 2],
+    world: WaterWorld,
+    last_hash: u64,
+    immersed: [f64; 2],
+}
+
+/// Volumes are in cubic metres. Downstream is the part of the current pool
+/// beyond the dam. Immersion is the last force sample for each chassis.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct FloodReport {
+    pub stored: f64,
+    pub in_flight: f64,
+    pub pooled: f64,
+    pub downstream: f64,
+    pub drained: f64,
+    pub immersed: [f64; 2],
+}
+
+impl FloodReport {
+    pub fn audit(&self) -> Result<(), TerrainError> {
+        let total = self.stored + self.in_flight + self.pooled + self.drained;
+        let expected = 2. * f64::from(WaterGun::STOCK) * WaterGun::VOLUME;
+        if [
+            self.stored,
+            self.in_flight,
+            self.pooled,
+            self.downstream,
+            self.drained,
+        ]
+        .iter()
+        .any(|v| !v.is_finite() || *v < 0.)
+            || self.immersed.iter().any(|f| !(0.0..=1.0).contains(f))
+            || (total - expected).abs() > 1e-8
+            || self.downstream > self.pooled + 1e-8
+        {
+            return Err(TerrainError("water balance failed"));
+        }
+        Ok(())
+    }
+}
+
+fn bed(field: &Terrain) -> [f64; FIELD_WIDTH as usize] {
+    let mut bed = [-(FIELD_HEIGHT as f64) * WIDTH * 0.5; FIELD_WIDTH as usize];
+    let (rows, remainder) = field.cells().as_chunks::<{ FIELD_WIDTH as usize }>();
+    debug_assert!(remainder.is_empty());
+    for (y, row) in rows.iter().enumerate() {
+        let top = (y as f64 + 1. - FIELD_HEIGHT as f64 * 0.5) * WIDTH;
+        for (i, cell) in row.iter().enumerate() {
+            if cell.material != MaterialId::VOID {
+                bed[i] = top;
+            }
+        }
+    }
+    bed
+}
+
+impl Flood {
+    pub(super) fn new(ground: &TerrainFragment) -> Self {
+        let profile = bed(&ground.terrain);
+        let config = WaterProfile::CandidateV1.apply(WaterConfig {
+            gravity: GRAVITY as f64,
+            max_parcels: CAPACITY,
+            impact_response: 0.45,
+            ..Default::default()
+        });
+        let mut world = WaterWorld::new(
+            config,
+            vec![PoolSpec {
+                left: -WIDTH * FIELD_WIDTH as f64 / 2.,
+                column_width: WIDTH,
+                bed: profile.to_vec(),
+                boundaries: [Boundary::Closed; 2],
+            }],
+        )
+        .unwrap();
+        world.set_terrain_bed(0, &profile).unwrap();
+        Self {
+            world,
+            guns: [WaterGun::new(true), WaterGun::new(false)],
+            last_hash: ground.hash,
+            immersed: [0.; 2],
+        }
+    }
+
+    pub(crate) fn refresh(&mut self, ground: &TerrainFragment) {
+        if self.last_hash != ground.hash {
+            self.world
+                .set_terrain_bed(0, &bed(&ground.terrain))
+                .expect("bounded Scorched field");
+            self.last_hash = ground.hash;
+        }
+    }
+    fn report(&self) -> FloodReport {
+        let s = self.world.stats();
+        let downstream = self.world.pools()[0]
+            .columns()
+            .filter(|c| c.left >= DOWNSTREAM)
+            .map(|c| c.volume)
+            .sum();
+        FloodReport {
+            stored: self
+                .guns
+                .iter()
+                .map(|g| f64::from(g.remaining) * WaterGun::VOLUME)
+                .sum(),
+            pooled: s.pooled,
+            in_flight: s.in_flight,
+            drained: s.drained,
+            downstream,
+            immersed: self.immersed,
+        }
+    }
+
+    pub(crate) fn observe(&self) -> serde_json::Value {
+        let columns: Vec<_> = self.world.pools()[0]
+            .columns()
+            .map(|c| [c.bed, c.volume, c.velocity])
+            .collect();
+        let jets: Vec<_> = self
+            .world
+            .parcels()
+            .iter()
+            .map(|d| (d.position, d.velocity, d.volume))
+            .collect();
+        serde_json::json!({"guns":self.guns,"balance":self.report(),"columns":columns,"jets":jets})
+    }
+}
+
+impl Duel {
+    pub(super) fn flood_mut(&mut self) -> Option<&mut Flood> {
+        self.response.as_mut()?.flood.as_deref_mut()
+    }
+    pub fn water_guns(&self) -> Option<&[WaterGun; 2]> {
+        Some(&self.response.as_ref()?.flood.as_ref()?.guns)
+    }
+    pub fn flood_report(&self) -> Option<FloodReport> {
+        Some(self.response.as_ref()?.flood.as_ref()?.report())
+    }
+    pub fn water(&self) -> Option<&WaterWorld> {
+        Some(&self.response.as_ref()?.flood.as_ref()?.world)
+    }
+    pub(crate) fn fire_water(&mut self, physics: &PhysicsWorld, player: usize) {
+        if self.water_guns().unwrap()[player].remaining == 0 {
+            return;
+        }
+        let tank = self.tanks[player];
+        let barrel = self.barrel(physics, player);
+        let blocked = self
+            .barrel_sweep(physics, tank.body.entity, barrel)
+            .is_some();
+        let carriage = self.carriage(physics, tank.body).unwrap();
+        let jet = Parcel {
+            position: barrel.muzzle,
+            velocity: cannon::launch_velocity(tank.direction(), tank.speed, barrel.pivot, carriage),
+            volume: WaterGun::VOLUME,
+            duration: STEP,
+            horizontal_bounds: None,
+        };
+        let flood = self.flood_mut().unwrap();
+        let gun = &mut flood.guns[player];
+        gun.blocked = blocked || flood.world.add_falling(jet).is_err();
+        if !gun.blocked {
+            gun.remaining -= 1;
+            self.tanks[player].next_shot = self.tick + 1;
+        }
+    }
+
+    pub(crate) fn step_water(&mut self, physics: &mut PhysicsWorld) {
+        let Some(trial) = self.response.as_mut() else {
+            return;
+        };
+        let Some(flood) = trial.flood.as_mut() else {
+            return;
+        };
+        // Only the standalone Dam trial owns this world and its force pass.
+        physics.clear_forces();
+        flood.world.step(STEP).unwrap();
+        let circle = |radius| WaterHull::new(HullShape::Circle { radius }).unwrap();
+        let wheel = circle(self.config.wheel_tuning.radius);
+        let clod = circle(CELL_SIZE * 0.5);
+        let fine = circle(CELL_SIZE * 0.5 / dust::DIVISIONS as f32);
+        let shell = circle(cannon::ROUND_RADIUS);
+        let apply = |world: &mut PhysicsWorld, body, hull: &WaterHull| {
+            BuoyantBody::apply_hull_forces(
+                world,
+                body,
+                hull,
+                flood.world.pools(),
+                BuoyancyConfig::default(),
+                STEP,
+            )
+        };
+        for (i, tank) in self.tanks.iter().enumerate() {
+            let forces = BuoyantBody::apply_box_forces(
+                physics,
+                tank.body,
+                &flood.world,
+                BuoyancyConfig::default(),
+                STEP,
+            );
+            flood.immersed[i] = forces.expect("stock tank chassis").submerged_fraction;
+            for body in &self.running_gear[i].bodies()[1..] {
+                apply(physics, *body, &wheel);
+            }
+        }
+        for g in self.loose.iter() {
+            apply(physics, g.body(), &clod);
+        }
+        for p in &trial.dust.packets {
+            apply(physics, p.grain.body(), &fine);
+        }
+        for s in &self.shells {
+            apply(physics, s.body, &shell);
+        }
+    }
+}

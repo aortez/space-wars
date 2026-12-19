@@ -169,7 +169,9 @@ impl WaterWorld {
             return Err(WaterError::InvalidInput);
         }
         if !bodies.is_empty()
-            && (pool.slopes.is_some() || pool.spec.bed.iter().any(|bed| *bed != pool.spec.bed[0]))
+            && (pool.terrain
+                || pool.slopes.is_some()
+                || pool.spec.bed.iter().any(|bed| *bed != pool.spec.bed[0]))
         {
             return Err(WaterError::InvalidGeometry);
         }

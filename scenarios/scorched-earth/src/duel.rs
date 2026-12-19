@@ -442,6 +442,10 @@ impl Duel {
         {
             return;
         }
+        if self.water_guns().is_some_and(|guns| guns[player].water) {
+            self.fire_water(physics, player);
+            return;
+        }
         if self.dirt_guns().is_some_and(|guns| guns[player].dirt) {
             self.fire_dirt(physics, player);
             return;
@@ -691,6 +695,7 @@ impl Duel {
         ground_checks: [driving::GroundCheckFn; 2],
         support_checks: [driving::SupportCheckFn; 2],
     ) -> Vec<engine_rapier::world::SurfaceDrive> {
+        self.step_water(physics);
         self.impact_events.clear();
         self.contact_events.clear();
         let drives = self.prepare_driving(
@@ -962,6 +967,9 @@ impl Duel {
         self.settle(physics);
         if let Some(trial) = &mut self.response {
             trial.dust.settle(physics, &mut self.terrain[0], self.tick);
+            if let Some(flood) = &mut trial.flood {
+                flood.refresh(&self.terrain[0]);
+            }
         }
         for (slot, tank) in self.tanks.iter_mut().enumerate() {
             let position = self.placement.point_from_world(
@@ -1032,6 +1040,9 @@ impl Duel {
         // Preserve existing observations when the experiment is disabled.
         if let Some(trial) = &state.response {
             payload["dust"] = trial.dust.observe(physics);
+            if let Some(flood) = &trial.flood {
+                payload["water"] = flood.observe();
+            }
             if let Some(guns) = trial.guns {
                 payload["dirt_guns"] = serde_json::json!(guns);
             }

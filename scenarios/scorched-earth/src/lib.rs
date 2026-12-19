@@ -50,7 +50,9 @@ pub use drop_test::DropHeight;
 pub use engine_rapier::terrain::DirtStrength as BankStrength;
 pub use material::MaterialBalance;
 pub use response::planet;
-pub use response::{DirtFeed, DirtGun, DustReport, Landscape, ResponseReport};
+pub use response::{
+    DirtFeed, DirtGun, DustReport, FloodReport, Landscape, ResponseReport, WaterGun,
+};
 pub use suspension::WheelTuning;
 
 pub const FIXED_HZ: u32 = 60;

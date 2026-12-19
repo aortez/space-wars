@@ -247,10 +247,15 @@ impl WaterWorld {
                 let first = ((left - new.left) / new.column_width).floor() as usize;
                 let last = (((right - new.left) / new.column_width).ceil() as usize)
                     .min(pool.volume.len());
-                for j in first..last {
+                for (j, volume) in pool
+                    .geometry_scratch
+                    .iter_mut()
+                    .enumerate()
+                    .take(last)
+                    .skip(first)
+                {
                     let x = new.left + j as f64 * new.column_width;
-                    pool.geometry_scratch[j] +=
-                        c.area_between(left.max(x), right.min(x + new.column_width));
+                    *volume += c.area_between(left.max(x), right.min(x + new.column_width));
                 }
             }
             // Normalize rounding in the overlap integrals, not a hidden source

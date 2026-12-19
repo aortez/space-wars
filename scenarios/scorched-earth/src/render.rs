@@ -310,6 +310,9 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
     drop(art_cache);
     if let Some(trial) = &state.response {
         response::dust(&mut frame, state, trial);
+        if let Some(water) = state.water() {
+            response::water(&mut frame, water);
+        }
     }
     for grain in state.loose.iter() {
         let m = state.physics.motion(grain.body()).unwrap();
