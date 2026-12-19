@@ -51,10 +51,10 @@ pub use engine_rapier::terrain::DirtStrength as BankStrength;
 pub use material::MaterialBalance;
 pub use response::planet;
 pub use response::{
-    BeamTrace, Bearing, CascadeMode, CascadeReport, DirtFeed, DirtGun, DustReport, FloodReport,
-    Formation, FractureReport, JointReading, Landscape, Laser, LaserStop, MudReport, Press,
-    PressReport, ReservoirMode, ReservoirReport, ResponseReport, SeamReport, SedimentReport,
-    SoilReport, Span, Stone, SupportLayout, SupportReport, WaterGun,
+    BeamTrace, Bearing, CascadeMode, CascadeReport, DirtFeed, DirtGun, DustReport, FaultReport,
+    FaultStep, FloodReport, Formation, FractureReport, JointReading, Landscape, Laser, LaserStop,
+    MudReport, Outcrop, Press, PressReport, ReservoirMode, ReservoirReport, ResponseReport,
+    SeamReport, SedimentReport, SoilReport, Span, Stone, SupportLayout, SupportReport, WaterGun,
 };
 pub use suspension::WheelTuning;
 
@@ -567,7 +567,8 @@ impl ScorchedState {
             | Command::Flooded
             | Command::Seam
             | Command::Press
-            | Command::Fracture => {
+            | Command::Fracture
+            | Command::Faults => {
                 return;
             }
             Command::CpuDrive => {

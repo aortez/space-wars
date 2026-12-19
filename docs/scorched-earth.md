@@ -37,6 +37,8 @@ In [Under Pressure](quarry-press.md), cut a pin to drop a sandstone
 block onto P2. Compare what happens to its armor and its frame.
 In [Fracture](quarry-fracture.md), cut a bridge loose and see whether
 it can carry its own weight. Try a shorter span or a harder stone.
+In [Fault Lines](quarry-fault-lines.md), shoot the underside of the ledge.
+Flip the clay seam, hit the scar twice or drop the rock on a stone spur.
 
 ## Controls
 

@@ -7,7 +7,7 @@ pub(crate) const CLAY: MaterialId = MaterialId(2);
 pub(crate) const SANDSTONE: MaterialId = MaterialId(3);
 pub(crate) const BEDROCK: MaterialId = MaterialId(4);
 pub(super) const POOL_WIDTH: usize = 24;
-const MATERIALS: [MaterialId; 3] = [CLAY, SANDSTONE, BEDROCK];
+pub(super) const MATERIALS: [MaterialId; 3] = [CLAY, SANDSTONE, BEDROCK];
 
 pub(crate) fn hardness(id: MaterialId) -> u8 {
     match id {
@@ -173,7 +173,11 @@ impl Duel {
     /// Count whole grains and individual fine packets with their original
     /// material. Replacing clay with a harder cell cannot pass this audit.
     pub(crate) fn audit_seam(&self) -> Result<(), TerrainError> {
-        let Some(report) = self.seam_report() else {
+        let Some(initial) = self
+            .seam_report()
+            .map(|r| r.initial)
+            .or_else(|| self.fault_report().map(|r| r.initial))
+        else {
             return Ok(());
         };
         let mut counts = [0u64; 3];
@@ -202,7 +206,7 @@ impl Duel {
         for p in &self.response.as_ref().unwrap().dust.packets {
             add(p.grain.cell().material, 1)?;
         }
-        if counts != report.initial.map(|n| n * packets) {
+        if counts != initial.map(|n| n * packets) {
             return Err(TerrainError("stratum lost or converted"));
         }
         Ok(())

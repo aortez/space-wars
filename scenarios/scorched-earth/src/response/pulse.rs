@@ -49,6 +49,18 @@ pub(super) fn solve(
     fine_room: Option<usize>,
     lifts: &mut [dust::Lift],
 ) -> Response {
+    solve_traced(field, entry, normal, work, fine_room, lifts, |_, _| {})
+}
+
+pub(super) fn solve_traced(
+    field: &Terrain,
+    entry: CellCoord,
+    normal: Vec2,
+    work: f32,
+    fine_room: Option<usize>,
+    lifts: &mut [dust::Lift],
+    mut record: impl FnMut(CellCoord, f32),
+) -> Response {
     let width = field.cell_size();
     let mass = width * width;
     let mut nodes = Vec::with_capacity(SIDE * SIDE);
@@ -181,6 +193,7 @@ pub(super) fn solve(
     let total: f32 = nodes.iter().map(demand).sum();
     let fraction = if total > work { work / total } else { 1. };
     for node in nodes {
+        record(node.cell, 0.5 * mass * node.strain_sq);
         let spent = (demand(&node) * fraction / cost + 1e-5).floor() as u8;
         if spent == 0 {
             continue;

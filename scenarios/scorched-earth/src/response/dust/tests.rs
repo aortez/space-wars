@@ -239,3 +239,38 @@ fn a_fast_grain_at_an_internal_seam_keeps_sliding_along_the_exposed_floor() {
     assert_eq!(m.linear_velocity, Vec2::new(2., 0.));
     assert_eq!(m.angular_velocity, 1.);
 }
+
+#[test]
+fn crack_dust_spends_only_its_share_without_adding_drift_or_spin() {
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig::default());
+    let mut dust = Dust::new();
+    let mut next = 1000;
+    let parent = BodyMotion {
+        angle: 0.63,
+        ..stationary()
+    };
+    let at = Vec2::new(0.5, 1.5);
+    dust.scatter(
+        &mut world,
+        &mut next,
+        parent,
+        Vec2::ZERO,
+        seed(at),
+        Vec2::ZERO,
+    );
+    let work = dust.separate_cell(&mut world, 0, at, parent.angle, 0.04);
+    let mut momentum = Vec2::ZERO;
+    let mut spin = 0.;
+    let mut energy = 0.;
+    for p in &dust.packets {
+        let m = world.motion(p.grain.body()).unwrap();
+        let mass = world.body_mass(p.grain.body()).unwrap();
+        let lever = m.position - at.rotate_radians(parent.angle);
+        let impulse = m.linear_velocity * mass;
+        momentum += impulse;
+        spin += lever.x * impulse.y - lever.y * impulse.x;
+        energy += 0.5 * mass * m.linear_velocity.length_squared();
+    }
+    assert!(momentum.length() < 1e-5 && spin.abs() < 1e-5);
+    assert!((energy - work).abs() < 1e-5 && (work - 0.04).abs() < 1e-5);
+}

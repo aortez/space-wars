@@ -408,6 +408,32 @@ impl Dust {
         energy
     }
 
+    /// Pay for the relative motion of a freshly exposed cell from the
+    /// propagating crack's remaining budget. Opposing pushes separate
+    /// neighbours without drifting or spinning the group.
+    pub(super) fn separate_cell(
+        &self,
+        world: &mut PhysicsWorld,
+        first: usize,
+        at: Vec2,
+        angle: f32,
+        work: f32,
+    ) -> f32 {
+        let group = &self.packets[first..];
+        if group.is_empty() || work <= 0. {
+            return 0.;
+        }
+        assert_eq!(group.len(), PER_CELL);
+        let speed = (2. * work / (CELL_SIZE * CELL_SIZE)).sqrt();
+        let mut energy = 0.;
+        for (p, v) in group.iter().zip(expansion(at, speed)) {
+            let delta = self.rotation.rotate(v, angle);
+            world.apply_velocity_delta(p.grain.body(), delta, true);
+            energy += 0.5 * WIDTH * WIDTH * delta.length_squared();
+        }
+        energy
+    }
+
     // A fast grain can cross the floor in one step. A grain just released
     // from a falling cell's square corner can start inside the floor too.
     // Use the exposed surface of the owning cell, never an internal triangle

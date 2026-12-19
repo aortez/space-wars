@@ -7,7 +7,9 @@ pub use cascade::{CascadeMode, CascadeReport};
 mod dust;
 pub use dust::DustReport;
 
+mod fault;
 mod flood;
+pub use fault::{FaultReport, FaultStep, Outcrop};
 mod fracture;
 pub use fracture::{FractureReport, JointReading, Span, Stone, SupportLayout};
 mod laser;
@@ -55,10 +57,11 @@ pub enum Landscape {
     Seam(Formation),
     Press(Press),
     Fracture(Span),
+    Faults(Outcrop),
 }
 
 impl Landscape {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Bank,
         Self::Ridge,
         Self::Canopy,
@@ -71,6 +74,7 @@ impl Landscape {
         Self::Seam(Formation::Clay),
         Self::Press(Press::Heavy),
         Self::Fracture(Span::BRIDGE),
+        Self::Faults(Outcrop::Right),
     ];
 
     pub(super) fn has_laser(self) -> bool {
@@ -82,6 +86,7 @@ impl Landscape {
                 | Self::Seam(_)
                 | Self::Press(_)
                 | Self::Fracture(_)
+                | Self::Faults(_)
         )
     }
 
@@ -103,10 +108,14 @@ impl Landscape {
             Self::Seam(_) => "Seam",
             Self::Press(_) => "Press",
             Self::Fracture(_) => "Fracture",
+            Self::Faults(_) => "Faults",
         }
     }
 
     pub(super) fn terrain(self) -> Terrain {
+        if let Self::Faults(scene) = self {
+            return scene.terrain();
+        }
         if let Self::Fracture(span) = self {
             return span.terrain();
         }
@@ -134,7 +143,8 @@ impl Landscape {
                     | Self::Dam
                     | Self::Seam(_)
                     | Self::Press(_)
-                    | Self::Fracture(_) => false,
+                    | Self::Fracture(_)
+                    | Self::Faults(_) => false,
                     Self::Quarry | Self::Flooded => laser::rock(x, y),
                     Self::Cascade => laser::rock(x, y) || cascade::rock(x, y),
                     Self::Bank => bank,
@@ -171,6 +181,9 @@ impl Landscape {
     }
 
     pub(super) fn spawn(self, seat: usize) -> Vec2 {
+        if let Self::Faults(scene) = self {
+            return scene.spawn(seat);
+        }
         if let Self::Fracture(span) = self {
             return span.spawn(seat);
         }
@@ -251,6 +264,7 @@ pub(super) struct Trial {
     pub guns: Option<[DirtGun; 2]>,
     pub flood: Option<Box<flood::Flood>>,
     pub seam: Option<Box<seam::Seam>>,
+    pub fault: Option<Box<fault::Fault>>,
     pub fracture: Option<Box<fracture::Bridge>>,
     pub press: Option<Box<PressReport>>,
 }
@@ -263,6 +277,7 @@ impl Trial {
             dust: dust::Dust::new(),
             flood: None,
             seam: None,
+            fault: None,
             fracture: if let Landscape::Fracture(span) = scene {
                 Some(Box::new(fracture::Bridge::new(span)))
             } else {
@@ -270,7 +285,10 @@ impl Trial {
             },
             press: matches!(
                 scene,
-                Landscape::Press(_) | Landscape::Seam(_) | Landscape::Fracture(_)
+                Landscape::Press(_)
+                    | Landscape::Seam(_)
+                    | Landscape::Fracture(_)
+                    | Landscape::Faults(_)
             )
             .then(|| Box::new(PressReport::new())),
             support: None,
@@ -313,7 +331,10 @@ impl ScorchedState {
             }
             if matches!(
                 scene,
-                Landscape::Flooded | Landscape::Seam(_) | Landscape::Fracture(_)
+                Landscape::Flooded
+                    | Landscape::Seam(_)
+                    | Landscape::Fracture(_)
+                    | Landscape::Faults(_)
             ) {
                 let rotation = engine_rapier::terrain::GrainRotation::Wide;
                 state.loose.set_grain_rotation(rotation);
@@ -322,7 +343,9 @@ impl ScorchedState {
             if let Landscape::Fracture(span) = scene {
                 span.seat(&mut state);
             }
-            if let Landscape::Seam(formation) = scene {
+            if let Landscape::Faults(outcrop) = scene {
+                state.enable_faults(outcrop);
+            } else if let Landscape::Seam(formation) = scene {
                 state.enable_seam(formation);
             } else {
                 if scene == Landscape::Flooded {
@@ -373,6 +396,10 @@ impl ScorchedState {
             Command::Quarry => Landscape::Quarry,
             Command::Cascade => Landscape::Cascade,
             Command::Flooded => Landscape::Flooded,
+            Command::Faults => Landscape::Faults(Outcrop::Right),
+            Command::Strength if let Landscape::Faults(kind) = scene => {
+                Landscape::Faults(kind.next())
+            }
             Command::Fracture => Landscape::Fracture(Span::BRIDGE),
             Command::Strength if let Landscape::Fracture(span) = scene => {
                 Landscape::Fracture(span.next())
@@ -417,7 +444,8 @@ impl ScorchedState {
                 Landscape::Flooded => Landscape::Seam(Formation::Clay),
                 Landscape::Seam(_) => Landscape::Press(Press::Heavy),
                 Landscape::Press(_) => Landscape::Fracture(Span::BRIDGE),
-                Landscape::Fracture(_) => Landscape::Bank,
+                Landscape::Fracture(_) => Landscape::Faults(Outcrop::Right),
+                Landscape::Faults(_) => Landscape::Bank,
             },
             Command::Strength
                 if !matches!(
@@ -455,6 +483,7 @@ impl ScorchedState {
                 | Landscape::Seam(_)
                 | Landscape::Press(_)
                 | Landscape::Fracture(_)
+                | Landscape::Faults(_)
         ) || command == Command::Strength
             || (previous.enabled ^ (command == Command::Barrage));
         let coat = fine

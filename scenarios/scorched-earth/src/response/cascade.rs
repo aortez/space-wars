@@ -112,7 +112,7 @@ impl Duel {
             ..Default::default()
         };
         if let Err(reason) =
-            ground.apply_pulse(physics, &mut trial.dust, 0, hit.contact, &mut report)
+            ground.apply_pulse(physics, &mut trial.dust, 0, hit.contact, &mut report, None)
         {
             c.refused += 1;
             self.record_release(Err(reason));

@@ -20,7 +20,9 @@ Pulse 20 cuts it. The free deck rests on stone bearings on top of the
 piers. They can slide out as the deck bends.
 
 - **Tab + K** or a click on the material cycles through sandstone, clay
-  and bedrock on each of four layouts. **T** resets. **V** returns to Bank.
+  and bedrock on each of four layouts. **T** resets. **V** goes to
+  [Fault Lines](quarry-fault-lines.md), where the rock can crack along
+  a buried seam and split again on impact.
 - Watch the seven lines across the deck. They turn from mint to gold
   under load, then red as the joint loses stiffness. A line disappears
   when the joint breaks. **Peak bend** is the largest angle seen at any

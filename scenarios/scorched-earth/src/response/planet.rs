@@ -353,7 +353,7 @@ impl PlanetTrial {
             report.work = work;
             let (mut ground, world, dust) = self.materials();
             report.refused = ground
-                .displace(world, dust, body, contact, &mut report)
+                .displace(world, dust, body, contact, &mut report, None)
                 .is_err();
         }
         self.impact = Some(Impact {

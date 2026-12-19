@@ -62,13 +62,21 @@ impl Duel {
         if physics.motion(body).is_none() {
             return;
         }
+        let tick = self.tick + 1;
         let (mut ground, trial) = self.materials();
         let trial = trial.unwrap();
         let mut report = ResponseReport {
             work,
             ..Default::default()
         };
-        let result = ground.displace(physics, &mut trial.dust, body, contact, &mut report);
+        let result = ground.displace(
+            physics,
+            &mut trial.dust,
+            body,
+            contact,
+            &mut report,
+            trial.fault.as_deref_mut().map(|f| f.impact(tick, false)),
+        );
         report.refused = result.is_err();
         trial.last = report;
         if result.is_err() {
@@ -96,13 +104,16 @@ impl Duel {
             work: impact.work,
             ..Default::default()
         };
+        let tick = self.tick + 1;
         let (mut ground, trial) = self.materials();
+        let trial = trial.unwrap();
         let result = ground.apply_pulse(
             physics,
-            &mut trial.unwrap().dust,
+            &mut trial.dust,
             index,
             impact.contact,
             &mut report,
+            trial.fault.as_deref_mut().map(|f| f.impact(tick, true)),
         );
         if result.is_err() {
             self.record_release(result);
@@ -226,6 +237,7 @@ impl Ground<'_> {
         body: BodyId,
         contact: ContactPoint,
         report: &mut ResponseReport,
+        fault: Option<fault::Impact<'_>>,
     ) -> Result<(), Refusal> {
         let work = report.work;
         let hit = Surface {
@@ -244,19 +256,27 @@ impl Ground<'_> {
                     position: (hit.point - motion.position).rotate_radians(-motion.angle),
                     normal: hit.normal.rotate_radians(-motion.angle),
                 };
-                self.apply_pulse(physics, dust, index, contact, report)?;
+                let reserved = fault.is_some();
+                self.apply_pulse(physics, dust, index, contact, report, fault)?;
                 if report.fracture == 0.
                     && report.kinetic == 0.
                     && hit.body.entity != self.terrain[0].id
                 {
-                    report.kinetic = hit.recoil(physics, work);
+                    report.kinetic = hit.recoil(
+                        physics,
+                        if reserved {
+                            work * (1. - fault::SHELL_SHARE)
+                        } else {
+                            work
+                        },
+                    );
                 }
             } else {
                 let mut result = Ok(());
                 if let Some((index, contact, share)) = self.supporting_field(physics, dust, &hit) {
                     report.transmitted = work * share;
                     report.work = report.transmitted;
-                    result = self.apply_pulse(physics, dust, index, contact, report);
+                    result = self.apply_pulse(physics, dust, index, contact, report, fault);
                     report.work = work;
                 }
                 report.kinetic += hit.recoil(physics, work - report.transmitted);
@@ -309,6 +329,7 @@ impl Ground<'_> {
         index: usize,
         contact: ContactPoint,
         report: &mut ResponseReport,
+        fault: Option<fault::Impact<'_>>,
     ) -> Result<(), Refusal> {
         let source = &self.terrain[index];
         let body = source.assembly.body();
@@ -321,15 +342,33 @@ impl Ground<'_> {
             return Ok(());
         };
         let mut lifts = dust.supported(physics, source);
-        let result = pulse::solve(
-            &source.terrain,
-            entry,
-            normal,
-            report.work,
-            dust.room(),
-            &mut lifts,
-        );
+        let mut wave = fault.map(|impact| impact.start(source.id, entry, normal, report.work));
+        let result = if let Some(w) = &mut wave {
+            let pulse = pulse::solve_traced(
+                &source.terrain,
+                entry,
+                normal,
+                report.work - w.reserved(),
+                dust.room(),
+                &mut lifts,
+                |cell, peak| w.record(cell, peak),
+            );
+            w.find_notch(&source.terrain);
+            pulse
+        } else {
+            pulse::solve(
+                &source.terrain,
+                entry,
+                normal,
+                report.work,
+                dust.room(),
+                &mut lifts,
+            )
+        };
         if result.edits.is_empty() {
+            if let Some(w) = wave {
+                w.admit(report);
+            }
             for lift in lifts {
                 lift.apply(physics, motion.angle, report);
             }
@@ -378,6 +417,9 @@ impl Ground<'_> {
             report.detached_tonnes += physics.body_mass(piece.assembly.body()).unwrap();
         }
         report.fracture = result.fracture;
+        if let Some(w) = wave {
+            w.admit(report);
+        }
         for lift in lifts {
             lift.apply(physics, motion.angle, report);
         }

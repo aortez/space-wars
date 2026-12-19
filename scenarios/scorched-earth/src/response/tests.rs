@@ -4,6 +4,7 @@ use engine_terrain::CellCoord;
 
 mod cascade;
 mod erosion;
+mod fault;
 mod fines;
 mod flood;
 mod flooded;
@@ -362,6 +363,7 @@ fn trial_controls_reset_only_the_trial_and_preserve_the_seats() {
         Landscape::Seam(Formation::Clay),
         Landscape::Press(Press::Heavy),
         Landscape::Fracture(Span::BRIDGE),
+        Landscape::Faults(Outcrop::Right),
         Landscape::Bank,
     ] {
         s.command(Command::Demo);
