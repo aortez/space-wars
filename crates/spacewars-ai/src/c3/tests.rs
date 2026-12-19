@@ -6,7 +6,7 @@ fn saved_genome_reproduces_tournament_draws_and_mutation() {
     let parent = C3Genome::random(42, 0);
     let restored = C3Genome::from_json(&parent.to_json().unwrap()).unwrap();
     assert_eq!(parent.id(), restored.id());
-    assert_eq!(parent.parameter_count(), 18_804);
+    assert_eq!(parent.parameter_count(), 19_524);
     assert_ne!(parent.id(), C3Genome::random(42, 1).id());
     let offspring = |genome: &C3Genome| {
         let mut draws = EvolutionDraws::new(42, 4, 2, b"offspring");
@@ -222,15 +222,20 @@ fn observation() -> CreatureObservation {
 #[test]
 fn contributions_and_bias_reconstruct_every_inferred_action() {
     let initial = C3Genome::random(7, 2);
-    // Resetting every weight gives the zero biases values too.
-    let model = initial
+    // Resetting weights and assigning explicit non-zero actor biases guarantees
+    // every bias term participates in the reconstruction check regardless of
+    // with-replacement reset draws.
+    let mut mutated = initial
         .mutated(
             &mut EvolutionDraws::new(7, 1, 3, b"offspring"),
             0,
             usize::MAX,
             0.25,
         )
-        .unwrap();
+        .unwrap()
+        .file;
+    mutated.weights.get_mut("actor.bias").unwrap().values = vec![0.15, -0.25, 0.35, -0.1];
+    let model = C3Genome::from_file(mutated);
     let mut obs = observation();
     obs.self_goal[0] = -0.75;
     obs.geometry.cells[23] = [0.25, 0.5];
@@ -377,7 +382,8 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
     for i in 0..128 {
         let (sin_a, cos_a) = encoder::ray_bearing_sin_cos(i);
         ray_in[i] = obs.geometry.rays[i][0];
-        ray_in[128 + i] = obs.geometry.rays[i][1];
+        ray_in[128 + i] =
+            encoder::near_field_proximity(obs.geometry.rays[i][0], obs.geometry.rays[i][1]);
         ray_in[2 * 128 + i] = obs.geometry.rays[i][2];
         ray_in[3 * 128 + i] = obs.geometry.rays[i][3];
         ray_in[4 * 128 + i] = sin_a;
@@ -451,7 +457,7 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         let mut x = obs.self_goal.to_vec();
         x.extend(&mf);
         x.extend(&rf);
-        x.extend(obs.geometry.nearest);
+        x.extend(encoder::encode_near_field_nearest(&obs.geometry.nearest));
         x.extend(op);
         let f1_x = ref_linear(&x, &w["fusion1.weight"], &w["fusion1.bias"], false);
         let rec1_w = &w["rec1.weight"].values;
@@ -1202,7 +1208,7 @@ fn soft_weight_decay_preserves_leak_logits_and_pulls_back_overgrown_actor() {
     );
 
     // `query.weight` receives baseline readout decay at init RMS (0.15%) and
-    // stronger excess-RMS decay once inflated above 2x its fan-in=47 Xavier scale.
+    // stronger excess-RMS decay once inflated above 2x its fan-in=56 Xavier scale.
     let q_init_before = inflated.file.weights["query.weight"].values[0];
     let q_init_after = decayed.file.weights["query.weight"].values[0];
     assert!(
@@ -1223,7 +1229,7 @@ fn soft_weight_decay_preserves_leak_logits_and_pulls_back_overgrown_actor() {
     let q_rms_after = q_rms(&q_decayed);
     assert!(
         q_rms_after < q_rms_before * 0.994,
-        "expected overgrown query.weight (fan-in 47) RMS {q_rms_before} to shrink, got {q_rms_after}"
+        "expected overgrown query.weight (fan-in 56) RMS {q_rms_before} to shrink, got {q_rms_after}"
     );
 }
 
@@ -1313,4 +1319,44 @@ fn topdown_latch_attention_steers_object_selection_and_respects_lesions() {
             .is_err()
     );
     assert_eq!(bad_state, saved);
+}
+
+#[test]
+fn near_field_proximity_expands_close_range_contrast_and_stays_monotonic_with_zero_miss() {
+    use engine_rapier::world::polar::policy::DISTANCE_SCALE;
+
+    // Misses always map to 0.0 (continuous with infinite distance).
+    assert_eq!(encoder::near_field_proximity(0.0, 0.0), 0.0);
+    assert_eq!(encoder::near_field_proximity(0.0, 1.0), 0.0);
+
+    let at_body_lengths = |bl: f32| encoder::near_field_proximity(1.0, bl / DISTANCE_SCALE);
+    let p_skin = at_body_lengths(0.5); // 1r circular hull skin
+    let p_close = at_body_lengths(0.75); // 1.5r (0.5r clearance)
+    let p_half = at_body_lengths(2.0); // 4r (half-scale)
+    let p_far = at_body_lengths(37.5); // 75r max range
+    assert!((p_skin - 0.8).abs() < 1e-6, "p_skin={p_skin}");
+    assert!((p_half - 0.5).abs() < 1e-6, "p_half={p_half}");
+    assert!(p_skin > p_close && p_close > p_half && p_half > p_far && p_far > 0.0);
+    // Close 0.5r step gets >10x more contrast than raw linear d / 75r (0.0067).
+    assert!(p_skin - p_close > 0.07, "contrast={}", p_skin - p_close);
+
+    // Nearest-surface encoding scales distance and relative displacement cleanly.
+    let miss = encoder::encode_near_field_nearest(&[0.0, 0.5, 0.3, 0.4, 1.0, -1.0]);
+    assert_eq!(miss, [0.0; 6]);
+    let right_skin = [
+        1.0,
+        0.5 / DISTANCE_SCALE,
+        0.5 / DISTANCE_SCALE,
+        0.0,
+        0.25,
+        -0.5,
+    ];
+    let encoded = encoder::encode_near_field_nearest(&right_skin);
+    assert_eq!(encoded[0], 1.0);
+    assert!((encoded[1] - 0.8).abs() < 1e-6);
+    assert!((encoded[2] - 0.8).abs() < 1e-6);
+    assert_eq!(encoded[3], 0.0);
+    assert_eq!((encoded[4], encoded[5]), (0.25, -0.5));
+    let zero_d = encoder::encode_near_field_nearest(&[1.0, 0.0, 0.0, 0.0, 0.1, 0.2]);
+    assert_eq!(zero_d, [1.0, 1.0, 0.0, 0.0, 0.1, 0.2]);
 }

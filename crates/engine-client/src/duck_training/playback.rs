@@ -1527,8 +1527,48 @@ mod tests {
             entrance_right: false,
             ..DuckCase::seeded(11)
         });
-        let genome = Arc::new(C3Genome::random(42, 0));
-        let visit = engine_agent::duck_recipe::run_model(case, &genome, true).unwrap();
+        let body = engine_common::brain_controls::BodyProfile::duck();
+        let (genome, visit) = (42_u64..106)
+            .find_map(|seed| {
+                let candidate = Arc::new(C3Genome::random(seed, 0));
+                let mut intact_ep = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
+                let mut lesioned_ep = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
+                let sensor = intact_ep.shared_sensor().unwrap();
+                let mut intact_state = spacewars_ai::c3::C3State::default();
+                let mut lesioned_state = spacewars_ai::c3::C3State::default();
+                for _ in 0..80 {
+                    let ctrl_i = intact_ep
+                        .observation(&sensor)
+                        .ok()
+                        .and_then(|obs| candidate.infer(&obs, &mut intact_state).ok())
+                        .map(|out| {
+                            engine_common::brain_controls::CreatureControls::decode(&out, &body)
+                                .controls
+                        })
+                        .unwrap_or_default();
+                    intact_ep.step(ctrl_i);
+                    let ctrl_l = lesioned_ep
+                        .observation(&sensor)
+                        .ok()
+                        .and_then(|obs| {
+                            candidate
+                                .infer_lesioned(&obs, &mut lesioned_state, C3Lesion::NoMemory)
+                                .ok()
+                        })
+                        .map(|out| {
+                            engine_common::brain_controls::CreatureControls::decode(&out, &body)
+                                .controls
+                        })
+                        .unwrap_or_default();
+                    lesioned_ep.step(ctrl_l);
+                }
+                (intact_ep.progress() != lesioned_ep.progress()).then(|| {
+                    let visit =
+                        engine_agent::duck_recipe::run_model(case, &candidate, true).unwrap();
+                    (candidate, visit)
+                })
+            })
+            .expect("at least one random genome should diverge under NoMemory by tick 80");
         let dir = tempfile::tempdir().unwrap();
         let genomes_dir = dir.path().join("genomes");
         std::fs::create_dir_all(&genomes_dir).unwrap();

@@ -17,13 +17,16 @@ Stage 1 of moving Clock duck training from 1D heightfield execution to genuine
    velocity fatigue below `0.20`, and wall-jumping spends `0.17` takeoff +
    `0.19/s` ascent hold with a hard `0.08` energy minimum so wall climbs stay
    bounded) identically for brains, people, and the scripted baseline.
-2. **Unchanged C3 senses and recurrent working memory.** Courses stay inside Clock's
-   `PhysicsWorld` and reuse `creature_polar_v2` without changing input dimensions,
-   so `goal_com_y` plus full 360° polar geometry drive decisions directly. The v6
-   `18,804`-parameter `C3Genome` (`polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-topdown-v6`)
+2. **Unified polar vision, tactile somatosensation, and recurrent working memory.**
+   Courses stay inside Clock's `PhysicsWorld` and use `creature_polar_v3` (40
+   self features: the 31 original motion/body/`prev_ctrl` fields plus an
+   8-sector gravity-upright body-touch ring `touch_e..touch_se` and signed
+   `ledge_grip`) alongside near-field inverse-proximity ray and nearest-surface
+   scaling (`1 / (1 + d_body_lengths / 2)`) inside `CompiledCreatureEncoder`.
+   The v7 `19,524`-parameter `C3Genome` (`polar-conv8x8-rayconv-nearfield-diagrec48-hybrid16mgu16-topdown-v7`)
    encodes the 128 polar rays with a 2-layer 1D circular conv + 16-sector max pool
    (replacing the `16,416`-parameter dense `rays_fc`), conditions object-attention
-   `query` (`47->32`) on `[self_goal(31), prev_latch(16)]` so multi-second memory
+   `query` (`56->32`) on `[self_goal(40), prev_latch(16)]` so multi-second memory
    can steer which objects win softmax attention, and runs all senses and
    `prev_ctrl` through a 48-unit diagonal leaky sensory-fusion layer (`h1`) into
    a 32-unit hybrid recurrent decision trunk (`h2`: 16 fast leaky units for

@@ -228,6 +228,7 @@ impl SpacelingPlanetEpisode {
             },
             support: snap.support,
             energy_fraction: self.spaceling.energy(),
+            ledge_grip: 0.0,
             can_run: false,
             can_dive: false,
         };

@@ -22,7 +22,7 @@ use layers::{
 };
 use std::sync::Arc;
 
-pub const ARCHITECTURE: &str = "polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-topdown-v6";
+pub const ARCHITECTURE: &str = "polar-conv8x8-rayconv-nearfield-diagrec48-hybrid16mgu16-topdown-v7";
 pub const DECISION_TICKS: u32 = 1;
 pub const PARAMETER_LIMIT: f32 = 8.0;
 pub const TRUNK_UNITS: usize = 48;

@@ -302,12 +302,14 @@ pub(super) fn compute_single_tick_attribution(
             match idx {
                 // Rays
                 0 => scratch.geometry.rays.fill([0.0; 4]),
-                // Body (dynamic motion, grounded, energy, remaining_time; preserve static body/gravity constants)
+                // Body (dynamic motion, grounded, energy, remaining_time, touch ring, ledge grip;
+                // preserve static body/gravity constants)
                 1 => {
                     scratch.self_goal[2..11].fill(0.0);
                     scratch.self_goal[13..17].fill(0.0);
                     scratch.self_goal[18] = 0.0;
                     scratch.self_goal[19] = 1.0;
+                    scratch.self_goal[31..40].fill(0.0);
                 }
                 // Cells
                 2 => scratch.geometry.cells.fill([0.0; 2]),

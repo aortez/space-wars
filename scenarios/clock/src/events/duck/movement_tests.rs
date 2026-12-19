@@ -1473,6 +1473,101 @@ fn entrance_wall_stops_duck_flush_with_visible_wooden_frame() {
 }
 
 #[test]
+fn polar_observation_reports_wall_touch_sectors_and_ledge_grip() {
+    use crate::{ClockConfig, ClockScenario};
+    use engine_common::{ClockTimeFormat, Scenario};
+    use engine_rapier::world::polar::policy::CreatureContext;
+
+    let context = CreatureContext {
+        goal: engine_rapier::navigation::NavigationGoal::target(0, Vec2::ZERO, Vec2::ZERO),
+        remaining_seconds: 20.0,
+        previous_move: 0.0,
+        previous_jump: false,
+        previous_run: false,
+        previous_dive: false,
+    };
+
+    // 1. Duck resting on floor pressed into right vertical wall reports touch_e & touch_s.
+    let (mut duck, _) = single_wall_arena(4.0 / 3.0, 1.0);
+    duck.set_player_input(1000, false, false, false);
+    for _ in 0..duck.movement.ticks(45) {
+        duck.step();
+    }
+    let mut state = ClockScenario::init(
+        ClockConfig {
+            aspect_ratio: 4.0 / 3.0,
+            time_format: ClockTimeFormat::TwentyFourHour,
+            ..Default::default()
+        },
+        1,
+    );
+    state.arena = duck.arena;
+    state.duck_visit = Some(Box::new(duck.duck));
+    let sensor = state.duck_polar_sensor().unwrap();
+    let obs = state.duck_polar_observation(&sensor, context).unwrap();
+    assert!(
+        obs.self_goal[31] > 0.95 && obs.self_goal[37] > 0.95,
+        "expected touch_e (31) and touch_s (37) active against right wall + floor, got {:?}",
+        &obs.self_goal[31..40]
+    );
+    assert_eq!(
+        obs.self_goal[35], 0.0,
+        "left side should not report touch_w"
+    );
+    assert_eq!(
+        obs.self_goal[39], 0.0,
+        "free duck should report ledge_grip=0"
+    );
+
+    // 2. Duck hanging on entrance flap reports signed ledge_grip matching wall side.
+    for direction in [-1.0_f32, 1.0] {
+        let mut hang = TestDuck::new_player(Layout::new(5.0 / 3.0), 42, None, 1, 1);
+        hang.face(direction);
+        for _ in 0..OPENING_TICKS {
+            hang.step();
+        }
+        for _ in 0..65 {
+            let steer = if hang.position().unwrap().x > hang.radius * 5.6 {
+                (-direction * 300.0) as i16
+            } else {
+                0
+            };
+            let jump = if hang.jumps == 0 {
+                hang.grounded()
+            } else {
+                true
+            };
+            hang.set_player_input(steer, jump, false, false);
+            hang.step();
+            if hang.ledge_state().phase == engine_common::ClockDuckLedgePhase::Hanging {
+                break;
+            }
+        }
+        assert_eq!(
+            hang.ledge_state().phase,
+            engine_common::ClockDuckLedgePhase::Hanging
+        );
+        let mut s = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 5.0 / 3.0,
+                time_format: ClockTimeFormat::TwentyFourHour,
+                ..Default::default()
+            },
+            1,
+        );
+        s.arena = hang.arena;
+        s.duck_visit = Some(Box::new(hang.duck));
+        let sensor = s.duck_polar_sensor().unwrap();
+        let obs = s.duck_polar_observation(&sensor, context).unwrap();
+        // Entrance flap is on the left (-X) when direction=+1, right (+X) when direction=-1.
+        assert_eq!(
+            obs.self_goal[39], -direction,
+            "ledge_grip should match flap side in screen/local X (dir={direction})"
+        );
+    }
+}
+
+#[test]
 fn polar_observation_agrees_with_grounded_state_in_a_settled_wedge() {
     use crate::{ClockConfig, ClockScenario};
     use engine_common::{ClockTimeFormat, Scenario};

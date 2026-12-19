@@ -1,4 +1,4 @@
-//! Shared `creature_polar_v2` observation seam for an on-foot Spacewars pilot.
+//! Shared `creature_polar_v3` observation seam for an on-foot Spacewars pilot.
 //!
 //! Lets any trained C3 creature brain (Spaceling or Clock Duck) drive an
 //! on-foot Spacewars pilot through ordinary [`SurfaceSortieAction`] inputs
@@ -79,7 +79,7 @@ impl SurfaceSortieState {
         )
     }
 
-    /// Emits a gravity-aligned `creature_polar_v2` observation for an on-foot
+    /// Emits a gravity-aligned `creature_polar_v3` observation for an on-foot
     /// pilot on a rotating Spacewars planet.
     pub fn pilot_creature_observation_into(
         &self,
@@ -128,6 +128,7 @@ impl SurfaceSortieState {
             },
             support: snap.support,
             energy_fraction: body.energy(),
+            ledge_grip: 0.0,
             can_run: false,
             can_dive: false,
         };

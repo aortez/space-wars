@@ -292,7 +292,8 @@ pub struct BehaviorProfile {
 pub enum SensoryPathway {
     /// `self_goal[0..2]`: local goal vector `(goal_com_x, goal_com_y)`.
     Goal,
-    /// `self_goal[2..27]`: velocities, spin, gravity, timer, grounded, energy, body dimensions.
+    /// `self_goal[2..27]` + `self_goal[31..40]`: velocities, spin, gravity, timer,
+    /// grounded, energy, body dimensions, 8-sector body touch ring, and ledge grip.
     BodyMotion,
     /// `self_goal[27..31]`: previous controls `(move, jump, run, dive)`.
     PrevControls,
@@ -336,7 +337,10 @@ impl SensoryPathway {
     fn substitute(self, dst: &mut CreatureObservation, src: &CreatureObservation) {
         match self {
             Self::Goal => dst.self_goal[..2].copy_from_slice(&src.self_goal[..2]),
-            Self::BodyMotion => dst.self_goal[2..27].copy_from_slice(&src.self_goal[2..27]),
+            Self::BodyMotion => {
+                dst.self_goal[2..27].copy_from_slice(&src.self_goal[2..27]);
+                dst.self_goal[31..40].copy_from_slice(&src.self_goal[31..40]);
+            }
             Self::PrevControls => dst.self_goal[27..31].copy_from_slice(&src.self_goal[27..31]),
             Self::Cells => dst.geometry.cells.clone_from(&src.geometry.cells),
             Self::Rays => dst.geometry.rays.clone_from(&src.geometry.rays),
@@ -349,7 +353,10 @@ impl SensoryPathway {
     fn zero(self, dst: &mut CreatureObservation) {
         match self {
             Self::Goal => dst.self_goal[..2].fill(0.0),
-            Self::BodyMotion => dst.self_goal[2..27].fill(0.0),
+            Self::BodyMotion => {
+                dst.self_goal[2..27].fill(0.0);
+                dst.self_goal[31..40].fill(0.0);
+            }
             Self::PrevControls => dst.self_goal[27..31].fill(0.0),
             Self::Cells => dst.geometry.cells.fill([0.0; 2]),
             Self::Rays => dst.geometry.rays.fill([0.0; 4]),

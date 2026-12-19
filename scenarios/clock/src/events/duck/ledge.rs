@@ -152,6 +152,15 @@ impl DuckEvent {
             .map(|a| -a.edge.outward * self.direction)
     }
 
+    /// Active ledge-hang side in upright screen/local X: `+1.0` when gripping a
+    /// ledge on the right (`outward = -1`), `-1.0` on the left (`outward = +1`),
+    /// `0.0` when free.
+    pub(super) fn ledge_grip_local(&self) -> f32 {
+        self.ledge
+            .attachment
+            .map_or(0.0, |a| -a.edge.outward.signum())
+    }
+
     pub fn ledge_state(&self) -> ClockDuckLedgeState {
         self.ledge.stats
     }

@@ -15,6 +15,44 @@ pub(crate) const CREATURE_FEATURE_EXTRAS: usize = 70;
 /// Output width of the object-attention `query` projection (matching `object_fc2`).
 pub(crate) const OBJECT_QUERY_UNITS: usize = 32;
 
+/// Converts normalized polar distance `d / DISTANCE_SCALE` (where `DISTANCE_SCALE`
+/// is in body lengths) into monotonic near-field proximity in `[0, 1]`:
+/// `hit / (1 + d_body_lengths / 2)` when `hit > 0`, and `0` on a miss.
+///
+/// Half-scale (`0.5`) sits at 2 body lengths (`4r`), giving ~11x sharper
+/// close-range contrast around steps, lips, and low ceilings while staying
+/// continuous with `0.0` at infinity/miss and strictly deterministic (no `libm`).
+#[inline]
+pub(crate) fn near_field_proximity(hit: f32, norm_distance: f32) -> f32 {
+    if hit > 0.0 {
+        let body_lengths = (norm_distance * DISTANCE_SCALE).max(0.0);
+        hit / (1.0 + body_lengths * 0.5)
+    } else {
+        0.0
+    }
+}
+
+/// Applies near-field proximity scaling to the 6-float `nearest` surface summary
+/// `[hit, d / DISTANCE_SCALE, rel_x / DISTANCE_SCALE, rel_y / DISTANCE_SCALE, vx, vy]`
+/// so close surfaces span `0..0.8+` instead of `0..0.02` while preserving direction
+/// and relative surface velocity.
+#[inline]
+pub(crate) fn encode_near_field_nearest(nearest: &[f32; 6]) -> [f32; 6] {
+    let hit = nearest[0];
+    if hit <= 0.0 {
+        return [0.0; 6];
+    }
+    let d_norm = nearest[1].max(0.0);
+    let prox = near_field_proximity(hit, d_norm);
+    let (dx, dy) = if d_norm > 1e-6 {
+        let scale = prox / d_norm;
+        (nearest[2] * scale, nearest[3] * scale)
+    } else {
+        (0.0, 0.0)
+    };
+    [hit, prox, dx, dy, nearest[4], nearest[5]]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tensor {
@@ -703,9 +741,13 @@ impl CompiledCreatureEncoder {
         let mut map_feat = [0.0_f32; 16];
         self.map.encode_into(inputs.cells, &mut map_feat);
 
+        let mut near_rays = [[0.0_f32; 4]; 128];
+        for (dst, src) in near_rays.iter_mut().zip(inputs.rays.iter()) {
+            *dst = [src[0], near_field_proximity(src[0], src[1]), src[2], src[3]];
+        }
         let mut rc1_out = [[0.0_f32; 64]; 8];
         ray_conv1_into(
-            inputs.rays,
+            &near_rays,
             &self.ray_conv1_weight,
             &self.ray_conv1_coord_bias,
             &mut rc1_out,
@@ -731,10 +773,11 @@ impl CompiledCreatureEncoder {
         self.objects
             .encode_into(&query_in[..query_len], inputs.objects, &mut pooled);
 
+        let nearest_feat = encode_near_field_nearest(inputs.nearest);
         out[..s].copy_from_slice(inputs.self_goal);
         out[s..s + 16].copy_from_slice(&map_feat);
         out[s + 16..s + 32].copy_from_slice(&ray_feat);
-        out[s + 32..s + 38].copy_from_slice(inputs.nearest);
+        out[s + 32..s + 38].copy_from_slice(&nearest_feat);
         out[s + 38..s + 70].copy_from_slice(&pooled);
         Ok(len)
     }

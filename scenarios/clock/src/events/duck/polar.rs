@@ -88,6 +88,7 @@ impl crate::ClockState {
             health_fraction: 1.0,
             support,
             energy_fraction: duck.energy_fraction(),
+            ledge_grip: duck.ledge_grip_local(),
             can_run: true,
             can_dive: true,
         };
