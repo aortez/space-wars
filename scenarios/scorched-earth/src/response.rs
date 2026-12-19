@@ -10,7 +10,7 @@ pub mod planet;
 mod pulse;
 mod release;
 mod valley;
-pub use flood::{FloodReport, SedimentReport, WaterGun};
+pub use flood::{FloodReport, MudReport, SedimentReport, WaterGun};
 pub(super) use release::Surfaces;
 pub use valley::{DirtFeed, DirtGun};
 
@@ -225,6 +225,7 @@ impl ScorchedState {
             Command::Collapse => Landscape::Split,
             Command::Drop => Landscape::Valley,
             Command::Course => Landscape::Dam,
+            Command::Mud | Command::Debris if scene == Landscape::Dam => scene,
             Command::Barrage if scene == Landscape::Dam => {
                 let selected = self.selected;
                 self.flood_mut().unwrap().guns[selected].switch();
@@ -269,10 +270,18 @@ impl ScorchedState {
             && ((previous.initial_cells > 0) ^ (command == Command::Strength));
         let labels = std::mem::take(&mut self.duel.seat_labels);
         let erosion = next == Landscape::Dam
-            && (self.sediment_report().is_some() ^ (command == Command::Strength));
+            && (matches!(command, Command::Mud | Command::Debris)
+                || (self.sediment_report().is_some() ^ (command == Command::Strength)));
+        let mud = self.mud_report().is_some() ^ (command == Command::Mud);
+        let debris = self.debris_displaced().is_some() ^ (command == Command::Debris);
         *self = Self::terrain_trial(next, self.seed);
         if erosion {
-            self.flood_mut().unwrap().enable_erosion();
+            let flood = self.flood_mut().unwrap();
+            flood.enable_erosion();
+            if mud {
+                flood.enable_mud();
+            }
+            flood.debris = debris;
         }
         let dust = &mut self.duel.response.as_mut().unwrap().dust;
         dust.totals.enabled = fine;

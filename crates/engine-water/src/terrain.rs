@@ -1,6 +1,10 @@
 //! A closed height field whose solid surface can be excavated or built up.
 use super::*;
 
+mod pressure;
+pub(super) use pressure::PressureLayer;
+pub use pressure::TerrainLayer;
+
 /// Read-only transport in a closed terrain pool over one water substep.
 #[derive(Clone, Copy)]
 pub struct TerrainFlow<'a> {
@@ -16,7 +20,8 @@ pub struct TerrainFlow<'a> {
 impl WaterWorld {
     /// Use this stepped pool as solid ground, including vertical faces. Change
     /// the bed in place, preserving water volume in each column and face
-    /// velocities. The next flux step responds to the new pressure heads.
+    /// velocities. Re-submit any terrain layers after a bed replacement.
+    /// The next flux step responds to the new pressure heads.
     /// This is hydrostatic, so water above a cut follows its bed immediately.
     pub fn set_terrain_bed(&mut self, pool: usize, bed: &[f64]) -> Result<(), WaterError> {
         let p = self.pools.get_mut(pool).ok_or(WaterError::InvalidInput)?;
@@ -31,6 +36,8 @@ impl WaterWorld {
         {
             return Err(WaterError::InvalidGeometry);
         }
+        p.terrain_layers.clear();
+        p.displaced.fill(0.);
         p.spec.bed.copy_from_slice(bed);
         p.terrain = true;
         Ok(())

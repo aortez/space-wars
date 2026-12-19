@@ -206,10 +206,14 @@ fn button_width(index: usize) -> f32 {
     if index >= 11 { 8.0 } else { 4.0 }
 }
 pub(super) fn button_at(at: Vec2) -> Option<Command> {
-    Command::ALL.into_iter().enumerate().find_map(|(i, c)| {
-        let d = at - button_center(i);
-        (d.x.abs() <= button_width(i) && d.y.abs() <= 1.8).then_some(c)
-    })
+    Command::ALL
+        .into_iter()
+        .take_while(|c| *c != Command::Mud)
+        .enumerate()
+        .find_map(|(i, c)| {
+            let d = at - button_center(i);
+            (d.x.abs() <= button_width(i) && d.y.abs() <= 1.8).then_some(c)
+        })
 }
 
 pub(super) fn frame(state: &ScorchedState) -> RenderFrame {

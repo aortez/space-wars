@@ -29,7 +29,7 @@ mod supports;
 mod terrain;
 use spill::{Section, Spill};
 pub use spill::{SpillRibbon, SpillSource};
-pub use terrain::TerrainFlow;
+pub use terrain::{TerrainFlow, TerrainLayer};
 
 // Many small separated ledges share the SAME column/parcel budgets; this is not
 // 128 full-sized water grids. Scratch is sized to actual pools at construction.
@@ -244,6 +244,7 @@ pub struct Pool {
     flux: Vec<f64>,
     donor_scale: Vec<f64>,
     displaced: Vec<f64>,
+    terrain_layers: Vec<terrain::PressureLayer>,
     surface_scratch: Vec<f64>,
     curvature_scratch: Vec<f64>,
     velocity_scratch: Vec<f64>,
@@ -452,8 +453,9 @@ impl Pool {
         // An open basin's reference occupancy depends on REMAINING liquid.
         // Refresh after every emitting substep, including the final one, so
         // neither the next flux calculation nor callers see stale pressure
-        // heads. Closed pools need no extra solve; body-free pools skip it.
-        if emitted.iter().any(|e| e.volume > 0.0) {
+        // heads. Stepped terrain resolves occupancy against *local* water,
+        // which changes even when the basin as a whole is closed.
+        if !self.terrain_layers.is_empty() || emitted.iter().any(|e| e.volume > 0.0) {
             self.refresh_displacement();
         }
         emitted
@@ -635,6 +637,7 @@ impl WaterWorld {
                         flux: vec![0.0; n + 1],
                         donor_scale: vec![0.0; n],
                         displaced: vec![0.0; n],
+                        terrain_layers: Vec::new(),
                         surface_scratch: vec![0.0; n],
                         curvature_scratch: vec![0.0; n],
                         velocity_scratch: vec![0.0; n + 1],

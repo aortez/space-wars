@@ -5,9 +5,10 @@ use engine_terrain::TerrainError;
 use engine_water::immersion::{HullShape, WaterHull};
 use engine_water::{Boundary, Parcel, PoolSpec, WaterConfig, WaterProfile, WaterWorld};
 
+mod debris;
 mod sediment;
 use sediment::Sediment;
-pub use sediment::SedimentReport;
+pub use sediment::{MudReport, SedimentReport};
 
 const STEP: f64 = 1. / FIXED_HZ as f64;
 const WIDTH: f64 = CELL_SIZE as f64;
@@ -57,6 +58,8 @@ pub(crate) struct Flood {
     last_hash: u64,
     immersed: [f64; 2],
     sediment: Option<Sediment>,
+    wheels: Option<sediment::Wheels>,
+    pub(super) debris: bool,
 }
 
 /// Volumes are in cubic metres. Downstream is the part of the current pool
@@ -135,11 +138,17 @@ impl Flood {
             last_hash: ground.hash,
             immersed: [0.; 2],
             sediment: None,
+            wheels: None,
+            debris: false,
         }
     }
 
     pub(super) fn enable_erosion(&mut self) {
         self.sediment = Some(Sediment::new());
+    }
+
+    pub(super) fn enable_mud(&mut self) {
+        self.wheels = Some(sediment::Wheels::default());
     }
 
     fn refresh(&mut self, ground: &TerrainFragment) {
@@ -190,6 +199,17 @@ impl Flood {
         if let Some(silt) = &self.sediment {
             value["sediment"] = serde_json::json!(silt);
         }
+        if let Some(wheels) = &self.wheels {
+            value["wheels"] = serde_json::json!(wheels);
+        }
+        if self.debris {
+            value["displaced"] = serde_json::json!(
+                self.world.pools()[0]
+                    .columns()
+                    .map(|c| c.displaced)
+                    .collect::<Vec<_>>()
+            );
+        }
         value
     }
 }
@@ -197,6 +217,39 @@ impl Flood {
 impl Duel {
     fn sediment(&self) -> Option<&Sediment> {
         self.response.as_ref()?.flood.as_ref()?.sediment.as_ref()
+    }
+    pub fn mud_report(&self) -> Option<MudReport> {
+        Some(
+            self.response
+                .as_ref()?
+                .flood
+                .as_ref()?
+                .wheels
+                .as_ref()?
+                .report,
+        )
+    }
+
+    /// Submerged volume of rigid debris in cubic metres when enabled.
+    pub fn debris_displaced(&self) -> Option<f64> {
+        let flood = self.response.as_ref()?.flood.as_ref()?;
+        flood.debris.then(|| flood.world.stats().displaced)
+    }
+
+    /// Bottom left and top right of the saturated, loose soil in each column.
+    pub fn mud_patches(&self) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
+        self.sediment().into_iter().flat_map(|s| {
+            let pool = &self.water().unwrap().pools()[0];
+            pool.columns()
+                .zip(s.mud_depths(pool))
+                .filter(|(_, h)| *h > 0.)
+                .map(|(c, h)| {
+                    (
+                        Vec2::new(c.left as f32, c.bed as f32),
+                        Vec2::new((c.left + c.width) as f32, (c.bed + h) as f32),
+                    )
+                })
+        })
     }
     pub fn sediment_report(&self) -> Option<SedimentReport> {
         Some(self.sediment()?.report())
@@ -241,6 +294,9 @@ impl Duel {
                 tick,
             );
             flood.refresh(&ground.terrain[0]);
+        }
+        if flood.debris {
+            flood.sync_debris(physics, &ground, &trial.dust);
         }
     }
     pub(super) fn flood_mut(&mut self) -> Option<&mut Flood> {
@@ -295,6 +351,15 @@ impl Duel {
                 .world
                 .step_with_terrain_flow(STEP, &mut |flow| silt.transport(flow))
                 .unwrap();
+            if let Some(wheels) = &mut flood.wheels {
+                silt.stir(
+                    physics,
+                    &flood.world.pools()[0],
+                    wheels,
+                    &self.running_gear,
+                    self.config.wheel_tuning.radius,
+                );
+            }
         } else {
             flood.world.step(STEP).unwrap();
         }

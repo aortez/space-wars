@@ -193,6 +193,10 @@ impl WaterWorld {
 
 impl Pool {
     pub(crate) fn refresh_displacement(&mut self) {
+        if !self.terrain_layers.is_empty() {
+            self.refresh_terrain_pressure();
+            return;
+        }
         if self.displacement.bodies.is_empty() {
             return;
         }

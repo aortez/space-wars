@@ -46,6 +46,11 @@ pub(super) fn cracks(frame: &mut RenderFrame, terrain: &Terrain, center: Vec2, a
 /// Trail length follows the current velocity. The small dots are the
 /// actual contact proxies, including those now resting on a moving piece.
 pub(super) fn dust(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial) {
+    if state.mud_report().is_some() {
+        for (lo, hi) in state.mud_patches() {
+            rect(frame, -2, lo, hi, RenderColor::rgb(0.57, 0.36, 0.20));
+        }
+    }
     for at in state.sediment_deposits() {
         rect(
             frame,
@@ -174,6 +179,13 @@ pub(crate) fn response_button(at: Vec2, scene: Landscape) -> Option<Command> {
     {
         return Some(Command::Strength);
     }
+    if scene == Landscape::Dam && (at.y - 7.).abs() < 0.85 && (10.0..=23.5).contains(&at.x.abs()) {
+        return Some(if at.x < 0. {
+            Command::Mud
+        } else {
+            Command::Debris
+        });
+    }
     tabs().find_map(|(_, center, command)| {
         let d = at - center;
         (d.x.abs() <= 3.8 && d.y.abs() <= 1.25).then_some(command)
@@ -296,22 +308,29 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
         Landscape::Bank | Landscape::Split | Landscape::Dam
     ) {
         let label = if trial.scene == Landscape::Dam {
+            let mud = state.mud_report().map_or_else(
+                || "Enable mud".to_owned(),
+                |r| format!("Mud on   ·   {} stirred", r.churned.iter().sum::<u64>()),
+            );
+            let debris = state.debris_displaced().map_or_else(
+                || "Enable debris".to_owned(),
+                |v| format!("Debris on   ·   {v:.2} m³"),
+            );
+            for (x, label) in [(-16.75, mud), (16.75, debris)] {
+                rect(
+                    frame,
+                    10,
+                    Vec2::new(x - 6.75, 6.15),
+                    Vec2::new(x + 6.75, 7.85),
+                    RIDGE_COLOR,
+                );
+                text(frame, Vec2::new(x, 7.), label, 13., GOLD);
+            }
             if let Some(r) = state.sediment_report() {
-                text(
-                    frame,
-                    Vec2::new(-15., 7.),
-                    format!("{} cells scoured", r.eroded_cells),
-                    13.,
-                    GOLD,
-                );
-                text(
-                    frame,
-                    Vec2::new(15., 7.),
-                    format!("{} cells packed", r.packed_cells),
-                    13.,
-                    MINT,
-                );
-                format!("Tab + K   Erosion on   ·   {} suspended", r.suspended)
+                format!(
+                    "Tab + K   ·   {} cut   {} packed   {} afloat",
+                    r.eroded_cells, r.packed_cells, r.suspended
+                )
             } else {
                 "Tab + K   Enable erosion".to_string()
             }

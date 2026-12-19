@@ -10,6 +10,10 @@ use engine_rapier::{
 use engine_terrain::{Brush, Cell, CellCoord, CellDeposit, EditMode, TerrainEdit};
 use engine_water::{Pool, TerrainFlow};
 
+mod wheels;
+pub use wheels::MudReport;
+pub(super) use wheels::Wheels;
+
 const N: usize = FIELD_WIDTH as usize;
 const COUNT: usize = dust::PER_CELL;
 const LIMIT: usize = 64 * COUNT;

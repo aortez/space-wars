@@ -16,6 +16,8 @@ and `dam`. In [Valley](terrain-building-rounds.md) you can build cover
 with soil fired from the cannon. In [Dam](spillway.md) you can pour
 water into a reservoir and breach the bank with a shell. Enable
 [erosion](washout.md) to let the water keep digging after impact.
+The [Mud Run](mud-run.md) switches add wheel drag in wet sediment and
+displacement from falling debris.
 
 | Control | Effect in the native trial |
 | --- | --- |

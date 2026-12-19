@@ -102,3 +102,66 @@ fn a_blocked_site_retains_all_samples_and_only_packs_once_clear() {
     assert!(sediment.grains.is_empty());
     sediment.audit(&ground.terrain).unwrap();
 }
+
+#[test]
+fn only_wet_soil_at_a_moving_wheel_resists_and_a_spinning_wheel_can_lift_it() {
+    let mut s = ScorchedState::terrain_trial(Landscape::Dam, 7);
+    for _ in 0..90 {
+        ScorchedScenario::step(&mut s, &[], Duration::from_secs_f64(STEP));
+    }
+    let wheel = s.running_gear[1].bodies()[1];
+    let m = s.physics.motion(wheel).unwrap();
+    let mut water = s.water().unwrap().clone();
+    let x = f64::from(m.position.x);
+    let i = ((x - water.pools()[0].spec().left) / WIDTH).floor() as usize;
+    let mut silt = Sediment::new();
+    silt.grains = vec![sample(i, 0.5); COUNT];
+    let mut wheels = Wheels::default();
+    let mut stir = |w: &WaterWorld, v: f32, spin: f32, silt: &mut Sediment, wheels: &mut Wheels| {
+        assert!(s.physics.set_velocity(wheel, Vec2::X * v, spin, true));
+        s.physics.clear_forces();
+        silt.stir(
+            &mut s.physics,
+            &w.pools()[0],
+            wheels,
+            &s.duel.running_gear,
+            s.duel.config.wheel_tuning.radius,
+        );
+    };
+    stir(&water, 2., -3., &mut silt, &mut wheels);
+    assert_eq!(wheels.report, MudReport::default());
+    water.add_to_pool(0, x, 1.).unwrap();
+    stir(&water, 2., -3., &mut Sediment::new(), &mut wheels);
+    assert_eq!(wheels.report, MudReport::default());
+    for _ in 0..120 {
+        stir(&water, 0., 0., &mut silt, &mut wheels);
+    }
+    assert_eq!(wheels.report, MudReport::default());
+    for _ in 0..30 {
+        stir(&water, 0., -5., &mut silt, &mut wheels);
+    }
+    assert_eq!(wheels.report.drag, [0.; 2]);
+    assert!(wheels.report.work[1] > 0.);
+    assert!(wheels.report.churned[1] > 0);
+    assert_eq!(wheels.report.churned[1], silt.report().suspended as u64);
+    assert_eq!(silt.grains.len(), COUNT);
+    assert!(silt.grains.iter().all(|g| g.column == i && g.height <= 2.));
+}
+
+#[test]
+fn saturated_depth_counts_only_the_resting_mass_and_available_liquid() {
+    let s = ScorchedState::terrain_trial(Landscape::Dam, 7);
+    let mut w = s.water().unwrap().clone();
+    let mut silt = Sediment::new();
+    let i = N / 2;
+    silt.grains = vec![sample(i, 0.5); COUNT];
+    assert_eq!(silt.mud_depths(&w.pools()[0])[i], 0.);
+    w.add_to_pool(0, 0., 0.0625).unwrap();
+    assert_eq!(silt.mud_depths(&w.pools()[0])[i], 0.125);
+    w.add_to_pool(0, 0., 1.).unwrap();
+    assert_eq!(silt.mud_depths(&w.pools()[0])[i], WIDTH);
+    for g in &mut silt.grains[..COUNT / 2] {
+        g.height = 0.1;
+    }
+    assert_eq!(silt.mud_depths(&w.pools()[0])[i], WIDTH / 2.);
+}

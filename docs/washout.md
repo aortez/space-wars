@@ -3,6 +3,8 @@
 Can the current finish a cut that the shell only starts? Washout is an
 optional erosion experiment in the [Dam trial](spillway.md). The starting
 ground, water stores, shells and gravity are the same in both runs.
+To try driving through wet deposits or displacing water with falling
+debris, see [Mud Run](mud-run.md).
 
 ## Try it
 
