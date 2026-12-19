@@ -6,7 +6,9 @@ succeeds when the same engine and block stay joined to the floor
 through half a second of thrust. The pilot must be clear of the
 stand and the nozzle must have room to vent. Given a clear runway,
 the pilot then [turns the stand into a sled](#turning-the-stand-into-a-sled)
-and uses the rest of the charge to move the wood.
+and uses the remaining charge to move the wood. If a covered ledge
+lines up, the pilot [cuts a plank and delivers it](spaceling-freight.md)
+to the point where it can pick it up for the climb.
 
 ## Watch the nozzle
 
@@ -184,7 +186,10 @@ its ID, the chosen timber ID when available, the stage, milliseconds
 of burn time left and whether the last step applied thrust.
 At sled ignition `travel_mm` starts at zero. It records signed
 displacement up to the end of the attempt. `tested` marks a
-successful proof burn and `parked` marks a completed sled run.
+successful proof burn. On a loaded run, `delivery` gives the plank,
+target and pickup point. The pilot can leave it at `awaiting-pickup`.
+The stage reaches `parked` after an ordinary run or when the hand
+takes the plank from a loaded sled.
 
 A new event, lost grip or broken mounting can stop the job. The
 pilot allows 30 seconds for building and testing the stand, then
@@ -221,8 +226,12 @@ without a rider. It can push them along a floor.
 
 The [pilot](../../scenarios/clock/src/stranded/workshop/sled.rs)
 looks for two meters of clear floor ahead of the block, space for
-the exhaust and a way back. If the peg is at the other end it also
-needs room overhead. A blocked route leaves the stand intact.
+the exhaust and walking room on the operator's side. It checks the
+full height of the load along the run, including any tilt while
+the peg is still flexing. A [low opening](spaceling-freight.md#when-does-the-sled-help)
+can admit the sled. If the peg is at the far end the pilot also
+needs 3.2 m of headroom for the jumps across and back. A blocked
+route leaves the stand intact.
 
 1. Take the load in the hand before releasing the clamp. Pull back,
    then let go as the casing starts to turn. Gravity and the floor
@@ -431,8 +440,10 @@ of 1.200 m and 1.081 m. That accounts for 119 mm of separation
 against 120 mm measured. These are estimates for this particular
 solver and fit. A one-millimeter clearance is sensitive to both.
 
-The empty engine stays on the timber until the pilot leaves.
-There is no steering, refueling, rider or choice of destination yet.
+These runs used intact blocks. The [loaded runs](spaceling-freight.md)
+let the pilot choose a pickup and close the valve early. The engine
+stays on the timber until the pilot leaves. The sled still travels
+straight, without a rider or a way to refuel.
 
 ## Run the checks
 
