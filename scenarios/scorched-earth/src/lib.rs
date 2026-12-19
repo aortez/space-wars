@@ -52,7 +52,7 @@ pub use material::MaterialBalance;
 pub use response::planet;
 pub use response::{
     DirtFeed, DirtGun, DustReport, FloodReport, Landscape, MudReport, ResponseReport,
-    SedimentReport, WaterGun,
+    SedimentReport, SoilReport, WaterGun,
 };
 pub use suspension::WheelTuning;
 
@@ -556,7 +556,7 @@ impl ScorchedState {
                 self.nudge_until = self.tick + 20;
                 self.manual_drive_armed = true;
             }
-            Command::Mud | Command::Debris => return,
+            Command::Mud | Command::Debris | Command::Ruts | Command::Slides => return,
             Command::CpuDrive => {
                 if self.config.course.is_some()
                     && self.config.cpu_driving

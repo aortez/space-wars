@@ -92,9 +92,11 @@ through every change of form.
 ## Limits
 
 The layer resists motion but offers no hard footing until it packs.
-It does not cut permanent wheel ruts. The pressure model treats clods
-and fine packets as circles, and detached terrain as rotated squares
-per occupied cell. Loose sediment samples, shells and the tanks do not
+For wheel cuts and wet bank failure, enable [ruts and slides](ruts.md).
+
+The pressure model treats clods and fine packets as circles, and
+detached terrain as rotated squares per occupied cell.
+Loose sediment samples, shells and the tanks do not
 displace water in this pass. The model retains the existing buoyancy
 and drag on clods, fines and vehicles. Detached slabs contribute to
 pressure without a matching lift force. Water can flow through rubble.

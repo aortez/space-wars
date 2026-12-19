@@ -10,7 +10,7 @@ pub mod planet;
 mod pulse;
 mod release;
 mod valley;
-pub use flood::{FloodReport, MudReport, SedimentReport, WaterGun};
+pub use flood::{FloodReport, MudReport, SedimentReport, SoilReport, WaterGun};
 pub(super) use release::Surfaces;
 pub use valley::{DirtFeed, DirtGun};
 
@@ -225,7 +225,11 @@ impl ScorchedState {
             Command::Collapse => Landscape::Split,
             Command::Drop => Landscape::Valley,
             Command::Course => Landscape::Dam,
-            Command::Mud | Command::Debris if scene == Landscape::Dam => scene,
+            Command::Mud | Command::Debris | Command::Ruts | Command::Slides
+                if scene == Landscape::Dam =>
+            {
+                scene
+            }
             Command::Barrage if scene == Landscape::Dam => {
                 let selected = self.selected;
                 self.flood_mut().unwrap().guns[selected].switch();
@@ -270,9 +274,14 @@ impl ScorchedState {
             && ((previous.initial_cells > 0) ^ (command == Command::Strength));
         let labels = std::mem::take(&mut self.duel.seat_labels);
         let erosion = next == Landscape::Dam
-            && (matches!(command, Command::Mud | Command::Debris)
-                || (self.sediment_report().is_some() ^ (command == Command::Strength)));
-        let mud = self.mud_report().is_some() ^ (command == Command::Mud);
+            && (matches!(
+                command,
+                Command::Mud | Command::Debris | Command::Ruts | Command::Slides
+            ) || (self.sediment_report().is_some() ^ (command == Command::Strength)));
+        let soil = self.soil_report().unwrap_or_default();
+        let ruts = (soil.ruts ^ (command == Command::Ruts)) && command != Command::Mud;
+        let slides = soil.slides ^ (command == Command::Slides);
+        let mud = ruts || (self.mud_report().is_some() ^ (command == Command::Mud));
         let debris = self.debris_displaced().is_some() ^ (command == Command::Debris);
         *self = Self::terrain_trial(next, self.seed);
         if erosion {
@@ -282,6 +291,9 @@ impl ScorchedState {
                 flood.enable_mud();
             }
             flood.debris = debris;
+            if ruts || slides {
+                flood.enable_soil(ruts, slides);
+            }
         }
         let dust = &mut self.duel.response.as_mut().unwrap().dust;
         dust.totals.enabled = fine;

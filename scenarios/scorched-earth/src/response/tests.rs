@@ -6,6 +6,7 @@ mod erosion;
 mod fines;
 mod flood;
 mod mud;
+mod ruts;
 mod valley;
 
 fn step(state: &mut ScorchedState, fire: bool, drive: f32) {

@@ -2,6 +2,7 @@ use super::*;
 
 fn sample(column: usize, fraction: f64) -> Sample {
     Sample {
+        compression: 0.,
         source: column,
         column,
         fraction,
@@ -164,4 +165,30 @@ fn saturated_depth_counts_only_the_resting_mass_and_available_liquid() {
         g.height = 0.1;
     }
     assert_eq!(silt.mud_depths(&w.pools()[0])[i], WIDTH / 2.);
+}
+
+#[test]
+fn compression_thins_only_the_resting_layer_and_lift_reopens_it() {
+    let mut silt = Sediment::new();
+    silt.grains = vec![sample(0, 0.5); COUNT];
+    silt.grains[0].height = 0.01;
+    let first = silt.compact(0, 120.);
+    let second = silt.compact(0, 120.);
+    assert!(first > second && second > 0.);
+    assert_eq!(silt.grains[0].compression, 0.);
+    assert_eq!(silt.grains[1].compression, 0.75);
+    assert!((first + second - 0.35 * 0.75 * SAMPLE_TONNES * (COUNT - 1) as f64).abs() < 1e-10);
+    let mut after = [0.; N];
+    after[0] = 0.5;
+    after[1] = 0.12;
+    let mut transfers = [0.; N + 1];
+    transfers[1] = 0.12;
+    silt.transport(TerrainFlow {
+        pool: 0,
+        dt: engine_water::SUBSTEP,
+        volumes: &after,
+        transfers: &transfers,
+    });
+    assert_eq!(silt.grains.len(), COUNT);
+    assert!(silt.grains.iter().all(|g| g.compression == 0.));
 }

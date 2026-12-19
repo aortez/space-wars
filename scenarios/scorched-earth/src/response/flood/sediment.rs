@@ -3,11 +3,8 @@
 use super::*;
 use crate::material::Ground;
 use engine_core::rng::{random_range_f32, seeded_rng};
-use engine_rapier::{
-    terrain::{MaterialEdit, PreparedRelease},
-    world::CollisionGroups,
-};
-use engine_terrain::{Brush, Cell, CellCoord, CellDeposit, EditMode, TerrainEdit};
+use engine_rapier::world::CollisionGroups;
+use engine_terrain::{Cell, CellDeposit};
 use engine_water::{Pool, TerrainFlow};
 
 mod wheels;
@@ -42,6 +39,8 @@ pub struct SedimentReport {
 
 #[derive(Clone, Serialize)]
 struct Sample {
+    #[serde(skip_serializing_if = "uncompressed")]
+    compression: f64,
     source: usize,
     column: usize,
     fraction: f64,
@@ -49,6 +48,10 @@ struct Sample {
     mixing_height: f64,
     quiet: f64,
     landed: bool,
+}
+
+fn uncompressed(value: &f64) -> bool {
+    *value == 0.
 }
 
 impl Sample {
@@ -151,7 +154,8 @@ impl Sediment {
         for g in &mut self.grains {
             let u = speed[g.column];
             let wet = flow.volumes[g.column] > 0.;
-            if g.height > 0. || (wet && u > LIFT_SPEED) {
+            if g.height > 0. || (wet && u > LIFT_SPEED * (1. + g.compression)) {
+                g.compression = 0.;
                 if g.landed {
                     self.totals.lifted_again += 1;
                     g.landed = false;
@@ -231,34 +235,9 @@ impl Sediment {
         at: CellCoord,
         pool: &Pool,
     ) {
-        // Discard from the coarse pool only. The same commit that cuts the
-        // field releases any unsupported islands as ordinary physical bodies.
-        let edit = TerrainEdit {
-            brush: Brush::Circle {
-                center: at,
-                radius: 0,
-            },
-            mode: EditMode::Remove,
-        };
-        let plan =
-            PreparedRelease::from_edits(&ground.terrain[0].terrain, [MaterialEdit::Discard(edit)])
-                .expect("exposed cell");
-        let end = ground.next_id.checked_add(plan.fragment_count() as u64);
-        if plan.discarded_cells() != 1
-            || end.is_none_or(|end| {
-                end > ground.ids_end
-                    || (*ground.next_id..end).any(|id| physics.contains_entity(PhysicsId::new(id)))
-            })
-            || ground.commit(physics, vec![(0, plan)]).is_err()
-        {
+        if !take_cell(physics, ground, dust, at, 0) {
             return;
         }
-        dust.deposits.retain(|&(x, y)| {
-            ground.terrain[0]
-                .terrain
-                .cell(CellCoord::new(x, y))
-                .is_some_and(|c| c.material == DIRT)
-        });
         let column = at.x as usize;
         let depth = pool.columns().nth(column).unwrap().volume / WIDTH;
         for j in 0..COUNT {
@@ -266,6 +245,7 @@ impl Sediment {
             // at one side of the cell. Seven spans all sixteen ranks.
             let mixing_height = ((j * 7 % COUNT) as f64 + 0.5) / COUNT as f64;
             self.grains.push(Sample {
+                compression: 0.,
                 source: column,
                 column,
                 fraction: (j as f64 + 0.5) / COUNT as f64,
@@ -412,6 +392,7 @@ impl Sediment {
             || self.grains.iter().any(|g| {
                 g.column >= N
                     || !(0.0..=1.0).contains(&g.fraction)
+                    || !(0.0..=1.0).contains(&g.compression)
                     || !g.height.is_finite()
                     || g.height < 0.
             })

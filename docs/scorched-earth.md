@@ -21,6 +21,8 @@ and then test it against explosive rounds. In [Dam](spillway.md) you can
 fill a reservoir, shoot through the bank and watch the current reach a tank.
 [Washout](washout.md) lets the current erode the bank and deposit soil.
 In [Mud Run](mud-run.md), wheels churn wet deposits and rubble displaces water.
+In [Ruts and slides](ruts.md), spinning wheels excavate the bed and
+soaked banks collapse under their own weight.
 
 ## Controls
 

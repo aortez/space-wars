@@ -46,6 +46,14 @@ pub(super) fn cracks(frame: &mut RenderFrame, terrain: &Terrain, center: Vec2, a
 /// Trail length follows the current velocity. The small dots are the
 /// actual contact proxies, including those now resting on a moving piece.
 pub(super) fn dust(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial) {
+    for at in state.wheel_cuts() {
+        let d = Vec2::new(0.18, 0.035);
+        rect(frame, 9, at - d, at + d, RenderColor::rgb(1., 0.43, 0.28));
+    }
+    if let Some((toe, top, fraction)) = state.bank_strain() {
+        let d = Vec2::new(0.05, 0.);
+        rect(frame, 9, toe - d, toe + (top - toe) * fraction + d, GOLD);
+    }
     if state.mud_report().is_some() {
         for (lo, hi) in state.mud_patches() {
             rect(frame, -2, lo, hi, RenderColor::rgb(0.57, 0.36, 0.20));
@@ -186,6 +194,13 @@ pub(crate) fn response_button(at: Vec2, scene: Landscape) -> Option<Command> {
             Command::Debris
         });
     }
+    if scene == Landscape::Dam && (at.y - 5.).abs() < 0.85 && (10.0..=23.5).contains(&at.x.abs()) {
+        return Some(if at.x < 0. {
+            Command::Ruts
+        } else {
+            Command::Slides
+        });
+    }
     tabs().find_map(|(_, center, command)| {
         let d = at - center;
         (d.x.abs() <= 3.8 && d.y.abs() <= 1.25).then_some(command)
@@ -316,15 +331,35 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
                 || "Enable debris".to_owned(),
                 |v| format!("Debris on   ·   {v:.2} m³"),
             );
-            for (x, label) in [(-16.75, mud), (16.75, debris)] {
+            let soil = state.soil_report().unwrap_or_default();
+            let cuts = if soil.ruts {
+                format!("Ruts on   ·   {} open", soil.open)
+            } else {
+                "Enable ruts".to_owned()
+            };
+            let bank = if soil.slides {
+                format!(
+                    "Slides on   ·   {} slab{}",
+                    soil.detached,
+                    if soil.detached == 1 { "" } else { "s" }
+                )
+            } else {
+                "Enable slides".to_owned()
+            };
+            for (x, y, label) in [
+                (-16.75, 7., mud),
+                (16.75, 7., debris),
+                (-16.75, 5., cuts),
+                (16.75, 5., bank),
+            ] {
                 rect(
                     frame,
                     10,
-                    Vec2::new(x - 6.75, 6.15),
-                    Vec2::new(x + 6.75, 7.85),
+                    Vec2::new(x - 6.75, y - 0.85),
+                    Vec2::new(x + 6.75, y + 0.85),
                     RIDGE_COLOR,
                 );
-                text(frame, Vec2::new(x, 7.), label, 13., GOLD);
+                text(frame, Vec2::new(x, y), label, 13., GOLD);
             }
             if let Some(r) = state.sediment_report() {
                 format!(

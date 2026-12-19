@@ -41,9 +41,11 @@ pub enum Command {
     CpuAim,
     Mud,
     Debris,
+    Ruts,
+    Slides,
 }
 impl Command {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::AimDown,
         Self::AimUp,
         Self::PowerDown,
@@ -67,6 +69,8 @@ impl Command {
         Self::CpuAim,
         Self::Mud,
         Self::Debris,
+        Self::Ruts,
+        Self::Slides,
     ];
 }
 

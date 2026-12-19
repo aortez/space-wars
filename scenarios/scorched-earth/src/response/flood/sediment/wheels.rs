@@ -29,13 +29,28 @@ impl Sediment {
         let mut soil = [0.; N];
         for g in &self.grains {
             if g.height == 0. {
-                soil[g.column] += WIDTH / COUNT as f64;
+                soil[g.column] += WIDTH / COUNT as f64 * (1. - 0.35 * g.compression);
             }
         }
         for (depth, c) in soil.iter_mut().zip(pool.columns()) {
             *depth = depth.min(c.volume / WIDTH);
         }
         soil
+    }
+
+    // A supported wheel squeezes pores in the resting layer. The mass,
+    // grain positions and water inventory stay unchanged. Lift resets it.
+    pub(in super::super) fn compact(&mut self, column: usize, impulse: f64) -> f64 {
+        let mut lost_volume = 0.;
+        let fraction = (impulse / (120. + impulse)).min(1.);
+        for g in &mut self.grains {
+            if g.column == column && g.height == 0. {
+                let change = (1. - g.compression) * fraction;
+                g.compression += change;
+                lost_volume += change * WIDTH * WIDTH * 0.35 / COUNT as f64;
+            }
+        }
+        lost_volume
     }
 
     pub(in super::super) fn stir(
@@ -124,6 +139,7 @@ impl Sediment {
                     let liquid = pool.columns().nth(g.column).unwrap().volume / WIDTH;
                     g.height = (liquid * g.mixing_height).min(r * f64::from(speed).min(2.));
                     g.quiet = 0.;
+                    g.compression = 0.;
                     if g.landed {
                         self.totals.lifted_again += 1;
                         g.landed = false;

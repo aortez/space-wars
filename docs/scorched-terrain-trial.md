@@ -17,7 +17,8 @@ with soil fired from the cannon. In [Dam](spillway.md) you can pour
 water into a reservoir and breach the bank with a shell. Enable
 [erosion](washout.md) to let the water keep digging after impact.
 The [Mud Run](mud-run.md) switches add wheel drag in wet sediment and
-displacement from falling debris.
+displacement from falling debris. In [Ruts and slides](ruts.md), the
+wheels can dig into wet ground and a soaked face can fall without a shot.
 
 | Control | Effect in the native trial |
 | --- | --- |

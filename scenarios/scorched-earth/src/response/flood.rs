@@ -1,19 +1,77 @@
 //! Finite jets, stepped terrain and a lower basin exposed by an actual cut.
 use super::*;
+use crate::material::Ground;
 use engine_rapier::buoyancy::{BuoyancyConfig, BuoyantBody};
-use engine_terrain::TerrainError;
+use engine_rapier::terrain::{MaterialEdit, PreparedRelease};
+use engine_terrain::{Brush, CellCoord, EditMode, TerrainEdit, TerrainError};
 use engine_water::immersion::{HullShape, WaterHull};
 use engine_water::{Boundary, Parcel, PoolSpec, WaterConfig, WaterProfile, WaterWorld};
 
 mod debris;
 mod sediment;
+mod soil;
 use sediment::Sediment;
 pub use sediment::{MudReport, SedimentReport};
+pub use soil::SoilReport;
 
 const STEP: f64 = 1. / FIXED_HZ as f64;
 const WIDTH: f64 = CELL_SIZE as f64;
 const DOWNSTREAM: f64 = 2.75;
 const CAPACITY: usize = 256;
+
+fn remove(at: CellCoord) -> TerrainEdit {
+    TerrainEdit {
+        brush: Brush::Circle {
+            center: at,
+            radius: 0,
+        },
+        mode: EditMode::Remove,
+    }
+}
+
+// A wheel or a current transfers one whole cell to a different soil pool.
+// Any islands disconnected by the cut still become rigid bodies.
+fn take_cell(
+    physics: &mut PhysicsWorld,
+    ground: &mut Ground<'_>,
+    dust: &mut dust::Dust,
+    at: CellCoord,
+    packets: usize,
+) -> bool {
+    let plan = PreparedRelease::from_edits(
+        &ground.terrain[0].terrain,
+        [MaterialEdit::Discard(remove(at))],
+    )
+    .expect("exposed cell");
+    plan.discarded_cells() == 1 && commit_cut(physics, ground, dust, plan, packets)
+}
+
+fn commit_cut(
+    physics: &mut PhysicsWorld,
+    ground: &mut Ground<'_>,
+    dust: &mut dust::Dust,
+    plan: PreparedRelease,
+    packets: usize,
+) -> bool {
+    // Reserve room for the fine packets as well as the ordinary fragments
+    // and clods. Refusing the transfer leaves the entire bank intact.
+    let count = plan.fragment_count() + plan.grain_count() + packets;
+    let end = ground.next_id.checked_add(count as u64);
+    if end.is_none_or(|end| {
+        end > ground.ids_end
+            || (*ground.next_id..end).any(|id| physics.contains_entity(PhysicsId::new(id)))
+    }) || ground.commit(physics, vec![(0, plan)]).is_err()
+    {
+        return false;
+    }
+    let field = &ground.terrain[0].terrain;
+    dust.deposits.retain(|&(x, y)| {
+        field
+            .cell(CellCoord::new(x, y))
+            .is_some_and(|c| c.material == DIRT)
+    });
+    true
+}
 
 /// Cell centres relative to the field origin.
 pub(super) fn floor(x: i32) -> i32 {
@@ -60,6 +118,7 @@ pub(crate) struct Flood {
     sediment: Option<Sediment>,
     wheels: Option<sediment::Wheels>,
     pub(super) debris: bool,
+    soil: Option<soil::Soil>,
 }
 
 /// Volumes are in cubic metres. Downstream is the part of the current pool
@@ -140,6 +199,7 @@ impl Flood {
             sediment: None,
             wheels: None,
             debris: false,
+            soil: None,
         }
     }
 
@@ -151,9 +211,15 @@ impl Flood {
         self.wheels = Some(sediment::Wheels::default());
     }
 
+    pub(super) fn enable_soil(&mut self, ruts: bool, slides: bool) {
+        self.soil = Some(soil::Soil::new(ruts, slides));
+    }
     fn refresh(&mut self, ground: &TerrainFragment) {
         if self.last_hash != ground.hash {
             let next = bed(&ground.terrain);
+            if let Some(soil) = &mut self.soil {
+                soil.refresh(&self.world.pools()[0].spec().bed, &next, &ground.terrain);
+            }
             if let Some(silt) = &mut self.sediment {
                 silt.bed_changed(&self.world.pools()[0], &next, &ground.terrain);
             }
@@ -198,6 +264,9 @@ impl Flood {
         let mut value = serde_json::json!({"guns":self.guns,"balance":self.report(),"columns":columns,"jets":jets});
         if let Some(silt) = &self.sediment {
             value["sediment"] = serde_json::json!(silt);
+        }
+        if let Some(soil) = &self.soil {
+            value["soil"] = serde_json::json!(soil);
         }
         if let Some(wheels) = &self.wheels {
             value["wheels"] = serde_json::json!(wheels);
@@ -278,21 +347,36 @@ impl Duel {
     }
     pub(crate) fn settle_water(&mut self, physics: &mut PhysicsWorld) {
         let tick = self.tick;
+        let wheels = self.soil_report().is_some_and(|r| r.ruts).then(|| {
+            self.running_gear
+                .each_ref()
+                .map(|a| (a.bodies(), a.wheel_colliders()))
+        });
         let (mut ground, Some(trial)) = self.materials() else {
             return;
         };
         let Some(flood) = trial.flood.as_mut() else {
             return;
         };
+        // Contacts describe the previous solver step. A blast may already
+        // have removed their support before the water step.
+        let same_bed = flood.last_hash == ground.terrain[0].hash;
         flood.refresh(&ground.terrain[0]);
         if let Some(silt) = &mut flood.sediment {
-            silt.exchange(
-                physics,
-                &mut ground,
-                &mut trial.dust,
-                &flood.world.pools()[0],
-                tick,
-            );
+            let pool = &flood.world.pools()[0];
+            let changed = flood.soil.as_mut().is_some_and(|soil| {
+                soil.step(
+                    physics,
+                    &mut ground,
+                    &mut trial.dust,
+                    silt,
+                    pool,
+                    wheels.filter(|_| same_bed),
+                )
+            });
+            if !changed {
+                silt.exchange(physics, &mut ground, &mut trial.dust, pool, tick);
+            }
             flood.refresh(&ground.terrain[0]);
         }
         if flood.debris {
