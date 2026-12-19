@@ -6,674 +6,622 @@ opens the joint by hand and makes two trips up the 6. The pilot leaves
 the rebuilt step unattended through a downpour. In a later light shower
 the same piece of timber gives it 55 seconds of dry footing.
 
-The two trips do different jobs. With [one lift](#what-the-second-trip-buys),
-the pilot can hold a loose board down by standing on it. With
-two, it can leave the board in a flood and use it again if the
-better shelter disappears. In [780 visits](#how-often-did-the-pilot-get-its-step-back)
-the pilot put the original step back on a ledge 218 times and
-finished the brace 64 times. The [extra shower](#another-shower-after-the-repair)
-tests when the spare was worth building.
+A rebuilt step is most useful when the other roof disappears.
+Across [1,140 schedules](#how-often-did-the-pilot-get-its-step-back)
+the pilot completed 116 repairs. Every repaired step had support
+at each later drain, but only eight pilots stood dry on one for a
+second during the remaining showers. In a [sixth shower](#what-if-the-upper-refuge-goes-away)
+after the change to 12:43, 40 out of 46 pilots used the step dry.
+Replaying [432 starts](#including-starts-where-the-pilot-built-nothing)
+shows how rarely a pilot gets the chance to build in the first place.
 
 ## What survives the fall
 
-The [brace](spaceling-joinery.md) has two connections. A peg into a
-particular surface goes with that surface, even when the next digit
-lights the same cell. The seam between the two boards can survive.
-The pilot forgets the old footing and its water readings. For
-[salvage](../../scenarios/clock/src/stranded/scavenging/salvage.rs)
-it remembers the last location and identities of the step and block
-it fastened. Rain still falling or water halfway up the suit on the
-floor below can erase that lead.
+A [brace](spaceling-joinery.md) has two connections. The peg goes
+with its surface even if the next digit lights the same cell. The
+seam between the boards can survive. The pilot forgets the old
+footing and its runoff history. It remembers where to look and
+the identities of the pieces. Falling rain or water halfway up
+the suit on the floor below can erase that lead.
 
-1. **Search.** When a support disappears, shorten the next watch to at
-   most two seconds. Finish any flight or walk first. Ordinary repairs
-   take priority. Try once to reach the fallen pair if the new digit
-   offers a similar recess or the pilot has measured another site.
-   Search up to one cell each way. The shared
-   [hand](../../crates/engine-rapier/src/spaceling/grip.rs) has to see
-   the step within 2 m. A missing or unreachable pair costs time
-   without spending another log.
-2. **Open the seam.** Check the loaded route and leave enough charge to
-   divert while boarding the short block. Stand on it, face the step
-   and hold a free hand at the joint for a second. The shared
-   [joinery](../../crates/engine-rapier/src/spaceling/joinery.rs)
-   checks the fit, support, reach, direction and live joint again.
-   Both pieces must rest together on the same surface with no other
-   joint on either one. This can be the floor or a level bank resting
-   on it, up to the usual 0.65 m flight clearance. Opening the seam
-   preserves both bodies, their poses and velocities.
-   Rain on the last tick can still interrupt the job.
-3. **Carry the step.** Grip it on that side, fly it up, let go and
-   jump onto it. The pilot earns a new shelter record only by standing
-   there in rain. It can start measuring runoff at the actual height
-   of a step on a shelf that has never seen rain.
-4. **Go back for the block.** After a two-second pause, with full
-   charge and the other refuge still supported, return to the last
-   sighting and check the block and route again. The old block hangs
-   from a corner. Either end of a broad, flat step will do. Land on
-   the step, walk the block out past the edge and release it so it
-   swings down beside the step. Jump onto it,
-   turn back and [fit both joints](../../scenarios/clock/src/stranded/scavenging/step/brace.rs).
-   Return to the higher refuge if it is still usable.
+1. **Find the boards.** The [search](../../scenarios/clock/src/stranded/scavenging/salvage.rs)
+   starts at the next pause after ordinary repairs. A lost step
+   shortens the watch to at most two seconds. If the new digit has
+   a matching recess or the pilot knows another site, try once
+   within a cell of the old position. The shared [hand](../../crates/engine-rapier/src/spaceling/grip.rs)
+   must see the step within 2 m.
+2. **Open the seam.** Check the loaded route and allow charge to
+   divert. Stand on the block, face the step and reach with a free
+   hand for a second. The [fitting checks](../../crates/engine-rapier/src/spaceling/joinery.rs)
+   require both boards to rest on the same surface, with no other
+   attachments. The floor or a level bank resting on it up to 0.65 m
+   high will do. The joint opens at the current poses and velocities.
+   Rain on the last tick can interrupt the work.
+3. **Lift the step.** Grip the exposed edge, fly up, let go and
+   jump onto the board. The pilot can measure runoff at the installed
+   height right away. A dry record requires standing there in rain.
+4. **Fetch the block.** After two seconds, with a full charge and
+   another refuge still supported, check the block and route again.
+   Carry the block by a corner, land on the step, walk out and let
+   it swing down beside either end. Jump onto it, turn and
+   [fit both joints](../../scenarios/clock/src/stranded/scavenging/step/brace.rs).
 
 ## Keeping a way out
 
-A second step helps on both legs of a search. When it lies across the
-descent, the [flight controller](../../scenarios/clock/src/stranded/flight.rs)
-starts braking before the boots cross its edge. For a low flight through
-fallen branches the pilot can land upstairs first, recharge and approach
-from above. The pilot still has to pay for the climb and both crossings.
+The [flight controller](../../scenarios/clock/src/stranded/flight.rs)
+checks a braking distance ahead, 3.125 m at full airspeed. On a
+descent it can brake before crossing the edge of the other step.
+For a search through branches it can stop upstairs and approach
+from above. On the floor a bank can block a diagonal launch.
+The pilot looks for a crossing above it with room to climb first
+or to brake before the bank. A loaded takeoff needs space for the
+boots and board, with a wider swing at the top.
 
-In rain the pilot can finish a delivery over a dry lip. Below the lip it
-lets go and looks for shelter. If the storm catches the second lift, the
-pilot can land on the recovered step and recharge. It heads upstairs if
-the higher step has stayed dry before or if a round trip fits in one
-charge and that step has yet to fail twice. Otherwise it can hold the
-loose step down with its weight. Once its boots have been wet for a
-second it can use [current water measurements](../../scenarios/clock/src/stranded/shelter/gauge.rs)
-to escape to the next digit. Over equal spans the other step must save
-at least a second at boot height without spending longer under water
-at visor height. The normal checks on height, headroom, dry landing,
-reach and one move per shower still apply. Choosing between steps
-before landing still uses completed showers and actual visits.
+If rain starts over a dry lip the pilot can finish a delivery. Below
+the lip it drops the load and seeks shelter. It can recharge on the
+recovered step, allowing for a turn back if the upper board floats
+away. If a board rolls during landing, it can finish the same flight
+to the ledge and try the step again once it settles.
+
+The pilot can use its weight to hold down a loose step. After one
+second with wet boots, [live runoff readings](../../scenarios/clock/src/stranded/shelter/gauge.rs)
+can justify moving to the next digit. Over equal spans the other
+step must save at least a second at boot height without more time
+under water at visor height. The usual checks on headroom, height,
+dry landing, reach and one move per shower still apply. Choosing
+between steps before landing uses completed showers and visits.
 
 ## The running clock
 
-Start the [05:53:40 visit](spaceling-joinery.md#the-running-clock)
-at 16:9 with seed 9715. The clock advances every second. Count ticks
-at 60 Hz from the first delivery at tick 9,149. Start heavy rain
-at +4,860. Then wait 2,120 ticks after the drain for light rain,
-2,600 after the next drain for another downpour and 3,000 after that
-for light rain. Each shower and drain takes 3,575 ticks.
+Repeat the [05:53:10 opening](spaceling-joinery.md#the-running-clock).
+The clock advances every second. Count from first delivery at tick
+10,791. A second takes 60 ticks. A shower with its drain takes
+3,575. The [running tests](../../scenarios/clock/src/stranded/tests/wood/step/reuse/brace/running/recovery.rs)
+follow the hand, the boards, their supports and both joints.
 
 | Ticks from delivery | What happens |
 | ---: | --- |
-| 3,068 | The first brace holds on the 5. |
-| 13,651 | The 5 becomes a 6. The pilot takes off. Runoff carries the joined pair almost 4 m sideways. |
-| 14,305 | The pilot sets out to search. |
-| 14,644 to 14,704 | It opens the seam while standing on the block. |
-| 15,064 | The pilot stands on the original step on a new surface. |
-| 15,184 | It heads down for the block. |
-| 15,356 | The block is in hand. |
-| 15,817 to 15,877 | Both joints go back in. The block is now on the right. |
-| 16,730 | Heavy rain starts. The pilot is dry upstairs for the entire event. |
-| 23,305 | Light rain catches the pilot on the next digit. It flies back to the 6. |
+| 1,783 | After two flights the pilot stands on a second piece high on the 0. |
+| 2,975 | It fits the block beside the first step on the 5. |
+| 4,550 | Heavy rain. The pilot stays dry upstairs. The peg holds downstairs. |
+| 10,675 | Light rain. Of the two steps, only the one on the 5 is within reach. |
+| 13,809 | At 06:00 the pilot flies clear as the peg goes with the ledge. |
+| 14,250 | The shower drains. The step has drifted 3.66 m along the floor. |
+| 14,425 | The pilot sets out to search below the old site. |
+| 14,755 to 14,815 | It stands on the block, opens the seam and takes the step. |
+| 15,176 | It stands on the same board, now on the 6. |
+| 15,296 to 15,446 | It goes back for the block, takes hold and recharges. |
+| 15,981 | The block is fastened on the other end of the step. |
+| 16,850 | Heavy rain. The pilot shelters on the 0. |
+| 23,425 | Light rain. The pilot returns to the step on the 6. |
 
-The [running replay](../../scenarios/clock/src/stranded/tests/wood/step/reuse/brace/running/recovery.rs)
-checks both landings. Before the fall the step supports the pilot for
-2,936 ticks, including 36 with wet boots. After the rebuild it supports
-the pilot for 3,366 ticks, including 66 wet. The two lifts use the
-same board identities. The grove still has the same three pieces.
-
-| Same four showers | Dry footing in third (s) | Dry footing in fourth (s) | Wet boots in last two (s) |
-| --- | ---: | ---: | ---: |
-| Skip the search | 56.05 | 55.17 | 1.20 |
-| Recover only the step | 52.85 | 55.23 | 2.08 |
-| Rebuild, then release both joints | 59.58 | 54.15 | 0.00 |
-| Rebuild and keep both joints | 59.58 | 55.00 | 1.10 |
-
-Rebuilding buys 3.37 seconds of dry footing across these four showers
-over skipping the search. The pilot that skips the search gets slightly
-more dry footing in the last shower. Returning to the wood can mean a
-short spell in water that another route avoids.
+Before six the step supported the pilot for 49.55 seconds of the
+second shower, with 0.60 seconds of wet boots. In the last shower
+it stood on that same board for 56.10 seconds, 55.02 of them dry.
+Skipping the search gave zero wet ticks in that last shower on a
+different route. Here the repair preserved another landing.
 
 ## What the second trip buys
 
-Start the [12:32 comparison](spaceling-joinery.md#the-1232-comparison)
-with seed 6889. This time retire the **lower** ledge first. After one
-heavy shower at +4,860, wait 400 ticks after the drain and change
-12:32:50 to 12:33:50. The pilot rebuilds on the rightmost 3. Begin the
-next downpour 3,500 ticks after the switch. Wait 1,950 ticks after that
-drain for light rain. Three seconds before it starts, change the reading
-to 12:43:50 to remove the higher step.
+Reproduce the [12:32:50 build](spaceling-joinery.md#the-1232-comparison).
+Hold the reading fixed. The first delivery, tick 10,199, is zero. At
++2,847 the pilot finishes the original brace. Start heavy rain at
++4,860. Let it drain and wait 400 ticks, then change to 12:33:50.
+The pilot starts looking 120 ticks later, takes the step at +9,344,
+stands on it at +9,707 and returns for the block. At +10,559 both
+joints are back in place.
 
-The [matched test](../../scenarios/clock/src/stranded/tests/wood/step/reuse/brace/salvage.rs)
-lets the pilot finish the rebuild in both visits. Just as the second
-downpour starts, remove both connections in one replay. The pilot,
-terrain and boards have followed identical paths up to that point.
-We also tried removing each connection separately, skipping the
-search and stopping after the first lift.
+Start another downpour 3,500 ticks after the digit change. Wait
+3,420 ticks after it drains, change to 12:43:50 to remove the upper
+shelter, then start light rain 180 ticks later. All six pilots spent
+12.78 seconds wet in the first storm. Each row repeats the opening
+with the indicated change. Release a connection only after the full
+repair, just before the second downpour.
 
-| After losing the peg | Wet in second downpour (s) | Wet in light rain (s) | On original step in light rain (s) |
+| What the pilot did | Wet in second downpour (s) | Wet in light rain (s) | On original step in light rain (s) |
 | --- | ---: | ---: | ---: |
-| Skip the search | 13.13 | 1.20 | 0 |
-| Retrieve only the step | 17.55 | 0.70 | 56.18 |
-| Rebuild, then remove the peg | 11.70 | 12.03 | 0 |
-| Rebuild, then open the seam | 11.25 | 12.03 | 0 |
-| Rebuild, then remove both | 10.53 | 12.03 | 0 |
-| Keep both joints | 10.93 | 0.73 | 56.40 |
+| Rebuilt both joints | 11.12 | 0.73 | 56.13 |
+| Skipped the search | 13.13 | 4.38 | 0 |
+| Stopped after the first lift | 20.72 | 0.18 | 0 |
+| Rebuilt, peg released | 10.93 | 11.80 | 0 |
+| Rebuilt, wood joint released | 11.23 | 12.03 | 0 |
+| Rebuilt, both released | 10.63 | 11.80 | 0 |
 
-With either connection missing the step floats away. Keeping them both
-saves 11.30 seconds of wet boots in the last shower compared with
-removing them both. The pilot that only collects the step can hold it
-down with its weight, at the cost of staying there through the flood.
-Across the last two showers, the builder spends 6.58 fewer seconds
-with wet boots than the pilot that recovers just the step.
+After a single lift the pilot used its weight to hold the board down
+for the entire second downpour. It got wetter then and found a dry
+route away from the board in the last shower. Removing the joints at
+the same moment and pose isolates what kept the step in place.
+Skipping work altogether changes where the pilot is when rain starts.
 
-This is a benefit of leaving a working step unattended. It varies with
-the weather. Change the second downpour to medium rain and the pilot
-that loses both joints stays completely dry in the light shower. The
-builder still spends 0.73 seconds wet.
+The [fixed clock tests](../../scenarios/clock/src/stranded/tests/wood/step/reuse/brace/salvage.rs)
+also follow the same pieces through changes to minutes 33, 35, 36
+and 38. After each flood they have another chance to fall. On the
+fourth rebuild a soil bank blocks the usual approach. The pilot
+carries the block to the opposite end of the step. A fifth change to
+minute 39 puts the pair on a low bank. The pilot can still open the
+joint and deliver the step. That last lift provides loose footing.
 
-### How many times can it use the same timber?
+### Varying the last shower
 
-Repeat the lower change 400 ticks after each heavy drain. Give the
-pilot the same 3,500 ticks before the next downpour. Only the last
-drain leads to light rain. Remove the higher refuge three seconds
-before that shower as above.
+Wait 45, 50, 60, 65, 81, 90, 108 or 137 seconds from the preceding
+drain to the final light rain. On the fixed clock remove the upper
+refuge three seconds before that rain. On the running clock leave
+the digits alone. In each row compare doing both trips with a
+single change. Gains, ties and losses count dry footing in the last
+shower only. Time differences are totals for completed pairs.
 
-| Minute readings after 12:32 | Repairs finished | Aboard in light rain (s) | Wet boots in light rain (s) |
-| --- | ---: | ---: | ---: |
-| 33 → 34 → 44 | 1 | 0 | 13.18 |
-| 33 → 35 → 45 | 2 | 55.50 | 0.68 |
-| 33 → 35 → 36 → 46 | 3 | 56.97 | 0.58 |
-| 33 → 35 → 36 → 38 → 48 | 4 | 56.32 | 0.43 |
-| 33 → 35 → 36 → 38 → 39 → 49 | 4 | 53.22 | 0 |
+| Clock | Comparison | Gains | Ties | Losses | Dry footing (s) | Wet boots (s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 12:32 | Skip search | 8 | 0 | 0 | +46.22 | −42.97 |
+| 12:32 | One lift | 4 | 0 | 4 | −6.22 | +2.82 |
+| 12:32 | Release both joints | 7 | 0 | 0 | +48.70 | −53.05 |
+| 05:53 | Skip search | 1 | 0 | 7 | −4.20 | +2.17 |
+| 05:53 | One lift | 4 | 0 | 4 | +22.23 | +1.58 |
+| 05:53 | Release both joints | 6 | 0 | 2 | +30.42 | −0.75 |
 
-The test checks the identities, dimensions and masses of all three
-boards at each rebuild. The 4 has no matching lower bar. Substituting
-6, 8 or 9 for 5 in the second row also worked. The rows describe
-different landscapes. The matched releases above isolate the joints.
-
-On the fourth repair the soil around an evergreen blocks the usual
-landing. The pilot checks the space to take off, clear the bank and
-swing the load onto the ledge. It can rise before crossing the bank.
-It picks up the short block from the right and fits it on the left,
-reversing the first three repairs. Starting from that fourth rebuild,
-releasing both joints at the next downpour costs 11.95 more seconds
-with wet boots in light rain. Just as on the 3, a second trip lets
-the pilot leave the new step unattended.
-
-On the fifth fall both pieces land on the soil itself, half a metre
-above the floor. The pilot boards the block, opens the seam and
-lifts the step. It lands on its narrow end. There is no safe place
-to land with the block. The pilot holds the loose board down with
-its weight for the entire downpour. Runoff sweeps the empty upper
-step out of the room. Both pieces from the fallen pair survive.
-The pilot leaves and returns to the upright step for light rain.
-This counts as a fifth delivery and four completed repairs.
-
-We replayed the fifth fall with the search turned off just for that
-fall. Then we repeated both visits on a different digit. The four
-earlier repairs and the timing of the rain stayed the same.
-
-| Fifth fall and final change | Search | Wet in downpour (s) | Wet in light rain (s) | Aboard in light rain (s) |
-| --- | --- | ---: | ---: | ---: |
-| 12:39 → 12:49 | Skip | 14.83 | 11.28 | 0 |
-| 12:39 → 12:49 | Recover the step | 10.98 | 0 | 53.22 |
-| 12:33 → 12:43 | Skip | 11.77 | 0 | 0 |
-| 12:33 → 12:43 | Recover the step | 16.92 | 0 | 0 |
-
-Recovering the step saves 15.13 seconds of wet boots on the 9 and
-costs 5.15 seconds on the 3. In both cases the step on end survived
-under the pilot. On the 3 the pilot found other cover for light rain.
+The pilot used the rebuilt board for at least a second in all eight
+fixed visits and in two running visits. In the 108-second fixed
+comparison the pilot with both joints released left before the end
+of the light shower. The other seven pairs supply that row.
 
 ## Interrupted work
 
-In the running visit we varied the start of the third storm. For each
-of 15 intervals from starting the search to heading back upstairs,
-start rain one tick in, 55 percent of the way through or two ticks
-before the next action. We ran all 45 with light rain and again with
-heavy rain.
-All 90 pilots reached the drain's end. The most time with wet boots
-during that event was 1.07 seconds in heavy rain. Every pilot in
-light rain kept its boots dry. The work can still be lost. Releasing a
-grip in flight can leave the step or block on the floor.
+The [running tests](../../scenarios/clock/src/stranded/tests/wood/step/reuse/brace/running/recovery.rs)
+vary the first storm after delivery and the gap after each drain.
 
-In another run, start heavy rain at +6,777 and leave 4,434 ticks
-between events. Use heavy, heavy, light, heavy and light rain. The
-second downpour catches the pilot on a loose step, a second before
-it would go back for the block. Holding down the new step until the
-water rose cost 210 wet ticks in that shower and 941 in the fourth.
-Going back to guard the proven higher step cut those to 0 and 30.
+- **Finish a landing.** Start medium rain at +7,210. After six, bring
+  rain when the loaded pilot clears the lip within one suit radius of
+  the landing. It delivers the step and gets over 50 dry seconds
+  upstairs. The downpour leaves its boots dry. Medium rain costs
+  72 wet ticks. Rain at takeoff in the +5,510 heavy visit costs the
+  delivery.
+- **Close a gap.** Start medium rain at +6,797 and light rain 84
+  seconds after the drain. The boards settle about 6 cm apart.
+  [After the drain](../../scenarios/clock/src/stranded/tests/wood/step/reuse/brace/running/alignment.rs)
+  the pilot stands on the block, pulls the step for one tick, lets
+  go and checks the fit again. The shared hand measures the stance
+  across local gravity on a moving surface too. Rain ends the attempt.
+- **Escape rising water.** Start heavy rain at +5,960, then light
+  and medium rain with gaps of 5,500 and 6,241 ticks. The pilot
+  holds the loose step down. After a second with wet boots in the
+  last shower the current readings outweigh its earlier experience.
+  It gets more than 47 dry seconds upstairs.
 
-### When the better step changes
+For the [fixed tests](../../scenarios/clock/src/stranded/tests/wood/step/reuse/brace/salvage.rs),
+hold 12:32:50, start light rain at +6,430, then wait 4,756 ticks
+after the drain and change to 12:33:50. Vary the time to heavy rain.
 
-In the running visit, start heavy rain at +5,711. Start light rain
-5,579 ticks after the drain, 52 ticks into the descent for the block.
-The pilot cuts the trip short. Its higher step flooded in the first
-storm, so it holds the loose step down through light rain.
+| Ticks from change | Route and cost |
+| ---: | --- |
+| 1,363 | Too little charge. Land on the lower step first. |
+| 1,380 | A clear ascent. Flying directly to the upper step cuts wet time from 19.65 s with a forced stop to 11.77 s. |
+| 1,420 | A shelf blocks a vertical climb. A bank lies within braking distance. The pilot stops first. In a trial with the check disabled it also made the direct flight. |
+| 1,435 | The pilot has walked far enough to turn under the shelf. It saves the upper step, cutting wet time from 16.42 s with a vertical path requirement to 11.77 s. |
 
-Wait 6,241 ticks after the drain and start medium rain. The pilot
-returns to the loose step. This time the water rises there. The
-[escape test](../../scenarios/clock/src/stranded/tests/wood/step/reuse/brace/running/recovery.rs)
-checks that the pilot starts the crossing on the 60th wet tick while
-the completed storms still give no reason to prefer the higher step.
+Delays of 1,437, 1,440 and 1,455 ticks gave the same result as 1,435.
 
-| Same medium shower | Time with wet boots (s) | Dry footing (s) |
-| --- | ---: | ---: |
-| Wait for prior readings before measuring a new step | 14.23 | 42.45 |
-| Measure immediately, compare only completed storms | 6.07 | 45.97 |
-| Also compare live readings to escape | 1.00 | 51.03 |
+For a moving target start light rain at +7,346. Change to 12:33:50
+3,895 ticks after the drain. Bring light rain after 2,605 ticks and
+heavy rain 259 seconds after the second drain. The pilot recharges
+on the way up and diverts back to the brace when the upper step
+moves. Budgeting only for the outward leg raises wet time from
+17.20 to 19.62 seconds, though the pilot gains 1.50 seconds of
+dry footing.
 
-We repeated the comparison between the last two rows with light
-rain at 0, 25, 52, 84, 115, 145, 173, 206 and 230 ticks after
-starting back for the block. Medium rain still started at +24,681.
-The live check saved 304 to 341 wet ticks in eight of nine visits.
-At 25 ticks both pilots flew straight to the higher shelter.
-In another replay with 5,910 ticks between storms, both pilots left
-after one second of wet boots. At that timing the earlier rain
-already gave them a reason to leave.
+### Two interrupted landings
 
-### A landing that disappears in flight
+A digit can change when the pilot is already braking over the
+landing. The pilot first looks for a safe diversion. With none in
+reach it checks for a dry, clear block in the same place under both
+boots. It can finish the flight on that new surface. Charge, thrust
+and the flight deadline carry on as before. A peg, the old shelter
+and its runoff history still disappear.
 
-The upper step can float away while the pilot is climbing to it.
-After a recharge stop on a covered cell, budget for a return flight
-as well if both legs fit in the pack. Apply this only to climbs
-higher than the usual 0.65 m clearance. Waiting longer on a level
-crossing can cost dry time.
+On the running clock at 05:53:10, wait 3,071 ticks from delivery
+and 4,661 after each drain. Use light, light, heavy, light and light
+rain. At 06:06 the 5 becomes a 6 with the pilot 22 cm above the top.
+With 13% charge left the pilot cannot afford another flight. When it
+tried to hover, its landing reserve triggered a rescue. It now
+[finishes the descent](../../scenarios/clock/src/stranded/tests/jetpack.rs)
+in seven ticks and recharges. It still gets 10.75 seconds of wet
+boots in the last shower. Skipping the search gave the pilot the
+same dry route as in the version before salvage.
 
-Start the fixed visit with light rain at +7,346. Leave 5,859 ticks
-between showers. Change 12:32:50 to 12:33:50 exactly 1,964 ticks
-before the second shower. Use light, light, heavy, light and medium
-rain. In the downpour the pilot flies 44 m across the clock. It
-lands under cover with a quarter of a charge. At rain tick 444 its
-destination floats loose.
-
-* Leaving with 47 percent sends the pilot into the rescue beam.
-* Waiting 68 more ticks gives it 75 percent. It can turn toward
-  the rebuilt step and land on the next cell over. It spends
-  14.52 seconds wet in the downpour. The repaired step supports
-  it for 55.25 and 56.10 seconds in the last two showers.
-
-We varied the gap across 5,835, 5,847, 5,859, 5,869, 5,883 and
-5,907 ticks. Six pilots finished all five showers with the reserve.
-With only that check turned off, two finished. The two that already
-finished saw the same support and water times. These are nearby
-timings of one difficult flight.
-
-### When the pilot already has the charge
-
-A stop can itself cost the pilot its shelter. If rain interrupts
-the return trip for the block on the floor, compare the recovered
-step with the proven refuge. The pilot can fly straight home if it
-has the charge to launch immediately and the first cell on the way
-out is clear. It still checks the landing, steers around obstacles
-and follows the timber in flight. With less fuel, or on a longer
-crossing, it can still [stop to recharge](../../scenarios/clock/src/stranded/tests/wood/step/reuse/brace/running/recovery.rs).
-
-Use the fixed visit with light rain at +6,430, then heavy, medium,
-heavy and heavy rain. Leave 5,745 ticks between showers. Change the
-reading to 12:33:50 exactly 989 ticks before the second shower.
-The pilot has replaced the lower step and is on the floor walking
-toward the block when the rain starts. Both pilots have 84 percent
-charge, more than the 64 percent needed for the direct flight.
-
-| Ticks into the downpour | Stop on the lower step | Fly straight to the upper step |
-| ---: | --- | --- |
-| 185 | Land on the loose lower step | Still climbing |
-| 199 | Launch again | Still climbing |
-| 266 | Approach the upper step | Land on it |
-| 318 | Upper step starts to move | Hold it down |
-| 332 | First contact with the wood | Still aboard |
-| 338 | Lose contact | Still aboard |
-| 3,575 | Both steps gone | Upper step still supported |
-
-The direct flight saves 631 wet ticks (10.52 seconds) in that
-downpour. The upper step still holds after the fifth shower.
-Over the whole visit the pilot gets 39.32 more seconds of dry
-footing and spends 42.10 fewer seconds with wet boots.
-
-Over 120 forced changes used in development this choice changed
-six visits. Four gained dry time and two lost it. The largest
-loss was 2.28 seconds. The three gains of over 29 seconds all
-came in visits where a downpour interrupted the trip for the
-block. The pilot has to make that choice before seeing how high
-the water will rise.
-
-### One pull after the drain
-
-Sometimes the block makes it to the right shelf just as the rain
-starts. After the drain, the pilot can go back to finish the job.
-It keeps that option for one 75-second watch from the interruption,
-including the rain and drain. It checks for a dry landing over the
-step and aims for the middle of the shorter block.
-
-The shared [joinery check](../../crates/engine-rapier/src/spaceling/joinery.rs)
-needs two free boards resting flat on the same surface. It suggests
-a stance for a gap over 1 cm and at most 10 cm. The pilot keeps at
-least 5 cm to the edge of the block and reaches up to 7 cm past the
-resting hand. The [alignment](../../scenarios/clock/src/stranded/scavenging/step/brace/alignment.rs)
-uses ordinary walking controls, a one-tick grip on the step and a release.
-Holding on would lift the step off the shelf. The pilot steps back
-toward the middle of the block. Both faces have to come within the
-original centimeter and pass the full second of fitting again.
-A [shower during the pull](../../scenarios/clock/src/stranded/tests/wood/step/reuse/brace/running/alignment.rs)
-opens the hand and ends the attempt.
-
-This lets a pilot guard a loose upper step while the peg holds the
-lower one. When choosing between reachable steps, the pilot gives
-the loose one another chance after a single wet shower if the lower
-one is fastened and still untested. A second failure ends that
-preference. The pilot can still lose dry time getting there.
-
-In the [fixed visit](../../scenarios/clock/src/stranded/tests/wood/step/reuse/brace/salvage.rs)
-start medium rain 3,524 ticks after first delivery. Leave 4,000 ticks
-after every drain. Follow with light, medium, heavy and light rain.
-Change 12:32:50 to 12:33:50 exactly 1,635 ticks before the first
-light shower. Change to 12:43:50 three seconds before the last.
-
-The first light shower interrupts the fitting with six ticks to go.
-The two boards settle 7.6 cm apart. The hand closes at +15,075.
-The step rises about 3 cm and travels 7.5 cm toward the block.
-Fitting restarts at +15,110. At +15,170 both joints hold.
-
-| After the interruption | Wet in medium (s) | Wet in heavy (s) | Wet in last light (s) | Wet over five (s) |
-| --- | ---: | ---: | ---: | ---: |
-| Leave the gap | 4.23 | 10.17 | 13.13 | 34.08 |
-| Repair, release before medium rain | 4.23 | 10.17 | 8.48 | 29.43 |
-| Repair, release before heavy rain | 5.53 | 16.57 | 0 | 28.65 |
-| Repair, leave the upper step unguarded | 5.53 | 22.32 | 0 | 34.40 |
-| Repair and guard the upper step | 5.53 | 12.62 | 0.22 | 24.92 |
-
-With both steps intact the pilot gets 56.35 seconds on the original
-timber in the last shower. Releasing the joints before medium rain
-costs 8.27 more seconds with wet boots in that shower. Releasing
-them one shower later changes where the pilot stands during the
-downpour. Its weight holds the lower step down, the upper step
-washes away, and it finds other cover for the last shower.
-
-The staged removal of the upper ledge matters. Leave the reading at
-12:33:50 and end with another downpour instead. The pilot that
-finishes the repair spends 3.12 **more** seconds with wet boots
-over the five showers than the pilot that leaves the gap.
-
-### A second fall after the pull
-
-Keep the first four showers of the interrupted repair. This time
-change 12:33:50 to 12:35:50 at +30,324, 500 ticks after the fourth
-drain. The new peg goes with the old surface. The pilot spots the
-pair on the floor 69 cm to the right of its landing mark. The block
-is on the right, so that is where the pilot has to stand to open
-the joint.
-
-The original mark is behind the load. The pilot checks the space
-from the block out past the left edge and back over the ledge.
-It can climb out holding the step, land, then fly the block up
-the right side. Both joints hold at +32,092. Start another downpour
-at +33,824. Wait 1,950 ticks after the drain for light rain. Change
-to 12:45:50 three seconds before that last shower.
-
-| After the second fall | On step in heavy rain (s) | Wet in heavy rain (s) | On step in light rain (s) | Wet in light rain (s) |
-| --- | ---: | ---: | ---: | ---: |
-| Skip this search | 0 | 22.35 | 0 | 11.88 |
-| Find the pair, reject the route back | 0 | 15.63 | 0 | 6.82 |
-| Carry up just the step | 59.58 | 20.00 | 56.60 | 0.62 |
-| Rebuild, release both joints before the downpour | 0 | 14.78 | 0 | 11.88 |
-| Rebuild, divert on impact | 0 | 14.78 | 0.12 | 6.82 |
-| Rebuild, stay on the step | 0 | 14.78 | 55.17 | 0.62 |
-
-The last two pilots follow the same path through first contact.
-The landing flexes the fastened boards. The surface under the boots
-moves at 0.91 m/s, over the usual 0.12 m/s approach limit. Applying
-that limit on impact makes the pilot fly away seven ticks later.
-
-The [landing check](../../scenarios/clock/src/stranded/scavenging/step.rs)
-keeps the target while both joints hold and that exact step bears
-the boots at the intended landing. A wet or tilted step, missing
-support or broken joint can still spoil the landing. The suit has to
-balance and meet the same arrival criteria before the flight ends.
-
-Repeat the last two changes with 36 → 46, 38 → 48 and 39 → 49.
-In all three cases the pilot that diverts spends one tick on the
-step. The other spends 55.18 seconds aboard and 0.62 seconds wet.
-The approach can still cost time in water. On the 6, taking the
-route back costs 2.57 more seconds with wet boots in the downpour,
-then saves 10.17 seconds with wet boots in light rain.
-These are different digits on the same clock with the same weather.
-
-The [regression test](../../scenarios/clock/src/stranded/tests/wood/step/reuse/brace/salvage.rs)
-runs the second fall on the 5 one hundred ticks earlier. It keeps
-the same waits from the change to heavy rain and from the drain
-to light rain. The pilot gets 56.47 seconds on the step.
-
-The landing check also matters before the first fall. Hold the
-clock at 12:32:50 with seed 6889. Wait 2,911 ticks for light rain,
-then leave 2,058 ticks between showers. Follow with heavy, light,
-medium and light rain. The original brace flexes at 0.35 m/s on
-contact in the last shower. With only the landing check disabled,
-the pilot leaves the step after three ticks and spends 3.18 seconds
-wet. Staying with the step gives it 56.35 seconds on the board
-without wetting its boots and 5.43 more seconds of dry footing.
+At 12:32:50 start light rain at +7,904, let it drain, then change to
+12:33:50 after 3,463 ticks. The pilot dives toward the floor and lands
+on the [solid ledge beside the spare board](../../scenarios/clock/src/stranded/tests/wood/step/reuse/brace.rs).
+When the flight times out the boots have already had support there
+for 9.63 seconds. The pilot can settle there and continue its visit.
+Start medium rain 1,314 ticks after the change. Follow it with heavy,
+medium and light rain, waiting 4,777 ticks after each drain. The
+pilot gets the original step loose, loses it to the second shower
+and keeps the upper refuge through the fifth drain.
 
 ## How often did the pilot get its step back?
 
-Compare the [original brace](spaceling-joinery.md#what-changed-over-five-showers)
-through `71e1f59a` with salvage through `a0253e07`. The earlier
-pilot can cut wood, build both refuges and repair loose steps.
-It leaves the joined pair on the floor. The new pilot can go back
-for it. These comparisons include the changes to flight, runoff
-measurement and shelter choice as well as construction.
+The [brace version from #1087](spaceling-joinery.md#what-changed-over-five-showers)
+can build both refuges and repair a loose step. It leaves joined
+boards on the floor. The comparison includes the new search, the
+extra trip, the flight changes and the use of live water readings.
+We replayed both versions after [physical tank rounds](https://github.com/aortez/space-wars/pull/1083)
+changed the opening fight.
 
-Each pair starts from the same fight, clock, seed, grove, terrain
-and weather. Both pilots can fail to build or leave early. Count
-the first brace when the pilot finishes fastening it. Count the
-seam as opened when the pilot starts the lift. A delivery requires
-the pilot to climb onto that step on the new surface. Count a
-completed repair only when it has fitted the old block again.
-Check the body under the boots and the load in each event record.
-The block underfoot when the hand opens the joint has to match
-the first fit. The load at takeoff and the step under the boots
-after delivery have to match the original step. Each new fit has
-to use the first block, with no further cutting.
+Each pair starts from the same clock, seed, fight, trees, terrain and
+weather. The initial delivery has to match. Count a brace after both
+joints are in place. Count an opened seam when the pilot actually
+takes the original step. A delivery requires the pilot to climb
+onto that board on the new surface. A full repair requires both
+fittings with the same block. Check the body under the boots, the
+object in the hand and the absence of further cutting at each repair.
 
 | Clock | Visits | Finished before → now | First brace | Opened seam | Step delivered | Refitted both joints |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Running, development | 360 | 360 → 360 | 238 | 43 | 39 | 22 |
-| Running, held back | 120 | 120 → 120 | 71 | 17 | 16 | 9 |
-| Fixed, unchanged | 120 | 120 → 120 | 80 | 0 | 0 | 0 |
-| Fixed, forced change | 120 | 115 → 120 | 120 | 115 | 108 | 24 |
-| Forced change, held back | 60 | 60 → 60 | 60 | 56 | 55 | 9 |
-| All visits | 780 | 775 → 780 | 569 | 231 | 218 | 64 |
+| Running | 480 | 480 → 480 | 313 | 64 | 61 | 31 |
+| Fixed | 120 | 120 → 120 | 80 | 0 | 0 | 0 |
+| One digit change | 180 | 175 → 180 | 180 | 170 | 169 | 46 |
+| All repeats | 780 | 775 → 780 | 573 | 234 | 230 | 77 |
+| Fresh, running | 240 | 239 → 240 | 154 | 36 | 30 | 14 |
+| Fresh, digit change | 120 | 117 → 120 | 120 | 110 | 108 | 25 |
+| All fresh | 360 | 356 → 360 | 274 | 146 | 138 | 39 |
 
-Count every five-shower pair that both pilots finished, including
-visits where they never finished the first brace. A gain means
-more dry footing over the five showers. The last two columns are
-changes in seconds summed across each row. A dry shower has no
-water at boot height on a ledge, even during the drain.
+Count every pair both pilots finished, including visits without a
+brace. A gain means more balanced time with dry boots under a roof
+on a ledge or recognized step. Flight earns nothing. Wet time counts
+runoff at 5 cm on the boots at the pilot's perch through approach
+and drain. A dry shower has zero such ticks. The last two columns
+are totals across pairs. Time in the air can reduce both numbers.
 
 | Clock | Complete pairs | Gains | Ties | Losses | Dry showers before → now | Dry footing (s) | Wet boots (s) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Running, development | 360 | 42 | 263 | 55 | 1189 → 1204 | +39.07 | −59.53 |
-| Running, held back | 120 | 18 | 87 | 15 | 399 → 406 | +50.12 | −25.47 |
-| Fixed, unchanged | 120 | 2 | 117 | 1 | 182 → 183 | +5.02 | −2.78 |
-| Fixed, forced change | 115 | 61 | 2 | 52 | 176 → 182 | +190.00 | −151.68 |
-| Forced change, held back | 60 | 32 | 1 | 27 | 95 → 95 | +66.53 | −20.60 |
-| All visits | 775 | 155 | 470 | 150 | 2041 → 2070 | +350.73 | −260.07 |
+| Running | 480 | 56 | 342 | 82 | 1,633 → 1,649 | +10.20 | −55.08 |
+| Fixed | 120 | 2 | 116 | 2 | 185 → 185 | −17.08 | +13.40 |
+| One digit change | 175 | 84 | 8 | 83 | 272 → 271 | +22.63 | −0.98 |
+| All repeats | 775 | 142 | 466 | 167 | 2,090 → 2,105 | +15.75 | −42.67 |
+| Fresh, running | 239 | 32 | 163 | 44 | 794 → 790 | +6.03 | −33.88 |
+| Fresh, digit change | 117 | 62 | 7 | 48 | 158 → 162 | +18.57 | −0.48 |
+| All fresh | 356 | 94 | 170 | 92 | 952 → 952 | +24.60 | −34.37 |
 
-For dry footing, the pilot must be balanced under cover with dry
-boots, supported by the ledge or a recognized step. Time in flight
-earns nothing. Wet time counts runoff reaching 5 cm up the boots
-at the pilot’s perch, including the approach and drain. The two
-times need not add up to the length of a shower.
+Every pilot in the new version finished all five showers. Nine
+earlier pilots left by rescue beam. On all 1,140 schedules the two
+pilots matched on the first delivery, first brace if present,
+supported boards at the first drain, first-shower wet time, dry
+footing and time on the original board.
 
-Across the 775 complete pairs, the new pilot gained 0.45 seconds
-of dry footing per visit on average. It kept its boots dry throughout
-29 more showers. The five earlier pilots that left before the fifth
-shower all did so on clocks with a forced change. They contribute to
-the completion counts only.
+Across the 1,131 complete pairs the new version gained a total
+of 40.35 seconds of dry footing. More visits lost dry time than
+gained it, 259 to 236. The two [additional sets](#how-to-repeat-the-weather-schedules)
+even differed in direction. The first lost 55.73 seconds across
+178 complete pairs. The last set, picked after the flight changes,
+gained 80.33 seconds across 178 pairs. Neither change amounts to
+half a second per visit.
 
-On the running clocks, pilots gained 89.18 seconds of dry footing
-and spent 85 seconds less with wet boots. More visits lost dry
-time than gained it. The larger gains made up the difference.
-In the last 120 running visits, held back from development, 18
-gained dry time and 15 lost it. The 60 forced changes held back
-had 32 gains and 27 losses. No pilot in either group left early.
+The effect on the structure was easier to see. **All 116 rebuilt
+steps** had support at every later drain, 433 checks in all.
+At the fifth drain 107 pilots had both steps. Just eight pilots
+got a dry second on the repaired step during a later shower. Six
+of those eight no longer had the other step at the fifth drain.
 
-The pilot reached the seam 235 times. Four searches ended at
-the joint. Of 231 lifts, 218 put the pilot on the original board
-again. It headed back for the block 170 times. On the running
-clock it finished 31 of 46 return trips. On the fixed clock with
-a forced change it finished 33 of 124. From the start of the second
-trip the median time before rain was 15.47 seconds on the running
-clock and 7.18 seconds on the fixed one.
+Two running visits show why a change in dry time needs the movement
+record. In both, the clock starts at 05:53:10.
 
-In 59 visits the pilot fastened both joints before the next shower.
-Those trips took a median of 12.20 seconds. Rain interrupted the
-other 111. Five pilots came back after light rain and closed the gap.
-
-Of the 106 unfinished repairs, 37 still had a supported step on
-record after the next drain. Five of those had lost the block and
-another 23 had no shared support. Of the nine pairs left, six were
-tilted. The three flat ones had gaps of about 10.3, 14.3 and 26.2 cm.
-Even the closest was beyond the 10 cm limit for a single pull.
+- Wait 7,330 ticks after delivery and 5,529 after each drain. Use
+  heavy, medium, medium, heavy and heavy rain. The pilot repaired
+  both joints at +15,576 and gained 39.42 seconds of dry footing
+  over #1087. It never stood on the original board during a shower.
+  It finished every shower at the same upper landing. The earlier
+  pilot finished showers three and four on different digits.
+- Wait 7,421 ticks and use gaps of 3,143. Alternate light and heavy
+  rain, starting with light. The pilot set out at +13,967. The
+  downpour caught it 172 ticks later. It turned back and spent
+  23.42 seconds wet that shower. Skipping the search with the same
+  controller cost just 1.20 seconds wet and gave 32.25 more seconds
+  of dry footing across the five showers.
 
 ### Comparing one decision at a time
 
-Replay each eligible visit from the start, changing one choice.
-Check the shared event and motion records up to the choice and the
-water and support times for all preceding showers. The arrows go
-from changing or omitting the action to the full controller.
+For each decision in the 780 repeats, replay from the start. Match
+the movement and work records up to the decision and the wet,
+dry and support times in every preceding shower. The groups
+overlap. Read each row separately.
 
-* **Search** includes every pilot that reached the seam, even if
-  interrupted before opening it. The other pilot notices the loss
-  but skips the search.
-* **Try both** includes actual return trips for the original block.
-  A later search for a washed-out step does not count. The other
-  pilot stops after delivering the step.
-* **Return after rain** includes pilots that start to line up a
-  short pull on two pieces that settled flat and close together.
-  The other pilot leaves the gap.
-* **Keep both** includes only finished repairs followed by another
-  shower. Release both connections in the comparison at the start
-  of that shower. The pilot and boards start in the same poses.
+- **Search.** Include every trip to find the fallen pair, even when
+  rain caught the pilot on the way down. The comparison pilot
+  notices the loss and skips that search. Other repairs can still
+  go ahead.
+- **Go back for the block.** Include every return trip for that
+  particular block. The other pilot stops after delivering the
+  step. Both can still respond to storms.
+- **Try a pull.** When the pilot starts lining up on two loose
+  boards after rain, leave the gap in the comparison.
+- **Keep both joints.** After a full repair, release both joints
+  in the comparison just before the next shower. The pilot and
+  boards have the same poses and velocities at that instant.
 
-The table counts only pairs that finished. Check that the original
-step is still known and touching its support after the next drain
-and after the fifth. Check the upper step separately. Time aboard
-can include wet boots. A single tick on the original step in rain
-from that decision onward counts as use. The last two columns are
-mean changes per visit over five showers.
+Count completed pairs with at least one shower after the decision.
+The arrows go from the comparison to the full controller. A kept
+step must still be known and in contact with its support. Count use
+as at least a second standing on the original board during rain or
+drain from the decision onward, including time with wet boots. The
+last two columns give the mean change per visit over five showers.
 
-| Decision | Pairs | Step at next drain | Step at fifth drain | Both steps at fifth drain | Used in rain | Dry footing (s) | Wet boots (s) |
+| Decision | Pairs | Step at next drain | Step at fifth drain | Both steps at fifth drain | Used the step | Dry footing (s) | Wet boots (s) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Skip search → search | 232 | 0 → 115 | 0 → 63 | 0 → 56 | 0 → 122 | +2.11 | −1.10 |
-| One lift → try both | 170 | 70 → 101 | 2 → 64 | 0 → 57 | 170 → 75 | −0.14 | +0.32 |
-| Leave the gap → return | 5 | 1 → 5 | 0 → 5 | 0 → 5 | 0 → 0 | +5.28 | −1.28 |
-| Release both joints → keep both | 64 | 30 → 64 | 1 → 64 | 0 → 57 | 2 → 4 | +0.05 | +0.74 |
 
-All 235 pilots that reached the seam finished the visit.
-Three of their counterparts that skipped the search left early.
-The pilot that made one lift used the loose step in every visit.
-Holding it down with its weight can work for that shower.
-By the fifth drain just two of those steps remained.
-Making the return trip gave the pilot more dry footing in 85 visits
-and less in 85. On average it cost 0.14 seconds of dry footing and
-added 0.32 seconds with wet boots.
+| Search | 299 | 0 → 132 | 0 → 79 | 0 → 74 | 0 → 21 | +0.48 | −0.50 |
+| Go back for the block | 187 | 75 → 116 | 2 → 78 | 0 → 74 | 43 → 15 | −0.17 | −0.19 |
+| Try a pull | 3 | 2 → 3 | 0 → 3 | 0 → 3 | 0 → 0 | −0.73 | +0.79 |
+| Keep both joints | 77 | 33 → 77 | 0 → 77 | 0 → 74 | 0 → 2 | −0.27 | +0.50 |
 
-In all 64 finished repairs the step stayed on the ledge through the
-fifth drain. Both steps remained in 57. Only four pilots actually
-stood on the repaired step in rain after fastening it again. Two
-of those visits gave the pilot less than five seconds aboard. The
-pilot often finishes work on a spare that it can leave alone.
+Of the 299 searches, 237 reached the seam. Those visits gained
+1.42 seconds of dry footing per trip. The other 62 lost 3.12 seconds
+per trip. The pilot has to decide whether to leave before it knows
+which kind of trip it will get.
 
-The five short pulls all preserved both steps, even though those
-pilots never stood on the refitted step in rain within five showers.
-Four gained dry time elsewhere. The fifth lost 4.48 seconds of dry
-footing. Their choice of where to stand also affected what survived
-upstairs.
+The additional schedules included 185 searches. Those pilots lost
+0.26 seconds of dry footing and spent 0.17 seconds longer wet per
+trip compared with skipping the search. Across both sets, 240 of
+484 searches gained dry time, 243 lost and one tied. The 101 trips
+that ended before work on the seam cost an average of 2.52 seconds
+of dry footing. This split describes how the trips turned out.
+It does not tell the pilot when the next storm will start.
 
-### Another shower after the repair
+Going back for the block preserved far more steps. Stopping after
+one trip could mean spending a whole shower on the loose board,
+holding it down with the pilot's weight. That helps explain the
+drop in use from 43 to 15. The pilot could leave a fastened step
+alone. The three pulls closed small gaps, but the pilot never
+stood on those repaired boards for a second during the later rain.
 
-Of 180 visits with a forced change, 33 pilots finished rebuilding
-on the 3. Extend just those visits. Replay each from the start with
-a sixth light shower 1,950 ticks after the fifth drain. All four
-pilots repeat the first five showers of their respective comparisons.
-In three runs, change 12:33:50 to 12:43:50 three seconds before the
-extra shower. The two pilots with intact joints match until then.
-Of those 33 repairs, 26 still had a second step on the upper digit
-at the fifth drain.
+### What if the upper refuge goes away?
 
-The first column of results counts visits with dry, balanced footing
-on the original board in the sixth shower. Times are means across
-all 33 visits, including zeros. Only the last column includes earlier
-showers. The release happens before the first shower after the repair.
+Take the visits with a forced change to 12:33:50 where the pilot
+repaired both joints before another shower. Replay those visits
+four ways. In each case check that the first five showers match
+the corresponding five-shower run. Add a light shower 1,950 ticks
+after the fifth drain. Leave one clock alone. In the other three
+change 12:33:50 to 12:43:50 three seconds before the sixth shower.
+The digit change removes the upper landing if it is still there
+and can also redirect runoff. In the release comparison, take both
+joints out just before the first shower following the repair.
 
-| Starting conditions | Used the step with dry boots | Dry on step (s) | All dry footing (s) | Wet boots (s) | Wet over six showers (s) |
+Count at least one second dry and balanced on the original step
+in the sixth shower. Times are means including zeros. Only the
+last column includes earlier showers.
+
+| Action and final reading | Used the step dry | Dry on step (s) | All dry footing (s) | Wet boots (s) | Wet over six showers (s) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Rebuild, leave the clock at 12:33 | 7 of 33 | 11.61 | 56.11 | 0.13 | 27.26 |
-| One lift, change to 12:43 | 2 of 33 | 3.29 | 48.28 | 7.67 | 37.38 |
-| Rebuild, undo both joints, change to 12:43 | 1 of 33 | 1.70 | 47.08 | 8.90 | 34.77 |
-| Rebuild, change to 12:43 | 31 of 33 | 51.91 | 55.10 | 0.74 | 27.87 |
 
-Counting all dry footing in that last shower, keeping the joints
-beat releasing them in 30 visits, tied in 2 and lost in 1.
-Against one lift the split was 28 gains, 0 ties and 5 losses.
-Where the pilot used the rebuilt step, it got 53.38 to 56.37
-seconds of dry footing on it.
+| Rebuild, stay at 12:33 | 4 | 4.84 | 56.33 | 0.06 | 30.28 |
+| One lift, change to 12:43 | 2 | 2.43 | 47.91 | 8.61 | 42.95 |
+| Rebuild, release both, change to 12:43 | 0 | 0.00 | 47.36 | 9.08 | 38.48 |
+| Rebuild, change to 12:43 | 40 | 48.25 | 55.24 | 0.93 | 31.15 |
 
-Look just at the 26 repairs with the upper step still supported.
-Leave the clock alone and none of the 26 pilots use the rebuilt
-step in this shower. Change the digit and 24 use it. The other two
-pilots find cover on different digits. The seven pilots that had
-already lost the higher step use the lower one either way.
+All 46 pilots finished all four replays. The pilot had both steps
+at the fifth drain in 43 of them. With the clock left alone, just
+one of those 43 used the original board dry. After the change to
+12:43, 37 did. The other three visits had already lost their upper
+step and used the repaired board either way.
 
-In these 33 visits with a completed repair, making both trips
-saved 6.92 seconds of wet boots on average in the last shower
-after the change, compared with one lift. Across all six showers
-it saved 9.51 seconds per visit. We deliberately took away a good
-landing in most of these tests. The five-shower comparison above
-also counts the trips the pilot left unfinished.
+With the same change to 12:43, keeping both joints improved dry time
+over releasing them in 41 visits. Four tied and one lost. Compared
+with doing just one lift, 36 gained, two tied and eight lost.
+On average, the pilots spent the least time wet when they could
+keep both roofs.
 
-### Visits and limits
+### Removing the upper refuge in every visit
 
-These timings sample two builds. They show what the pilot does when
-the opportunity arises. They cannot tell us how often a random
-visitor will build a shelter.
+The comparison above starts with pilots who finished the repair.
+For a separate check, take **all** 120 additional schedules with
+a forced change to 12:33, including the pilots who never made a
+brace. Add the same change to 12:43 and light shower after the
+fifth drain. Compare the pilot from #1087 with the new one.
+Check that adding the sixth shower leaves the first five unchanged
+for each pilot.
 
-* Repeat the [240 schedules](spaceling-joinery.md#what-changed-over-five-showers)
-  with 120 readings held at 12:32:50 and 120 running from 05:53:40.
-* For three further groups of 120 running visits, seed Python’s
-  `random.Random` once per group with `20261219`, `20261221` and
-  `20261224`. For each visit, draw `randint(120, 8040)` for the
-  wait from first delivery and `randint(900, 5940)` for the gap
-  after every drain. Draw five amounts with `choice("LMH")`.
-* For three groups of 60 fixed visits, seed with `20261220`,
-  `20261222` and `20261225`. Use waits of 3,300 to 8,040 and gaps
-  of 2,100 to 5,940, inclusive. After the five amounts, draw
+Each row counts completed pairs. As before, count at least one
+dry second on the original board. The two middle times cover the
+sixth shower only. The final column measures the cost across the
+whole visit. All times are means in seconds.
+
+| Visits | Pairs | Dry on step | Dry footing | Wet boots | Wet over six showers |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All | 115 | 0 → 23 | 47.27 → 49.53 | 8.83 → 6.74 | 43.46 → 41.51 |
+| Refitted | 25 | 0 → 23 | 46.66 → 55.50 | 9.77 → 0.52 | 38.21 → 29.34 |
+| Other | 90 | 0 → 0 | 47.43 → 47.87 | 8.56 → 8.47 | 44.92 → 44.89 |
+
+The new pilot finished all 120 visits. The earlier one finished 115.
+Of those pairs, the new pilot gained dry time in the sixth shower
+in 64, tied in 16 and lost in 35. Most of the difference in wet time
+came from the 25 visits with a full repair. The two groups
+differ in weather and in how much time the pilot had to work.
+Only the comparison that [releases the joints](#what-if-the-upper-refuge-goes-away)
+holds the trip itself fixed.
+
+The result also appeared in the last group of 60 schedules.
+Across 58 complete pairs the new pilot spent 7.25 seconds wet in
+the last shower, down from 8.34. Ten pilots used the original
+board dry.
+
+## Earlier shelters
+
+At [12:58](spaceling-base.md#the-1258-visit), repeat the [nine schedules](spaceling-base.md#matched-visits)
+and the 72 with varied waits. Compare the brace version with this
+one. All 30 light showers in the first group stayed dry. The nine
+visits matched on dry footing and wet time. Among the other 72,
+71 tied on dry footing and one gained 45 ticks. In that visit the
+first downpour cost 46 fewer wet ticks. For that case wait 4,739
+ticks after delivery and 3,200 after each drain. Use three heavy
+showers and two light ones.
+
+Repeat the [earlier two-site visits](spaceling-base.md#how-often-did-the-pilot-find-a-second-site),
+starting the running clock at 05:53:00. All 30 single showers
+matched on dry footing and wet time. In the 120 five-shower visits
+one gained dry footing, one lost and 118 tied. Both versions kept
+dry boots in 261 of 600 showers. Across those 120 visits the new
+pilot gained 77 dry ticks and spent 84 more ticks wet. The visit
+with the largest gain also accounted for 81 of the extra wet ticks.
+At 12:32:50 wait 3,129 ticks after delivery, then 5,890 after each
+drain. Use heavy, medium, light, light and medium rain. The
+difference in wet time comes in the last shower.
+
+### Getting to the first step
+
+We also replayed the [55 openings that originally produced a step](spaceling-base.md#how-often-did-the-pilot-find-a-second-site).
+Keep the original seeds and readings, including the one 4:3 visit.
+Wait 180 ticks after Tanks, start light rain, grow the tree as soon
+as the drain ends, then allow 4,000 ticks from the start of Falling
+for a delivery.
+
+Immediately [before the new tank rounds](https://github.com/aortez/space-wars/commit/9cad1bf0453871e93c4f7b9c3cd73fd1929ef181)
+all 55 produced the same step on the same cell at the same tick as
+in the original survey. After [the change](https://github.com/aortez/space-wars/pull/1083)
+all 55 pilots still survived Tanks, the light shower and tree growth.
+Only **nine** delivered a step. We checked the same starts on
+[main before the shelter changes](https://github.com/aortez/space-wars/pull/1085)
+and with the whole series. The first deliveries and the outcomes of
+the other 46 visits matched between those two versions.
+
+- Eleven pilots died, six left when they ran out of landings and
+  two went out of bounds.
+- Twelve delivered wood on the floor and seven tried a floor haul
+  and gave up. Five found no route and two found no settled wood.
+  The last pilot, starting at 05:53:40, tried a ledge delivery and
+  abandoned it.
+
+Check the nine builders again 81 seconds after delivery. One had a
+second step. None had completed a brace. These openings were selected
+under the earlier physics. Even the nine deliveries changed in at least
+one of the three details checked above.
+
+### Ten showers in a row
+
+Take those nine builders and add the three openings used here at
+05:53:10, 12:32:50 and 12:58:50. For each opening play three
+sequences, `HHHLLHHMLL`, `HHHHHHHHHL` and `MMHHLLMMLL`, with H,
+M and L for heavy, medium and light. Wait 4,860 ticks from
+delivery, then 1,950 after each drain. Let the five running
+clocks from the survey and the 05:53:10 clock advance. Hold the
+other six readings fixed.
+
+All 36 pairs finished. Nobody opened a seam. Wet time matched in
+all 360 showers. Dry footing matched in 358. It fell by a tick in
+the tenth shower of the second sequence at 12:54:30 with seed 9715
+and rose by a tick in the eighth shower of the third sequence at
+12:32:50.
+
+The pilot with the second step in the survey started at 03:28:50
+with seed 9715. It got the short block up to the first step and
+gave up after three seconds waiting for it to settle. In the first
+sequence the original step washed away. The upper step lasted all
+ten showers and the pilot never got its boots wet.
+
+### Including starts where the pilot built nothing
+
+Repeat the [original Clock survey](spaceling-scavenging.md#does-the-step-help)
+with seed 9715. Hold the reading fixed at second 50 for minutes 05,
+10, 18, 28, 44 and 58 of each hour on 4:3, 5:3 and 16:9 displays.
+Use the same opening as the survey above and count the first
+delivered step within 4,000 ticks from the start of Falling.
+Each version gets all 432 starts, including ones with no pilot.
+
+| Version | Pilots after Tanks | Steps delivered |
+| --- | ---: | ---: |
+| Before physical rounds | 423 | 5 |
+| After physical rounds, before the shelter changes | 428 | 6 |
+| After the shelter changes | 428 | 6 |
+
+Only 03:28:50 at 16:9 produced a step with both kinds of round.
+After the change the other five deliveries came at 00:28:50, 06:28:50
+and 07:28:50 at 16:9 and at 12:58:50 and 13:58:50 at 4:3. The
+shelter changes kept all six delivery ticks, boards and cells.
+This one seed shows how much the openings moved. It gives little
+evidence of a change in how often a pilot builds.
+
+One other result changed during the shelter work. At 09:05:50 on
+the 4:3 display the pilot changed course during the dive after
+Falling, got up and survived the observation period. Before the
+shelter work it died. The pilot in #1087 and the new pilot followed
+the same route. Neither built a step.
+
+Repeat the three [ten-shower sequences](#ten-showers-in-a-row) with
+the six builders. The 03:28:50 visit also appears in the earlier
+survey. Allow for the [drain time on each display](../../scenarios/clock/src/rain.rs).
+A shower takes 3,924 ticks at 4:3 and 3,575 at 16:9. All 18 pairs
+finished. None built a brace. Only 06:28:50 differed from #1087.
+The pilot had two more wet ticks in shower eight of the first
+sequence and two fewer dry ticks in shower seven of the second.
+
+## How to repeat the weather schedules
+
+The 1,140 schedules in the five-shower comparisons sample two openings.
+They share terrain and timber within each opening. The frequencies
+describe those visits. They cannot predict how often an incidental
+pilot will build in ordinary play.
+
+- Repeat the [240 schedules](spaceling-joinery.md#what-changed-over-five-showers)
+  with 120 readings held at 12:32:50 and 120 running from 05:53:10.
+- For three more groups of 120 running visits, seed Python's
+  `random.Random` with `20261219`, `20261221` and `20261224`.
+  For each visit draw `randint(120, 8040)` for the wait after first
+  delivery, then `randint(900, 5940)` for the gap to repeat after
+  each drain. Draw five amounts with `choice("LMH")` for light,
+  medium and heavy. All waits are in ticks.
+- For three groups of 60 fixed visits, seed with `20261220`,
+  `20261222` and `20261225`. Draw the wait from 3,300 to 8,040
+  and the gap from 2,100 to 5,940 inclusive. After the five amounts, draw
   `randint(900, 2100)` for the time from changing 12:32:50 to
-  12:33:50 until the second shower. All waits are in ticks.
+  12:33:50 until the second shower.
 
-We kept the last group of each new series separate while developing
-the rules. Repeating similar weather at one site gives correlated
-outcomes. The decision tests select different, overlapping
-groups. Only compare the two pilots within each group.
+The last group of each series was held back in the original work.
+All 780 schedules are repeat checks now. The openings changed with
+the tank physics. Within an opening we kept all timings after first
+delivery, including those that interrupted a job.
 
-We repeated the [survey of 55 builders](spaceling-base.md#how-often-did-the-pilot-find-a-second-site).
-Only two fitted a brace before the first downpour. These are the two
-starts used above. We also repeated the [earlier weather schedules](spaceling-base.md#matched-visits)
-on other clocks and on the 12:58 relocation. Each pair below finished.
-The last two columns give the total change in ticks across each row.
+Repeat those draws in two further groups. Each has 120 running
+clocks and 60 with one forced digit change. Use seeds `1082001` and
+`1082002` for the first group, then `1082011` and `1082012` for the
+second. We picked the first group after adjusting the turn under
+the shelf. We fixed the second group after the two landing changes,
+before seeing any of its outcomes. All 1,140 schedules are distinct.
 
-| Check | Pairs | Light showers with no wet boots, both versions | Dry footing | Wet boots |
-| --- | ---: | ---: | ---: | ---: |
-| 12:58 with fixed waits | 9 | 30 of 30 | 0 | 0 |
-| 12:58 with varied waits | 72 | 140 of 144 | −2 | 0 |
-| Fixed clocks, five showers | 20 | 30 of 40 | −4 | 0 |
-| Running clocks, five showers | 18 | 31 of 36 | −1 | 0 |
-| Eight clocks, ten showers each | 24 | 57 of 72 | −188 | +186 |
+## A test for a first workshop
 
-All the extra wet time came from two of the ten-shower visits.
-Start at 12:32:50 and wait 4,860 ticks before heavy rain and 1,950
-after each drain. In the third downpour the pilot stays with the
-original step as it flexes. This saves one flight in both visits.
-Wet times match for the first six showers.
+In the 55 survey openings no metal wreck pieces remained when the
+tanks began to withdraw. Twenty-one pilots had left an escape pod.
+The other 34 were thrown clear. Five of the twelve pilots who later
+delivered wood on the floor were within a meter of their empty pod
+at withdrawal.
 
-Keep the rain heavy through the ninth shower. The pilot spends
-127 more ticks wet in the seventh and 56 more in the eighth.
-With the mixed sequence HHHLLHHMLL it spends three more ticks
-wet in the tenth. H, M and L denote heavy, medium and light rain.
-Switching off just the landing check restores the earlier wet
-times in both visits. Both pilots spend exactly the same time
-on the step in each shower. Their positions differ.
-For instance, at the first wet tick of the seventh downpour the
-two pilots stand 6 cm apart.
+The [collision groups in Tanks](../../scenarios/clock/src/events/tanks/wreck.rs)
+let pilots climb out without colliding with the shell. They also
+filter it out of the shared hand's sight and reach queries. We ran
+both queries each tick with the pilot's own pod as the candidate.
+During the fight none of the 21 pilots could see it through
+`visible_material`. All 21 could once the [hills started moving](../../scenarios/clock/src/events/tanks.rs).
+By then the scene was carrying the pod away. Checking both facing
+directions, `grip_target` found a point in 17 visits. No pilot had
+support underfoot at the same time. The last target vanished within
+ten ticks. We never closed the hand.
 
-The pilot still needs a low, reachable joint, time for two trips
-and a place to land with the block. It cannot straighten an
-upright step, predict a digit change or forecast the next shower.
+At 16:9 from 03:52:25 with seed 6889 and the survey waits, the
+[pod](../../scenarios/clock/src/events/tanks/survivor.rs) had a mass
+of 0.79 t. Its body origin was 0.67 m from the pilot's feet. Even
+with time to grip, the whole pod is too heavy. At 18 m/s² the
+shared [lift check](../../crates/engine-rapier/src/spaceling/jetpack/carry.rs)
+allows about 81 kg, reserving a third of the [grip force](../../crates/engine-rapier/src/spaceling/grip.rs)
+for acceleration. A full pack and a clear route still matter.
+In the [shared flight test](../../crates/engine-rapier/src/spaceling/tests/jetpack.rs)
+the pilot carries a 75 kg piece of wood toward a target 3.8 m away
+on both a stationary floor and a tilted, moving one.
 
-### Running the checks
+A next experiment could give the pod a removable component. Count
+its mass as part of the pod, let it settle clear of the pilot as
+the empty shell withdraws and see whether the pilot can retrieve
+and deliver it. Track the same part through release and landing,
+as in the [outpost plan](spaceling-scavenging.md#starting-over-in-spacewars).
+Use the 05:53:10 visit as a control. That pilot left no pod.
+
+## Running the checks
 
 Run the [shared hand tests](../../crates/engine-rapier/src/spaceling/tests/joinery.rs)
 and the Clock visits from the repository root. They build the
@@ -687,4 +635,5 @@ export RUST_TEST_THREADS=2
 cargo test --locked --profile ci -p engine-rapier --lib spaceling::tests::joinery
 cargo test --locked --profile ci -p scenario-clock --lib stranded::tests::wood::step::reuse::brace
 cargo test --locked --profile ci -p scenario-clock --lib stranded::shelter::gauge
+cargo test --locked --profile ci -p scenario-clock --lib stranded::tests::jetpack
 ```
