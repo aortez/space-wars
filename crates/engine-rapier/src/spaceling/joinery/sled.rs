@@ -264,7 +264,12 @@ impl TestStand {
         jet: &Thruster,
         plank: Option<LooseWood>,
     ) -> Option<SledRun> {
-        let run = self.sled(pilot, world, jet, plank)?;
+        // A loose plank can still slide or spin on a stationary deck.
+        // Only the start needs a settled load. Later pulses allow motion.
+        let run = match plank {
+            Some(load) => self.staged(pilot, world, jet, load)?,
+            None => self.sled(pilot, world, jet, None)?,
+        };
         run.clearance(pilot, world, jet)?;
         Some(run)
     }

@@ -132,6 +132,19 @@ fn laden(
 }
 
 #[test]
+fn a_plank_still_sliding_on_the_deck_cannot_start_a_run() {
+    let angle = 0.7;
+    let (mut world, pilot, rig, jet, plank, run) = laden(angle, 2., -1.);
+    let load = run.load_sample(&world).unwrap();
+    // A nudge changes only the load's velocity relative to the moving bank.
+    let velocity = load.velocity + Vec2::from_radians(angle) * 0.3;
+    assert!(world.set_velocity(plank.body, velocity, load.spin, true));
+    assert!(run.load_sample(&world).is_some());
+    assert!(rig.staged(&pilot, &world, &jet, plank).is_none());
+    assert!(rig.launch(&pilot, &world, &jet, Some(plank)).is_none());
+}
+
+#[test]
 fn different_marks_need_different_burns_on_both_banks() {
     for (angle, speed) in [(0., 0.), (0.7, 2.)] {
         for side in [-1., 1.] {
