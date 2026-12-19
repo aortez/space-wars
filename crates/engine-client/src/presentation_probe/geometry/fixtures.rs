@@ -193,7 +193,6 @@ pub(super) fn build(name: &str, viewport: Viewport) -> Result<Fixture, Box<dyn s
         let mut state = ScorchedScenario::init(
             ScorchedConfig {
                 demo: true,
-                suspension: true,
                 cpu_footing: [true; 2],
                 cpu_policy: [CpuPolicy::Reactive; 2],
                 course_goal_driving: true,

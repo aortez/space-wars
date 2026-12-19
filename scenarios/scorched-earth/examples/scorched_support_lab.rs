@@ -50,7 +50,6 @@ fn capture(args: &Args) -> Result<(ScorchedState, TravelGoal), String> {
                 GrainShape::Hexagon
             },
             course: Some(course),
-            suspension: true,
             demo: true,
             wheel_tuning: WheelTuning {
                 motor_torque: args.wheel_torque,

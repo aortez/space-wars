@@ -923,18 +923,26 @@ routes and placements keep clear of everything its bodies meet but the world's
 edge, which lies far beyond any ground a tank stands on.
 
 The tank uses [Scorched Earth's sprung chassis](scorched-earth.md#sprung-wheel-comparison).
-It measures 3.7 m over the wheels and weighs about 34.64 t. On fixed ground
-it follows the same path as a control with one quarter of the mass, spring
-forces and motor torques. An asteroid that throws the control more than 20 m
-off the ground lifts the stock tank less than 5 m.
+It measures 3.7 m over the wheels, stands about 1.5 m to the chassis top, and
+weighs about 33.02 t. On fixed ground it follows the same path as a control
+with one quarter of the mass, spring forces and motor torques. An asteroid that
+throws the control more than 19 m off the ground lifts the stock tank less
+than 5 m.
 
-In the loose dirt test we release one layer of half-meter cells onto a
-flat surface and place the wheels 8 cm above the layer. In three seconds
-the tank travels 0.54 m forward or 0.73 m in reverse on round grains.
-On angular grains it travels 6.27 m forward or 6.02 m in reverse. The
-starting position matters. Dropping the tank with its wheel centers at
-3.7 m scatters the round grains. In that test the tank slid back 1.55 m
-in three seconds under forward drive.
+In the loose dirt test we release one layer of half-meter cells onto a flat
+surface and place the wheels 8 cm above the layer, checking both `x = 0`
+(straddling grain crests) and `x = 0.25 m` (centered in grain valleys) against
+idle controls (`drive = 0`). On angular grains the tank travels 6.31 m forward
+or 6.05 m in reverse from `x = 0` (6.17 m forward or 6.30 m in reverse from
+`x = 0.25 m`). On single-layer round grains, free-rolling circular spheres give
+much lower, phase-sensitive traction: from `x = 0.25 m` the tank travels 0.20 m
+forward or 0.73 m in reverse against a −0.01 m idle drift; from `x = 0` it
+travels 0.49 m in reverse against a +0.15 m idle drift, while under forward
+drive the front wheel drops into a gap between spheres, pitches the hull onto
+the rear grain flank, triggers route-check braking, and slides back 2.38 m over
+the rolling layer. Dropping the tank from higher up (wheel centers at 3.7 m)
+also scatters the round grains and slides back 1.55 m in three seconds under
+forward drive.
 
 The following measurements used the earlier 4.4 m tank, which weighed
 about 32 t and ran on a rover's chassis at four times its density.

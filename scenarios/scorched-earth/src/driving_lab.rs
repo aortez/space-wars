@@ -86,7 +86,7 @@ pub struct WheelContact {
 /// Native wheel contacts, including steep faces rejected by the drive gate.
 pub fn wheel_contacts(state: &ScorchedState, player: usize) -> Option<[Vec<WheelContact>; 2]> {
     assert!(player < 2);
-    let gear = state.running_gear[player].as_ref()?;
+    let gear = &state.running_gear[player];
     let context = state.support_context(player);
     let reference = state.reference_support_context(player);
     Some(gear.wheel_colliders().map(|collider| {
@@ -114,15 +114,11 @@ pub struct ChassisContact {
 
 pub fn chassis_contacts(state: &ScorchedState, player: usize) -> Vec<ChassisContact> {
     assert!(player < 2);
-    let wheels = state.running_gear[player]
-        .as_ref()
-        .map(|g| g.wheel_colliders());
+    let wheels = state.running_gear[player].wheel_colliders();
     state
         .physics
         .collider_ids()
-        .filter(|c| {
-            c.entity == state.tanks[player].body.entity && wheels.is_none_or(|w| !w.contains(c))
-        })
+        .filter(|c| c.entity == state.tanks[player].body.entity && !wheels.contains(c))
         .flat_map(|c| state.physics.surface_contacts(c))
         .map(|c| ChassisContact {
             point: [c.position.x, c.position.y],
@@ -137,9 +133,7 @@ pub fn snapshot(state: &ScorchedState, player: usize, direction: f32) -> DriveSn
     assert!(player < 2 && direction.is_finite() && direction.abs() == 1.0);
     let tank = state.tanks[player];
     let motion = state.physics.motion(tank.body).unwrap();
-    let gear = state.running_gear[player]
-        .as_ref()
-        .map(|gear| gear.snapshot(&state.physics).unwrap());
+    let gear = state.running_gear[player].snapshot(&state.physics).unwrap();
     DriveSnapshot {
         tick: state.tick,
         position: [motion.position.x, motion.position.y],
@@ -149,11 +143,9 @@ pub fn snapshot(state: &ScorchedState, player: usize, direction: f32) -> DriveSn
         supported: state.has_track_support(player),
         driving: state.driving[player].diagnostics,
         ground: state.check_drive_direction(player, direction),
-        suspension_lengths: gear.as_ref().map(|g| g.suspension_lengths),
-        wheel_positions: gear
-            .as_ref()
-            .map(|g| g.wheels.map(|m| [m.position.x, m.position.y])),
-        wheel_speeds: gear.map(|g| g.wheels.map(|m| m.angular_velocity)),
+        suspension_lengths: Some(gear.suspension_lengths),
+        wheel_positions: Some(gear.wheels.map(|m| [m.position.x, m.position.y])),
+        wheel_speeds: Some(gear.wheels.map(|m| m.angular_velocity)),
         shots: state.shots,
         impacts: state.impacts,
         loose: state.loose_cells(),

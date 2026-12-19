@@ -58,17 +58,17 @@ fn portrait_delivery(reading: [u8; 3], hauling: Stage) {
 
 #[test]
 fn in_portrait_the_pilot_can_fly_a_piece_of_a_fallen_branch() {
-    portrait_delivery([3, 58, 50], Stage::Carrying);
+    portrait_delivery([0, 30, 50], Stage::Carrying);
 }
 
 #[test]
 fn in_portrait_the_pilot_walks_away_from_a_delivered_log() {
-    portrait_delivery([21, 12, 50], Stage::Pulling);
+    portrait_delivery([0, 12, 50], Stage::Pulling);
 }
 
 #[test]
 fn the_pilot_can_recharge_before_crossing_over_the_log_to_reach_the_tip() {
-    let mut state = stranded_at(16. / 9., 2, [7, 30, 50], false);
+    let mut state = stranded_at(16. / 9., 197, [7, 30, 50], false);
     drop_tree(&mut state, tick);
     let trip = until_trip(&mut state, Stage::Approaching, 20 * SECOND);
     until_phase(&mut state, Phase::Standing, flight::TRIP_TICKS);
@@ -89,7 +89,7 @@ fn the_pilot_can_recharge_before_crossing_over_the_log_to_reach_the_tip() {
 
 #[test]
 fn a_blocked_crossing_ends_the_trip_at_the_recharge_stop() {
-    let mut state = after_falling(16. / 9., [7, 30, 50]);
+    let mut state = after_falling(16. / 9., [12, 31, 50]);
     let trip = until_trip(&mut state, Stage::Approaching, 20 * SECOND);
     until_phase(&mut state, Phase::Standing, flight::TRIP_TICKS);
     let stop = spaceling(&state);
@@ -105,7 +105,7 @@ fn a_blocked_crossing_ends_the_trip_at_the_recharge_stop() {
 
 #[test]
 fn the_pilot_slows_down_and_keeps_hold_of_a_heavy_upright_log() {
-    let mut state = after_falling(9. / 16., [0, 12, 50]);
+    let mut state = after_falling(9. / 16., [6, 12, 50]);
     let start = until_trip(&mut state, Stage::Pulling, 30 * SECOND);
     let wood = BodyId::new(PhysicsId::new(start.entity), BodyRole::PRIMARY);
     let mass = state.arena.world().unwrap().body_mass(wood).unwrap();
@@ -137,8 +137,9 @@ fn the_pilot_slows_down_and_keeps_hold_of_a_heavy_upright_log() {
 fn a_slipping_log_can_roll_onto_a_different_face_before_the_next_grip() {
     // One comes to rest upright. The other rolls onto its side, exposing
     // the tip. The pilot sees the same initial loss and makes two choices.
-    for (reading, split) in [([17, 18, 50], false), ([4, 0, 50], true)] {
-        let mut state = after_falling(9. / 16., reading);
+    for (seed, reading, split) in [(133, [11, 54, 50], false), (4, [20, 8, 50], true)] {
+        let mut state = stranded_at(9. / 16., seed, reading, false);
+        drop_tree(&mut state, tick);
         let start = until_trip(&mut state, Stage::Pulling, 30 * SECOND);
         let wood = BodyId::new(PhysicsId::new(start.entity), BodyRole::PRIMARY);
         let angle = |s: &ClockState| s.arena.world().unwrap().motion(wood).unwrap().angle;
@@ -162,7 +163,7 @@ fn a_slipping_log_can_roll_onto_a_different_face_before_the_next_grip() {
 }
 
 fn stuck_at_pickup() -> (ClockState, ClockWoodTrip, BodyId) {
-    let mut state = after_falling(9. / 16., [21, 12, 50]);
+    let mut state = after_falling(9. / 16., [8, 12, 50]);
     let start = until_trip(&mut state, Stage::Pulling, 30 * SECOND);
     let wood = BodyId::new(PhysicsId::new(start.entity), BodyRole::PRIMARY);
     let world = state.arena.world().unwrap();

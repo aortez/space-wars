@@ -3060,15 +3060,61 @@ impl PhysicsWorld {
         {
             return Err(());
         }
-        let direction = direction.normalized();
-        let ray = Ray::new(to_rapier(origin), to_rapier(direction));
         let capsule = SharedShape::capsule_y(half_segment, radius);
         let capsule_pose = Pose::new(to_rapier(capsule_position), capsule_angle);
+        self.tank_shape_query(
+            Some((origin, direction, options)),
+            &capsule_pose,
+            capsule.as_ref(),
+            clearance_groups,
+            remaining,
+        )
+    }
+
+    /// Linear, metered oriented-cuboid clearance query sharing the traversal
+    /// and budget rules of [`Self::tank_route_query`].
+    pub fn tank_cuboid_clear(
+        &self,
+        position: Vec2,
+        angle: f32,
+        half_extents: Vec2,
+        clearance_groups: CollisionGroups,
+        remaining: &mut usize,
+    ) -> Result<bool, ()> {
+        if !finite_vec2(position)
+            || !angle.is_finite()
+            || !finite_vec2(half_extents)
+            || half_extents.x <= 0.0
+            || half_extents.y <= 0.0
+        {
+            return Err(());
+        }
+        let cuboid = SharedShape::cuboid(half_extents.x, half_extents.y);
+        let pose = Pose::new(to_rapier(position), angle);
+        self.tank_shape_query(None, &pose, cuboid.as_ref(), clearance_groups, remaining)
+            .map(|(_, clear)| clear)
+    }
+
+    fn tank_shape_query(
+        &self,
+        ray_query: Option<(Vec2, Vec2, RayCastOptions)>,
+        shape_pose: &Pose,
+        query_shape: &dyn rapier2d::parry::shape::Shape,
+        clearance_groups: CollisionGroups,
+        remaining: &mut usize,
+    ) -> Result<(Option<RayHit>, bool), ()> {
         use rapier2d::parry::bounding_volume::{Aabb, BoundingVolume};
-        let ray_end = to_rapier(origin + direction * options.max_distance);
-        let ray_start = to_rapier(origin);
-        let mut bounds = Aabb::new(ray_start.min(ray_end), ray_start.max(ray_end));
-        bounds.merge(&capsule.compute_aabb(&capsule_pose));
+        let ray_data = ray_query.map(|(origin, direction, options)| {
+            let direction = direction.normalized();
+            let ray = Ray::new(to_rapier(origin), to_rapier(direction));
+            (origin, direction, options, ray)
+        });
+        let mut bounds = query_shape.compute_aabb(shape_pose);
+        if let Some((origin, direction, options, _)) = ray_data {
+            let ray_start = to_rapier(origin);
+            let ray_end = to_rapier(origin + direction * options.max_distance);
+            bounds.merge(&Aabb::new(ray_start.min(ray_end), ray_start.max(ray_end)));
+        }
         let mut nearest: Option<RayHit> = None;
         let mut clear = true;
         let spend = |remaining: &mut usize| -> Result<(), ()> {
@@ -3082,7 +3128,9 @@ impl PhysicsWorld {
                 continue;
             }
             let id = decode_collider(collider.user_data).ok_or(())?;
-            if Some(id.entity) == options.exclude_entity {
+            if let Some((_, _, options, _)) = ray_data
+                && Some(id.entity) == options.exclude_entity
+            {
                 continue;
             }
             let groups = collider.collision_groups();
@@ -3090,7 +3138,8 @@ impl PhysicsWorld {
                 groups.memberships.bits() & wanted.filter != 0
                     && groups.filter.bits() & wanted.memberships != 0
             };
-            let ground = matches(options.collision_groups);
+            let ground =
+                ray_data.is_some_and(|(_, _, options, _)| matches(options.collision_groups));
             let obstacle = matches(clearance_groups);
             if !ground && !obstacle {
                 continue;
@@ -3109,27 +3158,28 @@ impl PhysicsWorld {
                 if shape.as_composite_shape().is_some() {
                     return Err(());
                 }
-                if ground {
-                    if let Some(hit) = shape.cast_ray_and_get_normal(
+                if ground
+                    && let Some((origin, direction, options, ray)) = ray_data
+                    && let Some(hit) = shape.cast_ray_and_get_normal(
                         &pose,
                         &ray,
                         options.max_distance,
                         options.solid,
-                    ) {
-                        if nearest.is_none_or(|old| hit.time_of_impact < old.distance) {
-                            nearest = Some(RayHit {
-                                collider: id,
-                                point: origin + direction * hit.time_of_impact,
-                                normal: from_rapier(hit.normal),
-                                distance: hit.time_of_impact,
-                            });
-                        }
+                    )
+                {
+                    if nearest.is_none_or(|old| hit.time_of_impact < old.distance) {
+                        nearest = Some(RayHit {
+                            collider: id,
+                            point: origin + direction * hit.time_of_impact,
+                            normal: from_rapier(hit.normal),
+                            distance: hit.time_of_impact,
+                        });
                     }
                 }
                 if obstacle {
                     clear &= rapier2d::parry::query::intersection_test(
-                        &capsule_pose,
-                        capsule.as_ref(),
+                        shape_pose,
+                        query_shape,
                         &pose,
                         shape,
                     )

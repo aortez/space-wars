@@ -44,7 +44,7 @@ fn the_weaker_face_limits_the_press_and_the_same_seconds_cost_the_same_work() {
         for _ in 0..hz / 10 {
             frame.integrate(step, [safe * 1.5, safe * 2.0], 0.0, true);
         }
-        // 0.1 s at 1.5 times yield, carried across 0.9 m members.
+        // 0.1 s at 1.5 times yield, carried across 0.8 m members.
         assert!((frame.integrity() - 0.4).abs() < 1e-5, "{hz} {frame:?}");
     }
 }

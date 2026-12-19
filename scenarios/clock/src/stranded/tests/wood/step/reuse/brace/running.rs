@@ -1,4 +1,4 @@
-//! Start at 05:53:10 and keep the seconds ticking through construction.
+//! Start at 05:53:14 and keep the seconds ticking through construction.
 mod alignment;
 mod recovery;
 
@@ -18,8 +18,8 @@ fn reach(state: &mut ClockState, stage: Stage) -> ClockWoodTrip {
 fn tight_ledge(wait: u64) -> Build {
     // The short lull after the drain leaves a remnant the pilot
     // can reach on its third outing with the clock still ticking.
-    let mut state = first_shower_after(16. / 9., 9715, [5, 53, 10], advance_clock, 2 * SECOND);
-    for _ in 0..5 {
+    let mut state = first_shower_after(16. / 9., 9715, [5, 53, 14], advance_clock, 114);
+    for _ in 0..24 {
         advance_clock(&mut state);
     }
     let TwoSteps {
@@ -98,7 +98,7 @@ fn a_step_on_a_previously_dry_shelf_can_still_win_the_next_comparison() {
         step,
         upper,
         ..
-    } = tight_ledge(99 * SECOND);
+    } = tight_ledge(96 * SECOND);
     let shelf = standing_on(&state, upper);
     state.config.rain_amount = ClockRainAmount::Medium;
     start(&mut state, ClockEventKind::Rain);
@@ -156,16 +156,21 @@ fn after_six_a_wet_landing_sends_the_pilot_back_to_the_proven_step() {
         step,
         upper,
         ..
-    } = tight_ledge(60 * SECOND);
+    } = tight_ledge(61 * SECOND);
     let shelf = standing_on(&state, upper);
-    for amount in [ClockRainAmount::Heavy, ClockRainAmount::Medium] {
+    // Prove the upper step in two showers, then catch the pilot
+    // crossing toward the 5 just before the hour changes.
+    for (amount, gap) in [
+        (ClockRainAmount::Heavy, 20 * SECOND + SECOND / 2),
+        (ClockRainAmount::Light, 22 * SECOND),
+    ] {
         state.config.rain_amount = amount;
         start(&mut state, ClockEventKind::Rain);
         while state.event_kind().is_some() {
             advance_clock(&mut state);
         }
         assert_eq!(supported_by(&state, upper), shelf);
-        let later = state.simulation_tick() + 22 * SECOND;
+        let later = state.simulation_tick() + gap;
         advance_to(&mut state, later);
     }
     let pilot = spaceling(&state);
