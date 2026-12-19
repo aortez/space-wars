@@ -237,7 +237,7 @@ fn losing_the_foot_in_mid_burn_shuts_the_valve_before_the_next_step() {
     assert_eq!(shop.jet.remaining(), charge);
 }
 
-fn distant_engine(gap: f32) -> (ClockState, TestStand, Vec2) {
+fn distant_engine(gap: f32, up: f32) -> (ClockState, TestStand, Vec2) {
     let mut state = until(Work::Pinning);
     let pilot = state.stranded.spaceling.as_mut().unwrap();
     let prior = pilot.workshop.take().unwrap();
@@ -246,8 +246,8 @@ fn distant_engine(gap: f32) -> (ClockState, TestStand, Vec2) {
     let floor = pilot.layout.floor_y;
     let world = state.arena.held_mut(Owner::Stranded).unwrap();
     assert!(!stand.anchored(world));
-    // Reproduce the long gap in visit 102911. Leave the original
-    // delivery alone and put the same loose engine on its bell.
+    // Reproduce a long gap like visit 102911. Leave the original
+    // delivery alone and put the same loose engine on either end.
     let site = world.motion(stand.timber.body).unwrap().position.x;
     let at = site - gap;
     let near = Vec2::new(at + 1., floor);
@@ -255,7 +255,7 @@ fn distant_engine(gap: f32) -> (ClockState, TestStand, Vec2) {
     assert!(world.set_pose(
         jet,
         Vec2::new(at, floor + thruster::HALF.x),
-        std::f32::consts::FRAC_PI_2,
+        up * std::f32::consts::FRAC_PI_2,
         true
     ));
     assert!(world.set_velocity(jet, Vec2::ZERO, 0., true));
@@ -266,7 +266,7 @@ fn distant_engine(gap: f32) -> (ClockState, TestStand, Vec2) {
 
 #[test]
 fn a_possible_flight_is_not_enough_if_the_walk_back_would_take_too_long() {
-    let (mut state, stand, near) = distant_engine(75.);
+    let (mut state, stand, near) = distant_engine(75., 1.);
     let world = state.arena.world().unwrap();
     let pilot = spaceling(&state);
     let view = state.stranded_view();
@@ -283,7 +283,12 @@ fn a_possible_flight_is_not_enough_if_the_walk_back_would_take_too_long() {
 
 #[test]
 fn a_pickup_beyond_one_charge_uses_a_floor_stop_and_a_brisk_return() {
-    let (mut state, stand, near) = distant_engine(60.);
+    long_pickup(1.);
+    long_pickup(-1.);
+}
+
+fn long_pickup(side: f32) {
+    let (mut state, stand, near) = distant_engine(60., side);
     let jet = workshop(&state).jet.body();
     let world = state.arena.world().unwrap();
     let site = world.motion(stand.timber.body).unwrap().position.x;
@@ -298,6 +303,7 @@ fn a_pickup_beyond_one_charge_uses_a_floor_stop_and_a_brisk_return() {
     let mut arrival = None;
     let mut charged = false;
     let mut brisk = false;
+    let mut flew_over = false;
     let mut eased_off = false;
     let mut tested = false;
     for tick in 1..=60 * SECOND {
@@ -316,10 +322,10 @@ fn a_pickup_beyond_one_charge_uses_a_floor_stop_and_a_brisk_return() {
             Work::Tipping => assert!(charged && pilot.feet.x > near.x - 1.),
             Work::Carrying => {
                 assert!(charged);
-                assert_eq!(
-                    pilot.spaceling.grip(world).unwrap().collider,
-                    shop.jet.collider()
-                );
+                let grip = pilot.spaceling.grip(world).unwrap();
+                assert_eq!(grip.collider, shop.jet.collider());
+                assert_eq!(grip.side, side);
+                flew_over |= pilot.feet.y > pilot.layout.floor_y + 0.5;
                 if site - pilot.feet.x > 10. {
                     brisk |= suit.relative_speed > 4.;
                 } else if site - pilot.feet.x < 1.5 {
@@ -328,6 +334,7 @@ fn a_pickup_beyond_one_charge_uses_a_floor_stop_and_a_brisk_return() {
             }
             Work::Tested => {
                 assert!(brisk && eased_off);
+                assert_eq!(flew_over, side < 0.);
                 if !tested {
                     assert!(tick <= scavenging::LIMIT);
                     tested = true;
@@ -342,4 +349,41 @@ fn a_pickup_beyond_one_charge_uses_a_floor_stop_and_a_brisk_return() {
     assert_eq!(shop.stage, Work::Parked);
     assert_eq!(shop.stand.unwrap().timber.body, stand.timber.body);
     assert_eq!(shop.jet.remaining(), 0.);
+}
+
+#[test]
+fn when_the_pilot_reaches_safety_too_late_it_saves_the_charge() {
+    let mut state = until(Work::Pinning);
+    let deadline = spaceling(&state).age + scavenging::LIMIT;
+    let mut watching = 0;
+    for _ in 0..=scavenging::LIMIT {
+        // Pause the walk after clamping. The normal retreat takes
+        // just over two seconds, leaving less than half a second.
+        let pilot = state.stranded.spaceling.as_mut().unwrap();
+        if pilot.workshop.as_ref().unwrap().stage == Work::Retreating
+            && pilot.age + 5 * SECOND / 2 < deadline
+        {
+            pilot.control.walk = 0.;
+        }
+        advance_clock(&mut state);
+        let pilot = spaceling(&state);
+        let shop = workshop(&state);
+        assert_eq!(shop.jet.remaining(), thruster::BURN_SECONDS);
+        let world = state.arena.world().unwrap();
+        let motor = world.motion(shop.jet.body()).unwrap().position;
+        if shop.stage == Work::Retreating
+            && (pilot.feet.x - motor.x).abs() >= 2.
+            && pilot.still >= STAND_TICKS
+        {
+            watching += 1;
+        }
+    }
+    assert!(watching >= SECOND);
+    let shop = workshop(&state);
+    assert_eq!(shop.stage, Work::Stopped);
+    assert!(
+        shop.stand
+            .unwrap()
+            .secured(state.arena.world().unwrap(), &shop.jet)
+    );
 }

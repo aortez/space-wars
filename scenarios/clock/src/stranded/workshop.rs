@@ -107,7 +107,10 @@ impl Workshop {
         if near && pilot.phase != Phase::Standing {
             pilot.enter(Phase::Standing);
         }
+        // Both burns take half a second. Never open the valve when
+        // the job's own deadline would cut the burn short.
         self.ready(near && pilot.still >= STAND_TICKS, SECOND)
+            && pilot.age - self.started + TEST <= scavenging::LIMIT
     }
 
     /// Aim a meter past the remembered location to leave the hand
@@ -272,9 +275,9 @@ impl Workshop {
     }
 
     // A long return may need a faster walk while the way is clear.
-    fn haul_walk(&self, pilot: &Stranded, dx: f32) -> f32 {
+    fn haul_walk(&self, pilot: &Stranded, dx: f32, reserve: u64) -> f32 {
         let left = scavenging::LIMIT - (pilot.age - self.started);
-        let ticks = left.saturating_sub(FINISH).max(1);
+        let ticks = left.saturating_sub(reserve).max(1);
         let distance = (dx.abs() - RETREAT).max(0.);
         let speed = distance * SECOND as f32 / ticks as f32;
         let pace = (speed / pilot.spaceling.spec().walk_speed).clamp(0.6, 1.);
@@ -309,7 +312,9 @@ impl Workshop {
             // the wood. Keep the same hand closed throughout.
             let dx = far + side * 1.15 - pilot.feet.x;
             if dx.abs() > 0.12 {
-                pilot.control.walk = self.haul_walk(pilot, dx);
+                // Allow time to steady the load, fly across the block
+                // and settle on the floor before the final approach.
+                pilot.control.walk = self.haul_walk(pilot, dx, FINISH + 3 * SECOND);
             } else {
                 let landing = Vec2::new(edge - side * 1.35, pilot.layout.floor_y);
                 pilot.start_flight(Place::Floor(landing), Some(jetpack::Carry::default()));
@@ -319,7 +324,7 @@ impl Workshop {
         // A light push with the hand against the side of the
         // pegged timber turns the suspended engine nozzle up.
         let dx = edge - side * (HAND_OFFSET - 0.01) - pilot.feet.x;
-        pilot.control.walk = self.haul_walk(pilot, dx);
+        pilot.control.walk = self.haul_walk(pilot, dx, FINISH);
         if self.ready(bench.fits(&pilot.spaceling, world, &self.jet), SET_CLAMP) {
             if !bench.mount(&mut pilot.spaceling, world, &self.jet) {
                 return None;
