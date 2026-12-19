@@ -240,7 +240,11 @@ impl Support {
         let width = field.width() as usize;
         let mut seen = vec![0u32; field.cells().len()];
         let mut group = 0;
-        let solid = |at| field.cell(at).is_some_and(|cell| cell.material == DIRT);
+        let solid = |at| {
+            field
+                .cell(at)
+                .is_some_and(|cell| cell.material != MaterialId::VOID)
+        };
         let mut stack = Vec::new();
         let mut base = Vec::new();
         let road = if self.cascade { PIT_FLOOR } else { ROAD };
@@ -328,12 +332,14 @@ impl Support {
             .sum::<f32>();
         for &at in base {
             let center = field.cell_center(at);
-            let durability = field.cell(at).unwrap().durability;
+            let cell = field.cell(at).unwrap();
+            let durability = cell.durability;
             let mean = pressure + moment * (center.x - axis) / inertia;
             let edge = moment.abs() * CELL_SIZE * 0.5 / inertia;
             let pull = (edge - mean) / TENSION;
             let push = (edge + mean) / COMPRESSION;
-            let ratio = push.max(pull) * f32::from(HARDNESS) / f32::from(durability);
+            let ratio = push.max(pull) * f32::from(HARDNESS) / f32::from(durability)
+                * seam::compliance(cell.material);
             self.bearings.push(Bearing {
                 center,
                 ratio,
@@ -350,4 +356,39 @@ impl Support {
             }
         }
     }
+}
+
+#[test]
+fn driving_inboard_reduces_bending_on_the_same_damaged_seam() {
+    use super::tests::{ready, step};
+    let mut s = ready(Landscape::Seam(Formation::Clay));
+    step(&mut s, true, 0.);
+    for _ in 1..70 {
+        step(&mut s, false, 0.);
+    }
+    let field = s.terrain[0].terrain.clone();
+    let outer = s.wheel_loads(&s.physics);
+    s.command(Command::Select);
+    step(&mut s, false, 0.);
+    for _ in 0..150 {
+        step(&mut s, false, -1.);
+    }
+    for _ in 0..100 {
+        step(&mut s, false, 0.);
+    }
+    let inner = s.wheel_loads(&s.physics);
+    // Hold every cell, crack and bearing fixed. Only the contact points
+    // and actual weight on the wheels come from the later reading.
+    let read = |loads: &[PointLoad]| {
+        let mut support = Support::default();
+        support.measure(&field, loads, &[]);
+        support.report
+    };
+    let before = read(&outer);
+    let after = read(&inner);
+    for r in [before, after] {
+        assert!((r.tank_tonnes - 33.02).abs() < 0.02);
+    }
+    assert!(before.ratio > 2. * after.ratio);
+    assert!(before.moment_kn_m.abs() > after.moment_kn_m.abs());
 }

@@ -136,7 +136,10 @@ impl Ground<'_> {
         let pose = physics.motion(body).unwrap();
         let cell = part.terrain.cell(at).unwrap();
         let cut = damage == cell.durability;
-        if cut && dust.room().unwrap_or_default() == 0 {
+        // Quiet failures in layered rock can leave a whole clod when
+        // the fine pool is full. A laser must pay for an actual breakup.
+        let coarse = cut && dust.room().unwrap_or_default() == 0;
+        if coarse && (cell.material == DIRT || velocity != Vec2::ZERO) {
             return None;
         }
         let op = TerrainEdit {
@@ -146,17 +149,21 @@ impl Ground<'_> {
             },
             mode: EditMode::Damage(damage),
         };
-        let plan = PreparedRelease::from_edits(&part.terrain, [MaterialEdit::Discard(op)])
-            .expect("exposed cell");
+        let edit = if coarse {
+            MaterialEdit::Release(op)
+        } else {
+            MaterialEdit::Discard(op)
+        };
+        let plan = PreparedRelease::from_edits(&part.terrain, [edit]).expect("exposed cell");
         let detached = plan.fragment_count();
-        let packets = if cut { dust::PER_CELL } else { 0 };
+        let packets = if cut && !coarse { dust::PER_CELL } else { 0 };
         let seed = GrainSeed {
             cell,
             cell_size: CELL_SIZE,
             parent_offset: part.terrain.cell_center(at),
         };
         let center = physics.center_of_mass(body).unwrap();
-        if plan.discarded_cells() != u64::from(cut)
+        if plan.discarded_cells() != u64::from(cut && !coarse)
             || self
                 .commit_cut(physics, index, plan, dust, packets)
                 .is_err()
@@ -167,7 +174,10 @@ impl Ground<'_> {
         for piece in self.terrain.iter().rev().take(detached) {
             tonnes += physics.body_mass(piece.assembly.body()).unwrap();
         }
-        let kinetic = if cut {
+        if coarse {
+            dust.totals.kept_coarse += 1;
+        }
+        let kinetic = if cut && !coarse {
             dust.scatter(physics, self.next_id, pose, center, seed, velocity)
         } else {
             0.
@@ -203,7 +213,7 @@ impl Ground<'_> {
                 self.terrain[0]
                     .terrain
                     .cell(engine_terrain::CellCoord::new(x, y))
-                    .is_some_and(|c| c.material == DIRT)
+                    .is_some_and(|c| c.material != MaterialId::VOID)
             });
         }
         Ok(())

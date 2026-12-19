@@ -7,6 +7,16 @@ use engine_terrain::{ChunkGeometry, Terrain};
 use std::{collections::BTreeMap, sync::Arc};
 
 const TERRAIN_COLOR: RenderColor = RenderColor::rgb(0.38, 0.30, 0.20);
+fn rock_color(material: MaterialId) -> RenderColor {
+    use crate::response::seam::{BEDROCK, CLAY, SANDSTONE};
+    match material {
+        CLAY => RenderColor::rgb(0.73, 0.30, 0.23),
+        SANDSTONE => RenderColor::rgb(0.72, 0.49, 0.28),
+        BEDROCK => RenderColor::rgb(0.26, 0.34, 0.45),
+        _ => TERRAIN_COLOR,
+    }
+}
+
 const RIDGE_COLOR: RenderColor = RenderColor::rgb(0.10, 0.17, 0.21);
 
 /// Bounded retained-geometry cache for Scorched Earth's terrain chunks and
@@ -80,14 +90,14 @@ impl TerrainArtCache {
                     .into_iter()
                     .map(|(x, y)| point(center + Vec2::new(x * half.x, y * half.y)))
                     .collect(),
-                fill: Some(Fill::new(TERRAIN_COLOR)),
+                fill: Some(Fill::new(rock_color(r.material))),
                 stroke: None,
             });
         }
         for poly in &chunk.polygons {
             polys.push(RenderPolygon {
                 points: poly.vertices.iter().copied().map(point).collect(),
-                fill: Some(Fill::new(TERRAIN_COLOR)),
+                fill: Some(Fill::new(rock_color(poly.material))),
                 stroke: None,
             });
         }
@@ -285,7 +295,7 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                             + (center + Vec2::new(x * half.x, y * half.y))
                                 .rotate_radians(motion.angle)
                     }),
-                    TERRAIN_COLOR,
+                    rock_color(r.material),
                 );
             }
             for poly in &chunk.polygons {
@@ -295,7 +305,7 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                     poly.vertices
                         .iter()
                         .map(|p| motion.position + p.rotate_radians(motion.angle)),
-                    TERRAIN_COLOR,
+                    rock_color(poly.material),
                 );
             }
             if let Some(geometry) = art_cache.chunk_geometry(&body.terrain, chunk)
@@ -320,7 +330,11 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
     }
     for grain in state.loose.iter() {
         let m = state.physics.motion(grain.body()).unwrap();
-        let color = RenderColor::rgb(0.77, 0.59, 0.34);
+        let color = if grain.cell().material == DIRT {
+            RenderColor::rgb(0.77, 0.59, 0.34)
+        } else {
+            rock_color(grain.cell().material)
+        };
         if let Some(vertices) = grain.shape().vertices(grain.radius()) {
             polygon(
                 &mut frame,

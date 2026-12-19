@@ -52,8 +52,8 @@ pub use material::MaterialBalance;
 pub use response::planet;
 pub use response::{
     BeamTrace, Bearing, CascadeMode, CascadeReport, DirtFeed, DirtGun, DustReport, FloodReport,
-    Landscape, Laser, LaserStop, MudReport, ReservoirMode, ReservoirReport, ResponseReport,
-    SedimentReport, SoilReport, SupportReport, WaterGun,
+    Formation, Landscape, Laser, LaserStop, MudReport, ReservoirMode, ReservoirReport,
+    ResponseReport, SeamReport, SedimentReport, SoilReport, SupportReport, WaterGun,
 };
 pub use suspension::WheelTuning;
 
@@ -563,7 +563,8 @@ impl ScorchedState {
             | Command::Slides
             | Command::Quarry
             | Command::Cascade
-            | Command::Flooded => {
+            | Command::Flooded
+            | Command::Seam => {
                 return;
             }
             Command::CpuDrive => {

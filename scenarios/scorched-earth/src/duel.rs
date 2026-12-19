@@ -983,6 +983,7 @@ impl Duel {
         self.settle(physics);
         if let Some(trial) = &mut self.response {
             trial.dust.settle(physics, &mut self.terrain[0], self.tick);
+            self.weather_seam(physics);
             self.settle_water(physics);
             self.stress_support(physics);
         }
@@ -1060,6 +1061,9 @@ impl Duel {
             }
             if let Some(lasers) = trial.lasers {
                 payload["lasers"] = serde_json::json!(lasers);
+            }
+            if let Some(seam) = &trial.seam {
+                payload["seam"] = serde_json::json!(seam);
             }
             if let Some(cascade) = &trial.cascade {
                 payload["cascade"] = serde_json::json!(cascade);

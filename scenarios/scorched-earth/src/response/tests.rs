@@ -10,10 +10,11 @@ mod flooded;
 mod laser;
 mod mud;
 mod ruts;
+mod seam;
 mod stress;
 mod valley;
 
-fn step(state: &mut ScorchedState, fire: bool, drive: f32) {
+pub(super) fn step(state: &mut ScorchedState, fire: bool, drive: f32) {
     let action = ScorchedAction::Controls(Controls {
         fire,
         drive,
@@ -27,7 +28,7 @@ fn step(state: &mut ScorchedState, fire: bool, drive: f32) {
     );
 }
 
-fn ready(scene: Landscape) -> ScorchedState {
+pub(super) fn ready(scene: Landscape) -> ScorchedState {
     let mut state = ScorchedState::terrain_trial(scene, 7);
     for _ in 0..90 {
         step(&mut state, false, 0.);
@@ -356,6 +357,7 @@ fn trial_controls_reset_only_the_trial_and_preserve_the_seats() {
         Landscape::Quarry,
         Landscape::Cascade,
         Landscape::Flooded,
+        Landscape::Seam(Formation::Clay),
         Landscape::Bank,
     ] {
         s.command(Command::Demo);

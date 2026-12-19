@@ -255,7 +255,7 @@ impl Dust {
             || self.deposits.iter().any(|&(x, y)| {
                 ground
                     .cell(CellCoord::new(x, y))
-                    .is_none_or(|c| c.material != DIRT)
+                    .is_none_or(|c| c.material == MaterialId::VOID)
             })
             || self.totals.packed_cells + self.cells() as u64
                 != self.totals.initial_cells + self.totals.produced_cells
@@ -264,7 +264,9 @@ impl Dust {
         }
         for packet in &self.packets {
             let grain = &packet.grain;
-            if grain.cell().material != DIRT
+            if ground
+                .material(grain.cell().material)
+                .is_none_or(|m| grain.cell().durability > m.hardness)
                 || grain.cell().durability == 0
                 || grain.cell_size() != WIDTH
                 || world.body_mass(grain.body()) != Some(WIDTH * WIDTH)

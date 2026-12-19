@@ -1,5 +1,5 @@
 use super::*;
-use crate::response::{CREST, HARDNESS, Trial};
+use crate::response::{CREST, Trial};
 
 const GOLD: RenderColor = RenderColor::rgb(1., 0.78, 0.41);
 const PLATE: RenderColor = RenderColor::rgb(0.055, 0.10, 0.145);
@@ -11,7 +11,9 @@ const MINT: RenderColor = RenderColor::rgb(0.49, 0.93, 0.78);
 pub(super) fn cracks(frame: &mut RenderFrame, terrain: &Terrain, center: Vec2, angle: f32) {
     let width = terrain.width() as usize;
     for (i, cell) in terrain.cells().iter().enumerate() {
-        if cell.material == MaterialId::VOID || cell.durability == HARDNESS {
+        if cell.material == MaterialId::VOID
+            || cell.durability == crate::response::seam::hardness(cell.material)
+        {
             continue;
         }
         let at = terrain.cell_center(engine_terrain::CellCoord::new(
@@ -21,7 +23,11 @@ pub(super) fn cracks(frame: &mut RenderFrame, terrain: &Terrain, center: Vec2, a
         // Vary the direction by position, never by frame. A deeper crack
         // occupies more of the damaged cell.
         let direction = (i % 13) as f32 * 2.4;
-        let size = 0.2 + 0.24 * (1. - f32::from(cell.durability) / f32::from(HARDNESS));
+        let size = 0.2
+            + 0.24
+                * (1.
+                    - f32::from(cell.durability)
+                        / f32::from(crate::response::seam::hardness(cell.material)));
         let to_world = |offset: Vec2| {
             let line = offset.rotate_radians(direction) * (size * terrain.cell_size());
             point(center + (at + line).rotate_radians(angle))
@@ -131,7 +137,9 @@ pub(super) fn dust(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial
                 )),
             );
         }
-        let color = if p.on_starting_strip {
+        let color = if p.grain.cell().material != DIRT {
+            rock_color(p.grain.cell().material)
+        } else if p.on_starting_strip {
             MINT
         } else if p.resting() {
             GOLD
@@ -163,9 +171,10 @@ fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
             Command::Quarry,
             Command::Cascade,
             Command::Flooded,
+            Command::Seam,
         ])
         .enumerate()
-        .map(|(i, (scene, command))| (scene, Vec2::new((i as f32 - 4.) * 5.35, 13.5), command))
+        .map(|(i, (scene, command))| (scene, Vec2::new((i as f32 - 4.5) * 4.94, 13.5), command))
 }
 
 fn toggle(scene: Landscape) -> Vec2 {
@@ -202,7 +211,7 @@ pub(crate) fn response_button(at: Vec2, scene: Landscape) -> Option<Command> {
     }
     tabs().find_map(|(_, center, command)| {
         let d = at - center;
-        (d.x.abs() <= 2.55 && d.y.abs() <= 1.25).then_some(command)
+        (d.x.abs() <= 2.4 && d.y.abs() <= 1.25).then_some(command)
     })
 }
 
@@ -283,7 +292,9 @@ fn pillar_panel(frame: &mut RenderFrame, state: &ScorchedState) {
     let at = Vec2::new(-17., 7.);
     let d = Vec2::new(6.5, 0.95);
     let report = state.support_report();
-    let mode = if let Some(r) = state.reservoir_report() {
+    let mode = if let Some(r) = state.seam_report() {
+        r.formation.label()
+    } else if let Some(r) = state.reservoir_report() {
         match r.mode {
             ReservoirMode::Coupled => "Full",
             ReservoirMode::OneWay => "One way",
@@ -321,6 +332,20 @@ fn pillar_panel(frame: &mut RenderFrame, state: &ScorchedState) {
         };
         let bar = Vec2::new(0.20 * b.ratio.min(1.), 0.067);
         rect(frame, -4, b.center - bar, b.center + bar, tint);
+    }
+    if let Some(r) = state.seam_report() {
+        for xy in state.wet_clay() {
+            let d = Vec2::new(0.13, 0.05);
+            rect(frame, 9, xy - d, xy + d, MINT);
+        }
+        for (x, label, color) in [
+            (-17., format!("{} wet faces", r.wet_faces), WATER_LINE),
+            (0., format!("{} washed out", r.washed), MINT),
+            (17., format!("{} crumbled", load.shed), GOLD),
+        ] {
+            text(frame, Vec2::new(x, 5.65), label, 13., color);
+        }
+        return;
     }
     if let Some(r) = state.reservoir_report() {
         let water = state.flood_report().unwrap();
@@ -514,12 +539,12 @@ fn laser_panel(frame: &mut RenderFrame, state: &ScorchedState, guns: &[Laser; 2]
 
 pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial) {
     for (scene, at, _) in tabs() {
-        let on = scene == trial.scene;
+        let on = std::mem::discriminant(&scene) == std::mem::discriminant(&trial.scene);
         rect(
             frame,
             10,
-            at - Vec2::new(2.55, 1.25),
-            at + Vec2::new(2.55, 1.25),
+            at - Vec2::new(2.4, 1.25),
+            at + Vec2::new(2.4, 1.25),
             if on { GOLD } else { RIDGE_COLOR },
         );
         text(frame, at, scene.label(), 16., if on { PLATE } else { INK });
@@ -672,8 +697,27 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
         let cuts = guns.iter().map(|g| g.cuts).sum::<u32>();
         let mass = guns.iter().map(|g| g.detached_tonnes).sum::<f32>()
             + state.support_report().map_or(0., |s| s.detached_tonnes)
-            + trial.cascade.map_or(0., |c| c.detached_tonnes);
-        if state.support_report().is_some_and(|r| r.on_top) {
+            + trial.cascade.map_or(0., |c| c.detached_tonnes)
+            + state.seam_report().map_or(0., |r| r.detached_tonnes);
+        if let Some(r) = state.seam_report() {
+            text(
+                frame,
+                Vec2::new(0., 8.85),
+                format!(
+                    "{} blasted   {:.2} t free   {} loose   {} packed",
+                    trial.last.released,
+                    mass + trial.last.detached_tonnes,
+                    state.loose_cells(),
+                    dust.packed_cells
+                ),
+                13.,
+                FAINT,
+            );
+            if r.refused || trial.last.refused || state.support_report().is_some_and(|s| s.refused)
+            {
+                text(frame, Vec2::new(15., 7.), "At capacity", 13., GOLD);
+            }
+        } else if state.support_report().is_some_and(|r| r.on_top) {
             text(
                 frame,
                 Vec2::new(17., 5.2),

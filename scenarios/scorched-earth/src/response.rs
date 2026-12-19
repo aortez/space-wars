@@ -13,6 +13,8 @@ pub use laser::{BeamTrace, Laser, LaserStop};
 pub mod planet;
 mod pulse;
 mod release;
+pub(super) mod seam;
+pub use seam::{Formation, SeamReport};
 mod stress;
 pub use stress::{Bearing, SupportReport};
 mod valley;
@@ -46,10 +48,11 @@ pub enum Landscape {
     Quarry,
     Cascade,
     Flooded,
+    Seam(Formation),
 }
 
 impl Landscape {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Bank,
         Self::Ridge,
         Self::Canopy,
@@ -59,10 +62,14 @@ impl Landscape {
         Self::Quarry,
         Self::Cascade,
         Self::Flooded,
+        Self::Seam(Formation::Clay),
     ];
 
     pub(super) fn has_laser(self) -> bool {
-        matches!(self, Self::Quarry | Self::Cascade | Self::Flooded)
+        matches!(
+            self,
+            Self::Quarry | Self::Cascade | Self::Flooded | Self::Seam(_)
+        )
     }
 
     pub(super) fn deep(self) -> bool {
@@ -80,10 +87,14 @@ impl Landscape {
             Self::Quarry => "Quarry",
             Self::Cascade => "Cascade",
             Self::Flooded => "Flooded",
+            Self::Seam(_) => "Seam",
         }
     }
 
     pub(super) fn terrain(self) -> Terrain {
+        if let Self::Seam(formation) = self {
+            return formation.terrain();
+        }
         Terrain::generate(
             FIELD_WIDTH,
             FIELD_HEIGHT,
@@ -98,7 +109,7 @@ impl Landscape {
                 let y = c.y - FIELD_HEIGHT as i32 / 2;
                 let bank = x >= -7 && y <= 6 - (x - 4).max(0);
                 let feature = match self {
-                    Self::Valley | Self::Dam => false,
+                    Self::Valley | Self::Dam | Self::Seam(_) => false,
                     Self::Quarry | Self::Flooded => laser::rock(x, y),
                     Self::Cascade => laser::rock(x, y) || cascade::rock(x, y),
                     Self::Bank => bank,
@@ -135,6 +146,13 @@ impl Landscape {
     }
 
     pub(super) fn spawn(self, seat: usize) -> Vec2 {
+        if matches!(self, Self::Seam(_)) {
+            return if seat == 0 {
+                Vec2::new(-18., 1.1)
+            } else {
+                Vec2::new(11., 3.6)
+            };
+        }
         if self == Self::Dam {
             let x = if seat == 0 { -36 } else { 20 };
             return Vec2::new(
@@ -197,6 +215,7 @@ pub(super) struct Trial {
     pub cascade: Option<CascadeReport>,
     pub guns: Option<[DirtGun; 2]>,
     pub flood: Option<Box<flood::Flood>>,
+    pub seam: Option<Box<seam::Seam>>,
 }
 
 impl Trial {
@@ -206,6 +225,7 @@ impl Trial {
             last: ResponseReport::default(),
             dust: dust::Dust::new(),
             flood: None,
+            seam: None,
             support: None,
             cascade: (scene == Landscape::Cascade).then(CascadeReport::default),
             lasers: scene.has_laser().then(|| [Laser::new(); 2]),
@@ -238,17 +258,26 @@ impl ScorchedState {
         state.tanks[0].elevation = 24.0_f32.to_radians();
         state.tanks[0].speed = 20.;
         if scene.has_laser() {
-            if matches!(scene, Landscape::Cascade | Landscape::Flooded) {
+            if matches!(
+                scene,
+                Landscape::Cascade | Landscape::Flooded | Landscape::Seam(_)
+            ) {
                 state.enable_support(false);
             }
-            if scene == Landscape::Flooded {
+            if matches!(scene, Landscape::Flooded | Landscape::Seam(_)) {
                 let rotation = engine_rapier::terrain::GrainRotation::Wide;
                 state.loose.set_grain_rotation(rotation);
                 state.response.as_mut().unwrap().dust.rotation = rotation;
-                let water = flood::Flood::reservoir(&state.terrain[0], reservoir);
-                state.response.as_mut().unwrap().flood = Some(Box::new(water));
             }
-            state.tanks[0].elevation = 14f32.to_radians();
+            if let Landscape::Seam(formation) = scene {
+                state.enable_seam(formation);
+            } else {
+                if scene == Landscape::Flooded {
+                    let water = flood::Flood::reservoir(&state.terrain[0], reservoir);
+                    state.response.as_mut().unwrap().flood = Some(Box::new(water));
+                }
+                state.tanks[0].elevation = 14f32.to_radians();
+            }
         } else if scene == Landscape::Valley {
             state.tanks[0].elevation = 62f32.to_radians();
             state.tanks[0].speed = 14.;
@@ -286,6 +315,10 @@ impl ScorchedState {
             Command::Quarry => Landscape::Quarry,
             Command::Cascade => Landscape::Cascade,
             Command::Flooded => Landscape::Flooded,
+            Command::Seam => Landscape::Seam(Formation::Clay),
+            Command::Strength if matches!(scene, Landscape::Seam(_)) => {
+                Landscape::Seam(self.seam_report().unwrap().formation.next())
+            }
             Command::Mud | Command::Debris | Command::Ruts | Command::Slides
                 if scene == Landscape::Dam =>
             {
@@ -317,7 +350,8 @@ impl ScorchedState {
                 Landscape::Dam => Landscape::Quarry,
                 Landscape::Quarry => Landscape::Cascade,
                 Landscape::Cascade => Landscape::Flooded,
-                Landscape::Flooded => Landscape::Bank,
+                Landscape::Flooded => Landscape::Seam(Formation::Clay),
+                Landscape::Seam(_) => Landscape::Bank,
             },
             Command::Strength
                 if !matches!(
@@ -352,6 +386,7 @@ impl ScorchedState {
                 | Landscape::Quarry
                 | Landscape::Cascade
                 | Landscape::Flooded
+                | Landscape::Seam(_)
         ) || command == Command::Strength
             || (previous.enabled ^ (command == Command::Barrage));
         let coat = fine

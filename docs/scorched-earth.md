@@ -30,6 +30,9 @@ In [The Cascade](quarry-cascade.md), the falling rock can smash through
 another shelf or break its support under the weight of the debris.
 In [Flooded Quarry](flooded-quarry.md), drop the slab into a reservoir.
 The surge can wash away the lip and bring down a wall behind the other tank.
+In [The Seam](quarry-seam.md), a shell opens a path for water to reach
+a clay support. Try driving the tank on top toward the support before
+the sandstone shelf falls.
 
 ## Controls
 

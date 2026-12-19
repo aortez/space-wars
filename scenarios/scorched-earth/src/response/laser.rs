@@ -168,7 +168,10 @@ impl Laser {
             return LaserStop::Blocked;
         };
         let cell = part.terrain.cell(at).unwrap();
-        *durability = Some(cell.durability);
+        let percent = |points: u8| {
+            (u16::from(points) * 100).div_ceil(u16::from(seam::hardness(cell.material))) as u8
+        };
+        *durability = Some(percent(cell.durability));
         let damage = Self::DAMAGE.min(cell.durability);
         let cut = damage == cell.durability;
         if cut && self.charge_kj < Self::BREAK {
@@ -177,7 +180,7 @@ impl Laser {
         let Some(result) = ground.abrade(physics, dust, index, at, damage, normal * 3.) else {
             return LaserStop::Full;
         };
-        *durability = Some(cell.durability - damage);
+        *durability = Some(percent(cell.durability - damage));
         let work = engine_material::ROCK.toughness * CELL_SIZE * CELL_SIZE * pulse::DEPTH;
         self.fracture_kj += work * f32::from(damage) / f32::from(HARDNESS);
         if !cut {

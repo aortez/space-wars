@@ -89,8 +89,9 @@ impl WaterGun {
 #[derive(Clone)]
 pub(crate) struct Flood {
     pub guns: [WaterGun; 2],
-    world: WaterWorld,
+    pub(super) world: WaterWorld,
     reservoir: Option<Reservoir>,
+    seam: bool,
     last_hash: u64,
     immersed: [f64; 2],
     sediment: Option<Sediment>,
@@ -180,6 +181,7 @@ impl Flood {
             world,
             guns: [WaterGun::new(true), WaterGun::new(false)],
             reservoir: None,
+            seam: false,
             last_hash: ground.hash,
             immersed: [0.; 2],
             sediment: None,
@@ -187,6 +189,33 @@ impl Flood {
             debris: false,
             soil: None,
         }
+    }
+
+    pub(super) fn seam(ground: &TerrainFragment, formation: Formation) -> Self {
+        let profile = seam::bed(&ground.terrain);
+        let mut flood = Self::with_profile(ground, profile);
+        flood.seam = true;
+        flood.debris = true;
+        flood.reservoir = Some(Reservoir::default());
+        if formation != Formation::Dry {
+            let first = FIELD_WIDTH as usize / 2 - seam::POOL_WIDTH;
+            let volume = WaterGun::VOLUME * f64::from(WaterGun::STOCK) / seam::POOL_WIDTH as f64;
+            for i in first..first + seam::POOL_WIDTH {
+                flood
+                    .world
+                    .add_to_pool(
+                        0,
+                        (i as i32 - FIELD_WIDTH as i32 / 2) as f64 * WIDTH,
+                        volume,
+                    )
+                    .unwrap();
+            }
+            flood.guns[0].remaining = 0;
+        }
+        for gun in &mut flood.guns {
+            gun.water = false;
+        }
+        flood
     }
 
     pub(super) fn enable_erosion(&mut self) {
@@ -202,7 +231,11 @@ impl Flood {
     }
     fn refresh(&mut self, ground: &TerrainFragment) {
         if self.last_hash != ground.hash {
-            let next = bed(&ground.terrain, self.reservoir.is_some());
+            let next = if self.seam {
+                seam::bed(&ground.terrain)
+            } else {
+                bed(&ground.terrain, self.reservoir.is_some())
+            };
             if let Some(soil) = &mut self.soil {
                 soil.refresh(&self.world.pools()[0].spec().bed, &next, &ground.terrain);
             }
@@ -225,7 +258,9 @@ impl Flood {
 
     fn report(&self) -> FloodReport {
         let s = self.world.stats();
-        let boundary = if self.reservoir.is_some() {
+        let boundary = if self.seam {
+            -WIDTH / 2.
+        } else if self.reservoir.is_some() {
             reservoir::OUTLET
         } else {
             DOWNSTREAM
@@ -386,7 +421,14 @@ impl Duel {
         }
         if let Some(reservoir) = &mut flood.reservoir {
             let r = &mut reservoir.report;
-            let past = Flood::past_bank(&flood.world, reservoir::OUTLET);
+            let past = Flood::past_bank(
+                &flood.world,
+                if flood.seam {
+                    -WIDTH / 2.
+                } else {
+                    reservoir::OUTLET
+                },
+            );
             r.peak_immersed = r.peak_immersed.max(flood.immersed[1]);
             r.peak_downstream_m3 = r.peak_downstream_m3.max(past);
             r.peak_displaced_m3 = r.peak_displaced_m3.max(flood.world.stats().displaced);

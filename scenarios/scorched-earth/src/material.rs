@@ -506,6 +506,7 @@ impl Duel {
         self.loose.audit(physics)?;
         if let Some(trial) = &self.response {
             trial.dust.audit(physics, &self.terrain[0].terrain)?;
+            self.audit_seam()?;
         }
         let mut solid = 0;
         for body in &self.terrain {

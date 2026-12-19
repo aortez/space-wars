@@ -22,7 +22,8 @@ The example above fires for an exact number of ticks. Two extra ticks
 can change where the slab comes to rest.
 
 **Tab + K** or a click on the mode button starts the next comparison.
-**T** resets the same mode. **V** returns to Bank. Release **A / D**
+**T** resets the same mode. **V** goes to [The Seam](quarry-seam.md).
+Release **A / D**
 before tapping **Tab** to switch tanks. **J** switches the selected
 tank between a laser and shells. Use **Left / Right** to aim and
 **Up / Down** to adjust shell speed.
@@ -107,6 +108,25 @@ parked run. With drive engaged, the slab's speed differed by about
 substeps differed at tick 419. The resulting change in landing grew
 large enough to change the flood. These runs cannot tell us how much
 water a tank could physically block. Keep P2 parked to compare modes.
+
+A follow-up repeated this pair with a ceiling of one, two, three or four
+continuous collision detection substeps per tick. The build normally
+allows four. Both runs started from scratch at each setting.
+
+| Substep ceiling | First difference in slab motion | Peak past ridge, parked / driving | Slides, parked / driving |
+| ---: | ---: | ---: | ---: |
+| 1 | 411 | 31.89 / 30.71 m³ | 1 / 1 |
+| 2 | 439 | 31.78 / 33.48 m³ | 1 / 2 |
+| 3 | 430 | 30.12 / 34.10 m³ | 1 / 2 |
+| 4 | 411 | 30.94 / 11.97 m³ | 1 / 0 |
+
+The first difference in each pair came before the driving tank got wet.
+At a ceiling of one it still appeared on tick 411, even though both
+runs always took one step. Substep count alone cannot explain it.
+Changing the ceiling also changes the fall itself. These tests leave
+the source of the first difference open. [The Seam](quarry-seam.md)
+uses a separate measurement on a frozen piece of ground to isolate
+the change in bending when a driver moves.
 
 ## What the simulation counts
 
