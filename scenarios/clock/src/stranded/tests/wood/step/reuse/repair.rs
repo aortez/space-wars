@@ -301,7 +301,7 @@ fn after_two_losses_the_pilot_rebuilds_on_another_ledge_of_the_same_digit() {
         let start_tick = state.simulation_tick();
         start(&mut state, ClockEventKind::Falling);
         let mut carrying = false;
-        for _ in 0..45 * SECOND {
+        for _ in 0..44 * SECOND {
             advance_clock(&mut state);
             if trip(&state).stage == Stage::Carrying {
                 assert_eq!(trip(&state).entity, wood.entity.value());

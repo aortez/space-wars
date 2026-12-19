@@ -2202,9 +2202,12 @@ fight. It steers with ordinary movement and jump inputs. The pack can
 accelerate upward at 40 m/s², climb at 9 m/s and steer at 10 m/s across,
 relative to its takeoff surface. Its flame and smoke follow actual thrust.
 
-A jump costs 12% of a full charge. A full reserve buys 3.4 seconds
-of continuous thrust, and standing still refills an empty suit in four
-seconds. The pilot budgets for launch, flight and braking. It can wait
+Takeoff costs 12% of a full charge. Holding an unboosted jump to its
+peak costs about another 8%. A full reserve buys 3.4 seconds of thrust.
+With Jump released, a balanced pilot on the ground recovers 25% of
+the reserve per second at rest and [15% per second at full walking
+speed](design/spacelings.md#walking-jumping-and-jetpack-charge).
+The pilot budgets for launch, flight and braking. It can wait
 out a blocked route or recharge on a ledge before a long trip. In a
 tall room even the lowest ledge can be out of reach. The pilot keeps
 exploring the floor there.
@@ -2450,6 +2453,15 @@ Up to six pieces can turn drops aside on the digits. Each ledge
 accounts for the pieces together when displacing runoff. The water
 solver reserves a quarter of the width for flow. Excess pieces still
 feel buoyancy.
+
+**Using a salvaged motor.** If the pod leaves a usable motor, the pilot
+can [test it on a block of wood](design/spaceling-workshop.md).
+It looks for a covered ledge and space to lift a plank there. A clear
+climb lets it take the plank by hand. If an obstacle blocks the lift
+but the plank fits underneath, the pilot can
+[send the sled ahead](design/spaceling-freight.md) and fly over to
+collect the load. The motor has its own finite charge. One test burn
+leaves half a second for transport.
 
 **Coming back.** When rain finds the pilot out in the open, it checks
 its [remembered steps](design/spaceling-scavenging.md#back-before-0330)

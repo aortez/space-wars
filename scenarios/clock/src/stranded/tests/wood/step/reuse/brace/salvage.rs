@@ -275,7 +275,8 @@ fn rain_on_the_last_tick_of_dismantling_preserves_the_pair() {
 fn rebuild_after_change(build: &mut Build, minute: u8) {
     remove_support(build, minute, 400);
     let state = &mut build.state;
-    let flood_at = state.simulation_tick() + 3500;
+    // Start the downpour while the pilot is back on the spare step.
+    let flood_at = state.simulation_tick() + 3485;
     build.home = rebuild(
         state,
         build.home,

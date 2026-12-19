@@ -71,6 +71,58 @@ under water at visor height. The usual checks on headroom, height,
 dry landing, reach and one move per shower still apply. Choosing
 between steps before landing uses completed showers and visits.
 
+## Replaying with walking recovery
+
+The [shared suit](spacelings.md#walking-jumping-and-jetpack-charge)
+recovers energy on the way to the next job. The 05:53:10 visit with
+the tanks from `a67bfa12` now delivers the first step at tick 10,775,
+16 ticks earlier. The timings and comparisons below record the
+earlier pilot. For the current [running tests](../../scenarios/clock/src/stranded/tests/wood/step/reuse/brace/running/recovery.rs)
+count from the new delivery.
+
+| Visit | How to time the rain |
+| --- | --- |
+| Both trips after six | Start heavy at +4,566, light at +10,691, heavy at +16,866 and light at +23,441. |
+| Divert on the floor | Start heavy at +4,876. Start the next shower when the pilot chooses to board the cleat, before takeoff with less than half a charge. |
+| Interrupt takeoff | Start heavy at +92 seconds. Start the next shower when the pilot has the step in hand. |
+| Close the gap | Start medium at +7,042. After six, start light half a second after release of the cleat on the new ledge. The boards settle 6.25 cm apart. |
+| Escape rising water | Start heavy at +100 seconds. Keep the 5,500 and 6,241 tick gaps after the drains. |
+
+In the fixed 12:32:50 visit, start the next downpour 3,485 ticks
+after each change in the sequence 33, 35, 36, 38. The same pair must
+still come apart, travel in two loads and support the pilot again.
+
+### Which visits changed?
+
+With the tanks from `a67bfa12`, we repeated three running openings
+at 16:9 before and after walking recovery. Start light rain 0–360
+ticks after Tanks in steps of 30 ticks. Start the tree as soon as
+the drain ends, except at 05:53:10 where we wait another five ticks.
+Allow 4,000 ticks from Falling. Count a step only when the pilot
+has let go and stands balanced on the original wood on its intended
+ledge.
+
+| Start | Seed | Successful delays before, in ticks | With walking recovery |
+| --- | ---: | --- | --- |
+| 03:24:00 | 9556 | 0, 60, 180 | 60, 90, 330 |
+| 05:53:10 | 9715 | 60, 90, 120, 210 | 60, 90, 120, 210 |
+| 07:28:50 | 9715 | 150, 180 | 150, 180 |
+
+Both pilots built nine steps in 39 starts. At 03:24 the 60-tick
+start changed ledges. The 180-tick start lost its step opportunity,
+so the [far bank test](../../scenarios/clock/src/stranded/tests/wood/step/reuse.rs)
+uses 90 ticks to follow the return and loss of support at 03:30.
+At 05:53 the four deliveries finished 8–16 ticks sooner. At 07:28
+the first deliveries matched, but the two later falls now start
+44 seconds apart to catch both repairs.
+
+We also repeated the [nine fixed 12:58 visits](spaceling-base.md#matched-visits)
+on both versions. Each pilot moved its original step in all nine
+visits. The first delivery, pickup, second delivery, time wet and
+dry time on covered support matched in every pair. All 30 light
+showers stayed dry. With the 81-second gap and three downpours first,
+wet time fell from 23.90 to 21.12 to 13.35 seconds as before.
+
 ## The running clock
 
 Repeat the [05:53:10 opening](spaceling-joinery.md#the-running-clock).

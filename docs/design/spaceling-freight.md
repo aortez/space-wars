@@ -137,6 +137,57 @@ delivery. A direct pickup saved all 500 ms left after the test.
 | a67bfa12 | 28 | 976 mm | −21 mm | 33 ms |
 | d3930927 | 27 | 916 mm | +12 mm | 50 ms |
 
+## Does walking recovery change the result?
+
+Run the same 306 starts with the [new walking
+rate](spacelings.md#walking-jumping-and-jetpack-charge). The same 33
+pilots deliver a plank. The gate choices, burns and stopping errors
+above also hold. The extra energy belongs to the suit. It cannot
+refill the salvaged motor.
+
+We compared `3194a43c` with the walking change. Each version got
+114 pairs of showers. We used the 33 deliveries above, three other
+starts for seed 3268 with the original tanks (12:26:06 and 12:28:08
+with a 240-tick wait, 12:28:09 with 150), and both 60 cm gate visits.
+Each got light, medium and heavy rain. We kept the same rain tick
+across versions, at least a second after both landings. In each pair
+we matched the clock, perch, boot support and suit and plank motions.
+Only in the bare replay did we move the plank to the floor just
+before rain. Count runoff reaching 5 cm above the boots on a perch
+until drainage ends, including any change of shelter.
+
+| Rain | Mean wet time on bare ledges with walking recovery | With the plank | Drier with the plank |
+| --- | ---: | ---: | ---: |
+| Light | 11.00 s | 0.00 s | 38 of 38 |
+| Medium | 22.26 s | 13.69 s | 37 of 38 |
+| Heavy | 23.53 s | 16.89 s | 38 of 38 |
+
+Before the change every pair improved, averaging 8.78 seconds saved.
+With walking recovery the average was 8.74 seconds. In the 12:26:06
+medium shower at tick 11,732 both pilots left the original ledge
+after 354 ticks and chose the same higher cell. Runoff there left the
+builder wet for 1,131 ticks and its bare comparison wet for 1,127.
+That four-tick loss is about 0.07 seconds. These comparisons measure
+the value of keeping the wood after delivery. They do not measure
+the chance of reaching a workshop in a random game.
+
+### Repeating the alternate duels
+
+With [the revised tanks](https://github.com/aortez/space-wars/pull/1089)
+at `4e243cd9`, replay just the 215 alternate starts. The earlier
+pilot from `ccc596cf` made one delivery. Planning the pickup brought
+that to 18, and walking recovery kept the same 18. Ten used seed
+3268, six used 83359 and two used 102911. Changing the tank revision
+altered the openings for seeds 107335 and 52441. None of the 62 starts
+with those seeds produced a stand. The 14 gate results for seed
+3268 held.
+
+Repeat the three rain amounts on the 18 deliveries and the 60 cm
+gate. Keeping the plank helped in all 57 pairs under both recharge
+rules. The mean time saved was 8.58 seconds before walking recovery
+and 8.62 seconds after. All 19 visits also appear in the earlier
+comparison. Their wet times matched on both tank revisions.
+
 ## Earlier experiments with a powered delivery
 
 The following comparisons through the timing survey used

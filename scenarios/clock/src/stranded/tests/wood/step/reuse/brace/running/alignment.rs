@@ -6,15 +6,23 @@ const GAP_TICKS: u64 = 84 * SECOND;
 fn separated() -> Build {
     let mut build = tight_ledge(81 * SECOND);
     let state = &mut build.state;
-    advance_to(state, build.start + 6797);
+    advance_to(state, build.start + 7042);
     state.config.rain_amount = ClockRainAmount::Medium;
     start(state, ClockEventKind::Rain);
     while state.event_kind().is_some() {
         advance_clock(state);
     }
-    // The 5 becomes a 6 and the pilot retrieves both pieces.
-    let later = state.simulation_tick() + GAP_TICKS;
-    advance_to(state, later);
+    // The 5 becomes a 6 and the pilot retrieves both pieces. Start
+    // the next shower half a second after it lets go of the cleat.
+    let release = (0..GAP_TICKS)
+        .find_map(|_| {
+            advance_clock(state);
+            let job = trip(state);
+            (job.stage == Stage::Settling && job.entity == build.cleat.entity.value())
+                .then_some(state.simulation_tick())
+        })
+        .expect("the pilot returns the cleat to the new ledge");
+    advance_to(state, release + SECOND / 2);
     assert_eq!(state.reading().unwrap().hour(), 6);
     assert_eq!(trip(state).stage, Stage::Settling);
     assert_eq!(trip(state).entity, build.cleat.entity.value());
