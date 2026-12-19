@@ -156,8 +156,7 @@ impl Workshop {
             Stage::Unclamping => {
                 let dx = site.back - side * 0.82 - pilot.feet.x;
                 if dx.abs() > 0.01 {
-                    self.hand = None;
-                    self.steady = 0;
+                    self.reset_action();
                     if pilot.phase != Phase::Walking {
                         pilot.enter(Phase::Walking);
                     }
@@ -201,8 +200,7 @@ impl Workshop {
                 let far = site.far_pin(bench.peg_head(world)?);
                 if far {
                     if site.cross(pilot, suit, true) {
-                        self.hand = None;
-                        self.steady = 0;
+                        self.reset_action();
                         return Some(());
                     }
                     pilot.facing = -side;
@@ -228,6 +226,8 @@ impl Workshop {
             }
             Stage::Sawing | Stage::Clearing => {
                 if site.cross(pilot, suit, false) {
+                    // A bump can lift the pilot even after the saw is in contact.
+                    self.reset_action();
                     return Some(());
                 }
                 if self.stage == Stage::Sawing {

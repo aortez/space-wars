@@ -86,6 +86,10 @@ impl Workshop {
     fn enter(&mut self, stage: Stage, age: u64) {
         self.stage = stage;
         self.since = age;
+        self.reset_action();
+    }
+
+    fn reset_action(&mut self) {
         self.steady = 0;
         self.hand = None;
     }

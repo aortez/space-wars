@@ -338,6 +338,45 @@ fn a_load_knocked_off_during_the_return_cannot_be_collected() {
 }
 
 #[test]
+fn the_saw_needs_a_full_second_of_contact_after_a_bump() {
+    let mut state = planned();
+    let halfway = (0..6 * SECOND).any(|_| {
+        advance_clock(&mut state);
+        workshop(&state)
+            .saw_progress()
+            .is_some_and(|(_, p)| p >= 0.5)
+    });
+    assert!(halfway);
+    let block = workshop(&state).stand.unwrap().timber.body;
+    let world = state.arena.world_mut().unwrap();
+    assert!(world.set_velocity(body(), Vec2::Y, 0., true));
+
+    let mut airborne = false;
+    let mut cutting = 0;
+    for _ in 0..6 * SECOND {
+        advance_clock(&mut state);
+        let shop = workshop(&state);
+        if shop.stage == Work::Clearing {
+            assert!(airborne);
+            // The last tick separates the pieces and puts away the saw.
+            assert_eq!(cutting + 1, SECOND);
+            assert_ne!(shop.stand.unwrap().timber.body, block);
+            return;
+        }
+        assert_eq!(shop.stage, Work::Sawing);
+        let world = state.arena.world().unwrap();
+        let suit = spaceling(&state).spaceling.snapshot(world).unwrap();
+        let saw = shop.saw_progress();
+        if !suit.grounded() {
+            airborne = true;
+            assert_eq!(saw, None);
+        }
+        cutting = if saw.is_some() { cutting + 1 } else { 0 };
+    }
+    panic!("the pilot never finished sawing after landing");
+}
+
+#[test]
 fn a_shift_during_the_retreat_cannot_move_the_starting_mark() {
     let mut state = proven(240);
     wait_for(&mut state, Work::Clearing, 20);

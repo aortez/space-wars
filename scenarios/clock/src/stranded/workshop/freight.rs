@@ -294,8 +294,7 @@ impl Workshop {
         // A boot touching the motor can prevent the last centimeter.
         // The saw still needs a full second of actual, uninterrupted reach.
         if dx.abs() > 0.02 {
-            self.steady = 0;
-            self.hand = None;
+            self.reset_action();
             if pilot.phase != Phase::Walking {
                 pilot.enter(Phase::Walking);
             }
