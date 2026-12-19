@@ -185,7 +185,7 @@ impl Decision {
             .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
             .unwrap_or((0, 0.0));
         format!(
-            "{} memory · |h| u{top_u:02} {top_h:+.2} · latch z u{peak_u:02} {peak_z:.2}",
+            "{}m · z u{peak_u:02} {peak_z:.2} · |h| u{top_u:02} {top_h:+.2}",
             RECURRENT_UNITS
         )
     }

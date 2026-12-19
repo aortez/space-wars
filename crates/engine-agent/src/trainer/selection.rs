@@ -297,6 +297,19 @@ pub(super) struct MutationSpec {
     pub scope: MutationScope,
 }
 
+fn unit_coupled_mean() -> f64 {
+    let base = spacewars_ai::c3::TRUNK_UNITS + 1 + (spacewars_ai::c3::RECURRENT_UNITS * 2 - 1) + 4;
+    let fast = base + 1 + spacewars_ai::c3::LATCH_UNITS;
+    let latch = base
+        + 1
+        + spacewars_ai::c3::TRUNK_UNITS
+        + spacewars_ai::c3::RECURRENT_UNITS
+        + spacewars_ai::c3::LATCH_UNITS
+        - 1;
+    (spacewars_ai::c3::FAST_RECURRENT_UNITS * fast + spacewars_ai::c3::LATCH_UNITS * latch) as f64
+        / spacewars_ai::c3::RECURRENT_UNITS as f64
+}
+
 /// Concrete mutation parameters for `arm` derived relative to the configured
 /// `baseline` and current stagnation `phase`.
 pub(super) fn arm_spec(arm: MutationArm, baseline: Mutation, phase: Phase) -> MutationSpec {
@@ -415,20 +428,11 @@ pub(super) fn arm_spec(arm: MutationArm, baseline: Mutation, phase: Phase) -> Mu
             } else {
                 baseline.sigma
             };
-            // Average coupled parameter count across fast leaky (132) and MGU latch (212) units.
-            let base_coupled =
-                spacewars_ai::c3::TRUNK_UNITS + 1 + (spacewars_ai::c3::RECURRENT_UNITS * 2 - 1) + 4;
-            let fast_extra = 1 + spacewars_ai::c3::LATCH_UNITS;
-            let latch_extra = 1
-                + spacewars_ai::c3::TRUNK_UNITS
-                + spacewars_ai::c3::RECURRENT_UNITS
-                + spacewars_ai::c3::LATCH_UNITS
-                - 1;
-            let coupled = base_coupled + (fast_extra + latch_extra) / 2;
+            // Exact coupled counts: 133 params for a fast leaky unit, 212 for an MGU latch (mean 172.5).
             MutationSpec {
                 arm,
                 mutation: Mutation {
-                    perturbations: coupled,
+                    perturbations: unit_coupled_mean().round() as usize,
                     resets: 0,
                     sigma,
                 },
@@ -659,7 +663,12 @@ impl MutationPortfolio {
         let (mut pert, mut resets, mut sigma) = (0.0_f64, 0.0_f64, 0.0_f64);
         for (i, arm) in MutationArm::ALL.into_iter().enumerate() {
             let m = arm_spec(arm, baseline, phase).mutation;
-            pert += shares[i] * m.perturbations as f64;
+            let pert_f = if arm == MutationArm::Unit && m.perturbations > 0 {
+                unit_coupled_mean()
+            } else {
+                m.perturbations as f64
+            };
+            pert += shares[i] * pert_f;
             resets += shares[i] * m.resets as f64;
             sigma += shares[i] * f64::from(m.sigma);
         }

@@ -4188,21 +4188,20 @@ mod tests {
             sync_both_to(view, w, tick);
         };
 
-        // Find a tick on pane 1 whose next event sits beyond the buffered lookahead
-        // so Next Event spans multiple asynchronous polls regardless of genome init.
+        // Find a tick on pane 1 whose actual resolved next event sits more than
+        // 2 * SEEK_TICKS_PER_POLL (240 ticks) ahead so Next Event always spans
+        // multiple asynchronous polls regardless of worker scheduling speed.
         let origin_tick = [441_u64, 520, 620, 720, 820, 920, 120, 240]
             .into_iter()
             .find(|&t| {
                 fresh_pair_at(&mut view, &w, t);
                 view.brain_command(&w, "training.duck.brain.next_event")
                     .unwrap();
-                view.paired_nav
-                    == Some(inspector::PairedNav::EventSearch {
-                        owner: 1,
-                        origin_tick: t,
-                    })
+                wait_nav(&mut view, &w);
+                let landed = view.playing[1].as_ref().unwrap().current_tick();
+                landed.saturating_sub(t) > 240
             })
-            .expect("pane 1 must have a tick whose Next Event enters async EventSearch");
+            .expect("pane 1 must have a tick whose Next Event is >240 ticks ahead");
 
         // 1. Switch focus while a fresh Next Event EventSearch is in flight on pane 1.
         fresh_pair_at(&mut view, &w, origin_tick);
