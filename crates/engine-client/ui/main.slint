@@ -160,9 +160,6 @@ component MenuButton inherits Rectangle {
     in property <string> text;
     in property <string> detail;
     in property <string> badge;
-    in property <image> icon;
-    in property <length> icon-size: 14px;
-    in property <bool> align-start: false;
     in property <length> text-padding: 12px;
     in property <length> text-size: 16px;
     in property <bool> selected: false;
@@ -174,59 +171,25 @@ component MenuButton inherits Rectangle {
     in property <bool> fill-selected: true;
     callback activated();
 
-    private property <color> fg-color: root.danger
-        ? (button-touch.pressed || (root.selected && root.fill-selected) || root.primary ? #ffe6e0 : #f0c0b8)
-        : (button-touch.pressed || (root.selected && root.fill-selected) || root.primary ? #ffffff : #d9e1ec);
-
     background: root.danger
-        ? (button-touch.pressed ? #8f2d28 : root.selected && root.fill-selected ? #6b2421 : root.primary ? #5d211d : button-touch.has-hover ? #361e21 : #2a181b)
-        : (button-touch.pressed ? #236e96 : root.selected && root.fill-selected ? #174f70 : root.primary ? #17465e : button-touch.has-hover ? #1d2a3d : root.quiet ? #101827 : #151a27);
+        ? (button-touch.pressed ? #8f2d28 : root.selected && root.fill-selected ? #6b2421 : root.primary ? #5d211d : #2a181b)
+        : (button-touch.pressed ? #236e96 : root.selected && root.fill-selected ? #174f70 : root.primary ? #17465e : root.quiet ? #101827 : #151a27);
     border-color: root.danger
-        ? (button-touch.pressed || root.selected ? #ff9e8e : root.primary ? #e06b5d : button-touch.has-hover ? #a35a55 : #7d4542)
-        : (button-touch.pressed || root.selected ? #80d8ff : root.primary ? #4a96ba : button-touch.has-hover ? #748da6 : #596273);
+        ? (button-touch.pressed || root.selected ? #ff9e8e : root.primary ? #e06b5d : #7d4542)
+        : (button-touch.pressed || root.selected ? #80d8ff : #596273);
     border-width: button-touch.pressed || root.selected ? 3px : 1px;
     border-radius: 6px;
     opacity: root.enabled ? 1 : 0.5;
 
-    if root.icon.width > 0 && root.detail == "": HorizontalLayout {
-        x: root.text == "" ? 0px : root.align-start ? max(8px, root.text-padding) : root.text-padding;
-        y: 0px;
-        width: parent.width - (root.text == "" ? 0px : root.align-start ? max(8px, root.text-padding) + root.text-padding : 2 * root.text-padding);
-        height: parent.height;
-        alignment: root.text == "" || !root.align-start ? center : start;
-        spacing: root.text == "" ? 0px : 6px;
-        Rectangle {
-            width: root.icon-size;
-            height: parent.height;
-            Image {
-                x: 0px;
-                y: (parent.height - root.icon-size) / 2;
-                width: root.icon-size;
-                height: root.icon-size;
-                source: root.icon;
-                colorize: root.fg-color;
-                image-fit: contain;
-            }
-        }
-        if root.text != "": Text {
-            horizontal-stretch: root.align-start ? 1 : 0;
-            text: root.text;
-            color: root.fg-color;
-            font-size: root.text-size;
-            font-weight: button-touch.pressed || (root.selected && root.fill-selected) || root.primary ? 600 : 500;
-            overflow: elide;
-            horizontal-alignment: left;
-            vertical-alignment: center;
-        }
-    }
-
-    if root.icon.width == 0 || root.detail != "": Text {
+    Text {
         x: root.text-padding;
         y: root.detail == "" ? 0px : 5px;
         width: parent.width - 2 * root.text-padding - (root.badge == "" ? 0px : 92px);
         height: root.detail == "" ? parent.height : 24px;
         text: root.text;
-        color: root.fg-color;
+        color: root.danger
+            ? (button-touch.pressed || (root.selected && root.fill-selected) || root.primary ? #ffe6e0 : #f0c0b8)
+            : (button-touch.pressed || (root.selected && root.fill-selected) ? #ffffff : #d9e1ec);
         font-size: root.text-size;
         font-weight: button-touch.pressed || (root.selected && root.fill-selected) ? 700 : 500;
         wrap: word-wrap;
@@ -276,8 +239,101 @@ component DuckRailTitle inherits Text {
     color: #9db6c7; font-size: 12px; font-weight: 600; vertical-alignment: center;
 }
 
-component DuckRailButton inherits MenuButton {
-    text-size: 13px; text-padding: 6px; fill-selected: false; align-start: true; icon-size: 13px;
+component DuckIconButton inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <length> icon-size: 13px;
+    in property <bool> align-start: false;
+    in property <length> text-padding: 6px;
+    in property <length> text-size: 13px;
+    in property <bool> selected: false;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    callback activated();
+
+    private property <color> fg-color: root.danger
+        ? (btn-touch.pressed || root.primary ? #ffe6e0 : #f0c0b8)
+        : (btn-touch.pressed || root.primary ? #ffffff : #d9e1ec);
+
+    background: root.danger
+        ? (btn-touch.pressed ? #8f2d28 : root.primary ? #5d211d : btn-touch.has-hover ? #361e21 : #2a181b)
+        : (btn-touch.pressed ? #236e96 : root.primary ? #17465e : btn-touch.has-hover ? #1d2a3d : #151a27);
+    border-color: root.danger
+        ? (btn-touch.pressed || root.selected ? #ff9e8e : root.primary ? #e06b5d : btn-touch.has-hover ? #a35a55 : #7d4542)
+        : (btn-touch.pressed || root.selected ? #80d8ff : root.primary ? #4a96ba : btn-touch.has-hover ? #748da6 : #596273);
+    border-width: btn-touch.pressed || root.selected ? 3px : 1px;
+    border-radius: 6px;
+    opacity: root.enabled ? 1 : 0.5;
+
+    if root.icon.width > 0: HorizontalLayout {
+        x: root.text == "" ? 0px : root.align-start ? max(8px, root.text-padding) : root.text-padding;
+        y: 0px;
+        width: parent.width - (root.text == "" ? 0px : root.align-start ? max(8px, root.text-padding) + root.text-padding : 2 * root.text-padding);
+        height: parent.height;
+        alignment: root.text == "" || !root.align-start ? center : start;
+        spacing: root.text == "" ? 0px : 6px;
+        Rectangle {
+            width: root.icon-size;
+            height: parent.height;
+            Image {
+                x: 0px;
+                y: (parent.height - root.icon-size) / 2;
+                width: root.icon-size;
+                height: root.icon-size;
+                source: root.icon;
+                colorize: root.fg-color;
+                image-fit: contain;
+            }
+        }
+        if root.text != "": Text {
+            horizontal-stretch: root.align-start ? 1 : 0;
+            text: root.text;
+            color: root.fg-color;
+            font-size: root.text-size;
+            font-weight: btn-touch.pressed || root.primary ? 600 : 500;
+            overflow: elide;
+            horizontal-alignment: left;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.icon.width == 0: Text {
+        x: root.text-padding;
+        y: 0px;
+        width: parent.width - 2 * root.text-padding;
+        height: parent.height;
+        text: root.text;
+        color: root.fg-color;
+        font-size: root.text-size;
+        font-weight: btn-touch.pressed || root.primary ? 600 : 500;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    btn-touch := TouchArea {
+        enabled: root.enabled;
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                UserActivity.pointer-held = true;
+                UserActivity.notify();
+            } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                UserActivity.pointer-held = false;
+                UserActivity.notify();
+            }
+        }
+        clicked => {
+            if (!UserActivity.notify()) { root.activated(); }
+        }
+    }
+}
+
+component DuckRailButton inherits DuckIconButton {
+    text-size: 13px; text-padding: 6px; align-start: true; icon-size: 13px;
 }
 
 component DuckReplayPane inherits Rectangle {
@@ -324,13 +380,13 @@ component DuckReplayPane inherits Rectangle {
             horizontal-stretch: 1; vertical-alignment: center; horizontal-alignment: right; overflow: elide;
             text: root.identity; color: #b7ccd8; font-size: 12px;
         }
-        if root.compare-label != "": MenuButton {
+        if root.compare-label != "": DuckIconButton {
             horizontal-stretch: 0; width: root.compact-header ? 64px : 76px; height: 26px;
             text: root.compare-label; text-padding: root.compact-header ? 3px : 5px; text-size: root.compact-header ? 10.5px : 11px;
-            primary: root.compare-primary; selected: root.compare-focus; fill-selected: false;
+            primary: root.compare-primary; selected: root.compare-focus;
             activated => { root.compare-clicked(); }
         }
-        if root.aux-label != "": MenuButton {
+        if root.aux-label != "": DuckIconButton {
             horizontal-stretch: 0;
             width: root.aux-label == "End cmp" ? 70px
                 : root.compact-header ? (root.aux-icon.width > 0 ? 78px : 70px)
@@ -338,30 +394,30 @@ component DuckReplayPane inherits Rectangle {
             height: 26px;
             text: root.aux-label; icon: root.aux-icon; icon-size: 12px;
             text-padding: root.compact-header ? 4px : 6px; text-size: root.compact-header ? 10.5px : 11px;
-            primary: root.aux-primary; selected: root.aux-focus; fill-selected: false;
+            primary: root.aux-primary; selected: root.aux-focus;
             activated => { root.aux-clicked(); }
         }
-        if root.show-next: MenuButton {
+        if root.show-next: DuckIconButton {
             horizontal-stretch: 0; width: root.compact-header ? 28px : 58px; height: 26px;
             text: root.compact-header ? "" : "Next";
             icon: @image-url("icons/next.svg"); icon-size: 11px;
             text-padding: root.compact-header ? 0px : 5px; text-size: 11px;
-            selected: root.next-focus; fill-selected: false;
+            selected: root.next-focus;
             activated => { root.next-clicked(); }
         }
-        if root.show-play-toggle: MenuButton {
+        if root.show-play-toggle: DuckIconButton {
             horizontal-stretch: 0; width: root.compact-header ? 28px : 30px; height: 26px;
             icon: root.replay-paused ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");
             icon-size: 12px; text-padding: 0px;
-            primary: root.replay-paused; selected: root.play-toggle-focus; fill-selected: false;
+            primary: root.replay-paused; selected: root.play-toggle-focus;
             activated => { root.play-toggle-clicked(); }
         }
-        if root.brain-enabled: MenuButton {
+        if root.brain-enabled: DuckIconButton {
             horizontal-stretch: 0; width: root.compact-header ? 60px : 72px; height: 26px;
             text: "Brain";
             icon: root.inspecting ? @image-url("icons/close.svg") : @image-url("icons/brain.svg");
             icon-size: 12px; text-padding: root.compact-header ? 4px : 6px; text-size: root.compact-header ? 11px : 12px;
-            selected: root.brain-focus; primary: root.inspecting; fill-selected: false;
+            selected: root.brain-focus; primary: root.inspecting;
             activated => { root.inspect(); }
         }
     }
