@@ -156,3 +156,6 @@ A warmed workstation run of the browser physics in Node took
 2,160 ticks. The six opening impact ticks took 11.44 to 14.82 ms.
 This excludes startup, snapshots, diagnostics and drawing.
 Pi timing remains deferred.
+
+[Orbital Breakthrough](orbital-breakthrough.md) follows the blocks
+to the bottom of a shaft and measures the damage their landings cause.

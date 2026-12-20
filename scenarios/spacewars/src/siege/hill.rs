@@ -15,6 +15,7 @@ pub enum Hill {
     WestPier,
     EastPier,
     Salvo,
+    Shaft(Floor),
 }
 
 impl Hill {
@@ -33,7 +34,7 @@ impl Hill {
     pub(super) fn bends(self) -> bool {
         matches!(
             self,
-            Self::Overhang | Self::WestPier | Self::EastPier | Self::Salvo
+            Self::Overhang | Self::WestPier | Self::EastPier | Self::Salvo | Self::Shaft(_)
         )
     }
 
@@ -43,6 +44,11 @@ impl Hill {
 
     /// Coordinates in half-metre cells from the planet centre.
     pub(super) fn cell(self, x: i32, y: i32) -> Option<MaterialId> {
+        if let Self::Shaft(floor) = self
+            && let Some(material) = floor.cell(x, y)
+        {
+            return Some(material);
+        }
         let (lip, slope) = match self {
             Self::Bluff | Self::Slot => (5, 4),
             _ => (8, 2),
@@ -73,6 +79,7 @@ impl Hill {
             Self::Bluff | Self::Slot => 8,
             Self::Solid | Self::Layered => 16,
             Self::Overhang | Self::WestPier | Self::EastPier => 12,
+            Self::Shaft(floor) => floor.pan(second),
             Self::Salvo => 21,
             Self::Bank => {
                 if second {

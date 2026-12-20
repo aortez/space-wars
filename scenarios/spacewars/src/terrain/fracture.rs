@@ -1,4 +1,4 @@
-//! Material impacts in Orbital Siege. One physical release per paid shot.
+//! Material impacts in Orbital Siege. Shots and landings have separate budgets.
 //! Queued contacts stay in the local coordinates of the struck body.
 use super::*;
 use engine_material::Part;
@@ -15,6 +15,7 @@ use engine_rapier::{
     },
 };
 mod cutter;
+pub(crate) mod landing;
 pub(crate) mod rockfall;
 pub(crate) mod shelf;
 pub(crate) mod soil;
@@ -59,6 +60,7 @@ pub(crate) struct Trial {
     pub guns: [Laser; 2],
     pub shelves: Vec<shelf::Shelf>,
     pub survey: Option<shelf::Survey>,
+    pub landings: Option<Box<landing::Landings>>,
 }
 
 impl Trial {
@@ -86,6 +88,7 @@ pub(crate) fn enable(state: &mut SpacewarsState, cutter: bool) {
         guns,
         shelves: Vec::new(),
         survey: None,
+        landings: None,
         pending: vec![],
         last: Impact::default(),
     }));
@@ -277,9 +280,18 @@ pub(super) fn commit(state: &mut SpacewarsState) {
             ..Default::default()
         };
         if strike.work.is_finite() && strike.work > 0. {
-            displace(state, &mut trial, strike, &mut report);
+            displace(
+                state,
+                &mut trial.dust,
+                trial.wave.as_mut(),
+                strike,
+                &mut report,
+            );
         }
         trial.last = report;
+    }
+    if let Some(landings) = &mut trial.landings {
+        landings.commit(state, &mut trial.dust);
     }
     state.terrain.fracture = Some(trial);
 }
@@ -295,16 +307,18 @@ fn corner_contact(field: &Terrain, geometry: &TerrainGeometry, point: Vec2) -> O
         .find_map(|axis| geometry.source_cell(field, point + axis * 0.025))
 }
 
-fn displace(state: &mut SpacewarsState, trial: &mut Trial, hit: Strike, r: &mut Impact) {
-    let dust = &mut trial.dust;
+fn displace(
+    state: &mut SpacewarsState,
+    dust: &mut Dust,
+    wave: Option<&mut pulse::Wave>,
+    hit: Strike,
+    r: &mut Impact,
+) {
     let id = hit.body;
     let Some((field, geometry)) = source(&state.terrain, id) else {
         return;
     };
-    let planet_wave = trial
-        .wave
-        .as_mut()
-        .filter(|_| id == physics::planet_entity(0));
+    let mut planet_wave = wave.filter(|_| id == physics::planet_entity(0));
     let entry = geometry
         .contact_cell(field, hit.local.position, hit.local.normal)
         .or_else(|| {
@@ -317,7 +331,7 @@ fn displace(state: &mut SpacewarsState, trial: &mut Trial, hit: Strike, r: &mut 
     let pose = world.motion(body).unwrap();
     let center = world.center_of_mass(body).unwrap();
     let mut lifts = dust.supported_by(world, id, field, geometry);
-    let result = if let Some(wave) = planet_wave {
+    let result = if let Some(wave) = planet_wave.as_deref_mut() {
         wave.solve(
             field,
             entry,
@@ -363,7 +377,7 @@ fn displace(state: &mut SpacewarsState, trial: &mut Trial, hit: Strike, r: &mut 
         register(state, &dust.packets[first..]);
         if mass > 0.
             && id == physics::planet_entity(0)
-            && let Some(wave) = &trial.wave
+            && let Some(wave) = planet_wave
         {
             let reserved = lifts
                 .iter()

@@ -2,6 +2,7 @@ use super::*;
 use crate::siege::{Siege, Site};
 use engine_rapier::terrain::cutter::LaserStop;
 mod aftershock;
+mod breakthrough;
 mod rockfall;
 mod shock;
 

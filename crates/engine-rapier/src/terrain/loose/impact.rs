@@ -3,6 +3,8 @@
 use super::*;
 use crate::world::{BodyKind, ContactPoint};
 use engine_terrain::Brush;
+mod landing;
+pub use landing::Landing;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImpactFractureConfig {

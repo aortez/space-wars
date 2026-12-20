@@ -362,7 +362,10 @@ fn translating_support_uses_prescribed_velocity_and_contact_work_is_bounded() {
         // The clump and support descend together. Absolute speed is above the
         // yield threshold; their relative contact speed is close to zero.
         world.set_next_kinematic_pose(floor, Vec2::new(0.0, -1.0 - i as f32 * 20.0 * DT), 0.0);
-        solve(&mut world, &field, &mut pool);
+        pool.capture_impact_motion(&world, [(field.assembly.body(), &field.terrain)], DT);
+        world.step(DT);
+        assert!(pool.strongest_landing(&world, floor, 2.).is_none());
+        pool.sample_impact_contacts(&world);
         assert_eq!(pool.impact_diagnostics().pending, 0);
         assert!(pool.impact_diagnostics().scanned <= 1);
     }
@@ -412,5 +415,40 @@ fn between_solve_and_fracture_only_a_score_on_the_same_surface_keeps_the_hit() {
         assert_eq!(hit.is_some(), kept);
         assert_eq!(pool.impact_diagnostics().stale_hits, u64::from(!kept));
         assert!(pool.impact.pending.is_empty());
+    }
+}
+
+#[test]
+fn landing_spends_only_lost_motion_and_expires_with_the_capture() {
+    for angle in [0., 0.8] {
+        let (mut world, field, mut pool) = fixture(12., angle, config());
+        let floor = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+        let body = field.assembly.body();
+        let mut paid = false;
+        for _ in 0..180 {
+            pool.capture_impact_motion(&world, [(body, &field.terrain)], DT);
+            let before = world.motion(body).unwrap();
+            world.step(DT);
+            if let Some(l) = pool.strongest_landing(&world, floor, 2.) {
+                let after = world.motion(body).unwrap();
+                let energy = |m: BodyMotion| {
+                    0.5 * (l.mass * m.linear_velocity.dot(m.linear_velocity)
+                        + world.dynamic_body_inertia(body).unwrap() * m.angular_velocity.powi(2))
+                };
+                assert_eq!(l.body, body);
+                assert!(l.approach > 15. && l.rebound < l.approach);
+                assert!(l.loss > 0. && l.loss <= energy(before) - energy(after) + 0.01);
+                assert!(l.loss <= l.impulse * (l.approach - l.rebound) * 0.5 + 0.01);
+                assert!(l.ground.normal.y > 0.99);
+                assert!(pool.strongest_landing(&world, body, 2.).is_none());
+                paid = true;
+            }
+            pool.sample_impact_contacts(&world);
+            assert!(pool.strongest_landing(&world, floor, 2.).is_none());
+            if paid {
+                break;
+            }
+        }
+        assert!(paid);
     }
 }

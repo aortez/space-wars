@@ -22,11 +22,11 @@ pub use grain::{GrainRotation, GrainSeed, GrainShape, TerrainGrain};
 mod loose;
 pub use loose::{
     CohesionConfig, CohesionDiagnostics, DepositCommit, DirtStrength, ImpactFractureConfig,
-    ImpactFractureDiagnostics, LooseTerrain, LooseTerrainConfig, MaterialEdit, MaterialQuantity,
-    PackingAttempt, PackingGrain, PackingInspection, PackingObstacle, PackingPatch,
-    PackingSnapshot, PreparedRelease, RadialImpulse, ReleaseCapacity, ReleaseCommit, ReleaseError,
-    SettlingDiagnostics, SettlingWork, SlumpCommit, SlumpingConfig, SlumpingDiagnostics,
-    TerrainBodyMut,
+    ImpactFractureDiagnostics, Landing, LooseTerrain, LooseTerrainConfig, MaterialEdit,
+    MaterialQuantity, PackingAttempt, PackingGrain, PackingInspection, PackingObstacle,
+    PackingPatch, PackingSnapshot, PreparedRelease, RadialImpulse, ReleaseCapacity, ReleaseCommit,
+    ReleaseError, SettlingDiagnostics, SettlingWork, SlumpCommit, SlumpingConfig,
+    SlumpingDiagnostics, TerrainBodyMut,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

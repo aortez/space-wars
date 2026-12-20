@@ -583,6 +583,12 @@ pub(crate) fn capture_impacts(state: &mut SpacewarsState, dt: f32) {
 }
 pub(crate) fn sample_impacts(state: &mut SpacewarsState) {
     if let Some(pool) = state.terrain.loose.as_mut() {
+        if let Some(trial) = state.terrain.fracture.as_mut()
+            && let Some(landings) = &mut trial.landings
+        {
+            let p = &state.terrain.planets[&0];
+            landings.sample(pool, &state.physics.world, p.assembly.body(), &p.field);
+        }
         pool.sample_impact_contacts(&state.physics.world);
     }
 }

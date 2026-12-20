@@ -6,13 +6,16 @@ use engine_terrain::{Material, MaterialId, Terrain, TerrainSurface};
 mod aftershock;
 mod hill;
 mod pressure;
+mod shaft;
 mod traction;
 pub use aftershock::{Brace, Roof};
 pub use hill::Hill;
 pub use pressure::Pressure;
+pub use shaft::Floor;
 pub use shelf::{Reading as JointReading, Report as ShelfReport};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
+pub use terrain::fracture::landing::{Landings, Touchdown};
 use terrain::fracture::shelf;
 pub use terrain::fracture::soil::Soil;
 pub use traction::{Recovery, Traction};
@@ -466,6 +469,12 @@ impl Siege {
                 Some(engine_rapier::terrain::pulse::Wave::new(hill::BED));
             terrain::fracture::coat(&mut state, hill::CREST);
         }
+        if let Site::Shock(Hill::Shaft(floor)) = site
+            && floor != Floor::Fixed
+        {
+            state.terrain.fracture.as_mut().unwrap().landings =
+                Some(Box::new(Landings::new(hill::BED)));
+        }
         if site.bridge() {
             shelf::bridges(&mut state);
         }
@@ -544,6 +553,10 @@ impl Siege {
                 .fracture
                 .as_ref()
                 .map_or(0, |t| t.dust.cells() as u64)
+    }
+
+    pub fn landings(&self) -> Option<&Landings> {
+        self.world.terrain.fracture.as_ref()?.landings.as_deref()
     }
 
     pub fn impact(&self) -> Option<&Impact> {

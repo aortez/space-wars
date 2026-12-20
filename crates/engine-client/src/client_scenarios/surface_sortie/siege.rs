@@ -4,7 +4,7 @@ use engine_common::{Camera2, RenderColor, RenderPoint, RenderPrimitive, RenderTe
 use engine_core::Vec2;
 use scenario_spacewars::{
     SpacewarsAction, SpacewarsScenario,
-    siege::{Bed, Hill, Recovery, Siege, Site},
+    siege::{Bed, Floor, Hill, Recovery, Siege, Site},
 };
 
 const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -25,6 +25,11 @@ pub(super) struct Trial(Siege, bool, bool);
 impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "breakthrough" => Site::Shock(Hill::Shaft(Floor::Thin)),
+            "breakthrough-fixed" => Site::Shock(Hill::Shaft(Floor::Fixed)),
+            "breakthrough-solid" => Site::Shock(Hill::Shaft(Floor::Solid)),
+            "breakthrough-layered" => Site::Shock(Hill::Shaft(Floor::Layered)),
+            "breakthrough-thick" => Site::Shock(Hill::Shaft(Floor::Thick)),
             "aftershock" => Site::Shock(Hill::Overhang),
             "aftershock-west" => Site::Shock(Hill::WestPier),
             "aftershock-east" => Site::Shock(Hill::EastPier),
@@ -172,7 +177,9 @@ impl ClientScenario for Trial {
         let offset = ship.position - p.position;
         let center = p.position + offset * 0.35;
         let overview = ((offset.x.abs() + 77.) / aspect).max(offset.y.abs() + 77.) * 1.25;
-        let (near, height) = if self.0.wave().is_some() {
+        let (near, height) = if matches!(self.0.site, Site::Shock(Hill::Shaft(_))) {
+            (29., 36f32.max(28. / aspect))
+        } else if self.0.wave().is_some() {
             (37.5, 18f32.max(26. / aspect))
         } else if self.0.soil.is_some() {
             (35., 12f32.max(15. / aspect))
@@ -349,6 +356,14 @@ impl ClientScenario for Trial {
                     100. * r.joints[0].integrity,
                     100. * r.sag,
                     roof.attached
+                );
+            }
+            if let Some(a) = self.0.landings() {
+                pilot = format!(
+                    "Peak {:.0} kJ   Opened {}   Below {:.2} t",
+                    a.peak,
+                    a.opened,
+                    self.0.below_floor()
                 );
             }
             if let Some(t) = w.tank_snapshot(self.0.tank) {
