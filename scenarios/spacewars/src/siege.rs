@@ -3,10 +3,12 @@
 use super::*;
 use engine_rapier::terrain::{GrainRotation, ImpactFractureConfig};
 use engine_terrain::{Material, MaterialId, Terrain, TerrainSurface};
+mod aftershock;
 mod hill;
 mod pressure;
-pub use hill::Hill;
 mod traction;
+pub use aftershock::{Brace, Roof};
+pub use hill::Hill;
 pub use pressure::Pressure;
 pub use shelf::{Reading as JointReading, Report as ShelfReport};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
@@ -248,7 +250,7 @@ impl Site {
     /// Ticks start at one, after suspension settling.
     pub fn opening(self, reply: bool, tick: u64) -> (ShipIntent, SurfaceTankAction) {
         if let Self::Shock(hill) = self {
-            return (ShipIntent::default(), Hill::input(hill.pan(reply), tick));
+            return (ShipIntent::default(), hill.opening(reply, tick));
         }
         let cannon = tick == 1
             && match self {
@@ -428,9 +430,13 @@ impl Siege {
                     && !matches!(site, Site::Shock(_) | Site::Vault | Site::Arch | Site::Deck),
             );
         }
-        if Site::DIG.contains(&site) {
+        let shoulders = matches!(site, Site::Shock(hill) if hill.bends());
+        if Site::DIG.contains(&site) || shoulders {
             let trial = state.terrain.fracture.as_mut().unwrap();
-            trial.survey = Some(shelf::Survey::new(&state.terrain.planets[&0].field));
+            trial.survey = Some(shelf::Survey::new(
+                &state.terrain.planets[&0].field,
+                shoulders,
+            ));
         }
         let local = Vec2::new(
             x,
@@ -498,9 +504,9 @@ impl Siege {
             }
         ));
         state.terrain.rockfall = match site {
-            // Use the same clod cutting and gun clearance checks as
-            // Rockfall, with no jointed roof above this road.
-            Site::Shock(Hill::Bank) => Some(Rockfall::new(4, 3, 7)),
+            // Keep the same dry joints for rock freed directly by the
+            // shot on both the rigid and flexible banks.
+            Site::Shock(hill) if hill.hollow() => Some(Rockfall::new(4, 3, 7)),
             Site::Soil(_) | Site::Shock(_) => Some(Rockfall::new(1, 1, 0)),
             Site::Scree => Some(Rockfall::new(4, 2, 5)),
             Site::Slide => Some(Rockfall::new(5, 3, 10)),

@@ -25,6 +25,9 @@ pub(super) struct Trial(Siege, bool, bool);
 impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "aftershock" => Site::Shock(Hill::Overhang),
+            "aftershock-west" => Site::Shock(Hill::WestPier),
+            "aftershock-east" => Site::Shock(Hill::EastPier),
             "shock" => Site::Shock(Hill::Bank),
             "shock-bluff" => Site::Shock(Hill::Bluff),
             "shock-slot" => Site::Shock(Hill::Slot),
@@ -339,6 +342,15 @@ impl ClientScenario for Trial {
                 "{hill:?}   {:.0} kJ   Lifted {}   Freed {:.2} t",
                 r.work, r.marked_lifts, r.detached_tonnes
             );
+            if let Some(roof) = self.0.roof() {
+                let r = roof.report;
+                pilot = format!(
+                    "Root {:.0}%   Sag {:.1} cm   Attached {:.2} t",
+                    100. * r.joints[0].integrity,
+                    100. * r.sag,
+                    roof.attached
+                );
+            }
             if let Some(t) = w.tank_snapshot(self.0.tank) {
                 let gun = if self.0.lasers().unwrap()[1].enabled {
                     "Cutter"

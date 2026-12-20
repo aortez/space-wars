@@ -8,13 +8,15 @@ const NEIGHBORS: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
 
 #[derive(Clone, Debug)]
 pub(crate) struct Survey {
+    shoulders: bool,
     revision: u64,
     solid: Vec<bool>,
 }
 
 impl Survey {
-    pub(crate) fn new(field: &Terrain) -> Self {
+    pub(crate) fn new(field: &Terrain, shoulders: bool) -> Self {
         Self {
+            shoulders,
             revision: field.revision(),
             solid: field
                 .cells()
@@ -86,6 +88,7 @@ pub(super) fn discover(state: &mut SpacewarsState, tick: u64) {
     if survey.revision == field.revision() {
         return;
     }
+    let shoulders = survey.shoulders;
     let mut seeds = BTreeSet::new();
     for hole in survey.changes(field) {
         for (dx, dy) in NEIGHBORS {
@@ -102,7 +105,13 @@ pub(super) fn discover(state: &mut SpacewarsState, tick: u64) {
         // Re-read after every transfer. A second opening may identify
         // the very same shelf, or a separate shelf on the opposite wall.
         let field = &state.terrain.planets[&0].field;
-        let Some(span) = trace(field, CellCoord::new(x, y), false) else {
+        let seed = CellCoord::new(x, y);
+        let span = if shoulders {
+            shoulder::trace(field, seed)
+        } else {
+            trace(field, seed, false)
+        };
+        let Some(span) = span else {
             continue;
         };
         for c in span.columns.iter().flatten() {

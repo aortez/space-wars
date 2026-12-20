@@ -161,3 +161,6 @@ run of the browser build in Node took 2.36 ms at the median and
 4.37 ms at the 95th percentile over 1,440 ticks. The six impact ticks
 took 6.89 to 9.74 ms. This excludes startup, diagnostics and drawing.
 Pi timing remains deferred.
+
+[Orbital Aftershock](orbital-aftershock.md) continues the 13° hollow
+bank shot and tests whether the remaining shoulder can carry the roof.

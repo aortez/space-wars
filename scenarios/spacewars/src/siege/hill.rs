@@ -11,6 +11,10 @@ pub enum Hill {
     Solid,
     Layered,
     Bank,
+    Overhang,
+    WestPier,
+    EastPier,
+    Salvo,
 }
 
 impl Hill {
@@ -19,6 +23,23 @@ impl Hill {
         [Self::Solid, Self::Layered],
         [Self::Bank, Self::Bank],
     ];
+
+    pub const AFTERSHOCK: [[Self; 2]; 3] = [
+        [Self::Bank, Self::Overhang],
+        [Self::WestPier, Self::EastPier],
+        [Self::Salvo, Self::Salvo],
+    ];
+
+    pub(super) fn bends(self) -> bool {
+        matches!(
+            self,
+            Self::Overhang | Self::WestPier | Self::EastPier | Self::Salvo
+        )
+    }
+
+    pub(super) fn hollow(self) -> bool {
+        self == Self::Bank || self.bends()
+    }
 
     /// Coordinates in half-metre cells from the planet centre.
     pub(super) fn cell(self, x: i32, y: i32) -> Option<MaterialId> {
@@ -34,10 +55,15 @@ impl Hill {
         if self == Self::Slot && x == 0 {
             return None;
         }
-        if self == Self::Bank && (-12..=5).contains(&x) && y < 74 {
+        let pier = match self {
+            Self::WestPier => (-2..=-1).contains(&x),
+            Self::EastPier => (-1..=0).contains(&x),
+            _ => false,
+        };
+        if self.hollow() && (-12..=5).contains(&x) && y < 74 && !pier {
             return None;
         }
-        let weak = matches!(self, Self::Layered | Self::Bank) && y == 74;
+        let weak = (self == Self::Layered || self.hollow()) && y == 74;
         Some(if weak { BED } else { MaterialId(2) })
     }
 
@@ -46,6 +72,8 @@ impl Hill {
         match self {
             Self::Bluff | Self::Slot => 8,
             Self::Solid | Self::Layered => 16,
+            Self::Overhang | Self::WestPier | Self::EastPier => 12,
+            Self::Salvo => 21,
             Self::Bank => {
                 if second {
                     11
@@ -54,6 +82,18 @@ impl Hill {
                 }
             }
         }
+    }
+
+    pub fn opening(self, second: bool, tick: u64) -> SurfaceTankAction {
+        let mut input = Self::input(self.pan(second), tick);
+        if self == Self::Salvo {
+            let lower = if second { 4 } else { 5 };
+            if (77..77 + lower).contains(&tick) {
+                input.aim = -1.;
+            }
+            input.fire |= tick == 180;
+        }
+        input
     }
 
     pub fn input(pan: u64, tick: u64) -> SurfaceTankAction {

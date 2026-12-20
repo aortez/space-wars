@@ -4,6 +4,7 @@
 use super::*;
 mod discovery;
 mod sections;
+mod shoulder;
 pub(crate) use discovery::{Survey, bridges};
 use engine_material::Beam;
 use engine_rapier::{

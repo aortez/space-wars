@@ -215,6 +215,15 @@ fn release(
         (Some(roof), Some(0)) => roof.separate(plan, &state.terrain.planets[&0].field).ok()?,
         _ => plan,
     };
+    commit_release(state, id, plan, packets)
+}
+
+fn commit_release(
+    state: &mut SpacewarsState,
+    id: PhysicsId,
+    plan: PreparedRelease,
+    packets: usize,
+) -> Option<(usize, f32)> {
     let count = plan.fragment_count();
     let slots = count + plan.grain_count() + packets;
     let room = can_allocate(state, slots);

@@ -31,12 +31,32 @@ impl Span {
         Vec2::new(self.step.x as f32, self.step.y as f32)
     }
 
-    // Each column is one connected interval. Only rows which exist on
+    // A crater can split a column. Only rows which exist on
     // both sides of a joint carry load, including on a stepped underside.
     fn panels(&self, field: &Terrain) -> Option<(Vec<Panel>, Option<Joint>)> {
         let mut panels = Vec::new();
         let mut previous = CellCoord::new(0, 0);
-        for columns in self.columns.chunks(COLUMNS as usize) {
+        let mut rest = &self.columns[..];
+        while !rest.is_empty() {
+            let mut width = rest.len().min(COLUMNS as usize);
+            // Do not slice through a fork. Where two crater lips share
+            // their root, the cut must cross a single connected face.
+            while width < rest.len() {
+                let overlap: Vec<_> = rest[width]
+                    .iter()
+                    .filter(|&&c| rest[width - 1].contains(&shifted(c, self.step)))
+                    .collect();
+                if !overlap.is_empty()
+                    && overlap
+                        .windows(2)
+                        .all(|p| (p[1].x - p[0].x).abs() + (p[1].y - p[0].y).abs() == 1)
+                {
+                    break;
+                }
+                width += 1;
+            }
+            let (columns, tail) = rest.split_at(width);
+            rest = tail;
             let cells: Vec<_> = columns.iter().flatten().copied().collect();
             let min = CellCoord::new(
                 cells.iter().map(|c| c.x).min()?,
@@ -76,10 +96,13 @@ impl Span {
             for &c in self.columns.last()? {
                 let wall = CellCoord::new(c.x + self.step.x, c.y + self.step.y);
                 if field.cell(wall)?.material == MaterialId::VOID {
-                    return None;
+                    continue;
                 }
                 pairs.push([wall, shifted(c, previous)]);
                 sum += field.cell_center(c);
+            }
+            if pairs.is_empty() {
+                return None;
             }
             Some(Joint {
                 root: sum / pairs.len() as f32 + self.axis() * (0.5 * CELL),
@@ -162,7 +185,9 @@ impl Span {
         let planet = state.terrain.planets[&0].assembly.body();
         let pose = state.physics.world.motion(planet).unwrap();
         let first = state.terrain.next_fragment;
-        if release(state, planet.entity, plan, 0).is_none() {
+        // These are connected panels with specific faces and IDs. The
+        // dry joints for free rock must not subdivide them a second time.
+        if commit_release(state, planet.entity, plan, 0).is_none() {
             return false;
         }
 
@@ -180,7 +205,14 @@ impl Span {
         // Follow the initial mid-section in the rotating planet frame. On
         // an even span the gauge sits at the start of the right middle panel.
         let gauge = if self.bridge {
-            self.columns.len() / 2 / COLUMNS as usize
+            let mut length = 0.;
+            panels
+                .iter()
+                .position(|p| {
+                    length += p.joint.length;
+                    length > report.length * 0.5
+                })
+                .unwrap()
         } else {
             n - 1
         };
