@@ -1472,4 +1472,108 @@ fn leased_bank_site_selection_leaves_room_for_rolling_and_counts_all_opportuniti
         e.stats.emitted as u64 + e.stats.throttled,
         e.timings.emit_cap as u64
     );
+
+    // Regression for B8 (thaw transition on leased floors) & N1 (rolling starts
+    // stay on the snowpack crest past the adaptive doorway ramp).
+    let lease_for_deep_snow = |asp: f32, seed: u64, course: Event| -> ClockState {
+        let mut s = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: asp,
+                event_profile: ClockEventProfile::Off,
+                snow_amount: ClockSnowAmount::Deep,
+                ..Default::default()
+            },
+            seed,
+        );
+        read(&mut s, 34);
+        let toggle = |s: &mut ClockState| {
+            ClockScenario::step(s, &[ClockAction::toggle_player_duck(1)], Duration::ZERO)
+        };
+        s.preview_event(course);
+        if course == Event::Falling {
+            toggle(&mut s);
+        }
+        advance(&mut s, 100);
+        if course == Event::Duck {
+            toggle(&mut s);
+        }
+        assert!(s.player_duck_session().is_some());
+        s.preview_event(KIND);
+        advance(&mut s, 45);
+        toggle(&mut s);
+        advance(&mut s, DEEP_FALL - 45);
+        assert!(!s.has_duck_visit());
+        s
+    };
+
+    for (asp, seed, course) in [
+        (0.25_f32, 9u64, Event::Duck),
+        (0.25, 2, Event::Falling),
+        (480. / 800., 2, Event::Duck),
+    ] {
+        let mut s = lease_for_deep_snow(asp, seed, course);
+        advance(&mut s, DEEP_MELT - DEEP_FALL);
+        let (lo, hi, footprint, mut prev_solid) = {
+            let (e, _) = active(&mut s);
+            let sm = e.snowman.as_ref().expect("expected snowman on leased bank");
+            let base = sm.tiers[0].unwrap();
+            let (lo, hi) = sm.pad_cols();
+            let p = e.snowpack.as_ref().unwrap();
+            let footprint: Vec<usize> = (lo..=hi)
+                .filter(|&c| {
+                    (p.column_center_x(c) - base.position.x).abs() < p.dx * 0.5 + base.half.x
+                })
+                .collect();
+            assert!(!footprint.is_empty());
+            (lo, hi, footprint, p.synced_solid)
+        };
+        // Check across the first two seconds of melting: occupied Base pad
+        // support must never abruptly rise underneath resting tiers.
+        for melt_step in 0..120 {
+            advance(&mut s, 1);
+            let (e, _) = active(&mut s);
+            let base_present = e.snowman.as_ref().is_some_and(|sm| sm.tiers[0].is_some());
+            let after = e.snowpack.as_ref().unwrap().synced_solid;
+            if base_present {
+                let max_rise = footprint
+                    .iter()
+                    .map(|&c| after[c] - prev_solid[c])
+                    .fold(0.0_f32, f32::max);
+                assert!(
+                    max_rise <= snowman::PIXEL,
+                    "asp={asp} seed={seed} course={course:?} melt+{melt_step}: pad support rose {max_rise:.4} m under Base (cols {lo}..={hi})"
+                );
+            }
+            prev_solid = after;
+        }
+        advance(&mut s, DEEP_TICKS - DEEP_MELT - 120);
+        check(s.snow_state().unwrap());
+    }
+
+    for seed in [4u64, 7, 2] {
+        let mut s = lease_for_deep_snow(800. / 480., seed, Event::Duck);
+        advance(&mut s, 141);
+        let (e, _) = active(&mut s);
+        let sm = e.snowman.as_ref().expect("expected a usable bank");
+        let d = sm.duck;
+        let r = sm.rolling.unwrap();
+        assert!(d.present && d.lean > 0.0 && r.angle.abs() < 0.001 && r.units == 1);
+        let top = crate::render::duck_silhouette_rects(
+            d.position,
+            DUCK_RADIUS,
+            d.facing,
+            d.stride,
+            d.lean,
+            d.hop,
+        )
+        .into_iter()
+        .map(|(_, b)| b.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+        let bottom = r.position.y - snowman::RollingBall::half_height(r.units);
+        assert!(
+            bottom - top <= 2.0 * DUCK_RADIUS,
+            "seed {seed}: roll starts {:.4} m above highest rendered duck pixel",
+            bottom - top
+        );
+    }
 }

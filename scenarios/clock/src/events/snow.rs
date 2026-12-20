@@ -423,8 +423,10 @@ impl Snowpack {
                 if require_full_flank && avail_roll < min_roll_run {
                     continue;
                 }
-                let crest_bonus = if stand_x.abs() <= (door_clear_abs - 4.8).max(0.0) {
-                    3.0
+                let crest_bonus = if avail_roll >= 7.8 {
+                    4.0
+                } else if stand_x.abs() <= (door_clear_abs - 4.8).max(0.0) {
+                    2.0
                 } else {
                     0.0
                 };
@@ -1455,9 +1457,14 @@ impl Snow {
             }
             let wind_active = self.tick < tm.fall;
             let melting = self.tick >= tm.melt;
-            let locked_pad = (!melting)
-                .then(|| self.snowman.as_ref().map(Snowman::pad_cols))
-                .flatten();
+            // Keep foundation-pad inflow protection active into thaw for as
+            // long as the solid Base tier still occupies its footprint so steep
+            // neighboring banks cannot avalanche upward underneath it.
+            let locked_pad = self
+                .snowman
+                .as_ref()
+                .filter(|sm| !melting || sm.tiers[0].is_some())
+                .map(Snowman::pad_cols);
             pack.relax(wind_active, melting, seconds, locked_pad);
             let force = self.tick == tm.fall || self.tick == tm.melt || self.tick == tm.drain;
             pack.sync_collider(world, self.tick, force);

@@ -523,15 +523,32 @@ impl Snowman {
         let outer_x = self.duck_side * (self.layout.bounds_max.x + DUCK_RADIUS * 3.8);
 
         // Single-flank continuous positions on `duck_side`: Duck stays strictly
-        // outside the solid Base cuboid (even at peak rolling lean) and strictly
-        // clear of the swinging door panel before entry/exit traversal.
+        // outside the solid Base cuboid (even at peak rolling lean), clear of
+        // the swinging door panel, and past the vertical doorway ramp so every
+        // rolling phase starts and stays on the snowpack crest.
         let upwind = self.duck_side;
         let push_dir = -upwind;
-        let stand_x = (self.build_x + upwind * STAND_OFFSET).clamp(safe_left, safe_right);
-        let base_start_x = (self.build_x + upwind * 17.5).clamp(safe_left, safe_right);
-        let torso_start_x = (self.build_x + upwind * 15.0).clamp(safe_left, safe_right);
-        let head_start_x = (self.build_x + upwind * 11.2).clamp(safe_left, safe_right);
-        let admire_x = (self.build_x + upwind * 9.2).clamp(safe_left, safe_right);
+        let avail_to_door =
+            (door_clear_abs - (self.build_x + upwind * STAND_OFFSET) * upwind).max(0.0);
+        let ramp_len = (avail_to_door * 0.35).clamp(0.5, 4.8);
+        let (roll_left, roll_right) = if door_clear_abs > ramp_len + 0.5 {
+            (
+                (-door_clear_abs + ramp_len).max(safe_left),
+                (door_clear_abs - ramp_len).min(safe_right),
+            )
+        } else {
+            (safe_left, safe_right)
+        };
+        let (roll_left, roll_right) = if roll_left <= roll_right {
+            (roll_left, roll_right)
+        } else {
+            (safe_left, safe_right)
+        };
+        let stand_x = (self.build_x + upwind * STAND_OFFSET).clamp(roll_left, roll_right);
+        let base_start_x = (self.build_x + upwind * 17.5).clamp(roll_left, roll_right);
+        let torso_start_x = (self.build_x + upwind * 15.0).clamp(roll_left, roll_right);
+        let head_start_x = (self.build_x + upwind * 11.2).clamp(roll_left, roll_right);
+        let admire_x = (self.build_x + upwind * 9.2).clamp(roll_left, roll_right);
 
         // Smooth continuous vertical ramp: strictly at floor level underneath
         // the open door panel, blending smoothly onto the snowpack crest inside.
@@ -541,7 +558,7 @@ impl Snowman {
             if ax >= door_clear_abs {
                 floor_y + DUCK_RADIUS
             } else {
-                let ramp = smoothstep(((door_clear_abs - ax) / 4.8).clamp(0.0, 1.0));
+                let ramp = smoothstep(((door_clear_abs - ax) / ramp_len).clamp(0.0, 1.0));
                 lerp(
                     floor_y + DUCK_RADIUS,
                     pack.surface_y(x) + DUCK_RADIUS * 0.88,
