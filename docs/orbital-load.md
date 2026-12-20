@@ -42,9 +42,11 @@ and **Freed** records the mass that lost its connection to the cliff.
 3. **How much pier is enough?** compares a 3.5 m pier and a 1.5 m pier
    under a 14 m roof. Each tank fires one shell at 30° and 48 m/s.
    The wider pier keeps supporting the roof. On the narrow one the root
-   starts cracking at tick 15, across the span from the hit. At tick 24
-   the root lets go, releasing 27.75 t. Three joints have broken by the
-   end of the run.
+   starts cracking at tick 16, across the span from the hit. At tick 24
+   the root lets go, releasing 27.75 t. Four joints have broken by the
+   end of the run. The original recording shows the first crack at
+   tick 15 and three broken joints. The moving-surface contact correction
+   changed the debris and subsequent landings.
 
 To drive either vehicle, use the [offline controls](orbital-fracture.md#offline-controls).
 The tank starts selected. **A/D** drive, releasing the keys brakes,

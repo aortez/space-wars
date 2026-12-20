@@ -305,6 +305,9 @@ pub enum WeaponEvent {
         body: BodyId,
         collider: ColliderId,
         point: Vec2,
+        /// Target pose at the same instant as the point and normal. The
+        /// target may have continued moving by the time the host reads this.
+        target_motion: Option<BodyMotion>,
         /// World-space normal pointing out of the struck surface.
         normal: Vec2,
     },
@@ -1069,6 +1072,7 @@ impl Weapons {
                     body,
                     collider: contact.other,
                     point: resolved.point,
+                    target_motion: resolved.other_motion,
                     normal: -resolved.normal,
                 });
             }

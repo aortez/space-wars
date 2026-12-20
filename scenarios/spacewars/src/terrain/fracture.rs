@@ -123,6 +123,7 @@ pub(crate) fn strikes(
             source,
             body,
             point,
+            target_motion,
             normal,
             ..
         } = *event
@@ -132,7 +133,9 @@ pub(crate) fn strikes(
         if terrain.field(body.entity).is_none() {
             continue;
         }
-        let Some(motion) = world.motion(body) else {
+        // A swept contact on an orbiting field can move outside the
+        // surface within this same tick. Use the pose sampled by the shot.
+        let Some(motion) = target_motion.or_else(|| world.motion(body)) else {
             continue;
         };
         let work = events
