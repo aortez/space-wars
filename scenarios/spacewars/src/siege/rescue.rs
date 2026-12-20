@@ -54,7 +54,11 @@ impl Rescue {
 
 impl Site {
     pub fn rescue(self) -> bool {
-        self == Rescue::Timing.site() || self == Rescue::Press.site()
+        self == Rescue::Timing.site() || self.under_slab()
+    }
+
+    pub fn under_slab(self) -> bool {
+        matches!(self, Site::Shock(Hill::Monolith | Hill::Gate))
     }
 }
 

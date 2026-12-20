@@ -4,7 +4,7 @@ use engine_common::{Camera2, RenderColor, RenderPoint, RenderPrimitive, RenderTe
 use engine_core::Vec2;
 use scenario_spacewars::{
     SpacewarsAction, SpacewarsScenario,
-    siege::{Bed, Floor, Hill, Recovery, Rescue, Siege, Site, TunnelCutter},
+    siege::{Bed, Excavation, Floor, Hill, Recovery, Rescue, Siege, Site, TunnelCutter},
 };
 
 const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -27,6 +27,7 @@ pub(super) struct Trial(Siege, bool, bool);
 impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "excavation" => Site::Shock(Hill::Gate),
             "rescue" => Rescue::Timing.site(),
             "rescue-press" => Rescue::Press.site(),
             "divide" => Site::Shock(Hill::Keystone(Floor::Divide)),
@@ -551,13 +552,21 @@ impl ClientScenario for Trial {
             && let Some(meter) = &self.0.pressure
         {
             let center = |x, y| p.position + Vec2::new(x, y).rotate_radians(p.wrapper_angle);
-            let label = format!(
-                "T{}   Cutter {}°   Z {:.1} kJ   {} cuts",
-                self.0.tick(),
-                tool.degrees,
-                tool.gun.charge_kj,
-                tool.gun.cuts
-            );
+            let label = if self.0.site == Site::Shock(Hill::Gate) {
+                let [lower, upper, _, link] = Excavation::strengths(&self.0);
+                format!(
+                    "T{}   Lower {lower}%   Upper {upper}%   Link {link}%",
+                    self.0.tick()
+                )
+            } else {
+                format!(
+                    "T{}   Cutter {}°   Z {:.1} kJ   {} cuts",
+                    self.0.tick(),
+                    tool.degrees,
+                    tool.gun.charge_kj,
+                    tool.gun.cuts
+                )
+            };
             if let Some(t) = w.tank_snapshot(self.0.tank) {
                 let at = self.0.local(t.assembly.chassis.position);
                 let position = if at.x <= Rescue::REFUGE_X {
@@ -571,13 +580,13 @@ impl ClientScenario for Trial {
                     "Cannon"
                 };
                 status = format!(
-                    "{position}   Armor {:.0}   Frame {:.0}%   {gun} {:.0}°",
+                    "{position}   Armor {:.0}   Frame {:.0}%   {gun} {:.2}°",
                     t.health,
                     meter.frame * 100.,
                     t.command.elevation.to_degrees()
                 );
             }
-            let (at, zoom) = if self.0.site == Rescue::Press.site() {
+            let (at, zoom) = if self.0.site.under_slab() {
                 (center(-5., 36.), 54_f32)
             } else {
                 (center(-2., 30.), 33_f32)

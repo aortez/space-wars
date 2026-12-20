@@ -4,6 +4,7 @@ use super::*;
 use engine_rapier::terrain::{GrainRotation, ImpactFractureConfig};
 use engine_terrain::{Material, MaterialId, Terrain, TerrainSurface};
 mod aftershock;
+mod excavation;
 mod hill;
 mod pressure;
 mod quarry;
@@ -11,6 +12,7 @@ mod rescue;
 mod shaft;
 mod traction;
 pub use aftershock::{Brace, Roof};
+pub use excavation::Excavation;
 pub use hill::Hill;
 pub use pressure::Pressure;
 pub use quarry::QuarryCut;
@@ -358,7 +360,7 @@ impl Siege {
             Site::Shelf => (0., 32., 40.),
             Site::Crossing => (-8., 32., 12.),
             Site::WidePier | Site::NarrowPier => (0., 32., 30.),
-            Site::Shock(Hill::Monolith) => (Rescue::SPAWN.x, 32., 5.),
+            Site::Shock(Hill::Monolith | Hill::Gate) => (Rescue::SPAWN.x, 32., 5.),
             Site::Shock(_) => (9., 32., 5.),
             Site::Soil(_) => (0., 32., 12.),
             Site::Crag => (8., 34., 45.),
@@ -455,7 +457,7 @@ impl Siege {
         }
         let local = Vec2::new(
             x,
-            if site == Site::Shock(Hill::Monolith) {
+            if site.under_slab() {
                 Rescue::SPAWN.y
             } else if site.pressure() {
                 ROAD + 1.93
@@ -524,7 +526,7 @@ impl Siege {
         }
         if matches!(
             site,
-            Site::Shock(Hill::Monolith)
+            Site::Shock(Hill::Monolith | Hill::Gate)
                 | Site::Shock(Hill::Keystone(
                     Floor::Quarry | Floor::Rupture | Floor::Divide | Floor::Rescue
                 ))
