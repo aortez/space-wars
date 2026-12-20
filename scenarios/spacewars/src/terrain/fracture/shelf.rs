@@ -2,11 +2,15 @@
 //! hinge joins the cliff, the others join adjacent sections. A pier can
 //! carry the far end by contact alone.
 use super::*;
+mod discovery;
+mod sections;
+pub(crate) use discovery::Survey;
 use engine_material::Beam;
 use engine_rapier::{
     terrain::bending::{RockJoint, Stone},
     world::{BodyId, JointId, JointRole},
 };
+use sections::Span;
 
 // Coordinates on the half-metre grid, relative to the planet centre.
 const LEFT: i32 = -12;
@@ -15,10 +19,9 @@ const COLUMNS: i32 = 4;
 const ROWS: i32 = 4;
 const CELL: f32 = 0.5;
 const HEIGHT: f32 = CELL * ROWS as f32;
-const PITCH: f32 = CELL * COLUMNS as f32;
+
 const BASE: f32 = CELL * (FLOOR as f32 - 0.5);
 pub(crate) const TOP: f32 = BASE + HEIGHT;
-const MID: f32 = BASE + HEIGHT * 0.5;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Layout {
@@ -50,60 +53,22 @@ impl Layout {
     /// Partition once before suspension settling. Every panel goes through
     /// the ordinary material registry and inherits the planet's motion.
     pub(crate) fn install(self, state: &mut SpacewarsState) {
-        let ground = &state.terrain.planets[&0];
-        let planet = ground.assembly.body();
-        let field = &ground.field;
-        let pose = state.physics.world.motion(planet).unwrap();
+        let field = &state.terrain.planets[&0].field;
         let origin = field.local_to_cell(Vec2::ZERO).unwrap();
-        let groups = (0..self.sections()).map(|i| {
-            let x = LEFT + i * COLUMNS;
-            (FLOOR..FLOOR + ROWS)
-                .flat_map(|y| {
-                    (x..x + COLUMNS)
-                        .filter(move |&x| self.deck(x, y))
-                        .map(move |x| CellCoord::new(x + origin.x, y + origin.y))
-                })
-                .collect()
-        });
-        let plan = PreparedRelease::partition(field, groups).expect("intact ledge");
-        assert_eq!(plan.fragment_count(), self.sections() as usize);
-        let first = state.terrain.next_fragment;
-        release(state, planet.entity, plan, 0).expect("fresh ledge fits");
-        let mut links = Vec::new();
-        let mut left = planet;
-        let mut report = Report::default();
-        let axis = GrainRotation::Wide.rotate(Vec2::X, pose.angle);
-        let beam = Beam::new(pulse::DEPTH, HEIGHT, PITCH);
-        for i in 0..self.sections() {
-            let right = state.terrain.fragments[&(first + i as u64)].assembly.body();
-            let at = Vec2::new((LEFT as f32 - 0.5) * CELL + PITCH * i as f32, MID);
-            let root = pose.position + GrainRotation::Wide.rotate(at, pose.angle);
-            let joint = RockJoint::insert(
-                &mut state.physics.world,
-                joint_id(right),
-                [left, right],
-                root,
-                axis,
-                Stone::SANDSTONE,
-                beam,
-            )
-            .expect("fresh, adjoining rock sections");
-            links.push(joint);
-            report.joints.push(Reading {
-                root,
-                angle: pose.angle,
-                integrity: 1.,
-                face: 1.,
-                ..Default::default()
-            });
-            left = right;
-        }
-        let cliff = CellCoord::new(origin.x + LEFT - 1, origin.y + FLOOR);
-        state.terrain.fracture.as_mut().unwrap().shelf = Some(Shelf {
-            links,
-            report,
-            cliff,
-        });
+        let columns = (LEFT..LEFT + COLUMNS * self.sections())
+            .map(|x| {
+                (FLOOR..FLOOR + ROWS)
+                    .filter(|&y| self.deck(x, y))
+                    .map(|y| CellCoord::new(origin.x + x, origin.y + y))
+                    .collect()
+            })
+            .collect();
+        let span = Span {
+            columns,
+            step: CellCoord::new(1, 0),
+            up: Vec2::Y,
+        };
+        assert!(span.install(state, 0));
     }
 }
 
@@ -116,6 +81,8 @@ fn joint_id(right: BodyId) -> JointId {
 #[derive(Clone, Debug, Default)]
 pub struct Reading {
     pub root: Vec2,
+    /// Original height of the shared face in metres.
+    pub height: f32,
     pub angle: f32,
     pub turn: f32,
     /// Fraction of the original face height still shared by the two bodies.
@@ -130,6 +97,16 @@ pub struct Reading {
 
 #[derive(Clone, Debug, Default)]
 pub struct Report {
+    /// First discovery tick. Zero for the prepared load comparisons.
+    pub formed: u64,
+    /// Cumulative mass of the material brought into this chain, in tonnes.
+    pub discovered_tonnes: f32,
+    pub extensions: usize,
+    /// Original root and orientation in the planet frame.
+    pub base: Vec2,
+    pub axis: Vec2,
+    pub up: Vec2,
+    pub length: f32,
     /// Metres below the unloaded tip in planet coordinates. Frozen on failure.
     pub sag: f32,
     pub max_sag: f32,
@@ -144,7 +121,14 @@ pub struct Report {
 pub(crate) struct Shelf {
     links: Vec<RockJoint>,
     pub report: Report,
-    cliff: CellCoord,
+    faces: Vec<Face>,
+    tip: Vec2,
+    tip_local: Vec2,
+}
+
+#[derive(Clone, Debug)]
+struct Face {
+    pairs: Vec<[CellCoord; 2]>,
 }
 
 impl Shelf {
@@ -172,10 +156,12 @@ impl Shelf {
                 )),
             )
         };
-        let local = |x| planet.position + Vec2::new(x, TOP).rotate_radians(planet.wrapper_angle);
-        let x = (LEFT as f32 - 0.5) * CELL;
-        for i in 0..COLUMNS * self.links.len() as i32 {
-            let a = x + i as f32 * CELL;
+        let report = &self.report;
+        let start = report.base + report.up * (report.joints[0].height * 0.5);
+        let local =
+            |x| planet.position + (start + report.axis * x).rotate_radians(planet.wrapper_angle);
+        for i in 0..(report.length / CELL) as i32 {
+            let a = i as f32 * CELL;
             line(
                 local(a),
                 local(a + 0.55 * CELL),
@@ -184,7 +170,7 @@ impl Shelf {
         }
         for j in &self.report.joints {
             if j.broken.is_none() {
-                let arm = Vec2::new(0., HEIGHT * 0.5).rotate_radians(j.angle);
+                let arm = Vec2::new(0., j.height * 0.5).rotate_radians(j.angle);
                 let c = if j.load > 1. {
                     RenderColor::rgb(1., 0.35, 0.2)
                 } else if j.integrity < 1. {
@@ -221,17 +207,17 @@ impl Shelf {
 
 // A split keeps the original grid on its largest island. Never count a
 // removed row, or a row now on a different free body, in either face.
-fn face_height(t: &TerrainState, [left, right]: [BodyId; 2], at: CellCoord) -> f32 {
-    let durability = |id, x, y| {
+fn face_height(t: &TerrainState, [left, right]: [BodyId; 2], face: &Face) -> f32 {
+    let durability = |id, c| {
         t.field(id)
-            .and_then(|f| f.cell(CellCoord::new(x, y)))
+            .and_then(|f| f.cell(c))
             .map_or(0, |c| c.durability)
     };
-    (0..ROWS)
-        .map(|y| {
-            let a = durability(left.entity, at.x, at.y + y);
-            let b = durability(right.entity, 0, y);
-            f32::from(a.min(b)) / f32::from(pulse::HARDNESS)
+    face.pairs
+        .iter()
+        .map(|&[a, b]| {
+            f32::from(durability(left.entity, a).min(durability(right.entity, b)))
+                / f32::from(pulse::HARDNESS)
         })
         .sum::<f32>()
         * CELL
@@ -249,11 +235,19 @@ pub(super) fn refresh(state: &mut SpacewarsState) {
 }
 
 fn update(state: &mut SpacewarsState, tick: u64, dt: f32) {
+    discovery::discover(state, tick);
     let t = &mut state.terrain;
-    let Some(mut rig) = t.fracture.as_mut().and_then(|trial| trial.shelf.take()) else {
+    let Some(trial) = t.fracture.as_mut() else {
         return;
     };
-    let world = &mut state.physics.world;
+    let mut shelves = std::mem::take(&mut trial.shelves);
+    for rig in &mut shelves {
+        update_one(t, &mut state.physics.world, rig, tick, dt);
+    }
+    t.fracture.as_mut().unwrap().shelves = shelves;
+}
+
+fn update_one(t: &TerrainState, world: &mut PhysicsWorld, rig: &mut Shelf, tick: u64, dt: f32) {
     let r = &mut rig.report;
     let attached = r.first_break.is_none();
     if dt > 0.
@@ -261,11 +255,9 @@ fn update(state: &mut SpacewarsState, tick: u64, dt: f32) {
         && let Some(last) = world.motion(rig.links.last().unwrap().ends()[1])
     {
         let planet = world.motion(t.planets[&0].assembly.body()).unwrap();
-        let tip = last.position + GrainRotation::Wide.rotate(Vec2::X * (PITCH * 0.5), last.angle);
-        r.sag = MID
-            - GrainRotation::Wide
-                .rotate(tip - planet.position, -planet.angle)
-                .y;
+        let tip = last.position + GrainRotation::Wide.rotate(rig.tip_local, last.angle);
+        let local = GrainRotation::Wide.rotate(tip - planet.position, -planet.angle);
+        r.sag = (rig.tip - local).dot(r.up);
         if tick > 0 {
             r.max_sag = r.max_sag.max(r.sag);
         }
@@ -274,16 +266,11 @@ fn update(state: &mut SpacewarsState, tick: u64, dt: f32) {
         if j.broken.is_some() {
             continue;
         }
-        let at = if i == 0 {
-            rig.cliff
-        } else {
-            CellCoord::new(COLUMNS - 1, 0)
-        };
-        let face = face_height(t, joint.ends(), at);
-        if dt == 0. && face / HEIGHT == j.face {
+        let face = face_height(t, joint.ends(), &rig.faces[i]);
+        if dt == 0. && face / j.height == j.face {
             continue;
         }
-        j.face = face / HEIGHT;
+        j.face = face / j.height;
         if let Some(bend) = joint.advance(world, dt, |_| face) {
             j.root = bend.sample.root;
             j.angle = bend.sample.angle;
@@ -310,5 +297,4 @@ fn update(state: &mut SpacewarsState, tick: u64, dt: f32) {
             .filter_map(|(body, _)| world.body_mass(body))
             .sum();
     }
-    t.fracture.as_mut().unwrap().shelf = Some(rig);
 }

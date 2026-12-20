@@ -30,6 +30,9 @@ pub enum Site {
     Crossing,
     WidePier,
     NarrowPier,
+    Gallery,
+    Lintel,
+    Vault,
 }
 
 impl Site {
@@ -48,6 +51,9 @@ impl Site {
         [Self::Crossing; 2],
         [Self::WidePier, Self::NarrowPier],
     ];
+
+    /// Each pair uses identical rock. Only the tank inputs differ.
+    pub const DIG: [Self; 3] = [Self::Gallery, Self::Lintel, Self::Vault];
 
     fn layout(self) -> Option<shelf::Layout> {
         match self {
@@ -102,6 +108,18 @@ impl Site {
                     Self::Shelf | Self::Crossing | Self::WidePier | Self::NarrowPier => {
                         self.layout().unwrap().rock(x, y)
                     }
+                    // Unpartitioned rock. The weapons create the free edges.
+                    Self::Gallery => (-23..=0).contains(&x) && (69..=76).contains(&y),
+                    Self::Lintel => {
+                        (-19..-11).contains(&x) && (69..86).contains(&y)
+                            || (-11..5).contains(&x) && (82..86).contains(&y)
+                            || x == 4 && (69..82).contains(&y)
+                    }
+                    Self::Vault => {
+                        (-23..23).contains(&x)
+                            && (69..85).contains(&y)
+                            && (y >= 82 || !(-15..16).contains(&x))
+                    }
                     Self::Pass => false,
                 };
                 if overhang {
@@ -133,6 +151,9 @@ impl Site {
             0.
         };
         let fire = match self {
+            Self::Gallery => (1..=109 + u64::from(reply)).contains(&tick),
+            Self::Lintel => (31..=50).contains(&tick),
+            Self::Vault => tick == 33,
             Self::Shelf => (1..=12 + u64::from(reply)).contains(&tick),
             Self::Crossing | Self::Crag => false,
             Self::WidePier | Self::NarrowPier | Self::Pass => tick == 1,
@@ -149,11 +170,11 @@ impl Site {
             SurfaceTankAction {
                 drive,
                 brake: drive == 0.,
-                // A quarter second of pan raises the barrel from 15° to 25°.
-                aim: if matches!(self, Self::Ridge | Self::Rift) && tick <= 15 {
-                    1.
-                } else {
-                    0.
+                aim: match self {
+                    Self::Ridge | Self::Rift if tick <= 15 => 1.,
+                    Self::Lintel if !reply && tick <= 24 => -1.,
+                    Self::Vault if !reply && tick <= 30 => 1.,
+                    _ => 0.,
                 },
                 fire,
                 ..Default::default()
@@ -174,6 +195,9 @@ impl Siege {
     pub fn new(seed: u64, site: Site) -> Self {
         // Road position in metres, then ship depression and tank elevation in degrees.
         let (x, nose, elevation): (f32, f32, f32) = match site {
+            Site::Gallery => (4., 32., 9.),
+            Site::Lintel => (-2., 32., 29.),
+            Site::Vault => (0., 32., 65.),
             Site::Shelf => (0., 32., 40.),
             Site::Crossing => (-8., 32., 12.),
             Site::WidePier | Site::NarrowPier => (0., 32., 30.),
@@ -254,7 +278,11 @@ impl Siege {
         let ridge = matches!(site, Site::Ridge | Site::Rift);
         let pier = matches!(site, Site::WidePier | Site::NarrowPier);
         if !Site::ORIGINAL.contains(&site) {
-            terrain::fracture::enable(&mut state, !ridge && !pier);
+            terrain::fracture::enable(&mut state, !ridge && !pier && site != Site::Vault);
+        }
+        if Site::DIG.contains(&site) {
+            let trial = state.terrain.fracture.as_mut().unwrap();
+            trial.survey = Some(shelf::Survey::new(&state.terrain.planets[&0].field));
         }
         let local = Vec2::new(
             x,
@@ -299,7 +327,11 @@ impl Siege {
             DRIVER,
             TankCommand {
                 brake: true,
-                facing: if pier { 1. } else { -1. },
+                facing: if pier || site == Site::Lintel {
+                    1.
+                } else {
+                    -1.
+                },
                 elevation: elevation.to_radians(),
                 power: 48.,
                 ..Default::default()
@@ -347,7 +379,15 @@ impl Siege {
     }
 
     pub fn shelf(&self) -> Option<&ShelfReport> {
-        Some(&self.world.terrain.fracture.as_ref()?.shelf.as_ref()?.report)
+        self.shelves().last()
+    }
+
+    pub fn shelves(&self) -> impl DoubleEndedIterator<Item = &ShelfReport> {
+        self.world
+            .terrain
+            .fracture
+            .iter()
+            .flat_map(|t| t.shelves.iter().map(|s| &s.report))
     }
     pub fn tick(&self) -> u64 {
         self.world.tick - WARMUP
@@ -391,8 +431,7 @@ impl Siege {
                     .terrain
                     .fracture
                     .as_ref()
-                    .and_then(|t| t.shelf.as_ref())
-                    .is_some_and(|s| s.attached(f.id))
+                    .is_some_and(|t| t.shelves.iter().any(|s| s.attached(f.id)))
             })
             .filter_map(|f| self.world.physics.world.body_mass(f.assembly.body()))
             .sum()

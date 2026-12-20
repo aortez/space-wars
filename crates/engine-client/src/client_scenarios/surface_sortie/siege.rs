@@ -31,6 +31,9 @@ impl Trial {
             "rift" => Site::Rift,
             "seam" => Site::Seam,
             "pillar" => Site::Pillar,
+            "gallery" => Site::Gallery,
+            "lintel" => Site::Lintel,
+            "vault" => Site::Vault,
             "shelf" => Site::Shelf,
             "crossing" => Site::Crossing,
             "wide-pier" => Site::WidePier,
@@ -119,7 +122,9 @@ impl ClientScenario for Trial {
         let offset = ship.position - p.position;
         let center = p.position + offset * 0.35;
         let overview = ((offset.x.abs() + 77.) / aspect).max(offset.y.abs() + 77.) * 1.25;
-        let (near, height) = if self.0.shelf().is_some() {
+        let (near, height) = if Site::DIG.contains(&self.0.site) {
+            (39., 25f32.max(26. / aspect))
+        } else if self.0.shelf().is_some() {
             (40., 30f32.max(29. / aspect))
         } else {
             (42., 53f32.max(40. / aspect))
@@ -164,7 +169,18 @@ impl ClientScenario for Trial {
                 p1.charge_kj,
                 self.0.dust().packets
             );
-            if let Some(shelf) = self.0.shelf() {
+            if Site::DIG.contains(&self.0.site) {
+                let (count, span, lost) = self
+                    .0
+                    .shelves()
+                    .fold((0, 0., 0.), |(count, span, lost), s| {
+                        (count + 1, span + s.length, lost + s.released_tonnes)
+                    });
+                pilot = format!(
+                    "P1   Ship {:.0}   {:.1} kJ    Ledges {count}    Span {span:.1} m    Freed {lost:.2} t",
+                    ship.life, p1.charge_kj
+                );
+            } else if let Some(shelf) = self.0.shelf() {
                 let broken = shelf.joints.iter().filter(|j| j.broken.is_some()).count();
                 let gauge = if broken > 0 { "Sag at break" } else { "Sag" };
                 pilot = format!(

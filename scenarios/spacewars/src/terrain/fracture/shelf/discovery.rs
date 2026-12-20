@@ -1,0 +1,109 @@
+//! Watch occupancy changes in dirty chunks. Only a newly opened edge can
+//! nominate a ledge. A color change, a partial cut or planet spin cannot.
+use super::*;
+use engine_terrain::ChunkId;
+use std::collections::BTreeSet;
+
+const NEIGHBORS: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+
+#[derive(Clone, Debug)]
+pub(crate) struct Survey {
+    revision: u64,
+    solid: Vec<bool>,
+}
+
+impl Survey {
+    pub(crate) fn new(field: &Terrain) -> Self {
+        Self {
+            revision: field.revision(),
+            solid: field
+                .cells()
+                .iter()
+                .map(|c| c.material != MaterialId::VOID)
+                .collect(),
+        }
+    }
+
+    fn changes(&mut self, field: &Terrain) -> Vec<CellCoord> {
+        let mut opened = Vec::new();
+        for i in 0..field.chunk_count() {
+            let id = ChunkId(i as u32);
+            if field.chunk_revision(id).unwrap() <= self.revision {
+                continue;
+            }
+            let b = field.chunk_bounds(id).unwrap();
+            for y in b.min.y..=b.max.y {
+                for x in b.min.x..=b.max.x {
+                    let index = y as usize * field.width() as usize + x as usize;
+                    let solid = field.cells()[index].material != MaterialId::VOID;
+                    if self.solid[index] && !solid {
+                        opened.push(CellCoord::new(x, y));
+                    }
+                    self.solid[index] = solid;
+                }
+            }
+        }
+        self.revision = field.revision();
+        opened
+    }
+}
+
+fn trace(field: &Terrain, c: CellCoord) -> Option<Span> {
+    let radial = field.cell_center(c);
+    // Gravity chooses the inspection axis only. Actual gravitational
+    // acceleration and failure are left to the solver, including off axis.
+    let columns = field.overhang_columns(c, -radial)?;
+    let up = if radial.x.abs() > radial.y.abs() {
+        Vec2::new(radial.x.signum(), 0.)
+    } else {
+        Vec2::new(0., radial.y.signum())
+    };
+    let along = |c: CellCoord| if up.y == 0. { c.y } else { c.x };
+    let d = (along(columns[1][0]) - along(columns[0][0])).signum();
+    let step = if up.y == 0. {
+        CellCoord::new(0, d)
+    } else {
+        CellCoord::new(d, 0)
+    };
+    Some(Span { columns, step, up })
+}
+
+pub(super) fn discover(state: &mut SpacewarsState, tick: u64) {
+    let t = &mut state.terrain;
+    let Some(survey) = t.fracture.as_mut().and_then(|f| f.survey.as_mut()) else {
+        return;
+    };
+    let field = &t.planets[&0].field;
+    if survey.revision == field.revision() {
+        return;
+    }
+    let mut seeds = BTreeSet::new();
+    for hole in survey.changes(field) {
+        for (dx, dy) in NEIGHBORS {
+            let c = CellCoord::new(hole.x + dx, hole.y + dy);
+            if field
+                .cell(c)
+                .is_some_and(|c| c.material != MaterialId::VOID)
+            {
+                seeds.insert((c.y, c.x));
+            }
+        }
+    }
+    while let Some((y, x)) = seeds.pop_first() {
+        // Re-read after every transfer. A second opening may identify
+        // the very same shelf, or a separate shelf on the opposite wall.
+        let field = &state.terrain.planets[&0].field;
+        let Some(span) = trace(field, CellCoord::new(x, y)) else {
+            continue;
+        };
+        for c in span.columns.iter().flatten() {
+            seeds.remove(&(c.y, c.x));
+        }
+        if span.install(state, tick) {
+            let t = &mut state.terrain;
+            let trial = t.fracture.as_mut().unwrap();
+            // Do not interpret the partition itself as another excavation.
+            trial.survey.as_mut().unwrap().changes(&t.planets[&0].field);
+        }
+    }
+}

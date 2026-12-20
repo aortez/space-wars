@@ -77,8 +77,8 @@ crack advances according to the overload and elapsed time. A crack can
 stop when the load falls. Lost stiffness never returns. A completely
 erased face loses its joint before the next physics solve.
 
-The experiment chooses the sections in advance. It does not yet discover
-overhangs in arbitrary terrain. A pulse still travels within a single
+This experiment chooses the sections in advance. [Orbital Undercut](orbital-undercut.md)
+finds ledges as players dig. A pulse still travels within a single
 material body. Loads cross the section boundaries through joints and
 contacts. The planet's orbit and spin are prescribed. Ordinary matches
 and bot policies are unchanged.

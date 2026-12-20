@@ -193,3 +193,5 @@ fn a_nearby_tank_blocks_the_pilots_cutter() {
 }
 
 mod load;
+
+mod dig;

@@ -49,7 +49,8 @@ pub(crate) struct Trial {
     pub pending: Vec<Strike>,
     pub last: Impact,
     pub guns: [Laser; 2],
-    pub shelf: Option<shelf::Shelf>,
+    pub shelves: Vec<shelf::Shelf>,
+    pub survey: Option<shelf::Survey>,
 }
 
 impl Trial {
@@ -57,7 +58,7 @@ impl Trial {
         for gun in &self.guns {
             gun.audit()?;
         }
-        if let Some(shelf) = &self.shelf {
+        for shelf in &self.shelves {
             shelf.audit(world)?;
         }
         self.dust.audit(world, ground)
@@ -74,7 +75,8 @@ pub(crate) fn enable(state: &mut SpacewarsState, cutter: bool) {
     state.terrain.fracture = Some(Box::new(Trial {
         dust,
         guns,
-        shelf: None,
+        shelves: Vec::new(),
+        survey: None,
         pending: vec![],
         last: Impact::default(),
     }));
@@ -355,7 +357,7 @@ pub(crate) fn draw(state: &SpacewarsState, frame: &mut RenderFrame) {
     let Some(trial) = &state.terrain.fracture else {
         return;
     };
-    if let Some(shelf) = &trial.shelf {
+    for shelf in &trial.shelves {
         shelf.draw(state.planets[0], frame);
     }
     for p in &trial.dust.packets {
