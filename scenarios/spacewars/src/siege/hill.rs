@@ -20,6 +20,7 @@ pub enum Hill {
     Cascade(Floor),
     Pinch(Floor),
     Creep(Floor),
+    Flexure(Floor),
 }
 
 impl Hill {
@@ -74,6 +75,17 @@ impl Hill {
         [Self::Pinch(floor), Self::Creep(floor)]
     }
 
+    /// Same falling blocks, with and without bending of the intact floor.
+    pub const FLEXURE: [([Self; 2], u64); 3] = [
+        (Self::compare_flexure(Floor::Thin), 0),
+        (Self::compare_flexure(Floor::Layered), 5),
+        (Self::compare_flexure(Floor::Thin), 7),
+    ];
+
+    const fn compare_flexure(floor: Floor) -> [Self; 2] {
+        [Self::Creep(floor), Self::Flexure(floor)]
+    }
+
     pub(super) fn bends(self) -> bool {
         matches!(
             self,
@@ -86,6 +98,7 @@ impl Hill {
                 | Self::Cascade(_)
                 | Self::Pinch(_)
                 | Self::Creep(_)
+                | Self::Flexure(_)
         )
     }
 
@@ -99,7 +112,8 @@ impl Hill {
         | Self::Collision(floor)
         | Self::Cascade(floor)
         | Self::Pinch(floor)
-        | Self::Creep(floor) = self
+        | Self::Creep(floor)
+        | Self::Flexure(floor) = self
             && let Some(material) = floor.cell(x, y)
         {
             return Some(material);
@@ -138,7 +152,8 @@ impl Hill {
             | Self::Collision(floor)
             | Self::Cascade(floor)
             | Self::Pinch(floor)
-            | Self::Creep(floor) => floor.pan(second),
+            | Self::Creep(floor)
+            | Self::Flexure(floor) => floor.pan(second),
             Self::Salvo => 21,
             Self::Bank => {
                 if second {

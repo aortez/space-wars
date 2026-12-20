@@ -25,6 +25,10 @@ pub(super) struct Trial(Siege, bool, bool);
 impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "flexure" | "flexure-thin" => Site::Shock(Hill::Flexure(Floor::Thin)),
+            "flexure-solid" => Site::Shock(Hill::Flexure(Floor::Solid)),
+            "flexure-layered" => Site::Shock(Hill::Flexure(Floor::Layered)),
+            "flexure-thick" => Site::Shock(Hill::Flexure(Floor::Thick)),
             "creep-solid" => Site::Shock(Hill::Creep(Floor::Solid)),
             "creep-thin" => Site::Shock(Hill::Creep(Floor::Thin)),
             "creep" | "creep-layered" => Site::Shock(Hill::Creep(Floor::Layered)),
@@ -201,6 +205,7 @@ impl ClientScenario for Trial {
                     | Hill::Cascade(_)
                     | Hill::Pinch(_)
                     | Hill::Creep(_)
+                    | Hill::Flexure(_)
             )
         ) {
             (29., 36f32.max(28. / aspect))
@@ -383,7 +388,14 @@ impl ClientScenario for Trial {
                     roof.attached
                 );
             }
-            if let Some(c) = self.0.creep() {
+            if let Some(f) = self.0.flexure() {
+                let load = match (f.opened, f.latest) {
+                    (Some(t), _) => format!("Floor cracked at {t}"),
+                    (_, Some(r)) => format!("Bend {:.0} kPa   Cell {}%", r.stress, r.remaining),
+                    _ => "No sustained load".to_owned(),
+                };
+                pilot = format!("{load}   Below {:.2} t", self.0.below_floor());
+            } else if let Some(c) = self.0.creep() {
                 let bearing = c.latest.first().map_or_else(
                     || "No load".to_owned(),
                     |b| format!("Peak {:.0} kN   Cell {}%", b.load, b.remaining),

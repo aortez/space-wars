@@ -11,9 +11,10 @@ pub enum Floor {
     Thick,
 }
 
-const TOP: i32 = 48;
-
 impl Floor {
+    pub(crate) const TOP: i32 = 48;
+    pub(crate) const LEFT: i32 = -12;
+    pub(crate) const WIDTH: usize = 18;
     pub const PAIRS: [[Self; 2]; 3] = [
         [Self::Fixed, Self::Thin],
         [Self::Solid, Self::Layered],
@@ -39,20 +40,21 @@ impl Floor {
         (self.bottom() as f32 - 0.5) * 0.5
     }
 
-    fn bottom(self) -> i32 {
-        TOP - match self {
-            Self::Fixed | Self::Thin => 2,
-            Self::Solid | Self::Layered => 4,
-            Self::Thick => 5,
-        }
+    pub(crate) fn bottom(self) -> i32 {
+        Self::TOP
+            - match self {
+                Self::Fixed | Self::Thin => 2,
+                Self::Solid | Self::Layered => 4,
+                Self::Thick => 5,
+            }
     }
 
     pub(super) fn cell(self, x: i32, y: i32) -> Option<MaterialId> {
-        if !(-12..=5).contains(&x) {
+        if !(Self::LEFT..Self::LEFT + Self::WIDTH as i32).contains(&x) {
             return None;
         }
         let bottom = self.bottom();
-        if (TOP..=68).contains(&y) || (bottom - 12..bottom).contains(&y) {
+        if (Self::TOP..=68).contains(&y) || (bottom - 12..bottom).contains(&y) {
             Some(MaterialId::VOID)
         } else if y == bottom && matches!(self, Self::Layered | Self::Thick) {
             Some(hill::BED)
@@ -72,7 +74,8 @@ impl Siege {
             | Hill::Collision(floor)
             | Hill::Cascade(floor)
             | Hill::Pinch(floor)
-            | Hill::Creep(floor),
+            | Hill::Creep(floor)
+            | Hill::Flexure(floor),
         ) = self.site
         else {
             return 0.;

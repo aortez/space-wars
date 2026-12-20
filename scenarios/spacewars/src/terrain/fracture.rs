@@ -17,6 +17,7 @@ use engine_rapier::{
 pub(crate) mod collision;
 pub(crate) mod creep;
 mod cutter;
+pub(crate) mod flexure;
 pub(crate) mod landing;
 pub(crate) mod rockfall;
 pub(crate) mod shelf;
@@ -63,6 +64,7 @@ pub(crate) struct Trial {
     pub shelves: Vec<shelf::Shelf>,
     pub survey: Option<shelf::Survey>,
     pub landings: Option<Box<landing::Landings>>,
+    pub flexure: Option<Box<flexure::Flexure>>,
     pub creep: Option<Box<creep::Creep>>,
     pub collisions: Option<Box<collision::Collisions>>,
 }
@@ -94,6 +96,7 @@ pub(crate) fn enable(state: &mut SpacewarsState, cutter: bool) {
         survey: None,
         landings: None,
         creep: None,
+        flexure: None,
         collisions: None,
         pending: vec![],
         last: Impact::default(),
@@ -311,6 +314,9 @@ pub(super) fn commit(state: &mut SpacewarsState) {
     }
     if let Some(creep) = &mut trial.creep {
         creep.commit(state, &mut trial.dust);
+    }
+    if let Some(flexure) = &mut trial.flexure {
+        flexure.commit(state);
     }
     state.terrain.fracture = Some(trial);
 }

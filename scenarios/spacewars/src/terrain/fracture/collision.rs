@@ -89,7 +89,10 @@ impl Collisions {
         } else {
             (Self::WAVE_BUDGET - usize::from(used.is_some())) / 2
         };
-        self.pending = if matches!(self.hill, siege::Hill::Pinch(_) | siege::Hill::Creep(_)) {
+        self.pending = if matches!(
+            self.hill,
+            siege::Hill::Pinch(_) | siege::Hill::Creep(_) | siege::Hill::Flexure(_)
+        ) {
             pool.sample_rock_pinches(world, used, 2., limit)
         } else {
             pool.sample_rock_collisions(world, used, 2., limit)

@@ -1,0 +1,303 @@
+//! Sustained bending of the intact floor over the second chamber.
+//! Once a hole opens, the existing ledge survey owns the remaining rock.
+use super::*;
+use crate::siege::Floor;
+use engine_material::{Beam, ROCK};
+use std::collections::{BTreeSet, VecDeque};
+
+type Loads = [f32; Floor::WIDTH];
+// At the lab's fixed 60 Hz, require 200 ms of uninterrupted bearing.
+const WINDOW: usize = 12;
+const MAX_SPEED: f32 = 0.5;
+// Batch partial damage, but always commit the last point of a crack.
+const SCORE: u8 = 5;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Section {
+    pub tick: u64,
+    /// Vertical loads and bank reactions in kN, left to right.
+    pub loads: Loads,
+    pub reactions: [f32; 2],
+    /// Bending moments in kN m at the column centres.
+    pub moments: Loads,
+    pub column: usize,
+    pub local: Vec2,
+    /// Underside tensile stress and long-term limit in kPa.
+    pub stress: f32,
+    /// Unfiltered stress at the same section, in kPa.
+    pub instant: f32,
+    pub limit: f32,
+    pub remaining: u8,
+    pub damage: u8,
+}
+
+#[derive(Clone, Debug)]
+struct Sample {
+    revision: u64,
+    loads: Loads,
+    dt: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Flexure {
+    floor: Floor,
+    bed: MaterialId,
+    pending: Option<Sample>,
+    history: VecDeque<Loads>,
+    wear: Loads,
+    /// Frozen at the breakthrough tick after the first cell opens.
+    pub latest: Option<Section>,
+    /// First tick with a committed score on the underside.
+    pub first: Option<u64>,
+    pub opened: Option<u64>,
+    pub damage: u32,
+    pub stale: u32,
+    pub refused: u32,
+    pub limited: u32,
+}
+
+fn bend(loads: &Loads, width: f32) -> ([f32; 2], Loads) {
+    // A simply supported beam. Resolve both reactions, then cut at
+    // each column centre and sum moments of the forces to its left.
+    let mut banks = [0., 0.];
+    for (i, &load) in loads.iter().enumerate() {
+        let distance = (i as f32 + 0.5) / Floor::WIDTH as f32;
+        banks[0] += load * (1. - distance);
+        banks[1] += load * distance;
+    }
+    let mut shear = banks[0];
+    let mut moment = 0.;
+    let mut moments = [0.; Floor::WIDTH];
+    for (i, &load) in loads.iter().enumerate() {
+        moment += shear * width * 0.5;
+        moments[i] = moment.max(0.);
+        shear -= load;
+        moment += shear * width * 0.5;
+    }
+    (banks, moments)
+}
+
+// Reject a single sharp spike without moving its force to a different
+// column. Drop whole solves so the reactions still balance every load.
+fn sustained(history: &VecDeque<Loads>) -> Loads {
+    let mut order: [(usize, f32); WINDOW] = std::array::from_fn(|i| (i, history[i].iter().sum()));
+    order.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut loads = [0.; Floor::WIDTH];
+    for &(i, _) in &order[1..WINDOW - 1] {
+        for (a, f) in loads.iter_mut().zip(history[i]) {
+            *a += f / (WINDOW - 2) as f32;
+        }
+    }
+    loads
+}
+
+impl Flexure {
+    pub(crate) fn new(floor: Floor, bed: MaterialId) -> Self {
+        Self {
+            floor,
+            bed,
+            pending: None,
+            history: VecDeque::with_capacity(WINDOW),
+            wear: [0.; Floor::WIDTH],
+            latest: None,
+            first: None,
+            opened: None,
+            damage: 0,
+            stale: 0,
+            refused: 0,
+            limited: 0,
+        }
+    }
+
+    fn origin(&self, field: &Terrain) -> Option<CellCoord> {
+        let zero = field.local_to_cell(Vec2::ZERO)?;
+        let base = CellCoord::new(zero.x + Floor::LEFT, zero.y + self.floor.bottom());
+        // Require the full rectangular section including its two banks.
+        for y in base.y..zero.y + Floor::TOP {
+            for x in base.x - 1..=base.x + Floor::WIDTH as i32 {
+                if field.cell(CellCoord::new(x, y))?.material == MaterialId::VOID {
+                    return None;
+                }
+            }
+        }
+        Some(base)
+    }
+
+    pub(crate) fn sample(
+        &mut self,
+        world: &PhysicsWorld,
+        planet: &PlanetTerrain,
+        objects: &BTreeSet<u64>,
+        dt: f32,
+    ) {
+        self.pending = None;
+        if self.opened.is_some() || !dt.is_finite() || dt <= 0. {
+            return;
+        }
+        let field = &planet.field;
+        let Some(origin) = self.origin(field) else {
+            return;
+        };
+        let top = origin.y + Floor::TOP - self.floor.bottom() - 1;
+        let id = planet.assembly.body();
+        let budget = std::cell::Cell::new(8192);
+        let mut loads = [0.; Floor::WIDTH];
+        let Some(ground) = world.motion(id) else {
+            return;
+        };
+        let top_y = field.cell_center(CellCoord::new(origin.x, top)).y + 0.5 * field.cell_size();
+        // Only the chunks along this face can transmit pressure. Contacts
+        // within the pile already contribute to the bottom reactions.
+        for chunk in planet.geometry.chunks() {
+            let bounds = field.chunk_bounds(chunk.id).unwrap();
+            if top < bounds.min.y
+                || top > bounds.max.y
+                || bounds.max.x < origin.x
+                || bounds.min.x >= origin.x + Floor::WIDTH as i32
+            {
+                continue;
+            }
+            for collider in planet.assembly.chunk_collider_ids(chunk) {
+                for c in world.surface_contacts_bounded(collider, &budget) {
+                    if c.normal_impulse <= 0. || !objects.contains(&c.collider.entity.value()) {
+                        continue;
+                    }
+                    let Some(v) = world.velocity_at_point(id, c.position) else {
+                        continue;
+                    };
+                    if (v - c.velocity).length() > MAX_SPEED {
+                        continue;
+                    }
+                    let Some(m) = world
+                        .collider_body(c.collider)
+                        .and_then(|b| world.motion(b))
+                    else {
+                        continue;
+                    };
+                    let rot = GrainRotation::Wide;
+                    let angle = m.angle - ground.angle;
+                    let k = -rot.rotate(c.local_surface.normal, angle).y;
+                    if k < 0.75 {
+                        continue;
+                    }
+                    let p = rot.rotate(m.position - ground.position, -ground.angle)
+                        + rot.rotate(c.local_surface.position, angle);
+                    if (p.y - top_y).abs() > 0.08 {
+                        continue;
+                    }
+                    if let Some(at) =
+                        field.local_to_cell(Vec2::new(p.x, top_y - 0.5 * field.cell_size()))
+                        && let Some(load) = loads.get_mut((at.x - origin.x) as usize)
+                    {
+                        *load += c.normal_impulse * k / dt;
+                    }
+                }
+                if budget.get() == 0 {
+                    self.limited += 1;
+                    return;
+                }
+            }
+        }
+        if loads.iter().any(|&f| f > 0.) {
+            self.pending = Some(Sample {
+                revision: field.revision(),
+                loads,
+                dt,
+            });
+        }
+    }
+
+    pub(super) fn commit(&mut self, state: &mut SpacewarsState) {
+        let Some(sample) = self.pending.take() else {
+            self.history.clear();
+            self.wear = [0.; Floor::WIDTH];
+            if self.opened.is_none() {
+                self.latest = None
+            }
+            return;
+        };
+        let field = &state.terrain.planets[&0].field;
+        if field.revision() != sample.revision {
+            self.stale += 1;
+            self.history.clear();
+            self.wear = [0.; Floor::WIDTH];
+            self.latest = None;
+            return;
+        }
+        if self.history.len() == WINDOW {
+            self.history.pop_front();
+        }
+        self.history.push_back(sample.loads);
+        if self.history.len() < WINDOW {
+            return;
+        }
+        let loads = sustained(&self.history);
+        let width = field.cell_size();
+        let height = (Floor::TOP - self.floor.bottom()) as f32 * width;
+        let z = Beam::new(pulse::DEPTH, height, width * Floor::WIDTH as f32).section_modulus();
+        let (reactions, moments) = bend(&loads, width);
+        let origin = self.origin(field).unwrap();
+        // Score only the most overstressed tensile face. Missing material
+        // on the top or bottom invalidates the intact beam altogether.
+        let (column, at, remaining, stress, limit) = moments
+            .iter()
+            .enumerate()
+            .map(|(i, &moment)| {
+                let at = CellCoord::new(origin.x + i as i32, origin.y);
+                let cell = field.cell(at).unwrap();
+                let strength = if cell.material == self.bed { 0.1 } else { 0.2 };
+                let limit = ROCK.strength
+                    * strength
+                    * (0.5 + 0.5 * f32::from(cell.durability) / f32::from(pulse::HARDNESS));
+                (i, at, cell.durability, moment / z, limit)
+            })
+            .max_by(|a, b| (a.3 / a.4).total_cmp(&(b.3 / b.4)))
+            .unwrap();
+        let instant = bend(&sample.loads, width).1[column] / z;
+        let tick = (state.tick + 1).saturating_sub(siege::WARMUP);
+        let mut report = Section {
+            tick,
+            loads,
+            reactions,
+            moments,
+            column,
+            local: field.cell_center(at),
+            stress,
+            limit,
+            instant,
+            remaining,
+            damage: 0,
+        };
+        let wear = &mut self.wear[column];
+        // A previous overload cannot finish an unloaded section.
+        *wear += 60. * sample.dt * (stress.min(instant) / limit - 1.).clamp(0., 2.);
+        if *wear >= f32::from(SCORE.min(remaining)) {
+            let damage = (*wear as u8).min(remaining);
+            let edit = TerrainEdit {
+                brush: Brush::Circle {
+                    center: at,
+                    radius: 0,
+                },
+                mode: EditMode::Damage(damage),
+            };
+            let plan = PreparedRelease::new(field, &[edit]).unwrap();
+            if release(state, physics::planet_entity(0), plan, 0).is_some() {
+                report.damage = damage;
+                report.remaining -= damage;
+                *wear -= f32::from(damage);
+                self.first.get_or_insert(tick);
+                self.damage += u32::from(damage);
+                if report.remaining == 0 {
+                    self.opened = Some(tick)
+                }
+            } else {
+                *wear = 0.;
+                self.refused += 1;
+            }
+        }
+        self.latest = Some(report);
+    }
+}
+
+#[cfg(test)]
+mod tests;

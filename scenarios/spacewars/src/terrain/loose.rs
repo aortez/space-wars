@@ -583,6 +583,16 @@ pub(crate) fn capture_impacts(state: &mut SpacewarsState, dt: f32) {
 }
 pub(crate) fn sample_impacts(state: &mut SpacewarsState, dt: f32) {
     if let Some(trial) = state.terrain.fracture.as_mut()
+        && let Some(flexure) = &mut trial.flexure
+    {
+        flexure.sample(
+            &state.physics.world,
+            &state.terrain.planets[&0],
+            &state.physics.terrain_fragments,
+            dt,
+        );
+    }
+    if let Some(trial) = state.terrain.fracture.as_mut()
         && let Some(creep) = &mut trial.creep
     {
         creep.sample(

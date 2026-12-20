@@ -17,6 +17,7 @@ use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
 pub use terrain::fracture::collision::{Collision, Collisions, Pinch};
 pub use terrain::fracture::creep::{Bearing, Creep};
+pub use terrain::fracture::flexure::{Flexure, Section};
 pub use terrain::fracture::landing::{Landings, Touchdown};
 use terrain::fracture::shelf;
 pub use terrain::fracture::soil::Soil;
@@ -476,7 +477,8 @@ impl Siege {
             | Hill::Collision(floor)
             | Hill::Cascade(floor)
             | Hill::Pinch(floor)
-            | Hill::Creep(floor),
+            | Hill::Creep(floor)
+            | Hill::Flexure(floor),
         ) = site
             && floor != Floor::Fixed
         {
@@ -484,14 +486,22 @@ impl Siege {
                 Some(Box::new(Landings::new(hill::BED)));
         }
         if let Site::Shock(
-            hill @ (Hill::Collision(_) | Hill::Cascade(_) | Hill::Pinch(_) | Hill::Creep(_)),
+            hill @ (Hill::Collision(_)
+            | Hill::Cascade(_)
+            | Hill::Pinch(_)
+            | Hill::Creep(_)
+            | Hill::Flexure(_)),
         ) = site
         {
             state.terrain.fracture.as_mut().unwrap().collisions =
                 Some(Box::new(Collisions::new(hill::BED, hill)));
         }
-        if matches!(site, Site::Shock(Hill::Creep(_))) {
+        if matches!(site, Site::Shock(Hill::Creep(_) | Hill::Flexure(_))) {
             state.terrain.fracture.as_mut().unwrap().creep = Some(Box::default());
+        }
+        if let Site::Shock(Hill::Flexure(floor)) = site {
+            state.terrain.fracture.as_mut().unwrap().flexure =
+                Some(Box::new(Flexure::new(floor, hill::BED)));
         }
         if site.bridge() {
             shelf::bridges(&mut state);
@@ -571,6 +581,10 @@ impl Siege {
                 .fracture
                 .as_ref()
                 .map_or(0, |t| t.dust.cells() as u64)
+    }
+
+    pub fn flexure(&self) -> Option<&Flexure> {
+        self.world.terrain.fracture.as_ref()?.flexure.as_deref()
     }
 
     pub fn creep(&self) -> Option<&Creep> {

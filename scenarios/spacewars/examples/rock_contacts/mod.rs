@@ -140,9 +140,43 @@ fn bearings(s: &Siege) -> impl Iterator<Item = f32> + '_ {
     }))
 }
 
+fn bending(s: &Siege) -> [f32; 54] {
+    let mut data = [0.; 54];
+    if let Some(f) = s.flexure() {
+        data[..6].copy_from_slice(&[
+            f.first.unwrap_or(0) as f32,
+            f.opened.unwrap_or(0) as f32,
+            f.damage as f32,
+            f.stale as f32,
+            f.refused as f32,
+            f.limited as f32,
+        ]);
+        if let Some(r) = &f.latest {
+            data[6..18].copy_from_slice(&[
+                r.tick as f32,
+                r.column as f32,
+                r.local.x,
+                r.local.y,
+                r.reactions[0],
+                r.reactions[1],
+                r.stress,
+                r.instant,
+                r.limit,
+                r.remaining as f32,
+                r.damage as f32,
+                r.loads.iter().sum(),
+            ]);
+            data[18..36].copy_from_slice(&r.loads);
+            data[36..].copy_from_slice(&r.moments);
+        }
+    }
+    data
+}
+
 pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
     for (pair, pan) in trials {
-        let creep = matches!(pair[1], Hill::Creep(_));
+        let flexure = matches!(pair[1], Hill::Flexure(_));
+        let creep = flexure || matches!(pair[1], Hill::Creep(_));
         let pinch = creep || matches!(pair[1], Hill::Pinch(_));
         for (side, hill) in pair.into_iter().enumerate() {
             let mut game = Siege::new(7, Site::Shock(hill));
@@ -212,6 +246,24 @@ pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
                         }
                     }
                     for v in bearings(&game) {
+                        print!(" | {v:.6}");
+                    }
+                }
+                if flexure {
+                    if let Some(f) = game.flexure() {
+                        assert_eq!((f.refused, f.limited), (0, 0));
+                        if let Some(r) = f.latest {
+                            assert!(
+                                (r.loads.iter().sum::<f32>() - r.reactions.iter().sum::<f32>())
+                                    .abs()
+                                    < 0.001
+                            );
+                            if r.damage > 0 {
+                                assert!(r.instant.min(r.stress) > r.limit);
+                            }
+                        }
+                    }
+                    for v in bending(&game) {
                         print!(" | {v:.6}");
                     }
                 }
