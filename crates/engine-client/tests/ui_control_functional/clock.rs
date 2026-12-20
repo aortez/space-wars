@@ -437,9 +437,9 @@ fn snow_preview_pause_enablement_and_restart_use_the_public_ui() {
         let page = harness.activate_guarded("launcher.settings", &page);
         let page = harness
             .activate_launcher_clock("launcher.settings.clock.event-profile.previous", &page);
-        let page = harness.activate_launcher_clock("launcher.settings.clock.snow", &page);
+        let page = harness.activate_launcher_clock("launcher.settings.clock.snow.previous", &page);
         assert_eq!(
-            control_value(&page, "launcher.settings.clock.snow"),
+            control_value(&page, "launcher.settings.clock.snow.next"),
             Some("Off")
         );
         harness.activate_guarded("launcher.settings.start", &page);
@@ -455,7 +455,7 @@ fn snow_preview_pause_enablement_and_restart_use_the_public_ui() {
         let page = harness.open_clock_settings(&gameplay, UiScreen::PauseClockEvents);
         let paused = harness.clock_state();
         harness.assert_clock_stays_paused(&paused);
-        let page = harness.change_clock_setting("pause.clock.snow", "On", &page);
+        let page = harness.change_clock_setting("pause.clock.snow.next", "Varied", &page);
         let configured = harness.clock_state();
         assert!(configured.settings.events.snow);
         assert_eq!(paused.snow, configured.snow);
@@ -1499,7 +1499,7 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
             let events = h.activate_guarded("pause.events", &menu);
             assert_eq!(events.screen, UiScreen::PauseEvents);
             let ids = control_ids(&events);
-            assert_eq!(ids.len(), 16);
+            assert_eq!(ids.len(), 17);
             assert_eq!(control_value(&events, "pause.events.snow"), Some("Start"));
             assert_eq!(
                 control_value(&events, "pause.events.evergreen"),
@@ -1915,7 +1915,7 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
                 .filter(|id| *id != "pause.events.back")
                 .map(str::to_owned)
                 .collect();
-            assert_eq!(ids.len(), 15);
+            assert_eq!(ids.len(), 16);
             ids.retain(|id| id != "pause.events.evergreen");
             ids.sort_by_key(|id| id == "pause.events.tanks");
             resume_from(h, &events, "pause.events.back");
@@ -2183,7 +2183,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             "coins",
             "tanks",
             "chess",
-            "snow",
+            "cocoa",
             "evergreen",
         ] {
             page = harness.change_clock_setting(&format!("pause.clock.{event}"), "Off", &page);
@@ -2202,6 +2202,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             page = harness.change_clock_setting("pause.clock.duck.next", choice, &page);
         }
         page = harness.change_clock_setting("pause.clock.rain.previous", "Off", &page);
+        page = harness.change_clock_setting("pause.clock.snow.previous", "Off", &page);
         // Look: the time, the date, the theme and the lamps.
         page = harness.activate_guarded("pause.clock.back", &page);
         page = harness.activate_guarded("pause.clock.look", &page);
@@ -2669,9 +2670,10 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
             control_value(&state, "launcher.settings.clock.spider"),
             Some("Off")
         );
-        // This smoke checks for an empty arena between events. Evergreen
-        // keeps a resident until restart, covered by its own smoke test.
+        // This smoke checks for an empty arena between events. Evergreen and
+        // Grass keep residents/soil until restart, covered by their own tests.
         let state = harness.activate_launcher_clock("launcher.settings.clock.evergreen", &state);
+        let state = harness.activate_launcher_clock("launcher.settings.clock.grass", &state);
         // A visit to the chess board holds the slot for up to ten minutes,
         // longer than this smoke waits for an event. Headless tests cover its
         // schedule.
@@ -2705,6 +2707,7 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                         | ClockEventKind::Spider
                         | ClockEventKind::Chess
                         | ClockEventKind::Evergreen
+                        | ClockEventKind::Grass
                 ))));
         assert!((360..=600).contains(&initial.next_event_tick.unwrap()));
         let mut previous = None;
@@ -2762,8 +2765,7 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                         _ => unreachable!(),
                     }
                 }
-                ClockEventKind::Grass
-                | ClockEventKind::ColorCycle
+                ClockEventKind::ColorCycle
                 | ClockEventKind::Marquee
                 | ClockEventKind::CellSwap
                 | ClockEventKind::SlotMachine => {
@@ -2774,7 +2776,8 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                 | ClockEventKind::Spider
                 | ClockEventKind::DigitSlide
                 | ClockEventKind::Chess
-                | ClockEventKind::Evergreen => {
+                | ClockEventKind::Evergreen
+                | ClockEventKind::Grass => {
                     panic!("a kind this smoke switches off was admitted: {kind:?}");
                 }
             }
@@ -2816,15 +2819,16 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             "launcher.settings.clock.coins",
             "launcher.settings.clock.tanks",
             "launcher.settings.clock.chess",
-            "launcher.settings.clock.snow",
+            "launcher.settings.clock.cocoa",
             "launcher.settings.clock.evergreen",
         ] {
             assert_eq!(control_value(&state, id), Some("On"));
             state = harness.activate_guarded(id, &state);
             assert_eq!(control_value(&state, id), Some("Off"));
         }
-        // Crow, Duck, Marquee and Rain are Off a step back from their first choice.
+        // Crow, Duck, Marquee, Rain and Snow are Off a step back from their first choice.
         for (id, first) in [
+            ("snow", "Varied"),
             ("crow", "Varied"),
             ("duck", "Mix"),
             ("marquee", "Random"),

@@ -1133,3 +1133,50 @@ fn a_theme_comes_down_completely_when_the_night_ends() {
         crate::render::render_frame(&normal)
     );
 }
+
+#[test]
+fn translucent_duck_scarf_matches_opaque_lightning_flash() {
+    let base = super::super::duck::CHRISTMAS_SCARF;
+    let flash = 0.9_f32;
+    let fading =
+        super::super::lightning::lit(RenderColor { a: 0.9967, ..base }, CREATURE_LAYER, flash);
+    let mut frame = RenderFrame::default();
+    frame.push_primitive(
+        CREATURE_LAYER,
+        RenderPrimitive::Polygon(RenderPolygon::filled(
+            vec![
+                RenderPoint::new(0.0, 0.0),
+                RenderPoint::new(1.0, 0.0),
+                RenderPoint::new(1.0, 1.0),
+                RenderPoint::new(0.0, 1.0),
+            ],
+            base,
+        )),
+    );
+    frame.push_primitive(
+        CREATURE_LAYER,
+        RenderPrimitive::Polygon(RenderPolygon::filled(
+            vec![
+                RenderPoint::new(2.0, 0.0),
+                RenderPoint::new(3.0, 0.0),
+                RenderPoint::new(3.0, 1.0),
+                RenderPoint::new(2.0, 1.0),
+            ],
+            fading,
+        )),
+    );
+    super::super::lightning::flash(&mut frame, flash);
+    let layer = frame.layers.iter().find(|l| l.z == CREATURE_LAYER).unwrap();
+    let RenderPrimitive::Polygon(opaque_poly) = &layer.primitives[0] else {
+        panic!("expected polygon");
+    };
+    let RenderPrimitive::Polygon(fading_poly) = &layer.primitives[1] else {
+        panic!("expected polygon");
+    };
+    let oc = opaque_poly.fill.unwrap().color;
+    let fc = fading_poly.fill.unwrap().color;
+    assert!(
+        (oc.r - fc.r).abs() < 1e-5 && (oc.g - fc.g).abs() < 1e-5 && (oc.b - fc.b).abs() < 1e-5,
+        "lightning flash discontinuity between opaque {oc:?} and translucent {fc:?}"
+    );
+}

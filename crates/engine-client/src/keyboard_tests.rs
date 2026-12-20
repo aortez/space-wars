@@ -1164,9 +1164,9 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     window.set_ingame_clock_focus_index(12);
     key(&window, Key::UpArrow);
     assert_eq!(focus(), 10);
-    window.set_ingame_clock_focus_index(22);
+    window.set_ingame_clock_focus_index(23);
     key(&window, Key::DownArrow);
-    assert_eq!(focus(), 23);
+    assert_eq!(focus(), 24);
     key(&window, Key::DownArrow);
     assert_eq!(focus(), 0);
     // Back returns to the top page on Events. A on Look opens it, and A on
@@ -1227,7 +1227,7 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     key(&window, Key::Return);
     assert_eq!((page(), focus()), (Page::Start, 0));
     key(&window, Key::UpArrow);
-    assert_eq!(focus(), 15);
+    assert_eq!(focus(), 16);
     key(&window, Key::Return);
     assert_eq!((page(), focus()), (Page::Activities, 3));
     // More holds Controls, Restart, Return to Launcher and App Settings, then

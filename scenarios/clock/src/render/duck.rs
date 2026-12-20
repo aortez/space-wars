@@ -9,8 +9,9 @@ pub(super) fn render(
     debug: bool,
     layout: Layout,
     christmas_lights: f32,
+    flash: f32,
 ) {
-    render_with_course(frame, event, debug, true, layout, christmas_lights);
+    render_with_course(frame, event, debug, true, layout, christmas_lights, flash);
 }
 
 pub(super) fn render_with_course(
@@ -20,6 +21,7 @@ pub(super) fn render_with_course(
     draw_course: bool,
     layout: Layout,
     christmas_lights: f32,
+    flash: f32,
 ) {
     if draw_course {
         render_arena(frame, &event.terrain, event.arena_opacity());
@@ -29,7 +31,15 @@ pub(super) fn render_with_course(
         return;
     }
     render_portals_and_waypoints(frame, event, opacity, layout);
-    render_actor(frame, event, debug, opacity, layout, christmas_lights);
+    render_actor(
+        frame,
+        event,
+        debug,
+        opacity,
+        layout,
+        christmas_lights,
+        flash,
+    );
 }
 
 pub(super) fn render_arena(frame: &mut RenderFrame, terrain: &ArenaTerrain, opacity: f32) {
@@ -255,6 +265,7 @@ fn render_actor(
     opacity: f32,
     layout: Layout,
     christmas_lights: f32,
+    flash: f32,
 ) {
     let radius = event.radius;
     if debug && let Some(arc) = event.debug_arc() {
@@ -362,9 +373,18 @@ fn render_actor(
                 .filter(|v| !v.returning)
                 .map(|v| visitor_scarf_color(v.scarf))
                 .or_else(|| {
-                    (christmas_lights > 0.0).then_some(RenderColor {
-                        a: christmas_lights,
-                        ..CHRISTMAS_SCARF
+                    (christmas_lights > 0.0).then(|| {
+                        let scarf = RenderColor {
+                            a: christmas_lights,
+                            ..CHRISTMAS_SCARF
+                        };
+                        // `lightning::flash` skips translucent fills, so light
+                        // a fading scarf once here to match opaque lighting.
+                        if scarf.a < 1.0 {
+                            lightning::lit(scarf, actor_layer, flash)
+                        } else {
+                            scarf
+                        }
                     })
                 }),
         },

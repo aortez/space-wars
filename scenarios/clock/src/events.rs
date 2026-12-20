@@ -353,7 +353,7 @@ pub const EVENT_CATALOG: [EventDefinition; ClockEventKind::ALL.len()] = [
         kind: ClockEventKind::Snow,
         trigger: ClockEventTrigger::Periodic,
         effect: EventEffect::Arena,
-        duration_ticks: snow::TICKS,
+        duration_ticks: snow::DEEP_TICKS,
         cooldown_ticks: 45 * 60,
     },
     EventDefinition {

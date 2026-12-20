@@ -187,7 +187,7 @@ pub fn chess_uses_compact_face(aspect_ratio: f32) -> bool {
     Layout::new(aspect_ratio).compact_chess_face().is_some()
 }
 
-pub const CLOCK_ACTION_VERSION: u16 = 17;
+pub const CLOCK_ACTION_VERSION: u16 = 18;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
 pub const CLOCK_ACTION_CONFIGURE: u32 = 4;
@@ -1415,8 +1415,22 @@ impl ClockState {
     }
     /// How long `kind` lasts on this display: its catalog length on the
     /// cabinet, and with what was made for the room's old pull at the room's
-    /// pace on another.
+    /// pace on another. For Snow, returns the latched duration of an active
+    /// snowfall, `TICKS` for Flurry, or `DEEP_TICKS` for Deep / Varied.
     pub fn event_duration_ticks(&self, kind: ClockEventKind) -> u64 {
+        if kind == ClockEventKind::Snow {
+            if let Some(ActiveEvent::Snow(snow)) = &self.active_event
+                && snow.kind == ClockEventKind::Snow
+            {
+                return snow.total_ticks();
+            }
+            return match self.config.snow_amount {
+                engine_common::ClockSnowAmount::Flurry => events::snow::TICKS,
+                engine_common::ClockSnowAmount::Varied | engine_common::ClockSnowAmount::Deep => {
+                    events::snow::DEEP_TICKS
+                }
+            };
+        }
         event_duration_ticks(kind, self.aspect_ratio())
     }
     /// The ticks on this display of what takes `ticks` on the cabinet at the
@@ -2089,6 +2103,32 @@ impl ClockState {
         Some(owners)
     }
 
+    /// Physics entities that belong to an outgoing event (and any vacant arena
+    /// terrain it releases) so replacement placement queries ignore them while
+    /// still checking all resident geometry.
+    fn outgoing_event_ids(&self) -> Vec<engine_rapier::world::PhysicsId> {
+        let Some(world) = self.arena.world() else {
+            return Vec::new();
+        };
+        let Some(active) = self.event_kind() else {
+            return Vec::new();
+        };
+        let event_ranges = arena::Owner::Event(active).ranges();
+        let vacant_ranges = if self.duck_visit.is_none() {
+            arena::Owner::Visit.ranges()
+        } else {
+            &[]
+        };
+        world
+            .entity_ids()
+            .filter(|id| {
+                let v = id.value();
+                event_ranges.iter().any(|r| r.contains(&v))
+                    || vacant_ranges.iter().any(|r| r.contains(&v))
+            })
+            .collect()
+    }
+
     /// Why the arena would refuse to start `kind`, if it would: it has no
     /// room for what `kind` adds, or `kind` uses the floor while the resting
     /// residents do not fit the view, so that its floor would be one they do
@@ -2101,19 +2141,24 @@ impl ClockState {
         {
             return Some(Unavailable::LayoutIncompatible);
         }
-        if kind == ClockEventKind::Evergreen && self.grove.is_empty() && self.seed_site(0).is_none()
-        {
-            return Some(Unavailable::Placement);
+        if kind == ClockEventKind::Evergreen && self.grove.is_empty() {
+            let outgoing = self.outgoing_event_ids();
+            if self.seed_site_excluding(0, &outgoing).is_none() {
+                return Some(Unavailable::Placement);
+            }
         }
-        if kind == ClockEventKind::Tanks
-            && events::tanks::placement(
+        if kind == ClockEventKind::Tanks {
+            let outgoing = self.outgoing_event_ids();
+            if events::tanks::placement_excluding(
                 Layout::new(self.aspect_ratio()),
                 self.display,
                 self.arena.world(),
+                &outgoing,
             )
             .is_none()
-        {
-            return Some(Unavailable::Placement);
+            {
+                return Some(Unavailable::Placement);
+            }
         }
         // A visit to the board needs a stage, and a floor no stranded
         // spaceling roams. While the birds are at the board, Chess waits for
@@ -2320,13 +2365,14 @@ impl ClockState {
     }
 
     pub fn event_blocked_by_crow(&self, kind: ClockEventKind) -> bool {
-        matches!(
+        (matches!(
             kind,
             ClockEventKind::Crow
                 | ClockEventKind::Tanks
                 | ClockEventKind::Chess
                 | ClockEventKind::Cocoa
-        ) && self.crow_visit.is_some()
+        ) && self.crow_visit.is_some())
+            || (kind == ClockEventKind::Crow && self.event_kind() == Some(ClockEventKind::Cocoa))
     }
 
     pub fn event_blocked_by_tanks(&self, kind: ClockEventKind) -> bool {
@@ -3011,16 +3057,6 @@ impl ClockState {
             } else {
                 self.floor.acquire(kind);
             }
-            let evergreen_xs: Vec<f32> = self
-                .arena
-                .world()
-                .map(|world| {
-                    self.grove
-                        .iter()
-                        .filter_map(|tree| world.motion(tree.ball()).map(|m| m.position.x))
-                        .collect()
-                })
-                .unwrap_or_default();
             let december = self
                 .reading
                 .and_then(ClockReading::date)
@@ -3033,7 +3069,6 @@ impl ClockState {
                 start,
                 self.config.snow_amount,
                 december,
-                &evergreen_xs,
                 &mut self.arena,
                 self.duck_visit.as_deref_mut(),
                 layout,

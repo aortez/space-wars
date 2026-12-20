@@ -173,6 +173,11 @@ fn compose(state: &ClockState) -> RenderFrame {
         BACKGROUND_LAYER,
         rectangle(layout.bounds_min, layout.bounds_max, BACKGROUND_COLOR, None),
     );
+    if state.duck_visit.is_some()
+        && let Some(crate::events::ActiveEvent::Snow(event)) = &state.active_event
+    {
+        snow::render_backdrop(&mut frame, event);
+    }
     frame::render(&mut frame, state, layout);
     render_canopy(&mut frame, layout);
     let lights = state.appearance().lights;
@@ -403,7 +408,7 @@ fn compose(state: &ClockState) -> RenderFrame {
         meltdown::render(&mut frame, event, layout, state.appearance());
     }
     if let Some(crate::events::ActiveEvent::Snow(event)) = &state.active_event {
-        snow::render(&mut frame, event, layout);
+        snow::render(&mut frame, event, layout, state.duck_visit.is_some());
     }
     if let Some(crate::events::ActiveEvent::Cocoa(visit)) = &state.active_event {
         cocoa::render(&mut frame, visit);
@@ -741,6 +746,7 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
     }
     // Kept outside the marquee's face fade and early return. The duck/course
     // retain their own opacity and geometry while clock content transforms.
+    let flash = flash_level(state);
     if let Some(event) = state.duck_scene() {
         let shared = matches!(&state.active_event, Some(crate::events::ActiveEvent::Rain(rain)) if rain.course().is_some());
         if shared
@@ -754,6 +760,7 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
                 false,
                 layout,
                 lights,
+                flash,
             );
         } else {
             duck::render(
@@ -762,6 +769,7 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
                 state.config.duck_debug_overlay,
                 layout,
                 lights,
+                flash,
             );
         }
     }

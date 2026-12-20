@@ -241,7 +241,7 @@ impl Owner {
 
     /// The identities this owner's bodies take. While other owners keep the
     /// world, letting go removes whatever is left in them.
-    fn ranges(self) -> &'static [Range<u64>] {
+    pub(crate) fn ranges(self) -> &'static [Range<u64>] {
         use ids::canonical::*;
         match self {
             // A drain-joined visit holds both of Falling's walls. The same ids
@@ -255,7 +255,7 @@ impl Owner {
                 FLAPS,
             ],
             Self::Event(ClockEventKind::Snow | ClockEventKind::Evergreen) => {
-                &[SNOW, SNOW_DIGITS, SNOW_DRIFT, SNOWMAN]
+                &[SNOW, SNOW_DIGITS, SNOW_DRIFT]
             }
             Self::Event(ClockEventKind::Aquarium) => &[AQUARIUM_LINER, AQUARIUM_DIGITS],
             Self::Event(ClockEventKind::Explosion) => &[EXPLOSION_CELLS],
@@ -1697,12 +1697,10 @@ pub(crate) mod ids {
         pub(crate) const WOOD_LEDGES: Range<u64> =
             EVERGREEN.end..EVERGREEN.end + crate::fonts::MAX_DIGIT_CELLS as u64;
         /// A single batch of snow with a compound of live face cells, plus
-        /// an optional deep-storm snowdrift compound and 3-ball snowman.
+        /// an optional deep-storm packed snowbank compound.
         pub(crate) const SNOW: Range<u64> = 11_000..11_000 + crate::events::snow::LIMIT as u64;
         pub(crate) const SNOW_DIGITS: Range<u64> = 11_300..11_301;
         pub(crate) const SNOW_DRIFT: Range<u64> = 11_301..11_302;
-        pub(crate) const SNOWMAN: Range<u64> =
-            11_310..11_310 + crate::events::snow::SNOWMAN_BODIES as u64;
         /// The duel, its monotonic material allocator and reserved conversion tail.
         pub(crate) const TANKS: Range<u64> = 20_000..60_000;
         /// Retained soil, the one resident today that outlives its admitting
@@ -1778,7 +1776,6 @@ pub(crate) mod ids {
             ("SNOW", SNOW),
             ("SNOW_DIGITS", SNOW_DIGITS),
             ("SNOW_DRIFT", SNOW_DRIFT),
-            ("SNOWMAN", SNOWMAN),
             ("TANKS", TANKS),
             ("AQUARIUM_LINER", AQUARIUM_LINER),
             ("AQUARIUM_DIGITS", AQUARIUM_DIGITS),

@@ -145,7 +145,7 @@ pub mod wreck;
 pub use damage::MAX_BLOCKS;
 #[cfg(test)]
 use damage::MAX_LOOSE;
-pub use entry::placement;
+pub use entry::{placement, placement_excluding};
 pub use rebuild::SUDDEN_DEATH_TICKS;
 pub use survivor::{MAX_SURVIVOR_BODIES, PARTING_TICKS, REBUILD_BY_TICKS};
 pub use wreck::{BLOW_UP_TICKS, MAX_PIECE_COLLIDERS, MAX_PIECES};

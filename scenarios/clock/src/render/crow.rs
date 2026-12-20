@@ -145,7 +145,12 @@ pub(super) fn silhouette(frame: &mut RenderFrame, pose: &Pose) {
         for (column, ink) in pattern.bytes().enumerate() {
             let color = match ink {
                 b'O' => OUTLINE,
-                b'B' if !pose.pecking && row == 4 && pose.scarf.is_some() => {
+                b'B' if pose.scarf.is_some()
+                    && ((!pose.pecking && row == 4)
+                        || (pose.pecking
+                            && (row == 5 || row == 6)
+                            && (column == 8 || column == 9))) =>
+                {
                     pose.scarf.expect("scarf checked above")
                 }
                 b'B' => BLACK,

@@ -22,8 +22,8 @@ pub fn clear(layout: Layout, display: DisplaySnapshot, scale: f32, x: f32) -> bo
 /// What the tanks' lanes and the hills need not be clear of: the floor, the
 /// event's own bodies, and a stranded spaceling with its perch, which its
 /// beam lifts out as the hills rise.
-fn excluded(world: Option<&PhysicsWorld>) -> Vec<PhysicsId> {
-    world
+fn excluded(world: Option<&PhysicsWorld>, extra_excluded: &[PhysicsId]) -> Vec<PhysicsId> {
+    let mut ids: Vec<PhysicsId> = world
         .into_iter()
         .flat_map(PhysicsWorld::entity_ids)
         .filter(|id| {
@@ -34,7 +34,9 @@ fn excluded(world: Option<&PhysicsWorld>) -> Vec<PhysicsId> {
                 || canonical::STRANDED_THRUSTER.contains(&id.value())
                 || canonical::STRANDED_PERCHES.contains(&id.value())
         })
-        .collect()
+        .collect();
+    ids.extend_from_slice(extra_excluded);
+    ids
 }
 
 pub fn lanes(
@@ -42,6 +44,16 @@ pub fn lanes(
     display: DisplaySnapshot,
     world: Option<&PhysicsWorld>,
     scale: f32,
+) -> Option<[f32; 2]> {
+    lanes_excluding(layout, display, world, scale, &[])
+}
+
+fn lanes_excluding(
+    layout: Layout,
+    display: DisplaySnapshot,
+    world: Option<&PhysicsWorld>,
+    scale: f32,
+    extra_excluded: &[PhysicsId],
 ) -> Option<[f32; 2]> {
     // Leave rounding room when the chosen world x travels through native units.
     let half = BEAM_HALF_WIDTH * scale + layout.pitch * 0.05 + 0.01;
@@ -66,7 +78,7 @@ pub fn lanes(
     if start < right {
         free.push([start, right]);
     }
-    let excluded = excluded(world);
+    let excluded = excluded(world, extra_excluded);
     let candidates: [Option<f32>; 2] = std::array::from_fn(|slot| {
         let direction = if slot == 0 { -1.0 } else { 1.0 };
         free.iter()
@@ -115,6 +127,15 @@ pub fn placement(
     display: DisplaySnapshot,
     world: Option<&PhysicsWorld>,
 ) -> Option<Placement> {
+    placement_excluding(layout, display, world, &[])
+}
+
+pub fn placement_excluding(
+    layout: Layout,
+    display: DisplaySnapshot,
+    world: Option<&PhysicsWorld>,
+    extra_excluded: &[PhysicsId],
+) -> Option<Placement> {
     // The duel is in meters, as the room is.
     let scale = 1.0;
     let width = layout.bounds_max.x - layout.bounds_min.x - 2.0 * layout.frame_width;
@@ -135,12 +156,13 @@ pub fn placement(
             0.0,
             (high - low) * 0.5,
             CollisionGroups::ALL,
-            &excluded(world),
+            &excluded(world, extra_excluded),
         )
     }) {
         return None;
     }
-    let spawn_x = lanes(layout, display, world, scale)?.map(|x| x / scale);
+    let spawn_x =
+        lanes_excluding(layout, display, world, scale, extra_excluded)?.map(|x| x / scale);
     let mut place = Placement::new(canonical::TANKS, BUDGET);
     place.scale = scale;
     place.origin = Vec2::new(0.0, layout.floor_y + ORIGIN * scale);

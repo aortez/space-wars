@@ -1020,13 +1020,10 @@ pub struct ClockSnowState {
     pub drained: u64,
     pub reclaimed_water: u64,
     pub reclaimed_snow: u64,
-    /// Whether this snowfall builds a deep snowdrift and snowman.
+    /// Whether this snowfall uses deep snowpack accumulation.
     #[serde(default)]
     pub deep_drift: bool,
-    /// Whether the self-assembled snowman is currently standing in the arena.
-    #[serde(default)]
-    pub snowman_present: bool,
-    /// Peak snowdrift crest height above the floor, in millimeters.
+    /// Peak packed snowdrift crest height above the floor, in millimeters.
     #[serde(default)]
     pub peak_drift_milli: u32,
 }

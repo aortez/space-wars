@@ -21,13 +21,12 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::cell::Cell;
 
 pub(crate) const LIMIT: usize = 256;
-pub(crate) const DRIFT_COLUMNS: usize = 24;
-pub(crate) const SNOWMAN_BODIES: usize = 3;
+pub(crate) const PACK_COLUMNS: usize = 48;
 const CONTACT_WORK: usize = LIMIT * 40;
 const WATER_LIMIT: usize = 384;
 pub(crate) const BUDGET: Population = Population::new(
-    LIMIT + 1 + 1 + SNOWMAN_BODIES,
-    LIMIT + aquarium::MAX_DIGIT_SOLIDS + DRIFT_COLUMNS + SNOWMAN_BODIES,
+    LIMIT + 1 + 1,
+    LIMIT + aquarium::MAX_DIGIT_SOLIDS + PACK_COLUMNS,
 );
 const FALL: u64 = 15 * 60;
 const MELT: u64 = FALL + 3 * 60;
@@ -35,14 +34,13 @@ const DRAIN: u64 = MELT + 10 * 60;
 const CLEAR: u64 = DRAIN + 10 * 60;
 pub const TICKS: u64 = CLEAR + 2 * 60;
 
-// A deep winter snowfall piles into sculpted drifts halfway up the digits and
-// self-assembles a physical snowman before thawing cleanly into meltwater.
-const DEEP_EMIT_CAP: usize = 340;
-const DEEP_FALL: u64 = 18 * 60;
-const DEEP_ASSEMBLE_END: u64 = DEEP_FALL + 5 * 60;
-const DEEP_MELT: u64 = DEEP_ASSEMBLE_END + 11 * 60;
-const DEEP_DRAIN: u64 = DEEP_MELT + 10 * 60;
-const DEEP_CLEAR: u64 = DEEP_DRAIN + 8 * 60;
+// A deep winter snowfall piles real falling clumps into a granular snowpack
+// that grows strictly where snow lands, relaxes under an angle of repose, and
+// thaws column-by-column back into meltwater.
+const DEEP_FALL: u64 = 28 * 60;
+const DEEP_MELT: u64 = DEEP_FALL + 5 * 60;
+const DEEP_DRAIN: u64 = DEEP_MELT + 12 * 60;
+const DEEP_CLEAR: u64 = DEEP_DRAIN + 12 * 60;
 pub const DEEP_TICKS: u64 = DEEP_CLEAR + 2 * 60;
 
 const DT: f64 = 1.0 / 60.0;
@@ -54,20 +52,32 @@ pub(crate) const HALF: Vec2 = Vec2::new(0.8, 0.4);
 const UNIT: u64 = 160_000;
 const VOLUME: f64 = UNIT as f64 / 1e6;
 const DENSITY: f32 = VOLUME as f32 / (4.0 * HALF.x * HALF.y);
+// Dry cold-storm powder packs around a 14:1 snow-to-water ratio (~71 kg/m^3):
+// 0.16 m^2 water equivalent per clump -> 2.25 m^2 of granular snowpack cross-section.
+pub(crate) const PACK_AREA: f32 = 2.25;
+// Natural angle of repose (~32 deg) for dry settled snow and gentler (~25 deg)
+// while wet and thawing.
+const REPOSE_SLOPE: f32 = 0.62;
+const MELT_REPOSE_SLOPE: f32 = 0.46;
 const DIGITS: PhysicsId = PhysicsId::new(SNOW_DIGITS.start);
 const FACE: BodyId = BodyId::new(DIGITS, BodyRole::PRIMARY);
 const DRIFT_ID: PhysicsId = PhysicsId::new(SNOW_DRIFT.start);
 const DRIFT_BODY: BodyId = BodyId::new(DRIFT_ID, BodyRole::PRIMARY);
 
-pub(crate) const SNOWMAN_RADII: [f32; SNOWMAN_BODIES] = [3.0, 2.15, 1.55];
-const SNOWMAN_DENSITY: f32 = 0.22;
-
-// Contact-only ledges on the face, foliage and consolidated snowdrift must not
+// Contact-only ledges on the face, foliage and consolidated snowpack must not
 // suddenly push a branch or a visiting duck out of the dial. Only snow parcels
-// and the physical snowman stand on CATCH ledges.
-const ORDINARY: CollisionGroups = CollisionGroups::new(1, 1 | 2);
-const FLAKE: CollisionGroups = CollisionGroups::new(2, 1 | 2 | 4);
-pub(crate) const CATCH: CollisionGroups = CollisionGroups::new(4, 2);
+// stand on CATCH / DIGIT_CATCH / PACK_CATCH ledges. Deep blizzards send most
+// flakes in the foreground plane (FLAKE_FORE, outside arena::BIRDS so side
+// walls hold them inside the room), which lands on the floor and growing
+// snowpack (PACK_CATCH) while sweeping cleanly past background digits and
+// evergreen branches so digits cap cleanly and resident evergreens keep their
+// foliage intact under realistic dial-plane snow load.
+const ORDINARY: CollisionGroups = CollisionGroups::new(1, 1 | 2 | 32);
+const FLAKE: CollisionGroups = CollisionGroups::new(2, 1 | 2 | 64 | 128 | 256);
+const FLAKE_FORE: CollisionGroups = CollisionGroups::new(32, 1 | 32 | 256);
+pub(crate) const CATCH: CollisionGroups = CollisionGroups::new(128, 2);
+const DIGIT_CATCH: CollisionGroups = CollisionGroups::new(64, 2);
+const PACK_CATCH: CollisionGroups = CollisionGroups::new(256, 2 | 32);
 pub(crate) fn prepare_contacts(world: &mut PhysicsWorld) {
     world.replace_solver_groups(CollisionGroups::ALL, ORDINARY);
 }
@@ -97,6 +107,8 @@ pub(crate) struct Flake {
     pub variant: usize,
     thaw: u64,
     settled_ticks: u16,
+    overburden: bool,
+    stacked_on_snow: bool,
     tree_contact: TreeContact,
 }
 
@@ -120,130 +132,84 @@ impl Timings {
         emit_cap: LIMIT,
     };
 
-    const DEEP: Self = Self {
-        fall: DEEP_FALL,
-        melt: DEEP_MELT,
-        drain: DEEP_DRAIN,
-        clear: DEEP_CLEAR,
-        total: DEEP_TICKS,
-        emit_cap: DEEP_EMIT_CAP,
-    };
+    fn deep(layout: Layout) -> Self {
+        let span = (layout.bounds_max.x - layout.bounds_min.x - 2.0 * layout.frame_width).max(1.0);
+        let digit_mid = layout.face_origin.y + 4.5 * layout.pitch;
+        let target_avg_h = ((digit_mid - layout.floor_y) * 0.60).clamp(11.0, 26.0);
+        let emit_cap = ((span * target_avg_h / PACK_AREA).round() as usize + 100).clamp(900, 1650);
+        Self {
+            fall: DEEP_FALL,
+            melt: DEEP_MELT,
+            drain: DEEP_DRAIN,
+            clear: DEEP_CLEAR,
+            total: DEEP_TICKS,
+            emit_cap,
+        }
+    }
 }
 
-/// Sculpted snowbank rising halfway up the digits during a deep snowfall.
-pub(crate) struct Drift {
+/// Bottom-up granular snowpack that accumulates strictly from landed clumps,
+/// relaxes under an angle of repose with exact area conservation, and builds
+/// matching `CATCH` colliders so incoming snow settles on the growing drifts.
+pub(crate) struct Snowpack {
     pub left: f32,
     pub right: f32,
     pub floor_y: f32,
-    pub target: [f32; DRIFT_COLUMNS],
-    pub heights: [f32; DRIFT_COLUMNS],
-    column_bumps: [f32; DRIFT_COLUMNS],
+    pub dx: f32,
+    pub max_height_cap: f32,
+    pub wind_dir: f32,
+    pub area: [f32; PACK_COLUMNS],
+    pub heights: [f32; PACK_COLUMNS],
     pub packed_units: usize,
-    peak_packed: usize,
+    thaw_start_packed: usize,
     pub peak_height: f32,
-    pub snowman_x: f32,
-    pub facing: f32,
+    synced_solid: [f32; PACK_COLUMNS],
     collider_inserted: bool,
+    dirty_collider: bool,
     last_sync_tick: u64,
 }
 
-impl Drift {
-    fn new(layout: Layout, seed: u64, evergreen_xs: &[f32]) -> Self {
+impl Snowpack {
+    fn new(layout: Layout, seed: u64) -> Self {
         let left = layout.bounds_min.x + layout.frame_width;
         let right = layout.bounds_max.x - layout.frame_width;
         let floor_y = layout.floor_y;
-        let mut rng = StdRng::seed_from_u64(seed ^ 0x51a0_d41f_7e33_9c21);
-
-        // Choose a snowman perch clear of resident evergreen trunks and framed
-        // beside the center colon so the time stays legible.
-        let candidates = [-28.0_f32, 28.0, -40.0, 40.0, -16.0, 16.0, 0.0];
-        let start = rng.random_range(0..candidates.len());
-        let min_x = left + 11.0;
-        let max_x = right - 11.0;
-        let snowman_x = (0..candidates.len())
-            .map(|offset| candidates[(start + offset) % candidates.len()].clamp(min_x, max_x))
-            .find(|&x| evergreen_xs.iter().all(|&tx| (x - tx).abs() >= 15.0))
-            .unwrap_or_else(|| candidates[start].clamp(min_x, max_x));
-        let facing = if snowman_x <= 0.0 { 1.0 } else { -1.0 };
-
-        // Digits span face_origin.y (-18m) to face_origin.y + 9*pitch (+18m).
-        // Halfway up the digits is y = 0m. Keep top clearance under the canopy
-        // even on strip displays.
-        let digit_bottom = layout.face_origin.y;
-        let digit_mid = digit_bottom + 4.5 * layout.pitch;
-        let max_top = (digit_mid + 3.2).min(layout.canopy_y - 16.0);
-        let shelf_top = (digit_bottom + 3.2 * layout.pitch).min(layout.canopy_y - 21.0);
-        let phase_a: f32 = rng.random_range(0.0..std::f32::consts::TAU);
-        let phase_b: f32 = rng.random_range(0.0..std::f32::consts::TAU);
-
-        let mut target = [0.0; DRIFT_COLUMNS];
-        let span = (right - left).max(1.0);
-        for (i, slot) in target.iter_mut().enumerate() {
-            let u = (i as f32 + 0.5) / DRIFT_COLUMNS as f32;
-            let x = left + u * span;
-            // Deeper windblown flanks near the wooden rails, rolling hills
-            // reaching halfway up the digits across the room.
-            let edge_rise = (2.0 * u - 1.0).powi(2);
-            let wave = 2.6 * (u * std::f32::consts::TAU * 1.4 + phase_a).sin()
-                + 1.4 * (u * std::f32::consts::TAU * 2.7 + phase_b).cos();
-            let mut top_y = (digit_mid - 1.6) + 3.8 * edge_rise + wave;
-            // Smooth shelf around the snowman so its base settles squarely.
-            let dist_snowman = ((x - snowman_x).abs() / 11.5).min(1.0);
-            let shelf_weight = 1.0 - smoothstep_f32(dist_snowman);
-            top_y = top_y * (1.0 - shelf_weight) + shelf_top * shelf_weight;
-            // Gentle dip right around resident evergreen trunks so lit lower
-            // foliage stays visible peeking out of the drift.
-            for &tx in evergreen_xs {
-                let d = ((x - tx).abs() / 14.0).min(1.0);
-                let dip = 1.0 - smoothstep_f32(d);
-                top_y -= dip * 4.2;
-            }
-            let clamped_top = top_y.clamp(floor_y + 4.0, max_top);
-            *slot = (clamped_top - floor_y).max(0.0);
-        }
-        // One gentle 3-tap smoothing pass keeps wind-carved ridges silky without
-        // sharp V-notches around trees or shelves.
-        let raw = target;
-        for i in 1..(DRIFT_COLUMNS - 1) {
-            target[i] = 0.22 * raw[i - 1] + 0.56 * raw[i] + 0.22 * raw[i + 1];
-        }
-
+        let dx = ((right - left) / PACK_COLUMNS as f32).max(1e-3);
+        let max_height_cap = (layout.canopy_y - 12.0 - floor_y).max(6.0);
+        let wind_dir = if (seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 63) == 0 {
+            1.0
+        } else {
+            -1.0
+        };
         Self {
             left,
             right,
             floor_y,
-            target,
-            heights: [0.0; DRIFT_COLUMNS],
-            column_bumps: [0.0; DRIFT_COLUMNS],
+            dx,
+            max_height_cap,
+            wind_dir,
+            area: [0.0; PACK_COLUMNS],
+            heights: [0.0; PACK_COLUMNS],
             packed_units: 0,
-            peak_packed: 0,
+            thaw_start_packed: 0,
             peak_height: 0.0,
-            snowman_x,
-            facing,
+            synced_solid: [0.0; PACK_COLUMNS],
             collider_inserted: false,
+            dirty_collider: false,
             last_sync_tick: 0,
         }
     }
 
-    pub fn column_width(&self) -> f32 {
-        (self.right - self.left) / DRIFT_COLUMNS as f32
-    }
-
     pub fn column_center_x(&self, index: usize) -> f32 {
-        self.left + (index as f32 + 0.5) * self.column_width()
+        self.left + (index as f32 + 0.5) * self.dx
     }
 
-    pub fn column_for_x(&self, x: f32) -> usize {
-        let u = ((x - self.left) / (self.right - self.left).max(1e-3)).clamp(0.0, 0.9999);
-        (u * DRIFT_COLUMNS as f32) as usize
-    }
-
-    /// Interpolated snowdrift surface y coordinate at world `x`.
+    /// Interpolated snowpack surface y coordinate at world `x`.
     pub fn surface_y(&self, x: f32) -> f32 {
         let span = (self.right - self.left).max(1e-3);
-        let scaled = ((x - self.left) / span).clamp(0.0, 1.0) * DRIFT_COLUMNS as f32 - 0.5;
-        let i0 = scaled.floor().clamp(0.0, (DRIFT_COLUMNS - 1) as f32) as usize;
-        let i1 = (i0 + 1).min(DRIFT_COLUMNS - 1);
+        let scaled = ((x - self.left) / span).clamp(0.0, 1.0) * PACK_COLUMNS as f32 - 0.5;
+        let i0 = scaled.floor().clamp(0.0, (PACK_COLUMNS - 1) as f32) as usize;
+        let i1 = (i0 + 1).min(PACK_COLUMNS - 1);
         let t = (scaled - i0 as f32).clamp(0.0, 1.0);
         let h = self.heights[i0] * (1.0 - t) + self.heights[i1] * t;
         self.floor_y + h
@@ -253,67 +219,248 @@ impl Drift {
         self.heights.iter().copied().fold(0.0_f32, f32::max)
     }
 
-    fn record_pack(&mut self, x: f32) {
-        self.packed_units += 1;
-        let col = self.column_for_x(x);
-        for (offset, weight) in [(-1isize, 0.18_f32), (0, 0.36), (1, 0.18)] {
-            let idx = col as isize + offset;
-            if (0..DRIFT_COLUMNS as isize).contains(&idx) {
-                let bump = &mut self.column_bumps[idx as usize];
-                *bump = (*bump + weight).min(2.2);
-            }
-        }
+    pub fn total_area(&self) -> f32 {
+        self.area.iter().sum()
     }
 
-    fn update_heights(&mut self, tick: u64, timings: Timings) {
-        let fill = if tick < timings.fall {
-            let time_frac = smoothstep_f32(tick as f32 / timings.fall as f32);
-            let pack_frac = (self.packed_units as f32 / 90.0).min(1.0);
-            if self.packed_units == 0 {
-                time_frac * 0.08
-            } else {
-                (time_frac * 0.65 + pack_frac * 0.35).min(1.0)
-            }
-        } else if tick < timings.melt {
-            1.0
-        } else if self.peak_packed > 0 {
-            let remain = self.packed_units as f32 / self.peak_packed as f32;
-            smoothstep_f32(remain.clamp(0.0, 1.0))
+    /// Deposit one packed clump's cross-sectional area across the columns
+    /// overlapped by its horizontal footprint `[x - HALF.x, x + HALF.x]`.
+    fn deposit(&mut self, x: f32, amount: f32) {
+        self.packed_units += 1;
+        let x0 = (x - HALF.x).clamp(self.left, self.right);
+        let x1 = (x + HALF.x).clamp(self.left, self.right);
+        let width = x1 - x0;
+        if width <= 1e-4 {
+            let u = ((x - self.left) / (self.right - self.left).max(1e-3)).clamp(0.0, 0.9999);
+            let col = (u * PACK_COLUMNS as f32) as usize;
+            self.area[col] += amount;
         } else {
-            let melt_span = (timings.drain - timings.melt).max(1) as f32;
-            let remain = 1.0 - ((tick - timings.melt) as f32 / melt_span).clamp(0.0, 1.0);
-            smoothstep_f32(remain)
-        };
-        for i in 0..DRIFT_COLUMNS {
-            let desired = (self.target[i] + self.column_bumps[i] * 0.35) * fill;
-            // Smooth rate-limited glide so the drift never jumps abruptly.
-            self.heights[i] += (desired - self.heights[i]) * 0.14;
-            if fill == 0.0 && self.heights[i] < 0.04 {
-                self.heights[i] = 0.0;
+            let c0 = (((x0 - self.left) / self.dx).floor() as isize)
+                .clamp(0, (PACK_COLUMNS - 1) as isize) as usize;
+            let c1 = (((x1 - self.left) / self.dx).floor() as isize)
+                .clamp(0, (PACK_COLUMNS - 1) as isize) as usize;
+            let mut allocated = 0.0_f32;
+            for col in c0..=c1 {
+                let col_left = self.left + col as f32 * self.dx;
+                let col_right = col_left + self.dx;
+                let overlap = (x1.min(col_right) - x0.max(col_left)).max(0.0);
+                let share = amount * (overlap / width);
+                self.area[col] += share;
+                allocated += share;
             }
+            let residual = amount - allocated;
+            if residual.abs() > 1e-6 {
+                self.area[c0] += residual;
+            }
+        }
+        self.dirty_collider = true;
+    }
+
+    /// Pick a non-empty column weighted by stored snow area so deeper drifts
+    /// shed proportionally more meltwater while thin patches clear smoothly.
+    fn pick_thaw_column(&self, rng: &mut StdRng) -> Option<usize> {
+        let total = self.total_area();
+        if total <= 1e-6 {
+            return None;
+        }
+        let mut target = rng.random_range(0.0..total);
+        let mut fallback = None;
+        for (i, &a) in self.area.iter().enumerate() {
+            if a <= 0.0 {
+                continue;
+            }
+            fallback = Some(i);
+            if target <= a {
+                return Some(i);
+            }
+            target -= a;
+        }
+        fallback
+    }
+
+    /// Remove `units` packed clumps (`units * PACK_AREA`) starting at `col`,
+    /// spilling outward to the nearest non-empty column if `col` runs dry.
+    fn thaw_units(&mut self, col: usize, units: usize) {
+        self.packed_units = self.packed_units.saturating_sub(units);
+        if self.packed_units == 0 {
+            self.area = [0.0; PACK_COLUMNS];
+            self.heights = [0.0; PACK_COLUMNS];
+            self.dirty_collider = true;
+            return;
+        }
+        let mut need = units as f32 * PACK_AREA;
+        for dist in 0..PACK_COLUMNS {
+            let candidates = if dist == 0 {
+                [Some(col), None]
+            } else {
+                [
+                    col.checked_sub(dist),
+                    (col + dist < PACK_COLUMNS).then_some(col + dist),
+                ]
+            };
+            for idx in candidates.into_iter().flatten() {
+                if need <= 1e-6 {
+                    break;
+                }
+                let take = self.area[idx].min(need);
+                self.area[idx] -= take;
+                need -= take;
+            }
+            if need <= 1e-6 {
+                break;
+            }
+        }
+        self.dirty_collider = true;
+    }
+
+    /// Strictly area-conserving granular relaxation:
+    /// 1) Angle-of-repose avalanching between adjacent columns,
+    /// 2) Soft canopy clearance redistribution if any peak gets near the canopy,
+    /// 3) Local spike creep so single-column peaks round into natural mounds,
+    /// 4) Gentle downwind surface saltation while the blizzard blows.
+    fn relax(&mut self, wind_active: bool, melting: bool, seconds: f32) {
+        let slope = if melting {
+            MELT_REPOSE_SLOPE
+        } else {
+            REPOSE_SLOPE
+        };
+        let max_dh = self.dx * slope;
+
+        // 1. Angle-of-repose avalanche sweeps (alternating direction avoids bias).
+        for pass in 0..3 {
+            let forward = pass % 2 == 0;
+            for step in 0..(PACK_COLUMNS - 1) {
+                let i = if forward {
+                    step
+                } else {
+                    PACK_COLUMNS - 2 - step
+                };
+                let h0 = self.area[i] / self.dx;
+                let h1 = self.area[i + 1] / self.dx;
+                let diff = h0 - h1;
+                if diff > max_dh {
+                    let move_area = ((diff - max_dh) * 0.30 * self.dx).min(self.area[i] * 0.45);
+                    self.area[i] -= move_area;
+                    self.area[i + 1] += move_area;
+                    self.dirty_collider = true;
+                } else if -diff > max_dh {
+                    let move_area =
+                        (((-diff) - max_dh) * 0.30 * self.dx).min(self.area[i + 1] * 0.45);
+                    self.area[i + 1] -= move_area;
+                    self.area[i] += move_area;
+                    self.dirty_collider = true;
+                }
+            }
+        }
+
+        // 2. Keep clear air space under the emission canopy even on extreme aspects.
+        let cap_area = self.max_height_cap * self.dx;
+        for i in 0..PACK_COLUMNS {
+            if self.area[i] > cap_area {
+                let excess = self.area[i] - cap_area;
+                self.area[i] -= excess;
+                match (i > 0, i + 1 < PACK_COLUMNS) {
+                    (true, true) => {
+                        self.area[i - 1] += 0.5 * excess;
+                        self.area[i + 1] += 0.5 * excess;
+                    }
+                    (true, false) => self.area[i - 1] += excess,
+                    (false, true) => self.area[i + 1] += excess,
+                    (false, false) => self.area[i] += excess,
+                }
+                self.dirty_collider = true;
+            }
+        }
+
+        // 3. Gentle local creep on sharp single-column spikes (preserves broad
+        //    dunes, valleys and digit-shadow troughs while staying area-exact).
+        let spike_thresh = 0.35 * self.dx;
+        for i in 1..(PACK_COLUMNS - 1) {
+            let avg = 0.5 * (self.area[i - 1] + self.area[i + 1]);
+            if self.area[i] > avg + spike_thresh {
+                let give = ((self.area[i] - avg - spike_thresh) * 0.08).min(self.area[i] * 0.15);
+                self.area[i] -= give;
+                self.area[i - 1] += 0.5 * give;
+                self.area[i + 1] += 0.5 * give;
+                self.dirty_collider = true;
+            }
+        }
+
+        // 4. Active storm wind saltation: exposed surface powder slowly creeps
+        //    downwind to bank naturally against the leeward wooden rail.
+        if wind_active {
+            let downwind_pos = self.wind_dir > 0.0;
+            let min_creep = 0.8 * self.dx;
+            let cap_room = (self.max_height_cap - 1.5) * self.dx;
+            let range: Vec<usize> = if downwind_pos {
+                (0..(PACK_COLUMNS - 1)).rev().collect()
+            } else {
+                (1..PACK_COLUMNS).collect()
+            };
+            for i in range {
+                let dst = if downwind_pos { i + 1 } else { i - 1 };
+                let upwind = if downwind_pos {
+                    i.checked_sub(1)
+                } else {
+                    (i + 1 < PACK_COLUMNS).then_some(i + 1)
+                };
+                let exposed = upwind.is_none_or(|u| self.area[i] + 0.3 * self.dx >= self.area[u]);
+                if self.area[i] > min_creep && exposed && self.area[dst] < cap_room {
+                    let gust = 0.65 + 0.35 * (seconds * 1.1 + i as f32 * 0.25).sin();
+                    let blow = (self.area[i] * 0.0022 * gust)
+                        .min(0.055 * self.dx)
+                        .min(cap_room - self.area[dst]);
+                    if blow > 0.0 {
+                        self.area[i] -= blow;
+                        self.area[dst] += blow;
+                        self.dirty_collider = true;
+                    }
+                }
+            }
+        }
+
+        for i in 0..PACK_COLUMNS {
+            self.heights[i] = (self.area[i] / self.dx).max(0.0);
         }
         self.peak_height = self.peak_height.max(self.max_height());
     }
 
     fn sync_collider(&mut self, world: &mut PhysicsWorld, tick: u64, force: bool) {
-        if !force && tick.saturating_sub(self.last_sync_tick) < 6 {
+        if !force && (!self.dirty_collider || tick.saturating_sub(self.last_sync_tick) < 4) {
+            return;
+        }
+        // Compute effective collider top heights and skip rebuilding identical
+        // geometry (avoiding thousands of redundant Rapier collider replacements).
+        let mut next_solid = [0.0_f32; PACK_COLUMNS];
+        let mut changed = force;
+        for i in 0..PACK_COLUMNS {
+            let solid_h = self.heights[i] - 0.22;
+            let effective = if solid_h < 0.14 { 0.0 } else { solid_h };
+            next_solid[i] = effective;
+            let prev = self.synced_solid[i];
+            if (effective > 0.0) != (prev > 0.0) || (effective - prev).abs() >= 0.08 {
+                changed = true;
+            }
+        }
+        self.dirty_collider = false;
+        if !changed {
             return;
         }
         self.last_sync_tick = tick;
-        let half_w = self.column_width() * 0.52;
-        let specs: Vec<_> = self
-            .heights
+        self.synced_solid = next_solid;
+        let half_w = self.dx * 0.50;
+        let specs: Vec<_> = next_solid
             .iter()
             .enumerate()
-            .filter_map(|(i, &h)| {
-                if h < 0.25 {
+            .filter_map(|(i, &solid_h)| {
+                if solid_h <= 0.0 {
                     return None;
                 }
-                let half_h = h * 0.5;
+                let half_h = solid_h * 0.5;
                 Some(ColliderSpec {
                     local_position: Vec2::new(self.column_center_x(i), self.floor_y + half_h),
-                    solver_groups: CATCH,
-                    friction: 0.95,
+                    solver_groups: PACK_CATCH,
+                    friction: 0.78,
                     restitution: 0.0,
                     ..ColliderSpec::cuboid(
                         ColliderId::new(DRIFT_ID, ColliderRole::PRIMARY, i as u16),
@@ -345,182 +492,8 @@ impl Drift {
             let _ = world.remove_entity(DRIFT_ID);
             self.collider_inserted = false;
         }
+        self.synced_solid = [0.0; PACK_COLUMNS];
     }
-}
-
-/// One physical snowball of the self-assembling snowman.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Snowball {
-    pub body: BodyId,
-    pub position: Vec2,
-    pub angle: f32,
-    pub base_radius: f32,
-    pub scale: f32,
-    spawn_tick: u64,
-}
-
-/// Self-assembling physical 3-ball snowman standing on top of the deep drift.
-pub(crate) struct Snowman {
-    pub anchor_x: f32,
-    pub facing: f32,
-    pub balls: [Option<Snowball>; SNOWMAN_BODIES],
-    pub assemble_start: u64,
-    pub accessories: f32,
-    pub melt_scale: f32,
-    pub hat_tilt: f32,
-}
-
-impl Snowman {
-    fn new(anchor_x: f32, facing: f32, assemble_start: u64) -> Self {
-        Self {
-            anchor_x,
-            facing,
-            balls: [None; SNOWMAN_BODIES],
-            assemble_start,
-            accessories: 0.0,
-            melt_scale: 1.0,
-            hat_tilt: -0.09 * facing,
-        }
-    }
-
-    pub fn is_present(&self) -> bool {
-        self.balls.iter().any(Option::is_some) && self.melt_scale > 0.08
-    }
-
-    fn spawn_ball(&mut self, index: usize, pos: Vec2, tick: u64, world: &mut PhysicsWorld) {
-        let entity = PhysicsId::new(SNOWMAN.start + index as u64);
-        let body = BodyId::new(entity, BodyRole::PRIMARY);
-        let radius = SNOWMAN_RADII[index];
-        let collider = ColliderSpec {
-            density: SNOWMAN_DENSITY,
-            friction: 0.95,
-            restitution: 0.04,
-            solver_groups: FLAKE,
-            ..ColliderSpec::ball(ColliderId::new(entity, ColliderRole::PRIMARY, 0), radius)
-        };
-        let spec = BodySpec {
-            position: pos,
-            linear_velocity: Vec2::new(0.0, -1.5),
-            angular_velocity: 0.0,
-            linear_damping: 1.8,
-            angular_damping: 4.5,
-            soft_ccd_prediction: 0.4,
-            ..Default::default()
-        };
-        assert!(world.insert_body(body, spec, &[collider]));
-        self.balls[index] = Some(Snowball {
-            body,
-            position: pos,
-            angle: 0.0,
-            base_radius: radius,
-            scale: 0.25,
-            spawn_tick: tick,
-        });
-    }
-
-    fn step(&mut self, tick: u64, drift: &Drift, timings: Timings, world: &mut PhysicsWorld) {
-        if tick < self.assemble_start {
-            return;
-        }
-        let elapsed = tick - self.assemble_start;
-        // Sequential self-assembly over 5 seconds:
-        // base (0.15s) -> torso (1.45s) -> head (2.65s) -> scarf/carrot/hat (3.5..5.0s).
-        if tick < timings.melt {
-            if self.balls[0].is_none() && elapsed >= 9 {
-                let surface = drift.surface_y(self.anchor_x);
-                let pos = Vec2::new(self.anchor_x, surface + SNOWMAN_RADII[0] + 0.15);
-                self.spawn_ball(0, pos, tick, world);
-            }
-            if self.balls[1].is_none()
-                && elapsed >= 87
-                && let Some(base) = self.balls[0]
-            {
-                let pos = Vec2::new(
-                    base.position.x,
-                    base.position.y + SNOWMAN_RADII[0] + SNOWMAN_RADII[1] + 0.5,
-                );
-                self.spawn_ball(1, pos, tick, world);
-            }
-            if self.balls[2].is_none()
-                && elapsed >= 159
-                && let Some(torso) = self.balls[1]
-            {
-                let pos = Vec2::new(
-                    torso.position.x,
-                    torso.position.y + SNOWMAN_RADII[1] + SNOWMAN_RADII[2] + 0.45,
-                );
-                self.spawn_ball(2, pos, tick, world);
-            }
-            // Accessories appear smoothly over ticks 210..300 (3.5s..5.0s).
-            self.accessories = smoothstep_f32((elapsed as f32 - 210.0) / 90.0);
-        } else {
-            let remain = if drift.peak_packed > 0 {
-                (drift.packed_units as f32 / drift.peak_packed as f32).clamp(0.0, 1.0)
-            } else {
-                let span = (timings.drain - timings.melt).max(1) as f32;
-                (1.0 - (tick - timings.melt) as f32 / span).clamp(0.0, 1.0)
-            };
-            self.melt_scale = remain.sqrt();
-            self.hat_tilt = (-0.09 + (1.0 - self.melt_scale) * 0.48) * self.facing;
-            if self.melt_scale <= 0.08 {
-                self.remove_all(world);
-                return;
-            }
-        }
-
-        // Update visual growth scale for each snowball.
-        for ball in self.balls.iter_mut().flatten() {
-            let grow = smoothstep_f32((tick.saturating_sub(ball.spawn_tick)) as f32 / 54.0);
-            ball.scale = (0.25 + 0.75 * grow) * self.melt_scale;
-        }
-
-        // Gentle upright stack alignment so the three snowballs stay stacked
-        // naturally on the snowbank while still wobbling physically if bumped.
-        if let Some(base) = self.balls[0] {
-            if let Some(torso) = self.balls[1] {
-                let dx = base.position.x - torso.position.x;
-                if dx.abs() < 4.5 {
-                    let motion = world.motion(torso.body).unwrap();
-                    let ax = (dx * 16.0 - motion.linear_velocity.x * 4.5).clamp(-22.0, 22.0);
-                    world.apply_velocity_delta(torso.body, Vec2::new(ax * DT as f32, 0.0), false);
-                }
-            }
-            if let (Some(torso), Some(head)) = (self.balls[1], self.balls[2]) {
-                let dx = torso.position.x - head.position.x;
-                if dx.abs() < 3.8 {
-                    let motion = world.motion(head.body).unwrap();
-                    let ax = (dx * 18.0 - motion.linear_velocity.x * 5.0).clamp(-24.0, 24.0);
-                    world.apply_velocity_delta(head.body, Vec2::new(ax * DT as f32, 0.0), false);
-                }
-            }
-        }
-    }
-
-    fn observe(&mut self, world: &PhysicsWorld) {
-        for slot in &mut self.balls {
-            if let Some(ball) = slot {
-                if let Some(motion) = world.motion(ball.body) {
-                    ball.position = motion.position;
-                    ball.angle = motion.angle;
-                } else {
-                    *slot = None;
-                }
-            }
-        }
-    }
-
-    fn remove_all(&mut self, world: &mut PhysicsWorld) {
-        for slot in &mut self.balls {
-            if let Some(ball) = slot.take() {
-                let _ = world.remove_entity(ball.body.entity);
-            }
-        }
-    }
-}
-
-fn smoothstep_f32(t: f32) -> f32 {
-    let x = t.clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
 }
 
 fn choose_deep(start: &Start, amount: ClockSnowAmount, seed: u64, december: bool) -> bool {
@@ -556,8 +529,7 @@ pub(crate) struct Snow {
     rng: StdRng,
     free_slots: Vec<usize>,
     pub flakes: Vec<Flake>,
-    pub drift: Option<Drift>,
-    pub snowman: Option<Snowman>,
+    pub snowpack: Option<Snowpack>,
     cells: Vec<aquarium::Obstacle>,
     pub water: WaterWorld,
     stats: ClockSnowState,
@@ -569,7 +541,6 @@ impl Snow {
         start: Start,
         amount: ClockSnowAmount,
         december: bool,
-        evergreen_xs: &[f32],
         arena: &mut ClockArena,
         mut duck: Option<&mut DuckEvent>,
         layout: Layout,
@@ -578,7 +549,11 @@ impl Snow {
         segments: &mut [SegmentState],
     ) -> Self {
         let deep = choose_deep(&start, amount, seed, december);
-        let timings = if deep { Timings::DEEP } else { Timings::FLURRY };
+        let timings = if deep {
+            Timings::deep(layout)
+        } else {
+            Timings::FLURRY
+        };
         let kind = match start {
             Start::Snow => ClockEventKind::Snow,
             Start::Seed(_) | Start::Resident => ClockEventKind::Evergreen,
@@ -592,7 +567,7 @@ impl Snow {
                 seed,
                 ResponsiveFloor::new(
                     FloorShape {
-                        max_gap: 1.8,
+                        max_gap: if deep { 2.6 } else { 1.8 },
                         max_drop: 8.,
                         ..FloorShape::clock(layout)
                     },
@@ -618,10 +593,7 @@ impl Snow {
         if let Some(floor) = panels {
             floor.shape.configure_at(&mut water, floor.opening);
         }
-        let drift = deep.then(|| Drift::new(layout, seed, evergreen_xs));
-        let snowman = drift
-            .as_ref()
-            .map(|d| Snowman::new(d.snowman_x, d.facing, timings.fall));
+        let snowpack = deep.then(|| Snowpack::new(layout, seed));
         let stats = ClockSnowState {
             deep_drift: deep,
             ..Default::default()
@@ -638,8 +610,7 @@ impl Snow {
             rng: StdRng::seed_from_u64(seed),
             free_slots: (0..LIMIT).rev().collect(),
             flakes: Vec::with_capacity(LIMIT),
-            drift,
-            snowman,
+            snowpack,
             cells: Vec::new(),
             water,
             stats,
@@ -667,7 +638,7 @@ impl Snow {
                 let half = (cell.max - cell.min) * 0.5;
                 ColliderSpec {
                     local_position: (cell.min + cell.max) * 0.5,
-                    solver_groups: CATCH,
+                    solver_groups: DIGIT_CATCH,
                     friction: 0.95,
                     restitution: 0.,
                     ..ColliderSpec::cuboid(
@@ -694,6 +665,10 @@ impl Snow {
         self.cells = cells;
     }
 
+    pub fn total_ticks(&self) -> u64 {
+        self.timings.total
+    }
+
     pub fn phase(&self) -> (EventPhase, u64) {
         if let Some(growth) = &self.growth {
             return (EventPhase::Growing, growth.elapsed);
@@ -717,47 +692,70 @@ impl Snow {
         let cap = self.timings.emit_cap;
         let fall = self.timings.fall;
         // Stratify the showers over time. A missed slot is never owed.
-        if self.tick * cap as u64 / fall == (self.tick + 1) * cap as u64 / fall {
-            return;
-        }
-        if self.stats.emitted >= cap || self.free_slots.is_empty() {
-            self.stats.throttled += 1;
+        let due =
+            ((self.tick + 1) * cap as u64 / fall).saturating_sub(self.tick * cap as u64 / fall);
+        if due == 0 {
             return;
         }
         let edge = self.layout.bounds_max.x - self.layout.frame_width - HALF.x;
-        let deep = self.drift.is_some();
-        for _ in 0..6 {
-            let x = self.rng.random_range(-edge..edge);
-            let position = Vec2::new(x, self.layout.canopy_y - HALF.y);
-            // Don't aim at already deep stacks. Incoming and displaced
-            // parcels still collide normally and are never clipped to a cap.
-            let mut layers = 0;
-            let mut digit = self.cells.iter().any(|c| x >= c.min.x && x <= c.max.x);
-            for f in &self.flakes {
-                if (f.position.x - x).abs() >= HALF.x {
+        let deep = self.snowpack.is_some();
+        let spawn_edge = if deep { (edge - 2.0).max(1.0) } else { edge };
+        for _ in 0..due {
+            if self.stats.emitted >= cap || self.free_slots.is_empty() {
+                self.stats.throttled += 1;
+                return;
+            }
+            let mut spawned = false;
+            for _ in 0..6 {
+                let x = self.rng.random_range(-spawn_edge..spawn_edge);
+                let position = Vec2::new(x, self.layout.canopy_y - HALF.y);
+                if let Some(pack) = &self.snowpack {
+                    if pack.surface_y(x) + 3.0 >= position.y
+                        || !world.current_cuboid_is_clear(
+                            position,
+                            0.,
+                            HALF,
+                            CollisionGroups::ALL,
+                            &[],
+                        )
+                    {
+                        continue;
+                    }
+                    self.insert(world, position);
+                    spawned = true;
+                    break;
+                }
+                // Don't aim at already deep live stacks in a flurry. Incoming
+                // and displaced parcels still collide normally.
+                let mut layers = 0;
+                let mut digit = self.cells.iter().any(|c| x >= c.min.x && x <= c.max.x);
+                for f in &self.flakes {
+                    if (f.position.x - x).abs() >= HALF.x {
+                        continue;
+                    }
+                    if f.support != Support::Air || f.drifting {
+                        layers += 1;
+                        digit |= f.support == Support::Digit;
+                    }
+                }
+                let target = if digit {
+                    0.5 * self.layout.pitch
+                } else {
+                    1.5 * self.layout.pitch
+                };
+                if (layers + 1) as f32 * HALF.y * 2.0 > target
+                    || !world.current_cuboid_is_clear(position, 0., HALF, CollisionGroups::ALL, &[])
+                {
                     continue;
                 }
-                if f.support != Support::Air || f.drifting {
-                    layers += 1;
-                    digit |= f.support == Support::Digit;
-                }
+                self.insert(world, position);
+                spawned = true;
+                break;
             }
-            let target = if deep {
-                (if digit { 0.85 } else { 2.4 }) * self.layout.pitch
-            } else if digit {
-                0.5 * self.layout.pitch
-            } else {
-                1.5 * self.layout.pitch
-            };
-            if (layers + 1) as f32 * HALF.y * 2.0 > target
-                || !world.current_cuboid_is_clear(position, 0., HALF, CollisionGroups::ALL, &[])
-            {
-                continue;
+            if !spawned {
+                self.stats.throttled += 1;
             }
-            self.insert(world, position);
-            return;
         }
-        self.stats.throttled += 1;
     }
 
     fn insert(&mut self, world: &mut PhysicsWorld, position: Vec2) {
@@ -766,28 +764,60 @@ impl Snow {
         };
         let entity = PhysicsId::new(SNOW.start + slot as u64);
         let body = BodyId::new(entity, BodyRole::PRIMARY);
+        let solver_groups = if self.snowpack.is_some() {
+            let on_digits = self
+                .flakes
+                .iter()
+                .filter(|f| f.support == Support::Digit)
+                .count();
+            // Send dial-plane flakes until the digits hold a natural snow cap
+            // (~50-65 clumps), then route the blizzard through the foreground
+            // plane so snow keeps sweeping past the face onto the growing drifts.
+            // If a minute tick drops digit snow, on_digits dips and re-caps it.
+            let dial_plane = on_digits < 50 && self.stats.emitted.is_multiple_of(3);
+            if dial_plane { FLAKE } else { FLAKE_FORE }
+        } else {
+            FLAKE
+        };
         let collider = ColliderSpec {
             density: DENSITY,
-            friction: 1.0,
+            friction: if self.snowpack.is_some() { 0.80 } else { 1.0 },
             restitution: 0.0,
-            solver_groups: FLAKE,
+            solver_groups,
             ..ColliderSpec::cuboid(
                 ColliderId::new(entity, ColliderRole::PRIMARY, 0),
                 HALF.x,
                 HALF.y,
             )
         };
+        let (init_vx, init_vy, damping) = if let Some(pack) = &self.snowpack {
+            (
+                self.rng.random_range(-4.0..4.0) + pack.wind_dir * 2.5,
+                -4.5,
+                0.65,
+            )
+        } else {
+            (self.rng.random_range(-4.0..4.0), -1.5, 0.86)
+        };
         let spec = BodySpec {
             position,
-            linear_velocity: Vec2::new(self.rng.random_range(-4.0..4.0), -1.5),
+            linear_velocity: Vec2::new(init_vx, init_vy),
             angular_velocity: self.rng.random_range(-0.8..0.8),
-            linear_damping: 0.86,
+            linear_damping: damping,
             angular_damping: 2.5,
             soft_ccd_prediction: 0.35,
             ..Default::default()
         };
         assert!(world.insert_body(body, spec, &[collider]));
-        let thaw = self.rng.random_range(self.timings.melt..self.timings.drain);
+        let thaw_end = if self.snowpack.is_some() {
+            self.timings
+                .drain
+                .saturating_sub(60)
+                .max(self.timings.melt + 1)
+        } else {
+            self.timings.drain
+        };
+        let thaw = self.rng.random_range(self.timings.melt..thaw_end);
         self.flakes.push(Flake {
             body,
             slot,
@@ -797,6 +827,8 @@ impl Snow {
             drifting: true,
             variant: self.stats.emitted,
             settled_ticks: 0,
+            overburden: false,
+            stacked_on_snow: false,
             tree_contact: TreeContact::Never,
             thaw,
         });
@@ -804,29 +836,38 @@ impl Snow {
         self.stats.peak_live = self.stats.peak_live.max(self.flakes.len());
     }
 
-    /// Pack settled floor flakes into the rising deep snowdrift so the storm
-    /// stays crisp and swirling while keeping live rigid bodies well below LIMIT.
-    fn pack_into_drift(&mut self, world: &mut PhysicsWorld) {
-        let Some(drift) = self.drift.as_mut() else {
+    /// Pack settled or overburdened floor clumps directly into the snowpack
+    /// column(s) where they actually sit. Leaves a crisp top layer of live
+    /// clumps resting on the crust once snowfall stops.
+    fn pack_into_snowpack(&mut self, world: &mut PhysicsWorld) {
+        let Some(pack) = self.snowpack.as_mut() else {
             return;
         };
+        let snowing = self.tick < self.timings.fall;
         let mut live = self.flakes.len();
         let mut packed_this_tick = 0usize;
         self.flakes.retain(|f| {
-            if packed_this_tick >= 4 {
+            if packed_this_tick >= 8 {
                 return true;
             }
-            let buried = f.position.y < drift.surface_y(f.position.x) - 1.2;
-            let settled_floor = f.support == Support::Floor && !f.drifting;
-            let ready = buried
-                || (settled_floor
-                    && (f.settled_ticks >= 55 || (live > 140 && f.settled_ticks >= 18)));
-            if !ready {
+            let surface = pack.surface_y(f.position.x);
+            let buried = f.position.y < surface - 0.35;
+            let on_ground = (f.support == Support::Floor
+                || (f.support == Support::Air && f.position.y <= surface + 1.25))
+                && !f.drifting;
+            let overburdened = on_ground && f.overburden;
+            // Clumps tipped on end against a sloped drift step slump directly
+            // into the snowpack instead of standing vertically on a slope.
+            let tipped_on_slope = on_ground && f.angle.abs() > 0.55 && f.settled_ticks >= 4;
+            let consolidated = snowing
+                && on_ground
+                && (f.settled_ticks >= 24 || (live > 175 && f.settled_ticks >= 5));
+            if !(buried || overburdened || tipped_on_slope || consolidated) {
                 return true;
             }
             assert!(world.remove_entity(f.body.entity));
             self.free_slots.push(f.slot);
-            drift.record_pack(f.position.x);
+            pack.deposit(f.position.x, PACK_AREA);
             live -= 1;
             packed_this_tick += 1;
             false
@@ -865,35 +906,64 @@ impl Snow {
             }
         });
 
-        // Thaw packed snowdrift units steadily into WaterWorld across [melt..drain).
-        if let Some(drift) = self.drift.as_mut() {
-            if drift.peak_packed == 0 && drift.packed_units > 0 {
-                drift.peak_packed = drift.packed_units;
+        // Thaw packed snowpack columns smoothly across [melt..drain - 30) using
+        // a cumulative target so both small and deep snowpacks thaw steadily
+        // across the full melt interval rather than exhausting early.
+        if let Some(pack) = self.snowpack.as_mut()
+            && pack.packed_units > 0
+        {
+            if pack.thaw_start_packed == 0 {
+                pack.thaw_start_packed = pack.packed_units;
             }
-            if drift.packed_units > 0 {
-                let remaining_ticks = self.timings.drain.saturating_sub(self.tick).max(1) as usize;
-                let quota = drift.packed_units.div_ceil(remaining_ticks);
-                for _ in 0..quota {
-                    let col = self.rng.random_range(0..DRIFT_COLUMNS);
-                    let x = drift.column_center_x(col)
-                        + self.rng.random_range(-0.4..0.4) * drift.column_width();
-                    let y = drift.surface_y(x).max(drift.floor_y + 0.4);
-                    match self.water.add_falling(Parcel {
-                        position: Vec2::new(x, y),
-                        velocity: Vec2::new(self.rng.random_range(-0.8..0.8), -1.2),
-                        volume: VOLUME,
-                        duration: 0.09,
-                        horizontal_bounds: None,
-                    }) {
-                        Ok(()) => {
-                            drift.packed_units -= 1;
-                        }
-                        Err(WaterError::Capacity) => {
-                            self.stats.deferred += 1;
-                            break;
-                        }
-                        Err(e) => panic!("snow drift melt: {e}"),
+            let target_done = self
+                .timings
+                .drain
+                .saturating_sub(30)
+                .max(self.timings.melt + 1);
+            let thaw_span = target_done.saturating_sub(self.timings.melt).max(1) as f64;
+            let progress = ((self.tick + 1).saturating_sub(self.timings.melt) as f64 / thaw_span)
+                .clamp(0.0, 1.0);
+            let want_remaining =
+                ((1.0 - progress) * pack.thaw_start_packed as f64).floor() as usize;
+            let mut quota = if self.tick + 1 >= target_done {
+                pack.packed_units
+            } else {
+                pack.packed_units.saturating_sub(want_remaining)
+            };
+            while quota > 0 && pack.packed_units > 0 {
+                let Some(col) = pack.pick_thaw_column(&mut self.rng) else {
+                    break;
+                };
+                // Bundle 2..=3 melt units into one parcel when in-flight water
+                // load is high so large snowdrifts stay comfortably inside
+                // WATER_LIMIT while preserving exact mass accounting.
+                let bundle_cap = if self.water.parcels().len() > WATER_LIMIT / 2 || quota > 4 {
+                    3
+                } else if quota > 2 {
+                    2
+                } else {
+                    1
+                };
+                let bundle = bundle_cap.min(quota).min(pack.packed_units);
+                let x = (pack.column_center_x(col) + self.rng.random_range(-0.42..0.42) * pack.dx)
+                    .clamp(pack.left + 0.5, pack.right - 0.5);
+                let y = pack.surface_y(x).max(pack.floor_y + 0.5);
+                match self.water.add_falling(Parcel {
+                    position: Vec2::new(x, y),
+                    velocity: Vec2::new(self.rng.random_range(-0.9..0.9), -1.5),
+                    volume: bundle as f64 * VOLUME,
+                    duration: 0.09,
+                    horizontal_bounds: None,
+                }) {
+                    Ok(()) => {
+                        pack.thaw_units(col, bundle);
+                        quota -= bundle;
                     }
+                    Err(WaterError::Capacity) => {
+                        self.stats.deferred += 1;
+                        break;
+                    }
+                    Err(e) => panic!("snowpack melt: {e}"),
                 }
             }
         }
@@ -905,32 +975,48 @@ impl Snow {
         }
         let world = arena.world_mut().unwrap();
         let tm = self.timings;
+        let seconds = self.tick as f32 / 60.0;
         if self.tick < tm.fall {
             self.emit(world);
-            self.pack_into_drift(world);
+        }
+        if self.tick < tm.melt {
+            self.pack_into_snowpack(world);
         }
         if self.tick >= tm.melt {
             self.melt(world);
         }
-        if let Some(drift) = self.drift.as_mut() {
-            if self.tick == tm.melt && drift.peak_packed == 0 {
-                drift.peak_packed = drift.packed_units;
-            }
-            drift.update_heights(self.tick, tm);
+        if let Some(pack) = self.snowpack.as_mut() {
+            let wind_active = self.tick < tm.fall;
+            let melting = self.tick >= tm.melt;
+            pack.relax(wind_active, melting, seconds);
             let force = self.tick == tm.fall || self.tick == tm.melt || self.tick == tm.drain;
-            drift.sync_collider(world, self.tick, force);
-            if let Some(snowman) = self.snowman.as_mut() {
-                snowman.step(self.tick, drift, tm, world);
-            }
+            pack.sync_collider(world, self.tick, force);
         }
-        // A light crosswind works against air drag on moving flakes. A
-        // pile never gets a sideways kick just for losing one manifold.
-        let seconds = self.tick as f32 / 60.0;
-        let wind_gain = if self.drift.is_some() { 0.088 } else { 0.065 };
-        for f in self.flakes.iter().filter(|f| f.drifting) {
-            let gust = (seconds * 1.8 + f.position.y * 0.055).sin()
-                + 0.5 * (seconds * 3. + f.variant as f32).sin();
-            world.apply_velocity_delta(f.body, Vec2::X * (gust * wind_gain), false);
+        // A crosswind works against air drag on moving flakes. Deep storms add
+        // a seeded prevailing blizzard wind so flakes naturally drift into
+        // asymmetric windblown banks against obstacles and the downwind rail,
+        // and scour excess upper-layer snow off already-capped digit ledges.
+        if let Some(pack) = &self.snowpack {
+            let prevail = pack.wind_dir * (0.054 + 0.032 * (seconds * 0.65).sin());
+            let wind_active = self.tick < tm.fall;
+            for f in &self.flakes {
+                if f.drifting {
+                    let gust = (seconds * 1.8 + f.position.y * 0.055).sin()
+                        + 0.5 * (seconds * 3. + f.variant as f32).sin();
+                    world.apply_velocity_delta(f.body, Vec2::X * (prevail + gust * 0.068), false);
+                } else if wind_active && f.support == Support::Digit && f.stacked_on_snow {
+                    // Upper snow stacked above a digit's base snow cap catches
+                    // the gale and tumbles off the ledge onto the snowpack below.
+                    let shove = Vec2::new(pack.wind_dir * 1.45, 0.25);
+                    world.apply_velocity_delta(f.body, shove, true);
+                }
+            }
+        } else {
+            for f in self.flakes.iter().filter(|f| f.drifting) {
+                let gust = (seconds * 1.8 + f.position.y * 0.055).sin()
+                    + 0.5 * (seconds * 3. + f.variant as f32).sin();
+                world.apply_velocity_delta(f.body, Vec2::X * (gust * 0.065), false);
+            }
         }
         let hull = player
             .as_deref()
@@ -965,6 +1051,7 @@ impl Snow {
         let world = arena.world_mut().unwrap();
         let work = Cell::new(CONTACT_WORK);
         let mut below = [None; LIMIT];
+        let mut has_above = [false; LIMIT];
         let mut supports = [Support::Air; LIMIT];
         let mut freed = Vec::new();
         self.flakes.retain_mut(|f| {
@@ -1003,13 +1090,16 @@ impl Snow {
                 } else if DUCK.contains(&other) || CROW.contains(&other) {
                     Support::Actor
                 } else {
-                    // Includes the floor, consolidated SNOW_DRIFT, and SNOWMAN.
+                    // Includes the floor and the consolidated SNOW_DRIFT snowpack.
                     Support::Floor
                 };
             }
             true
         });
         self.free_slots.extend(freed);
+        for lower in below.into_iter().flatten() {
+            has_above[lower] = true;
+        }
         // Resolve each stack to its supporting material, counting a parcel
         // only once even when the solver has several points under it.
         let live = self.flakes.len();
@@ -1033,14 +1123,13 @@ impl Snow {
                 _ => {}
             }
             f.support = supports[i];
+            f.overburden = has_above[f.slot];
+            f.stacked_on_snow = below[f.slot].is_some();
             if f.support == Support::Floor && !f.drifting {
                 f.settled_ticks = f.settled_ticks.saturating_add(1);
             } else {
                 f.settled_ticks = 0;
             }
-        }
-        if let Some(snowman) = self.snowman.as_mut() {
-            snowman.observe(world);
         }
         self.stats.peak_contacts = self.stats.peak_contacts.max(CONTACT_WORK - work.get());
         self.stats.peak_tree_load_kg = self
@@ -1053,7 +1142,7 @@ impl Snow {
     pub fn diagnostics(&self) -> ClockSnowState {
         let mut s = self.stats;
         s.ticks = self.tick;
-        let packed = self.drift.as_ref().map_or(0, |d| d.packed_units);
+        let packed = self.snowpack.as_ref().map_or(0, |p| p.packed_units);
         s.admitted = s.emitted as u64 * UNIT;
         s.frozen = (self.flakes.len() + packed) as u64 * UNIT;
         s.on_floor = packed;
@@ -1067,12 +1156,11 @@ impl Snow {
             }
         }
         s.tree_load_kg = s.on_tree as u64 * (UNIT / 1000);
-        s.deep_drift = self.drift.is_some();
-        s.snowman_present = self.snowman.as_ref().is_some_and(Snowman::is_present);
+        s.deep_drift = self.snowpack.is_some();
         s.peak_drift_milli = self
-            .drift
+            .snowpack
             .as_ref()
-            .map_or(0, |d| (d.peak_height * 1000.0).round().max(0.0) as u32);
+            .map_or(0, |p| (p.peak_height * 1000.0).round().max(0.0) as u32);
         let water = self.water.stats();
         let units = |v: f64| (v * 1e6).round() as u64;
         s.melted = units(water.injected);
@@ -1084,19 +1172,20 @@ impl Snow {
     }
 
     pub fn release(&mut self, player: Option<&mut DuckEvent>, arena: &mut ClockArena) {
-        let packed = self.drift.as_ref().map_or(0, |d| d.packed_units);
+        let packed = self.snowpack.as_ref().map_or(0, |p| p.packed_units);
         self.stats.finished = true;
         self.stats.interrupted = self.tick < self.timings.total;
         self.stats.reclaimed_snow = (self.flakes.len() + packed) as u64 * UNIT;
         self.flakes.clear();
+        if let Some(pack) = self.snowpack.as_mut() {
+            pack.packed_units = 0;
+            pack.area = [0.0; PACK_COLUMNS];
+            pack.heights = [0.0; PACK_COLUMNS];
+            if let Some(world) = arena.world_mut() {
+                pack.remove_collider(world);
+            }
+        }
         if let Some(world) = arena.world_mut() {
-            if let Some(snowman) = self.snowman.as_mut() {
-                snowman.remove_all(world);
-            }
-            if let Some(drift) = self.drift.as_mut() {
-                drift.packed_units = 0;
-                drift.remove_collider(world);
-            }
             world.replace_solver_groups(ORDINARY, CollisionGroups::ALL);
         }
         self.water.reclaim();

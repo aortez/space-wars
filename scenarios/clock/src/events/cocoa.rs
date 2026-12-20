@@ -379,12 +379,14 @@ impl CocoaVisit {
             self.mugs_placed = false;
         }
 
-        // Hinged door opens smoothly whenever the duck approaches or passes the frame rail.
-        let near_door = (self.duck.position.x - duck_door_x).abs() < DUCK_RADIUS * 5.2
+        // Hinged door opens smoothly ahead of both the duck and its carried
+        // tray so neither clips the moving wooden panel on entry or exit.
+        let door_margin = DUCK_RADIUS * 12.0;
+        let near_door = (self.duck.position.x - duck_door_x).abs() < door_margin
             && !(ARRIVE_END..EMBERS_END).contains(&t);
         let door_target = if near_door { 1.0 } else { 0.0 };
         let door_rate = if door_target > self.door_open {
-            1.0 / 28.0
+            1.0 / 20.0
         } else {
             1.0 / 24.0
         };
@@ -770,5 +772,128 @@ mod tests {
                 || COCOA_CROW.contains(&id.value())
         }));
         assert!(s.evergreen().is_some());
+    }
+
+    #[test]
+    fn cocoa_door_clears_duck_and_tray_on_entry_and_exit() {
+        for aspect in [800.0 / 480.0, 4.0 / 3.0, 16.0 / 9.0] {
+            let layout = Layout::new(aspect);
+            let inner_edge = layout.bounds_max.x - layout.frame_width;
+            for seed in [1_u64, 7, 19] {
+                let mut s = ClockScenario::init(
+                    ClockConfig {
+                        aspect_ratio: aspect,
+                        event_profile: ClockEventProfile::Off,
+                        ..Default::default()
+                    },
+                    seed,
+                );
+                ClockScenario::step(
+                    &mut s,
+                    &[ClockAction::set_reading(
+                        ClockReading::new(20, 30, 0).unwrap(),
+                    )],
+                    Duration::ZERO,
+                );
+                s.preview_event(ClockEventKind::Cocoa);
+                for _ in 0..VISIT_TICKS {
+                    if let Some(crate::events::ActiveEvent::Cocoa(visit)) = &s.active_event {
+                        let door_x = visit.duck_side * inner_edge;
+                        let duck_reach = if visit.carrying_tray {
+                            DUCK_RADIUS * 1.95 + 1.35
+                        } else {
+                            DUCK_RADIUS
+                        };
+                        let leading_x = visit.duck.position.x + visit.duck.facing * duck_reach;
+                        let trailing_x = visit.duck.position.x - visit.duck.facing * DUCK_RADIUS;
+                        let span_min = leading_x.min(trailing_x);
+                        let span_max = leading_x.max(trailing_x);
+                        let in_doorway = (door_x - 1.2..=door_x + 1.2).contains(&span_min)
+                            || (door_x - 1.2..=door_x + 1.2).contains(&span_max)
+                            || (span_min <= door_x && span_max >= door_x);
+                        if in_doorway {
+                            assert!(
+                                visit.door_open >= 0.98,
+                                "aspect={aspect} seed={seed} tick={} door_open={} while duck/tray crosses doorway (span={span_min:.2}..{span_max:.2}, door={door_x:.2})",
+                                visit.tick,
+                                visit.door_open
+                            );
+                        }
+                    }
+                    ClockScenario::step(&mut s, &[], FRAME);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cocoa_blocks_crow_symmetrically_and_allows_tanks_replacement() {
+        let mut s = clock(800.0 / 480.0, false);
+        s.preview_event(ClockEventKind::Cocoa);
+        assert_eq!(s.event_kind(), Some(ClockEventKind::Cocoa));
+        // Symmetric standalone rule: Cocoa blocks Crow just as Crow blocks Cocoa.
+        assert!(s.event_blocked_by_crow(ClockEventKind::Crow));
+        s.preview_event(ClockEventKind::Crow);
+        assert!(
+            s.crow_state().is_none(),
+            "second crow must not enter alongside Cocoa's crow"
+        );
+        // Outgoing Cocoa bodies must not prevent Tanks from replacing Cocoa.
+        for target_tick in [0_usize, 620, 3250] {
+            let mut probe = clock(800.0 / 480.0, false);
+            probe.preview_event(ClockEventKind::Cocoa);
+            for _ in 0..target_tick {
+                ClockScenario::step(&mut probe, &[], FRAME);
+            }
+            assert_eq!(
+                probe.event_blocked_by_arena(ClockEventKind::Tanks),
+                None,
+                "Tanks should be eligible to replace Cocoa at tick {target_tick}"
+            );
+            assert!(probe.event_refusal(ClockEventKind::Tanks).is_none());
+        }
+        // Replacing Cocoa with Tanks succeeds cleanly.
+        s.preview_event(ClockEventKind::Tanks);
+        assert_eq!(s.event_kind(), Some(ClockEventKind::Tanks));
+    }
+
+    #[test]
+    fn cocoa_crow_keeps_green_scarf_while_sipping() {
+        let mut s = clock(800.0 / 480.0, false);
+        s.preview_event(ClockEventKind::Cocoa);
+        let mut saw_sipping_scarf = false;
+        for _ in 0..COZY_END {
+            if let Some(crate::events::ActiveEvent::Cocoa(visit)) = &s.active_event
+                && visit.vignette == Vignette::CrowSip
+                && visit.crow_mug_lift > 0.5
+            {
+                let frame = ClockScenario::render_frame(&s);
+                let green_pixels = frame
+                    .layers
+                    .iter()
+                    .filter(|layer| layer.z == crate::render::CREATURE_LAYER)
+                    .flat_map(|layer| &layer.primitives)
+                    .filter(|p| {
+                        let engine_common::RenderPrimitive::Polygon(poly) = p else {
+                            return false;
+                        };
+                        poly.fill.is_some_and(|f| {
+                            (f.color.r - 0.14).abs() < 0.08
+                                && (f.color.g - 0.68).abs() < 0.12
+                                && (f.color.b - 0.32).abs() < 0.08
+                        })
+                    })
+                    .count();
+                assert!(
+                    green_pixels >= 2,
+                    "crow scarf vanished during sipping pose (tick={})",
+                    visit.tick
+                );
+                saw_sipping_scarf = true;
+                break;
+            }
+            ClockScenario::step(&mut s, &[], FRAME);
+        }
+        assert!(saw_sipping_scarf, "never reached crow sipping pose");
     }
 }

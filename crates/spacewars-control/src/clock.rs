@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 pub const CLOCK_STATE_COMMAND: &str = "clock state";
 pub const CLOCK_TRIGGER_COMMAND: &str = "clock trigger";
 pub const CLOCK_MESSAGE_COMMAND: &str = "clock message";
-pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 37;
+pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 38;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockEventInfo {
@@ -153,6 +153,7 @@ pub struct ClockState {
 
 impl ClockState {
     pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        validate_json_version(json)?;
         let state: Self = serde_json::from_str(json)?;
         validate_version(state.schema_version)?;
         Ok(state)
@@ -206,6 +207,7 @@ impl ClockTriggerRequest {
         }
     }
     pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        validate_json_version(json)?;
         let request: Self = serde_json::from_str(json)?;
         validate_version(request.schema_version)?;
         Ok(request)
@@ -236,6 +238,7 @@ impl ClockMessageRequest {
         }
     }
     pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        validate_json_version(json)?;
         let request: Self = serde_json::from_str(json)?;
         validate_version(request.schema_version)?;
         Ok(request)
@@ -244,6 +247,18 @@ impl ClockMessageRequest {
         validate_version(self.schema_version)?;
         Ok(serde_json::to_string(self)?)
     }
+}
+
+#[derive(Deserialize)]
+struct SchemaVersionEnvelope {
+    schema_version: u32,
+}
+
+fn validate_json_version(json: &str) -> Result<(), ProtocolError> {
+    if let Ok(envelope) = serde_json::from_str::<SchemaVersionEnvelope>(json) {
+        validate_version(envelope.schema_version)?;
+    }
+    Ok(())
 }
 
 fn validate_version(version: u32) -> Result<(), ProtocolError> {
@@ -2330,5 +2345,19 @@ mod tests {
             assert_eq!(run.requests, 0);
             assert!(run.sleeps.is_empty());
         }
+    }
+
+    #[test]
+    fn old_schema_version_fails_with_version_mismatch_before_enum_decode() {
+        let payload = r#"{"schema_version":37,"event":"future-unknown-event","expected_scenario_revision":1,"expected_event_id":0}"#;
+        let err = ClockTriggerRequest::from_json(payload).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            ProtocolError::UnsupportedSchemaVersion {
+                found: 37,
+                supported: CLOCK_STATE_SCHEMA_VERSION,
+            }
+            .to_string()
+        );
     }
 }

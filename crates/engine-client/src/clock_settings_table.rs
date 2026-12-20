@@ -299,7 +299,7 @@ pub(crate) static SETTINGS: [&dyn ClockSetting; 25] = [
             "snow",
             "Snow",
             Room,
-            "Snow piles on the digits and floor. Deep drifts halfway up the digits with a snowman; Varied mixes them.",
+            "Snow piles on the digits and floor. Deep packs into tall snowdrifts; Varied mixes them.",
         ),
         on: |settings| &mut settings.events.snow,
         value: |settings| &mut settings.snow_amount,

@@ -428,84 +428,136 @@ fn intact_dead_wood_still_carries_snow() {
 }
 
 #[test]
-fn deep_snowdrift_rises_halfway_up_digits_assembles_snowman_and_melts_cleanly() {
+fn deep_snowpack_builds_strictly_from_landed_clumps_and_melts_cleanly() {
     for tree in [false, true] {
         let mut s = clock_with_amount(800. / 480., tree, ClockSnowAmount::Deep);
         let layout = Layout::new(800. / 480.);
         s.preview_event(KIND);
         assert_eq!(s.event_kind(), Some(KIND));
-        advance(&mut s, DEEP_ASSEMBLE_END + 60);
+
+        // Before any flake has had time to reach the floor, the snowpack stays
+        // strictly at zero height — nothing rises on a scripted timer.
+        advance(&mut s, 20);
+        {
+            let (snow, _) = active(&mut s);
+            let pack = snow.snowpack.as_ref().expect("deep snowpack active");
+            assert_eq!(pack.packed_units, 0, "tree={tree}: packed too early");
+            assert_eq!(
+                pack.max_height(),
+                0.0,
+                "tree={tree}: height rose before flakes landed"
+            );
+            assert_eq!(pack.total_area(), 0.0);
+        }
+
+        // Advance through the blizzard into the calm settled showcase.
+        advance(&mut s, DEEP_MELT - 20 - 60);
         let showcase = s.snow_state().unwrap();
-        assert!(showcase.deep_drift, "tree={tree}: expected deep drift");
-        assert!(
-            showcase.snowman_present,
-            "tree={tree}: snowman should stand"
-        );
+        assert!(showcase.deep_drift, "tree={tree}: expected deep snowpack");
+        {
+            let (snow, world) = active(&mut s);
+            let pack = snow.snowpack.as_ref().unwrap();
+            assert!(
+                pack.packed_units > 700,
+                "tree={tree}: expected hundreds of packed clumps, got {}",
+                pack.packed_units
+            );
+            // Granular packing & relaxation strictly conserve total packed area.
+            let expected_area = pack.packed_units as f32 * PACK_AREA;
+            assert!(
+                (pack.total_area() - expected_area).abs() < 0.05,
+                "tree={tree}: area mismatch total={} expected={expected_area}",
+                pack.total_area()
+            );
+            // Adjacent settled columns respect the dry angle of repose.
+            let max_step = pack.dx * REPOSE_SLOPE + 0.35;
+            for pair in pack.heights.windows(2) {
+                assert!(
+                    (pair[0] - pair[1]).abs() <= max_step,
+                    "tree={tree}: slope exceeded repose: {:?} (max {max_step:.2})",
+                    pair
+                );
+            }
+            // Genuine wind-drifted relief (not a flat uniform rectangle).
+            let min_h = pack.heights.iter().copied().fold(f32::INFINITY, f32::min);
+            let max_h = pack.max_height();
+            assert!(
+                max_h - min_h > 3.0,
+                "tree={tree}: expected natural drift relief, min={min_h:.2} max={max_h:.2}"
+            );
+            assert!(
+                world
+                    .entity_ids()
+                    .any(|id| SNOW_DRIFT.contains(&id.value())),
+                "tree={tree}: snowpack collider missing"
+            );
+        }
         // Floor sits 16.36 m below digit bottom (-18 m) and 34.36 m below digit
-        // midpoint (0 m); peak crest should rise well into the digit band (~halfway).
+        // midpoint (0 m); packed drifts should genuinely pile up into the digits.
         let crest_y = layout.floor_y + showcase.peak_drift_milli as f32 / 1000.0;
         let digit_bottom = layout.face_origin.y;
         assert!(
-            crest_y > digit_bottom + 12.0,
-            "tree={tree}: expected drift crest ({crest_y:.2} m) halfway up digits (bottom {digit_bottom:.2} m)"
-        );
-        // Physical snowman bodies and snowdrift collider live in the shared arena.
-        let world = s.arena.world().unwrap();
-        let snowman_count = world
-            .entity_ids()
-            .filter(|id| SNOWMAN.contains(&id.value()))
-            .count();
-        assert_eq!(snowman_count, SNOWMAN_BODIES, "tree={tree}");
-        assert!(
-            world
-                .entity_ids()
-                .any(|id| SNOW_DRIFT.contains(&id.value())),
-            "tree={tree}: drift collider missing"
+            crest_y > digit_bottom + 7.0,
+            "tree={tree}: expected packed drift crest ({crest_y:.2} m) well into digits (bottom {digit_bottom:.2} m)"
         );
         // Frame renders cleanly without panicking.
         let frame = ClockScenario::render_frame(&s);
         assert!(!frame.layers.is_empty());
 
-        advance(&mut s, DEEP_TICKS - (DEEP_ASSEMBLE_END + 60));
+        // Step to the end of melting and verify zero frozen snow remains.
+        advance(&mut s, DEEP_DRAIN - (DEEP_MELT - 60));
+        let melted = s.snow_state().unwrap();
+        assert!(melted.melted > 0, "tree={tree}: {melted:?}");
+        assert_eq!(
+            melted.frozen, 0,
+            "tree={tree}: leftover frozen snow at drain start"
+        );
+
+        // Finish draining and clearing.
+        advance(&mut s, DEEP_TICKS - DEEP_DRAIN);
         let end = s.snow_state().unwrap();
         assert!(end.finished && !end.interrupted, "tree={tree}: {end:?}");
-        assert!(
-            !end.snowman_present,
-            "tree={tree}: snowman should melt away"
-        );
         assert_eq!((end.frozen, end.pooled, end.in_flight), (0, 0, 0));
-        assert!(end.melted > 0 && end.drained > 0);
+        assert!(end.melted > 0 && end.drained > 0, "tree={tree}: {end:?}");
         if let Some(world) = s.arena.world() {
             assert!(
-                !world.entity_ids().any(|id| {
-                    SNOW.contains(&id.value())
-                        || SNOW_DRIFT.contains(&id.value())
-                        || SNOWMAN.contains(&id.value())
-                }),
+                !world
+                    .entity_ids()
+                    .any(|id| SNOW.contains(&id.value()) || SNOW_DRIFT.contains(&id.value())),
                 "tree={tree}: leftover snow bodies after deep storm"
+            );
+        }
+        if tree {
+            let after_tree = s
+                .evergreen()
+                .expect("resident evergreen survives deep storm");
+            assert!(
+                after_tree.anchors.len() >= 10 && after_tree.breaks <= 4,
+                "tree lost too many branches in deep storm: anchors={} breaks={}",
+                after_tree.anchors.len(),
+                after_tree.breaks
             );
         }
     }
 }
 
 #[test]
-fn deep_snowdrift_interrupted_cleanup_leaves_zero_bodies_and_conserves_mass() {
+fn deep_snowpack_interrupted_cleanup_leaves_zero_bodies_and_conserves_mass() {
     let mut s = clock_with_amount(4. / 3., true, ClockSnowAmount::Deep);
     s.preview_event(KIND);
-    advance(&mut s, DEEP_ASSEMBLE_END + 120);
-    assert!(s.snow_state().unwrap().snowman_present);
+    advance(&mut s, DEEP_FALL + 60);
+    assert!(s.snow_state().unwrap().peak_drift_milli > 5_000);
     s.preview_event(Event::ColorCycle);
     let end = s.snow_state().unwrap();
     check(end);
     assert!(end.finished && end.interrupted && end.reclaimed_snow > 0);
-    assert!(!end.snowman_present);
     assert_eq!(end.frozen, 0);
     let world = s.arena.world().unwrap();
-    assert!(!world.entity_ids().any(|id| {
-        SNOW.contains(&id.value())
-            || SNOW_DRIFT.contains(&id.value())
-            || SNOWMAN.contains(&id.value())
-    }));
+    assert!(
+        !world
+            .entity_ids()
+            .any(|id| SNOW.contains(&id.value()) || SNOW_DRIFT.contains(&id.value()))
+    );
 }
 
 #[test]
@@ -532,4 +584,44 @@ fn varied_snow_mixes_flurry_and_deep_and_favors_deep_in_december() {
         0,
         true
     ));
+}
+
+#[test]
+fn snow_duration_reports_latched_storm_length_and_allows_evergreen_replacement() {
+    let flurry = clock_with_amount(800. / 480., false, ClockSnowAmount::Flurry);
+    assert_eq!(flurry.event_duration_ticks(KIND), TICKS);
+
+    let varied = clock_with_amount(800. / 480., false, ClockSnowAmount::Varied);
+    assert_eq!(varied.event_duration_ticks(KIND), DEEP_TICKS);
+
+    let mut deep = clock_with_amount(800. / 480., false, ClockSnowAmount::Deep);
+    assert_eq!(deep.event_duration_ticks(KIND), DEEP_TICKS);
+    deep.preview_event(KIND);
+    assert_eq!(deep.event_duration_ticks(KIND), DEEP_TICKS);
+    advance(&mut deep, 1200);
+    // Outgoing deep snowpack must not block Evergreen placement when replacing Snow.
+    assert_eq!(deep.event_blocked_by_arena(Event::Evergreen), None);
+    assert!(deep.event_refusal(Event::Evergreen).is_none());
+
+    // Cumulative thaw spreads even a small snowpack across the full melt window.
+    let (snow, world) = active(&mut deep);
+    let pack = snow.snowpack.as_mut().unwrap();
+    pack.area = [0.0; PACK_COLUMNS];
+    pack.heights = [0.0; PACK_COLUMNS];
+    pack.packed_units = 0;
+    pack.thaw_start_packed = 0;
+    for i in 0..100 {
+        pack.deposit(pack.column_center_x(i % PACK_COLUMNS), PACK_AREA);
+    }
+    snow.flakes.clear();
+    snow.tick = DEEP_MELT;
+    for _ in 0..((DEEP_DRAIN - DEEP_MELT) / 2) {
+        snow.melt(world);
+        snow.tick += 1;
+    }
+    let mid_packed = snow.snowpack.as_ref().unwrap().packed_units;
+    assert!(
+        (35..=65).contains(&mid_packed),
+        "small snowpack exhausted unevenly at midpoint: {mid_packed}/100"
+    );
 }
