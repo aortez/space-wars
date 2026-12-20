@@ -644,6 +644,10 @@ impl Tanks {
         true
     }
 
+    pub(crate) fn wheel_colliders(&self, id: TankId) -> Option<[ColliderId; 2]> {
+        Some(self.actors.get(&id)?.assembly.wheel_colliders())
+    }
+
     pub fn snapshot(&self, physics: &PhysicsWorld, id: TankId) -> Option<TankSnapshot> {
         let tank = self.actors.get(&id)?;
         let assembly = tank.assembly.snapshot_bounded(physics, CONTACT_BUDGET)?;

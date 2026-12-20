@@ -15,6 +15,7 @@ use engine_rapier::{
     },
 };
 mod cutter;
+pub(crate) mod rockfall;
 pub(crate) mod shelf;
 pub(crate) use cutter::fire;
 
@@ -187,6 +188,13 @@ fn source(terrain: &TerrainState, id: PhysicsId) -> Option<(&Terrain, &TerrainGe
     Some((&f.field, &f.geometry))
 }
 
+fn can_allocate(state: &SpacewarsState, slots: usize) -> bool {
+    let start = state.terrain.next_fragment;
+    start.checked_add(slots as u64).is_some_and(|end| {
+        (start..end).all(|i| !state.physics.world.contains_entity(PhysicsId::new(i)))
+    })
+}
+
 /// Admission precedes any field change. Packets, clods and disconnected
 /// solids draw from one monotonically increasing range of physics IDs.
 fn release(
@@ -194,18 +202,18 @@ fn release(
     id: PhysicsId,
     plan: PreparedRelease,
     packets: usize,
-) -> Option<f32> {
-    let t = &mut state.terrain;
-    let pool = t.loose.as_mut().unwrap();
+) -> Option<(usize, f32)> {
+    let plan = match (&state.terrain.rockfall, physics::planet_index(id)) {
+        (Some(roof), Some(0)) => roof.separate(plan, &state.terrain.planets[&0].field).ok()?,
+        _ => plan,
+    };
     let count = plan.fragment_count();
     let slots = count + plan.grain_count() + packets;
+    let room = can_allocate(state, slots);
+    let t = &mut state.terrain;
+    let pool = t.loose.as_mut().unwrap();
     let capacity = pool.release_capacity(plan.grain_count());
-    if !capacity.fits()
-        || t.fragments.len() + count > MAX_PIECES
-        || t.next_fragment.checked_add(slots as u64).is_none_or(|end| {
-            (t.next_fragment..end).any(|i| state.physics.world.contains_entity(PhysicsId::new(i)))
-        })
-    {
+    if !capacity.fits() || t.fragments.len() + count > MAX_PIECES || !room {
         if !capacity.fits() {
             t.last_capacity_rejection = Some(capacity);
         }
@@ -223,16 +231,19 @@ fn release(
             assembly: &mut p.assembly,
         }
     };
-    let result = pool
-        .commit(&mut state.physics.world, body, plan, &mut t.next_fragment)
-        .expect("admitted fracture");
+    let result = if t.rockfall.is_some() {
+        pool.commit_abrasion(&mut state.physics.world, body, plan, &mut t.next_fragment)
+    } else {
+        pool.commit(&mut state.physics.world, body, plan, &mut t.next_fragment)
+    }
+    .expect("admitted fracture");
     let mass = result
         .fragments
         .iter()
         .filter_map(|f| state.physics.world.body_mass(f.assembly.body()))
         .sum();
     loose::register_release(state, id, previous, result);
-    Some(mass)
+    Some((count, mass))
 }
 
 pub(super) fn commit(state: &mut SpacewarsState) {
@@ -277,7 +288,7 @@ fn displace(state: &mut SpacewarsState, dust: &mut Dust, hit: Strike, r: &mut Im
         let (plan, ejecta) = result.prepare(field);
         let fine = ejecta.fine_count();
         let before = state.terrain.loose.as_ref().unwrap().len();
-        let Some(mass) = release(state, id, plan, fine * PER_CELL) else {
+        let Some((_, mass)) = release(state, id, plan, fine * PER_CELL) else {
             r.refused = true;
             return;
         };

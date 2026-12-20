@@ -92,8 +92,9 @@ games keep `AllContacts` and the quarry wheel trial keeps its own rule.
 The slab starts as anchored terrain until the cutter severs the last
 cell. This fixture tests a falling rigid piece, with no bending of the
 original overhang or progressive deformation of the tank mesh. The
-lighter slab demonstrates a tank pinned under rock. Escaping loose
-soil and digging out of a pile remain separate questions.
+lighter slab demonstrates a tank pinned under rock. The next trial,
+[Orbital Rockfall](orbital-rockfall.md), breaks the roof into blocks
+and lets the driver dig through the pile.
 
 ## Reproduce it
 

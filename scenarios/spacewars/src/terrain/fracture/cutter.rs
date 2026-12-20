@@ -13,6 +13,7 @@ pub(crate) fn fire(state: &mut SpacewarsState, tank: tanks::TankId, cut: bool) {
     let Some(mut trial) = state.terrain.fracture.take() else {
         return;
     };
+    let pose = state.tank_snapshot(tank);
     let ship = &mut state.ships[0];
     let pilot = (ship.laser_firing || ship.queued_laser_fire) && !ship.dead && !ship.cannon_firing;
     ship.queued_laser_fire = false;
@@ -25,16 +26,18 @@ pub(crate) fn fire(state: &mut SpacewarsState, tank: tanks::TankId, cut: bool) {
                 ship.direction,
             )
         }),
-        state.tank_snapshot(tank).filter(|_| cut).map(|t| {
-            (
-                PhysicsId::new(tank.entity()),
-                t.mount_position,
-                t.muzzle_position,
-                t.muzzle_direction,
-            )
-        }),
+        pose.as_ref()
+            .filter(|_| cut || state.terrain.rockfall.is_some())
+            .map(|t| {
+                (
+                    PhysicsId::new(tank.entity()),
+                    t.mount_position,
+                    t.muzzle_position,
+                    t.muzzle_direction,
+                )
+            }),
     ];
-    let traces = rays.map(|ray| {
+    let mut traces = rays.map(|ray| {
         let (id, origin, muzzle, dir) = ray?;
         let hit = state.physics.world.cast_ray_keeping(
             origin,
@@ -70,6 +73,17 @@ pub(crate) fn fire(state: &mut SpacewarsState, tank: tanks::TankId, cut: bool) {
             hit,
         ))
     });
+    if state.terrain.rockfall.is_some() {
+        rockfall::observe(
+            state,
+            tank,
+            pose.as_ref(),
+            traces[1].and_then(|(_, hit)| hit),
+        );
+        if !cut {
+            traces[1] = None;
+        }
+    }
     for (gun, trace) in trial.guns.iter_mut().zip(traces) {
         gun.beam = None;
         let Some((mut beam, hit)) = trace else {
@@ -95,7 +109,10 @@ fn burn(
 ) -> LaserStop {
     let id = hit.collider.entity;
     let Some((field, geometry)) = source(&state.terrain, id) else {
-        return LaserStop::Blocked;
+        if state.terrain.rockfall.is_none() {
+            return LaserStop::Blocked;
+        }
+        return cut_grain(state, gun, dust, hit, left);
     };
     let body = physics::primary_body(id);
     let pose = state.physics.world.motion(body).unwrap();
@@ -132,8 +149,7 @@ fn burn(
         if plan.discarded_cells() != u64::from(cut) {
             return None;
         }
-        let detached = plan.fragment_count() as u32;
-        let tonnes = release(state, id, plan, if cut { PER_CELL } else { 0 })?;
+        let (detached, tonnes) = release(state, id, plan, if cut { PER_CELL } else { 0 })?;
         let kinetic = if cut {
             let first = dust.packets.len();
             let k = dust.scatter(
@@ -151,8 +167,74 @@ fn burn(
             0.
         };
         Some(Abrasion {
-            detached,
+            detached: detached as u32,
             tonnes,
+            kinetic,
+        })
+    })
+}
+
+fn cut_grain(
+    state: &mut SpacewarsState,
+    gun: &mut Laser,
+    dust: &mut Dust,
+    hit: RayHit,
+    left: &mut Option<u8>,
+) -> LaserStop {
+    let id = hit.collider.entity;
+    let Some(grain) = state
+        .terrain
+        .loose
+        .as_ref()
+        .and_then(|pool| pool.iter().find(|g| g.id() == id))
+    else {
+        return LaserStop::Blocked;
+    };
+    let cell = grain.cell();
+    let Some(material) = state.terrain.planets[&0].field.material(cell.material) else {
+        return LaserStop::Blocked;
+    };
+    let hardness = material.hardness;
+    let seed = GrainSeed {
+        cell,
+        cell_size: grain.cell_size(),
+        parent_offset: Vec2::ZERO,
+    };
+    let Some(pose) = state.physics.world.motion(grain.body()) else {
+        return LaserStop::Blocked;
+    };
+    let normal = dust.rotation.rotate(hit.normal, -pose.angle);
+    gun.burn_cell(cell, hardness, normal, left, |damage, velocity| {
+        let cut = damage == cell.durability;
+        if cut && (dust.room() == Some(0) || !can_allocate(state, PER_CELL)) {
+            return None;
+        }
+        if !state
+            .terrain
+            .loose
+            .as_mut()?
+            .abrade_grain(&mut state.physics.world, id, cell, damage)
+        {
+            return None;
+        }
+        let mut kinetic = 0.;
+        if cut {
+            state.terrain.rockfall.as_mut().unwrap().clods_cut += 1;
+            state.physics.terrain_fragments.remove(&id.value());
+            let first = dust.packets.len();
+            kinetic = dust.scatter(
+                &mut state.physics.world,
+                &mut state.terrain.next_fragment,
+                pose,
+                pose.position,
+                seed,
+                velocity,
+            );
+            register(state, &dust.packets[first..]);
+        }
+        Some(Abrasion {
+            detached: 0,
+            tonnes: 0.,
             kinetic,
         })
     })

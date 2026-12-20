@@ -76,6 +76,7 @@ pub(super) struct TerrainState {
     /// Orbital Siege uses the sortie cannon and load-bearing detached terrain.
     pub siege: bool,
     pub fracture: Option<Box<fracture::Trial>>,
+    pub rockfall: Option<Box<fracture::rockfall::Rockfall>>,
     pub legacy_services: bool,
     pub follow_ship: bool,
     previous_controls: [bool; 2],
@@ -105,6 +106,7 @@ impl Default for TerrainState {
             fixture: false,
             siege: false,
             fracture: None,
+            rockfall: None,
             legacy_services: true,
             follow_ship: false,
             previous_controls: [false; 2],

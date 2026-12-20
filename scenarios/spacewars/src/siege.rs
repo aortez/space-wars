@@ -10,7 +10,7 @@ use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
 use terrain::fracture::shelf;
 
-pub use crate::terrain::fracture::Impact;
+pub use crate::terrain::fracture::{Impact, rockfall::Rockfall};
 use engine_rapier::terrain::{cutter::Laser, fines::DustReport};
 
 pub const STEP: Duration = Duration::from_nanos(16_666_667);
@@ -37,6 +37,9 @@ pub enum Site {
     Vault,
     Causeway,
     Crown,
+    Scree,
+    Slide,
+    Caprock,
     Press,
     Burial,
     Overload,
@@ -80,8 +83,11 @@ impl Site {
         [Self::Reversal; 2],
     ];
 
+    /// The second driver holds the cutter for one extra tick after the collapse.
+    pub const ROCKFALL: [Self; 3] = [Self::Scree, Self::Slide, Self::Caprock];
+
     fn pressure(self) -> bool {
-        Self::PRESSURE.iter().flatten().any(|&site| site == self)
+        Self::ROCKFALL.contains(&self) || Self::PRESSURE.iter().flatten().any(|&site| site == self)
     }
 
     fn bridge(self) -> bool {
@@ -181,6 +187,16 @@ impl Site {
                             || x == -23 && y == 75;
                         wall || (-22..22).contains(&x) && (75..75 + rows).contains(&y)
                     }
+                    Self::Scree | Self::Slide | Self::Caprock => {
+                        let wall = (-26..-23).contains(&x) && (69..=75).contains(&y)
+                            || x == -23 && y == 75;
+                        let (end, rows) = match self {
+                            Self::Scree => (2, (5 - (x + 2).abs() / 2).max(1)),
+                            Self::Slide => (1, 10),
+                            _ => (22, 38),
+                        };
+                        wall || (-22..end).contains(&x) && (75..75 + rows).contains(&y)
+                    }
                     Self::Pass => false,
                 };
                 if overhang {
@@ -212,6 +228,8 @@ impl Site {
         let drive = if reverse.is_some_and(|start| (start..start + 180).contains(&tick)) {
             -1.
         } else if (self == Self::Crag && reply && (1..204).contains(&tick))
+            || (self == Self::Scree && (106..346).contains(&tick))
+            || (self == Self::Slide && (95..345).contains(&tick))
             || (self == Self::Causeway && tick <= if reply { 93 } else { 91 })
             || (self == Self::Crossing && (1..=51 + u64::from(reply)).contains(&tick))
         {
@@ -220,6 +238,9 @@ impl Site {
             0.
         };
         let fire = match self {
+            Self::Scree => tick <= 20 || (62..=100 + u64::from(reply)).contains(&tick),
+            Self::Slide => tick <= 20 || (48..=66 + u64::from(reply)).contains(&tick),
+            Self::Caprock => tick <= 20 || (45..=103 + u64::from(reply)).contains(&tick),
             Self::Gallery => (1..=109 + u64::from(reply)).contains(&tick),
             Self::Lintel => (31..=50).contains(&tick),
             Self::Vault => tick == 33,
@@ -272,6 +293,7 @@ impl Siege {
     pub fn new(seed: u64, site: Site) -> Self {
         // Road position in metres, then ship depression and tank elevation in degrees.
         let (x, nose, elevation): (f32, f32, f32) = match site {
+            Site::Scree | Site::Slide | Site::Caprock => (0., 32., 5.),
             Site::Gallery => (4., 32., 9.),
             Site::Lintel => (-2., 32., 29.),
             Site::Vault => (0., 32., 65.),
@@ -428,6 +450,13 @@ impl Siege {
                 ..Default::default()
             }
         ));
+        state.terrain.rockfall = match site {
+            Site::Scree => Some(Rockfall::new(4, 2, 5)),
+            Site::Slide => Some(Rockfall::new(5, 3, 10)),
+            Site::Caprock => Some(Rockfall::new(4, 2, 4)),
+            _ => None,
+        }
+        .map(Box::new);
         let pressure = site.pressure().then(|| Pressure::attach(&mut state, tank));
         Self {
             world: state,
@@ -515,6 +544,10 @@ impl Siege {
     pub fn local(&self, at: Vec2) -> Vec2 {
         let p = self.world.planets[0];
         (at - p.position).rotate_radians(-p.wrapper_angle)
+    }
+
+    pub fn rockfall(&self) -> Option<&Rockfall> {
+        self.world.terrain.rockfall.as_deref()
     }
 
     /// Total mass of the detached, still solid bodies, in tonnes.

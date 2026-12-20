@@ -38,6 +38,9 @@ impl Trial {
             "arch" => Site::Arch,
             "causeway" => Site::Causeway,
             "crown" => Site::Crown,
+            "scree" => Site::Scree,
+            "slide" => Site::Slide,
+            "caprock" => Site::Caprock,
             "press" => Site::Press,
             "burial" => Site::Burial,
             "overload" => Site::Overload,
@@ -234,6 +237,20 @@ impl ClientScenario for Trial {
                 );
             }
             if w.tank_snapshot(self.0.tank).is_some() {
+                if let Some(r) = self.0.rockfall() {
+                    let gun = if r.clod {
+                        "Clod"
+                    } else if r.buried > 0. {
+                        "Rock"
+                    } else {
+                        "Clear"
+                    };
+                    let wheels = r.wheels.iter().filter(|&&w| w).count();
+                    status = format!(
+                        "P2   Frame {:.0}%   Gun {gun}   Wheels in rubble {wheels}/2",
+                        100. * self.0.pressure.as_ref().unwrap().frame
+                    );
+                }
                 let weapon = if p2.enabled {
                     format!("Cutter {:.1} kJ", p2.charge_kj)
                 } else {
