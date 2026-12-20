@@ -363,9 +363,10 @@ impl CocoaVisit {
                 }
             }
         } else {
-            // Turn and walk cleanly back out through the hinged wooden door.
+            // Turn and walk cleanly back out through the hinged wooden door,
+            // leaving the final second for the door to close smoothly behind.
             let leave_t = t - EMBERS_END;
-            let u = smoothstep((leave_t as f32 - 20.0) / 280.0);
+            let u = smoothstep((leave_t as f32 - 15.0) / 225.0);
             let x = lerp(duck_place_x, duck_outside_x, u);
             self.duck.position = Vec2::new(x, floor_y + DUCK_RADIUS);
             self.duck.facing = self.duck_side;
@@ -380,9 +381,14 @@ impl CocoaVisit {
         }
 
         // Hinged door opens smoothly ahead of both the duck and its carried
-        // tray so neither clips the moving wooden panel on entry or exit.
+        // tray so neither clips the moving wooden panel on entry or exit, and
+        // closes once the duck and tray clear the outer rail on departure.
         let door_margin = DUCK_RADIUS * 12.0;
-        let near_door = (self.duck.position.x - duck_door_x).abs() < door_margin
+        let cleared_outside = t >= EMBERS_END
+            && (self.duck.position.x * self.duck_side)
+                >= (self.layout.bounds_max.x + DUCK_RADIUS * 3.0);
+        let near_door = !cleared_outside
+            && (self.duck.position.x - duck_door_x).abs() < door_margin
             && !(ARRIVE_END..EMBERS_END).contains(&t);
         let door_target = if near_door { 1.0 } else { 0.0 };
         let door_rate = if door_target > self.door_open {
@@ -819,11 +825,69 @@ mod tests {
                                 visit.door_open
                             );
                         }
+                        if visit.tick == VISIT_TICKS - 1 {
+                            assert!(
+                                visit.door().is_none(),
+                                "aspect={aspect} seed={seed}: exit door snapped shut at end (door_open={})",
+                                visit.door_open
+                            );
+                        }
                     }
                     ClockScenario::step(&mut s, &[], FRAME);
                 }
             }
         }
+    }
+
+    #[test]
+    fn next_reports_crow_blocker_when_only_cocoa_is_enabled() {
+        let events = engine_common::ClockEvents {
+            falling: false,
+            color_cycle: false,
+            meltdown: false,
+            duck: false,
+            marquee: false,
+            digit_slide: false,
+            rain: false,
+            crow: false,
+            explosion: false,
+            aquarium: false,
+            cell_swap: false,
+            grass: false,
+            slot_machine: false,
+            spider: false,
+            coins: false,
+            tanks: false,
+            chess: false,
+            snow: false,
+            evergreen: false,
+            cocoa: true,
+        };
+        let mut s = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                events,
+                ..Default::default()
+            },
+            11,
+        );
+        ClockScenario::step(
+            &mut s,
+            &[
+                ClockAction::set_reading(ClockReading::new(9, 34, 0).unwrap()),
+                ClockAction::preview_event(ClockEventKind::Crow),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..30 {
+            ClockScenario::step(&mut s, &[], FRAME);
+        }
+        assert!(s.crow_state().is_some());
+        ClockScenario::step(&mut s, &[ClockAction::next_event()], Duration::ZERO);
+        let (notice, _) = s.event_notice.expect("expected notice from Next");
+        assert_ne!(notice, "No events enabled");
+        assert_eq!(notice, "Crow is already visiting");
     }
 
     #[test]

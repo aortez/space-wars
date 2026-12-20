@@ -588,6 +588,21 @@ pub(crate) const fn holding(crows: u32) -> CollisionGroups {
 /// birds, which come and go over the frame from beyond it.
 pub(crate) const FRAME: CollisionGroups = CollisionGroups::new(u32::MAX, !BIRDS);
 
+/// Collision group bit reserved for snow-only catchers (`SNOW_DRIFT`,
+/// `SNOW_DIGITS`, and evergreen needle fans) that support snow and snowman
+/// tiers without obstructing duck clearance casts.
+pub(crate) const SNOW_CATCH: u32 = 1 << 14;
+
+/// Collision groups for snow-only catchers: visible to snow/snowman bodies and
+/// default `CollisionGroups::ALL` colliders, excluded from `DUCK_CLEARANCE_GROUPS`.
+pub(crate) const SNOW_CATCH_COLLISION: CollisionGroups = CollisionGroups::new(SNOW_CATCH, u32::MAX);
+
+/// Collision filter for duck ledge and clearance queries: sees all solid
+/// terrain, walls, flaps, and solid snowman tiers, while ignoring snow-only
+/// catchers that cannot physically push or support a duck.
+pub(crate) const DUCK_CLEARANCE_GROUPS: CollisionGroups =
+    CollisionGroups::new(u32::MAX, !SNOW_CATCH);
+
 fn remove_floor(world: &mut PhysicsWorld) {
     for id in ids::canonical::ARENA_FLOOR {
         world.remove_entity(PhysicsId::new(id));

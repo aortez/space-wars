@@ -157,6 +157,7 @@ pub(super) fn clear_path(
             // Rapier's sweep traversal excludes hits at a zero upper bound,
             // even initial overlaps. Keep stationary occupancy probes nonzero.
             max_distance: delta.length().max(radius * 0.001),
+            collision_groups: crate::arena::DUCK_CLEARANCE_GROUPS,
             exclude_entity: Some(DUCK_ENTITY),
             ..Default::default()
         },
@@ -200,6 +201,7 @@ pub(super) fn hand_clear(
             delta,
             BallCastOptions {
                 max_distance: delta.length(),
+                collision_groups: crate::arena::DUCK_CLEARANCE_GROUPS,
                 exclude_entity: Some(DUCK_ENTITY),
                 ..Default::default()
             },

@@ -1,7 +1,7 @@
 //! Opt-in survey of a closing flap. The survey is read-only and bounded;
 //! ordinary movement commands and real contacts perform the entire stunt.
 use super::*;
-use engine_rapier::world::{BallCastOptions, BallCastStatus, CollisionGroups};
+use engine_rapier::world::{BallCastOptions, BallCastStatus};
 
 // Observe a settled ordinary spawn before surveying at most 60 candidates
 // (four launch ticks × fifteen steering delays), each at most 58 free steps.
@@ -167,6 +167,7 @@ impl DuckEvent {
             -Vec2::Y,
             BallCastOptions {
                 max_distance: r * 4.0,
+                collision_groups: crate::arena::DUCK_CLEARANCE_GROUPS,
                 exclude_entity: Some(DUCK_ENTITY),
                 ..Default::default()
             },
@@ -375,7 +376,7 @@ impl DuckEvent {
         world.capsule_clearance_test_excluding(
             delta.length() * 0.5,
             self.radius * 1.03,
-            CollisionGroups::ALL,
+            crate::arena::DUCK_CLEARANCE_GROUPS,
             vec![DUCK_ENTITY, flaps::body(0).entity, landing.body.entity],
         )(
             (from + to) * 0.5,

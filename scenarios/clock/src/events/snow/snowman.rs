@@ -1,10 +1,13 @@
 //! Pixel-art solid-physics snowman built as Act 2 of a deep snowfall.
 //!
-//! Every snow block's mass and area is genuinely carved out of `Snowpack` as
-//! the visiting Duck rolls snowballs across the drift, leaving a real rolling
-//! trough and conserving snow mass to the micro-unit across build, topple,
-//! row-by-row melt, and interruption.
-use super::{CROW, DUCK_RADIUS, PACK_AREA, SNOWMAN, SNOWMAN_GROUP, Snowpack, VOLUME};
+//! Every snow block's mass and cross-sectional area is genuinely carved out of
+//! `Snowpack` as the visiting Duck rolls snowballs across the upwind drift:
+//! `PIXEL = 0.375 m` (`3/8 m`), so `16 * PIXEL^2 = 2.25 m^2 = PACK_AREA` and
+//! `1 pixel cell = 10,000 micro-units` (`0.01 m^2` water equivalent). Carved
+//! area, rendered snow-pixel area, and Rapier cuboid area match identically,
+//! and Act 3 melts strictly one pixel row per step while preserving each tier's
+//! lower face in world space.
+use super::{CROW, DUCK_RADIUS, PACK_AREA, SNOWMAN, SNOWMAN_GROUP, Snowpack, UNIT};
 use crate::{events::duck::flaps::DoorPanel, layout::Layout};
 use engine_core::Vec2;
 use engine_rapier::world::*;
@@ -13,25 +16,34 @@ use rand::{Rng, rngs::StdRng};
 use std::f32::consts::PI;
 
 pub(crate) const SNOWMAN_TIERS: usize = 3;
-/// Crisp chunky pixel size in meters, matching Clock's Duck/Crow pixel scale.
-pub(crate) const PIXEL: f32 = 0.44;
+/// Exact `3/8 m` pixel size so `16` cells equal `PACK_AREA` (`2.25 m^2`) and
+/// `1` cell equals `10,000` water micro-units (`UNIT / 16`), with zero float or
+/// integer rounding remainder across build, rolling, and row-by-row melt.
+pub(crate) const PIXEL: f32 = 0.375;
+pub(crate) const CELLS_PER_UNIT: usize = 16;
+pub(crate) const CELL_MICRO_UNITS: u64 = UNIT / CELLS_PER_UNIT as u64;
+const SNOW_DENSITY: f32 = (CELL_MICRO_UNITS as f32 / 1e6) / (PIXEL * PIXEL);
+
 /// Total Act 2 build + admire + calm showcase window before melting.
 pub(crate) const BUILD_WINDOW_TICKS: u64 = 22 * 60;
 
 const DOOR_HEIGHT_RADII: f32 = 3.2;
 
-// Choreography timestamps relative to `start_tick` (`DEEP_FALL`).
-const ARRIVE_END: u64 = 135;
-const BASE_ROLL_END: u64 = 345;
+// Single-flank continuous choreography timestamps relative to `start_tick`.
+const DOOR_OPEN_END: u64 = 26;
+const ARRIVE_END: u64 = 140;
+const BASE_ROLL_END: u64 = 335;
 const TORSO_WALK_END: u64 = 415;
-const TORSO_ROLL_END: u64 = 590;
-const TORSO_LIFT_END: u64 = 635;
-const HEAD_LIFT_END: u64 = 745;
-const CROW_ARRIVE_START: u64 = 655;
-const DRESS_END: u64 = 815;
-const HAT_PLACE_END: u64 = 865;
-const ADMIRE_END: u64 = 1015;
-const DEPART_END: u64 = 1140;
+const TORSO_ROLL_END: u64 = 575;
+const TORSO_LIFT_END: u64 = 625;
+const HEAD_WALK_END: u64 = 675;
+const HEAD_ROLL_END: u64 = 760;
+const HEAD_LIFT_END: u64 = 805;
+const CROW_ARRIVE_START: u64 = 715;
+const DRESS_END: u64 = 875;
+const HAT_PLACE_END: u64 = 925;
+const ADMIRE_END: u64 = 1060;
+const DEPART_WALK_END: u64 = 1185;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TierSpec {
@@ -48,45 +60,42 @@ impl TierSpec {
         )
     }
 
-    pub fn visible_rows(self, units: usize) -> usize {
-        if units == 0 {
-            return 0;
-        }
-        ((self.rows as f32 * units as f32 / self.max_units as f32).ceil() as usize)
-            .clamp(1, self.rows)
+    pub const fn half_for_rows(self, rows: usize) -> Vec2 {
+        Vec2::new(self.cols as f32 * PIXEL * 0.5, rows as f32 * PIXEL * 0.5)
     }
 
-    pub fn half_for_units(self, units: usize) -> Vec2 {
-        Vec2::new(
-            self.cols as f32 * PIXEL * 0.5,
-            self.visible_rows(units) as f32 * PIXEL * 0.5,
-        )
+    pub const fn row_micro_units(self) -> u64 {
+        self.cols as u64 * CELL_MICRO_UNITS
+    }
+
+    pub const fn full_micro_units(self) -> u64 {
+        (self.cols * self.rows) as u64 * CELL_MICRO_UNITS
     }
 }
 
 pub(crate) const TIER_SPECS: [TierSpec; SNOWMAN_TIERS] = [
-    // Base: 10x8 pixels (4.40m x 3.52m), 5 carved clumps (0.800 t)
+    // Base: 12x8 pixels (4.50m x 3.00m) = 96 cells = 6 clumps (13.50 m^2)
+    TierSpec {
+        cols: 12,
+        rows: 8,
+        max_units: 6,
+    },
+    // Torso: 10x8 pixels (3.75m x 3.00m) = 80 cells = 5 clumps (11.25 m^2)
     TierSpec {
         cols: 10,
         rows: 8,
         max_units: 5,
     },
-    // Torso: 8x7 pixels (3.52m x 3.08m), 4 carved clumps (0.640 t)
+    // Head: 8x6 pixels (3.00m x 2.25m) = 48 cells = 3 clumps (6.75 m^2)
     TierSpec {
         cols: 8,
-        rows: 7,
-        max_units: 4,
-    },
-    // Head: 7x6 pixels (3.08m x 2.64m), 2 carved clumps (0.320 t)
-    TierSpec {
-        cols: 7,
         rows: 6,
-        max_units: 2,
+        max_units: 3,
     },
 ];
 
 #[cfg(test)]
-pub(crate) const TOTAL_SNOWMAN_UNITS: usize = 5 + 4 + 2;
+pub(crate) const TOTAL_SNOWMAN_UNITS: usize = 6 + 5 + 3;
 
 /// One solid physical Rapier cuboid tier of the pixel-art snowman.
 #[derive(Clone, Copy, Debug)]
@@ -96,8 +105,15 @@ pub(crate) struct Tier {
     pub position: Vec2,
     pub angle: f32,
     pub half: Vec2,
-    pub units: usize,
     pub visible_rows: usize,
+    pub micro_units: u64,
+}
+
+impl Tier {
+    #[cfg(test)]
+    pub fn area(self) -> f32 {
+        4.0 * self.half.x * self.half.y
+    }
 }
 
 /// Visual state of a pixel snowball currently being rolled or lifted by Duck.
@@ -107,6 +123,24 @@ pub(crate) struct RollingBall {
     pub angle: f32,
     pub units: usize,
     pub target_tier: usize,
+}
+
+impl RollingBall {
+    #[cfg(test)]
+    pub fn area(self) -> f32 {
+        self.units as f32 * PACK_AREA
+    }
+
+    /// Half-height of the exact-area pixel snowball for `units` (`1..=6`).
+    pub fn half_height(units: usize) -> f32 {
+        let rows = match units {
+            0 | 1 => 4,
+            2 | 3 => 6,
+            4 | 5 => 8,
+            _ => 10,
+        };
+        rows as f32 * PIXEL * 0.5
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -137,7 +171,7 @@ pub(crate) struct Snowman {
     pub start_tick: u64,
     pub build_x: f32,
     pub facing: f32,
-    /// Side (`-1.0` left or `+1.0` right) where Duck enters/exits on the low upwind ramp.
+    /// Side (`-1.0` left or `+1.0` right) where Duck enters, rolls, and exits.
     pub duck_side: f32,
     pub tiers: [Option<Tier>; SNOWMAN_TIERS],
     pub rolling: Option<RollingBall>,
@@ -148,18 +182,21 @@ pub(crate) struct Snowman {
     pub accessories: f32,
     pub hat_placed: bool,
     pub hat_tilt: f32,
-    pub thaw_start_units: usize,
-    /// Suppresses helper duck if a real player/visiting duck is active.
-    duck_suppressed: bool,
-    /// Suppresses helper crow if a real crow visit is active.
-    crow_suppressed: bool,
+    pub thaw_start_rows: usize,
+    /// Suppresses helper duck and halts any unperformed construction when a
+    /// real player/visiting duck owns the room.
+    pub duck_suppressed: bool,
+    /// Suppresses helper crow and halts any unperformed dressing/hat placement
+    /// when a real crow visit is active.
+    pub crow_suppressed: bool,
     /// Compacted foundation column range `(lo, hi)` kept flat while standing.
     pad_cols: (usize, usize),
 }
 
 impl Snowman {
-    /// Attempt to start Act 2 on the settled snowpack. Returns `None` if the
-    /// snowpack didn't accumulate enough real snow (e.g., extreme narrow aspects).
+    /// Attempt to start Act 2 on the settled snowpack. Returns `None` if a
+    /// visiting/player duck already owns the room, if the snowpack lacks real
+    /// snow depth, or if no continuous supported bank connects to a door.
     pub fn try_new(
         layout: Layout,
         pack: &mut Snowpack,
@@ -168,16 +205,29 @@ impl Snowman {
         has_duck_visit: bool,
         has_crow_visit: bool,
     ) -> Option<Self> {
-        if pack.packed_units < 35 {
+        if has_duck_visit || pack.packed_units < 45 {
             return None;
         }
         let col = pack.choose_snowman_column(layout, world)?;
+        let (lo, hi) = pack.pad_range(col);
+        let left_bank_ok = (0..lo).all(|c| pack.supported[c]);
+        let right_bank_ok = (hi + 1..super::PACK_COLUMNS).all(|c| pack.supported[c]);
+        let preferred_side = -pack.wind_dir;
+        let duck_side = if preferred_side < 0.0 && left_bank_ok {
+            -1.0
+        } else if preferred_side > 0.0 && right_bank_ok {
+            1.0
+        } else if left_bank_ok {
+            -1.0
+        } else if right_bank_ok {
+            1.0
+        } else {
+            return None;
+        };
+
         let build_x = pack.column_center_x(col);
-        // Duck enters from the wind-scoured upwind side where the snow ramp
-        // curves gently down to the floor rail.
-        let duck_side = -pack.wind_dir;
         let facing = if build_x <= 0.0 { 1.0 } else { -1.0 };
-        let outer_x = duck_side * (layout.bounds_max.x + DUCK_RADIUS * 2.2);
+        let outer_x = duck_side * (layout.bounds_max.x + DUCK_RADIUS * 3.8);
 
         // Level the foundation pad conservatively right before building so the
         // solid flat-bottomed pixel base sits dead-level.
@@ -185,7 +235,7 @@ impl Snowman {
         pack.sync_collider(world, start_tick, true);
 
         let crow_outer_x = -duck_side * (layout.bounds_max.x + 8.0);
-        let crow_cruise_y = (layout.canopy_y - 6.0).max(layout.floor_y + 24.0);
+        let crow_cruise_y = (layout.canopy_y - 5.0).max(layout.floor_y + 24.0);
 
         Some(Self {
             layout,
@@ -201,7 +251,7 @@ impl Snowman {
                 stride: 0.0,
                 lean: 0.0,
                 hop: 0.0,
-                present: !has_duck_visit,
+                present: true,
             },
             crow: BuilderCrow {
                 position: Vec2::new(crow_outer_x, crow_cruise_y),
@@ -217,8 +267,8 @@ impl Snowman {
             accessories: 0.0,
             hat_placed: false,
             hat_tilt: -0.06 * facing,
-            thaw_start_units: 0,
-            duck_suppressed: has_duck_visit,
+            thaw_start_rows: 0,
+            duck_suppressed: false,
             crow_suppressed: has_crow_visit,
             pad_cols,
         })
@@ -228,17 +278,30 @@ impl Snowman {
         self.pad_cols
     }
 
-    /// Total snow clumps currently held in placed solid tiers plus any
-    /// snowball being actively rolled.
-    pub fn total_units(&self) -> usize {
-        let placed: usize = self.tiers.iter().flatten().map(|t| t.units).sum();
-        let rolling = self.rolling.map_or(0, |r| r.units);
+    /// Total snow mass in water micro-units held across placed solid tiers
+    /// plus any snowball currently being rolled.
+    pub fn total_micro_units(&self) -> u64 {
+        let placed: u64 = self.tiers.iter().flatten().map(|t| t.micro_units).sum();
+        let rolling = self.rolling.map_or(0, |r| r.units as u64 * UNIT);
+        placed + rolling
+    }
+
+    /// Combined cross-sectional snow area (`m^2`) held across placed solid
+    /// cuboid tiers plus any snowball currently being rolled.
+    #[cfg(test)]
+    pub fn total_area(&self) -> f32 {
+        let placed: f32 = self.tiers.iter().flatten().map(|t| t.area()).sum();
+        let rolling = self.rolling.map_or(0.0, RollingBall::area);
         placed + rolling
     }
 
     #[cfg(test)]
     pub fn placed_tier_count(&self) -> usize {
         self.tiers.iter().filter(|t| t.is_some()).count()
+    }
+
+    pub fn total_visible_rows(&self) -> usize {
+        self.tiers.iter().flatten().map(|t| t.visible_rows).sum()
     }
 
     /// Hinged wooden doorway on the helper duck's entry/exit side.
@@ -264,14 +327,12 @@ impl Snowman {
         })
     }
 
-    fn tier_collider(index: usize, units: usize) -> ColliderSpec {
+    fn tier_collider(index: usize, visible_rows: usize) -> ColliderSpec {
         let spec = TIER_SPECS[index];
-        let half = spec.half_for_units(units);
+        let half = spec.half_for_rows(visible_rows);
         let entity = PhysicsId::new(SNOWMAN.start + index as u64);
-        let mass = units as f32 * VOLUME as f32;
-        let density = (mass / (4.0 * half.x * half.y)).max(0.01);
         ColliderSpec {
-            density,
+            density: SNOW_DENSITY,
             friction: 0.92,
             restitution: 0.02,
             solver_groups: SNOWMAN_GROUP,
@@ -287,14 +348,29 @@ impl Snowman {
         &mut self,
         index: usize,
         units: usize,
-        pack: &Snowpack,
+        pack: &mut Snowpack,
         world: &mut PhysicsWorld,
     ) {
-        if units == 0 || self.tiers[index].is_some() {
+        let spec = TIER_SPECS[index];
+        if self.tiers[index].is_some() {
+            for _ in 0..units {
+                pack.deposit(self.build_x, PACK_AREA);
+            }
             return;
         }
-        let spec = TIER_SPECS[index];
-        let half = spec.half_for_units(units);
+        if units < spec.max_units {
+            // Never inflate a partial snowball into a full-size cuboid.
+            for _ in 0..units {
+                pack.deposit(self.build_x, PACK_AREA);
+            }
+            return;
+        }
+        if units > spec.max_units {
+            for _ in 0..(units - spec.max_units) {
+                pack.deposit(self.build_x, PACK_AREA);
+            }
+        }
+        let half = spec.full_half();
         let (pos, angle) = match index {
             0 => (
                 Vec2::new(self.build_x, pack.solid_top_y(self.build_x) + half.y + 0.02),
@@ -329,7 +405,7 @@ impl Snowman {
         };
         let entity = PhysicsId::new(SNOWMAN.start + index as u64);
         let body = BodyId::new(entity, BodyRole::PRIMARY);
-        let collider = Self::tier_collider(index, units);
+        let collider = Self::tier_collider(index, spec.rows);
         let body_spec = BodySpec {
             position: pos,
             angle,
@@ -347,8 +423,8 @@ impl Snowman {
             position: pos,
             angle,
             half,
-            units,
-            visible_rows: spec.visible_rows(units),
+            visible_rows: spec.rows,
+            micro_units: spec.full_micro_units(),
         });
     }
 
@@ -382,13 +458,23 @@ impl Snowman {
         }
     }
 
-    /// Return any unplaced rolling snow back to `Snowpack` (conserving exact mass).
-    fn drop_rolling_to_pack(&mut self, pack: &mut Snowpack) {
+    /// Return any unplaced rolling snow back to `Snowpack` (conserving exact
+    /// mass and area).
+    pub fn drop_rolling_to_pack(&mut self, pack: &mut Snowpack) {
         if let Some(ball) = self.rolling.take() {
             for _ in 0..ball.units {
                 pack.deposit(ball.position.x, PACK_AREA);
             }
         }
+    }
+
+    /// End Act 2 cleanly before Act 3 melting starts, returning any unfinished
+    /// rolling snow to the snowpack and hiding helpers/door.
+    pub fn finish_build(&mut self, pack: &mut Snowpack) {
+        self.drop_rolling_to_pack(pack);
+        self.duck.present = false;
+        self.crow.present = false;
+        self.door_open = 0.0;
     }
 
     /// Advance the bird-building choreography while `tick < melt_tick`.
@@ -401,56 +487,61 @@ impl Snowman {
         has_duck_visit: bool,
     ) {
         if tick >= melt_tick || tick < self.start_tick {
-            self.drop_rolling_to_pack(pack);
-            self.duck.present = false;
-            self.crow.present = false;
-            self.door_open = 0.0;
+            self.finish_build(pack);
             return;
         }
-        // Check dynamically if a rival crow entered or player duck joined.
-        let rival_crow = world.entity_ids().any(|id| CROW.contains(&id.value()));
-        if rival_crow {
-            self.crow_suppressed = true;
-            self.crow.present = false;
-        }
+
+        // Explicit suppression transitions: if a player/visiting duck or rival
+        // crow enters, immediately hide the helper, return any unfinished
+        // rolling snowball to `Snowpack`, and halt unperformed actions so
+        // nothing builds or decorates invisibly.
         if has_duck_visit && !self.duck_suppressed {
             self.duck_suppressed = true;
             self.duck.present = false;
             self.door_open = 0.0;
+            self.drop_rolling_to_pack(pack);
+        }
+        let rival_crow = world.entity_ids().any(|id| CROW.contains(&id.value()));
+        if rival_crow && !self.crow_suppressed {
+            self.crow_suppressed = true;
+            self.crow.present = false;
         }
 
         let elapsed = tick - self.start_tick;
         let inner_edge = self.layout.bounds_max.x - self.layout.frame_width;
-        let duck_door_x = self.duck_side * inner_edge;
-        let outer_x = self.duck_side * (self.layout.bounds_max.x + DUCK_RADIUS * 2.4);
+        let door_height = DUCK_RADIUS * DOOR_HEIGHT_RADII;
+        // Duck stays on floor height whenever its silhouette could pass beneath
+        // the 90°-swung door panel (`edge + door_height` plus beak extent).
+        let door_clear_abs = (inner_edge - door_height - 3.6).max(0.0);
+        let outer_x = self.duck_side * (self.layout.bounds_max.x + DUCK_RADIUS * 3.8);
         let safe_left = pack.left + 4.5;
         let safe_right = pack.right - 4.5;
 
-        // Roll start positions on opposite flanks of `build_x`, clamped inside the room.
-        let base_start_x = (self.build_x + self.duck_side * 15.0).clamp(safe_left, safe_right);
-        let base_push_dir = (self.build_x - base_start_x).signum().clamp(-1.0, 1.0);
-        let base_push_dir = if base_push_dir == 0.0 {
-            -self.duck_side
-        } else {
-            base_push_dir
-        };
-        let torso_start_x = (self.build_x - self.duck_side * 13.0).clamp(safe_left, safe_right);
-        let torso_push_dir = (self.build_x - torso_start_x).signum();
-        let torso_push_dir = if torso_push_dir == 0.0 {
-            self.duck_side
-        } else {
-            torso_push_dir
-        };
-        let head_scoop_x = (self.build_x + self.duck_side * 7.5).clamp(safe_left, safe_right);
-        let admire_x = (self.build_x + self.duck_side * 8.2).clamp(safe_left, safe_right);
+        // Single-flank continuous positions on `duck_side`: Duck stays strictly
+        // outside the solid Base cuboid (`half.x = 2.25 m` + duck beak `2.94 m`
+        // < `5.6 m`) and never teleports or crosses through the snowman.
+        let upwind = self.duck_side;
+        let push_dir = -upwind;
+        let stand_x = (self.build_x + upwind * 5.6).clamp(safe_left, safe_right);
+        let base_start_x = (self.build_x + upwind * 17.0).clamp(safe_left, safe_right);
+        let torso_start_x = (self.build_x + upwind * 14.5).clamp(safe_left, safe_right);
+        let head_start_x = (self.build_x + upwind * 10.5).clamp(safe_left, safe_right);
+        let admire_x = (self.build_x + upwind * 9.0).clamp(safe_left, safe_right);
 
-        // Helper for Duck standing cleanly on the snowpack crest (or floor outside door).
+        // Smooth continuous vertical ramp: strictly at floor level underneath
+        // the open door panel, blending smoothly onto the snowpack crest inside.
         let floor_y = self.layout.floor_y;
         let duck_ground_y = |x: f32, pack: &Snowpack| -> f32 {
-            if x.abs() >= inner_edge {
+            let ax = x.abs();
+            if ax >= door_clear_abs {
                 floor_y + DUCK_RADIUS
             } else {
-                pack.surface_y(x) + DUCK_RADIUS * 0.88
+                let ramp = smoothstep(((door_clear_abs - ax) / 4.8).clamp(0.0, 1.0));
+                lerp(
+                    floor_y + DUCK_RADIUS,
+                    pack.surface_y(x) + DUCK_RADIUS * 0.88,
+                    ramp,
+                )
             }
         };
 
@@ -458,86 +549,103 @@ impl Snowman {
         self.duck.lean = 0.0;
         self.duck.hop = 0.0;
         self.duck.stride = 0.0;
-        if elapsed < ARRIVE_END {
-            let u = smoothstep(elapsed as f32 / ARRIVE_END as f32);
+        if self.duck_suppressed {
+            self.duck.present = false;
+            self.door_open = 0.0;
+        } else if elapsed < DOOR_OPEN_END {
+            // Wait outside the closed wall while the wooden door swings open.
+            self.duck.position = Vec2::new(outer_x, floor_y + DUCK_RADIUS);
+            self.duck.facing = push_dir;
+            self.duck.present = true;
+        } else if elapsed < ARRIVE_END {
+            let u =
+                smoothstep((elapsed - DOOR_OPEN_END) as f32 / (ARRIVE_END - DOOR_OPEN_END) as f32);
             let x = lerp(outer_x, base_start_x, u);
             self.duck.position = Vec2::new(x, duck_ground_y(x, pack));
             self.duck.facing = (base_start_x - outer_x).signum();
+            if self.duck.facing == 0.0 {
+                self.duck.facing = push_dir;
+            }
             self.duck.stride = if u > 0.02 && u < 0.96 {
                 ((tick / 6) % 2) as f32
             } else {
                 0.0
             };
-            self.duck.present = !self.duck_suppressed;
+            self.duck.present = true;
         } else if elapsed < BASE_ROLL_END {
             let u = smoothstep((elapsed - ARRIVE_END) as f32 / (BASE_ROLL_END - ARRIVE_END) as f32);
-            let ball_x = lerp(base_start_x, self.build_x, u);
-            let carve_u = (u / 0.70).clamp(0.0, 1.0);
-            let want = ((carve_u * 5.0).ceil() as usize).clamp(1, TIER_SPECS[0].max_units);
-            let approx_r = 0.55 + (want as f32 / 5.0) * 0.95;
-            let ball_pos = Vec2::new(ball_x, pack.surface_y(ball_x) + approx_r * 0.92);
-            self.carve_into_rolling(0, want, ball_x, ball_pos, -base_push_dir * u * 7.5, pack);
-            let duck_x = (ball_x - base_push_dir * (approx_r + DUCK_RADIUS * 0.95))
-                .clamp(safe_left - 2.0, safe_right + 2.0);
+            let duck_x = lerp(base_start_x, stand_x, u);
+            let ball_start = base_start_x + push_dir * 2.4;
+            let ball_x = lerp(ball_start, self.build_x, u);
+            let carve_u = (u / 0.72).clamp(0.0, 1.0);
+            let want = ((carve_u * TIER_SPECS[0].max_units as f32).ceil() as usize)
+                .clamp(1, TIER_SPECS[0].max_units);
+            let r = RollingBall::half_height(want);
+            let ball_pos = Vec2::new(ball_x, pack.surface_y(ball_x) + r);
+            self.carve_into_rolling(0, want, ball_x, ball_pos, -push_dir * u * 7.5, pack);
             self.duck.position = Vec2::new(duck_x, duck_ground_y(duck_x, pack));
-            self.duck.facing = base_push_dir;
+            self.duck.facing = push_dir;
             self.duck.lean = 0.36;
             self.duck.stride = ((tick / 6) % 2) as f32;
-            self.duck.present = !self.duck_suppressed;
+            self.duck.present = true;
         } else if elapsed == BASE_ROLL_END {
             let units = self.rolling.take().map_or(0, |r| r.units);
             self.pad_cols = pack.flatten_pad(pack.column_for_x(self.build_x));
             pack.sync_collider(world, tick, true);
             self.spawn_tier(0, units, pack, world);
-            self.duck.present = !self.duck_suppressed;
+            self.duck.position = Vec2::new(stand_x, duck_ground_y(stand_x, pack));
+            self.duck.facing = push_dir;
+            self.duck.present = true;
         } else if elapsed < TORSO_WALK_END {
             let u = smoothstep(
                 (elapsed - BASE_ROLL_END) as f32 / (TORSO_WALK_END - BASE_ROLL_END) as f32,
             );
-            let start_x = self.build_x - base_push_dir * 3.0;
-            let x = lerp(start_x, torso_start_x, u);
-            // Cute little hop as Duck hops over the newly planted Base!
-            let hop_arc = (u * PI).sin();
+            let x = lerp(stand_x, torso_start_x, u);
             self.duck.position = Vec2::new(x, duck_ground_y(x, pack));
-            self.duck.hop = if (x - self.build_x).abs() < 3.5 {
-                hop_arc * 3.2
+            self.duck.facing = (torso_start_x - stand_x).signum();
+            if self.duck.facing == 0.0 {
+                self.duck.facing = upwind;
+            }
+            self.duck.stride = if u > 0.02 && u < 0.96 {
+                ((tick / 6) % 2) as f32
             } else {
                 0.0
             };
-            self.duck.facing = (torso_start_x - start_x).signum();
-            self.duck.stride = ((tick / 5) % 2) as f32;
-            self.duck.present = !self.duck_suppressed;
+            self.duck.present = true;
         } else if elapsed < TORSO_ROLL_END {
             let u = smoothstep(
                 (elapsed - TORSO_WALK_END) as f32 / (TORSO_ROLL_END - TORSO_WALK_END) as f32,
             );
-            let end_x = self.build_x - torso_push_dir * 2.6;
-            let ball_x = lerp(torso_start_x, end_x, u);
-            let carve_u = (u / 0.75).clamp(0.0, 1.0);
-            let want = ((carve_u * 4.0).ceil() as usize).clamp(1, TIER_SPECS[1].max_units);
-            let approx_r = 0.50 + (want as f32 / 4.0) * 0.80;
-            let ball_pos = Vec2::new(ball_x, pack.surface_y(ball_x) + approx_r * 0.92);
-            self.carve_into_rolling(1, want, ball_x, ball_pos, -torso_push_dir * u * 6.5, pack);
-            let duck_x = (ball_x - torso_push_dir * (approx_r + DUCK_RADIUS * 0.95))
-                .clamp(safe_left - 2.0, safe_right + 2.0);
+            let duck_x = lerp(torso_start_x, stand_x, u);
+            let ball_start = torso_start_x + push_dir * 2.2;
+            let ball_end = self.build_x + upwind * 3.5;
+            let ball_x = lerp(ball_start, ball_end, u);
+            let carve_u = (u / 0.78).clamp(0.0, 1.0);
+            let want = ((carve_u * TIER_SPECS[1].max_units as f32).ceil() as usize)
+                .clamp(1, TIER_SPECS[1].max_units);
+            let r = RollingBall::half_height(want);
+            let ball_pos = Vec2::new(ball_x, pack.surface_y(ball_x) + r);
+            self.carve_into_rolling(1, want, ball_x, ball_pos, -push_dir * u * 6.5, pack);
             self.duck.position = Vec2::new(duck_x, duck_ground_y(duck_x, pack));
-            self.duck.facing = torso_push_dir;
+            self.duck.facing = push_dir;
             self.duck.lean = 0.34;
             self.duck.stride = ((tick / 6) % 2) as f32;
-            self.duck.present = !self.duck_suppressed;
+            self.duck.present = true;
         } else if elapsed < TORSO_LIFT_END {
             let u = smoothstep(
                 (elapsed - TORSO_ROLL_END) as f32 / (TORSO_LIFT_END - TORSO_ROLL_END) as f32,
             );
-            let start_x = self.build_x - torso_push_dir * 2.6;
-            let base_top = self.tiers[0].map_or(pack.surface_y(self.build_x) + 3.0, |b| {
-                b.position.y + b.half.y
-            });
+            let start_x = self.build_x + upwind * 3.5;
+            let base_top = self.tiers[0].map_or(
+                pack.surface_y(self.build_x) + TIER_SPECS[0].full_half().y * 2.0,
+                |b| b.position.y + b.half.y,
+            );
             let target_pos = Vec2::new(
                 self.tiers[0].map_or(self.build_x, |b| b.position.x),
-                base_top + TIER_SPECS[1].full_half().y + 0.10,
+                base_top + TIER_SPECS[1].full_half().y + 0.08,
             );
-            let start_pos = Vec2::new(start_x, pack.surface_y(start_x) + 1.2);
+            let r = RollingBall::half_height(TIER_SPECS[1].max_units);
+            let start_pos = Vec2::new(start_x, pack.surface_y(start_x) + r);
             let lift_arc = (u * PI).sin() * 1.4;
             let ball_pos = Vec2::new(
                 lerp(start_pos.x, target_pos.x, u),
@@ -547,105 +655,136 @@ impl Snowman {
                 ball.position = ball_pos;
                 ball.angle = lerp(ball.angle, 0.0, 0.2);
             }
-            let duck_x = self.build_x - torso_push_dir * 3.8;
-            self.duck.position = Vec2::new(duck_x, duck_ground_y(duck_x, pack));
-            self.duck.facing = torso_push_dir;
+            self.duck.position = Vec2::new(stand_x, duck_ground_y(stand_x, pack));
+            self.duck.facing = push_dir;
             self.duck.hop = (u * PI).sin() * 2.4;
-            self.duck.present = !self.duck_suppressed;
+            self.duck.present = true;
         } else if elapsed == TORSO_LIFT_END {
             let units = self.rolling.take().map_or(0, |r| r.units);
             self.spawn_tier(1, units, pack, world);
-            self.duck.present = !self.duck_suppressed;
-        } else if elapsed < HEAD_LIFT_END {
-            let local = (elapsed - TORSO_LIFT_END) as f32 / (HEAD_LIFT_END - TORSO_LIFT_END) as f32;
-            let head_dir = (self.build_x - head_scoop_x).signum();
-            let head_dir = if head_dir == 0.0 {
-                -self.duck_side
-            } else {
-                head_dir
-            };
-            if local < 0.55 {
-                let u = smoothstep(local / 0.55);
-                let ball_x = lerp(head_scoop_x, self.build_x - head_dir * 2.5, u);
-                let carve_u = (u / 0.65).clamp(0.0, 1.0);
-                let want = ((carve_u * 2.0).ceil() as usize).clamp(1, TIER_SPECS[2].max_units);
-                let ball_pos = Vec2::new(ball_x, pack.surface_y(ball_x) + 0.95);
-                self.carve_into_rolling(2, want, ball_x, ball_pos, -head_dir * u * 3.5, pack);
-                let duck_x = (ball_x - head_dir * 2.1).clamp(safe_left - 2.0, safe_right + 2.0);
-                self.duck.position = Vec2::new(duck_x, duck_ground_y(duck_x, pack));
-                self.duck.facing = head_dir;
-                self.duck.lean = 0.28;
-                self.duck.stride = ((tick / 6) % 2) as f32;
-            } else {
-                let u = smoothstep((local - 0.55) / 0.45);
-                let torso_top = self.tiers[1].map_or(pack.surface_y(self.build_x) + 5.7, |t| {
-                    t.position.y + t.half.y
-                });
-                let target_x = self.tiers[1].map_or(self.build_x, |t| t.position.x);
-                let start_x = self.build_x - head_dir * 2.5;
-                let ball_pos = Vec2::new(
-                    lerp(start_x, target_x, u),
-                    lerp(
-                        pack.surface_y(start_x) + 1.0,
-                        torso_top + TIER_SPECS[2].full_half().y + 0.10,
-                        u,
-                    ) + (u * PI).sin() * 2.0,
-                );
-                if let Some(ball) = self.rolling.as_mut() {
-                    ball.position = ball_pos;
-                    ball.angle = lerp(ball.angle, 0.0, 0.25);
-                }
-                let duck_x = self.build_x - head_dir * 3.8;
-                self.duck.position = Vec2::new(duck_x, duck_ground_y(duck_x, pack));
-                self.duck.facing = head_dir;
-                self.duck.hop = (u * PI).sin() * 3.0;
+            self.duck.position = Vec2::new(stand_x, duck_ground_y(stand_x, pack));
+            self.duck.facing = push_dir;
+            self.duck.present = true;
+        } else if elapsed < HEAD_WALK_END {
+            let u = smoothstep(
+                (elapsed - TORSO_LIFT_END) as f32 / (HEAD_WALK_END - TORSO_LIFT_END) as f32,
+            );
+            let x = lerp(stand_x, head_start_x, u);
+            self.duck.position = Vec2::new(x, duck_ground_y(x, pack));
+            self.duck.facing = (head_start_x - stand_x).signum();
+            if self.duck.facing == 0.0 {
+                self.duck.facing = upwind;
             }
-            self.duck.present = !self.duck_suppressed;
+            self.duck.stride = if u > 0.02 && u < 0.96 {
+                ((tick / 6) % 2) as f32
+            } else {
+                0.0
+            };
+            self.duck.present = true;
+        } else if elapsed < HEAD_ROLL_END {
+            let u = smoothstep(
+                (elapsed - HEAD_WALK_END) as f32 / (HEAD_ROLL_END - HEAD_WALK_END) as f32,
+            );
+            let duck_x = lerp(head_start_x, stand_x, u);
+            let ball_start = head_start_x + push_dir * 1.9;
+            let ball_end = self.build_x + upwind * 3.5;
+            let ball_x = lerp(ball_start, ball_end, u);
+            let carve_u = (u / 0.72).clamp(0.0, 1.0);
+            let want = ((carve_u * TIER_SPECS[2].max_units as f32).ceil() as usize)
+                .clamp(1, TIER_SPECS[2].max_units);
+            let r = RollingBall::half_height(want);
+            let ball_pos = Vec2::new(ball_x, pack.surface_y(ball_x) + r);
+            self.carve_into_rolling(2, want, ball_x, ball_pos, -push_dir * u * 4.5, pack);
+            self.duck.position = Vec2::new(duck_x, duck_ground_y(duck_x, pack));
+            self.duck.facing = push_dir;
+            self.duck.lean = 0.28;
+            self.duck.stride = ((tick / 6) % 2) as f32;
+            self.duck.present = true;
+        } else if elapsed < HEAD_LIFT_END {
+            let u = smoothstep(
+                (elapsed - HEAD_ROLL_END) as f32 / (HEAD_LIFT_END - HEAD_ROLL_END) as f32,
+            );
+            let torso_top = self.tiers[1].map_or(
+                pack.surface_y(self.build_x)
+                    + (TIER_SPECS[0].full_half().y + TIER_SPECS[1].full_half().y) * 2.0,
+                |t| t.position.y + t.half.y,
+            );
+            let target_x = self.tiers[1].map_or(self.build_x, |t| t.position.x);
+            let start_x = self.build_x + upwind * 3.5;
+            let r = RollingBall::half_height(TIER_SPECS[2].max_units);
+            let ball_pos = Vec2::new(
+                lerp(start_x, target_x, u),
+                lerp(
+                    pack.surface_y(start_x) + r,
+                    torso_top + TIER_SPECS[2].full_half().y + 0.08,
+                    u,
+                ) + (u * PI).sin() * 2.0,
+            );
+            if let Some(ball) = self.rolling.as_mut() {
+                ball.position = ball_pos;
+                ball.angle = lerp(ball.angle, 0.0, 0.25);
+            }
+            self.duck.position = Vec2::new(stand_x, duck_ground_y(stand_x, pack));
+            self.duck.facing = push_dir;
+            self.duck.hop = (u * PI).sin() * 3.0;
+            self.duck.present = true;
         } else if elapsed == HEAD_LIFT_END {
             let units = self.rolling.take().map_or(0, |r| r.units);
             self.spawn_tier(2, units, pack, world);
-            self.duck.present = !self.duck_suppressed;
+            self.duck.position = Vec2::new(stand_x, duck_ground_y(stand_x, pack));
+            self.duck.facing = push_dir;
+            self.duck.present = true;
         } else if elapsed < ADMIRE_END {
-            // Step back and admire as Crow places the carrot & pixel top hat!
-            let step_u = smoothstep(((elapsed - HEAD_LIFT_END) as f32 / 65.0).clamp(0.0, 1.0));
-            let start_x = self.build_x + self.duck_side * 3.8;
-            let x = lerp(start_x, admire_x, step_u);
+            let step_u = smoothstep(((elapsed - HEAD_LIFT_END) as f32 / 60.0).clamp(0.0, 1.0));
+            let x = lerp(stand_x, admire_x, step_u);
             self.duck.position = Vec2::new(x, duck_ground_y(x, pack));
-            self.duck.facing = (self.build_x - x).signum();
-            if self.duck.facing == 0.0 {
-                self.duck.facing = -self.duck_side;
-            }
+            self.duck.facing = push_dir;
             if step_u < 0.96 {
                 self.duck.stride = ((tick / 6) % 2) as f32;
-            } else if elapsed >= HAT_PLACE_END {
-                // Two celebratory hops once Crow crowns the snowman!
+            } else if elapsed >= HAT_PLACE_END && self.hat_placed {
                 let cheer = (elapsed - HAT_PLACE_END) as f32;
                 let hop_phase = (cheer / 28.0) * PI;
                 if cheer < 56.0 {
                     self.duck.hop = hop_phase.sin().abs() * 1.9;
                 }
             }
-            self.duck.present = !self.duck_suppressed;
-        } else if elapsed < DEPART_END {
-            let u = smoothstep((elapsed - ADMIRE_END) as f32 / (DEPART_END - ADMIRE_END) as f32);
+            self.duck.present = true;
+        } else if elapsed < DEPART_WALK_END {
+            let u =
+                smoothstep((elapsed - ADMIRE_END) as f32 / (DEPART_WALK_END - ADMIRE_END) as f32);
             let x = lerp(admire_x, outer_x, u);
             self.duck.position = Vec2::new(x, duck_ground_y(x, pack));
-            self.duck.facing = self.duck_side;
+            self.duck.facing = upwind;
             self.duck.stride = if u > 0.02 && u < 0.96 {
                 ((tick / 6) % 2) as f32
             } else {
                 0.0
             };
-            self.duck.present = !self.duck_suppressed;
+            self.duck.present = true;
         } else {
+            self.duck.position = Vec2::new(outer_x, floor_y + DUCK_RADIUS);
             self.duck.present = false;
         }
 
-        // Smooth wooden door opening with full swept clearance for Duck on entry & exit.
-        let near_door = self.duck.present
-            && (self.duck.position.x - duck_door_x).abs() < DUCK_RADIUS * 11.5
-            && (elapsed < ARRIVE_END + 20 || elapsed >= ADMIRE_END);
-        let door_target = if near_door { 1.0 } else { 0.0 };
+        // Wooden door swings smoothly open before Duck crosses the doorway on
+        // entry and exit, and closes completely once Duck's trailing pixels clear.
+        let door_target = if self.duck_suppressed {
+            0.0
+        } else if elapsed < ARRIVE_END {
+            let entered_clear = self.duck.position.x * upwind < door_clear_abs - 1.5;
+            if entered_clear { 0.0 } else { 1.0 }
+        } else if elapsed >= ADMIRE_END {
+            let approaching_door = self.duck.position.x * upwind > door_clear_abs - 9.0;
+            let cleared_outside =
+                self.duck.position.x * upwind >= self.layout.bounds_max.x + DUCK_RADIUS * 2.5;
+            if approaching_door && !cleared_outside {
+                1.0
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
         let door_rate = if door_target > self.door_open {
             1.0 / 20.0
         } else {
@@ -658,6 +797,14 @@ impl Snowman {
         }
 
         // --- CROW DRESSING & HAT-PERCHING CHOREOGRAPHY ---
+        // Crow only dresses and crowns the snowman while visible and while the
+        // Head tier actually exists (no invisible dressing when suppressed).
+        let can_dress = !self.crow_suppressed && (!self.duck_suppressed || self.tiers[2].is_some());
+        if !can_dress || (elapsed >= HEAD_LIFT_END && self.tiers[2].is_none()) {
+            self.crow.present = false;
+            return;
+        }
+
         let crow_outer_x = -self.duck_side * (self.layout.bounds_max.x + 8.0);
         let crow_cruise_y = (self.layout.canopy_y - 5.0).max(self.layout.floor_y + 24.0);
         let head_center = self.tiers[2]
@@ -682,29 +829,15 @@ impl Snowman {
         let head_top = self.tiers[2].map_or(head_center.y + TIER_SPECS[2].full_half().y, |h| {
             h.position.y + h.half.y
         });
-        // Top of the 5-pixel charcoal top hat sits 5 * PIXEL above the head top.
         let hat_top_pos = Vec2::new(head_center.x, head_top + 5.0 * PIXEL);
 
-        if elapsed >= HEAD_LIFT_END {
-            self.accessories = smoothstep(
-                ((elapsed - HEAD_LIFT_END) as f32 / (DRESS_END - HEAD_LIFT_END) as f32)
-                    .clamp(0.0, 1.0),
-            );
-        }
-        if elapsed >= HAT_PLACE_END {
-            self.hat_placed = true;
-        }
-
-        if self.crow_suppressed {
-            self.crow.present = false;
-        } else if elapsed < CROW_ARRIVE_START {
+        if elapsed < CROW_ARRIVE_START {
             self.crow.present = false;
         } else if elapsed < HEAD_LIFT_END {
-            // Crow swoops in over the frame carrying carrot + pixel top hat!
             let u = smoothstep(
                 (elapsed - CROW_ARRIVE_START) as f32 / (HEAD_LIFT_END - CROW_ARRIVE_START) as f32,
             );
-            let hover_pos = Vec2::new(head_center.x + self.facing * 5.0, head_center.y + 1.8);
+            let hover_pos = Vec2::new(head_center.x + self.facing * 4.8, head_center.y + 1.8);
             let bob = (1.0 - u) * (tick as f32 * 0.16).sin() * 0.9;
             self.crow.position = Vec2::new(
                 lerp(crow_outer_x, hover_pos.x, u),
@@ -718,11 +851,11 @@ impl Snowman {
             self.crow.carrying_carrot = true;
             self.crow.present = true;
         } else if elapsed < DRESS_END {
-            // Crow flutters right beside the face & torso adding scarf, twig arms, coal & carrot!
             let u = (elapsed - HEAD_LIFT_END) as f32 / (DRESS_END - HEAD_LIFT_END) as f32;
+            self.accessories = self.accessories.max(smoothstep(u));
             let bob = (u * PI * 3.0).sin() * 0.8;
             self.crow.position = Vec2::new(
-                head_center.x + self.facing * (4.2 - 0.6 * (u * PI).sin()),
+                head_center.x + self.facing * (4.0 - 0.6 * (u * PI).sin()),
                 head_center.y + 0.4 + bob,
             );
             self.crow.facing_right = self.facing < 0.0;
@@ -733,9 +866,9 @@ impl Snowman {
             self.crow.carrying_carrot = u < 0.65;
             self.crow.present = true;
         } else if elapsed < HAT_PLACE_END {
-            // Crow arcs up over the head, drops the pixel top hat, and lands on its crown!
+            self.accessories = 1.0;
             let u = smoothstep((elapsed - DRESS_END) as f32 / (HAT_PLACE_END - DRESS_END) as f32);
-            let start = Vec2::new(head_center.x + self.facing * 4.2, head_center.y + 0.8);
+            let start = Vec2::new(head_center.x + self.facing * 4.0, head_center.y + 0.8);
             let arc = (u * PI).sin() * 2.8;
             self.crow.position = Vec2::new(
                 lerp(start.x, hat_top_pos.x, u),
@@ -747,10 +880,13 @@ impl Snowman {
             self.crow.hop = 0.0;
             self.crow.carrying_hat = u < 0.72;
             self.crow.carrying_carrot = false;
-            self.hat_placed = u >= 0.72;
+            if u >= 0.72 {
+                self.hat_placed = true;
+            }
             self.crow.present = true;
         } else if elapsed < ADMIRE_END {
-            // Crow perches proudly right on top of the snowman's pixel top hat!
+            self.accessories = 1.0;
+            self.hat_placed = true;
             let local = (elapsed - HAT_PLACE_END) as f32;
             self.crow.position = hat_top_pos;
             self.crow.facing_right = self.duck_side > 0.0;
@@ -764,9 +900,9 @@ impl Snowman {
             self.crow.carrying_hat = false;
             self.crow.carrying_carrot = false;
             self.crow.present = true;
-        } else if elapsed < DEPART_END {
-            // Crow spreads its wings and flies gracefully out over the frame.
-            let u = smoothstep((elapsed - ADMIRE_END) as f32 / (DEPART_END - ADMIRE_END) as f32);
+        } else if elapsed < DEPART_WALK_END {
+            let u =
+                smoothstep((elapsed - ADMIRE_END) as f32 / (DEPART_WALK_END - ADMIRE_END) as f32);
             let climb = smoothstep((u / 0.55).clamp(0.0, 1.0));
             let bob = climb * (tick as f32 * 0.16).sin() * 0.8;
             self.crow.position = Vec2::new(
@@ -785,9 +921,11 @@ impl Snowman {
         }
     }
 
-    /// Melt snowman tiers top-down (`Head -> Torso -> Base`), shrinking both
-    /// rendered pixel rows AND Rapier collider height/mass in lockstep while
-    /// transferring exact `VOLUME` meltwater parcels into `WaterWorld`.
+    /// Melt snowman tiers top-down (`Head -> Torso -> Base`), removing strictly
+    /// one pixel row per scheduled transition after `WaterWorld` accepts its
+    /// exact row mass, while shifting the body along its rotated local down
+    /// axis so the remaining lower face stays flush with zero floating gap.
+    #[allow(clippy::too_many_arguments)]
     pub fn step_melt(
         &mut self,
         tick: u64,
@@ -802,62 +940,70 @@ impl Snowman {
         self.crow.present = false;
         self.door_open = 0.0;
 
-        let total = self.total_units();
-        if total == 0 {
+        let total_rows = self.total_visible_rows();
+        if total_rows == 0 {
             return;
         }
-        if self.thaw_start_units == 0 {
-            self.thaw_start_units = total;
+        if self.thaw_start_rows == 0 {
+            self.thaw_start_rows = total_rows;
         }
         let span = melt_end.saturating_sub(melt_start).max(1) as f64;
         let progress = ((tick + 1).saturating_sub(melt_start) as f64 / span).clamp(0.0, 1.0);
-        let want_remaining = ((1.0 - progress) * self.thaw_start_units as f64).floor() as usize;
+        let want_remaining = ((1.0 - progress) * self.thaw_start_rows as f64).floor() as usize;
         let mut quota = if tick + 1 >= melt_end {
-            total
+            total_rows
         } else {
-            total.saturating_sub(want_remaining)
+            total_rows.saturating_sub(want_remaining)
         };
         self.hat_tilt = (-0.06 + progress as f32 * 0.55) * self.facing;
 
         while quota > 0 {
-            // Pick topmost remaining tier (`2 -> 1 -> 0`).
             let Some(idx) = (0..SNOWMAN_TIERS).rev().find(|&i| self.tiers[i].is_some()) else {
                 break;
             };
             let tier = self.tiers[idx].unwrap();
-            let drop_pos = Vec2::new(
-                tier.position.x + rng.random_range(-tier.half.x * 0.7..tier.half.x * 0.7),
-                (tier.position.y + tier.half.y).max(self.layout.floor_y + 0.5),
+            let spec = TIER_SPECS[idx];
+            let row_micro = if tier.visible_rows == 1 {
+                tier.micro_units
+            } else {
+                spec.row_micro_units().min(tier.micro_units)
+            };
+            let local_drop = Vec2::new(
+                rng.random_range(-tier.half.x * 0.7..tier.half.x * 0.7),
+                (tier.half.y - 0.5 * PIXEL).max(0.0),
             );
+            let mut drop_pos = tier.position + local_drop.rotate_radians(tier.angle);
+            drop_pos.y = drop_pos.y.max(self.layout.floor_y + 0.5);
             match water.add_falling(Parcel {
                 position: drop_pos,
                 velocity: Vec2::new(rng.random_range(-0.9..0.9), -1.4),
-                volume: VOLUME,
+                volume: row_micro as f64 / 1e6,
                 duration: 0.09,
                 horizontal_bounds: None,
             }) {
                 Ok(()) => {
                     quota -= 1;
-                    let remaining = tier.units - 1;
-                    if remaining == 0 {
+                    if tier.visible_rows <= 1 {
                         let _ = world.remove_entity(tier.body.entity);
                         self.tiers[idx] = None;
                     } else {
-                        let spec = TIER_SPECS[idx];
-                        let new_rows = spec.visible_rows(remaining);
-                        let new_half = spec.half_for_units(remaining);
-                        let new_collider = Self::tier_collider(idx, remaining);
+                        let new_rows = tier.visible_rows - 1;
+                        let new_half = spec.half_for_rows(new_rows);
+                        let new_micro = tier.micro_units - row_micro;
+                        let shift = Vec2::new(0.0, -0.5 * PIXEL).rotate_radians(tier.angle);
+                        let new_pos = tier.position + shift;
+                        let new_collider = Self::tier_collider(idx, new_rows);
                         assert!(world.replace_colliders(
                             tier.body,
                             ColliderRole::PRIMARY,
                             &[new_collider],
                         ));
-                        // Wake the block so gravity settles its shorter bottom cleanly.
-                        world.apply_velocity_delta(tier.body, Vec2::new(0.0, -0.05), true);
+                        assert!(world.set_pose(tier.body, new_pos, tier.angle, true));
                         if let Some(slot) = self.tiers[idx].as_mut() {
-                            slot.units = remaining;
+                            slot.position = new_pos;
                             slot.visible_rows = new_rows;
                             slot.half = new_half;
+                            slot.micro_units = new_micro;
                         }
                     }
                 }
@@ -871,9 +1017,9 @@ impl Snowman {
     }
 
     /// Sync live Rapier poses and remove any tier that exited the room bounds,
-    /// returning the count of exited snow clumps for exact mass accounting.
-    pub fn observe(&mut self, world: &mut PhysicsWorld) -> usize {
-        let mut exited_units = 0usize;
+    /// returning the exited snow mass in micro-units for exact accounting.
+    pub fn observe(&mut self, world: &mut PhysicsWorld) -> u64 {
+        let mut exited_micro = 0u64;
         for slot in &mut self.tiers {
             if let Some(tier) = slot {
                 if let Some(motion) = world.motion(tier.body) {
@@ -881,19 +1027,19 @@ impl Snowman {
                         || motion.position.x.abs() > self.layout.bounds_max.x + 2.0
                     {
                         let _ = world.remove_entity(tier.body.entity);
-                        exited_units += tier.units;
+                        exited_micro += tier.micro_units;
                         *slot = None;
                     } else {
                         tier.position = motion.position;
                         tier.angle = motion.angle;
                     }
                 } else {
-                    exited_units += tier.units;
+                    exited_micro += tier.micro_units;
                     *slot = None;
                 }
             }
         }
-        exited_units
+        exited_micro
     }
 
     /// Cleanly remove all snowman physics bodies and zero remaining units.

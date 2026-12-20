@@ -4865,7 +4865,7 @@ tree from Garden Lab, launch the client with the tree fixture and open Clock.
 SPACEWARS_CLOCK_ARENA_FIXTURE=evergreen cargo run --locked --profile ci -p engine-client
 # In a second terminal with the matching CLI
 spacewars-cli clock trigger snow
-spacewars-cli clock wait --event snow --phase settling --timeout 25s
+spacewars-cli clock wait --event snow --phase settling --timeout 35s
 spacewars-cli clock state --json
 ```
 
@@ -4882,15 +4882,16 @@ The pictures come from the client render test at 1024 × 768. It also exercises
 **Timing.** Snow is periodic event 17. It holds one slot through cleanup.
 The usual cooldown applies and another automatic storm must wait 45 seconds.
 Pausing stops the storm. The reading stays live and a font change waits for
-the event to end.
+the event to end. Two storm schedules exist depending on the `snow_amount`
+setting (`Flurry`, `Varied`, or `Deep`):
 
-| Seconds | Phase | What happens |
-| --- | --- | --- |
-| 0–15 | `snowing` | A seeded shower falls from the canopy. |
-| 15–18 | `settling` | Emission stops. Loose snow can still fall or slide. |
-| 18–28 | `melting` | Each clump thaws at its own time and location. |
-| 28–38 | `draining` | The water load opens the panels. A course keeps its gaps. |
-| 38–40 | `clearing` | Residual pools recede and the event releases its claim. |
+| Flurry (s) | Deep (s) | Phase | What happens |
+| --- | --- | --- | --- |
+| 0–15 | 0–26 | `snowing` | A seeded shower falls from the canopy (Deep packs landed clumps into granular drifts). |
+| 15–18 | 26–48 | `settling` | Emission stops; in Deep storms, Duck carves snowballs from the drift to stack a solid pixel snowman and Crow crowns it. |
+| 18–28 | 48–60 | `melting` | Clumps, snowpack columns, and snowman rows thaw into real meltwater. |
+| 28–38 | 60–72 | `draining` | The water load opens the panels. A course keeps its gaps. |
+| 38–40 | 72–74 | `clearing` | Residual pools recede and the event releases its claim. |
 
 **Weight and support.** A clump measures 1.6 × 0.8 m. At one meter deep and
 0.125 tonnes per cubic meter it weighs 160 kg. It becomes 0.16 m² of water.
@@ -4927,7 +4928,8 @@ trees, including supported stacks.
 dropped at least one clump height clear of the tree. The contact scan has
 a budget of 10,240 per tick. The water system has 384 parcel slots.
 A full queue leaves a clump solid for another attempt. `interrupted`
-distinguishes a replacement or resize from the full 2,400 ticks.
+distinguishes a replacement or resize from a full storm (2,400 ticks for a
+Flurry or 4,440 ticks for a Deep storm).
 
 The area fields count square millimeters of meltwater, including the water
 still in snow. The first sum closes exactly. The second allows 2 mm² for
@@ -5904,7 +5906,7 @@ and a request for any other reports that the spider is visiting; another
 Spider admission waits for its visit to end, and the spider itself waits for a
 duck, a crow or an event it would not keep live. While the birds are at the
 chess board, Next has them pack up and starts nothing until they have gone
-([When the birds come](#when-the-birds-come)). Preferences are unchanged. The Clock action protocol is version 16; `NextEvent`
+([When the birds come](#when-the-birds-come)). Preferences are unchanged. The Clock action protocol is version 18; `NextEvent`
 (kind 6) has no payload after the version prefix.
 Physical cabinet mappings are documented in [Picade controls](picade.md).
 
@@ -7917,7 +7919,7 @@ captures, run wait and screenshot in the same SSH session; do not manually race
 the animation or sleep a guessed duration. A screenshot captures the next
 available rendered frame, not an exact simulation tick.
 
-`clock state` uses schema version **37** and reports scenario-instance revision,
+`clock state` uses schema version **38** and reports scenario-instance revision,
 event ID, lifecycle (`idle`, `active`, `cooldown`), active event kind, event-local
 phase (`falling`, `reforming`, `cycling`, `melting`, `draining`, `opening`, `running`,
 `exiting`, `resetting`, `presenting`, `sliding`, `raining`, `snowing`, `settling`, `clearing`, `warning`, `exploding`), pause state, profile, schedule, current
@@ -8010,17 +8012,19 @@ to the chess board while there is one, and `chess_run` the run's match in
 hand, its last departure and its last refusal, between visits as well
 ([Seeing the board in the real client](#seeing-the-board-in-the-real-client)).
 `chess_run` and the visit's time and ending default to null or zero when
-reading older payloads. Use matching client and CLI builds. Version 37
-adds the `climbing` wood stage and optional `wood_trip.step_on` target.
+reading older payloads. Use matching client and CLI builds. Version 38
+adds the Fireside Cocoa event, the `snow_amount` setting, and deep snowpack
+diagnostics (`deep_drift` and `peak_drift_milli`).
 Clock requests and replies must use the current schema. The internal
-Clock action payload is version 16.
-Event ordinals 0–9 are unchanged. Cell Swap is 10, Snow is 17 and
-Evergreen is 18. Configure contains a little-endian u32 switch mask
-(bits 0–18, one per event, with unknown bits rejected),
+Clock action payload is version 18.
+Event ordinals 0–9 are unchanged. Cell Swap is 10, Snow is 17, Evergreen is
+18, and Cocoa is 19. Configure contains a little-endian u32 switch mask
+(bits 0–19, one per event, with unknown bits rejected),
 validated recipe and rain-amount bytes, a `show_date` byte (0/1),
 font ID, rotation (0/1) and nonempty four-bit font-pool bytes, a crow-water-tolerance
 byte (0 Varied, 1 Shy, 2 Hardy), a lamps byte (0 Steady, 1 Lively), a theme byte
-(0 Auto, 1 Normal, 2 Christmas), and 1–32 message bytes. Kind 10 carried a theme
+(0 Auto, 1 Normal, 2 Christmas), a duck-brains byte (0 Mix, 1 Neural, 2 Scripted),
+a snow-amount byte (0 Varied, 1 Flurry, 2 Deep), and 1–32 message bytes. Kind 10 carried a theme
 on its own in version 14 and is not reused. Reading actions contain either three time bytes or those
 same bytes followed by a little-endian u16 year and u8 month/day. Actions of
 any other version are rejected. Observation version 2 appends `show_date`, year/month/day
@@ -8073,7 +8077,7 @@ Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
 tick. A raw `clock trigger` request must include schema version 38, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`,
 `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`,
-`tanks`, `chess`, `snow` or `evergreen`), `expected_scenario_revision`, and
+`tanks`, `chess`, `snow`, `evergreen` or `cocoa`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
 
 ## Verification

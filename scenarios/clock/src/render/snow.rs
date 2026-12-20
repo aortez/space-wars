@@ -107,8 +107,8 @@ fn render_snowpack(frame: &mut RenderFrame, pack: &Snowpack, tick: u64, layer: i
 
         // Build raw ridge control points for this contiguous span.
         let mut raw: Vec<Vec2> = Vec::with_capacity(end - start + 2);
-        let left_x = if start == 0 {
-            pack.left
+        let left_x = if start == 0 || !pack.supported[start - 1] {
+            pack.left + start as f32 * pack.dx
         } else {
             (pack.left + start as f32 * pack.dx - pack.dx * 0.35).max(pack.left)
         };
@@ -120,8 +120,8 @@ fn render_snowpack(frame: &mut RenderFrame, pack: &Snowpack, tick: u64, layer: i
                 floor_y + pack.heights[col],
             ));
         }
-        let right_x = if end == PACK_COLUMNS {
-            pack.right
+        let right_x = if end == PACK_COLUMNS || !pack.supported[end] {
+            pack.left + end as f32 * pack.dx
         } else {
             (pack.left + end as f32 * pack.dx + pack.dx * 0.35).min(pack.right)
         };
@@ -245,31 +245,41 @@ const HAT_DARK: RenderColor = RenderColor::rgb(0.14, 0.16, 0.21);
 const HAT_HI: RenderColor = RenderColor::rgb(0.25, 0.28, 0.35);
 const HOLLY_GREEN: RenderColor = RenderColor::rgb(0.16, 0.68, 0.32);
 
+// Exact-area Clock pixel-grid sprites: every cell is filled so rendered snow
+// pixel area (224 * 0.375^2 = 31.50 m^2) equals both Rapier cuboid collider
+// area and carved snowpack area (14 * 2.25 m^2 = 31.50 m^2).
 const BASE_ART: [&str; 8] = [
-    "  WWWWWW  ",
-    " SWWWWWWW ",
-    "SSWWWWWWWW",
-    "SSWWWWBWWW",
-    "SSWWWWWWWW",
-    "SSWWWWBWWW",
-    " SSWWWWWW ",
-    "  SSSSSS  ",
+    "SSWWWWWWWWSS",
+    "SWWWWWWWWWWS",
+    "SSWWWWWWWWWW",
+    "SSWWWWWWBWWW",
+    "SSWWWWWWWWWW",
+    "SSWWWWWWBWWW",
+    "SSWWWWWWWWWS",
+    "SSSSSSSSSSSS",
 ];
 
-const TORSO_ART: [&str; 7] = [
-    " RRRGRR ", " SWWWWW ", "SSWWWBWW", "SSWWWWWW", "SSWWWBWW", " SSWWWW ", "  SSSS  ",
+const TORSO_ART: [&str; 8] = [
+    "RRRRRRGGRR",
+    "SSWWWWWWWS",
+    "SSWWWWBWWW",
+    "SSWWWWWWWW",
+    "SSWWWWBWWW",
+    "SSWWWWWWWW",
+    "SSWWWWWWWS",
+    "SSSSSSSSSS",
 ];
 
 const HEAD_ART: [&str; 6] = [
-    "  WWWW ", " SWKWKW", " SSWWWC", " SSWKKW", "  SWWW ", "  SSSS ",
+    "SWWWWWWS", "SSWKWKWW", "SSWWWWWC", "SSWWKKWW", "SSWWWWWS", "SSSSSSSS",
 ];
 
 const HAT_ART: [&str; 5] = [
-    "  DDDDD  ",
-    "  DDHDD  ",
-    "  DDRGD  ",
-    "  RRRRR  ",
-    "DDDDDDDDD",
+    "  DDDDDD  ",
+    "  DDHHDD  ",
+    "  DDRGDD  ",
+    "  RRRRRR  ",
+    "DDDDDDDDDD",
 ];
 
 /// Push one crisp rotated art-pixel run (`width_cells` wide by `1` cell tall)
@@ -556,7 +566,7 @@ fn render_tier(frame: &mut RenderFrame, tier: Tier, facing: f32, acc: f32) {
 }
 
 fn render_pixel_hat(frame: &mut RenderFrame, base_center: Vec2, angle: f32, facing: f32, px: f32) {
-    let cols = 9;
+    let cols = HAT_ART[0].len();
     let rows = HAT_ART.len();
     let half_w = cols as f32 * px * 0.5;
     let hat_color = |ch: u8| -> Option<RenderColor> {
@@ -597,45 +607,49 @@ fn render_pixel_hat(frame: &mut RenderFrame, base_center: Vec2, angle: f32, faci
     }
 }
 
+/// Exact-area pixel snowball for `ball.units` (`1..=6` carved clumps = `16 * k`
+/// cells = `k * PACK_AREA` m^2).
 fn render_rolling_ball(frame: &mut RenderFrame, ball: RollingBall, facing: f32) {
-    let side = match ball.units {
-        0 | 1 => 3usize,
-        2 => 5,
-        3 => 6,
-        4 => 7,
-        _ => 8,
+    let (cols, rows, trim_corners) = match ball.units {
+        0 | 1 => (4usize, 4usize, false), // 16 cells = 2.25 m^2
+        2 => (6, 6, true),                // 32 cells = 4.50 m^2
+        3 => (8, 6, false),               // 48 cells = 6.75 m^2
+        4 => (8, 8, false),               // 64 cells = 9.00 m^2
+        5 => (10, 8, false),              // 80 cells = 11.25 m^2
+        _ => (10, 10, true),              // 96 cells = 13.50 m^2
     };
-    let half = side as f32 * SNOWMAN_PIXEL * 0.5;
-    for row in 0..side {
-        let trim = row == 0 || row + 1 == side;
+    let half_w = cols as f32 * SNOWMAN_PIXEL * 0.5;
+    let half_h = rows as f32 * SNOWMAN_PIXEL * 0.5;
+    for row in 0..rows {
+        let trim = trim_corners && (row == 0 || row + 1 == rows);
         let c0 = usize::from(trim);
-        let c1 = side - usize::from(trim);
-        let ly = half - (row + 1) as f32 * SNOWMAN_PIXEL;
-        if row + 1 == side {
+        let c1 = cols - usize::from(trim);
+        let ly = half_h - (row + 1) as f32 * SNOWMAN_PIXEL;
+        if row + 1 == rows {
             push_pixel_run(
                 frame,
                 ball.position,
                 ball.angle,
                 facing,
-                -half + c0 as f32 * SNOWMAN_PIXEL,
+                -half_w + c0 as f32 * SNOWMAN_PIXEL,
                 ly,
                 (c1 - c0) as f32 * SNOWMAN_PIXEL,
                 SNOWMAN_PIXEL,
                 SNOW_ROLL_RIM,
             );
         } else {
-            let shade_end = 2.min(c1).max(c0);
+            let shade_end = (c0 + 2).min(c1);
             if shade_end > c0 {
                 push_pixel_run(
                     frame,
                     ball.position,
                     ball.angle,
                     facing,
-                    -half + c0 as f32 * SNOWMAN_PIXEL,
+                    -half_w + c0 as f32 * SNOWMAN_PIXEL,
                     ly,
                     (shade_end - c0) as f32 * SNOWMAN_PIXEL,
                     SNOWMAN_PIXEL,
-                    if row + 2 == side {
+                    if row + 2 == rows {
                         SNOW_ROLL_RIM
                     } else {
                         SNOW_SHADE
@@ -648,7 +662,7 @@ fn render_rolling_ball(frame: &mut RenderFrame, ball: RollingBall, facing: f32) 
                     ball.position,
                     ball.angle,
                     facing,
-                    -half + shade_end as f32 * SNOWMAN_PIXEL,
+                    -half_w + shade_end as f32 * SNOWMAN_PIXEL,
                     ly,
                     (c1 - shade_end) as f32 * SNOWMAN_PIXEL,
                     SNOWMAN_PIXEL,

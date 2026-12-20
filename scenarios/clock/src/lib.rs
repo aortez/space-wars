@@ -2867,8 +2867,18 @@ impl ClockState {
                 .any(|kind| self.config.events.enabled(kind))
         {
             "Waiting for the duck to leave"
-        } else if self.crow_visit.is_some() && self.config.events.crow {
+        } else if self.crow_visit.is_some()
+            && ClockEventKind::ALL
+                .into_iter()
+                .any(|kind| self.config.events.enabled(kind) && self.event_blocked_by_crow(kind))
+        {
             "Crow is already visiting"
+        } else if self.event_kind() == Some(ClockEventKind::Tanks)
+            && ClockEventKind::ALL
+                .into_iter()
+                .any(|kind| self.config.events.enabled(kind) && self.event_blocked_by_tanks(kind))
+        {
+            "Tanks are active"
         } else if self.spider_visit.is_some()
             && ClockEventKind::ALL
                 .into_iter()
