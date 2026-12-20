@@ -241,9 +241,17 @@ fn christmas_deep_snowpack_builds_organic_drifts_in_the_rasters_pixels() {
             ClockTimeFormat::TwelveHour,
         );
         let (_, bare_pixels) = render(&base_clock, viewport);
-        // Capture early mound buildup (~9s), peak settled drifts (~31s), and mid-melt (~40s).
+        // Capture early mound buildup (~9s), duck rolling snowball (~30s),
+        // finished pixel snowman with crow perched on top hat (~41s),
+        // calm showcase (~45.5s), and mid pixel-row melt (~52s).
         let mut tick = 0usize;
-        for (target, label) in [(540, "early"), (1860, "peak"), (2400, "melt")] {
+        for (target, label) in [
+            (540, "early"),
+            (1800, "rolling"),
+            (2480, "crow-perch"),
+            (2720, "peak"),
+            (3120, "melt"),
+        ] {
             while tick < target {
                 ClockScenario::step(&mut clock.state, &[], dt);
                 tick += 1;
@@ -256,7 +264,7 @@ fn christmas_deep_snowpack_builds_organic_drifts_in_the_rasters_pixels() {
                 assert!(snow.deep_drift, "{size}: {snow:?}");
                 assert!(snow.peak_drift_milli > 18_000, "{size}: {snow:?}");
                 // Verify substantial ice-blue snowpack pixels in the lower half
-                // of the frame that are absent on the bare Christmas clock.
+                // AND bright orange pixel carrot nose from the finished snowman.
                 let w = pixels.width() as usize;
                 let h = pixels.height() as usize;
                 let snowbank_band = |img: &slint::SharedPixelBuffer<slint::Rgb8Pixel>| {
@@ -279,6 +287,12 @@ fn christmas_deep_snowpack_builds_organic_drifts_in_the_rasters_pixels() {
                 assert!(
                     with_pack > without_pack + 15_000,
                     "{size}: snowpack missing in lower band (with={with_pack}, bare={without_pack})"
+                );
+                let carrot_px = near(&pixels, [247, 112, 23], 30);
+                let bare_carrot_px = near(&bare_pixels, [247, 112, 23], 30);
+                assert!(
+                    carrot_px > bare_carrot_px + 6,
+                    "{size}: pixel snowman carrot missing (with={carrot_px}, bare={bare_carrot_px})"
                 );
             }
         }

@@ -20,13 +20,17 @@ use engine_water::{Parcel, WaterError, WaterWorld};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::cell::Cell;
 
+pub(crate) mod snowman;
+pub(crate) use snowman::{SNOWMAN_TIERS, Snowman};
+
 pub(crate) const LIMIT: usize = 256;
 pub(crate) const PACK_COLUMNS: usize = 48;
+pub(crate) const DUCK_RADIUS: f32 = 1.5;
 const CONTACT_WORK: usize = LIMIT * 40;
 const WATER_LIMIT: usize = 384;
 pub(crate) const BUDGET: Population = Population::new(
-    LIMIT + 1 + 1,
-    LIMIT + aquarium::MAX_DIGIT_SOLIDS + PACK_COLUMNS,
+    LIMIT + 1 + 1 + SNOWMAN_TIERS,
+    LIMIT + aquarium::MAX_DIGIT_SOLIDS + PACK_COLUMNS + SNOWMAN_TIERS,
 );
 const FALL: u64 = 15 * 60;
 const MELT: u64 = FALL + 3 * 60;
@@ -35,10 +39,11 @@ const CLEAR: u64 = DRAIN + 10 * 60;
 pub const TICKS: u64 = CLEAR + 2 * 60;
 
 // A deep winter snowfall piles real falling clumps into a granular snowpack
-// that grows strictly where snow lands, relaxes under an angle of repose, and
-// thaws column-by-column back into meltwater.
-const DEEP_FALL: u64 = 28 * 60;
-const DEEP_MELT: u64 = DEEP_FALL + 5 * 60;
+// that grows strictly where snow lands, lets Duck & Crow carve real snow from
+// the drift to build a solid pixel-art snowman, and then thaws everything back
+// into meltwater.
+const DEEP_FALL: u64 = 26 * 60;
+const DEEP_MELT: u64 = DEEP_FALL + snowman::BUILD_WINDOW_TICKS;
 const DEEP_DRAIN: u64 = DEEP_MELT + 12 * 60;
 const DEEP_CLEAR: u64 = DEEP_DRAIN + 12 * 60;
 pub const DEEP_TICKS: u64 = DEEP_CLEAR + 2 * 60;
@@ -72,12 +77,16 @@ const DRIFT_BODY: BodyId = BodyId::new(DRIFT_ID, BodyRole::PRIMARY);
 // snowpack (PACK_CATCH) while sweeping cleanly past background digits and
 // evergreen branches so digits cap cleanly and resident evergreens keep their
 // foliage intact under realistic dial-plane snow load.
-const ORDINARY: CollisionGroups = CollisionGroups::new(1, 1 | 2 | 32);
+const ORDINARY: CollisionGroups = CollisionGroups::new(1, 1 | 2 | 32 | 512);
 const FLAKE: CollisionGroups = CollisionGroups::new(2, 1 | 2 | 64 | 128 | 256);
 const FLAKE_FORE: CollisionGroups = CollisionGroups::new(32, 1 | 32 | 256);
 pub(crate) const CATCH: CollisionGroups = CollisionGroups::new(128, 2);
 const DIGIT_CATCH: CollisionGroups = CollisionGroups::new(64, 2);
-const PACK_CATCH: CollisionGroups = CollisionGroups::new(256, 2 | 32);
+const PACK_CATCH: CollisionGroups = CollisionGroups::new(256, 2 | 32 | 512);
+// Solid pixel-art snowman tiers stand on the snowpack & floor, stack on each
+// other, and can be bumped/toppled by a playable duck, while never snagging on
+// background digit ledges, evergreen foliage catchers, or loose powder pills.
+pub(crate) const SNOWMAN_GROUP: CollisionGroups = CollisionGroups::new(512, 1 | 256 | 512);
 pub(crate) fn prepare_contacts(world: &mut PhysicsWorld) {
     world.replace_solver_groups(CollisionGroups::ALL, ORDINARY);
 }
@@ -204,6 +213,115 @@ impl Snowpack {
         self.left + (index as f32 + 0.5) * self.dx
     }
 
+    pub fn column_for_x(&self, x: f32) -> usize {
+        let u = ((x - self.left) / (self.right - self.left).max(1e-3)).clamp(0.0, 0.9999);
+        (u * PACK_COLUMNS as f32) as usize
+    }
+
+    /// Top of the solid `PACK_CATCH` collider column at world `x`.
+    pub fn solid_top_y(&self, x: f32) -> f32 {
+        let col = self.column_for_x(x);
+        let solid_h = self.heights[col] - 0.22;
+        if solid_h < 0.14 {
+            self.floor_y
+        } else {
+            self.floor_y + solid_h
+        }
+    }
+
+    /// Carve one packed clump (`PACK_AREA`) out of the snowpack around `x` to
+    /// build a snowman snowball, avoiding `avoid` columns (the snowman's
+    /// compacted foundation pad) whenever snow exists elsewhere in the room.
+    pub fn scoop_unit(&mut self, x: f32, avoid: Option<(usize, usize)>) -> bool {
+        if self.packed_units == 0 {
+            return false;
+        }
+        let mut col = self.column_for_x(x);
+        if let Some((lo, hi)) = avoid
+            && col >= lo
+            && col <= hi
+        {
+            let mid_x = 0.5 * (self.column_center_x(lo) + self.column_center_x(hi));
+            col = if x <= mid_x && lo > 0 {
+                lo - 1
+            } else if hi + 1 < PACK_COLUMNS {
+                hi + 1
+            } else {
+                lo.saturating_sub(1)
+            };
+        }
+        self.thaw_units_avoiding(col, 1, avoid);
+        for i in 0..PACK_COLUMNS {
+            self.heights[i] = (self.area[i] / self.dx).max(0.0);
+        }
+        true
+    }
+
+    /// Inclusive column range `(lo, hi)` wide enough to hold the solid flat
+    /// pixel snowman base (`>= 4.8 m`) around `center`.
+    pub fn pad_range(&self, center: usize) -> (usize, usize) {
+        let half_span = if self.dx * 3.0 < 4.8 { 2 } else { 1 };
+        let c = center.clamp(half_span, PACK_COLUMNS - 1 - half_span);
+        (c - half_span, c + half_span)
+    }
+
+    /// Conservatively level a flat pad wide enough for the solid pixel snowman
+    /// base around `center`, with zero area created or lost.
+    pub fn flatten_pad(&mut self, center: usize) -> (usize, usize) {
+        let (lo, hi) = self.pad_range(center);
+        let count = (hi - lo + 1) as f32;
+        let avg: f32 = self.area[lo..=hi].iter().sum::<f32>() / count;
+        for col in lo..=hi {
+            self.area[col] = avg;
+            self.heights[col] = (avg / self.dx).max(0.0);
+        }
+        self.dirty_collider = true;
+        (lo, hi)
+    }
+
+    /// Pick a broad, snow-rich interior column with clear headroom under the
+    /// canopy for Duck & Crow to build the solid pixel snowman.
+    pub fn choose_snowman_column(&self, layout: Layout, world: &PhysicsWorld) -> Option<usize> {
+        let tree_pts: Vec<Vec2> = world
+            .entity_ids()
+            .filter(|id| EVERGREEN.contains(&id.value()))
+            .filter_map(|id| world.motion(BodyId::new(id, BodyRole::PRIMARY)))
+            .map(|m| m.position)
+            .collect();
+        let min_col = 5usize;
+        let max_col = PACK_COLUMNS.saturating_sub(6);
+        let mut best: Option<(usize, f32)> = None;
+        for col in min_col..=max_col {
+            let h = self.heights[col];
+            let top = self.floor_y + h;
+            // Need real snow depth and headroom for the ~11.5m snowman + perched crow.
+            if h < 3.0 || top + 13.0 > layout.canopy_y {
+                continue;
+            }
+            let x = self.column_center_x(col);
+            let slope = (self.heights[col - 1] - self.heights[col + 1]).abs();
+            // Favor gentle, prominent snow crests nicely framed near the middle
+            // and clear of resident evergreen wood poking near the snowpack top.
+            let center_bonus = 1.0 - (x.abs() / ((self.right - self.left) * 0.5)).min(1.0);
+            let tree_penalty = tree_pts
+                .iter()
+                .map(|&tp| {
+                    let dx = (x - tp.x).abs();
+                    if dx < 5.0 && tp.y > top - 4.0 {
+                        28.0
+                    } else {
+                        (1.0 - (dx / 12.0).min(1.0)) * 6.0
+                    }
+                })
+                .fold(0.0_f32, f32::max);
+            let score = h * 0.45 + center_bonus * 8.0 - slope * 2.2 - tree_penalty;
+            if best.is_none_or(|(_, s)| score > s) {
+                best = Some((col, score));
+            }
+        }
+        best.map(|(col, _)| col)
+    }
+
     /// Interpolated snowpack surface y coordinate at world `x`.
     pub fn surface_y(&self, x: f32) -> f32 {
         let span = (self.right - self.left).max(1e-3);
@@ -281,6 +399,10 @@ impl Snowpack {
     /// Remove `units` packed clumps (`units * PACK_AREA`) starting at `col`,
     /// spilling outward to the nearest non-empty column if `col` runs dry.
     fn thaw_units(&mut self, col: usize, units: usize) {
+        self.thaw_units_avoiding(col, units, None);
+    }
+
+    fn thaw_units_avoiding(&mut self, col: usize, units: usize, avoid: Option<(usize, usize)>) {
         self.packed_units = self.packed_units.saturating_sub(units);
         if self.packed_units == 0 {
             self.area = [0.0; PACK_COLUMNS];
@@ -289,25 +411,37 @@ impl Snowpack {
             return;
         }
         let mut need = units as f32 * PACK_AREA;
-        for dist in 0..PACK_COLUMNS {
-            let candidates = if dist == 0 {
-                [Some(col), None]
-            } else {
-                [
-                    col.checked_sub(dist),
-                    (col + dist < PACK_COLUMNS).then_some(col + dist),
-                ]
-            };
-            for idx in candidates.into_iter().flatten() {
+        let is_avoided = |idx: usize| avoid.is_some_and(|(lo, hi)| idx >= lo && idx <= hi);
+        for allow_avoided in [false, true] {
+            if need <= 1e-6 {
+                break;
+            }
+            if allow_avoided && avoid.is_none() {
+                break;
+            }
+            for dist in 0..PACK_COLUMNS {
+                let candidates = if dist == 0 {
+                    [Some(col), None]
+                } else {
+                    [
+                        col.checked_sub(dist),
+                        (col + dist < PACK_COLUMNS).then_some(col + dist),
+                    ]
+                };
+                for idx in candidates.into_iter().flatten() {
+                    if need <= 1e-6 {
+                        break;
+                    }
+                    if !allow_avoided && is_avoided(idx) {
+                        continue;
+                    }
+                    let take = self.area[idx].min(need);
+                    self.area[idx] -= take;
+                    need -= take;
+                }
                 if need <= 1e-6 {
                     break;
                 }
-                let take = self.area[idx].min(need);
-                self.area[idx] -= take;
-                need -= take;
-            }
-            if need <= 1e-6 {
-                break;
             }
         }
         self.dirty_collider = true;
@@ -318,7 +452,17 @@ impl Snowpack {
     /// 2) Soft canopy clearance redistribution if any peak gets near the canopy,
     /// 3) Local spike creep so single-column peaks round into natural mounds,
     /// 4) Gentle downwind surface saltation while the blizzard blows.
-    fn relax(&mut self, wind_active: bool, melting: bool, seconds: f32) {
+    ///
+    /// When `locked_pad` is set (during Act 2 snowman build & showcase), columns
+    /// in the compacted foundation pad keep their flat terrace level so carving
+    /// snowballs on the flanks never undermines the solid stacked tiers.
+    fn relax(
+        &mut self,
+        wind_active: bool,
+        melting: bool,
+        seconds: f32,
+        locked_pad: Option<(usize, usize)>,
+    ) {
         let slope = if melting {
             MELT_REPOSE_SLOPE
         } else {
@@ -415,6 +559,19 @@ impl Snowpack {
                         self.area[dst] += blow;
                         self.dirty_collider = true;
                     }
+                }
+            }
+        }
+
+        // Keep the snowman's compacted foundation terrace conservatively level
+        // while Act 2 stands, while letting its outer shoulders relax smoothly.
+        if let Some((lo, hi)) = locked_pad {
+            let count = (hi - lo + 1) as f32;
+            let avg: f32 = self.area[lo..=hi].iter().sum::<f32>() / count;
+            for col in lo..=hi {
+                if (self.area[col] - avg).abs() > 1e-6 {
+                    self.area[col] = avg;
+                    self.dirty_collider = true;
                 }
             }
         }
@@ -530,6 +687,7 @@ pub(crate) struct Snow {
     free_slots: Vec<usize>,
     pub flakes: Vec<Flake>,
     pub snowpack: Option<Snowpack>,
+    pub snowman: Option<Snowman>,
     cells: Vec<aquarium::Obstacle>,
     pub water: WaterWorld,
     stats: ClockSnowState,
@@ -611,12 +769,17 @@ impl Snow {
             free_slots: (0..LIMIT).rev().collect(),
             flakes: Vec::with_capacity(LIMIT),
             snowpack,
+            snowman: None,
             cells: Vec::new(),
             water,
             stats,
         };
         snow.synchronize(display, segments, arena);
         snow
+    }
+
+    pub fn door(&self) -> Option<crate::events::duck::flaps::DoorPanel> {
+        self.snowman.as_ref().and_then(Snowman::door)
     }
 
     pub fn synchronize(
@@ -906,6 +1069,25 @@ impl Snow {
             }
         });
 
+        // Melt snowman tiers top-down, shrinking Rapier colliders and pixel
+        // rows in lockstep while conserving exact carved snow mass.
+        if let Some(snowman) = self.snowman.as_mut() {
+            let melt_end = self
+                .timings
+                .drain
+                .saturating_sub(60)
+                .max(self.timings.melt + 1);
+            snowman.step_melt(
+                self.tick,
+                self.timings.melt,
+                melt_end,
+                world,
+                &mut self.water,
+                &mut self.rng,
+                &mut self.stats.deferred,
+            );
+        }
+
         // Thaw packed snowpack columns smoothly across [melt..drain - 30) using
         // a cumulative target so both small and deep snowpacks thaw steadily
         // across the full melt interval rather than exhausting early.
@@ -986,9 +1168,29 @@ impl Snow {
             self.melt(world);
         }
         if let Some(pack) = self.snowpack.as_mut() {
+            if self.tick == tm.fall && self.snowman.is_none() {
+                let has_crow = world.entity_ids().any(|id| CROW.contains(&id.value()));
+                self.snowman = Snowman::try_new(
+                    self.layout,
+                    pack,
+                    tm.fall,
+                    world,
+                    player.is_some(),
+                    has_crow,
+                );
+            }
+            if let Some(snowman) = self.snowman.as_mut()
+                && self.tick >= tm.fall
+                && self.tick < tm.melt
+            {
+                snowman.step_build(self.tick, tm.melt, pack, world, player.is_some());
+            }
             let wind_active = self.tick < tm.fall;
             let melting = self.tick >= tm.melt;
-            pack.relax(wind_active, melting, seconds);
+            let locked_pad = (!melting)
+                .then(|| self.snowman.as_ref().map(Snowman::pad_cols))
+                .flatten();
+            pack.relax(wind_active, melting, seconds, locked_pad);
             let force = self.tick == tm.fall || self.tick == tm.melt || self.tick == tm.drain;
             pack.sync_collider(world, self.tick, force);
         }
@@ -1131,6 +1333,10 @@ impl Snow {
                 f.settled_ticks = 0;
             }
         }
+        if let Some(snowman) = self.snowman.as_mut() {
+            let exited_units = snowman.observe(world);
+            self.stats.exited += exited_units as u64 * UNIT;
+        }
         self.stats.peak_contacts = self.stats.peak_contacts.max(CONTACT_WORK - work.get());
         self.stats.peak_tree_load_kg = self
             .stats
@@ -1143,9 +1349,10 @@ impl Snow {
         let mut s = self.stats;
         s.ticks = self.tick;
         let packed = self.snowpack.as_ref().map_or(0, |p| p.packed_units);
+        let snowman_units = self.snowman.as_ref().map_or(0, Snowman::total_units);
         s.admitted = s.emitted as u64 * UNIT;
-        s.frozen = (self.flakes.len() + packed) as u64 * UNIT;
-        s.on_floor = packed;
+        s.frozen = (self.flakes.len() + packed + snowman_units) as u64 * UNIT;
+        s.on_floor = packed + snowman_units;
         for f in &self.flakes {
             match f.support {
                 Support::Digit => s.on_digits += 1,
@@ -1173,10 +1380,14 @@ impl Snow {
 
     pub fn release(&mut self, player: Option<&mut DuckEvent>, arena: &mut ClockArena) {
         let packed = self.snowpack.as_ref().map_or(0, |p| p.packed_units);
+        let snowman_units = self.snowman.as_ref().map_or(0, Snowman::total_units);
         self.stats.finished = true;
         self.stats.interrupted = self.tick < self.timings.total;
-        self.stats.reclaimed_snow = (self.flakes.len() + packed) as u64 * UNIT;
+        self.stats.reclaimed_snow = (self.flakes.len() + packed + snowman_units) as u64 * UNIT;
         self.flakes.clear();
+        if let Some(snowman) = self.snowman.as_mut() {
+            snowman.release(arena.world_mut());
+        }
         if let Some(pack) = self.snowpack.as_mut() {
             pack.packed_units = 0;
             pack.area = [0.0; PACK_COLUMNS];

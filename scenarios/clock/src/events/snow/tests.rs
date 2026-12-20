@@ -450,8 +450,8 @@ fn deep_snowpack_builds_strictly_from_landed_clumps_and_melts_cleanly() {
             assert_eq!(pack.total_area(), 0.0);
         }
 
-        // Advance through the blizzard into the calm settled showcase.
-        advance(&mut s, DEEP_MELT - 20 - 60);
+        // Advance through the blizzard and Act 2 snowman build into the calm showcase.
+        advance(&mut s, DEEP_MELT - 20 - 40);
         let showcase = s.snow_state().unwrap();
         assert!(showcase.deep_drift, "tree={tree}: expected deep snowpack");
         {
@@ -462,7 +462,7 @@ fn deep_snowpack_builds_strictly_from_landed_clumps_and_melts_cleanly() {
                 "tree={tree}: expected hundreds of packed clumps, got {}",
                 pack.packed_units
             );
-            // Granular packing & relaxation strictly conserve total packed area.
+            // Granular packing, carving & relaxation strictly conserve total packed area.
             let expected_area = pack.packed_units as f32 * PACK_AREA;
             assert!(
                 (pack.total_area() - expected_area).abs() < 0.05,
@@ -491,6 +491,41 @@ fn deep_snowpack_builds_strictly_from_landed_clumps_and_melts_cleanly() {
                     .any(|id| SNOW_DRIFT.contains(&id.value())),
                 "tree={tree}: snowpack collider missing"
             );
+            // Pixel-art solid snowman stands squarely stacked with exact carved snow mass.
+            let snowman = snow.snowman.as_ref().expect("Act 2 snowman built");
+            assert_eq!(snowman.placed_tier_count(), SNOWMAN_TIERS, "tree={tree}");
+            assert_eq!(
+                snowman.total_units(),
+                snowman::TOTAL_SNOWMAN_UNITS,
+                "tree={tree}"
+            );
+            assert!(snowman.hat_placed, "tree={tree}: crow should place hat");
+            let base = snowman.tiers[0].unwrap();
+            let torso = snowman.tiers[1].unwrap();
+            let head = snowman.tiers[2].unwrap();
+            for tier in [base, torso, head] {
+                let mass = world.body_mass(tier.body).unwrap();
+                let want = tier.units as f32 * VOLUME as f32;
+                assert!(
+                    (mass - want).abs() < 1e-3,
+                    "tree={tree} tier {}: mass={mass:.4} want={want:.4}",
+                    tier.index
+                );
+            }
+            let gap_01 = (torso.position.y - torso.half.y) - (base.position.y + base.half.y);
+            let gap_12 = (head.position.y - head.half.y) - (torso.position.y + torso.half.y);
+            assert!(
+                gap_01.abs() < 0.20 && gap_12.abs() < 0.20,
+                "tree={tree}: snowman gap_01={gap_01:.3} gap_12={gap_12:.3}"
+            );
+            assert!(
+                (torso.position.x - base.position.x).abs() < 0.45
+                    && (head.position.x - torso.position.x).abs() < 0.45,
+                "tree={tree}: snowman misaligned base={:?} torso={:?} head={:?}",
+                base.position,
+                torso.position,
+                head.position
+            );
         }
         // Floor sits 16.36 m below digit bottom (-18 m) and 34.36 m below digit
         // midpoint (0 m); packed drifts should genuinely pile up into the digits.
@@ -504,14 +539,25 @@ fn deep_snowpack_builds_strictly_from_landed_clumps_and_melts_cleanly() {
         let frame = ClockScenario::render_frame(&s);
         assert!(!frame.layers.is_empty());
 
-        // Step to the end of melting and verify zero frozen snow remains.
-        advance(&mut s, DEEP_DRAIN - (DEEP_MELT - 60));
+        // Step to the end of melting and verify zero frozen snow or snowman bodies remain.
+        advance(&mut s, DEEP_DRAIN - (DEEP_MELT - 40));
         let melted = s.snow_state().unwrap();
         assert!(melted.melted > 0, "tree={tree}: {melted:?}");
         assert_eq!(
             melted.frozen, 0,
             "tree={tree}: leftover frozen snow at drain start"
         );
+        {
+            let (snow, world) = active(&mut s);
+            assert_eq!(
+                snow.snowman.as_ref().map_or(0, Snowman::placed_tier_count),
+                0
+            );
+            assert!(
+                !world.entity_ids().any(|id| SNOWMAN.contains(&id.value())),
+                "tree={tree}: snowman bodies remained after melt"
+            );
+        }
 
         // Finish draining and clearing.
         advance(&mut s, DEEP_TICKS - DEEP_DRAIN);
@@ -521,9 +567,11 @@ fn deep_snowpack_builds_strictly_from_landed_clumps_and_melts_cleanly() {
         assert!(end.melted > 0 && end.drained > 0, "tree={tree}: {end:?}");
         if let Some(world) = s.arena.world() {
             assert!(
-                !world
-                    .entity_ids()
-                    .any(|id| SNOW.contains(&id.value()) || SNOW_DRIFT.contains(&id.value())),
+                !world.entity_ids().any(|id| {
+                    SNOW.contains(&id.value())
+                        || SNOW_DRIFT.contains(&id.value())
+                        || SNOWMAN.contains(&id.value())
+                }),
                 "tree={tree}: leftover snow bodies after deep storm"
             );
         }
@@ -553,11 +601,87 @@ fn deep_snowpack_interrupted_cleanup_leaves_zero_bodies_and_conserves_mass() {
     assert!(end.finished && end.interrupted && end.reclaimed_snow > 0);
     assert_eq!(end.frozen, 0);
     let world = s.arena.world().unwrap();
-    assert!(
-        !world
-            .entity_ids()
-            .any(|id| SNOW.contains(&id.value()) || SNOW_DRIFT.contains(&id.value()))
-    );
+    assert!(!world.entity_ids().any(|id| {
+        SNOW.contains(&id.value())
+            || SNOW_DRIFT.contains(&id.value())
+            || SNOWMAN.contains(&id.value())
+    }));
+}
+
+#[test]
+fn snowman_is_solid_physics_across_layouts_and_conserves_mass_when_bumped_or_interrupted() {
+    // 1. Mid-roll interruption preserves exact mass conservation with zero leaked bodies.
+    let mut mid = clock_with_amount(4. / 3., false, ClockSnowAmount::Deep);
+    mid.preview_event(KIND);
+    advance(&mut mid, DEEP_FALL + 240);
+    {
+        let (snow, _) = active(&mut mid);
+        let sm = snow.snowman.as_ref().expect("snowman rolling");
+        assert!(sm.rolling.is_some(), "expected duck rolling base snowball");
+        assert!(sm.total_units() > 0);
+    }
+    mid.preview_event(Event::ColorCycle);
+    let end = mid.snow_state().unwrap();
+    check(end);
+    assert!(end.finished && end.interrupted && end.reclaimed_snow > 0);
+    assert_eq!(end.frozen, 0);
+    if let Some(world) = mid.arena.world() {
+        assert!(!world.entity_ids().any(|id| {
+            SNOW.contains(&id.value())
+                || SNOW_DRIFT.contains(&id.value())
+                || SNOWMAN.contains(&id.value())
+        }));
+    }
+
+    // 2. Solid physics on 16:9 widescreen (including resident evergreens):
+    //    all 3 tiers stack upright and aligned on the compacted pad, bumping
+    //    the finished head tier knocks it off physically, and all 3 tiers
+    //    still melt cleanly with exact mass conservation.
+    let mut bump = clock_with_amount(16. / 9., true, ClockSnowAmount::Deep);
+    bump.preview_event(KIND);
+    advance(&mut bump, DEEP_MELT - 50);
+    let before_head_x = {
+        let (snow, world) = active(&mut bump);
+        let sm = snow.snowman.as_ref().expect("snowman standing");
+        assert_eq!(sm.placed_tier_count(), SNOWMAN_TIERS);
+        let base = sm.tiers[0].unwrap();
+        let torso = sm.tiers[1].unwrap();
+        let head = sm.tiers[2].unwrap();
+        for tier in [base, torso, head] {
+            assert!(
+                tier.angle.abs() < 0.15,
+                "16:9 snowman tier {} tilted: angle={:.3} rad",
+                tier.index,
+                tier.angle
+            );
+        }
+        assert!(
+            (torso.position.x - base.position.x).abs() < 0.45
+                && (head.position.x - torso.position.x).abs() < 0.45
+                && torso.position.y > base.position.y
+                && head.position.y > torso.position.y,
+            "16:9 snowman did not stay stacked upright: base={:?} torso={:?} head={:?}",
+            base.position,
+            torso.position,
+            head.position
+        );
+        world.apply_velocity_delta(head.body, Vec2::new(9.5, 2.5), true);
+        head.position.x
+    };
+    advance(&mut bump, 35);
+    {
+        let (snow, _) = active(&mut bump);
+        let head = snow.snowman.as_ref().unwrap().tiers[2].unwrap();
+        assert!(
+            (head.position.x - before_head_x).abs() > 1.0,
+            "solid snowman head did not move after impulse: before={before_head_x:.2} after={:.2}",
+            head.position.x
+        );
+    }
+    advance(&mut bump, DEEP_TICKS - (DEEP_MELT - 15));
+    let done = bump.snow_state().unwrap();
+    check(done);
+    assert!(done.finished && !done.interrupted && done.frozen == 0 && done.drained > 0);
 }
 
 #[test]
