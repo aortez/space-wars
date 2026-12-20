@@ -72,6 +72,8 @@ pub(super) struct TerrainState {
     pub last_capacity_rejection: Option<engine_rapier::terrain::ReleaseCapacity>,
     next_fragment: u64,
     pub fixture: bool,
+    /// Orbital Siege uses the sortie cannon and load-bearing detached terrain.
+    pub siege: bool,
     pub legacy_services: bool,
     pub follow_ship: bool,
     previous_controls: [bool; 2],
@@ -99,6 +101,7 @@ impl Default for TerrainState {
             last_capacity_rejection: None,
             next_fragment: FRAGMENT_ID_BASE,
             fixture: false,
+            siege: false,
             legacy_services: true,
             follow_ship: false,
             previous_controls: [false; 2],
@@ -162,6 +165,15 @@ impl SpacewarsState {
         } else {
             field
         };
+        self.install_planet_field(index, field)
+    }
+
+    pub(super) fn install_planet_field(
+        &mut self,
+        index: usize,
+        field: Terrain,
+    ) -> Result<(), TerrainError> {
+        let planet = self.planets[index];
         let geometry = TerrainGeometry::with_surface(&field, self.terrain.surface);
         let radius = planet.radius * BODY_BOUNDS_RADIUS_SCALE;
         let footing =

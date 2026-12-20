@@ -163,29 +163,40 @@ impl SurfaceSortieState {
                 brake: true,
                 ..Default::default()
             });
-        let drive = if control.brake { 0.0 } else { control.drive };
-        if pilot.tank_input == TankInputSource::Disconnected && drive != 0.0 {
-            pilot.tank_input = TankInputSource::Keyboard;
+        let mut command = control.command(previous, dt);
+        if pilot.tank_input == TankInputSource::Disconnected {
+            if command.drive != 0.0 {
+                pilot.tank_input = TankInputSource::Keyboard;
+            } else {
+                command.brake = true;
+            }
         }
+        physics
+            .tanks
+            .command_for(&mut physics.world, id, TankLease::Crewed(pilot.id), command);
+    }
+}
+
+impl SurfaceTankAction {
+    /// Keep the same barrel travel and power adjustments in every crewed seat.
+    pub(crate) fn command(self, previous: TankCommand, dt: f32) -> TankCommand {
+        let drive = if self.brake { 0.0 } else { self.drive };
         // On the right, panning right lowers the barrel. On the left it
         // raises it. Carry any travel past vertical onto the opposite side.
-        let elevation = previous.elevation - previous.facing * control.aim * dt * PAN_RATE;
+        let elevation = previous.elevation - previous.facing * self.aim * dt * PAN_RATE;
         let (elevation, facing) = if elevation > FRAC_PI_2 {
             (PI - elevation, -previous.facing)
         } else {
             (elevation, previous.facing)
         };
-        let command = TankCommand {
+        TankCommand {
             drive,
-            brake: control.brake || pilot.tank_input == TankInputSource::Disconnected,
+            brake: self.brake,
             elevation,
-            power: previous.power + control.power * dt * 12.0,
+            power: previous.power + self.power * dt * 12.0,
             facing,
-            fire: control.fire,
+            fire: self.fire,
             target: None,
-        };
-        physics
-            .tanks
-            .command_for(&mut physics.world, id, TankLease::Crewed(pilot.id), command);
+        }
     }
 }

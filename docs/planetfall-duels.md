@@ -108,3 +108,6 @@ In a workstation run of the WebAssembly module under Node, the 95th
 percentile ranged from 0.10 to 4.10 ms per tick across the openings.
 Four of 7,200 ticks exceeded 16.67 ms. The longest took 29.92 ms.
 These timings exclude drawing and audits. Pi timing remains unmeasured.
+
+[Orbital Siege](orbital-siege.md) takes the next step with a Spacewars
+ship firing into the same terrain that carries the defending tank.

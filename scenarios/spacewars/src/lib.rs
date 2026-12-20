@@ -13,6 +13,7 @@ mod physics;
 pub mod planetary_water;
 pub mod ship_geometry;
 mod shots;
+pub mod siege;
 pub mod spaceling_geometry;
 #[cfg(feature = "ccd-diagnostics")]
 pub mod step_diagnostics;
@@ -1733,7 +1734,7 @@ impl SpacewarsScenario {
         terrain::loose::capture_impacts(state, dt);
         let shots = shots::prepare(state, dt);
         let bind_started = Instant::now();
-        contact_charges::bind(&mut state.physics);
+        contact_charges::bind(&mut state.physics, &state.terrain);
         let contact_bind_time = bind_started.elapsed();
         // A planned garrison's tank is placed after the step's controls and
         // shots have made their queries, since placing it leaves the queries
@@ -2575,7 +2576,17 @@ fn spawn_cannon_shells(state: &mut SpacewarsState, dt: f32) -> Vec<DebrisState> 
     state
         .ships
         .iter_mut()
-        .filter_map(|ship| ship.update_cannon(dt, state.tick))
+        .filter_map(|ship| {
+            if state.terrain.siege {
+                ship.update_cannon_with_recoil(
+                    dt,
+                    state.tick,
+                    surface_sortie::combat::CANNON_RECOIL,
+                )
+            } else {
+                ship.update_cannon(dt, state.tick)
+            }
+        })
         .collect()
 }
 

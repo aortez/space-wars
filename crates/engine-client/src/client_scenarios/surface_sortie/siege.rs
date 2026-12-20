@@ -1,0 +1,184 @@
+//! Native two-seat view of the local orbital siege trial.
+use super::*;
+use engine_common::{Camera2, RenderColor, RenderPoint, RenderPrimitive, RenderText, TextAnchor};
+use engine_core::Vec2;
+use scenario_spacewars::{
+    SpacewarsAction, SpacewarsScenario,
+    siege::{Siege, Site},
+};
+
+const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    controls_help: concat!(
+        "Orbital Siege / P1 ship and P2 tank. R restarts.\n",
+        "Ship   A/D steer, W thrust, S brake, X reverse, K cannon, Space laser, J wings.\n",
+        "Tank   Num 4/6 drive, release to brake. Hold PageDown to aim with 4/6 and set power with 8/5. Home fires.\n",
+        "Pads   Ship uses standard controls. Tank drives with left stick, aims with right stick and fires with X."
+    ),
+    ..TERRAIN_REGISTRATION
+};
+
+pub(super) struct Trial(Siege);
+
+impl Trial {
+    pub(super) fn from_env(seed: u64) -> Option<Self> {
+        let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "crag" => Site::Crag,
+            "pass" => Site::Pass,
+            "spire" => Site::Spire,
+            _ => return None,
+        };
+        Some(Self(Siege::new(seed, site)))
+    }
+
+    fn view(&self, center: Vec2, height: f32, label: String) -> RenderFrame {
+        let camera = Camera2::new(RenderPoint::new(center.x, center.y), height);
+        let mut frame = self.0.frame(camera);
+        frame.push_primitive(
+            20,
+            RenderPrimitive::Text(RenderText {
+                position: RenderPoint::new(center.x, center.y + 0.44 * height),
+                text: label,
+                size: 16.,
+                color: RenderColor::WHITE,
+                anchor: TextAnchor::Center,
+            }),
+        );
+        frame
+    }
+}
+
+impl ClientScenario for Trial {
+    fn registration(&self) -> &'static ScenarioRegistration {
+        &REGISTRATION
+    }
+    fn tick_model(&self) -> TickModel {
+        SpacewarsScenario::tick_model()
+    }
+    fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
+        if dt.is_zero() || (self.0.tick() == 0 && actions.is_empty()) {
+            return StepResult { terminated: false };
+        }
+        let control = actions
+            .iter()
+            .find_map(SurfaceTankAction::decode)
+            .filter(|(seat, _)| *seat == PlayerId::PLAYER_2)
+            .map_or(
+                SurfaceTankAction {
+                    brake: true,
+                    ..Default::default()
+                },
+                |(_, a)| a,
+            );
+        self.0.step_actions(actions, control)
+    }
+    fn map_input(&self, input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
+        let mut actions = input.actions_for_spacewars(&self.0.world, false, [false; 2]);
+        actions.retain(|a| SpacewarsAction::decode(a).is_some_and(|s| s.player() == 0));
+        let mut tank =
+            input.surface_tank_input(1, input.surface_pilot_input(1, SurfaceKeys::InTank));
+        // Save the opening until either player acts. The ship otherwise
+        // passes the cut while the players are still finding their controls.
+        if self.0.tick() == 0
+            && actions.is_empty()
+            && !tank.fire
+            && tank.drive == 0.
+            && tank.aim == 0.
+            && tank.power == 0.
+        {
+            return actions;
+        }
+        tank.brake |= tank.drive == 0.;
+        actions.push(tank.encode(PlayerId::PLAYER_2));
+        actions
+    }
+    fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
+        let w = &self.0.world;
+        let ship = &w.ships[0];
+        let p = w.planets[0];
+        let aspect = (viewport.aspect_ratio() * 0.5).max(0.1);
+        let offset = ship.position - p.position;
+        let center = p.position + offset * 0.35;
+        let overview = ((offset.x.abs() + 77.) / aspect).max(offset.y.abs() + 77.) * 1.25;
+        let base = p.position + Vec2::new(0., 42.).rotate_radians(p.wrapper_angle);
+        let mut focus = base;
+        let status = if let Some(t) = w.tank_snapshot(self.0.tank) {
+            let delta = t.assembly.chassis.position - base;
+            if delta.length() > 10. {
+                focus += delta.normalized() * (delta.length() - 10.);
+            }
+            let elevation = t.command.elevation.to_degrees();
+            let pan = if t.command.facing > 0. {
+                elevation
+            } else {
+                180. - elevation
+            };
+            format!(
+                "P2   Armor {:.0}   Frame {:.0}%   {:.0}°   {:.0} m/s",
+                t.health,
+                100. * t.frame_integrity,
+                pan,
+                t.command.power
+            )
+        } else {
+            "P2   Tank lost     R to restart".into()
+        };
+        let pilot = if self.0.tick() == 0 {
+            format!("{:?}   K to fire   /   Move to start", self.0.site)
+        } else {
+            format!(
+                "{:?}    P1   Ship {:.0}    {:.1} s",
+                self.0.site,
+                ship.life,
+                self.0.tick() as f32 / 60.
+            )
+        };
+        vec![
+            self.view(center, overview, pilot),
+            self.view(focus, 53f32.max(40. / aspect), status),
+        ]
+    }
+    fn frame_layout(&self) -> FrameLayout {
+        FrameLayout::EqualHorizontal
+    }
+    #[cfg(test)]
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    #[cfg(test)]
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::GameKey;
+    use scenario_spacewars::siege::STEP;
+
+    #[test]
+    fn the_opening_waits_and_each_seat_controls_its_own_vehicle() {
+        let mut game = Trial(Siege::new(7, Site::Crag));
+        let mut input = ClientInput::default();
+        let idle = game.map_input(&mut input, false);
+        game.step(&idle, STEP);
+        assert_eq!(game.0.tick(), 0);
+        input.press(GameKey::P1Cannon);
+        input.press(GameKey::P2TurnRight);
+        for _ in 0..18 {
+            let actions = game.map_input(&mut input, false);
+            game.step(&actions, STEP);
+        }
+        assert_eq!(game.0.world.ships[0].turn, 0.);
+        assert!(game.0.detached_tonnes() > 350.);
+        assert_eq!(
+            game.0
+                .world
+                .tank_snapshot(game.0.tank)
+                .unwrap()
+                .command
+                .drive,
+            1.
+        );
+    }
+}

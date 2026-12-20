@@ -1,0 +1,411 @@
+//! An opt-in, two-seat encounter on one moving Spacewars planet.
+//! The openings supply controls. Neither the shots nor their results are scripted.
+use super::*;
+use engine_rapier::terrain::{GrainRotation, ImpactFractureConfig};
+use engine_terrain::{Material, MaterialId, Terrain, TerrainSurface};
+use surface_sortie::{SpacelingId, SurfaceTankAction};
+use tanks::{TankCommand, TankId, TankLease};
+
+pub const STEP: Duration = Duration::from_nanos(16_666_667);
+const WARMUP: u64 = 90;
+const ROAD: f32 = 34.25;
+// The second seat drives directly. There is no dismount or pilot body in this trial.
+const DRIVER: TankLease = TankLease::Crewed(SpacelingId(1));
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Site {
+    Crag,
+    Pass,
+    Spire,
+}
+
+impl Site {
+    pub const ALL: [Self; 3] = [Self::Crag, Self::Pass, Self::Spire];
+
+    fn field(self) -> Terrain {
+        let rock = MaterialId(1);
+        let ore = MaterialId(2);
+        // Half-metre cells. The road is a chord through the top of the sphere.
+        // Keep the same anchoring and margin for falling pieces on all sites.
+        Terrain::generate(
+            193,
+            265,
+            0.5,
+            vec![
+                Material {
+                    id: rock,
+                    hardness: 100,
+                },
+                Material {
+                    id: ore,
+                    hardness: 100,
+                },
+            ],
+            |cell| {
+                let x = cell.x - 96;
+                let y = cell.y - 132;
+                let overhang = match self {
+                    Self::Crag => {
+                        (-24..-22).contains(&x) && (69..94).contains(&y)
+                            || (-24..=20).contains(&x) && (94..=124).contains(&y)
+                    }
+                    Self::Spire => {
+                        (-11..-9).contains(&x) && (69..78).contains(&y)
+                            || (-11..-2).contains(&x) && (78..=113).contains(&y)
+                    }
+                    Self::Pass => false,
+                };
+                if overhang {
+                    ore
+                } else if y <= 68 && (x * x + y * y) as f32 <= 80.5 * 80.5 {
+                    rock
+                } else {
+                    MaterialId::VOID
+                }
+            },
+        )
+        .expect("siege field")
+    }
+
+    /// The two openings at each site differ by one player's decision.
+    /// Ticks start at one, after suspension settling.
+    pub fn opening(self, reply: bool, tick: u64) -> (ShipIntent, SurfaceTankAction) {
+        let cannon = tick == 1 && (self != Self::Pass || reply);
+        let drive = if self == Self::Crag && reply && (1..204).contains(&tick) {
+            1.
+        } else {
+            0.
+        };
+        let fire = match self {
+            Self::Crag => false,
+            Self::Pass => tick == 1,
+            Self::Spire => reply && tick == 40,
+        };
+        (
+            ShipIntent {
+                cannon,
+                ..Default::default()
+            },
+            SurfaceTankAction {
+                drive,
+                brake: drive == 0.,
+                fire,
+                ..Default::default()
+            },
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Siege {
+    pub world: SpacewarsState,
+    pub tank: TankId,
+    pub site: Site,
+    encoder: ShipIntentEncoder,
+}
+
+impl Siege {
+    pub fn new(seed: u64, site: Site) -> Self {
+        // Road position in metres, then ship depression and tank elevation in degrees.
+        let (x, nose, elevation): (f32, f32, f32) = match site {
+            Site::Crag => (8., 34., 45.),
+            Site::Pass => (0., 33., 52.),
+            Site::Spire => (6., 31., 15.),
+        };
+        let mut state = SpacewarsScenario::init_tank_proving_ground(seed);
+        let orbit: f32 = 260.;
+        let omega: f32 = 0.025;
+        let sun = SunState {
+            position: Vec2::new(500., 500.),
+            radius: 24.,
+            // Match the prescribed orbit's acceleration at the planet centre.
+            mass: orbit.powi(3) * omega.powi(2) / (60. * GRAVITY),
+            color: Color::rgb(1., 0.9, 0.55),
+        };
+        state.sun = Some(sun);
+        state.config.use_starfield = true;
+        state.starfield = build_starfield(&state.config, seed);
+        state.ships.truncate(1);
+        state.players.truncate(1);
+        state.sides.truncate(1);
+        state.rover_builds[0].owner_id = None;
+        let p = &mut state.planets[0];
+        p.radius = 40.25;
+        p.mass = surface_mass(p.radius);
+        p.orbit_radius = orbit;
+        p.orbit_angle = 0.;
+        p.orbit_omega = omega;
+        p.position = sun.position + Vec2::X * orbit;
+        p.owner_id = None;
+        p.wrapper_omega = 0.08;
+        let warm_seconds = WARMUP as f32 / 60.;
+        p.wrapper_angle = -warm_seconds * p.wrapper_omega;
+
+        // Launch once with the planet's drift plus the local circular speed.
+        // Both gravitating bodies and the pilot act on the ship from here on.
+        let ship = &mut state.ships[0];
+        let radius = 92.;
+        let speed = (60. * GRAVITY * p.mass / radius).sqrt();
+        let angle = 134_f32.to_radians() + speed / radius * warm_seconds;
+        let out = Vec2::from_radians(angle);
+        ship.color = Color::rgb(0.38, 0.95, 0.79);
+        ship.position = p.position + out * radius;
+        ship.velocity = planet_surface_velocity(p, p.position) + Vec2::new(out.y, -out.x) * speed;
+        ship.direction = Vec2::from_radians(-nose.to_radians());
+        ship.rotation_radians = rotation_for_direction(ship.direction);
+        ship.omega = 0.;
+        state.physics =
+            physics::SpacewarsPhysics::new(500., &state.ships, state.sun, &state.planets);
+        state.terrain = terrain::TerrainState::default();
+        state.terrain.fixture = true;
+        state.terrain.legacy_services = false;
+        state.terrain.siege = true;
+        state.terrain.surface = TerrainSurface::Interpolated;
+        state
+            .install_planet_field(0, site.field())
+            .expect("siege planet");
+        refresh_player_planet_counts(&mut state);
+        let mut config = surface_sortie::dirt_config(engine_common::DirtMode::Angular);
+        config.max_grains = 384;
+        config.impact_fracture = Some(ImpactFractureConfig::default());
+        state.enable_loose_terrain(config).expect("angular terrain");
+        state
+            .terrain
+            .loose
+            .as_mut()
+            .unwrap()
+            .set_grain_rotation(GrainRotation::Wide);
+
+        // Establish the first planet pose before casting onto the road.
+        SpacewarsScenario::step(&mut state, &[], STEP);
+        let p = state.planets[0];
+        let local = Vec2::new(x, ROAD + 3.);
+        let tank = state
+            .place_tank_within(
+                p.position + local.rotate_radians(p.wrapper_angle),
+                (-Vec2::Y).rotate_radians(p.wrapper_angle),
+                Allegiance::INITIAL_GOVERNMENT,
+                65536,
+            )
+            .expect("siege tank on road");
+        for _ in 1..WARMUP {
+            state.command_tank(
+                tank,
+                TankCommand {
+                    brake: true,
+                    ..Default::default()
+                },
+            );
+            SpacewarsScenario::step(&mut state, &[], STEP);
+        }
+        let physics = &mut state.physics;
+        assert!(physics.tanks.lease_to(&mut physics.world, tank, DRIVER));
+        assert!(physics.tanks.command_for(
+            &mut physics.world,
+            tank,
+            DRIVER,
+            TankCommand {
+                brake: true,
+                facing: -1.,
+                elevation: elevation.to_radians(),
+                power: 48.,
+                ..Default::default()
+            }
+        ));
+        Self {
+            world: state,
+            tank,
+            site,
+            encoder: Default::default(),
+        }
+    }
+
+    pub fn tick(&self) -> u64 {
+        self.world.tick - WARMUP
+    }
+
+    pub fn step(&mut self, intent: ShipIntent, input: SurfaceTankAction) -> StepResult {
+        let actions = self.encoder.encode(0, intent);
+        self.step_actions(&actions, input)
+    }
+
+    /// Native clients already encode change-only ship inputs.
+    pub fn step_actions(&mut self, actions: &[Action], input: SurfaceTankAction) -> StepResult {
+        let physics = &mut self.world.physics;
+        if let Some(previous) = physics.tanks.current_command(self.tank) {
+            let command = input.command(previous, STEP.as_secs_f32());
+            physics
+                .tanks
+                .command_for(&mut physics.world, self.tank, DRIVER, command);
+        }
+        SpacewarsScenario::step(&mut self.world, actions, STEP)
+    }
+
+    pub fn local(&self, at: Vec2) -> Vec2 {
+        let p = self.world.planets[0];
+        (at - p.position).rotate_radians(-p.wrapper_angle)
+    }
+
+    /// Total mass of the detached, still solid bodies, in tonnes.
+    pub fn detached_tonnes(&self) -> f32 {
+        self.world
+            .terrain_fragments()
+            .filter_map(|f| self.world.physics.world.body_mass(f.assembly.body()))
+            .sum()
+    }
+
+    pub fn frame(&self, camera: Camera2) -> RenderFrame {
+        render_state_with_camera(
+            &self.world,
+            camera,
+            RenderOptions {
+                show_ship_labels: false,
+                ..RenderOptions::player()
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tanks::{ShotBody, ShotOutcome, ShotStop, TankDamageCause};
+
+    fn run(site: Site, reply: bool, steps: u64, mut observe: impl FnMut(&Siege)) -> Siege {
+        let mut game = Siege::new(7, site);
+        let initial = game.world.terrain_diagnostics().occupied_cells;
+        let planet = game.world.planets[0];
+        assert_eq!(game.tick(), 0);
+        for tick in 1..=steps {
+            let (ship, tank) = site.opening(reply, tick);
+            game.step(ship, tank);
+            if tick % 60 == 0 || tick == steps {
+                let d = game.world.terrain_diagnostics();
+                assert!(d.issues.is_empty(), "{:?}", d.issues);
+                assert_eq!(d.occupied_cells + d.loose_cells as u64, initial);
+                assert_eq!(d.rejected_releases, 0);
+            }
+            observe(&game);
+        }
+        assert!(game.world.planets[0].position.distance_to(planet.position) > 5.);
+        assert!(game.world.planets[0].wrapper_angle > planet.wrapper_angle + 0.1);
+        game
+    }
+
+    fn tank_x(game: &Siege) -> f32 {
+        game.local(
+            game.world
+                .tank_snapshot(game.tank)
+                .unwrap()
+                .assembly
+                .chassis
+                .position,
+        )
+        .x
+    }
+
+    #[test]
+    fn roof_drops_onto_the_frame_or_the_empty_road() {
+        for drive in [false, true] {
+            let mut loss = None;
+            let mut last_armor = 0.;
+            let mut peak = 0f32;
+            let game = run(Site::Crag, drive, 240, |g| {
+                peak = peak.max(g.detached_tonnes());
+                if let Some(t) = g.world.tank_snapshot(g.tank) {
+                    last_armor = t.health;
+                }
+                if let Some(l) = g.world.tank_losses.first() {
+                    loss = Some(l.damage.cause);
+                }
+            });
+            assert!(peak > 350.);
+            assert_eq!(game.world.terrain_cannon_hits(), 1);
+            // The press can buckle the frame in a single load window.
+            assert_eq!(last_armor, 100.);
+            if drive {
+                assert!(loss.is_none());
+                assert!(tank_x(&game) > 14.);
+                let tank = game.world.tank_snapshot(game.tank).unwrap();
+                assert_eq!(tank.frame_integrity, 1.);
+                assert_eq!(tank.health, 100.);
+            } else {
+                assert_eq!(loss, Some(TankDamageCause::Crush));
+                assert!(game.world.tank_snapshot(game.tank).is_none());
+            }
+            let d = game.world.terrain_diagnostics();
+            assert!(d.deposited_cells > 0 && d.impact_fracture.released_cells > 0);
+        }
+    }
+
+    #[test]
+    fn recoil_carries_the_ship_out_of_the_tanks_line_of_fire() {
+        for fire in [false, true] {
+            let mut hit = false;
+            let game = run(Site::Pass, fire, 150, |g| {
+                hit |= g.world.tank_shots_ended.iter().any(|shot| {
+                    shot.end.as_ref().is_some_and(|end| {
+                        end.outcome
+                            == ShotOutcome::Burst {
+                                on: Some(ShotStop::Body(ShotBody::Ship(0))),
+                            }
+                    })
+                });
+            });
+            assert_eq!(hit, !fire);
+            let ship = &game.world.ships[0];
+            assert_eq!(ship.life == ship.life_max, fire);
+            assert_eq!(game.world.terrain_cannon_hits(), u64::from(fire));
+        }
+    }
+
+    #[test]
+    fn tank_can_intercept_a_detached_tower() {
+        for reply in [false, true] {
+            let mut ground_hit = false;
+            let game = run(Site::Spire, reply, 300, |g| {
+                if g.tick() == 40 {
+                    assert!(g.detached_tonnes() > 70.);
+                }
+                ground_hit |= g.world.tank_shots_ended.iter().any(|shot| {
+                    shot.end.as_ref().is_some_and(|end| {
+                        end.outcome
+                            == ShotOutcome::Burst {
+                                on: Some(ShotStop::Ground),
+                            }
+                    })
+                });
+            });
+            assert_eq!(ground_hit, reply);
+            if reply {
+                assert!(tank_x(&game) < 8.);
+            } else {
+                assert!(tank_x(&game) > 13.);
+            }
+        }
+    }
+
+    #[test]
+    fn driver_pans_through_vertical_while_the_ship_turns() {
+        let mut game = Siege::new(7, Site::Pass);
+        let nose = game.world.ships[0].direction;
+        for _ in 0..65 {
+            game.step(
+                ShipIntent {
+                    turn: 1.,
+                    ..Default::default()
+                },
+                SurfaceTankAction {
+                    aim: 1.,
+                    drive: -1.,
+                    ..Default::default()
+                },
+            );
+        }
+        assert_ne!(game.world.ships[0].direction, nose);
+        let tank = game.world.tank_snapshot(game.tank).unwrap();
+        assert_eq!(tank.command.facing, 1.);
+        assert!(tank.command.elevation.to_degrees() > 83.);
+        assert!(tank.command.drive < 0.);
+    }
+}
