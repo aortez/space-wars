@@ -17,6 +17,7 @@ pub enum Hill {
     Salvo,
     Shaft(Floor),
     Collision(Floor),
+    Cascade(Floor),
 }
 
 impl Hill {
@@ -38,6 +39,17 @@ impl Hill {
         [Self::Collision(Floor::Thick), Self::Collision(Floor::Thick)],
     ];
 
+    /// Matched single-pair and cascade trials, with ticks of gun elevation.
+    pub const CASCADE: [([Self; 2], u64); 3] = [
+        (Self::compare_collisions(Floor::Thin), 16),
+        (Self::compare_collisions(Floor::Thin), 3),
+        (Self::compare_collisions(Floor::Layered), 17),
+    ];
+
+    const fn compare_collisions(floor: Floor) -> [Self; 2] {
+        [Self::Collision(floor), Self::Cascade(floor)]
+    }
+
     pub(super) fn bends(self) -> bool {
         matches!(
             self,
@@ -47,6 +59,7 @@ impl Hill {
                 | Self::Salvo
                 | Self::Shaft(_)
                 | Self::Collision(_)
+                | Self::Cascade(_)
         )
     }
 
@@ -56,7 +69,7 @@ impl Hill {
 
     /// Coordinates in half-metre cells from the planet centre.
     pub(super) fn cell(self, x: i32, y: i32) -> Option<MaterialId> {
-        if let Self::Shaft(floor) | Self::Collision(floor) = self
+        if let Self::Shaft(floor) | Self::Collision(floor) | Self::Cascade(floor) = self
             && let Some(material) = floor.cell(x, y)
         {
             return Some(material);
@@ -91,7 +104,7 @@ impl Hill {
             Self::Bluff | Self::Slot => 8,
             Self::Solid | Self::Layered => 16,
             Self::Overhang | Self::WestPier | Self::EastPier => 12,
-            Self::Shaft(floor) | Self::Collision(floor) => floor.pan(second),
+            Self::Shaft(floor) | Self::Collision(floor) | Self::Cascade(floor) => floor.pan(second),
             Self::Salvo => 21,
             Self::Bank => {
                 if second {

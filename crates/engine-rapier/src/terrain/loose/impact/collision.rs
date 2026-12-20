@@ -22,36 +22,83 @@ pub struct RockCollision {
     pub work: f32,
 }
 
+/// Contacts chosen from one rigid body solve. Each body occurs at most once.
+#[derive(Clone, Debug, Default)]
+pub struct RockBatch {
+    pub pairs: Vec<RockCollision>,
+    /// At least one independent contact remained after filling the budget.
+    pub limited: bool,
+}
+
+impl RockBatch {
+    fn select(mut candidates: Vec<RockCollision>, limit: usize) -> Self {
+        // Strongest first. Keep the old max_by tie break (last event wins).
+        candidates.reverse();
+        candidates.sort_by(|a, b| b.work.total_cmp(&a.work));
+        let mut batch = Self::default();
+        for hit in candidates {
+            let overlaps = batch.pairs.iter().any(|other| {
+                hit.faces
+                    .iter()
+                    .any(|f| other.faces.iter().any(|g| f.body == g.body))
+            });
+            if overlaps {
+                continue;
+            }
+            if batch.pairs.len() == limit {
+                batch.limited = true;
+                break;
+            }
+            batch.pairs.push(hit);
+        }
+        batch
+    }
+}
+
 impl LooseTerrain {
-    /// Alternative to sample_impact_contacts. Reserve the strongest
-    /// eligible pair for waves and keep ordinary chipping on other bodies.
-    /// Exclude the source of any ground pulse already taken from this step.
     pub fn sample_rock_collision(
         &mut self,
         world: &PhysicsWorld,
         excluded: Option<BodyId>,
         min_speed: f32,
     ) -> Option<RockCollision> {
-        let hit = self.strongest_collision(world, excluded, min_speed);
+        self.sample_rock_collisions(world, excluded, min_speed, 1)
+            .pairs
+            .pop()
+    }
+
+    /// Alternative to sample_impact_contacts. Reserve up to `limit` disjoint
+    /// pairs for waves, excluding the source of any ground pulse. Unselected
+    /// bodies retain their ordinary chip requests. No contact carries over.
+    pub fn sample_rock_collisions(
+        &mut self,
+        world: &PhysicsWorld,
+        excluded: Option<BodyId>,
+        min_speed: f32,
+        limit: usize,
+    ) -> RockBatch {
+        let batch = RockBatch::select(self.candidates(world, excluded, min_speed), limit);
         self.sample_impact_contacts(world);
-        if let Some(pair) = hit {
+        for pair in &batch.pairs {
             for face in pair.faces {
                 self.impact.pending.remove(&face.body);
             }
         }
-        hit
+        batch
     }
 
-    fn strongest_collision(
+    fn candidates(
         &self,
         world: &PhysicsWorld,
         excluded: Option<BodyId>,
         min_speed: f32,
-    ) -> Option<RockCollision> {
+    ) -> Vec<RockCollision> {
         let state = &self.impact;
-        let config = self.config.impact_fracture?;
+        let Some(config) = self.config.impact_fracture else {
+            return vec![];
+        };
         if state.sources.len() < 2 || !min_speed.is_finite() || min_speed < 0. {
-            return None;
+            return vec![];
         }
         let face = |id, local| {
             let body = world.collider_body(id)?;
@@ -116,6 +163,6 @@ impl LooseTerrain {
                     },
                 )
             })
-            .max_by(|a, b| a.work.total_cmp(&b.work))
+            .collect()
     }
 }

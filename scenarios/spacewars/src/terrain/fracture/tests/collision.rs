@@ -20,7 +20,7 @@ fn the_same_shot_can_clear_the_shaft_when_falling_blocks_break_in_flight() {
     assert_eq!(live.collisions().unwrap().opened, 0);
     advance(&mut live, false, 130);
     let c = live.collisions().unwrap();
-    let hit = c.last.as_ref().unwrap();
+    let hit = c.latest.first().unwrap();
     assert_eq!((hit.tick, c.opened), (130, 6));
     assert!(hit.entries.iter().all(|e| e.y > 28.));
     assert!(hit.sides.iter().any(|r| r.coarse == 6));
@@ -50,7 +50,7 @@ fn two_moving_faces_share_a_budget_and_neither_can_commit_alone() {
 
     advance(&mut live, false, 155);
     let c = live.collisions().unwrap();
-    let hit = c.last.as_ref().unwrap();
+    let hit = c.latest.first().unwrap();
     assert_eq!((c.count, hit.tick), (prior + 1, 155));
     assert!(hit.contact.work > 79. && hit.contact.work <= hit.contact.lost);
     for (i, r) in hit.sides.iter().enumerate() {
@@ -58,7 +58,7 @@ fn two_moving_faces_share_a_budget_and_neither_can_commit_alone() {
         assert_eq!(r.work, hit.contact.work * 0.5);
         assert!(r.fracture > 0. && r.kinetic > 0. && r.fracture + r.kinetic <= r.work);
         assert_eq!(r.coarse, 4);
-        assert_eq!(c.waves[i].frames.len(), 24);
+        assert_eq!(hit.waves[i].frames.len(), 24);
     }
     check(&live, cells);
 
@@ -73,8 +73,8 @@ fn two_moving_faces_share_a_budget_and_neither_can_commit_alone() {
     assert_eq!((rejected.count, rejected.refused), (prior + 1, 1));
     assert!(
         rejected
-            .last
-            .as_ref()
+            .latest
+            .first()
             .unwrap()
             .sides
             .iter()
@@ -94,7 +94,7 @@ fn two_moving_faces_share_a_budget_and_neither_can_commit_alone() {
         .terrain
         .apply(TerrainEdit {
             brush: Brush::Circle {
-                center: c.waves[1].entry,
+                center: hit.waves[1].entry,
                 radius: 0,
             },
             mode: EditMode::Damage(1),

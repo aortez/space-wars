@@ -470,15 +470,18 @@ impl Siege {
                 Some(engine_rapier::terrain::pulse::Wave::new(hill::BED));
             terrain::fracture::coat(&mut state, hill::CREST);
         }
-        if let Site::Shock(Hill::Shaft(floor) | Hill::Collision(floor)) = site
+        if let Site::Shock(Hill::Shaft(floor) | Hill::Collision(floor) | Hill::Cascade(floor)) =
+            site
             && floor != Floor::Fixed
         {
             state.terrain.fracture.as_mut().unwrap().landings =
                 Some(Box::new(Landings::new(hill::BED)));
         }
-        if matches!(site, Site::Shock(Hill::Collision(_))) {
-            state.terrain.fracture.as_mut().unwrap().collisions =
-                Some(Box::new(Collisions::new(hill::BED)));
+        if let Site::Shock(hill @ (Hill::Collision(_) | Hill::Cascade(_))) = site {
+            state.terrain.fracture.as_mut().unwrap().collisions = Some(Box::new(Collisions::new(
+                hill::BED,
+                matches!(hill, Hill::Cascade(_)),
+            )));
         }
         if site.bridge() {
             shelf::bridges(&mut state);

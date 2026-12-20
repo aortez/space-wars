@@ -2,12 +2,13 @@
 //! The pair shares one energy budget and one capacity decision.
 use super::*;
 use engine_rapier::{
-    terrain::{LooseTerrain, RockCollision, RockFace},
+    terrain::{LooseTerrain, RockBatch, RockCollision, RockFace},
     world::BodyId,
 };
 
 #[derive(Clone, Debug)]
 pub struct Collision {
+    pub waves: [pulse::Wave; 2],
     pub tick: u64,
     pub contact: RockCollision,
     pub sides: [Impact; 2],
@@ -17,9 +18,16 @@ pub struct Collision {
 }
 #[derive(Clone, Debug)]
 pub struct Collisions {
-    pending: Option<RockCollision>,
-    pub waves: [pulse::Wave; 2],
-    pub last: Option<Collision>,
+    pending: RockBatch,
+    bed: MaterialId,
+    cascade: bool,
+    /// Most recent material tick with block contacts, strongest first.
+    pub latest: Vec<Collision>,
+    /// Ticks with more than one pair resolved.
+    pub simultaneous: u32,
+    /// Ticks with an independent contact beyond the wave budget.
+    pub limited: u32,
+    pub most_pairs: usize,
     pub count: u32,
     pub peak: f32,
     pub work: f32,
@@ -30,11 +38,18 @@ pub struct Collisions {
 }
 
 impl Collisions {
-    pub(crate) fn new(bed: MaterialId) -> Self {
+    // Reserve one wave for a landing, if present. Each pair needs two.
+    pub const WAVE_BUDGET: usize = 6;
+
+    pub(crate) fn new(bed: MaterialId, cascade: bool) -> Self {
         Self {
-            pending: None,
-            waves: std::array::from_fn(|_| pulse::Wave::new(bed)),
-            last: None,
+            pending: RockBatch::default(),
+            bed,
+            cascade,
+            latest: vec![],
+            simultaneous: 0,
+            limited: 0,
+            most_pairs: 0,
             count: 0,
             peak: 0.,
             work: 0.,
@@ -45,7 +60,7 @@ impl Collisions {
         }
     }
     pub fn pending(&self) -> bool {
-        self.pending.is_some()
+        !self.pending.pairs.is_empty()
     }
     pub(crate) fn sample(
         &mut self,
@@ -53,12 +68,29 @@ impl Collisions {
         world: &PhysicsWorld,
         used: Option<BodyId>,
     ) {
-        self.pending = pool.sample_rock_collision(world, used, 2.);
+        let limit = if self.cascade {
+            (Self::WAVE_BUDGET - usize::from(used.is_some())) / 2
+        } else {
+            1
+        };
+        self.pending = pool.sample_rock_collisions(world, used, 2., limit);
     }
     pub(super) fn commit(&mut self, state: &mut SpacewarsState, dust: &mut Dust) {
-        let Some(contact) = self.pending.take() else {
+        if !self.pending() {
             return;
-        };
+        }
+        let batch = std::mem::take(&mut self.pending);
+        self.limited += u32::from(batch.limited);
+        self.latest.clear();
+        // Disjoint pairs can spend the remaining debris capacity in work
+        // order. A stale or refused pair cannot invalidate its neighbours.
+        for contact in batch.pairs {
+            self.resolve(state, dust, contact);
+        }
+        self.simultaneous += u32::from(self.latest.len() > 1);
+        self.most_pairs = self.most_pairs.max(self.latest.len());
+    }
+    fn resolve(&mut self, state: &mut SpacewarsState, dust: &mut Dust, contact: RockCollision) {
         let [a, b] = contact.faces;
         let (Some(first), Some(second)) = (Target::find(state, a), Target::find(state, b)) else {
             self.stale += 1;
@@ -69,6 +101,7 @@ impl Collisions {
         let work = 0.5 * contact.work;
         let room = dust.room().map(|n| n / 2);
         let mut impact = Collision {
+            waves: std::array::from_fn(|_| pulse::Wave::new(self.bed)),
             tick: (state.tick + 1).saturating_sub(siege::WARMUP),
             contact,
             sides: std::array::from_fn(|_| Impact {
@@ -78,7 +111,7 @@ impl Collisions {
             entries: [first.entry, second.entry],
             angles: [first.angle, second.angle],
         };
-        let [wa, wb] = &mut self.waves;
+        let [wa, wb] = &mut impact.waves;
         let cuts = [first.plan(wa, work, room), second.plan(wb, work, room)];
         let mut pieces = 0;
         let mut clods = 0;
@@ -106,7 +139,7 @@ impl Collisions {
         self.count += 1;
         self.work += contact.work;
         self.peak = self.peak.max(contact.work);
-        self.last = Some(impact);
+        self.latest.push(impact);
     }
 }
 

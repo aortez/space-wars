@@ -96,13 +96,18 @@ fn run<const SIDE: usize>(
     let radius = (SIDE / 2) as i32;
     let width = field.cell_size();
     let mass = width * width;
-    let mut nodes = Vec::with_capacity(SIDE * SIDE);
-    let mut bonds = Vec::with_capacity(SIDE * SIDE * 4);
+    // A loose piece may occupy just a few cells of the wave window.
+    // Preserve the grid indices and traversal order for the occupied part.
+    let x_range = (-radius).max(-entry.x)..=(radius).min(field.width() as i32 - 1 - entry.x);
+    let y_range = (-radius).max(-entry.y)..=(radius).min(field.height() as i32 - 1 - entry.y);
+    let cells = x_range.clone().count() * y_range.clone().count();
+    let mut nodes = Vec::with_capacity(cells);
+    let mut bonds = Vec::with_capacity(cells * 4);
     let mut grid = [[usize::MAX; SIDE]; SIDE];
     let index = grid.as_flattened_mut();
     let mut weight = 0.;
-    for y in -radius..=radius {
-        for x in -radius..=radius {
+    for y in y_range {
+        for x in x_range.clone() {
             let at = CellCoord::new(entry.x + x, entry.y + y);
             let Some(cell) = field.cell(at).filter(|c| c.material != MaterialId::VOID) else {
                 continue;

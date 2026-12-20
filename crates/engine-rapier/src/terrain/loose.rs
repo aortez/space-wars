@@ -15,7 +15,7 @@ mod cohesion;
 pub use cohesion::{CohesionConfig, CohesionDiagnostics};
 mod impact;
 pub use impact::{
-    ImpactFractureConfig, ImpactFractureDiagnostics, Landing, RockCollision, RockFace,
+    ImpactFractureConfig, ImpactFractureDiagnostics, Landing, RockBatch, RockCollision, RockFace,
 };
 mod preset;
 pub use preset::DirtStrength;

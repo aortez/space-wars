@@ -168,3 +168,6 @@ The native client opens on the solid two-metre floor. Also try
 with **Num 4/6**. Hold **PageDown** with **4/6** to aim or **8/5**
 to set power. **Home** fires, **T** switches weapons and **R**
 resets. The timed shots and replay controls are in the browser player.
+
+[Orbital Cascade](orbital-cascade.md) lets several independent pairs
+break on the same tick and measures the cost of those extra waves.

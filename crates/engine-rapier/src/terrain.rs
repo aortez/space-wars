@@ -25,8 +25,8 @@ pub use loose::{
     ImpactFractureDiagnostics, Landing, LooseTerrain, LooseTerrainConfig, MaterialEdit,
     MaterialQuantity, PackingAttempt, PackingGrain, PackingInspection, PackingObstacle,
     PackingPatch, PackingSnapshot, PreparedRelease, RadialImpulse, ReleaseCapacity, ReleaseCommit,
-    ReleaseError, RockCollision, RockFace, SettlingDiagnostics, SettlingWork, SlumpCommit,
-    SlumpingConfig, SlumpingDiagnostics, TerrainBodyMut,
+    ReleaseError, RockBatch, RockCollision, RockFace, SettlingDiagnostics, SettlingWork,
+    SlumpCommit, SlumpingConfig, SlumpingDiagnostics, TerrainBodyMut,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

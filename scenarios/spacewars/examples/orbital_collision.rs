@@ -46,7 +46,7 @@ fn main() {
                         c.stale as f32,
                         c.refused as f32,
                     ]);
-                    if let Some(l) = &c.last {
+                    if let Some(l) = c.latest.first() {
                         let p = l.contact;
                         assert!(p.work <= p.lost && p.work > 0.);
                         paired[7..13].copy_from_slice(&[
@@ -73,7 +73,7 @@ fn main() {
                                 r.pulverized as f32,
                                 r.cracked as f32,
                                 r.detached_tonnes,
-                                c.waves[i].failures.len() as f32,
+                                l.waves[i].failures.len() as f32,
                             ]);
                         }
                     }

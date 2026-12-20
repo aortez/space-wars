@@ -507,3 +507,70 @@ fn rock_work_depends_on_relative_motion_and_cannot_also_chip_the_same_bodies() {
     assert!(meeting(Vec2::ZERO, 10., true).is_none());
     assert!(meeting(Vec2::new(22., -11.), 0.75, false).is_none());
 }
+
+#[test]
+fn the_wave_budget_keeps_the_strongest_independent_pairs_and_other_blocks_can_chip() {
+    // Four rows collide in the same solve. The lower rows hit harder.
+    let (mut world, first, mut pool) = fixture(40., 0., config());
+    world.set_velocity(first.assembly.body(), Vec2::X * 16., 0., true);
+    let mut rocks = vec![first];
+    for i in 1..8 {
+        let row = (i / 2) as f32;
+        let right = i % 2 != 0;
+        let position = Vec2::new(if right { 8.125 } else { 0. }, 42. + 8. * row);
+        let speed = 16. - row * 2.;
+        let rock = TerrainFragment::insert(
+            &mut world,
+            PhysicsId::new(2 + i),
+            DetachedTerrain {
+                terrain: rocks[0].terrain.clone(),
+                parent_offset: Vec2::ZERO,
+            },
+            BodyMotion {
+                position,
+                angle: 0.,
+                linear_velocity: Vec2::X * if right { -speed } else { speed },
+                angular_velocity: 0.,
+            },
+            position,
+            TerrainSpec::default(),
+        )
+        .unwrap();
+        rocks.push(rock);
+    }
+    for _ in 0..8 {
+        pool.capture_impact_motion(
+            &world,
+            rocks.iter().map(|r| (r.assembly.body(), &r.terrain)),
+            DT,
+        );
+        world.step(DT);
+        let mut control = pool.clone();
+        let batch = pool.sample_rock_collisions(&world, None, 2., 3);
+        if batch.pairs.is_empty() {
+            continue;
+        }
+        assert_eq!(batch.pairs.len(), 3);
+        assert!(batch.limited);
+        let all = control.sample_rock_collisions(&world, None, 2., 4);
+        assert_eq!(all.pairs.len(), 4);
+        assert!(!all.limited);
+        for (row, p) in all.pairs.iter().enumerate() {
+            assert!((p.approach - (32. - 4. * row as f32)).abs() < 0.001);
+            for f in &p.faces {
+                assert_eq!(pool.impact.pending.contains_key(&f.body), row == 3);
+            }
+            if row < 3 {
+                assert_eq!(batch.pairs[row].work, p.work);
+            }
+        }
+        assert!(control.impact.pending.is_empty());
+        assert!(
+            pool.sample_rock_collisions(&world, None, 2., 3)
+                .pairs
+                .is_empty()
+        );
+        return;
+    }
+    panic!("no impact");
+}

@@ -25,6 +25,10 @@ pub(super) struct Trial(Siege, bool, bool);
 impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "cascade" => Site::Shock(Hill::Cascade(Floor::Solid)),
+            "cascade-thin" => Site::Shock(Hill::Cascade(Floor::Thin)),
+            "cascade-layered" => Site::Shock(Hill::Cascade(Floor::Layered)),
+            "cascade-thick" => Site::Shock(Hill::Cascade(Floor::Thick)),
             "collision" => Site::Shock(Hill::Collision(Floor::Solid)),
             "collision-thin" => Site::Shock(Hill::Collision(Floor::Thin)),
             "collision-layered" => Site::Shock(Hill::Collision(Floor::Layered)),
@@ -183,7 +187,7 @@ impl ClientScenario for Trial {
         let overview = ((offset.x.abs() + 77.) / aspect).max(offset.y.abs() + 77.) * 1.25;
         let (near, height) = if matches!(
             self.0.site,
-            Site::Shock(Hill::Shaft(_) | Hill::Collision(_))
+            Site::Shock(Hill::Shaft(_) | Hill::Collision(_) | Hill::Cascade(_))
         ) {
             (29., 36f32.max(28. / aspect))
         } else if self.0.wave().is_some() {
@@ -365,7 +369,17 @@ impl ClientScenario for Trial {
                     roof.attached
                 );
             }
-            if let Some(c) = self.0.collisions() {
+            if let Some(c) = self.0.collisions()
+                && matches!(hill, Hill::Cascade(_))
+            {
+                pilot = format!(
+                    "Pairs {}   Together {}   Opened {}   Below {:.2} t",
+                    c.count,
+                    c.most_pairs,
+                    c.opened,
+                    self.0.below_floor()
+                );
+            } else if let Some(c) = self.0.collisions() {
                 pilot = format!(
                     "Pairs {}   Peak {:.0} kJ   Opened {}   Below {:.2} t",
                     c.count,
