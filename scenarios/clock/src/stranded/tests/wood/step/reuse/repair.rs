@@ -328,7 +328,7 @@ fn after_two_losses_the_pilot_rebuilds_on_another_ledge_of_the_same_digit() {
         2953,
         [0, 27, 50],
         advance_clock,
-        30,
+        210,
     ));
     assert_eq!(original.key, [1, 2, 0]);
     for _ in 0..78 * SECOND {
