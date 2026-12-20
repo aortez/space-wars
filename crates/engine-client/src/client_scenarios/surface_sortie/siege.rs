@@ -27,6 +27,8 @@ pub(super) struct Trial(Siege, bool, bool);
 impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "shear" => Site::Shock(Hill::Shear { short: false }),
+            "shear-short" => Site::Shock(Hill::Shear { short: true }),
             "excavation" => Site::Shock(Hill::Gate),
             "rescue" => Rescue::Timing.site(),
             "rescue-press" => Rescue::Press.site(),
@@ -552,7 +554,24 @@ impl ClientScenario for Trial {
             && let Some(meter) = &self.0.pressure
         {
             let center = |x, y| p.position + Vec2::new(x, y).rotate_radians(p.wrapper_angle);
-            let label = if self.0.site == Site::Shock(Hill::Gate) {
+            let label = if let Some(s) = self.0.shear() {
+                if let Some(at) = s.dropped {
+                    format!(
+                        "T{}   Released T{at}   Sag {:.1} cm",
+                        self.0.tick(),
+                        s.sag * 100.
+                    )
+                } else {
+                    format!(
+                        "T{}   Link {}%   {:.2}/{:.2} MN   Sag {:.1} cm",
+                        self.0.tick(),
+                        s.strength,
+                        s.shear / 1000.,
+                        s.limit / 1000.,
+                        s.sag * 100.
+                    )
+                }
+            } else if self.0.site == Site::Shock(Hill::Gate) {
                 let [lower, upper, _, link] = Excavation::strengths(&self.0);
                 format!(
                     "T{}   Lower {lower}%   Upper {upper}%   Link {link}%",

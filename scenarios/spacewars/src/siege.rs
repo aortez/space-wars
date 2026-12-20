@@ -10,6 +10,7 @@ mod pressure;
 mod quarry;
 mod rescue;
 mod shaft;
+mod shear;
 mod traction;
 pub use aftershock::{Brace, Roof};
 pub use excavation::Excavation;
@@ -18,6 +19,7 @@ pub use pressure::Pressure;
 pub use quarry::QuarryCut;
 pub use rescue::Rescue;
 pub use shaft::Floor;
+pub use shear::ShearTrial;
 pub use shelf::{Reading as JointReading, Report as ShelfReport};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
@@ -27,6 +29,7 @@ pub use terrain::fracture::flexure::{
     Flexure, RoofPanel, Section, StoneFailure, StoneStress, StressMap,
 };
 pub use terrain::fracture::landing::{Landings, Touchdown};
+pub use terrain::fracture::shear::ShearReport;
 use terrain::fracture::shelf;
 pub use terrain::fracture::soil::Soil;
 pub use traction::{Recovery, Traction};
@@ -360,7 +363,9 @@ impl Siege {
             Site::Shelf => (0., 32., 40.),
             Site::Crossing => (-8., 32., 12.),
             Site::WidePier | Site::NarrowPier => (0., 32., 30.),
-            Site::Shock(Hill::Monolith | Hill::Gate) => (Rescue::SPAWN.x, 32., 5.),
+            Site::Shock(Hill::Monolith | Hill::Gate | Hill::Shear { .. }) => {
+                (Rescue::SPAWN.x, 32., 5.)
+            }
             Site::Shock(_) => (9., 32., 5.),
             Site::Soil(_) => (0., 32., 12.),
             Site::Crag => (8., 34., 45.),
@@ -483,7 +488,10 @@ impl Siege {
         if let Site::Shock(_) = site {
             state.terrain.fracture.as_mut().unwrap().wave =
                 Some(engine_rapier::terrain::pulse::Wave::new(hill::BED));
-            terrain::fracture::coat(&mut state, hill::CREST);
+            // The bearing trials count only debris shed from the slab and bank.
+            if !matches!(site, Site::Shock(Hill::Shear { .. })) {
+                terrain::fracture::coat(&mut state, hill::CREST);
+            }
         }
         if let Site::Shock(
             Hill::Shaft(floor)
@@ -526,7 +534,7 @@ impl Siege {
         }
         if matches!(
             site,
-            Site::Shock(Hill::Monolith | Hill::Gate)
+            Site::Shock(Hill::Monolith | Hill::Gate | Hill::Shear { .. })
                 | Site::Shock(Hill::Keystone(
                     Floor::Quarry | Floor::Rupture | Floor::Divide | Floor::Rescue
                 ))
@@ -538,6 +546,9 @@ impl Siege {
         }
         if let Some(layout) = site.layout() {
             layout.install(&mut state);
+        }
+        if let Site::Shock(hill @ Hill::Shear { .. }) = site {
+            terrain::fracture::shear::install(&mut state, hill);
         }
         let mut surface_gun = None;
         // Insertion invalidates placement queries until the next physics step.
@@ -563,7 +574,10 @@ impl Siege {
                 },
             );
             SpacewarsScenario::step(&mut state, &[], STEP);
-            if site.layout().is_some() || site.bridge() {
+            if site.layout().is_some()
+                || site.bridge()
+                || matches!(site, Site::Shock(Hill::Shear { .. }))
+            {
                 shelf::advance(&mut state, 0);
             }
         }
@@ -689,6 +703,9 @@ impl Siege {
         }
     }
 
+    pub fn shear(&self) -> Option<&ShearReport> {
+        Some(&self.world.terrain.fracture.as_ref()?.shear.as_ref()?.report)
+    }
     pub fn shelf(&self) -> Option<&ShelfReport> {
         self.shelves().last()
     }
@@ -756,12 +773,10 @@ impl Siege {
         self.world
             .terrain_fragments()
             .filter(|f| {
-                !self
-                    .world
-                    .terrain
-                    .fracture
-                    .as_ref()
-                    .is_some_and(|t| t.shelves.iter().any(|s| s.attached(f.id)))
+                !self.world.terrain.fracture.as_ref().is_some_and(|t| {
+                    t.shelves.iter().any(|s| s.attached(f.id))
+                        || t.shear.as_ref().is_some_and(|s| s.attached(f.id))
+                })
             })
             .filter_map(|f| self.world.physics.world.body_mass(f.assembly.body()))
             .sum()

@@ -20,6 +20,7 @@ mod cutter;
 pub(crate) mod flexure;
 pub(crate) mod landing;
 pub(crate) mod rockfall;
+pub(crate) mod shear;
 pub(crate) mod shelf;
 pub(crate) mod soil;
 pub use cutter::TunnelCutter;
@@ -63,6 +64,7 @@ pub(crate) struct Trial {
     pub last: Impact,
     pub guns: [Laser; 2],
     pub tunnel: Option<TunnelCutter>,
+    pub shear: Option<Box<shear::Support>>,
     pub shelves: Vec<shelf::Shelf>,
     pub survey: Option<shelf::Survey>,
     pub landings: Option<Box<landing::Landings>>,
@@ -82,6 +84,9 @@ impl Trial {
         for shelf in &self.shelves {
             shelf.audit(world)?;
         }
+        if let Some(s) = &self.shear {
+            s.audit(world)?
+        }
         self.dust.audit(world, ground)
     }
 }
@@ -98,6 +103,7 @@ pub(crate) fn enable(state: &mut SpacewarsState, cutter: bool) {
         wave: None,
         guns,
         tunnel: None,
+        shear: None,
         shelves: Vec::new(),
         survey: None,
         landings: None,

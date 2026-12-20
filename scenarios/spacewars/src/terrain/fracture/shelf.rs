@@ -289,6 +289,7 @@ pub(super) fn refresh(state: &mut SpacewarsState) {
 }
 
 fn update(state: &mut SpacewarsState, tick: u64, dt: f32) {
+    super::shear::update(state, tick, dt);
     discovery::discover(state, tick);
     let t = &mut state.terrain;
     let Some(trial) = t.fracture.as_mut() else {

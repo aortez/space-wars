@@ -26,6 +26,10 @@ pub enum Hill {
     Monolith,
     /// The same overhang with a tooth across the escape route.
     Gate,
+    /// A physical slab held by an erodible joint at the tunnel mouth.
+    Shear {
+        short: bool,
+    },
 }
 
 impl Hill {
@@ -131,15 +135,24 @@ impl Hill {
         self == Self::Bank || self.bends()
     }
 
+    pub(crate) fn cap(self, x: i32, y: i32) -> bool {
+        let top = if self == (Self::Shear { short: true }) {
+            65
+        } else {
+            110
+        };
+        let radius = (2 + 2 * (y - 45).max(0)).min(29);
+        (40..=top).contains(&y) && (x + 10).abs() <= radius
+    }
+
     /// Coordinates in half-metre cells from the planet centre.
     pub(super) fn cell(self, x: i32, y: i32) -> Option<MaterialId> {
-        if matches!(self, Self::Monolith | Self::Gate) && y >= 34 {
+        if matches!(self, Self::Monolith | Self::Gate | Self::Shear { .. }) && y >= 34 {
             // Leave the floor intact. The vertical cutter severs the one
             // connection between the left bank and the tapered cap.
             let left = (-52..-13).contains(&x) && y <= 40 && !(x >= -32 && y < 38);
             let pin = x == -13 && y == 40;
-            let radius = (2 + 2 * (y - 45).max(0)).min(29);
-            let slab = (40..=110).contains(&y) && (x + 10).abs() <= radius;
+            let slab = self.cap(x, y);
             let tooth = self == Self::Gate && x == -18 && (36..38).contains(&y);
             return Some(if left || pin || slab || tooth {
                 MaterialId(1)
@@ -196,7 +209,7 @@ impl Hill {
             | Self::Flexure(floor)
             | Self::Keystone(floor) => floor.pan(second),
             Self::Salvo => 21,
-            Self::Monolith | Self::Gate => 0,
+            Self::Monolith | Self::Gate | Self::Shear { .. } => 0,
             Self::Bank => {
                 if second {
                     11
