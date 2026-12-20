@@ -29,6 +29,41 @@ fn cross(a: Vec2, b: Vec2) -> f32 {
 }
 
 impl Terrain {
+    /// Trace a roof with a full bearing face on each bank. Columns run
+    /// across gravity, bottom first. A host building physical sections may
+    /// inspect up to 64 columns without applying the static strength test.
+    pub fn bridge_columns(
+        &self,
+        underside: CellCoord,
+        gravity: Vec2,
+    ) -> Option<Vec<Vec<CellCoord>>> {
+        if !gravity.x.is_finite() || !gravity.y.is_finite() || gravity.length_squared() < 0.000001 {
+            return None;
+        }
+        self.supported_columns(underside, gravity, 64)
+    }
+
+    fn supported_columns(
+        &self,
+        underside: CellCoord,
+        gravity: Vec2,
+        limit: i32,
+    ) -> Option<Vec<Column>> {
+        let down = down_axis(gravity);
+        let across = CellCoord::new(-down.y, down.x);
+        let scan = Inspection {
+            terrain: self,
+            down,
+            across,
+        };
+        let (columns, left, right) = scan.columns(underside, limit)?;
+        if !left || !right || columns.len() < 3 {
+            return None;
+        }
+        scan.enclosed(&columns, true, true)?;
+        Some(columns)
+    }
+
     /// Inspect a bounded, simply supported roof under uniform sampled gravity.
     /// Unit-density cell weights determine the two reactions and section moments.
     /// Strength uses the same section modulus as `cantilever`. This approximate
@@ -47,18 +82,9 @@ impl Terrain {
         {
             return None;
         }
+        let columns = self.supported_columns(underside, gravity, MAX_SPAN)?;
         let down = down_axis(gravity);
         let across = CellCoord::new(-down.y, down.x);
-        let scan = Inspection {
-            terrain: self,
-            down,
-            across,
-        };
-        let (columns, left, right) = scan.columns(underside, MAX_SPAN)?;
-        if !left || !right || columns.len() < 3 {
-            return None;
-        }
-        scan.enclosed(&columns, true, true)?;
         let axis = Vec2::new(across.x as f32, across.y as f32);
         let a = center(&columns[0]) - axis * 0.5;
         let b = center(columns.last()?) + axis * 0.5;

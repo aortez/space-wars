@@ -19,6 +19,8 @@ pub struct FlexureSample {
     pub angle: f32,
     pub turn: f32,
     pub stiffness: f32,
+    /// Constraint impulse in the root frame for the last solver substep.
+    pub impulse: Vec2,
 }
 
 impl Flexure {
@@ -83,7 +85,9 @@ impl Flexure {
         if stiffness != self.stiffness * self.remaining {
             return None;
         }
+        let [axial, shear, _] = hinge_impulses(joint, &world.raw.bodies);
         Some(FlexureSample {
+            impulse: Vec2::new(axial, shear),
             root: super::super::from_rapier(root.translation),
             angle: root.rotation.angle(),
             turn: (root.rotation.inverse() * held).angle(),
