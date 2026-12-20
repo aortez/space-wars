@@ -1812,12 +1812,12 @@ fn a_fight_cut_short_at_any_stage_of_a_survivor_leaves_nothing_behind() {
         // Each stage, then the empty pod going with the hills.
         for stage in 0..=phases.len() {
             // A parting shot that ends in a jetpack hop.
-            let seed = if ending == Ending::PartingShot {
-                13
+            let (aspect, seed) = if ending == Ending::PartingShot {
+                (16.0 / 9.0, 40)
             } else {
-                43
+                (5.0 / 3.0, 43)
             };
-            let (mut state, loser) = survival(5.0 / 3.0, seed, ejection, ending);
+            let (mut state, loser) = survival(aspect, seed, ejection, ending);
             if let Some(&phase) = phases.get(stage) {
                 until_phase(&mut state, loser, phase, 10 * 60);
                 for _ in 0..5 {
