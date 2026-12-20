@@ -26,7 +26,7 @@ use engine_core::Vec2;
 use engine_rapier::{
     cannon::{self, Barrel, Carriage},
     rover::{RoverAssembly, RoverControl, RoverSnapshot, RoverSpawnPose, RoverSpec},
-    tank::Frame,
+    tank::{Frame, FrameLoad, FrameSupport},
     world::{
         BodyId, BodyMotion, ColliderId, PhysicsId, PhysicsWorld, RayCastOptions, SurfaceContact,
         loading::charges::ContactCharge,
@@ -340,6 +340,7 @@ pub struct TankStepAudit {
 #[derive(Debug, Clone, Default)]
 pub struct Tanks {
     actors: BTreeMap<TankId, Tank>,
+    pub(super) frame_probe: Option<Box<FrameProbe>>,
     next_id: u64,
     /// How many shots the tanks have fired, which names the next. Removal and
     /// clearing never rewind it either.
@@ -351,6 +352,16 @@ pub struct Tanks {
     admission: TankAdmissionWork,
     audit: TankStepAudit,
     gravity_counts: BTreeMap<BodyId, usize>,
+}
+
+/// Optional lab instrument. Keep the reading even on a step that removes
+/// this actor. Reading the compression probe a second time would lose it.
+#[derive(Debug, Clone)]
+pub(super) struct FrameProbe {
+    pub id: TankId,
+    pub support: FrameSupport,
+    pub load: Option<FrameLoad>,
+    pub integrity: f32,
 }
 
 impl Tanks {
@@ -434,8 +445,15 @@ impl Tanks {
     }
 
     pub(crate) fn load_frames(&mut self, world: &mut PhysicsWorld, charges: &[ContactCharge]) {
-        for tank in self.actors.values_mut() {
-            tank.frame.advance(world, &tank.assembly, charges, 1.0);
+        for (&id, tank) in &mut self.actors {
+            if let Some(probe) = self.frame_probe.as_mut().filter(|p| p.id == id) {
+                probe.load =
+                    tank.frame
+                        .advance_measured(world, &tank.assembly, charges, 1., probe.support);
+                probe.integrity = tank.frame.integrity();
+            } else {
+                tank.frame.advance(world, &tank.assembly, charges, 1.0);
+            }
         }
     }
 

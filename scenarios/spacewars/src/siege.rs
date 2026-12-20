@@ -3,6 +3,8 @@
 use super::*;
 use engine_rapier::terrain::{GrainRotation, ImpactFractureConfig};
 use engine_terrain::{Material, MaterialId, Terrain, TerrainSurface};
+mod pressure;
+pub use pressure::Pressure;
 pub use shelf::{Reading as JointReading, Report as ShelfReport};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
@@ -35,6 +37,10 @@ pub enum Site {
     Vault,
     Causeway,
     Crown,
+    Press,
+    Burial,
+    Overload,
+    Reversal,
     Deck,
     Arch,
 }
@@ -66,6 +72,17 @@ impl Site {
         [Self::Causeway; 2],
         [Self::Crown; 2],
     ];
+
+    /// Steering, slab thickness and the timing of reverse, in that order.
+    pub const PRESSURE: [[Self; 2]; 3] = [
+        [Self::Press; 2],
+        [Self::Burial, Self::Overload],
+        [Self::Reversal; 2],
+    ];
+
+    fn pressure(self) -> bool {
+        Self::PRESSURE.iter().flatten().any(|&site| site == self)
+    }
 
     fn bridge(self) -> bool {
         Self::SPAN.iter().flatten().any(|&site| site == self)
@@ -152,6 +169,18 @@ impl Site {
                             (82 + rise..85 + rise).contains(&y)
                         }
                     }
+                    Self::Press | Self::Burial | Self::Overload | Self::Reversal => {
+                        // A single corner connects this slab to the left wall.
+                        // The cutter removes that corner on its twentieth pulse.
+                        let rows = match self {
+                            Self::Burial => 18,
+                            Self::Overload => 24,
+                            _ => 36,
+                        };
+                        let wall = (-26..-23).contains(&x) && (69..=75).contains(&y)
+                            || x == -23 && y == 75;
+                        wall || (-22..22).contains(&x) && (75..75 + rows).contains(&y)
+                    }
                     Self::Pass => false,
                 };
                 if overhang {
@@ -175,7 +204,14 @@ impl Site {
                 Self::Pass | Self::Pillar => reply,
                 _ => false,
             };
-        let drive = if (self == Self::Crag && reply && (1..204).contains(&tick))
+        let reverse = match self {
+            Self::Press if !reply => Some(21),
+            Self::Reversal => Some(if reply { 49 } else { 39 }),
+            _ => None,
+        };
+        let drive = if reverse.is_some_and(|start| (start..start + 180).contains(&tick)) {
+            -1.
+        } else if (self == Self::Crag && reply && (1..204).contains(&tick))
             || (self == Self::Causeway && tick <= if reply { 93 } else { 91 })
             || (self == Self::Crossing && (1..=51 + u64::from(reply)).contains(&tick))
         {
@@ -187,6 +223,9 @@ impl Site {
             Self::Gallery => (1..=109 + u64::from(reply)).contains(&tick),
             Self::Lintel => (31..=50).contains(&tick),
             Self::Vault => tick == 33,
+            Self::Press | Self::Burial | Self::Overload | Self::Reversal => {
+                (1..=20).contains(&tick)
+            }
             Self::Crown => (19..=78).contains(&tick),
             Self::Causeway => false,
             Self::Deck | Self::Arch => tick == 1,
@@ -225,6 +264,7 @@ pub struct Siege {
     pub world: SpacewarsState,
     pub tank: TankId,
     pub site: Site,
+    pub pressure: Option<Pressure>,
     encoder: ShipIntentEncoder,
 }
 
@@ -235,6 +275,7 @@ impl Siege {
             Site::Gallery => (4., 32., 9.),
             Site::Lintel => (-2., 32., 29.),
             Site::Vault => (0., 32., 65.),
+            Site::Press | Site::Burial | Site::Overload | Site::Reversal => (0., 32., 5.),
             Site::Deck | Site::Arch => (0., 32., 23.),
             Site::Causeway => (-11.5, 32., 29.),
             Site::Crown => (0., 32., 75.),
@@ -329,7 +370,9 @@ impl Siege {
         }
         let local = Vec2::new(
             x,
-            if site == Site::Causeway {
+            if site.pressure() {
+                ROAD + 1.93
+            } else if site == Site::Causeway {
                 49.
             } else if site == Site::Crossing {
                 shelf::TOP + 3.
@@ -385,10 +428,12 @@ impl Siege {
                 ..Default::default()
             }
         ));
+        let pressure = site.pressure().then(|| Pressure::attach(&mut state, tank));
         Self {
             world: state,
             tank,
             site,
+            pressure,
             encoder: Default::default(),
         }
     }
@@ -458,6 +503,9 @@ impl Siege {
                 .command_for(&mut physics.world, self.tank, DRIVER, command);
         }
         let result = SpacewarsScenario::step(&mut self.world, actions, STEP);
+        if let Some(meter) = &mut self.pressure {
+            meter.record(&mut self.world, self.tank);
+        }
         terrain::fracture::fire(&mut self.world, self.tank, cut);
         let tick = self.tick();
         shelf::advance(&mut self.world, tick);

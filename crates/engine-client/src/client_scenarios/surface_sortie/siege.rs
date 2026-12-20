@@ -38,6 +38,10 @@ impl Trial {
             "arch" => Site::Arch,
             "causeway" => Site::Causeway,
             "crown" => Site::Crown,
+            "press" => Site::Press,
+            "burial" => Site::Burial,
+            "overload" => Site::Overload,
+            "reversal" => Site::Reversal,
             "shelf" => Site::Shelf,
             "crossing" => Site::Crossing,
             "wide-pier" => Site::WidePier,
@@ -126,7 +130,9 @@ impl ClientScenario for Trial {
         let offset = ship.position - p.position;
         let center = p.position + offset * 0.35;
         let overview = ((offset.x.abs() + 77.) / aspect).max(offset.y.abs() + 77.) * 1.25;
-        let (near, height) = if Site::DIG.contains(&self.0.site) {
+        let (near, height) = if self.0.pressure.is_some() {
+            (39., 21f32.max(27. / aspect))
+        } else if Site::DIG.contains(&self.0.site) {
             (39., 25f32.max(26. / aspect))
         } else if self.0.shelf().is_some() {
             (40., 30f32.max(29. / aspect))
@@ -156,6 +162,21 @@ impl ClientScenario for Trial {
         } else {
             "P2   Tank lost     R to restart".into()
         };
+        if let Some(m) = &self.0.pressure {
+            if let Some((_, scenario_spacewars::tanks::TankDamageCause::Crush)) = m.loss {
+                status = format!(
+                    "P2   Frame crushed   Armor left {:.0}    R to restart",
+                    m.armor
+                );
+            } else if m.loss.is_none() {
+                status = format!(
+                    "P2   Armor {:.0}   Frame {:.0}%   Roof {:.1} MN",
+                    m.armor,
+                    100. * m.frame,
+                    m.load.map_or(0., |l| l.roof_kn / 1000.)
+                );
+            }
+        }
         let mut pilot = if self.0.tick() == 0 {
             format!("{:?}   K to fire   /   Move to start", self.0.site)
         } else {
@@ -173,7 +194,14 @@ impl ClientScenario for Trial {
                 p1.charge_kj,
                 self.0.dust().packets
             );
-            if Site::DIG.contains(&self.0.site) {
+            if let Some(m) = &self.0.pressure {
+                pilot = format!(
+                    "P1   Ship {:.0}   Peak {:.1} MN   Frame work {:.0} kJ",
+                    ship.life,
+                    m.peak_kn / 1000.,
+                    m.steady_kj + m.impact_kj
+                );
+            } else if Site::DIG.contains(&self.0.site) {
                 let (count, span, lost) = self
                     .0
                     .shelves()

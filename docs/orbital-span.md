@@ -136,6 +136,7 @@ counts describe those inputs only.
 
 The six openings left the tank alive. In the longer mixed-control runs
 two tanks were lost. Neither loss was classified as crushing.
+Follow the load through the tank itself in [Orbital Pressure](orbital-pressure.md).
 
 Each timing pass used the WebAssembly simulation in Node after one
 warmup run. The measurements cover 2,520 physics steps and exclude
