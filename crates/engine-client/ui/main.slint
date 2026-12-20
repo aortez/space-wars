@@ -1054,6 +1054,7 @@ export component MainWindow inherits Window {
     in property <image> duck-polar;
     in property <[float]> duck-units;
     in property <[float]> duck-memory-units;
+    in property <[float]> duck-memory-gates;
     in property <string> duck-memory-summary: "32 memory";
     in property <[float]> duck-signal;
     in property <float> duck-unit-scale: 1;
@@ -4266,7 +4267,7 @@ export component MainWindow inherits Window {
             identity: root.duck-compare ? (root.duck-inspect == 0 ? root.duck-left-heading : root.duck-right-heading) : root.duck-inspect == 0 ? "Latest" : "Best";
             action: ["Move","Jump","Run","Dive"][root.duck-action];
             status: root.duck-inspect-status; polar: root.duck-polar;
-            units: root.duck-units; memory-units: root.duck-memory-units; memory-summary: root.duck-memory-summary;
+            units: root.duck-units; memory-units: root.duck-memory-units; memory-gates: root.duck-memory-gates; memory-summary: root.duck-memory-summary;
             unit-scale: root.duck-unit-scale; signal: root.duck-signal; signal-scale: root.duck-signal-scale;
             drivers: root.duck-drivers; driver-scale: root.duck-driver-scale;
             timeline-fraction: root.duck-timeline-fraction; timeline-label: root.duck-timeline-label; timeline-pins: root.duck-timeline-pins;

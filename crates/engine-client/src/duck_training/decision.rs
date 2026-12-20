@@ -13,13 +13,16 @@ use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
 use spacewars_ai::c3::{C3Genome, C3Lesion, C3State, DECISION_TICKS, RECURRENT_UNITS};
 use std::{f32::consts::TAU, sync::OnceLock};
 
-/// Canonical labels for the 8 causal sensory & memory attribution bars in the Brain Inspector.
-pub(super) const SENSORY_LABELS: [&str; 8] = [
-    "Rays", "Body", "Cells", "Goal", "Objects", "Prev", "Nearest", "Memory",
+/// Canonical labels for the 9 causal sensory & memory attribution bars in the Brain Inspector.
+pub(super) const SENSORY_LABELS: [&str; 9] = [
+    "Rays", "Touch", "Body", "Cells", "Goal", "Objects", "Prev", "Nearest", "Memory",
 ];
+pub(super) const SENSORY_PATHWAY_COUNT: usize = SENSORY_LABELS.len();
+pub(super) const MEMORY_ATTRIBUTION_INDEX: usize = SENSORY_PATHWAY_COUNT - 1;
 
 const RAY_COUNT: usize = 128;
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
+const MAX_ATTENDED_OBJECTS: usize = 8;
 
 pub(super) struct Decision {
     pub task: CreatureTask,
@@ -32,19 +35,28 @@ pub(super) struct Decision {
     pub jump_rising: bool,
     pub grounded: bool,
     pub ledge_attached: bool,
+    pub wall_jumps: u32,
+    pub wall_sliding: bool,
     pub waypoints: u32,
     pub velocity: Vec2,
     contributions: [[f32; RECURRENT_UNITS]; 4],
     biases: [f32; 4],
     /// Signed single-tick causal shift `raw[action] - ablated[action]` per pathway
-    /// in [`SENSORY_LABELS`] order (`[Rays, Body, Cells, Goal, Objects, Prev, Nearest, Memory]`).
-    pub attribution: Option<[[f32; 4]; 8]>,
+    /// in [`SENSORY_LABELS`] order
+    /// (`[Rays, Touch, Body, Cells, Goal, Objects, Prev, Nearest, Memory]`).
+    pub attribution: Option<[[f32; 4]; SENSORY_PATHWAY_COUNT]>,
     /// Each cell has four equal-area samples. Two counts in 0..=4 fit in one byte.
     cells: Box<[u8]>,
     /// Quantized ray hit distance fraction (`0` = no hit, `1..=255` = distance / range).
     ray_hits: [u8; RAY_COUNT],
+    /// 8-sector gravity-upright body-touch ring (`E, NE, N, NW, W, SW, S, SE` in `[0, 1]`).
+    touch: [f32; 8],
+    /// Signed ledge grip side (`-1` left, `0` none, `+1` right).
+    ledge_grip: f32,
     /// Up to two detected portal landmarks: `(kind: 1=entrance / 2=exit, local_pos)`.
     portals: [(u8, Vec2); 2],
+    /// Top attended present objects from `query([self_goal, prev_latch])`: `(local_pos, weight)`.
+    attended_objects: Vec<(Vec2, f32)>,
     goal: Vec2,
 }
 
@@ -102,8 +114,17 @@ impl Decision {
         }
         let mut portals = [(0_u8, Vec2::ZERO); 2];
         let mut portal_count = 0_usize;
-        for row in &observation.objects {
-            if row[0] < 0.5 || portal_count >= portals.len() {
+        let mut attended_objects: Vec<(Vec2, f32)> = Vec::new();
+        for (idx, row) in observation.objects.iter().enumerate() {
+            if row[0] < 0.5 {
+                continue;
+            }
+            let local = Vec2::new(row[OBJECT_MOTION_START], row[OBJECT_MOTION_START + 1]);
+            let weight = trace.object_attention[idx];
+            if weight >= 0.04 {
+                attended_objects.push((local, weight));
+            }
+            if portal_count >= portals.len() {
                 continue;
             }
             let kind = if row[ObjectKind::ClockExit as usize] > 0.5 {
@@ -114,19 +135,23 @@ impl Decision {
                 0
             };
             if kind != 0 {
-                portals[portal_count] = (
-                    kind,
-                    Vec2::new(row[OBJECT_MOTION_START], row[OBJECT_MOTION_START + 1]),
-                );
+                portals[portal_count] = (kind, local);
                 portal_count += 1;
             }
         }
+        attended_objects.sort_by(|(_, a), (_, b)| b.total_cmp(a));
+        attended_objects.truncate(MAX_ATTENDED_OBJECTS);
         // The goal is relative to the center of mass. The polar sensor is at the body origin.
         let motion = observation.self_goal;
         let goal = Vec2::new(motion[0] + motion[8], motion[1] + motion[9]);
         let velocity = Vec2::new(motion[4], motion[5]);
         let grounded = motion[18] > 0.5;
+        let mut touch = [0.0_f32; 8];
+        touch.copy_from_slice(&motion[31..39]);
+        let ledge_grip = motion[39];
         let ledge_attached = episode.secondary_posture();
+        let wall_jumps = episode.wall_jumps();
+        let wall_sliding = episode.wall_sliding();
         let waypoints = episode.progress().crossings;
         Ok(Self {
             task: episode.task(),
@@ -139,6 +164,8 @@ impl Decision {
             jump_rising: applied.jump && !prev_jump,
             grounded,
             ledge_attached,
+            wall_jumps,
+            wall_sliding,
             waypoints,
             velocity,
             contributions: trace.contributions,
@@ -146,7 +173,10 @@ impl Decision {
             attribution,
             cells,
             ray_hits,
+            touch,
+            ledge_grip,
             portals,
+            attended_objects,
             goal,
         })
     }
@@ -159,7 +189,7 @@ impl Decision {
         self.biases[action]
     }
 
-    pub fn attribution_for_action(&self, action: usize) -> Option<[f32; 8]> {
+    pub fn attribution_for_action(&self, action: usize) -> Option<[f32; SENSORY_PATHWAY_COUNT]> {
         self.attribution
             .map(|table| std::array::from_fn(|p| table[p][action]))
     }
@@ -168,8 +198,16 @@ impl Decision {
         &self.hidden
     }
 
+    pub fn memory_gates(&self) -> &[f32; RECURRENT_UNITS] {
+        &self.gate
+    }
+
     pub fn memory_summary(&self) -> String {
         let latch_start = spacewars_ai::c3::FAST_RECURRENT_UNITS;
+        let open_latches = self.gate[latch_start..]
+            .iter()
+            .filter(|&&z| z >= 0.20)
+            .count();
         let (peak_u, peak_z) = self.gate[latch_start..]
             .iter()
             .copied()
@@ -184,9 +222,13 @@ impl Decision {
             .enumerate()
             .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
             .unwrap_or((0, 0.0));
+        let attn = self
+            .attended_objects
+            .first()
+            .map(|&(_, w)| format!(" · attn {:.0}%", w * 100.0))
+            .unwrap_or_default();
         format!(
-            "{}m · z u{peak_u:02} {peak_z:.2} · |h| u{top_u:02} {top_h:+.2}",
-            RECURRENT_UNITS
+            "16f+16MGU · {open_latches} open (z u{peak_u:02} {peak_z:.2}) · |h| u{top_u:02} {top_h:+.2}{attn}"
         )
     }
 
@@ -196,6 +238,8 @@ impl Decision {
                 CreatureTask::ClockDuck => "Ledge",
                 CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => "Knocked",
             }
+        } else if self.wall_sliding {
+            "WallSlide"
         } else if self.grounded {
             "Ground"
         } else {
@@ -232,6 +276,9 @@ impl Decision {
             plot_dot(pixels, px, py, 0, ray_color);
         }
 
+        // Overlay top-down object attention weights as luminous violet halos.
+        draw_attention_halos(pixels, &self.attended_objects);
+
         // Overlay detected portal landmarks (entrance = green diamond, exit = bright gold cross).
         for &(kind, local) in &self.portals {
             if kind == 0 {
@@ -248,6 +295,9 @@ impl Decision {
                 plot_cross(pixels, px, py, Rgb8Pixel::new(255, 238, 128));
             }
         }
+
+        // Overlay 8-sector gravity-upright body-touch ring and signed ledge grip bracket.
+        draw_touch_ring(pixels, &self.touch, self.ledge_grip);
 
         // Overlay local velocity vector (soft coral).
         let vel_dir = Vec2::new(self.velocity.x, -self.velocity.y);
@@ -279,20 +329,20 @@ impl Decision {
     }
 }
 
-/// Computes signed single-tick causal attribution `raw - ablated` across the 7
-/// sensory pathways plus carried leaky-recurrent memory (index 7).
+/// Computes signed single-tick causal attribution `raw - ablated` across the 8
+/// sensory pathways plus carried recurrent memory (index 8).
 pub(super) fn compute_single_tick_attribution(
     genome: &C3Genome,
     observation: &CreatureObservation,
     prev_state: &C3State,
     lesion: C3Lesion,
     raw: [f32; 4],
-) -> Result<[[f32; 4]; 8], String> {
-    let mut out = [[0.0_f32; 4]; 8];
+) -> Result<[[f32; 4]; SENSORY_PATHWAY_COUNT], String> {
+    let mut out = [[0.0_f32; 4]; SENSORY_PATHWAY_COUNT];
     let mut scratch = CreatureObservation::default();
     let zero_state = C3State::default();
     for (idx, dst) in out.iter_mut().enumerate() {
-        let ablated = if idx == 7 {
+        let ablated = if idx == MEMORY_ATTRIBUTION_INDEX {
             // Memory: isolate carried state `prev_state` entering this tick.
             genome
                 .infer_with_lesioned_state(observation, &zero_state, lesion)
@@ -302,23 +352,24 @@ pub(super) fn compute_single_tick_attribution(
             match idx {
                 // Rays
                 0 => scratch.geometry.rays.fill([0.0; 4]),
-                // Body (dynamic motion, grounded, energy, remaining_time, touch ring, ledge grip;
-                // preserve static body/gravity constants)
-                1 => {
+                // Touch (8-sector body-touch ring + signed ledge_grip)
+                1 => scratch.self_goal[31..40].fill(0.0),
+                // Body (dynamic motion, grounded, energy, remaining_time;
+                // preserve static body/gravity constants and tactile channels)
+                2 => {
                     scratch.self_goal[2..11].fill(0.0);
                     scratch.self_goal[13..17].fill(0.0);
                     scratch.self_goal[18] = 0.0;
                     scratch.self_goal[19] = 1.0;
-                    scratch.self_goal[31..40].fill(0.0);
                 }
                 // Cells
-                2 => scratch.geometry.cells.fill([0.0; 2]),
+                3 => scratch.geometry.cells.fill([0.0; 2]),
                 // Goal
-                3 => scratch.self_goal[..2].fill(0.0),
+                4 => scratch.self_goal[..2].fill(0.0),
                 // Objects
-                4 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
+                5 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
                 // Prev controls
-                5 => scratch.self_goal[27..31].fill(0.0),
+                6 => scratch.self_goal[27..31].fill(0.0),
                 // Nearest surface
                 _ => scratch.geometry.nearest = [0.0; 6],
             }
@@ -406,6 +457,90 @@ fn plot_cross(pixels: &mut [Rgb8Pixel], cx: i32, cy: i32, color: Rgb8Pixel) {
     for d in -3..=3_i32 {
         set_pixel(pixels, cx + d, cy, color);
         set_pixel(pixels, cx, cy + d, color);
+    }
+}
+
+fn plot_ring(pixels: &mut [Rgb8Pixel], cx: i32, cy: i32, radius: i32, color: Rgb8Pixel) {
+    let r = radius.max(1);
+    let inner = (r - 1) * (r - 1);
+    let outer = r * r + r;
+    for dy in -r..=r {
+        for dx in -r..=r {
+            let d2 = dx * dx + dy * dy;
+            if d2 >= inner && d2 <= outer {
+                set_pixel(pixels, cx + dx, cy + dy, color);
+            }
+        }
+    }
+}
+
+/// Draws luminous violet rings around objects winning top-down softmax attention
+/// (`query([self_goal, prev_latch])`), with a thicker double ring on a clear winner.
+fn draw_attention_halos(pixels: &mut [Rgb8Pixel], attended: &[(Vec2, f32)]) {
+    for (rank, &(local, weight)) in attended.iter().enumerate().rev() {
+        let dir = Vec2::new(local.x, -local.y);
+        let len = dir.length();
+        let clamped = if len > 1.0 { dir / len } else { dir };
+        let px = (CENTER + clamped.x * RADIUS).round() as i32;
+        let py = (CENTER + clamped.y * RADIUS).round() as i32;
+        let t = ((weight - 0.04) / 0.60).clamp(0.0, 1.0);
+        let color = Rgb8Pixel::new(
+            (132.0 + 94.0 * t).round() as u8,
+            (86.0 + 60.0 * t).round() as u8,
+            (178.0 + 77.0 * t).round() as u8,
+        );
+        let ring_r = (3.0 + weight.clamp(0.0, 1.0) * 5.0).round() as i32;
+        plot_ring(pixels, px, py, ring_r, color);
+        if rank == 0 && weight >= 0.25 {
+            plot_ring(pixels, px, py, ring_r + 1, Rgb8Pixel::new(236, 174, 255));
+        }
+    }
+}
+
+/// Draws the 8-sector gravity-upright tactile touch ring around the actor center
+/// (coral-amber when touching, subtle slate dial when clear) plus a side bracket
+/// when hanging from a ledge (`ledge_grip` = -1 left / +1 right).
+fn draw_touch_ring(pixels: &mut [Rgb8Pixel], touch: &[f32; 8], ledge_grip: f32) {
+    let cx = CENTER as i32;
+    let cy = CENTER as i32;
+    for dy in -14..=14_i32 {
+        for dx in -14..=14_i32 {
+            let r = ((dx * dx + dy * dy) as f32).sqrt();
+            if !(8.5..=12.5).contains(&r) {
+                continue;
+            }
+            // Local +y is screen up (-dy), matching creature_polar_v3 sectors:
+            // 0=E, 1=NE, 2=N, 3=NW, 4=W, 5=SW, 6=S, 7=SE.
+            let theta = (-dy as f32).atan2(dx as f32).rem_euclid(TAU);
+            let shifted = theta / TAU * 8.0 + 0.5;
+            let sector = (shifted.floor() as usize) % 8;
+            if (shifted.fract() - 0.5).abs() > 0.44 {
+                continue;
+            }
+            let intensity = touch[sector].clamp(0.0, 1.0);
+            if intensity > 0.05 {
+                let color = Rgb8Pixel::new(
+                    (160.0 + 95.0 * intensity).round() as u8,
+                    (74.0 + 60.0 * intensity).round() as u8,
+                    (34.0 + 28.0 * intensity).round() as u8,
+                );
+                set_pixel(pixels, cx + dx, cy + dy, color);
+            } else if (10.0..=11.0).contains(&r) {
+                set_pixel(pixels, cx + dx, cy + dy, Rgb8Pixel::new(34, 54, 72));
+            }
+        }
+    }
+    if ledge_grip.abs() > 0.5 {
+        let side = ledge_grip.signum() as i32;
+        let bx = cx + side * 15;
+        let bracket = Rgb8Pixel::new(255, 224, 150);
+        for dy in -4..=4_i32 {
+            set_pixel(pixels, bx, cy + dy, bracket);
+        }
+        for step in 1..=2_i32 {
+            set_pixel(pixels, bx - side * step, cy - 4, bracket);
+            set_pixel(pixels, bx - side * step, cy + 4, bracket);
+        }
     }
 }
 
@@ -514,7 +649,10 @@ mod tests {
             );
             assert_eq!(decision.outputs, actions);
             assert!(decision.attribution.is_some());
-            assert_eq!(decision.attribution_for_action(0).unwrap().len(), 8);
+            assert_eq!(
+                decision.attribution_for_action(0).unwrap().len(),
+                SENSORY_PATHWAY_COUNT
+            );
             assert!(
                 decision
                     .attribution_for_action(0)
@@ -547,5 +685,72 @@ mod tests {
             }
             assert!(count > 20);
         }
+    }
+
+    #[test]
+    fn polar_image_renders_touch_ring_ledge_bracket_attention_halos_and_wall_slide_badge() {
+        let decision = Decision {
+            task: CreatureTask::ClockDuck,
+            tick: 120,
+            outputs: [0.0; 4],
+            prev_state: C3State::default(),
+            hidden: [0.0; RECURRENT_UNITS],
+            gate: {
+                let mut g = [0.1; RECURRENT_UNITS];
+                g[16] = 0.65;
+                g[22] = 0.42;
+                g
+            },
+            applied: CreatureControls::default(),
+            jump_rising: false,
+            grounded: false,
+            ledge_attached: false,
+            wall_jumps: 1,
+            wall_sliding: true,
+            waypoints: 2,
+            velocity: Vec2::ZERO,
+            contributions: [[0.0; RECURRENT_UNITS]; 4],
+            biases: [0.0; 4],
+            attribution: None,
+            cells: vec![0; 1472].into_boxed_slice(),
+            ray_hits: [0; RAY_COUNT],
+            touch: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], // East touch
+            ledge_grip: 1.0,
+            portals: [(0, Vec2::ZERO); 2],
+            attended_objects: vec![(Vec2::new(0.0, 0.5), 0.72)], // North object attended at 72%
+            goal: Vec2::ZERO,
+        };
+        assert_eq!(decision.state_badge(), "WallSlide · Leg 2");
+        let summary = decision.memory_summary();
+        assert!(
+            summary.contains("16f+16MGU · 2 open (z u16 0.65)") && summary.contains("attn 72%"),
+            "unexpected memory summary: {summary}"
+        );
+        let image = decision.polar_image().to_rgb8().unwrap();
+        let px = |dx: i32, dy: i32| {
+            let x = (CENTER as i32 + dx) as usize;
+            let y = (CENTER as i32 + dy) as usize;
+            image.as_slice()[y * SIDE + x]
+        };
+        // East touch sector (dx=+10, dy=0) must glow coral-amber.
+        let east = px(10, 0);
+        assert!(
+            east.r > 240 && east.g > 120 && east.b < 80,
+            "expected warm touch pixel at east (+10, 0), got {east:?}"
+        );
+        // Right ledge bracket at dx=+15, dy=0 must be amber-cream.
+        assert_eq!(px(15, 0), Rgb8Pixel::new(255, 224, 150));
+        // Attended object at north (0, +0.5 -> dy = -46) must have a violet halo ring around it.
+        let obj_y = -(0.5 * RADIUS).round() as i32;
+        let has_violet_halo = (-10..=10).any(|dy| {
+            (-10..=10).any(|dx| {
+                let c = px(dx, obj_y + dy);
+                c.r > 180 && c.b > 220 && c.g < 190
+            })
+        });
+        assert!(
+            has_violet_halo,
+            "expected luminous violet attention halo around attended north object"
+        );
     }
 }

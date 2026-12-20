@@ -87,6 +87,8 @@ pub enum C3Lesion {
     NoCells,
     /// Zero the 128 polar depth rays (`geometry.rays`).
     NoRays,
+    /// Zero the 8-sector body-touch ring and signed `ledge_grip` (`self_goal[31..40]`).
+    NoTouch,
     /// Zero all masked object records (`objects`).
     NoObjects,
     /// Zero previous controls (`self_goal[27..31]`).
@@ -97,12 +99,13 @@ pub enum C3Lesion {
 
 impl C3Lesion {
     /// All active (non-`None`) causal knockouts in canonical analysis order.
-    pub const KNOCKOUTS: [Self; 8] = [
+    pub const KNOCKOUTS: [Self; 9] = [
         Self::NoMemory,
         Self::NoSlowMem,
         Self::NoFastMem,
         Self::NoCells,
         Self::NoRays,
+        Self::NoTouch,
         Self::NoObjects,
         Self::NoPrevCtrl,
         Self::NoGoal,
@@ -116,6 +119,7 @@ impl C3Lesion {
             Self::NoFastMem => "no_fast_mem",
             Self::NoCells => "no_cells",
             Self::NoRays => "no_rays",
+            Self::NoTouch => "no_touch",
             Self::NoObjects => "no_objects",
             Self::NoPrevCtrl => "no_prev_ctrl",
             Self::NoGoal => "no_goal",
@@ -130,6 +134,7 @@ impl C3Lesion {
             Self::NoFastMem => "No Fast Mem",
             Self::NoCells => "No Cells",
             Self::NoRays => "No Rays",
+            Self::NoTouch => "No Touch",
             Self::NoObjects => "No Objects",
             Self::NoPrevCtrl => "No Prev Ctrl",
             Self::NoGoal => "No Goal",
@@ -144,6 +149,7 @@ impl C3Lesion {
             Self::NoFastMem => "No Fast",
             Self::NoCells => "No Cell",
             Self::NoRays => "No Ray",
+            Self::NoTouch => "No Tch",
             Self::NoObjects => "No Obj",
             Self::NoPrevCtrl => "No Prev",
             Self::NoGoal => "No Goal",
@@ -157,7 +163,8 @@ impl C3Lesion {
             Self::NoSlowMem => Self::NoFastMem,
             Self::NoFastMem => Self::NoCells,
             Self::NoCells => Self::NoRays,
-            Self::NoRays => Self::NoObjects,
+            Self::NoRays => Self::NoTouch,
+            Self::NoTouch => Self::NoObjects,
             Self::NoObjects => Self::NoPrevCtrl,
             Self::NoPrevCtrl => Self::NoGoal,
             Self::NoGoal => Self::None,
@@ -191,6 +198,7 @@ impl C3Lesion {
         match self {
             Self::NoCells => observation.geometry.cells.fill([0.0; 2]),
             Self::NoRays => observation.geometry.rays.fill([0.0; 4]),
+            Self::NoTouch => observation.self_goal[31..40].fill(0.0),
             Self::NoObjects => observation.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
             Self::NoPrevCtrl => observation.self_goal[27..31].fill(0.0),
             Self::NoGoal => observation.self_goal[..2].fill(0.0),
@@ -241,6 +249,9 @@ pub struct ActionTrace {
     pub prev_hidden: [f32; RECURRENT_UNITS],
     pub hidden: [f32; RECURRENT_UNITS],
     pub gate: [f32; RECURRENT_UNITS],
+    /// Top-down softmax object-attention weights for each of the 32 object slots
+    /// (`0.0` for absent rows or under `C3Lesion::NoObjects`).
+    pub object_attention: [f32; 32],
 }
 
 /// Dense-perturbation scale factor applied on top of `tensor_sigma_scale` when
@@ -1153,6 +1164,33 @@ impl C3Genome {
         } else {
             self.forward_lesioned(observation, state, lesion)?
         };
+        let mut masked_obs;
+        let obs_ref = match lesion {
+            C3Lesion::NoCells
+            | C3Lesion::NoRays
+            | C3Lesion::NoTouch
+            | C3Lesion::NoObjects
+            | C3Lesion::NoPrevCtrl
+            | C3Lesion::NoGoal => {
+                masked_obs = observation.clone();
+                lesion.apply_observation(&mut masked_obs);
+                &masked_obs
+            }
+            _ => observation,
+        };
+        let mut prev_latch = [0.0_f32; LATCH_UNITS];
+        let mask2 = lesion.hidden_mask_for(RECURRENT_UNITS);
+        for m in 0..LATCH_UNITS {
+            let u = FAST_RECURRENT_UNITS + m;
+            if (mask2 >> u) & 1 != 0 {
+                prev_latch[m] = prev_hidden[u];
+            }
+        }
+        let object_attention = self.compiled.encoder.object_attention_weights(
+            &obs_ref.self_goal,
+            &prev_latch,
+            &obs_ref.objects,
+        );
         *state = next_state;
         let weights = self.compiled.actor.weights();
         let contributions = std::array::from_fn(|action| {
@@ -1171,6 +1209,7 @@ impl C3Genome {
             prev_hidden,
             hidden: next_state.hidden,
             gate,
+            object_attention,
         })
     }
 
@@ -1285,6 +1324,7 @@ impl C3Genome {
         let obs_ref = match lesion {
             C3Lesion::NoCells
             | C3Lesion::NoRays
+            | C3Lesion::NoTouch
             | C3Lesion::NoObjects
             | C3Lesion::NoPrevCtrl
             | C3Lesion::NoGoal => {

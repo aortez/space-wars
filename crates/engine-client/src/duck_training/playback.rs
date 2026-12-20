@@ -1,6 +1,8 @@
 use super::{
     backend::RunSource,
-    decision::{Decision, compute_single_tick_attribution},
+    decision::{
+        Decision, MEMORY_ATTRIBUTION_INDEX, SENSORY_PATHWAY_COUNT, compute_single_tick_attribution,
+    },
 };
 use crate::{
     raster::{RasterOptions, RasterRenderer},
@@ -40,6 +42,7 @@ pub(super) enum TimelineEventKind {
     Ledge = 1,
     Waypoint = 2,
     Terminal = 3,
+    WallJump = 4,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,7 +215,10 @@ fn load_target_genome(target: &PlaybackTarget) -> Result<Option<Arc<C3Genome>>, 
 struct AttributionJob {
     idx: usize,
     cancel: Arc<AtomicBool>,
-    rx: Receiver<(usize, Result<([[f32; 4]; 8], Arc<C3Genome>), String>)>,
+    rx: Receiver<(
+        usize,
+        Result<([[f32; 4]; SENSORY_PATHWAY_COUNT], Arc<C3Genome>), String>,
+    )>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -232,6 +238,7 @@ pub(super) struct Playback {
     events: Vec<TimelineEvent>,
     last_recorded_event_tick: u64,
     prev_ledge: bool,
+    prev_wall_jumps: u32,
     prev_waypoints: u32,
     terminal_outcome: Option<(u64, ClockDuckOutcome)>,
     pending_seek: Option<u64>,
@@ -471,6 +478,7 @@ impl Playback {
             events: vec![],
             last_recorded_event_tick: 0,
             prev_ledge: false,
+            prev_wall_jumps: 0,
             prev_waypoints: 0,
             terminal_outcome: None,
             pending_seek: None,
@@ -648,6 +656,13 @@ impl Playback {
             });
         }
         self.prev_ledge = d.ledge_attached;
+        if d.wall_jumps > self.prev_wall_jumps {
+            self.events.push(TimelineEvent {
+                tick: d.tick,
+                kind: TimelineEventKind::WallJump,
+            });
+            self.prev_wall_jumps = d.wall_jumps;
+        }
         if d.waypoints > self.prev_waypoints {
             self.events.push(TimelineEvent {
                 tick: d.tick,
@@ -720,6 +735,7 @@ impl Playback {
                 TimelineEventKind::Terminal => ev.tick.saturating_sub(30).max(1),
                 TimelineEventKind::Ledge
                 | TimelineEventKind::Waypoint
+                | TimelineEventKind::WallJump
                 | TimelineEventKind::Jump => ev.tick,
             })
             .collect();
@@ -983,47 +999,48 @@ impl Playback {
         let handle = thread::Builder::new()
             .name("duck-attr".into())
             .spawn(move || {
-                let res = (|| -> Result<([[f32; 4]; 8], Arc<C3Genome>), String> {
-                    if worker_cancel.load(Ordering::Relaxed) {
-                        return Err("cancelled".into());
-                    }
-                    let model = match cached_model {
-                        Some(m) => m,
-                        None => load_target_genome(&target)?
-                            .ok_or_else(|| "No neural model for attribution".to_string())?,
-                    };
-                    let mut ep = CreatureEpisode::new(case, EpisodeDriver::External)?;
-                    let sensor = ep.shared_sensor()?;
-                    while ep.progress().tick < target_tick {
-                        let t = ep.progress().tick;
-                        if t.is_multiple_of(64) && worker_cancel.load(Ordering::Relaxed) {
+                let res =
+                    (|| -> Result<([[f32; 4]; SENSORY_PATHWAY_COUNT], Arc<C3Genome>), String> {
+                        if worker_cancel.load(Ordering::Relaxed) {
                             return Err("cancelled".into());
                         }
-                        let controls = if let Some(src) = &recorded {
-                            src.controls_at(t)
-                        } else {
-                            controls_prefix
-                                .get((t / u64::from(DECISION_TICKS)) as usize)
-                                .copied()
-                                .unwrap_or_default()
+                        let model = match cached_model {
+                            Some(m) => m,
+                            None => load_target_genome(&target)?
+                                .ok_or_else(|| "No neural model for attribution".to_string())?,
                         };
-                        if ep.step(controls).outcome.is_some() {
-                            return Err("Episode ended before target tick".into());
+                        let mut ep = CreatureEpisode::new(case, EpisodeDriver::External)?;
+                        let sensor = ep.shared_sensor()?;
+                        while ep.progress().tick < target_tick {
+                            let t = ep.progress().tick;
+                            if t.is_multiple_of(64) && worker_cancel.load(Ordering::Relaxed) {
+                                return Err("cancelled".into());
+                            }
+                            let controls = if let Some(src) = &recorded {
+                                src.controls_at(t)
+                            } else {
+                                controls_prefix
+                                    .get((t / u64::from(DECISION_TICKS)) as usize)
+                                    .copied()
+                                    .unwrap_or_default()
+                            };
+                            if ep.step(controls).outcome.is_some() {
+                                return Err("Episode ended before target tick".into());
+                            }
                         }
-                    }
-                    if worker_cancel.load(Ordering::Relaxed) {
-                        return Err("cancelled".into());
-                    }
-                    let obs = ep.observation(&sensor)?;
-                    let attr = compute_single_tick_attribution(
-                        &model,
-                        &obs,
-                        &prev_state,
-                        lesion,
-                        raw_outputs,
-                    )?;
-                    Ok((attr, model))
-                })();
+                        if worker_cancel.load(Ordering::Relaxed) {
+                            return Err("cancelled".into());
+                        }
+                        let obs = ep.observation(&sensor)?;
+                        let attr = compute_single_tick_attribution(
+                            &model,
+                            &obs,
+                            &prev_state,
+                            lesion,
+                            raw_outputs,
+                        )?;
+                        Ok((attr, model))
+                    })();
                 let _ = tx.send((idx, res));
             })
             .ok();
@@ -1417,9 +1434,9 @@ mod tests {
         assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
         assert!(d.attribution.is_some());
         let attr = d.attribution_for_action(0).unwrap();
-        assert_eq!(attr.len(), 8);
+        assert_eq!(attr.len(), SENSORY_PATHWAY_COUNT);
         assert_eq!(
-            attr[7], 0.0,
+            attr[MEMORY_ATTRIBUTION_INDEX], 0.0,
             "memory causal delta must be zero under NoMemory lesion"
         );
     }
@@ -1462,7 +1479,10 @@ mod tests {
         assert!(img.size().width > 0 && img.size().height > 0);
         let d = live.decision().expect("spaceling decision present");
         assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
-        assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
+        assert_eq!(
+            d.attribution_for_action(0).unwrap()[MEMORY_ATTRIBUTION_INDEX],
+            0.0
+        );
         assert!(!d.applied.run && !d.applied.dive);
 
         let mut scripted = Playback::new_scripted(case).unwrap();
@@ -1510,7 +1530,10 @@ mod tests {
         assert!(img.size().width > 0 && img.size().height > 0);
         let d = live.decision().expect("spaceling planet decision present");
         assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
-        assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
+        assert_eq!(
+            d.attribution_for_action(0).unwrap()[MEMORY_ATTRIBUTION_INDEX],
+            0.0
+        );
         assert!(!d.applied.run && !d.applied.dive);
 
         let mut scripted = Playback::new_scripted(case).unwrap();

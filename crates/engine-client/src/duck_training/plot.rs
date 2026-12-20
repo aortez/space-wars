@@ -90,13 +90,16 @@ pub(super) enum BehaviorGroup {
     Skills,
     /// Run, jump held, grounded jump share, and airborne rates.
     Motor,
+    /// Wall jumps per visit and wall-slide posture percentage.
+    Walls,
 }
 
 impl BehaviorGroup {
     pub fn next(self) -> Self {
         match self {
             Self::Skills => Self::Motor,
-            Self::Motor => Self::Skills,
+            Self::Motor => Self::Walls,
+            Self::Walls => Self::Skills,
         }
     }
 
@@ -104,6 +107,7 @@ impl BehaviorGroup {
         match self {
             Self::Skills => "Skills",
             Self::Motor => "Motor",
+            Self::Walls => "Walls",
         }
     }
 }
@@ -640,6 +644,36 @@ pub(super) fn build_view(
                         band: None,
                     },
                 ],
+                BehaviorGroup::Walls => vec![
+                    Series {
+                        values: chunks
+                            .iter()
+                            .map(|c| {
+                                chunk_avg_opt(c, |g| {
+                                    g.behavior.map(|b| f64::from(b.wall_jumps_per_visit))
+                                })
+                            })
+                            .collect(),
+                        color: VIOLET,
+                        dashed: false,
+                        step: false,
+                        band: None,
+                    },
+                    Series {
+                        values: chunks
+                            .iter()
+                            .map(|c| {
+                                chunk_avg_opt(c, |g| {
+                                    g.behavior.map(|b| f64::from(b.wall_slide_fraction) * 100.0)
+                                })
+                            })
+                            .collect(),
+                        color: CYAN,
+                        dashed: false,
+                        step: false,
+                        band: None,
+                    },
+                ],
             };
             let summary_points: Vec<[f64; 2]> = (0..n_pts)
                 .map(|i| {
@@ -649,7 +683,13 @@ pub(super) fn build_view(
                     ]
                 })
                 .collect();
-            let maximum = max_of_series(&series).min(100.0);
+            let as_percent = behavior_group != BehaviorGroup::Walls;
+            let raw_max = max_of_series(&series);
+            let maximum = if as_percent {
+                raw_max.min(100.0)
+            } else {
+                raw_max
+            };
             MultiPlot {
                 series,
                 guides: Vec::new(),
@@ -659,7 +699,7 @@ pub(super) fn build_view(
                 legend: default_legend(view, term, behavior_group),
                 summary_points,
                 maximum,
-                as_percent: true,
+                as_percent,
                 empty_message: if any_behavior {
                     "Zero across these generations"
                 } else {
@@ -942,6 +982,18 @@ pub(super) fn default_legend(
                 LegendSpec {
                     label: "Air",
                     color: BEST,
+                    dot: false,
+                },
+            ],
+            BehaviorGroup::Walls => vec![
+                LegendSpec {
+                    label: "WJ/vis",
+                    color: VIOLET,
+                    dot: false,
+                },
+                LegendSpec {
+                    label: "WS %",
+                    color: CYAN,
                     dot: false,
                 },
             ],
@@ -1777,8 +1829,8 @@ mod tests {
                         goal_push_fraction: 0.65,
                         left_exit_fraction: 0.3,
                         right_exit_fraction: 0.55,
-                        wall_jumps_per_visit: 0.0,
-                        wall_slide_fraction: 0.0,
+                        wall_jumps_per_visit: 0.45,
+                        wall_slide_fraction: 0.025,
                     }),
                     mutation_arms: Some([0.22, 0.18, 0.10, 0.14, 0.10, 0.12, 0.14]),
                     migrated: g == 25 || g == 50,
@@ -1822,7 +1874,7 @@ mod tests {
         assert!((doors.summary_points[0][0] - 30.0).abs() < 1e-4);
         assert!((doors.summary_points[0][1] - 55.0).abs() < 1e-4);
 
-        // Behavior view supports both Skills and Motor groups.
+        // Behavior view supports Skills, Motor, and Walls groups.
         let skills = build_view(
             &history,
             ChartView::Behavior,
@@ -1835,6 +1887,12 @@ mod tests {
         let motor = build_view(&history, ChartView::Behavior, 0, BehaviorGroup::Motor, 400.);
         assert_eq!(motor.series.len(), 4);
         assert!(motor.maximum > 75.0);
+        let walls = build_view(&history, ChartView::Behavior, 0, BehaviorGroup::Walls, 400.);
+        assert_eq!(walls.series.len(), 2);
+        assert!(!walls.as_percent);
+        assert!((walls.maximum - 2.5).abs() < 1e-4);
+        assert!((walls.summary_points[0][0] - 0.45).abs() < 1e-4);
+        assert!((walls.summary_points[0][1] - 2.5).abs() < 1e-4);
 
         // Mutation view plots all 7 arm shares, the floor guide, and migration/pin bottom ticks.
         let mut_plot = build_view(

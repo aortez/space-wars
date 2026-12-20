@@ -1413,6 +1413,7 @@ impl View {
             w.set_duck_inspect_status("Waiting for a scored visit".into());
             w.set_duck_units(Default::default());
             w.set_duck_memory_units(Default::default());
+            w.set_duck_memory_gates(Default::default());
             w.set_duck_memory_summary(
                 format!("{} memory", spacewars_ai::c3::RECURRENT_UNITS).into(),
             );
@@ -1731,6 +1732,7 @@ fn publish_decision(w: &MainWindow, player: &mut Playback, save_notice: Option<&
         w.set_duck_units(ModelRc::new(VecModel::from(units.to_vec())));
         w.set_duck_unit_scale(units.iter().map(|v| v.abs()).fold(0.0001, f32::max));
         w.set_duck_memory_units(ModelRc::new(VecModel::from(d.memory_units().to_vec())));
+        w.set_duck_memory_gates(ModelRc::new(VecModel::from(d.memory_gates().to_vec())));
         w.set_duck_memory_summary(d.memory_summary().into());
         w.set_duck_signal(ModelRc::new(VecModel::from(player.signal(action))));
         w.set_duck_signal_scale(1.);
@@ -1760,6 +1762,7 @@ fn publish_decision(w: &MainWindow, player: &mut Playback, save_notice: Option<&
         );
         w.set_duck_units(Default::default());
         w.set_duck_memory_units(Default::default());
+        w.set_duck_memory_gates(Default::default());
         w.set_duck_memory_summary(format!("{} memory", spacewars_ai::c3::RECURRENT_UNITS).into());
         w.set_duck_signal(Default::default());
         w.set_duck_polar(Default::default());

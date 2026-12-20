@@ -450,6 +450,55 @@ impl CompiledObjectAttention {
             }
         }
     }
+
+    /// Inspection-only softmax attention weights over all 32 object slots
+    /// (`0.0` for absent rows, summing to `1.0` across present rows).
+    #[cold]
+    fn attention_weights_into<const N: usize>(
+        &self,
+        self_goal: &[f32],
+        objects_in: &[[f32; N]],
+        out: &mut [f32; 32],
+    ) {
+        *out = [0.0_f32; 32];
+        let mut query = [0.0_f32; 32];
+        self.query.run_into(self_goal, &mut query, false);
+
+        let inv_sqrt_32 = 1.0 / (32.0_f32).sqrt();
+        let mut active_indices = [0_usize; 32];
+        let mut scores = [0.0_f32; 32];
+        let mut obj_count = 0_usize;
+        let mut obj_hidden = [0.0_f32; 32];
+        let mut obj_out = [0.0_f32; 32];
+        for (idx, row) in objects_in.iter().enumerate() {
+            if row[0] == 0.0 {
+                continue;
+            }
+            self.object_fc1.run_into(&row[1..], &mut obj_hidden, true);
+            self.object_fc2.run_into(&obj_hidden, &mut obj_out, true);
+            active_indices[obj_count] = idx;
+            scores[obj_count] =
+                obj_out.iter().zip(&query).map(|(a, b)| a * b).sum::<f32>() * inv_sqrt_32;
+            obj_count += 1;
+        }
+        if obj_count == 0 {
+            return;
+        }
+        let max = scores[..obj_count]
+            .iter()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max);
+        let mut total = 0.0_f32;
+        for score in &mut scores[..obj_count] {
+            *score = (*score - max).exp();
+            total += *score;
+        }
+        if total > 0.0 && total.is_finite() {
+            for (&idx, &w) in active_indices[..obj_count].iter().zip(&scores[..obj_count]) {
+                out[idx] = w / total;
+            }
+        }
+    }
 }
 
 /// Pre-indexed, packed legacy flight encoder (`rays_fc` 512->32, `map_fc` 192->32,
@@ -780,5 +829,33 @@ impl CompiledCreatureEncoder {
         out[s + 32..s + 38].copy_from_slice(&nearest_feat);
         out[s + 38..s + 70].copy_from_slice(&pooled);
         Ok(len)
+    }
+
+    /// Inspection-only top-down object attention softmax weights for `[self_goal, query_context]`.
+    #[cold]
+    pub(crate) fn object_attention_weights<const N: usize>(
+        &self,
+        self_goal: &[f32],
+        query_context: &[f32],
+        objects: &[[f32; N]; 32],
+    ) -> [f32; 32] {
+        let mut weights = [0.0_f32; 32];
+        let s = self.self_width;
+        let query_len = s + self.query_context_width;
+        if self_goal.len() != s
+            || query_context.len() != self.query_context_width
+            || N != self.object_payload_width + 1
+            || !all_finite(self_goal)
+            || !all_finite(query_context)
+            || !all_finite(objects.as_flattened())
+        {
+            return weights;
+        }
+        let mut query_in = [0.0_f32; MAX_QUERY_WIDTH];
+        query_in[..s].copy_from_slice(self_goal);
+        query_in[s..query_len].copy_from_slice(query_context);
+        self.objects
+            .attention_weights_into(&query_in[..query_len], objects, &mut weights);
+        weights
     }
 }

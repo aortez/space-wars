@@ -1307,6 +1307,47 @@ fn topdown_latch_attention_steers_object_selection_and_respects_lesions() {
         .unwrap();
     assert!(fast_pos[0] > 0.7 && fast_neg[0] < -0.7);
 
+    // inspect_lesioned exposes exact top-down softmax object_attention weights.
+    let mut s_pos = pos_state;
+    let tr_pos = genome.inspect(&obs, &mut s_pos).unwrap();
+    let mut s_neg = neg_state;
+    let tr_neg = genome.inspect(&obs, &mut s_neg).unwrap();
+    assert!(
+        tr_pos.object_attention[0] > 0.9 && tr_pos.object_attention[1] < 0.1,
+        "pos latch should focus object 0: {:?}",
+        &tr_pos.object_attention[..3]
+    );
+    assert!(
+        tr_neg.object_attention[1] > 0.9 && tr_neg.object_attention[0] < 0.1,
+        "neg latch should focus object 1: {:?}",
+        &tr_neg.object_attention[..3]
+    );
+    assert_eq!(tr_pos.object_attention[2], 0.0);
+    let mut s_slow = pos_state;
+    let tr_slow = genome
+        .inspect_lesioned(&obs, &mut s_slow, C3Lesion::NoSlowMem)
+        .unwrap();
+    assert!(
+        (tr_slow.object_attention[0] - 0.5).abs() < 1e-4
+            && (tr_slow.object_attention[1] - 0.5).abs() < 1e-4,
+        "NoSlowMem should equalize top-down attention: {:?}",
+        &tr_slow.object_attention[..2]
+    );
+    let mut s_no_obj = pos_state;
+    let tr_no_obj = genome
+        .inspect_lesioned(&obs, &mut s_no_obj, C3Lesion::NoObjects)
+        .unwrap();
+    assert!(tr_no_obj.object_attention.iter().all(|&w| w == 0.0));
+
+    // C3Lesion::NoTouch zeroes touch_e..touch_se and ledge_grip (self_goal[31..40]) only.
+    let mut touch_obs = obs.clone();
+    touch_obs.self_goal[0] = 0.42;
+    touch_obs.self_goal[31] = 1.0;
+    touch_obs.self_goal[39] = -1.0;
+    C3Lesion::NoTouch.apply_observation(&mut touch_obs);
+    assert_eq!(touch_obs.self_goal[0], 0.42);
+    assert!(touch_obs.self_goal[31..40].iter().all(|&v| v == 0.0));
+
     // Out-of-range finite latch states (which could overflow query softmax) are rejected cleanly.
     let mut bad_state = C3State::default();
     bad_state.hidden[u] = f32::MAX;
