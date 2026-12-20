@@ -542,6 +542,8 @@ pub struct SurfaceContact {
     pub velocity: Vec2,
     /// Angular velocity of the supporting body, in radians per second.
     pub angular_velocity: f32,
+    /// Normal impulse applied in the final solve (tonne m/s), excluding the warm start.
+    pub normal_impulse: f32,
     /// Signed separation used by the latest solver; positive is speculative.
     pub separation: f32,
 }
@@ -2708,6 +2710,9 @@ impl PhysicsWorld {
                                                 body.velocity_at_point(contact.point),
                                             ),
                                             angular_velocity: body.angvel(),
+                                            normal_impulse: (point.data.impulse
+                                                - contact.warmstart_impulse)
+                                                .max(0.),
                                             separation: contact.dist,
                                         })
                                     })

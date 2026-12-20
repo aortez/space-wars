@@ -581,7 +581,21 @@ pub(crate) fn capture_impacts(state: &mut SpacewarsState, dt: f32) {
         dt,
     );
 }
-pub(crate) fn sample_impacts(state: &mut SpacewarsState) {
+pub(crate) fn sample_impacts(state: &mut SpacewarsState, dt: f32) {
+    if let Some(trial) = state.terrain.fracture.as_mut()
+        && let Some(creep) = &mut trial.creep
+    {
+        creep.sample(
+            &state.physics.world,
+            state.terrain.planets[&0].assembly.body(),
+            state
+                .terrain
+                .fragments
+                .values()
+                .filter(|f| !trial.shelves.iter().any(|s| s.attached(f.id))),
+            dt,
+        );
+    }
     if let Some(pool) = state.terrain.loose.as_mut() {
         if let Some(trial) = state.terrain.fracture.as_mut()
             && let Some(landings) = &mut trial.landings

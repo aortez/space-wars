@@ -162,7 +162,7 @@ impl Soil {
             return;
         };
         let mut trial = s.terrain.fracture.take().unwrap();
-        let jet = cutter::Launch::Tread(eject(cut.direction, cut.work));
+        let jet = cutter::Launch::Grains(eject(cut.direction, cut.work));
         if let Some(r) = cutter::abrade(
             s,
             &mut trial.dust,

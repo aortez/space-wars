@@ -130,10 +130,10 @@ fn burn(
 
 pub(super) enum Launch {
     Beam(Vec2),
-    Tread([Vec2; PER_CELL]),
+    Grains([Vec2; PER_CELL]),
 }
 
-/// Cutters and tires use the same admission, terrain edit and dust IDs.
+/// Cutters, tires and slow crushing use the same admission, terrain edit and dust IDs.
 pub(super) fn abrade(
     state: &mut SpacewarsState,
     dust: &mut Dust,
@@ -174,7 +174,7 @@ pub(super) fn abrade(
         let next = &mut state.terrain.next_fragment;
         let k = match launch {
             Launch::Beam(velocity) => dust.scatter(world, next, pose, center, seed, velocity),
-            Launch::Tread(deltas) => dust.launch(world, next, pose, center, seed, deltas),
+            Launch::Grains(deltas) => dust.launch(world, next, pose, center, seed, deltas),
         };
         register(state, &dust.packets[first..]);
         refresh_deposits(dust, &state.terrain.planets[&0].field);

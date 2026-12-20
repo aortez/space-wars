@@ -16,6 +16,7 @@ pub use shelf::{Reading as JointReading, Report as ShelfReport};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
 pub use terrain::fracture::collision::{Collision, Collisions, Pinch};
+pub use terrain::fracture::creep::{Bearing, Creep};
 pub use terrain::fracture::landing::{Landings, Touchdown};
 use terrain::fracture::shelf;
 pub use terrain::fracture::soil::Soil;
@@ -471,16 +472,26 @@ impl Siege {
             terrain::fracture::coat(&mut state, hill::CREST);
         }
         if let Site::Shock(
-            Hill::Shaft(floor) | Hill::Collision(floor) | Hill::Cascade(floor) | Hill::Pinch(floor),
+            Hill::Shaft(floor)
+            | Hill::Collision(floor)
+            | Hill::Cascade(floor)
+            | Hill::Pinch(floor)
+            | Hill::Creep(floor),
         ) = site
             && floor != Floor::Fixed
         {
             state.terrain.fracture.as_mut().unwrap().landings =
                 Some(Box::new(Landings::new(hill::BED)));
         }
-        if let Site::Shock(hill @ (Hill::Collision(_) | Hill::Cascade(_) | Hill::Pinch(_))) = site {
+        if let Site::Shock(
+            hill @ (Hill::Collision(_) | Hill::Cascade(_) | Hill::Pinch(_) | Hill::Creep(_)),
+        ) = site
+        {
             state.terrain.fracture.as_mut().unwrap().collisions =
                 Some(Box::new(Collisions::new(hill::BED, hill)));
+        }
+        if matches!(site, Site::Shock(Hill::Creep(_))) {
+            state.terrain.fracture.as_mut().unwrap().creep = Some(Box::default());
         }
         if site.bridge() {
             shelf::bridges(&mut state);
@@ -560,6 +571,10 @@ impl Siege {
                 .fracture
                 .as_ref()
                 .map_or(0, |t| t.dust.cells() as u64)
+    }
+
+    pub fn creep(&self) -> Option<&Creep> {
+        self.world.terrain.fracture.as_ref()?.creep.as_deref()
     }
 
     pub fn collisions(&self) -> Option<&Collisions> {

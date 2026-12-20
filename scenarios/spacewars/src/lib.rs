@@ -1752,7 +1752,7 @@ impl SpacewarsScenario {
         }
         let rapier = state.physics.step(dt);
         planetary_water::live::advance_after_physics(state, dt);
-        terrain::loose::sample_impacts(state);
+        terrain::loose::sample_impacts(state, dt);
         motion_diagnostics_time += terrain::capture_motion(state, TerrainMotionStage::AfterPhysics);
         state
             .physics

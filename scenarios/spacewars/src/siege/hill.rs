@@ -19,6 +19,7 @@ pub enum Hill {
     Collision(Floor),
     Cascade(Floor),
     Pinch(Floor),
+    Creep(Floor),
 }
 
 impl Hill {
@@ -62,6 +63,17 @@ impl Hill {
         [Self::Cascade(floor), Self::Pinch(floor)]
     }
 
+    /// Same impacts, with and without slow crushing after the fall.
+    pub const CREEP: [([Self; 2], u64); 3] = [
+        (Self::compare_creep(Floor::Layered), 0),
+        (Self::compare_creep(Floor::Thin), 3),
+        (Self::compare_creep(Floor::Layered), 7),
+    ];
+
+    const fn compare_creep(floor: Floor) -> [Self; 2] {
+        [Self::Pinch(floor), Self::Creep(floor)]
+    }
+
     pub(super) fn bends(self) -> bool {
         matches!(
             self,
@@ -73,6 +85,7 @@ impl Hill {
                 | Self::Collision(_)
                 | Self::Cascade(_)
                 | Self::Pinch(_)
+                | Self::Creep(_)
         )
     }
 
@@ -85,7 +98,8 @@ impl Hill {
         if let Self::Shaft(floor)
         | Self::Collision(floor)
         | Self::Cascade(floor)
-        | Self::Pinch(floor) = self
+        | Self::Pinch(floor)
+        | Self::Creep(floor) = self
             && let Some(material) = floor.cell(x, y)
         {
             return Some(material);
@@ -123,7 +137,8 @@ impl Hill {
             Self::Shaft(floor)
             | Self::Collision(floor)
             | Self::Cascade(floor)
-            | Self::Pinch(floor) => floor.pan(second),
+            | Self::Pinch(floor)
+            | Self::Creep(floor) => floor.pan(second),
             Self::Salvo => 21,
             Self::Bank => {
                 if second {

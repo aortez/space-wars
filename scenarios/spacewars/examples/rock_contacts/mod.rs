@@ -107,9 +107,43 @@ fn pinch_info(c: &Collisions) -> [f32; 21] {
     data
 }
 
+fn bearings(s: &Siege) -> impl Iterator<Item = f32> + '_ {
+    let c = s.creep();
+    let latest = c.map_or(&[][..], |c| c.latest.as_slice());
+    let totals = c.map_or([0.; 6], |c| {
+        [
+            c.damage as f32,
+            c.opened as f32,
+            c.limited as f32,
+            c.stale as f32,
+            c.refused as f32,
+            latest.len() as f32,
+        ]
+    });
+    totals.into_iter().chain(latest.iter().flat_map(|b| {
+        [
+            b.id.value() as u32 as f32,
+            b.cell.x as f32,
+            b.cell.y as f32,
+            b.local.x,
+            b.local.y,
+            b.angle,
+            b.remaining as f32,
+            b.damage as f32,
+            b.upper,
+            b.lower,
+            b.load,
+            b.limit,
+            b.seconds,
+            b.mass,
+        ]
+    }))
+}
+
 pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
     for (pair, pan) in trials {
-        let pinch = matches!(pair[1], Hill::Pinch(_));
+        let creep = matches!(pair[1], Hill::Creep(_));
+        let pinch = creep || matches!(pair[1], Hill::Pinch(_));
         for (side, hill) in pair.into_iter().enumerate() {
             let mut game = Siege::new(7, Site::Shock(hill));
             let cells = game.material_cells();
@@ -164,6 +198,20 @@ pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
                 }
                 if pinch {
                     for v in pinch_info(c) {
+                        print!(" | {v:.6}");
+                    }
+                }
+                if creep {
+                    if let Some(c) = game.creep() {
+                        assert_eq!((c.stale, c.refused, c.limited), (0, 0, 0));
+                        for b in &c.latest {
+                            assert!(b.load <= b.upper + 0.001 && b.load <= b.lower + 0.001);
+                            if b.damage > 0 {
+                                assert!(b.load > b.limit && b.seconds > 0.1);
+                            }
+                        }
+                    }
+                    for v in bearings(&game) {
                         print!(" | {v:.6}");
                     }
                 }

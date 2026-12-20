@@ -25,6 +25,10 @@ pub(super) struct Trial(Siege, bool, bool);
 impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "creep-solid" => Site::Shock(Hill::Creep(Floor::Solid)),
+            "creep-thin" => Site::Shock(Hill::Creep(Floor::Thin)),
+            "creep" | "creep-layered" => Site::Shock(Hill::Creep(Floor::Layered)),
+            "creep-thick" => Site::Shock(Hill::Creep(Floor::Thick)),
             "pinch" => Site::Shock(Hill::Pinch(Floor::Thin)),
             "pinch-solid" => Site::Shock(Hill::Pinch(Floor::Solid)),
             "pinch-layered" => Site::Shock(Hill::Pinch(Floor::Layered)),
@@ -191,7 +195,13 @@ impl ClientScenario for Trial {
         let overview = ((offset.x.abs() + 77.) / aspect).max(offset.y.abs() + 77.) * 1.25;
         let (near, height) = if matches!(
             self.0.site,
-            Site::Shock(Hill::Shaft(_) | Hill::Collision(_) | Hill::Cascade(_) | Hill::Pinch(_))
+            Site::Shock(
+                Hill::Shaft(_)
+                    | Hill::Collision(_)
+                    | Hill::Cascade(_)
+                    | Hill::Pinch(_)
+                    | Hill::Creep(_)
+            )
         ) {
             (29., 36f32.max(28. / aspect))
         } else if self.0.wave().is_some() {
@@ -373,7 +383,17 @@ impl ClientScenario for Trial {
                     roof.attached
                 );
             }
-            if let Some(c) = self.0.collisions()
+            if let Some(c) = self.0.creep() {
+                let bearing = c.latest.first().map_or_else(
+                    || "No load".to_owned(),
+                    |b| format!("Peak {:.0} kN   Cell {}%", b.load, b.remaining),
+                );
+                pilot = format!(
+                    "{bearing}   Crushed {}   Fines {}",
+                    c.opened,
+                    self.0.dust().packets
+                );
+            } else if let Some(c) = self.0.collisions()
                 && matches!(hill, Hill::Pinch(_))
             {
                 pilot = format!(

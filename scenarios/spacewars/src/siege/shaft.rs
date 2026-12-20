@@ -68,7 +68,11 @@ impl Siege {
     /// Fines and solid terrain still in the planet field are excluded.
     pub fn below_floor(&self) -> f32 {
         let Site::Shock(
-            Hill::Shaft(floor) | Hill::Collision(floor) | Hill::Cascade(floor) | Hill::Pinch(floor),
+            Hill::Shaft(floor)
+            | Hill::Collision(floor)
+            | Hill::Cascade(floor)
+            | Hill::Pinch(floor)
+            | Hill::Creep(floor),
         ) = self.site
         else {
             return 0.;
