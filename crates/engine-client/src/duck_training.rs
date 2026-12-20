@@ -3134,6 +3134,7 @@ mod tests {
             child_beat_parent_fraction: 0.4,
             child_survived_fraction: 0.5,
             leader_arm: Some(MutationArm::Head),
+            nes_resets: 0,
             arms: MutationArm::ALL
                 .into_iter()
                 .enumerate()

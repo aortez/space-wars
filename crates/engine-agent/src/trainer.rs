@@ -99,10 +99,13 @@ pub struct TrainerConfig {
     #[serde(default)]
     pub auto_curriculum: bool,
     /// Number of semi-isolated island demes that split the population for
-    /// breeding and selection, with periodic rotating ring migration. Clamped
-    /// at runtime so every island holds at least two genomes when possible.
+    /// breeding and selection, with periodic fixed one-way ring migration.
+    /// Clamped at runtime so every island holds at least two genomes when possible.
     #[serde(default = "default_islands")]
     pub islands: usize,
+    /// Generations between fixed one-way ring migrations (`0` disables migration).
+    #[serde(default = "default_migration_interval")]
+    pub migration_interval: u32,
     /// How earlier curriculum tiers are checked alongside the active tier.
     #[serde(default)]
     pub curriculum_review: CurriculumReviewMode,
@@ -117,6 +120,10 @@ fn default_target_cpu_percent() -> u8 {
 
 fn default_islands() -> usize {
     2
+}
+
+fn default_migration_interval() -> u32 {
+    MIGRATION_INTERVAL
 }
 
 impl Default for TrainerConfig {
@@ -149,6 +156,7 @@ impl Default for TrainerConfig {
             target_cpu_percent: default_target_cpu_percent(),
             auto_curriculum: false,
             islands: default_islands(),
+            migration_interval: default_migration_interval(),
             curriculum_review: CurriculumReviewMode::default(),
             mirror_aggregation: MirrorAggregation::default(),
         }
@@ -383,14 +391,29 @@ pub struct PopulationDiversity {
     pub unique_genomes: u32,
 }
 
-/// Separate earlier-tier retention check recorded under `PrimaryRobustRetention`.
+/// Retention result for a single earlier curriculum tier inside [`ReviewRetention`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TierReviewRetention {
+    pub tier: u8,
+    pub exits: u32,
+    pub visits: u32,
+    pub min_exits: u32,
+    pub passed: bool,
+}
+
+/// Separate earlier-tier retention check recorded under `PrimaryRobustRetention`.
+/// Requires each reviewed earlier tier to independently pass its 50% exit floor
+/// so an easier tier (e.g. `Steps`) cannot mask forgetting on `tier - 1` (e.g. `Overhangs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewRetention {
     pub exits: u32,
     pub visits: u32,
     pub min_exits: u32,
     pub passed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tiers: Vec<TierReviewRetention>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -750,6 +773,8 @@ pub struct Trainer {
     dir: PathBuf,
     state: store::Checkpoint,
     nes: selection::NesState,
+    /// Previous NES base genome per island, aligned with `state.nes_bases`.
+    nes_bases: Vec<Option<Arc<C3Genome>>>,
     pending: Option<store::Edit>,
     pool: EpisodePool,
     /// The kept genomes in their checkpoint order, or a new run's starting ones.
@@ -789,6 +814,7 @@ impl Trainer {
             dir,
             state,
             nes: selection::NesState::default(),
+            nes_bases: Vec::new(),
             pending: None,
             pool,
             population,
@@ -812,6 +838,14 @@ impl Trainer {
             .first()
             .map_or(0, |genome| genome.parameter_count());
         let nes = state.load_nes(&dir, expected_dim)?;
+        let nes_bases = state
+            .nes_bases
+            .iter()
+            .map(|opt| match opt {
+                Some(id) => store::load_genome(&dir, id).map(Arc::new).map(Some),
+                None => Ok(None),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let pending = state.edit(&dir)?;
         let mut latest = state.latest(&dir)?;
         if let Some(record) = &mut latest {
@@ -824,6 +858,7 @@ impl Trainer {
             dir,
             state,
             nes,
+            nes_bases,
             pending,
             pool,
             population,
@@ -1323,12 +1358,13 @@ impl Trainer {
         };
         let reset_nes_before_breed = eval_changed || islands_changed || !config.adaptive_mutation;
         let empty_nes = selection::NesState::default();
-        let breed_nes = if reset_nes_before_breed {
-            &empty_nes
-        } else {
-            &self.nes
-        };
-        let plan = self.breed(&config, generation, breed_nes)?;
+        let (breed_nes, breed_bases): (&selection::NesState, &[Option<Arc<C3Genome>>]) =
+            if reset_nes_before_breed {
+                (&empty_nes, &[])
+            } else {
+                (&self.nes, &self.nes_bases)
+            };
+        let plan = self.breed(&config, generation, breed_nes, breed_bases)?;
         let population = plan.population;
         let first_child = plan.first_child;
         let mutation = plan.effective_mutation;
@@ -1457,7 +1493,7 @@ impl Trainer {
         phase.update(
             robust
                 .as_ref()
-                .filter(|check| check.review.is_none_or(|r| r.passed))
+                .filter(|check| check.review.as_ref().is_none_or(|r| r.passed))
                 .map(|check| check.fitness),
         );
         let leader_visits = &results[leader * cases.len()..][..cases.len()];
@@ -1529,7 +1565,7 @@ impl Trainer {
             {
                 if let Some(check) = &robust
                     && check.genome == cand_id
-                    && let Some(review) = check.review
+                    && let Some(review) = &check.review
                 {
                     review.passed
                 } else {
@@ -1649,9 +1685,14 @@ impl Trainer {
             (target_champion_island, true)
         };
 
-        // Periodic rotating ring migration shares island leaders without
+        // Periodic fixed one-way ring migration shares island leaders without
         // overwriting any island's local leader or the pinned champion.
-        let migrated = selection::migrate_ring(&mut island_survivors, generation, &champion.genome);
+        let migrated = selection::migrate_ring(
+            &mut island_survivors,
+            generation,
+            config.migration_interval,
+            &champion.genome,
+        );
         let diversity = summarize_diversity(&island_survivors);
 
         let mut survivors = Vec::with_capacity(config.population);
@@ -1686,6 +1727,7 @@ impl Trainer {
                 total_survived += 1;
             }
         }
+        let nes_resets = plan.nes_invalidated.iter().filter(|&&v| v).count() as u32;
         let child_count = plan.children.len() as f32;
         let mutation_stats = Some(MutationStats {
             islands: num_islands,
@@ -1702,6 +1744,7 @@ impl Trainer {
                 0.0
             },
             leader_arm,
+            nes_resets,
             arms: if config.adaptive_mutation {
                 arm_stats.to_vec()
             } else {
@@ -1714,11 +1757,13 @@ impl Trainer {
         } else {
             self.nes.clone()
         };
+        let mut next_nes_bases = plan.nes_bases.clone();
         if eval_changed || curriculum_graduation.is_some() {
             next_portfolio.reset();
         }
         if curriculum_graduation.is_some() || !config.adaptive_mutation {
             next_nes.reset();
+            next_nes_bases.clear();
         } else if !plan.children.is_empty() {
             if !eval_changed {
                 next_portfolio.observe(&arm_stats, leader_arm);
@@ -1727,6 +1772,14 @@ impl Trainer {
                 next_nes.islands.truncate(num_islands);
             }
             for island_idx in 0..num_islands {
+                if plan
+                    .nes_invalidated
+                    .get(island_idx)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    next_nes.clear_island(island_idx);
+                }
                 let pairs: Vec<(Fitness, Fitness, &[f32])> = plan
                     .nes_pairs
                     .iter()
@@ -1744,9 +1797,14 @@ impl Trainer {
             }
         }
 
-        // The kept genomes, and the children that the record replays.
+        // The kept genomes, NES base anchors, and the children that the record replays.
         let replayed = [sample_slot, last_index / cases.len()].map(|i| population[i].clone());
-        store::save_population(&self.dir, &[survivors.as_slice(), &replayed].concat())?;
+        let mut to_save =
+            Vec::with_capacity(survivors.len() + replayed.len() + next_nes_bases.len());
+        to_save.extend(survivors.iter().cloned());
+        to_save.extend(replayed);
+        to_save.extend(next_nes_bases.iter().flatten().cloned());
+        store::save_population(&self.dir, &to_save)?;
         let behavior = summarize_generation_behavior(
             results.iter().map(|r| &r.visit),
             primary_tier_pattern(config.task, active_tier),
@@ -1777,6 +1835,10 @@ impl Trainer {
             best,
             last_finished,
         };
+        let nes_base_ids: Vec<Option<String>> = next_nes_bases
+            .iter()
+            .map(|opt| opt.as_ref().map(|g| g.id().to_owned()))
+            .collect();
         let next = self.state.commit(
             &self.dir,
             &record,
@@ -1789,10 +1851,12 @@ impl Trainer {
             next_portfolio,
             champion_island,
             &next_nes,
+            nes_base_ids,
         )?;
         self.population = survivors;
         self.state = next;
         self.nes = next_nes;
+        self.nes_bases = next_nes_bases;
         self.latest = Some(record.clone());
         self.pending = self.state.edit(&self.dir)?;
         self.state.prune(&self.dir)?;
@@ -1899,7 +1963,7 @@ impl Trainer {
         } else {
             None
         };
-        let review_passed = review.is_none_or(|r| r.passed);
+        let review_passed = review.as_ref().is_none_or(|r| r.passed);
         let promoted = benchmark.is_none_or(|best| median > best && review_passed);
         Ok((
             Some(RobustCheck {
@@ -1914,8 +1978,9 @@ impl Trainer {
     }
 
     /// Evaluates `genome` on a fresh stratified set of earlier-tier review
-    /// courses (`0..tier`) and checks a 50% retention floor so pure primary-tier
-    /// training cannot promote a policy that catastrophically forgot prior skills.
+    /// courses (`0..tier`) and checks a per-tier 50% retention floor so pure
+    /// primary-tier training cannot promote a policy that forgot any reviewed
+    /// earlier tier (e.g. `Steps` cannot subsidize forgetting `Overhangs`).
     fn review_retention_check(
         &self,
         config: &TrainerConfig,
@@ -1940,6 +2005,7 @@ impl Trainer {
                     visits: 0,
                     min_exits: 0,
                     passed: true,
+                    tiers: Vec::new(),
                 },
                 0,
             ));
@@ -1951,21 +2017,8 @@ impl Trainer {
             })
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
-        let exits = visits
-            .iter()
-            .filter(|v| v.progress.outcome == Some(ClockDuckOutcome::Exited))
-            .count() as u32;
-        let total = visits.len() as u32;
-        let min_exits = total.div_ceil(2);
-        Ok((
-            ReviewRetention {
-                exits,
-                visits: total,
-                min_exits,
-                passed: exits >= min_exits,
-            },
-            visits.len(),
-        ))
+        let retention = summarize_review_retention(&visits);
+        Ok((retention, visits.len()))
     }
 
     /// Re-scores the incumbent champion on three fresh robust sets for
@@ -2092,6 +2145,7 @@ impl Trainer {
         config: &TrainerConfig,
         generation: u32,
         nes_state: &selection::NesState,
+        prev_nes_bases: &[Option<Arc<C3Genome>>],
     ) -> Result<BreedPlan, String> {
         let baseline = config.mutation();
         if self.completed() == 0 {
@@ -2121,6 +2175,8 @@ impl Trainer {
                 child_ranges: Vec::new(),
                 children: Vec::new(),
                 nes_pairs: Vec::new(),
+                nes_bases: Vec::new(),
+                nes_invalidated: Vec::new(),
                 effective_mutation: baseline,
                 arm_shares,
             });
@@ -2148,6 +2204,8 @@ impl Trainer {
         let mut result = self.population.clone();
         let mut children = Vec::with_capacity(child_count);
         let mut nes_pairs = Vec::new();
+        let mut nes_bases = Vec::with_capacity(num_islands);
+        let mut nes_invalidated = Vec::with_capacity(num_islands);
         for (island_idx, (p_range, c_range)) in parent_ranges.iter().zip(&child_ranges).enumerate()
         {
             let p_fit = &self.state.fitness[p_range.clone()];
@@ -2159,6 +2217,18 @@ impl Trainer {
                         .then(b.cmp(&a))
                 })
                 .unwrap_or(p_range.start);
+            let leader_genome = Arc::clone(&self.population[leader_slot]);
+            let prev_base = prev_nes_bases.get(island_idx).and_then(|o| o.as_ref());
+            let has_nes_momentum = nes_state
+                .island(island_idx)
+                .is_some_and(|s| !s.last_grad.is_empty() || !s.path.is_empty());
+            let base_jumped = has_nes_momentum
+                && prev_base.is_some_and(|prev| {
+                    prev.id() != leader_genome.id()
+                        && prev.distance(&leader_genome) >= selection::NES_BASE_JUMP_DISTANCE
+                });
+            nes_bases.push(Some(Arc::clone(&leader_genome)));
+            nes_invalidated.push(base_jumped);
             let nes_slots: Vec<usize> = c_range
                 .clone()
                 .filter(|&ci| arm_plan[ci] == MutationArm::Nes)
@@ -2170,15 +2240,17 @@ impl Trainer {
                     .sigma;
                 if nes_sigma == 0.0 {
                     for &slot in &nes_slots {
-                        nes_bred.push((slot, Arc::clone(&self.population[leader_slot])));
+                        nes_bred.push((slot, Arc::clone(&leader_genome)));
                     }
                 } else {
                     let base_leader = if apply_decay {
-                        self.population[leader_slot].with_soft_weight_decay()
+                        leader_genome.with_soft_weight_decay()
                     } else {
-                        (*self.population[leader_slot]).clone()
+                        (*leader_genome).clone()
                     };
-                    let isl_state = nes_state.island(island_idx);
+                    let isl_state = (!base_jumped)
+                        .then(|| nes_state.island(island_idx))
+                        .flatten();
                     let last_grad = isl_state
                         .map(|s| s.last_grad.as_slice())
                         .filter(|g| !g.is_empty());
@@ -2327,9 +2399,48 @@ impl Trainer {
             child_ranges,
             children,
             nes_pairs,
+            nes_bases,
+            nes_invalidated,
             effective_mutation,
             arm_shares,
         })
+    }
+}
+
+fn summarize_review_retention(visits: &[Visit]) -> ReviewRetention {
+    let mut by_tier: std::collections::BTreeMap<u8, (u32, u32)> = std::collections::BTreeMap::new();
+    let mut total_exits = 0u32;
+    let mut total_visits = 0u32;
+    for v in visits {
+        let exited = u32::from(v.progress.outcome == Some(ClockDuckOutcome::Exited));
+        total_exits += exited;
+        total_visits += 1;
+        let tier = v.case.pattern().curriculum_tier().unwrap_or(0);
+        let entry = by_tier.entry(tier).or_insert((0, 0));
+        entry.0 += exited;
+        entry.1 += 1;
+    }
+    let tiers: Vec<TierReviewRetention> = by_tier
+        .into_iter()
+        .map(|(tier, (exits, visits))| {
+            let min_exits = visits.div_ceil(2);
+            TierReviewRetention {
+                tier,
+                exits,
+                visits,
+                min_exits,
+                passed: exits >= min_exits,
+            }
+        })
+        .collect();
+    let min_exits = tiers.iter().map(|t| t.min_exits).sum();
+    let passed = tiers.iter().all(|t| t.passed);
+    ReviewRetention {
+        exits: total_exits,
+        visits: total_visits,
+        min_exits,
+        passed,
+        tiers,
     }
 }
 
@@ -2353,6 +2464,8 @@ struct BreedPlan {
     child_ranges: Vec<std::ops::Range<usize>>,
     children: Vec<ChildOrigin>,
     nes_pairs: Vec<NesPair>,
+    nes_bases: Vec<Option<Arc<C3Genome>>>,
+    nes_invalidated: Vec<bool>,
     effective_mutation: Mutation,
     arm_shares: [f64; MutationArm::COUNT],
 }

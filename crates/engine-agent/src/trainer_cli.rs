@@ -362,6 +362,9 @@ pub(super) struct Settings {
     /// Number of semi-isolated island demes (`1` disables islands).
     #[arg(long)]
     islands: Option<usize>,
+    /// Generations between fixed one-way ring migrations (`0` disables migration).
+    #[arg(long)]
+    migration_interval: Option<u32>,
     /// How curriculum review courses are scheduled (`mixed` or `primary-robust-retention`).
     #[arg(long, value_enum)]
     curriculum_review: Option<CurriculumReviewArg>,
@@ -442,6 +445,9 @@ impl Settings {
         }
         if let Some(islands) = self.islands {
             config.islands = islands;
+        }
+        if let Some(interval) = self.migration_interval {
+            config.migration_interval = interval;
         }
         if let Some(review) = self.curriculum_review {
             config.curriculum_review = review.into();
@@ -1010,6 +1016,8 @@ mod tests {
             "true",
             "--islands",
             "3",
+            "--migration-interval",
+            "500",
             "--curriculum-review",
             "primary-robust-retention",
             "--mirror-aggregation",
@@ -1023,6 +1031,7 @@ mod tests {
             sigma: 0.2,
             adaptive_mutation: true,
             islands: 3,
+            migration_interval: 500,
             curriculum_review: CurriculumReviewMode::PrimaryRobustRetention,
             mirror_aggregation: MirrorAggregation::PerPair,
             ..config.clone()

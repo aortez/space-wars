@@ -104,6 +104,10 @@ pub(super) struct Checkpoint {
     /// Home island index that anchors the validated robust champion.
     #[serde(default)]
     pub champion_island: usize,
+    /// Previous NES base genome ID per island, used to detect distant leader
+    /// jumps (e.g. migrant takeover) and invalidate stale momentum deterministically.
+    #[serde(default)]
+    pub nes_bases: Vec<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,6 +233,7 @@ impl Checkpoint {
             champion_override: None,
             portfolio: MutationPortfolio::default(),
             champion_island: 0,
+            nes_bases: Vec::new(),
         })
     }
     pub fn save(&self, dir: &Path) -> Result<(), String> {
@@ -391,6 +396,7 @@ impl Checkpoint {
         portfolio: MutationPortfolio,
         champion_island: usize,
         nes: &NesState,
+        nes_bases: Vec<Option<String>>,
     ) -> Result<Self, String> {
         let mut next = self.clone();
         next.completed = record.generation;
@@ -403,6 +409,7 @@ impl Checkpoint {
         next.champion_override = champion_override;
         next.portfolio = portfolio;
         next.champion_island = champion_island;
+        next.nes_bases = nes_bases;
         if record.robust.as_ref().is_some_and(|check| check.promoted) {
             retention::remember(&mut next.archive, &record.champion);
         }

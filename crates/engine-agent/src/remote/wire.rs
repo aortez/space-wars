@@ -210,6 +210,8 @@ pub struct EditPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub islands: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migration_interval: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workers: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_cpu_percent: Option<u8>,
@@ -253,6 +255,9 @@ impl EditPatch {
         }
         if let Some(v) = self.islands {
             config.islands = v;
+        }
+        if let Some(v) = self.migration_interval {
+            config.migration_interval = v;
         }
         if let Some(v) = self.workers {
             config.workers = v;

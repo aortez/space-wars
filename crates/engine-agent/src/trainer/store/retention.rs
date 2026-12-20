@@ -33,6 +33,7 @@ pub(super) fn prune(state: &Checkpoint, dir: &Path) -> Result<(), String> {
         .iter()
         .cloned()
         .chain(state.archive.iter().map(|c| c.genome.clone()))
+        .chain(state.nes_bases.iter().flatten().cloned())
         .collect();
     let first = state.completed.saturating_sub(REPLAY_GENERATIONS) + 1;
     for generation in first..=state.completed {

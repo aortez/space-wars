@@ -348,6 +348,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
                 job.state.portfolio.clone(),
                 job.state.champion_island,
                 &job.nes,
+                Vec::new(),
             )
             .unwrap();
         job.state.prune(&path).unwrap();
@@ -1705,7 +1706,7 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
         check_cfg.perturbations = pert;
         check_cfg.resets = resets;
         check_cfg.sigma = sigma;
-        let plan = ztrainer.breed(&check_cfg, 2, &empty_nes).unwrap();
+        let plan = ztrainer.breed(&check_cfg, 2, &empty_nes, &[]).unwrap();
         for (c_idx, meta) in plan.children.iter().enumerate() {
             let parent_id = plan.population[meta.parent_slot].id();
             let child_id = plan.population[plan.first_child + c_idx].id();
@@ -1748,8 +1749,8 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
 
     let mut edit_isl = cfg.clone();
     edit_isl.islands = 1;
-    let stale_plan = trainer.breed(&edit_isl, 3, &trainer.nes).unwrap();
-    let clean_plan = trainer.breed(&edit_isl, 3, &empty_nes).unwrap();
+    let stale_plan = trainer.breed(&edit_isl, 3, &trainer.nes, &[]).unwrap();
+    let clean_plan = trainer.breed(&edit_isl, 3, &empty_nes, &[]).unwrap();
     let stale_ids: Vec<&str> = stale_plan.population[stale_plan.first_child..]
         .iter()
         .map(|g| g.id())
@@ -1785,8 +1786,8 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
     ctrl.nes.reset();
     let mut edit_mix = edit_isl.clone();
     edit_mix.case_mix = vec![duck_pat(ClockDuckCoursePattern::Platforms)];
-    let stale_mix = trainer.breed(&edit_mix, 4, &trainer.nes).unwrap();
-    let clean_mix = trainer.breed(&edit_mix, 4, &empty_nes).unwrap();
+    let stale_mix = trainer.breed(&edit_mix, 4, &trainer.nes, &[]).unwrap();
+    let clean_mix = trainer.breed(&edit_mix, 4, &empty_nes, &[]).unwrap();
     assert_ne!(
         stale_mix.population[stale_mix.first_child..]
             .iter()
@@ -1943,9 +1944,13 @@ fn primary_robust_retention_uses_pure_primary_batches_with_disjoint_review_check
     assert!(robust.promoted, "gen 1 always promotes initial champion");
     let review = robust
         .review
+        .as_ref()
         .expect("PrimaryRobustRetention must record review retention on tier > 0");
     assert_eq!(review.visits, 8);
     assert_eq!(review.min_exits, 4);
+    assert_eq!(review.tiers.len(), 2);
+    assert_eq!(review.tiers[0].tier, 0);
+    assert_eq!(review.tiers[1].tier, 1);
     let div = gen1.diversity.expect("population diversity summary");
     assert_eq!(div.unique_genomes, 6);
     assert!(div.within_island_distance > 0.0);
@@ -1957,4 +1962,107 @@ fn primary_robust_retention_uses_pure_primary_batches_with_disjoint_review_check
         "PrimaryRobustRetention trains strictly on primary courses"
     );
     assert!(beh.both_ways_exit_fraction >= 0.0 && beh.both_ways_exit_fraction <= 1.0);
+}
+
+#[test]
+fn per_tier_review_retention_prevents_easier_tier_subsidizing_forgetting() {
+    let make_visit = |pattern: ClockDuckCoursePattern, exited: bool| -> Visit {
+        let mut case = duck_recipe::DuckCase::seeded(1);
+        case.pattern = pattern;
+        let mut progress = scenario_clock::duck_training::DuckProgress::default();
+        progress.outcome = Some(if exited {
+            ClockDuckOutcome::Exited
+        } else {
+            ClockDuckOutcome::TimedOut
+        });
+        progress.tick = 100;
+        let cc: CreatureCase = case.into();
+        Visit {
+            case: cc,
+            reference: None,
+            progress,
+            score: Score::of_for_case(progress, cc),
+            invalid_decisions: 0,
+            decision_ticks: spacewars_ai::c3::DECISION_TICKS,
+            controls: Vec::new(),
+            behavior: None,
+        }
+    };
+    // 4/4 on Steps (tier 0) + 1/4 on Overhangs (tier 1) = 5/8 total,
+    // which would pass a pooled >= 4/8 floor, but must FAIL per-tier retention!
+    let subsidized = vec![
+        make_visit(ClockDuckCoursePattern::Steps, true),
+        make_visit(ClockDuckCoursePattern::Steps, true),
+        make_visit(ClockDuckCoursePattern::Steps, true),
+        make_visit(ClockDuckCoursePattern::Steps, true),
+        make_visit(ClockDuckCoursePattern::Overhangs, true),
+        make_visit(ClockDuckCoursePattern::Overhangs, false),
+        make_visit(ClockDuckCoursePattern::Overhangs, false),
+        make_visit(ClockDuckCoursePattern::Overhangs, false),
+    ];
+    let r = summarize_review_retention(&subsidized);
+    assert_eq!((r.exits, r.visits, r.min_exits), (5, 8, 4));
+    assert!(!r.passed, "4/4 Steps must not subsidize 1/4 Overhangs");
+    assert!(r.tiers[0].passed);
+    assert!(!r.tiers[1].passed);
+
+    // 2/4 Steps + 2/4 Overhangs passes both tiers independently.
+    let balanced = vec![
+        make_visit(ClockDuckCoursePattern::Steps, true),
+        make_visit(ClockDuckCoursePattern::Steps, true),
+        make_visit(ClockDuckCoursePattern::Steps, false),
+        make_visit(ClockDuckCoursePattern::Steps, false),
+        make_visit(ClockDuckCoursePattern::Overhangs, true),
+        make_visit(ClockDuckCoursePattern::Overhangs, true),
+        make_visit(ClockDuckCoursePattern::Overhangs, false),
+        make_visit(ClockDuckCoursePattern::Overhangs, false),
+    ];
+    let r2 = summarize_review_retention(&balanced);
+    assert_eq!((r2.exits, r2.visits, r2.min_exits), (4, 8, 4));
+    assert!(r2.passed);
+    assert!(r2.tiers.iter().all(|t| t.passed));
+}
+
+#[test]
+fn nes_invalidates_only_islands_whose_base_leader_jumped_distantly() {
+    let root = tempfile::tempdir().unwrap();
+    let mut cfg = small(56, 3);
+    cfg.islands = 2;
+    cfg.adaptive_mutation = true;
+    cfg.cases_per_generation = 1;
+    let mut trainer = Trainer::new(cfg.clone(), root.path().to_path_buf()).unwrap();
+    trainer.run_generation().unwrap();
+    trainer.run_generation().unwrap();
+    assert_eq!(trainer.nes.islands.len(), 2);
+    let dim = trainer.population[0].parameter_count();
+    // Ensure both islands hold populated NES vectors.
+    trainer.nes.update_island(0, Some(vec![1.0; dim]));
+    trainer.nes.update_island(1, Some(vec![-1.0; dim]));
+
+    // Replace island 0's previous NES base with a faraway random genome, while
+    // keeping island 1's base identical to island 1's current leader.
+    let distant = Arc::new(C3Genome::random(9999, 77));
+    assert!(distant.distance(&trainer.population[0]) >= selection::NES_BASE_JUMP_DISTANCE);
+    let isl1_base = Arc::clone(&trainer.population[28]);
+    let prev_bases = vec![Some(distant), Some(isl1_base)];
+    let plan = trainer.breed(&cfg, 3, &trainer.nes, &prev_bases).unwrap();
+    assert_eq!(plan.nes_invalidated, vec![true, false]);
+
+    // Island 0 must breed identically to having empty NES state, while Island 1
+    // must consume its preserved NES momentum (differing from empty NES state).
+    let mut isl0_cleared = trainer.nes.clone();
+    isl0_cleared.clear_island(0);
+    let expected = trainer
+        .breed(&cfg, 3, &isl0_cleared, &[None, None])
+        .unwrap();
+    assert_eq!(
+        plan.population[plan.first_child..]
+            .iter()
+            .map(|g| g.id())
+            .collect::<Vec<_>>(),
+        expected.population[expected.first_child..]
+            .iter()
+            .map(|g| g.id())
+            .collect::<Vec<_>>(),
+    );
 }

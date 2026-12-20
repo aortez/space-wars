@@ -9,9 +9,13 @@ use std::{ops::Range, sync::Arc};
 const STAGNATION_WINDOW: u32 = 5;
 /// Generations over which mutation eases back after stagnation ends.
 const RECOVERY_WINDOW: u32 = 3;
-/// Generations between simultaneous ring migrations across islands.
-/// Spaced far enough apart that island demes actually diverge before sharing leaders.
+/// Default generations between fixed one-way ring migrations across islands
+/// (`0` disables migration).
 pub const MIGRATION_INTERVAL: u32 = 100;
+/// Weight-distance threshold above which an island's NES leader change is
+/// treated as a basin jump (e.g. migrant takeover), invalidating stale NES
+/// momentum (`last_grad` and `path`) for that island.
+pub const NES_BASE_JUMP_DISTANCE: f64 = 0.025;
 
 /// Exponential moving average decay for mutation-arm credit updates.
 const PORTFOLIO_ALPHA: f64 = 0.15;
@@ -137,20 +141,21 @@ pub(super) fn keep_subset(
     keep(&ranked, fitness, genomes, count)
 }
 
-/// Simultaneous rotating ring migration across islands. Each island sends a
-/// copy of its local leader (slot 0) to `(src + step) % islands`, replacing
-/// the lowest-ranked non-leader, non-pinned-champion slot when distinct.
-/// Returns `true` if at least one migrant moved.
+/// Simultaneous fixed one-way ring migration across islands. Each island sends
+/// a copy of its local leader (slot 0) to `(src + 1) % islands`, replacing the
+/// lowest-ranked non-leader, non-pinned-champion slot when distinct.
+/// Setting `interval == 0` disables migration. Returns `true` if at least one
+/// migrant moved.
 pub(super) fn migrate_ring(
     islands: &mut [Vec<(Arc<C3Genome>, Fitness)>],
     generation: u32,
+    interval: u32,
     pinned_champion: &str,
 ) -> bool {
     let count = islands.len();
-    if count <= 1 || generation == 0 || !generation.is_multiple_of(MIGRATION_INTERVAL) {
+    if interval == 0 || count <= 1 || generation == 0 || !generation.is_multiple_of(interval) {
         return false;
     }
-    let step = 1 + (((generation / MIGRATION_INTERVAL) - 1) as usize % (count - 1));
     let migrants: Vec<Option<(Arc<C3Genome>, Fitness)>> =
         islands.iter().map(|isl| isl.first().cloned()).collect();
     let mut moved = false;
@@ -158,7 +163,7 @@ pub(super) fn migrate_ring(
         let Some((genome, fit)) = migrant else {
             continue;
         };
-        let dst = (src + step) % count;
+        let dst = (src + 1) % count;
         let target = &mut islands[dst];
         if target.len() < 2 || target.iter().any(|(g, _)| g.id() == genome.id()) {
             continue;
@@ -492,6 +497,11 @@ pub struct MutationStats {
     /// retained parent led this generation).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leader_arm: Option<MutationArm>,
+    /// Number of islands whose NES momentum (`last_grad` + `path`) was
+    /// invalidated this generation because their NES base jumped by at least
+    /// [`NES_BASE_JUMP_DISTANCE`].
+    #[serde(default)]
+    pub nes_resets: u32,
     pub arms: Vec<ArmStats>,
 }
 
@@ -718,6 +728,13 @@ pub(super) struct NesState {
 impl NesState {
     pub fn reset(&mut self) {
         self.islands.clear();
+    }
+
+    pub fn clear_island(&mut self, idx: usize) {
+        if let Some(slot) = self.islands.get_mut(idx) {
+            slot.last_grad.clear();
+            slot.path.clear();
+        }
     }
 
     pub fn island(&self, idx: usize) -> Option<&NesIslandState> {
@@ -1008,22 +1025,35 @@ mod tests {
     }
 
     #[test]
-    fn ring_migration_rotates_and_never_evicts_pinned_champion_or_local_leader() {
+    fn ring_migration_uses_fixed_one_way_ring_respects_interval_and_pinned_champion() {
         let g: Vec<_> = (0..6).map(|i| Arc::new(C3Genome::random(17, i))).collect();
         let mut islands = vec![
             vec![(g[0].clone(), gaps(10)), (g[1].clone(), gaps(1))],
             vec![(g[2].clone(), gaps(9)), (g[3].clone(), gaps(2))],
             vec![(g[4].clone(), gaps(8)), (g[5].clone(), gaps(3))],
         ];
+        // Interval 0 disables migration completely.
+        assert!(!migrate_ring(
+            &mut islands,
+            MIGRATION_INTERVAL,
+            0,
+            g[3].id()
+        ));
         // Off-schedule generation does not migrate.
         assert!(!migrate_ring(
             &mut islands,
             MIGRATION_INTERVAL - 1,
+            MIGRATION_INTERVAL,
             g[3].id()
         ));
         // On schedule, g[3] is pinned champion in island 1 so island 1 skips replacement,
-        // while islands 0 and 2 receive migrants into their slot 1.
-        assert!(migrate_ring(&mut islands, MIGRATION_INTERVAL, g[3].id()));
+        // while fixed one-way ring (0 -> 1 -> 2 -> 0) moves g[4] -> island 0 and g[2] -> island 2.
+        assert!(migrate_ring(
+            &mut islands,
+            MIGRATION_INTERVAL,
+            MIGRATION_INTERVAL,
+            g[3].id()
+        ));
         assert_eq!(islands[0][0].0.id(), g[0].id());
         assert_eq!(islands[0][1].0.id(), g[4].id());
         assert_eq!(islands[1][0].0.id(), g[2].id());
