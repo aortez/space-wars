@@ -1096,7 +1096,7 @@ impl Duel {
         });
         // Preserve existing observations when the experiment is disabled.
         if let Some(trial) = &state.response {
-            payload["dust"] = trial.dust.observe(physics);
+            payload["dust"] = crate::response::dust::observe(&trial.dust, physics);
             if let Some(flood) = &trial.flood {
                 payload["water"] = flood.observe();
             }

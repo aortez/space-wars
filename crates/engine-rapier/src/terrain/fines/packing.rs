@@ -1,13 +1,24 @@
 //! Build one supported terrain cell from a patch of settled grains.
 use super::*;
-use engine_rapier::world::CollisionGroups;
+use crate::world::CollisionGroups;
 use engine_terrain::{Cell, CellDeposit};
 
 impl Dust {
-    pub(super) fn pack(&mut self, world: &mut PhysicsWorld, ground: &mut TerrainFragment) {
+    pub fn pack(&mut self, world: &mut PhysicsWorld, ground: &mut TerrainFragment) {
+        if let Some(chunks) = self.pack_on(world, ground.into()) {
+            ground.edited_chunks = chunks;
+            ground.hash = ground.terrain.hash();
+        }
+    }
+
+    pub(super) fn pack_on(
+        &mut self,
+        world: &mut PhysicsWorld,
+        ground: TerrainBodyMut<'_>,
+    ) -> Option<Vec<ChunkId>> {
         let id = ground.assembly.body();
         let pose = world.motion(id).unwrap();
-        let field = &ground.terrain;
+        let field = &*ground.terrain;
         let mut sites = BTreeSet::new();
         let mut ready = Vec::new();
         let mut resting: Vec<_> = self
@@ -26,7 +37,7 @@ impl Dust {
             })
             .collect();
         if resting.len() < PER_CELL {
-            return;
+            return None;
         }
         // The lowest grains stand directly on the bank. Work upwards so
         // only grains supported by that bank or this resting pile qualify.
@@ -74,7 +85,7 @@ impl Dust {
             }
         }
         if ready.len() < PER_CELL || sites.is_empty() {
-            return;
+            return None;
         }
         // Rotate a small preview budget so one permanently blocked pile
         // cannot starve all the others. Publish at most one cell per pass.
@@ -143,13 +154,12 @@ impl Dust {
             ) {
                 continue;
             }
-            ground.terrain = proposed;
-            ground.edited_chunks = ground.geometry.refresh(&ground.terrain);
+            *ground.terrain = proposed;
+            let chunks = ground.geometry.refresh(ground.terrain);
             ground
                 .assembly
-                .synchronize(world, &ground.terrain, &ground.geometry)
+                .synchronize(world, ground.terrain, ground.geometry)
                 .expect("valid deposit");
-            ground.hash = ground.terrain.hash();
             self.packets
                 .retain(|p| !excluded[1..].contains(&p.grain.id()));
             for id in &excluded[1..] {
@@ -157,7 +167,8 @@ impl Dust {
             }
             self.totals.packed_cells += 1;
             self.deposits.insert((x, y));
-            break;
+            return Some(chunks);
         }
+        None
     }
 }

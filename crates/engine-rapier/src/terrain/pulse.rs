@@ -1,10 +1,13 @@
 //! Short elastic response of the field at a real contact. A half-metre cell
 //! weighs 0.25 t in the terrain solver. Match that mass with a slice of rock.
-use super::*;
+use super::{Terrain, Vec2, fines as dust};
+use engine_terrain::MaterialId;
+/// One unit of intact reference rock strength, in damage points.
+pub const HARDNESS: u8 = 100;
 use engine_material::ROCK;
 use engine_terrain::{Brush, CellCoord, EditMode, TerrainEdit};
 
-pub(super) const DEPTH: f32 = 1. / ROCK.density;
+pub const DEPTH: f32 = 1. / ROCK.density;
 // A quarter cell per integration step. In the time followed here a
 // longitudinal wave travels 7 m. A guard ring keeps the window edge away
 // from the wave front. The patch only lives for this impact.
@@ -25,7 +28,7 @@ struct Node {
     strain_sq: f32,
 }
 
-pub(super) struct Response {
+pub struct Response {
     pub edits: Vec<TerrainEdit>,
     pub kicks: Vec<Kick>,
     pub fracture: f32,
@@ -33,7 +36,7 @@ pub(super) struct Response {
 }
 
 /// One source cell and its motion in the frame of the struck field.
-pub(super) struct Kick {
+pub struct Kick {
     pub edit: usize,
     pub cell: CellCoord,
     pub velocity: Vec2,
@@ -41,7 +44,7 @@ pub(super) struct Kick {
     pub fine: bool,
 }
 
-pub(super) fn solve(
+pub fn solve(
     field: &Terrain,
     entry: CellCoord,
     normal: Vec2,
@@ -52,7 +55,7 @@ pub(super) fn solve(
     solve_traced(field, entry, normal, work, fine_room, lifts, |_, _| {})
 }
 
-pub(super) fn solve_traced(
+pub fn solve_traced(
     field: &Terrain,
     entry: CellCoord,
     normal: Vec2,
@@ -256,5 +259,81 @@ impl Response {
             self.fracture += cost;
             kick.fine = true;
         }
+    }
+}
+
+use super::{BodyMotion, GrainSeed, MaterialEdit, PhysicsWorld, PreparedRelease, TerrainGrain};
+/// Preserve the source cells and their relative launch velocities across
+/// the cut. The parent can disappear when its last cell is released.
+pub struct Ejecta {
+    coarse: Vec<Vec2>,
+    fine: Vec<(GrainSeed, Vec2)>,
+}
+impl Response {
+    pub fn prepare(&self, source: &Terrain) -> (PreparedRelease, Ejecta) {
+        let fine: Vec<_> = self
+            .kicks
+            .iter()
+            .filter(|k| k.fine)
+            .map(|kick| {
+                (
+                    GrainSeed {
+                        cell: source.cell(kick.cell).unwrap(),
+                        cell_size: source.cell_size(),
+                        parent_offset: source.cell_center(kick.cell),
+                    },
+                    kick.velocity,
+                )
+            })
+            .collect();
+        let mut edits: Vec<_> = self
+            .edits
+            .iter()
+            .copied()
+            .map(MaterialEdit::Release)
+            .collect();
+        // These cells transfer directly to the fine pool. The ordinary
+        // loose pool must never create a second, full-size copy.
+        for kick in self.kicks.iter().filter(|k| k.fine) {
+            edits[kick.edit] = MaterialEdit::Discard(self.edits[kick.edit]);
+        }
+        let plan = PreparedRelease::from_edits(source, edits).expect("local edits");
+
+        let coarse = self
+            .kicks
+            .iter()
+            .filter(|k| !k.fine)
+            .map(|k| k.velocity)
+            .collect();
+        (plan, Ejecta { fine, coarse })
+    }
+}
+impl Ejecta {
+    pub fn fine_count(&self) -> usize {
+        self.fine.len()
+    }
+
+    /// Commit already gave full-size clods the point velocity of their
+    /// parent. Add only the relative kick, in the same order as the edits.
+    pub fn launch<'a>(
+        self,
+        world: &mut PhysicsWorld,
+        dust: &mut dust::Dust,
+        next_id: &mut u64,
+        motion: BodyMotion,
+        center: Vec2,
+        grains: impl Iterator<Item = &'a TerrainGrain>,
+    ) -> f32 {
+        let mut energy = 0.;
+        for (grain, kick) in grains.zip(self.coarse) {
+            let body = grain.body();
+            let delta = dust.rotation.rotate(kick, motion.angle);
+            energy += 0.5 * world.body_mass(body).unwrap() * delta.length_squared();
+            world.apply_velocity_delta(body, delta, true);
+        }
+        for (seed, velocity) in self.fine {
+            energy += dust.scatter(world, next_id, motion, center, seed, velocity);
+        }
+        energy
     }
 }

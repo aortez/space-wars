@@ -124,11 +124,7 @@ impl Duel {
     }
 }
 
-pub(super) struct Abrasion {
-    pub detached: u32,
-    pub tonnes: f32,
-    pub kinetic: f32,
-}
+pub(super) use engine_rapier::terrain::cutter::Abrasion;
 
 impl Ground<'_> {
     /// A laser and a growing crack both weaken the actual cell. On breakthrough
@@ -370,46 +366,21 @@ impl Ground<'_> {
                 w.admit(report);
             }
             for lift in lifts {
-                lift.apply(physics, motion.angle, report);
+                report.lift(physics, motion.angle, lift);
             }
             return Ok(());
         }
         // Reserve the subcell samples and retain the source's original
         // material, durability and pose before a cut can empty its parent.
         let center = physics.center_of_mass(body).unwrap();
-        let fine: Vec<_> = result
-            .kicks
-            .iter()
-            .filter(|k| k.fine)
-            .map(|kick| {
-                (
-                    GrainSeed {
-                        cell: source.terrain.cell(kick.cell).unwrap(),
-                        cell_size: CELL_SIZE,
-                        parent_offset: source.terrain.cell_center(kick.cell),
-                    },
-                    kick.velocity,
-                )
-            })
-            .collect();
-        let mut edits: Vec<_> = result
-            .edits
-            .iter()
-            .copied()
-            .map(MaterialEdit::Release)
-            .collect();
-        // These cells transfer directly to the fine pool. The ordinary
-        // loose pool must never create a second, full-size copy.
-        for kick in result.kicks.iter().filter(|k| k.fine) {
-            edits[kick.edit] = MaterialEdit::Discard(result.edits[kick.edit]);
-        }
-        let plan = PreparedRelease::from_edits(&source.terrain, edits).expect("local edits");
+        let (plan, ejecta) = result.prepare(&source.terrain);
+        let fine = ejecta.fine_count();
         let released = result.kicks.len();
-        assert_eq!(plan.discarded_cells() as usize, fine.len());
-        assert_eq!(plan.grain_count() + fine.len(), released);
+        assert_eq!(plan.discarded_cells() as usize, fine);
+        assert_eq!(plan.grain_count() + fine, released);
         let before = self.loose.len();
         let detached = plan.fragment_count();
-        self.commit_cut(physics, index, plan, dust, fine.len() * dust::PER_CELL)?;
+        self.commit_cut(physics, index, plan, dust, fine * dust::PER_CELL)?;
         report.cracked = result.edits.len() - released;
         report.released = released;
         report.detached = detached;
@@ -421,26 +392,33 @@ impl Ground<'_> {
             w.admit(report);
         }
         for lift in lifts {
-            lift.apply(physics, motion.angle, report);
+            report.lift(physics, motion.angle, lift);
         }
-        // Single-cell edits release grains in edit order. Commit gave them
-        // the translation and spin of their parent. Add only the local kick.
-        for (grain, kick) in self
-            .loose
-            .iter()
-            .skip(before)
-            .zip(result.kicks.iter().filter(|k| !k.fine))
-        {
-            let body = grain.body();
-            let delta = dust.rotation.rotate(kick.velocity, motion.angle);
-            report.kinetic += 0.5 * physics.body_mass(body).unwrap() * delta.length_squared();
-            physics.apply_velocity_delta(body, delta, true);
-        }
-        report.pulverized = fine.len();
+        report.pulverized = fine;
         dust.totals.kept_coarse += result.limited as u64;
-        for (seed, velocity) in fine {
-            report.kinetic += dust.scatter(physics, self.next_id, motion, center, seed, velocity);
-        }
+        report.kinetic += ejecta.launch(
+            physics,
+            dust,
+            self.next_id,
+            motion,
+            center,
+            self.loose.iter().skip(before),
+        );
         Ok(())
+    }
+}
+
+impl ResponseReport {
+    fn lift(
+        &mut self,
+        physics: &mut PhysicsWorld,
+        angle: f32,
+        lift: engine_rapier::terrain::fines::Lift,
+    ) {
+        if lift.apply(physics, angle) {
+            self.kinetic += lift.energy();
+            self.shaken += 1;
+            self.crest_shaken += usize::from(lift.from_crest);
+        }
     }
 }

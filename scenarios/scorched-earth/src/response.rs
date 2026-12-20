@@ -8,7 +8,7 @@ pub use cascade::{CascadeMode, CascadeReport};
 mod crossing;
 mod demolition;
 pub use demolition::{DemolitionReport, LoadPath, Site};
-mod dust;
+pub(super) mod dust;
 pub use crossing::{Crossing, CrossingReport};
 pub use dust::DustReport;
 
@@ -21,8 +21,8 @@ mod laser;
 pub use laser::{BeamTrace, Laser, LaserStop};
 pub mod planet;
 mod press;
+use engine_rapier::terrain::pulse;
 pub use press::{Press, PressReport};
-mod pulse;
 mod release;
 pub(super) mod seam;
 pub use seam::{Formation, SeamReport};
@@ -36,12 +36,12 @@ pub(super) use release::Surfaces;
 pub use valley::{DirtFeed, DirtGun};
 
 /// Fine grains touch rounds, but cannot obstruct a barrel.
-pub(super) const FINES: u32 = 1 << 27;
+pub(super) use engine_rapier::terrain::fines::FINES;
 
 #[cfg(test)]
 mod tests;
 
-pub(super) const HARDNESS: u8 = 100;
+pub(super) use engine_rapier::terrain::pulse::HARDNESS;
 /// Cell row of the upper road, relative to the centre of the field.
 const ROAD: i32 = -10;
 const PIT_FLOOR: i32 = -34;
@@ -606,6 +606,7 @@ impl ScorchedState {
                 &mut self.physics,
                 &mut self.duel.next_id,
                 &self.duel.terrain[0],
+                CREST,
             );
             self.duel.initial_cells += 1;
             self.duel.tanks[0].elevation = 30f32.to_radians();

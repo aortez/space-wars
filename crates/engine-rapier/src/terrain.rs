@@ -13,7 +13,10 @@ use crate::world::{
 };
 use std::sync::Arc;
 
+pub mod cutter;
+pub mod fines;
 mod grain;
+pub mod pulse;
 pub use grain::{GrainRotation, GrainSeed, GrainShape, TerrainGrain};
 mod loose;
 pub use loose::{
