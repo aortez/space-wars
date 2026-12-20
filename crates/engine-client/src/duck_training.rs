@@ -4169,10 +4169,9 @@ mod tests {
         w.set_training_preview_mode(2);
         view.source = Some(RunSource::Local(PathBuf::from(".")));
 
-        // Pick two genomes on a Steps case where pane 1 has a future event well
-        // past tick 441 so Next Event spans multiple asynchronous polls.
+        // Pick two genomes on a Steps case where pane 1 has a future event >240
+        // ticks ahead so Next Event spans multiple asynchronous polls.
         let left_genome = Arc::new(C3Genome::random(51, 0));
-        let right_genome = Arc::new(C3Genome::random(52, 0));
         let case = engine_agent::creature_task::qualification_cases(
             CreatureTask::ClockDuck,
             1,
@@ -4196,54 +4195,77 @@ mod tests {
                 thread::sleep(Duration::from_millis(1));
             }
         };
-        let sync_both_to = |view: &mut View, w: &MainWindow, tick: u64| {
+        let try_sync_both_to = |view: &mut View, w: &MainWindow, tick: u64| -> bool {
             view.paired_nav = Some(inspector::PairedNav::Seek { target: tick });
             for p in view.playing.iter_mut().flatten() {
                 p.request_seek(tick);
             }
             wait_nav(view, w);
-            assert_eq!(view.playing[0].as_ref().unwrap().current_tick(), tick);
-            assert_eq!(view.playing[1].as_ref().unwrap().current_tick(), tick);
+            view.playing[0].as_ref().unwrap().current_tick() == tick
+                && view.playing[1].as_ref().unwrap().current_tick() == tick
         };
-        let fresh_pair_at = |view: &mut View, w: &MainWindow, tick: u64| {
-            view.playing = Default::default();
-            view.paired_nav = None;
-            view.pending_step = false;
-            w.set_training_preview_speed(3);
-            w.set_duck_inspect(1);
-            w.set_training_preview_mode(2);
-            view.compare = Some(CompareMode::ArchetypePair {
-                left_heading: "Archive G1".into(),
-                left_label: "Archive".into(),
-                left_gen: 1,
-                left_genome: Arc::clone(&left_genome),
-                right_heading: "Current G1".into(),
-                right_label: "Current".into(),
-                right_gen: 1,
-                right_genome: Arc::clone(&right_genome),
-                case,
-                return_mode: 2,
-                original: Default::default(),
-            });
-            view.sync_compare_properties(w);
-            view.play(w);
-            sync_both_to(view, w, tick);
+        let sync_both_to = |view: &mut View, w: &MainWindow, tick: u64| {
+            assert!(
+                try_sync_both_to(view, w, tick),
+                "expected both panes to reach tick {tick}"
+            );
         };
+        let load_pair_at =
+            |view: &mut View, w: &MainWindow, right: &Arc<C3Genome>, tick: u64| -> bool {
+                view.playing = Default::default();
+                view.paired_nav = None;
+                view.pending_step = false;
+                w.set_training_preview_speed(3);
+                w.set_duck_inspect(1);
+                w.set_training_preview_mode(2);
+                view.compare = Some(CompareMode::ArchetypePair {
+                    left_heading: "Archive G1".into(),
+                    left_label: "Archive".into(),
+                    left_gen: 1,
+                    left_genome: Arc::clone(&left_genome),
+                    right_heading: "Current G1".into(),
+                    right_label: "Current".into(),
+                    right_gen: 1,
+                    right_genome: Arc::clone(right),
+                    case,
+                    return_mode: 2,
+                    original: Default::default(),
+                });
+                view.sync_compare_properties(w);
+                view.play(w);
+                try_sync_both_to(view, w, tick)
+            };
 
-        // Find a tick on pane 1 whose actual resolved next event sits more than
-        // 2 * SEEK_TICKS_PER_POLL (240 ticks) ahead so Next Event always spans
+        // Find a pane-1 genome and origin tick whose actual resolved next event
+        // sits more than 2 * SEEK_TICKS_PER_POLL (240 ticks) ahead while both
+        // panes stay alive to the destination, so Next Event always spans
         // multiple asynchronous polls regardless of worker scheduling speed.
-        let origin_tick = [441_u64, 520, 620, 720, 820, 920, 120, 240]
-            .into_iter()
-            .find(|&t| {
-                fresh_pair_at(&mut view, &w, t);
-                view.brain_command(&w, "training.duck.brain.next_event")
-                    .unwrap();
-                wait_nav(&mut view, &w);
-                let landed = view.playing[1].as_ref().unwrap().current_tick();
-                landed.saturating_sub(t) > 240
+        let (right_genome, origin_tick) = (52_u64..100)
+            .find_map(|seed| {
+                let candidate = Arc::new(C3Genome::random(seed, 0));
+                [441_u64, 520, 620, 720, 820, 920, 120, 240]
+                    .into_iter()
+                    .find_map(|t| {
+                        if !load_pair_at(&mut view, &w, &candidate, t) {
+                            return None;
+                        }
+                        view.brain_command(&w, "training.duck.brain.next_event")
+                            .unwrap();
+                        wait_nav(&mut view, &w);
+                        let t0 = view.playing[0].as_ref().unwrap().current_tick();
+                        let t1 = view.playing[1].as_ref().unwrap().current_tick();
+                        (t0 == t1 && t1.saturating_sub(t) > 240)
+                            .then(|| (Arc::clone(&candidate), t))
+                    })
             })
-            .expect("pane 1 must have a tick whose Next Event is >240 ticks ahead");
+            .expect("expected a pane-1 genome with a tick whose Next Event is >240 ticks ahead");
+
+        let fresh_pair_at = |view: &mut View, w: &MainWindow, tick: u64| {
+            assert!(
+                load_pair_at(view, w, &right_genome, tick),
+                "expected both panes to reach tick {tick}"
+            );
+        };
 
         // 1. Switch focus while a fresh Next Event EventSearch is in flight on pane 1.
         fresh_pair_at(&mut view, &w, origin_tick);
