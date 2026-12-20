@@ -91,7 +91,10 @@ impl Collisions {
         };
         self.pending = if matches!(
             self.hill,
-            siege::Hill::Pinch(_) | siege::Hill::Creep(_) | siege::Hill::Flexure(_)
+            siege::Hill::Pinch(_)
+                | siege::Hill::Creep(_)
+                | siege::Hill::Flexure(_)
+                | siege::Hill::Keystone(_)
         ) {
             pool.sample_rock_pinches(world, used, 2., limit)
         } else {

@@ -25,6 +25,12 @@ pub(super) struct Trial(Siege, bool, bool);
 impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "keystone" | "keystone-undercut" => Site::Shock(Hill::Keystone(Floor::Undercut)),
+            "keystone-notched" => Site::Shock(Hill::Keystone(Floor::Notched)),
+            "keystone-pier" => Site::Shock(Hill::Keystone(Floor::Pier)),
+            "keystone-severed" => Site::Shock(Hill::Keystone(Floor::Severed)),
+            "keystone-vault" => Site::Shock(Hill::Keystone(Floor::Vault)),
+            "keystone-flat" => Site::Shock(Hill::Keystone(Floor::Thin)),
             "flexure" | "flexure-thin" => Site::Shock(Hill::Flexure(Floor::Thin)),
             "flexure-solid" => Site::Shock(Hill::Flexure(Floor::Solid)),
             "flexure-layered" => Site::Shock(Hill::Flexure(Floor::Layered)),
@@ -206,6 +212,7 @@ impl ClientScenario for Trial {
                     | Hill::Pinch(_)
                     | Hill::Creep(_)
                     | Hill::Flexure(_)
+                    | Hill::Keystone(_)
             )
         ) {
             (29., 36f32.max(28. / aspect))
@@ -389,9 +396,17 @@ impl ClientScenario for Trial {
                 );
             }
             if let Some(f) = self.0.flexure() {
-                let load = match (f.opened, f.latest) {
-                    (Some(t), _) => format!("Floor cracked at {t}"),
-                    (_, Some(r)) => format!("Bend {:.0} kPa   Cell {}%", r.stress, r.remaining),
+                let load = match (f.opened, f.latest, f.stress_map()) {
+                    (Some(t), _, _) => format!("Floor cracked at {t}"),
+                    (_, Some(r), Some(map)) => {
+                        let mode = if map.cells[map.peak].stress < 0. {
+                            "Compression"
+                        } else {
+                            "Tension"
+                        };
+                        format!("{mode} {:.0} kPa   Cell {}%", r.stress, r.remaining)
+                    }
+                    (_, Some(r), _) => format!("Bend {:.0} kPa   Cell {}%", r.stress, r.remaining),
                     _ => "No sustained load".to_owned(),
                 };
                 pilot = format!("{load}   Below {:.2} t", self.0.below_floor());

@@ -21,6 +21,7 @@ pub enum Hill {
     Pinch(Floor),
     Creep(Floor),
     Flexure(Floor),
+    Keystone(Floor),
 }
 
 impl Hill {
@@ -86,6 +87,25 @@ impl Hill {
         [Self::Creep(floor), Self::Flexure(floor)]
     }
 
+    /// Identical shots. Only the carved rock changes between runs.
+    pub const KEYSTONE: [([Self; 2], u64); 3] = [
+        (
+            [Self::Keystone(Floor::Vault), Self::Keystone(Floor::Thin)],
+            11,
+        ),
+        (
+            [Self::Keystone(Floor::Pier), Self::Keystone(Floor::Notched)],
+            14,
+        ),
+        (
+            [
+                Self::Keystone(Floor::Notched),
+                Self::Keystone(Floor::Undercut),
+            ],
+            7,
+        ),
+    ];
+
     pub(super) fn bends(self) -> bool {
         matches!(
             self,
@@ -99,6 +119,7 @@ impl Hill {
                 | Self::Pinch(_)
                 | Self::Creep(_)
                 | Self::Flexure(_)
+                | Self::Keystone(_)
         )
     }
 
@@ -113,7 +134,8 @@ impl Hill {
         | Self::Cascade(floor)
         | Self::Pinch(floor)
         | Self::Creep(floor)
-        | Self::Flexure(floor) = self
+        | Self::Flexure(floor)
+        | Self::Keystone(floor) = self
             && let Some(material) = floor.cell(x, y)
         {
             return Some(material);
@@ -153,7 +175,8 @@ impl Hill {
             | Self::Cascade(floor)
             | Self::Pinch(floor)
             | Self::Creep(floor)
-            | Self::Flexure(floor) => floor.pan(second),
+            | Self::Flexure(floor)
+            | Self::Keystone(floor) => floor.pan(second),
             Self::Salvo => 21,
             Self::Bank => {
                 if second {

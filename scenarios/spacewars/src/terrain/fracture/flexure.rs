@@ -1,9 +1,12 @@
-//! Sustained bending of the intact floor over the second chamber.
+//! Sustained pressure on the roof and supports of the second chamber.
 //! Once a hole opens, the existing ledge survey owns the remaining rock.
 use super::*;
 use crate::siege::Floor;
 use engine_material::{Beam, ROCK};
 use std::collections::{BTreeSet, VecDeque};
+
+mod frame;
+pub use frame::{StoneStress, StressMap};
 
 type Loads = [f32; Floor::WIDTH];
 // At the lab's fixed 60 Hz, require 200 ms of uninterrupted bearing.
@@ -15,14 +18,15 @@ const SCORE: u8 = 5;
 #[derive(Debug, Clone, Copy)]
 pub struct Section {
     pub tick: u64,
-    /// Vertical loads and bank reactions in kN, left to right.
+    /// Vertical loads and side bank reactions in kN, left to right.
+    /// A pier can carry the rest through the base (see StressMap).
     pub loads: Loads,
     pub reactions: [f32; 2],
-    /// Bending moments in kN m at the column centres.
+    /// Simple beam moments at the column centres in kN m. Zero for a frame.
     pub moments: Loads,
     pub column: usize,
     pub local: Vec2,
-    /// Underside tensile stress and long-term limit in kPa.
+    /// Critical stress magnitude and long-term limit in kPa.
     pub stress: f32,
     /// Unfiltered stress at the same section, in kPa.
     pub instant: f32,
@@ -44,7 +48,8 @@ pub struct Flexure {
     bed: MaterialId,
     pending: Option<Sample>,
     history: VecDeque<Loads>,
-    wear: Loads,
+    wear: Vec<f32>,
+    frame: Option<frame::Masonry>,
     /// Frozen at the breakthrough tick after the first cell opens.
     pub latest: Option<Section>,
     /// First tick with a committed score on the underside.
@@ -92,13 +97,22 @@ fn sustained(history: &VecDeque<Loads>) -> Loads {
 }
 
 impl Flexure {
-    pub(crate) fn new(floor: Floor, bed: MaterialId) -> Self {
+    pub(crate) fn new(floor: Floor, bed: MaterialId, irregular: bool) -> Self {
         Self {
             floor,
             bed,
             pending: None,
             history: VecDeque::with_capacity(WINDOW),
-            wear: [0.; Floor::WIDTH],
+            wear: vec![
+                0.;
+                Floor::WIDTH
+                    * if irregular {
+                        (Floor::TOP - floor.bottom() + Floor::CHAMBER) as usize
+                    } else {
+                        1
+                    }
+            ],
+            frame: irregular.then(frame::Masonry::default),
             latest: None,
             first: None,
             opened: None,
@@ -109,9 +123,24 @@ impl Flexure {
         }
     }
 
+    pub fn stress_map(&self) -> Option<&StressMap> {
+        self.frame.as_ref()?.latest.as_ref()
+    }
+
     fn origin(&self, field: &Terrain) -> Option<CellCoord> {
         let zero = field.local_to_cell(Vec2::ZERO)?;
         let base = CellCoord::new(zero.x + Floor::LEFT, zero.y + self.floor.bottom());
+        // A frame follows the actual contacts at the two walls and
+        // the foot of each pier. Only the load surface has to be intact.
+        if self.frame.is_some() {
+            let top = zero.y + Floor::TOP - 1;
+            for x in base.x..base.x + Floor::WIDTH as i32 {
+                if field.cell(CellCoord::new(x, top))?.material == MaterialId::VOID {
+                    return None;
+                }
+            }
+            return Some(base);
+        }
         // Require the full rectangular section including its two banks.
         for y in base.y..zero.y + Floor::TOP {
             for x in base.x - 1..=base.x + Floor::WIDTH as i32 {
@@ -207,31 +236,7 @@ impl Flexure {
         }
     }
 
-    pub(super) fn commit(&mut self, state: &mut SpacewarsState) {
-        let Some(sample) = self.pending.take() else {
-            self.history.clear();
-            self.wear = [0.; Floor::WIDTH];
-            if self.opened.is_none() {
-                self.latest = None
-            }
-            return;
-        };
-        let field = &state.terrain.planets[&0].field;
-        if field.revision() != sample.revision {
-            self.stale += 1;
-            self.history.clear();
-            self.wear = [0.; Floor::WIDTH];
-            self.latest = None;
-            return;
-        }
-        if self.history.len() == WINDOW {
-            self.history.pop_front();
-        }
-        self.history.push_back(sample.loads);
-        if self.history.len() < WINDOW {
-            return;
-        }
-        let loads = sustained(&self.history);
+    fn beam(&self, field: &Terrain, loads: Loads, now: &Loads) -> (usize, Section) {
         let width = field.cell_size();
         let height = (Floor::TOP - self.floor.bottom()) as f32 * width;
         let z = Beam::new(pulse::DEPTH, height, width * Floor::WIDTH as f32).section_modulus();
@@ -253,35 +258,110 @@ impl Flexure {
             })
             .max_by(|a, b| (a.3 / a.4).total_cmp(&(b.3 / b.4)))
             .unwrap();
-        let instant = bend(&sample.loads, width).1[column] / z;
-        let tick = (state.tick + 1).saturating_sub(siege::WARMUP);
-        let mut report = Section {
-            tick,
-            loads,
-            reactions,
-            moments,
+        let instant = bend(now, width).1[column] / z;
+        (
             column,
-            local: field.cell_center(at),
-            stress,
-            limit,
-            instant,
-            remaining,
-            damage: 0,
+            Section {
+                tick: 0,
+                loads,
+                reactions,
+                moments,
+                column,
+                local: field.cell_center(at),
+                stress,
+                limit,
+                instant,
+                remaining,
+                damage: 0,
+            },
+        )
+    }
+
+    fn clear_window(&mut self) {
+        self.history.clear();
+        self.wear.fill(0.);
+        self.latest = None;
+        if let Some(f) = &mut self.frame {
+            f.latest = None
+        }
+    }
+
+    pub(super) fn commit(&mut self, state: &mut SpacewarsState, dust: &mut Dust) {
+        if self.opened.is_some() {
+            return;
+        }
+        let Some(sample) = self.pending.take() else {
+            self.clear_window();
+            return;
         };
-        let wear = &mut self.wear[column];
+        let field = &state.terrain.planets[&0].field;
+        if field.revision() != sample.revision {
+            self.stale += 1;
+            self.clear_window();
+            return;
+        }
+        if self.history.len() == WINDOW {
+            self.history.pop_front();
+        }
+        self.history.push_back(sample.loads);
+        if self.history.len() < WINDOW {
+            return;
+        }
+        let loads = sustained(&self.history);
+        let (idx, mut report) = if let Some(frame) = &mut self.frame {
+            let zero = field.local_to_cell(Vec2::ZERO).unwrap();
+            let base = CellCoord::new(zero.x + Floor::LEFT, zero.y + self.floor.bottom());
+            let Some(reading) = frame.measure(field, base, self.bed, &loads, &sample.loads) else {
+                self.clear_window();
+                return;
+            };
+            reading
+        } else {
+            self.beam(field, loads, &sample.loads)
+        };
+        let tick = (state.tick + 1).saturating_sub(siege::WARMUP);
+        report.tick = tick;
+        let Section {
+            stress,
+            instant,
+            limit,
+            remaining,
+            ..
+        } = report;
+        let at = field.local_to_cell(report.local).unwrap();
+        let crush = self
+            .stress_map()
+            .is_some_and(|map| map.cells[map.peak].stress < 0.);
+        let wear = &mut self.wear[idx];
         // A previous overload cannot finish an unloaded section.
         *wear += 60. * sample.dt * (stress.min(instant) / limit - 1.).clamp(0., 2.);
         if *wear >= f32::from(SCORE.min(remaining)) {
             let damage = (*wear as u8).min(remaining);
-            let edit = TerrainEdit {
-                brush: Brush::Circle {
-                    center: at,
-                    radius: 0,
-                },
-                mode: EditMode::Damage(damage),
+            let id = physics::planet_entity(0);
+            // A compressed grain-sized neck must not stay wedged as a
+            // full clod. Use the same zero-kick abrasion as a loaded block.
+            let paid = if crush {
+                cutter::abrade(
+                    state,
+                    dust,
+                    id,
+                    at,
+                    damage,
+                    cutter::Launch::Grains([Vec2::ZERO; PER_CELL]),
+                )
+                .is_some()
+            } else {
+                let edit = TerrainEdit {
+                    brush: Brush::Circle {
+                        center: at,
+                        radius: 0,
+                    },
+                    mode: EditMode::Damage(damage),
+                };
+                let plan = PreparedRelease::new(field, &[edit]).unwrap();
+                release(state, id, plan, 0).is_some()
             };
-            let plan = PreparedRelease::new(field, &[edit]).unwrap();
-            if release(state, physics::planet_entity(0), plan, 0).is_some() {
+            if paid {
                 report.damage = damage;
                 report.remaining -= damage;
                 *wear -= f32::from(damage);

@@ -173,15 +173,33 @@ fn bending(s: &Siege) -> [f32; 54] {
     data
 }
 
+fn stonework(s: &Siege) -> impl Iterator<Item = f32> + '_ {
+    let map = s.flexure().and_then(|f| f.stress_map());
+    let (header, cells) = map.map_or(([0.; 6], &[][..]), |m| {
+        let [l, r, b] = m.reactions;
+        (
+            [b.x, b.y, l.x, r.x, m.peak as f32, m.cells.len() as f32],
+            m.cells.as_slice(),
+        )
+    });
+    header.into_iter().chain(
+        cells
+            .iter()
+            .flat_map(|c| [c.local.x, c.local.y, c.stress, c.limit, c.axis.x, c.axis.y]),
+    )
+}
+
 pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
     for (pair, pan) in trials {
-        let flexure = matches!(pair[1], Hill::Flexure(_));
+        let stone = matches!(pair[1], Hill::Keystone(_));
+        let flexure = stone || matches!(pair[1], Hill::Flexure(_));
         let creep = flexure || matches!(pair[1], Hill::Creep(_));
         let pinch = creep || matches!(pair[1], Hill::Pinch(_));
         for (side, hill) in pair.into_iter().enumerate() {
             let mut game = Siege::new(7, Site::Shock(hill));
             let cells = game.material_cells();
-            for tick in 1..=360 {
+            let end = if stone { 480 } else { 360 };
+            for tick in 1..=end {
                 game.step(Default::default(), Hill::input(pan, tick));
                 audit(&game, tick);
                 if !samples.contains(&tick) {
@@ -253,8 +271,23 @@ pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
                     if let Some(f) = game.flexure() {
                         assert_eq!((f.refused, f.limited), (0, 0));
                         if let Some(r) = f.latest {
+                            let base = if let Some(map) = f.stress_map() {
+                                assert!(
+                                    (map.reactions.iter().map(|b| b.x).sum::<f32>()).abs() < 0.002
+                                );
+                                let critical = map.cells[map.peak];
+                                assert_eq!(
+                                    (critical.local, critical.stress.abs()),
+                                    (r.local, r.stress)
+                                );
+                                map.reactions[2].y
+                            } else {
+                                0.
+                            };
                             assert!(
-                                (r.loads.iter().sum::<f32>() - r.reactions.iter().sum::<f32>())
+                                (r.loads.iter().sum::<f32>()
+                                    - r.reactions.iter().sum::<f32>()
+                                    - base)
                                     .abs()
                                     < 0.001
                             );
@@ -264,6 +297,11 @@ pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
                         }
                     }
                     for v in bending(&game) {
+                        print!(" | {v:.6}");
+                    }
+                }
+                if stone {
+                    for v in stonework(&game) {
                         print!(" | {v:.6}");
                     }
                 }

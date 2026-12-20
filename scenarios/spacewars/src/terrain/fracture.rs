@@ -316,7 +316,7 @@ pub(super) fn commit(state: &mut SpacewarsState) {
         creep.commit(state, &mut trial.dust);
     }
     if let Some(flexure) = &mut trial.flexure {
-        flexure.commit(state);
+        flexure.commit(state, &mut trial.dust);
     }
     state.terrain.fracture = Some(trial);
 }

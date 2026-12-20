@@ -17,7 +17,7 @@ use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
 pub use terrain::fracture::collision::{Collision, Collisions, Pinch};
 pub use terrain::fracture::creep::{Bearing, Creep};
-pub use terrain::fracture::flexure::{Flexure, Section};
+pub use terrain::fracture::flexure::{Flexure, Section, StoneStress, StressMap};
 pub use terrain::fracture::landing::{Landings, Touchdown};
 use terrain::fracture::shelf;
 pub use terrain::fracture::soil::Soil;
@@ -478,7 +478,8 @@ impl Siege {
             | Hill::Cascade(floor)
             | Hill::Pinch(floor)
             | Hill::Creep(floor)
-            | Hill::Flexure(floor),
+            | Hill::Flexure(floor)
+            | Hill::Keystone(floor),
         ) = site
             && floor != Floor::Fixed
         {
@@ -490,18 +491,25 @@ impl Siege {
             | Hill::Cascade(_)
             | Hill::Pinch(_)
             | Hill::Creep(_)
-            | Hill::Flexure(_)),
+            | Hill::Flexure(_)
+            | Hill::Keystone(_)),
         ) = site
         {
             state.terrain.fracture.as_mut().unwrap().collisions =
                 Some(Box::new(Collisions::new(hill::BED, hill)));
         }
-        if matches!(site, Site::Shock(Hill::Creep(_) | Hill::Flexure(_))) {
+        if matches!(
+            site,
+            Site::Shock(Hill::Creep(_) | Hill::Flexure(_) | Hill::Keystone(_))
+        ) {
             state.terrain.fracture.as_mut().unwrap().creep = Some(Box::default());
         }
-        if let Site::Shock(Hill::Flexure(floor)) = site {
-            state.terrain.fracture.as_mut().unwrap().flexure =
-                Some(Box::new(Flexure::new(floor, hill::BED)));
+        if let Site::Shock(hill @ (Hill::Flexure(floor) | Hill::Keystone(floor))) = site {
+            state.terrain.fracture.as_mut().unwrap().flexure = Some(Box::new(Flexure::new(
+                floor,
+                hill::BED,
+                matches!(hill, Hill::Keystone(_)),
+            )));
         }
         if site.bridge() {
             shelf::bridges(&mut state);
