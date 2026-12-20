@@ -99,8 +99,9 @@ the trial can pack one compatible group into a clear cell. A later
 hit can excavate that cell again. Some grains stay loose or escape.
 
 The impact wave covers about seven metres in 56 internal steps. This
-models a short shock. Slow failure under a sustained load on attached
-rock remains separate. The planet's orbit and spin are prescribed.
+models a short shock. [Orbital Load](orbital-load.md) tests what happens
+when the weight of the rock or a tank keeps a crack growing after the
+shock has passed. The planet's orbit and spin are prescribed.
 The trial allows 384 live fines and 384 ordinary clods. An impact
 keeps surplus material coarse. A cutter that cannot place a complete
 group of fines leaves the cell intact and spends only its pulse.

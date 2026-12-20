@@ -3,14 +3,16 @@
 use super::*;
 use engine_rapier::terrain::{GrainRotation, ImpactFractureConfig};
 use engine_terrain::{Material, MaterialId, Terrain, TerrainSurface};
+pub use shelf::{Reading as JointReading, Report as ShelfReport};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
+use terrain::fracture::shelf;
 
 pub use crate::terrain::fracture::Impact;
 use engine_rapier::terrain::{cutter::Laser, fines::DustReport};
 
 pub const STEP: Duration = Duration::from_nanos(16_666_667);
-const WARMUP: u64 = 90;
+pub(super) const WARMUP: u64 = 90;
 const ROAD: f32 = 34.25;
 // The second seat drives directly. There is no dismount or pilot body in this trial.
 const DRIVER: TankLease = TankLease::Crewed(SpacelingId(1));
@@ -24,6 +26,10 @@ pub enum Site {
     Rift,
     Seam,
     Pillar,
+    Shelf,
+    Crossing,
+    WidePier,
+    NarrowPier,
 }
 
 impl Site {
@@ -35,6 +41,22 @@ impl Site {
         [Self::Seam; 2],
         [Self::Pillar; 2],
     ];
+
+    /// Same input clock in all three pairs. The pier comparison changes only the width.
+    pub const LOAD: [[Self; 2]; 3] = [
+        [Self::Shelf; 2],
+        [Self::Crossing; 2],
+        [Self::WidePier, Self::NarrowPier],
+    ];
+
+    fn layout(self) -> Option<shelf::Layout> {
+        match self {
+            Self::Shelf | Self::Crossing => Some(shelf::Layout::Ledge),
+            Self::WidePier => Some(shelf::Layout::Pier { columns: 7 }),
+            Self::NarrowPier => Some(shelf::Layout::Pier { columns: 3 }),
+            _ => None,
+        }
+    }
 
     fn field(self) -> Terrain {
         let rock = MaterialId(1);
@@ -77,6 +99,9 @@ impl Site {
                         (-12..=-11).contains(&x) && (69..=80).contains(&y)
                             || (-12..=0).contains(&x) && (81..=90).contains(&y)
                     }
+                    Self::Shelf | Self::Crossing | Self::WidePier | Self::NarrowPier => {
+                        self.layout().unwrap().rock(x, y)
+                    }
                     Self::Pass => false,
                 };
                 if overhang {
@@ -91,7 +116,7 @@ impl Site {
         .expect("siege field")
     }
 
-    /// The ridge pair changes only the geology. Elsewhere the seats choose the shot.
+    /// Each pair varies either the terrain, a shot, or the duration of a control.
     /// Ticks start at one, after suspension settling.
     pub fn opening(self, reply: bool, tick: u64) -> (ShipIntent, SurfaceTankAction) {
         let cannon = tick == 1
@@ -100,14 +125,17 @@ impl Site {
                 Self::Pass | Self::Pillar => reply,
                 _ => false,
             };
-        let drive = if self == Self::Crag && reply && (1..204).contains(&tick) {
+        let drive = if (self == Self::Crag && reply && (1..204).contains(&tick))
+            || (self == Self::Crossing && (1..=51 + u64::from(reply)).contains(&tick))
+        {
             1.
         } else {
             0.
         };
         let fire = match self {
-            Self::Crag => false,
-            Self::Pass => tick == 1,
+            Self::Shelf => (1..=12 + u64::from(reply)).contains(&tick),
+            Self::Crossing | Self::Crag => false,
+            Self::WidePier | Self::NarrowPier | Self::Pass => tick == 1,
             Self::Spire => reply && tick == 40,
             Self::Ridge | Self::Rift => tick == 16,
             Self::Seam => tick <= 59 + u64::from(reply),
@@ -146,6 +174,9 @@ impl Siege {
     pub fn new(seed: u64, site: Site) -> Self {
         // Road position in metres, then ship depression and tank elevation in degrees.
         let (x, nose, elevation): (f32, f32, f32) = match site {
+            Site::Shelf => (0., 32., 40.),
+            Site::Crossing => (-8., 32., 12.),
+            Site::WidePier | Site::NarrowPier => (0., 32., 30.),
             Site::Crag => (8., 34., 45.),
             Site::Pass => (0., 33., 52.),
             Site::Spire => (6., 31., 15.),
@@ -221,10 +252,18 @@ impl Siege {
         SpacewarsScenario::step(&mut state, &[], STEP);
         let p = state.planets[0];
         let ridge = matches!(site, Site::Ridge | Site::Rift);
+        let pier = matches!(site, Site::WidePier | Site::NarrowPier);
         if !Site::ORIGINAL.contains(&site) {
-            terrain::fracture::enable(&mut state, !ridge);
+            terrain::fracture::enable(&mut state, !ridge && !pier);
         }
-        let local = Vec2::new(x, ROAD + 3.);
+        let local = Vec2::new(
+            x,
+            if site == Site::Crossing {
+                shelf::TOP + 3.
+            } else {
+                ROAD + 3.
+            },
+        );
         let tank = state
             .place_tank_within(
                 p.position + local.rotate_radians(p.wrapper_angle),
@@ -236,6 +275,9 @@ impl Siege {
         if ridge {
             terrain::fracture::coat(&mut state, Vec2::new(-1., 40.25));
         }
+        if let Some(layout) = site.layout() {
+            layout.install(&mut state);
+        }
         for _ in 1..WARMUP {
             state.command_tank(
                 tank,
@@ -245,6 +287,9 @@ impl Siege {
                 },
             );
             SpacewarsScenario::step(&mut state, &[], STEP);
+            if site.layout().is_some() {
+                shelf::advance(&mut state, 0);
+            }
         }
         let physics = &mut state.physics;
         assert!(physics.tanks.lease_to(&mut physics.world, tank, DRIVER));
@@ -254,7 +299,7 @@ impl Siege {
             DRIVER,
             TankCommand {
                 brake: true,
-                facing: -1.,
+                facing: if pier { 1. } else { -1. },
                 elevation: elevation.to_radians(),
                 power: 48.,
                 ..Default::default()
@@ -301,6 +346,9 @@ impl Siege {
         }
     }
 
+    pub fn shelf(&self) -> Option<&ShelfReport> {
+        Some(&self.world.terrain.fracture.as_ref()?.shelf.as_ref()?.report)
+    }
     pub fn tick(&self) -> u64 {
         self.world.tick - WARMUP
     }
@@ -323,6 +371,8 @@ impl Siege {
         }
         let result = SpacewarsScenario::step(&mut self.world, actions, STEP);
         terrain::fracture::fire(&mut self.world, self.tank, cut);
+        let tick = self.tick();
+        shelf::advance(&mut self.world, tick);
         result
     }
 
@@ -335,6 +385,15 @@ impl Siege {
     pub fn detached_tonnes(&self) -> f32 {
         self.world
             .terrain_fragments()
+            .filter(|f| {
+                !self
+                    .world
+                    .terrain
+                    .fracture
+                    .as_ref()
+                    .and_then(|t| t.shelf.as_ref())
+                    .is_some_and(|s| s.attached(f.id))
+            })
             .filter_map(|f| self.world.physics.world.body_mass(f.assembly.body()))
             .sum()
     }

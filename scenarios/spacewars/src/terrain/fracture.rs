@@ -15,6 +15,7 @@ use engine_rapier::{
     },
 };
 mod cutter;
+pub(crate) mod shelf;
 pub(crate) use cutter::fire;
 
 const MAX_PIECES: usize = 64;
@@ -48,12 +49,16 @@ pub(crate) struct Trial {
     pub pending: Vec<Strike>,
     pub last: Impact,
     pub guns: [Laser; 2],
+    pub shelf: Option<shelf::Shelf>,
 }
 
 impl Trial {
     pub fn audit(&self, world: &PhysicsWorld, ground: &Terrain) -> Result<(), TerrainError> {
         for gun in &self.guns {
             gun.audit()?;
+        }
+        if let Some(shelf) = &self.shelf {
+            shelf.audit(world)?;
         }
         self.dust.audit(world, ground)
     }
@@ -69,6 +74,7 @@ pub(crate) fn enable(state: &mut SpacewarsState, cutter: bool) {
     state.terrain.fracture = Some(Box::new(Trial {
         dust,
         guns,
+        shelf: None,
         pending: vec![],
         last: Impact::default(),
     }));
@@ -339,12 +345,16 @@ pub(super) fn settle(state: &mut SpacewarsState) {
             .terrain_fragments
             .retain(|id| state.physics.world.contains_entity(PhysicsId::new(*id)));
     }
+    shelf::refresh(state);
 }
 
 pub(crate) fn draw(state: &SpacewarsState, frame: &mut RenderFrame) {
     let Some(trial) = &state.terrain.fracture else {
         return;
     };
+    if let Some(shelf) = &trial.shelf {
+        shelf.draw(state.planets[0], frame);
+    }
     for p in &trial.dust.packets {
         let motion = state.physics.world.motion(p.grain.body()).unwrap();
         let color = if p.on_starting_strip {

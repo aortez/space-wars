@@ -12,7 +12,7 @@ const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         "Orbital Siege / P1 ship and P2 tank. R restarts.\n",
         "Ship   A/D steer, W thrust, S brake, X reverse, K cannon, Space laser, J wings.\n",
         "Tank   Num 4/6 drive, release to brake. Hold PageDown to aim with 4/6 and set power with 8/5. Home fires.\n",
-        "Ridge / Seam / Pillar   Space cuts rock. T switches tank weapon.\n",
+        "Material trials   Space cuts rock. T switches tank weapon.\n",
         "Pads   Ship uses standard controls. Tank drives with left stick, aims with right stick and fires with X."
     ),
     ..TERRAIN_REGISTRATION
@@ -31,6 +31,10 @@ impl Trial {
             "rift" => Site::Rift,
             "seam" => Site::Seam,
             "pillar" => Site::Pillar,
+            "shelf" => Site::Shelf,
+            "crossing" => Site::Crossing,
+            "wide-pier" => Site::WidePier,
+            "narrow-pier" => Site::NarrowPier,
             _ => return None,
         };
         Some(Self(Siege::new(seed, site), false))
@@ -115,7 +119,12 @@ impl ClientScenario for Trial {
         let offset = ship.position - p.position;
         let center = p.position + offset * 0.35;
         let overview = ((offset.x.abs() + 77.) / aspect).max(offset.y.abs() + 77.) * 1.25;
-        let base = p.position + Vec2::new(0., 42.).rotate_radians(p.wrapper_angle);
+        let (near, height) = if self.0.shelf().is_some() {
+            (40., 30f32.max(29. / aspect))
+        } else {
+            (42., 53f32.max(40. / aspect))
+        };
+        let base = p.position + Vec2::new(0., near).rotate_radians(p.wrapper_angle);
         let mut focus = base;
         let mut status = if let Some(t) = w.tank_snapshot(self.0.tank) {
             let delta = t.assembly.chassis.position - base;
@@ -155,6 +164,17 @@ impl ClientScenario for Trial {
                 p1.charge_kj,
                 self.0.dust().packets
             );
+            if let Some(shelf) = self.0.shelf() {
+                let broken = shelf.joints.iter().filter(|j| j.broken.is_some()).count();
+                let gauge = if broken > 0 { "Sag at break" } else { "Sag" };
+                pilot = format!(
+                    "P1   Ship {:.0}   {:.1} kJ    {gauge} {:.1} cm    Root {:.0}%    Breaks {broken}",
+                    ship.life,
+                    p1.charge_kj,
+                    shelf.sag * 100.,
+                    shelf.joints[0].integrity * 100.
+                );
+            }
             if w.tank_snapshot(self.0.tank).is_some() {
                 let weapon = if p2.enabled {
                     format!("Cutter {:.1} kJ", p2.charge_kj)
@@ -166,7 +186,7 @@ impl ClientScenario for Trial {
         }
         vec![
             self.view(center, overview, pilot),
-            self.view(focus, 53f32.max(40. / aspect), status),
+            self.view(focus, height, status),
         ]
     }
     fn frame_layout(&self) -> FrameLayout {

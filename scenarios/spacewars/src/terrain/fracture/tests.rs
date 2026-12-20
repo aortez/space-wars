@@ -191,3 +191,5 @@ fn a_nearby_tank_blocks_the_pilots_cutter() {
     assert!(beam.to.y >= tank.assembly.chassis.position.y);
     assert_eq!(game.world.planet_terrain(0).unwrap().hash(), before);
 }
+
+mod load;
