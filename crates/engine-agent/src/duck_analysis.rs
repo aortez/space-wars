@@ -158,11 +158,16 @@ pub struct ControlTelemetry {
     pub grounded_jump_presses: u64,
 }
 
-/// Raw per-visit leaky-recurrent memory accumulators collected on champion rollouts.
+/// Raw per-visit recurrent memory accumulators collected on champion rollouts.
 #[derive(Debug, Clone)]
 pub struct MemoryDynamicsAccum {
     pub ticks: u64,
     pub gate_sum: [f64; RECURRENT_UNITS],
+    pub gate_min: [f64; RECURRENT_UNITS],
+    pub gate_max: [f64; RECURRENT_UNITS],
+    /// Sum of `ln(1 - z_t)` across active ticks so intermittent MGU latch
+    /// openings report geometric direct-carry half-life `∏(1 - z_t)` accurately.
+    pub log_keep_sum: [f64; RECURRENT_UNITS],
     pub act_sum: [f64; RECURRENT_UNITS],
     pub act_sq_sum: [f64; RECURRENT_UNITS],
     pub sign_flips: [u64; RECURRENT_UNITS],
@@ -173,6 +178,9 @@ impl Default for MemoryDynamicsAccum {
         Self {
             ticks: 0,
             gate_sum: [0.0; RECURRENT_UNITS],
+            gate_min: [1.0; RECURRENT_UNITS],
+            gate_max: [0.0; RECURRENT_UNITS],
+            log_keep_sum: [0.0; RECURRENT_UNITS],
             act_sum: [0.0; RECURRENT_UNITS],
             act_sq_sum: [0.0; RECURRENT_UNITS],
             sign_flips: [0; RECURRENT_UNITS],
@@ -523,13 +531,19 @@ pub struct LesionReportRow {
     pub behavior: BehaviorProfile,
 }
 
-/// Aggregated leaky-recurrent unit dynamics across a champion's held-out rollouts.
+/// Aggregated recurrent unit dynamics across a champion's held-out rollouts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryUnitDynamics {
     pub unit: usize,
     pub gate_bias: f32,
     pub mean_gate: f64,
-    /// Effective retention half-life in seconds (`ln(2) / (60 * mean_gate)`).
+    #[serde(default)]
+    pub gate_min: f64,
+    #[serde(default)]
+    pub gate_max: f64,
+    /// Geometric direct-carry retention half-life in seconds derived from
+    /// mean `ln(1 - z_t)` across rollout ticks (equals `-ln(2) / (60 * ln(1 - α))`
+    /// for constant leaky gates and tracks `∏(1 - z_t)` for intermittent MGU latches).
     pub effective_half_life_s: f64,
     pub activation_rms: f64,
     pub mean_activation: f64,
@@ -688,7 +702,11 @@ fn run_profiled_model_with_options(
             accum.ticks = accum.ticks.saturating_add(1);
             for (u, prev) in prev_sign.iter_mut().enumerate() {
                 let h = trace.hidden[u];
-                accum.gate_sum[u] += f64::from(trace.gate[u]);
+                let z = f64::from(trace.gate[u]);
+                accum.gate_sum[u] += z;
+                accum.gate_min[u] = accum.gate_min[u].min(z);
+                accum.gate_max[u] = accum.gate_max[u].max(z);
+                accum.log_keep_sum[u] += (-z).clamp(-0.999_999, 0.0).ln_1p();
                 accum.act_sum[u] += f64::from(h);
                 accum.act_sq_sum[u] += f64::from(h) * f64::from(h);
                 let sign = if h > 0.05 {
@@ -1406,6 +1424,9 @@ fn summarize_memory_dynamics(
                 total.ticks = total.ticks.saturating_add(acc.ticks);
                 for u in 0..RECURRENT_UNITS {
                     total.gate_sum[u] += acc.gate_sum[u];
+                    total.gate_min[u] = total.gate_min[u].min(acc.gate_min[u]);
+                    total.gate_max[u] = total.gate_max[u].max(acc.gate_max[u]);
+                    total.log_keep_sum[u] += acc.log_keep_sum[u];
                     total.act_sum[u] += acc.act_sum[u];
                     total.act_sq_sum[u] += acc.act_sq_sum[u];
                     total.sign_flips[u] = total.sign_flips[u].saturating_add(acc.sign_flips[u]);
@@ -1425,10 +1446,12 @@ fn summarize_memory_dynamics(
         .map(|unit| {
             let (gate_bias, fusion2_weight_rms) = stats[unit];
             let mean_gate = total.gate_sum[unit] / ticks_f;
-            let effective_half_life_s = if mean_gate >= 1.0 - 1e-6 {
+            let mean_log_keep = total.log_keep_sum[unit] / ticks_f;
+            let full_open_log = (-0.999_999_f64).ln_1p();
+            let effective_half_life_s = if mean_log_keep <= full_open_log + 1e-6 {
                 0.0
-            } else if mean_gate > 1e-6 {
-                (-ln2 / (1.0 - mean_gate).ln()) * step_seconds
+            } else if mean_log_keep < -1e-6 {
+                (-ln2 / mean_log_keep) * step_seconds
             } else {
                 999.0
             };
@@ -1436,6 +1459,8 @@ fn summarize_memory_dynamics(
                 unit,
                 gate_bias,
                 mean_gate,
+                gate_min: total.gate_min[unit],
+                gate_max: total.gate_max[unit],
                 effective_half_life_s,
                 activation_rms: (total.act_sq_sum[unit] / ticks_f).sqrt(),
                 mean_activation: total.act_sum[unit] / ticks_f,

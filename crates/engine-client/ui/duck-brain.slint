@@ -162,7 +162,7 @@ export component DuckBrainPanel inherits Rectangle {
     callback scrub(float);
     callback brain-action(string);
 
-    // 0 = causal Sensory Drivers, 1 = 32 leaky memory units, 2 = 32 fusion2 contributions.
+    // 0 = causal Sensory Drivers, 1 = 32 hybrid memory units (16 leaky + 16 MGU), 2 = 32 unit contributions.
     private property <int> center-view: 0;
     private property <bool> wide: self.width > 620px;
     private property <bool> short: self.height < 230px;
@@ -199,7 +199,7 @@ export component DuckBrainPanel inherits Rectangle {
             horizontal-alignment: center;
         }
     }
-    // Center card cycles: causal Sensory Drivers -> 32 leaky memory units -> 32 fusion2 contributions.
+    // Center card cycles: causal Sensory Drivers -> 32 hybrid memory units -> 32 unit contributions.
     if root.center-view == 0: SensoryDriversCard {
         x: root.wide ? root.mid-x : 7px;
         y: root.wide ? root.body-top : root.body-top + root.map-height + 5px;
