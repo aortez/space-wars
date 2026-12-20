@@ -54,7 +54,7 @@ impl Terrain {
             down,
             across,
         };
-        let (columns, left, right) = scan.columns(underside)?;
+        let (columns, left, right) = scan.columns(underside, MAX_SPAN)?;
         if !left || !right || columns.len() < 3 {
             return None;
         }

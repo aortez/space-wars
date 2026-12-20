@@ -91,6 +91,28 @@ impl Flexure {
         })
     }
 
+    /// Move the bearing to material cut out of its old body. Keep both
+    /// joint frames fixed in world space, including the current deflection.
+    /// Re-creating a fresh spring here would silently unload the beam.
+    pub(crate) fn transfer_root(&mut self, world: &mut PhysicsWorld, root: BodyId) -> bool {
+        if root == self.ends[1] || self.sample(world).is_none() {
+            return false;
+        }
+        let Some(next) = world.body_handle(root) else {
+            return false;
+        };
+        let old = world.impulse_joint(self.id).unwrap();
+        let mut data = old.data;
+        let frame = *world.raw.bodies[old.body1()].position() * data.local_frame1;
+        data.local_frame1 = world.raw.bodies[next].position().inverse() * frame;
+        // Both bodies, the original joint and its ownership have been validated.
+        assert!(world.remove_joint(self.id));
+        assert!(world.insert_raw_joint(self.id, root, self.ends[1], data));
+        self.ends[0] = root;
+        self.handle = world.joints[world.joint_indices[&self.id]].handle;
+        true
+    }
+
     /// Reduce the fraction of the original stiffness. Return the spring
     /// energy released at the actual bend. A zero fraction frees both ends.
     pub fn soften(&mut self, world: &mut PhysicsWorld, remaining: f32) -> Option<f32> {

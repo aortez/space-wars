@@ -73,6 +73,12 @@ impl RockJoint {
         self.link.ends()
     }
 
+    /// Move the bearing with a newly separated section without healing
+    /// damage or changing the rest angle of the existing joint.
+    pub fn transfer_root(&mut self, world: &mut PhysicsWorld, root: BodyId) -> bool {
+        self.link.transfer_root(world, root)
+    }
+
     /// Sample once per physics step. A cut shrinks the effective height
     /// shared by both faces. Bending can then propagate a crack through
     /// the depth of the slab even when no more material is being removed.

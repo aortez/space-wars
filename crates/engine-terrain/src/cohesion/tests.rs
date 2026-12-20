@@ -264,3 +264,32 @@ fn gravity_axis_rotation_and_invalid_inputs() {
             .is_none()
     );
 }
+
+#[test]
+fn dynamic_overhangs_can_follow_the_whole_contour_beyond_the_static_load_window() {
+    let field = bank(20, 3, |_| false);
+    let down = Vec2::new(0., -1.);
+    let end = CellCoord::new(30, 13);
+    assert!(field.cantilever(CellCoord::new(30, 11), down, 0.).is_none());
+    let trace = field.overhang_columns(end, down).unwrap();
+    assert_eq!(trace.len(), 20);
+    assert_eq!(trace[0][0], CellCoord::new(11, 11));
+    assert_eq!(trace[19][2], end);
+    assert_eq!(
+        field.overhang_columns(CellCoord::new(12, 11), down),
+        Some(trace)
+    );
+    let pier = bank(20, 3, |c| c.x == 30 && c.y <= 10);
+    assert!(pier.overhang_columns(end, down).is_none());
+    assert!(field.overhang_columns(end, Vec2::ZERO).is_none());
+    assert!(
+        field
+            .overhang_columns(end, Vec2::new(f32::NAN, -1.))
+            .is_none()
+    );
+    assert!(
+        field
+            .overhang_columns(CellCoord::new(20, 9), down)
+            .is_none()
+    );
+}
