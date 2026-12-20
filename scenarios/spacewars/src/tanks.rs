@@ -1752,7 +1752,13 @@ impl super::SpacewarsState {
         let spec = super::physics::tank_spec();
         let tangent = Vec2::new(up.y, -up.x);
         let wheel_center = point + up * (spec.wheel_radius + PLACEMENT_GAP);
-        let angle = up.y.atan2(up.x);
+        // The cutter follows this pose for dozens of pulses. Round only
+        // once so native and Wasm start the suspension at the same angle.
+        let angle = if self.terrain.fracture.is_some() {
+            f64::from(up.y).atan2(f64::from(up.x)) as f32
+        } else {
+            up.y.atan2(up.x)
+        };
         let chassis =
             wheel_center + up * (spec.suspension_rest_length - spec.suspension_anchor_height);
         let world = &self.physics.world;

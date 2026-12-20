@@ -2,7 +2,7 @@
 use scenario_spacewars::siege::{Siege, Site};
 
 fn main() {
-    for site in Site::ALL {
+    for site in Site::ORIGINAL {
         for reply in [false, true] {
             let mut game = Siege::new(7, site);
             let mut peak = 0f32;

@@ -2591,6 +2591,10 @@ fn spawn_cannon_shells(state: &mut SpacewarsState, dt: f32) -> Vec<DebrisState> 
 }
 
 fn update_ship_lasers(state: &mut SpacewarsState, dt: f32) {
+    // The cutter has a separate, finite capacitor and traces the final pose.
+    if state.terrain.fracture.is_some() {
+        return;
+    }
     for ship in &mut state.ships {
         // Energy-equipped ships can use the laser between actual launches,
         // including when a human holds both buttons through an empty rack.
@@ -3165,6 +3169,12 @@ fn apply_world_gravity_with_pilots(
         .values()
         .map(|fragment| fragment.assembly.body())
         .chain(terrain.wood.values().map(|wood| wood.body))
+        .chain(
+            terrain
+                .fracture
+                .iter()
+                .flat_map(|trial| trial.dust.packets.iter().map(|p| p.grain.body())),
+        )
     {
         gravity_participants.push(GravityParticipant::target(
             tagged_gravity_id(GRAVITY_TERRAIN_FRAGMENT_TAG, body.entity.value()),

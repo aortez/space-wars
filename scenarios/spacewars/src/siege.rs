@@ -6,6 +6,9 @@ use engine_terrain::{Material, MaterialId, Terrain, TerrainSurface};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
 
+pub use crate::terrain::fracture::Impact;
+use engine_rapier::terrain::{cutter::Laser, fines::DustReport};
+
 pub const STEP: Duration = Duration::from_nanos(16_666_667);
 const WARMUP: u64 = 90;
 const ROAD: f32 = 34.25;
@@ -17,10 +20,21 @@ pub enum Site {
     Crag,
     Pass,
     Spire,
+    Ridge,
+    Rift,
+    Seam,
+    Pillar,
 }
 
 impl Site {
-    pub const ALL: [Self; 3] = [Self::Crag, Self::Pass, Self::Spire];
+    pub const ORIGINAL: [Self; 3] = [Self::Crag, Self::Pass, Self::Spire];
+
+    /// Left and right runs. Only the first pair changes the geology.
+    pub const COMPARISONS: [[Self; 2]; 3] = [
+        [Self::Ridge, Self::Rift],
+        [Self::Seam; 2],
+        [Self::Pillar; 2],
+    ];
 
     fn field(self) -> Terrain {
         let rock = MaterialId(1);
@@ -45,13 +59,23 @@ impl Site {
                 let x = cell.x - 96;
                 let y = cell.y - 132;
                 let overhang = match self {
-                    Self::Crag => {
+                    Self::Crag | Self::Pillar => {
                         (-24..-22).contains(&x) && (69..94).contains(&y)
                             || (-24..=20).contains(&x) && (94..=124).contains(&y)
                     }
                     Self::Spire => {
                         (-11..-9).contains(&x) && (69..78).contains(&y)
                             || (-11..-2).contains(&x) && (78..=113).contains(&y)
+                    }
+                    Self::Ridge | Self::Rift => {
+                        (-6..=4).contains(&x)
+                            && (69..=80).contains(&y)
+                            && (self == Self::Ridge || x != 2)
+                            || x == -6 && y == 81
+                    }
+                    Self::Seam => {
+                        (-12..=-11).contains(&x) && (69..=80).contains(&y)
+                            || (-12..=0).contains(&x) && (81..=90).contains(&y)
                     }
                     Self::Pass => false,
                 };
@@ -67,10 +91,15 @@ impl Site {
         .expect("siege field")
     }
 
-    /// The two openings at each site differ by one player's decision.
+    /// The ridge pair changes only the geology. Elsewhere the seats choose the shot.
     /// Ticks start at one, after suspension settling.
     pub fn opening(self, reply: bool, tick: u64) -> (ShipIntent, SurfaceTankAction) {
-        let cannon = tick == 1 && (self != Self::Pass || reply);
+        let cannon = tick == 1
+            && match self {
+                Self::Crag | Self::Spire => true,
+                Self::Pass | Self::Pillar => reply,
+                _ => false,
+            };
         let drive = if self == Self::Crag && reply && (1..204).contains(&tick) {
             1.
         } else {
@@ -80,6 +109,9 @@ impl Site {
             Self::Crag => false,
             Self::Pass => tick == 1,
             Self::Spire => reply && tick == 40,
+            Self::Ridge | Self::Rift => tick == 16,
+            Self::Seam => tick <= 59 + u64::from(reply),
+            Self::Pillar => !reply && tick <= 40,
         };
         (
             ShipIntent {
@@ -89,6 +121,12 @@ impl Site {
             SurfaceTankAction {
                 drive,
                 brake: drive == 0.,
+                // A quarter second of pan raises the barrel from 15° to 25°.
+                aim: if matches!(self, Self::Ridge | Self::Rift) && tick <= 15 {
+                    1.
+                } else {
+                    0.
+                },
                 fire,
                 ..Default::default()
             },
@@ -111,6 +149,9 @@ impl Siege {
             Site::Crag => (8., 34., 45.),
             Site::Pass => (0., 33., 52.),
             Site::Spire => (6., 31., 15.),
+            Site::Ridge | Site::Rift => (6., 31., 15.),
+            Site::Seam => (6., 31., 5.),
+            Site::Pillar => (8., 34., 5.),
         };
         let mut state = SpacewarsScenario::init_tank_proving_ground(seed);
         let orbit: f32 = 260.;
@@ -179,6 +220,10 @@ impl Siege {
         // Establish the first planet pose before casting onto the road.
         SpacewarsScenario::step(&mut state, &[], STEP);
         let p = state.planets[0];
+        let ridge = matches!(site, Site::Ridge | Site::Rift);
+        if !Site::ORIGINAL.contains(&site) {
+            terrain::fracture::enable(&mut state, !ridge);
+        }
         let local = Vec2::new(x, ROAD + 3.);
         let tank = state
             .place_tank_within(
@@ -188,6 +233,9 @@ impl Siege {
                 65536,
             )
             .expect("siege tank on road");
+        if ridge {
+            terrain::fracture::coat(&mut state, Vec2::new(-1., 40.25));
+        }
         for _ in 1..WARMUP {
             state.command_tank(
                 tank,
@@ -220,6 +268,39 @@ impl Siege {
         }
     }
 
+    /// Solid cells, full clods and loose fines in full-cell equivalents.
+    pub fn material_cells(&self) -> u64 {
+        let d = self.world.terrain_diagnostics();
+        d.occupied_cells
+            + d.loose_cells as u64
+            + self
+                .world
+                .terrain
+                .fracture
+                .as_ref()
+                .map_or(0, |t| t.dust.cells() as u64)
+    }
+
+    pub fn impact(&self) -> Option<&Impact> {
+        Some(&self.world.terrain.fracture.as_ref()?.last)
+    }
+    pub fn dust(&self) -> DustReport {
+        self.world
+            .terrain
+            .fracture
+            .as_ref()
+            .map(|t| t.dust.report())
+            .unwrap_or_default()
+    }
+    pub fn lasers(&self) -> Option<&[Laser; 2]> {
+        Some(&self.world.terrain.fracture.as_ref()?.guns)
+    }
+    pub fn toggle_cutter(&mut self) {
+        if let Some(t) = &mut self.world.terrain.fracture {
+            t.guns[1].enabled ^= true;
+        }
+    }
+
     pub fn tick(&self) -> u64 {
         self.world.tick - WARMUP
     }
@@ -230,7 +311,9 @@ impl Siege {
     }
 
     /// Native clients already encode change-only ship inputs.
-    pub fn step_actions(&mut self, actions: &[Action], input: SurfaceTankAction) -> StepResult {
+    pub fn step_actions(&mut self, actions: &[Action], mut input: SurfaceTankAction) -> StepResult {
+        let cut = input.fire && self.lasers().is_some_and(|pair| pair[1].enabled);
+        input.fire &= !cut;
         let physics = &mut self.world.physics;
         if let Some(previous) = physics.tanks.current_command(self.tank) {
             let command = input.command(previous, STEP.as_secs_f32());
@@ -238,7 +321,9 @@ impl Siege {
                 .tanks
                 .command_for(&mut physics.world, self.tank, DRIVER, command);
         }
-        SpacewarsScenario::step(&mut self.world, actions, STEP)
+        let result = SpacewarsScenario::step(&mut self.world, actions, STEP);
+        terrain::fracture::fire(&mut self.world, self.tank, cut);
+        result
     }
 
     pub fn local(&self, at: Vec2) -> Vec2 {
@@ -255,14 +340,16 @@ impl Siege {
     }
 
     pub fn frame(&self, camera: Camera2) -> RenderFrame {
-        render_state_with_camera(
+        let mut frame = render_state_with_camera(
             &self.world,
             camera,
             RenderOptions {
                 show_ship_labels: false,
                 ..RenderOptions::player()
             },
-        )
+        );
+        terrain::fracture::draw(&self.world, &mut frame);
+        frame
     }
 }
 

@@ -12,12 +12,14 @@ const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         "Orbital Siege / P1 ship and P2 tank. R restarts.\n",
         "Ship   A/D steer, W thrust, S brake, X reverse, K cannon, Space laser, J wings.\n",
         "Tank   Num 4/6 drive, release to brake. Hold PageDown to aim with 4/6 and set power with 8/5. Home fires.\n",
+        "Ridge / Seam / Pillar   Space cuts rock. T switches tank weapon.\n",
         "Pads   Ship uses standard controls. Tank drives with left stick, aims with right stick and fires with X."
     ),
     ..TERRAIN_REGISTRATION
 };
 
-pub(super) struct Trial(Siege);
+const TOOL: u32 = u32::from_le_bytes(*b"CUTR");
+pub(super) struct Trial(Siege, bool);
 
 impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
@@ -25,9 +27,13 @@ impl Trial {
             "crag" => Site::Crag,
             "pass" => Site::Pass,
             "spire" => Site::Spire,
+            "ridge" => Site::Ridge,
+            "rift" => Site::Rift,
+            "seam" => Site::Seam,
+            "pillar" => Site::Pillar,
             _ => return None,
         };
-        Some(Self(Siege::new(seed, site)))
+        Some(Self(Siege::new(seed, site), false))
     }
 
     fn view(&self, center: Vec2, height: f32, label: String) -> RenderFrame {
@@ -58,6 +64,13 @@ impl ClientScenario for Trial {
         if dt.is_zero() || (self.0.tick() == 0 && actions.is_empty()) {
             return StepResult { terminated: false };
         }
+        let switch = actions
+            .iter()
+            .any(|a| matches!(a, Action::Scenario { kind: TOOL, .. }));
+        if switch && !self.1 {
+            self.0.toggle_cutter();
+        }
+        self.1 = switch;
         let control = actions
             .iter()
             .find_map(SurfaceTankAction::decode)
@@ -74,6 +87,9 @@ impl ClientScenario for Trial {
     fn map_input(&self, input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
         let mut actions = input.actions_for_spacewars(&self.0.world, false, [false; 2]);
         actions.retain(|a| SpacewarsAction::decode(a).is_some_and(|s| s.player() == 0));
+        if self.0.lasers().is_some() && input.is_pressed(crate::input::GameKey::TerrainTool) {
+            actions.push(Action::scenario(TOOL, vec![]));
+        }
         let mut tank =
             input.surface_tank_input(1, input.surface_pilot_input(1, SurfaceKeys::InTank));
         // Save the opening until either player acts. The ship otherwise
@@ -101,7 +117,7 @@ impl ClientScenario for Trial {
         let overview = ((offset.x.abs() + 77.) / aspect).max(offset.y.abs() + 77.) * 1.25;
         let base = p.position + Vec2::new(0., 42.).rotate_radians(p.wrapper_angle);
         let mut focus = base;
-        let status = if let Some(t) = w.tank_snapshot(self.0.tank) {
+        let mut status = if let Some(t) = w.tank_snapshot(self.0.tank) {
             let delta = t.assembly.chassis.position - base;
             if delta.length() > 10. {
                 focus += delta.normalized() * (delta.length() - 10.);
@@ -122,7 +138,7 @@ impl ClientScenario for Trial {
         } else {
             "P2   Tank lost     R to restart".into()
         };
-        let pilot = if self.0.tick() == 0 {
+        let mut pilot = if self.0.tick() == 0 {
             format!("{:?}   K to fire   /   Move to start", self.0.site)
         } else {
             format!(
@@ -132,6 +148,22 @@ impl ClientScenario for Trial {
                 self.0.tick() as f32 / 60.
             )
         };
+        if let Some([p1, p2]) = self.0.lasers() {
+            pilot = format!(
+                "P1   Ship {:.0}   Cutter {:.1} kJ   Dust {}",
+                ship.life,
+                p1.charge_kj,
+                self.0.dust().packets
+            );
+            if w.tank_snapshot(self.0.tank).is_some() {
+                let weapon = if p2.enabled {
+                    format!("Cutter {:.1} kJ", p2.charge_kj)
+                } else {
+                    String::from("Cannon")
+                };
+                status += &format!("   T   {weapon}");
+            }
+        }
         vec![
             self.view(center, overview, pilot),
             self.view(focus, 53f32.max(40. / aspect), status),
@@ -157,8 +189,23 @@ mod tests {
     use scenario_spacewars::siege::STEP;
 
     #[test]
+    fn holding_the_tool_key_switches_once() {
+        let mut game = Trial(Siege::new(7, Site::Ridge), false);
+        let mut input = ClientInput::default();
+        for (pressed, enabled) in [(true, true), (true, true), (false, true), (true, false)] {
+            if pressed {
+                input.press(GameKey::TerrainTool)
+            } else {
+                input.release(GameKey::TerrainTool)
+            }
+            let actions = game.map_input(&mut input, false);
+            game.step(&actions, STEP);
+            assert_eq!(game.0.lasers().unwrap()[1].enabled, enabled);
+        }
+    }
+    #[test]
     fn the_opening_waits_and_each_seat_controls_its_own_vehicle() {
-        let mut game = Trial(Siege::new(7, Site::Crag));
+        let mut game = Trial(Siege::new(7, Site::Crag), false);
         let mut input = ClientInput::default();
         let idle = game.map_input(&mut input, false);
         game.step(&idle, STEP);

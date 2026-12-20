@@ -98,8 +98,8 @@ outside the solids.
 
 The trial has a 384-grain limit. A full pool can refuse a release. The
 planet's orbit and spin do not recoil. The anchored terrain remains solid
-until cut free. Scorched's finer dust subdivision, stress propagation
-through attached terrain and cutting laser are separate experiments.
+until cut free. See [Orbital Fracture](orbital-fracture.md) for fine dust,
+impact waves through attached rock and a cutting laser for each seat.
 The tank seat here has no walking pilot or dismount sequence.
 
 ## Repeat the checks

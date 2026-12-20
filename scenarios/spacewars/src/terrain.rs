@@ -19,6 +19,7 @@ pub(crate) mod loose;
 pub(super) use loose::render_loose;
 mod destruction;
 mod diagnostics;
+pub(super) mod fracture;
 pub use diagnostics::TerrainDiagnostics;
 mod motion_trace;
 pub(super) use motion_trace::capture_motion;
@@ -74,6 +75,7 @@ pub(super) struct TerrainState {
     pub fixture: bool,
     /// Orbital Siege uses the sortie cannon and load-bearing detached terrain.
     pub siege: bool,
+    pub fracture: Option<Box<fracture::Trial>>,
     pub legacy_services: bool,
     pub follow_ship: bool,
     previous_controls: [bool; 2],
@@ -102,6 +104,7 @@ impl Default for TerrainState {
             next_fragment: FRAGMENT_ID_BASE,
             fixture: false,
             siege: false,
+            fracture: None,
             legacy_services: true,
             follow_ship: false,
             previous_controls: [false; 2],
@@ -401,6 +404,7 @@ pub(super) fn commit(state: &mut SpacewarsState) {
     let pending = std::mem::take(&mut state.terrain.pending);
     #[cfg(feature = "ccd-diagnostics")]
     let releases_span = step_diagnostics::Scope::new("terrain.releases");
+    fracture::commit(state);
     let pending = loose::commit_releases(state, pending);
     #[cfg(feature = "ccd-diagnostics")]
     drop(releases_span);
@@ -515,6 +519,7 @@ pub(super) fn commit(state: &mut SpacewarsState) {
     #[cfg(feature = "ccd-diagnostics")]
     let deposits_span = step_diagnostics::Scope::new("terrain.deposits");
     loose::commit_deposits(state);
+    fracture::settle(state);
     #[cfg(feature = "ccd-diagnostics")]
     drop(deposits_span);
     #[cfg(feature = "ccd-diagnostics")]
@@ -569,6 +574,11 @@ fn reconcile_support(state: &mut SpacewarsState) {
 
 pub(super) fn queue_cannon_hits(state: &mut SpacewarsState) {
     state.terrain.cannon_struck.clear();
+    // The fracture trial needs the weapon ledger to settle the shot first.
+    // Consuming the shell here would also give it a second, radial crater.
+    if state.terrain.fracture.is_some() {
+        return;
+    }
     if state.terrain.planets.is_empty() {
         return;
     }

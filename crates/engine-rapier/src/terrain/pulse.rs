@@ -1,11 +1,11 @@
 //! Short elastic response of the field at a real contact. A half-metre cell
 //! weighs 0.25 t in the terrain solver. Match that mass with a slice of rock.
 use super::{Terrain, Vec2, fines as dust};
-use engine_terrain::MaterialId;
+use engine_material::ROCK;
+use engine_terrain::{Brush, CellCoord, EditMode, MaterialId, TerrainEdit};
+
 /// One unit of intact reference rock strength, in damage points.
 pub const HARDNESS: u8 = 100;
-use engine_material::ROCK;
-use engine_terrain::{Brush, CellCoord, EditMode, TerrainEdit};
 
 pub const DEPTH: f32 = 1. / ROCK.density;
 // A quarter cell per integration step. In the time followed here a

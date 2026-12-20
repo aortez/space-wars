@@ -342,19 +342,30 @@ impl Dust {
         bank: &TerrainFragment,
         crest: Vec2,
     ) {
-        let pose = world.motion(bank.assembly.body()).unwrap();
-        let at = bank
-            .terrain
+        self.coat_surface(world, next_id, bank.assembly.body(), &bank.terrain, crest);
+    }
+
+    /// One cell's worth of loose material at a level local crest.
+    pub fn coat_surface(
+        &mut self,
+        world: &mut PhysicsWorld,
+        next_id: &mut u64,
+        body: BodyId,
+        terrain: &Terrain,
+        crest: Vec2,
+    ) {
+        let pose = world.motion(body).unwrap();
+        let at = terrain
             .local_to_cell(crest - Vec2::splat(CELL_SIZE * 0.5))
             .unwrap();
-        let cell = bank.terrain.cell(at).unwrap();
+        let cell = terrain.cell(at).unwrap();
         for i in 0..PER_CELL {
             let x = (i as f32 - 0.5 * (PER_CELL - 1) as f32) * WIDTH * 1.5;
             let at = crest + Vec2::new(x, WIDTH * 0.5);
             self.insert(world, next_id, pose, pose.position, cell, at);
             self.packets.last_mut().unwrap().on_starting_strip = true;
         }
-        self.totals.initial_cells = 1;
+        self.totals.initial_cells += 1;
     }
 
     /// Pay for lateral scatter from the cell's launch energy. Parent

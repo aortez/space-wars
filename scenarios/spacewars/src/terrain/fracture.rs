@@ -1,0 +1,386 @@
+//! Material impacts in Orbital Siege. One physical release per paid shot.
+//! Queued contacts stay in the local coordinates of the struck body.
+use super::*;
+use engine_material::Part;
+use engine_rapier::{
+    terrain::{
+        GrainRotation, PreparedRelease, TerrainBodyMut,
+        cutter::Laser,
+        fines::{Dust, PER_CELL},
+        pulse,
+    },
+    world::{
+        PhysicsWorld,
+        weapon::{Exclusion, Recipient, ShotContact, WeaponEvent},
+    },
+};
+mod cutter;
+pub(crate) use cutter::fire;
+
+const MAX_PIECES: usize = 64;
+
+#[derive(Clone, Debug, Default)]
+pub struct Impact {
+    /// Energy in kJ allocated to the struck body, then spent breaking
+    /// bonds and launching material in that body's reference frame.
+    pub work: f32,
+    pub fracture: f32,
+    pub kinetic: f32,
+    pub cracked: usize,
+    pub coarse: usize,
+    pub pulverized: usize,
+    pub shaken: usize,
+    pub detached_tonnes: f32,
+    pub refused: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Strike {
+    source: u64,
+    body: PhysicsId,
+    local: ContactPoint,
+    work: f32,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Trial {
+    pub dust: Dust,
+    pub pending: Vec<Strike>,
+    pub last: Impact,
+    pub guns: [Laser; 2],
+}
+
+impl Trial {
+    pub fn audit(&self, world: &PhysicsWorld, ground: &Terrain) -> Result<(), TerrainError> {
+        for gun in &self.guns {
+            gun.audit()?;
+        }
+        self.dust.audit(world, ground)
+    }
+}
+
+pub(crate) fn enable(state: &mut SpacewarsState, cutter: bool) {
+    let mut dust = Dust::on_planet(state.terrain.planets[&0].assembly.body());
+    dust.rotation = GrainRotation::Wide;
+    // Fines must pass both halves of the Spacewars solid collision filter.
+    dust.groups = physics::terrain_spec().collision_groups;
+    let mut guns = [Laser::new(); 2];
+    guns[1].enabled = cutter;
+    state.terrain.fracture = Some(Box::new(Trial {
+        dust,
+        guns,
+        pending: vec![],
+        last: Impact::default(),
+    }));
+}
+
+pub(crate) fn coat(state: &mut SpacewarsState, crest: Vec2) {
+    let mut trial = state.terrain.fracture.take().unwrap();
+    let p = &state.terrain.planets[&0];
+    trial.dust.coat_surface(
+        &mut state.physics.world,
+        &mut state.terrain.next_fragment,
+        p.assembly.body(),
+        &p.field,
+        crest,
+    );
+    register(state, &trial.dust.packets);
+    state.terrain.fracture = Some(trial);
+}
+
+pub(crate) fn contact(terrain: Option<&TerrainState>, id: PhysicsId) -> ShotContact {
+    let Some(t) = terrain else {
+        return ShotContact::Stop;
+    };
+    if t.fracture.as_ref().is_some_and(|f| f.dust.contains(id)) {
+        ShotContact::Pass
+    } else if let Some(field) = t.field(id) {
+        ShotContact::Surface {
+            radius: field.cell_size() * 0.5,
+            thickness: pulse::DEPTH,
+        }
+    } else {
+        ShotContact::Stop
+    }
+}
+
+// Only work delivered to this particular surface is available. Energy going
+// to armor, other blast recipients or the shell itself never reaches the rock.
+pub(crate) fn strikes(
+    terrain: &TerrainState,
+    world: &PhysicsWorld,
+    events: &[WeaponEvent],
+) -> Vec<Strike> {
+    let mut out = Vec::new();
+    for event in events {
+        let WeaponEvent::Stopped {
+            source,
+            body,
+            point,
+            normal,
+            ..
+        } = *event
+        else {
+            continue;
+        };
+        if terrain.field(body.entity).is_none() {
+            continue;
+        }
+        let Some(motion) = world.motion(body) else {
+            continue;
+        };
+        let work = events
+            .iter()
+            .filter_map(|e| match *e {
+                WeaponEvent::Excluded {
+                    source: s,
+                    part: Part::Kinetic | Part::Payload,
+                    recipient: Recipient::Unmodeled(b),
+                    reason: Exclusion::Unmodeled,
+                    energy,
+                } if s == source && b == body => Some(energy),
+                _ => None,
+            })
+            .sum();
+        out.push(Strike {
+            source,
+            body: body.entity,
+            work,
+            local: ContactPoint {
+                position: GrainRotation::Wide.rotate(point - motion.position, -motion.angle),
+                normal: GrainRotation::Wide.rotate(normal, -motion.angle),
+            },
+        });
+    }
+    out
+}
+
+pub(crate) fn queue(terrain: &mut TerrainState, strikes: Vec<Strike>) {
+    let trial = terrain.fracture.as_mut().unwrap();
+    for strike in strikes {
+        terrain.cannon_struck.push(strike.source);
+        if trial.pending.len() < MAX_CANNON_HITS {
+            terrain.cannon_hits += 1;
+            trial.pending.push(strike);
+        } else {
+            terrain.budget_skips += 1;
+        }
+    }
+}
+
+fn source(terrain: &TerrainState, id: PhysicsId) -> Option<(&Terrain, &TerrainGeometry)> {
+    if let Some(f) = terrain.fragments.get(&id.value()) {
+        return Some((&f.terrain, &f.geometry));
+    }
+    let f = terrain.planets.get(&physics::planet_index(id)?)?;
+    Some((&f.field, &f.geometry))
+}
+
+/// Admission precedes any field change. Packets, clods and disconnected
+/// solids draw from one monotonically increasing range of physics IDs.
+fn release(
+    state: &mut SpacewarsState,
+    id: PhysicsId,
+    plan: PreparedRelease,
+    packets: usize,
+) -> Option<f32> {
+    let t = &mut state.terrain;
+    let pool = t.loose.as_mut().unwrap();
+    let count = plan.fragment_count();
+    let slots = count + plan.grain_count() + packets;
+    let capacity = pool.release_capacity(plan.grain_count());
+    if !capacity.fits()
+        || t.fragments.len() + count > MAX_PIECES
+        || t.next_fragment.checked_add(slots as u64).is_none_or(|end| {
+            (t.next_fragment..end).any(|i| state.physics.world.contains_entity(PhysicsId::new(i)))
+        })
+    {
+        if !capacity.fits() {
+            t.last_capacity_rejection = Some(capacity);
+        }
+        t.rejected_releases += 1;
+        return None;
+    }
+    let previous = pool.len();
+    let body = if let Some(f) = t.fragments.get_mut(&id.value()) {
+        f.into()
+    } else {
+        let p = t.planets.get_mut(&physics::planet_index(id)?)?;
+        TerrainBodyMut {
+            terrain: &mut p.field,
+            geometry: &mut p.geometry,
+            assembly: &mut p.assembly,
+        }
+    };
+    let result = pool
+        .commit(&mut state.physics.world, body, plan, &mut t.next_fragment)
+        .expect("admitted fracture");
+    let mass = result
+        .fragments
+        .iter()
+        .filter_map(|f| state.physics.world.body_mass(f.assembly.body()))
+        .sum();
+    loose::register_release(state, id, previous, result);
+    Some(mass)
+}
+
+pub(super) fn commit(state: &mut SpacewarsState) {
+    let Some(mut trial) = state.terrain.fracture.take() else {
+        return;
+    };
+    for strike in std::mem::take(&mut trial.pending) {
+        let mut report = Impact {
+            work: strike.work,
+            ..Default::default()
+        };
+        if strike.work.is_finite() && strike.work > 0. {
+            displace(state, &mut trial.dust, strike, &mut report);
+        }
+        trial.last = report;
+    }
+    state.terrain.fracture = Some(trial);
+}
+
+fn displace(state: &mut SpacewarsState, dust: &mut Dust, hit: Strike, r: &mut Impact) {
+    let id = hit.body;
+    let Some((field, geometry)) = source(&state.terrain, id) else {
+        return;
+    };
+    let Some(entry) = geometry.contact_cell(field, hit.local.position, hit.local.normal) else {
+        return;
+    };
+    let world = &state.physics.world;
+    let body = physics::primary_body(id);
+    let pose = world.motion(body).unwrap();
+    let center = world.center_of_mass(body).unwrap();
+    let mut lifts = dust.supported_by(world, id, field, geometry);
+    let result = pulse::solve(
+        field,
+        entry,
+        hit.local.normal,
+        r.work,
+        dust.room(),
+        &mut lifts,
+    );
+    if !result.edits.is_empty() {
+        let (plan, ejecta) = result.prepare(field);
+        let fine = ejecta.fine_count();
+        let before = state.terrain.loose.as_ref().unwrap().len();
+        let Some(mass) = release(state, id, plan, fine * PER_CELL) else {
+            r.refused = true;
+            return;
+        };
+        r.detached_tonnes = mass;
+        r.fracture = result.fracture;
+        r.cracked = result.edits.len() - result.kicks.len();
+        r.pulverized = fine;
+        r.coarse = result.kicks.len() - fine;
+        dust.totals.kept_coarse += result.limited as u64;
+        let first = dust.packets.len();
+        r.kinetic = ejecta.launch(
+            &mut state.physics.world,
+            dust,
+            &mut state.terrain.next_fragment,
+            pose,
+            center,
+            state.terrain.loose.as_ref().unwrap().iter().skip(before),
+        );
+        register(state, &dust.packets[first..]);
+    }
+    for lift in lifts {
+        if lift.apply(&mut state.physics.world, pose.angle) {
+            r.shaken += 1;
+            r.kinetic += lift.energy();
+        }
+    }
+}
+
+fn register(state: &mut SpacewarsState, packets: &[engine_rapier::terrain::fines::Packet]) {
+    state
+        .physics
+        .terrain_fragments
+        .extend(packets.iter().map(|p| p.grain.id().value()));
+    state.physics.material_queries_dirty |= !packets.is_empty();
+}
+
+// A later cut may reopen a packed cell or free it as part of a fragment.
+fn refresh_deposits(dust: &mut Dust, field: &Terrain) {
+    dust.deposits.retain(|&(x, y)| {
+        field
+            .cell(CellCoord::new(x, y))
+            .is_some_and(|c| c.material != MaterialId::VOID)
+    });
+}
+
+pub(super) fn settle(state: &mut SpacewarsState) {
+    let t = &mut state.terrain;
+    let Some(trial) = &mut t.fracture else { return };
+    let dust = &mut trial.dust;
+    let p = t.planets.get_mut(&0).unwrap();
+    refresh_deposits(dust, &p.field);
+    let ground = TerrainBodyMut {
+        terrain: &mut p.field,
+        geometry: &mut p.geometry,
+        assembly: &mut p.assembly,
+    };
+    if dust
+        .settle_on(&mut state.physics.world, ground, state.tick)
+        .is_some()
+    {
+        p.hash = p.field.hash();
+        p.supported = p.footing.iter().all(|at| {
+            p.field
+                .cell(*at)
+                .is_some_and(|c| c.material != MaterialId::VOID)
+        });
+        state.physics.material_queries_dirty = true;
+        state
+            .physics
+            .terrain_fragments
+            .retain(|id| state.physics.world.contains_entity(PhysicsId::new(*id)));
+    }
+}
+
+pub(crate) fn draw(state: &SpacewarsState, frame: &mut RenderFrame) {
+    let Some(trial) = &state.terrain.fracture else {
+        return;
+    };
+    for p in &trial.dust.packets {
+        let motion = state.physics.world.motion(p.grain.body()).unwrap();
+        let color = if p.on_starting_strip {
+            RenderColor::rgb(90. / 255., 1., 0.9)
+        } else if p.resting() {
+            RenderColor::rgb(0.83, 0.63, 0.38)
+        } else {
+            RenderColor::rgb(1., 0.87, 0.56)
+        };
+        frame.push_primitive(
+            PLANET_LAYER + 2,
+            RenderPrimitive::Circle(RenderCircle {
+                center: render_point(motion.position),
+                radius: p.grain.radius(),
+                fill: Some(Fill::new(color)),
+                stroke: None,
+            }),
+        );
+    }
+    for (gun, color) in trial.guns.iter().zip([
+        RenderColor::rgb(0.39, 1., 0.88),
+        RenderColor::rgb(1., 0.44, 0.30),
+    ]) {
+        let Some(beam) = gun.active_beam(state.tick) else {
+            continue;
+        };
+        frame.push_primitive(
+            LASER_LAYER,
+            RenderPrimitive::Line(engine_common::RenderLine::new(
+                render_point(beam.from),
+                render_point(beam.to),
+                Stroke::new(color, 1.6),
+            )),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;

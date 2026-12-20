@@ -301,7 +301,7 @@ pub(super) fn disturb_mined(terrain: &mut TerrainState, id: PhysicsId, cells: &[
 }
 
 // Release causes share the same registry, query-cache and support boundary.
-fn register_release(
+pub(super) fn register_release(
     state: &mut SpacewarsState,
     id: PhysicsId,
     previous: usize,
