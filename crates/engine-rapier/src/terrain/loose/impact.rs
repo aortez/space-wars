@@ -3,7 +3,9 @@
 use super::*;
 use crate::world::{BodyKind, ContactPoint};
 use engine_terrain::Brush;
+mod collision;
 mod landing;
+pub use collision::{RockCollision, RockFace};
 pub use landing::Landing;
 
 #[derive(Debug, Clone, Copy, PartialEq)]

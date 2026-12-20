@@ -14,6 +14,7 @@ use engine_rapier::{
         weapon::{Exclusion, Recipient, ShotContact, WeaponEvent},
     },
 };
+pub(crate) mod collision;
 mod cutter;
 pub(crate) mod landing;
 pub(crate) mod rockfall;
@@ -61,6 +62,7 @@ pub(crate) struct Trial {
     pub shelves: Vec<shelf::Shelf>,
     pub survey: Option<shelf::Survey>,
     pub landings: Option<Box<landing::Landings>>,
+    pub collisions: Option<Box<collision::Collisions>>,
 }
 
 impl Trial {
@@ -89,6 +91,7 @@ pub(crate) fn enable(state: &mut SpacewarsState, cutter: bool) {
         shelves: Vec::new(),
         survey: None,
         landings: None,
+        collisions: None,
         pending: vec![],
         last: Impact::default(),
     }));
@@ -221,6 +224,20 @@ fn release(
     commit_release(state, id, plan, packets)
 }
 
+fn admit(state: &mut SpacewarsState, pieces: usize, clods: usize, packets: usize) -> bool {
+    let room = can_allocate(state, pieces + clods + packets);
+    let t = &mut state.terrain;
+    let capacity = t.loose.as_ref().unwrap().release_capacity(clods);
+    if !capacity.fits() || t.fragments.len() + pieces > MAX_PIECES || !room {
+        if !capacity.fits() {
+            t.last_capacity_rejection = Some(capacity);
+        }
+        t.rejected_releases += 1;
+        return false;
+    }
+    true
+}
+
 fn commit_release(
     state: &mut SpacewarsState,
     id: PhysicsId,
@@ -228,18 +245,11 @@ fn commit_release(
     packets: usize,
 ) -> Option<(usize, f32)> {
     let count = plan.fragment_count();
-    let slots = count + plan.grain_count() + packets;
-    let room = can_allocate(state, slots);
-    let t = &mut state.terrain;
-    let pool = t.loose.as_mut().unwrap();
-    let capacity = pool.release_capacity(plan.grain_count());
-    if !capacity.fits() || t.fragments.len() + count > MAX_PIECES || !room {
-        if !capacity.fits() {
-            t.last_capacity_rejection = Some(capacity);
-        }
-        t.rejected_releases += 1;
+    if !admit(state, count, plan.grain_count(), packets) {
         return None;
     }
+    let t = &mut state.terrain;
+    let pool = t.loose.as_mut().unwrap();
     let previous = pool.len();
     let body = if let Some(f) = t.fragments.get_mut(&id.value()) {
         f.into()
@@ -293,6 +303,9 @@ pub(super) fn commit(state: &mut SpacewarsState) {
     if let Some(landings) = &mut trial.landings {
         landings.commit(state, &mut trial.dust);
     }
+    if let Some(collisions) = &mut trial.collisions {
+        collisions.commit(state, &mut trial.dust);
+    }
     state.terrain.fracture = Some(trial);
 }
 
@@ -329,7 +342,6 @@ fn displace(
     let world = &state.physics.world;
     let body = physics::primary_body(id);
     let pose = world.motion(body).unwrap();
-    let center = world.center_of_mass(body).unwrap();
     let mut lifts = dust.supported_by(world, id, field, geometry);
     let result = if let Some(wave) = planet_wave.as_deref_mut() {
         wave.solve(
@@ -350,32 +362,13 @@ fn displace(
             &mut lifts,
         )
     };
-    if !result.edits.is_empty() {
-        let (plan, ejecta) = result.prepare(field);
-        let fine = ejecta.fine_count();
-        let before = state.terrain.loose.as_ref().unwrap().len();
+    if let Some(cut) = Cut::prepare(id, field, result) {
         let first_piece = state.terrain.next_fragment;
-        let Some((_, mass)) = release(state, id, plan, fine * PER_CELL) else {
-            r.refused = true;
+        cut.apply(state, dust, r);
+        if r.refused {
             return;
-        };
-        r.detached_tonnes = mass;
-        r.fracture = result.fracture;
-        r.cracked = result.edits.len() - result.kicks.len();
-        r.pulverized = fine;
-        r.coarse = result.kicks.len() - fine;
-        dust.totals.kept_coarse += result.limited as u64;
-        let first = dust.packets.len();
-        r.kinetic = ejecta.launch(
-            &mut state.physics.world,
-            dust,
-            &mut state.terrain.next_fragment,
-            pose,
-            center,
-            state.terrain.loose.as_ref().unwrap().iter().skip(before),
-        );
-        register(state, &dust.packets[first..]);
-        if mass > 0.
+        }
+        if r.detached_tonnes > 0.
             && id == physics::planet_entity(0)
             && let Some(wave) = planet_wave
         {
@@ -403,6 +396,62 @@ fn displace(
             }
             r.kinetic += lift.energy();
         }
+    }
+}
+
+// Keep the full release plan unpublished until every participating
+// field has been checked. Ejecta inherits each body's solved motion.
+struct Cut {
+    id: PhysicsId,
+    result: pulse::Response,
+    plan: PreparedRelease,
+    ejecta: pulse::Ejecta,
+}
+impl Cut {
+    fn prepare(id: PhysicsId, field: &Terrain, result: pulse::Response) -> Option<Self> {
+        if result.edits.is_empty() {
+            return None;
+        }
+        let (plan, ejecta) = result.prepare(field);
+        Some(Self {
+            id,
+            result,
+            plan,
+            ejecta,
+        })
+    }
+    fn apply(self, state: &mut SpacewarsState, dust: &mut Dust, r: &mut Impact) {
+        let Self {
+            id,
+            result,
+            plan,
+            ejecta,
+        } = self;
+        let body = physics::primary_body(id);
+        let pose = state.physics.world.motion(body).unwrap();
+        let center = state.physics.world.center_of_mass(body).unwrap();
+        let fine = ejecta.fine_count();
+        let before = state.terrain.loose.as_ref().unwrap().len();
+        let Some((_, mass)) = release(state, id, plan, fine * PER_CELL) else {
+            r.refused = true;
+            return;
+        };
+        r.detached_tonnes = mass;
+        r.fracture = result.fracture;
+        r.cracked = result.edits.len() - result.kicks.len();
+        r.pulverized = fine;
+        r.coarse = result.kicks.len() - fine;
+        dust.totals.kept_coarse += result.limited as u64;
+        let first = dust.packets.len();
+        r.kinetic = ejecta.launch(
+            &mut state.physics.world,
+            dust,
+            &mut state.terrain.next_fragment,
+            pose,
+            center,
+            state.terrain.loose.as_ref().unwrap().iter().skip(before),
+        );
+        register(state, &dust.packets[first..]);
     }
 }
 

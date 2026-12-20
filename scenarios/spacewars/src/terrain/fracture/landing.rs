@@ -45,6 +45,10 @@ impl Landings {
         }
     }
 
+    pub(crate) fn source(&self) -> Option<BodyId> {
+        self.pending.map(|(_, hit)| hit.body)
+    }
+
     pub fn pending(&self) -> bool {
         self.pending.is_some()
     }

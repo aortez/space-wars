@@ -159,3 +159,7 @@ and `breakthrough-thick`. Use **Num 4/6** to drive. Hold **PageDown**
 with **4/6** to aim or **8/5** to change power. **Home** fires, **T**
 changes weapons and **R** resets. The browser player includes the
 timed comparisons, history and pulse viewers.
+
+[Orbital Collision](orbital-collision.md) lets two moving blocks
+break each other before they reach the floor. The first comparison
+uses the same shot and solid two-metre floor as this experiment.

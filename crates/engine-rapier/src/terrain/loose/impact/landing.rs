@@ -14,7 +14,7 @@ pub struct Landing {
 }
 
 impl Incoming {
-    fn solved(world: &PhysicsWorld, id: BodyId) -> Option<Self> {
+    pub(super) fn solved(world: &PhysicsWorld, id: BodyId) -> Option<Self> {
         Some(Self {
             motion: world.motion(id)?,
             center: world.center_of_mass(id)?,

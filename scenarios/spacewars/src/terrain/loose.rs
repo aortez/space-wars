@@ -589,7 +589,14 @@ pub(crate) fn sample_impacts(state: &mut SpacewarsState) {
             let p = &state.terrain.planets[&0];
             landings.sample(pool, &state.physics.world, p.assembly.body(), &p.field);
         }
-        pool.sample_impact_contacts(&state.physics.world);
+        if let Some(trial) = state.terrain.fracture.as_mut()
+            && let Some(collisions) = &mut trial.collisions
+        {
+            let used = trial.landings.as_ref().and_then(|l| l.source());
+            collisions.sample(pool, &state.physics.world, used);
+        } else {
+            pool.sample_impact_contacts(&state.physics.world);
+        }
     }
 }
 pub(super) fn commit_impacts(state: &mut SpacewarsState) {

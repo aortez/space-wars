@@ -452,3 +452,58 @@ fn landing_spends_only_lost_motion_and_expires_with_the_capture() {
         assert!(paid);
     }
 }
+
+fn meeting(drift: Vec2, speed: f32, skip: bool) -> Option<RockCollision> {
+    let (mut world, a, mut pool) = fixture(40., 0., config());
+    let pos = Vec2::new(8.125, 42.);
+    let b = TerrainFragment::insert(
+        &mut world,
+        PhysicsId::new(3),
+        DetachedTerrain {
+            terrain: a.terrain.clone(),
+            parent_offset: Vec2::ZERO,
+        },
+        BodyMotion {
+            position: pos,
+            angle: 0.,
+            linear_velocity: drift - Vec2::X * speed,
+            angular_velocity: 0.,
+        },
+        pos,
+        TerrainSpec::default(),
+    )
+    .unwrap();
+    let id = a.assembly.body();
+    world.set_velocity(id, drift + Vec2::X * speed, 0., true);
+    for _ in 0..12 {
+        pool.capture_impact_motion(
+            &world,
+            [(id, &a.terrain), (b.assembly.body(), &b.terrain)],
+            DT,
+        );
+        world.step(DT);
+        let pair = pool.sample_rock_collision(&world, skip.then_some(id), 2.);
+        if pair.is_some() {
+            assert!(pool.impact.pending.is_empty());
+            assert!(pool.sample_rock_collision(&world, None, 2.).is_none());
+            return pair;
+        }
+    }
+    None
+}
+
+#[test]
+fn rock_work_depends_on_relative_motion_and_cannot_also_chip_the_same_bodies() {
+    let hit = meeting(Vec2::ZERO, 10., false).unwrap();
+    let carried = meeting(Vec2::new(22., -11.), 10., false).unwrap();
+    for p in [hit, carried] {
+        assert_ne!(p.faces[0].body, p.faces[1].body);
+        assert!(p.faces[0].local.normal.dot(p.faces[1].local.normal) < -0.99);
+        assert!((p.approach - 20.).abs() < 1e-4);
+        assert!(p.work > 0. && p.work <= p.lost);
+        assert!(p.work <= 0.5 * p.impulse * (p.approach - p.rebound));
+    }
+    assert!((hit.work - carried.work).abs() < 0.001 * hit.work);
+    assert!(meeting(Vec2::ZERO, 10., true).is_none());
+    assert!(meeting(Vec2::new(22., -11.), 0.75, false).is_none());
+}

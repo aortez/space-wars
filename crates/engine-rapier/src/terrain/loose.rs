@@ -14,7 +14,9 @@ pub use slumping::{SlumpCommit, SlumpingConfig, SlumpingDiagnostics};
 mod cohesion;
 pub use cohesion::{CohesionConfig, CohesionDiagnostics};
 mod impact;
-pub use impact::{ImpactFractureConfig, ImpactFractureDiagnostics, Landing};
+pub use impact::{
+    ImpactFractureConfig, ImpactFractureDiagnostics, Landing, RockCollision, RockFace,
+};
 mod preset;
 pub use preset::DirtStrength;
 
