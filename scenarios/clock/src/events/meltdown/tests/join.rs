@@ -79,8 +79,8 @@ fn promotion_preserves_every_solid_pose_velocity_release_time_and_water_sample()
             }
             assert_eq!(
                 world.body_count(),
-                released + 3,
-                "panels + rear wall; no actor before entry"
+                released + 4,
+                "panels + entrance and far walls; no actor before entry"
             );
         }
     }
@@ -120,7 +120,7 @@ fn promoted_meltdown_replays_and_conserves_through_deadline_and_cleanup() {
                 tick(&mut b);
             }
             assert!(a.active_event.is_none());
-            assert!(a.body_count() <= 4 + a.flap_body_count());
+            assert!(a.body_count() <= 5 + a.flap_body_count());
             a.set_aspect_ratio(2.0);
             assert_eq!((a.body_count(), a.collider_count()), (0, 0));
             assert!(a.duck_visit.is_none());

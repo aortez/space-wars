@@ -528,8 +528,10 @@ fn explosion_steps_the_visit_once_and_real_cells_can_hit_the_duck() {
     let target = BodyId::new(PhysicsId::new(5001), BodyRole::PRIMARY);
     let physics = state.arena.world_mut().unwrap();
     let position = physics.motion(character).unwrap().position;
-    physics.set_pose(target, position + Vec2::new(0.0, 40.0), 0.0, true);
-    physics.set_velocity(target, Vec2::new(0.0, -150.0), 0.0, true);
+    // Drop the target cell directly above the duck (clear of the exploding digit cloud)
+    // so the test checks duck-cell collision rather than random midair block deflections.
+    physics.set_pose(target, position + Vec2::new(0.0, 12.0), 0.0, true);
+    physics.set_velocity(target, Vec2::new(0.0, -60.0), 0.0, true);
     let mut contact = false;
     for _ in 0..60 {
         ticks(&mut state, 1);
