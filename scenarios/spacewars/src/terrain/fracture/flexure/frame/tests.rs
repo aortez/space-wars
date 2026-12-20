@@ -44,6 +44,18 @@ fn no_artificial_support_for_a_floating_roof() {
 }
 
 #[test]
+fn a_detached_foot_is_not_a_second_support() {
+    let mut p = profile(Floor::Quarry);
+    assert!(p.braced());
+    p.links.retain(|l| l.b != End::Bank(0));
+    assert!(p.braced());
+    let mut gap = profile(Floor::Severed);
+    assert!(gap.braced());
+    gap.links.retain(|l| l.b != End::Bank(0));
+    assert!(!gap.braced());
+}
+
+#[test]
 fn rigid_rotation_does_not_load_a_face() {
     for axis in [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y] {
         let link = Link {

@@ -53,6 +53,34 @@ struct Link {
 }
 
 impl Profile {
+    /// Count only supports still joined to the crown. The foot of a
+    /// severed pier may still touch the ground on the far side of a gap.
+    fn braced(&self) -> bool {
+        let mut reached = vec![false; self.cells.len()];
+        reached[self.roof[0]] = true;
+        let mut supports = [false; 3];
+        loop {
+            let mut changed = false;
+            for link in &self.links {
+                match link.b {
+                    End::Bank(i) => supports[i] |= reached[link.a],
+                    End::Node(j) if reached[j] != reached[link.a] => {
+                        reached[j] = true;
+                        reached[link.a] = true;
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+            if supports.into_iter().filter(|&s| s).count() >= 2 {
+                return true;
+            }
+            if !changed {
+                return false;
+            }
+        }
+    }
+
     fn trace(field: &Terrain, origin: CellCoord, rows: usize) -> Option<Self> {
         let rock = |x, y| {
             field
@@ -104,6 +132,26 @@ impl Profile {
             roof,
             links,
             rows,
+        })
+    }
+}
+
+impl Flexure {
+    /// A two-bank roof can acquire a free edge without losing the pier.
+    /// While the frame owns it, the ledge survey must leave it in place.
+    pub(crate) fn braced_roof(
+        &self,
+        field: &Terrain,
+    ) -> Option<impl Fn(CellCoord) -> bool + use<>> {
+        if self.floor != Floor::Quarry || self.opened.is_some() {
+            return None;
+        }
+        let base = self.origin(field)?;
+        let low = CellCoord::new(base.x, base.y - Floor::CHAMBER);
+        let top = base.y + Floor::TOP - self.floor.bottom();
+        let profile = Profile::trace(field, low, (top - low.y) as usize)?;
+        profile.braced().then_some(move |c: CellCoord| {
+            (base.x..base.x + Floor::WIDTH as i32).contains(&c.x) && (low.y..top).contains(&c.y)
         })
     }
 }

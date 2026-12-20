@@ -6,11 +6,13 @@ use engine_terrain::{Material, MaterialId, Terrain, TerrainSurface};
 mod aftershock;
 mod hill;
 mod pressure;
+mod quarry;
 mod shaft;
 mod traction;
 pub use aftershock::{Brace, Roof};
 pub use hill::Hill;
 pub use pressure::Pressure;
+pub use quarry::QuarryCut;
 pub use shaft::Floor;
 pub use shelf::{Reading as JointReading, Report as ShelfReport};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
@@ -25,7 +27,7 @@ pub use traction::{Recovery, Traction};
 mod bed;
 pub use bed::Bed;
 
-pub use crate::terrain::fracture::{Impact, rockfall::Rockfall};
+pub use crate::terrain::fracture::{Impact, TunnelCutter, rockfall::Rockfall};
 use engine_rapier::terrain::{cutter::Laser, fines::DustReport};
 
 pub const STEP: Duration = Duration::from_nanos(16_666_667);
@@ -511,6 +513,9 @@ impl Siege {
                 matches!(hill, Hill::Keystone(_)),
             )));
         }
+        if site == Site::Shock(Hill::Keystone(Floor::Quarry)) {
+            state.terrain.fracture.as_mut().unwrap().tunnel = Some(TunnelCutter::default());
+        }
         if site.bridge() {
             shelf::bridges(&mut state);
         }
@@ -620,6 +625,23 @@ impl Siege {
     }
     pub fn lasers(&self) -> Option<&[Laser; 2]> {
         Some(&self.world.terrain.fracture.as_ref()?.guns)
+    }
+
+    pub fn tunnel_cutter(&self) -> Option<&TunnelCutter> {
+        self.world.terrain.fracture.as_ref()?.tunnel.as_ref()
+    }
+
+    /// Set the sight in planet coordinates. Fire only lasts one simulation tick.
+    pub fn aim_tunnel(&mut self, degrees: u8, fire: bool) {
+        if let Some(t) = self
+            .world
+            .terrain
+            .fracture
+            .as_mut()
+            .and_then(|f| f.tunnel.as_mut())
+        {
+            t.aim(degrees, fire);
+        }
     }
     pub fn toggle_cutter(&mut self) {
         if let Some(t) = &mut self.world.terrain.fracture {

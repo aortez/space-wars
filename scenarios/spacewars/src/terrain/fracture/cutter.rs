@@ -8,6 +8,93 @@ use engine_rapier::{
     world::{RayCastOptions, RayHit},
 };
 
+/// A lab instrument fixed to the rock at the left edge of the tunnel.
+/// Its sight is updated even when the trigger is up.
+#[derive(Clone, Debug)]
+pub struct TunnelCutter {
+    pub gun: Laser,
+    pub degrees: u8,
+    pub sight: Vec2,
+    trigger: bool,
+}
+
+impl Default for TunnelCutter {
+    fn default() -> Self {
+        Self {
+            gun: Laser::new(),
+            degrees: 90,
+            sight: Self::MOUNT,
+            trigger: false,
+        }
+    }
+}
+
+impl TunnelCutter {
+    // Stand 5 cm to the right of the corner where the two exposed
+    // edges meet, so a vertical ray strikes the flat part of the face.
+    pub const MOUNT: Vec2 = Vec2::new(-6.45, 19.);
+
+    pub(crate) fn aim(&mut self, degrees: u8, fire: bool) {
+        self.degrees = degrees.min(90);
+        self.trigger = fire;
+    }
+
+    /// Apply the pulse between the previous contact solve and the next
+    /// integration. A new profile then receives fresh bearing impulses.
+    pub(super) fn advance(&mut self, state: &mut SpacewarsState, dust: &mut Dust) {
+        self.gun.beam = None;
+        let p = state.planets[0];
+        let from = p.position + dust.rotation.rotate(Self::MOUNT, p.wrapper_angle);
+        let dir = dust.rotation.rotate(
+            Vec2::X,
+            p.wrapper_angle + f32::from(self.degrees).to_radians(),
+        );
+        let hit = sight(state, dust, None, from, dir);
+        let to = hit.map_or(from + dir * Laser::RANGE, |h| h.point);
+        self.sight = dust.rotation.rotate(to - p.position, -p.wrapper_angle);
+        if !std::mem::take(&mut self.trigger) || !self.gun.discharge() {
+            return;
+        }
+        let mut durability = None;
+        let stop = hit.map_or(LaserStop::Clear, |h| {
+            burn(state, &mut self.gun, dust, h, &mut durability)
+        });
+        self.gun.beam = Some(BeamTrace {
+            tick: state.tick + 1,
+            from,
+            to,
+            stop,
+            durability,
+        });
+    }
+}
+
+fn sight(
+    state: &SpacewarsState,
+    dust: &Dust,
+    id: Option<PhysicsId>,
+    origin: Vec2,
+    dir: Vec2,
+) -> Option<RayHit> {
+    state.physics.world.cast_ray_keeping(
+        origin,
+        dir,
+        RayCastOptions {
+            max_distance: Laser::RANGE,
+            collision_groups: physics::LASER_GROUPS,
+            exclude_entity: id,
+            ..Default::default()
+        },
+        |c| {
+            !dust.contains(c.entity)
+                && !state
+                    .debris
+                    .iter()
+                    .any(|d| d.physics_id == c.entity.value() && d.kind == DebrisKind::Shell)
+        },
+    )
+}
+
 /// Sample both sight lines before either tool changes the geometry.
 pub(crate) fn fire(state: &mut SpacewarsState, tank: tanks::TankId, cut: bool) {
     let Some(mut trial) = state.terrain.fracture.take() else {
@@ -39,23 +126,7 @@ pub(crate) fn fire(state: &mut SpacewarsState, tank: tanks::TankId, cut: bool) {
     ];
     let mut traces = rays.map(|ray| {
         let (id, origin, muzzle, dir) = ray?;
-        let hit = state.physics.world.cast_ray_keeping(
-            origin,
-            dir,
-            RayCastOptions {
-                max_distance: Laser::RANGE,
-                collision_groups: physics::LASER_GROUPS,
-                exclude_entity: Some(id),
-                ..Default::default()
-            },
-            |c| {
-                !trial.dust.contains(c.entity)
-                    && !state
-                        .debris
-                        .iter()
-                        .any(|d| d.physics_id == c.entity.value() && d.kind == DebrisKind::Shell)
-            },
-        );
+        let hit = sight(state, &trial.dust, Some(id), origin, dir);
         let from = if hit.is_some_and(|h| h.distance < (muzzle - origin).length()) {
             origin
         } else {

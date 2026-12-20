@@ -4,7 +4,7 @@ use engine_common::{Camera2, RenderColor, RenderPoint, RenderPrimitive, RenderTe
 use engine_core::Vec2;
 use scenario_spacewars::{
     SpacewarsAction, SpacewarsScenario,
-    siege::{Bed, Floor, Hill, Recovery, Siege, Site},
+    siege::{Bed, Floor, Hill, Recovery, Siege, Site, TunnelCutter},
 };
 
 const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -13,6 +13,7 @@ const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         "Ship   A/D steer, W thrust, S brake, X reverse, K cannon, Space laser, J wings.\n",
         "Tank   Num 4/6 drive, release to brake. Hold PageDown to aim with 4/6 and set power with 8/5. Home fires.\n",
         "Material trials   Space cuts rock. T switches tank weapon. E toggles direct drive in traction, soil and shock trials.\n",
+        "Quarry   Up/down aims the tunnel cutter. Hold Z to cut.\n",
         "Pads   Ship uses standard controls. Tank drives with left stick, aims with right stick and fires with X."
     ),
     ..TERRAIN_REGISTRATION
@@ -20,11 +21,13 @@ const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
 
 const DRIVE: u32 = u32::from_le_bytes(*b"DRIV");
 const TOOL: u32 = u32::from_le_bytes(*b"CUTR");
+const BORE: u32 = u32::from_le_bytes(*b"BORE");
 pub(super) struct Trial(Siege, bool, bool);
 
 impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "quarry" => Site::Shock(Hill::Keystone(Floor::Quarry)),
             "keystone" | "keystone-undercut" => Site::Shock(Hill::Keystone(Floor::Undercut)),
             "keystone-notched" => Site::Shock(Hill::Keystone(Floor::Notched)),
             "keystone-pier" => Site::Shock(Hill::Keystone(Floor::Pier)),
@@ -114,6 +117,37 @@ impl Trial {
     fn view(&self, center: Vec2, height: f32, label: String) -> RenderFrame {
         let camera = Camera2::new(RenderPoint::new(center.x, center.y), height);
         let mut frame = self.0.frame(camera);
+        if let Some(tool) = self.0.tunnel_cutter() {
+            use engine_common::{Fill, RenderCircle, RenderLine, Stroke};
+            let p = self.0.world.planets[0];
+            let point = |at: Vec2| {
+                let v = p.position + at.rotate_radians(p.wrapper_angle);
+                RenderPoint::new(v.x, v.y)
+            };
+            let mount = point(TunnelCutter::MOUNT);
+            let (color, width) = if tool.gun.beam.is_some() {
+                (RenderColor::rgb(1., 0.41, 0.28), 2.8)
+            } else {
+                (RenderColor::rgb(0.4, 1., 0.85), 1.)
+            };
+            frame.push_primitive(
+                18,
+                RenderPrimitive::Line(RenderLine::new(
+                    mount,
+                    point(tool.sight),
+                    Stroke::new(color, width),
+                )),
+            );
+            frame.push_primitive(
+                19,
+                RenderPrimitive::Circle(RenderCircle {
+                    center: mount,
+                    radius: 0.18,
+                    fill: Some(Fill::new(color)),
+                    stroke: None,
+                }),
+            );
+        }
         frame.push_primitive(
             20,
             RenderPrimitive::Text(RenderText {
@@ -167,6 +201,15 @@ impl ClientScenario for Trial {
                 },
                 |(_, a)| a,
             );
+        if let Some([angle, fire]) = actions.iter().find_map(|a| match a {
+            Action::Scenario {
+                kind: BORE,
+                payload,
+            } => Some(payload.as_slice()),
+            _ => None,
+        }) {
+            self.0.aim_tunnel(*angle, *fire != 0);
+        }
         self.0.step_actions(actions, control)
     }
     fn map_input(&self, input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
@@ -177,6 +220,18 @@ impl ClientScenario for Trial {
         }
         if self.0.traction.is_some() && input.is_pressed(crate::input::GameKey::TerrainDrill) {
             actions.push(Action::scenario(DRIVE, vec![]));
+        }
+        if let Some(tool) = self.0.tunnel_cutter() {
+            use crate::input::GameKey;
+            let delta = i8::from(input.is_pressed(GameKey::NesUp))
+                - i8::from(input.is_pressed(GameKey::NesDown));
+            let fire = input.is_pressed(GameKey::NesA);
+            if delta != 0 || fire {
+                actions.push(Action::scenario(
+                    BORE,
+                    vec![tool.degrees.saturating_add_signed(delta), fire.into()],
+                ));
+            }
         }
         let mut tank =
             input.surface_tank_input(1, input.surface_pilot_input(1, SurfaceKeys::InTank));
@@ -469,6 +524,16 @@ impl ClientScenario for Trial {
                 );
             }
         }
+        let (center, overview) = if let Some(tool) = self.0.tunnel_cutter() {
+            status = format!(
+                "Up/down  {}°   Z  {:.1} kJ   {} cuts   R reset",
+                tool.degrees, tool.gun.charge_kj, tool.gun.cuts
+            );
+            let chamber = p.position + Vec2::new(-1.75, 20.75).rotate_radians(p.wrapper_angle);
+            (chamber, 14f32.max(14. / aspect))
+        } else {
+            (center, overview)
+        };
         vec![
             self.view(center, overview, pilot),
             self.view(focus, height, status),
@@ -492,6 +557,37 @@ mod tests {
     use super::*;
     use crate::input::GameKey;
     use scenario_spacewars::siege::STEP;
+
+    #[test]
+    fn quarry_can_aim_and_cut_without_firing_the_vehicles() {
+        let mut game = Trial(
+            Siege::new(7, Site::Shock(Hill::Keystone(Floor::Quarry))),
+            false,
+            false,
+        );
+        let mut input = ClientInput::default();
+        input.press(GameKey::NesDown);
+        let actions = game.map_input(&mut input, false);
+        game.step(&actions, STEP);
+        assert_eq!(game.0.tunnel_cutter().unwrap().degrees, 89);
+        input.release(GameKey::NesDown);
+        input.press(GameKey::NesUp);
+        input.press(GameKey::NesA);
+        for _ in 0..20 {
+            let actions = game.map_input(&mut input, false);
+            game.step(&actions, STEP);
+        }
+        let t = game.0.tunnel_cutter().unwrap();
+        assert_eq!((t.degrees, t.gun.cuts, t.gun.charge_kj), (90, 1, 65.));
+        assert!(game.0.lasers().unwrap().iter().all(|g| g.beam.is_none()));
+        input.release(GameKey::NesA);
+        input.release(GameKey::NesUp);
+        let actions = game.map_input(&mut input, false);
+        game.step(&actions, STEP);
+        let t = game.0.tunnel_cutter().unwrap();
+        assert!(t.gun.beam.is_none());
+        assert_eq!(t.gun.charge_kj, 65.);
+    }
 
     #[test]
     fn traction_waits_for_input_and_toggles_only_on_a_press() {

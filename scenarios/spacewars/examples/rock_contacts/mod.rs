@@ -1,5 +1,5 @@
 //! Reproduce matched rockfalls and check the budget at every material update.
-use scenario_spacewars::siege::{Collision, Collisions, Hill, Siege, Site};
+use scenario_spacewars::siege::{Collision, Collisions, Floor, Hill, QuarryCut, Siege, Site};
 use std::collections::BTreeSet;
 fn audit(game: &Siege, tick: u64) {
     let c = game.collisions().unwrap();
@@ -190,16 +190,21 @@ fn stonework(s: &Siege) -> impl Iterator<Item = f32> + '_ {
 }
 
 pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
-    for (pair, pan) in trials {
+    for (i, (pair, pan)) in trials.into_iter().enumerate() {
         let stone = matches!(pair[1], Hill::Keystone(_));
         let flexure = stone || matches!(pair[1], Hill::Flexure(_));
         let creep = flexure || matches!(pair[1], Hill::Creep(_));
         let pinch = creep || matches!(pair[1], Hill::Pinch(_));
         for (side, hill) in pair.into_iter().enumerate() {
+            let pass = (hill == Hill::Keystone(Floor::Quarry)).then(|| QuarryCut::PAIRS[i].0[side]);
             let mut game = Siege::new(7, Site::Shock(hill));
             let cells = game.material_cells();
             let end = if stone { 480 } else { 360 };
             for tick in 1..=end {
+                if let Some(pass) = pass {
+                    let (angle, fire) = pass.input(tick);
+                    game.aim_tunnel(angle, fire);
+                }
                 game.step(Default::default(), Hill::input(pan, tick));
                 audit(&game, tick);
                 if !samples.contains(&tick) {
@@ -243,7 +248,11 @@ pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
                     c.limited as f32,
                     c.most_pairs as f32,
                 ];
-                print!("{hill:?}/{pan} {side} {tick}");
+                if let Some(pass) = pass {
+                    print!("{pass:?}/{pan} {side} {tick}");
+                } else {
+                    print!("{hill:?}/{pan} {side} {tick}");
+                }
                 let pairs = (0..Collisions::WAVE_BUDGET / 2).flat_map(|i| contact(c.latest.get(i)));
                 for v in totals.into_iter().chain(pairs).chain(batch) {
                     print!(" | {v:.6}");
@@ -302,6 +311,22 @@ pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
                 }
                 if stone {
                     for v in stonework(&game) {
+                        print!(" | {v:.6}");
+                    }
+                }
+                if let Some(t) = game.tunnel_cutter() {
+                    t.gun.audit().unwrap();
+                    for v in [
+                        t.degrees as f32,
+                        t.sight.x,
+                        t.sight.y,
+                        t.gun.charge_kj,
+                        t.gun.cuts as f32,
+                        t.gun.fracture_kj,
+                        t.gun.ejection_kj,
+                        t.gun.beam.is_some() as u8 as f32,
+                        t.gun.beam.and_then(|b| b.durability).map_or(-1., f32::from),
+                    ] {
                         print!(" | {v:.6}");
                     }
                 }

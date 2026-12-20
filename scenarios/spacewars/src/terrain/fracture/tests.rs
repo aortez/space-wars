@@ -207,3 +207,5 @@ mod dig;
 mod span;
 
 mod pressure;
+
+mod quarry;

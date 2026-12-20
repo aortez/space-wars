@@ -11,12 +11,14 @@ pub(crate) struct Survey {
     shoulders: bool,
     revision: u64,
     solid: Vec<bool>,
+    deferred: BTreeSet<(i32, i32)>,
 }
 
 impl Survey {
     pub(crate) fn new(field: &Terrain, shoulders: bool) -> Self {
         Self {
             shoulders,
+            deferred: BTreeSet::new(),
             revision: field.revision(),
             solid: field
                 .cells()
@@ -81,7 +83,10 @@ fn trace(field: &Terrain, c: CellCoord, bridge: bool) -> Option<Span> {
 
 pub(super) fn discover(state: &mut SpacewarsState, tick: u64) {
     let t = &mut state.terrain;
-    let Some(survey) = t.fracture.as_mut().and_then(|f| f.survey.as_mut()) else {
+    let Some(trial) = t.fracture.as_mut() else {
+        return;
+    };
+    let Some(survey) = trial.survey.as_mut() else {
         return;
     };
     let field = &t.planets[&0].field;
@@ -89,8 +94,14 @@ pub(super) fn discover(state: &mut SpacewarsState, tick: u64) {
         return;
     }
     let shoulders = survey.shoulders;
-    let mut seeds = BTreeSet::new();
-    for hole in survey.changes(field) {
+    let holes = survey.changes(field);
+    if holes.is_empty() {
+        return;
+    }
+    let braced = trial.flexure.as_ref().and_then(|f| f.braced_roof(field));
+    let mut seeds = std::mem::take(&mut survey.deferred);
+    let mut deferred = BTreeSet::new();
+    for hole in holes {
         for (dx, dy) in NEIGHBORS {
             let c = CellCoord::new(hole.x + dx, hole.y + dy);
             if field
@@ -117,12 +128,28 @@ pub(super) fn discover(state: &mut SpacewarsState, tick: u64) {
         for c in span.columns.iter().flatten() {
             seeds.remove(&(c.y, c.x));
         }
+        if let Some(owns) = &braced
+            && span.columns.iter().flatten().copied().any(owns)
+        {
+            // Reinspect this tip even if the next hole is at the far
+            // end of the span, e.g. a failing pier across the tunnel.
+            deferred.insert((y, x));
+            continue;
+        }
         if span.install(state, tick) {
             let t = &mut state.terrain;
             let trial = t.fracture.as_mut().unwrap();
             // Do not interpret the partition itself as another excavation.
             trial.survey.as_mut().unwrap().changes(&t.planets[&0].field);
         }
+    }
+    if let Some(survey) = state
+        .terrain
+        .fracture
+        .as_mut()
+        .and_then(|f| f.survey.as_mut())
+    {
+        survey.deferred = deferred;
     }
 }
 

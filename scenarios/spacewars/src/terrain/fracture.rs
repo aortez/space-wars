@@ -22,6 +22,7 @@ pub(crate) mod landing;
 pub(crate) mod rockfall;
 pub(crate) mod shelf;
 pub(crate) mod soil;
+pub use cutter::TunnelCutter;
 pub(crate) use cutter::fire;
 
 const MAX_PIECES: usize = 64;
@@ -61,6 +62,7 @@ pub(crate) struct Trial {
     pub pending: Vec<Strike>,
     pub last: Impact,
     pub guns: [Laser; 2],
+    pub tunnel: Option<TunnelCutter>,
     pub shelves: Vec<shelf::Shelf>,
     pub survey: Option<shelf::Survey>,
     pub landings: Option<Box<landing::Landings>>,
@@ -73,6 +75,9 @@ impl Trial {
     pub fn audit(&self, world: &PhysicsWorld, ground: &Terrain) -> Result<(), TerrainError> {
         for gun in &self.guns {
             gun.audit()?;
+        }
+        if let Some(cutter) = &self.tunnel {
+            cutter.gun.audit()?;
         }
         for shelf in &self.shelves {
             shelf.audit(world)?;
@@ -92,6 +97,7 @@ pub(crate) fn enable(state: &mut SpacewarsState, cutter: bool) {
         dust,
         wave: None,
         guns,
+        tunnel: None,
         shelves: Vec::new(),
         survey: None,
         landings: None,
@@ -317,6 +323,9 @@ pub(super) fn commit(state: &mut SpacewarsState) {
     }
     if let Some(flexure) = &mut trial.flexure {
         flexure.commit(state, &mut trial.dust);
+    }
+    if let Some(tunnel) = &mut trial.tunnel {
+        tunnel.advance(state, &mut trial.dust);
     }
     state.terrain.fracture = Some(trial);
 }
