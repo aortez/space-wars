@@ -17,6 +17,8 @@ mod coins;
 mod crow;
 mod digit_slide;
 mod duck;
+#[cfg(test)]
+pub(crate) use duck::silhouette_rects as duck_silhouette_rects;
 mod explosion;
 #[cfg(test)]
 mod face_handover_contract;

@@ -888,6 +888,37 @@ mod tests {
         let (notice, _) = s.event_notice.expect("expected notice from Next");
         assert_ne!(notice, "No events enabled");
         assert_eq!(notice, "Crow is already visiting");
+
+        // Inverse case (N3): when Cocoa is active and only Crow is enabled,
+        // Next must also report the Crow/Cocoa blocker rather than "No events enabled".
+        let mut crow_only = events;
+        crow_only.cocoa = false;
+        crow_only.crow = true;
+        let mut inv = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                events: crow_only,
+                ..Default::default()
+            },
+            11,
+        );
+        ClockScenario::step(
+            &mut inv,
+            &[
+                ClockAction::set_reading(ClockReading::new(9, 34, 0).unwrap()),
+                ClockAction::preview_event(ClockEventKind::Cocoa),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..30 {
+            ClockScenario::step(&mut inv, &[], FRAME);
+        }
+        assert_eq!(inv.event_kind(), Some(ClockEventKind::Cocoa));
+        ClockScenario::step(&mut inv, &[ClockAction::next_event()], Duration::ZERO);
+        let (inv_notice, _) = inv.event_notice.expect("expected notice from Next");
+        assert_ne!(inv_notice, "No events enabled");
+        assert_eq!(inv_notice, "Crow is already visiting");
     }
 
     #[test]

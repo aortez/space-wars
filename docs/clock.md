@@ -1169,7 +1169,7 @@ restart and a relaunch.
 ## Events
 
 Choose **Clock → Settings → Event Profile** using touch, keyboard, or gamepad.
-The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, and **Snow** controls select the periodic event mix.
+The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, **Snow**, **Evergreen**, and **Cocoa** controls select the periodic event mix.
 **Digit Slide** enables minute-change transitions. All switches
 default to On and are saved with the other Clock settings. These values
 can also be changed live through **Pause → Settings → Events**, without relaunching.
@@ -4895,16 +4895,20 @@ setting (`Flurry`, `Varied`, or `Deep`):
 
 **Weight and support.** A clump measures 1.6 × 0.8 m. At one meter deep and
 0.125 tonnes per cubic meter it weighs 160 kg. It becomes 0.16 m² of water.
-All 256 emission slots share one budget. Each slot tries up to six positions.
-The aim is at most half a cell pitch on a digit and one and a half pitches on
-the floor. Wind, collisions and a passing duck can move snow into deeper
-piles. A rejected slot adds no mass and leaves no backlog.
+Both storm modes share a 256-body concurrent limit; a Flurry schedules 256
+emission opportunities while a Deep storm scales from 900 to 1,650 emission
+opportunities with room span and digit height as settled clumps pack into the
+granular snowpack. Each emission opportunity tries up to six positions.
+In a Flurry the aim is at most half a cell pitch on a digit and one and a half
+pitches on the floor. Wind, collisions and a passing duck can move snow into
+deeper piles. A rejected slot adds no mass and leaves no backlog.
 
 The lit cells, colon and meridiem catch clumps. When a cell goes dark,
 anything it held can fall onto the next ledge. The arena steps once for snow,
 duck, crow and tree together. A player can take over a visit or leave and
 rejoin while the terrain stays in place. On an otherwise empty floor the
-panels have an 8 m maximum drop and a 1.8 m maximum half-gap. A visit that
+panels have an 8 m maximum drop and a 1.8 m maximum half-gap in a Flurry or a
+2.6 m maximum half-gap in a Deep storm. A visit that
 already owns the floor keeps its geometry. New panels favor the other entrance
 if a root ball blocks the chosen one and the other side is clear.
 
@@ -7922,7 +7926,7 @@ available rendered frame, not an exact simulation tick.
 `clock state` uses schema version **38** and reports scenario-instance revision,
 event ID, lifecycle (`idle`, `active`, `cooldown`), active event kind, event-local
 phase (`falling`, `reforming`, `cycling`, `melting`, `draining`, `opening`, `running`,
-`exiting`, `resetting`, `presenting`, `sliding`, `raining`, `snowing`, `settling`, `clearing`, `warning`, `exploding`), pause state, profile, schedule, current
+`exiting`, `resetting`, `presenting`, `sliding`, `raining`, `growing`, `snowing`, `settling`, `clearing`, `warning`, `exploding`, `arriving`, `leaving`), pause state, profile, schedule, current
 reading/target digits, active font, palette RGB, physics counts, floor ownership mode, the run's `arena`, its `digit_surfaces`, and typed live `settings`.
 Kind and phase are null
 outside an active event. `phase_tick` counts ticks in the event's current phase,

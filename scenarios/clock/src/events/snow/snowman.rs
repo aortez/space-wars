@@ -28,6 +28,13 @@ const SNOW_DENSITY: f32 = (CELL_MICRO_UNITS as f32 / 1e6) / (PIXEL * PIXEL);
 pub(crate) const BUILD_WINDOW_TICKS: u64 = 22 * 60;
 
 const DOOR_HEIGHT_RADII: f32 = 3.2;
+// Standing offset from `build_x` derived from the rendered duck silhouette:
+// Base half-width (2.25 m) + max leaning bill reach ((7.0 + 0.36 * 2.0) * 1.5 * 0.33 = 3.82 m)
+// = 6.07 m, plus 0.53 m visual clearance margin.
+const STAND_OFFSET: f32 = 6.6;
+// Start opening the exit flap ahead of departure so its 20-tick opening arc
+// completes before Duck starts walking toward the doorway.
+const EXIT_DOOR_LEAD_TICKS: u64 = 22;
 
 // Single-flank continuous choreography timestamps relative to `start_tick`.
 const DOOR_OPEN_END: u64 = 26;
@@ -194,6 +201,18 @@ pub(crate) struct Snowman {
 }
 
 impl Snowman {
+    fn safe_bounds(layout: Layout, pack: &Snowpack) -> (f32, f32, f32) {
+        let inner_edge = layout.bounds_max.x - layout.frame_width;
+        let door_height = DUCK_RADIUS * DOOR_HEIGHT_RADII;
+        // Keep Duck at floor level whenever any silhouette pixel (up to 3.47 m
+        // bill reach) could pass beneath the 90°-swung door panel.
+        let door_clear_abs = (inner_edge - door_height - 4.0).max(0.0);
+        let safe_margin = ((pack.right - pack.left) * 0.35).min(door_height + 4.0);
+        let safe_left = pack.left + safe_margin;
+        let safe_right = pack.right - safe_margin;
+        (door_clear_abs, safe_left, safe_right)
+    }
+
     /// Attempt to start Act 2 on the settled snowpack. Returns `None` if a
     /// visiting/player duck already owns the room, if the snowpack lacks real
     /// snow depth, or if no continuous supported bank connects to a door.
@@ -209,11 +228,23 @@ impl Snowman {
             return None;
         }
         let col = pack.choose_snowman_column(layout, world)?;
+        let build_x = pack.column_center_x(col);
+        let (_, safe_left, safe_right) = Self::safe_bounds(layout, pack);
         let (lo, hi) = pack.pad_range(col);
         let left_bank_ok = (0..lo).all(|c| pack.supported[c]);
         let right_bank_ok = (hi + 1..super::PACK_COLUMNS).all(|c| pack.supported[c]);
+        let left_room_ok = left_bank_ok && build_x - STAND_OFFSET >= safe_left;
+        let right_room_ok = right_bank_ok && build_x + STAND_OFFSET <= safe_right;
         let preferred_side = -pack.wind_dir;
-        let duck_side = if preferred_side < 0.0 && left_bank_ok {
+        let duck_side = if preferred_side < 0.0 && left_room_ok {
+            -1.0
+        } else if preferred_side > 0.0 && right_room_ok {
+            1.0
+        } else if left_room_ok {
+            -1.0
+        } else if right_room_ok {
+            1.0
+        } else if preferred_side < 0.0 && left_bank_ok {
             -1.0
         } else if preferred_side > 0.0 && right_bank_ok {
             1.0
@@ -225,7 +256,6 @@ impl Snowman {
             return None;
         };
 
-        let build_x = pack.column_center_x(col);
         let facing = if build_x <= 0.0 { 1.0 } else { -1.0 };
         let outer_x = duck_side * (layout.bounds_max.x + DUCK_RADIUS * 3.8);
 
@@ -508,25 +538,19 @@ impl Snowman {
         }
 
         let elapsed = tick - self.start_tick;
-        let inner_edge = self.layout.bounds_max.x - self.layout.frame_width;
-        let door_height = DUCK_RADIUS * DOOR_HEIGHT_RADII;
-        // Duck stays on floor height whenever its silhouette could pass beneath
-        // the 90°-swung door panel (`edge + door_height` plus beak extent).
-        let door_clear_abs = (inner_edge - door_height - 3.6).max(0.0);
+        let (door_clear_abs, safe_left, safe_right) = Self::safe_bounds(self.layout, pack);
         let outer_x = self.duck_side * (self.layout.bounds_max.x + DUCK_RADIUS * 3.8);
-        let safe_left = pack.left + 4.5;
-        let safe_right = pack.right - 4.5;
 
         // Single-flank continuous positions on `duck_side`: Duck stays strictly
-        // outside the solid Base cuboid (`half.x = 2.25 m` + duck beak `2.94 m`
-        // < `5.6 m`) and never teleports or crosses through the snowman.
+        // outside the solid Base cuboid (even at peak rolling lean) and strictly
+        // clear of the swinging door panel before entry/exit traversal.
         let upwind = self.duck_side;
         let push_dir = -upwind;
-        let stand_x = (self.build_x + upwind * 5.6).clamp(safe_left, safe_right);
-        let base_start_x = (self.build_x + upwind * 17.0).clamp(safe_left, safe_right);
-        let torso_start_x = (self.build_x + upwind * 14.5).clamp(safe_left, safe_right);
-        let head_start_x = (self.build_x + upwind * 10.5).clamp(safe_left, safe_right);
-        let admire_x = (self.build_x + upwind * 9.0).clamp(safe_left, safe_right);
+        let stand_x = (self.build_x + upwind * STAND_OFFSET).clamp(safe_left, safe_right);
+        let base_start_x = (self.build_x + upwind * 17.5).clamp(safe_left, safe_right);
+        let torso_start_x = (self.build_x + upwind * 15.0).clamp(safe_left, safe_right);
+        let head_start_x = (self.build_x + upwind * 11.2).clamp(safe_left, safe_right);
+        let admire_x = (self.build_x + upwind * 9.2).clamp(safe_left, safe_right);
 
         // Smooth continuous vertical ramp: strictly at floor level underneath
         // the open door panel, blending smoothly onto the snowpack crest inside.
@@ -618,7 +642,7 @@ impl Snowman {
             );
             let duck_x = lerp(torso_start_x, stand_x, u);
             let ball_start = torso_start_x + push_dir * 2.2;
-            let ball_end = self.build_x + upwind * 3.5;
+            let ball_end = self.build_x + upwind * 4.25;
             let ball_x = lerp(ball_start, ball_end, u);
             let carve_u = (u / 0.78).clamp(0.0, 1.0);
             let want = ((carve_u * TIER_SPECS[1].max_units as f32).ceil() as usize)
@@ -635,7 +659,7 @@ impl Snowman {
             let u = smoothstep(
                 (elapsed - TORSO_ROLL_END) as f32 / (TORSO_LIFT_END - TORSO_ROLL_END) as f32,
             );
-            let start_x = self.build_x + upwind * 3.5;
+            let start_x = self.build_x + upwind * 4.25;
             let base_top = self.tiers[0].map_or(
                 pack.surface_y(self.build_x) + TIER_SPECS[0].full_half().y * 2.0,
                 |b| b.position.y + b.half.y,
@@ -687,7 +711,7 @@ impl Snowman {
             );
             let duck_x = lerp(head_start_x, stand_x, u);
             let ball_start = head_start_x + push_dir * 1.9;
-            let ball_end = self.build_x + upwind * 3.5;
+            let ball_end = self.build_x + upwind * 4.25;
             let ball_x = lerp(ball_start, ball_end, u);
             let carve_u = (u / 0.72).clamp(0.0, 1.0);
             let want = ((carve_u * TIER_SPECS[2].max_units as f32).ceil() as usize)
@@ -710,7 +734,7 @@ impl Snowman {
                 |t| t.position.y + t.half.y,
             );
             let target_x = self.tiers[1].map_or(self.build_x, |t| t.position.x);
-            let start_x = self.build_x + upwind * 3.5;
+            let start_x = self.build_x + upwind * 4.25;
             let r = RollingBall::half_height(TIER_SPECS[2].max_units);
             let ball_pos = Vec2::new(
                 lerp(start_x, target_x, u),
@@ -766,22 +790,17 @@ impl Snowman {
             self.duck.present = false;
         }
 
-        // Wooden door swings smoothly open before Duck crosses the doorway on
+        // Wooden door swings fully open before Duck crosses the doorway on
         // entry and exit, and closes completely once Duck's trailing pixels clear.
         let door_target = if self.duck_suppressed {
             0.0
         } else if elapsed < ARRIVE_END {
-            let entered_clear = self.duck.position.x * upwind < door_clear_abs - 1.5;
+            let entered_clear = self.duck.position.x * upwind < door_clear_abs - 0.5;
             if entered_clear { 0.0 } else { 1.0 }
-        } else if elapsed >= ADMIRE_END {
-            let approaching_door = self.duck.position.x * upwind > door_clear_abs - 9.0;
+        } else if elapsed >= ADMIRE_END.saturating_sub(EXIT_DOOR_LEAD_TICKS) {
             let cleared_outside =
                 self.duck.position.x * upwind >= self.layout.bounds_max.x + DUCK_RADIUS * 2.5;
-            if approaching_door && !cleared_outside {
-                1.0
-            } else {
-                0.0
-            }
+            if cleared_outside { 0.0 } else { 1.0 }
         } else {
             0.0
         };
@@ -950,69 +969,68 @@ impl Snowman {
         let span = melt_end.saturating_sub(melt_start).max(1) as f64;
         let progress = ((tick + 1).saturating_sub(melt_start) as f64 / span).clamp(0.0, 1.0);
         let want_remaining = ((1.0 - progress) * self.thaw_start_rows as f64).floor() as usize;
-        let mut quota = if tick + 1 >= melt_end {
-            total_rows
-        } else {
-            total_rows.saturating_sub(want_remaining)
-        };
+        let due = tick + 1 >= melt_end || total_rows > want_remaining;
         self.hat_tilt = (-0.06 + progress as f32 * 0.55) * self.facing;
 
-        while quota > 0 {
-            let Some(idx) = (0..SNOWMAN_TIERS).rev().find(|&i| self.tiers[i].is_some()) else {
-                break;
-            };
-            let tier = self.tiers[idx].unwrap();
-            let spec = TIER_SPECS[idx];
-            let row_micro = if tier.visible_rows == 1 {
-                tier.micro_units
-            } else {
-                spec.row_micro_units().min(tier.micro_units)
-            };
-            let local_drop = Vec2::new(
-                rng.random_range(-tier.half.x * 0.7..tier.half.x * 0.7),
-                (tier.half.y - 0.5 * PIXEL).max(0.0),
-            );
-            let mut drop_pos = tier.position + local_drop.rotate_radians(tier.angle);
-            drop_pos.y = drop_pos.y.max(self.layout.floor_y + 0.5);
-            match water.add_falling(Parcel {
-                position: drop_pos,
-                velocity: Vec2::new(rng.random_range(-0.9..0.9), -1.4),
-                volume: row_micro as f64 / 1e6,
-                duration: 0.09,
-                horizontal_bounds: None,
-            }) {
-                Ok(()) => {
-                    quota -= 1;
-                    if tier.visible_rows <= 1 {
-                        let _ = world.remove_entity(tier.body.entity);
-                        self.tiers[idx] = None;
-                    } else {
-                        let new_rows = tier.visible_rows - 1;
-                        let new_half = spec.half_for_rows(new_rows);
-                        let new_micro = tier.micro_units - row_micro;
-                        let shift = Vec2::new(0.0, -0.5 * PIXEL).rotate_radians(tier.angle);
-                        let new_pos = tier.position + shift;
-                        let new_collider = Self::tier_collider(idx, new_rows);
-                        assert!(world.replace_colliders(
-                            tier.body,
-                            ColliderRole::PRIMARY,
-                            &[new_collider],
-                        ));
-                        assert!(world.set_pose(tier.body, new_pos, tier.angle, true));
-                        if let Some(slot) = self.tiers[idx].as_mut() {
-                            slot.position = new_pos;
-                            slot.visible_rows = new_rows;
-                            slot.half = new_half;
-                            slot.micro_units = new_micro;
-                        }
+        // Strictly cap admission at one pixel row per step (including during
+        // catch-up after WaterError::Capacity and end-of-melt completion).
+        if !due {
+            return;
+        }
+        let Some(idx) = (0..SNOWMAN_TIERS).rev().find(|&i| self.tiers[i].is_some()) else {
+            return;
+        };
+        let tier = self.tiers[idx].unwrap();
+        let spec = TIER_SPECS[idx];
+        let row_micro = if tier.visible_rows == 1 {
+            tier.micro_units
+        } else {
+            spec.row_micro_units().min(tier.micro_units)
+        };
+        let local_drop = Vec2::new(
+            rng.random_range(-tier.half.x * 0.7..tier.half.x * 0.7),
+            (tier.half.y - 0.5 * PIXEL).max(0.0),
+        );
+        let mut drop_pos = tier.position + local_drop.rotate_radians(tier.angle);
+        // Preserve the rotated row-local emission point whenever it lies above
+        // the bed, guarding only against slight floor penetration.
+        drop_pos.y = drop_pos.y.max(self.layout.floor_y + 0.02);
+        match water.add_falling(Parcel {
+            position: drop_pos,
+            velocity: Vec2::new(rng.random_range(-0.9..0.9), -1.4),
+            volume: row_micro as f64 / 1e6,
+            duration: 0.09,
+            horizontal_bounds: None,
+        }) {
+            Ok(()) => {
+                if tier.visible_rows <= 1 {
+                    let _ = world.remove_entity(tier.body.entity);
+                    self.tiers[idx] = None;
+                } else {
+                    let new_rows = tier.visible_rows - 1;
+                    let new_half = spec.half_for_rows(new_rows);
+                    let new_micro = tier.micro_units - row_micro;
+                    let shift = Vec2::new(0.0, -0.5 * PIXEL).rotate_radians(tier.angle);
+                    let new_pos = tier.position + shift;
+                    let new_collider = Self::tier_collider(idx, new_rows);
+                    assert!(world.replace_colliders(
+                        tier.body,
+                        ColliderRole::PRIMARY,
+                        &[new_collider],
+                    ));
+                    assert!(world.set_pose(tier.body, new_pos, tier.angle, true));
+                    if let Some(slot) = self.tiers[idx].as_mut() {
+                        slot.position = new_pos;
+                        slot.visible_rows = new_rows;
+                        slot.half = new_half;
+                        slot.micro_units = new_micro;
                     }
                 }
-                Err(WaterError::Capacity) => {
-                    *deferred += 1;
-                    break;
-                }
-                Err(e) => panic!("snowman melt: {e}"),
             }
+            Err(WaterError::Capacity) => {
+                *deferred += 1;
+            }
+            Err(e) => panic!("snowman melt: {e}"),
         }
     }
 

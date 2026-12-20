@@ -621,6 +621,57 @@ pub(super) fn silhouette_on_layer(
     }
 }
 
+/// Exact world-space `(min, max)` rectangles of every rendered duck pixel for
+/// silhouette clearance tests.
+#[cfg(test)]
+pub(crate) fn silhouette_rects(
+    position: Vec2,
+    radius: f32,
+    facing: f32,
+    stride: f32,
+    lean: f32,
+    hop: f32,
+) -> Vec<(Vec2, Vec2)> {
+    let pixel = radius * PIXEL;
+    let rise = hop * pixel;
+    let mut out = Vec::new();
+    for (row, cells) in ART.into_iter().enumerate() {
+        let lean_dx = lean * LEAN[row] * pixel;
+        let dip = lean * DIP[row] * pixel;
+        for (column, cell) in cells.bytes().enumerate() {
+            if !matches!(cell, b'Y' | b'O' | b'K') {
+                continue;
+            }
+            let offset_x = (column as f32 - MIDDLE) * pixel + lean_dx;
+            let min = position
+                + Vec2::new(
+                    if facing > 0.0 {
+                        offset_x
+                    } else {
+                        -offset_x - pixel
+                    },
+                    -radius + (8 - row) as f32 * pixel + rise - dip,
+                );
+            out.push((min, min + Vec2::new(pixel, pixel)));
+        }
+    }
+    let stride_dx = stride * pixel;
+    for (x, offset) in [(-2.0, stride_dx), (1.0, -stride_dx)] {
+        let offset_x = x * pixel + offset;
+        let min = position
+            + Vec2::new(
+                if facing > 0.0 {
+                    offset_x
+                } else {
+                    -offset_x - pixel * 2.0
+                },
+                -radius + rise,
+            );
+        out.push((min, min + Vec2::new(pixel * 2.0, pixel)));
+    }
+    out
+}
+
 /// Rain retains this shared geometry even after the player leaves. It is drawn
 /// before water, with the exact same slab heights, gaps and mirroring.
 pub(super) fn shared_course(

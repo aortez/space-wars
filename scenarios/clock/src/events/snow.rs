@@ -78,10 +78,15 @@ const DRIFT_BODY: BodyId = BodyId::new(DRIFT_ID, BodyRole::PRIMARY);
 // evergreen branches so digits cap cleanly and resident evergreens keep their
 // foliage intact under realistic dial-plane snow load.
 const ORDINARY: CollisionGroups = CollisionGroups::new(1, 1 | 2 | 32 | 512);
-// Elevated digit perches and evergreen wood collide with dial-plane snow
-// (FLAKE) and ordinary actors, while foreground blizzard flakes (FLAKE_FORE)
-// sweep cleanly past them to the ground and snowpack.
+// Evergreen wood collides with dial-plane snow (FLAKE), ordinary actors, and
+// solid snowman tiers, while foreground blizzard flakes (FLAKE_FORE) sweep
+// cleanly past it to the ground and snowpack.
 const ORDINARY_NO_FORE: CollisionGroups = CollisionGroups::new(1, 1 | 2 | 512);
+// Background digit-perch proxies (Crow perches, evergreen wood ledges, and
+// stranded perches) collide with ordinary actors and dial-plane snow, while
+// excluding both foreground blizzard flakes (FLAKE_FORE) and the solid
+// foreground snowman (SNOWMAN_GROUP) so visiting Crow perches never split it.
+const DIAL_PERCH: CollisionGroups = CollisionGroups::new(1, 1 | 2);
 const FLAKE: CollisionGroups = CollisionGroups::new(2, 1 | 2 | 64 | 128 | 256);
 const FLAKE_FORE: CollisionGroups = CollisionGroups::new(32, 1 | 32 | 256);
 pub(crate) const CATCH: CollisionGroups = CollisionGroups::new(128, 2);
@@ -93,18 +98,24 @@ const PACK_CATCH: CollisionGroups = CollisionGroups::new(256, 2 | 32 | 512);
 pub(crate) const SNOWMAN_GROUP: CollisionGroups = CollisionGroups::new(512, 1 | 256 | 512);
 pub(crate) fn prepare_contacts(world: &mut PhysicsWorld) {
     world.replace_solver_groups(CollisionGroups::ALL, ORDINARY);
-    let dial_only: Vec<PhysicsId> = world
-        .entity_ids()
-        .filter(|id| {
-            let v = id.value();
-            CROW_PERCHES.contains(&v)
-                || WOOD_LEDGES.contains(&v)
-                || STRANDED_PERCHES.contains(&v)
-                || EVERGREEN.contains(&v)
-        })
-        .collect();
-    for entity in dial_only {
+    let mut wood = Vec::new();
+    let mut perches = Vec::new();
+    for id in world.entity_ids() {
+        let v = id.value();
+        if EVERGREEN.contains(&v) {
+            wood.push(id);
+        } else if CROW_PERCHES.contains(&v)
+            || WOOD_LEDGES.contains(&v)
+            || STRANDED_PERCHES.contains(&v)
+        {
+            perches.push(id);
+        }
+    }
+    for entity in wood {
         world.replace_entity_solver_groups(entity, ORDINARY, ORDINARY_NO_FORE);
+    }
+    for entity in perches {
+        world.replace_entity_solver_groups(entity, ORDINARY, DIAL_PERCH);
     }
 }
 
@@ -198,21 +209,32 @@ pub(crate) struct Snowpack {
     last_sync_tick: u64,
 }
 
-fn pool_bed_at(pools: &[PoolSpec], x: f32) -> Option<f32> {
-    let xf = f64::from(x);
+fn floor_support_intervals(pools: &[PoolSpec], floor_y: f32) -> Vec<(f64, f64)> {
+    let mut spans = Vec::new();
     for pool in pools {
         if pool.bed.is_empty() || pool.column_width <= 0.0 {
             continue;
         }
-        let right = pool.left + pool.column_width * pool.bed.len() as f64;
-        if xf >= pool.left - 1e-4 && xf <= right + 1e-4 {
-            let idx = ((xf - pool.left) / pool.column_width)
-                .floor()
-                .clamp(0.0, (pool.bed.len() - 1) as f64) as usize;
-            return Some(pool.bed[idx] as f32);
+        for (idx, &bed_y) in pool.bed.iter().enumerate() {
+            if (bed_y as f32 - floor_y).abs() < 0.25 {
+                let a = pool.left + idx as f64 * pool.column_width;
+                let b = a + pool.column_width;
+                spans.push((a, b));
+            }
         }
     }
-    None
+    spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(spans.len());
+    for (a, b) in spans {
+        if let Some(last) = merged.last_mut()
+            && a <= last.1 + 1e-3
+        {
+            last.1 = last.1.max(b);
+        } else {
+            merged.push((a, b));
+        }
+    }
+    merged
 }
 
 impl Snowpack {
@@ -227,17 +249,14 @@ impl Snowpack {
         } else {
             -1.0
         };
+        let spans = floor_support_intervals(pools, floor_y);
         let mut supported = [false; PACK_COLUMNS];
         for (i, slot) in supported.iter_mut().enumerate() {
-            let col_left = left + i as f32 * dx;
-            let samples = [
-                col_left + 0.12 * dx,
-                col_left + 0.5 * dx,
-                col_left + 0.88 * dx,
-            ];
-            *slot = samples.into_iter().all(|sx| {
-                pool_bed_at(pools, sx).is_some_and(|bed_y| (bed_y - floor_y).abs() < 0.25)
-            });
+            let col_left = f64::from(left + i as f32 * dx);
+            let col_right = f64::from(left + (i + 1) as f32 * dx);
+            *slot = spans
+                .iter()
+                .any(|&(a, b)| a <= col_left + 1e-4 && b >= col_right - 1e-4);
         }
         Self {
             left,
@@ -1523,6 +1542,7 @@ impl Snow {
         if let Some(world) = arena.world_mut() {
             world.replace_solver_groups(ORDINARY, CollisionGroups::ALL);
             world.replace_solver_groups(ORDINARY_NO_FORE, CollisionGroups::ALL);
+            world.replace_solver_groups(DIAL_PERCH, CollisionGroups::ALL);
         }
         self.water.reclaim();
         duck::end_lease(player, arena, self.kind);

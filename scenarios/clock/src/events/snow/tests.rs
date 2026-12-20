@@ -756,45 +756,89 @@ fn snowpack_does_not_block_player_duck_ledge_catches() {
 #[test]
 fn deep_snowpack_respects_open_pits_and_ignores_elevated_crow_perches() {
     // Regression for B2 & B4:
-    // 1) Over a Duck-course pit, snowpack columns inside the pit stay empty
-    //    and unsupported so falling flakes exit through the gap instead of
-    //    building solid columns over air.
-    let mut s = clock_with_amount(800. / 480., false, ClockSnowAmount::Deep);
-    s.preview_event(Event::Duck);
-    advance(&mut s, 90);
-    s.preview_event(KIND);
-    let pit = {
-        let visit = s.duck_visit.as_ref().expect("duck visit active");
-        let pit = visit.terrain.obstacles[1];
-        let a = visit.terrain.render_position(Vec2::new(pit.start, 0.0)).x;
-        let b = visit.terrain.render_position(Vec2::new(pit.end, 0.0)).x;
-        (a.min(b), a.max(b))
-    };
-    advance(&mut s, DEEP_FALL);
-    {
-        let (snow, _) = active(&mut s);
-        let pack = snow.snowpack.as_ref().unwrap();
-        let mut checked_pit_col = false;
-        for col in 0..PACK_COLUMNS {
-            let cx = pack.column_center_x(col);
-            if cx > pit.0 + 0.5 && cx < pit.1 - 0.5 {
-                checked_pit_col = true;
-                assert!(
-                    !pack.supported[col],
-                    "pit column {col} (x={cx:.2} inside {pit:?}) should be unsupported"
-                );
-                assert_eq!(
-                    pack.heights[col], 0.0,
-                    "snowpack accumulated inside open pit column {col}"
-                );
+    // 1) Over Duck-course pits across multiple seeds (including edge-straddling
+    //    seed 123), NO supported snowpack column's full [col_left, col_right]
+    //    interval may extend into any open pit, and falling flakes exit cleanly.
+    for seed in [9u64, 123, 17, 42, 77] {
+        let mut s = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800. / 480.,
+                event_profile: ClockEventProfile::Off,
+                snow_amount: ClockSnowAmount::Deep,
+                ..Default::default()
+            },
+            seed,
+        );
+        read(&mut s, 34);
+        s.preview_event(Event::Duck);
+        advance(&mut s, 90);
+        s.preview_event(KIND);
+        let floor_slabs: Vec<(f32, f32)> = {
+            let visit = s.duck_visit.as_ref().expect("duck visit active");
+            let geom = CourseGeometry::from_terrain(&visit.terrain);
+            let floor_y = geom.layout.floor_y;
+            let mut spans: Vec<(f32, f32)> = geom
+                .slabs()
+                .into_iter()
+                .filter(|&(_min, max)| (max.y - floor_y).abs() < 0.25)
+                .map(|(min, max)| (min.x, max.x))
+                .collect();
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut merged: Vec<(f32, f32)> = Vec::new();
+            for (a, b) in spans {
+                if let Some(last) = merged.last_mut()
+                    && a <= last.1 + 1e-3
+                {
+                    last.1 = last.1.max(b);
+                } else {
+                    merged.push((a, b));
+                }
             }
+            merged
+        };
+        let steps = if seed == 9 || seed == 123 {
+            DEEP_FALL
+        } else {
+            180
+        };
+        advance(&mut s, steps);
+        {
+            let (snow, _) = active(&mut s);
+            let pack = snow.snowpack.as_ref().unwrap();
+            let mut saw_unsupported = false;
+            for col in 0..PACK_COLUMNS {
+                let col_left = pack.left + col as f32 * pack.dx;
+                let col_right = col_left + pack.dx;
+                if pack.supported[col] {
+                    // Every supported column's ENTIRE width [col_left, col_right]
+                    // must lie inside a continuous floor-height terrain slab (zero overhang).
+                    let covered = floor_slabs
+                        .iter()
+                        .any(|&(a, b)| a <= col_left + 1e-3 && b >= col_right - 1e-3);
+                    assert!(
+                        covered,
+                        "seed={seed}: supported column {col} [{col_left:.3}, {col_right:.3}] overhangs floor slabs {floor_slabs:?}"
+                    );
+                } else {
+                    saw_unsupported = true;
+                    assert_eq!(
+                        pack.heights[col], 0.0,
+                        "seed={seed}: unsupported column {col} accumulated snowpack"
+                    );
+                }
+            }
+            assert!(
+                saw_unsupported,
+                "seed={seed}: expected pit/raised obstacle to produce unsupported columns"
+            );
         }
-        assert!(checked_pit_col, "expected at least one column inside pit");
+        if seed == 9 {
+            assert!(
+                s.snow_state().unwrap().exited > 0,
+                "expected flakes falling through open Duck pit to record exits"
+            );
+        }
     }
-    assert!(
-        s.snow_state().unwrap().exited > 0,
-        "expected flakes falling through open Duck pit to record exits"
-    );
 
     // 2) With a visiting Crow during Deep Snow, foreground flakes never catch
     //    on elevated crow perches and never teleport from perches into the
@@ -838,37 +882,238 @@ fn deep_snowpack_respects_open_pits_and_ignores_elevated_crow_perches() {
     advance(&mut c, DEEP_TICKS - 600);
     check(c.snow_state().unwrap());
 
-    // 3) Falling drain terrain leased through an active duck visit: columns
-    //    over the open center drain stay unsupported with zero snowpack (`B2`).
-    let mut f = clock_with_amount(800. / 480., false, ClockSnowAmount::Deep);
-    f.preview_event(Event::Falling);
-    for _ in 0..30 {
-        ClockScenario::step(&mut f, &[], FRAME);
-    }
-    ClockScenario::step(
-        &mut f,
-        &[ClockAction::toggle_player_duck(1)],
-        Duration::ZERO,
-    );
-    advance(&mut f, 30);
-    f.preview_event(KIND);
-    advance(&mut f, 600);
-    {
-        let (snow, _) = active(&mut f);
-        let pack = snow.snowpack.as_ref().unwrap();
-        let center_col = pack.column_for_x(0.0);
-        assert!(
-            !pack.supported[center_col],
-            "center drain column {center_col} should be unsupported on Falling drain floor"
+    // 3) Falling drain terrain leased through an active duck visit (including
+    //    wide aspect 2.5 where edge columns straddle the drain lip): NO
+    //    supported snowpack column may overhang (-drain_half, +drain_half).
+    for aspect in [800. / 480., 2.5] {
+        let mut f = clock_with_amount(aspect, false, ClockSnowAmount::Deep);
+        f.preview_event(Event::Falling);
+        for _ in 0..30 {
+            ClockScenario::step(&mut f, &[], FRAME);
+        }
+        ClockScenario::step(
+            &mut f,
+            &[ClockAction::toggle_player_duck(1)],
+            Duration::ZERO,
         );
-        for col in 0..PACK_COLUMNS {
-            if !pack.supported[col] {
-                assert_eq!(
-                    pack.heights[col], 0.0,
-                    "unsupported drain column {col} accumulated snowpack"
-                );
+        advance(&mut f, 30);
+        f.preview_event(KIND);
+        let drain_half = active(&mut f).0.layout.drain_half_width();
+        advance(&mut f, 600);
+        {
+            let (snow, _) = active(&mut f);
+            let pack = snow.snowpack.as_ref().unwrap();
+            let center_col = pack.column_for_x(0.0);
+            assert!(
+                !pack.supported[center_col],
+                "aspect={aspect}: center drain column {center_col} should be unsupported"
+            );
+            for col in 0..PACK_COLUMNS {
+                let col_left = pack.left + col as f32 * pack.dx;
+                let col_right = col_left + pack.dx;
+                if col_right > -drain_half + 1e-3 && col_left < drain_half - 1e-3 {
+                    assert!(
+                        !pack.supported[col],
+                        "aspect={aspect}: column {col} [{col_left:.3}, {col_right:.3}] overhangs Falling drain [-{drain_half:.3}, {drain_half:.3}]"
+                    );
+                }
+                if !pack.supported[col] {
+                    assert_eq!(
+                        pack.heights[col], 0.0,
+                        "aspect={aspect}: unsupported drain column {col} accumulated snowpack"
+                    );
+                }
             }
         }
+    }
+}
+
+/// Exact separating-axis overlap test between an axis-aligned rectangle
+/// `(min, max)` and an oriented box `(center, half, angle)`.
+fn aabb_overlaps_obb(a_min: Vec2, a_max: Vec2, center: Vec2, half: Vec2, angle: f32) -> bool {
+    let a_center = (a_min + a_max) * 0.5;
+    let a_half = (a_max - a_min) * 0.5;
+    let d = center - a_center;
+    let u = Vec2::X.rotate_radians(angle);
+    let v = Vec2::Y.rotate_radians(angle);
+    let axes = [Vec2::X, Vec2::Y, u, v];
+    for axis in axes {
+        let ra = a_half.x * axis.x.abs() + a_half.y * axis.y.abs();
+        let rb = half.x * u.dot(axis).abs() + half.y * v.dot(axis).abs();
+        if d.dot(axis).abs() >= ra + rb - 1e-4 {
+            return false;
+        }
+    }
+    true
+}
+
+#[test]
+fn late_crow_perches_do_not_split_solid_snowman() {
+    for (aspect, minute) in [(800.0 / 480.0, 34u8), (4.0, 44u8)] {
+        let mut s = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: aspect,
+                event_profile: ClockEventProfile::Off,
+                snow_amount: ClockSnowAmount::Deep,
+                ..Default::default()
+            },
+            9,
+        );
+        let mut settings = s.settings();
+        settings.fonts.selected = engine_common::ClockFont::Serif;
+        ClockScenario::step(&mut s, &[ClockAction::configure(settings)], Duration::ZERO);
+        read(&mut s, minute);
+        s.preview_event(KIND);
+        advance(&mut s, 2380);
+        let before_head = {
+            let (snow, _) = active(&mut s);
+            let sm = snow
+                .snowman
+                .as_ref()
+                .expect("snowman built before tick 2380");
+            assert_eq!(sm.placed_tier_count(), SNOWMAN_TIERS);
+            sm.tiers[2].unwrap().position
+        };
+        s.preview_event(Event::Crow);
+        advance(&mut s, DEEP_MELT - 2380 - 10);
+        {
+            let (snow, _) = active(&mut s);
+            let sm = snow.snowman.as_ref().unwrap();
+            assert_eq!(sm.placed_tier_count(), SNOWMAN_TIERS);
+            let base = sm.tiers[0].unwrap();
+            let torso = sm.tiers[1].unwrap();
+            let head = sm.tiers[2].unwrap();
+            let gap_01 =
+                ((torso.position.y - torso.half.y) - (base.position.y + base.half.y)).abs();
+            let gap_12 =
+                ((head.position.y - head.half.y) - (torso.position.y + torso.half.y)).abs();
+            assert!(
+                gap_01 < 0.25 && gap_12 < 0.25,
+                "aspect={aspect}: Crow perches split snowman tiers (gap_01={gap_01:.3}, gap_12={gap_12:.3})"
+            );
+            let head_shift = (head.position - before_head).length();
+            assert!(
+                head_shift < 0.8 && head.angle.abs() < 0.2,
+                "aspect={aspect}: Crow perches displaced/toppled snowman head (shift={head_shift:.3} m, angle={:.3} rad)",
+                head.angle
+            );
+        }
+        advance(&mut s, DEEP_TICKS - (DEEP_MELT - 10));
+        check(s.snow_state().unwrap());
+    }
+}
+
+#[test]
+fn snowman_melt_caps_to_one_row_per_step_under_capacity_and_emits_in_removed_row() {
+    // 1) Capacity recovery (B7 blocking): saturate the real WaterWorld's parcel
+    //    slots right before DEEP_MELT and verify recovery removes strictly at
+    //    most ONE row per step across the entire snowman (never multi-row bursts).
+    let mut s = clock_with_amount(800. / 480., false, ClockSnowAmount::Deep);
+    s.preview_event(KIND);
+    advance(&mut s, DEEP_MELT);
+    let initial_rows = {
+        let (snow, _) = active(&mut s);
+        let floor_y = snow.layout.floor_y;
+        let top_y = snow.layout.canopy_y - 2.0;
+        let sm = snow.snowman.as_ref().unwrap();
+        let rows = sm.total_visible_rows();
+        assert_eq!(rows, 22);
+        let mut injected = 0usize;
+        for i in 0..WATER_LIMIT {
+            let x = snow.layout.bounds_min.x + 6.0 + (i % 40) as f32 * 2.0;
+            let y = (top_y - (i / 40) as f32 * 0.8).max(floor_y + 10.0);
+            if snow
+                .water
+                .add_falling(Parcel {
+                    position: Vec2::new(x, y),
+                    velocity: Vec2::new(0.0, 2.0),
+                    volume: 0.001,
+                    duration: 0.09,
+                    horizontal_bounds: None,
+                })
+                .is_ok()
+            {
+                injected += 1;
+            }
+        }
+        assert!(injected > 300, "failed to saturate water parcel slots");
+        rows
+    };
+    let mut prev_rows = initial_rows;
+    for step_idx in 0..(DEEP_DRAIN - DEEP_MELT) {
+        ClockScenario::step(&mut s, &[], FRAME);
+        let (snow, _) = active(&mut s);
+        let cur_rows = snow.snowman.as_ref().unwrap().total_visible_rows();
+        assert!(
+            prev_rows.saturating_sub(cur_rows) <= 1,
+            "capacity recovery melted {} rows in one tick at melt+{step_idx} ({prev_rows} -> {cur_rows})",
+            prev_rows.saturating_sub(cur_rows)
+        );
+        prev_rows = cur_rows;
+    }
+    assert_eq!(prev_rows, 0, "snowman should still finish melting cleanly");
+    assert!(
+        s.snow_state().unwrap().deferred > 0,
+        "expected capacity-deferred melt attempts during saturation"
+    );
+
+    // 2) Tier-local emission coordinates (B7 non-blocking): verify emitted melt
+    //    parcels lie strictly inside the removed top row in tier-local space
+    //    even for a final 1-row Base resting on the floor AND an inverted tier.
+    let mut local_test = clock_with_amount(0.25, false, ClockSnowAmount::Deep);
+    local_test.preview_event(KIND);
+    advance(&mut local_test, DEEP_MELT);
+    let floor_y = active(&mut local_test).0.layout.floor_y;
+    for angle in [0.0_f32, std::f32::consts::PI] {
+        let (snow, world) = active(&mut local_test);
+        let sm = snow.snowman.as_mut().unwrap();
+        // Keep only Base with 1 row (upright) or 4 rows (inverted) resting on floor.
+        for idx in [1usize, 2] {
+            if let Some(t) = sm.tiers[idx].take() {
+                let _ = world.remove_entity(t.body.entity);
+            }
+        }
+        let rows = if angle == 0.0 { 1 } else { 4 };
+        let half = snowman::TIER_SPECS[0].half_for_rows(rows);
+        let base = sm.tiers[0].as_mut().unwrap();
+        let pos = Vec2::new(base.position.x, floor_y + half.y);
+        base.visible_rows = rows;
+        base.half = half;
+        base.position = pos;
+        base.angle = angle;
+        base.micro_units = rows as u64 * snowman::TIER_SPECS[0].row_micro_units();
+        let before_parcels = snow.water.parcels().len();
+        let mut deferred = 0u64;
+        sm.step_melt(
+            DEEP_DRAIN - 60,
+            DEEP_MELT,
+            DEEP_DRAIN - 60,
+            world,
+            &mut snow.water,
+            &mut snow.rng,
+            &mut deferred,
+        );
+        assert_eq!(deferred, 0);
+        assert_eq!(snow.water.parcels().len(), before_parcels + 1);
+        let emitted = snow.water.parcels().last().unwrap().position;
+        let local = (emitted - pos).rotate_radians(-angle);
+        assert!(
+            local.x.abs() <= half.x + 1e-4,
+            "angle={angle:.2}: emitted parcel x={:.3} outside tier half_x={:.3}",
+            local.x,
+            half.x
+        );
+        assert!(
+            local.y >= half.y - snowman::PIXEL - 1e-4 && local.y <= half.y + 1e-4,
+            "angle={angle:.2}: emitted parcel local.y={:.3} outside removed row [{:.3}, {:.3}] (world={emitted:?}, floor_y={floor_y:.3})",
+            local.y,
+            half.y - snowman::PIXEL,
+            half.y
+        );
+        // Re-seed a fresh clock for the second angle case.
+        local_test = clock_with_amount(0.25, false, ClockSnowAmount::Deep);
+        local_test.preview_event(KIND);
+        advance(&mut local_test, DEEP_MELT);
     }
 }
 
@@ -924,13 +1169,13 @@ fn snowman_suppression_row_melt_and_continuous_builder_choreography() {
     }
 
     // 2. B7 & N1 — Full build + row-by-row melt: continuous duck motion (zero
-    //    teleports, zero Base overlap), exact 1-row melt transitions with
-    //    preserved lower face (zero floating gap).
+    //    teleports, zero rendered-silhouette overlap with DoorPanel or Base),
+    //    strict 1-row aggregate melt transitions with preserved lower face.
     let mut s = clock_with_amount(800. / 480., false, ClockSnowAmount::Deep);
     s.preview_event(KIND);
     advance(&mut s, DEEP_FALL);
     let mut prev_duck_pos: Option<Vec2> = None;
-    for _ in 0..(DEEP_MELT - DEEP_FALL) {
+    for build_step in 0..(DEEP_MELT - DEEP_FALL) {
         ClockScenario::step(&mut s, &[], FRAME);
         let (snow, _) = active(&mut s);
         let sm = snow.snowman.as_ref().unwrap();
@@ -939,45 +1184,67 @@ fn snowman_suppression_row_melt_and_continuous_builder_choreography() {
                 let step_dx = (sm.duck.position.x - prev.x).abs();
                 assert!(
                     step_dx < 1.2,
-                    "builder duck teleported {step_dx:.2} m in one tick"
+                    "builder duck teleported {step_dx:.2} m in one tick at build+{build_step}"
                 );
             }
+            let rects = crate::render::duck_silhouette_rects(
+                sm.duck.position,
+                DUCK_RADIUS,
+                sm.duck.facing,
+                sm.duck.stride,
+                sm.duck.lean,
+                sm.duck.hop,
+            );
             if let Some(door) = sm.door() {
-                // Verify duck silhouette box stays clear of the rotated wooden
-                // door panel across entry and exit (`N1`).
-                let local_duck = (sm.duck.position - door.center()).rotate_radians(-door.angle);
-                let half = door.half_extents();
-                let overlaps_door = local_duck.x.abs() < half.x + DUCK_RADIUS * 0.8
-                    && local_duck.y.abs() < half.y + DUCK_RADIUS * 0.8;
-                assert!(
-                    !overlaps_door,
-                    "builder duck overlapped door panel: duck={:?} door_center={:?} angle={:.2}",
-                    sm.duck.position,
-                    door.center(),
-                    door.angle
-                );
+                for &(rmin, rmax) in &rects {
+                    assert!(
+                        !aabb_overlaps_obb(
+                            rmin,
+                            rmax,
+                            door.center(),
+                            door.half_extents(),
+                            door.angle
+                        ),
+                        "build+{build_step}: duck pixel [{rmin:?}, {rmax:?}] overlapped door (angle={:.3}, open={:.2})",
+                        door.angle,
+                        sm.door_open
+                    );
+                }
             }
             if let Some(base) = sm.tiers[0] {
-                let duck_clear = (sm.duck.position.x - base.position.x).abs() - base.half.x;
-                assert!(
-                    duck_clear >= 2.5,
-                    "builder duck clipped into Base: clear={duck_clear:.2}"
-                );
+                for &(rmin, rmax) in &rects {
+                    assert!(
+                        !aabb_overlaps_obb(rmin, rmax, base.position, base.half, base.angle),
+                        "build+{build_step}: duck pixel [{rmin:?}, {rmax:?}] overlapped Base (pos={:?}, half={:?}, lean={:.2})",
+                        base.position,
+                        base.half,
+                        sm.duck.lean
+                    );
+                }
             }
             prev_duck_pos = Some(sm.duck.position);
         } else {
             prev_duck_pos = None;
         }
     }
-    // Track every melt tick across Act 3: each tier must shrink strictly 1 row
-    // per transition and keep its lower face flush (no 0.66m jump).
+    // Track every melt tick from the very first melt step: aggregate snowman
+    // rows must drop by at most 1 per tick and keep each tier's lower face flush.
+    let mut prev_total_rows = 22usize;
     let mut prev_rows = [8usize, 8, 6];
     let mut prev_bottom = [0.0_f32; 3];
     let mut init = false;
-    for _ in 0..(DEEP_DRAIN - DEEP_MELT) {
+    for melt_step in 0..(DEEP_DRAIN - DEEP_MELT) {
         ClockScenario::step(&mut s, &[], FRAME);
         let (snow, _) = active(&mut s);
         let sm = snow.snowman.as_ref().unwrap();
+        let cur_total = sm.total_visible_rows();
+        assert!(
+            prev_total_rows.saturating_sub(cur_total) <= 1,
+            "melt+{melt_step}: aggregate snowman rows dropped {} -> {}",
+            prev_total_rows,
+            cur_total
+        );
+        prev_total_rows = cur_total;
         for idx in 0..SNOWMAN_TIERS {
             let cur_rows = sm.tiers[idx].map_or(0, |t| t.visible_rows);
             let cur_bottom = sm.tiers[idx].map_or(0.0, |t| t.position.y - t.half.y);
