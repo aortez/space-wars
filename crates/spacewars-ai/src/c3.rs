@@ -1180,10 +1180,10 @@ impl C3Genome {
         };
         let mut prev_latch = [0.0_f32; LATCH_UNITS];
         let mask2 = lesion.hidden_mask_for(RECURRENT_UNITS);
-        for m in 0..LATCH_UNITS {
+        for (m, slot) in prev_latch.iter_mut().enumerate() {
             let u = FAST_RECURRENT_UNITS + m;
             if (mask2 >> u) & 1 != 0 {
-                prev_latch[m] = prev_hidden[u];
+                *slot = prev_hidden[u];
             }
         }
         let object_attention = self.compiled.encoder.object_attention_weights(

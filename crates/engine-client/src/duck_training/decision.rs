@@ -36,6 +36,8 @@ pub(super) struct Decision {
     pub grounded: bool,
     pub ledge_attached: bool,
     pub wall_jumps: u32,
+    /// True when the physics step driven by this exact decision executed a wall jump.
+    pub wall_jumped: bool,
     pub wall_sliding: bool,
     pub waypoints: u32,
     pub velocity: Vec2,
@@ -165,6 +167,7 @@ impl Decision {
             grounded,
             ledge_attached,
             wall_jumps,
+            wall_jumped: false,
             wall_sliding,
             waypoints,
             velocity,
@@ -227,9 +230,9 @@ impl Decision {
             .first()
             .map(|&(_, w)| format!(" · attn {:.0}%", w * 100.0))
             .unwrap_or_default();
-        format!(
-            "16f+16MGU · {open_latches} open (z u{peak_u:02} {peak_z:.2}) · |h| u{top_u:02} {top_h:+.2}{attn}"
-        )
+        // Put dynamic peak gate and open-latch count first so compact 800x480
+        // headings preserve live MGU activity (the footer labels the 16/16 layout).
+        format!("z u{peak_u:02} {peak_z:.2} · {open_latches}o · |h| u{top_u:02} {top_h:+.2}{attn}")
     }
 
     pub fn state_badge(&self) -> String {
@@ -252,6 +255,9 @@ impl Decision {
         }
     }
 
+    /// Renders the physical world senses (cells, rays, touch ring, portals, goal, velocity)
+    /// alongside the model's top-down object attention halos. Sensory overlays always reflect
+    /// physical contacts/geometry even when a knockout lesion masks them from the network.
     pub fn polar_image(&self) -> Image {
         let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(SIDE as u32, SIDE as u32);
         let pixels = buffer.make_mut_slice();
@@ -706,6 +712,7 @@ mod tests {
             grounded: false,
             ledge_attached: false,
             wall_jumps: 1,
+            wall_jumped: true,
             wall_sliding: true,
             waypoints: 2,
             velocity: Vec2::ZERO,
@@ -723,7 +730,7 @@ mod tests {
         assert_eq!(decision.state_badge(), "WallSlide · Leg 2");
         let summary = decision.memory_summary();
         assert!(
-            summary.contains("16f+16MGU · 2 open (z u16 0.65)") && summary.contains("attn 72%"),
+            summary.contains("z u16 0.65 · 2o") && summary.contains("attn 72%"),
             "unexpected memory summary: {summary}"
         );
         let image = decision.polar_image().to_rgb8().unwrap();

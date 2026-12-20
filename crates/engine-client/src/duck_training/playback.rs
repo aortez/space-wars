@@ -1,8 +1,6 @@
 use super::{
     backend::RunSource,
-    decision::{
-        Decision, MEMORY_ATTRIBUTION_INDEX, SENSORY_PATHWAY_COUNT, compute_single_tick_attribution,
-    },
+    decision::{Decision, SENSORY_PATHWAY_COUNT, compute_single_tick_attribution},
 };
 use crate::{
     raster::{RasterOptions, RasterRenderer},
@@ -151,9 +149,11 @@ fn trace_genome(
             return Ok(());
         }
         let tick = episode.progress().tick;
-        if tick.is_multiple_of(u64::from(DECISION_TICKS)) {
+        let is_decision = tick.is_multiple_of(u64::from(DECISION_TICKS));
+        let before_wall_jumps = episode.wall_jumps();
+        let pending_decision = if is_decision {
             let hint = seek_hint.load(Ordering::Relaxed);
-            // Skip expensive 8-pathway ablation on intermediate ticks during a
+            // Skip expensive 9-pathway ablation on intermediate ticks during a
             // fast-forward seek; compute it again near/at the destination tick.
             let compute_attr = inspect.load(Ordering::Relaxed) && (hint == 0 || tick + 2 >= hint);
             let decision = episode
@@ -184,11 +184,22 @@ fn trace_genome(
                     "Recomputed controls differ from the recorded decision at tick {tick}"
                 ));
             }
+            Some(decision)
+        } else {
+            None
+        };
+        let outcome = episode.step(held).outcome;
+        if let Some(mut decision) = pending_decision {
+            if let Some(d) = &mut decision {
+                let after_wall_jumps = episode.wall_jumps();
+                d.wall_jumps = after_wall_jumps;
+                d.wall_jumped = after_wall_jumps > before_wall_jumps;
+            }
             if tx.send(Ok(decision)).is_err() {
                 return Ok(());
             }
         }
-        if episode.step(held).outcome.is_some() {
+        if outcome.is_some() {
             return Ok(());
         }
     }
@@ -238,7 +249,6 @@ pub(super) struct Playback {
     events: Vec<TimelineEvent>,
     last_recorded_event_tick: u64,
     prev_ledge: bool,
-    prev_wall_jumps: u32,
     prev_waypoints: u32,
     terminal_outcome: Option<(u64, ClockDuckOutcome)>,
     pending_seek: Option<u64>,
@@ -478,7 +488,6 @@ impl Playback {
             events: vec![],
             last_recorded_event_tick: 0,
             prev_ledge: false,
-            prev_wall_jumps: 0,
             prev_waypoints: 0,
             terminal_outcome: None,
             pending_seek: None,
@@ -643,7 +652,12 @@ impl Playback {
             return;
         }
         self.last_recorded_event_tick = d.tick;
-        if d.jump_rising {
+        if d.wall_jumped {
+            self.events.push(TimelineEvent {
+                tick: d.tick,
+                kind: TimelineEventKind::WallJump,
+            });
+        } else if d.jump_rising {
             self.events.push(TimelineEvent {
                 tick: d.tick,
                 kind: TimelineEventKind::Jump,
@@ -656,13 +670,6 @@ impl Playback {
             });
         }
         self.prev_ledge = d.ledge_attached;
-        if d.wall_jumps > self.prev_wall_jumps {
-            self.events.push(TimelineEvent {
-                tick: d.tick,
-                kind: TimelineEventKind::WallJump,
-            });
-            self.prev_wall_jumps = d.wall_jumps;
-        }
         if d.waypoints > self.prev_waypoints {
             self.events.push(TimelineEvent {
                 tick: d.tick,
@@ -765,7 +772,10 @@ impl Playback {
     ///
     /// Returns `Some(dest_tick)` when a concrete destination tick has been chosen.
     pub fn request_next_event(&mut self) -> Option<u64> {
-        let after = self.episode.progress().tick + 2;
+        // Any event target `t` lands at `t + 1` (displaying decision `t`), so
+        // `after = current_tick` strictly advances past the current decision
+        // without skipping adjacent ground-jump -> wall-kick pairs two ticks apart.
+        let after = self.episode.progress().tick;
         if let Some(dest) = self.next_buffered_event_after(after) {
             self.request_seek(dest);
             return Some(dest);
@@ -1181,6 +1191,7 @@ impl Playback {
 
 #[cfg(test)]
 mod tests {
+    use super::super::decision::MEMORY_ATTRIBUTION_INDEX;
     use super::*;
     use engine_agent::{
         creature_task,
@@ -1665,6 +1676,186 @@ mod tests {
         assert_eq!(
             rec_d.memory_units(),
             &[0.0; spacewars_ai::c3::RECURRENT_UNITS]
+        );
+    }
+
+    #[test]
+    fn wall_jump_pins_land_on_triggering_decision_survive_adjacent_jumps_rewind_and_terminal_step()
+    {
+        // Build a deterministic C3 genome that runs into the left entrance wall,
+        // alternates fresh jump edges via prev_jump, and flips Move right (+1)
+        // whenever touch_w (self_goal[35]) fires, producing genuine wall kicks
+        // in live physics through `trace_genome`.
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&C3Genome::random(7, 0).to_json().unwrap()).unwrap();
+        let weights = doc
+            .get_mut("weights")
+            .and_then(serde_json::Value::as_object_mut)
+            .unwrap();
+        for tensor in weights.values_mut() {
+            for v in tensor["values"].as_array_mut().unwrap() {
+                *v = serde_json::json!(0.0);
+            }
+        }
+        // Make h1[0..2] and fast h2[0..2] instantaneous passthroughs (alpha ~ 0.98).
+        for name in ["rec1.leak", "rec2.leak"] {
+            let vals = weights[name]["values"].as_array_mut().unwrap();
+            vals[0] = serde_json::json!(6.0);
+            vals[1] = serde_json::json!(6.0);
+        }
+        // fusion1[0] reads touch_w (35); fusion1[1] reads prev_jump (28).
+        let f1_cols = weights["fusion1.weight"]["shape"][1].as_u64().unwrap() as usize;
+        let f1 = weights["fusion1.weight"]["values"].as_array_mut().unwrap();
+        f1[35] = serde_json::json!(4.0);
+        f1[f1_cols + 28] = serde_json::json!(4.0);
+        // fusion2[0] reads h1[0], fusion2[1] reads h1[1].
+        let f2_cols = weights["fusion2.weight"]["shape"][1].as_u64().unwrap() as usize;
+        let f2 = weights["fusion2.weight"]["values"].as_array_mut().unwrap();
+        f2[0] = serde_json::json!(4.0);
+        f2[f2_cols + 1] = serde_json::json!(4.0);
+        // actor row 0 (Move): bias -1.5 (left into wall) + 4.0 * h2[0] (right on touch_w).
+        // actor row 1 (Jump): bias +1.5 - 4.0 * h2[1] (oscillates fresh Jump edges).
+        let act_cols = weights["actor.weight"]["shape"][1].as_u64().unwrap() as usize;
+        let aw = weights["actor.weight"]["values"].as_array_mut().unwrap();
+        aw[0] = serde_json::json!(4.0);
+        aw[act_cols + 1] = serde_json::json!(-4.0);
+        let ab = weights["actor.bias"]["values"].as_array_mut().unwrap();
+        ab[0] = serde_json::json!(-1.5);
+        ab[1] = serde_json::json!(1.5);
+        let genome = Arc::new(C3Genome::from_json(&serde_json::to_vec(&doc).unwrap()).unwrap());
+
+        let case = CreatureCase::ClockDuck(DuckCase {
+            pattern: ClockDuckCoursePattern::Steps,
+            entrance_right: false,
+            ..DuckCase::seeded(0)
+        });
+        let mut live = Playback::new_live(
+            "WallKick".into(),
+            1,
+            Arc::clone(&genome),
+            case,
+            C3Lesion::None,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while live.current_tick() < 260 {
+            assert!(std::time::Instant::now() < deadline);
+            if live.ready() {
+                live.step();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(live.error, None);
+        let wall_pins: Vec<u64> = live
+            .timeline_events()
+            .iter()
+            .filter(|ev| ev.kind == TimelineEventKind::WallJump)
+            .map(|ev| ev.tick)
+            .collect();
+        assert!(
+            !wall_pins.is_empty(),
+            "wall-kicking genome must emit at least one WallJump timeline pin"
+        );
+        for &pin_tick in &wall_pins {
+            assert!(
+                !live
+                    .timeline_events()
+                    .iter()
+                    .any(|ev| ev.tick == pin_tick && ev.kind == TimelineEventKind::Jump),
+                "WallJump pin at tick {pin_tick} must replace generic Jump pin"
+            );
+            let d = live.decisions[pin_tick as usize]
+                .as_ref()
+                .expect("triggering decision present");
+            assert!(
+                d.wall_jumped && d.jump_rising,
+                "WallJump pin at tick {pin_tick} must point to its rising wall-kick decision"
+            );
+        }
+
+        // Rewind to tick 0 and step via Next Event through every buffered event,
+        // confirming every WallJump pin is visited (even 2 ticks after a ground jump)
+        // and rewinding never creates duplicate pins.
+        let pin_count_before = live.timeline_events().len();
+        live.request_seek(0);
+        while live.has_pending_navigation() {
+            assert!(std::time::Instant::now() < deadline);
+            let _ = live.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+        }
+        let mut visited_wall_kicks = Vec::new();
+        for _ in 0..pin_count_before + 4 {
+            let Some(dest) = live.request_next_event() else {
+                break;
+            };
+            while live.has_pending_navigation() {
+                assert!(std::time::Instant::now() < deadline);
+                let _ = live.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+            }
+            if let Some(d) = live.decision()
+                && d.wall_jumped
+                && d.tick <= *wall_pins.last().unwrap()
+                && !visited_wall_kicks.contains(&d.tick)
+            {
+                assert_eq!(live.current_tick(), d.tick + 1);
+                visited_wall_kicks.push(d.tick);
+            }
+            if dest > *wall_pins.last().unwrap() + 1 {
+                break;
+            }
+        }
+        assert_eq!(
+            visited_wall_kicks, wall_pins,
+            "Next Event must visit every WallJump triggering decision without skipping adjacent kicks"
+        );
+        assert_eq!(
+            live.timeline_events().len(),
+            pin_count_before,
+            "rewinding and re-navigating must not duplicate timeline pins"
+        );
+
+        // Verify a final-tick WallJump decision delivered immediately before channel
+        // close is recorded as a WallJump pin rather than dropped on termination.
+        let visit = duck_recipe::run_model(case, &genome, true).unwrap();
+        let mut value = serde_json::to_value(&visit).unwrap();
+        let obj = value.as_object_mut().unwrap();
+        obj.insert("generation".into(), serde_json::json!(1));
+        obj.insert("genome_id".into(), serde_json::json!(genome.id()));
+        let replay: Arc<Replay> = Arc::new(serde_json::from_value(value).unwrap());
+        let (tx, rx) = mpsc::sync_channel(DECISION_BUFFER);
+        let term_ep = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
+        let mut term_player = Playback::from_receiver(replay, case, term_ep, rx);
+        let mut active_ep = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
+        let final_sensor = active_ep.shared_sensor().unwrap();
+        while !active_ep.controls_active() {
+            active_ep.step(DuckControls::default());
+        }
+        let mut s2 = C3State::default();
+        let mut synth = Decision::read(
+            &active_ep,
+            &final_sensor,
+            &genome,
+            &mut s2,
+            C3Lesion::None,
+            active_ep.progress().tick,
+            false,
+            false,
+        )
+        .unwrap();
+        synth.tick = 4049;
+        synth.wall_jumped = true;
+        synth.jump_rising = true;
+        tx.send(Ok(Some(synth))).unwrap();
+        drop(tx);
+        assert!(term_player.ready());
+        assert!(
+            term_player
+                .timeline_events()
+                .iter()
+                .any(|ev| ev.tick == 4049 && ev.kind == TimelineEventKind::WallJump),
+            "terminal-tick WallJump decision delivered before channel close must be recorded"
         );
     }
 }

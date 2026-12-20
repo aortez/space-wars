@@ -332,6 +332,14 @@ fn max_of_series(series: &[Series]) -> f64 {
     m
 }
 
+fn view_as_percent(view: ChartView, term: usize, behavior_group: BehaviorGroup) -> bool {
+    match view {
+        ChartView::Terms => term == 0,
+        ChartView::Behavior => behavior_group != BehaviorGroup::Walls,
+        ChartView::Progress | ChartView::Doors | ChartView::Mutation => true,
+    }
+}
+
 /// Builds a multi-series chart for `view` across `history` at logical `width`.
 pub(super) fn build_view(
     history: &[Trend],
@@ -350,7 +358,7 @@ pub(super) fn build_view(
             legend: default_legend(view, term, behavior_group),
             summary_points: Vec::new(),
             maximum: 0.0,
-            as_percent: !matches!(view, ChartView::Terms) || term == 0,
+            as_percent: view_as_percent(view, term, behavior_group),
             empty_message: "Waiting for generation 1",
         };
     }
@@ -683,7 +691,7 @@ pub(super) fn build_view(
                     ]
                 })
                 .collect();
-            let as_percent = behavior_group != BehaviorGroup::Walls;
+            let as_percent = view_as_percent(view, term, behavior_group);
             let raw_max = max_of_series(&series);
             let maximum = if as_percent {
                 raw_max.min(100.0)
@@ -1893,6 +1901,8 @@ mod tests {
         assert!((walls.maximum - 2.5).abs() < 1e-4);
         assert!((walls.summary_points[0][0] - 0.45).abs() < 1e-4);
         assert!((walls.summary_points[0][1] - 2.5).abs() < 1e-4);
+        let empty_walls = build_view(&[], ChartView::Behavior, 0, BehaviorGroup::Walls, 400.);
+        assert!(!empty_walls.as_percent);
 
         // Mutation view plots all 7 arm shares, the floor guide, and migration/pin bottom ticks.
         let mut_plot = build_view(

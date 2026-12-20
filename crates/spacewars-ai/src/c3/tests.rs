@@ -1348,6 +1348,104 @@ fn topdown_latch_attention_steers_object_selection_and_respects_lesions() {
     assert_eq!(touch_obs.self_goal[0], 0.42);
     assert!(touch_obs.self_goal[31..40].iter().all(|&v| v == 0.0));
 
+    // Numeric parity test across sparse slots with >= 4 active objects (covering the
+    // 4-wide batched production encoder), nonzero prev_latch, and every relevant lesion.
+    let rand_genome = C3Genome::random(91, 3);
+    let mut sparse_obs = obs.clone();
+    sparse_obs.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32];
+    for (i, slot) in sparse_obs.self_goal.iter_mut().enumerate() {
+        *slot = ((i as f32) * 0.37).sin() * 0.6;
+    }
+    let active_slots = [1_usize, 4, 9, 15, 22, 30];
+    for (k, &slot) in active_slots.iter().enumerate() {
+        sparse_obs.objects[slot][0] = 1.0;
+        for (c, val) in sparse_obs.objects[slot].iter_mut().enumerate().skip(1) {
+            *val = (((k * 13 + c) as f32) * 0.29).cos() * 0.8;
+        }
+    }
+    let mut nonzero_state = C3State::default();
+    for (u, slot) in nonzero_state.hidden.iter_mut().enumerate() {
+        *slot = ((u as f32) * 0.43).cos() * 0.5;
+    }
+    let w = &rand_genome.file.weights;
+    let ref_linear = |x: &[f32], wt: &Tensor, b: &Tensor, act: bool| -> Vec<f32> {
+        let out_dim = wt.shape[0];
+        let in_dim = wt.shape[1];
+        (0..out_dim)
+            .map(|r| {
+                let sum = b.values[r]
+                    + (0..in_dim)
+                        .map(|c| wt.values[r * in_dim + c] * x[c])
+                        .sum::<f32>();
+                if act { sum.tanh() } else { sum }
+            })
+            .collect()
+    };
+    for lesion in [
+        C3Lesion::None,
+        C3Lesion::NoTouch,
+        C3Lesion::NoObjects,
+        C3Lesion::NoSlowMem,
+        C3Lesion::NoMemory,
+    ] {
+        let mut s = nonzero_state;
+        let tr = rand_genome
+            .inspect_lesioned(&sparse_obs, &mut s, lesion)
+            .unwrap();
+        let mut masked = sparse_obs.clone();
+        lesion.apply_observation(&mut masked);
+        let mask2 = lesion.hidden_mask_for(RECURRENT_UNITS);
+        let mut q_in = Vec::with_capacity(CREATURE_SELF_FEATURES.len() + LATCH_UNITS);
+        q_in.extend_from_slice(&masked.self_goal);
+        for m in 0..LATCH_UNITS {
+            let u = FAST_RECURRENT_UNITS + m;
+            q_in.push(if (mask2 >> u) & 1 != 0 {
+                nonzero_state.hidden[u]
+            } else {
+                0.0
+            });
+        }
+        let query = ref_linear(&q_in, &w["query.weight"], &w["query.bias"], false);
+        let inv_sqrt_32 = 1.0 / (32.0_f32).sqrt();
+        let mut raw_scores = Vec::new();
+        for (idx, row) in masked.objects.iter().enumerate() {
+            if row[0] != 0.0 {
+                let h = ref_linear(
+                    &row[1..],
+                    &w["object_fc1.weight"],
+                    &w["object_fc1.bias"],
+                    true,
+                );
+                let emb = ref_linear(&h, &w["object_fc2.weight"], &w["object_fc2.bias"], true);
+                let score = emb.iter().zip(&query).map(|(a, b)| a * b).sum::<f32>() * inv_sqrt_32;
+                raw_scores.push((idx, score));
+            }
+        }
+        let mut expected = [0.0_f32; 32];
+        if !raw_scores.is_empty() {
+            let max_s = raw_scores
+                .iter()
+                .map(|&(_, sc)| sc)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let exps: Vec<(usize, f32)> = raw_scores
+                .iter()
+                .map(|&(idx, sc)| (idx, (sc - max_s).exp()))
+                .collect();
+            let sum: f32 = exps.iter().map(|&(_, e)| e).sum();
+            for (idx, e) in exps {
+                expected[idx] = e / sum;
+            }
+        }
+        for i in 0..32 {
+            assert!(
+                (tr.object_attention[i] - expected[i]).abs() < 1e-5,
+                "lesion={lesion:?} slot={i}: got={} expected={}",
+                tr.object_attention[i],
+                expected[i]
+            );
+        }
+    }
+
     // Out-of-range finite latch states (which could overflow query softmax) are rejected cleanly.
     let mut bad_state = C3State::default();
     bad_state.hidden[u] = f32::MAX;

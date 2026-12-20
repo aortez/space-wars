@@ -1721,10 +1721,11 @@ fn publish_decision(w: &MainWindow, player: &mut Playback, save_notice: Option<&
             format!("  ·  LESION: {}", player.lesion().label())
         };
         let save_tag = save_notice.map_or_else(String::new, |msg| format!("  ·  {msg}"));
-        // Keep "Decision {tick} ..." prefix intact for inspection tests.
+        // Keep "Decision {tick} ..." prefix intact for inspection tests; place
+        // posture early so WallSlide/Ledge stays visible even at 800x480.
         w.set_duck_inspect_status(
             format!(
-                "Decision {}  ·  Bias {bias:+.2}  ·  Pre-tanh {sum:+.2}  ·  Out {:+.2}  ·  {posture}{lesion_tag}{save_tag}",
+                "Decision {}  ·  {posture}  ·  Out {:+.2}  ·  Bias {bias:+.2}  ·  Pre-tanh {sum:+.2}{lesion_tag}{save_tag}",
                 d.tick, d.outputs[action]
             )
             .into(),
