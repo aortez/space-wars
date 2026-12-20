@@ -22,21 +22,32 @@ pub struct RockCollision {
     pub work: f32,
 }
 
-/// Contacts chosen from one rigid body solve. Each body occurs at most once.
+/// A second blow on the opposite side of one selected block. Face zero
+/// of both contacts belongs to that block. Work is already capped against
+/// the three-body loss, including the common block's spin only once.
+#[derive(Clone, Copy, Debug)]
+pub struct RockPinch {
+    pub index: usize,
+    pub other: RockCollision,
+    pub lost: f32,
+}
+
+/// Independent pairs, with at most one additional opposing blow.
 #[derive(Clone, Debug, Default)]
 pub struct RockBatch {
     pub pairs: Vec<RockCollision>,
+    pub pinch: Option<RockPinch>,
     /// At least one independent contact remained after filling the budget.
     pub limited: bool,
 }
 
 impl RockBatch {
-    fn select(mut candidates: Vec<RockCollision>, limit: usize) -> Self {
+    fn select(candidates: &mut [RockCollision], limit: usize) -> Self {
         // Strongest first. Keep the old max_by tie break (last event wins).
         candidates.reverse();
         candidates.sort_by(|a, b| b.work.total_cmp(&a.work));
         let mut batch = Self::default();
-        for hit in candidates {
+        for &hit in candidates.iter() {
             let overlaps = batch.pairs.iter().any(|other| {
                 hit.faces
                     .iter()
@@ -77,9 +88,36 @@ impl LooseTerrain {
         min_speed: f32,
         limit: usize,
     ) -> RockBatch {
-        let batch = RockBatch::select(self.candidates(world, excluded, min_speed), limit);
+        let batch = RockBatch::select(&mut self.candidates(world, excluded, min_speed), limit);
+        self.reserve(world, batch)
+    }
+
+    /// Preserve the independent pairs first. Spend a spare pair of wave
+    /// slots on the strongest eligible contact with a third, unused block.
+    pub fn sample_rock_pinches(
+        &mut self,
+        world: &PhysicsWorld,
+        excluded: Option<BodyId>,
+        min_speed: f32,
+        limit: usize,
+    ) -> RockBatch {
+        let mut candidates = self.candidates(world, excluded, min_speed);
+        let mut batch = RockBatch::select(&mut candidates, limit);
+        if !batch.pairs.is_empty() && batch.pairs.len() < limit {
+            batch.pinch = candidates
+                .into_iter()
+                .find_map(|hit| self.impact.opposing(world, &mut batch.pairs, hit));
+        }
+        self.reserve(world, batch)
+    }
+
+    fn reserve(&mut self, world: &PhysicsWorld, batch: RockBatch) -> RockBatch {
         self.sample_impact_contacts(world);
-        for pair in &batch.pairs {
+        for pair in batch
+            .pairs
+            .iter()
+            .chain(batch.pinch.iter().map(|p| &p.other))
+        {
             for face in pair.faces {
                 self.impact.pending.remove(&face.body);
             }
@@ -164,5 +202,73 @@ impl LooseTerrain {
                 )
             })
             .collect()
+    }
+}
+
+impl ImpactState {
+    fn opposing(
+        &self,
+        world: &PhysicsWorld,
+        pairs: &mut [RockCollision],
+        mut hit: RockCollision,
+    ) -> Option<RockPinch> {
+        let [a, b] = hit.faces.map(|f| {
+            pairs.iter().enumerate().find_map(|(i, p)| {
+                p.faces
+                    .iter()
+                    .position(|g| g.body == f.body)
+                    .map(|side| (i, side))
+            })
+        });
+        let (index, side) = match (a, b) {
+            (Some(at), None) => at,
+            (None, Some(at)) => {
+                hit.faces.swap(0, 1);
+                at
+            }
+            _ => return None, // duplicate manifold, bridge between pairs or unused pair
+        };
+        let primary = &mut pairs[index];
+        let center = primary.faces[side];
+        let p = center.local;
+        let q = hit.faces[0].local;
+        let gap = p.position - q.position;
+        // Outward normals must differ by at least 120 degrees and straddle
+        // the intervening rock. Reject two hits on the same side of a notch.
+        if p.normal.dot(q.normal) > -0.5 || gap.dot(p.normal) <= 0. || gap.dot(q.normal) >= 0. {
+            return None;
+        }
+        let lost = self.group_loss(world, [center, primary.faces[1 - side], hit.faces[1]])?;
+        if !lost.is_finite() || lost <= 0. {
+            return None;
+        }
+        let scale = (lost / (primary.work + hit.work)).min(1.);
+        primary.faces.swap(0, side);
+        primary.work *= scale;
+        hit.work *= scale;
+        Some(RockPinch {
+            index,
+            other: hit,
+            lost,
+        })
+    }
+
+    fn group_loss(&self, world: &PhysicsWorld, faces: [RockFace; 3]) -> Option<f32> {
+        // Relative kinetic energy = sum(m_i m_j |v_i-v_j|²) / (2 M).
+        // Common orbital velocity cancels before squaring.
+        let total = faces.iter().map(|f| f.mass).sum::<f32>();
+        let mut loss = 0.;
+        for (i, f) in faces.iter().enumerate() {
+            let before = self.incoming.get(&f.body)?.motion;
+            let after = world.motion(f.body)?;
+            let inertia = world.dynamic_body_inertia(f.body)?;
+            loss += inertia * (before.angular_velocity.powi(2) - after.angular_velocity.powi(2));
+            for g in &faces[..i] {
+                let v = before.linear_velocity - self.incoming.get(&g.body)?.motion.linear_velocity;
+                let w = after.linear_velocity - world.motion(g.body)?.linear_velocity;
+                loss += (f.mass * g.mass / total) * (v.length_squared() - w.length_squared());
+            }
+        }
+        Some(0.5 * loss)
     }
 }

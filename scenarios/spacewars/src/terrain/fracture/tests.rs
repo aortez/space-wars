@@ -5,6 +5,7 @@ mod aftershock;
 mod breakthrough;
 mod cascade;
 mod collision;
+mod pinch;
 mod rockfall;
 mod shock;
 

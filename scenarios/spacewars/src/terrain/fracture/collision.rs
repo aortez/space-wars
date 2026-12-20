@@ -1,13 +1,27 @@
-//! Resolve the two sides of a collision against their own moving fields.
-//! The pair shares one energy budget and one capacity decision.
+//! One release plan per moving field. When two contacts squeeze a
+//! common block, both sources share its wave and all three cuts commit together.
 use super::*;
 use engine_rapier::{
-    terrain::{LooseTerrain, RockBatch, RockCollision, RockFace},
+    terrain::{LooseTerrain, RockBatch, RockCollision, RockFace, RockPinch},
     world::BodyId,
 };
 
 #[derive(Clone, Debug)]
+pub struct Pinch {
+    pub other: RockCollision,
+    /// Loss of relative motion across all three bodies, in kJ.
+    pub lost: f32,
+    /// Entry on the common block, then the third block, in planet space.
+    pub entries: [Vec2; 2],
+    pub outer_angle: f32,
+    pub outer_wave: pulse::Wave,
+    pub outer: Impact,
+}
+
+#[derive(Clone, Debug)]
 pub struct Collision {
+    /// When present, side zero holds the joint result and history.
+    pub pinch: Option<Box<Pinch>>,
     pub waves: [pulse::Wave; 2],
     pub tick: u64,
     pub contact: RockCollision,
@@ -20,11 +34,12 @@ pub struct Collision {
 pub struct Collisions {
     pending: RockBatch,
     bed: MaterialId,
-    cascade: bool,
+    hill: siege::Hill,
     /// Most recent material tick with block contacts, strongest first.
     pub latest: Vec<Collision>,
     /// Ticks with more than one pair resolved.
     pub simultaneous: u32,
+    pub pinches: u32,
     /// Ticks with an independent contact beyond the wave budget.
     pub limited: u32,
     pub most_pairs: usize,
@@ -41,11 +56,12 @@ impl Collisions {
     // Reserve one wave for a landing, if present. Each pair needs two.
     pub const WAVE_BUDGET: usize = 6;
 
-    pub(crate) fn new(bed: MaterialId, cascade: bool) -> Self {
+    pub(crate) fn new(bed: MaterialId, hill: siege::Hill) -> Self {
         Self {
             pending: RockBatch::default(),
             bed,
-            cascade,
+            hill,
+            pinches: 0,
             latest: vec![],
             simultaneous: 0,
             limited: 0,
@@ -68,12 +84,16 @@ impl Collisions {
         world: &PhysicsWorld,
         used: Option<BodyId>,
     ) {
-        let limit = if self.cascade {
-            (Self::WAVE_BUDGET - usize::from(used.is_some())) / 2
-        } else {
+        let limit = if matches!(self.hill, siege::Hill::Collision(_)) {
             1
+        } else {
+            (Self::WAVE_BUDGET - usize::from(used.is_some())) / 2
         };
-        self.pending = pool.sample_rock_collisions(world, used, 2., limit);
+        self.pending = if matches!(self.hill, siege::Hill::Pinch(_)) {
+            pool.sample_rock_pinches(world, used, 2., limit)
+        } else {
+            pool.sample_rock_collisions(world, used, 2., limit)
+        };
     }
     pub(super) fn commit(&mut self, state: &mut SpacewarsState, dust: &mut Dust) {
         if !self.pending() {
@@ -82,28 +102,44 @@ impl Collisions {
         let batch = std::mem::take(&mut self.pending);
         self.limited += u32::from(batch.limited);
         self.latest.clear();
-        // Disjoint pairs can spend the remaining debris capacity in work
-        // order. A stale or refused pair cannot invalidate its neighbours.
-        for contact in batch.pairs {
-            self.resolve(state, dust, contact);
+        for (index, contact) in batch.pairs.into_iter().enumerate() {
+            let pinch = batch.pinch.filter(|p| p.index == index);
+            if let Some((impact, cuts)) = self.plan(state, dust, contact, pinch) {
+                self.resolve(state, dust, impact, cuts);
+            } else {
+                self.stale += 1;
+            }
         }
-        self.simultaneous += u32::from(self.latest.len() > 1);
-        self.most_pairs = self.most_pairs.max(self.latest.len());
+        let pairs = self.latest_pairs();
+        self.simultaneous += u32::from(pairs > 1);
+        self.most_pairs = self.most_pairs.max(pairs);
     }
-    fn resolve(&mut self, state: &mut SpacewarsState, dust: &mut Dust, contact: RockCollision) {
+
+    pub fn latest_pairs(&self) -> usize {
+        self.latest
+            .iter()
+            .map(|h| 1 + usize::from(h.pinch.is_some()))
+            .sum()
+    }
+
+    fn plan(
+        &self,
+        state: &SpacewarsState,
+        dust: &Dust,
+        contact: RockCollision,
+        pinch: Option<RockPinch>,
+    ) -> Option<(Collision, [Option<Cut>; 3])> {
         let [a, b] = contact.faces;
-        let (Some(first), Some(second)) = (Target::find(state, a), Target::find(state, b)) else {
-            self.stale += 1;
-            return;
-        };
-        // Equal material impedance. Neither side can use the other's
-        // unspent work. Leave an odd fine-grain slot in the pool.
+        let first = Target::find(state, a)?;
+        let second = Target::find(state, b)?;
+        // Equal impedance at each interface. Split fine capacity by field.
         let work = 0.5 * contact.work;
-        let room = dust.room().map(|n| n / 2);
+        let room = dust.room().map(|n| n / if pinch.is_some() { 3 } else { 2 });
         let mut impact = Collision {
             waves: std::array::from_fn(|_| pulse::Wave::new(self.bed)),
             tick: (state.tick + 1).saturating_sub(siege::WARMUP),
             contact,
+            pinch: None,
             sides: std::array::from_fn(|_| Impact {
                 work,
                 ..Default::default()
@@ -112,7 +148,44 @@ impl Collisions {
             angles: [first.angle, second.angle],
         };
         let [wa, wb] = &mut impact.waves;
-        let cuts = [first.plan(wa, work, room), second.plan(wb, work, room)];
+        let mut third_cut = None;
+        let first_cut = if let Some(p) = pinch {
+            let [inner, outer] = p.other.faces;
+            debug_assert_eq!(inner.body, a.body);
+            let opposite = Target::find(state, inner)?;
+            let third = Target::find(state, outer)?;
+            let extra = 0.5 * p.other.work;
+            let mut pin = Pinch {
+                other: p.other,
+                lost: p.lost,
+                entries: [opposite.entry, third.entry],
+                outer_angle: third.angle,
+                outer_wave: pulse::Wave::new(self.bed),
+                outer: Impact {
+                    work: extra,
+                    ..Default::default()
+                },
+            };
+            let sources = [first.source(work), opposite.source(extra)];
+            let response = wa.solve_opposed(first.field, sources, room)?;
+            impact.sides[0].work += extra;
+            third_cut = third.plan(&mut pin.outer_wave, extra, room);
+            impact.pinch = Some(Box::new(pin));
+            Cut::prepare(a.body.entity, first.field, response)
+        } else {
+            first.plan(wa, work, room)
+        };
+        let cuts = [first_cut, second.plan(wb, work, room), third_cut];
+        Some((impact, cuts))
+    }
+
+    fn resolve(
+        &mut self,
+        state: &mut SpacewarsState,
+        dust: &mut Dust,
+        mut impact: Collision,
+        cuts: [Option<Cut>; 3],
+    ) {
         let mut pieces = 0;
         let mut clods = 0;
         let mut packets = 0;
@@ -121,8 +194,12 @@ impl Collisions {
             clods += cut.plan.grain_count();
             packets += cut.ejecta.fine_count() * PER_CELL;
         }
+        let reports = impact
+            .sides
+            .iter_mut()
+            .chain(impact.pinch.iter_mut().map(|p| &mut p.outer));
         if admit(state, pieces, clods, packets) {
-            for (cut, r) in cuts.into_iter().zip(&mut impact.sides) {
+            for (cut, r) in cuts.into_iter().zip(reports) {
                 if let Some(cut) = cut {
                     cut.apply(state, dust, r);
                     debug_assert!(!r.refused);
@@ -132,13 +209,16 @@ impl Collisions {
             }
         } else {
             self.refused += 1;
-            for r in &mut impact.sides {
+            for r in reports {
                 r.refused = true;
             }
         }
-        self.count += 1;
-        self.work += contact.work;
-        self.peak = self.peak.max(contact.work);
+        self.pinches += u32::from(impact.pinch.is_some());
+        for hit in std::iter::once(&impact.contact).chain(impact.pinch.iter().map(|p| &p.other)) {
+            self.count += 1;
+            self.work += hit.work;
+            self.peak = self.peak.max(hit.work);
+        }
         self.latest.push(impact);
     }
 }
@@ -172,6 +252,14 @@ impl<'a> Target<'a> {
             entry,
             angle,
         })
+    }
+
+    fn source(&self, work: f32) -> pulse::Source {
+        pulse::Source {
+            entry: self.cell,
+            normal: self.face.local.normal,
+            work,
+        }
     }
 
     fn plan(self, wave: &mut pulse::Wave, work: f32, room: Option<usize>) -> Option<Cut> {

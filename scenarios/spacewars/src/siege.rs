@@ -15,7 +15,7 @@ pub use shaft::Floor;
 pub use shelf::{Reading as JointReading, Report as ShelfReport};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
-pub use terrain::fracture::collision::{Collision, Collisions};
+pub use terrain::fracture::collision::{Collision, Collisions, Pinch};
 pub use terrain::fracture::landing::{Landings, Touchdown};
 use terrain::fracture::shelf;
 pub use terrain::fracture::soil::Soil;
@@ -470,18 +470,17 @@ impl Siege {
                 Some(engine_rapier::terrain::pulse::Wave::new(hill::BED));
             terrain::fracture::coat(&mut state, hill::CREST);
         }
-        if let Site::Shock(Hill::Shaft(floor) | Hill::Collision(floor) | Hill::Cascade(floor)) =
-            site
+        if let Site::Shock(
+            Hill::Shaft(floor) | Hill::Collision(floor) | Hill::Cascade(floor) | Hill::Pinch(floor),
+        ) = site
             && floor != Floor::Fixed
         {
             state.terrain.fracture.as_mut().unwrap().landings =
                 Some(Box::new(Landings::new(hill::BED)));
         }
-        if let Site::Shock(hill @ (Hill::Collision(_) | Hill::Cascade(_))) = site {
-            state.terrain.fracture.as_mut().unwrap().collisions = Some(Box::new(Collisions::new(
-                hill::BED,
-                matches!(hill, Hill::Cascade(_)),
-            )));
+        if let Site::Shock(hill @ (Hill::Collision(_) | Hill::Cascade(_) | Hill::Pinch(_))) = site {
+            state.terrain.fracture.as_mut().unwrap().collisions =
+                Some(Box::new(Collisions::new(hill::BED, hill)));
         }
         if site.bridge() {
             shelf::bridges(&mut state);

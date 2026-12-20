@@ -116,8 +116,9 @@ of the frame rate.
 A third block pressing on an already selected body still participates
 in the rigid body solve. Its contact with that body cannot start
 another wave this tick. Loose clods and fine grains cannot initiate
-waves. A direct hit on a shared block from two sides remains a
-separate problem.
+waves. [Orbital Pinch](orbital-pinch.md) lets two opposing impacts
+act on one block and caps their work at the combined loss of the
+three bodies.
 
 ## Checks and cost
 

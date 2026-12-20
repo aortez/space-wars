@@ -67,8 +67,9 @@ impl Siege {
     /// centres have passed below the original underside in this shaft.
     /// Fines and solid terrain still in the planet field are excluded.
     pub fn below_floor(&self) -> f32 {
-        let Site::Shock(Hill::Shaft(floor) | Hill::Collision(floor) | Hill::Cascade(floor)) =
-            self.site
+        let Site::Shock(
+            Hill::Shaft(floor) | Hill::Collision(floor) | Hill::Cascade(floor) | Hill::Pinch(floor),
+        ) = self.site
         else {
             return 0.;
         };

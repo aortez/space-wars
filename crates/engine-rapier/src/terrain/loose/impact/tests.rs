@@ -574,3 +574,73 @@ fn the_wave_budget_keeps_the_strongest_independent_pairs_and_other_blocks_can_ch
     }
     panic!("no impact");
 }
+
+fn squeeze(drift: Vec2) -> f32 {
+    let (mut world, middle, mut pool) = fixture(40., 0., config());
+    let id = middle.assembly.body();
+    world.set_velocity(id, drift, 0., true);
+    let sides = [-1., 1.].map(|sign| {
+        let pos = Vec2::new(sign * 8.125, 42.);
+        TerrainFragment::insert(
+            &mut world,
+            PhysicsId::new(if sign < 0. { 3 } else { 4 }),
+            DetachedTerrain {
+                terrain: middle.terrain.clone(),
+                parent_offset: Vec2::ZERO,
+            },
+            BodyMotion {
+                position: pos,
+                angle: 0.,
+                linear_velocity: drift - Vec2::X * (sign * 12.),
+                angular_velocity: 0.,
+            },
+            pos,
+            TerrainSpec::default(),
+        )
+        .unwrap()
+    });
+    for _ in 0..8 {
+        pool.capture_impact_motion(
+            &world,
+            std::iter::once(&middle)
+                .chain(&sides)
+                .map(|f| (f.assembly.body(), &f.terrain)),
+            DT,
+        );
+        world.step(DT);
+        let mut control = pool.clone();
+        let batch = pool.sample_rock_pinches(&world, None, 2., 2);
+        if batch.pairs.is_empty() {
+            continue;
+        }
+        let single = control.clone().sample_rock_pinches(&world, None, 2., 1);
+        assert_eq!(single.pairs.len(), 1);
+        assert!(single.pinch.is_none());
+        let reserved = control.sample_rock_pinches(&world, Some(id), 2., 3);
+        assert!(reserved.pairs.is_empty() && reserved.pinch.is_none());
+        let pin = batch.pinch.unwrap();
+        assert_eq!(batch.pairs.len(), 1);
+        let a = batch.pairs[pin.index];
+        let b = pin.other;
+        assert_eq!([a.faces[0].body, b.faces[0].body], [id, id]);
+        assert_ne!(a.faces[1].body, b.faces[1].body);
+        assert!(a.faces[0].local.normal.dot(b.faces[0].local.normal) < -0.99);
+        let paid = a.work + b.work;
+        assert!(paid > 0. && paid <= pin.lost + 0.001);
+        assert!(pool.impact.pending.is_empty());
+        assert!(
+            pool.sample_rock_pinches(&world, None, 2., 3)
+                .pairs
+                .is_empty()
+        );
+        return pin.lost;
+    }
+    panic!("missing three-body collision");
+}
+
+#[test]
+fn a_pinch_takes_two_pair_slots_and_ignores_common_translation() {
+    let loss = squeeze(Vec2::ZERO);
+    let moving = squeeze(Vec2::new(23., -8.));
+    assert!((moving - loss).abs() < 0.001 * loss, "{moving} vs {loss}");
+}

@@ -38,6 +38,27 @@ struct Node {
     bed: bool,
 }
 
+/// An impact in the local coordinates of one field. Work is the share
+/// assigned to this face, in kJ.
+#[derive(Clone, Copy, Debug)]
+pub struct Source {
+    pub entry: CellCoord,
+    pub normal: Vec2,
+    pub work: f32,
+}
+
+impl Source {
+    fn expansion(self, at: CellCoord) -> Vec2 {
+        let x = at.x - self.entry.x;
+        let y = at.y - self.entry.y;
+        if x.abs() + y.abs() <= 1 {
+            (Vec2::new(x as f32, y as f32) + self.normal * 0.5).normalized()
+        } else {
+            Vec2::ZERO
+        }
+    }
+}
+
 pub struct Response {
     pub edits: Vec<TerrainEdit>,
     pub kicks: Vec<Kick>,
@@ -74,18 +95,28 @@ pub fn solve_traced(
     lifts: &mut [dust::Lift],
     record: impl FnMut(CellCoord, f32),
 ) -> Response {
-    run::<SIDE>(field, entry, normal, work, fine_room, lifts, record, None)
+    run::<SIDE>(
+        field,
+        Source {
+            entry,
+            normal,
+            work,
+        },
+        None,
+        fine_room,
+        lifts,
+        record,
+        None,
+    )
 }
 
 mod wave;
 pub use wave::{Sample, Wave};
 
-#[allow(clippy::too_many_arguments)]
 fn run<const SIDE: usize>(
     field: &Terrain,
-    entry: CellCoord,
-    normal: Vec2,
-    work: f32,
+    first: Source,
+    second: Option<Source>,
     fine_room: Option<usize>,
     lifts: &mut [dust::Lift],
     mut record: impl FnMut(CellCoord, f32),
@@ -94,6 +125,12 @@ fn run<const SIDE: usize>(
     let extended = wave.is_some();
     let steps = if extended { LONG_STEPS } else { STEPS };
     let radius = (SIDE / 2) as i32;
+    let entry = second.map_or(first.entry, |b| {
+        CellCoord::new(
+            (first.entry.x + b.entry.x) / 2,
+            (first.entry.y + b.entry.y) / 2,
+        )
+    });
     let width = field.cell_size();
     let mass = width * width;
     // A loose piece may occupy just a few cells of the wave window.
@@ -141,11 +178,7 @@ fn run<const SIDE: usize>(
             // The contact and its immediate face neighbours share a single
             // expansion, centred half a cell into the struck face. From here
             // only bonds between occupied faces can carry the disturbance.
-            let velocity = if x.abs() + y.abs() <= 1 {
-                (Vec2::new(x as f32, y as f32) + normal * 0.5).normalized()
-            } else {
-                Vec2::ZERO
-            };
+            let velocity = first.expansion(at);
             weight += velocity.length_squared();
             nodes.push(Node {
                 cell: at,
@@ -175,9 +208,38 @@ fn run<const SIDE: usize>(
             (i != usize::MAX).then_some((i, lift))
         })
         .collect();
-    let speed = (2. * work / (mass * weight)).sqrt();
+    let speed = (2. * first.work / (mass * weight)).sqrt();
+    let mut work = first.work;
+    if let Some(other) = second {
+        // Both sources act on the same springs at the same instant. Cap
+        // constructive overlap at the paid work. Destructive interference
+        // loses energy and must never amplify a nearly cancelled velocity.
+        let weight: f32 = nodes
+            .iter()
+            .map(|n| other.expansion(n.cell).length_squared())
+            .sum();
+        let speed_b = (2. * other.work / (mass * weight)).sqrt();
+        let mut energy = 0.;
+        for n in &mut nodes {
+            n.velocity = n.velocity * speed + other.expansion(n.cell) * speed_b;
+            energy += 0.5 * mass * n.velocity.length_squared();
+        }
+        work += other.work;
+        let scale = if energy > work {
+            (work / energy).sqrt()
+        } else {
+            1.
+        };
+        work = work.min(energy);
+        for n in &mut nodes {
+            n.velocity *= scale;
+        }
+    } else {
+        for node in &mut nodes {
+            node.velocity *= speed;
+        }
+    }
     for node in &mut nodes {
-        node.velocity *= speed;
         node.peak = node.velocity;
     }
     // Calibrate a viscous loss to one cycle at the reference frequency

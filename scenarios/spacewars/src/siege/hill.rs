@@ -18,6 +18,7 @@ pub enum Hill {
     Shaft(Floor),
     Collision(Floor),
     Cascade(Floor),
+    Pinch(Floor),
 }
 
 impl Hill {
@@ -50,6 +51,17 @@ impl Hill {
         [Self::Collision(floor), Self::Cascade(floor)]
     }
 
+    /// Same openings and wave budget, allowing an opposed third block.
+    pub const PINCH: [([Self; 2], u64); 3] = [
+        (Self::compare_pinch(Floor::Thin), 18),
+        (Self::compare_pinch(Floor::Thin), 5),
+        (Self::compare_pinch(Floor::Layered), 5),
+    ];
+
+    const fn compare_pinch(floor: Floor) -> [Self; 2] {
+        [Self::Cascade(floor), Self::Pinch(floor)]
+    }
+
     pub(super) fn bends(self) -> bool {
         matches!(
             self,
@@ -60,6 +72,7 @@ impl Hill {
                 | Self::Shaft(_)
                 | Self::Collision(_)
                 | Self::Cascade(_)
+                | Self::Pinch(_)
         )
     }
 
@@ -69,7 +82,10 @@ impl Hill {
 
     /// Coordinates in half-metre cells from the planet centre.
     pub(super) fn cell(self, x: i32, y: i32) -> Option<MaterialId> {
-        if let Self::Shaft(floor) | Self::Collision(floor) | Self::Cascade(floor) = self
+        if let Self::Shaft(floor)
+        | Self::Collision(floor)
+        | Self::Cascade(floor)
+        | Self::Pinch(floor) = self
             && let Some(material) = floor.cell(x, y)
         {
             return Some(material);
@@ -104,7 +120,10 @@ impl Hill {
             Self::Bluff | Self::Slot => 8,
             Self::Solid | Self::Layered => 16,
             Self::Overhang | Self::WestPier | Self::EastPier => 12,
-            Self::Shaft(floor) | Self::Collision(floor) | Self::Cascade(floor) => floor.pan(second),
+            Self::Shaft(floor)
+            | Self::Collision(floor)
+            | Self::Cascade(floor)
+            | Self::Pinch(floor) => floor.pan(second),
             Self::Salvo => 21,
             Self::Bank => {
                 if second {

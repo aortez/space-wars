@@ -41,21 +41,65 @@ impl Wave {
         fine_room: Option<usize>,
         lifts: &mut [dust::Lift],
     ) -> Response {
-        self.frames.clear();
-        self.failures.clear();
-        self.entry = entry;
-        self.interval_ms = 1000. * field.cell_size() * (INTERVAL as f32 * COURANT)
-            / (ROCK.stiffness / ROCK.density).sqrt();
+        self.begin(field, entry);
         run::<LONG_SIDE>(
             field,
-            entry,
-            normal,
-            work,
+            Source {
+                entry,
+                normal,
+                work,
+            },
+            None,
             fine_room,
             lifts,
             |_, _| {},
             Some(self),
         )
+    }
+
+    /// One displacement field, history and damage decision for two
+    /// simultaneous entries on the same moving block. Keep at least 25
+    /// cells from each entry to the edge of the integration window.
+    pub fn solve_opposed(
+        &mut self,
+        field: &Terrain,
+        pair: [Source; 2],
+        fine_room: Option<usize>,
+    ) -> Option<Response> {
+        let [a, b] = pair;
+        self.begin(field, a.entry);
+        if !(a.work + b.work).is_finite()
+            || pair.iter().any(|s| {
+                !s.work.is_finite()
+                    || s.work <= 0.
+                    || !s.normal.length_squared().is_finite()
+                    || s.normal.length_squared() <= 0.
+                    || field
+                        .cell(s.entry)
+                        .is_none_or(|c| c.material == MaterialId::VOID)
+            })
+            || a.entry.x.abs_diff(b.entry.x) > 10
+            || a.entry.y.abs_diff(b.entry.y) > 10
+        {
+            return None;
+        }
+        Some(run::<LONG_SIDE>(
+            field,
+            a,
+            Some(b),
+            fine_room,
+            &mut [],
+            |_, _| {},
+            Some(self),
+        ))
+    }
+
+    fn begin(&mut self, field: &Terrain, entry: CellCoord) {
+        self.frames.clear();
+        self.failures.clear();
+        self.entry = entry;
+        self.interval_ms = 1000. * field.cell_size() * (INTERVAL as f32 * COURANT)
+            / (ROCK.stiffness / ROCK.density).sqrt();
     }
 
     /// Project simultaneous cell velocities onto the translation and
@@ -127,5 +171,99 @@ impl Wave {
             ));
         }
         total * scale * scale
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_terrain::Material;
+
+    fn slab(width: u32) -> Terrain {
+        Terrain::generate(
+            width + 2,
+            5,
+            0.5,
+            vec![Material {
+                id: MaterialId(1),
+                hardness: HARDNESS,
+            }],
+            |c| {
+                if (1..=width as i32).contains(&c.x) && (1..=3).contains(&c.y) {
+                    MaterialId(1)
+                } else {
+                    MaterialId::VOID
+                }
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn two_individually_elastic_blows_can_split_the_middle_of_a_slab_once() {
+        let field = slab(2);
+        let mut wave = Wave::new(MaterialId(3));
+        let a = Source {
+            entry: CellCoord::new(1, 2),
+            normal: -Vec2::X,
+            work: 4.,
+        };
+        let b = Source {
+            entry: CellCoord::new(2, 2),
+            normal: Vec2::X,
+            work: 4.,
+        };
+        for s in [a, b] {
+            let one = wave.solve(&field, s.entry, s.normal, s.work, None, &mut []);
+            assert!(one.edits.is_empty());
+        }
+        for pair in [[a, b], [b, a]] {
+            let result = wave.solve_opposed(&field, pair, None).unwrap();
+            let cells: Vec<_> = result.kicks.iter().map(|k| k.cell).collect();
+            assert_eq!(cells, [a.entry, b.entry]);
+            assert_eq!(wave.frames.len(), 24);
+            let (plan, _) = result.prepare(&field);
+            assert_eq!((plan.fragment_count(), plan.grain_count()), (1, 2));
+            let kinetic: f32 = result
+                .kicks
+                .iter()
+                .map(|k| 0.125 * k.velocity.length_squared())
+                .sum();
+            assert!(result.fracture + kinetic <= a.work + b.work);
+        }
+    }
+
+    #[test]
+    fn distant_or_invalid_entries_cannot_leave_an_old_trace() {
+        let field = slab(12);
+        let mut wave = Wave::new(MaterialId(3));
+        let a = Source {
+            entry: CellCoord::new(1, 2),
+            normal: -Vec2::X,
+            work: 40.,
+        };
+        let b = Source {
+            entry: CellCoord::new(12, 2),
+            normal: Vec2::X,
+            work: 40.,
+        };
+        wave.solve(&field, a.entry, a.normal, a.work, None, &mut []);
+        assert!(!wave.frames.is_empty());
+        assert!(wave.solve_opposed(&field, [a, b], None).is_none());
+        assert!(wave.frames.is_empty());
+        assert!(
+            wave.solve_opposed(
+                &field,
+                [
+                    a,
+                    Source {
+                        work: f32::NAN,
+                        ..a
+                    }
+                ],
+                None
+            )
+            .is_none()
+        );
     }
 }
