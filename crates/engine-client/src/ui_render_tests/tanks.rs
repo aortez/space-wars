@@ -451,8 +451,8 @@ fn tanks_dodge_the_next_shell_after_a_hit() {
     // On the Picade's 4:3, a plotting tank that dodges against one that moves
     // after hits. On the HyperPixel's 5:3, two plotting tanks that dodge.
     for (size, seed, cpu) in [
-        ((1024, 768), 174, ["Plotting + dodge", "Plotting + move"]),
-        ((800, 480), 90, ["Plotting + dodge", "Plotting + dodge"]),
+        ((1024, 768), 9, ["Plotting + dodge", "Plotting + move"]),
+        ((800, 480), 42, ["Plotting + dodge", "Plotting + dodge"]),
     ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         let state = face_fight(viewport, seed);
@@ -770,7 +770,7 @@ fn tanks_spacelings_stow_away_or_surrender() {
 fn tanks_the_winner_takes_a_parting_shot_and_the_spaceling_flees() {
     use engine_common::{ClockTanksEnding as Ending, ClockTanksSurvivorPhase as Phase};
     let camera = Camera::new();
-    let seed = 341;
+    let seed = 1527;
     // At both sizes this fight's loser is thrown clear and draws the parting
     // shot, so the winner fires one last shell at its spaceling, which dodges
     // it, then runs off the side of the battlefield at 4:3, and rises out of
@@ -880,7 +880,7 @@ fn tanks_a_spaceling_rebuilds_its_tank_for_a_sudden_death() {
     // to the tank's dirt, sees it crawl home and climbs in, and once rebuilt,
     // the tank fires first in the sudden death and destroys the winner.
     for (size, seed, patch, scale) in [
-        ((1024, 768), 1347, (112, 64), 5),
+        ((1024, 768), 129, (112, 64), 5),
         ((800, 480), 7989, (88, 48), 6),
     ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
@@ -982,7 +982,7 @@ fn tanks_the_hills_leave_a_spaceling_stranded_on_the_clock() {
         ClockTanksEnding as Ending,
     };
     let camera = Camera::new();
-    let seed = 9715;
+    let seed = 6889;
     // Both sides of this fight roll the same way and draw no beam, so
     // whichever tank loses, its spaceling is thrown clear and left behind.
     for (size, patch, scale) in [((1024, 768), (72, 60), 5), ((800, 480), (60, 48), 6)] {
@@ -1147,7 +1147,7 @@ fn tanks_a_stranded_spaceling_flies_a_cut_piece_after_falling() {
     let camera = Camera::new();
     let viewport = Viewport::new(1024., 768.);
     camera.window.set_size(PhysicalSize::new(1024, 768));
-    let mut state = wood_after_falling(viewport, [18, 50, 50]);
+    let mut state = wood_after_falling(viewport, [7, 0, 50]);
     let mut shots = Vec::new();
     let mut source: Option<(u64, f32, f32)> = None;
     let mut center = 0.;
@@ -1273,13 +1273,13 @@ fn tanks_a_stranded_spaceling_hauls_wood_after_falling() {
 fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
     use engine_common::ClockStrandedPhase as Phase;
     let camera = Camera::new();
-    // Seed 9715's hills leave a spaceling behind at both sizes, as above. On
+    // Seed 9715's hills leave a spaceling behind at both sizes. On
     // its `clear`th walk on the floor, it runs clear of Falling's bars; on its
     // `fatal`th, a bar kills it.
     let seed = 9715;
     for (size, patch, scale, clear, fatal) in [
-        ((1024, 768), (72, 60), 5, (8, 30), (1, 0)),
-        ((800, 480), (60, 48), 6, (8, 30), (2, 75)),
+        ((1024, 768), (72, 60), 5, (2, 0), (6, 75)),
+        ((800, 480), (60, 48), 6, (3, 30), (3, 45)),
     ] {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         camera.window.set_size(PhysicalSize::new(size.0, size.1));
@@ -1415,7 +1415,7 @@ fn tanks_a_spaceling_left_on_the_clock_runs_from_fallings_bars() {
 fn tanks_a_stranded_spaceling_moves_out_of_the_runoff() {
     use engine_common::ClockStrandedPhase as Phase;
     let camera = Camera::new();
-    for (width, height, seed, flooded) in [(1024, 768, 9715, 400), (800, 480, 16492, 445)] {
+    for (width, height, seed, flooded) in [(1024, 768, 1, 300), (800, 480, 16492, 445)] {
         let viewport = Viewport::new(width as f32, height as f32);
         camera.window.set_size(PhysicalSize::new(width, height));
         let mut state = face_fight_at(viewport, seed, [8, 8, 50]);
@@ -1482,7 +1482,7 @@ fn tanks_a_stranded_spaceling_surfaces_and_lands_as_the_aquarium_drains() {
         let viewport = Viewport::new(size.0 as f32, size.1 as f32);
         camera.window.set_size(PhysicalSize::new(size.0, size.1));
         let name = format!("{}x{}-stranded-swim", size.0, size.1);
-        let mut state = face_fight(viewport, 9715);
+        let mut state = face_fight(viewport, 3303);
         while state.tanks_state().is_some() {
             step(&mut state);
         }

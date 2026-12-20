@@ -355,3 +355,49 @@ fn removing_the_other_ends_a_pass_through_and_moving_carries_it() {
     let landed = fall(&mut target, 180);
     assert!((landed + 4.5).abs() < 0.05, "{landed}");
 }
+
+/// An entity can pass through several others at once, end one pair while
+/// keeping the rest, and keep all of them across clones, snapshots, transfers,
+/// and removals of one counterpart.
+#[test]
+fn add_and_remove_pass_through_support_multiple_counterparts() {
+    let mut world = floors_and_ball(true);
+    // Insert a middle floor (entity 4) at height -2 between upper (1) and lower (3).
+    insert_floor(&mut world, 4, -2.0);
+    assert!(!world.add_pass_through(entity(2), entity(2)));
+    assert!(!world.add_pass_through(entity(2), entity(99)));
+    assert!(!world.remove_pass_through(entity(2), entity(1)));
+    assert!(world.add_pass_through(entity(2), entity(1)));
+    assert!(world.add_pass_through(entity(2), entity(4)));
+    assert!(world.passes_through_entity(entity(2), entity(1)));
+    assert!(world.passes_through_entity(entity(2), entity(4)));
+
+    // Clones and snapshots keep both pass-throughs, letting the ball fall past
+    // both upper (1) and middle (4) floors onto the lower floor (3).
+    let snapshot = world.snapshot_bytes().unwrap();
+    let restored = PhysicsWorld::from_snapshot_bytes(&snapshot).unwrap();
+    for mut copy in [world.clone(), restored] {
+        assert!(copy.passes_through_entity(entity(2), entity(1)));
+        assert!(copy.passes_through_entity(entity(2), entity(4)));
+        let landed = fall(&mut copy, 180);
+        assert!((landed + 4.5).abs() < 0.05, "{landed}");
+    }
+
+    // Removing only the middle floor's pass-through lets the ball pass floor 1
+    // and land on floor 4 at y = -1.5.
+    let mut partial = world.clone();
+    assert!(partial.remove_pass_through(entity(2), entity(4)));
+    assert!(!partial.remove_pass_through(entity(2), entity(4)));
+    assert!(partial.passes_through_entity(entity(2), entity(1)));
+    assert!(!partial.passes_through_entity(entity(2), entity(4)));
+    let landed_mid = fall(&mut partial, 180);
+    assert!((landed_mid + 1.5).abs() < 0.05, "{landed_mid}");
+
+    // Removing entity 1 from the world clears only entity 1's entry and keeps
+    // entity 4's pass-through intact.
+    assert!(world.remove_entity(entity(1)));
+    assert!(!world.passes_through_entity(entity(2), entity(1)));
+    assert!(world.passes_through_entity(entity(2), entity(4)));
+    let landed_low = fall(&mut world, 180);
+    assert!((landed_low + 4.5).abs() < 0.05, "{landed_low}");
+}

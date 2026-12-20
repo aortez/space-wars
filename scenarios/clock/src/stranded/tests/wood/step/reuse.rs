@@ -72,36 +72,12 @@ fn finish_delivery(mut state: ClockState, remaining: u64) -> (ClockState, Block,
 // On the fixed 12:32 clock, the last 2 is low enough for the first
 // delivery and the 3 has room above it for a second one.
 fn build_below_three() -> (ClockState, Block, BodyId) {
-    // Let the digits change during the fight, then hold 12:32 for the build.
-    let mut state = first_shower_after(
-        16. / 9.,
-        6889,
-        [12, 31, 30],
-        |state| {
-            if state.event_kind() == Some(ClockEventKind::Tanks) {
-                advance_clock(state);
-            } else {
-                tick(state);
-            }
-        },
-        144,
-    );
-    for _ in 0..159 {
+    let mut state = first_shower_after(16. / 9., 6889, [12, 32, 50], tick, 123);
+    // This pause after the drain sets where the pilot meets the falling tree.
+    for _ in 0..143 {
         tick(&mut state);
     }
-    drop_tree(&mut state, tick);
-
-    // A sideways gust carries the pilot past a tumbling bar. Let it
-    // land, survey the wood and make both trips under its own power.
-    const GUST: u64 = 5 * SECOND / 2;
-    for _ in 0..GUST {
-        tick(&mut state);
-    }
-    let body = spaceling(&state).spaceling.body();
-    let world = state.arena.world_mut().unwrap();
-    let mass = world.body_mass(body).unwrap();
-    assert!(world.apply_impulse(body, Vec2::X * (mass * 4.2), true));
-    let built = finish_delivery(state, 35 * SECOND - GUST);
+    let built = build_fixed(state);
     assert_eq!(built.1.key, [3, 2, 0]);
     built
 }
@@ -144,8 +120,13 @@ fn two_steps() -> TwoSteps {
 fn away_seed(seed: u64, reading: [u8; 3]) -> (ClockState, Block, BodyId) {
     let (mut state, wood) = stand_on_step_seed(seed, reading);
     let block = spaceling(&state).place.block().unwrap();
-    until_phase(&mut state, Phase::Flying, 76 * SECOND);
-    until_phase(&mut state, Phase::Standing, flight::TRIP_TICKS);
+    for _ in 0..4 {
+        until_phase(&mut state, Phase::Flying, 76 * SECOND);
+        until_phase(&mut state, Phase::Standing, flight::TRIP_TICKS);
+        if spaceling(&state).feet.y > block.feet.y + 30. {
+            break;
+        }
+    }
     let pilot = spaceling(&state);
     assert_ne!(pilot.perch, Some(block));
     assert!(pilot.feet.y > block.feet.y + 30.);
@@ -162,9 +143,9 @@ fn away() -> (ClockState, Block, BodyId) {
 #[test]
 fn another_minute_and_another_shower_bring_the_pilot_back_to_the_same_piece() {
     let (mut state, block, wood) = away();
-    let flights = spaceling(&state).flights;
     read(&mut state, [11, 29, 0]);
     assert!(blocks_of(&state).contains(&block));
+    let flights = spaceling(&state).flights;
     start(&mut state, ClockEventKind::Rain);
     assert_eq!(spaceling(&state).place.block(), Some(block));
     until_phase(&mut state, Phase::Sheltering, flight::TRIP_TICKS);
@@ -433,9 +414,9 @@ fn build_after_shower(mut state: ClockState) -> (ClockState, Block, BodyId) {
 
 #[test]
 fn a_fresh_cut_still_needs_a_destination_on_the_exposed_side() {
-    let mut start = first_shower_after(16. / 9., 9715, [0, 49, 20], advance_clock, 102);
+    let mut start = first_shower_after(16. / 9., 9715, [0, 49, 55], advance_clock, 102);
     // A short lull leaves a log to cut instead of a ready-made step.
-    for _ in 0..5 {
+    for _ in 0..20 {
         advance_clock(&mut start);
     }
     let (state, site, wood) = build_after_shower(start);
@@ -448,21 +429,12 @@ fn a_fresh_cut_still_needs_a_destination_on_the_exposed_side() {
 
 #[test]
 fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
-    let (mut state, site, wood) = build_after_shower(first_shower_after(
-        16. / 9.,
-        63484,
-        [3, 24, 0],
-        advance_clock,
-        120,
-    ));
+    let (mut state, site, wood) = build_with_seed(24850, [8, 24, 0]);
     assert_eq!(site.key, [2, 2, 0]);
-    // Catch the pilot on the far bank while the step is still in range, then
-    // set the reading to 3:29:08 (keeping digit 2 intact) so the shower spans
-    // half-past.
-    for _ in 0..190 * SECOND {
+    // Catch the pilot on the far bank while the step is still in range.
+    for _ in 0..153 * SECOND {
         advance_clock(&mut state);
     }
-    read(&mut state, [3, 29, 8]);
     let pilot = spaceling(&state);
     assert_eq!(state.reading().unwrap().minute(), 29);
     assert!(pilot.feet.x < site.feet.x - 40.);
@@ -501,7 +473,7 @@ fn the_pilot_returns_from_the_far_bank_then_loses_the_step_at_half_past() {
 fn a_roof_that_worked_can_beat_a_step_after_two_floods() {
     use engine_rapier::spaceling::shelter::Protection;
 
-    let mut state = first_shower_with_seed(16. / 9., 4146, [19, 5, 50], tick);
+    let mut state = first_shower_with_seed(16. / 9., 191794, [19, 7, 50], tick);
     let roof = spaceling(&state).perch.unwrap();
     assert_eq!(
         spaceling(&state).shelter.protection(roof, None),

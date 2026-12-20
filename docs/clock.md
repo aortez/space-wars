@@ -1209,7 +1209,7 @@ the Off profile still disables every automatic event.
 | `explosion` | Individual digit/AM-PM blocks scatter and bounce | 0.6 s warning + 6.2 s burst + 2.6 s reform | 45 s |
 | `spider` | One visitor on a silk line, climbing and swinging on the digits in the run's arena | At most 65 s including departure, with up to 22 s more to finish leaving | 30 s after departure |
 | `coins` | Lit cells turn into coins that drop, roll and pile; a magpie carries three or four off, and the rest fly home | 0.6 s minting + 7 s cascade + 34.3 s gathering + 2.6 s reform | 45 s |
-| `tanks` | Two CPU tanks duel on destructible hills below the reading, whose lit cells stop their shells | At most 131 s, including entry, one transport retry, a sudden death and departure | 120 s |
+| `tanks` | Two CPU tanks duel on destructible hills below the reading, whose lit cells stop their shells | At most 129 s, including entry, a sudden death and departure | 120 s |
 | `chess` | A duck and a crow play a slow game of chess below the reading, in the run's arena | At most 10 min, including setting up and leaving | 120 s after departure |
 
 Falling, Meltdown, the Digit Slide, the drains of Rain and the Aquarium, and
@@ -1246,17 +1246,15 @@ under the face's underside. The face's underside stands 25 m over the floor on
 the cabinet, 16.4 m on the HyperPixel, 14.2 m at 16:9 and 77.5 m in portrait. A
 display wider than about 1.86:1, such as 2:1 or 4:1, has no Tanks, nor does one
 whose room is taller than 640 m, as at 1:4. The
-battlefield is drawn behind the face, up to the canopy. A tank on one of the
-higher crests can reach over the field's top on the HyperPixel and at 16:9, and
-one that reaches the face passes behind the digits, hidden by their cells and
-seen through their gaps; the face's boxes push nothing. Entry lanes
-come from the current font's lit cells, with clearance for the whole hull and
-beam, the blinking colon, and the AM/PM label. Each tank prefers the gap
-through its half of the face nearest 40 units from the middle, half the middle
-of the CPUs' range, and never lands beside the face: every reading in every font
-leaves each half at least two gaps, and no resident that may share the arena
-with Tanks stands in them. The landing positions therefore vary with the
-reading. Terrain and full-height lanes are checked
+battlefield is drawn behind the face, up to the canopy. Standing digit cells,
+the colon, and AM/PM are physical solids ([#909](https://github.com/aortez/space-wars/issues/909)):
+they block tanks, shells, loose cells, wreck pieces, and spacelings alike. Entry
+and departure beams stay strictly below the standing clock face (including
+AM/PM pixels on 12-hour displays), preferring
+40 m either side of the middle (half the middle of the CPUs' range) and shifting
+if the frame, AM/PM, a current resident, or a high hill crest stands in the way. Because
+transport never threads through the digits, reading or font changes do not
+restart or abort `beam-down`. Terrain and below-face lanes are checked
 against current resident shapes before insertion; if none fits, admission leaves
 the current scene intact. Tanks excludes Duck, Crow and Spider in both directions,
 including controlled ducks. A spaceling an earlier fight left stranded does not
@@ -1292,17 +1290,24 @@ fixed body holds a box for every lit digit cell, both colon cells, even while
 the colon blinks off, and each AM/PM pixel, and the body is rebuilt when the
 reading changes or a cell comes loose. A shell is a ray each tick, so it
 bursts on the first box it meets, and a plotting tank's trial shells find the
-arcs that pass the face. The boxes push nothing, so dirt and tanks pass
-through the face as before. Shells and their bursts are drawn in front of the
+arcs that pass the face. Standing boxes are full physical solids: ordinary
+tank driving, loose dirt, spacelings, and gentle nudges are blocked by them.
+Shells and their bursts are drawn in front of the
 face, up to the canopy, and a shell flies on until it leaves the frame.
 
 A shell that bursts on the face knocks loose the lit digit cells within 1.2
-grid units of the burst: the cell it struck and those beside the spot. The
-colon and the AM/PM letters stop shells but never come loose. A digit gives up
-a cell only while every lit segment the cell is in keeps at least half its
-cells, and at most 12 cells lie loose at once, so the face still reads. Where a
-cell came loose the face draws a dim cell and holds no box, so later shells fly
-through the hole, and a plotting tank's trial shells can find it.
+grid units of the burst: the cell it struck and those beside the spot. A hard
+physical impact above 180 t·m/s (such as a fast ramming or blast-flung tank,
+heavy wreck piece, or high-falling block) also knocks the struck standing digit
+cell loose. On a minute or reading change, any newly-lit digit cell that would
+overlap a live dynamic actor immediately breaks free as a dynamic block (passing
+through that actor until clear) instead of spawning a static collider inside it.
+The colon and the AM/PM letters stop shells and actors alike, and never come
+loose. A digit gives up a cell to a burst or ram only while every lit segment
+the cell is in keeps at least half its cells, and at most 12 cells lie loose at
+once, so the face still reads. Where a cell came loose the face draws a dim
+cell and holds no box, so later shells and actors pass through the hole, and a
+plotting tank's trial shells can find it.
 
 **Fallen cells** ([#712](https://github.com/aortez/space-wars/issues/712))
 are solid. A 3.2 m square block of rock, one metre deep, weighs 25.6 tonnes.
@@ -1348,7 +1353,7 @@ does.
 | Phase | Maximum time | Behavior |
 | --- | --- | --- |
 | `raising` | 2 s | Physical hills rise from beneath the floor. |
-| `beam-down` | 2 s, plus at most one 2 s retry | Tanks descend from above the frame, through clear digit gaps, to supported hill positions. A reading/font change that closes a lane replans and restarts transport; a second closure withdraws. |
+| `beam-down` | 2 s | Tanks materialize and descend strictly below the standing clock face to supported hill positions; reading/font changes do not interrupt transport. |
 | `settling` | 2 s | Both hulls must actually be upright and supported before driving or firing. Failure withdraws the hills. |
 | `fighting` | 60 s, or 20 s for a sudden death | Fire is held while the tanks drive to their range, for at most 12 s, except in a sudden death. Then shared CPU driving and dodging, swept shells that burst on the lit face and knock cells loose, craters, loose dirt and weak-bank collapse. |
 | `finishing-shots` | 10 s | Driving and firing stop. A crushed tank comes apart immediately. Its last shot still counts. |
@@ -1369,8 +1374,9 @@ Before loose cells joined the fight, in 48 fights,
 24 seeds each at 16:9 and 4:3, the tanks' 4,487 impacts cost none of them
 anything, the fastest at 6.6 u/s in the duel's units, and 17 went unpriced
 ([qualification](design/material-qualification.md#clocks-tanks-event)).
-The standing face, the wrecks' pieces and the spacelings have no region,
-so the tanks' contacts with them are not priced.
+The standing face is bound as shielded rock so tank armor and frames absorb
+their share of impacts against it; the wrecks' pieces and the spacelings have no
+region, so the tanks' contacts with them are not priced.
 
 On the workstation, 48 fights at a fixed 23:59:58 (seeds 0–11 at 4:3,
 5:3, 16:9 and 3:5) knocked loose 111 cells. They and their pieces stopped
@@ -1418,7 +1424,8 @@ from its hull, and the blast throws its turret up, spinning, its wheels off
 their springs and away to either side, and its hull, torn across in two or
 three pieces, up and outward. Each piece is a body of its own that lands on
 the hills, the dirt and the floor, and can strike the winner or a loose
-digit cell. The pieces pass through one another and the standing face.
+digit cell. The pieces pass through one another and meet the standing face,
+where a hard impact can knock a digit cell loose.
 Each burning piece cools from
 white-hot through orange and red to char over 1.5 s, trailing smoke, while a
 plume rises from the wreck, leaning with the wind, and spreads and thins over
@@ -1587,8 +1594,8 @@ spaceling still down when the aftermath runs out is lifted out as it lies, a
 pod still sealed would be lifted out whole, and dirt still crawling home falls
 where it is. A spaceling, or a pod with its spaceling still in it, that
 leaves the view retires there, and nothing waits for it. The spacelings and
-pods meet the hills, the dirt, the floor and the winner, and pass the pieces,
-the face and one another. The pilot keeps those contacts on the jetpack.
+pods meet the hills, the dirt, the floor, the standing face and the winner, and
+pass the pieces and one another. The pilot keeps those contacts on the jetpack.
 Climbing aboard and the beam move it with the winner. The arena keeps
 four bodies and four colliders for the two pilots and their pods.
 
@@ -1902,8 +1909,9 @@ any does, from where its burst cannot reach the winner. A rebuilt tank's
 sudden death unlatches the result, and the duel steps as it does in the
 fight. Pausing freezes all phases. Reading updates continue throughout. Both
 render adapters draw the battlefield behind the face, and shells and their
-bursts in front of it. Entry hulls and beams use the full-height
-clear lanes. Layout changes cancel through the normal owned cleanup path.
+bursts in front of it. Entry/departure hulls and rescue beams stay strictly
+below the standing clock face. Layout changes cancel through the normal owned
+cleanup path.
 
 How often the face stops shells depends on the screen. A local survey, with
 the rigid hulls Clock's tanks had then, ran 60 fights at each of 4:3, 5:3,

@@ -14,10 +14,7 @@ use engine_rapier::{
 use engine_terrain::{Cell, MaterialId};
 use scenario_scorched_earth::{
     BankStrength, CpuPolicy, FIXED_HZ, FiringRange, SHELL_LIFETIME_TICKS, ScorchedConfig,
-    host::{
-        Bounds, Budget, ContactTimes, HostedDuel, Placement, ROUND_SURFACE, SHELL, TankState,
-        capture_contacts,
-    },
+    host::{Bounds, Budget, ContactTimes, HostedDuel, Placement, TankState, capture_contacts},
 };
 
 pub const RAISE_TICKS: u64 = 2 * FIXED_HZ as u64;
@@ -41,7 +38,7 @@ const ENDING_TICKS: u64 = {
     }
 };
 pub const MAX_TICKS: u64 = RAISE_TICKS
-    + 2 * BEAM_DOWN_TICKS
+    + BEAM_DOWN_TICKS
     + SETTLE_TICKS
     + COMBAT_TICKS
     + SHELL_LIFETIME_TICKS as u64
@@ -86,6 +83,18 @@ const LANDING_X: f32 = (RANGE.near + RANGE.far) / 4.0;
 const OPENING_TICKS: u64 = 12 * FIXED_HZ as u64;
 /// How long the cells a parting shell knocks loose lie before they go home.
 const LIE_TICKS: u64 = FIXED_HZ as u64;
+/// Minimum single-step physical contact impulse (t·m/s at scale 1) required to
+/// knock a standing digit cell loose on a hard impact (ramming tank, flying
+/// wreck piece, or high-falling digit block). A ~32 t tank driving at normal
+/// 2.5 m/s (~65-80 t·m/s) is solidly blocked, and a 25.6 t loose cell dropping
+/// one row gap (0.8 m, ~137 t·m/s) tumbles off without collapsing the column.
+const RAM_IMPULSE: f32 = 180.0;
+/// Preferred vertical descent distance during below-face `BeamDown`, capped
+/// strictly below the standing digits.
+const BEAM_DOWN_DROP: f32 = 8.0;
+/// Minimum vertical margin kept between kinematic beaming bodies and the
+/// underside of row-0 standing digit cells.
+const BEAM_FACE_MARGIN: f32 = 0.25;
 
 /// The top of Tanks' field, 4 of the room's units under the face's underside,
 /// `Layout::room_unit`. The
@@ -217,17 +226,14 @@ pub struct TanksEvent {
     /// carries together: the hull and its two sprung wheels.
     parts: [Vec<(BodyId, Vec2)>; 2],
     departure: Vec<(BodyId, BodyMotion)>,
+    beam_up_rise: f32,
     withdrawal: f32,
     final_health: Option<[f32; 2]>,
     retired_tank_mass: f32,
     entry_failure: Option<&'static str>,
-    entry_restarts: u8,
     /// What the duel's contact charges took this tick: nothing on a tick
     /// the duel does not step.
     contact_times: ContactTimes,
-    /// Original solver groups of live colliders whose `ROUND_SURFACE` bit was
-    /// masked during this event, restored on release.
-    saved_solver_groups: Vec<engine_rapier::world::SavedSolverGroup>,
 }
 
 impl TanksEvent {
@@ -242,7 +248,7 @@ impl TanksEvent {
         arena.admit(&owners)?;
         // Recheck immediately before insertion, including residents admitted
         // between selection and this boundary.
-        let place = placement(layout, display, arena.world()).ok_or(Unavailable::Placement)?;
+        let place = placement(layout, arena.world(), Some(seed)).ok_or(Unavailable::Placement)?;
         let shape = if seed & 1 == 0 {
             GrainShape::Round
         } else {
@@ -292,10 +298,9 @@ impl TanksEvent {
                 world.set_pose(body, hull + offset, motion.angle, false);
             }
         }
-        let damage = damage::Damage::new(seed);
+        let damage = damage::Damage::new(seed, layout.pitch);
         let mut digits = digits::Solids::default();
         digits.synchronize(world, layout, display, damage.standing());
-        let saved_solver_groups = world.exclude_solver_surface(ROUND_SURFACE, SHELL);
         Ok(Self {
             seed,
             tick: 0,
@@ -319,13 +324,12 @@ impl TanksEvent {
             spawn,
             parts,
             departure: Vec::new(),
+            beam_up_rise: 0.0,
             withdrawal: 0.0,
             final_health: None,
             retired_tank_mass: 0.0,
             entry_failure: None,
-            entry_restarts: 0,
             contact_times: ContactTimes::default(),
-            saved_solver_groups,
         })
     }
 
@@ -334,8 +338,18 @@ impl TanksEvent {
         self.phase_tick = 0;
     }
 
-    fn entry_top(&self) -> f32 {
-        self.layout.bounds_max.y + 3.0 * self.duel.placement().scale
+    /// Starting hull height for below-face `BeamDown`: up to `BEAM_DOWN_DROP`
+    /// above the landing point, capped strictly below the standing digits.
+    fn beam_down_start(&self, slot: usize) -> f32 {
+        let scale = self.duel.placement().scale;
+        let landing_y = self.spawn[slot].1.position.y;
+        let ceiling =
+            digits::bottom(self.layout) - (rebuild::ABOVE_HULL + BEAM_FACE_MARGIN) * scale;
+        debug_assert!(
+            landing_y <= ceiling + 1e-4,
+            "landing height {landing_y} exceeds below-face ceiling {ceiling}"
+        );
+        (landing_y + BEAM_DOWN_DROP * scale).min(ceiling)
     }
 
     pub fn landing(&self, slot: usize) -> Vec2 {
@@ -343,59 +357,113 @@ impl TanksEvent {
     }
 
     /// Keeps the event to the reading: the damaged digits and the face's
-    /// boxes throughout, and the entry lanes while the tanks arrive.
+    /// boxes throughout. Any newly-lit standing digit cell that overlaps a
+    /// live dynamic actor immediately breaks loose into a dynamic block.
     pub fn synchronize(
         &mut self,
         arena: &mut ClockArena,
         display: crate::digits::DisplaySnapshot,
+        segments: &mut [crate::SegmentState],
         surfaces: &mut SurfaceLedger,
     ) {
         let world = arena.held_mut(OWNER).expect("Tanks holds the arena");
         self.damage
             .synchronize(world, self.layout, display, surfaces);
-        self.digits
-            .synchronize(world, self.layout, display, self.damage.standing());
-        self.synchronize_entry(arena, display);
+        if self.phase != EventPhase::Withdrawing {
+            self.break_overlapping_cells(world, display, segments, surfaces);
+            self.digits
+                .synchronize(world, self.layout, display, self.damage.standing());
+        }
     }
 
-    /// A minute/font change can close a previously clear lane. Restart that
-    /// transport once from the top; repeated changes still have a bounded exit.
-    fn synchronize_entry(
+    fn allows_face_breakup(&self) -> bool {
+        matches!(
+            self.phase,
+            EventPhase::Settling
+                | EventPhase::Fighting
+                | EventPhase::FinishingShots
+                | EventPhase::BlowingUp
+                | EventPhase::Aftermath
+        )
+    }
+
+    /// Detects newly-appearing standing digit cells that overlap a live dynamic
+    /// body (tank, wreck piece, loose block, pod, or spaceling) and immediately
+    /// detaches them as dynamic blocks before `digits::Solids` rebuilds.
+    fn break_overlapping_cells(
         &mut self,
-        arena: &mut ClockArena,
+        world: &mut PhysicsWorld,
         display: crate::digits::DisplaySnapshot,
+        segments: &mut [crate::SegmentState],
+        surfaces: &mut SurfaceLedger,
     ) {
-        if !matches!(self.phase, EventPhase::Raising | EventPhase::BeamDown) {
+        let upcoming: Vec<digits::Cell> =
+            digits::cells(self.layout, display, self.damage.standing())
+                .into_iter()
+                .filter(|cell| {
+                    cell.home.is_some_and(|(slot, grid)| {
+                        !self.digits.contains_home(usize::from(slot), grid)
+                    })
+                })
+                .collect();
+        if upcoming.is_empty() {
             return;
         }
-        let scale = self.duel.placement().scale;
-        if self
-            .spawn
+        let polygons: Vec<Vec<Vec2>> = upcoming
             .iter()
-            .all(|(_, pose)| entry::clear(self.layout, display, scale, pose.position.x))
-        {
-            return;
-        }
-        let world = arena.held_mut(OWNER).expect("Tanks holds the arena");
-        let lanes = entry::lanes(self.layout, display, Some(world), scale);
-        if lanes.is_none() || (self.phase == EventPhase::BeamDown && self.entry_restarts == 1) {
-            self.entry_failure = Some("The current reading closed the tank entry lanes");
-            self.begin_withdrawal(world);
-            return;
-        }
-        let mut place = self.duel.placement().clone();
-        place.spawn_x = lanes.unwrap().map(|x| x / scale);
-        for (slot, position) in place.landing_positions(self.seed).into_iter().enumerate() {
-            self.spawn[slot].1.position = position;
-            let hull = Vec2::new(position.x, self.entry_top());
-            for &(body, offset) in &self.parts[slot] {
-                world.set_pose(body, hull + offset, 0.0, false);
-                world.set_velocity(body, Vec2::ZERO, 0.0, false);
+            .map(|cell| {
+                let c = cell.center;
+                let h = cell.half;
+                vec![
+                    Vec2::new(c.x - h, c.y - h),
+                    Vec2::new(c.x + h, c.y - h),
+                    Vec2::new(c.x + h, c.y + h),
+                    Vec2::new(c.x - h, c.y + h),
+                ]
+            })
+            .collect();
+        let excluded = [digits::BODY, self.ground.entity];
+        let obstacles = world.current_polygon_obstacles(
+            Vec2::ZERO,
+            0.0,
+            &polygons,
+            CollisionGroups::ALL,
+            &excluded,
+        );
+        for (cell, (clear, blockers)) in upcoming.into_iter().zip(obstacles) {
+            if clear {
+                continue;
             }
-        }
-        if self.phase == EventPhase::BeamDown {
-            self.entry_restarts += 1;
-            self.phase_tick = 0;
+            let Some((slot, grid)) = cell.home else {
+                continue;
+            };
+            let mut actors: Vec<(PhysicsId, BodyMotion, f32)> = Vec::new();
+            for collider in blockers {
+                let Some(body) = world.collider_body(collider) else {
+                    continue;
+                };
+                if world.body_kind(body) != Some(BodyKind::Dynamic) {
+                    continue;
+                }
+                if actors.iter().any(|(entity, _, _)| *entity == body.entity) {
+                    continue;
+                }
+                if let Some(motion) = world.motion(body) {
+                    let mass = world.body_mass(body).unwrap_or(0.0);
+                    actors.push((body.entity, motion, mass));
+                }
+            }
+            if !actors.is_empty() {
+                self.damage.break_overlap(
+                    world,
+                    self.layout,
+                    segments,
+                    surfaces,
+                    usize::from(slot),
+                    grid,
+                    &actors,
+                );
+            }
         }
     }
 
@@ -403,10 +471,11 @@ impl TanksEvent {
         &mut self,
         arena: &mut ClockArena,
         display: crate::digits::DisplaySnapshot,
+        segments: &mut [crate::SegmentState],
         surfaces: &mut SurfaceLedger,
     ) -> bool {
         self.contact_times = ContactTimes::default();
-        self.synchronize(arena, display, surfaces);
+        self.synchronize(arena, display, segments, surfaces);
         let world = arena.held_mut(OWNER).expect("Tanks holds the arena");
         let scale = self.duel.placement().scale;
         match self.phase {
@@ -421,9 +490,10 @@ impl TanksEvent {
             EventPhase::BeamDown => {
                 let t = (self.phase_tick + 1) as f32 / BEAM_DOWN_TICKS as f32;
                 for (slot, (_, motion)) in self.spawn.into_iter().enumerate() {
+                    let start_y = self.beam_down_start(slot);
                     let hull = Vec2::new(
                         motion.position.x,
-                        self.entry_top() * (1.0 - t) + motion.position.y * t,
+                        start_y * (1.0 - t) + motion.position.y * t,
                     );
                     for &(body, offset) in &self.parts[slot] {
                         world.set_next_kinematic_pose(body, hull + offset, motion.angle);
@@ -432,7 +502,7 @@ impl TanksEvent {
             }
             EventPhase::BeamUp | EventPhase::Withdrawing => {
                 let (duration, direction, distance) = if self.phase == EventPhase::BeamUp {
-                    (BEAM_UP_TICKS, 1.0, BEAM_UP_RISE * scale)
+                    (BEAM_UP_TICKS, 1.0, self.beam_up_rise)
                 } else {
                     (WITHDRAW_TICKS, -1.0, self.withdrawal)
                 };
@@ -467,7 +537,8 @@ impl TanksEvent {
                 }
             }
             EventPhase::BeamUp => {
-                self.survivors.lift(world, self.phase_tick);
+                self.survivors
+                    .lift(world, self.layout, &self.digits, self.phase_tick);
                 let gravity = world.gravity();
                 self.survivors.stand(world, gravity);
             }
@@ -478,8 +549,6 @@ impl TanksEvent {
                 .prepare_step(world)
                 .expect("one preparation per Clock tick")
         });
-        self.saved_solver_groups
-            .extend(world.exclude_solver_surface(ROUND_SURFACE, SHELL));
         if let Some(drives) = drives {
             arena.queue_drives(drives);
         }
@@ -531,6 +600,56 @@ impl TanksEvent {
                 }
             }
         }
+        if self.allows_face_breakup() {
+            let threshold = RAM_IMPULSE * scale.powi(3);
+            let mut rammed: std::collections::BTreeMap<(usize, i8, i8), (f32, Vec2)> =
+                std::collections::BTreeMap::new();
+            for contact in world.contact_events() {
+                if contact.impulse_magnitude < threshold {
+                    continue;
+                }
+                let (digit_part, other_collider, push_dir) =
+                    if contact.collider_a.entity == digits::BODY {
+                        (contact.collider_a.part, contact.collider_b, -contact.normal)
+                    } else if contact.collider_b.entity == digits::BODY {
+                        (contact.collider_b.part, contact.collider_a, contact.normal)
+                    } else {
+                        continue;
+                    };
+                let Some(other_body) = world.collider_body(other_collider) else {
+                    continue;
+                };
+                if world.body_kind(other_body) != Some(BodyKind::Dynamic) {
+                    continue;
+                }
+                let Some(cell) = self.digits.cell_at_part(digit_part) else {
+                    continue;
+                };
+                let Some((slot, grid)) = cell.home else {
+                    continue;
+                };
+                let key = (usize::from(slot), grid.y, grid.x);
+                rammed
+                    .entry(key)
+                    .and_modify(|entry| {
+                        if contact.impulse_magnitude > entry.0 {
+                            *entry = (contact.impulse_magnitude, push_dir);
+                        }
+                    })
+                    .or_insert((contact.impulse_magnitude, push_dir));
+            }
+            for ((slot, y, x), (_, push_dir)) in rammed {
+                self.damage.knock_rammed(
+                    world,
+                    self.layout,
+                    segments,
+                    surfaces,
+                    slot,
+                    crate::GridCell { x, y },
+                    push_dir,
+                );
+            }
+        }
         self.damage.observe(world, self.layout);
         self.damage.advance(segments, surfaces);
         self.tick += 1;
@@ -539,6 +658,13 @@ impl TanksEvent {
             EventPhase::Raising if self.phase_tick == RAISE_TICKS => {
                 world.set_body_kind(self.ground, BodyKind::Fixed, false);
                 world.set_velocity(self.ground, Vec2::ZERO, 0.0, false);
+                for (slot, (_, motion)) in self.spawn.into_iter().enumerate() {
+                    let hull = Vec2::new(motion.position.x, self.beam_down_start(slot));
+                    for &(body, offset) in &self.parts[slot] {
+                        world.set_pose(body, hull + offset, motion.angle, false);
+                        world.set_velocity(body, Vec2::ZERO, 0.0, false);
+                    }
+                }
                 self.enter(EventPhase::BeamDown);
             }
             EventPhase::BeamDown if self.phase_tick == BEAM_DOWN_TICKS => {
@@ -664,9 +790,12 @@ impl TanksEvent {
         }
         // Let a falling block bear down on the loose panels before it
         // flies home, as a cell a parting shell knocks loose lies a moment.
-        if self.result.is_some()
+        // Always bring loose cells home during withdrawal, including after
+        // failed settling where no fight result was recorded.
+        if (self.result.is_some()
             && !self.wreck.fresh_crush(self.tick)
-            && !self.survivors.shelling(self.tick, LIE_TICKS)
+            && !self.survivors.shelling(self.tick, LIE_TICKS))
+            || self.phase == EventPhase::Withdrawing
         {
             let world = arena.held_mut(OWNER).expect("Tanks holds the arena");
             self.damage
@@ -945,6 +1074,21 @@ impl TanksEvent {
         // as the winner's lifts it.
         let riders = self.survivors.riders(world, self.tick);
         self.departure.extend(riders);
+        let scale = self.duel.placement().scale;
+        let margin = BEAM_FACE_MARGIN * scale;
+        let default_bottom = digits::bottom(self.layout);
+        self.beam_up_rise = self
+            .departure
+            .iter()
+            .filter_map(|(body, _)| world.body_solid_bounds(*body))
+            .map(|(min, max)| {
+                let ceiling =
+                    self.digits
+                        .ceiling_over(min.x - margin, max.x + margin, default_bottom)
+                        - margin;
+                (ceiling - max.y).max(0.0)
+            })
+            .fold(BEAM_UP_RISE * scale, f32::min);
         let winner = self.winner(world);
         let rescued = self.survivors.begin_rescue(world, self.tick, winner);
         if self.departure.is_empty() && !rescued {
@@ -962,6 +1106,9 @@ impl TanksEvent {
                 .retire_tank(world, slot)
                 .expect("post-step retirement");
         }
+        // The fight, wreck and beams are over; release the solid face before
+        // the stranded spaceling launches up to claim a digit perch.
+        self.digits.release(world);
         // The survivors have gone up their beams, but for one no beam came
         // for, which the hills leave behind. Their empty pods go with the
         // hills.
@@ -989,13 +1136,12 @@ impl TanksEvent {
 
     pub fn release(&mut self, arena: &mut ClockArena) {
         if let Some(world) = arena.held_mut(OWNER) {
+            self.digits.release(world);
             self.damage.release(world);
             self.wreck.release(world);
             self.survivors.release(world);
             self.duel.retire(world);
-            world.restore_solver_groups(&self.saved_solver_groups);
         }
-        self.saved_solver_groups.clear();
         self.converted.clear();
         arena.release(OWNER);
     }

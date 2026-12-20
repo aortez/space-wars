@@ -28,10 +28,10 @@
 //! as the hills withdraw it is left on the clock, a visitor there for a
 //! while. The empty pods stay until the hills withdraw, and go with them.
 //!
-//! The spacelings and the pods meet the hills, the dirt, the floor and the
-//! winner, and pass the pieces of the wreck, the face and one another. One
-//! that leaves the view retires there. A spaceling still down when its time
-//! runs out is lifted out as it lies.
+//! The spacelings and the pods meet the hills, the dirt, the floor, the
+//! standing face and the winner, and pass the pieces of the wreck and one
+//! another. One that leaves the view retires there. A spaceling still down when
+//! its time runs out is lifted out as it lies.
 use super::*;
 use engine_common::ClockTanksSurvivor;
 use engine_rapier::{
@@ -622,30 +622,35 @@ fn dodge(
     })
 }
 
-/// Look up and away for a clear way out of the hills. Once underway
-/// the suit can still hit anything moving into its path.
+/// Look up and away for a clear way out of view, past the hills and any
+/// standing clock digits. Once underway the suit can still hit anything moving
+/// into its path.
 fn sky_clear(
     world: &PhysicsWorld,
+    layout: Layout,
     at: Vec2,
     away: f32,
-    top: f32,
     scale: f32,
     spaceling: PhysicsId,
 ) -> bool {
     let direction = Vec2::new(away * jetpack::AIR_SPEED, jetpack::RISE_SPEED).normalized();
-    at.y >= top
+    let side = layout.bounds_max.x - layout.frame_width;
+    let to_top = (layout.canopy_y - at.y) / direction.y;
+    let to_side = (side - away * at.x) / (away * direction.x);
+    let reach = to_top.min(to_side);
+    reach <= 0.0
         || world
             .cast_ray(
                 at,
                 direction,
                 RayCastOptions {
-                    max_distance: (top - at.y) / direction.y + spec(scale).half_height(),
+                    max_distance: reach + spec(scale).half_height(),
                     collision_groups: PROBE_GROUPS,
                     exclude_entity: Some(spaceling),
                     ..Default::default()
                 },
             )
-            .is_none_or(|hit| hit.point.y >= top)
+            .is_none_or(|hit| hit.distance >= reach)
 }
 
 /// For a spaceling rebuilding its tank: where it stands beside the tank's
@@ -2093,14 +2098,13 @@ impl Survivors {
         let run = run_ticks((side - at.x).abs(), scale);
         let runs = way_clear(world, feet, side, scale, body.entity)
             && tick + 2 * run + SHOT_SPARE_TICKS <= deadline;
-        let top = super::field_top(layout);
         let hop = hop_ticks(layout, at, away, scale);
         let lift = world.gravity().length() * hop as f32 * DT
             + (jetpack::RISE_SPEED - walker.jump_speed).max(0.);
         let charge = JUMP_TAKEOFF_ENERGY + lift / (jetpack::THRUST * jetpack::BURN_SECONDS);
         let hops = tick + hop + SHOT_SPARE_TICKS <= deadline
             && spaceling.energy() >= charge
-            && sky_clear(world, at, away, top, scale, body.entity);
+            && sky_clear(world, layout, at, away, scale, body.entity);
         survivor.facing = away;
         if runs && (run <= FLEE_RUN_TICKS || !hops) {
             survivor.run(scale, at.x, tick);
@@ -2247,10 +2251,20 @@ impl Survivors {
     }
 
     /// Lifts each survivor `phase_tick` ticks into the beam-up, before the
-    /// arena's step: its own beam comes down on it, then lifts it up and
-    /// out. Those the winner's beam carries, it follows as they go.
-    pub fn lift(&mut self, world: &mut PhysicsWorld, phase_tick: u64) {
+    /// arena's step: its own beam comes down on it, then lifts it up below the
+    /// standing digits (and AM/PM pixels where present). Those the winner's
+    /// beam carries, it follows as they go.
+    pub fn lift(
+        &mut self,
+        world: &mut PhysicsWorld,
+        layout: Layout,
+        digits: &super::digits::Solids,
+        phase_tick: u64,
+    ) {
         let rise = BEAM_UP_TICKS - RESCUE_DESCENT_TICKS;
+        let default_bottom = super::digits::bottom(layout);
+        let margin = 0.25 * self.scale;
+        let half_height = spec(self.scale).half_height();
         for survivor in &mut self.out {
             if let (Phase::Riding | Phase::Taken, Some(spaceling)) =
                 (survivor.phase, &survivor.spaceling)
@@ -2262,7 +2276,29 @@ impl Survivors {
             };
             let t = ((phase_tick + 1).saturating_sub(RESCUE_DESCENT_TICKS) as f32 / rise as f32)
                 .min(1.0);
-            let position = from.position + Vec2::Y * (RESCUE_RISE * self.scale * t);
+            let (min_x, max_x, body_top) = world
+                .body_solid_bounds(body)
+                .and_then(|(min, max)| {
+                    let current = world.motion(body)?.position;
+                    Some((min.x, max.x, from.position.y + (max.y - current.y)))
+                })
+                .unwrap_or_else(|| {
+                    let half_w = 0.5 * self.scale;
+                    let half_h = if survivor.pod_lifted() {
+                        0.5 * self.scale
+                    } else {
+                        half_height
+                    };
+                    (
+                        from.position.x - half_w,
+                        from.position.x + half_w,
+                        from.position.y + half_h,
+                    )
+                });
+            let ceiling =
+                digits.ceiling_over(min_x - margin, max_x + margin, default_bottom) - margin;
+            let distance = (RESCUE_RISE * self.scale).min((ceiling - body_top).max(0.0));
+            let position = from.position + Vec2::Y * (distance * t);
             world.set_next_kinematic_pose(body, position, from.angle);
             survivor.position = position;
         }

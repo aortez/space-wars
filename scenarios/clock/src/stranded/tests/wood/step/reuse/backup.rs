@@ -13,7 +13,7 @@ pub(super) fn advance_to(state: &mut ClockState, tick: u64) {
 // Start rain as soon as the fight ends. Half a second after the drain,
 // start the tree that supplies a step on the 5 and a spare on the 0.
 fn build_on_five() -> (ClockState, Block, BodyId) {
-    let mut state = first_shower_after(16. / 9., 9715, [5, 53, 3], advance_clock, 0);
+    let mut state = first_shower_after(16. / 9., 9715, [5, 54, 6], advance_clock, 0);
     for _ in 0..SECOND / 2 {
         advance_clock(&mut state);
     }
@@ -162,7 +162,7 @@ fn a_pilot_braking_above_a_dry_panel_finishes_the_landing_before_seeking_shelter
     let (mut state, ..) = second_build(3649);
     run_showers(&mut state, &[Medium, Light], 5095);
     let drain = state.simulation_tick();
-    advance_to(&mut state, drain + 33 * SECOND);
+    advance_to(&mut state, drain + 8920);
     let landing = spaceling(&state).place;
     assert!(matches!(landing, Place::Floor(_)));
     start(&mut state, ClockEventKind::Rain);
@@ -196,9 +196,9 @@ fn turning_back_during_a_dive_needs_a_stop_before_the_second_step() {
     use ClockRainAmount::{Heavy, Light};
 
     let (mut state, _, _, site, spare) = second_build(5510);
-    run_showers(&mut state, &[Heavy, Heavy, Light], 41 * SECOND);
+    run_showers(&mut state, &[Heavy, Heavy, Light], 45 * SECOND);
     let drain = state.simulation_tick();
-    advance_to(&mut state, drain + 64 * SECOND);
+    advance_to(&mut state, drain + 2825);
 
     // The pilot is flying away from the step and falling fast. The
     // distance alone would tempt it to turn back on its current charge.
@@ -287,13 +287,12 @@ fn a_shower_during_the_second_cut_sends_the_pilot_home() {
 
 #[test]
 fn an_empty_roof_can_be_the_next_outing_without_another_cut() {
-    let (mut state, home, wood) = build_after_shower(first_shower_after(
-        16. / 9.,
-        102139,
-        [8, 53, 39],
-        advance_clock,
-        2 * SECOND,
-    ));
+    let mut start_state =
+        first_shower_after(16. / 9., 102139, [8, 53, 39], advance_clock, 2 * SECOND);
+    for _ in 0..12 {
+        advance_clock(&mut start_state);
+    }
+    let (mut state, home, wood) = build_after_shower(start_state);
     let record = trip(&state);
     for _ in 0..81 * SECOND {
         advance_clock(&mut state);
@@ -388,7 +387,7 @@ fn returning_to_the_high_step_from_beside_a_tree_clears_the_branch() {
     use ClockRainAmount::{Heavy, Light};
     let (mut state, _, first) = loose_steps(81 * SECOND);
     let wait = |s: &mut ClockState| {
-        for _ in 0..81 * SECOND {
+        for _ in 0..60 * SECOND {
             tick(s);
         }
     };
@@ -426,7 +425,7 @@ fn runoff_during_a_return_does_not_strand_a_pilot_standing_on_its_own_step() {
     let site = standing_on(&state, spare);
     for amount in [Heavy, Heavy, Heavy, Light, Light] {
         shower(&mut state, spare, amount);
-        for _ in 0..1950 {
+        for _ in 0..1850 {
             tick(&mut state);
         }
     }
@@ -490,7 +489,7 @@ fn a_last_toe_on_the_wood_does_not_end_the_return() {
 
 #[test]
 fn two_showers_bring_the_pilot_back_to_both_pieces_with_both_digits_intact() {
-    let (mut state, home, first) = loose_steps(220 * SECOND);
+    let (mut state, home, first) = loose_steps(174 * SECOND);
     let job = trip(&state);
     let spare = BodyId::new(PhysicsId::new(job.entity), BodyRole::PRIMARY);
     let pilot = spaceling(&state);
@@ -523,7 +522,7 @@ fn two_showers_bring_the_pilot_back_to_both_pieces_with_both_digits_intact() {
 
     // The next shower catches the pilot in flight above the first
     // step. With this much charge it can still reach the higher wood.
-    for _ in 0..396 {
+    for _ in 0..427 {
         tick(&mut state);
     }
     let pilot = spaceling(&state);

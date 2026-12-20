@@ -771,7 +771,7 @@ struct EntityRecord {
 /// filtering.
 #[derive(Clone, Copy)]
 struct PassThrough<'a> {
-    passes: &'a BTreeMap<PhysicsId, PhysicsId>,
+    passes: &'a BTreeMap<PhysicsId, BTreeSet<PhysicsId>>,
     pieces: &'a BTreeMap<PhysicsId, u64>,
 }
 
@@ -793,7 +793,11 @@ impl PassThrough<'_> {
         let (Some(a), Some(b)) = (entity(a), entity(b)) else {
             return false;
         };
-        let passes = |from: PhysicsId, to: PhysicsId| self.passes.get(&from) == Some(&to);
+        let passes = |from: PhysicsId, to: PhysicsId| {
+            self.passes
+                .get(&from)
+                .is_some_and(|others| others.contains(&to))
+        };
         let one_piece = self
             .pieces
             .get(&a)
@@ -819,9 +823,10 @@ pub struct PhysicsWorld {
     loading: Option<loading::LoadingState>,
     /// Bodies whose weight the next step carries; see [`Self::carry_weight`].
     carried_weights: Vec<RigidBodyHandle>,
-    /// The entities whose colliders pass through another's, each with the
-    /// other; see [`Self::pass_through`].
-    passes: BTreeMap<PhysicsId, PhysicsId>,
+    /// The entities whose colliders pass through others', each with its
+    /// excluded counterparts; see [`Self::pass_through`] and
+    /// [`Self::add_pass_through`].
+    passes: BTreeMap<PhysicsId, BTreeSet<PhysicsId>>,
     /// The entities that are parts of pieces, each with its piece; see
     /// [`Self::join_piece`].
     pieces: BTreeMap<PhysicsId, u64>,
@@ -1458,25 +1463,58 @@ impl PhysicsWorld {
     /// fired it does. From the next step the two make no contact, even where
     /// they rest on each other, while each still meets everything else. Only
     /// contacts stop: sensors and queries still see both. That step wakes
-    /// `entity`'s bodies and any near them. An entity passes through one other
-    /// at a time, the last named here. False when the world lacks either
-    /// entity, or for `other` the same as `entity`.
+    /// `entity`'s bodies and any near them. Replaces any previous pass-throughs
+    /// held by `entity`; use [`Self::add_pass_through`] to keep existing ones.
+    /// False when the world lacks either entity, or for `other` the same as
+    /// `entity`.
     pub fn pass_through(&mut self, entity: PhysicsId, other: PhysicsId) -> bool {
-        if entity == other || !self.entities.contains_key(&other) {
+        if entity == other
+            || !self.entities.contains_key(&other)
+            || !self.entities.contains_key(&entity)
+        {
             return false;
         }
-        let Some(record) = self.entities.get(&entity) else {
-            return false;
-        };
-        for id in record.colliders.clone() {
-            self.filter_contact_pairs(id, true);
-        }
-        self.passes.insert(entity, other);
+        self.passes.insert(entity, BTreeSet::from([other]));
+        self.refilter(entity);
         true
     }
 
-    /// Ends what [`Self::pass_through`] began for `entity`: from the next step
-    /// its colliders meet the other entity's again, and that step wakes
+    /// Adds `other` to the entities whose colliders pass through `entity`'s,
+    /// keeping any existing pass-throughs held by `entity`, until
+    /// [`Self::remove_pass_through`] or [`Self::end_pass_through`]. False when
+    /// the world lacks either entity, or for `other` the same as `entity`.
+    pub fn add_pass_through(&mut self, entity: PhysicsId, other: PhysicsId) -> bool {
+        if entity == other
+            || !self.entities.contains_key(&other)
+            || !self.entities.contains_key(&entity)
+        {
+            return false;
+        }
+        self.passes.entry(entity).or_default().insert(other);
+        self.refilter(entity);
+        true
+    }
+
+    /// Ends `entity`'s pass-through with `other`, keeping any other
+    /// pass-throughs `entity` holds. From the next step their colliders meet
+    /// again, and that step wakes `entity`'s bodies and any near them. False
+    /// when `entity` does not pass through `other`.
+    pub fn remove_pass_through(&mut self, entity: PhysicsId, other: PhysicsId) -> bool {
+        let Some(others) = self.passes.get_mut(&entity) else {
+            return false;
+        };
+        if !others.remove(&other) {
+            return false;
+        }
+        if others.is_empty() {
+            self.passes.remove(&entity);
+        }
+        self.refilter(entity);
+        true
+    }
+
+    /// Ends every pass-through initiated by `entity`: from the next step its
+    /// colliders meet the other entities' again, and that step wakes
     /// `entity`'s bodies and any near them. False for an entity that passes
     /// through nothing.
     pub fn end_pass_through(&mut self, entity: PhysicsId) -> bool {
@@ -1536,22 +1574,32 @@ impl PhysicsWorld {
         }
     }
 
-    /// Ends every pass-through that names `entity` as the one passed through.
+    /// Ends every pass-through that names `entity` as the one passed through,
+    /// keeping any other pass-throughs those callers hold.
     fn end_passes_naming(&mut self, entity: PhysicsId) {
         let named: Vec<_> = self
             .passes
             .iter()
-            .filter(|&(_, other)| *other == entity)
+            .filter(|&(_, others)| others.contains(&entity))
             .map(|(from, _)| *from)
             .collect();
         for from in named {
-            self.end_pass_through(from);
+            self.remove_pass_through(from, entity);
         }
     }
 
-    /// The entity whose colliders `entity`'s pass through, if any.
+    /// The first entity whose colliders `entity`'s pass through, if any.
     pub fn passes_through(&self, entity: PhysicsId) -> Option<PhysicsId> {
-        self.passes.get(&entity).copied()
+        self.passes
+            .get(&entity)
+            .and_then(|others| others.iter().next().copied())
+    }
+
+    /// Whether `entity` has an active pass-through entry targeting `other`.
+    pub fn passes_through_entity(&self, entity: PhysicsId, other: PhysicsId) -> bool {
+        self.passes
+            .get(&entity)
+            .is_some_and(|others| others.contains(&other))
     }
 
     /// Marks the collider `id` for the step's hooks to filter its contact

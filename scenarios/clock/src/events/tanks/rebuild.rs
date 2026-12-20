@@ -55,7 +55,7 @@ pub const PIVOT: f32 = engine_rapier::cannon::PIVOT_HEIGHT;
 /// the middle of its hull and its hull above it, in the duel's units.
 pub const TANK_HALF_WIDTH: f32 = 1.85;
 const BELOW_HULL: f32 = 1.17;
-const ABOVE_HULL: f32 = 0.4;
+pub(super) const ABOVE_HULL: f32 = 0.4;
 /// How high the hull's middle stands over the ground it rests on.
 pub const RESTS: f32 = BELOW_HULL + 0.05;
 /// The most the tank's place is raised above the ground to clear what lies
