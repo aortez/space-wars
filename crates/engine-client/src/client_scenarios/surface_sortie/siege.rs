@@ -4,7 +4,7 @@ use engine_common::{Camera2, RenderColor, RenderPoint, RenderPrimitive, RenderTe
 use engine_core::Vec2;
 use scenario_spacewars::{
     SpacewarsAction, SpacewarsScenario,
-    siege::{Bed, Floor, Hill, Recovery, Siege, Site, TunnelCutter},
+    siege::{Bed, Floor, Hill, Recovery, Rescue, Siege, Site, TunnelCutter},
 };
 
 const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -13,7 +13,7 @@ const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         "Ship   A/D steer, W thrust, S brake, X reverse, K cannon, Space laser, J wings.\n",
         "Tank   Num 4/6 drive, release to brake. Hold PageDown to aim with 4/6 and set power with 8/5. Home fires.\n",
         "Material trials   Space cuts rock. T switches tank weapon. E toggles direct drive in traction, soil and shock trials.\n",
-        "Quarry, Rupture and Divide   Up/down aims the tunnel cutter. Hold Z to cut.\n",
+        "Tunnel cutter   Up/down aims the tunnel cutter. Hold Z to cut.\n",
         "Pads   Ship uses standard controls. Tank drives with left stick, aims with right stick and fires with X."
     ),
     ..TERRAIN_REGISTRATION
@@ -27,6 +27,8 @@ pub(super) struct Trial(Siege, bool, bool);
 impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "rescue" => Rescue::Timing.site(),
+            "rescue-press" => Rescue::Press.site(),
             "divide" => Site::Shock(Hill::Keystone(Floor::Divide)),
             "rupture" => Site::Shock(Hill::Keystone(Floor::Rupture)),
             "quarry" => Site::Shock(Hill::Keystone(Floor::Quarry)),
@@ -126,6 +128,16 @@ impl Trial {
                 let v = p.position + at.rotate_radians(p.wrapper_angle);
                 RenderPoint::new(v.x, v.y)
             };
+            if self.0.site.rescue() {
+                frame.push_primitive(
+                    18,
+                    RenderPrimitive::Line(RenderLine::new(
+                        point(Vec2::new(Rescue::REFUGE_X, 16.75)),
+                        point(Vec2::new(Rescue::REFUGE_X, 18.75)),
+                        Stroke::new(RenderColor::rgb(0.4, 1., 0.85), 2.),
+                    )),
+                );
+            }
             let mount = point(TunnelCutter::MOUNT);
             let (color, width) = if tool.gun.beam.is_some() {
                 (RenderColor::rgb(1., 0.41, 0.28), 2.8)
@@ -533,6 +545,47 @@ impl ClientScenario for Trial {
                     t.command.power
                 );
             }
+        }
+        if self.0.site.rescue()
+            && let Some(tool) = self.0.tunnel_cutter()
+            && let Some(meter) = &self.0.pressure
+        {
+            let center = |x, y| p.position + Vec2::new(x, y).rotate_radians(p.wrapper_angle);
+            let label = format!(
+                "T{}   Cutter {}°   Z {:.1} kJ   {} cuts",
+                self.0.tick(),
+                tool.degrees,
+                tool.gun.charge_kj,
+                tool.gun.cuts
+            );
+            if let Some(t) = w.tank_snapshot(self.0.tank) {
+                let at = self.0.local(t.assembly.chassis.position);
+                let position = if at.x <= Rescue::REFUGE_X {
+                    "Refuge"
+                } else {
+                    "Tunnel"
+                };
+                let gun = if self.0.lasers().unwrap()[1].enabled {
+                    "Laser"
+                } else {
+                    "Cannon"
+                };
+                status = format!(
+                    "{position}   Armor {:.0}   Frame {:.0}%   {gun} {:.0}°",
+                    t.health,
+                    meter.frame * 100.,
+                    t.command.elevation.to_degrees()
+                );
+            }
+            let (at, zoom) = if self.0.site == Rescue::Press.site() {
+                (center(-5., 36.), 54_f32)
+            } else {
+                (center(-2., 30.), 33_f32)
+            };
+            return vec![
+                self.view(at, zoom.max(zoom / aspect), label),
+                self.view(center(-7., 20.), 16_f32.max(21. / aspect), status),
+            ];
         }
         let (center, overview) = if let Some(tool) = self.0.tunnel_cutter() {
             status = format!(

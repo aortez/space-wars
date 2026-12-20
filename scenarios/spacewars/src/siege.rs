@@ -7,12 +7,14 @@ mod aftershock;
 mod hill;
 mod pressure;
 mod quarry;
+mod rescue;
 mod shaft;
 mod traction;
 pub use aftershock::{Brace, Roof};
 pub use hill::Hill;
 pub use pressure::Pressure;
 pub use quarry::QuarryCut;
+pub use rescue::Rescue;
 pub use shaft::Floor;
 pub use shelf::{Reading as JointReading, Report as ShelfReport};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
@@ -332,6 +334,8 @@ impl Site {
 pub struct Siege {
     pub world: SpacewarsState,
     pub tank: TankId,
+    /// The second, surface tank in the underground rescue trial.
+    surface_gun: Option<TankId>,
     pub site: Site,
     pub pressure: Option<Pressure>,
     pub traction: Option<Traction>,
@@ -354,6 +358,7 @@ impl Siege {
             Site::Shelf => (0., 32., 40.),
             Site::Crossing => (-8., 32., 12.),
             Site::WidePier | Site::NarrowPier => (0., 32., 30.),
+            Site::Shock(Hill::Monolith) => (Rescue::SPAWN.x, 32., 5.),
             Site::Shock(_) => (9., 32., 5.),
             Site::Soil(_) => (0., 32., 12.),
             Site::Crag => (8., 34., 45.),
@@ -450,7 +455,9 @@ impl Siege {
         }
         let local = Vec2::new(
             x,
-            if site.pressure() {
+            if site == Site::Shock(Hill::Monolith) {
+                Rescue::SPAWN.y
+            } else if site.pressure() {
                 ROAD + 1.93
             } else if site == Site::Causeway {
                 49.
@@ -460,7 +467,7 @@ impl Siege {
                 ROAD + 3.
             },
         );
-        let tank = state
+        let mut tank = state
             .place_tank_within(
                 p.position + local.rotate_radians(p.wrapper_angle),
                 (-Vec2::Y).rotate_radians(p.wrapper_angle),
@@ -517,9 +524,10 @@ impl Siege {
         }
         if matches!(
             site,
-            Site::Shock(Hill::Keystone(
-                Floor::Quarry | Floor::Rupture | Floor::Divide
-            ))
+            Site::Shock(Hill::Monolith)
+                | Site::Shock(Hill::Keystone(
+                    Floor::Quarry | Floor::Rupture | Floor::Divide | Floor::Rescue
+                ))
         ) {
             state.terrain.fracture.as_mut().unwrap().tunnel = Some(TunnelCutter::default());
         }
@@ -529,7 +537,22 @@ impl Siege {
         if let Some(layout) = site.layout() {
             layout.install(&mut state);
         }
-        for _ in 1..WARMUP {
+        let mut surface_gun = None;
+        // Insertion invalidates placement queries until the next physics step.
+        // Leave the gun on the surface and settle the second tank below it.
+        for step in 1..WARMUP {
+            if step == 2 && site == Rescue::Timing.site() {
+                surface_gun = Some(tank);
+                let p = state.planets[0];
+                tank = state
+                    .place_tank_within(
+                        p.position + Rescue::SPAWN.rotate_radians(p.wrapper_angle),
+                        (-Vec2::Y).rotate_radians(p.wrapper_angle),
+                        Allegiance::INITIAL_GOVERNMENT,
+                        65536,
+                    )
+                    .expect("tank fits below the left half of the roof");
+            }
             state.command_tank(
                 tank,
                 TankCommand {
@@ -544,22 +567,25 @@ impl Siege {
         }
         let physics = &mut state.physics;
         assert!(physics.tanks.lease_to(&mut physics.world, tank, DRIVER));
-        assert!(physics.tanks.command_for(
-            &mut physics.world,
-            tank,
-            DRIVER,
-            TankCommand {
-                brake: true,
-                facing: if pier || site == Site::Lintel {
-                    1.
-                } else {
-                    -1.
-                },
-                elevation: elevation.to_radians(),
-                power: 48.,
-                ..Default::default()
-            }
-        ));
+        let opening = TankCommand {
+            brake: true,
+            facing: if pier || site == Site::Lintel {
+                1.
+            } else {
+                -1.
+            },
+            elevation: elevation.to_radians(),
+            power: 48.,
+            ..Default::default()
+        };
+        assert!(
+            physics
+                .tanks
+                .command_for(&mut physics.world, tank, DRIVER, opening)
+        );
+        if let Some(gun) = surface_gun {
+            assert!(state.command_tank(gun, opening));
+        }
         state.terrain.rockfall = match site {
             // Keep the same dry joints for rock freed directly by the
             // shot on both the rigid and flexible banks.
@@ -575,6 +601,7 @@ impl Siege {
         let mut game = Self {
             world: state,
             tank,
+            surface_gun,
             site,
             pressure,
             traction: None,
@@ -586,6 +613,10 @@ impl Siege {
         }
         if matches!(site, Site::Soil(_) | Site::Shock(_)) {
             game.attach_drive(true);
+        }
+        if site == Rescue::Timing.site() {
+            let (angle, burn) = Rescue::Timing.cutter(0);
+            game.aim_tunnel(angle, burn);
         }
         game
     }
@@ -678,6 +709,9 @@ impl Siege {
 
     /// Native clients already encode change-only ship inputs.
     pub fn step_actions(&mut self, actions: &[Action], mut input: SurfaceTankAction) -> StepResult {
+        if let Some(gun) = self.surface_gun {
+            self.surface_shot(gun);
+        }
         let cut = input.fire && self.lasers().is_some_and(|pair| pair[1].enabled);
         input.fire &= !cut;
         let physics = &mut self.world.physics;

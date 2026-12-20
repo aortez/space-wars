@@ -153,8 +153,10 @@ impl Flexure {
         field: &Terrain,
         tick: u64,
     ) -> Option<impl Fn(CellCoord) -> bool + use<>> {
-        if !matches!(self.floor, Floor::Quarry | Floor::Rupture | Floor::Divide)
-            || self.handoff.is_some()
+        if !matches!(
+            self.floor,
+            Floor::Quarry | Floor::Rupture | Floor::Divide | Floor::Rescue
+        ) || self.handoff.is_some()
         {
             return None;
         }
@@ -167,7 +169,7 @@ impl Flexure {
         let profile = Profile::trace(field, low, (top - low.y) as usize);
         let mut owned = None;
         if self.breach.is_some() || self.origin(field).is_none() {
-            if self.floor == Floor::Divide {
+            if matches!(self.floor, Floor::Divide | Floor::Rescue) {
                 self.breach.get_or_insert(tick);
                 owned = self.divide(field, low, profile);
             }

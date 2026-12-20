@@ -437,7 +437,7 @@ impl Flexure {
                         // The survey resets only the panels whose shapes changed.
                         return;
                     }
-                    if matches!(self.floor, Floor::Rupture | Floor::Divide) {
+                    if matches!(self.floor, Floor::Rupture | Floor::Divide | Floor::Rescue) {
                         // Durability stays on surviving cells. Do not reuse
                         // contact impulses or fractional wear across a break.
                         self.reset_loads();

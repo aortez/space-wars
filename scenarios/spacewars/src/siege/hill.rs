@@ -22,6 +22,8 @@ pub enum Hill {
     Creep(Floor),
     Flexure(Floor),
     Keystone(Floor),
+    /// A single rock mass over the service tunnel for a frame load test.
+    Monolith,
 }
 
 impl Hill {
@@ -129,6 +131,19 @@ impl Hill {
 
     /// Coordinates in half-metre cells from the planet centre.
     pub(super) fn cell(self, x: i32, y: i32) -> Option<MaterialId> {
+        if self == Self::Monolith && y >= 34 {
+            // Leave the floor intact. The vertical cutter severs the one
+            // connection between the left bank and the tapered cap.
+            let left = (-52..-13).contains(&x) && y <= 40 && !(x >= -32 && y < 38);
+            let pin = x == -13 && y == 40;
+            let radius = (2 + 2 * (y - 45).max(0)).min(29);
+            let slab = (40..=110).contains(&y) && (x + 10).abs() <= radius;
+            return Some(if left || pin || slab {
+                MaterialId(1)
+            } else {
+                MaterialId::VOID
+            });
+        }
         if let Self::Shaft(floor)
         | Self::Collision(floor)
         | Self::Cascade(floor)
@@ -178,6 +193,7 @@ impl Hill {
             | Self::Flexure(floor)
             | Self::Keystone(floor) => floor.pan(second),
             Self::Salvo => 21,
+            Self::Monolith => 0,
             Self::Bank => {
                 if second {
                     11

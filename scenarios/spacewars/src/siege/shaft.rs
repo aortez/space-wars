@@ -22,6 +22,8 @@ pub enum Floor {
     Rupture,
     /// Keep loading the surviving sections after a hole opens in the roof.
     Divide,
+    /// Split roof with a service tunnel leading out of the left chamber.
+    Rescue,
 }
 
 impl Floor {
@@ -44,7 +46,7 @@ impl Floor {
             | Self::Notched
             | Self::Severed
             | Self::Undercut => 19,
-            Self::Quarry | Self::Rupture | Self::Divide => 7,
+            Self::Quarry | Self::Rupture | Self::Divide | Self::Rescue => 7,
             Self::Solid | Self::Layered => 17,
             Self::Thick => {
                 if second {
@@ -73,17 +75,23 @@ impl Floor {
                 | Self::Undercut
                 | Self::Quarry
                 | Self::Rupture
-                | Self::Divide => 2,
+                | Self::Divide
+                | Self::Rescue => 2,
                 Self::Solid | Self::Layered => 4,
                 Self::Thick => 5,
             }
     }
 
     pub(super) fn cell(self, x: i32, y: i32) -> Option<MaterialId> {
-        if matches!(self, Self::Quarry | Self::Rupture | Self::Divide)
-            && x == Self::LEFT - 1
+        if matches!(
+            self,
+            Self::Quarry | Self::Rupture | Self::Divide | Self::Rescue
+        ) && x == Self::LEFT - 1
             && (37..self.bottom() - 2).contains(&y)
         {
+            return Some(MaterialId::VOID);
+        }
+        if self == Self::Rescue && (-32..Self::LEFT).contains(&x) && (34..38).contains(&y) {
             return Some(MaterialId::VOID);
         }
         // A vertical kerf severs the four faces at the left abutment.
@@ -112,6 +120,7 @@ impl Floor {
                     | Self::Quarry
                     | Self::Rupture
                     | Self::Divide
+                    | Self::Rescue
             ) {
                 let pier = (-4..=-3).contains(&x);
                 if depth == 2 && pier {
