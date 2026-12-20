@@ -119,3 +119,6 @@ In one warmed workstation run of the WebAssembly simulation in Node,
 95% of 2,520 steps took at most 2.57 ms. The slowest took 5.99 ms.
 This measures physics without drawing, frame export or diagnostic
 scans. Pi timing is deferred.
+
+[Orbital Span](orbital-span.md) follows the load through both banks of a
+bridge and lets a cutter split an arch into two hanging halves.

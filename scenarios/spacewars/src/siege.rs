@@ -33,6 +33,10 @@ pub enum Site {
     Gallery,
     Lintel,
     Vault,
+    Causeway,
+    Crown,
+    Deck,
+    Arch,
 }
 
 impl Site {
@@ -54,6 +58,18 @@ impl Site {
 
     /// Each pair uses identical rock. Only the tank inputs differ.
     pub const DIG: [Self; 3] = [Self::Gallery, Self::Lintel, Self::Vault];
+
+    /// Match the flat deck and arch, move a tank onto the flat deck,
+    /// then cut through the crown of the arch.
+    pub const SPAN: [[Self; 2]; 3] = [
+        [Self::Deck, Self::Arch],
+        [Self::Causeway; 2],
+        [Self::Crown; 2],
+    ];
+
+    fn bridge(self) -> bool {
+        Self::SPAN.iter().flatten().any(|&site| site == self)
+    }
 
     fn layout(self) -> Option<shelf::Layout> {
         match self {
@@ -120,6 +136,22 @@ impl Site {
                             && (69..85).contains(&y)
                             && (y >= 82 || !(-15..16).contains(&x))
                     }
+                    Self::Crown | Self::Causeway | Self::Deck | Self::Arch => {
+                        // Identical 16 m spans, with three cells in every
+                        // column. Lift the middle by 2 m for the arch.
+                        let edge = (x + 16).min(15 - x);
+                        if edge < 0 {
+                            let bank = if self == Self::Causeway { 11 } else { 9 };
+                            edge >= -bank && (69..85).contains(&y)
+                        } else {
+                            let rise = if matches!(self, Self::Arch | Self::Crown) {
+                                (edge + 2) / 4
+                            } else {
+                                0
+                            };
+                            (82 + rise..85 + rise).contains(&y)
+                        }
+                    }
                     Self::Pass => false,
                 };
                 if overhang {
@@ -144,6 +176,7 @@ impl Site {
                 _ => false,
             };
         let drive = if (self == Self::Crag && reply && (1..204).contains(&tick))
+            || (self == Self::Causeway && tick <= if reply { 93 } else { 91 })
             || (self == Self::Crossing && (1..=51 + u64::from(reply)).contains(&tick))
         {
             1.
@@ -154,6 +187,9 @@ impl Site {
             Self::Gallery => (1..=109 + u64::from(reply)).contains(&tick),
             Self::Lintel => (31..=50).contains(&tick),
             Self::Vault => tick == 33,
+            Self::Crown => (19..=78).contains(&tick),
+            Self::Causeway => false,
+            Self::Deck | Self::Arch => tick == 1,
             Self::Shelf => (1..=12 + u64::from(reply)).contains(&tick),
             Self::Crossing | Self::Crag => false,
             Self::WidePier | Self::NarrowPier | Self::Pass => tick == 1,
@@ -173,6 +209,7 @@ impl Site {
                 aim: match self {
                     Self::Ridge | Self::Rift if tick <= 15 => 1.,
                     Self::Lintel if !reply && tick <= 24 => -1.,
+                    Self::Crown if reply && tick <= 15 => 1.,
                     Self::Vault if !reply && tick <= 30 => 1.,
                     _ => 0.,
                 },
@@ -198,6 +235,9 @@ impl Siege {
             Site::Gallery => (4., 32., 9.),
             Site::Lintel => (-2., 32., 29.),
             Site::Vault => (0., 32., 65.),
+            Site::Deck | Site::Arch => (0., 32., 23.),
+            Site::Causeway => (-11.5, 32., 29.),
+            Site::Crown => (0., 32., 75.),
             Site::Shelf => (0., 32., 40.),
             Site::Crossing => (-8., 32., 12.),
             Site::WidePier | Site::NarrowPier => (0., 32., 30.),
@@ -278,7 +318,10 @@ impl Siege {
         let ridge = matches!(site, Site::Ridge | Site::Rift);
         let pier = matches!(site, Site::WidePier | Site::NarrowPier);
         if !Site::ORIGINAL.contains(&site) {
-            terrain::fracture::enable(&mut state, !ridge && !pier && site != Site::Vault);
+            terrain::fracture::enable(
+                &mut state,
+                !ridge && !pier && !matches!(site, Site::Vault | Site::Arch | Site::Deck),
+            );
         }
         if Site::DIG.contains(&site) {
             let trial = state.terrain.fracture.as_mut().unwrap();
@@ -286,7 +329,9 @@ impl Siege {
         }
         let local = Vec2::new(
             x,
-            if site == Site::Crossing {
+            if site == Site::Causeway {
+                49.
+            } else if site == Site::Crossing {
                 shelf::TOP + 3.
             } else {
                 ROAD + 3.
@@ -303,6 +348,9 @@ impl Siege {
         if ridge {
             terrain::fracture::coat(&mut state, Vec2::new(-1., 40.25));
         }
+        if site.bridge() {
+            shelf::bridges(&mut state);
+        }
         if let Some(layout) = site.layout() {
             layout.install(&mut state);
         }
@@ -315,7 +363,7 @@ impl Siege {
                 },
             );
             SpacewarsScenario::step(&mut state, &[], STEP);
-            if site.layout().is_some() {
+            if site.layout().is_some() || site.bridge() {
                 shelf::advance(&mut state, 0);
             }
         }

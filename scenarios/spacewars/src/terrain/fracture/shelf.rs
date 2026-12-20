@@ -1,10 +1,10 @@
-//! A cantilever carved out of the rotating planet's material. The first
-//! hinge joins the cliff, the others join adjacent sections. A pier can
-//! carry the far end by contact alone.
+//! A chain carved out of the rotating planet. Its first joint joins the
+//! cliff. A second bank can hold the other end, or a pier can carry a
+//! cantilever by contact alone.
 use super::*;
 mod discovery;
 mod sections;
-pub(crate) use discovery::Survey;
+pub(crate) use discovery::{Survey, bridges};
 use engine_material::Beam;
 use engine_rapier::{
     terrain::bending::{RockJoint, Stone},
@@ -67,13 +67,14 @@ impl Layout {
             columns,
             step: CellCoord::new(1, 0),
             up: Vec2::Y,
+            bridge: false,
         };
         assert!(span.install(state, 0));
     }
 }
 
-fn joint_id(right: BodyId) -> JointId {
-    JointId::new(right.entity, JointRole::new(1))
+fn joint_id(right: BodyId, far: bool) -> JointId {
+    JointId::new(right.entity, JointRole::new(if far { 2 } else { 1 }))
 }
 
 /// A broken joint retains its final measurement. Positions are in world
@@ -92,6 +93,8 @@ pub struct Reading {
     /// Stored elastic energy divided by the work to separate the section.
     pub load: f32,
     pub work_kj: f32,
+    /// Last solver substep impulse on the root, in kN·s in its own frame.
+    pub impulse: Vec2,
     pub broken: Option<u64>,
 }
 
@@ -107,13 +110,18 @@ pub struct Report {
     pub axis: Vec2,
     pub up: Vec2,
     pub length: f32,
-    /// Metres below the unloaded tip in planet coordinates. Frozen on failure.
+    /// A second bearing adds one joint beyond the last section.
+    pub bridge: bool,
+    /// Inward deflection of the tip or bridge midpoint in metres, frozen
+    /// when the first section loses both paths to the planet.
     pub sag: f32,
     pub max_sag: f32,
     pub first_crack: Option<u64>,
     pub first_break: Option<u64>,
     pub joints: Vec<Reading>,
-    /// Mass of the panels that lost their connection at the first break.
+    pub first_release: Option<u64>,
+    /// Mass disconnected at first release. For bridges this accumulates
+    /// subsequent releases as each section loses its last support.
     pub released_tonnes: f32,
 }
 
@@ -122,8 +130,14 @@ pub(crate) struct Shelf {
     links: Vec<RockJoint>,
     pub report: Report,
     faces: Vec<Face>,
-    tip: Vec2,
-    tip_local: Vec2,
+    gauge: Gauge,
+}
+
+#[derive(Clone, Debug)]
+struct Gauge {
+    body: BodyId,
+    rest: Vec2,
+    local: Vec2,
 }
 
 #[derive(Clone, Debug)]
@@ -131,18 +145,51 @@ struct Face {
     pairs: Vec<[CellCoord; 2]>,
 }
 
-impl Shelf {
-    fn sections(&self) -> impl Iterator<Item = (BodyId, &Reading)> {
-        self.links
-            .iter()
-            .zip(&self.report.joints)
-            .map(|(joint, j)| (joint.ends()[1], j))
+impl Report {
+    /// Last substep impulses from the banks in kN·s. Positive x points
+    /// inward at each bank and positive y points up. Broken joints transmit
+    /// no force even though their final readings remain available.
+    pub fn bank_impulses(&self) -> [Vec2; 2] {
+        let reaction = |joint: Option<&Reading>, up: f32| {
+            joint
+                .filter(|j| j.broken.is_none())
+                .map_or(Vec2::ZERO, |j| Vec2::new(-j.impulse.x, up * j.impulse.y))
+        };
+        // An overhang traced from a right wall has a reversed local y axis.
+        let up = self.axis.x * self.up.y - self.axis.y * self.up.x;
+        [
+            reaction(self.joints.first(), -up),
+            if self.bridge {
+                reaction(self.joints.last(), up)
+            } else {
+                Vec2::ZERO
+            },
+        ]
     }
 
+    // A panel is free exactly when a break lies between it and each bank.
+    // On a cantilever the missing far joint is already an open end.
+    fn free_sections(&self) -> std::ops::Range<usize> {
+        let broken = |j: &Reading| j.broken.is_some();
+        let Some(first) = self.joints.iter().position(broken) else {
+            return 0..0;
+        };
+        let end = if self.bridge {
+            self.joints.iter().rposition(broken).unwrap()
+        } else {
+            self.joints.len()
+        };
+        first..end
+    }
+}
+
+impl Shelf {
     pub(crate) fn attached(&self, id: PhysicsId) -> bool {
-        self.sections()
-            .take_while(|(_, j)| j.broken.is_none())
-            .any(|(body, _)| body.entity == id)
+        let n = self.links.len() - usize::from(self.report.bridge);
+        self.links[..n]
+            .iter()
+            .position(|j| j.ends()[1].entity == id)
+            .is_some_and(|i| !self.report.free_sections().contains(&i))
     }
 
     pub(super) fn draw(&self, planet: PlanetState, frame: &mut RenderFrame) {
@@ -157,16 +204,19 @@ impl Shelf {
             )
         };
         let report = &self.report;
-        let start = report.base + report.up * (report.joints[0].height * 0.5);
-        let local =
-            |x| planet.position + (start + report.axis * x).rotate_radians(planet.wrapper_angle);
-        for i in 0..(report.length / CELL) as i32 {
-            let a = i as f32 * CELL;
-            line(
-                local(a),
-                local(a + 0.55 * CELL),
-                RenderColor::rgb(0.7, 0.85, 0.95),
-            );
+        if !report.bridge {
+            let start = report.base + report.up * (report.joints[0].height * 0.5);
+            let local = |x| {
+                planet.position + (start + report.axis * x).rotate_radians(planet.wrapper_angle)
+            };
+            for i in 0..(report.length / CELL) as i32 {
+                let a = i as f32 * CELL;
+                line(
+                    local(a),
+                    local(a + 0.55 * CELL),
+                    RenderColor::rgb(0.7, 0.85, 0.95),
+                );
+            }
         }
         for j in &self.report.joints {
             if j.broken.is_none() {
@@ -190,8 +240,11 @@ impl Shelf {
         {
             return Err(TerrainError("invalid shelf measurement"));
         }
-        for (body, j) in self.sections() {
-            if world.contains_joint(joint_id(body)) != j.broken.is_none()
+        for (i, (link, j)) in self.links.iter().zip(&self.report.joints).enumerate() {
+            let far = self.report.bridge && i + 1 == self.links.len();
+            if world.contains_joint(joint_id(link.ends()[1], far)) != j.broken.is_none()
+                || !j.impulse.x.is_finite()
+                || !j.impulse.y.is_finite()
                 || !(0.0..=1.).contains(&j.integrity)
                 || !(0.0..=1.).contains(&j.face)
                 || !j.load.is_finite()
@@ -249,15 +302,15 @@ fn update(state: &mut SpacewarsState, tick: u64, dt: f32) {
 
 fn update_one(t: &TerrainState, world: &mut PhysicsWorld, rig: &mut Shelf, tick: u64, dt: f32) {
     let r = &mut rig.report;
-    let attached = r.first_break.is_none();
+    let free = r.free_sections();
     if dt > 0.
-        && attached
-        && let Some(last) = world.motion(rig.links.last().unwrap().ends()[1])
+        && r.first_release.is_none()
+        && let Some(last) = world.motion(rig.gauge.body)
     {
         let planet = world.motion(t.planets[&0].assembly.body()).unwrap();
-        let tip = last.position + GrainRotation::Wide.rotate(rig.tip_local, last.angle);
+        let tip = last.position + GrainRotation::Wide.rotate(rig.gauge.local, last.angle);
         let local = GrainRotation::Wide.rotate(tip - planet.position, -planet.angle);
-        r.sag = (rig.tip - local).dot(r.up);
+        r.sag = (rig.gauge.rest - local).dot(r.up);
         if tick > 0 {
             r.max_sag = r.max_sag.max(r.sag);
         }
@@ -276,6 +329,9 @@ fn update_one(t: &TerrainState, world: &mut PhysicsWorld, rig: &mut Shelf, tick:
             j.angle = bend.sample.angle;
             j.turn = bend.sample.turn;
             j.load = bend.load;
+            if dt > 0. {
+                j.impulse = bend.sample.impulse;
+            }
             j.integrity = bend.integrity;
             j.work_kj += bend.work_kj;
             if bend.propagated {
@@ -290,11 +346,12 @@ fn update_one(t: &TerrainState, world: &mut PhysicsWorld, rig: &mut Shelf, tick:
             r.first_break.get_or_insert(tick);
         }
     }
-    if attached && r.first_break.is_some() {
-        rig.report.released_tonnes = rig
-            .sections()
-            .skip_while(|(_, j)| j.broken.is_none())
-            .filter_map(|(body, _)| world.body_mass(body))
-            .sum();
+    if r.bridge || r.first_release.is_none() {
+        for i in r.free_sections().filter(|i| !free.contains(i)) {
+            if let Some(mass) = world.body_mass(rig.links[i].ends()[1]) {
+                r.first_release.get_or_insert(tick);
+                r.released_tonnes += mass;
+            }
+        }
     }
 }

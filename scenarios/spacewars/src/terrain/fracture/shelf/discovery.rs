@@ -1,5 +1,5 @@
-//! Watch occupancy changes in dirty chunks. Only a newly opened edge can
-//! nominate a ledge. A color change, a partial cut or planet spin cannot.
+//! Scan the initial field for bridges or watch later occupancy changes for
+//! new ledges. Color changes, partial cuts and planet spin open no edges.
 use super::*;
 use engine_terrain::ChunkId;
 use std::collections::BTreeSet;
@@ -48,11 +48,15 @@ impl Survey {
     }
 }
 
-fn trace(field: &Terrain, c: CellCoord) -> Option<Span> {
+fn trace(field: &Terrain, c: CellCoord, bridge: bool) -> Option<Span> {
     let radial = field.cell_center(c);
     // Gravity chooses the inspection axis only. Actual gravitational
     // acceleration and failure are left to the solver, including off axis.
-    let columns = field.overhang_columns(c, -radial)?;
+    let columns = if bridge {
+        field.bridge_columns(c, -radial)?
+    } else {
+        field.overhang_columns(c, -radial)?
+    };
     let up = if radial.x.abs() > radial.y.abs() {
         Vec2::new(radial.x.signum(), 0.)
     } else {
@@ -65,7 +69,12 @@ fn trace(field: &Terrain, c: CellCoord) -> Option<Span> {
     } else {
         CellCoord::new(d, 0)
     };
-    Some(Span { columns, step, up })
+    Some(Span {
+        columns,
+        step,
+        up,
+        bridge,
+    })
 }
 
 pub(super) fn discover(state: &mut SpacewarsState, tick: u64) {
@@ -93,7 +102,7 @@ pub(super) fn discover(state: &mut SpacewarsState, tick: u64) {
         // Re-read after every transfer. A second opening may identify
         // the very same shelf, or a separate shelf on the opposite wall.
         let field = &state.terrain.planets[&0].field;
-        let Some(span) = trace(field, CellCoord::new(x, y)) else {
+        let Some(span) = trace(field, CellCoord::new(x, y), false) else {
             continue;
         };
         for c in span.columns.iter().flatten() {
@@ -104,6 +113,26 @@ pub(super) fn discover(state: &mut SpacewarsState, tick: u64) {
             let trial = t.fracture.as_mut().unwrap();
             // Do not interpret the partition itself as another excavation.
             trial.survey.as_mut().unwrap().changes(&t.planets[&0].field);
+        }
+    }
+}
+
+/// Scan the initial field once, before vehicles settle. Each accepted roof
+/// leaves the planet field immediately, so a second starting point cannot
+/// admit it again. The excavation sites retain their one-sided survey.
+pub(crate) fn bridges(state: &mut SpacewarsState) {
+    let field = &state.terrain.planets[&0].field;
+    let (w, h) = (field.width() as i32, field.height() as i32);
+    for y in 0..h {
+        for x in 0..w {
+            let field = &state.terrain.planets[&0].field;
+            let c = CellCoord::new(x, y);
+            if field.cell(c).unwrap().material == MaterialId::VOID {
+                continue;
+            }
+            if let Some(span) = trace(field, c, true) {
+                span.install(state, 0);
+            }
         }
     }
 }

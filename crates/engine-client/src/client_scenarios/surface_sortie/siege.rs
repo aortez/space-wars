@@ -34,6 +34,10 @@ impl Trial {
             "gallery" => Site::Gallery,
             "lintel" => Site::Lintel,
             "vault" => Site::Vault,
+            "deck" => Site::Deck,
+            "arch" => Site::Arch,
+            "causeway" => Site::Causeway,
+            "crown" => Site::Crown,
             "shelf" => Site::Shelf,
             "crossing" => Site::Crossing,
             "wide-pier" => Site::WidePier,
@@ -179,6 +183,16 @@ impl ClientScenario for Trial {
                 pilot = format!(
                     "P1   Ship {:.0}   {:.1} kJ    Ledges {count}    Span {span:.1} m    Freed {lost:.2} t",
                     ship.life, p1.charge_kj
+                );
+            } else if let Some(span) = self.0.shelf().filter(|s| s.bridge) {
+                let left = span.joints.first().unwrap().integrity;
+                let right = span.joints.last().unwrap().integrity;
+                pilot = format!(
+                    "P1   Ship {:.0}   Banks {:.0}% / {:.0}%   Freed {:.2} t",
+                    ship.life,
+                    left * 100.,
+                    right * 100.,
+                    span.released_tonnes
                 );
             } else if let Some(shelf) = self.0.shelf() {
                 let broken = shelf.joints.iter().filter(|j| j.broken.is_some()).count();

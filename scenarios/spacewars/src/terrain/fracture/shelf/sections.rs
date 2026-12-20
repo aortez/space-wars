@@ -6,15 +6,20 @@ pub(super) struct Span {
     pub columns: Vec<Vec<CellCoord>>,
     pub step: CellCoord,
     pub up: Vec2,
+    pub bridge: bool,
+}
+
+struct Joint {
+    root: Vec2,
+    pairs: Vec<[CellCoord; 2]>,
+    length: f32,
 }
 
 struct Panel {
     cells: Vec<CellCoord>,
     /// Centre of the cropped field, in the original planet frame.
     center: Vec2,
-    root: Vec2,
-    pairs: Vec<[CellCoord; 2]>,
-    length: f32,
+    joint: Joint,
 }
 
 fn shifted(c: CellCoord, step: CellCoord) -> CellCoord {
@@ -28,7 +33,7 @@ impl Span {
 
     // Each column is one connected interval. Only rows which exist on
     // both sides of a joint carry load, including on a stepped underside.
-    fn panels(&self, field: &Terrain) -> Option<Vec<Panel>> {
+    fn panels(&self, field: &Terrain) -> Option<(Vec<Panel>, Option<Joint>)> {
         let mut panels = Vec::new();
         let mut previous = CellCoord::new(0, 0);
         for columns in self.columns.chunks(COLUMNS as usize) {
@@ -56,14 +61,35 @@ impl Span {
             let root = sum / pairs.len() as f32 - self.axis() * (0.5 * CELL);
             panels.push(Panel {
                 cells,
-                root,
-                pairs,
+                joint: Joint {
+                    root,
+                    pairs,
+                    length: CELL * columns.len() as f32,
+                },
                 center: (field.cell_center(min) + field.cell_center(max)) * 0.5,
-                length: CELL * columns.len() as f32,
             });
             previous = min;
         }
-        Some(panels)
+        let far = if self.bridge {
+            let mut pairs = Vec::new();
+            let mut sum = Vec2::ZERO;
+            for &c in self.columns.last()? {
+                let wall = CellCoord::new(c.x + self.step.x, c.y + self.step.y);
+                if field.cell(wall)?.material == MaterialId::VOID {
+                    return None;
+                }
+                pairs.push([wall, shifted(c, previous)]);
+                sum += field.cell_center(c);
+            }
+            Some(Joint {
+                root: sum / pairs.len() as f32 + self.axis() * (0.5 * CELL),
+                pairs,
+                length: panels.last()?.joint.length,
+            })
+        } else {
+            None
+        };
+        Some((panels, far))
     }
 
     /// If a continuing excavation moves the bearing, the old spring
@@ -73,9 +99,24 @@ impl Span {
         let trial = state.terrain.fracture.as_ref().unwrap();
         let mut found = None;
         for (i, other) in trial.shelves.iter().enumerate() {
+            // A closed span has no free tip to extend. A second contour
+            // must leave both of its bearings in the planet field.
+            if self.bridge || other.report.bridge {
+                let overlaps = |face: &Face| {
+                    face.pairs
+                        .iter()
+                        .any(|pair| self.columns.iter().any(|col| col.contains(&pair[0])))
+                };
+                if overlaps(&other.faces[0])
+                    || other.report.bridge && overlaps(other.faces.last().unwrap())
+                {
+                    return Err(());
+                }
+                continue;
+            }
             // Both players may cut in the same update. Removing the outer
             // body retires its spring immediately, before the next reading.
-            let root = joint_id(other.links[0].ends()[1]);
+            let root = joint_id(other.links[0].ends()[1], false);
             if other.report.joints[0].broken.is_some() || !state.physics.world.contains_joint(root)
             {
                 continue;
@@ -105,7 +146,7 @@ impl Span {
             return false;
         };
         let field = &state.terrain.planets[&0].field;
-        let Some(mut panels) = self.panels(field) else {
+        let Some((mut panels, far)) = self.panels(field) else {
             return false;
         };
         if panels.is_empty() || state.terrain.fragments.len() + panels.len() > MAX_PIECES {
@@ -131,27 +172,55 @@ impl Span {
             length: self.columns.len() as f32 * CELL,
             axis: self.axis(),
             up: self.up,
-            base: panels[0].root,
+            bridge: self.bridge,
+            base: panels[0].joint.root,
             ..Default::default()
         };
-        let tip = report.base + report.axis * report.length;
+        let n = panels.len();
+        // Follow the initial mid-section in the rotating planet frame. On
+        // an even span the gauge sits at the start of the right middle panel.
+        let gauge = if self.bridge {
+            self.columns.len() / 2 / COLUMNS as usize
+        } else {
+            n - 1
+        };
+        let mut rest = report.base + report.axis * report.length;
+        if self.bridge {
+            let center = panels[gauge].center;
+            let middle = report.base + report.axis * (report.length * 0.5);
+            rest = center + report.axis * (middle - center).dot(report.axis);
+        }
+        let gauge = Gauge {
+            body: state.terrain.fragments[&(first + gauge as u64)]
+                .assembly
+                .body(),
+            local: rest - panels[gauge].center,
+            rest,
+        };
         let last_center = panels.last().unwrap().center;
         let mut links = Vec::new();
         let mut faces = Vec::new();
         let mut left = planet;
-        for (i, panel) in panels.into_iter().enumerate() {
-            let right = state.terrain.fragments[&(first + i as u64)].assembly.body();
-            report.discovered_tonnes += state.physics.world.body_mass(right).unwrap();
+        for (i, panel) in panels.into_iter().map(|p| p.joint).chain(far).enumerate() {
+            // Both banks are planet-rooted. The extra spring belongs to
+            // the last panel, with a separate identity and reversed axis.
+            let (ends, direction) = if i == n {
+                ([planet, left], -axis)
+            } else {
+                let right = state.terrain.fragments[&(first + i as u64)].assembly.body();
+                report.discovered_tonnes += state.physics.world.body_mass(right).unwrap();
+                ([left, right], axis)
+            };
             let root = pose.position + GrainRotation::Wide.rotate(panel.root, pose.angle);
             let height = panel.pairs.len() as f32 * CELL;
             let beam = Beam::new(pulse::DEPTH, height, panel.length);
             links.push(
                 RockJoint::insert(
                     &mut state.physics.world,
-                    joint_id(right),
-                    [left, right],
+                    joint_id(ends[1], i == n),
+                    ends,
                     root,
-                    axis,
+                    direction,
                     Stone::SANDSTONE,
                     beam,
                 )
@@ -159,20 +228,19 @@ impl Span {
             );
             report.joints.push(Reading {
                 root,
-                angle: pose.angle + self.axis().y.atan2(self.axis().x),
+                angle: direction.y.atan2(direction.x),
                 height,
                 integrity: 1.,
                 face: 1.,
                 ..Default::default()
             });
             faces.push(Face { pairs: panel.pairs });
-            left = right;
+            left = ends[1];
         }
         let mut shelf = Shelf {
             links,
             faces,
-            tip,
-            tip_local: tip - last_center,
+            gauge,
             report,
         };
         let terrain = &mut state.terrain;
@@ -186,8 +254,7 @@ impl Span {
                     .local_to_cell(field.cell_center(pair[0]) - last_center)
                     .unwrap();
             }
-            shelf.tip = outer.tip;
-            shelf.tip_local = outer.tip_local;
+            shelf.gauge = outer.gauge;
             shelf.links.extend(outer.links);
             shelf.faces.extend(outer.faces);
             shelf.report.joints.extend(outer.report.joints);
