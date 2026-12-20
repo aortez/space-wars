@@ -2,10 +2,13 @@
 //! are made of the actual terrain. Breaking a link removes only a joint.
 use super::*;
 use crate::material::Ground;
-use engine_material::{Beam, ROCK};
+use engine_material::Beam;
 use engine_rapier::{
-    terrain::PreparedRelease,
-    world::{Flexure, JointId, JointRole},
+    terrain::{
+        PreparedRelease,
+        bending::{self, RockJoint},
+    },
+    world::{BodyId, JointId, JointRole},
 };
 use engine_terrain::CellCoord;
 
@@ -31,20 +34,11 @@ impl Stone {
             Self::Bedrock => seam::BEDROCK,
         }
     }
-    fn material(self) -> engine_material::Material {
-        let stiffness = match self {
-            Self::Sandstone => 1.1e6,
-            Self::Clay => 2.0e5,
-            Self::Bedrock => 5.0e6,
-        };
-        engine_material::Material { stiffness, ..ROCK }
-    }
-    /// Experimental work per unit face (kJ/m²) and crack speed (m/s).
-    fn fracture(self) -> (f32, f32) {
+    fn section(self) -> bending::Stone {
         match self {
-            Self::Sandstone => (16., 1.6),
-            Self::Clay => (7., 1.1),
-            Self::Bedrock => (105., 3.0),
+            Self::Sandstone => bending::Stone::SANDSTONE,
+            Self::Clay => bending::Stone::CLAY,
+            Self::Bedrock => bending::Stone::BEDROCK,
         }
     }
 }
@@ -208,7 +202,7 @@ pub struct FractureReport {
 #[derive(Clone)]
 pub(crate) struct Bridge {
     report: FractureReport,
-    links: Vec<Flexure>,
+    links: Vec<RockJoint>,
 }
 impl Bridge {
     pub(super) fn new(span: Span) -> Self {
@@ -325,13 +319,13 @@ impl Bridge {
                 + Vec2::new(CELL_SIZE * 0.5, (HEIGHT - CELL_SIZE) * 0.5);
             let root = m.position + local.rotate_radians(m.angle);
             let id = JointId::new(right.id, JointRole::new(1));
-            let hinge = Flexure::insert(
+            let hinge = RockJoint::insert(
                 world,
                 id,
                 [left.assembly.body(), right.assembly.body()],
                 root,
                 axis,
-                self.report.span.stone.material(),
+                self.report.span.stone.section(),
                 beam(HEIGHT),
             )
             .expect("new neighbouring sections");
@@ -376,8 +370,8 @@ impl Bridge {
 
 /// Opposing rows work together only to the extent that both faces survive.
 /// A cut through all four rows must free the hinge even in zero bending.
-fn face_height(link: &Flexure, terrain: &[TerrainFragment], stone: Stone) -> f32 {
-    let [a, b] = link.ends().map(|body| {
+fn face_height(ends: [BodyId; 2], terrain: &[TerrainFragment], stone: Stone) -> f32 {
+    let [a, b] = ends.map(|body| {
         &terrain
             .iter()
             .find(|f| f.id == body.entity)
@@ -399,36 +393,24 @@ impl JointReading {
     fn advance(
         &mut self,
         world: &mut PhysicsWorld,
-        link: &mut Flexure,
+        link: &mut RockJoint,
         terrain: &[TerrainFragment],
         stone: Stone,
     ) -> f32 {
-        let Some(c) = link.sample(world) else {
+        let Some(bend) = link.advance(world, DT, |ends| face_height(ends, terrain, stone)) else {
             // The normal terrain release path consumed a whole panel.
             self.integrity = 0.;
             return 0.;
         };
+        let c = bend.sample;
         self.x = c.root.x;
         self.y = c.root.y;
         self.angle = c.angle;
         self.turn = c.turn;
         self.moment = c.stiffness * c.turn;
-        let (toughness, speed) = stone.fracture();
-        let area = HEIGHT * pulse::DEPTH;
-        let energy = 0.5 * c.stiffness * c.turn * c.turn;
-        self.load = energy / (self.integrity * area * toughness);
-
-        // Bending stiffness scales with height cubed. A crack also
-        // propagates through the thickness while the bend can pay for it.
-        let limit = (face_height(link, terrain, stone) / HEIGHT).powi(3);
-        let advance = (self.load - 1.).max(0.) * speed * DT / pulse::DEPTH;
-        let remaining = (self.integrity.min(limit) - advance).max(0.);
-        if remaining == self.integrity {
-            return 0.;
-        }
-        let work = link.soften(world, remaining).expect("sampled hinge");
-        self.work_kj += work;
-        self.integrity = remaining;
-        work
+        self.load = bend.load;
+        self.work_kj += bend.work_kj;
+        self.integrity = bend.integrity;
+        bend.work_kj
     }
 }

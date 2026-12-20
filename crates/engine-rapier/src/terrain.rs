@@ -13,6 +13,7 @@ use crate::world::{
 };
 use std::sync::Arc;
 
+pub mod bending;
 pub mod cutter;
 pub mod fines;
 mod grain;
