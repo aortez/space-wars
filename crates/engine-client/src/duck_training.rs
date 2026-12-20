@@ -3183,6 +3183,7 @@ mod tests {
             curriculum_graduation: None,
             behavior: None,
             mutation_stats: None,
+            diversity: None,
         }
     }
 
@@ -3354,6 +3355,7 @@ mod tests {
                 right_exit_fraction: 0.2,
                 wall_jumps_per_visit: 0.0,
                 wall_slide_fraction: 0.0,
+                ..Default::default()
             }),
         );
         assert!(summary.contains("Run 99%"));
@@ -3380,6 +3382,7 @@ mod tests {
                 right_exit_fraction: 0.5,
                 wall_jumps_per_visit: 1.4,
                 wall_slide_fraction: 0.04,
+                ..Default::default()
             }),
         );
         assert!(

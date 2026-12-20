@@ -305,6 +305,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
                 samples: vec![f; ROBUST_SAMPLES],
                 fitness: f,
                 promoted: true,
+                review: None,
             }
         });
         let current = synthetic_replay(generation, &child);
@@ -327,6 +328,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
                 curriculum_graduation: None,
                 behavior: None,
                 mutation_stats: None,
+                diversity: None,
             },
             current: current.clone(),
             best: best_replay.clone(),
@@ -680,7 +682,10 @@ fn the_leaders_terms_and_door_exits_match_its_visits() {
         .collect();
     assert_eq!(record.door_exits, exits_by_entrance(&visits));
     assert_eq!([record.door_exits[0][1], record.door_exits[1][1]], [3, 3]);
-    assert_eq!(record.best_terms, merged(&visits).worse.terms());
+    assert_eq!(
+        record.best_terms,
+        merged(&visits, config.mirror_aggregation).worse.terms()
+    );
     let saved = Trainer::read_replay(root.path(), Some(1)).unwrap().0;
     assert_eq!(saved.summary(), record.summary());
 }
@@ -1817,4 +1822,139 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
             .all(|isl| isl.last_grad.len() == dim && isl.path.len() == dim),
         "expected fresh Platforms NES gradients to be retained after eval-change edit"
     );
+}
+
+#[test]
+fn per_pair_aggregation_penalizes_canceling_orientation_asymmetries() {
+    let win = Score {
+        exits: 1,
+        ticks: 2400,
+        ..Default::default()
+    };
+    let loss = Score {
+        progress: 600,
+        ticks: 1800,
+        ..Default::default()
+    };
+    // Four courses: solves two only from the left and two only from the right.
+    let asymmetric = [[win, loss], [win, loss], [loss, win], [loss, win]];
+    let by_door = duck_recipe::merged_with(asymmetric, MirrorAggregation::ByDoor);
+    let per_pair = duck_recipe::merged_with(asymmetric, MirrorAggregation::PerPair);
+    assert_eq!((by_door.worse.exits, by_door.better.exits), (2, 2));
+    assert_eq!((per_pair.worse.exits, per_pair.better.exits), (0, 4));
+
+    // Solving even one course from both entrances beats zero both-ways solves under PerPair.
+    let one_both = [[win, win], [loss, loss], [loss, loss], [loss, loss]];
+    let one_both_pair = duck_recipe::merged_with(one_both, MirrorAggregation::PerPair);
+    assert_eq!(
+        (one_both_pair.worse.exits, one_both_pair.better.exits),
+        (1, 1)
+    );
+    assert!(one_both_pair > per_pair);
+}
+
+#[test]
+fn primary_robust_retention_uses_pure_primary_batches_with_disjoint_review_check_and_diversity() {
+    // 1. Seed disjointness & pure primary-tier generation.
+    for tier in 0..=2u8 {
+        let primary_train = creature_task::curriculum_primary_training_cases(
+            CreatureTask::ClockDuck,
+            11,
+            5,
+            tier,
+            6,
+        )
+        .unwrap();
+        let primary_robust = creature_task::curriculum_primary_robust_cases(
+            CreatureTask::ClockDuck,
+            11,
+            5,
+            0,
+            tier,
+            6,
+        )
+        .unwrap();
+        let review =
+            creature_task::curriculum_review_cases(CreatureTask::ClockDuck, 11, 5, tier).unwrap();
+        let grad =
+            creature_task::curriculum_graduation_cases(CreatureTask::ClockDuck, 11, 5, tier, 8)
+                .unwrap();
+        let expected_pattern =
+            CoursePattern::from_task_tier(CreatureTask::ClockDuck, tier).unwrap();
+        assert_eq!(primary_train.len(), 6);
+        assert!(
+            primary_train
+                .iter()
+                .flatten()
+                .all(|c| c.pattern() == expected_pattern)
+        );
+        assert!(
+            primary_robust
+                .iter()
+                .flatten()
+                .all(|c| c.pattern() == expected_pattern)
+        );
+        if tier == 0 {
+            assert!(review.is_empty());
+        } else {
+            assert_eq!(review.len(), if tier == 1 { 2 } else { 4 });
+            assert!(
+                review
+                    .iter()
+                    .flatten()
+                    .all(|c| c.pattern() != expected_pattern)
+            );
+        }
+        let train_seeds: std::collections::HashSet<u64> =
+            primary_train.iter().flatten().map(|c| c.seed()).collect();
+        let robust_seeds: std::collections::HashSet<u64> =
+            primary_robust.iter().flatten().map(|c| c.seed()).collect();
+        let review_seeds: std::collections::HashSet<u64> =
+            review.iter().flatten().map(|c| c.seed()).collect();
+        let grad_seeds: std::collections::HashSet<u64> =
+            grad.iter().flatten().map(|c| c.seed()).collect();
+        assert!(train_seeds.is_disjoint(&robust_seeds));
+        assert!(train_seeds.is_disjoint(&review_seeds));
+        assert!(robust_seeds.is_disjoint(&review_seeds));
+        assert!(grad_seeds.is_disjoint(&review_seeds));
+    }
+
+    // 2. End-to-end Tier 2 run under PrimaryRobustRetention + PerPair:
+    //    records ReviewRetention on gen 1 robust check, zero review visits in
+    //    per-generation behavior, and non-zero inter/intra-island diversity.
+    let root = tempfile::tempdir().unwrap();
+    let config = TrainerConfig {
+        population: 6,
+        generations: 2,
+        tournament: 2,
+        islands: 2,
+        cases_per_generation: 2,
+        case_mix: vec![duck_pat(ClockDuckCoursePattern::Forks)],
+        auto_curriculum: true,
+        curriculum_review: CurriculumReviewMode::PrimaryRobustRetention,
+        mirror_aggregation: MirrorAggregation::PerPair,
+        workers: 1,
+        ..TrainerConfig::default()
+    };
+    let mut trainer = Trainer::new(config, root.path().to_path_buf()).unwrap();
+    let gen1 = trainer.run_generation().unwrap();
+    assert_eq!(gen1.curriculum_tier, Some(2));
+    let robust = gen1.robust.as_ref().expect("gen 1 runs robust check");
+    assert!(robust.promoted, "gen 1 always promotes initial champion");
+    let review = robust
+        .review
+        .expect("PrimaryRobustRetention must record review retention on tier > 0");
+    assert_eq!(review.visits, 8);
+    assert_eq!(review.min_exits, 4);
+    let div = gen1.diversity.expect("population diversity summary");
+    assert_eq!(div.unique_genomes, 6);
+    assert!(div.within_island_distance > 0.0);
+    assert!(div.between_island_distance > 0.0);
+    assert!(div.island_leader_distance > 0.0);
+    let beh = gen1.behavior.expect("behavior summary");
+    assert_eq!(
+        beh.review_exit_fraction, 0.0,
+        "PrimaryRobustRetention trains strictly on primary courses"
+    );
+    assert!(beh.both_ways_exit_fraction >= 0.0 && beh.both_ways_exit_fraction <= 1.0);
 }

@@ -8,7 +8,7 @@ use engine_agent::{
         AttachedServer, DEFAULT_PORT, ManagedServeOptions, ManagedServer, ServeOptions,
         WatchServeOptions, WatchServer, normalize_remote_addr,
     },
-    trainer::{Trainer, TrainerConfig},
+    trainer::{CurriculumReviewMode, MirrorAggregation, Trainer, TrainerConfig},
     training_workers::{EpisodePool, WorkerConfig},
 };
 use engine_common::{CoursePattern, CreatureTask};
@@ -362,6 +362,42 @@ pub(super) struct Settings {
     /// Number of semi-isolated island demes (`1` disables islands).
     #[arg(long)]
     islands: Option<usize>,
+    /// How curriculum review courses are scheduled (`mixed` or `primary-robust-retention`).
+    #[arg(long, value_enum)]
+    curriculum_review: Option<CurriculumReviewArg>,
+    /// How mirrored course doors combine into `Fitness` (`by-door` or `per-pair`).
+    #[arg(long, value_enum)]
+    mirror_aggregation: Option<MirrorAggregationArg>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CurriculumReviewArg {
+    Mixed,
+    PrimaryRobustRetention,
+}
+
+impl From<CurriculumReviewArg> for CurriculumReviewMode {
+    fn from(arg: CurriculumReviewArg) -> Self {
+        match arg {
+            CurriculumReviewArg::Mixed => Self::Mixed,
+            CurriculumReviewArg::PrimaryRobustRetention => Self::PrimaryRobustRetention,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum MirrorAggregationArg {
+    ByDoor,
+    PerPair,
+}
+
+impl From<MirrorAggregationArg> for MirrorAggregation {
+    fn from(arg: MirrorAggregationArg) -> Self {
+        match arg {
+            MirrorAggregationArg::ByDoor => Self::ByDoor,
+            MirrorAggregationArg::PerPair => Self::PerPair,
+        }
+    }
 }
 
 impl Settings {
@@ -406,6 +442,12 @@ impl Settings {
         }
         if let Some(islands) = self.islands {
             config.islands = islands;
+        }
+        if let Some(review) = self.curriculum_review {
+            config.curriculum_review = review.into();
+        }
+        if let Some(agg) = self.mirror_aggregation {
+            config.mirror_aggregation = agg.into();
         }
     }
 }
@@ -968,6 +1010,10 @@ mod tests {
             "true",
             "--islands",
             "3",
+            "--curriculum-review",
+            "primary-robust-retention",
+            "--mirror-aggregation",
+            "per-pair",
         ])
         .unwrap();
         let Some(Command::Edit { settings, .. }) = parsed.command else {
@@ -977,6 +1023,8 @@ mod tests {
             sigma: 0.2,
             adaptive_mutation: true,
             islands: 3,
+            curriculum_review: CurriculumReviewMode::PrimaryRobustRetention,
+            mirror_aggregation: MirrorAggregation::PerPair,
             ..config.clone()
         };
         settings.apply(&mut config);

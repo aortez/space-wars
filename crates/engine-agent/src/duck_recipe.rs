@@ -204,6 +204,21 @@ impl PartialOrd for Fitness {
     }
 }
 
+/// How mirrored left-door and right-door scores across a course batch are
+/// combined into [`Fitness`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorAggregation {
+    /// Sum all left-door visits and all right-door visits separately across
+    /// the batch, then take `(left.min(right), left.max(right))`.
+    #[default]
+    ByDoor,
+    /// Sum `[a.min(b), a.max(b)]` per mirrored course pair so solving a course
+    /// from only one orientation cannot cancel an opposite-orientation failure
+    /// on another course.
+    PerPair,
+}
+
 /// Totals each door's visits. Each pair is one course, left door first.
 pub fn merged(pairs: impl IntoIterator<Item = [Score; 2]>) -> Fitness {
     let [left, right] = pairs
@@ -214,6 +229,29 @@ pub fn merged(pairs: impl IntoIterator<Item = [Score; 2]>) -> Fitness {
     Fitness {
         worse: left.min(right),
         better: left.max(right),
+    }
+}
+
+/// Totals the worse and better direction of each individual mirrored course pair.
+/// Under this rule, `worse.exits` counts courses solved from both entrances and
+/// `better.exits` counts courses solved from at least one entrance.
+pub fn merged_per_pair(pairs: impl IntoIterator<Item = [Score; 2]>) -> Fitness {
+    let [worse, better] = pairs
+        .into_iter()
+        .fold([Score::default(); 2], |[worse, better], [a, b]| {
+            [worse + a.min(b), better + a.max(b)]
+        });
+    Fitness { worse, better }
+}
+
+/// Combines mirrored course pairs using the requested aggregation rule.
+pub fn merged_with(
+    pairs: impl IntoIterator<Item = [Score; 2]>,
+    mode: MirrorAggregation,
+) -> Fitness {
+    match mode {
+        MirrorAggregation::ByDoor => merged(pairs),
+        MirrorAggregation::PerPair => merged_per_pair(pairs),
     }
 }
 
@@ -423,6 +461,10 @@ pub struct VisitBehavior {
     pub wall_jumps: u32,
     #[serde(default)]
     pub wall_slide_ticks: u32,
+    #[serde(default)]
+    pub ledge_catches: u32,
+    #[serde(default)]
+    pub ledge_dive_releases: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -491,6 +533,8 @@ pub(crate) fn record_visit_behavior(
     wall_jumps: u32,
     controls: DuckControls,
     prev_jump: &mut bool,
+    prev_ledge: &mut bool,
+    prev_ledge_dive: &mut bool,
 ) {
     let grounded = observation.self_goal[18] > 0.5;
     behavior.active_ticks = behavior.active_ticks.saturating_add(1);
@@ -501,6 +545,14 @@ pub(crate) fn record_visit_behavior(
     behavior.wall_slide_ticks = behavior.wall_slide_ticks.max(wall_slide_ticks);
     behavior.wall_jumps = behavior.wall_jumps.max(wall_jumps);
     behavior.airborne_ticks += u32::from(!grounded);
+    if ledge && !*prev_ledge {
+        behavior.ledge_catches = behavior.ledge_catches.saturating_add(1);
+    }
+    if *prev_ledge && !ledge && *prev_ledge_dive {
+        behavior.ledge_dive_releases = behavior.ledge_dive_releases.saturating_add(1);
+    }
+    *prev_ledge = ledge;
+    *prev_ledge_dive = ledge && controls.dive;
     if controls.jump && !*prev_jump {
         behavior.jump_presses += 1;
         behavior.grounded_jump_presses += u32::from(grounded || ledge);
@@ -533,6 +585,8 @@ pub fn run_model(
     let mut state = C3State::default();
     let mut behavior = VisitBehavior::default();
     let mut prev_jump = false;
+    let mut prev_ledge = false;
+    let mut prev_ledge_dive = false;
     let (mut visit, final_wall_jumps, final_wall_slide_ticks) =
         run_with_wall_totals(episode, case, None, capture, |episode| {
             episode
@@ -550,6 +604,8 @@ pub fn run_model(
                 episode.wall_jumps(),
                 decision.controls,
                 &mut prev_jump,
+                &mut prev_ledge,
+                &mut prev_ledge_dive,
             );
             Ok(decision)
         })?;

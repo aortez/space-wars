@@ -440,6 +440,7 @@ const TRAINING: u64 = 0;
 const ROBUST: u64 = 1;
 const QUALIFICATION: u64 = 2;
 const GRADUATION_CASE_OFFSET: usize = 1_000_000;
+const REVIEW_CASE_OFFSET: usize = 2_000_000;
 
 fn case_seed(task: CreatureTask, run: u64, generation: u64, index: usize, set: u64) -> u64 {
     let mut hash = Sha256::new();
@@ -556,6 +557,87 @@ pub fn curriculum_robust_cases(
     count: usize,
 ) -> Result<Vec<[CreatureCase; 2]>, EvolutionError> {
     curriculum_courses(task, seed, generation, sample * count, tier, count, ROBUST)
+}
+
+/// Pure primary-tier training courses at `tier` (zero review courses mixed in),
+/// so every per-generation visit measures progress on the active challenge.
+pub fn curriculum_primary_training_cases(
+    task: CreatureTask,
+    seed: u64,
+    generation: u64,
+    tier: u8,
+    count: usize,
+) -> Result<Vec<[CreatureCase; 2]>, EvolutionError> {
+    curriculum_primary_courses(task, seed, generation, 0, tier, count, TRAINING)
+}
+
+/// Pure primary-tier robust courses for one sample at `tier`.
+pub fn curriculum_primary_robust_cases(
+    task: CreatureTask,
+    seed: u64,
+    generation: u64,
+    sample: usize,
+    tier: u8,
+    count: usize,
+) -> Result<Vec<[CreatureCase; 2]>, EvolutionError> {
+    curriculum_primary_courses(task, seed, generation, sample * count, tier, count, ROBUST)
+}
+
+/// Fresh stratified review courses drawn from earlier tiers `0..tier` at an
+/// independent `ROBUST` stream offset (`REVIEW_CASE_OFFSET`) for robust-check
+/// retention gating. Returns empty on Tier 0.
+pub fn curriculum_review_cases(
+    task: CreatureTask,
+    seed: u64,
+    generation: u64,
+    tier: u8,
+) -> Result<Vec<[CreatureCase; 2]>, EvolutionError> {
+    let max_tier = (task.tier_count() - 1) as u8;
+    let tier = tier.min(max_tier);
+    if tier == 0 {
+        return Ok(Vec::new());
+    }
+    // Tier 1: 2 pairs (4 visits) of Tier 0.
+    // Tier 2+: 4 pairs (8 visits): 2 pairs of `tier - 1` plus 2 pairs across `0..tier - 1`.
+    let count = if tier == 1 { 2 } else { 4 };
+    Ok((0..count)
+        .map(|slot| {
+            let s = case_seed(task, seed, generation, REVIEW_CASE_OFFSET + slot, ROBUST);
+            let chosen_tier = if tier == 1 {
+                0
+            } else if slot < 2 {
+                tier - 1
+            } else {
+                ((slot - 2) as u64 + s) as u8 % (tier - 1)
+            };
+            let pattern =
+                CoursePattern::from_task_tier(task, chosen_tier).expect("clamped review tier");
+            mirrored(build_case(s, pattern))
+        })
+        .collect())
+}
+
+fn curriculum_primary_courses(
+    task: CreatureTask,
+    seed: u64,
+    generation: u64,
+    first: usize,
+    tier: u8,
+    count: usize,
+    set: u64,
+) -> Result<Vec<[CreatureCase; 2]>, EvolutionError> {
+    if count == 0 {
+        return Err(EvolutionError("Choose at least one training case".into()));
+    }
+    let max_tier = (task.tier_count() - 1) as u8;
+    let tier = tier.min(max_tier);
+    let pattern = CoursePattern::from_task_tier(task, tier).expect("clamped curriculum tier");
+    Ok((0..count)
+        .map(|slot| {
+            let s = case_seed(task, seed, generation, first + slot, set);
+            mirrored(build_case(s, pattern))
+        })
+        .collect())
 }
 
 pub fn curriculum_graduation_cases(

@@ -634,6 +634,7 @@ mod tests {
                     samples: vec![fitness; 3],
                     fitness,
                     promoted: true,
+                    review: None,
                 }),
                 champion: Champion {
                     genome: genome_id,
@@ -650,6 +651,7 @@ mod tests {
                 curriculum_graduation: None,
                 behavior: None,
                 mutation_stats: None,
+                diversity: None,
             },
             current: replay.clone(),
             best: replay.clone(),

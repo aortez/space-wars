@@ -213,6 +213,10 @@ pub struct EditPatch {
     pub workers: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_cpu_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curriculum_review: Option<crate::trainer::CurriculumReviewMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_aggregation: Option<crate::trainer::MirrorAggregation>,
 }
 
 impl EditPatch {
@@ -255,6 +259,12 @@ impl EditPatch {
         }
         if let Some(v) = self.target_cpu_percent {
             config.target_cpu_percent = v;
+        }
+        if let Some(v) = self.curriculum_review {
+            config.curriculum_review = v;
+        }
+        if let Some(v) = self.mirror_aggregation {
+            config.mirror_aggregation = v;
         }
     }
 }
@@ -717,6 +727,7 @@ mod tests {
                     samples: vec![Fitness::default(); 3],
                     fitness: Fitness::default(),
                     promoted: true,
+                    review: None,
                 }),
                 episodes_per_second: 250.0,
                 elapsed_seconds: 3.0,
@@ -728,6 +739,7 @@ mod tests {
                     rebaselined: Fitness::default(),
                 }),
                 mutation_stats: None,
+                diversity: None,
             }
         };
 

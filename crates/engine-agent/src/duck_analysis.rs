@@ -701,6 +701,8 @@ fn run_profiled_model_with_options(
     let mut captured_ticks = 0_u64;
     let mut behavior = duck_recipe::VisitBehavior::default();
     let mut prev_jump = false;
+    let mut prev_ledge = false;
+    let mut prev_ledge_dive = false;
     let mut mem_accum = track_memory.then(MemoryDynamicsAccum::default);
     let mut prev_sign = [0_i8; RECURRENT_UNITS];
     let (mut visit, telemetry) = run_profiled(episode, case, None, |episode| {
@@ -757,6 +759,8 @@ fn run_profiled_model_with_options(
             episode.wall_jumps(),
             decision.controls,
             &mut prev_jump,
+            &mut prev_ledge,
+            &mut prev_ledge_dive,
         );
         Ok(decision)
     })?;

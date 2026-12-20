@@ -27,10 +27,25 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+pub use crate::duck_recipe::MirrorAggregation;
 pub use selection::{
     ArmStats, MIGRATION_INTERVAL, MIN_ARM_SHARE, Mutation, MutationArm, MutationStats, Phase,
 };
 pub use store::Contract as TrainerContract;
+
+/// How earlier curriculum tiers (`0..tier`) participate in training and promotion.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CurriculumReviewMode {
+    /// Legacy default: mix review courses directly into every training and
+    /// robust batch, summing review and primary exits equally.
+    #[default]
+    Mixed,
+    /// Dedicate 100% of per-generation training and primary robust batches to
+    /// the active curriculum tier, enforcing earlier-tier retention as a
+    /// separate floor during robust champion promotion and graduation.
+    PrimaryRobustRetention,
+}
 
 /// Outcome of attempting to persist a generation edit under the boundary lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +103,12 @@ pub struct TrainerConfig {
     /// at runtime so every island holds at least two genomes when possible.
     #[serde(default = "default_islands")]
     pub islands: usize,
+    /// How earlier curriculum tiers are checked alongside the active tier.
+    #[serde(default)]
+    pub curriculum_review: CurriculumReviewMode,
+    /// How left- and right-door scores combine across mirrored course pairs.
+    #[serde(default)]
+    pub mirror_aggregation: MirrorAggregation,
 }
 
 fn default_target_cpu_percent() -> u8 {
@@ -128,6 +149,8 @@ impl Default for TrainerConfig {
             target_cpu_percent: default_target_cpu_percent(),
             auto_curriculum: false,
             islands: default_islands(),
+            curriculum_review: CurriculumReviewMode::default(),
+            mirror_aggregation: MirrorAggregation::default(),
         }
     }
 }
@@ -333,6 +356,41 @@ pub struct GenerationBehavior {
     pub wall_jumps_per_visit: f32,
     #[serde(default)]
     pub wall_slide_fraction: f32,
+    /// Fraction of mirrored course pairs exited from BOTH entrances.
+    #[serde(default)]
+    pub both_ways_exit_fraction: f32,
+    /// Exit fraction on visits belonging to the active primary tier (or all visits when not in curriculum).
+    #[serde(default)]
+    pub primary_exit_fraction: f32,
+    /// Exit fraction on curriculum review visits (`0.0` when no review visits were scored).
+    #[serde(default)]
+    pub review_exit_fraction: f32,
+    /// Mean ledge-catch transitions per scored visit.
+    #[serde(default)]
+    pub ledge_catches_per_visit: f32,
+    /// Mean dive-triggered ledge releases per scored visit.
+    #[serde(default)]
+    pub ledge_dive_releases_per_visit: f32,
+}
+
+/// Pairwise weight-space diversity across the kept population (read-only telemetry).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PopulationDiversity {
+    pub within_island_distance: f32,
+    pub between_island_distance: f32,
+    pub island_leader_distance: f32,
+    pub unique_genomes: u32,
+}
+
+/// Separate earlier-tier retention check recorded under `PrimaryRobustRetention`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewRetention {
+    pub exits: u32,
+    pub visits: u32,
+    pub min_exits: u32,
+    pub passed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -374,6 +432,9 @@ pub struct GenerationSummary {
     /// Island migration, champion pinning, and per-arm mutation effectiveness telemetry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mutation_stats: Option<MutationStats>,
+    /// Weight-space diversity across the kept breeding population and islands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diversity: Option<PopulationDiversity>,
 }
 
 /// An automatic 2D curriculum tier advance triggered at the end of a generation.
@@ -406,6 +467,10 @@ pub struct RobustCheck {
     pub fitness: Fitness,
     /// The median beat the champion's, so the leader became champion.
     pub promoted: bool,
+    /// Earlier-tier retention floor check when `CurriculumReviewMode::PrimaryRobustRetention`
+    /// is active on `tier > 0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewRetention>,
 }
 
 /// Read-only status probe of any saved or live-running Clock duck run directory.
@@ -489,6 +554,7 @@ fn exits_by_entrance<'a>(visits: impl IntoIterator<Item = &'a Visit>) -> [[u32; 
 
 fn summarize_generation_behavior<'a>(
     visits: impl IntoIterator<Item = &'a Visit>,
+    primary_pattern: Option<CoursePattern>,
 ) -> Option<GenerationBehavior> {
     let mut total_visits = 0_u64;
     let mut falls = 0_u64;
@@ -496,6 +562,13 @@ fn summarize_generation_behavior<'a>(
     let mut left_total = 0_u64;
     let mut right_exits = 0_u64;
     let mut right_total = 0_u64;
+    let mut primary_exits = 0_u64;
+    let mut primary_total = 0_u64;
+    let mut review_exits = 0_u64;
+    let mut review_total = 0_u64;
+    let mut pair_total = 0_u64;
+    let mut pair_both_exits = 0_u64;
+    let mut prev_pair_exited: Option<bool> = None;
     let mut active = 0_u64;
     let mut run = 0_u64;
     let mut jump = 0_u64;
@@ -508,6 +581,8 @@ fn summarize_generation_behavior<'a>(
     let mut goal_push = 0_u64;
     let mut wall_jumps = 0_u64;
     let mut wall_slide = 0_u64;
+    let mut ledge_catches = 0_u64;
+    let mut ledge_dive_releases = 0_u64;
 
     for visit in visits {
         total_visits += 1;
@@ -518,6 +593,20 @@ fn summarize_generation_behavior<'a>(
         } else {
             left_total += 1;
             left_exits += u64::from(exited);
+        }
+        if let Some(first_exited) = prev_pair_exited.take() {
+            pair_total += 1;
+            pair_both_exits += u64::from(first_exited && exited);
+        } else {
+            prev_pair_exited = Some(exited);
+        }
+        let is_primary = primary_pattern.is_none_or(|p| visit.case.pattern() == p);
+        if is_primary {
+            primary_total += 1;
+            primary_exits += u64::from(exited);
+        } else {
+            review_total += 1;
+            review_exits += u64::from(exited);
         }
         falls += u64::from(visit.progress.outcome == Some(ClockDuckOutcome::Fell));
         if let Some(b) = visit.behavior {
@@ -533,6 +622,8 @@ fn summarize_generation_behavior<'a>(
             goal_push += u64::from(b.goal_push_ticks);
             wall_jumps += u64::from(b.wall_jumps);
             wall_slide += u64::from(b.wall_slide_ticks);
+            ledge_catches += u64::from(b.ledge_catches);
+            ledge_dive_releases += u64::from(b.ledge_dive_releases);
         }
     }
     if active == 0 {
@@ -564,13 +655,66 @@ fn summarize_generation_behavior<'a>(
         right_exit_fraction: ratio(right_exits, right_total),
         wall_jumps_per_visit: ratio(wall_jumps, total_visits),
         wall_slide_fraction: ratio(wall_slide, active),
+        both_ways_exit_fraction: ratio(pair_both_exits, pair_total),
+        primary_exit_fraction: ratio(primary_exits, primary_total),
+        review_exit_fraction: ratio(review_exits, review_total),
+        ledge_catches_per_visit: ratio(ledge_catches, total_visits),
+        ledge_dive_releases_per_visit: ratio(ledge_dive_releases, total_visits),
+    })
+}
+
+fn summarize_diversity(islands: &[Vec<(Arc<C3Genome>, Fitness)>]) -> Option<PopulationDiversity> {
+    let total: usize = islands.iter().map(Vec::len).sum();
+    if total == 0 {
+        return None;
+    }
+    let mut unique = std::collections::HashSet::with_capacity(total);
+    let mut within_sum = 0.0_f64;
+    let mut within_pairs = 0_u64;
+    let mut between_sum = 0.0_f64;
+    let mut between_pairs = 0_u64;
+    let mut leader_sum = 0.0_f64;
+    let mut leader_pairs = 0_u64;
+    for (i, isl_a) in islands.iter().enumerate() {
+        for (a_idx, (ga, _)) in isl_a.iter().enumerate() {
+            unique.insert(ga.id());
+            for (gb, _) in &isl_a[a_idx + 1..] {
+                within_sum += ga.distance(gb);
+                within_pairs += 1;
+            }
+        }
+        for isl_b in &islands[i + 1..] {
+            if let (Some((la, _)), Some((lb, _))) = (isl_a.first(), isl_b.first()) {
+                leader_sum += la.distance(lb);
+                leader_pairs += 1;
+            }
+            for (ga, _) in isl_a {
+                for (gb, _) in isl_b {
+                    between_sum += ga.distance(gb);
+                    between_pairs += 1;
+                }
+            }
+        }
+    }
+    let mean = |sum: f64, count: u64| {
+        if count > 0 {
+            (sum / count as f64) as f32
+        } else {
+            0.0
+        }
+    };
+    Some(PopulationDiversity {
+        within_island_distance: mean(within_sum, within_pairs),
+        between_island_distance: mean(between_sum, between_pairs),
+        island_leader_distance: mean(leader_sum, leader_pairs),
+        unique_genomes: unique.len() as u32,
     })
 }
 
 /// A genome's fitness on courses whose visits come in pairs, left door first.
-fn merged<'a>(visits: impl IntoIterator<Item = &'a Visit>) -> Fitness {
+fn merged<'a>(visits: impl IntoIterator<Item = &'a Visit>, mode: MirrorAggregation) -> Fitness {
     let scores: Vec<Score> = visits.into_iter().map(|visit| visit.score).collect();
-    duck_recipe::merged(scores.chunks(2).map(|pair| [pair[0], pair[1]]))
+    duck_recipe::merged_with(scores.chunks(2).map(|pair| [pair[0], pair[1]]), mode)
 }
 
 fn primary_tier_pattern(task: CreatureTask, tier: Option<u8>) -> Option<CoursePattern> {
@@ -1166,7 +1310,9 @@ impl Trainer {
             && (config.cases_per_generation != prev_effective.cases_per_generation
                 || config.auto_curriculum != prev_effective.auto_curriculum
                 || active_tier != self.state.curriculum_tier
-                || config.case_mix != prev_effective.case_mix);
+                || config.case_mix != prev_effective.case_mix
+                || config.curriculum_review != prev_effective.curriculum_review
+                || config.mirror_aggregation != prev_effective.mirror_aggregation);
         let islands_changed = self.latest.is_some() && {
             let parent_count = self.population.len();
             let prev_n = prev_effective
@@ -1188,13 +1334,24 @@ impl Trainer {
         let mutation = plan.effective_mutation;
         // Each course's two visits sit next to each other, left door first.
         let cases: Vec<CreatureCase> = if let Some(tier) = active_tier {
-            creature_task::curriculum_training_cases(
-                config.task,
-                config.seed,
-                u64::from(generation),
-                tier,
-                config.cases_per_generation,
-            )
+            match config.curriculum_review {
+                CurriculumReviewMode::Mixed => creature_task::curriculum_training_cases(
+                    config.task,
+                    config.seed,
+                    u64::from(generation),
+                    tier,
+                    config.cases_per_generation,
+                ),
+                CurriculumReviewMode::PrimaryRobustRetention => {
+                    creature_task::curriculum_primary_training_cases(
+                        config.task,
+                        config.seed,
+                        u64::from(generation),
+                        tier,
+                        config.cases_per_generation,
+                    )
+                }
+            }
         } else {
             creature_task::training_cases(
                 config.task,
@@ -1252,7 +1409,12 @@ impl Trainer {
             .collect::<Result<Vec<_>, _>>()?;
         let fitness: Vec<Fitness> = results
             .chunks(cases.len())
-            .map(|visits| merged(visits.iter().map(|replay| &replay.visit)))
+            .map(|visits| {
+                merged(
+                    visits.iter().map(|replay| &replay.visit),
+                    config.mirror_aggregation,
+                )
+            })
             .collect();
         let ranked = selection::rank(&fitness, first_child);
         let leader = ranked[0];
@@ -1292,7 +1454,12 @@ impl Trainer {
             benchmark_fitness,
         )?;
         checked += robust_checked;
-        phase.update(robust.as_ref().map(|check| check.fitness));
+        phase.update(
+            robust
+                .as_ref()
+                .filter(|check| check.review.is_none_or(|r| r.passed))
+                .map(|check| check.fitness),
+        );
         let leader_visits = &results[leader * cases.len()..][..cases.len()];
         let (mut champion, mut best) = match &robust {
             Some(check) if check.promoted => (
@@ -1356,7 +1523,25 @@ impl Trainer {
             let (exam_fitness, exam_visits) =
                 self.graduation_exam(&config, generation, tier, &cand_genome)?;
             checked += exam_visits;
-            if exam_fitness.worse.exits >= exam_threshold {
+            let review_ok = if config.curriculum_review
+                == CurriculumReviewMode::PrimaryRobustRetention
+                && tier > 0
+            {
+                if let Some(check) = &robust
+                    && check.genome == cand_id
+                    && let Some(review) = check.review
+                {
+                    review.passed
+                } else {
+                    let (review, extra) =
+                        self.review_retention_check(&config, generation, tier, &cand_genome)?;
+                    checked += extra;
+                    review.passed
+                }
+            } else {
+                true
+            };
+            if exam_fitness.worse.exits >= exam_threshold && review_ok {
                 let next_t = tier + 1;
                 if champion.genome != cand_id {
                     champion = Champion {
@@ -1467,6 +1652,7 @@ impl Trainer {
         // Periodic rotating ring migration shares island leaders without
         // overwriting any island's local leader or the pinned champion.
         let migrated = selection::migrate_ring(&mut island_survivors, generation, &champion.genome);
+        let diversity = summarize_diversity(&island_survivors);
 
         let mut survivors = Vec::with_capacity(config.population);
         let mut survivor_fitness = Vec::with_capacity(config.population);
@@ -1561,7 +1747,10 @@ impl Trainer {
         // The kept genomes, and the children that the record replays.
         let replayed = [sample_slot, last_index / cases.len()].map(|i| population[i].clone());
         store::save_population(&self.dir, &[survivors.as_slice(), &replayed].concat())?;
-        let behavior = summarize_generation_behavior(results.iter().map(|r| &r.visit));
+        let behavior = summarize_generation_behavior(
+            results.iter().map(|r| &r.visit),
+            primary_tier_pattern(config.task, active_tier),
+        );
         let elapsed_seconds = start.elapsed().as_secs_f64();
         let record = Generation {
             report: GenerationSummary {
@@ -1582,6 +1771,7 @@ impl Trainer {
                 curriculum_graduation,
                 behavior,
                 mutation_stats,
+                diversity,
             },
             current,
             best,
@@ -1648,14 +1838,26 @@ impl Trainer {
         let cases: Vec<CreatureCase> = (0..ROBUST_SAMPLES)
             .map(|sample| {
                 if let Some(tier) = active_tier {
-                    creature_task::curriculum_robust_cases(
-                        config.task,
-                        config.seed,
-                        u64::from(generation),
-                        sample,
-                        tier,
-                        config.cases_per_generation,
-                    )
+                    match config.curriculum_review {
+                        CurriculumReviewMode::Mixed => creature_task::curriculum_robust_cases(
+                            config.task,
+                            config.seed,
+                            u64::from(generation),
+                            sample,
+                            tier,
+                            config.cases_per_generation,
+                        ),
+                        CurriculumReviewMode::PrimaryRobustRetention => {
+                            creature_task::curriculum_primary_robust_cases(
+                                config.task,
+                                config.seed,
+                                u64::from(generation),
+                                sample,
+                                tier,
+                                config.cases_per_generation,
+                            )
+                        }
+                    }
                 } else {
                     creature_task::robust_cases(
                         config.task,
@@ -1682,17 +1884,86 @@ impl Trainer {
             .collect::<Result<Vec<_>, _>>()?;
         let samples: Vec<Fitness> = visits
             .chunks(cases.len() / ROBUST_SAMPLES)
-            .map(merged)
+            .map(|chunk| merged(chunk, config.mirror_aggregation))
             .collect();
         let median = selection::median(&samples);
-        let promoted = benchmark.is_none_or(|best| median > best);
+        let mut total_checked = visits.len();
+        let review = if config.curriculum_review == CurriculumReviewMode::PrimaryRobustRetention
+            && let Some(tier) = active_tier
+            && tier > 0
+        {
+            let (retention, extra) =
+                self.review_retention_check(config, generation, tier, leader)?;
+            total_checked += extra;
+            Some(retention)
+        } else {
+            None
+        };
+        let review_passed = review.is_none_or(|r| r.passed);
+        let promoted = benchmark.is_none_or(|best| median > best && review_passed);
         Ok((
             Some(RobustCheck {
                 genome: leader.id().into(),
                 samples,
                 fitness: median,
                 promoted,
+                review,
             }),
+            total_checked,
+        ))
+    }
+
+    /// Evaluates `genome` on a fresh stratified set of earlier-tier review
+    /// courses (`0..tier`) and checks a 50% retention floor so pure primary-tier
+    /// training cannot promote a policy that catastrophically forgot prior skills.
+    fn review_retention_check(
+        &self,
+        config: &TrainerConfig,
+        generation: u32,
+        tier: u8,
+        genome: &Arc<C3Genome>,
+    ) -> Result<(ReviewRetention, usize), String> {
+        let cases: Vec<CreatureCase> = creature_task::curriculum_review_cases(
+            config.task,
+            config.seed,
+            u64::from(generation),
+            tier,
+        )
+        .map_err(reason)?
+        .into_iter()
+        .flatten()
+        .collect();
+        if cases.is_empty() {
+            return Ok((
+                ReviewRetention {
+                    exits: 0,
+                    visits: 0,
+                    min_exits: 0,
+                    passed: true,
+                },
+                0,
+            ));
+        }
+        let visits = self
+            .pool
+            .map(&cases, |&case| {
+                duck_recipe::run_model(case, genome, false).map_err(reason)
+            })
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        let exits = visits
+            .iter()
+            .filter(|v| v.progress.outcome == Some(ClockDuckOutcome::Exited))
+            .count() as u32;
+        let total = visits.len() as u32;
+        let min_exits = total.div_ceil(2);
+        Ok((
+            ReviewRetention {
+                exits,
+                visits: total,
+                min_exits,
+                passed: exits >= min_exits,
+            },
             visits.len(),
         ))
     }
@@ -1714,14 +1985,26 @@ impl Trainer {
         let cases: Vec<CreatureCase> = (ROBUST_SAMPLES..2 * ROBUST_SAMPLES)
             .map(|sample| {
                 if let Some(tier) = target_tier {
-                    creature_task::curriculum_robust_cases(
-                        config.task,
-                        config.seed,
-                        u64::from(generation),
-                        sample,
-                        tier,
-                        config.cases_per_generation,
-                    )
+                    match config.curriculum_review {
+                        CurriculumReviewMode::Mixed => creature_task::curriculum_robust_cases(
+                            config.task,
+                            config.seed,
+                            u64::from(generation),
+                            sample,
+                            tier,
+                            config.cases_per_generation,
+                        ),
+                        CurriculumReviewMode::PrimaryRobustRetention => {
+                            creature_task::curriculum_primary_robust_cases(
+                                config.task,
+                                config.seed,
+                                u64::from(generation),
+                                sample,
+                                tier,
+                                config.cases_per_generation,
+                            )
+                        }
+                    }
                 } else {
                     creature_task::robust_cases(
                         config.task,
@@ -1748,7 +2031,7 @@ impl Trainer {
             .collect::<Result<Vec<_>, _>>()?;
         let samples: Vec<Fitness> = visits
             .chunks(cases.len() / ROBUST_SAMPLES)
-            .map(merged)
+            .map(|chunk| merged(chunk, config.mirror_aggregation))
             .collect();
         let preferred = primary_tier_pattern(config.task, target_tier);
         let best_case = visits
@@ -1798,7 +2081,7 @@ impl Trainer {
             })
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((merged(&visits), visits.len()))
+        Ok((merged(&visits, config.mirror_aggregation), visits.len()))
     }
 
     /// The genomes a generation scores: the kept ones laid out by island, then
