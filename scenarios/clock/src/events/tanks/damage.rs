@@ -94,7 +94,7 @@ fn block_pose(
 }
 
 /// A lit cell a shell knocked off the face, lying loose in the arena.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Block {
     home: Home,
     surface: SurfaceId,
@@ -106,9 +106,9 @@ struct Block {
     crack: Option<Crack>,
     position: Vec2,
     angle: f32,
-    /// Dynamic actor this freshly detached overlap block is passing through
+    /// Dynamic actors this freshly detached overlap block is passing through
     /// until their shapes separate, avoiding depenetration spikes.
-    clearing: Option<PhysicsId>,
+    clearing: Vec<PhysicsId>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -225,7 +225,7 @@ impl Damage {
         self.blocks
             .iter()
             .enumerate()
-            .filter_map(|(index, block)| block.map(|block| (block.home, body(index))))
+            .filter_map(|(index, block)| block.as_ref().map(|block| (block.home, body(index))))
             .collect()
     }
 
@@ -311,7 +311,16 @@ impl Damage {
                 * layout.pitch;
             let spin = self.rng.random_range(-4.0..4.0);
             self.detach_cell(
-                world, layout, segments, surfaces, slot, cell, launch, spin, false, None,
+                world,
+                layout,
+                segments,
+                surfaces,
+                slot,
+                cell,
+                launch,
+                spin,
+                false,
+                &[],
             );
         }
     }
@@ -341,14 +350,23 @@ impl Damage {
         let launch = (dir * 0.6 + Vec2::Y * HOP) * layout.pitch;
         let spin = self.rng.random_range(-3.0..3.0);
         self.detach_cell(
-            world, layout, segments, surfaces, slot, cell, launch, spin, false, None,
+            world,
+            layout,
+            segments,
+            surfaces,
+            slot,
+            cell,
+            launch,
+            spin,
+            false,
+            &[],
         )
     }
 
-    /// Immediately breaks free a newly-lit standing digit cell that overlaps a
-    /// dynamic actor on a minute/reading change, giving it a gentle separating
-    /// velocity and temporary pass-through against `actor` until clear so it
-    /// tumbles away without a depenetration spike.
+    /// Immediately breaks free a newly-lit standing digit cell that overlaps
+    /// live dynamic actors on a minute/reading change, giving it a bounded
+    /// separating velocity and temporary pass-through against every overlapping
+    /// actor until their shapes separate.
     #[allow(clippy::too_many_arguments)]
     pub fn break_overlap(
         &mut self,
@@ -358,33 +376,47 @@ impl Damage {
         surfaces: &mut SurfaceLedger,
         slot: usize,
         cell: GridCell,
-        actor: PhysicsId,
-        actor_position: Vec2,
-        actor_velocity: Vec2,
+        actors: &[(PhysicsId, BodyMotion, f32)],
     ) -> bool {
-        if !self.is_standing(segments, slot, cell) {
+        if actors.is_empty() || !self.is_standing(segments, slot, cell) {
             return false;
         }
         let center = layout.slot_cell_center(slot, cell);
-        let away = center - actor_position;
+        let side = 2.0 * CELL_HALF * layout.pitch;
+        let block_mass = side * side * ROCK.density;
+        let mut mean_actor_pos = Vec2::ZERO;
+        let mut total_actor_mass = 0.0;
+        let mut total_actor_momentum = Vec2::ZERO;
+        for &(_, motion, mass) in actors {
+            mean_actor_pos += motion.position;
+            let m = mass.max(0.0);
+            total_actor_mass += m;
+            total_actor_momentum += motion.linear_velocity * m;
+        }
+        mean_actor_pos /= actors.len() as f32;
+        let away = center - mean_actor_pos;
         let away = if away.length_squared() > 1e-6 {
             away.normalized()
         } else {
             Vec2::Y
         };
-        let launch = actor_velocity + away * (0.8 * layout.pitch) + Vec2::Y * (HOP * layout.pitch);
+        let transferred = if total_actor_mass > 0.0 {
+            let v = total_actor_momentum / (block_mass + total_actor_mass);
+            let max_transfer = 0.5 * layout.pitch;
+            let speed = v.length();
+            if speed > max_transfer {
+                v * (max_transfer / speed)
+            } else {
+                v
+            }
+        } else {
+            Vec2::ZERO
+        };
+        let launch = transferred + away * (0.6 * layout.pitch) + Vec2::Y * (HOP * layout.pitch);
         let spin = self.rng.random_range(-2.0..2.0);
+        let clearing: Vec<PhysicsId> = actors.iter().map(|&(actor, _, _)| actor).collect();
         self.detach_cell(
-            world,
-            layout,
-            segments,
-            surfaces,
-            slot,
-            cell,
-            launch,
-            spin,
-            true,
-            Some(actor),
+            world, layout, segments, surfaces, slot, cell, launch, spin, true, &clearing,
         )
     }
 
@@ -408,7 +440,7 @@ impl Damage {
         launch: Vec2,
         spin: f32,
         allow_spare: bool,
-        clearing: Option<PhysicsId>,
+        clearing: &[PhysicsId],
     ) -> bool {
         let index = match self.blocks[..MAX_LOOSE].iter().position(Option::is_none) {
             Some(index) => index,
@@ -448,7 +480,14 @@ impl Damage {
                 angular_velocity: spin,
             },
         );
-        let clearing = clearing.filter(|&actor| world.pass_through(body(index).entity, actor));
+        let mut active_clearing = Vec::new();
+        for &actor in clearing {
+            if !active_clearing.contains(&actor)
+                && world.add_pass_through(body(index).entity, actor)
+            {
+                active_clearing.push(actor);
+            }
+        }
         self.blocks[index] = Some(Block {
             home: (slot as u8, cell),
             surface,
@@ -457,7 +496,7 @@ impl Damage {
             crack: Some(Crack::default()),
             position: center,
             angle: 0.0,
-            clearing,
+            clearing: active_clearing,
         });
         self.knocked_loose += 1;
         true
@@ -493,7 +532,7 @@ impl Damage {
                 let motion = world.motion(id).expect("a loose block");
                 block.position = motion.position;
                 block.angle = motion.angle;
-                if let Some(actor) = block.clearing {
+                if !block.clearing.is_empty() {
                     let half = block.side * 0.5;
                     let square = vec![
                         Vec2::new(-half, -half),
@@ -502,7 +541,7 @@ impl Damage {
                         Vec2::new(-half, half),
                     ];
                     let excluded = [id.entity];
-                    let overlaps = world
+                    let overlapping: Vec<PhysicsId> = world
                         .current_polygon_obstacles(
                             motion.position,
                             motion.angle,
@@ -512,11 +551,16 @@ impl Damage {
                         )
                         .into_iter()
                         .next()
-                        .is_some_and(|(_, blockers)| blockers.iter().any(|c| c.entity == actor));
-                    if !overlaps {
-                        world.end_pass_through(id.entity);
-                        block.clearing = None;
-                    }
+                        .map(|(_, blockers)| blockers.into_iter().map(|c| c.entity).collect())
+                        .unwrap_or_default();
+                    block.clearing.retain(|&actor| {
+                        if overlapping.contains(&actor) {
+                            true
+                        } else {
+                            world.remove_pass_through(id.entity, actor);
+                            false
+                        }
+                    });
                 }
                 if motion.position.y < layout.bounds_min.y - layout.pitch {
                     world.set_body_kind(id, BodyKind::Fixed, false);
@@ -593,9 +637,13 @@ impl Damage {
             }));
         }
         for (index, entry) in self.blocks.iter_mut().enumerate() {
-            let Some(block) = entry.filter(|block| usize::from(block.home.0) == slot) else {
+            if !entry
+                .as_ref()
+                .is_some_and(|block| usize::from(block.home.0) == slot)
+            {
                 continue;
-            };
+            }
+            let block = entry.take().expect("checked loose block");
             assert!(world.remove_entity(body(index).entity), "a loose block");
             cells.push(Flying::digit(
                 block.home,
@@ -608,7 +656,6 @@ impl Damage {
                 id: block.surface,
                 departing: false,
             }));
-            *entry = None;
         }
         wreck.loose = CellMask(0);
         let reassembly =
@@ -786,5 +833,107 @@ impl Damage {
                 surfaces.retire(block.surface, Retirement::Interrupted);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ClockReading, ClockTimeFormat};
+    use engine_rapier::world::PhysicsWorldConfig;
+
+    #[test]
+    fn split_preserves_clearing_pass_through_for_overlapping_quarters() {
+        let layout = Layout::new(4.0 / 3.0);
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig::default());
+        assert!(capture_contacts(&mut world));
+        let display = digits::snapshot(
+            ClockReading::new(11, 12, 0).unwrap(),
+            ClockTimeFormat::TwentyFourHour,
+        );
+        let mut segments = digits::create_segments();
+        digits::apply_snapshot(&mut segments, display);
+        let mut surfaces = SurfaceLedger::new();
+        let mut damage = Damage::new(1, layout.pitch);
+
+        // Pick a lit cell of slot 3 (`2`) and place two dynamic balls overlapping
+        // opposite quarters (-0.5, -0.5) and (+0.5, +0.5) of that cell.
+        let cell = GridCell { x: 2, y: 0 };
+        let center = layout.slot_cell_center(3, cell);
+        let quarter_offset = 0.5 * CELL_HALF * layout.pitch;
+        let actor_a = PhysicsId::new(100);
+        let actor_b = PhysicsId::new(101);
+        for (entity, pos) in [
+            (
+                actor_a,
+                center + Vec2::new(-quarter_offset, -quarter_offset),
+            ),
+            (actor_b, center + Vec2::new(quarter_offset, quarter_offset)),
+        ] {
+            let id = BodyId::new(entity, BodyRole::PRIMARY);
+            let col = ColliderId::new(entity, ColliderRole::PRIMARY, 0);
+            assert!(world.insert_body(
+                id,
+                BodySpec {
+                    position: pos,
+                    can_sleep: false,
+                    ..BodySpec::default()
+                },
+                &[ColliderSpec::ball(col, 0.3)],
+            ));
+        }
+        let actors = [
+            (
+                actor_a,
+                world
+                    .motion(BodyId::new(actor_a, BodyRole::PRIMARY))
+                    .unwrap(),
+                1.0,
+            ),
+            (
+                actor_b,
+                world
+                    .motion(BodyId::new(actor_b, BodyRole::PRIMARY))
+                    .unwrap(),
+                1.0,
+            ),
+        ];
+        assert!(damage.break_overlap(
+            &mut world,
+            layout,
+            &mut segments,
+            &mut surfaces,
+            3,
+            cell,
+            &actors
+        ));
+        assert!(world.passes_through_entity(body(0).entity, actor_a));
+        assert!(world.passes_through_entity(body(0).entity, actor_b));
+
+        // Split the block immediately while still overlapping both actors.
+        damage.split(&mut world, &mut surfaces, 0, 0.0, 16.0);
+        let mut a_pass = 0;
+        let mut b_pass = 0;
+        for (index, entry) in damage.blocks.iter().enumerate() {
+            if let Some(block) = entry {
+                let entity = body(index).entity;
+                if world.passes_through_entity(entity, actor_a) {
+                    assert!(block.clearing.contains(&actor_a));
+                    a_pass += 1;
+                }
+                if world.passes_through_entity(entity, actor_b) {
+                    assert!(block.clearing.contains(&actor_b));
+                    b_pass += 1;
+                }
+            }
+        }
+        assert_eq!(
+            a_pass, 1,
+            "only the quarter overlapping actor A should pass through A"
+        );
+        assert_eq!(
+            b_pass, 1,
+            "only the quarter overlapping actor B should pass through B"
+        );
     }
 }

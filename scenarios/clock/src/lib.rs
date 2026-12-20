@@ -2098,8 +2098,12 @@ impl ClockState {
             return Some(Unavailable::Placement);
         }
         if kind == ClockEventKind::Tanks
-            && events::tanks::placement(Layout::new(self.aspect_ratio()), self.arena.world())
-                .is_none()
+            && events::tanks::placement(
+                Layout::new(self.aspect_ratio()),
+                self.arena.world(),
+                Some(self.schedule.next_seed(ClockEventKind::Tanks)),
+            )
+            .is_none()
         {
             return Some(Unavailable::Placement);
         }

@@ -199,6 +199,17 @@ impl Solids {
         self.cells.iter().any(|existing| existing.home == home)
     }
 
+    /// Lowest underside among standing face cells intersecting `[min_x, max_x]`,
+    /// capped at `default_bottom` (the row-0 digit underside). Accounts for
+    /// AM/PM pixels extending lower near the right edge in 12-hour format.
+    pub(super) fn ceiling_over(&self, min_x: f32, max_x: f32, default_bottom: f32) -> f32 {
+        self.cells
+            .iter()
+            .filter(|cell| cell.center.x + cell.half >= min_x && cell.center.x - cell.half <= max_x)
+            .map(|cell| cell.center.y - cell.half)
+            .fold(default_bottom, f32::min)
+    }
+
     /// Removes the standing face body and retires its loading region once the
     /// fight and beaming are over (before withdrawal or on release).
     pub(super) fn release(&mut self, world: &mut PhysicsWorld) {

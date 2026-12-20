@@ -149,6 +149,72 @@ fn a_cell_pins_the_left_tank_and_its_cold_panels_still_become_dirt() {
 }
 
 #[test]
+fn a_cell_crushing_a_tank_while_its_shot_is_in_flight_breaks_it_before_resolution() {
+    // Drop a loose digit cell directly onto tank 0 right after tank 0 fires so
+    // the frame gives way during FinishingShots while the shell is still in flight.
+    let (mut state, id) = quiet();
+    event(&mut state).survivors.rolls = [None; 2];
+    event(&mut state).duel.set_firing(true);
+    for _ in 0..600 {
+        tick(&mut state);
+        if tanks(&state).duel.active_shells() > 0 {
+            break;
+        }
+    }
+    assert!(
+        tanks(&state).duel.active_shells() > 0,
+        "expected an airborne shell before dropping the loose cell"
+    );
+    event(&mut state).duel.set_firing(false);
+    let target = tanks(&state).duel.tanks(arena(&state))[0];
+    let half = CELL_HALF * tanks(&state).layout.pitch;
+    // Drop the 25.6 t rock block onto tank 0's roof at the speed of a fall from
+    // the upper clock face (30 m/s) so its frame buckles while the airborne
+    // shell is still in flight.
+    place(
+        &mut state,
+        id,
+        Vec2::new(
+            target.motion.position.x,
+            target.bounds.unwrap().max.y + half + 0.1,
+        ),
+        0.0,
+    );
+    assert!(state.arena.held_mut(OWNER).unwrap().set_velocity(
+        id,
+        Vec2::new(0.0, -50.0),
+        0.0,
+        true
+    ));
+    let mut broke_in_flight = false;
+    while tanks(&state).result.is_none() {
+        tick(&mut state);
+        let t = tanks(&state);
+        let left = t.duel.tanks(arena(&state))[0];
+        if left.frame_integrity == 0.0 && t.duel.active_shells() > 0 {
+            assert_eq!(state.event_phase(), Some(EventPhase::FinishingShots));
+            assert!(
+                !left.present,
+                "crushed tank must disappear immediately during FinishingShots"
+            );
+            assert_eq!(t.wreck.pieces.len(), wreck::PIECES_PER_TANK);
+            for piece in &t.wreck.pieces {
+                assert!(piece.crushed);
+                assert_eq!(piece.heat(t.tick), 0.0);
+            }
+            broke_in_flight = true;
+        }
+    }
+    assert!(
+        broke_in_flight,
+        "loose cell should crush tank 0 and spawn cold panels while a shell is still airborne"
+    );
+    state.finish_event();
+    ClockScenario::step(&mut state, &[], Duration::ZERO);
+    assert!(state.arena.idle());
+}
+
+#[test]
 fn crumpling_carries_the_mass_motion_and_spin_of_the_tank_into_its_pieces() {
     // About the same origin before and after releasing the joints.
     fn balance(world: &PhysicsWorld, bodies: impl Iterator<Item = BodyId>) -> [f32; 7] {

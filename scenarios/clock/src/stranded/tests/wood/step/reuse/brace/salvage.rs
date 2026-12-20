@@ -128,7 +128,7 @@ fn a_descent_to_the_fallen_pair_clears_the_other_step() {
     } = braced_at(4085);
     let shelf = standing_on(&state, upper);
     shower(&mut state, upper, ClockRainAmount::Heavy);
-    for _ in 0..40 * SECOND {
+    for _ in 0..65 * SECOND {
         tick(&mut state);
     }
     read(&mut state, [12, 33, 50]);
@@ -169,7 +169,7 @@ fn a_pilot_that_notices_the_fall_can_rebuild_before_the_next_shower() {
     } = braced_at(4133);
     shower(&mut state, upper, ClockRainAmount::Light);
     // Catch the builder on a fresh perch with a long wait still ahead.
-    for _ in 0..5900 {
+    for _ in 0..5300 {
         tick(&mut state);
     }
     let pilot = spaceling(&state);
@@ -199,7 +199,7 @@ fn the_pilot_can_climb_out_of_the_fallen_tree_after_an_interrupted_rebuild() {
     }
     read(&mut state, [12, 33, 50]);
     // The downpour catches the return trip just off the ground.
-    for _ in 0..25 * SECOND {
+    for _ in 0..1770 {
         tick(&mut state);
     }
     assert_eq!(trip(&state).stage, Stage::Carrying);
@@ -210,7 +210,7 @@ fn the_pilot_can_climb_out_of_the_fallen_tree_after_an_interrupted_rebuild() {
         while state.event_kind().is_some() {
             tick(&mut state);
         }
-        for _ in 0..3990 {
+        for _ in 0..3400 {
             tick(&mut state);
         }
     }
@@ -350,6 +350,9 @@ fn after_flood(build: Build, release: bool) -> (u64, u64) {
 fn rebuilding_both_joints_gives_the_pilot_a_way_back_after_a_flood() {
     let run = |release| {
         let mut build = braced();
+        for _ in 0..4 * SECOND {
+            tick(&mut build.state);
+        }
         rebuild_after_change(&mut build, 33);
         after_flood(build, release)
     };
@@ -404,9 +407,12 @@ fn interrupt_pickup(before: u64, takeoff: Takeoff) -> (ClockState, BodyId, Block
     while state.simulation_tick() < delivered + 6430 {
         tick(&mut state);
     }
+    for amount in [ClockRainAmount::Medium, ClockRainAmount::Light] {
+        shower(&mut state, upper, amount);
+    }
     assert_eq!(shower(&mut state, upper, ClockRainAmount::Light), 0);
     let high = standing_on(&state, upper);
-    for _ in 0..4756 {
+    for _ in 0..4400 {
         tick(&mut state);
     }
     read(&mut state, [12, 33, 50]);
@@ -462,20 +468,20 @@ fn interrupt_pickup(before: u64, takeoff: Takeoff) -> (ClockState, BodyId, Block
 
 #[test]
 fn the_step_is_a_stop_when_the_pack_is_low_or_there_is_no_room_to_brake() {
-    interrupt_pickup(1363, Takeoff::LowCharge);
-    interrupt_pickup(1420, Takeoff::BankTooClose);
+    interrupt_pickup(1364, Takeoff::LowCharge);
+    interrupt_pickup(1405, Takeoff::BankTooClose);
 }
 
 #[test]
 fn enough_charge_on_the_floor_can_save_a_proven_step_before_it_floats() {
-    save_upper_step(23 * SECOND, Takeoff::ClimbFirst);
+    save_upper_step(1367, Takeoff::ClimbFirst);
 }
 
 #[test]
 fn room_to_brake_lets_the_pilot_turn_under_a_ledge_and_save_the_upper_step() {
     // A few more steps along the bank leave room to turn while
     // the ledge still blocks a vertical launch.
-    save_upper_step(1442, Takeoff::TurnUnderLedge);
+    save_upper_step(1410, Takeoff::TurnUnderLedge);
 }
 
 fn save_upper_step(before: u64, takeoff: Takeoff) {
@@ -503,7 +509,7 @@ fn a_recharge_stop_leaves_room_to_divert_if_the_higher_step_floats_away() {
         start: delivered,
     } = braced();
     // Let the pilot leave the upper step to explore before the rain.
-    while state.simulation_tick() < delivered + 7346 {
+    while state.simulation_tick() < delivered + 9000 {
         tick(&mut state);
     }
     let gap = 6500;
@@ -520,7 +526,7 @@ fn a_recharge_stop_leaves_room_to_divert_if_the_higher_step_floats_away() {
         tick(&mut state);
     }
     shower(&mut state, upper, Light);
-    for _ in 0..259 * SECOND {
+    for _ in 0..322 * SECOND {
         tick(&mut state);
     }
 
@@ -567,7 +573,7 @@ fn the_pair_can_be_opened_on_a_low_bank_even_when_the_step_lands_on_end() {
     let world = build.state.arena.world_mut().unwrap();
     for wood in [build.step, build.cleat] {
         let mass = world.body_mass(wood).unwrap();
-        assert!(world.apply_impulse(wood, Vec2::X * (mass * 0.16), true));
+        assert!(world.apply_impulse(wood, Vec2::X * (mass * 0.10), true));
     }
     let Build {
         mut state,
@@ -634,7 +640,7 @@ fn the_pair_can_be_opened_on_a_low_bank_even_when_the_step_lands_on_end() {
 }
 
 fn aligned_before_downpour() -> Build {
-    let mut build = braced_at(3520);
+    let mut build = braced_at(3505);
     let Build {
         ref mut state,
         upper,
@@ -688,6 +694,9 @@ fn aligned_before_downpour() -> Build {
 #[test]
 fn the_pilot_can_back_out_past_the_landing_and_ride_out_touchdown() {
     let mut build = aligned_before_downpour();
+    for _ in 0..3 * SECOND {
+        tick(&mut build.state);
+    }
     // The second fall carries the step past its landing mark, with
     // the pilot still needing to pick it up from the right.
     rebuild_after_change(&mut build, 35);

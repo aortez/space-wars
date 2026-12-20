@@ -1209,7 +1209,7 @@ the Off profile still disables every automatic event.
 | `explosion` | Individual digit/AM-PM blocks scatter and bounce | 0.6 s warning + 6.2 s burst + 2.6 s reform | 45 s |
 | `spider` | One visitor on a silk line, climbing and swinging on the digits in the run's arena | At most 65 s including departure, with up to 22 s more to finish leaving | 30 s after departure |
 | `coins` | Lit cells turn into coins that drop, roll and pile; a magpie carries three or four off, and the rest fly home | 0.6 s minting + 7 s cascade + 34.3 s gathering + 2.6 s reform | 45 s |
-| `tanks` | Two CPU tanks duel on destructible hills below the reading, whose lit cells stop their shells | At most 131 s, including entry, one transport retry, a sudden death and departure | 120 s |
+| `tanks` | Two CPU tanks duel on destructible hills below the reading, whose lit cells stop their shells | At most 129 s, including entry, a sudden death and departure | 120 s |
 | `chess` | A duck and a crow play a slow game of chess below the reading, in the run's arena | At most 10 min, including setting up and leaving | 120 s after departure |
 
 Falling, Meltdown, the Digit Slide, the drains of Rain and the Aquarium, and
@@ -1249,9 +1249,10 @@ whose room is taller than 640 m, as at 1:4. The
 battlefield is drawn behind the face, up to the canopy. Standing digit cells,
 the colon, and AM/PM are physical solids ([#909](https://github.com/aortez/space-wars/issues/909)):
 they block tanks, shells, loose cells, wreck pieces, and spacelings alike. Entry
-and departure beams stay strictly below the standing clock face, preferring
+and departure beams stay strictly below the standing clock face (including
+AM/PM pixels on 12-hour displays), preferring
 40 m either side of the middle (half the middle of the CPUs' range) and shifting
-inward if the frame, AM/PM, or a current resident stands in the way. Because
+if the frame, AM/PM, a current resident, or a high hill crest stands in the way. Because
 transport never threads through the digits, reading or font changes do not
 restart or abort `beam-down`. Terrain and below-face lanes are checked
 against current resident shapes before insertion; if none fits, admission leaves
@@ -1423,7 +1424,8 @@ from its hull, and the blast throws its turret up, spinning, its wheels off
 their springs and away to either side, and its hull, torn across in two or
 three pieces, up and outward. Each piece is a body of its own that lands on
 the hills, the dirt and the floor, and can strike the winner or a loose
-digit cell. The pieces pass through one another and the standing face.
+digit cell. The pieces pass through one another and meet the standing face,
+where a hard impact can knock a digit cell loose.
 Each burning piece cools from
 white-hot through orange and red to char over 1.5 s, trailing smoke, while a
 plume rises from the wreck, leaning with the wind, and spreads and thins over
@@ -1592,8 +1594,8 @@ spaceling still down when the aftermath runs out is lifted out as it lies, a
 pod still sealed would be lifted out whole, and dirt still crawling home falls
 where it is. A spaceling, or a pod with its spaceling still in it, that
 leaves the view retires there, and nothing waits for it. The spacelings and
-pods meet the hills, the dirt, the floor and the winner, and pass the pieces,
-the face and one another. The pilot keeps those contacts on the jetpack.
+pods meet the hills, the dirt, the floor, the standing face and the winner, and
+pass the pieces and one another. The pilot keeps those contacts on the jetpack.
 Climbing aboard and the beam move it with the winner. The arena keeps
 four bodies and four colliders for the two pilots and their pods.
 

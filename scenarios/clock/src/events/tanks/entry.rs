@@ -21,9 +21,16 @@ fn excluded(world: Option<&PhysicsWorld>) -> Vec<PhysicsId> {
 }
 
 /// Below-face landing x coordinates for both tanks, preferring `±LANDING_X`
-/// and staying strictly clear of the frame, AM/PM, and any live floor
-/// residents below the standing digits.
-pub fn lanes(layout: Layout, world: Option<&PhysicsWorld>, scale: f32) -> Option<[f32; 2]> {
+/// and staying strictly clear of the frame, AM/PM, any live floor residents
+/// below the standing digits, and (when `seed` is provided) high hill crests
+/// whose landing hull top would encroach on the standing digits.
+pub fn lanes(
+    layout: Layout,
+    world: Option<&PhysicsWorld>,
+    place: &mut Placement,
+    seed: Option<u64>,
+) -> Option<[f32; 2]> {
+    let scale = place.scale;
     let half = BEAM_HALF_WIDTH * scale + 0.01;
     let left_edge = (layout.bounds_min.x + layout.frame_width + half).max(layout.face_origin.x);
     // Stay left of the AM/PM block (which hangs below row 0 near the right
@@ -35,9 +42,10 @@ pub fn lanes(layout: Layout, world: Option<&PhysicsWorld>, scale: f32) -> Option
     if top <= bottom {
         return None;
     }
+    let landing_ceiling = top - (super::rebuild::ABOVE_HULL + super::BEAM_FACE_MARGIN) * scale;
     let excluded = excluded(world);
-    let is_clear = |x: f32| {
-        world.is_none_or(|w| {
+    let mut is_valid = |x: f32| {
+        let clear = world.is_none_or(|w| {
             w.current_cuboid_is_clear(
                 Vec2::new(x, (bottom + top) * 0.5),
                 0.0,
@@ -45,9 +53,20 @@ pub fn lanes(layout: Layout, world: Option<&PhysicsWorld>, scale: f32) -> Option
                 CollisionGroups::ALL,
                 &excluded,
             )
-        })
+        });
+        if !clear {
+            return false;
+        }
+        if let Some(seed) = seed {
+            place.spawn_x = [x / scale, x / scale];
+            if place.landing_positions(seed)[0].y > landing_ceiling {
+                return false;
+            }
+        }
+        true
     };
-    let candidates: [Option<f32>; 2] = std::array::from_fn(|slot| {
+    let mut candidates = [None, None];
+    for (slot, chosen) in candidates.iter_mut().enumerate() {
         let (low, high, preferred) = if slot == 0 {
             (left_edge, -6.0 * scale, -LANDING_X * scale)
         } else {
@@ -57,21 +76,22 @@ pub fn lanes(layout: Layout, world: Option<&PhysicsWorld>, scale: f32) -> Option
             return None;
         }
         let target = preferred.clamp(low, high);
-        if is_clear(target) {
-            return Some(target);
+        if is_valid(target) {
+            *chosen = Some(target);
+            continue;
         }
         let step = 1.0 * scale;
         let max_steps = ((high - low) / step).ceil() as usize + 1;
-        for offset in 1..=max_steps {
+        'search: for offset in 1..=max_steps {
             let delta = offset as f32 * step;
             for candidate in [target - delta, target + delta] {
-                if (low..=high).contains(&candidate) && is_clear(candidate) {
-                    return Some(candidate);
+                if (low..=high).contains(&candidate) && is_valid(candidate) {
+                    *chosen = Some(candidate);
+                    break 'search;
                 }
             }
         }
-        None
-    });
+    }
     Some([candidates[0]?, candidates[1]?])
 }
 
@@ -86,8 +106,14 @@ const HILLS_TOP: f32 = ORIGIN + 0.1;
 /// so a display whose hills would not stand wholly under the field's top,
 /// 0.85 m under the face's underside, has no Tanks. Nor has a room more
 /// than 160 pitches tall, 640 m, as on a display of 1:4 or narrower, which
-/// would draw its tanks too small.
-pub fn placement(layout: Layout, world: Option<&PhysicsWorld>) -> Option<Placement> {
+/// would draw its tanks too small. When `seed` is given, each chosen landing's
+/// seeded hill height plus hull and margin must also stay strictly below the
+/// standing digits.
+pub fn placement(
+    layout: Layout,
+    world: Option<&PhysicsWorld>,
+    seed: Option<u64>,
+) -> Option<Placement> {
     // The duel is in meters, as the room is.
     let scale = 1.0;
     let width = layout.bounds_max.x - layout.bounds_min.x - 2.0 * layout.frame_width;
@@ -113,11 +139,11 @@ pub fn placement(layout: Layout, world: Option<&PhysicsWorld>) -> Option<Placeme
     }) {
         return None;
     }
-    let spawn_x = lanes(layout, world, scale)?.map(|x| x / scale);
     let mut place = Placement::new(canonical::TANKS, BUDGET);
     place.scale = scale;
     place.origin = Vec2::new(0.0, layout.floor_y + ORIGIN * scale);
     place.terrain_width = terrain_width;
+    let spawn_x = lanes(layout, world, &mut place, seed)?.map(|x| x / scale);
     place.spawn_x = spawn_x;
     place.reserved_grains = 2 * DIRT_PER_TANK;
     // A shell flies on in front of the face until it leaves the frame.

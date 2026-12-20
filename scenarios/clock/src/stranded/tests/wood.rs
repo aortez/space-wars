@@ -24,10 +24,6 @@ fn after_falling_seed(aspect: f32, seed: u64, reading: [u8; 3]) -> ClockState {
     state
 }
 
-fn after_falling(aspect: f32, reading: [u8; 3]) -> ClockState {
-    after_falling_seed(aspect, 9715, reading)
-}
-
 fn drop_tree(state: &mut ClockState, advance: fn(&mut ClockState)) {
     act(state, ClockAction::preview_event(ClockEventKind::Evergreen));
     for _ in 0..crate::evergreen::GROW_TICKS {
@@ -109,7 +105,7 @@ fn a_blocked_crossing_ends_the_trip_at_the_recharge_stop() {
 
 #[test]
 fn the_pilot_slows_down_and_keeps_hold_of_a_heavy_upright_log() {
-    let mut state = after_falling(9. / 16., [6, 12, 50]);
+    let mut state = after_falling_seed(9. / 16., 5, [6, 12, 50]);
     let start = until_trip(&mut state, Stage::Pulling, 30 * SECOND);
     let wood = BodyId::new(PhysicsId::new(start.entity), BodyRole::PRIMARY);
     let mass = state.arena.world().unwrap().body_mass(wood).unwrap();

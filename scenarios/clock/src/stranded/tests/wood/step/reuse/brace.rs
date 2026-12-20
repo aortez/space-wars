@@ -534,7 +534,7 @@ fn a_low_diversion_climbs_while_crossing_to_the_braced_step() {
         ..
     } = braced();
     shower(&mut state, upper, ClockRainAmount::Heavy);
-    for _ in 0..1770 {
+    for _ in 0..1470 {
         tick(&mut state);
     }
     read(&mut state, [12, 42, 50]);

@@ -38,7 +38,7 @@ const ENDING_TICKS: u64 = {
     }
 };
 pub const MAX_TICKS: u64 = RAISE_TICKS
-    + 2 * BEAM_DOWN_TICKS
+    + BEAM_DOWN_TICKS
     + SETTLE_TICKS
     + COMBAT_TICKS
     + SHELL_LIFETIME_TICKS as u64
@@ -248,7 +248,7 @@ impl TanksEvent {
         arena.admit(&owners)?;
         // Recheck immediately before insertion, including residents admitted
         // between selection and this boundary.
-        let place = placement(layout, arena.world()).ok_or(Unavailable::Placement)?;
+        let place = placement(layout, arena.world(), Some(seed)).ok_or(Unavailable::Placement)?;
         let shape = if seed & 1 == 0 {
             GrainShape::Round
         } else {
@@ -345,9 +345,11 @@ impl TanksEvent {
         let landing_y = self.spawn[slot].1.position.y;
         let ceiling =
             digits::bottom(self.layout) - (rebuild::ABOVE_HULL + BEAM_FACE_MARGIN) * scale;
-        (landing_y + BEAM_DOWN_DROP * scale)
-            .min(ceiling)
-            .max(landing_y)
+        debug_assert!(
+            landing_y <= ceiling + 1e-4,
+            "landing height {landing_y} exceeds below-face ceiling {ceiling}"
+        );
+        (landing_y + BEAM_DOWN_DROP * scale).min(ceiling)
     }
 
     pub fn landing(&self, slot: usize) -> Vec2 {
@@ -367,10 +369,8 @@ impl TanksEvent {
         let world = arena.held_mut(OWNER).expect("Tanks holds the arena");
         self.damage
             .synchronize(world, self.layout, display, surfaces);
-        if self.allows_face_breakup() {
-            self.break_overlapping_cells(world, display, segments, surfaces);
-        }
         if self.phase != EventPhase::Withdrawing {
+            self.break_overlapping_cells(world, display, segments, surfaces);
             self.digits
                 .synchronize(world, self.layout, display, self.damage.standing());
         }
@@ -437,13 +437,23 @@ impl TanksEvent {
             let Some((slot, grid)) = cell.home else {
                 continue;
             };
-            let dynamic = blockers.into_iter().find_map(|collider| {
-                let body = world.collider_body(collider)?;
-                (world.body_kind(body) == Some(BodyKind::Dynamic))
-                    .then(|| world.motion(body).map(|motion| (body.entity, motion)))
-                    .flatten()
-            });
-            if let Some((actor, motion)) = dynamic {
+            let mut actors: Vec<(PhysicsId, BodyMotion, f32)> = Vec::new();
+            for collider in blockers {
+                let Some(body) = world.collider_body(collider) else {
+                    continue;
+                };
+                if world.body_kind(body) != Some(BodyKind::Dynamic) {
+                    continue;
+                }
+                if actors.iter().any(|(entity, _, _)| *entity == body.entity) {
+                    continue;
+                }
+                if let Some(motion) = world.motion(body) {
+                    let mass = world.body_mass(body).unwrap_or(0.0);
+                    actors.push((body.entity, motion, mass));
+                }
+            }
+            if !actors.is_empty() {
                 self.damage.break_overlap(
                     world,
                     self.layout,
@@ -451,9 +461,7 @@ impl TanksEvent {
                     surfaces,
                     usize::from(slot),
                     grid,
-                    actor,
-                    motion.position,
-                    motion.linear_velocity,
+                    &actors,
                 );
             }
         }
@@ -529,7 +537,8 @@ impl TanksEvent {
                 }
             }
             EventPhase::BeamUp => {
-                self.survivors.lift(world, self.layout, self.phase_tick);
+                self.survivors
+                    .lift(world, self.layout, &self.digits, self.phase_tick);
                 let gravity = world.gravity();
                 self.survivors.stand(world, gravity);
             }
@@ -781,9 +790,12 @@ impl TanksEvent {
         }
         // Let a falling block bear down on the loose panels before it
         // flies home, as a cell a parting shell knocks loose lies a moment.
-        if self.result.is_some()
+        // Always bring loose cells home during withdrawal, including after
+        // failed settling where no fight result was recorded.
+        if (self.result.is_some()
             && !self.wreck.fresh_crush(self.tick)
-            && !self.survivors.shelling(self.tick, LIE_TICKS)
+            && !self.survivors.shelling(self.tick, LIE_TICKS))
+            || self.phase == EventPhase::Withdrawing
         {
             let world = arena.held_mut(OWNER).expect("Tanks holds the arena");
             self.damage
@@ -1063,18 +1075,20 @@ impl TanksEvent {
         let riders = self.survivors.riders(world, self.tick);
         self.departure.extend(riders);
         let scale = self.duel.placement().scale;
-        let highest = self
+        let margin = BEAM_FACE_MARGIN * scale;
+        let default_bottom = digits::bottom(self.layout);
+        self.beam_up_rise = self
             .departure
             .iter()
-            .filter_map(|(body, _)| world.body_solid_bounds(*body).map(|(_, max)| max.y))
-            .fold(f32::NEG_INFINITY, f32::max);
-        let ceiling = digits::bottom(self.layout) - BEAM_FACE_MARGIN * scale;
-        let headroom = if highest.is_finite() {
-            (ceiling - highest).max(0.0)
-        } else {
-            BEAM_UP_RISE * scale
-        };
-        self.beam_up_rise = (BEAM_UP_RISE * scale).min(headroom);
+            .filter_map(|(body, _)| world.body_solid_bounds(*body))
+            .map(|(min, max)| {
+                let ceiling =
+                    self.digits
+                        .ceiling_over(min.x - margin, max.x + margin, default_bottom)
+                        - margin;
+                (ceiling - max.y).max(0.0)
+            })
+            .fold(BEAM_UP_RISE * scale, f32::min);
         let winner = self.winner(world);
         let rescued = self.survivors.begin_rescue(world, self.tick, winner);
         if self.departure.is_empty() && !rescued {

@@ -1,4 +1,4 @@
-//! Start at 05:53:14 and keep the seconds ticking through construction.
+//! Start at 05:54:06 and keep the seconds ticking through construction.
 mod alignment;
 mod recovery;
 
@@ -16,10 +16,14 @@ fn reach(state: &mut ClockState, stage: Stage) -> ClockWoodTrip {
 }
 
 fn tight_ledge(wait: u64) -> Build {
+    tight_ledge_at([5, 54, 6], wait)
+}
+
+fn tight_ledge_at(reading: [u8; 3], wait: u64) -> Build {
     // The short lull after the drain leaves a remnant the pilot
     // can reach on its third outing with the clock still ticking.
-    let mut state = first_shower_after(16. / 9., 9715, [5, 53, 14], advance_clock, 114);
-    for _ in 0..24 {
+    let mut state = first_shower_after(16. / 9., 9715, reading, advance_clock, 0);
+    for _ in 0..SECOND / 2 {
         advance_clock(&mut state);
     }
     let TwoSteps {
@@ -98,7 +102,7 @@ fn a_step_on_a_previously_dry_shelf_can_still_win_the_next_comparison() {
         step,
         upper,
         ..
-    } = tight_ledge(93 * SECOND);
+    } = tight_ledge(102 * SECOND);
     let shelf = standing_on(&state, upper);
     state.config.rain_amount = ClockRainAmount::Medium;
     start(&mut state, ClockEventKind::Rain);
@@ -117,7 +121,7 @@ fn a_step_on_a_previously_dry_shelf_can_still_win_the_next_comparison() {
     assert_eq!(memory.protection(home, Some(step)), Protection::Untested);
     assert!(memory.compare_steps(upper, step).is_gt());
 
-    let later = state.simulation_tick() + 48 * SECOND;
+    let later = state.simulation_tick() + 164;
     advance_to(&mut state, later);
     assert!(home.braced(state.arena.world().unwrap(), step));
     assert_eq!(state.reading().unwrap().hour(), 5);
@@ -156,13 +160,13 @@ fn after_six_a_wet_landing_sends_the_pilot_back_to_the_proven_step() {
         step,
         upper,
         ..
-    } = tight_ledge(61 * SECOND);
+    } = tight_ledge_at([5, 53, 36], 66 * SECOND);
     let shelf = standing_on(&state, upper);
     // Prove the upper step in two showers, then catch the pilot
     // crossing toward the 5 just before the hour changes.
     for (amount, gap) in [
-        (ClockRainAmount::Heavy, 20 * SECOND + SECOND / 2),
-        (ClockRainAmount::Light, 22 * SECOND),
+        (ClockRainAmount::Heavy, 20 * SECOND),
+        (ClockRainAmount::Light, 2175),
     ] {
         state.config.rain_amount = amount;
         start(&mut state, ClockEventKind::Rain);

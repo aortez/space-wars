@@ -14,8 +14,8 @@ fn wait_until(state: &mut ClockState, at: u64) {
 fn build_step() -> (ClockState, Block, BodyId) {
     // Let the pilot move on after the drain. When the tree falls it can
     // reach a piece for the bottom row of the 5.
-    let mut state = first_shower_after(16. / 9., 102139, [12, 58, 50], tick, 252);
-    for _ in 0..28 {
+    let mut state = first_shower_after(16. / 9., 9715, [12, 58, 50], tick, 252);
+    for _ in 0..56 {
         tick(&mut state);
     }
     let built = build_fixed(state);
@@ -160,7 +160,7 @@ fn a_dry_panel_puts_the_proven_step_in_reach_during_a_long_descent() {
         assert_eq!(shower(&mut state, wood, ClockRainAmount::Light), 0);
     }
     let home = standing_on(&state, wood);
-    let again = state.simulation_tick() + QUIET;
+    let again = state.simulation_tick() + 8577;
     wait_until(&mut state, again);
     let pilot = spaceling(&state);
     let world = state.arena.world().unwrap();
@@ -223,6 +223,7 @@ fn a_short_stop_on_the_same_row_brings_the_step_back_in_range() {
         at = state.simulation_tick() + 3282;
     }
     let home = standing_on(&state, wood);
+    at = state.simulation_tick() + 3837;
     wait_until(&mut state, at);
     let pilot = spaceling(&state);
     assert!(!pilot.reachable(state.arena.world().unwrap(), home.feet));

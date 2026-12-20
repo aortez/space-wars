@@ -115,24 +115,21 @@ fn when_the_drain_takes_the_piece_and_no_log_fits_the_search_ends() {
     no_hand_joint(&state);
 }
 
-fn second_collapse_after(
+fn second_collapse(
     seed: u64,
     aspect: f32,
     reading: [u8; 3],
-    wait: u64,
 ) -> (ClockState, Block, BodyId, ClockWoodTrip) {
     let mut state = first_shower_with_seed(aspect, seed, reading, tick);
     drop_tree(&mut state, tick);
     let first = until_trip(&mut state, Stage::Delivered, 40 * SECOND);
     let old = BodyId::new(PhysicsId::new(first.entity), BodyRole::PRIMARY);
     let site = standing_on(&state, old);
-    for _ in 0..wait {
+    for _ in 0..81 * SECOND {
         tick(&mut state);
         assert_eq!(trip(&state), first);
     }
     start(&mut state, ClockEventKind::Falling);
-    let search = until_trip(&mut state, Stage::Approaching, 20 * SECOND);
-    assert_eq!(search.entity, first.entity);
     (state, site, old, first)
 }
 
@@ -141,12 +138,37 @@ fn second_collapse_seed(
     aspect: f32,
     reading: [u8; 3],
 ) -> (ClockState, Block, BodyId, ClockWoodTrip) {
-    second_collapse_after(seed, aspect, reading, 81 * SECOND)
+    let (mut state, site, old, first) = second_collapse(seed, aspect, reading);
+    let search = until_trip(&mut state, Stage::Approaching, 20 * SECOND);
+    assert_eq!(search.entity, first.entity);
+    (state, site, old, first)
 }
 
 #[test]
 fn a_distant_piece_can_be_replaced_with_a_second_crosscut() {
-    let (mut state, site, old, first) = second_collapse_seed(677022, 16. / 9., [6, 28, 50]);
+    // Give the falling step a sideways impact so it lands well outside the search.
+    let (mut state, site, old, first) = second_collapse(3951, 16. / 9., [6, 28, 50]);
+    for _ in 0..10 * SECOND {
+        tick(&mut state);
+        if state
+            .arena
+            .world()
+            .unwrap()
+            .motion(old)
+            .is_some_and(|m| m.linear_velocity.y < -0.5)
+        {
+            assert!(
+                state
+                    .arena
+                    .world_mut()
+                    .unwrap()
+                    .apply_impulse(old, Vec2::new(1.4, 0.3), true)
+            );
+            break;
+        }
+    }
+    let search = until_trip(&mut state, Stage::Approaching, 20 * SECOND);
+    assert_eq!(search.entity, first.entity);
     let world = state.arena.world().unwrap();
     assert!((world.motion(old).unwrap().position.x - site.feet.x).abs() > 10.);
     let cut = until_trip(&mut state, Stage::Cutting, 20 * SECOND);
@@ -219,12 +241,7 @@ fn losing_the_target_during_the_search_cancels_it_even_between_ticks() {
 
 #[test]
 fn a_step_that_rolls_underfoot_can_be_climbed_after_it_settles() {
-<<<<<<< HEAD
-    let (mut state, site, wood, _) =
-        second_collapse_after(88701, 16. / 9., [6, 28, 50], 91 * SECOND);
-=======
     let (mut state, site, wood, _) = second_collapse_seed(3189623, 16. / 9., [19, 5, 50]);
->>>>>>> e13ecc26 (Clock Tanks: make standing clock digits solid physical bodies (#909))
     let first = until_trip(&mut state, Stage::Climbing, 20 * SECOND);
     let suit = |state: &ClockState| {
         spaceling(state)
@@ -295,7 +312,13 @@ fn rain_can_prove_a_step_even_when_it_rolled_too_far_to_count_as_delivered() {
 
 #[test]
 fn after_two_losses_the_pilot_rebuilds_on_another_ledge_of_the_same_digit() {
-    let (mut state, original, wood) = build_with_seed(2953, [0, 27, 50]);
+    let (mut state, original, wood) = build_after_shower(first_shower_after(
+        16. / 9.,
+        2953,
+        [0, 27, 50],
+        advance_clock,
+        210,
+    ));
     assert_eq!(original.key, [1, 2, 0]);
     for _ in 0..82 * SECOND {
         advance_clock(&mut state);

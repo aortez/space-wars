@@ -860,6 +860,12 @@ impl EventSchedule {
         result
     }
 
+    pub fn next_seed(&self, kind: ClockEventKind) -> u64 {
+        self.seed
+            .wrapping_add(self.event_id)
+            .wrapping_add((kind as u64) << 32)
+    }
+
     pub fn start(&mut self, kind: ClockEventKind) -> u64 {
         self.event_id += 1;
         self.events_started += 1;

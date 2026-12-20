@@ -90,7 +90,7 @@ fn terrain_fills_the_width_and_transport_stays_below_the_face() {
                         format,
                     );
                     display.font = font;
-                    let place = placement(layout, None)
+                    let place = placement(layout, None, None)
                         .unwrap_or_else(|| panic!("{aspect}, {font:?}, {display:?}"));
                     let width = place.terrain_width as f32 * 0.5 * place.scale;
                     assert!(
@@ -104,7 +104,7 @@ fn terrain_fills_the_width_and_transport_stays_below_the_face() {
     }
     // The tanks keep their size, so a display with too little room for the
     // hills under the face has no Tanks.
-    assert!(placement(Layout::new(4.0), None).is_none());
+    assert!(placement(Layout::new(4.0), None, None).is_none());
 
     for aspect in [4.0 / 3.0, 16.0 / 9.0] {
         let mut state = ready(aspect, 42, ClockTimeFormat::TwentyFourHour);
@@ -705,7 +705,7 @@ fn health_outcomes_and_periodic_registration_cover_every_result() {
         engine_common::ClockEventTrigger::Periodic
     );
     assert_eq!(definition.cooldown_ticks, REUSE_TICKS);
-    assert_eq!(MAX_TICKS, 131 * 60);
+    assert_eq!(MAX_TICKS, 129 * 60);
     for profile in [
         ClockEventProfile::Off,
         ClockEventProfile::Calm,
@@ -1193,7 +1193,7 @@ fn a_loser_blows_apart_and_each_piece_turns_to_dirt_where_it_comes_to_rest() {
 
 #[test]
 fn a_fight_with_no_survivors_blows_up_both_tanks_then_withdraws() {
-    let mut state = ready(4.0 / 3.0, 111, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 336, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     event(&mut state).survivors.rolls = [None; 2];
     to_the_result(&mut state);
@@ -1824,13 +1824,27 @@ fn a_fight_cut_short_at_any_stage_of_a_survivor_leaves_nothing_behind() {
     for (ejection, ending, phases) in stages {
         // Each stage, then the empty pod going with the hills.
         for stage in 0..=phases.len() {
-            // A parting shot that ends in a jetpack hop.
-            let seed = if ending == Ending::PartingShot {
-                10
+            let (mut state, loser) = if ending == Ending::PartingShot {
+                // Sparse digits keep the diagonal escape ray clear for a jetpack hop.
+                let mut state = ready(5.0 / 3.0, 10, ClockTimeFormat::TwentyFourHour);
+                ClockScenario::step(
+                    &mut state,
+                    &[ClockAction::set_reading(
+                        ClockReading::new(11, 11, 0).unwrap(),
+                    )],
+                    Duration::ZERO,
+                );
+                start_fighting(&mut state);
+                event(&mut state).survivors.rolls = [Some(ejection); 2];
+                event(&mut state).survivors.ending_rolls = [drawing(ending); 2];
+                to_the_result(&mut state);
+                let result = tanks(&state).result.unwrap();
+                assert!(matches!(result, ResultKind::Left | ResultKind::Right));
+                let loser = usize::from(result == ResultKind::Left);
+                (state, loser)
             } else {
-                43
+                survival(5.0 / 3.0, 43, ejection, ending)
             };
-            let (mut state, loser) = survival(5.0 / 3.0, seed, ejection, ending);
             if let Some(&phase) = phases.get(stage) {
                 until_phase(&mut state, loser, phase, 10 * 60);
                 for _ in 0..5 {
@@ -2015,7 +2029,7 @@ fn a_survivor_draws_its_ending_evenly_from_those_that_fit_the_fight() {
     // A fight that leaves no winner gives a spaceling that drew an ending
     // with the winner the rescue beam, and waits no longer than a rescue
     // takes.
-    let mut state = ready(4.0 / 3.0, 111, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 336, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     event(&mut state).survivors.rolls = [Some(Ejection::Thrown); 2];
     event(&mut state).survivors.ending_rolls =
@@ -3443,7 +3457,7 @@ fn a_returning_rebuild_survivor_slows_to_walking_speed_before_rebuilding() {
     // This approach stays grounded through braking. In fight 5 the pilot
     // bounces clear of the ground and needs more time to land again.
     const BRAKING_TICKS: u64 = 4;
-    let (mut state, loser) = approach(1, 10.0);
+    let (mut state, loser) = approach(4, 10.0);
     let ev = event(&mut state);
     ev.phase_tick = ev.survivors.aftermath_ticks()
         - (rebuild::REBUILD_TICKS + survivor::BOARD_TICKS + BRAKING_TICKS);
@@ -3460,8 +3474,8 @@ fn returning_rebuild_survivors_preserve_air_steering_and_wait_through_landing_im
 
     // The portrait pilot needs air steering to arrive just inside reach.
     // The wide fights include a fast landing and a tilted approach.
-    const TILTED: u64 = 2284;
-    for (aspect, seed) in [(0.6, 1979), (16. / 9., 7534), (16. / 9., TILTED)] {
+    const TILTED: u64 = 137;
+    for (aspect, seed) in [(0.6, 1979), (16. / 9., 53), (16. / 9., TILTED)] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwentyFourHour);
         state.preview_event(ClockEventKind::Tanks);
         let mut airborne = false;
@@ -3515,7 +3529,7 @@ fn a_slow_return_inside_reach_still_has_to_wait_for_an_upright_pilot() {
 
     // Here the pilot lands close enough and slows down while still
     // tilted. The speed and ground checks alone would start work early.
-    let mut state = ready(0.6, 14086, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(0.6, 498, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     to_the_result(&mut state);
     let slot = tanks(&state)
@@ -3617,10 +3631,10 @@ fn a_rebuild_cut_short_at_any_stage_leaves_nothing_behind() {
     }
 }
 
-/// The fight at 4:3 from seed 111, in which each tank's last shell is in
+/// The fight at 4:3 from seed 336, in which each tank's last shell is in
 /// flight at once, ready to fight.
 fn last_shells_together() -> ClockState {
-    let mut state = ready(4.0 / 3.0, 111, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 336, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     state
 }
@@ -3813,6 +3827,7 @@ fn standing_digits_block_normal_driving_tanks_without_breaking_loose() {
     }
     let loose_before = tanks(&state).damage.knocked_loose();
     let mut touched_face = false;
+    let mut priced_face_contacts = 0usize;
     for _ in 0..30 {
         {
             let world = state.arena.held_mut(OWNER).unwrap();
@@ -3830,11 +3845,18 @@ fn standing_digits_block_normal_driving_tanks_without_breaking_loose() {
         });
         for c in tanks(&state).duel.contacts() {
             assert!(c.unpriced.is_none(), "unpriced digit contact: {c:?}");
+            if c.entities.contains(&digits::BODY) && c.tanks.contains(&Some(0)) {
+                priced_face_contacts += 1;
+            }
         }
     }
     assert!(
         touched_face,
         "tank should physically contact standing digit"
+    );
+    assert!(
+        priced_face_contacts > 0,
+        "tank-face contact should be priced by the contact-charge pipeline"
     );
     assert_eq!(
         tanks(&state).damage.knocked_loose(),
@@ -3898,8 +3920,15 @@ fn hard_ramming_knocks_a_standing_digit_cell_loose_while_colon_stays_fixed() {
         }
     }
     let mut knocked = false;
+    let mut priced_ram_contacts = 0usize;
     for _ in 0..15 {
         tick(&mut state);
+        for c in tanks(&state).duel.contacts() {
+            assert!(c.unpriced.is_none(), "unpriced ram contact: {c:?}");
+            if c.entities.contains(&digits::BODY) && c.tanks.contains(&Some(0)) {
+                priced_ram_contacts += 1;
+            }
+        }
         if tanks(&state)
             .damage
             .blocks()
@@ -3911,6 +3940,10 @@ fn hard_ramming_knocks_a_standing_digit_cell_loose_while_colon_stays_fixed() {
         }
     }
     assert!(knocked, "hard ram should knock the struck digit cell loose");
+    assert!(
+        priced_ram_contacts > 0,
+        "hard ram against standing digit should emit a priced tank-face contact"
+    );
     // On the next tick, the standing box is removed from `digits::BODY`.
     tick(&mut state);
     let home = layout.slot_cell_center(usize::from(slot), grid);
@@ -4117,5 +4150,376 @@ fn beam_up_and_rescue_stay_strictly_below_the_standing_digits_on_widescreen() {
     while state.event_kind().is_some() {
         tick(&mut state);
     }
+    assert!(state.arena.idle());
+}
+
+#[test]
+fn failed_settling_with_detached_cell_completes_return_during_withdrawal() {
+    use crate::arena_fixture::FixtureBall;
+    let mut state = ready(1.85, 478, ClockTimeFormat::TwentyFourHour);
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(11, 57, 0).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    state.preview_event(ClockEventKind::Tanks);
+    assert_eq!(state.event_kind(), Some(ClockEventKind::Tanks));
+    for _ in 0..(RAISE_TICKS + BEAM_DOWN_TICKS) {
+        tick(&mut state);
+    }
+    assert_eq!(state.event_phase(), Some(EventPhase::Settling));
+    // Place a dynamic fixture ball where cell (2, 0) of slot 3 lights up on 11:57 -> 11:58.
+    state
+        .admit_arena_fixture(&[FixtureBall {
+            position: Vec2::new(46.0, -16.0),
+            velocity: Vec2::ZERO,
+        }])
+        .unwrap();
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(11, 58, 0).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    assert!(
+        tanks(&state).damage.knocked_loose() > 0,
+        "overlap during Settling should detach the conflicting cell"
+    );
+    // Keep tank 0 unsupported so Settling times out into withdrawal without a fight result.
+    let left_bodies: Vec<_> = tanks(&state).duel.tank_bodies(0).collect();
+    for _ in 0..SETTLE_TICKS {
+        {
+            let world = state.arena.held_mut(OWNER).unwrap();
+            for body in &left_bodies {
+                let mut motion = world.motion(*body).unwrap();
+                motion.position.y += 0.2;
+                assert!(world.set_pose(*body, motion.position, 1.0, true));
+                assert!(world.set_velocity(*body, Vec2::new(0.0, 2.0), 0.0, true));
+            }
+        }
+        tick(&mut state);
+    }
+    assert_eq!(state.event_phase(), Some(EventPhase::Withdrawing));
+    assert!(tanks(&state).entry_failure.is_some());
+    assert!(tanks(&state).result.is_none());
+    for _ in 0..WITHDRAW_TICKS {
+        tick(&mut state);
+    }
+    assert!(state.event_kind().is_none());
+}
+
+#[test]
+fn widescreen_beam_down_stays_below_standing_digits_even_on_high_crests() {
+    use crate::arena_fixture::FixtureBall;
+    let mut state = ready(1.85, 478, ClockTimeFormat::TwentyFourHour);
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(23, 59, 58).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    state.preview_event(ClockEventKind::Tanks);
+    assert_eq!(state.event_kind(), Some(ClockEventKind::Tanks));
+    let layout = tanks(&state).layout;
+    let face_bottom = digits::bottom(layout);
+    for _ in 0..RAISE_TICKS {
+        tick(&mut state);
+    }
+    assert_eq!(state.event_phase(), Some(EventPhase::BeamDown));
+    let mut checked = 0;
+    while state.event_phase() == Some(EventPhase::BeamDown) {
+        let world = arena(&state);
+        for slot in 0..2 {
+            for body in tanks(&state).duel.tank_bodies(slot) {
+                let (_, max) = world.body_solid_bounds(body).unwrap();
+                assert!(
+                    max.y <= face_bottom - BEAM_FACE_MARGIN + 1e-3,
+                    "slot {slot} encroached on standing digits during BeamDown: {max:?} vs {face_bottom}"
+                );
+            }
+        }
+        checked += 1;
+        tick(&mut state);
+    }
+    assert_eq!(checked, BEAM_DOWN_TICKS);
+    state.finish_event();
+    ClockScenario::step(&mut state, &[], Duration::ZERO);
+    assert!(state.arena.idle());
+
+    // Blocking every valid low-valley lane on the right side must refuse admission
+    // cleanly rather than falling back to a crest overlapping the digits.
+    let mut blocked = ready(1.85, 478, ClockTimeFormat::TwentyFourHour);
+    let floor = Layout::new(1.85).floor_y;
+    let layout_185 = Layout::new(1.85);
+    let mut probe_world = PhysicsWorld::new(engine_rapier::world::PhysicsWorldConfig::default());
+    let wall_entity = PhysicsId::new(900_001);
+    assert!(probe_world.insert_body(
+        BodyId::new(wall_entity, BodyRole::PRIMARY),
+        BodySpec {
+            kind: BodyKind::Fixed,
+            position: Vec2::new(30.0, floor + 13.0),
+            ..BodySpec::default()
+        },
+        &[ColliderSpec::cuboid(
+            ColliderId::new(wall_entity, ColliderRole::PRIMARY, 0),
+            26.0,
+            0.5,
+        )],
+    ));
+    assert!(
+        placement(layout_185, Some(&probe_world), Some(478)).is_none(),
+        "placement must refuse admission when every valley clear of the digits is blocked"
+    );
+    // And with an ordinary fixture ball blocking the hills, public admission refuses too.
+    blocked
+        .admit_arena_fixture(&[FixtureBall {
+            position: Vec2::new(0.0, floor + 10.0),
+            velocity: Vec2::ZERO,
+        }])
+        .unwrap();
+    assert_eq!(
+        blocked.event_blocked_by_arena(ClockEventKind::Tanks),
+        Some(Unavailable::Placement)
+    );
+    blocked.preview_event(ClockEventKind::Tanks);
+    assert!(blocked.tanks_state().is_none());
+}
+
+#[test]
+fn minute_change_overlapping_two_actors_protects_both_cleanly() {
+    use crate::arena_fixture::FixtureBall;
+    let mut state = ready(4.0 / 3.0, 2, ClockTimeFormat::TwentyFourHour);
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(11, 11, 0).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    start_fighting(&mut state);
+    let fixture = state
+        .admit_arena_fixture(&[
+            FixtureBall {
+                position: Vec2::new(43.8, -16.0),
+                velocity: Vec2::ZERO,
+            },
+            FixtureBall {
+                position: Vec2::new(48.2, -16.0),
+                velocity: Vec2::ZERO,
+            },
+        ])
+        .unwrap();
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(11, 12, 0).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    tick(&mut state);
+    let balls = state.arena_fixture(fixture).unwrap().balls;
+    for (idx, ball) in balls.iter().enumerate() {
+        assert!(
+            ball.velocity.x.abs() < 0.1,
+            "ball {idx} took a horizontal depenetration impulse: {ball:?}"
+        );
+    }
+    state.finish_event();
+    ClockScenario::step(&mut state, &[], Duration::ZERO);
+}
+
+#[test]
+fn minute_change_overlap_protection_runs_during_raising_beam_down_and_beam_up() {
+    use crate::arena_fixture::FixtureBall;
+    for target_phase in [
+        EventPhase::Raising,
+        EventPhase::BeamDown,
+        EventPhase::BeamUp,
+    ] {
+        let mut state = ready(4.0 / 3.0, 2, ClockTimeFormat::TwentyFourHour);
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(11, 11, 0).unwrap(),
+            )],
+            Duration::ZERO,
+        );
+        state.preview_event(ClockEventKind::Tanks);
+        while state.event_phase() != Some(target_phase) {
+            tick(&mut state);
+        }
+        let fixture = state
+            .admit_arena_fixture(&[FixtureBall {
+                position: Vec2::new(46.0, -16.0),
+                velocity: Vec2::ZERO,
+            }])
+            .unwrap();
+        let prev_loose = tanks(&state).damage.knocked_loose();
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(11, 12, 0).unwrap(),
+            )],
+            Duration::ZERO,
+        );
+        tick(&mut state);
+        assert!(
+            tanks(&state).damage.knocked_loose() > prev_loose,
+            "{target_phase:?}: overlapping newly-lit cell should detach"
+        );
+        let ball = state.arena_fixture(fixture).unwrap().balls[0];
+        assert!(
+            ball.velocity.x.abs() < 0.1,
+            "{target_phase:?}: fixture ball took depenetration impulse: {ball:?}"
+        );
+        if target_phase == EventPhase::BeamUp {
+            while state.event_kind().is_some() {
+                tick(&mut state);
+            }
+        } else {
+            state.finish_event();
+            ClockScenario::step(&mut state, &[], Duration::ZERO);
+        }
+    }
+}
+
+#[test]
+fn minute_change_overlapping_a_flying_shell_does_not_launch_block_at_shell_speed() {
+    let mut state = ready(16.0 / 9.0, 1, ClockTimeFormat::TwentyFourHour);
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(11, 19, 0).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    start_fighting(&mut state);
+    for _ in 0..324 {
+        tick(&mut state);
+    }
+    let face_hits_before = tanks(&state).face_hits;
+    let loose_before = tanks(&state).damage.knocked_loose();
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(11, 20, 0).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    let mut max_block_speed = 0.0_f32;
+    for _ in 0..8 {
+        for (_, block_body) in tanks(&state).damage.blocks() {
+            if let Some(motion) = arena(&state).motion(block_body) {
+                max_block_speed = max_block_speed.max(motion.linear_velocity.length());
+            }
+        }
+        tick(&mut state);
+    }
+    assert!(
+        max_block_speed < 10.0,
+        "overlapping flying shell should not launch a 25.6 t digit block at shell speed: {max_block_speed}"
+    );
+    if tanks(&state).face_hits == face_hits_before {
+        assert!(
+            tanks(&state).damage.knocked_loose() <= loose_before + 1,
+            "bounded overlap block must not ram adjacent standing cells loose (before={loose_before}, after={})",
+            tanks(&state).damage.knocked_loose()
+        );
+    }
+    state.finish_event();
+    ClockScenario::step(&mut state, &[], Duration::ZERO);
+    assert!(state.arena.idle());
+}
+
+#[test]
+fn twelve_hour_beam_up_and_rescue_stay_below_am_pm_pixels() {
+    use survivor::{Ejection, Ending, Phase};
+    let (mut state, loser) = survival(16.0 / 9.0, 2, Ejection::Thrown, Ending::RescueBeam);
+    let mut settings = state.settings();
+    settings.time_format = ClockTimeFormat::TwelveHour;
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::configure(settings)],
+        Duration::ZERO,
+    );
+    let winner_slot = 1 - loser;
+    until_phase(&mut state, loser, Phase::Waving, 12 * 60);
+    let ampm_cells: Vec<_> = tanks(&state)
+        .digits
+        .cells()
+        .iter()
+        .copied()
+        .filter(|c| c.home.is_none() && c.center.x > 40.0)
+        .collect();
+    assert!(
+        !ampm_cells.is_empty(),
+        "12-hour face should have AM/PM pixels"
+    );
+    let ampm_bottom = ampm_cells
+        .iter()
+        .map(|c| c.center.y - c.half)
+        .fold(f32::INFINITY, f32::min);
+    let bottom_pixels: Vec<_> = ampm_cells
+        .iter()
+        .copied()
+        .filter(|c| c.center.y - c.half <= ampm_bottom + 0.05)
+        .collect();
+    let winner_x = bottom_pixels.first().unwrap().center.x;
+    let survivor_x = bottom_pixels.last().unwrap().center.x;
+    assert!(
+        ampm_bottom < digits::bottom(tanks(&state).layout) - 4.0,
+        "AM/PM pixels should hang below row 0"
+    );
+    let target_winner = Vec2::new(winner_x, -29.0);
+    let winner_bodies: Vec<_> = tanks(&state).duel.tank_bodies(winner_slot).collect();
+    let survivor_body = survivor(&state, loser).spaceling.as_ref().unwrap().body();
+    for _ in 0..120 {
+        if state.event_phase() == Some(EventPhase::BeamUp) {
+            break;
+        }
+        let cur = tanks(&state).duel.tanks(arena(&state))[winner_slot]
+            .motion
+            .position;
+        let ds = target_winner - cur;
+        {
+            let world = state.arena.held_mut(OWNER).unwrap();
+            for body in &winner_bodies {
+                let m = world.motion(*body).unwrap();
+                let _ = world.set_pose(*body, m.position + ds, 0.0, false);
+                let _ = world.set_velocity(*body, Vec2::ZERO, 0.0, false);
+            }
+            let _ = world.set_pose(survivor_body, Vec2::new(survivor_x, -29.0), 0.0, false);
+            let _ = world.set_velocity(survivor_body, Vec2::ZERO, 0.0, false);
+        }
+        tick(&mut state);
+    }
+    assert_eq!(state.event_phase(), Some(EventPhase::BeamUp));
+    let mut checked = 0;
+    while state.event_phase() == Some(EventPhase::BeamUp) {
+        let world = arena(&state);
+        for body in tanks(&state).duel.tank_bodies(winner_slot) {
+            let (_, max) = world.body_solid_bounds(body).unwrap();
+            assert!(
+                max.y < ampm_bottom,
+                "winner tank crossed AM/PM pixels during BeamUp: {max:?} vs {ampm_bottom}"
+            );
+        }
+        if let Some(sp) = survivor(&state, loser).spaceling.as_ref() {
+            let (_, max) = world.body_solid_bounds(sp.body()).unwrap();
+            assert!(
+                max.y < ampm_bottom,
+                "rescued survivor crossed AM/PM pixels during BeamUp: {max:?} vs {ampm_bottom}"
+            );
+        }
+        checked += 1;
+        tick(&mut state);
+    }
+    assert!(checked > 0);
+    state.finish_event();
+    ClockScenario::step(&mut state, &[], Duration::ZERO);
     assert!(state.arena.idle());
 }
