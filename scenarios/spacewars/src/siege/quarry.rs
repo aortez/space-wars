@@ -9,6 +9,7 @@ pub enum QuarryCut {
     WallFirst,
     Short,
     Through,
+    Roof(u8),
 }
 
 impl QuarryCut {
@@ -24,6 +25,10 @@ impl QuarryCut {
     pub const RUPTURE: [Self; 3] = [Self::Idle, Self::Through, Self::Short];
     pub const RUPTURE_TICKS: u64 = 720;
 
+    /// One second of cutting beneath the same 5° shot.
+    pub const DIVIDE: [Self; 3] = [Self::Roof(62), Self::Roof(55), Self::Roof(50)];
+    pub const DIVIDE_TICKS: u64 = 900;
+
     pub const START: u64 = 181;
     pub const PIER: u8 = 34;
     pub const WALL: u8 = 90;
@@ -38,6 +43,7 @@ impl QuarryCut {
             Self::WallFirst => (if n < 80 { Self::WALL } else { Self::PIER }, 100),
             Self::Short => (Self::WALL, 79),
             Self::Through => (Self::WALL, 80),
+            Self::Roof(angle) => (angle, 60),
         };
         (angle, tick >= Self::START && n < pulses)
     }

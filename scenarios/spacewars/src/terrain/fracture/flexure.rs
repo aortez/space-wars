@@ -6,7 +6,7 @@ use engine_material::{Beam, ROCK};
 use std::collections::{BTreeSet, VecDeque};
 
 mod frame;
-pub use frame::{StoneStress, StressMap};
+pub use frame::{RoofPanel, StoneStress, StressMap};
 
 type Loads = [f32; Floor::WIDTH];
 // At the lab's fixed 60 Hz, require 200 ms of uninterrupted bearing.
@@ -61,6 +61,8 @@ pub struct Flexure {
     pub failures: Vec<StoneFailure>,
     /// Tick when the ledge survey took over permanently.
     pub handoff: Option<u64>,
+    /// First missing top stone in Divide. A lower ligament may still connect the sides.
+    pub breach: Option<u64>,
     /// Frozen at handoff. Absent while collecting fresh contacts.
     pub latest: Option<Section>,
     /// First tick with a committed score on the underside.
@@ -129,6 +131,7 @@ impl Flexure {
             first: None,
             opened: None,
             handoff: None,
+            breach: None,
             failures: Vec::new(),
             damage: 0,
             stale: 0,
@@ -146,6 +149,9 @@ impl Flexure {
         let base = CellCoord::new(zero.x + Floor::LEFT, zero.y + self.floor.bottom());
         // A frame follows the actual contacts at the two walls and
         // the foot of each pier. Only the load surface has to be intact.
+        if self.breach.is_some() {
+            return Some(base);
+        }
         if self.frame.is_some() {
             let top = zero.y + Floor::TOP - 1;
             for x in base.x..base.x + Floor::WIDTH as i32 {
@@ -194,7 +200,7 @@ impl Flexure {
         for chunk in planet.geometry.chunks() {
             let bounds = field.chunk_bounds(chunk.id).unwrap();
             if top < bounds.min.y
-                || top > bounds.max.y
+                || top - i32::from(self.breach.is_some()) > bounds.max.y
                 || bounds.max.x < origin.x
                 || bounds.min.x >= origin.x + Floor::WIDTH as i32
             {
@@ -225,13 +231,24 @@ impl Flexure {
                     }
                     let p = rot.rotate(m.position - ground.position, -ground.angle)
                         + rot.rotate(c.local_surface.position, angle);
-                    if (p.y - top_y).abs() > 0.08 {
-                        continue;
-                    }
-                    if let Some(at) =
+                    let Some(at) =
                         field.local_to_cell(Vec2::new(p.x, top_y - 0.5 * field.cell_size()))
-                        && let Some(load) = loads.get_mut((at.x - origin.x) as usize)
+                    else {
+                        continue;
+                    };
+                    let Some(load) = loads.get_mut((at.x - origin.x) as usize) else {
+                        continue;
+                    };
+                    // After a top stone tears out, the next course can
+                    // still take direct hits. Never bridge a gap with load.
+                    let face = if self.breach.is_some()
+                        && field.cell(at).unwrap().material == MaterialId::VOID
                     {
+                        top_y - field.cell_size()
+                    } else {
+                        top_y
+                    };
+                    if (p.y - face).abs() <= 0.08 {
                         *load += c.normal_impulse * k / dt;
                     }
                 }
@@ -241,7 +258,7 @@ impl Flexure {
                 }
             }
         }
-        if loads.iter().any(|&f| f > 0.) {
+        if self.breach.is_some() || loads.iter().any(|&f| f > 0.) {
             self.pending = Some(Sample {
                 revision: field.revision(),
                 loads,
@@ -297,6 +314,9 @@ impl Flexure {
     }
 
     fn clear_window(&mut self) {
+        if let Some(frame) = &mut self.frame {
+            frame.reset_panels();
+        }
         self.reset_loads();
         self.clear_reading();
     }
@@ -322,6 +342,11 @@ impl Flexure {
             self.clear_window();
             return;
         }
+        let tick = (state.tick + 1).saturating_sub(siege::WARMUP);
+        if self.breach.is_some() {
+            self.commit_panels(state, dust, sample, tick);
+            return;
+        }
         if self.history.len() == WINDOW {
             self.history.pop_front();
         }
@@ -342,22 +367,35 @@ impl Flexure {
         } else {
             self.beam(field, loads, &sample.loads)
         };
-        let tick = (state.tick + 1).saturating_sub(siege::WARMUP);
         report.tick = tick;
+        let stone = self.stress_map().map(|map| map.cells[map.peak]);
+        self.score(state, dust, sample.dt, idx, &mut report, stone);
+        self.latest = Some(report);
+    }
+
+    fn score(
+        &mut self,
+        state: &mut SpacewarsState,
+        dust: &mut Dust,
+        dt: f32,
+        idx: usize,
+        report: &mut Section,
+        stone: Option<StoneStress>,
+    ) {
+        let field = &state.terrain.planets[&0].field;
         let Section {
+            tick,
             stress,
             instant,
             limit,
             remaining,
             ..
-        } = report;
+        } = *report;
         let at = field.local_to_cell(report.local).unwrap();
-        let crush = self
-            .stress_map()
-            .is_some_and(|map| map.cells[map.peak].stress < 0.);
+        let crush = stone.is_some_and(|s| s.stress < 0.);
         let wear = &mut self.wear[idx];
         // A previous overload cannot finish an unloaded section.
-        *wear += 60. * sample.dt * (stress.min(instant) / limit - 1.).clamp(0., 2.);
+        *wear += 60. * dt * (stress.min(instant) / limit - 1.).clamp(0., 2.);
         if *wear >= f32::from(SCORE.min(remaining)) {
             let damage = (*wear as u8).min(remaining);
             let id = physics::planet_entity(0);
@@ -392,13 +430,14 @@ impl Flexure {
                 self.damage += u32::from(damage);
                 if report.remaining == 0 {
                     self.opened.get_or_insert(tick);
-                    if let Some(map) = self.stress_map() {
-                        self.failures.push(StoneFailure {
-                            tick,
-                            stone: map.cells[map.peak],
-                        });
+                    if let Some(stone) = stone {
+                        self.failures.push(StoneFailure { tick, stone });
                     }
-                    if self.floor == Floor::Rupture {
+                    if self.breach.is_some() {
+                        // The survey resets only the panels whose shapes changed.
+                        return;
+                    }
+                    if matches!(self.floor, Floor::Rupture | Floor::Divide) {
                         // Durability stays on surviving cells. Do not reuse
                         // contact impulses or fractional wear across a break.
                         self.reset_loads();
@@ -411,7 +450,6 @@ impl Flexure {
                 self.refused += 1;
             }
         }
-        self.latest = Some(report);
     }
 }
 

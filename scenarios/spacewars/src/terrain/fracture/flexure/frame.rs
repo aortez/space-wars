@@ -3,7 +3,9 @@
 use super::*;
 use std::sync::Arc;
 mod band;
+mod divide;
 use band::Band;
+pub use divide::RoofPanel;
 
 #[derive(Debug, Clone, Copy)]
 pub struct StoneStress {
@@ -22,11 +24,14 @@ pub struct StressMap {
     pub reactions: [Vec2; 3],
     pub cells: Vec<StoneStress>,
     pub peak: usize,
+    /// Individual solves after a breach. Each range indexes cells above.
+    pub panels: Vec<RoofPanel>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Masonry {
     model: Option<Arc<Frame>>,
+    panels: Vec<divide::Panel>,
     pub(super) latest: Option<StressMap>,
 }
 
@@ -34,7 +39,7 @@ pub(super) struct Masonry {
 #[derive(Clone, Debug, PartialEq)]
 struct Profile {
     cells: Vec<CellCoord>,
-    roof: [usize; Floor::WIDTH],
+    roof: [Option<usize>; Floor::WIDTH],
     links: Vec<Link>,
     rows: usize,
 }
@@ -57,7 +62,10 @@ impl Profile {
     /// severed pier may still touch the ground on the far side of a gap.
     fn braced(&self) -> bool {
         let mut reached = vec![false; self.cells.len()];
-        reached[self.roof[0]] = true;
+        let Some(root) = self.roof[0] else {
+            return false;
+        };
+        reached[root] = true;
         let mut supports = [false; 3];
         loop {
             let mut changed = false;
@@ -81,7 +89,7 @@ impl Profile {
         }
     }
 
-    fn trace(field: &Terrain, origin: CellCoord, rows: usize) -> Option<Self> {
+    fn trace(field: &Terrain, origin: CellCoord, rows: usize) -> Self {
         let rock = |x, y| {
             field
                 .cell(CellCoord::new(x, y))
@@ -90,7 +98,7 @@ impl Profile {
         let w = Floor::WIDTH;
         let mut nodes = vec![None; w * rows];
         let mut cells = vec![];
-        let mut roof = [0; Floor::WIDTH];
+        let mut roof = [None; Floor::WIDTH];
         for (i, top) in roof.iter_mut().enumerate() {
             let x = origin.x + i as i32;
             for j in 0..rows {
@@ -100,7 +108,8 @@ impl Profile {
                     cells.push(CellCoord::new(x, y));
                 }
             }
-            *top = nodes[(i + 1) * rows - 1]?;
+            let crown = (i + 1) * rows - 1;
+            *top = nodes[crown].or(nodes[crown - 1]);
         }
         let mut links = vec![];
         for (a, c) in cells.iter().enumerate() {
@@ -127,12 +136,12 @@ impl Profile {
                 add(Vec2::Y, End::Node(b));
             }
         }
-        Some(Self {
+        Self {
             cells,
             roof,
             links,
             rows,
-        })
+        }
     }
 }
 
@@ -144,26 +153,41 @@ impl Flexure {
         field: &Terrain,
         tick: u64,
     ) -> Option<impl Fn(CellCoord) -> bool + use<>> {
-        if !matches!(self.floor, Floor::Quarry | Floor::Rupture) || self.handoff.is_some() {
+        if !matches!(self.floor, Floor::Quarry | Floor::Rupture | Floor::Divide)
+            || self.handoff.is_some()
+        {
             return None;
         }
-        let Some((low, top)) = self.braced_bounds(field) else {
-            if self.floor == Floor::Rupture {
+        let zero = field.local_to_cell(Vec2::ZERO)?;
+        let low = CellCoord::new(
+            zero.x + Floor::LEFT,
+            zero.y + self.floor.bottom() - Floor::CHAMBER,
+        );
+        let top = zero.y + Floor::TOP;
+        let profile = Profile::trace(field, low, (top - low.y) as usize);
+        let mut owned = None;
+        if self.breach.is_some() || self.origin(field).is_none() {
+            if self.floor == Floor::Divide {
+                self.breach.get_or_insert(tick);
+                owned = self.divide(field, low, profile);
+            }
+            if owned.is_none() {
+                if self.floor != Floor::Quarry {
+                    self.handoff = Some(tick);
+                }
+                return None;
+            }
+        } else if !profile.braced() {
+            if self.floor != Floor::Quarry {
                 self.handoff = Some(tick);
             }
             return None;
-        };
+        }
         Some(move |c: CellCoord| {
-            (low.x..low.x + Floor::WIDTH as i32).contains(&c.x) && (low.y..top).contains(&c.y)
+            (low.x..low.x + Floor::WIDTH as i32).contains(&c.x)
+                && (low.y..top).contains(&c.y)
+                && owned.as_ref().is_none_or(|set| set.contains(&(c.x, c.y)))
         })
-    }
-
-    fn braced_bounds(&self, field: &Terrain) -> Option<(CellCoord, i32)> {
-        let base = self.origin(field)?;
-        let low = CellCoord::new(base.x, base.y - Floor::CHAMBER);
-        let top = base.y + Floor::TOP - self.floor.bottom();
-        let profile = Profile::trace(field, low, (top - low.y) as usize)?;
-        profile.braced().then_some((low, top))
     }
 }
 
@@ -228,10 +252,16 @@ impl Frame {
         })
     }
 
-    fn solve(&self, loads: &Loads) -> (Vec<Vec2>, [Vec2; 3]) {
+    fn solve(&self, loads: &Loads, weight: &[Vec2]) -> (Vec<Vec2>, [Vec2; 3]) {
         let mut u = vec![0.; 3 * self.profile.cells.len()];
-        for (&i, &force) in self.profile.roof.iter().zip(loads) {
-            u[3 * i + 1] = -f64::from(force);
+        for (v, force) in u.as_chunks_mut::<3>().0.iter_mut().zip(weight) {
+            v[0] = f64::from(force.x);
+            v[1] = f64::from(force.y);
+        }
+        for (&node, &force) in self.profile.roof.iter().zip(loads) {
+            if let Some(i) = node {
+                u[3 * i + 1] -= f64::from(force);
+            }
         }
         self.factor.solve(&mut u);
         let mut banks = [Vec2::ZERO; 3];
@@ -266,14 +296,32 @@ impl Masonry {
     ) -> Option<(usize, Section)> {
         let origin = CellCoord::new(base.x, base.y - Floor::CHAMBER);
         let top = field.local_to_cell(Vec2::ZERO)?.y + Floor::TOP;
-        let profile = Profile::trace(field, origin, (top - origin.y) as usize)?;
+        let profile = Profile::trace(field, origin, (top - origin.y) as usize);
         if self.model.as_ref().is_none_or(|m| m.profile != profile) {
             self.model = Some(Arc::new(Frame::new(profile, field.cell_size())?));
         }
-        let m = self.model.as_ref()?;
-        let (faces, reactions) = m.solve(loads);
-        let (instant, _) = m.solve(now);
-        let mut cells = m
+        let (idx, section, map) = self
+            .model
+            .as_ref()?
+            .read(field, origin, bed, loads, now, &[])?;
+        self.latest = Some(map);
+        Some((idx, section))
+    }
+}
+
+impl Frame {
+    fn read(
+        &self,
+        field: &Terrain,
+        origin: CellCoord,
+        bed: MaterialId,
+        loads: &Loads,
+        now: &Loads,
+        weight: &[Vec2],
+    ) -> Option<(usize, Section, StressMap)> {
+        let (faces, reactions) = self.solve(loads, weight);
+        let (instant, _) = self.solve(now, weight);
+        let mut cells = self
             .profile
             .cells
             .iter()
@@ -286,9 +334,9 @@ impl Masonry {
             .collect::<Vec<_>>();
         let mut peak = 0;
         let mut current = 0.;
-        for ((link, face), live) in m.profile.links.iter().zip(faces).zip(instant) {
+        for ((link, face), live) in self.profile.links.iter().zip(faces).zip(instant) {
             let mut check = |i: usize| {
-                let c = field.cell(m.profile.cells[i]).unwrap();
+                let c = field.cell(self.profile.cells[i]).unwrap();
                 // Distinct tensile and compressive endurance. The friable
                 // bedding course is a weak inclusion in the same rock.
                 let (pull, press) = if c.material == bed {
@@ -319,15 +367,16 @@ impl Masonry {
                 check(b);
             }
         }
-        let at = m.profile.cells[peak];
+        let at = self.profile.cells[peak];
         let column = (at.x - origin.x) as usize;
-        let idx = column * m.profile.rows + (at.y - origin.y) as usize;
+        let idx = column * self.profile.rows + (at.y - origin.y) as usize;
         let critical = cells[peak];
-        self.latest = Some(StressMap {
+        let map = StressMap {
             reactions,
             cells,
             peak,
-        });
+            panels: vec![],
+        };
         Some((
             idx,
             Section {
@@ -343,6 +392,7 @@ impl Masonry {
                 remaining: field.cell(at)?.durability,
                 damage: 0,
             },
+            map,
         ))
     }
 }

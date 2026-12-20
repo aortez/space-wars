@@ -196,15 +196,20 @@ pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
         let creep = flexure || matches!(pair[1], Hill::Creep(_));
         let pinch = creep || matches!(pair[1], Hill::Pinch(_));
         for (side, hill) in pair.into_iter().enumerate() {
+            let divide = pair[1] == Hill::Keystone(Floor::Divide);
             let progressive = pair[1] == Hill::Keystone(Floor::Rupture);
-            let pass = if progressive {
+            let pass = if divide {
+                Some(QuarryCut::DIVIDE[i])
+            } else if progressive {
                 Some(QuarryCut::RUPTURE[i])
             } else {
                 (hill == Hill::Keystone(Floor::Quarry)).then(|| QuarryCut::PAIRS[i].0[side])
             };
             let mut game = Siege::new(7, Site::Shock(hill));
             let cells = game.material_cells();
-            let end = if progressive {
+            let end = if divide {
+                QuarryCut::DIVIDE_TICKS
+            } else if progressive {
                 QuarryCut::RUPTURE_TICKS
             } else if stone {
                 480
@@ -292,15 +297,32 @@ pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
                         assert_eq!((f.refused, f.limited), (0, 0));
                         if let Some(r) = f.latest {
                             let base = if let Some(map) = f.stress_map() {
+                                let mut weight = [0.; 2];
+                                for panel in &map.panels {
+                                    let net = panel
+                                        .reactions
+                                        .iter()
+                                        .copied()
+                                        .fold(panel.weight, |a, b| a + b);
+                                    assert!(
+                                        net.x.abs() < 0.002
+                                            && (net.y - panel.pressure).abs() < 0.002
+                                    );
+                                    weight[0] += panel.weight.x;
+                                    weight[1] += panel.weight.y;
+                                    assert!(panel.cells.contains(&panel.peak));
+                                }
                                 assert!(
-                                    (map.reactions.iter().map(|b| b.x).sum::<f32>()).abs() < 0.002
+                                    (map.reactions.iter().map(|b| b.x).sum::<f32>() + weight[0])
+                                        .abs()
+                                        < 0.002
                                 );
                                 let critical = map.cells[map.peak];
                                 assert_eq!(
                                     (critical.local, critical.stress.abs()),
                                     (r.local, r.stress)
                                 );
-                                map.reactions[2].y
+                                map.reactions[2].y + weight[1]
                             } else {
                                 0.
                             };
@@ -341,7 +363,7 @@ pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
                         print!(" | {v:.6}");
                     }
                 }
-                if progressive {
+                if progressive || divide {
                     let f = game.flexure().unwrap();
                     assert_eq!(f.opened, f.failures.first().map(|b| b.tick));
                     print!(" | {} | {}", f.handoff.unwrap_or(0), f.failures.len());
@@ -351,6 +373,26 @@ pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
                             " | {} | {} | {} | {:.6} | {:.6}",
                             b.tick, p.x, p.y, b.stone.stress, b.stone.limit
                         );
+                    }
+                }
+                if divide {
+                    let f = game.flexure().unwrap();
+                    let panels = f.stress_map().map_or(&[][..], |m| m.panels.as_slice());
+                    print!(
+                        " | {} | {} | {}",
+                        f.breach.unwrap_or(0),
+                        f.panel_count(),
+                        panels.len()
+                    );
+                    for p in panels {
+                        print!(" | {} | {} | {}", p.cells.start, p.cells.len(), p.peak);
+                        for value in [p.pressure, p.weight.x, p.weight.y]
+                            .into_iter()
+                            .chain(p.reactions.into_iter().flat_map(|v| [v.x, v.y]))
+                        {
+                            print!(" | {value:.6}");
+                        }
+                        print!(" | {} | {}", p.remaining, p.damage);
                     }
                 }
                 println!(" | {cells} cells");

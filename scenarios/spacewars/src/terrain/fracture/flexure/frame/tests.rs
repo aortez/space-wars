@@ -11,7 +11,6 @@ fn profile(floor: Floor) -> Profile {
         CellCoord::new(zero.x + Floor::LEFT, zero.y + low),
         (Floor::TOP - low) as usize,
     )
-    .unwrap()
 }
 
 #[test]
@@ -19,7 +18,7 @@ fn removing_an_abutment_or_pier_removes_its_reaction() {
     let loads = [10.; Floor::WIDTH];
     let solve = |floor| {
         let frame = Frame::new(profile(floor), 0.5).unwrap();
-        let (_, banks) = frame.solve(&loads);
+        let (_, banks) = frame.solve(&loads, &[]);
         let total = banks[0] + banks[1] + banks[2];
         assert!(total.x.abs() < 0.001 && (total.y - 180.).abs() < 0.001);
         banks
@@ -53,6 +52,29 @@ fn a_detached_foot_is_not_a_second_support() {
     assert!(gap.braced());
     gap.links.retain(|l| l.b != End::Bank(0));
     assert!(!gap.braced());
+}
+
+#[test]
+fn a_notch_needs_to_cut_through_the_lower_course_to_isolate_a_panel() {
+    let mut p = profile(Floor::Divide);
+    let top = p.cells[p.roof[4].unwrap()];
+    // Cut the connection to column 5 first along the top, then underneath.
+    let across = |link: &Link| p.cells[link.a].x == top.x && link.axis == Vec2::X;
+    p.links.retain(|l| !across(l) || p.cells[l.a].y < top.y);
+    assert_eq!(p.sections().len(), 1);
+    p.links.retain(|l| !across(l));
+    let mut sections = p.sections();
+    assert_eq!(sections.len(), 2);
+    let right = Frame::new(sections.pop().unwrap(), 0.5).unwrap();
+    let mut loads = [0.; Floor::WIDTH];
+    loads[4] = 200.;
+    let (stress, reactions) = right.solve(&loads, &[]);
+    assert_eq!(reactions, [Vec2::ZERO; 3]);
+    assert!(stress.iter().all(|&s| s == Vec2::ZERO));
+    // No anchorage is left on the short side. It cannot contribute a
+    // reaction and must not make the other panel's matrix singular.
+    p.links.retain(|l| l.b != End::Bank(0));
+    assert_eq!(p.sections(), vec![right.profile]);
 }
 
 #[test]

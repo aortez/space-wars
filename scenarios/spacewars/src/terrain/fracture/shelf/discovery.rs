@@ -28,7 +28,8 @@ impl Survey {
         }
     }
 
-    fn changes(&mut self, field: &Terrain) -> Vec<CellCoord> {
+    fn changes(&mut self, field: &Terrain) -> (Vec<CellCoord>, bool) {
+        let mut added = false;
         let mut opened = Vec::new();
         for i in 0..field.chunk_count() {
             let id = ChunkId(i as u32);
@@ -43,12 +44,13 @@ impl Survey {
                     if self.solid[index] && !solid {
                         opened.push(CellCoord::new(x, y));
                     }
+                    added |= !self.solid[index] && solid;
                     self.solid[index] = solid;
                 }
             }
         }
         self.revision = field.revision();
-        opened
+        (opened, added)
     }
 }
 
@@ -94,8 +96,15 @@ pub(super) fn discover(state: &mut SpacewarsState, tick: u64) {
         return;
     }
     let shoulders = survey.shoulders;
-    let holes = survey.changes(field);
+    let (holes, added) = survey.changes(field);
     if holes.is_empty() {
+        // A deposit can reconnect panels without opening a ledge.
+        if added
+            && let Some(f) = trial.flexure.as_mut()
+            && f.breach.is_some()
+        {
+            let _ = f.braced_roof(field, tick);
+        }
         return;
     }
     let braced = trial

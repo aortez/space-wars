@@ -114,6 +114,94 @@ fn rupture() -> Siege {
 }
 
 #[test]
+fn a_cut_loads_two_panels_and_breaking_one_preserves_the_other_window() {
+    let mut g = Siege::new(7, Site::Shock(Hill::Keystone(Floor::Divide)));
+    let cut = QuarryCut::Roof(50);
+    play(&mut g, cut, 0, 240);
+    let f = g.flexure().unwrap();
+    assert_eq!((f.breach, f.panel_count(), f.handoff), (Some(240), 2, None));
+    assert!(f.failures.is_empty());
+    play(&mut g, cut, 0, 251);
+    assert!(g.flexure().unwrap().latest.is_none());
+    play(&mut g, cut, 0, 252);
+    let map = g.flexure().unwrap().stress_map().unwrap();
+    let [left, right] = map.panels.as_slice() else {
+        panic!()
+    };
+    assert_eq!(left.cells.end, right.cells.start);
+    assert_eq!(left.reactions[1].y, 0.);
+    assert_eq!(left.reactions[2].y, 0.);
+    assert_eq!(right.reactions[0].y, 0.);
+    assert_eq!(right.cells.len(), 57);
+    assert!(left.pressure > 150. && right.pressure > 0.);
+    for p in [left, right] {
+        let sum = p.reactions.iter().copied().fold(p.weight, |a, b| a + b);
+        assert!(sum.x.abs() < 0.001 && (sum.y - p.pressure).abs() < 0.001);
+    }
+    play(&mut g, cut, 0, 452);
+    let f = g.flexure().unwrap();
+    let map = f.stress_map().unwrap();
+    // A deposit has joined the right panel since the first reading.
+    assert_eq!(map.panels[1].cells.len(), 58);
+    assert_eq!(map.panels[0].damage, 6);
+    assert_eq!(map.panels[1].damage, 6);
+    assert_eq!(map.panels[0].remaining, 16);
+    assert_eq!(map.panels[1].remaining, 3);
+    play(&mut g, cut, 0, 453);
+    let mut denied = g.clone();
+    denied.world.terrain.next_fragment = u64::MAX;
+    super::super::commit(&mut denied.world);
+    let f = denied.flexure().unwrap();
+    assert_eq!((f.refused, f.failures.len(), f.panel_count()), (1, 2, 2));
+    assert_eq!(denied.material_cells(), g.material_cells());
+
+    play(&mut g, cut, 0, 455);
+    let f = g.flexure().unwrap();
+    assert_eq!(f.failures[2].tick, 454);
+    let map = f.stress_map().unwrap();
+    assert_eq!(map.panels.len(), 1);
+    assert_eq!(map.panels[0].remaining, 10);
+    assert_eq!(map.panels[0].damage, 6);
+    play(&mut g, cut, 0, 460);
+    let f = g.flexure().unwrap();
+    assert_eq!(f.failures[3].tick, 460);
+    assert_eq!(f.panel_count(), 1);
+    assert_eq!(f.handoff, None);
+    play(&mut g, cut, 0, QuarryCut::DIVIDE_TICKS);
+    let f = g.flexure().unwrap();
+    assert_eq!(f.failures.len(), 7);
+    assert_eq!(g.below_floor(), 8.75);
+    assert_eq!(g.tunnel_cutter().unwrap().gun.charge_kj, 39.);
+}
+
+#[test]
+fn an_unloaded_cantilever_still_carries_its_own_weight() {
+    let mut g = Siege::new(7, Site::Shock(Hill::Keystone(Floor::Divide)));
+    play(&mut g, QuarryCut::Roof(62), 0, QuarryCut::DIVIDE_TICKS);
+    let map = g.flexure().unwrap().stress_map().unwrap();
+    let right = &map.panels[1];
+    assert_eq!(right.pressure, 0.);
+    assert_eq!(right.cells.len(), 7);
+    assert!(right.weight.y < -18.);
+    assert!((right.reactions[1] + right.weight).length() < 0.001);
+    assert!(map.cells[right.peak].stress > 0.);
+    assert_eq!(right.remaining, 100);
+}
+
+#[test]
+fn a_direct_breach_can_leave_two_anchored_sections_without_a_laser() {
+    let mut g = Siege::new(7, Site::Shock(Hill::Keystone(Floor::Divide)));
+    play(&mut g, QuarryCut::Idle, 18, 240);
+    let f = g.flexure().unwrap();
+    assert_eq!((f.breach, f.panel_count(), f.handoff), (Some(140), 2, None));
+    assert_eq!(f.stress_map().unwrap().panels.len(), 2);
+    assert!(f.failures.is_empty());
+    assert!(g.shelves().all(|s| s.first_release.is_none()));
+    assert_eq!(g.below_floor(), 1.);
+    assert_eq!(g.tunnel_cutter().unwrap().gun.charge_kj, Laser::CAPACITY_KJ);
+}
+
+#[test]
 fn a_direct_breach_hands_off_without_counting_a_pressure_break() {
     let mut g = rupture();
     play(&mut g, QuarryCut::Idle, 18, 240);

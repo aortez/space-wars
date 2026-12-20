@@ -19,7 +19,9 @@ use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
 pub use terrain::fracture::collision::{Collision, Collisions, Pinch};
 pub use terrain::fracture::creep::{Bearing, Creep};
-pub use terrain::fracture::flexure::{Flexure, Section, StoneFailure, StoneStress, StressMap};
+pub use terrain::fracture::flexure::{
+    Flexure, RoofPanel, Section, StoneFailure, StoneStress, StressMap,
+};
 pub use terrain::fracture::landing::{Landings, Touchdown};
 use terrain::fracture::shelf;
 pub use terrain::fracture::soil::Soil;
@@ -515,7 +517,9 @@ impl Siege {
         }
         if matches!(
             site,
-            Site::Shock(Hill::Keystone(Floor::Quarry | Floor::Rupture))
+            Site::Shock(Hill::Keystone(
+                Floor::Quarry | Floor::Rupture | Floor::Divide
+            ))
         ) {
             state.terrain.fracture.as_mut().unwrap().tunnel = Some(TunnelCutter::default());
         }
