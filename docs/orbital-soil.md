@@ -178,3 +178,6 @@ step run alone took 2.80 ms at the median, compared with 0.25 ms at
 65%. That includes moving and colliding with the loose material.
 It excludes startup, drawing and diagnostic scans. Pi timing is
 deferred.
+
+For the next experiment, [Orbital Shock](orbital-shock.md) follows a
+cannon impact through a hill and into the loose grains on its crest.

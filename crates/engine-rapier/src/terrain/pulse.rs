@@ -11,8 +11,15 @@ pub const DEPTH: f32 = 1. / ROCK.density;
 // A quarter cell per integration step. In the time followed here a
 // longitudinal wave travels 7 m. A guard ring keeps the window edge away
 // from the wave front. The patch only lives for this impact.
-const RADIUS: i32 = 18;
-const SIDE: usize = (RADIUS * 2 + 1) as usize;
+const SIDE: usize = 37;
+// A 12 m transit at 0.5 m per cell, plus a six-cell guard ring.
+const LONG_SIDE: usize = 61;
+const LONG_STEPS: usize = 96;
+const INTERVAL: usize = 4;
+// A friable interface. Compression still needs rock's elastic limit.
+// Once open, separating it is cheaper than pulverizing the rock within.
+const BED_STRENGTH: f32 = 0.05;
+const BED_TOUGHNESS: f32 = 0.012;
 const STEPS: usize = 56;
 const COURANT: f32 = 0.25;
 
@@ -26,6 +33,9 @@ struct Node {
     impulse: Vec2,
     peak: Vec2,
     strain_sq: f32,
+    opening_sq: f32,
+    signed_peak: f32,
+    bed: bool,
 }
 
 pub struct Response {
@@ -62,33 +72,54 @@ pub fn solve_traced(
     work: f32,
     fine_room: Option<usize>,
     lifts: &mut [dust::Lift],
-    mut record: impl FnMut(CellCoord, f32),
+    record: impl FnMut(CellCoord, f32),
 ) -> Response {
+    run::<SIDE>(field, entry, normal, work, fine_room, lifts, record, None)
+}
+
+mod wave;
+pub use wave::{Sample, Wave};
+
+#[allow(clippy::too_many_arguments)]
+fn run<const SIDE: usize>(
+    field: &Terrain,
+    entry: CellCoord,
+    normal: Vec2,
+    work: f32,
+    fine_room: Option<usize>,
+    lifts: &mut [dust::Lift],
+    mut record: impl FnMut(CellCoord, f32),
+    mut wave: Option<&mut Wave>,
+) -> Response {
+    let extended = wave.is_some();
+    let steps = if extended { LONG_STEPS } else { STEPS };
+    let radius = (SIDE / 2) as i32;
     let width = field.cell_size();
     let mass = width * width;
     let mut nodes = Vec::with_capacity(SIDE * SIDE);
     let mut bonds = Vec::with_capacity(SIDE * SIDE * 4);
-    let mut index = [usize::MAX; SIDE * SIDE];
+    let mut grid = [[usize::MAX; SIDE]; SIDE];
+    let index = grid.as_flattened_mut();
     let mut weight = 0.;
-    for y in -RADIUS..=RADIUS {
-        for x in -RADIUS..=RADIUS {
+    for y in -radius..=radius {
+        for x in -radius..=radius {
             let at = CellCoord::new(entry.x + x, entry.y + y);
             let Some(cell) = field.cell(at).filter(|c| c.material != MaterialId::VOID) else {
                 continue;
             };
             let i = nodes.len();
-            let pos = (y + RADIUS) as usize * SIDE + (x + RADIUS) as usize;
+            let pos = (y + radius) as usize * SIDE + (x + radius) as usize;
             index[pos] = i;
-            if x > -RADIUS && index[pos - 1] != usize::MAX {
+            if x > -radius && index[pos - 1] != usize::MAX {
                 bonds.push((index[pos - 1], i, Vec2::X, 2. / 3.));
             }
-            if y > -RADIUS && index[pos - SIDE] != usize::MAX {
+            if y > -radius && index[pos - SIDE] != usize::MAX {
                 bonds.push((index[pos - SIDE], i, Vec2::Y, 2. / 3.));
             }
             // Diagonal braces transmit shear only inside a full square.
             // Two corners meeting across empty space cannot carry a load.
-            if x > -RADIUS
-                && y > -RADIUS
+            if x > -radius
+                && y > -radius
                 && [pos - 1, pos - SIDE, pos - SIDE - 1]
                     .iter()
                     .all(|&p| index[p] != usize::MAX)
@@ -119,6 +150,9 @@ pub fn solve_traced(
                 impulse: Vec2::ZERO,
                 peak: Vec2::ZERO,
                 strain_sq: 0.,
+                opening_sq: 0.,
+                signed_peak: 0.,
+                bed: wave.as_ref().is_some_and(|w| w.bed == cell.material),
             });
         }
     }
@@ -127,8 +161,8 @@ pub fn solve_traced(
     let mut supports: Vec<_> = lifts
         .iter_mut()
         .filter_map(|lift| {
-            let x = lift.cell.x - entry.x + RADIUS;
-            let y = lift.cell.y - entry.y + RADIUS;
+            let x = lift.cell.x - entry.x + radius;
+            let y = lift.cell.y - entry.y + radius;
             if !(0..SIDE as i32).contains(&x) || !(0..SIDE as i32).contains(&y) {
                 return None;
             }
@@ -144,7 +178,7 @@ pub fn solve_traced(
     // Calibrate a viscous loss to one cycle at the reference frequency
     // (wave speed / cell width). The transient is integrated in these units.
     let loss = -(1. - ROCK.damping).ln() / std::f32::consts::TAU;
-    for _ in 0..STEPS {
+    for step in 0..steps {
         for (i, lift) in &mut supports {
             lift.press(&mut nodes[*i].velocity, mass);
         }
@@ -161,6 +195,34 @@ pub fn solve_traced(
             let strain_sq = stretch * stretch * k * 1.5;
             nodes[a].strain_sq = nodes[a].strain_sq.max(strain_sq);
             nodes[b].strain_sq = nodes[b].strain_sq.max(strain_sq);
+            if extended {
+                for i in [a, b] {
+                    let n = &mut nodes[i];
+                    if stretch > 0. {
+                        n.opening_sq = n.opening_sq.max(strain_sq);
+                    }
+                    if strain_sq > n.signed_peak.abs() {
+                        n.signed_peak = strain_sq.copysign(stretch);
+                    }
+                }
+            }
+        }
+        if (step + 1).is_multiple_of(INTERVAL)
+            && let Some(w) = wave.as_mut()
+        {
+            let mut frame = vec![];
+            for node in &mut nodes {
+                let signed_work = 0.5 * mass * node.signed_peak;
+                if signed_work.abs() > 0.0001 {
+                    frame.push(Sample {
+                        cell: node.cell,
+                        signed_work,
+                        velocity: node.velocity,
+                    });
+                }
+                node.signed_peak = 0.;
+            }
+            w.frames.push(frame);
         }
         for node in &mut nodes {
             node.velocity += node.impulse;
@@ -191,12 +253,22 @@ pub fn solve_traced(
     let cost = ROCK.toughness * width * width * DEPTH / f32::from(HARDNESS);
     // Stress below the elastic limit leaves no damage. Peaks occur at
     // different instants, so their sum can exceed the whole incoming budget.
-    let load = |node: &Node| 0.5 * mass * (node.strain_sq - limit_sq).max(0.);
-    let demand = |node: &Node| load(node).min(cost * node.durability as f32);
+    let price = |n: &Node| if n.bed { cost * BED_TOUGHNESS } else { cost };
+    let load = |node: &Node| {
+        let excess = (node.strain_sq - limit_sq).max(0.);
+        0.5 * mass
+            * if node.bed {
+                excess.max(node.opening_sq - limit_sq * BED_STRENGTH.powi(2))
+            } else {
+                excess
+            }
+    };
+    let demand = |node: &Node| load(node).min(price(node) * node.durability as f32);
     let total: f32 = nodes.iter().map(demand).sum();
     let fraction = if total > work { work / total } else { 1. };
     for node in nodes {
         record(node.cell, 0.5 * mass * node.strain_sq);
+        let cost = price(&node);
         let spent = (demand(&node) * fraction / cost + 1e-5).floor() as u8;
         if spent == 0 {
             continue;
@@ -210,6 +282,9 @@ pub fn solve_traced(
             mode: EditMode::Damage(spent),
         });
         if spent >= node.durability {
+            if node.bed {
+                wave.as_mut().unwrap().failures.push(node.cell);
+            }
             response.kicks.push(Kick {
                 edit: response.edits.len() - 1,
                 cell: node.cell,

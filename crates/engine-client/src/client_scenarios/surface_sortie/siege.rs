@@ -4,7 +4,7 @@ use engine_common::{Camera2, RenderColor, RenderPoint, RenderPrimitive, RenderTe
 use engine_core::Vec2;
 use scenario_spacewars::{
     SpacewarsAction, SpacewarsScenario,
-    siege::{Bed, Recovery, Siege, Site},
+    siege::{Bed, Hill, Recovery, Siege, Site},
 };
 
 const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -12,7 +12,7 @@ const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         "Orbital Siege / P1 ship and P2 tank. R restarts.\n",
         "Ship   A/D steer, W thrust, S brake, X reverse, K cannon, Space laser, J wings.\n",
         "Tank   Num 4/6 drive, release to brake. Hold PageDown to aim with 4/6 and set power with 8/5. Home fires.\n",
-        "Material trials   Space cuts rock. T switches tank weapon. E toggles direct drive in traction and soil trials.\n",
+        "Material trials   Space cuts rock. T switches tank weapon. E toggles direct drive in traction, soil and shock trials.\n",
         "Pads   Ship uses standard controls. Tank drives with left stick, aims with right stick and fires with X."
     ),
     ..TERRAIN_REGISTRATION
@@ -25,6 +25,11 @@ pub(super) struct Trial(Siege, bool, bool);
 impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "shock" => Site::Shock(Hill::Bank),
+            "shock-bluff" => Site::Shock(Hill::Bluff),
+            "shock-slot" => Site::Shock(Hill::Slot),
+            "shock-solid" => Site::Shock(Hill::Solid),
+            "shock-layer" => Site::Shock(Hill::Layered),
             "soil-flat" => Site::Soil(Bed::Flat),
             "soil" => Site::Soil(Bed::Step),
             "soil-bank" => Site::Soil(Bed::Bank),
@@ -164,7 +169,9 @@ impl ClientScenario for Trial {
         let offset = ship.position - p.position;
         let center = p.position + offset * 0.35;
         let overview = ((offset.x.abs() + 77.) / aspect).max(offset.y.abs() + 77.) * 1.25;
-        let (near, height) = if self.0.soil.is_some() {
+        let (near, height) = if self.0.wave().is_some() {
+            (37.5, 18f32.max(26. / aspect))
+        } else if self.0.soil.is_some() {
             (35., 12f32.max(15. / aspect))
         } else if self.0.pressure.is_some() {
             (39., 21f32.max(27. / aspect))
@@ -324,6 +331,25 @@ impl ClientScenario for Trial {
                     String::from("Cannon")
                 };
                 status += &format!("   T   {weapon}");
+            }
+        }
+        if let Site::Shock(hill) = self.0.site {
+            let r = self.0.impact().unwrap();
+            pilot = format!(
+                "{hill:?}   {:.0} kJ   Lifted {}   Freed {:.2} t",
+                r.work, r.marked_lifts, r.detached_tonnes
+            );
+            if let Some(t) = w.tank_snapshot(self.0.tank) {
+                let gun = if self.0.lasers().unwrap()[1].enabled {
+                    "Cutter"
+                } else {
+                    "Home to fire"
+                };
+                status = format!(
+                    "P2   {:.1}°   {:.0} m/s   {gun}   R to reset",
+                    t.command.elevation.to_degrees(),
+                    t.command.power
+                );
             }
         }
         vec![

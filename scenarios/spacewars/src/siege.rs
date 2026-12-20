@@ -3,7 +3,9 @@
 use super::*;
 use engine_rapier::terrain::{GrainRotation, ImpactFractureConfig};
 use engine_terrain::{Material, MaterialId, Terrain, TerrainSurface};
+mod hill;
 mod pressure;
+pub use hill::Hill;
 mod traction;
 pub use pressure::Pressure;
 pub use shelf::{Reading as JointReading, Report as ShelfReport};
@@ -52,6 +54,7 @@ pub enum Site {
     Deck,
     Arch,
     Soil(Bed),
+    Shock(Hill),
 }
 
 impl Site {
@@ -93,7 +96,7 @@ impl Site {
     pub const ROCKFALL: [Self; 3] = [Self::Scree, Self::Slide, Self::Caprock];
 
     fn pressure(self) -> bool {
-        matches!(self, Self::Soil(_))
+        matches!(self, Self::Soil(_) | Self::Shock(_))
             || Self::ROCKFALL.contains(&self)
             || Self::PRESSURE.iter().flatten().any(|&site| site == self)
     }
@@ -120,16 +123,25 @@ impl Site {
             193,
             265,
             0.5,
-            vec![
-                Material {
-                    id: rock,
-                    hardness: 100,
-                },
-                Material {
-                    id: ore,
-                    hardness: 100,
-                },
-            ],
+            {
+                let mut materials = vec![
+                    Material {
+                        id: rock,
+                        hardness: 100,
+                    },
+                    Material {
+                        id: ore,
+                        hardness: 100,
+                    },
+                ];
+                if matches!(self, Self::Shock(_)) {
+                    materials.push(Material {
+                        id: hill::BED,
+                        hardness: 100,
+                    });
+                }
+                materials
+            },
             |cell| {
                 let x = cell.x - 96;
                 let y = cell.y - 132;
@@ -205,6 +217,12 @@ impl Site {
                         };
                         wall || (-22..end).contains(&x) && (75..75 + rows).contains(&y)
                     }
+                    Self::Shock(hill) => {
+                        if let Some(material) = hill.cell(x, y) {
+                            return material;
+                        }
+                        false
+                    }
                     Self::Soil(bed) => {
                         let top = bed.surface(x);
                         if x.abs() < 30 && (top - 3..=top).contains(&y) {
@@ -229,6 +247,9 @@ impl Site {
     /// Each pair varies either the terrain, a shot, or the duration of a control.
     /// Ticks start at one, after suspension settling.
     pub fn opening(self, reply: bool, tick: u64) -> (ShipIntent, SurfaceTankAction) {
+        if let Self::Shock(hill) = self {
+            return (ShipIntent::default(), Hill::input(hill.pan(reply), tick));
+        }
         let cannon = tick == 1
             && match self {
                 Self::Crag | Self::Spire => true,
@@ -263,7 +284,7 @@ impl Site {
                 (1..=20).contains(&tick)
             }
             Self::Crown => (19..=78).contains(&tick),
-            Self::Causeway | Self::Soil(_) => false,
+            Self::Causeway | Self::Soil(_) | Self::Shock(_) => false,
             Self::Deck | Self::Arch => tick == 1,
             Self::Shelf => (1..=12 + u64::from(reply)).contains(&tick),
             Self::Crossing | Self::Crag => false,
@@ -321,6 +342,7 @@ impl Siege {
             Site::Shelf => (0., 32., 40.),
             Site::Crossing => (-8., 32., 12.),
             Site::WidePier | Site::NarrowPier => (0., 32., 30.),
+            Site::Shock(_) => (9., 32., 5.),
             Site::Soil(_) => (0., 32., 12.),
             Site::Crag => (8., 34., 45.),
             Site::Pass => (0., 33., 52.),
@@ -401,7 +423,9 @@ impl Siege {
         if !Site::ORIGINAL.contains(&site) {
             terrain::fracture::enable(
                 &mut state,
-                !ridge && !pier && !matches!(site, Site::Vault | Site::Arch | Site::Deck),
+                !ridge
+                    && !pier
+                    && !matches!(site, Site::Shock(_) | Site::Vault | Site::Arch | Site::Deck),
             );
         }
         if Site::DIG.contains(&site) {
@@ -430,6 +454,11 @@ impl Siege {
             .expect("siege tank on road");
         if ridge {
             terrain::fracture::coat(&mut state, Vec2::new(-1., 40.25));
+        }
+        if let Site::Shock(_) = site {
+            state.terrain.fracture.as_mut().unwrap().wave =
+                Some(engine_rapier::terrain::pulse::Wave::new(hill::BED));
+            terrain::fracture::coat(&mut state, hill::CREST);
         }
         if site.bridge() {
             shelf::bridges(&mut state);
@@ -471,7 +500,8 @@ impl Siege {
         state.terrain.rockfall = match site {
             // Use the same clod cutting and gun clearance checks as
             // Rockfall, with no jointed roof above this road.
-            Site::Soil(_) => Some(Rockfall::new(1, 1, 0)),
+            Site::Shock(Hill::Bank) => Some(Rockfall::new(4, 3, 7)),
+            Site::Soil(_) | Site::Shock(_) => Some(Rockfall::new(1, 1, 0)),
             Site::Scree => Some(Rockfall::new(4, 2, 5)),
             Site::Slide => Some(Rockfall::new(5, 3, 10)),
             Site::Caprock => Some(Rockfall::new(4, 2, 4)),
@@ -490,6 +520,8 @@ impl Siege {
         };
         if matches!(site, Site::Soil(_)) {
             game.soil = Some(Soil::default());
+        }
+        if matches!(site, Site::Soil(_) | Site::Shock(_)) {
             game.attach_drive(true);
         }
         game

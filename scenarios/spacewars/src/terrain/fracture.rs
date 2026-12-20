@@ -33,6 +33,11 @@ pub struct Impact {
     pub coarse: usize,
     pub pulverized: usize,
     pub shaken: usize,
+    /// Part of kinetic (kJ) transferred into rigid translation and rotation.
+    pub carried: f32,
+    /// Launch count and fastest launch (m/s) of the original crest grains.
+    pub marked_lifts: usize,
+    pub max_launch: f32,
     pub detached_tonnes: f32,
     pub refused: bool,
 }
@@ -48,6 +53,7 @@ pub(crate) struct Strike {
 #[derive(Clone, Debug)]
 pub(crate) struct Trial {
     pub dust: Dust,
+    pub wave: Option<pulse::Wave>,
     pub pending: Vec<Strike>,
     pub last: Impact,
     pub guns: [Laser; 2],
@@ -76,6 +82,7 @@ pub(crate) fn enable(state: &mut SpacewarsState, cutter: bool) {
     guns[1].enabled = cutter;
     state.terrain.fracture = Some(Box::new(Trial {
         dust,
+        wave: None,
         guns,
         shelves: Vec::new(),
         survey: None,
@@ -252,43 +259,79 @@ pub(super) fn commit(state: &mut SpacewarsState) {
         return;
     };
     for strike in std::mem::take(&mut trial.pending) {
+        if let Some(wave) = &mut trial.wave {
+            wave.frames.clear();
+            wave.failures.clear();
+        }
         let mut report = Impact {
             work: strike.work,
             ..Default::default()
         };
         if strike.work.is_finite() && strike.work > 0. {
-            displace(state, &mut trial.dust, strike, &mut report);
+            displace(state, &mut trial, strike, &mut report);
         }
         trial.last = report;
     }
     state.terrain.fracture = Some(trial);
 }
 
-fn displace(state: &mut SpacewarsState, dust: &mut Dust, hit: Strike, r: &mut Impact) {
+// At a sharp corner the swept normal can skim the adjacent face. Only
+// for a paid stop on this field, try the neighbouring directions within
+// 2.5 cm (a tenth of the round radius), well inside the usual 8 cm inset.
+fn corner_contact(field: &Terrain, geometry: &TerrainGeometry, point: Vec2) -> Option<CellCoord> {
+    let a = (Vec2::X + Vec2::Y) * std::f32::consts::FRAC_1_SQRT_2;
+    let b = Vec2::new(a.x, -a.y);
+    [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y, a, -a, b, -b]
+        .into_iter()
+        .find_map(|axis| geometry.source_cell(field, point + axis * 0.025))
+}
+
+fn displace(state: &mut SpacewarsState, trial: &mut Trial, hit: Strike, r: &mut Impact) {
+    let dust = &mut trial.dust;
     let id = hit.body;
     let Some((field, geometry)) = source(&state.terrain, id) else {
         return;
     };
-    let Some(entry) = geometry.contact_cell(field, hit.local.position, hit.local.normal) else {
-        return;
-    };
+    let planet_wave = trial
+        .wave
+        .as_mut()
+        .filter(|_| id == physics::planet_entity(0));
+    let entry = geometry
+        .contact_cell(field, hit.local.position, hit.local.normal)
+        .or_else(|| {
+            planet_wave.as_ref()?;
+            corner_contact(field, geometry, hit.local.position)
+        });
+    let Some(entry) = entry else { return };
     let world = &state.physics.world;
     let body = physics::primary_body(id);
     let pose = world.motion(body).unwrap();
     let center = world.center_of_mass(body).unwrap();
     let mut lifts = dust.supported_by(world, id, field, geometry);
-    let result = pulse::solve(
-        field,
-        entry,
-        hit.local.normal,
-        r.work,
-        dust.room(),
-        &mut lifts,
-    );
+    let result = if let Some(wave) = planet_wave {
+        wave.solve(
+            field,
+            entry,
+            hit.local.normal,
+            r.work,
+            dust.room(),
+            &mut lifts,
+        )
+    } else {
+        pulse::solve(
+            field,
+            entry,
+            hit.local.normal,
+            r.work,
+            dust.room(),
+            &mut lifts,
+        )
+    };
     if !result.edits.is_empty() {
         let (plan, ejecta) = result.prepare(field);
         let fine = ejecta.fine_count();
         let before = state.terrain.loose.as_ref().unwrap().len();
+        let first_piece = state.terrain.next_fragment;
         let Some((_, mass)) = release(state, id, plan, fine * PER_CELL) else {
             r.refused = true;
             return;
@@ -309,10 +352,32 @@ fn displace(state: &mut SpacewarsState, dust: &mut Dust, hit: Strike, r: &mut Im
             state.terrain.loose.as_ref().unwrap().iter().skip(before),
         );
         register(state, &dust.packets[first..]);
+        if mass > 0.
+            && id == physics::planet_entity(0)
+            && let Some(wave) = &trial.wave
+        {
+            let reserved = lifts
+                .iter()
+                .map(engine_rapier::terrain::fines::Lift::energy)
+                .sum::<f32>();
+            let left = (r.work - r.fracture - r.kinetic - reserved).max(0.);
+            r.carried = wave.carry(
+                &mut state.physics.world,
+                pose,
+                &state.terrain.planets[&0].field,
+                state.terrain.fragments.range(first_piece..).map(|(_, p)| p),
+                left,
+            );
+            r.kinetic += r.carried;
+        }
     }
     for lift in lifts {
         if lift.apply(&mut state.physics.world, pose.angle) {
             r.shaken += 1;
+            if lift.from_crest {
+                r.marked_lifts += 1;
+                r.max_launch = r.max_launch.max(lift.speed);
+            }
             r.kinetic += lift.energy();
         }
     }

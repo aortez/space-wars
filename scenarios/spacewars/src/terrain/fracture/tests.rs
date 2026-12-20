@@ -2,6 +2,7 @@ use super::*;
 use crate::siege::{Siege, Site};
 use engine_rapier::terrain::cutter::LaserStop;
 mod rockfall;
+mod shock;
 
 fn advance(game: &mut Siege, reply: bool, through: u64) {
     while game.tick() < through {
