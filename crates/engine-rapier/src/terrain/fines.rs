@@ -381,6 +381,28 @@ impl Dust {
     ) -> f32 {
         let spread = expansion(seed.parent_offset, SCATTER * velocity.length());
         let drift = velocity * (1. - SCATTER * SCATTER).sqrt();
+        self.launch(
+            world,
+            next_id,
+            parent,
+            center,
+            seed,
+            spread.map(|d| drift + d),
+        )
+    }
+
+    /// Release one admitted cell with an individual velocity increment for
+    /// each grain, in parent-local row order, starting at the bottom left.
+    /// Returns kinetic energy relative to the original rigid motion in kJ.
+    pub fn launch(
+        &mut self,
+        world: &mut PhysicsWorld,
+        next_id: &mut u64,
+        parent: BodyMotion,
+        center: Vec2,
+        seed: GrainSeed,
+        increments: [Vec2; PER_CELL],
+    ) -> f32 {
         let mut energy = 0.;
         for row in 0..DIVISIONS {
             for column in 0..DIVISIONS {
@@ -396,7 +418,7 @@ impl Dust {
                 );
                 let delta = self
                     .rotation
-                    .rotate(drift + spread[row * DIVISIONS + column], parent.angle);
+                    .rotate(increments[row * DIVISIONS + column], parent.angle);
                 energy += 0.5 * WIDTH * WIDTH * delta.length_squared();
                 world.apply_velocity_delta(id, delta, true);
             }

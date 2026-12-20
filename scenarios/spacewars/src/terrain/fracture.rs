@@ -17,6 +17,7 @@ use engine_rapier::{
 mod cutter;
 pub(crate) mod rockfall;
 pub(crate) mod shelf;
+pub(crate) mod soil;
 pub(crate) use cutter::fire;
 
 const MAX_PIECES: usize = 64;

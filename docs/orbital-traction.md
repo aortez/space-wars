@@ -106,7 +106,8 @@ tank can pass its drive intent to the stock motors over a refusal.
 The driver can also drive off an edge or spin the wheels in the air.
 Normal matches, guards, unfinished tanks and the earlier experiments
 keep their existing controls. This trial uses existing movable rock
-and clods. The tires do not carve new ruts in solid ground.
+and clods. For tires that can dig their own ruts and firm up the road under
+load, see [Orbital Soil](orbital-soil.md).
 
 ## Reproduce it
 

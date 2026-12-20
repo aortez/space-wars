@@ -10,7 +10,10 @@ pub use shelf::{Reading as JointReading, Report as ShelfReport};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
 use terrain::fracture::shelf;
+pub use terrain::fracture::soil::Soil;
 pub use traction::{Recovery, Traction};
+mod bed;
+pub use bed::Bed;
 
 pub use crate::terrain::fracture::{Impact, rockfall::Rockfall};
 use engine_rapier::terrain::{cutter::Laser, fines::DustReport};
@@ -48,6 +51,7 @@ pub enum Site {
     Reversal,
     Deck,
     Arch,
+    Soil(Bed),
 }
 
 impl Site {
@@ -89,7 +93,9 @@ impl Site {
     pub const ROCKFALL: [Self; 3] = [Self::Scree, Self::Slide, Self::Caprock];
 
     fn pressure(self) -> bool {
-        Self::ROCKFALL.contains(&self) || Self::PRESSURE.iter().flatten().any(|&site| site == self)
+        matches!(self, Self::Soil(_))
+            || Self::ROCKFALL.contains(&self)
+            || Self::PRESSURE.iter().flatten().any(|&site| site == self)
     }
 
     fn bridge(self) -> bool {
@@ -199,6 +205,13 @@ impl Site {
                         };
                         wall || (-22..end).contains(&x) && (75..75 + rows).contains(&y)
                     }
+                    Self::Soil(bed) => {
+                        let top = bed.surface(x);
+                        if x.abs() < 30 && (top - 3..=top).contains(&y) {
+                            return ore;
+                        }
+                        false
+                    }
                     Self::Pass => false,
                 };
                 if overhang {
@@ -250,7 +263,7 @@ impl Site {
                 (1..=20).contains(&tick)
             }
             Self::Crown => (19..=78).contains(&tick),
-            Self::Causeway => false,
+            Self::Causeway | Self::Soil(_) => false,
             Self::Deck | Self::Arch => tick == 1,
             Self::Shelf => (1..=12 + u64::from(reply)).contains(&tick),
             Self::Crossing | Self::Crag => false,
@@ -289,6 +302,7 @@ pub struct Siege {
     pub site: Site,
     pub pressure: Option<Pressure>,
     pub traction: Option<Traction>,
+    pub soil: Option<Soil>,
     encoder: ShipIntentEncoder,
 }
 
@@ -307,6 +321,7 @@ impl Siege {
             Site::Shelf => (0., 32., 40.),
             Site::Crossing => (-8., 32., 12.),
             Site::WidePier | Site::NarrowPier => (0., 32., 30.),
+            Site::Soil(_) => (0., 32., 12.),
             Site::Crag => (8., 34., 45.),
             Site::Pass => (0., 33., 52.),
             Site::Spire => (6., 31., 15.),
@@ -454,6 +469,9 @@ impl Siege {
             }
         ));
         state.terrain.rockfall = match site {
+            // Use the same clod cutting and gun clearance checks as
+            // Rockfall, with no jointed roof above this road.
+            Site::Soil(_) => Some(Rockfall::new(1, 1, 0)),
             Site::Scree => Some(Rockfall::new(4, 2, 5)),
             Site::Slide => Some(Rockfall::new(5, 3, 10)),
             Site::Caprock => Some(Rockfall::new(4, 2, 4)),
@@ -461,14 +479,20 @@ impl Siege {
         }
         .map(Box::new);
         let pressure = site.pressure().then(|| Pressure::attach(&mut state, tank));
-        Self {
+        let mut game = Self {
             world: state,
             tank,
             site,
             pressure,
             traction: None,
+            soil: None,
             encoder: Default::default(),
+        };
+        if matches!(site, Site::Soil(_)) {
+            game.soil = Some(Soil::default());
+            game.attach_drive(true);
         }
+        game
     }
 
     /// Solid cells, full clods and loose fines in full-cell equivalents.
@@ -540,9 +564,15 @@ impl Siege {
             meter.record(&mut self.world, self.tank);
         }
         if let Some(meter) = &mut self.traction {
-            meter.record(&self.world, self.tank);
+            meter.record(&self.world, self.tank, self.soil.is_some());
+        }
+        if let Some(soil) = &mut self.soil {
+            soil.step(&mut self.world, self.tank);
         }
         terrain::fracture::fire(&mut self.world, self.tank, cut);
+        if let Some(soil) = &mut self.soil {
+            soil.refresh(&self.world);
+        }
         let tick = self.tick();
         shelf::advance(&mut self.world, tick);
         result

@@ -53,12 +53,18 @@ impl Siege {
             let (ship, tank) = site.opening(cap, tick);
             game.step(ship, tank);
         }
-        let pose = game
+        game.attach_drive(direct);
+        game
+    }
+
+    pub(super) fn attach_drive(&mut self, direct: bool) {
+        let ticks = self.tick();
+        let pose = self
             .world
-            .tank_snapshot(game.tank)
+            .tank_snapshot(self.tank)
             .expect("surviving driver");
-        game.world.physics.tanks.drive_probe = Some(tanks::DriveProbe {
-            id: game.tank,
+        self.world.physics.tanks.drive_probe = Some(tanks::DriveProbe {
+            id: self.tank,
             direct,
             refused: false,
             motor: engine_rapier::rover::RoverControl {
@@ -66,7 +72,7 @@ impl Siege {
                 brake: true,
             },
         });
-        let p = game.world.planets[0];
+        let p = self.world.planets[0];
         let mut traction = Traction {
             start: ticks,
             origin: GrainRotation::Wide.rotate(
@@ -77,9 +83,8 @@ impl Siege {
             brake: true,
             ..Default::default()
         };
-        traction.record(&game.world, game.tank);
-        game.traction = Some(traction);
-        game
+        traction.record(&self.world, self.tank, self.soil.is_some());
+        self.traction = Some(traction);
     }
 
     /// The pressure meter keeps the original Rockfall clock.
@@ -127,7 +132,7 @@ impl Traction {
         GrainRotation::Wide.rotate(Vec2::X, angle).normalized()
     }
 
-    pub(super) fn record(&mut self, state: &SpacewarsState, tank: TankId) {
+    pub(super) fn record(&mut self, state: &SpacewarsState, tank: TankId, tread: bool) {
         let Some(t) = state.tank_snapshot(tank) else {
             return;
         };
@@ -154,7 +159,7 @@ impl Traction {
             .wheels
             .map(|w| (body.angular_velocity - w.angular_velocity) * radius);
         let wheels = physics.tanks.wheel_colliders(tank).unwrap();
-        self.slip = wheels.map(|wheel| slip(&physics.world, wheel));
+        self.slip = wheels.map(|wheel| slip(&physics.world, wheel, tread));
         if state.tick - WARMUP == self.start {
             return;
         }
@@ -166,7 +171,7 @@ impl Traction {
 
 /// Evaluate both bodies at the same point of a contact that carried impulse.
 /// In particular, a rolling stone has its own velocity here.
-fn slip(world: &PhysicsWorld, wheel: ColliderId) -> Option<f32> {
+fn slip(world: &PhysicsWorld, wheel: ColliderId, tread: bool) -> Option<f32> {
     let event = world
         .contact_events()
         .iter()
@@ -176,6 +181,11 @@ fn slip(world: &PhysicsWorld, wheel: ColliderId) -> Option<f32> {
                 && e.point.is_some()
         })
         .max_by(|a, b| a.impulse_magnitude.total_cmp(&b.impulse_magnitude))?;
+    // Keep the recovery experiment's original solver-point gauge.
+    // Soil uses the end-of-step tire surface for both work and readout.
+    if tread {
+        return terrain::fracture::soil::rim_slip(world, event, wheel).map(f32::abs);
+    }
     let point = event.point?;
     let velocity = |c| world.velocity_at_point(world.collider_body(c)?, point);
     let difference = velocity(event.collider_a)? - velocity(event.collider_b)?;

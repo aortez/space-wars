@@ -116,61 +116,76 @@ fn burn(
     };
     let body = physics::primary_body(id);
     let pose = state.physics.world.motion(body).unwrap();
-    let center = state.physics.world.center_of_mass(body).unwrap();
     let local = dust.rotation.rotate(hit.point - pose.position, -pose.angle);
     let normal = dust.rotation.rotate(hit.normal, -pose.angle);
     let Some(at) = geometry.contact_cell(field, local, normal) else {
         return LaserStop::Blocked;
     };
     let cell = field.cell(at).unwrap();
+    let hardness = field.material(cell.material).unwrap().hardness;
+    gun.burn_cell(cell, hardness, normal, left, |damage, velocity| {
+        abrade(state, dust, id, at, damage, Launch::Beam(velocity))
+    })
+}
+
+pub(super) enum Launch {
+    Beam(Vec2),
+    Tread([Vec2; PER_CELL]),
+}
+
+/// Cutters and tires use the same admission, terrain edit and dust IDs.
+pub(super) fn abrade(
+    state: &mut SpacewarsState,
+    dust: &mut Dust,
+    id: PhysicsId,
+    at: CellCoord,
+    damage: u8,
+    launch: Launch,
+) -> Option<Abrasion> {
+    let (field, _) = source(&state.terrain, id)?;
+    let cell = field.cell(at)?;
+    let body = physics::primary_body(id);
+    let pose = state.physics.world.motion(body)?;
+    let center = state.physics.world.center_of_mass(body)?;
     let seed = GrainSeed {
         cell,
         cell_size: field.cell_size(),
         parent_offset: field.cell_center(at),
     };
-    let hardness = field.material(cell.material).unwrap().hardness;
-    gun.burn_cell(cell, hardness, normal, left, |damage, velocity| {
-        let cut = damage == cell.durability;
-        if cut && dust.room() == Some(0) {
-            return None;
-        }
-        let edit = TerrainEdit {
-            brush: Brush::Circle {
-                center: at,
-                radius: 0,
-            },
-            mode: EditMode::Damage(damage),
+    let cut = damage == cell.durability;
+    if cut && dust.room() == Some(0) {
+        return None;
+    }
+    let edit = TerrainEdit {
+        brush: Brush::Circle {
+            center: at,
+            radius: 0,
+        },
+        mode: EditMode::Damage(damage),
+    };
+    let plan = PreparedRelease::from_edits(field, [MaterialEdit::Discard(edit)]).ok()?;
+    if plan.discarded_cells() != u64::from(cut) {
+        return None;
+    }
+    let (detached, tonnes) = release(state, id, plan, if cut { PER_CELL } else { 0 })?;
+    let kinetic = if cut {
+        let first = dust.packets.len();
+        let world = &mut state.physics.world;
+        let next = &mut state.terrain.next_fragment;
+        let k = match launch {
+            Launch::Beam(velocity) => dust.scatter(world, next, pose, center, seed, velocity),
+            Launch::Tread(deltas) => dust.launch(world, next, pose, center, seed, deltas),
         };
-        let plan = PreparedRelease::from_edits(
-            source(&state.terrain, id)?.0,
-            [MaterialEdit::Discard(edit)],
-        )
-        .ok()?;
-        if plan.discarded_cells() != u64::from(cut) {
-            return None;
-        }
-        let (detached, tonnes) = release(state, id, plan, if cut { PER_CELL } else { 0 })?;
-        let kinetic = if cut {
-            let first = dust.packets.len();
-            let k = dust.scatter(
-                &mut state.physics.world,
-                &mut state.terrain.next_fragment,
-                pose,
-                center,
-                seed,
-                velocity,
-            );
-            register(state, &dust.packets[first..]);
-            refresh_deposits(dust, &state.terrain.planets[&0].field);
-            k
-        } else {
-            0.
-        };
-        Some(Abrasion {
-            detached: detached as u32,
-            tonnes,
-            kinetic,
-        })
+        register(state, &dust.packets[first..]);
+        refresh_deposits(dust, &state.terrain.planets[&0].field);
+        k
+    } else {
+        0.
+    };
+    Some(Abrasion {
+        detached: detached as u32,
+        tonnes,
+        kinetic,
     })
 }
 

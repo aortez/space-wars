@@ -4,7 +4,7 @@ use engine_common::{Camera2, RenderColor, RenderPoint, RenderPrimitive, RenderTe
 use engine_core::Vec2;
 use scenario_spacewars::{
     SpacewarsAction, SpacewarsScenario,
-    siege::{Recovery, Siege, Site},
+    siege::{Bed, Recovery, Siege, Site},
 };
 
 const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -12,7 +12,7 @@ const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         "Orbital Siege / P1 ship and P2 tank. R restarts.\n",
         "Ship   A/D steer, W thrust, S brake, X reverse, K cannon, Space laser, J wings.\n",
         "Tank   Num 4/6 drive, release to brake. Hold PageDown to aim with 4/6 and set power with 8/5. Home fires.\n",
-        "Material trials   Space cuts rock. T switches tank weapon. E toggles direct drive in traction trials.\n",
+        "Material trials   Space cuts rock. T switches tank weapon. E toggles direct drive in traction and soil trials.\n",
         "Pads   Ship uses standard controls. Tank drives with left stick, aims with right stick and fires with X."
     ),
     ..TERRAIN_REGISTRATION
@@ -25,6 +25,9 @@ pub(super) struct Trial(Siege, bool, bool);
 impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "soil-flat" => Site::Soil(Bed::Flat),
+            "soil" => Site::Soil(Bed::Step),
+            "soil-bank" => Site::Soil(Bed::Bank),
             "traction" => {
                 return Some(Self(
                     Siege::recovery(seed, Recovery::Exit, true),
@@ -161,7 +164,9 @@ impl ClientScenario for Trial {
         let offset = ship.position - p.position;
         let center = p.position + offset * 0.35;
         let overview = ((offset.x.abs() + 77.) / aspect).max(offset.y.abs() + 77.) * 1.25;
-        let (near, height) = if self.0.pressure.is_some() {
+        let (near, height) = if self.0.soil.is_some() {
+            (35., 12f32.max(15. / aspect))
+        } else if self.0.pressure.is_some() {
             (39., 21f32.max(27. / aspect))
         } else if Site::DIG.contains(&self.0.site) {
             (39., 25f32.max(26. / aspect))
@@ -174,7 +179,9 @@ impl ClientScenario for Trial {
         let mut focus = base;
         let mut status = if let Some(t) = w.tank_snapshot(self.0.tank) {
             let delta = t.assembly.chassis.position - base;
-            if delta.length() > 10. {
+            if self.0.soil.is_some() {
+                focus += delta;
+            } else if delta.length() > 10. {
                 focus += delta.normalized() * (delta.length() - 10.);
             }
             let elevation = t.command.elevation.to_degrees();
@@ -300,6 +307,15 @@ impl ClientScenario for Trial {
                         ship.life,
                         100. * self.0.pressure.as_ref().unwrap().frame
                     );
+                    if let Some(soil) = &self.0.soil {
+                        pilot = format!(
+                            "P1   Ship {:.0}   Cuts {}   Open {}   Fines {}   Slip {slip}",
+                            ship.life,
+                            soil.cuts,
+                            soil.open().len(),
+                            self.0.dust().packets
+                        );
+                    }
                     status = format!("P2   E   {mode}   {drive}   {:+.1} m", m.travel);
                 }
                 let weapon = if p2.enabled {
