@@ -5,6 +5,7 @@ use engine_common::ClockRainAmount;
 use engine_water::WaterWorld;
 
 mod reuse;
+mod workshop;
 
 #[test]
 fn a_known_dry_roof_wins_a_close_choice_but_not_a_long_detour() {

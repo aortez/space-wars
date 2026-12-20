@@ -201,14 +201,20 @@ fn a_floor_search_keeps_enough_charge_to_divert_before_boarding() {
         cleat,
         step,
         ..
-    } = tight_ledge(81 * SECOND);
+    } = tight_ledge(4876);
     state.config.rain_amount = ClockRainAmount::Heavy;
     start(&mut state, ClockEventKind::Rain);
     while state.event_kind().is_some() {
         advance_clock(&mut state);
     }
-    let onset = state.simulation_tick() + 5780;
-    advance_to(&mut state, onset);
+    // Catch the boarding decision itself. Walking can change the
+    // charge on arrival and how long the pilot rests before takeoff.
+    for _ in 0..100 * SECOND {
+        advance_clock(&mut state);
+        if spaceling(&state).boarding().is_some() {
+            break;
+        }
+    }
     let pilot = spaceling(&state);
     let suit = pilot
         .spaceling
@@ -300,7 +306,7 @@ fn rising_water_on_the_recovered_step_can_outweigh_an_earlier_failure_upstairs()
         upper,
         cleat,
         ..
-    } = tight_ledge(96 * SECOND);
+    } = tight_ledge(99 * SECOND);
     let high = standing_on(&state, upper);
     state.config.rain_amount = ClockRainAmount::Heavy;
     start(&mut state, ClockEventKind::Rain);
@@ -308,7 +314,7 @@ fn rising_water_on_the_recovered_step_can_outweigh_an_earlier_failure_upstairs()
         advance_clock(&mut state);
     }
     // Catch the pilot on the way down for the block, before pickup.
-    let later = state.simulation_tick() + 5500;
+    let later = state.simulation_tick() + 5350;
     advance_to(&mut state, later);
     let pilot = spaceling(&state);
     assert_eq!(trip(&state).stage, Stage::Approaching);
@@ -391,7 +397,7 @@ fn a_storm_at_takeoff_costs_the_step_but_keeps_the_upper_refuge() {
         upper,
         cleat,
         ..
-    } = lift_after_rain(5510, ClockRainAmount::Heavy);
+    } = lift_after_rain(92 * SECOND, ClockRainAmount::Heavy);
     let pilot = spaceling(&state);
     let world = state.arena.world().unwrap();
     let foot = pilot.spaceling.snapshot(world).unwrap().support.unwrap();
@@ -411,7 +417,7 @@ fn shelter_after_lift(next: ClockRainAmount) -> u64 {
         step,
         upper,
         ..
-    } = lift_after_rain(7210, ClockRainAmount::Medium);
+    } = lift_after_rain(5800, ClockRainAmount::Medium);
     let landing = spaceling(&state).place.block().unwrap();
     for _ in 0..8 * SECOND {
         let pilot = spaceling(&state);

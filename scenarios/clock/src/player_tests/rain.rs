@@ -83,7 +83,7 @@ fn rain_uses_exact_course_surfaces_and_gaps_in_both_directions() {
                         <= pair[1].left + 1e-5
                 );
             }
-            assert!(state.body_count() <= 9);
+            assert!(state.body_count() <= 10);
             ledger(&state);
         }
     }
@@ -177,7 +177,7 @@ fn dismiss_and_rejoin_keep_the_same_wet_arena_then_resize_cleans_both() {
         &state.duck_visit.as_ref().unwrap().terrain,
     );
     assert_eq!(geometry.water_pools(), pools);
-    assert!(state.body_count() <= 9);
+    assert!(state.body_count() <= 10);
     let player = state.player_duck_state();
     let rain = state.rain_state();
     for _ in 0..120 {
@@ -201,7 +201,7 @@ fn course_rain_cleanup_without_player_releases_the_floor_and_next_preview_preser
         state.preview_event(ClockEventKind::Marquee);
         assert_eq!(state.player_duck_session(), session);
         assert_eq!(state.floor_mode(), ClockFloorMode::EventOwned);
-        assert!(state.body_count() <= 9);
+        assert!(state.body_count() <= 10);
         state.preview_event(ClockEventKind::Rain);
     }
     toggle(&mut state, 1);

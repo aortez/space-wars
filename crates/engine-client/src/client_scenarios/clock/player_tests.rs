@@ -127,7 +127,7 @@ fn player_duck_is_observable_and_renders_through_both_production_adapters() {
                 .count(),
             3
         );
-        assert!(current.body_count <= 9 && current.collider_count <= 9);
+        assert!(current.body_count <= 10 && current.collider_count <= 10);
         let frames = scenario.render_frames(viewport);
         let pixels = raster(&frames[0], viewport);
         let vector = svg(&frames[0], viewport);
@@ -297,7 +297,7 @@ fn rain_and_player_share_a_visible_course_in_all_layouts() {
             let state = scene.clock_state().unwrap();
             assert_eq!(state.player_duck.unwrap().session_id, current.session_id);
             assert!(state.rain.unwrap().duck_course);
-            assert!(state.body_count <= 9);
+            assert!(state.body_count <= 10);
             let frames = scene.render_frames(viewport);
             assert_eq!(frames, scene.render_frames(viewport));
             let pixels = raster(&frames[0], viewport);
@@ -413,7 +413,7 @@ fn player_joins_live_rain_and_keeps_visible_panels_through_cleanup_in_all_layout
                 .count();
             assert_eq!(
                 (state.body_count, state.collider_count),
-                (4 + flaps, 4 + flaps)
+                (5 + flaps, 5 + flaps)
             );
             if let Some(rain) = state.rain {
                 assert!(rain.duck_joined && !rain.duck_course);

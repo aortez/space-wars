@@ -280,6 +280,27 @@ fn print_stranded(stranded: &engine_common::ClockStrandedState) {
                 trip.goal_milli,
             );
         }
+        if let Some(job) = spaceling.workshop {
+            let stand = job
+                .timber
+                .map_or_else(String::new, |wood| format!(" on wood {wood}"));
+            let travel = job
+                .travel_mm
+                .map_or_else(String::new, |mm| format!(", travel={mm} mm"));
+            println!(
+                "Engine {}{} {:?}  {} ms of thrust left, firing={}{}",
+                job.engine, stand, job.stage, job.remaining_ms, job.firing, travel
+            );
+            if let Some(load) = job.delivery {
+                let error = load
+                    .error_mm
+                    .map_or_else(String::new, |mm| format!(", error={mm:+} mm"));
+                println!(
+                    "Plank {} for {:?} via {:?}  target={} mm, pickup={} mm{}",
+                    load.plank, load.site, load.route, load.target_mm, load.pickup_mm, error
+                );
+            }
+        }
     }
     if let Some(flag) = &stranded.flag {
         println!(

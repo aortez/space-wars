@@ -36,7 +36,7 @@ const CROWN_HEIGHT: f32 = 16.;
 const CROWN_RADIUS: f32 = 7.;
 const BODIES_PER_TREE: usize = MAX_WOOD + 2;
 // Each original segment can give up one bare end. One additional
-// block per tree can be cut from a remainder to secure a step.
+// cut per tree leaves a cleat for a step or a deck for a sled.
 const OFFCUT_END: usize = MAX_TREES * (BODIES_PER_TREE + MAX_WOOD);
 const WOOD_BODIES: usize = OFFCUT_END + MAX_TREES;
 pub(crate) const BUDGET: Population = Population {

@@ -345,6 +345,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
                 None,
                 job.state.portfolio.clone(),
                 job.state.champion_island,
+                &job.nes,
             )
             .unwrap();
         job.state.prune(&path).unwrap();
@@ -1581,5 +1582,239 @@ fn generations_can_be_extended_after_completion_and_seeded_into_a_new_run() {
     assert_eq!(
         champ_seed.genomes[0].id(),
         Trainer::read_champion(&run_dir).unwrap().id()
+    );
+}
+
+#[test]
+fn nes_and_unit_arms_breed_persist_prune_and_resume_deterministically() {
+    let strip_timing = |s: &GenerationSummary| {
+        let mut s = s.clone();
+        s.elapsed_seconds = 0.0;
+        s.episodes_per_second = 0.0;
+        s
+    };
+    let dir_continuous = tempfile::tempdir().unwrap();
+    let dir_resumed = tempfile::tempdir().unwrap();
+    // 56 genomes across 2 islands allocates 4 NES slots per island at uniform shares:
+    // gen 2 breeds 2 mirrored pairs per island -> populated gradients & paths,
+    // gen 3..4 exercise BOTH consensus + evolution-path proposals AND fresh pairs.
+    let mut cfg = small(56, 4);
+    cfg.adaptive_mutation = true;
+    cfg.islands = 2;
+    cfg.workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+
+    let mut continuous = Trainer::new(cfg.clone(), dir_continuous.path().into()).unwrap();
+    let mut split = Trainer::new(cfg.clone(), dir_resumed.path().into()).unwrap();
+    for g in 1..=2 {
+        let a = continuous.run_generation().unwrap();
+        let b = split.run_generation().unwrap();
+        assert_eq!(
+            strip_timing(a.summary()),
+            strip_timing(b.summary()),
+            "gen {g} mismatch before split"
+        );
+    }
+    let ms2 = split.latest().unwrap().mutation_stats.as_ref().unwrap();
+    assert_eq!(ms2.arms.len(), MutationArm::COUNT);
+    assert!(
+        ms2.arms[MutationArm::Nes.index()].children >= 6,
+        "{:?}",
+        ms2.arms
+    );
+    assert!(
+        ms2.arms[MutationArm::Unit.index()].children >= 4,
+        "{:?}",
+        ms2.arms
+    );
+    // Both islands must have populated NES gradients & evolution paths saved to disk.
+    let dim = split.population[0].parameter_count();
+    assert_eq!(split.nes.islands.len(), 2);
+    assert!(
+        split
+            .nes
+            .islands
+            .iter()
+            .all(|isl| isl.last_grad.len() == dim && isl.path.len() == dim),
+        "expected populated NES vectors on both islands at gen 2"
+    );
+    let nes_path_2 = dir_resumed.path().join("nes/2.bin");
+    assert!(nes_path_2.exists());
+    assert!(!dir_resumed.path().join("nes/1.bin").exists());
+    assert_eq!(
+        fs::read(&nes_path_2).unwrap(),
+        fs::read(dir_continuous.path().join("nes/2.bin")).unwrap()
+    );
+    drop(split);
+
+    // Malformed NES vector dimensions must be rejected during resume, not on the next generation.
+    let dir_bad = tempfile::tempdir().unwrap();
+    let mut bad_trainer = Trainer::new(small(14, 2), dir_bad.path().into()).unwrap();
+    bad_trainer.run_generation().unwrap();
+    drop(bad_trainer);
+    let mut bad_nes = selection::NesState::default();
+    bad_nes.update_island(0, Some(vec![1.0, 0.0, 0.0, 0.0]));
+    fs::write(dir_bad.path().join("nes/1.bin"), bad_nes.to_bytes()).unwrap();
+    assert!(Trainer::resume(dir_bad.path().into()).is_err());
+
+    // Resume must restore the exact per-island NES gradient + evolution path bit-for-bit
+    // and breed identical offspring IDs on subsequent generations.
+    let mut resumed = Trainer::resume(dir_resumed.path().into()).unwrap();
+    assert_eq!(continuous.nes, resumed.nes);
+    for g in 3..=4 {
+        let a = continuous.run_generation().unwrap();
+        let b = resumed.run_generation().unwrap();
+        assert_eq!(
+            strip_timing(a.summary()),
+            strip_timing(b.summary()),
+            "gen {g} diverged after NES resume"
+        );
+        assert_eq!(continuous.nes, resumed.nes, "gen {g} NES state diverged");
+        let ids_a: Vec<&str> = continuous.population.iter().map(|g| g.id()).collect();
+        let ids_b: Vec<&str> = resumed.population.iter().map(|g| g.id()).collect();
+        assert_eq!(ids_a, ids_b, "gen {g} survivor IDs diverged after resume");
+    }
+    assert!(dir_resumed.path().join("nes/4.bin").exists());
+    assert!(!dir_resumed.path().join("nes/3.bin").exists());
+}
+
+#[test]
+fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
+    // 1. All-zero mutation budget must preserve every parent unchanged across all 7 arms (incl. Head/Unit/NES).
+    let dir_zero = tempfile::tempdir().unwrap();
+    let mut zcfg = small(14, 2);
+    zcfg.adaptive_mutation = true;
+    zcfg.perturbations = 0;
+    zcfg.resets = 0;
+    zcfg.sigma = 0.0;
+    zcfg.workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let mut ztrainer = Trainer::new(zcfg.clone(), dir_zero.path().into()).unwrap();
+    ztrainer.run_generation().unwrap();
+    let gen1_ids: std::collections::BTreeSet<String> = ztrainer
+        .population
+        .iter()
+        .map(|g| g.id().to_owned())
+        .collect();
+    let empty_nes = selection::NesState::default();
+    for (pert, resets, sigma) in [(0, 0, 0.0), (0, 0, 0.05), (200, 0, 0.0)] {
+        let mut check_cfg = zcfg.clone();
+        check_cfg.perturbations = pert;
+        check_cfg.resets = resets;
+        check_cfg.sigma = sigma;
+        let plan = ztrainer.breed(&check_cfg, 2, &empty_nes).unwrap();
+        for (c_idx, meta) in plan.children.iter().enumerate() {
+            let parent_id = plan.population[meta.parent_slot].id();
+            let child_id = plan.population[plan.first_child + c_idx].id();
+            assert_eq!(
+                child_id, parent_id,
+                "zero-effect budget ({pert},{resets},{sigma}) arm {:?} altered child {c_idx}",
+                meta.arm
+            );
+        }
+    }
+    ztrainer.run_generation().unwrap();
+    for g in &ztrainer.population {
+        assert!(gen1_ids.contains(g.id()));
+    }
+
+    // 2. Live edits to island count (2 -> 4) or evaluation mix (Parkour -> Platforms)
+    // must NOT apply stale NES state from the old partition/course during breeding,
+    // while still accumulating fresh gradients from the new generation's mirrored pairs.
+    let dir_edit = tempfile::tempdir().unwrap();
+    let mut cfg = small(56, 5);
+    cfg.adaptive_mutation = true;
+    cfg.islands = 2;
+    cfg.workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let mut trainer = Trainer::new(cfg.clone(), dir_edit.path().into()).unwrap();
+    trainer.run_generation().unwrap();
+    trainer.run_generation().unwrap();
+    assert_eq!(trainer.nes.islands.len(), 2);
+    let dim = trainer.population[0].parameter_count();
+    let prev_grad_0 = trainer.nes.islands[0].last_grad.clone();
+    assert_eq!(prev_grad_0.len(), dim);
+
+    // Edit islands 2 -> 1 before gen 3 (8 NES slots on island 0, so stale NES state WOULD
+    // breed momentum proposals if not cleared): verify the stale plan differs, then verify
+    // `run_generation` matches a control run whose NES state was explicitly cleared.
+    let dir_ctrl = tempfile::tempdir().unwrap();
+    let mut ctrl = Trainer::new(cfg.clone(), dir_ctrl.path().into()).unwrap();
+    ctrl.run_generation().unwrap();
+    ctrl.run_generation().unwrap();
+    ctrl.nes.reset();
+
+    let mut edit_isl = cfg.clone();
+    edit_isl.islands = 1;
+    let stale_plan = trainer.breed(&edit_isl, 3, &trainer.nes).unwrap();
+    let clean_plan = trainer.breed(&edit_isl, 3, &empty_nes).unwrap();
+    let stale_ids: Vec<&str> = stale_plan.population[stale_plan.first_child..]
+        .iter()
+        .map(|g| g.id())
+        .collect();
+    let clean_ids: Vec<&str> = clean_plan.population[clean_plan.first_child..]
+        .iter()
+        .map(|g| g.id())
+        .collect();
+    assert_ne!(
+        stale_ids, clean_ids,
+        "fixture must allocate enough NES slots for stale momentum to alter offspring"
+    );
+
+    trainer.queue_edit(edit_isl.clone()).unwrap();
+    ctrl.queue_edit(edit_isl.clone()).unwrap();
+    trainer.run_generation().unwrap();
+    ctrl.run_generation().unwrap();
+    assert_eq!(trainer.nes.islands.len(), 1);
+    assert_eq!(trainer.nes, ctrl.nes);
+    assert_eq!(
+        trainer
+            .population
+            .iter()
+            .map(|g| g.id())
+            .collect::<Vec<_>>(),
+        ctrl.population.iter().map(|g| g.id()).collect::<Vec<_>>(),
+        "stale 2-island NES momentum leaked into 1-island breeding"
+    );
+
+    // Edit course mix Parkour -> Platforms with islands unchanged (1 island, >= 8 NES slots)
+    // before gen 4: verify stale state would alter offspring, then confirm cleared-NES match
+    // while retaining the fresh Platforms gradients computed during gen 4.
+    ctrl.nes.reset();
+    let mut edit_mix = edit_isl.clone();
+    edit_mix.case_mix = vec![duck_pat(ClockDuckCoursePattern::Platforms)];
+    let stale_mix = trainer.breed(&edit_mix, 4, &trainer.nes).unwrap();
+    let clean_mix = trainer.breed(&edit_mix, 4, &empty_nes).unwrap();
+    assert_ne!(
+        stale_mix.population[stale_mix.first_child..]
+            .iter()
+            .map(|g| g.id())
+            .collect::<Vec<_>>(),
+        clean_mix.population[clean_mix.first_child..]
+            .iter()
+            .map(|g| g.id())
+            .collect::<Vec<_>>(),
+        "course-edit fixture must consume NES momentum when not reset"
+    );
+    trainer.queue_edit(edit_mix.clone()).unwrap();
+    ctrl.queue_edit(edit_mix).unwrap();
+    trainer.run_generation().unwrap();
+    ctrl.run_generation().unwrap();
+    assert_eq!(trainer.nes.islands.len(), 1);
+    assert_eq!(trainer.nes, ctrl.nes);
+    assert_eq!(
+        trainer
+            .population
+            .iter()
+            .map(|g| g.id())
+            .collect::<Vec<_>>(),
+        ctrl.population.iter().map(|g| g.id()).collect::<Vec<_>>(),
+        "stale Parkour NES momentum leaked into Platforms breeding"
+    );
+    // Fresh Platforms mirrored pairs evaluated in gen 4 must populate NES (not be discarded).
+    assert!(
+        trainer
+            .nes
+            .islands
+            .iter()
+            .all(|isl| isl.last_grad.len() == dim && isl.path.len() == dim),
+        "expected fresh Platforms NES gradients to be retained after eval-change edit"
     );
 }

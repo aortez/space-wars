@@ -14,7 +14,7 @@ use engine_common::{CoursePattern, CreatureTask};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, ErrorKind, Read, Write};
 
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 pub const DEFAULT_PORT: u16 = 7878;
 pub const MDNS_SERVICE: &str = "_spacewars-trainer._tcp";
 /// 32 MiB accommodates a large history snapshot while still bounding

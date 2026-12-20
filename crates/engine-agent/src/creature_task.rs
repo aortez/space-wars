@@ -24,11 +24,10 @@ use spacewars_ai::c3::{CreatureObservation, PolarSensor};
 use std::sync::Arc;
 
 pub const CLOCK_DUCK_RECIPE: &str = crate::duck_recipe::RECIPE;
-/// Version 2 unifies Spaceling organism energy across ground jumps and jetpack
-/// lift (`energy_fraction` in `CreatureBody`, break-even walking, standing
-/// recovery, jump takeoff + ascent-hold cost with low-energy jump fatigue).
-pub const SPACELING_FLAT_RECIPE: &str = "spaceling_flat_arrival_v2";
-pub const SPACELING_PLANET_RECIPE: &str = "spaceling_planet_arrival_v2";
+/// Both v3 tasks recover jump and jetpack energy while walking, including
+/// at full speed. This changes when a pilot can launch again.
+pub const SPACELING_FLAT_RECIPE: &str = "spaceling_flat_arrival_v3";
+pub const SPACELING_PLANET_RECIPE: &str = "spaceling_planet_arrival_v3";
 pub const SHARED_SCORE_ID: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
 
 /// Unified case descriptor across all creature training tasks.
@@ -192,6 +191,9 @@ pub struct CreatureTickSample {
     pub radius: f32,
     pub grounded: bool,
     pub ledge_attached: bool,
+    pub wall_jumps: u32,
+    pub wall_slide_ticks: u32,
+    pub wall_sliding: bool,
 }
 
 pub enum CreatureEpisode {
@@ -267,6 +269,27 @@ impl CreatureEpisode {
         }
     }
 
+    pub fn wall_jumps(&self) -> u32 {
+        match self {
+            Self::ClockDuck(ep) => ep.wall_jumps(),
+            Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => 0,
+        }
+    }
+
+    pub fn wall_slide_ticks(&self) -> u32 {
+        match self {
+            Self::ClockDuck(ep) => ep.wall_slide_ticks(),
+            Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => 0,
+        }
+    }
+
+    pub fn wall_sliding(&self) -> bool {
+        match self {
+            Self::ClockDuck(ep) => ep.wall_sliding(),
+            Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => false,
+        }
+    }
+
     pub fn shared_sensor(&self) -> Result<Arc<PolarSensor>, &'static str> {
         match self {
             Self::ClockDuck(ep) => ep.shared_sensor(),
@@ -318,6 +341,9 @@ impl CreatureEpisode {
                 radius: s.radius,
                 grounded: s.grounded,
                 ledge_attached: s.ledge_attached,
+                wall_jumps: s.wall_jumps,
+                wall_slide_ticks: s.wall_slide_ticks,
+                wall_sliding: s.wall_sliding,
             }),
             Self::SpacelingFlat(ep) => ep.tick_sample().map(|s| CreatureTickSample {
                 position: s.position,
@@ -326,6 +352,9 @@ impl CreatureEpisode {
                 radius: s.radius,
                 grounded: s.grounded,
                 ledge_attached: s.knocked_down,
+                wall_jumps: 0,
+                wall_slide_ticks: 0,
+                wall_sliding: false,
             }),
             Self::SpacelingPlanet(ep) => ep.tick_sample().map(|s| CreatureTickSample {
                 position: s.position,
@@ -334,6 +363,9 @@ impl CreatureEpisode {
                 radius: s.radius,
                 grounded: s.grounded,
                 ledge_attached: s.knocked_down,
+                wall_jumps: 0,
+                wall_slide_ticks: 0,
+                wall_sliding: false,
             }),
         }
     }
@@ -427,6 +459,11 @@ fn mirrored(case: CreatureCase) -> [CreatureCase; 2] {
         case.with_entrance_right(false),
         case.with_entrance_right(true),
     ]
+}
+
+/// Constructs a single seeded course for `pattern` and entrance side.
+pub fn seeded_case(seed: u64, pattern: CoursePattern, entrance_right: bool) -> CreatureCase {
+    build_case(seed, pattern).with_entrance_right(entrance_right)
 }
 
 fn build_case(seed: u64, pattern: CoursePattern) -> CreatureCase {

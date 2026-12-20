@@ -675,15 +675,15 @@ fn mixed_event_sweep() {
 #[test]
 fn opening_exit_flap_recovers_real_footing_after_rain_clears() {
     for (layout, aspect) in LAYOUTS {
-        // With unified organism energy pacing, the duck reaches the exit at a
-        // different moment of the panel's swing; seed 60 Flowing in a light
+        // With gentle walk energy recovery, the duck reaches the exit at a
+        // different moment of the panel's swing; seed 7 Flowing in a light
         // shower walks into the moving exit panel and recovers cleanly on all
         // three layouts.
         let row = run(Case {
             layout,
             aspect,
             profile: ClockDuckJumpProfile::Flowing,
-            seed: 60,
+            seed: 7,
             amount: ClockRainAmount::Light,
             sequence: Sequence::RainCleared,
         });

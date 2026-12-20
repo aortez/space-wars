@@ -572,7 +572,7 @@ fn a_held_profile_jump_must_release_and_press_again_after_landing() {
 }
 
 #[test]
-fn unified_duck_energy_governs_walk_break_even_sprint_drain_and_jump_fatigue() {
+fn unified_duck_energy_governs_walk_regen_sprint_drain_and_jump_fatigue() {
     let mut duck = flat_player(5.0 / 3.0, 1.0);
     assert_eq!(duck.energy_fraction(), 1.0);
     assert_eq!(duck.energy_meter(), None);
@@ -619,15 +619,16 @@ fn unified_duck_energy_governs_walk_break_even_sprint_drain_and_jump_fatigue() {
         "exhausted jump ({fatigued_rise:.2} m) should be winded vs fresh ({fresh_rise:.2} m): {rises:?}"
     );
 
-    // 3. Full-speed walking is break-even; standing refills to full in <= 2 s paced.
+    // 3. Full-speed walking recovers gently (~+0.15/s paced); standing refills faster (+0.50/s).
     let depleted = duck.energy_fraction();
     duck.set_player_input(1000, false, false, false);
-    for _ in 0..duck.movement.ticks(45) {
+    for _ in 0..duck.movement.ticks(60) {
         duck.step();
     }
+    let walk_gain = duck.energy_fraction() - depleted;
     assert!(
-        (duck.energy_fraction() - depleted).abs() < 0.02,
-        "walking at full pace should be break-even: before={depleted:.3} after={:.3}",
+        (0.11..=0.20).contains(&walk_gain),
+        "1 s of full walk should gently recover ~0.15 energy: before={depleted:.3} after={:.3} (gain={walk_gain:.3})",
         duck.energy_fraction()
     );
     duck.set_player_input(0, false, false, false);
@@ -673,6 +674,16 @@ fn unified_duck_energy_governs_walk_break_even_sprint_drain_and_jump_fatigue() {
         exhausted_speed < 1.08,
         "exhausted sprint should degrade back to walk speed (~1.0x), got {exhausted_speed:.2}"
     );
+    // Releasing Run while continuing to walk immediately resumes gentle recovery.
+    sprinter.set_player_input(-1000, false, false, false);
+    for _ in 0..sprinter.movement.ticks(60) {
+        sprinter.step();
+    }
+    let released_energy = sprinter.energy_fraction();
+    assert!(
+        (0.11..=0.20).contains(&released_energy),
+        "releasing Run into a full walk should recover ~0.15/s, got {released_energy:.3}"
+    );
 }
 
 #[test]
@@ -700,8 +711,9 @@ fn player_duck_never_stays_wedged_in_narrow_gaps_without_allowing_wall_jumps() {
                     } else {
                         off_ground += 1;
                     }
+                    let wall_slide_limit = if duck.duck.wall_sliding { 160 } else { 90 };
                     assert!(
-                        off_ground < 90,
+                        off_ground < wall_slide_limit,
                         "duck wedged off-ground at seed={seed} dir={direction} tick={tick}"
                     );
                 }
@@ -932,13 +944,39 @@ fn speculative_falling_and_departing_wedge_contacts_do_not_grant_midair_jumps() 
         !falling.grounded(),
         "rapidly falling duck with speculative lip contacts must not count as grounded"
     );
+    // Neutral jump while falling past/against a pit wall must not trigger a
+    // ground or wall jump; only deliberate Away + Jump on a physical vertical
+    // wall contact executes a Transformice wall kick.
     let jumps_before = falling.jumps;
-    falling.set_player_input(-1000, true, false, false);
+    falling.set_player_input(0, true, false, false);
     falling.step();
     assert_eq!(
         falling.jumps, jumps_before,
-        "falling duck must not midair-jump from speculative corner contacts"
+        "falling duck must not midair-jump with neutral input"
     );
+    // Clear jump hold, then confirm a real physical wall contact allows Away + Jump
+    // (wall jump) only when actually touching, whereas departing speculative
+    // contacts below must reject even Away + Jump.
+    falling.set_player_input(0, false, false, false);
+    falling.step();
+    let has_physical_right_wall = falling
+        .arena
+        .world()
+        .unwrap()
+        .surface_contacts(DUCK_COLLIDER)
+        .any(|c| {
+            c.normal.x < -0.7 && c.normal.y.abs() <= 0.4 && c.separation <= falling.radius * 0.015
+        });
+    if has_physical_right_wall {
+        let before = falling.duck.wall_jumps;
+        falling.set_player_input(-1000, true, false, false);
+        falling.step();
+        assert_eq!(
+            falling.duck.wall_jumps,
+            before + 1,
+            "physical vertical wall contact with Away + Jump should execute a wall kick"
+        );
+    }
 
     // 2. Two departing objects with positive speculative separation must not
     //    count as wedge support.
@@ -1005,6 +1043,572 @@ fn speculative_falling_and_departing_wedge_contacts_do_not_grant_midair_jumps() 
         departing.jumps, jumps_before,
         "must not jump from departing speculative contacts"
     );
+
+    // 3. A departing vertical wall with speculative positive separation (~1 mm,
+    //    well within `0.015r`) must reject Away + Jump wall kicks, wall-slide
+    //    braking, and wall-touch pose even while Rapier reports a live contact.
+    for recession_speed in [2.0_f32, 10.0_f32] {
+        let mut receding_wall = TestDuck::new_player(layout, 1, None, 1, 1);
+        let r = receding_wall.radius;
+        receding_wall.face(1.0);
+        receding_wall.terrain.course.as_mut().unwrap().surfaces = vec![];
+        let center = receding_wall.physics_position(Vec2::new(
+            receding_wall.width * 0.5,
+            receding_wall.layout.floor_y + r * 6.0,
+        ));
+        receding_wall.spawn_motion = Some((center, Vec2::ZERO));
+        for _ in 0..OPENING_TICKS + 2 {
+            receding_wall.step();
+        }
+        let world = receding_wall.arena.world_mut().expect("duck arena");
+        let duck_pos = world.motion(DUCK_BODY).expect("duck spawned").position;
+        world.set_velocity(DUCK_BODY, Vec2::new(0.0, -r * 11.0), 0.0, true);
+        let entity = PhysicsId::new(crate::arena::ids::canonical::TEST_OBSTACLES.start + 10);
+        let half_w = r * 0.5;
+        let wall_body = BodyId::new(entity, BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            wall_body,
+            BodySpec {
+                kind: BodyKind::KinematicVelocity,
+                position: duck_pos + Vec2::new(r + half_w + 0.001, 0.0),
+                linear_velocity: Vec2::ZERO,
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(
+                ColliderId::new(entity, ColliderRole::PRIMARY, 0),
+                half_w,
+                r * 4.0,
+            )],
+        ));
+        // Step physics once to create the clean +1 mm speculative contact, then
+        // assign the wall's outward recession velocity before testing reactions.
+        world.step(DT);
+        world.set_velocity(wall_body, Vec2::new(recession_speed, 0.0), 0.0, true);
+        let contacts: Vec<_> = world.surface_contacts(DUCK_COLLIDER).collect();
+        assert!(
+            contacts.iter().any(|c| {
+                c.impulses_enabled
+                    && c.normal.x < -0.7
+                    && c.separation > 0.0
+                    && c.separation < r * 0.015
+            }),
+            "fixture (recession={recession_speed}) must produce a live speculative vertical contact: {contacts:?}"
+        );
+        assert_eq!(
+            receding_wall.duck.wall_touch_normal(world),
+            0.0,
+            "departing speculative wall (recession={recession_speed}) must not trigger wall-touch pose"
+        );
+        // Check wall-slide rejection while pushing into the receding wall.
+        let jumps_before = receding_wall.jumps;
+        receding_wall.set_player_input(1000, false, false, false);
+        receding_wall.step();
+        assert!(
+            !receding_wall.duck.wall_sliding,
+            "departing speculative wall (recession={recession_speed}) must not trigger wall-slide braking"
+        );
+        // Re-arm the ~1 mm receding speculative contact and test Away + Jump rejection.
+        let world = receding_wall.arena.world_mut().expect("duck arena");
+        let duck_pos = world.motion(DUCK_BODY).expect("duck spawned").position;
+        world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true);
+        world.set_pose(
+            wall_body,
+            duck_pos + Vec2::new(r + half_w + 0.001, 0.0),
+            0.0,
+            true,
+        );
+        world.set_velocity(wall_body, Vec2::ZERO, 0.0, true);
+        world.step(DT);
+        world.set_velocity(wall_body, Vec2::new(recession_speed, 0.0), 0.0, true);
+        assert!(
+            world.surface_contacts(DUCK_COLLIDER).any(|c| {
+                c.impulses_enabled
+                    && c.normal.x < -0.7
+                    && c.separation > 0.0
+                    && c.separation < r * 0.015
+            }),
+            "re-armed fixture must retain a live speculative vertical contact"
+        );
+        receding_wall.set_player_input(-1000, true, false, false);
+        receding_wall.step();
+        assert_eq!(
+            receding_wall.jumps, jumps_before,
+            "speculative receding vertical wall (recession={recession_speed}) must not permit a wall jump"
+        );
+    }
+
+    // 4. Nonphysical colliders (solver_groups disabled, e.g. Snow CATCH/ORDINARY)
+    //    still report narrow-phase contacts, so wall jumps, wall slides, wall-touch
+    //    pose, and grounded support must ignore them.
+    {
+        let mut ghost = TestDuck::new_player(layout, 1, None, 1, 1);
+        let r = ghost.radius;
+        ghost.face(1.0);
+        ghost.terrain.course.as_mut().unwrap().surfaces = vec![];
+        let center =
+            ghost.physics_position(Vec2::new(ghost.width * 0.5, ghost.layout.floor_y + r * 6.0));
+        ghost.spawn_motion = Some((center, Vec2::ZERO));
+        for _ in 0..OPENING_TICKS + 2 {
+            ghost.step();
+        }
+        let world = ghost.arena.world_mut().expect("duck arena");
+        let duck_pos = world.motion(DUCK_BODY).expect("duck spawned").position;
+        world.set_velocity(DUCK_BODY, Vec2::new(0.0, -r * 11.0), 0.0, true);
+        let wall_entity = PhysicsId::new(crate::arena::ids::canonical::TEST_OBSTACLES.start + 11);
+        let mut wall_col = ColliderSpec::cuboid(
+            ColliderId::new(wall_entity, ColliderRole::PRIMARY, 0),
+            r * 0.5,
+            r * 4.0,
+        );
+        wall_col.solver_groups = engine_rapier::world::CollisionGroups::NONE;
+        assert!(world.insert_body(
+            BodyId::new(wall_entity, BodyRole::PRIMARY),
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: duck_pos + Vec2::new(r * 1.45, 0.0),
+                ..Default::default()
+            },
+            &[wall_col],
+        ));
+        let floor_entity = PhysicsId::new(crate::arena::ids::canonical::TEST_OBSTACLES.start + 12);
+        let mut floor_col = ColliderSpec::cuboid(
+            ColliderId::new(floor_entity, ColliderRole::PRIMARY, 0),
+            r * 4.0,
+            r * 0.5,
+        );
+        floor_col.solver_groups = engine_rapier::world::CollisionGroups::NONE;
+        assert!(world.insert_body(
+            BodyId::new(floor_entity, BodyRole::PRIMARY),
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: duck_pos + Vec2::new(0.0, -r * 1.45),
+                ..Default::default()
+            },
+            &[floor_col],
+        ));
+        world.step(DT);
+        let contacts: Vec<_> = world.surface_contacts(DUCK_COLLIDER).collect();
+        assert!(
+            contacts
+                .iter()
+                .any(|c| !c.impulses_enabled && c.normal.x < -0.7),
+            "fixture must produce a nonphysical vertical contact: {contacts:?}"
+        );
+        assert!(
+            contacts
+                .iter()
+                .any(|c| !c.impulses_enabled && c.normal.y > 0.7),
+            "fixture must produce a nonphysical floor contact: {contacts:?}"
+        );
+        assert!(
+            !ghost.duck.grounded(world),
+            "nonphysical floor must not count as grounded support"
+        );
+        assert_eq!(
+            ghost.duck.wall_touch_normal(world),
+            0.0,
+            "nonphysical wall must not trigger wall-touch pose"
+        );
+        let jumps_before = ghost.jumps;
+        ghost.set_player_input(-1000, true, false, false);
+        ghost.step();
+        assert_eq!(
+            ghost.jumps, jumps_before,
+            "nonphysical wall must not permit a wall jump"
+        );
+        ghost.set_player_input(1000, false, false, false);
+        ghost.step();
+        assert!(
+            !ghost.duck.wall_sliding,
+            "nonphysical wall must not trigger wall-slide braking"
+        );
+    }
+}
+
+fn single_wall_arena(aspect: f32, direction: f32) -> (TestDuck, f32) {
+    let mut duck = TestDuck::new_player(Layout::new(aspect), 7, None, 1, 1);
+    let r = duck.radius;
+    duck.face(direction);
+    // Floor up to 0.55w, then a tall vertical wall (22r high) so Transformice
+    // single-wall climbs can be measured cleanly without hitting a ledge lip.
+    let wall_x = duck.width * 0.55;
+    duck.terrain.course.as_mut().unwrap().surfaces = vec![
+        Surface::column(0.0, wall_x, 0.0),
+        Surface::column(wall_x, duck.width, r * 22.0),
+    ];
+    duck.spawn_motion = Some((
+        duck.physics_position(Vec2::new(wall_x - r * 1.8, duck.layout.floor_y + r * 1.05)),
+        Vec2::ZERO,
+    ));
+    for _ in 0..90 {
+        duck.step();
+    }
+    assert!(duck.grounded());
+    (duck, wall_x)
+}
+
+#[test]
+fn strict_transformice_single_wall_climb_requires_away_input_and_caps_by_energy() {
+    for aspect in [4.0 / 3.0, 5.0 / 3.0, 0.6] {
+        for direction in [-1.0_f32, 1.0] {
+            let (mut duck, _) = single_wall_arena(aspect, direction);
+            let r = duck.radius;
+            let floor_y = duck.layout.floor_y;
+            let toward = (direction * 1000.0) as i16;
+            let away = (-direction * 1000.0) as i16;
+            let wall_normal_x = -direction;
+
+            // 1. Jump toward the vertical wall and verify holding Toward + Jump
+            //    or Neutral + Jump never wall-jumps.
+            duck.set_player_input(toward, true, false, false);
+            duck.step();
+            assert_eq!(duck.jumps, 1);
+            let mut touched_wall = false;
+            for _ in 0..duck.movement.ticks(60) {
+                duck.set_player_input(toward, false, false, false);
+                duck.step();
+                if let Some(world) = duck.arena.world()
+                    && world.surface_contacts(DUCK_COLLIDER).any(|c| {
+                        c.normal.x * wall_normal_x > 0.7
+                            && c.normal.y.abs() <= 0.4
+                            && c.separation <= r * 0.015
+                    })
+                {
+                    touched_wall = true;
+                    // Toward + Jump must be rejected.
+                    duck.set_player_input(toward, true, false, false);
+                    duck.step();
+                    assert_eq!(
+                        duck.duck.wall_jumps, 0,
+                        "toward + jump must never wall-jump (aspect={aspect} dir={direction})"
+                    );
+                    duck.set_player_input(0, false, false, false);
+                    duck.step();
+                    // Neutral + Jump must also be rejected.
+                    duck.set_player_input(0, true, false, false);
+                    duck.step();
+                    assert_eq!(
+                        duck.duck.wall_jumps, 0,
+                        "neutral + jump must never wall-jump (aspect={aspect} dir={direction})"
+                    );
+                    break;
+                }
+            }
+            assert!(
+                touched_wall,
+                "duck should reach vertical wall face (aspect={aspect} dir={direction})"
+            );
+
+            // 2. Fresh start: climb the single wall using the Transformice cadence
+            //    (touch -> Away + Jump -> curve back Toward -> repeat) until
+            //    energy exhaustion prevents further kicks.
+            let (mut climber, _) = single_wall_arena(aspect, direction);
+            let mut peak_y = floor_y;
+            let mut kick_heights = Vec::new();
+            let mut rejected_exhausted = false;
+            // Launch from the ground toward the wall.
+            climber.set_player_input(toward, true, false, false);
+            climber.step();
+            let mut held_ticks = 0u32;
+            let hold_budget = climber.movement.ticks(26);
+            let mut just_kicked_ticks = 0u32;
+            for _ in 0..climber.movement.ticks(320) {
+                if let Some(pos) = climber.position() {
+                    peak_y = peak_y.max(pos.y);
+                }
+                let touching_wall = climber.arena.world().is_some_and(|world| {
+                    world.surface_contacts(DUCK_COLLIDER).any(|c| {
+                        c.normal.x * wall_normal_x > 0.7
+                            && c.normal.y.abs() <= 0.4
+                            && c.separation <= r * 0.015
+                    })
+                });
+                if !climber.grounded() && touching_wall && just_kicked_ticks == 0 {
+                    // Release Jump for 1 tick if held, then fire Away + Jump!
+                    if held_ticks > 0 {
+                        climber.set_player_input(toward, false, false, false);
+                        climber.step();
+                        held_ticks = 0;
+                    }
+                    let y_at_kick = climber.position().unwrap().y;
+                    let energy_before = climber.energy_fraction();
+                    let before_wj = climber.duck.wall_jumps;
+                    climber.set_player_input(away, true, false, false);
+                    climber.step();
+                    if climber.duck.wall_jumps > before_wj {
+                        kick_heights.push(y_at_kick - floor_y);
+                        held_ticks = 1;
+                        just_kicked_ticks = climber.movement.ticks(8);
+                        assert!(
+                            climber.energy_fraction() < energy_before,
+                            "wall jump must spend energy"
+                        );
+                    } else if energy_before < player_control::WALL_JUMP_MIN_ENERGY {
+                        rejected_exhausted = true;
+                        break;
+                    }
+                } else {
+                    just_kicked_ticks = just_kicked_ticks.saturating_sub(1);
+                    let keep_jump = held_ticks > 0 && held_ticks < hold_budget;
+                    if keep_jump {
+                        held_ticks += 1;
+                    } else {
+                        held_ticks = 0;
+                    }
+                    climber.set_player_input(toward, keep_jump, false, false);
+                    climber.step();
+                }
+            }
+            assert!(
+                climber.duck.wall_jumps >= 3,
+                "full tank should allow at least 3 Transformice single-wall kicks, got {} (aspect={aspect} dir={direction} heights={kick_heights:?})",
+                climber.duck.wall_jumps
+            );
+            assert!(
+                climber.duck.wall_jumps <= 4,
+                "energy must strictly cap wall kicks (no infinite climb), got {}",
+                climber.duck.wall_jumps
+            );
+            assert!(
+                *kick_heights.last().unwrap() > *kick_heights.first().unwrap() + r * 3.0,
+                "single-wall Transformice rhythm should climb materially higher on the same wall: {kick_heights:?}"
+            );
+            assert!(
+                peak_y > floor_y + r * 11.0,
+                "ground jump + 3 Transformice wall kicks should exceed 11r peak (got {:.2}r, aspect={aspect} dir={direction})",
+                (peak_y - floor_y) / r
+            );
+            assert!(
+                rejected_exhausted,
+                "exhausted energy below WALL_JUMP_MIN_ENERGY must reject further wall kicks"
+            );
+        }
+    }
+}
+
+#[test]
+fn wall_jump_supports_short_wall_hops_and_wall_slide_damping() {
+    let layout = Layout::new(4.0 / 3.0);
+
+    // 1. Short wall-hop (early Jump release) rises less and spends less energy
+    //    than a full held wall jump from the exact same wall contact.
+    let mut peaks = [0.0_f32; 2];
+    let mut spent = [0.0_f32; 2];
+    for (idx, hold_ticks) in [1_u32, 30].into_iter().enumerate() {
+        let (mut duck, _) = single_wall_arena(4.0 / 3.0, 1.0);
+        let r = duck.radius;
+        let floor_y = duck.layout.floor_y;
+        // Start midair touching the right wall at rest.
+        let wall_world_x = duck.physics_position(Vec2::new(duck.width * 0.55, 0.0)).x;
+        let world = duck.arena.world_mut().unwrap();
+        world.set_pose(
+            DUCK_BODY,
+            Vec2::new(wall_world_x - r * 0.995, floor_y + r * 6.0),
+            0.0,
+            true,
+        );
+        world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true);
+        duck.set_player_input(1000, false, false, false);
+        duck.step();
+        let e0 = duck.energy_fraction();
+        let y0 = duck.position().unwrap().y;
+        let mut peak = y0;
+        let hold = duck.movement.ticks(hold_ticks);
+        for tick in 0..duck.movement.ticks(45) {
+            duck.set_player_input(-1000, tick < hold, false, false);
+            duck.step();
+            peak = peak.max(duck.position().unwrap().y);
+        }
+        assert_eq!(duck.duck.wall_jumps, 1);
+        peaks[idx] = peak - y0;
+        spent[idx] = e0 - duck.energy_fraction();
+    }
+    assert!(
+        peaks[0] < peaks[1] * 0.6,
+        "early Jump release should produce a much shorter wall hop: short={:.2} full={:.2}",
+        peaks[0],
+        peaks[1]
+    );
+    assert!(
+        spent[0] < spent[1] - 0.04,
+        "short wall hop should spend less energy than full held wall kick: short={:.3} full={:.3}",
+        spent[0],
+        spent[1]
+    );
+
+    // 2. Wall-slide damping slows downward fall only while actively pushing
+    //    into a vertical wall, and releases immediately when input stops.
+    let (mut slider, _) = single_wall_arena(4.0 / 3.0, 1.0);
+    let r = slider.radius;
+    let floor_y = slider.layout.floor_y;
+    let wall_world_x = slider
+        .physics_position(Vec2::new(slider.width * 0.55, 0.0))
+        .x;
+    let init_fall_vy = -r * 16.0 * slider.movement.pace;
+    {
+        let world = slider.arena.world_mut().unwrap();
+        world.set_pose(
+            DUCK_BODY,
+            Vec2::new(wall_world_x - r * 0.995, floor_y + r * 18.0),
+            0.0,
+            true,
+        );
+        world.set_velocity(DUCK_BODY, Vec2::new(0.0, init_fall_vy), 0.0, true);
+    }
+    slider.set_player_input(1000, false, false, false);
+    for _ in 0..slider.movement.ticks(30) {
+        slider.step();
+    }
+    let slide_vy = slider
+        .arena
+        .world()
+        .unwrap()
+        .motion(DUCK_BODY)
+        .unwrap()
+        .linear_velocity
+        .y;
+    let target_slide = -r * player_control::WALL_SLIDE_MAX_FALL_RADII * slider.movement.pace;
+    assert!(
+        slider.duck.wall_sliding,
+        "holding into a vertical wall while falling should activate wall-slide"
+    );
+    assert!(
+        (slide_vy - target_slide).abs() < r * 0.8 * slider.movement.pace,
+        "wall-slide should settle near target {target_slide:.2}, got {slide_vy:.2}"
+    );
+    slider.set_player_input(0, false, false, false);
+    for _ in 0..slider.movement.ticks(15) {
+        slider.step();
+    }
+    let free_vy = slider
+        .arena
+        .world()
+        .unwrap()
+        .motion(DUCK_BODY)
+        .unwrap()
+        .linear_velocity
+        .y;
+    assert!(
+        !slider.duck.wall_sliding && free_vy < slide_vy - r * 2.0 * slider.movement.pace,
+        "releasing push into wall should stop wall-slide damping: slide_vy={slide_vy:.2} free_vy={free_vy:.2}"
+    );
+
+    // 3. Chimney rebound: alternating Left + Jump and Right + Jump climbs
+    //    between two opposing walls.
+    let mut chimney = TestDuck::new_player(layout, 1, None, 1, 1);
+    let r = chimney.radius;
+    let floor_y = chimney.layout.floor_y;
+    chimney.face(1.0);
+    let left_wall = chimney.width * 0.35;
+    let right_wall = left_wall + r * 6.5;
+    chimney.terrain.course.as_mut().unwrap().surfaces = vec![
+        Surface::column(0.0, left_wall, r * 20.0),
+        Surface::column(left_wall, right_wall, 0.0),
+        Surface::column(right_wall, chimney.width, r * 20.0),
+    ];
+    chimney.spawn_motion = Some((
+        chimney.physics_position(Vec2::new(right_wall - r * 1.5, floor_y + r * 1.05)),
+        Vec2::ZERO,
+    ));
+    for _ in 0..90 {
+        chimney.step();
+    }
+    chimney.set_player_input(1000, true, false, false);
+    chimney.step();
+    let mut steer = 1000_i16;
+    let mut hold_left = chimney.movement.ticks(20);
+    let mut peak_y = floor_y;
+    for _ in 0..chimney.movement.ticks(220) {
+        if let Some(pos) = chimney.position() {
+            peak_y = peak_y.max(pos.y);
+        }
+        let wall_n = chimney.arena.world().and_then(|world| {
+            world.surface_contacts(DUCK_COLLIDER).find_map(|c| {
+                (c.normal.x.abs() > 0.7 && c.normal.y.abs() <= 0.4 && c.separation <= r * 0.015)
+                    .then_some(c.normal.x.signum())
+            })
+        });
+        if let Some(nx) = wall_n
+            && !chimney.grounded()
+            && (nx * f32::from(steer)) < 0.0
+            && chimney.energy_fraction() >= player_control::WALL_JUMP_MIN_ENERGY
+        {
+            if hold_left > 0 {
+                chimney.set_player_input(steer, false, false, false);
+                chimney.step();
+            }
+            steer = (nx * 1000.0) as i16;
+            chimney.set_player_input(steer, true, false, false);
+            chimney.step();
+            hold_left = chimney.movement.ticks(20);
+        } else {
+            let jump = hold_left > 0;
+            hold_left = hold_left.saturating_sub(1);
+            chimney.set_player_input(steer, jump, false, false);
+            chimney.step();
+        }
+    }
+    assert!(
+        chimney.duck.wall_jumps >= 3 && peak_y > floor_y + r * 12.0,
+        "alternating chimney kicks should climb high: wall_jumps={} peak={:.2}r",
+        chimney.duck.wall_jumps,
+        (peak_y - floor_y) / r
+    );
+}
+
+#[test]
+fn entrance_wall_stops_duck_flush_with_visible_wooden_frame() {
+    for direction in [-1.0_f32, 1.0] {
+        let mut duck = flat_player(4.0 / 3.0, direction);
+        let back = (-direction * 1000.0) as i16;
+        duck.set_player_input(back, false, false, false);
+        for _ in 0..duck.movement.ticks(120) {
+            duck.step();
+        }
+        let x = duck.position().unwrap().x;
+        let expected = duck.layout.frame_width + duck.radius;
+        assert!(
+            (x - expected).abs() < duck.radius * 0.05,
+            "duck should stop flush with visible frame_width ({expected:.3}), got x={x:.3} (dir={direction})"
+        );
+        let world = duck.arena.world().unwrap();
+        assert_eq!(
+            duck.duck.wall_touch_normal(world),
+            1.0,
+            "touching entrance wall should report outward course normal +1 (dir={direction})"
+        );
+
+        // Above the open exit doorway, the far wooden rail must also stay
+        // physically solid and flush with `width - frame_width` so players can
+        // touch and wall-jump off it instead of passing through the wood.
+        let r = duck.radius;
+        let forward = (direction * 1000.0) as i16;
+        let far_surface_x = duck.width - duck.layout.frame_width;
+        let lintel_y = duck.doorway_top(duck.width) + r * 3.0;
+        let spawn_above = duck.physics_position(Vec2::new(far_surface_x - r * 1.4, lintel_y));
+        {
+            let world = duck.arena.world_mut().unwrap();
+            world.set_pose(DUCK_BODY, spawn_above, 0.0, true);
+            world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true);
+        }
+        assert!(duck.exit_visible(), "exit doorway should be open by now");
+        duck.set_player_input(forward, false, false, false);
+        for _ in 0..duck.movement.ticks(30) {
+            duck.step();
+        }
+        let far_x = duck.position().unwrap().x;
+        let expected_far = far_surface_x - r;
+        assert!(
+            far_x <= expected_far + r * 0.08,
+            "duck above open exit door must stop flush with far wood rail ({expected_far:.3}), got x={far_x:.3} (dir={direction})"
+        );
+        let world = duck.arena.world().unwrap();
+        assert_eq!(
+            duck.duck.wall_touch_normal(world),
+            -1.0,
+            "touching wall above open exit door should report outward course normal -1 (dir={direction})"
+        );
+    }
 }
 
 #[test]

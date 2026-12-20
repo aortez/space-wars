@@ -266,7 +266,7 @@ fn analyze_runs_single_and_multi_run_is_deterministic_across_workers() {
     assert!(md.contains("Sensory Pathway Sensitivity"));
     assert!(md.contains("Closed-Loop Lesion Matrix"));
     assert!(md.contains(&format!(
-        "Leaky-{} Memory Unit Dynamics",
+        "Hybrid-{} Memory Unit Dynamics",
         spacewars_ai::c3::RECURRENT_UNITS
     )));
     assert!(md.contains("Per-Layer Weight RMS"));
@@ -464,6 +464,9 @@ fn jump_precision_telemetry_distinguishes_full_jumps_short_hops_and_ceiling_bonk
         radius: 1.364,
         grounded: true,
         ledge_attached: false,
+        wall_jumps: 0,
+        wall_slide_ticks: 0,
+        wall_sliding: false,
     };
     let hold_jump = Some(DuckControls {
         jump: true,
@@ -515,4 +518,146 @@ fn jump_precision_telemetry_distinguishes_full_jumps_short_hops_and_ceiling_bonk
         bonk_t.pure_apex_rises_bl.is_empty(),
         "ceiling bonks must be excluded from pure apex rises"
     );
+}
+
+#[test]
+fn wall_kicks_do_not_corrupt_ground_jumps_or_pure_apex_and_terminal_wall_totals_survive() {
+    let base = CreatureTickSample {
+        position: engine_core::Vec2::new(10.0, 2.0),
+        velocity: engine_core::Vec2::ZERO,
+        goal: engine_core::Vec2::new(50.0, 2.0),
+        radius: 1.364,
+        grounded: true,
+        ledge_attached: false,
+        wall_jumps: 0,
+        wall_slide_ticks: 0,
+        wall_sliding: false,
+    };
+    let hold_jump = Some(DuckControls {
+        jump: true,
+        ..DuckControls::default()
+    });
+
+    // 1. Pure airborne wall kick (no prior ground jump) must NOT register a ground jump
+    //    or add an entry to pure_apex_rises_bl.
+    let mut airborne = RolloutAccumulator::new(true, false);
+    airborne.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(10.0, 6.0),
+            velocity: engine_core::Vec2::new(0.0, -3.0),
+            grounded: false,
+            ..base
+        },
+        None,
+    );
+    airborne.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(9.8, 6.3),
+            velocity: engine_core::Vec2::new(-8.0, 14.5),
+            grounded: false,
+            wall_jumps: 1,
+            ..base
+        },
+        hold_jump,
+    );
+    airborne.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(8.0, 10.0),
+            velocity: engine_core::Vec2::new(-8.0, -0.5),
+            grounded: false,
+            wall_jumps: 1,
+            ..base
+        },
+        hold_jump,
+    );
+    airborne.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(7.0, 2.0),
+            velocity: engine_core::Vec2::ZERO,
+            grounded: true,
+            wall_jumps: 1,
+            ..base
+        },
+        None,
+    );
+    let airborne_t = airborne.finish();
+    assert_eq!(airborne_t.wall_jumps, 1);
+    assert_eq!(
+        airborne_t.ground_jumps, 0,
+        "airborne wall kick must not count as a ground jump"
+    );
+    assert!(
+        airborne_t.pure_apex_rises_bl.is_empty(),
+        "airborne wall kick must not pollute ground-jump pure apex rises"
+    );
+
+    // 2. Ground jump interrupted mid-ascent by a wall kick counts 1 ground jump + 1 wall jump
+    //    and excludes the chained ascent from pure_apex_rises_bl.
+    let mut chained = RolloutAccumulator::new(true, false);
+    chained.record(base, hold_jump);
+    chained.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(10.0, 2.25),
+            velocity: engine_core::Vec2::new(0.0, 14.5),
+            grounded: false,
+            ..base
+        },
+        hold_jump,
+    );
+    chained.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(10.0, 5.5),
+            velocity: engine_core::Vec2::new(0.0, 6.0),
+            grounded: false,
+            ..base
+        },
+        hold_jump,
+    );
+    // Wall kick fires mid-ascent (before ground-jump apex) and carries duck far higher.
+    chained.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(9.8, 5.8),
+            velocity: engine_core::Vec2::new(-8.0, 14.5),
+            grounded: false,
+            wall_jumps: 1,
+            ..base
+        },
+        hold_jump,
+    );
+    chained.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(8.0, 14.0),
+            velocity: engine_core::Vec2::new(-8.0, -0.5),
+            grounded: false,
+            wall_jumps: 1,
+            ..base
+        },
+        hold_jump,
+    );
+    chained.record(
+        CreatureTickSample {
+            position: engine_core::Vec2::new(7.0, 2.0),
+            velocity: engine_core::Vec2::ZERO,
+            grounded: true,
+            wall_jumps: 1,
+            ..base
+        },
+        None,
+    );
+    let chained_t = chained.finish();
+    assert_eq!(chained_t.ground_jumps, 1);
+    assert_eq!(chained_t.wall_jumps, 1);
+    assert!(
+        chained_t.pure_apex_rises_bl.is_empty(),
+        "wall-interrupted ground jump must be excluded from pure apex rises: {:?}",
+        chained_t.pure_apex_rises_bl
+    );
+
+    // 3. Finalizing terminal-tick wall counters captures a kick or slide on the last tick.
+    let mut terminal = RolloutAccumulator::new(true, false);
+    terminal.record(base, None);
+    terminal.finalize_wall_totals(2, 5);
+    let terminal_t = terminal.finish();
+    assert_eq!(terminal_t.wall_jumps, 2);
+    assert_eq!(terminal_t.wall_slide_ticks, 5);
 }

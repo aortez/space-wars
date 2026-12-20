@@ -6,7 +6,7 @@ fn saved_genome_reproduces_tournament_draws_and_mutation() {
     let parent = C3Genome::random(42, 0);
     let restored = C3Genome::from_json(&parent.to_json().unwrap()).unwrap();
     assert_eq!(parent.id(), restored.id());
-    assert_eq!(parent.parameter_count(), 17_012);
+    assert_eq!(parent.parameter_count(), 18_292);
     assert_ne!(parent.id(), C3Genome::random(42, 1).id());
     let offspring = |genome: &C3Genome| {
         let mut draws = EvolutionDraws::new(42, 4, 2, b"offspring");
@@ -49,7 +49,7 @@ fn mutation_spends_its_budget_on_every_layer_and_scales_by_sqrt_size_and_fan_in(
             .count();
         *changed.entry(name.split('.').next().unwrap()).or_insert(0) += count;
     }
-    assert_eq!(changed.len(), 14);
+    assert_eq!(changed.len(), 15);
     assert!(changed.values().all(|&n| n > 0), "{changed:?}");
     // Compact actor/conv1/rec1 layers receive >= 5 perturbations under sqrt(N), vs <= 2 under linear.
     assert!(changed["actor"] >= 5, "{changed:?}");
@@ -437,10 +437,15 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         .map(|&l| (1.0 / (1.0 + (-l).exp())).clamp(LEAK_ALPHA_MIN, LEAK_ALPHA_MAX))
         .collect();
     let mut state = C3State::default();
-    // Run two consecutive steps so non-zero leaky recurrent state in both h1 (diagonal) and h2 (dense) is verified.
+    // Run two consecutive steps so non-zero recurrent state in h1 (diagonal leaky)
+    // and h2 (16 fast leaky + 16 MGU latches) is verified against scalar f32 math.
     let zero_bias2 = Tensor {
         shape: vec![RECURRENT_UNITS],
         values: vec![0.0; RECURRENT_UNITS],
+    };
+    let zero_bias_latch = Tensor {
+        shape: vec![LATCH_UNITS],
+        values: vec![0.0; LATCH_UNITS],
     };
     for step in 0..2 {
         let f1_x = ref_linear(&x, &w["fusion1.weight"], &w["fusion1.bias"], false);
@@ -449,11 +454,32 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
             let cand = (f1_x[i] + rec1_w[i] * ref_h1[i]).tanh();
             ref_h1[i] = (ref_h1[i] + alpha1[i] * (cand - ref_h1[i])).clamp(-1.0, 1.0);
         }
+        let gx = ref_linear(
+            &ref_h1,
+            &w["latch_gate.x_weight"],
+            &w["latch_gate.bias"],
+            false,
+        );
+        let gr = ref_linear(&ref_h2, &w["latch_gate.r_weight"], &zero_bias_latch, false);
+        let mut latch_z = [0.0_f32; LATCH_UNITS];
+        for m in 0..LATCH_UNITS {
+            latch_z[m] = 1.0 / (1.0 + (-(gx[m] + gr[m])).exp());
+        }
         let f2_x = ref_linear(&ref_h1, &w["fusion2.weight"], &w["fusion2.bias"], false);
-        let f2_r = ref_linear(&ref_h2, &w["rec2.weight"], &zero_bias2, false);
-        for i in 0..RECURRENT_UNITS {
-            let cand = (f2_x[i] + f2_r[i]).tanh();
+        let f2_r_fast = ref_linear(&ref_h2, &w["rec2.weight"], &zero_bias2, false);
+        let mut gated_h2 = ref_h2;
+        for m in 0..LATCH_UNITS {
+            gated_h2[FAST_RECURRENT_UNITS + m] *= latch_z[m];
+        }
+        let f2_r_latch = ref_linear(&gated_h2, &w["rec2.weight"], &zero_bias2, false);
+        for i in 0..FAST_RECURRENT_UNITS {
+            let cand = (f2_x[i] + f2_r_fast[i]).tanh();
             ref_h2[i] = (ref_h2[i] + alpha2[i] * (cand - ref_h2[i])).clamp(-1.0, 1.0);
+        }
+        for (m, &z) in latch_z.iter().enumerate() {
+            let u = FAST_RECURRENT_UNITS + m;
+            let cand = (f2_x[u] + f2_r_latch[u]).tanh();
+            ref_h2[u] = (ref_h2[u] + z * (cand - ref_h2[u])).clamp(-1.0, 1.0);
         }
         let expected = ref_linear(&ref_h2, &w["actor.weight"], &w["actor.bias"], true);
 
@@ -546,7 +572,7 @@ fn all_finite_rejects_every_non_finite_lane_and_accepts_subnormals() {
 }
 
 #[test]
-fn layer_rms_and_layer_distance_cover_all_fourteen_layers() {
+fn layer_rms_and_layer_distance_cover_all_fifteen_layers() {
     let a = C3Genome::random(7, 0);
     let mut draws = EvolutionDraws::new(7, 1, 0, b"layer_distance_test");
     let b = a.mutated(&mut draws, 200, 1, 0.05).unwrap();
@@ -558,6 +584,7 @@ fn layer_rms_and_layer_distance_cover_all_fourteen_layers() {
         "conv2",
         "fusion1",
         "fusion2",
+        "latch_gate",
         "map_fc",
         "object_fc1",
         "object_fc2",
@@ -703,10 +730,14 @@ fn recurrent_state_persists_across_multi_second_horizon() {
     let genome = C3Genome::random(21, 0);
     let leak1 = &genome.file.weights["rec1.leak"].values;
     let leak2 = &genome.file.weights["rec2.leak"].values;
+    let latch_bias = &genome.file.weights["latch_gate.bias"].values;
     assert_eq!(leak1.len(), TRUNK_UNITS);
-    assert_eq!(leak2.len(), RECURRENT_UNITS);
+    assert_eq!(leak2.len(), FAST_RECURRENT_UNITS);
+    assert_eq!(latch_bias.len(), LATCH_UNITS);
     assert!((leak2[0] - LEAK_LOGIT_FAST).abs() < 1e-6);
-    assert!((leak2[RECURRENT_UNITS - 1] - LEAK_LOGIT_SLOW).abs() < 1e-6);
+    assert!((leak2[FAST_RECURRENT_UNITS - 1] - LEAK_LOGIT_MID).abs() < 1e-6);
+    assert!((latch_bias[0] - LATCH_BIAS_FAST).abs() < 1e-6);
+    assert!((latch_bias[LATCH_UNITS - 1] - LATCH_BIAS_SLOW).abs() < 1e-6);
 
     let obs = observation();
     let mut full_pos = C3State {
@@ -737,9 +768,9 @@ fn recurrent_state_persists_across_multi_second_horizon() {
         "coupled recurrent state should retain memory over 60 ticks, got mean sep {coupled_sep}",
     );
 
-    // Single-unit impulse retention |h_u(+1) - h_u(-1)| isolates each unit's leak
-    // timescale without 64-unit negative feedback zero-crossings: the fastest unit
-    // forgets within 1s while the slowest still retains strong separation.
+    // Single-unit impulse retention |h_u(+1) - h_u(-1)|: the fastest leaky unit
+    // forgets within 1s while the slowest MGU latch retains strong separation
+    // across a 3-second (180-tick) horizon when its gate stays closed.
     let mut fast_pos = C3State::default();
     let mut fast_neg = C3State::default();
     fast_pos.hidden[0] = 1.0;
@@ -750,7 +781,7 @@ fn recurrent_state_persists_across_multi_second_horizon() {
     slow_pos.hidden[RECURRENT_UNITS - 1] = 1.0;
     slow_neg.hidden[RECURRENT_UNITS - 1] = -1.0;
 
-    for _ in 0..60 {
+    for _ in 0..180 {
         genome.infer(&obs, &mut fast_pos).unwrap();
         genome.infer(&obs, &mut fast_neg).unwrap();
         genome.infer(&obs, &mut slow_pos).unwrap();
@@ -760,8 +791,50 @@ fn recurrent_state_persists_across_multi_second_horizon() {
     let slow_sep =
         (slow_pos.hidden[RECURRENT_UNITS - 1] - slow_neg.hidden[RECURRENT_UNITS - 1]).abs();
     assert!(
-        slow_sep > 0.3 && slow_sep > fast_sep * 20.0,
-        "slowest unit should retain far more impulse separation over 60 ticks than fastest, got slow={slow_sep} fast={fast_sep}",
+        slow_sep > 0.15 && slow_sep > fast_sep * 20.0,
+        "slowest MGU latch should retain far more separation over 180 ticks than fastest leaky unit, got slow={slow_sep} fast={fast_sep}",
+    );
+
+    // Input-gated write test: a closed latch (bias = -6) holds +0.9 for 180 ticks
+    // with neutral input, yet flips to < -0.5 within 2 ticks when a strong trigger
+    // drives both latch_gate.x_weight and fusion2.weight.
+    let mut file = genome.file.clone();
+    for t in file.weights.values_mut() {
+        t.values.fill(0.0);
+    }
+    file.weights.get_mut("rec1.leak").unwrap().values.fill(4.0);
+    file.weights.get_mut("fusion1.weight").unwrap().values[0] = 4.0; // self_goal[0] -> h1[0]
+    let m = LATCH_UNITS - 1;
+    let u = FAST_RECURRENT_UNITS + m;
+    file.weights.get_mut("latch_gate.bias").unwrap().values[m] = -6.0;
+    file.weights.get_mut("latch_gate.x_weight").unwrap().values[m * TRUNK_UNITS] = 8.0;
+    file.weights.get_mut("fusion2.weight").unwrap().values[u * TRUNK_UNITS] = -4.0;
+    let latch_genome = C3Genome::from_file(file);
+    let mut st = C3State::default();
+    st.hidden[u] = 0.9;
+    let neutral = observation();
+    for _ in 0..180 {
+        let tr = latch_genome.inspect(&neutral, &mut st).unwrap();
+        assert!(tr.gate[u] < 0.01);
+    }
+    assert!(
+        st.hidden[u] > 0.55,
+        "closed MGU latch should hold state > 0.55 across 3s, got {}",
+        st.hidden[u]
+    );
+    let mut trigger = observation();
+    trigger.self_goal[0] = 1.0;
+    let tr1 = latch_genome.inspect(&trigger, &mut st).unwrap();
+    assert!(
+        tr1.gate[u] > 0.8,
+        "trigger should open MGU gate, got {}",
+        tr1.gate[u]
+    );
+    latch_genome.inspect(&trigger, &mut st).unwrap();
+    assert!(
+        st.hidden[u] < -0.5,
+        "opened MGU latch should overwrite quickly, got {}",
+        st.hidden[u]
     );
 }
 
@@ -832,9 +905,14 @@ fn lesions_clamp_targeted_subsystems_and_preserve_intact_behavior() {
     assert_eq!(tr.prev_hidden, [0.0; RECURRENT_UNITS]);
     assert_eq!(tr.hidden, s_tr.hidden);
     assert!(
-        tr.gate
+        tr.gate[..FAST_RECURRENT_UNITS]
             .iter()
             .all(|&z| (LEAK_ALPHA_MIN..=LEAK_ALPHA_MAX).contains(&z))
+    );
+    assert!(
+        tr.gate[FAST_RECURRENT_UNITS..]
+            .iter()
+            .all(|&z| (0.0..=1.0).contains(&z) && z.is_finite())
     );
 }
 
@@ -865,4 +943,234 @@ fn ray_bearing_sin_cos_matches_independent_polar_quadrants_and_seam() {
     assert!(s31 > 0.999 && c31 > 0.0);
     assert_eq!(s32, s31);
     assert_eq!(c32, -c31);
+}
+
+#[test]
+fn recurrent_unit_mutation_couples_one_h2_unit_across_fusion2_rec2_and_actor() {
+    let parent = C3Genome::random(17, 0);
+    let mut saw_fast = false;
+    let mut saw_latch = false;
+    for child_idx in 0..32 {
+        let mut draws = EvolutionDraws::new(17, 1, child_idx, b"unit-mut");
+        let child = parent.mutated_recurrent_unit(&mut draws, 0.05).unwrap();
+        let mut changed_by_tensor = BTreeMap::new();
+        for (name, tensor) in &child.file.weights {
+            let before = &parent.file.weights[name].values;
+            let count = tensor
+                .values
+                .iter()
+                .zip(before)
+                .filter(|(a, b)| a != b)
+                .count();
+            if count > 0 {
+                changed_by_tensor.insert(name.as_str(), count);
+            }
+        }
+        assert_eq!(changed_by_tensor["fusion2.weight"], TRUNK_UNITS);
+        assert_eq!(changed_by_tensor["fusion2.bias"], 1);
+        assert_eq!(changed_by_tensor["rec2.weight"], RECURRENT_UNITS * 2 - 1);
+        assert_eq!(changed_by_tensor["actor.weight"], 4);
+        if changed_by_tensor.contains_key("rec2.leak") {
+            saw_fast = true;
+            assert_eq!(
+                changed_by_tensor.keys().copied().collect::<Vec<_>>(),
+                vec![
+                    "actor.weight",
+                    "fusion2.bias",
+                    "fusion2.weight",
+                    "latch_gate.r_weight",
+                    "rec2.leak",
+                    "rec2.weight",
+                ]
+            );
+            assert_eq!(changed_by_tensor["rec2.leak"], 1);
+            assert_eq!(changed_by_tensor["latch_gate.r_weight"], LATCH_UNITS);
+        } else {
+            saw_latch = true;
+            assert_eq!(
+                changed_by_tensor.keys().copied().collect::<Vec<_>>(),
+                vec![
+                    "actor.weight",
+                    "fusion2.bias",
+                    "fusion2.weight",
+                    "latch_gate.bias",
+                    "latch_gate.r_weight",
+                    "latch_gate.x_weight",
+                    "rec2.weight",
+                ]
+            );
+            assert_eq!(changed_by_tensor["latch_gate.bias"], 1);
+            assert_eq!(changed_by_tensor["latch_gate.x_weight"], TRUNK_UNITS);
+            assert_eq!(
+                changed_by_tensor["latch_gate.r_weight"],
+                RECURRENT_UNITS + LATCH_UNITS - 1
+            );
+        }
+    }
+    assert!(
+        saw_fast && saw_latch,
+        "expected both fast and MGU latch unit mutations"
+    );
+
+    // Exact determinism on reload.
+    let reloaded = C3Genome::from_json(&parent.to_json().unwrap()).unwrap();
+    let a = parent
+        .mutated_recurrent_unit(&mut EvolutionDraws::new(17, 2, 3, b"det"), 0.05)
+        .unwrap();
+    let b = reloaded
+        .mutated_recurrent_unit(&mut EvolutionDraws::new(17, 2, 3, b"det"), 0.05)
+        .unwrap();
+    assert_eq!(a.id(), b.id());
+
+    // Zero sigma leaves the genome unchanged across actor-row, unit, and antithetic operators.
+    assert_eq!(
+        parent
+            .mutated_actor_row(&mut EvolutionDraws::new(17, 3, 0, b"z"), 0.0)
+            .unwrap()
+            .id(),
+        parent.id()
+    );
+    assert_eq!(
+        parent
+            .mutated_recurrent_unit(&mut EvolutionDraws::new(17, 3, 1, b"z"), 0.0)
+            .unwrap()
+            .id(),
+        parent.id()
+    );
+    let (p0, m0, _) = parent
+        .mutated_antithetic_pair(&mut EvolutionDraws::new(17, 3, 2, b"z"), 0.0)
+        .unwrap();
+    assert_eq!(p0.id(), parent.id());
+    assert_eq!(m0.id(), parent.id());
+}
+
+#[test]
+fn actor_row_mutation_exercises_all_three_modes_tune_recenter_and_flip() {
+    let mut file = C3Genome::random(41, 0).file;
+    // Set every actor row to a strong positive bias (+2.0) and positive weights (+0.8)
+    // so tune (~+2.0), zero-recenter (~0.0), and polarity-flip (~-1.0) are unambiguously separated.
+    file.weights
+        .get_mut("actor.weight")
+        .unwrap()
+        .values
+        .fill(0.8);
+    file.weights.get_mut("actor.bias").unwrap().values.fill(2.0);
+    let parent = C3Genome::from_file(file);
+    let mut saw_tune = false;
+    let mut saw_recenter = false;
+    let mut saw_flip = false;
+    for child_idx in 0..48 {
+        let mut draws = EvolutionDraws::new(41, 1, child_idx, b"head-modes");
+        let child = parent.mutated_actor_row(&mut draws, 0.05).unwrap();
+        let biases = &child.file.weights["actor.bias"].values;
+        let weights = &child.file.weights["actor.weight"].values;
+        let changed_rows: Vec<usize> = (0..4).filter(|&r| biases[r] != 2.0).collect();
+        assert_eq!(changed_rows.len(), 1);
+        let r = changed_rows[0];
+        let b = biases[r];
+        let mean_w: f32 = weights[r * RECURRENT_UNITS..(r + 1) * RECURRENT_UNITS]
+            .iter()
+            .sum::<f32>()
+            / RECURRENT_UNITS as f32;
+        if b > 1.5 && mean_w > 0.6 {
+            saw_tune = true;
+        } else if b.abs() < 0.45 && (mean_w - 0.4).abs() < 0.15 {
+            saw_recenter = true;
+        } else if b < -0.5 && (mean_w + 0.4).abs() < 0.15 {
+            saw_flip = true;
+        } else {
+            panic!("unexpected actor-row outcome: bias={b}, mean_w={mean_w}");
+        }
+    }
+    assert!(
+        saw_tune && saw_recenter && saw_flip,
+        "expected all three modes: tune={saw_tune} recenter={saw_recenter} flip={saw_flip}"
+    );
+}
+
+#[test]
+fn antithetic_pair_and_scaled_direction_are_symmetric_and_scale_invariant() {
+    let parent = C3Genome::random(23, 0);
+    let mut draws = EvolutionDraws::new(23, 1, 0, b"nes-pair");
+    let (plus, minus, eps) = parent.mutated_antithetic_pair(&mut draws, 0.05).unwrap();
+    assert_eq!(eps.len(), parent.parameter_count());
+    assert_ne!(plus.id(), parent.id());
+    assert_ne!(minus.id(), parent.id());
+    assert_ne!(plus.id(), minus.id());
+
+    // Antithetic probes sit symmetrically opposite around unclamped parent weights.
+    let mut checked = 0usize;
+    for (((_, pw), (_, pl)), (_, mn)) in parent
+        .file
+        .weights
+        .iter()
+        .zip(&plus.file.weights)
+        .zip(&minus.file.weights)
+    {
+        for ((&p, &a), &b) in pw.values.iter().zip(&pl.values).zip(&mn.values) {
+            if a.abs() < PARAMETER_LIMIT - 1e-3 && b.abs() < PARAMETER_LIMIT - 1e-3 {
+                assert!(((a + b) * 0.5 - p).abs() < 1e-5);
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 10_000);
+
+    // Direction scaling is normalized to unit RMS, so scaling `eps` by 5.0 gives the exact same step.
+    let step_a = parent.with_scaled_direction(&eps, 0.05).unwrap();
+    let scaled_eps: Vec<f32> = eps.iter().map(|&v| v * 5.0).collect();
+    let step_b = parent.with_scaled_direction(&scaled_eps, 0.05).unwrap();
+    assert!(step_a.distance(&step_b) < 1e-6);
+
+    // Zero direction is a no-op.
+    let zero_dir = vec![0.0_f32; parent.parameter_count()];
+    let unchanged = parent.with_scaled_direction(&zero_dir, 0.05).unwrap();
+    assert_eq!(unchanged.id(), parent.id());
+}
+
+#[test]
+fn soft_weight_decay_preserves_leak_logits_and_pulls_back_overgrown_actor() {
+    let mut file = C3Genome::random(31, 0).file;
+    // Inflate actor.weight to ~6x its Xavier init RMS so excess-RMS decay triggers.
+    for w in &mut file.weights.get_mut("actor.weight").unwrap().values {
+        *w *= 6.0;
+    }
+    let inflated = C3Genome::from_file(file);
+    let decayed = inflated.with_soft_weight_decay();
+
+    // Leak logits are bit-identical (never pulled toward zero).
+    assert_eq!(
+        decayed.file.weights["rec1.leak"].values,
+        inflated.file.weights["rec1.leak"].values
+    );
+    assert_eq!(
+        decayed.file.weights["rec2.leak"].values,
+        inflated.file.weights["rec2.leak"].values
+    );
+    assert_eq!(
+        decayed.file.weights["latch_gate.bias"].values,
+        inflated.file.weights["latch_gate.bias"].values
+    );
+    // Uninflated non-readout layers stay untouched at init RMS.
+    assert_eq!(
+        decayed.file.weights["rec2.weight"].values,
+        inflated.file.weights["rec2.weight"].values
+    );
+    // Inflated actor shrinks measurably (>0.5% pull when at 6x init RMS).
+    let rms_before = inflated
+        .layer_rms()
+        .into_iter()
+        .find(|(n, _)| n == "actor")
+        .unwrap()
+        .1;
+    let rms_after = decayed
+        .layer_rms()
+        .into_iter()
+        .find(|(n, _)| n == "actor")
+        .unwrap()
+        .1;
+    assert!(
+        rms_after < rms_before * 0.994,
+        "expected overgrown actor RMS {rms_before} to shrink, got {rms_after}"
+    );
 }

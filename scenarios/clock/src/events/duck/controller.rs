@@ -195,6 +195,11 @@ impl Movement {
         push > friction
     }
 
+    /// Full-energy vertical launch speed for a standard jump.
+    pub fn jump_speed(&self) -> f32 {
+        (2.0 * self.gravity * self.jump_height).sqrt()
+    }
+
     fn jump_delta_scaled(
         &self,
         observed: Observation,
@@ -202,8 +207,7 @@ impl Movement {
         jump_velocity_scale: f32,
     ) -> f32 {
         if command.jump && observed.grounded {
-            (2.0 * self.gravity * self.jump_height).sqrt() * jump_velocity_scale
-                - observed.velocity.y
+            self.jump_speed() * jump_velocity_scale - observed.velocity.y
         } else {
             0.0
         }
@@ -1210,7 +1214,7 @@ impl Controller {
             }
             // Far from a slow drop edge, cross the slab at full run speed and
             // only settle into `plan.cruise` once inside the approach run-up.
-            // Cross long approach slabs at break-even run speed instead of
+            // Cross long approach slabs at full walk pace instead of
             // draining sprint energy before entering the final run-up zone.
             if remaining > run_dist + radius * 3.0 {
                 return if is_portal {
@@ -1276,7 +1280,7 @@ impl Controller {
                     jump: true,
                 };
             }
-            // Cross long approach slabs at break-even run speed instead of
+            // Cross long approach slabs at full walk pace instead of
             // draining sprint energy before entering the final run-up zone.
             if remaining > run_dist + radius * 3.0 {
                 return if is_portal {

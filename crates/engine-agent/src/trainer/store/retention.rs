@@ -66,6 +66,21 @@ pub(super) fn prune(state: &Checkpoint, dir: &Path) -> Result<(), String> {
             fs::remove_file(path).map_err(reason)?;
         }
     }
+    let nes_dir = dir.join("nes");
+    if nes_dir.try_exists().map_err(reason)? {
+        for entry in fs::read_dir(&nes_dir).map_err(reason)? {
+            let path = entry.map_err(reason)?.path();
+            if path.extension().is_some_and(|ext| ext == "bin")
+                && let Some(n) = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.parse::<u32>().ok())
+                && n != state.completed
+            {
+                fs::remove_file(path).map_err(reason)?;
+            }
+        }
+    }
     Ok(())
 }
 

@@ -98,7 +98,7 @@ fn a_step_on_a_previously_dry_shelf_can_still_win_the_next_comparison() {
         step,
         upper,
         ..
-    } = tight_ledge(96 * SECOND);
+    } = tight_ledge(93 * SECOND);
     let shelf = standing_on(&state, upper);
     state.config.rain_amount = ClockRainAmount::Medium;
     start(&mut state, ClockEventKind::Rain);
@@ -117,7 +117,7 @@ fn a_step_on_a_previously_dry_shelf_can_still_win_the_next_comparison() {
     assert_eq!(memory.protection(home, Some(step)), Protection::Untested);
     assert!(memory.compare_steps(upper, step).is_gt());
 
-    let later = state.simulation_tick() + 45 * SECOND;
+    let later = state.simulation_tick() + 48 * SECOND;
     advance_to(&mut state, later);
     assert!(home.braced(state.arena.world().unwrap(), step));
     assert_eq!(state.reading().unwrap().hour(), 5);

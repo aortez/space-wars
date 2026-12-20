@@ -632,6 +632,48 @@ mod tests {
     }
 
     #[test]
+    fn workshop_diagnostics_round_trip_both_plank_routes() {
+        use engine_common::{ClockPlankRoute, ClockStrandedAccounting, ClockWorkshopStage};
+        for (route, name, travel) in [
+            (ClockPlankRoute::Direct, "direct", None),
+            (ClockPlankRoute::Sled, "sled", Some(913)),
+        ] {
+            let mut value = serde_json::to_value(clock_state()).unwrap();
+            value["stranded"] = serde_json::json!({
+                "accounting": ClockStrandedAccounting::default(),
+                "spaceling": {
+                    "fight_id": 1, "slot": 0, "age_ticks": 600, "phase_tick": 0,
+                    "phase": "standing", "position_milli": [7200, 0], "facing_right": true,
+                    "flags": 0, "flights": 1, "knockdowns": 0,
+                    "workshop": {
+                        "stage": "awaiting-pickup", "engine": 10001, "timber": 10434,
+                        "remaining_ms": if travel.is_some() { 217 } else { 500 }, "firing": false,
+                        "delivery": {
+                            "route": name, "site": [3, 2, 0], "plank": 10144,
+                            "target_mm": -4050, "pickup_mm": -3400, "error_mm": -7
+                        }
+                    }
+                }
+            });
+            let workshop = &mut value["stranded"]["spaceling"]["workshop"];
+            if let Some(distance) = travel {
+                workshop["travel_mm"] = distance.into();
+            }
+            let state = ClockState::from_json(&value.to_string()).unwrap();
+            let shop = state.stranded.unwrap().spaceling.unwrap().workshop.unwrap();
+            assert_eq!(shop.stage, ClockWorkshopStage::AwaitingPickup);
+            assert_eq!(shop.travel_mm, travel);
+            assert_eq!(shop.delivery.unwrap().route, route);
+            let encoded: serde_json::Value =
+                serde_json::from_str(&state.to_json().unwrap()).unwrap();
+            assert_eq!(
+                encoded["stranded"]["spaceling"]["workshop"],
+                value["stranded"]["spaceling"]["workshop"]
+            );
+        }
+    }
+
+    #[test]
     fn floor_modes_round_trip_as_explicit_diagnostics() {
         for mode in [
             engine_common::ClockFloorMode::Closed,

@@ -1998,6 +1998,7 @@ mod tests {
                 facing_right: true,
                 perch: None,
                 wood_trip: None,
+                workshop: None,
                 flags: 0,
                 flights: 0,
                 energy_milli: 1000,

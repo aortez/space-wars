@@ -2416,7 +2416,11 @@ impl ClockState {
         }
         self.stranded.flag = None;
         if self.stranded.spaceling.is_some() {
-            self.stranded.end(stranded::Gone::Cleared);
+            let world = self
+                .arena
+                .held_mut(arena::Owner::Stranded)
+                .expect("the stranded pilot holds the arena");
+            self.stranded.end(world, stranded::Gone::Cleared);
             self.arena.release(arena::Owner::Stranded);
         }
     }
@@ -2533,6 +2537,7 @@ impl ClockState {
             let gone = self.stranded.step(world, around);
             if let Some(pilot) = &mut self.stranded.spaceling {
                 pilot.finish_cut(world, &mut self.grove);
+                pilot.finish_plank(world, &mut self.grove);
             }
             if let Some(x) = self.stranded.take_burial() {
                 self.bury_stranded(x);
@@ -3282,12 +3287,19 @@ impl ClockState {
         }
         // A stranded spaceling's perch goes where it stands or is going, and
         // its body takes what it does next.
+        let around = self.stranded_view();
         if let Some(spaceling) = &mut self.stranded.spaceling {
             let world = self
                 .arena
                 .held_mut(arena::Owner::Stranded)
                 .expect("the stranded spaceling's claim keeps a world");
-            spaceling.drive(world, Self::stranded_pools(self.active_event.as_ref()));
+            spaceling.drive(
+                world,
+                stranded::Surroundings {
+                    pools: Self::stranded_pools(self.active_event.as_ref()),
+                    ..around
+                },
+            );
         }
         self.stranded
             .drive_ledges(&mut self.arena, layout, self.spider.as_ref());

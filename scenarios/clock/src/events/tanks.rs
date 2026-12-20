@@ -134,6 +134,7 @@ pub fn dodging(seed: u64) -> [bool; 2] {
 mod damage;
 mod digits;
 mod entry;
+pub mod pod;
 pub mod rebuild;
 pub mod survivor;
 pub mod wreck;

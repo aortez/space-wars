@@ -29,7 +29,7 @@ const INSET: f32 = 5.;
 const POINTS: usize = 200;
 
 /// Minimum share floor for adaptive mutation arms (matches trainer `MIN_ARM_SHARE`).
-const MUTATION_FLOOR_PCT: f64 = 8.0;
+const MUTATION_FLOOR_PCT: f64 = engine_agent::trainer::MIN_ARM_SHARE * 100.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChartView {
@@ -669,7 +669,8 @@ pub(super) fn build_view(
         }
         ChartView::Mutation => {
             let any_mut = history.iter().any(|g| g.mutation_arms.is_some());
-            let colors: [[u8; 3]; MutationArm::ALL.len()] = [GREEN, MEAN, CORAL, VIOLET, CYAN];
+            let colors: [[u8; 3]; MutationArm::ALL.len()] =
+                [GREEN, MEAN, CORAL, VIOLET, CYAN, CHAMP, COURSE];
             let series: Vec<Series> = (0..MutationArm::ALL.len())
                 .map(|arm_idx| Series {
                     values: chunks
@@ -969,6 +970,16 @@ pub(super) fn default_legend(
             LegendSpec {
                 label: "Head",
                 color: CYAN,
+                dot: false,
+            },
+            LegendSpec {
+                label: "Unit",
+                color: CHAMP,
+                dot: false,
+            },
+            LegendSpec {
+                label: "NES",
+                color: COURSE,
                 dot: false,
             },
         ],
@@ -1766,8 +1777,10 @@ mod tests {
                         goal_push_fraction: 0.65,
                         left_exit_fraction: 0.3,
                         right_exit_fraction: 0.55,
+                        wall_jumps_per_visit: 0.0,
+                        wall_slide_fraction: 0.0,
                     }),
-                    mutation_arms: Some([0.34, 0.26, 0.14, 0.16, 0.10]),
+                    mutation_arms: Some([0.22, 0.18, 0.10, 0.14, 0.10, 0.12, 0.14]),
                     migrated: g == 25 || g == 50,
                     champion_pinned: g == 12,
                 }
@@ -1823,7 +1836,7 @@ mod tests {
         assert_eq!(motor.series.len(), 4);
         assert!(motor.maximum > 75.0);
 
-        // Mutation view plots 5 arm shares, 8% floor guide, and migration/pin bottom ticks.
+        // Mutation view plots all 7 arm shares, the floor guide, and migration/pin bottom ticks.
         let mut_plot = build_view(
             &history,
             ChartView::Mutation,

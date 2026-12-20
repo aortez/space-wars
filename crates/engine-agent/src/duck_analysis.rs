@@ -127,6 +127,8 @@ pub struct VisitTelemetry {
     pub active_ticks: u64,
     pub airborne_ticks: u64,
     pub ledge_ticks: u64,
+    pub wall_jumps: u64,
+    pub wall_slide_ticks: u64,
     pub speed_x_bl_sum: f64,
     pub vel_goal_aligned_ticks: u64,
     pub goal_far_ticks: u64,
@@ -158,11 +160,16 @@ pub struct ControlTelemetry {
     pub grounded_jump_presses: u64,
 }
 
-/// Raw per-visit leaky-recurrent memory accumulators collected on champion rollouts.
+/// Raw per-visit recurrent memory accumulators collected on champion rollouts.
 #[derive(Debug, Clone)]
 pub struct MemoryDynamicsAccum {
     pub ticks: u64,
     pub gate_sum: [f64; RECURRENT_UNITS],
+    pub gate_min: [f64; RECURRENT_UNITS],
+    pub gate_max: [f64; RECURRENT_UNITS],
+    /// Sum of `ln(1 - z_t)` across active ticks so intermittent MGU latch
+    /// openings report geometric direct-carry half-life `∏(1 - z_t)` accurately.
+    pub log_keep_sum: [f64; RECURRENT_UNITS],
     pub act_sum: [f64; RECURRENT_UNITS],
     pub act_sq_sum: [f64; RECURRENT_UNITS],
     pub sign_flips: [u64; RECURRENT_UNITS],
@@ -173,6 +180,9 @@ impl Default for MemoryDynamicsAccum {
         Self {
             ticks: 0,
             gate_sum: [0.0; RECURRENT_UNITS],
+            gate_min: [1.0; RECURRENT_UNITS],
+            gate_max: [0.0; RECURRENT_UNITS],
+            log_keep_sum: [0.0; RECURRENT_UNITS],
             act_sum: [0.0; RECURRENT_UNITS],
             act_sq_sum: [0.0; RECURRENT_UNITS],
             sign_flips: [0; RECURRENT_UNITS],
@@ -243,6 +253,12 @@ pub struct BehaviorProfile {
     pub fitness: Fitness,
     pub airborne_fraction: f64,
     pub ledge_fraction: f64,
+    #[serde(default)]
+    pub wall_jumps: u64,
+    #[serde(default)]
+    pub wall_jumps_per_visit: f64,
+    #[serde(default)]
+    pub wall_slide_fraction: f64,
     /// Mean horizontal speed in body lengths per second.
     pub mean_speed_x_bl_s: f64,
     /// Share of distant-goal ticks moving horizontally toward `goal.x`.
@@ -414,6 +430,10 @@ pub struct PopulationSpread {
     pub dive_fraction: ScalarSpread,
     pub airborne_fraction: ScalarSpread,
     pub ledge_fraction: ScalarSpread,
+    #[serde(default)]
+    pub wall_jumps_per_visit: ScalarSpread,
+    #[serde(default)]
+    pub wall_slide_fraction: ScalarSpread,
 }
 
 /// Pairwise genotypic (weight) and phenotypic (action) diversity within a population.
@@ -523,13 +543,19 @@ pub struct LesionReportRow {
     pub behavior: BehaviorProfile,
 }
 
-/// Aggregated leaky-recurrent unit dynamics across a champion's held-out rollouts.
+/// Aggregated recurrent unit dynamics across a champion's held-out rollouts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryUnitDynamics {
     pub unit: usize,
     pub gate_bias: f32,
     pub mean_gate: f64,
-    /// Effective retention half-life in seconds (`ln(2) / (60 * mean_gate)`).
+    #[serde(default)]
+    pub gate_min: f64,
+    #[serde(default)]
+    pub gate_max: f64,
+    /// Geometric direct-carry retention half-life in seconds derived from
+    /// mean `ln(1 - z_t)` across rollout ticks (equals `-ln(2) / (60 * ln(1 - α))`
+    /// for constant leaky gates and tracks `∏(1 - z_t)` for intermittent MGU latches).
     pub effective_half_life_s: f64,
     pub activation_rms: f64,
     pub mean_activation: f64,
@@ -688,7 +714,11 @@ fn run_profiled_model_with_options(
             accum.ticks = accum.ticks.saturating_add(1);
             for (u, prev) in prev_sign.iter_mut().enumerate() {
                 let h = trace.hidden[u];
-                accum.gate_sum[u] += f64::from(trace.gate[u]);
+                let z = f64::from(trace.gate[u]);
+                accum.gate_sum[u] += z;
+                accum.gate_min[u] = accum.gate_min[u].min(z);
+                accum.gate_max[u] = accum.gate_max[u].max(z);
+                accum.log_keep_sum[u] += (-z).clamp(-0.999_999, 0.0).ln_1p();
                 accum.act_sum[u] += f64::from(h);
                 accum.act_sq_sum[u] += f64::from(h) * f64::from(h);
                 let sign = if h > 0.05 {
@@ -716,11 +746,19 @@ fn run_profiled_model_with_options(
             &mut behavior,
             &observation,
             episode.secondary_posture(),
+            episode.wall_slide_ticks(),
+            episode.wall_jumps(),
             decision.controls,
             &mut prev_jump,
         );
         Ok(decision)
     })?;
+    behavior.wall_jumps = behavior
+        .wall_jumps
+        .max(telemetry.wall_jumps.min(u64::from(u32::MAX)) as u32);
+    behavior.wall_slide_ticks = behavior
+        .wall_slide_ticks
+        .max(telemetry.wall_slide_ticks.min(u64::from(u32::MAX)) as u32);
     if behavior.active_ticks > 0 {
         visit.behavior = Some(behavior);
     }
@@ -805,6 +843,7 @@ pub fn run_profiled_reference(
         }
         let progress = episode.step(controls);
         if progress.outcome.is_some() {
+            state.finalize_wall_totals(episode.wall_jumps(), episode.wall_slide_ticks());
             break progress;
         }
     };
@@ -858,6 +897,7 @@ fn run_profiled(
         }
         let progress = episode.step(controls);
         if progress.outcome.is_some() {
+            state.finalize_wall_totals(episode.wall_jumps(), episode.wall_slide_ticks());
             break progress;
         }
     };
@@ -884,6 +924,7 @@ struct ActiveJump {
     cut_applied: bool,
     ceiling_bonked: bool,
     ledge_caught: bool,
+    wall_kicked: bool,
     reached_apex: bool,
 }
 
@@ -939,10 +980,18 @@ impl RolloutAccumulator {
         if jump.ceiling_bonked {
             t.ceiling_bonks += 1;
         }
-        if jump.reached_apex && !jump.ceiling_bonked && !jump.ledge_caught {
+        if jump.reached_apex && !jump.ceiling_bonked && !jump.ledge_caught && !jump.wall_kicked {
             let rise_bl = ((jump.max_alt - jump.takeoff_alt).max(0.0) / jump.body_len) as f64;
             t.pure_apex_rises_bl.push(rise_bl);
         }
+    }
+
+    fn finalize_wall_totals(&mut self, wall_jumps: u32, wall_slide_ticks: u32) {
+        self.telemetry.wall_jumps = self.telemetry.wall_jumps.max(u64::from(wall_jumps));
+        self.telemetry.wall_slide_ticks = self
+            .telemetry
+            .wall_slide_ticks
+            .max(u64::from(wall_slide_ticks));
     }
 
     fn record(&mut self, sample: CreatureTickSample, controls: Option<DuckControls>) {
@@ -952,45 +1001,54 @@ impl RolloutAccumulator {
 
         if let Some(prev) = self.prev_sample {
             let (prev_alt, prev_vy) = self.altitude_and_vy(prev);
+            let wall_kicked_this_tick = sample.wall_jumps > prev.wall_jumps;
             self.telemetry.horizontal_travel_bl +=
                 f64::from((sample.position.x - prev.position.x).abs()) / body_len;
             self.telemetry.vertical_travel_bl +=
                 f64::from((sample.position.y - prev.position.y).abs()) / body_len;
 
             if let Some(jump) = self.active_jump.as_mut() {
-                jump.max_alt = jump.max_alt.max(cur_alt);
-                if sample.ledge_attached {
-                    jump.ledge_caught = true;
-                } else if !sample.grounded && prev_vy > 2.2 && cur_vy <= 0.15 {
-                    // Under 18 m/s² gravity, a 0.5 jump cut from >2.2 m/s leaves >=0.8 m/s,
-                    // so a single-tick slam to <=0.15 m/s while airborne is an overhead bonk.
-                    jump.ceiling_bonked = true;
-                } else if !jump.cut_applied
-                    && !sample.grounded
-                    && prev_vy > 1.2
-                    && cur_vy > 0.15
-                    && cur_vy < prev_vy * 0.65
-                    && (prev_vy - cur_vy) > 0.75
-                    && self.prev_controls.is_none_or(|c| !c.jump)
-                {
-                    let shaved_m = 0.75 * prev_vy * prev_vy / (2.0 * SURFACE_GRAVITY_M_S2);
-                    jump.cut_shaved_bl = shaved_m / jump.body_len;
-                    jump.cut_applied = true;
-                }
-                if prev_vy > 0.0
-                    && cur_vy <= 0.0
-                    && !sample.grounded
-                    && !sample.ledge_attached
-                    && !jump.ceiling_bonked
-                {
-                    jump.reached_apex = true;
-                }
-                if (sample.grounded && cur_vy <= 0.5) || sample.ledge_attached {
+                if wall_kicked_this_tick {
+                    if !jump.reached_apex {
+                        jump.wall_kicked = true;
+                    }
                     self.flush_jump();
+                } else {
+                    jump.max_alt = jump.max_alt.max(cur_alt);
+                    if sample.ledge_attached {
+                        jump.ledge_caught = true;
+                    } else if !sample.grounded && prev_vy > 2.2 && cur_vy <= 0.15 {
+                        // Under 18 m/s² gravity, a 0.5 jump cut from >2.2 m/s leaves >=0.8 m/s,
+                        // so a single-tick slam to <=0.15 m/s while airborne is an overhead bonk.
+                        jump.ceiling_bonked = true;
+                    } else if !jump.cut_applied
+                        && !sample.grounded
+                        && prev_vy > 1.2
+                        && cur_vy > 0.15
+                        && cur_vy < prev_vy * 0.65
+                        && (prev_vy - cur_vy) > 0.75
+                        && self.prev_controls.is_none_or(|c| !c.jump)
+                    {
+                        let shaved_m = 0.75 * prev_vy * prev_vy / (2.0 * SURFACE_GRAVITY_M_S2);
+                        jump.cut_shaved_bl = shaved_m / jump.body_len;
+                        jump.cut_applied = true;
+                    }
+                    if prev_vy > 0.0
+                        && cur_vy <= 0.0
+                        && !sample.grounded
+                        && !sample.ledge_attached
+                        && !jump.ceiling_bonked
+                    {
+                        jump.reached_apex = true;
+                    }
+                    if (sample.grounded && cur_vy <= 0.5) || sample.ledge_attached {
+                        self.flush_jump();
+                    }
                 }
             }
 
             if self.active_jump.is_none()
+                && !wall_kicked_this_tick
                 && !prev.ledge_attached
                 && !sample.ledge_attached
                 && cur_vy > 2.0 * body_len_f32
@@ -1004,6 +1062,7 @@ impl RolloutAccumulator {
                     cut_applied: false,
                     ceiling_bonked: false,
                     ledge_caught: false,
+                    wall_kicked: false,
                     reached_apex: false,
                 });
             }
@@ -1021,6 +1080,8 @@ impl RolloutAccumulator {
         if sample.ledge_attached {
             t.ledge_ticks += 1;
         }
+        t.wall_jumps = t.wall_jumps.max(u64::from(sample.wall_jumps));
+        t.wall_slide_ticks = t.wall_slide_ticks.max(u64::from(sample.wall_slide_ticks));
         t.speed_x_bl_sum += f64::from(sample.velocity.x.abs()) / body_len;
         let dx_goal = sample.goal.x - sample.position.x;
         let goal_far = dx_goal.abs() > sample.radius;
@@ -1106,6 +1167,8 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
     let mut active_ticks = 0_u64;
     let mut airborne_ticks = 0_u64;
     let mut ledge_ticks = 0_u64;
+    let mut wall_jumps = 0_u64;
+    let mut wall_slide_ticks = 0_u64;
     let mut speed_x_bl_sum = 0.0_f64;
     let mut vel_goal_aligned = 0_u64;
     let mut goal_far_ticks = 0_u64;
@@ -1178,6 +1241,8 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
             active_ticks += t.active_ticks;
             airborne_ticks += t.airborne_ticks;
             ledge_ticks += t.ledge_ticks;
+            wall_jumps += t.wall_jumps;
+            wall_slide_ticks += t.wall_slide_ticks;
             speed_x_bl_sum += t.speed_x_bl_sum;
             vel_goal_aligned += t.vel_goal_aligned_ticks;
             goal_far_ticks += t.goal_far_ticks;
@@ -1269,6 +1334,9 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
         fitness,
         airborne_fraction: ratio(airborne_ticks as f64, active_ticks as f64),
         ledge_fraction: ratio(ledge_ticks as f64, active_ticks as f64),
+        wall_jumps,
+        wall_jumps_per_visit: ratio(wall_jumps as f64, episodes as f64),
+        wall_slide_fraction: ratio(wall_slide_ticks as f64, active_ticks as f64),
         mean_speed_x_bl_s: ratio(speed_x_bl_sum, active_ticks as f64),
         vel_goal_aligned_fraction: ratio(vel_goal_aligned as f64, goal_far_ticks as f64),
         mean_horizontal_travel_bl: ratio(horiz_travel_sum, episodes as f64),
@@ -1406,6 +1474,9 @@ fn summarize_memory_dynamics(
                 total.ticks = total.ticks.saturating_add(acc.ticks);
                 for u in 0..RECURRENT_UNITS {
                     total.gate_sum[u] += acc.gate_sum[u];
+                    total.gate_min[u] = total.gate_min[u].min(acc.gate_min[u]);
+                    total.gate_max[u] = total.gate_max[u].max(acc.gate_max[u]);
+                    total.log_keep_sum[u] += acc.log_keep_sum[u];
                     total.act_sum[u] += acc.act_sum[u];
                     total.act_sq_sum[u] += acc.act_sq_sum[u];
                     total.sign_flips[u] = total.sign_flips[u].saturating_add(acc.sign_flips[u]);
@@ -1425,10 +1496,12 @@ fn summarize_memory_dynamics(
         .map(|unit| {
             let (gate_bias, fusion2_weight_rms) = stats[unit];
             let mean_gate = total.gate_sum[unit] / ticks_f;
-            let effective_half_life_s = if mean_gate >= 1.0 - 1e-6 {
+            let mean_log_keep = total.log_keep_sum[unit] / ticks_f;
+            let full_open_log = (-0.999_999_f64).ln_1p();
+            let effective_half_life_s = if mean_log_keep <= full_open_log + 1e-6 {
                 0.0
-            } else if mean_gate > 1e-6 {
-                (-ln2 / (1.0 - mean_gate).ln()) * step_seconds
+            } else if mean_log_keep < -1e-6 {
+                (-ln2 / mean_log_keep) * step_seconds
             } else {
                 999.0
             };
@@ -1436,6 +1509,8 @@ fn summarize_memory_dynamics(
                 unit,
                 gate_bias,
                 mean_gate,
+                gate_min: total.gate_min[unit],
+                gate_max: total.gate_max[unit],
                 effective_half_life_s,
                 activation_rms: (total.act_sq_sum[unit] / ticks_f).sqrt(),
                 mean_activation: total.act_sum[unit] / ticks_f,
@@ -2560,6 +2635,8 @@ fn summarize_population_spread(
         dive_fraction: ctrl_or_zero(|c| c.dive_fraction),
         airborne_fraction: extract(|b| b.airborne_fraction),
         ledge_fraction: extract(|b| b.ledge_fraction),
+        wall_jumps_per_visit: extract(|b| b.wall_jumps_per_visit),
+        wall_slide_fraction: extract(|b| b.wall_slide_fraction),
     }
 }
 

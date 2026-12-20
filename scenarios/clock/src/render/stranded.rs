@@ -5,7 +5,7 @@ use super::{
 use crate::{
     events::{FIXED_HZ, tanks::survivor::SUIT_SCALE},
     presentation::Bounds,
-    stranded::{Phase, Scene},
+    stranded::Phase,
 };
 use std::f32::consts::TAU;
 
@@ -90,7 +90,9 @@ pub(super) fn inlay(frame: &mut RenderFrame, at: Vec2, angle: f32) {
 /// itself, standing, walking, running, planting, riding its jetpack, fading
 /// as its beam lifts it out, or dead, going the color of the earth as it
 /// turns to dirt. They are drawn in front of the face, at `tick` of the run.
-pub(super) fn render(frame: &mut RenderFrame, scene: &Scene, tick: u64, layout: Layout) {
+pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
+    let scene = &state.stranded;
+    let tick = state.simulation_tick();
     let bounds = Bounds {
         min: Vec2::new(layout.bounds_min.x + layout.frame_width, layout.floor_y),
         max: Vec2::new(layout.bounds_max.x - layout.frame_width, layout.canopy_y),
@@ -109,6 +111,9 @@ pub(super) fn render(frame: &mut RenderFrame, scene: &Scene, tick: u64, layout: 
     let Some(spaceling) = &scene.spaceling else {
         return;
     };
+    if let Some(world) = state.arena.world() {
+        workshop::render(frame, world, spaceling, bounds);
+    }
     let scale = spaceling.scale;
     let color = TEAMS[spaceling.slot];
     // Dead, its suit dulls, and goes the color of the earth as it turns to

@@ -22,26 +22,37 @@ use layers::{
 };
 use std::sync::Arc;
 
-pub const ARCHITECTURE: &str = "polar-conv8x8-rayconv-diagrec48-leaky32-v4";
+pub const ARCHITECTURE: &str = "polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-v5";
 pub const DECISION_TICKS: u32 = 1;
 pub const PARAMETER_LIMIT: f32 = 8.0;
 pub const TRUNK_UNITS: usize = 48;
-pub const RECURRENT_UNITS: usize = 32;
+/// Fast fixed-leak units in `h2[0..16]` dedicated to reactive motor timing.
+pub const FAST_RECURRENT_UNITS: usize = 16;
+/// Minimal Gated Unit (MGU) input-gated latches in `h2[16..32]` for multi-second
+/// event memory (dead-end turnarounds, fork choices, ledge/climb phases).
+pub const LATCH_UNITS: usize = 16;
+pub const RECURRENT_UNITS: usize = FAST_RECURRENT_UNITS + LATCH_UNITS;
 /// Minimum per-unit leaky update rate `alpha` (~0.57 s half-life at 60 Hz).
 pub const LEAK_ALPHA_MIN: f32 = 0.02;
 /// Maximum per-unit leaky update rate `alpha` (~1-tick reactive update).
 pub const LEAK_ALPHA_MAX: f32 = 0.98;
 /// Initial leak logit for the fastest unit (`u00`, `alpha ≈ 0.90`).
 pub const LEAK_LOGIT_FAST: f32 = 2.2;
-/// Initial leak logit for the slowest unit (`u31`, `alpha ≈ 0.02`).
+/// Initial leak logit for the slowest fast-band unit in `h2[0..16]` (`u15`, `alpha ≈ 0.31`).
+pub const LEAK_LOGIT_MID: f32 = -0.8;
+/// Initial leak logit for the slowest diagonal `h1` unit (`u47`, `alpha ≈ 0.02`).
 pub const LEAK_LOGIT_SLOW: f32 = -3.9;
+/// Initial MGU latch gate bias range across `h2[16..32]` (`z ≈ 0.27` down to `z ≈ 0.011`
+/// resting, able to hold multi-second state when closed and write in 1–2 ticks when triggered).
+pub const LATCH_BIAS_FAST: f32 = -1.0;
+pub const LATCH_BIAS_SLOW: f32 = -4.5;
 /// Initial uniform bound for diagonal `h1` self-recurrence (`rec1.weight`).
 const REC1_DIAG_INIT_LIMIT: f32 = 0.25;
 
 /// Per-episode recurrent working memory carried across ticks for one [`C3Genome`] rollout:
-/// a 48-unit diagonal leaky sensory-fusion layer (`h1`) feeding a 32-unit dense
-/// leaky-recurrent decision trunk (`hidden` = `h2`). Starts at zero on episode
-/// entry and resets between visits.
+/// a 48-unit diagonal leaky sensory-fusion layer (`h1`) feeding a 32-unit hybrid
+/// decision trunk (`hidden` = `h2`: 16 fast leaky units + 16 MGU latches). Starts
+/// at zero on episode entry and resets between visits.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct C3State {
     pub h1: [f32; TRUNK_UNITS],
@@ -210,8 +221,10 @@ struct CompiledGenome {
     fusion1: PackedLinear,
     rec1_diag: [f32; TRUNK_UNITS],
     alpha1: [f32; TRUNK_UNITS],
-    fusion2_rec: PackedLinear,
-    alpha2: [f32; RECURRENT_UNITS],
+    fusion2_fast: PackedLinear,
+    fusion2_latch: PackedLinear,
+    latch_gate: PackedLinear,
+    alpha2: [f32; FAST_RECURRENT_UNITS],
     actor: DenseLinear,
 }
 
@@ -227,6 +240,18 @@ pub struct ActionTrace {
     pub hidden: [f32; RECURRENT_UNITS],
     pub gate: [f32; RECURRENT_UNITS],
 }
+
+/// Dense-perturbation scale factor applied on top of `tensor_sigma_scale` when
+/// perturbing all weights simultaneously (antithetic Rank-NES probes and
+/// directional consensus/momentum steps). With `REFERENCE_FAN_IN = 64` and
+/// `sigma = 0.05`, total genome L2 perturbation is `~0.52` (`~0.65` when Stuck),
+/// matching `base`/`layer` rather than overshooting `explore` across 5 layers.
+pub const DENSE_SIGMA_FACTOR: f32 = 0.08;
+const REC1_DIAG_DECAY_TARGET_RMS: f32 = 0.35;
+const BIAS_DECAY_TARGET_RMS: f32 = 0.25;
+const EXCESS_RMS_THRESHOLD_MULT: f32 = 2.5;
+const READOUT_BASE_WEIGHT_DECAY: f32 = 0.001;
+const EXCESS_RMS_WEIGHT_DECAY: f32 = 0.004;
 
 /// Reference fan-in (`64`) where per-tensor mutation sigma equals the caller's
 /// configured `sigma` unchanged.
@@ -374,7 +399,13 @@ fn shapes() -> BTreeMap<String, Vec<usize>> {
     expected.insert("rec1.weight".into(), vec![TRUNK_UNITS]);
     expected.insert("rec1.leak".into(), vec![TRUNK_UNITS]);
     expected.insert("rec2.weight".into(), vec![RECURRENT_UNITS, RECURRENT_UNITS]);
-    expected.insert("rec2.leak".into(), vec![RECURRENT_UNITS]);
+    expected.insert("rec2.leak".into(), vec![FAST_RECURRENT_UNITS]);
+    expected.insert("latch_gate.x_weight".into(), vec![LATCH_UNITS, TRUNK_UNITS]);
+    expected.insert(
+        "latch_gate.r_weight".into(),
+        vec![LATCH_UNITS, RECURRENT_UNITS],
+    );
+    expected.insert("latch_gate.bias".into(), vec![LATCH_UNITS]);
     expected
 }
 
@@ -386,16 +417,29 @@ impl C3Genome {
             .map(|(name, shape)| {
                 // A fan-in scaled uniform initialization keeps wide spatial and fusion
                 // layers responsive to input. Leaky recurrent rates span reactive
-                // (~1-tick) to multi-second retention at 60 Hz; diagonal `rec1.weight`
-                // starts modestly scaled so `h1` stays stable; biases start at zero.
+                // (~1-tick) to slow retention; MGU latch gate biases span closed-by-default
+                // multi-second hold ladders; diagonal `rec1.weight` starts modestly scaled
+                // so `h1` stays stable; other biases start at zero.
                 let fan_in = shape[1..].iter().product::<usize>();
                 let limit = (3.0 / fan_in as f32).sqrt();
                 let count = shape.iter().product::<usize>();
-                let values = if name == "rec1.leak" || name == "rec2.leak" {
+                let values = if name == "rec1.leak" {
                     let denom = count.saturating_sub(1).max(1) as f32;
                     let span = LEAK_LOGIT_FAST - LEAK_LOGIT_SLOW;
                     (0..count)
                         .map(|i| LEAK_LOGIT_FAST - span * (i as f32 / denom))
+                        .collect()
+                } else if name == "rec2.leak" {
+                    let denom = count.saturating_sub(1).max(1) as f32;
+                    let span = LEAK_LOGIT_FAST - LEAK_LOGIT_MID;
+                    (0..count)
+                        .map(|i| LEAK_LOGIT_FAST - span * (i as f32 / denom))
+                        .collect()
+                } else if name == "latch_gate.bias" {
+                    let denom = count.saturating_sub(1).max(1) as f32;
+                    let span = LATCH_BIAS_FAST - LATCH_BIAS_SLOW;
+                    (0..count)
+                        .map(|i| LATCH_BIAS_FAST - span * (i as f32 / denom))
                         .collect()
                 } else if name == "rec1.weight" {
                     (0..count)
@@ -438,13 +482,28 @@ impl C3Genome {
             .try_into()
             .expect("validated C3 rec1 diagonal weights");
         let alpha1 = leak_alphas_from_logits::<TRUNK_UNITS>(&file.weights["rec1.leak"].values);
-        let fusion2_rec = PackedLinear::from_concat(
+        let fusion2_fast = PackedLinear::from_concat_rows(
             &file.weights["fusion2.weight"],
             &file.weights["rec2.weight"],
             &file.weights["fusion2.bias"],
+            0..FAST_RECURRENT_UNITS,
         )
-        .expect("validated C3 fusion2/rec2 weights");
-        let alpha2 = leak_alphas_from_logits::<RECURRENT_UNITS>(&file.weights["rec2.leak"].values);
+        .expect("validated C3 fusion2 fast weights");
+        let fusion2_latch = PackedLinear::from_concat_rows(
+            &file.weights["fusion2.weight"],
+            &file.weights["rec2.weight"],
+            &file.weights["fusion2.bias"],
+            FAST_RECURRENT_UNITS..RECURRENT_UNITS,
+        )
+        .expect("validated C3 fusion2 latch weights");
+        let latch_gate = PackedLinear::from_concat(
+            &file.weights["latch_gate.x_weight"],
+            &file.weights["latch_gate.r_weight"],
+            &file.weights["latch_gate.bias"],
+        )
+        .expect("validated C3 latch_gate weights");
+        let alpha2 =
+            leak_alphas_from_logits::<FAST_RECURRENT_UNITS>(&file.weights["rec2.leak"].values);
         let actor =
             DenseLinear::from_tensors(&file.weights["actor.weight"], &file.weights["actor.bias"])
                 .expect("validated C3 actor weights");
@@ -456,7 +515,9 @@ impl C3Genome {
                 fusion1,
                 rec1_diag,
                 alpha1,
-                fusion2_rec,
+                fusion2_fast,
+                fusion2_latch,
+                latch_gate,
                 alpha2,
                 actor,
             }),
@@ -597,9 +658,10 @@ impl C3Genome {
     /// Surgically mutates a single uniformly chosen output row of `actor`
     /// (`Move`, `Jump`, `Run`, or `Dive` — `RECURRENT_UNITS` weights + 1 bias)
     /// without altering any other output row or upstream vision/memory layer.
-    /// Half of draws perform a polarity/re-centering escape (negating the row
-    /// weights and bias at dampened scale plus noise) so deeply saturated
-    /// binary heads (e.g. `Dive` stuck at 99.9% ON) can cross zero in one step.
+    /// Cycles three modes: gentle row tuning, zero-recentering (halving row
+    /// weights and centering bias near zero so dead heads like `Run` can wake
+    /// conditionally), and polarity-flip escape (negating dampened weights and
+    /// bias so deeply saturated heads can cross zero in one step).
     pub fn mutated_actor_row(
         &self,
         draws: &mut EvolutionDraws,
@@ -607,6 +669,9 @@ impl C3Genome {
     ) -> Result<Self, ModelError> {
         if !(0.0..=PARAMETER_LIMIT).contains(&sigma) {
             return Err(ModelError("invalid C3 mutation sigma".into()));
+        }
+        if sigma == 0.0 {
+            return Ok(self.clone());
         }
         let mut file = self.file.clone();
         let Some(bias_tensor) = file.weights.get("actor.bias") else {
@@ -617,24 +682,241 @@ impl C3Genome {
             return Ok(Self::from_file(file));
         }
         let row = draws.index(rows);
-        let flip_escape = draws.index(2) == 0;
+        // 0 = tune, 1 = zero-recenter, 2 = polarity flip escape
+        let mode = draws.index(3);
         if let Some(weight_tensor) = file.weights.get_mut("actor.weight") {
             let cols = weight_tensor.shape.get(1).copied().unwrap_or(0);
             let row_slice = &mut weight_tensor.values[row * cols..(row + 1) * cols];
-            let weight_sigma = sigma * 1.25;
+            let weight_sigma = sigma * if mode == 0 { 1.0 } else { 1.25 };
             for w in row_slice {
-                let base = if flip_escape { -*w * 0.5 } else { *w };
+                let base = match mode {
+                    0 => *w,
+                    1 => *w * 0.5,
+                    _ => -*w * 0.5,
+                };
                 *w =
                     (base + draws.normal() * weight_sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
             }
         }
         if let Some(bias_tensor) = file.weights.get_mut("actor.bias") {
-            let bias_sigma = sigma * if flip_escape { 2.5 } else { 2.0 };
+            let bias_sigma = sigma
+                * match mode {
+                    0 => 1.5,
+                    1 => 2.0,
+                    _ => 2.5,
+                };
             let b = &mut bias_tensor.values[row];
-            let base = if flip_escape { -*b * 0.5 } else { *b };
+            let base = match mode {
+                0 => *b,
+                1 => 0.0,
+                _ => -*b * 0.5,
+            };
             *b = (base + draws.normal() * bias_sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
         }
         Ok(Self::from_file(file))
+    }
+
+    /// Mutates one uniformly chosen `h2` recurrent unit's complete coupled
+    /// circuit across `fusion2`, `rec2`, `latch_gate`, and `actor` simultaneously:
+    /// - `fusion2.weight[u, *]` + `fusion2.bias[u]` (sensory intake into unit `u`)
+    /// - `rec2.weight[u, *]` + `rec2.weight[*, u]` (recurrence)
+    /// - fast leaky (`u < 16`): `rec2.leak[u]` + `latch_gate.r_weight[*, u]`
+    /// - MGU latch (`u >= 16`, `m = u - 16`): `latch_gate.x_weight[m, *]` +
+    ///   `latch_gate.r_weight[m, *]` + `latch_gate.r_weight[*, u]` + `latch_gate.bias[m]`
+    /// - `actor.weight[*, u]` (action readout from unit `u`)
+    pub fn mutated_recurrent_unit(
+        &self,
+        draws: &mut EvolutionDraws,
+        sigma: f32,
+    ) -> Result<Self, ModelError> {
+        if !(0.0..=PARAMETER_LIMIT).contains(&sigma) {
+            return Err(ModelError("invalid C3 mutation sigma".into()));
+        }
+        if sigma == 0.0 {
+            return Ok(self.clone());
+        }
+        let mut file = self.file.clone();
+        let unit = draws.index(RECURRENT_UNITS);
+        let perturb = |v: &mut f32, local_sigma: f32, draws: &mut EvolutionDraws| {
+            *v = (*v + draws.normal() * local_sigma).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+        };
+        if let Some(f2_w) = file.weights.get_mut("fusion2.weight") {
+            let scale = tensor_sigma_scale("fusion2.weight", &f2_w.shape);
+            let cols = f2_w.shape[1];
+            for w in &mut f2_w.values[unit * cols..(unit + 1) * cols] {
+                perturb(w, sigma * scale, draws);
+            }
+        }
+        if let Some(f2_b) = file.weights.get_mut("fusion2.bias") {
+            perturb(&mut f2_b.values[unit], sigma, draws);
+        }
+        if let Some(r2_w) = file.weights.get_mut("rec2.weight") {
+            let scale = tensor_sigma_scale("rec2.weight", &r2_w.shape);
+            let cols = r2_w.shape[1];
+            for w in &mut r2_w.values[unit * cols..(unit + 1) * cols] {
+                perturb(w, sigma * scale, draws);
+            }
+            for row in 0..r2_w.shape[0] {
+                if row != unit {
+                    perturb(&mut r2_w.values[row * cols + unit], sigma * scale, draws);
+                }
+            }
+        }
+        if unit < FAST_RECURRENT_UNITS {
+            if let Some(r2_l) = file.weights.get_mut("rec2.leak") {
+                perturb(&mut r2_l.values[unit], sigma * 1.5, draws);
+            }
+            if let Some(lg_r) = file.weights.get_mut("latch_gate.r_weight") {
+                let scale = tensor_sigma_scale("latch_gate.r_weight", &lg_r.shape);
+                let cols = lg_r.shape[1];
+                for row in 0..lg_r.shape[0] {
+                    perturb(&mut lg_r.values[row * cols + unit], sigma * scale, draws);
+                }
+            }
+        } else {
+            let m = unit - FAST_RECURRENT_UNITS;
+            if let Some(lg_x) = file.weights.get_mut("latch_gate.x_weight") {
+                let scale = tensor_sigma_scale("latch_gate.x_weight", &lg_x.shape);
+                let cols = lg_x.shape[1];
+                for w in &mut lg_x.values[m * cols..(m + 1) * cols] {
+                    perturb(w, sigma * scale, draws);
+                }
+            }
+            if let Some(lg_r) = file.weights.get_mut("latch_gate.r_weight") {
+                let scale = tensor_sigma_scale("latch_gate.r_weight", &lg_r.shape);
+                let cols = lg_r.shape[1];
+                for w in &mut lg_r.values[m * cols..(m + 1) * cols] {
+                    perturb(w, sigma * scale, draws);
+                }
+                for row in 0..lg_r.shape[0] {
+                    if row != m {
+                        perturb(&mut lg_r.values[row * cols + unit], sigma * scale, draws);
+                    }
+                }
+            }
+            if let Some(lg_b) = file.weights.get_mut("latch_gate.bias") {
+                perturb(&mut lg_b.values[m], sigma * 1.5, draws);
+            }
+        }
+        if let Some(act_w) = file.weights.get_mut("actor.weight") {
+            let scale = tensor_sigma_scale("actor.weight", &act_w.shape);
+            let cols = act_w.shape[1];
+            for row in 0..act_w.shape[0] {
+                perturb(&mut act_w.values[row * cols + unit], sigma * scale, draws);
+            }
+        }
+        Ok(Self::from_file(file))
+    }
+
+    /// Generates an antithetic (mirrored) pair of dense full-genome probes
+    /// `(parent + step * eps, parent - step * eps)` together with the raw
+    /// unit-Gaussian perturbation vector `eps` for Rank-NES gradient estimation.
+    pub fn mutated_antithetic_pair(
+        &self,
+        draws: &mut EvolutionDraws,
+        sigma: f32,
+    ) -> Result<(Self, Self, Vec<f32>), ModelError> {
+        if !(0.0..=PARAMETER_LIMIT).contains(&sigma) {
+            return Err(ModelError("invalid C3 mutation sigma".into()));
+        }
+        let param_count = self.parameter_count();
+        let mut eps = Vec::with_capacity(param_count);
+        let mut plus = self.file.clone();
+        let mut minus = self.file.clone();
+        let dense_sigma = sigma * DENSE_SIGMA_FACTOR;
+        for ((name, t_plus), (_, t_minus)) in plus.weights.iter_mut().zip(minus.weights.iter_mut())
+        {
+            let step = dense_sigma * tensor_sigma_scale(name, &t_plus.shape);
+            for (vp, vm) in t_plus.values.iter_mut().zip(t_minus.values.iter_mut()) {
+                let z = draws.normal();
+                eps.push(z);
+                let delta = step * z;
+                let base = *vp;
+                *vp = (base + delta).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+                *vm = (base - delta).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+            }
+        }
+        Ok((Self::from_file(plus), Self::from_file(minus), eps))
+    }
+
+    /// Applies a dense parameter-space direction normalized to unit RMS and
+    /// scaled by `sigma * DENSE_SIGMA_FACTOR * tensor_sigma_scale`, used for
+    /// Rank-NES consensus and evolution-path momentum proposals.
+    pub fn with_scaled_direction(&self, direction: &[f32], sigma: f32) -> Result<Self, ModelError> {
+        if !(0.0..=PARAMETER_LIMIT).contains(&sigma) {
+            return Err(ModelError("invalid C3 mutation sigma".into()));
+        }
+        let param_count = self.parameter_count();
+        if direction.len() != param_count {
+            return Err(ModelError("C3 direction length mismatch".into()));
+        }
+        if sigma == 0.0 || param_count == 0 {
+            return Ok(self.clone());
+        }
+        let sum_sq: f64 = direction.iter().map(|&v| f64::from(v).powi(2)).sum();
+        let rms = (sum_sq / param_count as f64).sqrt();
+        if !rms.is_finite() || rms <= 1e-12 {
+            return Ok(self.clone());
+        }
+        let inv_rms = (1.0 / rms) as f32;
+        let dense_sigma = sigma * DENSE_SIGMA_FACTOR;
+        let mut file = self.file.clone();
+        let mut offset = 0usize;
+        for (name, tensor) in &mut file.weights {
+            let step = dense_sigma * tensor_sigma_scale(name, &tensor.shape) * inv_rms;
+            for v in &mut tensor.values {
+                *v = (*v + step * direction[offset]).clamp(-PARAMETER_LIMIT, PARAMETER_LIMIT);
+                offset += 1;
+            }
+        }
+        Ok(Self::from_file(file))
+    }
+
+    /// Applies gentle weight decay to prevent readout layers (`actor`, `query`)
+    /// from saturating and locking out upstream recurrent/spatial learning.
+    /// Leak logits (`rec1.leak`, `rec2.leak`) and MGU latch gate biases
+    /// (`latch_gate.bias`) are never decayed so evolved multi-second retention
+    /// timescales stay intact.
+    pub fn with_soft_weight_decay(&self) -> Self {
+        let mut file = self.file.clone();
+        let mut changed = false;
+        for (name, tensor) in &mut file.weights {
+            if name.ends_with(".leak") || name == "latch_gate.bias" || tensor.values.is_empty() {
+                continue;
+            }
+            let target_rms = if name.ends_with(".bias") {
+                BIAS_DECAY_TARGET_RMS
+            } else if tensor.shape.len() < 2 {
+                REC1_DIAG_DECAY_TARGET_RMS
+            } else {
+                let fan_in: usize = tensor.shape[1..].iter().product();
+                (1.0 / fan_in.max(1) as f32).sqrt()
+            };
+            let sum_sq: f64 = tensor.values.iter().map(|&v| f64::from(v).powi(2)).sum();
+            let rms = (sum_sq / tensor.values.len() as f64).sqrt() as f32;
+            let mut decay = if name.starts_with("actor.") || name.starts_with("query.") {
+                READOUT_BASE_WEIGHT_DECAY
+            } else {
+                0.0
+            };
+            let threshold = target_rms * EXCESS_RMS_THRESHOLD_MULT;
+            if rms > threshold {
+                let excess = (rms / threshold - 1.0).min(2.0);
+                decay += EXCESS_RMS_WEIGHT_DECAY * excess;
+            }
+            if decay > 0.0 {
+                let keep = 1.0 - decay;
+                for v in &mut tensor.values {
+                    *v *= keep;
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            Self::from_file(file)
+        } else {
+            self.clone()
+        }
     }
 
     /// The root mean square difference between two genomes' weights.
@@ -761,18 +1043,24 @@ impl C3Genome {
         Ok(Self::from_file(file))
     }
 
-    /// Returns `(rec2_leak_logit, outgoing_actor_rms)` for each of the
-    /// decision-layer leaky-recurrent units so offline and live analysis tools
-    /// can inspect evolved retention timescales and actor readout strength.
+    /// Returns `(gate_bias_or_leak_logit, outgoing_actor_rms)` for each of the
+    /// `h2` decision-layer recurrent units (`rec2.leak[0..16]` for fast leaky
+    /// units and `latch_gate.bias[0..16]` for MGU latches).
     pub fn recurrent_unit_stats(&self) -> [(f32, f32); RECURRENT_UNITS] {
         let leak_logits = &self.file.weights["rec2.leak"].values;
+        let latch_biases = &self.file.weights["latch_gate.bias"].values;
         let actor_w = &self.file.weights["actor.weight"].values;
         let rows = CREATURE_SLOTS.len();
         std::array::from_fn(|unit| {
             let sum_sq: f64 = (0..rows)
                 .map(|row| f64::from(actor_w[row * RECURRENT_UNITS + unit]).powi(2))
                 .sum();
-            (leak_logits[unit], (sum_sq / rows as f64).sqrt() as f32)
+            let bias = if unit < FAST_RECURRENT_UNITS {
+                leak_logits[unit]
+            } else {
+                latch_biases[unit - FAST_RECURRENT_UNITS]
+            };
+            (bias, (sum_sq / rows as f64).sqrt() as f32)
         })
     }
 
@@ -917,12 +1205,41 @@ impl C3Genome {
         let mut f2_in = [0.0_f32; TRUNK_UNITS + RECURRENT_UNITS];
         f2_in[..TRUNK_UNITS].copy_from_slice(&next_h1);
         f2_in[TRUNK_UNITS..].copy_from_slice(&state.hidden);
-        let mut cand2 = [0.0_f32; RECURRENT_UNITS];
-        self.compiled.fusion2_rec.run_into(&f2_in, &mut cand2, true);
+
+        let mut gate_pre = [0.0_f32; LATCH_UNITS];
+        self.compiled
+            .latch_gate
+            .run_into(&f2_in, &mut gate_pre, false);
+        let mut latch_z = [0.0_f32; LATCH_UNITS];
+        fast_sigmoid_16_into(&gate_pre, &mut latch_z);
+
+        let mut cand_fast = [0.0_f32; FAST_RECURRENT_UNITS];
+        self.compiled
+            .fusion2_fast
+            .run_into(&f2_in, &mut cand_fast, true);
+
+        for i in 0..LATCH_UNITS {
+            f2_in[TRUNK_UNITS + FAST_RECURRENT_UNITS + i] *= latch_z[i];
+        }
+        let mut cand_latch = [0.0_f32; LATCH_UNITS];
+        self.compiled
+            .fusion2_latch
+            .run_into(&f2_in, &mut cand_latch, true);
+
         let mut next_h2 = [0.0_f32; RECURRENT_UNITS];
-        for i in 0..RECURRENT_UNITS {
+        let mut gate = [0.0_f32; RECURRENT_UNITS];
+        for i in 0..FAST_RECURRENT_UNITS {
+            let a = self.compiled.alpha2[i];
+            gate[i] = a;
             let prev = state.hidden[i];
-            next_h2[i] = (prev + self.compiled.alpha2[i] * (cand2[i] - prev)).clamp(-1.0, 1.0);
+            next_h2[i] = (prev + a * (cand_fast[i] - prev)).clamp(-1.0, 1.0);
+        }
+        for m in 0..LATCH_UNITS {
+            let u = FAST_RECURRENT_UNITS + m;
+            let z = latch_z[m];
+            gate[u] = z;
+            let prev = state.hidden[u];
+            next_h2[u] = (prev + z * (cand_latch[m] - prev)).clamp(-1.0, 1.0);
         }
 
         let mut actions = [0.0_f32; 4];
@@ -934,7 +1251,7 @@ impl C3Genome {
                 h1: next_h1,
                 hidden: next_h2,
             },
-            self.compiled.alpha2,
+            gate,
         ))
     }
 
@@ -1021,21 +1338,57 @@ impl C3Genome {
         let mut f2_in = [0.0_f32; TRUNK_UNITS + RECURRENT_UNITS];
         f2_in[..TRUNK_UNITS].copy_from_slice(&active_h1);
         f2_in[TRUNK_UNITS..].copy_from_slice(&prev_h2);
-        let mut cand2 = [0.0_f32; RECURRENT_UNITS];
-        self.compiled.fusion2_rec.run_into(&f2_in, &mut cand2, true);
+
+        let mut gate_pre = [0.0_f32; LATCH_UNITS];
+        self.compiled
+            .latch_gate
+            .run_into(&f2_in, &mut gate_pre, false);
+        let mut latch_z = [0.0_f32; LATCH_UNITS];
+        fast_sigmoid_16_into(&gate_pre, &mut latch_z);
+
+        let mut cand_fast = [0.0_f32; FAST_RECURRENT_UNITS];
+        self.compiled
+            .fusion2_fast
+            .run_into(&f2_in, &mut cand_fast, true);
+
+        for i in 0..LATCH_UNITS {
+            f2_in[TRUNK_UNITS + FAST_RECURRENT_UNITS + i] *= latch_z[i];
+        }
+        let mut cand_latch = [0.0_f32; LATCH_UNITS];
+        self.compiled
+            .fusion2_latch
+            .run_into(&f2_in, &mut cand_latch, true);
+
         let mut active_h2 = [0.0_f32; RECURRENT_UNITS];
         let mut carried_h2 = [0.0_f32; RECURRENT_UNITS];
-        let mut eff_alpha2 = self.compiled.alpha2;
-        for i in 0..RECURRENT_UNITS {
+        let mut eff_gate = [0.0_f32; RECURRENT_UNITS];
+        for i in 0..FAST_RECURRENT_UNITS {
             if (mask2 >> i) & 1 == 0 {
-                active_h2[i] = cand2[i];
+                active_h2[i] = cand_fast[i];
                 carried_h2[i] = 0.0;
-                eff_alpha2[i] = 0.0;
+                eff_gate[i] = 0.0;
             } else {
+                let a = self.compiled.alpha2[i];
                 let prev = prev_h2[i];
-                let h = (prev + self.compiled.alpha2[i] * (cand2[i] - prev)).clamp(-1.0, 1.0);
+                let h = (prev + a * (cand_fast[i] - prev)).clamp(-1.0, 1.0);
                 active_h2[i] = h;
                 carried_h2[i] = h;
+                eff_gate[i] = a;
+            }
+        }
+        for m in 0..LATCH_UNITS {
+            let u = FAST_RECURRENT_UNITS + m;
+            if (mask2 >> u) & 1 == 0 {
+                active_h2[u] = cand_latch[m];
+                carried_h2[u] = 0.0;
+                eff_gate[u] = 0.0;
+            } else {
+                let z = latch_z[m];
+                let prev = prev_h2[u];
+                let h = (prev + z * (cand_latch[m] - prev)).clamp(-1.0, 1.0);
+                active_h2[u] = h;
+                carried_h2[u] = h;
+                eff_gate[u] = z;
             }
         }
 
@@ -1048,7 +1401,7 @@ impl C3Genome {
                 h1: carried_h1,
                 hidden: carried_h2,
             },
-            eff_alpha2,
+            eff_gate,
         ))
     }
 }

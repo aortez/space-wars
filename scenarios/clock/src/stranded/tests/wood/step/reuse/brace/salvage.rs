@@ -275,7 +275,8 @@ fn rain_on_the_last_tick_of_dismantling_preserves_the_pair() {
 fn rebuild_after_change(build: &mut Build, minute: u8) {
     remove_support(build, minute, 400);
     let state = &mut build.state;
-    let flood_at = state.simulation_tick() + 3500;
+    // Start the downpour while the pilot is back on the spare step.
+    let flood_at = state.simulation_tick() + 3485;
     build.home = rebuild(
         state,
         build.home,
@@ -566,7 +567,7 @@ fn the_pair_can_be_opened_on_a_low_bank_even_when_the_step_lands_on_end() {
     let world = build.state.arena.world_mut().unwrap();
     for wood in [build.step, build.cleat] {
         let mass = world.body_mass(wood).unwrap();
-        assert!(world.apply_impulse(wood, Vec2::X * (mass * 0.15), true));
+        assert!(world.apply_impulse(wood, Vec2::X * (mass * 0.16), true));
     }
     let Build {
         mut state,

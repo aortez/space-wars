@@ -215,19 +215,35 @@ impl PackedLinear {
         weight_b: &Tensor,
         bias: &Tensor,
     ) -> Result<Self, &'static str> {
+        let out_dim = weight_a.shape.first().copied().unwrap_or(0);
+        Self::from_concat_rows(weight_a, weight_b, bias, 0..out_dim)
+    }
+
+    /// Packs a 16-aligned row slice `rows` of two row-aligned weight matrices
+    /// `[total_out, in_a]` and `[total_out, in_b]` plus `bias[rows]` into a
+    /// single `PackedLinear` with `out_dim = rows.len()` and `in_dim = in_a + in_b`.
+    pub(crate) fn from_concat_rows(
+        weight_a: &Tensor,
+        weight_b: &Tensor,
+        bias: &Tensor,
+        rows: std::ops::Range<usize>,
+    ) -> Result<Self, &'static str> {
         if weight_a.shape.len() != 2 || weight_b.shape.len() != 2 || bias.shape.len() != 1 {
             return Err("invalid linear tensor rank");
         }
-        let out_dim = weight_a.shape[0];
+        let total_out = weight_a.shape[0];
         let in_a = weight_a.shape[1];
         let in_b = weight_b.shape[1];
-        if out_dim == 0
+        let out_dim = rows.len();
+        if total_out == 0
+            || out_dim == 0
+            || rows.end > total_out
             || !out_dim.is_multiple_of(16)
-            || weight_b.shape[0] != out_dim
-            || bias.shape[0] != out_dim
-            || weight_a.values.len() != out_dim * in_a
-            || weight_b.values.len() != out_dim * in_b
-            || bias.values.len() != out_dim
+            || weight_b.shape[0] != total_out
+            || bias.shape[0] != total_out
+            || weight_a.values.len() != total_out * in_a
+            || weight_b.values.len() != total_out * in_b
+            || bias.values.len() != total_out
         {
             return Err("invalid concatenated packed linear tensor shape");
         }
@@ -235,7 +251,7 @@ impl PackedLinear {
         let num_blocks = out_dim / 16;
         let mut blocks = vec![[0.0; 16]; num_blocks * in_dim];
         for b in 0..num_blocks {
-            let base_row = b * 16;
+            let base_row = rows.start + b * 16;
             let dst = &mut blocks[b * in_dim..(b + 1) * in_dim];
             for k in 0..16 {
                 let src_a = &weight_a.values[(base_row + k) * in_a..(base_row + k + 1) * in_a];
@@ -252,7 +268,7 @@ impl PackedLinear {
             in_dim,
             out_dim,
             blocks,
-            bias: bias.values.clone(),
+            bias: bias.values[rows].to_vec(),
         })
     }
 

@@ -13,7 +13,7 @@ pub(super) fn advance_to(state: &mut ClockState, tick: u64) {
 // Start rain as soon as the fight ends. Half a second after the drain,
 // start the tree that supplies a step on the 5 and a spare on the 0.
 fn build_on_five() -> (ClockState, Block, BodyId) {
-    let mut state = first_shower_after(16. / 9., 9715, [5, 53, 2], advance_clock, 0);
+    let mut state = first_shower_after(16. / 9., 9715, [5, 53, 3], advance_clock, 0);
     for _ in 0..SECOND / 2 {
         advance_clock(&mut state);
     }

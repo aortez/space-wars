@@ -7,24 +7,30 @@ Stage 1 of moving Clock duck training from 1D heightfield execution to genuine
 ## Goals and constraints
 
 1. **No gameplay cheats.** The duck keeps its ordinary moveset, controls
-   (`move`, `jump`, `run`, `dive`, ledge catch/climb/release), and unified
+   (`move`, `jump`, `run`, `dive`, ledge catch/climb/release, strict
+   Transformice-style `Away + Jump` wall-jumps and ledge wall-kicks, and
+   wall-slide damping while pushing into a vertical wall), and unified
    regenerating organism energy (`energy_fraction` in `CreatureBody`:
-   standing refills in 2 s, full walking is break-even, sprinting and ledge
-   hanging drain at `-0.25/s`, jumping spends `0.12` takeoff + `0.19/s`
-   ascent hold with soft `0.65x` low-energy velocity fatigue below `0.20`)
-   identically for brains, people, and the scripted baseline.
+   standing refills in 2 s at `+0.50/s`, full walking recovers gently at
+   `+0.15/s`, sprinting and ledge hanging drain at `-0.25/s`, ground jumping
+   spends `0.12` takeoff + `0.19/s` ascent hold with soft `0.65x` low-energy
+   velocity fatigue below `0.20`, and wall-jumping spends `0.17` takeoff +
+   `0.19/s` ascent hold with a hard `0.08` energy minimum so wall climbs stay
+   bounded) identically for brains and human players (`PlayerControl` path; the
+   scripted baseline runs the older planned-jump driver without wall kicks or
+   wall slides).
 2. **Unchanged C3 senses and recurrent working memory.** Courses stay inside Clock's
    `PhysicsWorld` and reuse `creature_polar_v2` without changing input dimensions,
-   so `goal_com_y` plus full 360° polar geometry drive decisions directly. The v4
-   `17,012`-parameter `C3Genome` (`polar-conv8x8-rayconv-diagrec48-leaky32-v4`)
+   so `goal_com_y` plus full 360° polar geometry drive decisions directly. The v5
+   `18,292`-parameter `C3Genome` (`polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-v5`)
    encodes the 128 polar rays with a 2-layer 1D circular conv + 16-sector max pool
    (replacing the `16,416`-parameter dense `rays_fc`) and runs all senses and
    `prev_ctrl` through a 48-unit diagonal leaky sensory-fusion layer (`h1`) into
-   a 32-unit dense leaky-recurrent decision trunk (`h2`, each with per-unit
-   learned leak rates `α ∈ [0.02, 0.98]` initialized across reactive to
-   multi-second retention half-lives at 60 Hz) with no stateless bypass around
-   recurrence, matching DirtSim's leaky-recurrent duck design while keeping every
-   recurrent and spatial pathway compact enough for 50-genome ES to sculpt.
+   a 32-unit hybrid recurrent decision trunk (`h2`: 16 fast leaky units for
+   reactive motor timing plus 16 input-gated MGU latches initialized with
+   closed-by-default multi-second hold biases) with no stateless bypass around
+   recurrence, keeping every recurrent and spatial pathway compact enough for
+   50-genome ES to sculpt while supporting multi-second branch memory.
 3. **Path to physical clock digits.** Clock's `800×480` room is `136.4 m` wide
    (`100r`) and `68.7 m` tall (`50.4r`) from `floor_y` to `canopy_y`. Keeping
    digits dimmed in the background during Stage 1 training keeps courses
@@ -125,7 +131,7 @@ On 2D portal courses, each visit runs:
    on `wp.surface`), preventing ceiling-underside tagging.
 3. After the final waypoint, open the exit portal and point `goal` at it.
 
-Scoring preserves the six-term lexicographic `Score` layout (`clock_duck_arrival_v16`)
+Scoring preserves the six-term lexicographic `Score` layout (`clock_duck_arrival_v18`)
 so the existing UI plot, score table, and both-doors fitness ranking work across
 both legacy 1D and new 2D courses:
 
