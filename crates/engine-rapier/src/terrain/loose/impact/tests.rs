@@ -376,3 +376,41 @@ fn translating_support_uses_prescribed_velocity_and_contact_work_is_bounded() {
     world.set_next_kinematic_pose(floor, position, 0.1);
     assert!((world.incoming_motion(floor, DT).unwrap().angular_velocity - 6.0).abs() < 1e-4);
 }
+
+#[test]
+fn between_solve_and_fracture_only_a_score_on_the_same_surface_keeps_the_hit() {
+    for (prior_edit, damage, kept) in [(false, 5, true), (false, 100, false), (true, 5, false)] {
+        let (mut world, mut field, mut pool) = fixture(12., 0., config());
+        for _ in 0..180 {
+            solve(&mut world, &field, &mut pool);
+            if !pool.impact.pending.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(pool.impact.pending.len(), 1);
+        let mut next = 100;
+        let edit = |amount| TerrainEdit {
+            brush: Brush::Circle {
+                center: CellCoord::new(2, 2),
+                radius: 0,
+            },
+            mode: EditMode::Damage(amount),
+        };
+        if prior_edit {
+            let plan = PreparedRelease::new(&field.terrain, &[edit(1)]).unwrap();
+            pool.commit(&mut world, view(&mut field), plan, &mut next)
+                .unwrap();
+        }
+        let plan =
+            PreparedRelease::from_edits(&field.terrain, [MaterialEdit::Discard(edit(damage))])
+                .unwrap();
+        pool.commit_abrasion(&mut world, view(&mut field), plan, &mut next)
+            .unwrap();
+        let hit = pool
+            .fracture_impacts(&mut world, [view(&mut field)], &mut next, 64)
+            .unwrap();
+        assert_eq!(hit.is_some(), kept);
+        assert_eq!(pool.impact_diagnostics().stale_hits, u64::from(!kept));
+        assert!(pool.impact.pending.is_empty());
+    }
+}

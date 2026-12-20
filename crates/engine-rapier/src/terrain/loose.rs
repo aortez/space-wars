@@ -146,6 +146,45 @@ impl PreparedRelease {
         })
     }
 
+    /// Split newly disconnected islands along pre-existing joints. Group
+    /// keys refer to the source grid, before either crop. Adjoining cells
+    /// sharing a key stay together. No bodies are published before commit.
+    pub fn split_detached<K: Ord>(
+        mut self,
+        mut key: impl FnMut(engine_terrain::CellCoord) -> K,
+    ) -> Result<Self, TerrainError> {
+        use engine_terrain::CellCoord;
+        let mut pieces = Vec::new();
+        for mut island in self.detached {
+            let mut groups = BTreeMap::<K, Vec<CellCoord>>::new();
+            let field = &island.terrain;
+            for (i, cell) in field.cells().iter().enumerate() {
+                if cell.material == MaterialId::VOID {
+                    continue;
+                }
+                let w = field.width() as usize;
+                let at = CellCoord::new((i % w) as i32, (i / w) as i32);
+                let source = self
+                    .source
+                    .local_to_cell(island.parent_offset + field.cell_center(at))
+                    .ok_or(TerrainError("crop outside source"))?;
+                groups.entry(key(source)).or_default().push(at);
+            }
+            if groups.len() <= 1 {
+                pieces.push(island);
+                continue;
+            }
+            for group in groups.into_values() {
+                for mut piece in island.terrain.extract_cells(&group)? {
+                    piece.parent_offset += island.parent_offset;
+                    pieces.push(piece);
+                }
+            }
+        }
+        self.detached = pieces;
+        Ok(self)
+    }
+
     pub fn grain_count(&self) -> usize {
         self.grains.len()
     }
@@ -227,6 +266,9 @@ pub struct LooseTerrain {
     settling: BTreeMap<PhysicsId, deposition::SettlingState>,
     deposited_cells: u64,
     settling_diagnostics: SettlingDiagnostics,
+    // Last classification in pool order, so a transfer between settling
+    // passes can retire just its own diagnostic count.
+    settling_reasons: Vec<deposition::Reason>,
     settling_work: SettlingWork,
     // Pure failure memoization: clearing it changes work, not simulation state.
     failed_packing: BTreeMap<PhysicsId, deposition::Failure>,
@@ -255,6 +297,7 @@ impl LooseTerrain {
             settling: BTreeMap::new(),
             deposited_cells: 0,
             settling_diagnostics: SettlingDiagnostics::default(),
+            settling_reasons: Vec::new(),
             settling_work: SettlingWork::default(),
             failed_packing: BTreeMap::new(),
             slumping: slumping::SlumpingState::default(),
@@ -327,7 +370,41 @@ impl LooseTerrain {
         )))?;
         let body = grain.body();
         self.grains.push(grain);
+        self.settling_diagnostics.waiting += 1;
         Ok(body)
+    }
+
+    /// Debit a loose cell in place. On breakthrough the caller owns the
+    /// remaining material and must already have reserved its destination.
+    /// Reject missing bodies or a stale reading without changing the pool.
+    pub fn abrade_grain(
+        &mut self,
+        world: &mut PhysicsWorld,
+        id: PhysicsId,
+        expected: engine_terrain::Cell,
+        damage: u8,
+    ) -> bool {
+        let Some(index) = self.grains.iter().position(|g| g.id() == id) else {
+            return false;
+        };
+        let grain = &mut self.grains[index];
+        if damage == 0
+            || damage > expected.durability
+            || grain.cell() != expected
+            || !world.contains_body(grain.body())
+        {
+            return false;
+        }
+        if damage < expected.durability {
+            grain.cell.durability -= damage;
+        } else {
+            if !world.remove_entity(id) {
+                return false;
+            }
+            self.grains.remove(index);
+            self.retire_settling(index, id);
+        }
+        true
     }
 
     pub fn quantities(&self) -> Vec<MaterialQuantity> {

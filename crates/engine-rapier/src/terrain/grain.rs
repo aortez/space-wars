@@ -72,7 +72,7 @@ impl GrainShape {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TerrainGrain {
     id: PhysicsId,
-    cell: Cell,
+    pub(super) cell: Cell,
     cell_size: f32,
     shape: GrainShape,
 }

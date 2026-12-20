@@ -199,6 +199,33 @@ impl LooseTerrain {
         state.incoming.clear();
     }
 
+    /// Commit a cutter edit between the impact solve and its material
+    /// boundary. A surface score changes durability but leaves the measured
+    /// contact valid. A missing cell or any rebuilt collider still invalidates
+    /// the hit, as does an unrelated edit before this one.
+    pub fn commit_abrasion(
+        &mut self,
+        world: &mut PhysicsWorld,
+        source: TerrainBodyMut<'_>,
+        plan: PreparedRelease,
+        next_id: &mut u64,
+    ) -> Result<ReleaseCommit, ReleaseError> {
+        let body = source.assembly.body();
+        let before = plan.source.revision();
+        let after = plan.terrain.revision();
+        let score =
+            plan.discarded_cells() == 0 && plan.grain_count() == 0 && plan.fragment_count() == 0;
+        let result = self.commit(world, source, plan, next_id)?;
+        if score
+            && result.rebuilt_chunks == 0
+            && let Some(hit) = self.impact.pending.get_mut(&body)
+            && hit.revision == before
+        {
+            hit.revision = after;
+        }
+        Ok(result)
+    }
+
     /// Publish at most one contact patch per material boundary, before
     /// deposition. No retry of old impacts and no artificial explosion kick.
     pub fn fracture_impacts<'a>(

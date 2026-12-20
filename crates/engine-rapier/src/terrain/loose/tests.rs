@@ -301,3 +301,82 @@ fn partition_transfers_a_spinning_field_and_a_fracture_adds_no_kick() {
     assert_eq!(stale.soften(&mut world, 0.), None);
     assert_eq!(world.joint_count(), 1);
 }
+
+#[test]
+fn a_second_crop_preserves_each_cell_and_its_original_position() {
+    let (_, source) = fixture(TerrainSurface::Interpolated);
+    let region: Vec<_> = (4..9)
+        .flat_map(|y| (3..11).map(move |x| CellCoord::new(x, y)))
+        .collect();
+    let plan = PreparedRelease::partition(&source.terrain, [region.clone()])
+        .unwrap()
+        .split_detached(|at| (at.y / 2, at.x / 4))
+        .unwrap();
+    assert_eq!(plan.fragment_count(), 9);
+    assert_eq!(plan.changed_cells(), region.len() as u64);
+    let mut seen = std::collections::BTreeSet::new();
+    for part in plan.detached {
+        let mut key = None;
+        for (i, &cell) in part.terrain.cells().iter().enumerate() {
+            if cell.material == MaterialId::VOID {
+                continue;
+            }
+            let w = part.terrain.width() as usize;
+            let at = CellCoord::new((i % w) as i32, (i / w) as i32);
+            let point = part.parent_offset + part.terrain.cell_center(at);
+            let orig = source.terrain.local_to_cell(point).unwrap();
+            assert_eq!(source.terrain.cell_center(orig), point);
+            assert_eq!(source.terrain.cell(orig), Some(cell));
+            assert!(region.contains(&orig) && seen.insert((orig.x, orig.y)));
+            let group = (orig.y / 2, orig.x / 4);
+            assert_eq!(key.get_or_insert(group), &group);
+        }
+    }
+    assert_eq!(seen.len(), region.len());
+}
+
+#[test]
+fn partial_abrasion_stays_with_the_clod_and_breakthrough_retires_it_once() {
+    let (mut world, mut source) = fixture(TerrainSurface::Blocks);
+    let mut pool = LooseTerrain::new(Default::default()).unwrap();
+    let cell = source.terrain.cell(CellCoord::new(1, 2)).unwrap();
+    let id = PhysicsId::new(2);
+    let body_id = pool
+        .launch_cell(
+            &mut world,
+            id,
+            cell,
+            0.5,
+            BodyMotion {
+                position: Vec2::new(12., 5.),
+                linear_velocity: Vec2::ZERO,
+                angle: 0.,
+                angular_velocity: 0.,
+            },
+        )
+        .unwrap();
+    pool.settle(&mut world, [body(&mut source)], 1. / 60.)
+        .unwrap();
+    assert_eq!(pool.settling_diagnostics().unsupported, 1);
+    let mut invalid = world.clone();
+    assert!(invalid.remove_entity(PhysicsId::new(1)));
+    assert!(
+        pool.settle(&mut invalid, [body(&mut source)], 1. / 60.)
+            .is_err()
+    );
+    assert_eq!(pool.settling_diagnostics().unsupported, 1);
+    let pose = world.motion(body_id);
+    assert!(pool.abrade_grain(&mut world, id, cell, 95));
+    assert_eq!(pose, world.motion(body_id));
+    let scored = pool.iter().next().unwrap().cell();
+    assert_eq!(scored.durability, 5);
+    assert!(!pool.abrade_grain(&mut world, id, cell, 5));
+    assert!(!pool.abrade_grain(&mut world, id, scored, 6));
+    assert!(pool.abrade_grain(&mut world, id, scored, 5));
+    assert!(!pool.abrade_grain(&mut world, id, scored, 5));
+    assert!(!world.contains_entity(id));
+    assert_eq!(pool.settling_diagnostics(), SettlingDiagnostics::default());
+    assert!(pool.is_empty());
+    assert_eq!(pool.deposited_cells(), 0);
+    pool.audit(&world).unwrap();
+}
