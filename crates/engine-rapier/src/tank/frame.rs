@@ -28,12 +28,14 @@ struct Pulse {
     moving: bool,
 }
 
-/// The quarry trial compares this experimental support test with the
-/// live games' requirement that every point of contact be steady.
+/// Live tanks use AllContacts. The other policies are opt-in material trials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameSupport {
     AllContacts,
+    /// Permit a spent wheel contact to roll away from its footprint.
     LoadedWheels,
+    /// Check both faces at every point that carried a positive normal impulse.
+    LoadedContacts,
 }
 
 /// Contact readings for one successful solve, in the tank's own units.
@@ -155,7 +157,8 @@ impl Frame {
                 root,
                 pose.position,
                 up,
-                (support == FrameSupport::LoadedWheels).then(|| gear.wheel_colliders()),
+                support,
+                gear.wheel_colliders(),
             );
         reading.window = self.integrate(seconds, inward, excess, steady);
         Some(reading)
@@ -260,7 +263,8 @@ fn steady_press(
     root: BodyId,
     center: Vec2,
     up: Vec2,
-    wheels: Option<[ColliderId; 2]>,
+    support: FrameSupport,
+    wheels: [ColliderId; 2],
 ) -> bool {
     let [batch] = world.loading_batches() else {
         return false;
@@ -280,6 +284,13 @@ fn steady_press(
         if (r.point - center).dot(up) * direction <= 0.0 {
             continue;
         }
+        if support == FrameSupport::LoadedContacts {
+            match world.contact_loaded(r) {
+                Some(false) => continue,
+                None => return false,
+                Some(true) => {}
+            }
+        }
         if r.episode.is_none() {
             return false;
         }
@@ -288,8 +299,9 @@ fn steady_press(
             // alongside the new footprint as the wheel turns.
             if direction < 0.
                 && r.rolling_off(world.length_unit())
-                && wheels.is_some_and(|w| w.contains(&r.colliders[side]))
-                && world.unloaded_contact(r)
+                && support == FrameSupport::LoadedWheels
+                && wheels.contains(&r.colliders[side])
+                && world.contact_loaded(r) == Some(false)
             {
                 continue;
             }

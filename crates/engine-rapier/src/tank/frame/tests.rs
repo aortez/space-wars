@@ -185,20 +185,46 @@ fn a_rotated_chassis_feels_the_support_the_solver_actually_gave_it() {
 
 #[test]
 fn a_resting_weight_can_overload_the_frame_without_a_new_impact() {
-    for (density, fails) in [(2.5, false), (40.0, true)] {
-        let (mut world, gear) = setup(0.0, false);
-        add_block(&mut world, &gear, density, 0.0);
-        let mut frame = Frame::default();
-        for _ in 0..180 {
-            Frame::observe(&mut world, &gear);
-            world.step(1.0 / 60.0);
-            frame.advance(&mut world, &gear, &[], 1.0);
-        }
-        assert_eq!(frame.failed(), fails, "{density} {frame:?}");
-        if !fails {
-            assert_eq!(frame.integrity(), 1.0);
+    for mode in [FrameSupport::AllContacts, FrameSupport::LoadedContacts] {
+        for (density, fails) in [(2.5, false), (40.0, true)] {
+            let (mut world, gear) = setup(0.0, false);
+            add_block(&mut world, &gear, density, 0.0);
+            let mut frame = Frame::default();
+            for _ in 0..180 {
+                Frame::observe(&mut world, &gear);
+                world.step(1.0 / 60.0);
+                frame.advance_measured(&mut world, &gear, &[], 1.0, mode);
+            }
+            assert_eq!(frame.failed(), fails, "{density} {mode:?} {frame:?}");
+            if !fails {
+                assert_eq!(frame.integrity(), 1.0);
+            }
         }
     }
+}
+
+#[test]
+fn filtering_idle_points_does_not_let_a_moving_blow_spend_unpaid_work() {
+    let (mut world, gear) = setup(0., true);
+    add_block(&mut world, &gear, 2.5, 30.);
+    let mut frame = Frame::default();
+    let mut peak = 0.0_f32;
+    for _ in 0..6 {
+        Frame::observe(&mut world, &gear);
+        world.step(1. / 60.);
+        let load = frame
+            .advance_measured(&mut world, &gear, &[], 1., FrameSupport::LoadedContacts)
+            .unwrap();
+        if let Some(w) = load.window {
+            peak = peak.max(w.transmitted_kn);
+            if w.transmitted_kn > Frame::YIELD_KN {
+                assert!(!w.steady);
+            }
+            assert_eq!(w.work_kj, 0.);
+        }
+    }
+    assert!(peak > Frame::YIELD_KN);
+    assert_eq!(frame.integrity(), 1.);
 }
 
 #[test]
@@ -329,15 +355,15 @@ fn a_loaded_wheel_or_missing_sample_cannot_be_discarded_as_rolling_off() {
             r.colliders
                 .iter()
                 .any(|c| gear.wheel_colliders().contains(c))
-                && !world.unloaded_contact(r)
+                && world.contact_loaded(r) == Some(true)
         })
         .unwrap();
     sample.closing_speed = -0.2;
     sample.tangent_speed = 0.;
     assert!(sample.rolling_off(world.length_unit()));
-    assert!(!world.unloaded_contact(&sample));
+    assert_eq!(world.contact_loaded(&sample), Some(true));
     sample.point.x += 1.;
-    assert!(!world.unloaded_contact(&sample));
+    assert_eq!(world.contact_loaded(&sample), None);
     sample.tangent_speed = 0.2;
     assert!(!sample.rolling_off(world.length_unit()));
     sample.tangent_speed = 0.;

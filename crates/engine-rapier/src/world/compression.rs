@@ -18,15 +18,13 @@ pub(super) struct Probes {
 }
 
 impl PhysicsWorld {
-    /// Only meaningful for a single solve. Find this sample in the
-    /// final narrow phase. Missing readings cannot excuse motion.
-    pub(crate) fn unloaded_contact(&self, r: &loading::ContactRecord) -> bool {
+    /// For a single solve, did this point add to the compression probe?
+    /// Only a confirmed zero can excuse motion. A missing point is unknown.
+    pub(crate) fn contact_loaded(&self, r: &loading::ContactRecord) -> Option<bool> {
         let [Some(a), Some(b)] = r.colliders.map(|id| self.collider_handle(id)) else {
-            return false;
+            return None;
         };
-        let Some(pair) = self.raw.narrow_phase.contact_pair(a, b) else {
-            return false;
-        };
+        let pair = self.raw.narrow_phase.contact_pair(a, b)?;
         let sign = if pair.collider1 == a { 1. } else { -1. };
         let mut found = false;
         for manifold in &pair.manifolds {
@@ -37,16 +35,14 @@ impl PhysicsWorld {
                 if from_rapier(contact.point) != r.point || contact.dist != r.separation {
                     continue;
                 }
-                let Some(point) = manifold.points.get(contact.contact_id[0] as usize) else {
-                    return false;
-                };
+                let point = manifold.points.get(contact.contact_id[0] as usize)?;
                 if point.data.impulse > contact.warmstart_impulse {
-                    return false;
+                    return Some(true);
                 }
                 found = true;
             }
         }
-        found
+        found.then_some(false)
     }
 
     /// Watch the assembly for just the next step. The root's local Y axis
