@@ -20,10 +20,14 @@ fn tight_ledge(wait: u64) -> Build {
 }
 
 fn tight_ledge_at(reading: [u8; 3], wait: u64) -> Build {
+    tight_ledge_after(reading, SECOND / 2, wait)
+}
+
+fn tight_ledge_after(reading: [u8; 3], lull: u64, wait: u64) -> Build {
     // The short lull after the drain leaves a remnant the pilot
     // can reach on its third outing with the clock still ticking.
     let mut state = first_shower_after(16. / 9., 9715, reading, advance_clock, 0);
-    for _ in 0..SECOND / 2 {
+    for _ in 0..lull {
         advance_clock(&mut state);
     }
     let TwoSteps {
@@ -102,7 +106,7 @@ fn a_step_on_a_previously_dry_shelf_can_still_win_the_next_comparison() {
         step,
         upper,
         ..
-    } = tight_ledge(102 * SECOND);
+    } = tight_ledge(90 * SECOND);
     let shelf = standing_on(&state, upper);
     state.config.rain_amount = ClockRainAmount::Medium;
     start(&mut state, ClockEventKind::Rain);
@@ -121,7 +125,7 @@ fn a_step_on_a_previously_dry_shelf_can_still_win_the_next_comparison() {
     assert_eq!(memory.protection(home, Some(step)), Protection::Untested);
     assert!(memory.compare_steps(upper, step).is_gt());
 
-    let later = state.simulation_tick() + 164;
+    let later = state.simulation_tick() + 330;
     advance_to(&mut state, later);
     assert!(home.braced(state.arena.world().unwrap(), step));
     assert_eq!(state.reading().unwrap().hour(), 5);
@@ -160,13 +164,13 @@ fn after_six_a_wet_landing_sends_the_pilot_back_to_the_proven_step() {
         step,
         upper,
         ..
-    } = tight_ledge_at([5, 53, 36], 66 * SECOND);
+    } = tight_ledge_at([5, 53, 36], 81 * SECOND);
     let shelf = standing_on(&state, upper);
     // Prove the upper step in two showers, then catch the pilot
     // crossing toward the 5 just before the hour changes.
     for (amount, gap) in [
         (ClockRainAmount::Heavy, 20 * SECOND),
-        (ClockRainAmount::Light, 2175),
+        (ClockRainAmount::Light, 1275),
     ] {
         state.config.rain_amount = amount;
         start(&mut state, ClockEventKind::Rain);

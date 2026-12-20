@@ -9,7 +9,7 @@ mod pickup;
 mod sled;
 
 fn visit() -> ClockState {
-    let mut state = first_shower_after(4. / 3., 3268, [12, 28, 6], advance_clock, 9 * SECOND);
+    let mut state = first_shower_after(4. / 3., 12775, [12, 28, 6], advance_clock, 9 * SECOND);
     drop_tree(&mut state, advance_clock);
     state
 }
@@ -130,7 +130,7 @@ fn the_pilot_tests_its_pod_jet_on_the_block_it_cut_and_delivered() {
 fn the_pilot_returns_for_the_bare_block_after_delivering_the_leafy_tip() {
     // Which pod opens depends on the duel. Select on a released engine
     // before growing a tree, then require every trip in that same visit.
-    let mut state = [(41660, 9), (41647, 15)]
+    let mut state = [(12775, 9), (19549, 9)]
         .into_iter()
         .map(|(seed, delay)| {
             first_shower_after(4. / 3., seed, [12, 28, 6], advance_clock, delay * SECOND)

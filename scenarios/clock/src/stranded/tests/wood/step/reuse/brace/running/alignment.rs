@@ -6,7 +6,7 @@ const GAP_TICKS: u64 = 84 * SECOND;
 fn separated() -> Build {
     let mut build = tight_ledge(81 * SECOND);
     let state = &mut build.state;
-    advance_to(state, build.start + 9568);
+    advance_to(state, build.start + 6683);
     state.config.rain_amount = ClockRainAmount::Medium;
     start(state, ClockEventKind::Rain);
     while state.event_kind().is_some() {
