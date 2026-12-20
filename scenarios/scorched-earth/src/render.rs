@@ -124,6 +124,7 @@ impl TerrainArtCache {
 }
 
 const INK: RenderColor = RenderColor::rgb(0.91, 0.94, 0.89);
+mod moon;
 mod response;
 pub(super) use response::response_button;
 const TEAMS: [RenderColor; 2] = [
@@ -239,36 +240,40 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
     // from the same interpolated geometry that supplies collision shapes.
     // The raster backend requires convex polygons: emit one trapezoid per ridge segment.
     let mut art_cache = state.duel.terrain_art.borrow_mut();
-    let ridge_first = frame
-        .layers
-        .iter()
-        .find(|l| l.z == -25)
-        .map_or(0, |l| l.primitives.len());
-    let ridge = |x: f32| Vec2::new(x, 5.0 + 3.0 * (x * 0.16).sin() + 2.0 * (x * 0.37).cos());
-    for i in 0..26 {
-        let x = -65.0 + i as f32 * 5.0;
-        polygon(
-            &mut frame,
-            -25,
-            [
-                Vec2::new(x, -32.0),
-                Vec2::new(x + 5.0, -32.0),
-                ridge(x + 5.0),
-                ridge(x),
-            ],
-            RIDGE_COLOR,
-        );
-    }
-    if let Some(geometry) = art_cache.ridge_geometry()
-        && let Some(layer) = frame.layers.iter().position(|l| l.z == -25)
-    {
-        frame.geometry_hints.push(PolygonGeometryHint {
-            layer,
-            first: ridge_first,
-            geometry,
-            position: RenderPoint::ZERO,
-            angle: 0.0,
-        });
+    if let Some((turn, _)) = state.moon_view() {
+        moon::sky(&mut frame, turn);
+    } else {
+        let ridge_first = frame
+            .layers
+            .iter()
+            .find(|l| l.z == -25)
+            .map_or(0, |l| l.primitives.len());
+        let ridge = |x: f32| Vec2::new(x, 5.0 + 3.0 * (x * 0.16).sin() + 2.0 * (x * 0.37).cos());
+        for i in 0..26 {
+            let x = -65.0 + i as f32 * 5.0;
+            polygon(
+                &mut frame,
+                -25,
+                [
+                    Vec2::new(x, -32.0),
+                    Vec2::new(x + 5.0, -32.0),
+                    ridge(x + 5.0),
+                    ridge(x),
+                ],
+                RIDGE_COLOR,
+            );
+        }
+        if let Some(geometry) = art_cache.ridge_geometry()
+            && let Some(layer) = frame.layers.iter().position(|l| l.z == -25)
+        {
+            frame.geometry_hints.push(PolygonGeometryHint {
+                layer,
+                first: ridge_first,
+                geometry,
+                position: RenderPoint::ZERO,
+                angle: 0.0,
+            });
+        }
     }
     for body in &state.terrain {
         let motion = state.physics.motion(body.assembly.body()).unwrap();
@@ -381,7 +386,9 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
         }
         .draw(&mut frame, 4);
         if state.response.is_some() {
-            response::marker(&mut frame, state, i, m.position, color);
+            if state.arena().is_none() {
+                response::marker(&mut frame, state, i, m.position, color);
+            }
             continue;
         }
         let label = if state.config.course.is_some() && i == 1 {
@@ -450,6 +457,7 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
         );
     }
     if let Some(trial) = &state.response {
+        moon::project(&mut frame, state);
         response::panel(&mut frame, state, trial);
         return frame;
     }

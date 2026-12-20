@@ -100,8 +100,8 @@ pub(crate) struct GroundImpact {
 pub(crate) struct TerrainHit {
     pub target: PhysicsId,
     pub impact: GroundImpact,
-    /// Cascade also uses the bank's own share of this same contact.
-    pub receiver: Option<GroundImpact>,
+    /// The second surface can spend its own share of this same collision.
+    pub receiver: Option<(PhysicsId, GroundImpact)>,
 }
 
 /// One side's share in world units. Only locate the strongest impact.
@@ -484,6 +484,7 @@ impl Duel {
         }
         let scale = self.placement.scale;
         let ground = self.placement.ground();
+        let moon = self.arena().is_some();
         let falling_terrain = self
             .response
             .as_ref()
@@ -552,6 +553,7 @@ impl Duel {
         let back = f64::from(scale).powi(-4);
         let mut strongest: Option<GroundStrike> = None;
         let mut receiver = None;
+        let pair = moon.then(|| Contacts::rock_pair(world, &self.terrain, &charges));
         for charge in charges {
             let (ContactCharge::Charged {
                 sources,
@@ -569,7 +571,8 @@ impl Duel {
                 // A host nominates bodies that can chip its bank. The
                 // standalone trial can also spend each rock surface's
                 // own share. A resting contact pays nothing.
-                if (falling_terrain || !contacts.ground_strikers.is_empty())
+                if !moon
+                    && (falling_terrain || !contacts.ground_strikers.is_empty())
                     && let ContactCharge::Charged {
                         episode, outcome, ..
                     } = charge
@@ -632,11 +635,20 @@ impl Duel {
             }
             contact_events.push(contact);
         }
+        if let Some(hits) = pair {
+            let mut hits = hits.into_iter();
+            let (target, impact) = hits.next()?;
+            return Some(TerrainHit {
+                target,
+                impact,
+                receiver: hits.next(),
+            });
+        }
         let strike = strongest?;
         Some(TerrainHit {
             target: strike.target,
             impact: strike.locate(self, world)?,
-            receiver: receiver.and_then(|r| r.locate(self, world)),
+            receiver: receiver.and_then(|r| r.locate(self, world).map(|hit| (ground, hit))),
         })
     }
 }

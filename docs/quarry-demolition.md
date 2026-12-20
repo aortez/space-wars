@@ -22,7 +22,7 @@ SPACEWARS_SCORCHED_TRIAL=wreck cargo run --locked --profile ci -p engine-client 
    shell. Tap **Space** once. Watch the slender post on the left,
    then the sandstone over the middle pier.
 3. **T** resets the current layout. Advance two more sites to **Long
-   rib** and try the same shot. **V** returns to Bank.
+   rib** and try the same shot. **V** continues to [Moon](planetfall-duels.md).
 
 **A / D** drive, **Left / Right** change elevation and **Up / Down**
 change shell speed. Tap **Tab** to take the other tank. The laser starts

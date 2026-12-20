@@ -9,6 +9,7 @@ pub(in crate::response) enum Reference {
     Planet {
         center: Vec2,
         drift: Vec2,
+        radius: f32,
         spin: f32,
     },
 }
@@ -38,12 +39,18 @@ impl Reference {
     pub fn tangent(self, at: Vec2) -> Tangent {
         match self {
             Self::Level => Tangent::LEVEL,
-            Self::Planet { center, spin, .. } => {
+            Self::Planet {
+                center,
+                spin,
+                radius,
+                ..
+            } => {
                 let offset = at - center;
                 let up = offset.normalized();
                 // Only the inward force in excess of the required
                 // centripetal acceleration bears on the supports.
-                let inward = -planet::gravity(center, at).dot(up) - spin * spin * offset.length();
+                let inward =
+                    -planet::gravity_at(center, at, radius).dot(up) - spin * spin * offset.length();
                 Tangent {
                     center,
                     up,
@@ -61,6 +68,7 @@ impl Reference {
             center,
             drift,
             spin,
+            ..
         } = self
         {
             let offset = world.center_of_mass(body).unwrap() - center;

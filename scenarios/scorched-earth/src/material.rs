@@ -497,6 +497,10 @@ impl Duel {
     }
 
     pub(super) fn settle(&mut self, physics: &mut PhysicsWorld) {
+        if let Some(site) = self.arena() {
+            self.materials().0.settle(physics, |_, p| site.gravity(p));
+            return;
+        }
         let down = Vec2::new(0.0, -GRAVITY * self.placement.scale);
         self.materials().0.settle(physics, |_, _| down);
     }

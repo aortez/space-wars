@@ -104,7 +104,7 @@ impl Duel {
             let contacts = gear.wheel_colliders().map(|wheel| {
                 physics
                     .surface_contacts(wheel)
-                    .filter(|c| c.normal.y > 0.5 && c.separation <= 0.025)
+                    .filter(|c| self.reference().support(c))
                     .min_by(|a, b| a.separation.total_cmp(&b.separation))
             });
             let n = contacts.iter().flatten().count();

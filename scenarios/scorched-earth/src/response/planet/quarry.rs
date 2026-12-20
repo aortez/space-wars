@@ -218,6 +218,7 @@ impl PlanetTrial {
             center: self.pose().position,
             drift: DRIFT,
             spin: self.spin,
+            radius: RADIUS,
         };
         let loads = demolition::balance(
             &self.world,

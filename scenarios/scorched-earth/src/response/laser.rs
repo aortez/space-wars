@@ -89,6 +89,16 @@ impl Duel {
     pub fn lasers(&self) -> Option<&[Laser; 2]> {
         self.response.as_ref()?.lasers.as_ref()
     }
+    /// Change one trial seat's load without disturbing either capacitor.
+    pub fn switch_laser(&mut self, seat: usize) {
+        if let Some(guns) = self.response.as_mut().and_then(|t| t.lasers.as_mut())
+            && let Some(gun) = guns.get_mut(seat)
+        {
+            gun.enabled = !gun.enabled;
+            gun.beam = None;
+        }
+    }
+
     pub(crate) fn fire_laser(&mut self, physics: &mut PhysicsWorld, seat: usize) {
         let mut gun = self.lasers().unwrap()[seat];
         if gun.charge_kj < Laser::PULSE {
@@ -98,7 +108,10 @@ impl Duel {
         // input sources. Switching weapons never refills the capacitor.
         self.tanks[seat].next_shot = self.tick + 1;
         let barrel = self.barrel(physics, seat);
-        let dir = self.tanks[seat].direction();
+        let dir = self.direction(
+            physics.motion(self.tanks[seat].body).unwrap().position,
+            seat,
+        );
         // A sight line through the barrel stops at the first solid face,
         // including one inside the barrel. Flying shells and fines are
         // transparent. A tank or an ordinary clod occludes the beam.
@@ -162,8 +175,8 @@ impl Laser {
         let part = &ground.terrain[index];
         let body = part.assembly.body();
         let pose = physics.motion(body).unwrap();
-        let point = (hit.point - pose.position).rotate_radians(-pose.angle);
-        let normal = hit.normal.rotate_radians(-pose.angle);
+        let point = dust.rotation.rotate(hit.point - pose.position, -pose.angle);
+        let normal = dust.rotation.rotate(hit.normal, -pose.angle);
         let Some(at) = part.geometry.contact_cell(&part.terrain, point, normal) else {
             return LaserStop::Blocked;
         };

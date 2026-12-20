@@ -68,7 +68,7 @@ pub enum Landscape {
 }
 
 impl Landscape {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Bank,
         Self::Ridge,
         Self::Canopy,
@@ -84,6 +84,7 @@ impl Landscape {
         Self::Faults(Outcrop::Right),
         Self::Crossing(Crossing::Upper),
         Self::Demolition(Site::Tower),
+        Self::MOON,
     ];
 
     pub(super) fn has_laser(self) -> bool {
@@ -121,6 +122,7 @@ impl Landscape {
             Self::Fracture(_) => "Fracture",
             Self::Faults(_) => "Faults",
             Self::Crossing(_) => "Bridge",
+            Self::Demolition(Site::Moon(_)) => "Moon",
             Self::Demolition(_) => "Wreck",
         }
     }
@@ -435,6 +437,7 @@ impl ScorchedState {
             Command::Quarry => Landscape::Quarry,
             Command::Cascade => Landscape::Cascade,
             Command::Flooded => Landscape::Flooded,
+            Command::Moon => Landscape::MOON,
             Command::Demolition => Landscape::Demolition(Site::Tower),
             Command::Strength if let Landscape::Demolition(kind) = scene => {
                 Landscape::Demolition(kind.next())
@@ -463,10 +466,7 @@ impl ScorchedState {
                 scene
             }
             Command::Barrage if scene.has_laser() => {
-                let selected = self.selected;
-                let gun = &mut self.response.as_mut().unwrap().lasers.as_mut().unwrap()[selected];
-                gun.enabled = !gun.enabled;
-                gun.beam = None;
+                self.duel.switch_laser(self.duel.selected);
                 return true;
             }
             Command::Barrage if scene == Landscape::Dam => {
@@ -494,7 +494,8 @@ impl ScorchedState {
                 Landscape::Fracture(_) => Landscape::Faults(Outcrop::Right),
                 Landscape::Faults(_) => Landscape::Crossing(Crossing::Upper),
                 Landscape::Crossing(_) => Landscape::Demolition(Site::Tower),
-                Landscape::Demolition(_) => Landscape::Bank,
+                Landscape::Demolition(Site::Moon(_)) => Landscape::Bank,
+                Landscape::Demolition(_) => Landscape::MOON,
             },
             Command::Strength
                 if !matches!(

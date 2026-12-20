@@ -120,6 +120,9 @@ fn changing_site_clears_the_entire_structure_and_preserves_the_trial() {
         s.command(Command::Strength);
     }
     s.command(Command::Demo);
+    assert_eq!(s.arena(), Some(planet::Arena::Crag));
+    assert_eq!(s.demolition_report().unwrap().breaks, 0);
+    s.command(Command::Demo);
     assert!(s.demolition_report().is_none());
 }
 

@@ -14,6 +14,7 @@ pub enum Site {
     Braced,
     Crown,
     Props,
+    Moon(planet::Arena),
 }
 
 impl Site {
@@ -26,6 +27,7 @@ impl Site {
             Self::Braced => "Long rib",
             Self::Crown => "Crown",
             Self::Props => "Props",
+            Self::Moon(arena) => arena.label(),
         }
     }
 
@@ -38,11 +40,12 @@ impl Site {
             Self::Braced => Self::Crown,
             Self::Crown => Self::Props,
             Self::Props => Self::Tower,
+            Self::Moon(arena) => Self::Moon(arena.next()),
         }
     }
-
     pub(in crate::response) fn spawn(self, seat: usize) -> Vec2 {
         match (seat, self) {
+            (_, Self::Moon(arena)) => arena.spawn(seat),
             (0, Self::Crown | Self::Props) => Vec2::new(-19.5, -15.4),
             (0, _) => Vec2::new(-19.5, -7.4),
             (_, Self::Crown | Self::Props) => Vec2::new(2.5, -15.4),
@@ -78,7 +81,10 @@ impl Site {
 
     fn part(self, at: CellCoord) -> (usize, MaterialId) {
         let x = at.x - FIELD_WIDTH as i32 / 2;
-        let y = at.y - FIELD_HEIGHT as i32 / 2;
+        let y = at.y - self.height() as i32 / 2;
+        if let Self::Moon(a) = self {
+            return a.part(x, y);
+        }
         if matches!(self, Self::Crown | Self::Props) {
             return self.crown(x, y);
         }
@@ -140,10 +146,17 @@ impl Site {
         (0, MaterialId::VOID)
     }
 
+    fn height(self) -> u32 {
+        if self == Self::Moon(planet::Arena::Crag) {
+            265
+        } else {
+            FIELD_HEIGHT
+        }
+    }
     pub(in crate::response) fn terrain(self) -> Terrain {
         Terrain::generate(
             FIELD_WIDTH,
-            FIELD_HEIGHT,
+            self.height(),
             CELL_SIZE,
             seam::MATERIALS
                 .map(|id| Material {
@@ -181,16 +194,21 @@ impl ScorchedState {
             }
         }
         let n = groups.len();
-        let plan = PreparedRelease::partition(f, groups.into_values()).unwrap();
-        assert_eq!(plan.fragment_count(), n);
-        assert!(
-            self.duel
-                .materials()
-                .0
-                .commit(&mut self.physics, vec![(0, plan)])
-                .is_ok(),
-            "separate courses fit"
-        );
+        if n > 0 {
+            let plan = PreparedRelease::partition(f, groups.into_values()).unwrap();
+            assert_eq!(plan.fragment_count(), n);
+            assert!(
+                self.duel
+                    .materials()
+                    .0
+                    .commit(&mut self.physics, vec![(0, plan)])
+                    .is_ok(),
+                "separate courses fit"
+            );
+        }
+        if let Site::Moon(a) = site {
+            self.start_moon(a);
+        }
         self.response.as_mut().unwrap().demolition = Some(Box::new(Structure {
             report: DemolitionReport {
                 site,

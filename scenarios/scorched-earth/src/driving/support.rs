@@ -3,6 +3,7 @@ use engine_rapier::world::SurfaceContact;
 
 #[derive(Clone, Copy)]
 pub(crate) struct SupportContext {
+    up: Vec2,
     angle: f32,
     allowed: bool,
     min_up: f32,
@@ -13,8 +14,8 @@ impl SupportContext {
     pub(crate) fn accepts(self, contact: SurfaceContact) -> bool {
         self.allowed
             && contact.separation <= self.separation
-            && contact.normal.y > 0.0
-            && contact.normal.y >= self.min_up
+            && contact.normal.dot(self.up) > 0.0
+            && contact.normal.dot(self.up) >= self.min_up
             && contact.normal.rotate_radians(-self.angle).y >= 0.5
     }
 }
@@ -26,6 +27,10 @@ impl Duel {
         player: usize,
     ) -> SupportContext {
         SupportContext {
+            up: self.up(self
+                .motion(physics, self.tanks[player].body)
+                .unwrap()
+                .position),
             angle: self.motion(physics, self.tanks[player].body).unwrap().angle,
             allowed: true,
             separation: 0.03 * self.placement.scale,
@@ -42,9 +47,13 @@ impl Duel {
         // Limit the grade across the actual wheelbase instead, and retain
         // live contacts below an upright chassis. Neither proximity rays
         // nor the chassis alone can authorize airborne propulsion.
+        let span = Vec2::new(
+            span.x * context.up.y - span.y * context.up.x,
+            span.dot(context.up),
+        );
         context.allowed = span.x > 0.0
             && span.y.abs() <= span.x * 40.0_f32.to_radians().tan()
-            && context.angle.cos() >= 40.0_f32.to_radians().cos();
+            && Vec2::Y.rotate_radians(context.angle).dot(context.up) >= 40.0_f32.to_radians().cos();
         context.min_up = 0.0;
         context
     }

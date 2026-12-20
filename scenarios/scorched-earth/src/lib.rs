@@ -292,6 +292,9 @@ impl ScorchedState {
         seed: u64,
         landscape: Option<Landscape>,
     ) -> Self {
+        if landscape.and_then(Landscape::arena).is_some() {
+            physics.set_gravity(Vec2::ZERO);
+        }
         let mut duel = Duel::insert(
             &mut physics,
             config,
@@ -398,10 +401,12 @@ impl ScorchedState {
             return;
         }
         match command {
-            Command::AimDown => {
-                self.duel.tanks[self.duel.selected].elevation -= 3.0_f32.to_radians()
-            }
-            Command::AimUp => self.duel.tanks[self.duel.selected].elevation += 3.0_f32.to_radians(),
+            Command::AimDown => self
+                .duel
+                .adjust_aim(self.duel.selected, -3.0_f32.to_radians()),
+            Command::AimUp => self
+                .duel
+                .adjust_aim(self.duel.selected, 3.0_f32.to_radians()),
             Command::PowerDown => self.duel.tanks[self.duel.selected].speed -= 1.0,
             Command::PowerUp => self.duel.tanks[self.duel.selected].speed += 1.0,
             Command::Fire => self.fire(self.selected),
@@ -571,7 +576,8 @@ impl ScorchedState {
             | Command::Fracture
             | Command::Faults
             | Command::Crossing
-            | Command::Demolition => {
+            | Command::Demolition
+            | Command::Moon => {
                 return;
             }
             Command::CpuDrive => {
@@ -753,7 +759,9 @@ impl Scenario for ScorchedScenario {
                 });
                 let p2 = seat_controls[1].unwrap_or_default();
                 for (player, sc) in [(0usize, p1), (1usize, p2)] {
-                    state.duel.tanks[player].elevation += sc.aim * DT * 40.0_f32.to_radians();
+                    state
+                        .duel
+                        .adjust_aim(player, sc.aim * DT * 40.0_f32.to_radians());
                     state.duel.tanks[player].speed += sc.power * DT * 12.0;
                     state.clamp_aim_for(player);
                     if sc.fire {
@@ -769,8 +777,10 @@ impl Scenario for ScorchedScenario {
                 state.advance_pair([d0, p2.drive]);
                 return StepResult::default();
             } else {
-                state.duel.tanks[state.duel.selected].elevation +=
-                    controls.aim * DT * 40.0_f32.to_radians();
+                state.duel.adjust_aim(
+                    state.duel.selected,
+                    controls.aim * DT * 40.0_f32.to_radians(),
+                );
                 state.duel.tanks[state.duel.selected].speed += controls.power * DT * 12.0;
                 state.clamp_aim();
                 if controls.fire {

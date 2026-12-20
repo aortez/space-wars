@@ -100,6 +100,9 @@ fn changing_the_rig_clears_the_last_reading_and_keeps_the_trial_opt_in() {
     s.command(Command::Demo);
     assert!(s.crossing_report().is_none() && s.demolition_report().is_some());
     s.command(Command::Demo);
+    assert_eq!(s.arena(), Some(planet::Arena::Crag));
+    assert_eq!(s.demolition_report().unwrap().breaks, 0);
+    s.command(Command::Demo);
     assert!(s.demolition_report().is_none());
     assert!(s.press_report().is_none());
 }

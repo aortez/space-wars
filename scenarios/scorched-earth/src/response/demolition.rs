@@ -114,7 +114,11 @@ pub(super) fn balance(
     }
     let mut loads: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for (id, at, mass) in wheels {
-        loads.entry(id).or_default().push((at, Vec2::Y, mass));
+        let basis = reference.tangent(at);
+        loads
+            .entry(id)
+            .or_default()
+            .push((at, basis.up, mass * basis.weight));
     }
     let mut depth = BTreeMap::new();
     let mut done = BTreeSet::new();
@@ -215,7 +219,7 @@ impl Duel {
             &self.terrain,
             &self.loose,
             &self.response.as_ref().unwrap().dust,
-            beam::Reference::Level,
+            self.reference(),
             wheels,
         );
         let report = DemolitionReport {

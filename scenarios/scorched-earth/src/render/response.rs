@@ -158,7 +158,7 @@ pub(super) fn dust(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial
     }
 }
 
-const TAB_HALF_WIDTH: f32 = 1.57;
+const TAB_HALF_WIDTH: f32 = 1.52;
 
 fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
     Landscape::ALL
@@ -179,12 +179,13 @@ fn tabs() -> impl Iterator<Item = (Landscape, Vec2, Command)> {
             Command::Faults,
             Command::Crossing,
             Command::Demolition,
+            Command::Moon,
         ])
         .enumerate()
         .map(|(i, (scene, command))| {
             (
                 scene,
-                Vec2::new((i as f32 - 7.) * (2. * TAB_HALF_WIDTH + 0.1), 13.5),
+                Vec2::new((i as f32 - 7.5) * (2. * TAB_HALF_WIDTH + 0.1), 13.5),
                 command,
             )
         })
@@ -433,9 +434,14 @@ fn crossing_panel(frame: &mut RenderFrame, released: bool, r: &crate::CrossingRe
     }
 }
 
-fn demolition_panel(frame: &mut RenderFrame, r: &crate::DemolitionReport, integrity: f32) {
+fn demolition_panel(
+    frame: &mut RenderFrame,
+    state: &ScorchedState,
+    r: &crate::DemolitionReport,
+    integrity: f32,
+) {
     for path in &r.paths {
-        let tip = Vec2::new(path.point[0], path.point[1]);
+        let tip = state.view_point(Vec2::new(path.point[0], path.point[1]));
         let h = (0.11 * path.tonnes.sqrt()).clamp(0.22, 1.1);
         let color = if path.ground { MINT } else { GOLD };
         let half = Vec2::new(0.045, 0.);
@@ -453,7 +459,7 @@ fn demolition_panel(frame: &mut RenderFrame, r: &crate::DemolitionReport, integr
         MINT
     };
     if r.ratio > 0. {
-        let at = Vec2::new(r.axis[0], r.axis[1]);
+        let at = state.view_point(Vec2::new(r.axis[0], r.axis[1]));
         let bar = Vec2::new(0.25, 0.06);
         rect(
             frame,
@@ -467,6 +473,12 @@ fn demolition_panel(frame: &mut RenderFrame, r: &crate::DemolitionReport, integr
         "At capacity".to_owned()
     } else if integrity < 1. {
         format!("Frame {:.0}%", integrity * 100.)
+    } else if state.arena().is_some() {
+        format!(
+            "{} levels   {:.0} kN",
+            r.depth,
+            r.borne * engine_rapier::SURFACE_GRAVITY
+        )
     } else {
         format!("{} levels   {:.1} t", r.depth, r.borne)
     };
@@ -486,7 +498,7 @@ fn pillar_panel(frame: &mut RenderFrame, state: &ScorchedState) {
     let d = Vec2::new(6.5, 0.95);
     let report = state.support_report();
     let mode = if let Some(r) = state.demolition_report() {
-        demolition_panel(frame, r, state.press_report().unwrap().integrity);
+        demolition_panel(frame, state, r, state.press_report().unwrap().integrity);
         r.site.label()
     } else if let Some(r) = state.crossing_report() {
         crossing_panel(frame, state.terrain.len() > 1, r);
@@ -741,8 +753,8 @@ fn laser_panel(frame: &mut RenderFrame, state: &ScorchedState, guns: &[Laser; 2]
             frame.push_primitive(
                 7,
                 RenderPrimitive::Line(RenderLine::new(
-                    point(beam.from),
-                    point(beam.to),
+                    point(state.view_point(beam.from)),
+                    point(state.view_point(beam.to)),
                     Stroke::new(color, width),
                 )),
             );
@@ -751,7 +763,7 @@ fn laser_panel(frame: &mut RenderFrame, state: &ScorchedState, guns: &[Laser; 2]
             frame.push_primitive(
                 7,
                 RenderPrimitive::Circle(RenderCircle {
-                    center: point(beam.to),
+                    center: point(state.view_point(beam.to)),
                     radius: if beam.stop == LaserStop::Cut {
                         0.23
                     } else {
@@ -772,8 +784,12 @@ fn laser_panel(frame: &mut RenderFrame, state: &ScorchedState, guns: &[Laser; 2]
 }
 
 pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Trial) {
+    if state.arena().is_some() {
+        // The quarry wall can reach above the camera.
+        rect(frame, 9, Vec2::new(-25., 6.), Vec2::new(25., 12.25), PLATE);
+    }
     for (scene, at, _) in tabs() {
-        let on = std::mem::discriminant(&scene) == std::mem::discriminant(&trial.scene);
+        let on = scene.label() == trial.scene.label();
         rect(
             frame,
             10,
@@ -781,7 +797,7 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
             at + Vec2::new(TAB_HALF_WIDTH, 1.25),
             if on { GOLD } else { RIDGE_COLOR },
         );
-        text(frame, at, scene.label(), 14., if on { PLATE } else { INK });
+        text(frame, at, scene.label(), 12., if on { PLATE } else { INK });
     }
     let r = &trial.last;
     if let Some(guns) = &trial.lasers {
@@ -929,7 +945,11 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
         );
     } else if let Some(guns) = &trial.lasers {
         let cuts = guns.iter().map(|g| g.cuts).sum::<u32>();
-        let mass = guns.iter().map(|g| g.detached_tonnes).sum::<f32>()
+        let mass = if state.arena().is_some() {
+            r.detached_tonnes
+        } else {
+            0.
+        } + guns.iter().map(|g| g.detached_tonnes).sum::<f32>()
             + state.support_report().map_or(0., |s| s.detached_tonnes)
             + trial.cascade.map_or(0., |c| c.detached_tonnes)
             + state.seam_report().map_or(0., |r| r.detached_tonnes);
@@ -1010,6 +1030,11 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
     );
     for (i, x) in [(0, -15.5), (1, 15.5)] {
         let (hp, angle, power, _) = state.tank_summary(i);
+        let angle = if state.arena().is_some() && state.tanks[i].facing < 0. {
+            180. - angle
+        } else {
+            angle
+        };
         let label = if hp <= 0. {
             format!("P{} OUT", i + 1)
         } else if trial.lasers.is_some_and(|guns| guns[i].enabled) {
@@ -1050,7 +1075,9 @@ pub(super) fn panel(frame: &mut RenderFrame, state: &ScorchedState, trial: &Tria
         (-19.5, "A/D drive"),
         (
             -10.,
-            if trial.lasers.is_some() {
+            if state.arena().is_some() {
+                "Arrows pan / power"
+            } else if trial.lasers.is_some() {
                 "Arrows aim / shell"
             } else {
                 "Arrows aim / power"

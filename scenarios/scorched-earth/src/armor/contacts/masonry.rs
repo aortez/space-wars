@@ -49,8 +49,15 @@ impl Contacts {
         let Ok(charges) = world.charge_contact_impacts(&mut Rock(self)) else {
             return Vec::new();
         };
+        Self::rock_pair(world, terrain, &charges)
+    }
+    pub(super) fn rock_pair(
+        world: &PhysicsWorld,
+        terrain: &[TerrainFragment],
+        charges: &[ContactCharge],
+    ) -> Vec<(PhysicsId, GroundImpact)> {
         let Some((episode, sources, speed, work)) = charges
-            .into_iter()
+            .iter()
             .filter_map(|charge| {
                 let ContactCharge::Charged {
                     episode,
@@ -62,12 +69,11 @@ impl Contacts {
                 else {
                     return None;
                 };
-                (closing_speed > ImpactFractureConfig::default().yield_speed).then_some((
-                    episode,
-                    sources,
-                    closing_speed,
-                    outcome.consumed,
-                ))
+                (*closing_speed > ImpactFractureConfig::default().yield_speed
+                    && sources
+                        .iter()
+                        .all(|s| terrain.iter().any(|f| f.id == s.region.id.entity)))
+                .then_some((*episode, *sources, *closing_speed, outcome.consumed))
             })
             .max_by(|a, b| (a.3[0] + a.3[1]).total_cmp(&(b.3[0] + b.3[1])))
         else {

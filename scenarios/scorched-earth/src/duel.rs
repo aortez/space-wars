@@ -189,7 +189,11 @@ impl Duel {
             physics,
             placement.ground(),
             BodySpec {
-                kind: BodyKind::Fixed,
+                kind: if landscape.and_then(Landscape::arena).is_some() {
+                    BodyKind::KinematicPosition
+                } else {
+                    BodyKind::Fixed
+                },
                 position: placement.origin,
                 ..Default::default()
             },
@@ -426,7 +430,11 @@ impl Duel {
     pub(crate) fn barrel(&self, physics: &PhysicsWorld, player: usize) -> Barrel {
         let tank = self.tanks[player];
         let motion = self.motion(physics, tank.body).unwrap();
-        Barrel::new(motion.position, motion.angle, tank.direction())
+        Barrel::new(
+            motion.position,
+            motion.angle,
+            self.direction(motion.position, player),
+        )
     }
     pub(crate) fn fire(&mut self, physics: &mut PhysicsWorld, player: usize) {
         if self.config.undercut
@@ -604,8 +612,12 @@ impl Duel {
             }
             None => barrel.muzzle,
         };
-        let velocity =
-            cannon::launch_velocity(tank.direction(), tank.speed, barrel.pivot, carriage);
+        let velocity = cannon::launch_velocity(
+            self.direction(self.motion(physics, tank.body).unwrap().position, player),
+            tank.speed,
+            barrel.pivot,
+            carriage,
+        );
         let flight =
             recorded.then(|| self.record_launch(physics, player, position, velocity, blocked));
         let owner = Some(tank.body.entity.value());
@@ -645,15 +657,32 @@ impl Duel {
         self.tanks[player].speed = (speed * (0.93 + phase as f32 * 0.025))
             .clamp(cannon::MIN_POWER, self.placement.max_power());
     }
+    pub(crate) fn adjust_aim(&mut self, player: usize, delta: f32) {
+        let moon = self.arena().is_some();
+        let tank = &mut self.tanks[player];
+        if moon {
+            // Pan across local zenith without reversing the motor.
+            tank.elevation -= tank.facing * delta;
+            if tank.elevation > std::f32::consts::FRAC_PI_2 {
+                tank.elevation = std::f32::consts::PI - tank.elevation;
+                tank.facing = -tank.facing;
+            }
+        } else {
+            tank.elevation += delta;
+        }
+    }
     pub(crate) fn clamp_aim(&mut self) {
         self.clamp_aim_for(self.selected);
     }
     pub(crate) fn clamp_aim_for(&mut self, player: usize) {
         let max_power = self.placement.max_power();
+        let ceiling = if self.arena().is_some() {
+            std::f32::consts::FRAC_PI_2
+        } else {
+            cannon::MAX_ELEVATION
+        };
         let tank = &mut self.tanks[player];
-        tank.elevation = tank
-            .elevation
-            .clamp(cannon::MIN_ELEVATION, cannon::MAX_ELEVATION);
+        tank.elevation = tank.elevation.clamp(cannon::MIN_ELEVATION, ceiling);
         tank.speed = tank.speed.clamp(cannon::MIN_POWER, max_power);
     }
     pub(crate) fn prepare_controls(
@@ -702,6 +731,7 @@ impl Duel {
         ground_checks: [driving::GroundCheckFn; 2],
         support_checks: [driving::SupportCheckFn; 2],
     ) -> Vec<engine_rapier::world::SurfaceDrive> {
+        self.orbit_step(physics);
         self.step_water(physics);
         self.impact_events.clear();
         self.contact_events.clear();
@@ -950,7 +980,7 @@ impl Duel {
                         shell.velocity = motion.linear_velocity;
                     }
                     shell.age += 1;
-                    if !self.placement.bounds.contains(shell.position) {
+                    if self.arena().is_none() && !self.placement.bounds.contains(shell.position) {
                         let _ = self.weapons.retire(physics, shell.source);
                         let _ = self.weapons.take_events();
                         let end = shell.position;
@@ -968,12 +998,17 @@ impl Duel {
             receiver,
         }) = ground_impact
         {
-            if target == self.placement.ground() {
+            if self.arena().is_some() {
+                self.land_fragment(physics, target, impact);
+                if let Some((id, hit)) = receiver {
+                    self.land_fragment(physics, id, hit);
+                }
+            } else if target == self.placement.ground() {
                 self.chip_ground(physics, impact);
             } else {
                 let work = impact.work;
                 self.land_fragment(physics, target, impact);
-                if let Some(bank) = receiver {
+                if let Some((_, bank)) = receiver {
                     self.receive_impact(physics, bank, work);
                 }
             }
@@ -992,6 +1027,7 @@ impl Duel {
             self.load_crossings(physics);
             self.load_structure(physics);
         }
+        let moon = self.arena().is_some();
         for (slot, tank) in self.tanks.iter_mut().enumerate() {
             let position = self.placement.point_from_world(
                 physics
@@ -1000,7 +1036,7 @@ impl Duel {
                     .unwrap()
                     .position,
             );
-            if position.y < self.placement.bounds.min.y + 5.0 {
+            if !moon && position.y < self.placement.bounds.min.y + 5.0 {
                 tank.health = 0.0
             }
         }

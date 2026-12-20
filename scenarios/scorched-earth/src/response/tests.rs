@@ -12,6 +12,7 @@ mod flood;
 mod flooded;
 mod fracture;
 mod laser;
+mod moon;
 mod mud;
 mod press;
 mod ruts;
@@ -368,6 +369,7 @@ fn trial_controls_reset_only_the_trial_and_preserve_the_seats() {
         Landscape::Faults(Outcrop::Right),
         Landscape::Crossing(Crossing::Upper),
         Landscape::Demolition(Site::Tower),
+        Landscape::MOON,
         Landscape::Bank,
     ] {
         s.command(Command::Demo);

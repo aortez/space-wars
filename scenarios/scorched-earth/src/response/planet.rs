@@ -15,7 +15,10 @@ use engine_rapier::{
 };
 use engine_terrain::{CellCoord, TerrainError};
 
+mod arena;
 mod quarry;
+
+pub use arena::{Arena, MoonTank};
 pub use quarry::{Block, Gallery, GalleryReport};
 
 #[cfg(test)]
@@ -29,11 +32,15 @@ const SUBSTEPS: usize = 2;
 const ROUND: BodyId = BodyId::new(PhysicsId::new(2), BodyRole::PRIMARY);
 
 pub(super) fn gravity(center: Vec2, at: Vec2) -> Vec2 {
+    gravity_at(center, at, RADIUS)
+}
+
+pub(super) fn gravity_at(center: Vec2, at: Vec2, radius: f32) -> Vec2 {
     let source = GravityParticipant::spherical_source(
         GravityId::new(1),
         center,
-        GRAVITY * RADIUS * RADIUS / G,
-        RADIUS,
+        GRAVITY * radius * radius / G,
+        radius,
     );
     sample_acceleration(
         at,

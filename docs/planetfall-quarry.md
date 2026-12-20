@@ -3,7 +3,8 @@
 A 19.75 t block hangs over two decks on a turning moon. Cut its hanger.
 Can the bridge catch it? This local trial combines [Demolition](quarry-demolition.md)
 with the [planetary dirt trial](planetary-terrain-trial.md). It runs in
-isolation and leaves normal matches alone.
+isolation and leaves normal matches alone. To take the controls of
+two tanks on a rotating moon, try [Planetfall Duels](planetfall-duels.md).
 
 ## Try the one-degree challenge
 

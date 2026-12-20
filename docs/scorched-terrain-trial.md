@@ -12,7 +12,7 @@ SPACEWARS_SCORCHED_TRIAL=bank cargo run --locked --profile ci -p engine-client -
 
 Choose a tab or press **V** for the next section. **T** resets the current
 section. The launcher also accepts `ridge`, `overhang`, `split`, `valley`,
-`dam`, `quarry`, `cascade`, `flooded`, `seam`, `press`, `fracture`, `faults`, `bridge` and `wreck`.
+`dam`, `quarry`, `cascade`, `flooded`, `seam`, `press`, `fracture`, `faults`, `bridge`, `wreck` and `moon`.
 In [Valley](terrain-building-rounds.md) you can build cover
 with soil fired from the cannon. In [Dam](spillway.md) you can pour
 water into a reservoir and breach the bank with a shell. Enable
@@ -39,15 +39,17 @@ In [The Fallen Bridge](quarry-fallen-bridge.md) you can cut down a stone
 spire and use it to cross a ravine. Try stopping on the thin section.
 In [Demolition](quarry-demolition.md), select **Wreck** and try
 bringing down six levels of masonry with a single shot.
+In [Planetfall Duels](planetfall-duels.md), choose **Moon** to drive
+over a fallen tower on a rotating planet.
 
 | Control | Effect in the native trial |
 | --- | --- |
 | **Space** | Tap once for a comparable hit. Hold to repeat. |
 | **A / D** | Drive. Release before changing tanks. |
-| **Left / Right** and **Up / Down** | Change elevation and power respectively. |
+| **Left / Right** and **Up / Down** | Change elevation and power respectively. On Moon, Left and Right pan across the local sky. |
 | Tap **Tab** | Take the other seat. The survivor stays playable after a collapse. |
-| **J** | Switch the selected tank between shells and soil in Valley, water in Dam or a laser in Quarry, Cascade, Flooded, Seam, Press, Fracture, Faults, Bridge and Wreck. Elsewhere, restart with whole clods or with fine dirt. |
-| **Tab + K** | On Bank or Split, switch the crest layer on or off. Adding it enables fine dirt. On Dam, switch erosion on or off. On Quarry, cycle through stress off, P2 below and P2 on top. On Cascade, cycle through both effects, hit only, load only and neither. On Flooded, cycle through Full, One way, No surge and No scour. On Seam, cycle through Wet clay, Dry clay, Sandstone and Bedrock. On Press, change the block, supports, tank position or wheel contact test. On Fracture, change the stone and support layout. On Faults, cycle through seven ledges and landing sites. On Bridge, change the notch height or the material at the notch. On Wreck, cycle through seven structures. Each change restarts the section. |
+| **J** | Switch the selected tank between shells and soil in Valley, water in Dam or a laser in Quarry, Cascade, Flooded, Seam, Press, Fracture, Faults, Bridge, Wreck and Moon. Elsewhere, restart with whole clods or with fine dirt. |
+| **Tab + K** | On Bank or Split, switch the crest layer on or off. Adding it enables fine dirt. On Dam, switch erosion on or off. On Quarry, cycle through stress off, P2 below and P2 on top. On Cascade, cycle through both effects, hit only, load only and neither. On Flooded, cycle through Full, One way, No surge and No scour. On Seam, cycle through Wet clay, Dry clay, Sandstone and Bedrock. On Press, change the block, supports, tank position or wheel contact test. On Fracture, change the stone and support layout. On Faults, cycle through seven ledges and landing sites. On Bridge, change the notch height or the material at the notch. On Wreck, cycle through seven structures. On Moon, cycle through five sites. Each change restarts the section. |
 
 ## Things to try
 
