@@ -340,6 +340,7 @@ pub struct TankStepAudit {
 #[derive(Debug, Clone, Default)]
 pub struct Tanks {
     actors: BTreeMap<TankId, Tank>,
+    pub(super) drive_probe: Option<DriveProbe>,
     pub(super) frame_probe: Option<Box<FrameProbe>>,
     next_id: u64,
     /// How many shots the tanks have fired, which names the next. Removal and
@@ -352,6 +353,16 @@ pub struct Tanks {
     admission: TankAdmissionWork,
     audit: TankStepAudit,
     gravity_counts: BTreeMap<BodyId, usize>,
+}
+
+/// One crewed tank in a traction trial. The route query still runs for
+/// both settings so the instrument can compare its advice to wheel motion.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DriveProbe {
+    pub id: TankId,
+    pub direct: bool,
+    pub refused: bool,
+    pub motor: RoverControl,
 }
 
 /// Optional lab instrument. Keep the reading even on a step that removes
@@ -824,17 +835,26 @@ impl Tanks {
                     route_safe && normal_sum.normalized().dot(support.normal) > 0.85
                 });
             tank.blocked = tank.command.drive != 0.0 && !safe;
-            tank.assembly.set_control(
-                physics,
-                RoverControl {
-                    throttle: if tank.blocked {
-                        0.0
-                    } else {
-                        tank.command.drive
-                    },
-                    brake: tank.command.brake || tank.blocked,
+            let mut probe = self.drive_probe.as_mut().filter(|p| {
+                tank.assembly.entity().value() == p.id.entity()
+                    && matches!(tank.lease, TankLease::Crewed(_))
+            });
+            if let Some(p) = probe.as_mut() {
+                p.refused = tank.blocked;
+                tank.blocked &= !p.direct;
+            }
+            let motor = RoverControl {
+                throttle: if tank.blocked {
+                    0.0
+                } else {
+                    tank.command.drive
                 },
-            );
+                brake: tank.command.brake || tank.blocked,
+            };
+            if let Some(p) = probe {
+                p.motor = motor;
+            }
+            tank.assembly.set_control(physics, motor);
         }
     }
 

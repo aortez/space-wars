@@ -4,11 +4,13 @@ use super::*;
 use engine_rapier::terrain::{GrainRotation, ImpactFractureConfig};
 use engine_terrain::{Material, MaterialId, Terrain, TerrainSurface};
 mod pressure;
+mod traction;
 pub use pressure::Pressure;
 pub use shelf::{Reading as JointReading, Report as ShelfReport};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
 use terrain::fracture::shelf;
+pub use traction::{Recovery, Traction};
 
 pub use crate::terrain::fracture::{Impact, rockfall::Rockfall};
 use engine_rapier::terrain::{cutter::Laser, fines::DustReport};
@@ -286,6 +288,7 @@ pub struct Siege {
     pub tank: TankId,
     pub site: Site,
     pub pressure: Option<Pressure>,
+    pub traction: Option<Traction>,
     encoder: ShipIntentEncoder,
 }
 
@@ -463,6 +466,7 @@ impl Siege {
             tank,
             site,
             pressure,
+            traction: None,
             encoder: Default::default(),
         }
     }
@@ -534,6 +538,9 @@ impl Siege {
         let result = SpacewarsScenario::step(&mut self.world, actions, STEP);
         if let Some(meter) = &mut self.pressure {
             meter.record(&mut self.world, self.tank);
+        }
+        if let Some(meter) = &mut self.traction {
+            meter.record(&self.world, self.tank);
         }
         terrain::fracture::fire(&mut self.world, self.tank, cut);
         let tick = self.tick();

@@ -4,7 +4,7 @@ use engine_common::{Camera2, RenderColor, RenderPoint, RenderPrimitive, RenderTe
 use engine_core::Vec2;
 use scenario_spacewars::{
     SpacewarsAction, SpacewarsScenario,
-    siege::{Siege, Site},
+    siege::{Recovery, Siege, Site},
 };
 
 const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -12,18 +12,33 @@ const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         "Orbital Siege / P1 ship and P2 tank. R restarts.\n",
         "Ship   A/D steer, W thrust, S brake, X reverse, K cannon, Space laser, J wings.\n",
         "Tank   Num 4/6 drive, release to brake. Hold PageDown to aim with 4/6 and set power with 8/5. Home fires.\n",
-        "Material trials   Space cuts rock. T switches tank weapon.\n",
+        "Material trials   Space cuts rock. T switches tank weapon. E toggles direct drive in traction trials.\n",
         "Pads   Ship uses standard controls. Tank drives with left stick, aims with right stick and fires with X."
     ),
     ..TERRAIN_REGISTRATION
 };
 
+const DRIVE: u32 = u32::from_le_bytes(*b"DRIV");
 const TOOL: u32 = u32::from_le_bytes(*b"CUTR");
-pub(super) struct Trial(Siege, bool);
+pub(super) struct Trial(Siege, bool, bool);
 
 impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "traction" => {
+                return Some(Self(
+                    Siege::recovery(seed, Recovery::Exit, true),
+                    false,
+                    false,
+                ));
+            }
+            "traction-cap" => {
+                return Some(Self(
+                    Siege::recovery(seed, Recovery::Cap, true),
+                    false,
+                    false,
+                ));
+            }
             "crag" => Site::Crag,
             "pass" => Site::Pass,
             "spire" => Site::Spire,
@@ -51,7 +66,7 @@ impl Trial {
             "narrow-pier" => Site::NarrowPier,
             _ => return None,
         };
-        Some(Self(Siege::new(seed, site), false))
+        Some(Self(Siege::new(seed, site), false, false))
     }
 
     fn view(&self, center: Vec2, height: f32, label: String) -> RenderFrame {
@@ -79,7 +94,7 @@ impl ClientScenario for Trial {
         SpacewarsScenario::tick_model()
     }
     fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
-        if dt.is_zero() || (self.0.tick() == 0 && actions.is_empty()) {
+        if dt.is_zero() || (self.0.elapsed() == 0 && actions.is_empty()) {
             return StepResult { terminated: false };
         }
         let switch = actions
@@ -89,6 +104,16 @@ impl ClientScenario for Trial {
             self.0.toggle_cutter();
         }
         self.1 = switch;
+        let drive = actions
+            .iter()
+            .any(|a| matches!(a, Action::Scenario { kind: DRIVE, .. }));
+        if drive
+            && !self.2
+            && let Some(meter) = &self.0.traction
+        {
+            self.0.set_direct_drive(!meter.direct);
+        }
+        self.2 = drive;
         let control = actions
             .iter()
             .find_map(SurfaceTankAction::decode)
@@ -108,11 +133,14 @@ impl ClientScenario for Trial {
         if self.0.lasers().is_some() && input.is_pressed(crate::input::GameKey::TerrainTool) {
             actions.push(Action::scenario(TOOL, vec![]));
         }
+        if self.0.traction.is_some() && input.is_pressed(crate::input::GameKey::TerrainDrill) {
+            actions.push(Action::scenario(DRIVE, vec![]));
+        }
         let mut tank =
             input.surface_tank_input(1, input.surface_pilot_input(1, SurfaceKeys::InTank));
         // Save the opening until either player acts. The ship otherwise
         // passes the cut while the players are still finding their controls.
-        if self.0.tick() == 0
+        if self.0.elapsed() == 0
             && actions.is_empty()
             && !tank.fire
             && tank.drive == 0.
@@ -180,14 +208,14 @@ impl ClientScenario for Trial {
                 );
             }
         }
-        let mut pilot = if self.0.tick() == 0 {
+        let mut pilot = if self.0.elapsed() == 0 {
             format!("{:?}   K to fire   /   Move to start", self.0.site)
         } else {
             format!(
                 "{:?}    P1   Ship {:.0}    {:.1} s",
                 self.0.site,
                 ship.life,
-                self.0.tick() as f32 / 60.
+                self.0.elapsed() as f32 / 60.
             )
         };
         if let Some([p1, p2]) = self.0.lasers() {
@@ -251,6 +279,29 @@ impl ClientScenario for Trial {
                         100. * self.0.pressure.as_ref().unwrap().frame
                     );
                 }
+                if let Some(m) = &self.0.traction {
+                    let mode = if m.direct { "Direct" } else { "Guarded" };
+                    let drive = if m.brake {
+                        "Brake"
+                    } else if m.throttle < 0. {
+                        "Reverse"
+                    } else {
+                        "Forward"
+                    };
+                    let slip = m
+                        .slip
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .reduce(f32::max)
+                        .map_or_else(|| "–".to_owned(), |v| format!("{v:.1} m/s"));
+                    pilot = format!(
+                        "P1   Ship {:.0}   Frame {:.1}%   Slip {slip}",
+                        ship.life,
+                        100. * self.0.pressure.as_ref().unwrap().frame
+                    );
+                    status = format!("P2   E   {mode}   {drive}   {:+.1} m", m.travel);
+                }
                 let weapon = if p2.enabled {
                     format!("Cutter {:.1} kJ", p2.charge_kj)
                 } else {
@@ -284,8 +335,24 @@ mod tests {
     use scenario_spacewars::siege::STEP;
 
     #[test]
+    fn traction_waits_for_input_and_toggles_only_on_a_press() {
+        let mut game = Trial(Siege::recovery(7, Recovery::Exit, true), false, false);
+        game.step(&[], scenario_spacewars::siege::STEP);
+        assert_eq!(game.0.elapsed(), 0);
+        for (down, direct) in [(true, false), (true, false), (false, false), (true, true)] {
+            let actions = if down {
+                vec![Action::scenario(DRIVE, vec![])]
+            } else {
+                vec![]
+            };
+            game.step(&actions, scenario_spacewars::siege::STEP);
+            assert_eq!(game.0.traction.as_ref().unwrap().direct, direct);
+        }
+    }
+
+    #[test]
     fn holding_the_tool_key_switches_once() {
-        let mut game = Trial(Siege::new(7, Site::Ridge), false);
+        let mut game = Trial(Siege::new(7, Site::Ridge), false, false);
         let mut input = ClientInput::default();
         for (pressed, enabled) in [(true, true), (true, true), (false, true), (true, false)] {
             if pressed {
@@ -300,7 +367,7 @@ mod tests {
     }
     #[test]
     fn the_opening_waits_and_each_seat_controls_its_own_vehicle() {
-        let mut game = Trial(Siege::new(7, Site::Crag), false);
+        let mut game = Trial(Siege::new(7, Site::Crag), false, false);
         let mut input = ClientInput::default();
         let idle = game.map_input(&mut input, false);
         game.step(&idle, STEP);

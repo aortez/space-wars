@@ -1603,7 +1603,13 @@ impl SpacewarsScenario {
         if !experimental {
             if let Some(sun) = state.sun {
                 for planet in &mut state.planets {
-                    planet.update_orbit(sun.position, dt);
+                    if state.physics.tanks.drive_probe.is_some() {
+                        // On long traction replays one ulp of orbital motion
+                        // can change the contact that engages the brake.
+                        planet.update_orbit_with(sun.position, dt, siege::Traction::radial);
+                    } else {
+                        planet.update_orbit(sun.position, dt);
+                    }
                 }
             }
             update_spaceports(state, dt);
@@ -5713,9 +5719,13 @@ fn transform_points(transform: Transform2, points: [Vec2; 3]) -> [Vec2; 3] {
 
 impl PlanetState {
     fn update_orbit(&mut self, sun_position: Vec2, dt: f32) {
+        self.update_orbit_with(sun_position, dt, Vec2::from_radians);
+    }
+
+    fn update_orbit_with(&mut self, sun_position: Vec2, dt: f32, radial: impl FnOnce(f32) -> Vec2) {
         self.orbit_angle += self.orbit_omega * dt;
         self.wrapper_angle += self.wrapper_omega * dt;
-        self.position = sun_position + Vec2::from_radians(self.orbit_angle) * self.orbit_radius;
+        self.position = sun_position + radial(self.orbit_angle) * self.orbit_radius;
     }
 }
 

@@ -98,7 +98,9 @@ starting on tick 501. The route check refuses every one of those
 inputs. Both tanks finish at the same 0.15 m position as the parked
 tank. The current controller brakes when it cannot find a safe route.
 That limits what we can infer about the traction available under
-rubble. The experiment leaves the controller unchanged.
+rubble. The next experiment, [Orbital Traction](orbital-traction.md),
+replays these piles and lets the driver put power through the wheels
+when the route check calls for a stop.
 
 ## What moves
 
