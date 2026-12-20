@@ -248,7 +248,7 @@ fn player_visit_outlives_automatic_visual_events_and_keeps_live_time() {
     assert!(seen.contains(&ClockEventKind::ColorCycle));
     assert!(seen.contains(&ClockEventKind::Marquee));
     assert!(!state.automatic_events_suspended());
-    assert!(state.body_count() <= 9);
+    assert!(state.body_count() <= 10);
     assert!(state.player_duck_state().unwrap().duck.navigation.is_none());
     // Isolate the minute transition from any due periodic deadline.
     let mut slide_only = settings;

@@ -85,7 +85,34 @@ impl DuckEvent {
         self.ledge.catch_target = None;
     }
 
-    pub(super) fn decide_player_ledge(&mut self) {
+    pub(super) fn try_ledge_wall_kick(&mut self, world: &PhysicsWorld) -> Option<WallContact> {
+        let player = self.player.as_ref()?;
+        if !player.jump_pending
+            || player.dive_held
+            || self.ledge.command != LedgeCommand::Idle
+            || self.water_report.submerged_fraction >= player_control::SWIM_MIN_IMMERSION
+            || self.energy < player_control::WALL_JUMP_MIN_ENERGY
+        {
+            return None;
+        }
+        let attachment = self.ledge.attachment?;
+        if !matches!(attachment.stage, Stage::Catching | Stage::Hanging) {
+            return None;
+        }
+        let move_screen = f32::from(player.move_milli) / 1000.0;
+        if move_screen * attachment.edge.outward < player_control::WALL_JUMP_AWAY_THRESHOLD {
+            return None;
+        }
+        if !attachment.edge.valid(self, world) {
+            return None;
+        }
+        let velocity = attachment.edge.velocity(world).unwrap_or(Vec2::ZERO);
+        let normal_x = attachment.edge.outward.signum();
+        self.drop_ledge(Reason::Released);
+        Some(WallContact { normal_x, velocity })
+    }
+
+    pub(super) fn decide_player_ledge(&mut self, suppress_catch: bool) {
         let Some(player) = &self.player else { return };
         // An explicit actuator command already owns this tick.
         if self.ledge.command != LedgeCommand::Idle {
@@ -99,7 +126,7 @@ impl DuckEvent {
             } else {
                 LedgeCommand::Idle
             }
-        } else if player.jump_held {
+        } else if player.jump_held && !suppress_catch {
             // Keep requesting Catch after a drop so the shared rearm gate stays
             // closed until Jump is actually released. Idle alone rearms it.
             LedgeCommand::Catch

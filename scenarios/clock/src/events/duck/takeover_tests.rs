@@ -80,8 +80,8 @@ fn takeover_keeps_every_existing_body_mass_contact_and_clock_in_both_directions(
                         let world = duck.arena.world().unwrap();
                         assert_eq!(
                             world.body_count(),
-                            motions.len() + 1,
-                            "only add entrance wall"
+                            motions.len() + 2,
+                            "only add entrance and far walls"
                         );
                         for record in motions {
                             assert_eq!(world.motion(record.id), Some(record.motion));

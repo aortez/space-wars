@@ -198,3 +198,82 @@ fn player_down_beats_a_fresh_climb_and_held_jump_cannot_cancel_the_drop() {
         assert!(!duck.ledge_state().rearm_required);
     }
 }
+
+#[test]
+fn player_ledge_hang_away_plus_jump_kicks_off_while_down_and_low_energy_preserve_rules() {
+    for direction in [-1.0_f32, 1.0] {
+        // 1. Hanging on the entrance flap (whose outward normal points in
+        //    `+direction` screen X): Away + Jump kicks off away from the flap,
+        //    spends wall-jump energy, and keeps rearm_required while Jump stays held.
+        let mut duck = ready(5.0 / 3.0, direction);
+        jump_to_flap(&mut duck, true);
+        assert_eq!(duck.ledge_state().phase, Phase::Hanging);
+        duck.set_player_input(0, false, false, false);
+        duck.step();
+        let energy_before = duck.energy_fraction();
+        let away = (direction * 1000.0) as i16;
+        duck.set_player_input(away, true, false, false);
+        duck.step();
+        assert!(!duck.ledge_attached(), "Away + Jump must detach from ledge");
+        assert_eq!(
+            duck.duck.wall_jumps, 1,
+            "Away + Jump must wall-kick off ledge"
+        );
+        assert!(duck.ledge_state().rearm_required);
+        assert!(duck.energy_fraction() < energy_before - 0.10);
+        let vel = duck
+            .arena
+            .world()
+            .unwrap()
+            .motion(DUCK_BODY)
+            .unwrap()
+            .linear_velocity;
+        assert!(
+            vel.x * direction > duck.movement.run_speed * 0.3
+                && vel.y > duck.movement.jump_speed() * 0.7,
+            "ledge wall-kick should launch away and up, got vel={vel:?} dir={direction}"
+        );
+        // Continuing to hold Jump must NOT immediately re-catch the same ledge.
+        for _ in 0..10 {
+            duck.set_player_input(away, true, false, false);
+            duck.step();
+            assert!(!duck.ledge_attached());
+        }
+
+        // 2. Down still beats Away + Jump on a ledge hang (drops without wall-kick).
+        let mut drop = ready(5.0 / 3.0, direction);
+        jump_to_flap(&mut drop, true);
+        drop.set_player_input(0, false, false, false);
+        drop.step();
+        drop.set_player_input(away, true, false, true);
+        drop.step();
+        assert!(!drop.ledge_attached());
+        assert_eq!(
+            drop.duck.wall_jumps, 0,
+            "Down must beat Away + Jump on ledge"
+        );
+
+        // 3. When energy is below WALL_JUMP_MIN_ENERGY, Away + Jump falls back
+        //    to normal Climb so a low-energy duck is never stranded on a ledge.
+        let mut tired = ready(5.0 / 3.0, direction);
+        jump_to_flap(&mut tired, true);
+        tired.set_player_input(0, false, false, false);
+        while tired.energy_fraction() >= player_control::WALL_JUMP_MIN_ENERGY {
+            tired.step();
+            assert_eq!(tired.ledge_state().phase, Phase::Hanging);
+        }
+        tired.set_player_input(away, true, false, false);
+        for _ in 0..150 {
+            tired.step();
+            if tired.ledge_state().climbs == 1 {
+                break;
+            }
+        }
+        assert_eq!(tired.duck.wall_jumps, 0);
+        assert_eq!(
+            tired.ledge_state().climbs,
+            1,
+            "low-energy Away + Jump should still climb"
+        );
+    }
+}

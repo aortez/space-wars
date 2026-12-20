@@ -102,6 +102,14 @@ pub struct DuckTickSample {
     pub grounded: bool,
     /// True when hanging from a ledge.
     pub ledge_attached: bool,
+    /// Cumulative wall jumps executed so far during this visit.
+    pub wall_jumps: u32,
+    /// Cumulative ticks spent in wall-slide posture (airborne, descending, and
+    /// pushing into a steep vertical wall; braking engages above the slide cap).
+    pub wall_slide_ticks: u32,
+    /// True while in wall-slide posture (airborne, descending, and pushing into
+    /// a steep vertical wall; downward braking engages above the slide cap).
+    pub wall_sliding: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,6 +244,28 @@ impl DuckEpisode {
             .is_some_and(|v| v.ledge_attached())
     }
 
+    /// Cumulative wall jumps executed so far in this visit.
+    pub fn wall_jumps(&self) -> u32 {
+        self.state.duck_visit.as_ref().map_or(0, |v| v.wall_jumps())
+    }
+
+    /// Cumulative ticks spent in wall-slide posture so far in this visit.
+    pub fn wall_slide_ticks(&self) -> u32 {
+        self.state
+            .duck_visit
+            .as_ref()
+            .map_or(0, |v| v.wall_slide_ticks())
+    }
+
+    /// True while in wall-slide posture against a steep vertical wall
+    /// (descending while pushing into the wall; braking engages above the cap).
+    pub fn wall_sliding(&self) -> bool {
+        self.state
+            .duck_visit
+            .as_ref()
+            .is_some_and(|v| v.wall_sliding())
+    }
+
     /// Read-only world-space kinematic sample for offline behavioral analysis.
     /// Returns `None` before the body spawns or after the arena is released.
     pub fn tick_sample(&self) -> Option<DuckTickSample> {
@@ -250,6 +280,9 @@ impl DuckEpisode {
             radius: duck.radius,
             grounded: duck.grounded(world),
             ledge_attached: duck.ledge_attached(),
+            wall_jumps: duck.wall_jumps(),
+            wall_slide_ticks: duck.wall_slide_ticks(),
+            wall_sliding: duck.wall_sliding(),
         })
     }
 
