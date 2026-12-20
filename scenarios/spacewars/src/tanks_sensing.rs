@@ -51,10 +51,10 @@ impl SpacewarsState {
     /// The units that oppose tank `id` with their centers of mass within
     /// `range` of its barrel's pivot: the nearest [`MAX_OPPONENTS`], nearest
     /// first, and in the order of their bodies where two are as near. A unit
-    /// opposes the tank when it fights for another side. Ships and pods,
-    /// pilots on foot and rovers fight for their players, and tanks for their
-    /// own sides. A unit counts while the game holds it, the world holds its
-    /// body, and its player, if it fights for one, is still in the game.
+    /// opposes the tank when it fights for another side. Ships, pods and
+    /// pilots on foot fight for their players, and tanks for their own sides.
+    /// A unit counts while the game holds it, the world holds its body, and
+    /// its player, if it fights for one, is still in the game.
     pub fn tank_opponents(&self, id: TankId, range: f32) -> Vec<Opponent> {
         let actors = &self.physics.tanks.actors;
         let Some((tank, pivot)) = actors
@@ -105,9 +105,9 @@ impl SpacewarsState {
             .map(|(body, _)| body)
     }
 
-    /// The units that count, each with the side it fights for: ships and pods,
-    /// pilots on foot and rovers fight for their players, and tanks for their
-    /// own sides. A unit counts while the game holds it and its player, if it
+    /// The units that count, each with the side it fights for: ships, pods
+    /// and pilots on foot fight for their players, and tanks for their own
+    /// sides. A unit counts while the game holds it and its player, if it
     /// fights for one, is still in the game. Whether the world holds its body
     /// is the caller's to ask.
     fn units(&self) -> impl Iterator<Item = (ShotBody, Allegiance)> + '_ {
@@ -122,18 +122,12 @@ impl SpacewarsState {
         let pilots = (0..self.players.len())
             .filter(|&seat| !self.player_eliminated(seat))
             .filter_map(move |seat| Some((ShotBody::Spaceling(seat), player(seat)?)));
-        let rovers = self
-            .rovers
-            .iter()
-            .filter(|rover| !rover.dead && !self.side_eliminated(self.seat_side(rover.owner_id)));
-        let rovers = rovers
-            .filter_map(move |rover| Some((ShotBody::Rover(rover.id), player(rover.owner_id)?)));
         let tanks =
             self.physics.tanks.actors.iter().filter(|(_, t)| {
                 t.phase.operational() && !self.allegiance_eliminated(t.allegiance)
             });
         let tanks = tanks.map(|(&other, tank)| (ShotBody::Tank(other), tank.allegiance));
-        ships.chain(pilots).chain(rovers).chain(tanks)
+        ships.chain(pilots).chain(tanks)
     }
 
     fn player_eliminated(&self, seat: usize) -> bool {
@@ -158,7 +152,7 @@ impl SpacewarsState {
     /// The world answers as its last step left it, less the bodies it has let
     /// go since, and may miss a body it has taken up or moved since until the
     /// next step. Between steps it may still hold the bodies of some of what
-    /// left the game in the last step, such as a rover destroyed then. Within
+    /// left the game in the last step, such as a unit destroyed then. Within
     /// a step, once it holds just what the game holds, it holds none of them.
     pub fn tank_sight(&mut self, id: TankId, body: ShotBody) -> Option<Sight> {
         let target = self.shot_target_motion(body)?.position;

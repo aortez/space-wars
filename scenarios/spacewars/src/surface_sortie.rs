@@ -1021,7 +1021,6 @@ impl Scenario for SurfaceSortieScenario {
         };
         world.sun = motion_preset.configure(&mut planet);
         world.planets = vec![planet];
-        world.rover_builds = vec![RoverBuildState::default()];
         Self::on_surface(world, motion_preset, 0, Vec2::Y, Some(-0.34))
     }
 

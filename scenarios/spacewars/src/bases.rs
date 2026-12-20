@@ -14,7 +14,7 @@ use engine_rapier::world::{
 use std::{cell::Cell, collections::BTreeMap, time::Duration};
 
 use super::{
-    ROVER_LAYER, RenderColor, RenderFrame, RenderPolygon, RenderPrimitive, physics, render_point,
+    RenderColor, RenderFrame, RenderPolygon, RenderPrimitive, TANK_LAYER, physics, render_point,
     spaceling_geometry as pilot,
 };
 
@@ -289,7 +289,7 @@ impl Bases {
                     .map(|p| render_point(m.position + p.rotate_radians(m.angle)))
                     .collect();
                 frame.push_primitive(
-                    ROVER_LAYER,
+                    TANK_LAYER,
                     RenderPrimitive::Polygon(RenderPolygon::filled(points, color)),
                 );
             };

@@ -1,6 +1,6 @@
 //! The host for the engine's contact charges (#330). Each body a crash can
 //! harm, or that a crash strikes, has a material region: ships and pods,
-//! pilots on foot, rovers, tanks, asteroids, the sun and the planets. After
+//! pilots on foot, tanks, asteroids, the sun and the planets. After
 //! each step, charges price every new impact between two of them against the
 //! surfaces here, and the step lists them in
 //! [`SpacewarsState::contact_hits`]. Pricing moves nothing, so Rapier's
@@ -112,7 +112,7 @@ impl Regions {
     /// Binds `collider` to the region of `body`, its parent, making the
     /// region if the body has none, and returns the region it made. A body's
     /// region is its own even where one entity has several bodies, as a
-    /// rover does.
+    /// tank does.
     fn bind(
         &mut self,
         world: &mut PhysicsWorld,
@@ -276,7 +276,6 @@ fn priced(physics: &SpacewarsPhysics, entity: PhysicsId) -> bool {
             MechanicalEntity::Body(_)
             | MechanicalEntity::Ship(_)
             | MechanicalEntity::Spaceling(_)
-            | MechanicalEntity::Rover(_)
             | MechanicalEntity::Base(_)
             | MechanicalEntity::Tank(_),
         ) => true,
@@ -322,7 +321,6 @@ pub(super) fn price(state: &mut SpacewarsState, pilots: &[SurfacePilot]) -> Vec<
     let SpacewarsState {
         ships,
         debris,
-        rovers,
         sun,
         planets,
         physics,
@@ -344,7 +342,7 @@ pub(super) fn price(state: &mut SpacewarsState, pilots: &[SurfacePilot]) -> Vec<
     }
     let mut surfaces = Surfaces {
         transient: transient_loads(physics),
-        bodies: Bodies::new(ships, debris, rovers, tanks, exposed, &physics.bases),
+        bodies: Bodies::new(ships, debris, tanks, exposed, &physics.bases),
         ships,
         sun: *sun,
         planets,
@@ -557,9 +555,6 @@ impl Surfaces<'_> {
                 Some(health) => body(health, spaceling_geometry::RADIUS),
                 None => Side::unharmed(HealthMap::pilot(), spaceling_geometry::RADIUS),
             }),
-            MechanicalEntity::Rover(_) => {
-                Some(body(health?, physics::spacewars_rover_spec().wheel_radius))
-            }
             MechanicalEntity::Base(_) => Some(body(health?, bases::BEAM * 0.5)),
             MechanicalEntity::Tank(_) => {
                 let role = BodyRole::new(source.region.id.part);

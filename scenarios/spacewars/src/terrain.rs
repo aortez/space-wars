@@ -777,10 +777,6 @@ impl SpacewarsScenario {
             wrapper_angle: 0.0,
             wrapper_omega: 0.035,
         }];
-        state.rover_builds = vec![RoverBuildState {
-            owner_id: Some(0),
-            progress: 1.0,
-        }];
         state.ships[0].position = center + Vec2::new(0.0, 110.0);
         state.ships[0].rotation_radians = core::f32::consts::PI;
         state.ships[0].direction = direction_from_rotation(core::f32::consts::PI);

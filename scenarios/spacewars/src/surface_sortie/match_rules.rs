@@ -855,7 +855,6 @@ pub(crate) fn apply_contacts(
                         MechanicalEntity::TerrainFragment(i) => ("terrain_fragment", Some(i)),
                         MechanicalEntity::Ship(i) => ("ship", Some(i as u64)),
                         MechanicalEntity::Spaceling(i) => ("spaceling", Some(i as u64)),
-                        MechanicalEntity::Rover(i) => ("rover", Some(i)),
                         MechanicalEntity::Tank(i) => ("tank", Some(i)),
                         MechanicalEntity::Base(i) => ("base", Some(i)),
                         MechanicalEntity::Debris(i) => (
