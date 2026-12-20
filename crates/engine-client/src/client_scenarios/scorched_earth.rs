@@ -26,7 +26,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         captures_gamepad_start: false,
         captures_gamepad_select: false,
     },
-    controls_help: "Scorched Earth: A/D drives; Left/Right adjusts elevation; Up/Down or W/S adjusts power. Hold Space to fire. Tap/release Tab to select the other tank, or hold Tab+Left/Right to drive. V toggles Demo; the CPU drives into range, stops and shoots. When stopped on tilted terrain, it can seek nearby flatter footing and hold it for a shot. CPU drive ON/stationary provides a stationary comparison. The bottom-right bot button cycles Sweep, Learning, Learning + move and Plotting + move, restarting the same hills. Learning corrects aim from real shots; Learning + move can briefly relocate after a hit while its aim is uncertain. Plotting + move traces a trial shell for each angle before every shot, so it can fire through an opening, and moves after hits as Learning + move does. Labels above CPU tanks show ranging, watching a shot, acquired aim, plotting, or relocation. Hold the on-screen Drive buttons to move. Sprung wheels/Rigid tracks resets the same scene with larger physical wheels and suspension or the original rigid hull; scripted lab scenes keep their original hulls. Wheels have limited motor torque and real spring/damper travel. T switches Round/Angular dirt and resets. K toggles collapse; Drive course cycles flat, step, slope, trench and rubble, then returns to the duel. Courses disable firing and park the far tank; V switches CPU/manual and Reset repeats the obstacle. The course driver button cycles Goal driver, stationary and Range driver. Goal driver travels to the flag, stops there, and can retreat for a bounded retry; changing drivers preserves its retry history until Reset. The HUD shows progress, support, route refusal and spring lengths. J cycles duel, barrage, bank, low drop, high drop, hillside, roof and the driving courses. Hillside Demo fires three shots; Roof fires one shot under a bridge. Turn Demo off to drive/aim/fire manually in those encounters. Bank/Drop/Barrage retain their stationary fixtures. In hillside/roof, K cycles combined physics; in bank/drop it cycles strength. Hold Tab+T for the bank test or Tab+K for physics. R restarts with the same seed. Gamepad: left stick drives; right stick aims/power. D-pad aims/power; hold left face (Tank) with horizontal d-pad to drive on a Picade. Tap/release left face selects a tank; bottom face/right trigger fires, top face switches dirt, right shoulder toggles Demo; left shoulder cycles scenes. Right face toggles collapse/strength; Tank+top face opens Bank, Tank+right face changes physics. Start/Esc pauses. Unsupported or overturned tracks cannot propel the tank; no automatic righting. Destroy the opponent or its footing. Material capacity rejections preserve dirt; combat damage still applies.",
+    controls_help: "Scorched Earth: A/D drives; Left/Right adjusts elevation; Up/Down or W/S adjusts power. Hold Space to fire. Tap/release Tab to select the other tank, or hold Tab+Left/Right to drive. V toggles Demo; the CPU drives into range, stops and shoots. When stopped on tilted terrain, it can seek nearby flatter footing and hold it for a shot. CPU drive ON/stationary provides a stationary comparison. The bottom-right bot button cycles Sweep, Learning, Learning + move and Plotting + move, restarting the same hills. Learning corrects aim from real shots; Learning + move can briefly relocate after a hit while its aim is uncertain. Plotting + move traces a trial shell for each angle before every shot, so it can fire through an opening, and moves after hits as Learning + move does. Labels above CPU tanks show ranging, watching a shot, acquired aim, plotting, or relocation. Hold the on-screen Drive buttons to move. Wheels have limited motor torque and real spring/damper travel. T switches Round/Angular dirt and resets. K toggles collapse; Drive course cycles flat, step, slope, trench and rubble, then returns to the duel. Courses disable firing and park the far tank; V switches CPU/manual and Reset repeats the obstacle. The course driver button cycles Goal driver, stationary and Range driver. Goal driver travels to the flag, stops there, and can retreat for a bounded retry; changing drivers preserves its retry history until Reset. The HUD shows progress, support, route refusal and spring lengths. J cycles duel, barrage, bank, low drop, high drop, hillside, roof and the driving courses. Hillside Demo fires three shots; Roof fires one shot under a bridge. Turn Demo off to drive/aim/fire manually in those encounters. Bank/Drop/Barrage retain their stationary fixtures. In hillside/roof, K cycles combined physics; in bank/drop it cycles strength. Hold Tab+T for the bank test or Tab+K for physics. R restarts with the same seed. Gamepad: left stick drives; right stick aims/power. D-pad aims/power; hold left face (Tank) with horizontal d-pad to drive on a Picade. Tap/release left face selects a tank; bottom face/right trigger fires, top face switches dirt, right shoulder toggles Demo; left shoulder cycles scenes. Right face toggles collapse/strength; Tank+top face opens Bank, Tank+right face changes physics. Start/Esc pauses. Unsupported or overturned wheels cannot propel the tank; no automatic righting. Destroy the opponent or its footing. Material capacity rejections preserve dirt; combat damage still applies.",
     create,
 };
 
@@ -43,7 +43,6 @@ fn create(
     Ok(Box::new(ScorchedClient {
         state: ScorchedScenario::init(
             ScorchedConfig {
-                suspension: true,
                 cpu_footing: [true; 2],
                 cpu_policy: [CpuPolicy::Reactive; 2],
                 course_goal_driving: true,
@@ -297,63 +296,50 @@ mod tests {
     #[test]
     fn tanks_and_controls_remain_visible_in_landscape_and_portrait() {
         use crate::raster::{RasterOptions, RasterRenderer};
-        for suspension in [false, true] {
-            let scene = ScorchedClient {
-                state: ScorchedScenario::init(
-                    ScorchedConfig {
-                        suspension,
-                        ..Default::default()
-                    },
-                    42,
-                ),
-            };
-            for viewport in [Viewport::new(800.0, 480.0), Viewport::new(800.0, 1280.0)] {
-                let frames = scene.render_frames(viewport);
-                assert_eq!(frames, scene.render_frames(viewport));
-                let overlay =
-                    crate::render::raster_text_overlay(&frames, viewport, scene.frame_layout());
-                for label in [
-                    "YOU · 100",
-                    "CPU · 100",
-                    "Angle −",
-                    "Reset",
-                    "Hills",
-                    "Physics: off",
-                    "Drop test",
-                    "Drive left",
-                    "Drive right",
-                    "CPU drive ON",
-                    if suspension {
-                        "Sprung wheels"
-                    } else {
-                        "Rigid tracks"
-                    },
-                    "Drive course",
-                ] {
-                    let item = overlay.iter().find(|p| p.text == label).expect(label);
-                    assert!(item.x >= 0.0 && item.x < viewport.width, "{label}");
-                    assert!(item.y >= 0.0 && item.y < viewport.height, "{label}");
-                }
-                let image = RasterRenderer::new().image_from_frames_with_layout(
-                    &frames,
-                    viewport,
-                    scene.frame_layout(),
-                    RasterOptions::default(),
+        let scene = ScorchedClient {
+            state: ScorchedScenario::init(ScorchedConfig::default(), 42),
+        };
+        for viewport in [Viewport::new(800.0, 480.0), Viewport::new(800.0, 1280.0)] {
+            let frames = scene.render_frames(viewport);
+            assert_eq!(frames, scene.render_frames(viewport));
+            let overlay =
+                crate::render::raster_text_overlay(&frames, viewport, scene.frame_layout());
+            for label in [
+                "YOU · 100",
+                "CPU · 100",
+                "Angle −",
+                "Reset",
+                "Hills",
+                "Physics: off",
+                "Drop test",
+                "Drive left",
+                "Drive right",
+                "CPU drive ON",
+                "Drive course",
+            ] {
+                let item = overlay.iter().find(|p| p.text == label).expect(label);
+                assert!(item.x >= 0.0 && item.x < viewport.width, "{label}");
+                assert!(item.y >= 0.0 && item.y < viewport.height, "{label}");
+            }
+            let image = RasterRenderer::new().image_from_frames_with_layout(
+                &frames,
+                viewport,
+                scene.frame_layout(),
+                RasterOptions::default(),
+            );
+            let pixels = image.to_rgb8().unwrap();
+            for (r, g, b) in [(97_u8, 207_u8, 171_u8), (245, 135, 79)] {
+                assert!(
+                    pixels
+                        .as_slice()
+                        .iter()
+                        .filter(|p| p.r.abs_diff(r) <= 1
+                            && p.g.abs_diff(g) <= 1
+                            && p.b.abs_diff(b) <= 1)
+                        .count()
+                        > 80,
+                    "both physical tank hulls must be visible"
                 );
-                let pixels = image.to_rgb8().unwrap();
-                for (r, g, b) in [(97_u8, 207_u8, 171_u8), (245, 135, 79)] {
-                    assert!(
-                        pixels
-                            .as_slice()
-                            .iter()
-                            .filter(|p| p.r.abs_diff(r) <= 1
-                                && p.g.abs_diff(g) <= 1
-                                && p.b.abs_diff(b) <= 1)
-                            .count()
-                            > 80,
-                        "both physical tank hulls must be visible"
-                    );
-                }
             }
         }
     }

@@ -10,16 +10,16 @@ pub(super) fn advance_to(state: &mut ClockState, tick: u64) {
     }
 }
 
-// Start rain as soon as the fight ends. With the clock running, this
-// leaves the first step on the 5 and a route across to the hour digit.
+// Start rain as soon as the fight ends. Half a second after the drain,
+// start the tree that supplies a step on the 5 and a spare on the 0.
 fn build_on_five() -> (ClockState, Block, BodyId) {
-    build_after_shower(first_shower_after(
-        16. / 9.,
-        9715,
-        [5, 53, 0],
-        advance_clock,
-        0,
-    ))
+    let mut state = first_shower_after(16. / 9., 9715, [5, 53, 3], advance_clock, 0);
+    for _ in 0..SECOND / 2 {
+        advance_clock(&mut state);
+    }
+    let (state, home, first) = build_after_shower(state);
+    assert_eq!(standing_on(&state, first).key, [1, 3, 0]);
+    (state, home, first)
 }
 
 /// At the six-second survey the original log is still moving.
@@ -196,9 +196,9 @@ fn turning_back_during_a_dive_needs_a_stop_before_the_second_step() {
     use ClockRainAmount::{Heavy, Light};
 
     let (mut state, _, _, site, spare) = second_build(5510);
-    run_showers(&mut state, &[Heavy, Heavy, Light], 45 * SECOND);
+    run_showers(&mut state, &[Heavy, Heavy, Light], 41 * SECOND);
     let drain = state.simulation_tick();
-    advance_to(&mut state, drain + 8900);
+    advance_to(&mut state, drain + 64 * SECOND);
 
     // The pilot is flying away from the step and falling fast. The
     // distance alone would tempt it to turn back on its current charge.

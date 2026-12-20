@@ -22,8 +22,9 @@ across scenarios.
 Each thing has one size. Spacewars' pilot is the spaceling, and a scenario
 doesn't shrink or grow it, or anything else, to suit its camera.
 Spacewars, Scorched Earth and the duel Clock hosts take their chassis from
-`engine_rapier::tank`. It measures 3.7 m over the wheels and weighs about
-34.64 t at world scale. All three games use the same
+`engine_rapier::tank`. It measures 3.7 m over the wheels, stands about 1.5 m
+to the chassis top, and weighs about 33.02 t at world scale. All three games
+use the same
 [armor](material-sources.md#scorched-tanks) and
 [drawing](../scorched-earth.md#sprung-wheel-comparison).
 

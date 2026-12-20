@@ -970,7 +970,7 @@ fn a_pilot_gets_out_of_its_tank_resting_on_its_end_but_cannot_board_it() {
     turn_tank(&mut state, tank, std::f32::consts::FRAC_PI_2, 0.65);
     // The wheel extends beyond the end plate. Prop the roof against rock
     // so the tank can rest on its end without rolling onto its roof.
-    block(&mut state, tank, &[(1.0, 1.55), (-1.0, -2.4)]);
+    block(&mut state, tank, &[(1.0, 1.15), (-1.0, -2.4)]);
     idle(&mut state, 300);
     let hull = chassis(&state, tank);
     let up = planet_up(&state, hull.position);

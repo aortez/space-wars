@@ -59,8 +59,8 @@ game builds its regions from them:
 | Spacewars | asteroid, chip and breakup fragment | rock, with toughness 1,750 | what the body weighed when made | [Spacewars bodies](material-sources.md#spacewars-bodies) |
 | Spacewars | cannon shell | shell | what the shell weighed when fired | [Spacewars bodies](material-sources.md#spacewars-bodies) |
 | Spacewars | sun and planets | rock that nothing wears | a half-space | [Spacewars host](material-contact-charges.md#spacewars-host-330) |
-| Scorched, Clock and Spacewars | tank | armor | 3.744 m³ of plate shared by the hull and wheels | [Scorched tanks](material-sources.md#scorched-tanks) and [Spacewars bodies](material-sources.md#spacewars-bodies) |
-| Scorched, Clock and Spacewars | sprung tank frame | hull | 0.72 m³ within the chassis | [Tank frames](material-contact-charges.md#tank-frames) |
+| Scorched, Clock and Spacewars | tank | armor | 3.411 m³ of plate shared by the hull and wheels | [Scorched tanks](material-sources.md#scorched-tanks) and [Spacewars bodies](material-sources.md#spacewars-bodies) |
+| Scorched, Clock and Spacewars | sprung tank frame | hull | 0.64 m³ within the chassis | [Tank frames](material-contact-charges.md#tank-frames) |
 | Scorched and Clock | terrain | shielded rock | a half-space for the bank, the clump's mass for detached terrain | [Scorched host](material-contact-charges.md#scorched-host-331) |
 
 Contact charges also take the radius each surface meets others with. A

@@ -5,7 +5,7 @@ use engine_common::{ClockPlankDelivery, ClockPlankRoute as Route};
 
 fn proven(first_delay: u64) -> ClockState {
     for delay in [first_delay, 220] {
-        let mut state = first_shower_after(4. / 3., 3268, [12, 28, 6], advance_clock, delay);
+        let mut state = first_shower_after(4. / 3., 3268, [12, 28, 12], advance_clock, delay);
         drop_tree(&mut state, advance_clock);
         for _ in 0..60 * SECOND {
             advance_clock(&mut state);

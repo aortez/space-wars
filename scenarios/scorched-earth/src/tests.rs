@@ -392,7 +392,8 @@ fn destroying_the_ground_under_a_tank_removes_its_support() {
     }
     let body = state.tanks[0].body;
     let initial = state.physics.motion(body).unwrap().position;
-    state.explode(initial - Vec2::Y * 1.7);
+    state.explode(initial - Vec2::Y * 2.0);
+    state.explode(initial - Vec2::Y * 3.5);
     let mut moved = false;
     for _ in 0..180 {
         step(&mut state, &[]);
@@ -521,10 +522,13 @@ fn a_spinning_hull_launches_its_shell_with_the_barrels_own_velocity() {
     let tank = state.tanks[0];
     let shell = state.shells.last().unwrap();
     // The barrel holds its aim as the hull spins, so all of it moves as its
-    // pivot does. The pivot stands 0.95 units from the hull's center of mass,
-    // so the spin alone carries it at 1.9 u/s.
+    // pivot does. The pivot stands `PIVOT_HEIGHT` from the chassis center of
+    // mass, so a 2 rad/s spin carries it at `2 * PIVOT_HEIGHT`.
     let carried = state.physics.velocity_at_point(body, pivot).unwrap() / state.placement.scale;
-    assert!(carried.length() > 1.8, "{carried:?}");
+    assert!(
+        (carried.length() - 2.0 * cannon::PIVOT_HEIGHT).abs() < 1e-3,
+        "{carried:?}"
+    );
     let launched = tank.direction() * tank.speed + carried;
     assert!(
         (shell.velocity - launched).length() < 1e-4,
@@ -791,7 +795,13 @@ fn roof_shot_cracks_weak_material_and_preserves_a_strong_span() {
                 assert_eq!(d.roof_failures, 1);
                 assert!(d.failures > d.roof_failures);
                 assert!(s.impact_diagnostics().failures > 0);
-                assert!(s.deposited_cells() > 0);
+                assert!(
+                    s.deposited_cells() > 0,
+                    "shape={shape:?} deposited={} loose={} settling={:?}",
+                    s.deposited_cells(),
+                    s.loose_cells(),
+                    s.settling_diagnostics()
+                );
                 assert!(s.physics.motion(s.tanks[0].body).unwrap().position.y < 8.0);
             } else {
                 assert_eq!(d.failures, 0);
@@ -865,13 +875,7 @@ fn retained_terrain_hints_reuse_geometry_across_ticks_and_isolate_carved_chunks(
 
 #[test]
 fn two_player_seats_drive_aim_and_fire_both_tanks_independently() {
-    let mut s = ScorchedState::new(
-        ScorchedConfig {
-            suspension: true,
-            ..Default::default()
-        },
-        19,
-    );
+    let mut s = ScorchedState::new(ScorchedConfig::default(), 19);
     let (_, elev1_before, power1_before, _) = s.tank_summary(0);
     let (_, elev2_before, power2_before, _) = s.tank_summary(1);
 

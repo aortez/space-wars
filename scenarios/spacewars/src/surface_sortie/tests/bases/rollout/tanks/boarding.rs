@@ -19,11 +19,19 @@ fn at_hatches() -> (SurfaceSortieState, [TankJob; 2]) {
     }
     let jobs = HOMES.map(|home| s.tank_production(home).unwrap().occupant().unwrap());
     for _ in 0..8 {
-        let walk = SurfaceSortieAction {
-            horizontal: 1.,
-            ..Default::default()
-        };
-        SurfaceSortieScenario::step(&mut s, &PLAYERS.map(|p| walk.encode(p)), DT);
+        let actions = PLAYERS.map(|p| {
+            let seat = p.index();
+            let walk = if s.transfer_target(seat) == (Some(jobs[seat].id), TransferResult::Ready) {
+                SurfaceSortieAction::default()
+            } else {
+                SurfaceSortieAction {
+                    horizontal: 1.,
+                    ..Default::default()
+                }
+            };
+            walk.encode(p)
+        });
+        SurfaceSortieScenario::step(&mut s, &actions, DT);
     }
     let wait = PLAYERS.map(|p| SurfaceSortieAction::default().encode(p));
     for _ in 0..40 {

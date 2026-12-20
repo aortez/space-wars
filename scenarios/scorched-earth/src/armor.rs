@@ -27,25 +27,10 @@ pub(crate) use engine_rapier::tank::armor;
 use engine_rapier::tank::{ARMOR_SECTION, FULL_HEALTH};
 use engine_rapier::world::weapon::{
     Blast, BlastPush, Exclusion, Reachable, Recipient, Recipients, ShotSpec, WeaponEvent,
+    body_circles,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// Circles standing in for the rigid hull, in its body's frame. Like the
-/// chassis's, they lie within the collider, so a shell bursting off the hull
-/// is outside them.
-const HULL: [(Vec2, f32); 3] = [
-    (Vec2::new(-1.1, -0.1), 0.7),
-    (Vec2::new(0.0, -0.1), 0.7),
-    (Vec2::new(1.1, -0.1), 0.7),
-];
-/// Circles standing in for the sprung chassis, in its body's frame. The wheels
-/// are circles of their own.
-const CHASSIS: [(Vec2, f32); 3] = [
-    (Vec2::new(-1.15, 0.0), 0.45),
-    (Vec2::new(0.0, 0.0), 0.45),
-    (Vec2::new(1.15, 0.0), 0.45),
-];
 
 /// Maps arbitrary host recipient `u64` keys onto internal keys `2..` so tank
 /// armor keys (`0`, `1`) never collide with or drop any host key (including
@@ -433,47 +418,21 @@ pub(super) fn summarize_events(
 
 impl Duel {
     /// The circles of each tank still in the duel, in world units, for
-    /// `Weapons` blasts.
+    /// `Weapons` blasts, derived from the tank's colliders just as Spacewars
+    /// does.
     pub(super) fn tank_circles(&self, physics: &PhysicsWorld) -> Vec<Reachable> {
-        let scale = self.placement.scale;
-        let thickness = ARMOR_SECTION.thickness * scale;
+        let thickness = ARMOR_SECTION.thickness * self.placement.scale;
         let mut circles = Vec::new();
         for (slot, tank) in self.tanks.iter().enumerate() {
             if self.retired[slot].is_some() {
                 continue;
             }
-            let Some(motion) = physics.motion(tank.body) else {
-                continue;
-            };
             let recipient = Recipient::Body {
                 key: tank_key(slot),
                 entity: tank.body.entity,
             };
-            let hull = if self.running_gear[slot].is_some() {
-                CHASSIS
-            } else {
-                HULL
-            };
-            for (offset, radius) in hull {
-                circles.push(Reachable {
-                    recipient,
-                    center: motion.position + (offset * scale).rotate_radians(motion.angle),
-                    radius: radius * scale,
-                    thickness,
-                });
-            }
-            for wheel in self.running_gear[slot]
-                .iter()
-                .flat_map(|gear| gear.bodies().into_iter().skip(1))
-            {
-                if let Some(wheel) = physics.motion(wheel) {
-                    circles.push(Reachable {
-                        recipient,
-                        center: wheel.position,
-                        radius: self.config.wheel_tuning.radius * scale,
-                        thickness,
-                    });
-                }
+            for body in self.running_gear[slot].bodies() {
+                circles.extend(body_circles(physics, body, recipient, thickness));
             }
         }
         circles

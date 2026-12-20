@@ -6,7 +6,7 @@ const GAP_TICKS: u64 = 84 * SECOND;
 fn separated() -> Build {
     let mut build = tight_ledge(81 * SECOND);
     let state = &mut build.state;
-    advance_to(state, build.start + 7042);
+    advance_to(state, build.start + 9568);
     state.config.rain_amount = ClockRainAmount::Medium;
     start(state, ClockEventKind::Rain);
     while state.event_kind().is_some() {
@@ -45,7 +45,7 @@ fn separated() -> Build {
     }
     let gap = world.body_solid_bounds(build.step).unwrap().0.x
         - world.body_solid_bounds(build.cleat).unwrap().1.x;
-    assert!((0.05..0.07).contains(&gap));
+    assert!((0.05..0.07).contains(&gap), "gap {gap} m");
     build
 }
 

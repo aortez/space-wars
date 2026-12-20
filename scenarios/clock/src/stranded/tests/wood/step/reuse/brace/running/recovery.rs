@@ -10,7 +10,7 @@ fn lost_at_six() -> Build {
         upper,
         cleat,
         start: built,
-    } = tight_ledge(4566);
+    } = tight_ledge(73 * SECOND);
     let shelf = standing_on(&state, upper);
     state.config.rain_amount = ClockRainAmount::Heavy;
     start(&mut state, ClockEventKind::Rain);
@@ -24,7 +24,7 @@ fn lost_at_six() -> Build {
 
     // Catch the pilot flying over the 5. The upper refuge is still
     // there but out of reach on the remaining charge.
-    let overhead = state.simulation_tick() + 2550;
+    let overhead = state.simulation_tick() + 2575;
     advance_to(&mut state, overhead);
     let world = state.arena.world().unwrap();
     let pilot = spaceling(&state);
@@ -100,7 +100,7 @@ fn the_builder_reuses_the_fallen_pair_and_returns_to_it_after_another_downpour()
         upper,
         ..
     } = lost_at_six();
-    let flood = state.simulation_tick() + 2600;
+    let flood = state.simulation_tick() + 54 * SECOND;
     let restored = salvage::rebuild(&mut state, home, step, cleat, upper, advance_clock);
     assert_eq!(state.reading().unwrap().hour(), 6);
     assert_eq!(state.reading().unwrap().minute(), 0);
@@ -118,7 +118,7 @@ fn the_builder_reuses_the_fallen_pair_and_returns_to_it_after_another_downpour()
 
     // The pilot goes exploring again. Its old step is still there on
     // the 6, even though nobody held it down during the heavy rain.
-    let next = state.simulation_tick() + 50 * SECOND;
+    let next = state.simulation_tick() + 59 * SECOND;
     advance_to(&mut state, next);
     assert_eq!(spaceling(&state).phase, Phase::Standing);
     assert_ne!(spaceling(&state).perch, Some(restored));
@@ -306,7 +306,7 @@ fn rising_water_on_the_recovered_step_can_outweigh_an_earlier_failure_upstairs()
         upper,
         cleat,
         ..
-    } = tight_ledge(100 * SECOND);
+    } = tight_ledge(99 * SECOND);
     let high = standing_on(&state, upper);
     state.config.rain_amount = ClockRainAmount::Heavy;
     start(&mut state, ClockEventKind::Rain);
@@ -314,7 +314,7 @@ fn rising_water_on_the_recovered_step_can_outweigh_an_earlier_failure_upstairs()
         advance_clock(&mut state);
     }
     // Catch the pilot on the way down for the block, before pickup.
-    let later = state.simulation_tick() + 5500;
+    let later = state.simulation_tick() + 5350;
     advance_to(&mut state, later);
     let pilot = spaceling(&state);
     assert_eq!(trip(&state).stage, Stage::Approaching);
@@ -417,7 +417,7 @@ fn shelter_after_lift(next: ClockRainAmount) -> u64 {
         step,
         upper,
         ..
-    } = lift_after_rain(7210, ClockRainAmount::Medium);
+    } = lift_after_rain(5800, ClockRainAmount::Medium);
     let landing = spaceling(&state).place.block().unwrap();
     for _ in 0..8 * SECOND {
         let pilot = spaceling(&state);

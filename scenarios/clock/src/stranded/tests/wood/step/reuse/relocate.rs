@@ -11,21 +11,20 @@ fn wait_until(state: &mut ClockState, at: u64) {
     }
 }
 
-// At 12:58 the pilot builds on the bottom row of the 5.
-const FIRST_RAIN: u64 = 252;
-
-fn build_step(delay: u64) -> (ClockState, Block, BodyId) {
-    build_fixed(first_shower_after(
-        16. / 9.,
-        102139,
-        [12, 58, 50],
-        tick,
-        delay,
-    ))
+fn build_step() -> (ClockState, Block, BodyId) {
+    // Let the pilot move on after the drain. When the tree falls it can
+    // reach a piece for the bottom row of the 5.
+    let mut state = first_shower_after(16. / 9., 102139, [12, 58, 50], tick, 252);
+    for _ in 0..28 {
+        tick(&mut state);
+    }
+    let built = build_fixed(state);
+    assert_eq!(built.1.key, [2, 3, 0]);
+    built
 }
 
 fn flooded() -> (ClockState, Block, BodyId) {
-    let (mut state, site, wood) = build_step(FIRST_RAIN);
+    let (mut state, site, wood) = build_step();
     let first = trip(&state);
     for expected in [Protection::Exposed, Protection::RepeatedlyExposed] {
         let at = state.simulation_tick() + QUIET;
@@ -215,9 +214,8 @@ fn a_dry_panel_puts_the_proven_step_in_reach_during_a_long_descent() {
 fn a_short_stop_on_the_same_row_brings_the_step_back_in_range() {
     use ClockRainAmount::{Heavy, Medium};
 
-    // A later first shower catches the pilot climbing the next digit
-    // with half a charge when the final shower starts.
-    let (mut state, _, wood) = build_step(396);
+    // Catch the pilot climbing the next digit when the final shower starts.
+    let (mut state, _, wood) = build_step();
     let mut at = state.simulation_tick() + 2360;
     for amount in [Medium, Heavy, Medium, Heavy] {
         wait_until(&mut state, at);
@@ -260,7 +258,7 @@ fn only_a_proven_step_is_worth_two_flights_from_the_ground() {
     // Give the same step two different histories. Fly the pilot to the
     // far bank in both visits, then let it choose its route in light rain.
     for (first, history) in [(Light, Protection::Proven), (Heavy, Protection::Exposed)] {
-        let (mut state, home, wood) = build_step(FIRST_RAIN);
+        let (mut state, home, wood) = build_step();
         let at = state.simulation_tick() + QUIET;
         wait_until(&mut state, at);
         shower(&mut state, wood, first);

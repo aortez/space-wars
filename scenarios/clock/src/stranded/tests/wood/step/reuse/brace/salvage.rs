@@ -1,5 +1,5 @@
-//! The same two boards, on a different surface. Only the weather and
-//! reading are staged. The pilot has to choose and finish both trips.
+//! The same two boards, on a different surface. The pilot has to
+//! choose and finish both trips.
 use super::*;
 
 pub(super) fn boards(state: &ClockState) -> Vec<(BodyId, Vec2, f32)> {
@@ -473,9 +473,9 @@ fn enough_charge_on_the_floor_can_save_a_proven_step_before_it_floats() {
 
 #[test]
 fn room_to_brake_lets_the_pilot_turn_under_a_ledge_and_save_the_upper_step() {
-    // A quarter second farther along than the stop above, the pilot is
-    // still under the ledge but now has room to take off over the bank.
-    save_upper_step(1435, Takeoff::TurnUnderLedge);
+    // A few more steps along the bank leave room to turn while
+    // the ledge still blocks a vertical launch.
+    save_upper_step(1442, Takeoff::TurnUnderLedge);
 }
 
 fn save_upper_step(before: u64, takeoff: Takeoff) {
@@ -562,6 +562,13 @@ fn the_pair_can_be_opened_on_a_low_bank_even_when_the_step_lands_on_end() {
         rebuild_after_change(&mut build, minute);
     }
     remove_support(&mut build, 39, 8 * SECOND);
+    // Give the falling pair a little drift toward the low bank.
+    // Equal changes in velocity leave the seam and rotation alone.
+    let world = build.state.arena.world_mut().unwrap();
+    for wood in [build.step, build.cleat] {
+        let mass = world.body_mass(wood).unwrap();
+        assert!(world.apply_impulse(wood, Vec2::X * (mass * 0.16), true));
+    }
     let Build {
         mut state,
         step,
@@ -627,7 +634,7 @@ fn the_pair_can_be_opened_on_a_low_bank_even_when_the_step_lands_on_end() {
 }
 
 fn aligned_before_downpour() -> Build {
-    let mut build = braced_at(3524);
+    let mut build = braced_at(3520);
     let Build {
         ref mut state,
         upper,

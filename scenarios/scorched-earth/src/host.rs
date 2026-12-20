@@ -91,15 +91,15 @@ pub struct Budget {
 
 impl Budget {
     pub const fn required(config: ScorchedConfig) -> Self {
-        Self::for_limits(config.max_grains, suspension::enabled(config))
+        Self::for_limits(config.max_grains)
     }
 
-    pub const fn for_limits(max_grains: usize, sprung: bool) -> Self {
-        Self::for_terrain(max_grains, sprung, FIELD_WIDTH)
+    pub const fn for_limits(max_grains: usize) -> Self {
+        Self::for_terrain(max_grains, FIELD_WIDTH)
     }
 
-    pub const fn for_terrain(max_grains: usize, sprung: bool, width: u32) -> Self {
-        let tanks = if sprung { 6 } else { 2 };
+    pub const fn for_terrain(max_grains: usize, width: u32) -> Self {
+        let tanks = 6;
         let grains = if max_grains < 1 {
             1
         } else if max_grains > 512 {
@@ -117,7 +117,7 @@ impl Budget {
             // One compound collider per chunk. Detached fields are cropped,
             // never larger than their source; reserve that bound for each.
             colliders: chunks * fields + grains + tanks + MAX_SHELLS,
-            joints: if sprung { 4 } else { 0 },
+            joints: 4,
         }
     }
 
@@ -444,12 +444,8 @@ impl HostedDuel {
         {
             return Err(HostError::Namespace);
         }
-        if !Budget::for_terrain(
-            config.max_grains,
-            suspension::enabled(config),
-            placement.terrain_width,
-        )
-        .fits(placement.available)
+        if !Budget::for_terrain(config.max_grains, placement.terrain_width)
+            .fits(placement.available)
             || placement.reserved_grains >= config.max_grains
         {
             return Err(HostError::Capacity);
@@ -744,19 +740,18 @@ impl HostedDuel {
         self.duel.body_ids()
     }
 
-    /// One tank's bodies, the hull first: the hull alone, or with sprung
-    /// wheels the hull and both wheels, and none once the tank retires.
+    /// One tank's bodies, the hull first followed by both sprung wheels, and
+    /// none once the tank retires.
     pub fn tank_bodies(&self, slot: usize) -> impl Iterator<Item = BodyId> + '_ {
         self.duel.tank_bodies(slot)
     }
 
-    /// One tank's hull box and sprung wheels, or None for a rigid or retired
-    /// tank.
+    /// One tank's hull box and sprung wheels, or None for a retired tank.
     pub fn running_gear(&self, world: &PhysicsWorld, slot: usize) -> Option<RunningGear> {
         if self.duel.retired[slot].is_some() {
             return None;
         }
-        let [_, left, right] = self.duel.running_gear[slot].as_ref()?.bodies();
+        let [_, left, right] = self.duel.running_gear[slot].bodies();
         let spec = suspension::spec(self.duel.config.wheel_tuning);
         let scale = self.duel.placement.scale;
         Some(RunningGear {
@@ -868,12 +863,8 @@ impl HostedDuel {
 impl Duel {
     pub(crate) fn tank_bodies(&self, slot: usize) -> impl Iterator<Item = BodyId> + '_ {
         self.running_gear[slot]
-            .as_ref()
-            .map_or([Some(self.tanks[slot].body), None, None], |gear| {
-                gear.bodies().map(Some)
-            })
+            .bodies()
             .into_iter()
-            .flatten()
             .filter(move |_| self.retired[slot].is_none())
     }
 

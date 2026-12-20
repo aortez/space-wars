@@ -126,12 +126,10 @@ impl Duel {
             return false;
         }
         let context = self.support_context(physics, player);
-        self.running_gear[player].as_ref().is_none_or(|gear| {
-            gear.wheel_colliders().iter().all(|c| {
-                physics
-                    .surface_contacts(*c)
-                    .any(|contact| context.accepts(contact))
-            })
+        self.running_gear[player].wheel_colliders().iter().all(|c| {
+            physics
+                .surface_contacts(*c)
+                .any(|contact| context.accepts(contact))
         })
     }
 }

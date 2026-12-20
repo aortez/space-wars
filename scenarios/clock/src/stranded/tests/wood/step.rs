@@ -134,7 +134,7 @@ fn carrying_step_seed(seed: u64, reading: [u8; 3]) -> (ClockState, BodyId) {
 }
 
 fn carrying_step() -> (ClockState, BodyId) {
-    carrying_step_seed(9715, [11, 26, 50])
+    carrying_step_seed(9715, [11, 22, 50])
 }
 
 fn stand_on_step_seed(seed: u64, reading: [u8; 3]) -> (ClockState, BodyId) {
@@ -165,7 +165,7 @@ fn stand_on_step_at(reading: [u8; 3]) -> (ClockState, BodyId) {
 }
 
 fn stand_on_step() -> (ClockState, BodyId) {
-    stand_on_step_at([11, 26, 50])
+    stand_on_step_at([11, 22, 50])
 }
 
 fn advance_clock(state: &mut ClockState) {
@@ -194,8 +194,8 @@ fn advance_reading(state: &mut ClockState, elapsed: u64) {
 
 #[test]
 fn the_pilot_flies_over_a_standing_snag_to_build_a_step_as_the_clock_runs() {
-    // Two minute changes take place during the visit. The first digit keeps its wet ledge.
-    let mut state = first_shower(16. / 9., [7, 28, 50], advance_clock);
+    // Two minute changes take place during the visit. The hour digits keep their wet ledges.
+    let mut state = first_shower_with_seed(16. / 9., 11370, [0, 27, 50], advance_clock);
     drop_tree(&mut state, advance_clock);
     let mut crossed = false;
     for _ in 0..35 * SECOND {
@@ -211,7 +211,7 @@ fn the_pilot_flies_over_a_standing_snag_to_build_a_step_as_the_clock_runs() {
         }
         if trip.stage == Stage::Delivered {
             assert!(crossed);
-            assert_eq!(trip.step_on, Some([0, 3, 0]));
+            assert_eq!(trip.step_on, Some([1, 2, 0]));
             let world = state.arena.world().unwrap();
             let support = pilot.spaceling.snapshot(world).unwrap().support.unwrap();
             assert_eq!(support.collider.entity.value(), trip.entity);
@@ -241,7 +241,7 @@ fn only_the_changed_digit_loses_its_high_water_marks() {
 
 #[test]
 fn a_wet_ledge_out_of_range_still_allows_a_floor_delivery() {
-    let mut state = first_shower_with_seed(4. / 3., 3268, [12, 28, 50], tick);
+    let mut state = first_shower_with_seed(4. / 3., 1360, [12, 28, 50], tick);
     let pilot = spaceling(&state);
     assert!(
         blocks_of(&state)

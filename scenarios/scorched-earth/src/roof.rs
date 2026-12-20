@@ -13,8 +13,8 @@ pub(super) fn terrain() -> Terrain {
         |c| {
             let x = c.x - 48;
             let y = c.y - 32;
-            let top = 13 - ((x.abs() - 12).max(0) / 2);
-            if y <= -10 || (y <= top && (x <= -8 || x >= 7 || y >= 8)) {
+            let top = 14 - ((x.abs() - 12).max(0) / 2);
+            if y <= -10 || (y <= top && (x <= -9 || x >= 8 || y >= 8)) {
                 DIRT
             } else {
                 MaterialId::VOID

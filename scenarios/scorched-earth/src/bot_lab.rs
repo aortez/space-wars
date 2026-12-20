@@ -96,22 +96,23 @@ pub fn stationary_case(shape: GrainShape, case: AimCase, policy: CpuPolicy) -> S
     }];
     for (i, x) in [-20.0, 20.0].into_iter().enumerate() {
         let position = Vec2::new(x, floor(x) + 1.5);
-        state
-            .physics
-            .set_pose(state.tanks[i].body, position, 0.0, true);
-        state
-            .physics
-            .set_velocity(state.tanks[i].body, Vec2::ZERO, 0.0, true);
+        let old = state.physics.motion(state.tanks[i].body).unwrap().position;
+        let shift = position - old;
+        for body in state.running_gear[i].bodies() {
+            let current = state.physics.motion(body).unwrap().position;
+            state.physics.set_pose(body, current + shift, 0.0, true);
+            state.physics.set_velocity(body, Vec2::ZERO, 0.0, true);
+        }
         state.tanks[i].next_shot = u64::MAX;
         state.driving[i] = driving::TankDrive::new(position);
     }
     for _ in 0..90 {
         state.advance(0.0);
     }
-    for tank in state.tanks {
-        state
-            .physics
-            .set_body_kind(tank.body, BodyKind::Fixed, true);
+    for i in 0..state.running_gear.len() {
+        for body in state.running_gear[i].bodies() {
+            state.physics.set_body_kind(body, BodyKind::Fixed, true);
+        }
     }
     state.tanks[0].next_shot = state.tick;
     state

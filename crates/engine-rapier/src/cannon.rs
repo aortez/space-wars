@@ -43,7 +43,7 @@ pub const ROUND_LIFETIME_TICKS: u32 = 600;
 pub const CLEARANCE_TICKS: u32 = 8;
 /// How far the barrel's pivot stands from the hull's origin, along the hull's
 /// up.
-pub const PIVOT_HEIGHT: f32 = 0.85;
+pub const PIVOT_HEIGHT: f32 = 0.80;
 /// How far the muzzle stands from the pivot.
 pub const BARREL_LENGTH: f32 = 2.8;
 /// A round's radius, for its contact patch and where it bursts on a surface.

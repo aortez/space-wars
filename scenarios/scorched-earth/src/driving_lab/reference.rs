@@ -26,11 +26,7 @@ pub(super) fn ground_check(
     };
     let tank = state.tanks[player];
     let motion = state.motion(physics, tank.body).unwrap();
-    let clearance = if state.running_gear[player].is_some() {
-        1.2
-    } else {
-        0.8
-    };
+    let clearance = engine_rapier::tank::SETTLED_CHASSIS_HEIGHT;
     let foot = motion.position + Vec2::new(0.0, -clearance).rotate_radians(motion.angle);
     let mut previous = foot;
     for (index, distance) in [2.0, 3.25].into_iter().enumerate() {
