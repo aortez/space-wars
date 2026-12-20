@@ -4895,7 +4895,7 @@ setting (`Flurry`, `Varied`, or `Deep`):
 
 **Weight and support.** A clump measures 1.6 × 0.8 m. At one meter deep and
 0.125 tonnes per cubic meter it weighs 160 kg. It becomes 0.16 m² of water.
-Both storm modes share a 256-body concurrent limit; a Flurry schedules 256
+Both storm modes allow up to 256 live snow clumps at once; a Flurry schedules 256
 emission opportunities while a Deep storm scales from 900 to 1,650 emission
 opportunities with room span and digit height as settled clumps pack into the
 granular snowpack. Each emission opportunity tries up to six positions.

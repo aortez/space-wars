@@ -352,9 +352,19 @@ impl Snowpack {
         (lo, hi)
     }
 
-    /// Pick a broad, snow-rich interior column with clear headroom under the
-    /// canopy for Duck & Crow to build the solid pixel snowman.
-    pub fn choose_snowman_column(&self, layout: Layout, world: &PhysicsWorld) -> Option<usize> {
+    /// Pick a broad, snow-rich interior column and matching entry/rolling flank
+    /// `(col, duck_side)` together so the builder duck has a continuous
+    /// supported bank, clear headroom under the canopy, standing clearance past
+    /// the Base cuboid, and real rolling distance inside the doorway ramp.
+    pub fn choose_snowman_site(
+        &self,
+        layout: Layout,
+        world: &PhysicsWorld,
+        stand_offset: f32,
+        safe_left: f32,
+        safe_right: f32,
+        door_clear_abs: f32,
+    ) -> Option<(usize, f32)> {
         let tree_pts: Vec<Vec2> = world
             .entity_ids()
             .filter(|id| EVERGREEN.contains(&id.value()))
@@ -363,7 +373,10 @@ impl Snowpack {
             .collect();
         let min_col = 5usize;
         let max_col = PACK_COLUMNS.saturating_sub(6);
-        let mut best: Option<(usize, f32)> = None;
+        let min_roll_run = 3.0_f32;
+        let require_full_flank = safe_right - safe_left >= stand_offset + min_roll_run;
+        let preferred_side = -self.wind_dir;
+        let mut best: Option<(usize, f32, f32)> = None;
         for col in min_col..=max_col {
             let (lo, hi) = self.pad_range(col);
             if !(lo..=hi).all(|c| self.supported[c]) {
@@ -391,12 +404,43 @@ impl Snowpack {
                     }
                 })
                 .fold(0.0_f32, f32::max);
-            let score = h * 0.45 + center_bonus * 8.0 - slope * 2.2 - tree_penalty;
-            if best.is_none_or(|(_, s)| score > s) {
-                best = Some((col, score));
+            let base_score = h * 0.45 + center_bonus * 8.0 - slope * 2.2 - tree_penalty;
+            for side in [-1.0_f32, 1.0_f32] {
+                let bank_ok = if side < 0.0 {
+                    (0..lo).all(|c| self.supported[c])
+                } else {
+                    (hi + 1..PACK_COLUMNS).all(|c| self.supported[c])
+                };
+                if !bank_ok {
+                    continue;
+                }
+                let stand_x = x + side * stand_offset;
+                let avail_roll = if side < 0.0 {
+                    stand_x - safe_left
+                } else {
+                    safe_right - stand_x
+                };
+                if require_full_flank && avail_roll < min_roll_run {
+                    continue;
+                }
+                let crest_bonus = if stand_x.abs() <= (door_clear_abs - 4.8).max(0.0) {
+                    3.0
+                } else {
+                    0.0
+                };
+                let roll_bonus = avail_roll.clamp(-4.0, 12.0) * 0.25;
+                let wind_bonus = if (side - preferred_side).abs() < 0.1 {
+                    1.5
+                } else {
+                    0.0
+                };
+                let score = base_score + crest_bonus + roll_bonus + wind_bonus;
+                if best.is_none_or(|(_, _, s)| score > s) {
+                    best = Some((col, side, score));
+                }
             }
         }
-        best.map(|(col, _)| col)
+        best.map(|(col, side, _)| (col, side))
     }
 
     /// Interpolated snowpack surface y coordinate at world `x`.
@@ -420,8 +464,16 @@ impl Snowpack {
 
     /// Deposit one packed clump's cross-sectional area across the supported
     /// columns overlapped by its horizontal footprint `[x - HALF.x, x + HALF.x]`.
+    #[cfg(test)]
     fn deposit(&mut self, x: f32, amount: f32) {
+        self.deposit_avoiding(x, amount, None);
+    }
+
+    /// Deposit one packed clump's area while avoiding any locked snowman
+    /// foundation pad columns `avoid` whenever supported columns exist outside it.
+    pub fn deposit_avoiding(&mut self, x: f32, amount: f32, avoid: Option<(usize, usize)>) {
         self.packed_units += 1;
+        let is_avoided = |col: usize| avoid.is_some_and(|(lo, hi)| col >= lo && col <= hi);
         let x0 = (x - HALF.x).clamp(self.left, self.right);
         let x1 = (x + HALF.x).clamp(self.left, self.right);
         let c0 = (((x0 - self.left) / self.dx).floor() as isize)
@@ -431,7 +483,7 @@ impl Snowpack {
         let mut supported_width = 0.0_f32;
         let mut first_supported = None;
         for col in c0..=c1 {
-            if !self.supported[col] {
+            if !self.supported[col] || is_avoided(col) {
                 continue;
             }
             first_supported.get_or_insert(col);
@@ -445,7 +497,7 @@ impl Snowpack {
             } else {
                 let mut allocated = 0.0_f32;
                 for col in c0..=c1 {
-                    if !self.supported[col] {
+                    if !self.supported[col] || is_avoided(col) {
                         continue;
                     }
                     let col_left = self.left + col as f32 * self.dx;
@@ -463,8 +515,13 @@ impl Snowpack {
         } else {
             let center = self.column_for_x(x);
             let nearest = (0..PACK_COLUMNS)
-                .filter(|&c| self.supported[c])
-                .min_by_key(|&c| c.abs_diff(center));
+                .filter(|&c| self.supported[c] && !is_avoided(c))
+                .min_by_key(|&c| c.abs_diff(center))
+                .or_else(|| {
+                    (0..PACK_COLUMNS)
+                        .filter(|&c| self.supported[c])
+                        .min_by_key(|&c| c.abs_diff(center))
+                });
             if let Some(col) = nearest {
                 self.area[col] += amount;
             }
@@ -570,8 +627,12 @@ impl Snowpack {
             REPOSE_SLOPE
         };
         let max_dh = self.dx * slope;
+        let in_pad = |col: usize| locked_pad.is_some_and(|(lo, hi)| col >= lo && col <= hi);
 
         // 1. Angle-of-repose avalanche sweeps (alternating direction avoids bias).
+        // When `locked_pad` is active, never avalanche snow *into* the snowman's
+        // foundation pad (preventing sudden upward collider spikes under resting
+        // tiers), while capping gentle outward relaxation off carved cliff edges.
         for pass in 0..3 {
             let forward = pass % 2 == 0;
             for step in 0..(PACK_COLUMNS - 1) {
@@ -587,13 +648,62 @@ impl Snowpack {
                 let h1 = self.area[i + 1] / self.dx;
                 let diff = h0 - h1;
                 if diff > max_dh {
-                    let move_area = ((diff - max_dh) * 0.30 * self.dx).min(self.area[i] * 0.45);
+                    let mut move_area = ((diff - max_dh) * 0.30 * self.dx).min(self.area[i] * 0.45);
+                    if in_pad(i + 1) && !in_pad(i) {
+                        // Redirect snow piled higher than the pad to whichever
+                        // non-pad neighbor (outer flank or opposite pad edge) is
+                        // lower, conserving area without raising the foundation pad.
+                        let outer = i
+                            .checked_sub(1)
+                            .filter(|&c| self.supported[c] && !in_pad(c));
+                        let opposite = locked_pad
+                            .map(|(_, hi)| hi + 1)
+                            .filter(|&c| c < PACK_COLUMNS && self.supported[c]);
+                        let dst = match (outer, opposite) {
+                            (Some(a), Some(b)) => {
+                                Some(if self.area[a] <= self.area[b] { a } else { b })
+                            }
+                            (a, b) => a.or(b),
+                        };
+                        if let Some(dst) = dst {
+                            self.area[i] -= move_area;
+                            self.area[dst] += move_area;
+                            self.dirty_collider = true;
+                        }
+                        continue;
+                    }
+                    if in_pad(i) && !in_pad(i + 1) {
+                        move_area = move_area.min(0.03 * self.dx);
+                    }
                     self.area[i] -= move_area;
                     self.area[i + 1] += move_area;
                     self.dirty_collider = true;
                 } else if -diff > max_dh {
-                    let move_area =
+                    let mut move_area =
                         (((-diff) - max_dh) * 0.30 * self.dx).min(self.area[i + 1] * 0.45);
+                    if in_pad(i) && !in_pad(i + 1) {
+                        let outer =
+                            (i + 2 < PACK_COLUMNS && self.supported[i + 2] && !in_pad(i + 2))
+                                .then_some(i + 2);
+                        let opposite = locked_pad
+                            .and_then(|(lo, _)| lo.checked_sub(1))
+                            .filter(|&c| self.supported[c]);
+                        let dst = match (outer, opposite) {
+                            (Some(a), Some(b)) => {
+                                Some(if self.area[a] <= self.area[b] { a } else { b })
+                            }
+                            (a, b) => a.or(b),
+                        };
+                        if let Some(dst) = dst {
+                            self.area[i + 1] -= move_area;
+                            self.area[dst] += move_area;
+                            self.dirty_collider = true;
+                        }
+                        continue;
+                    }
+                    if in_pad(i + 1) && !in_pad(i) {
+                        move_area = move_area.min(0.03 * self.dx);
+                    }
                     self.area[i + 1] -= move_area;
                     self.area[i] += move_area;
                     self.dirty_collider = true;
@@ -604,10 +714,10 @@ impl Snowpack {
         // 2. Keep clear air space under the emission canopy even on extreme aspects.
         let cap_area = self.max_height_cap * self.dx;
         for i in 0..PACK_COLUMNS {
-            if self.area[i] > cap_area {
+            if !in_pad(i) && self.area[i] > cap_area {
                 let excess = self.area[i] - cap_area;
-                let left_ok = i > 0 && self.supported[i - 1];
-                let right_ok = i + 1 < PACK_COLUMNS && self.supported[i + 1];
+                let left_ok = i > 0 && self.supported[i - 1] && !in_pad(i - 1);
+                let right_ok = i + 1 < PACK_COLUMNS && self.supported[i + 1] && !in_pad(i + 1);
                 match (left_ok, right_ok) {
                     (true, true) => {
                         self.area[i] -= excess;
@@ -634,7 +744,13 @@ impl Snowpack {
         //    dunes, valleys and digit-shadow troughs while staying area-exact).
         let spike_thresh = 0.35 * self.dx;
         for i in 1..(PACK_COLUMNS - 1) {
-            if !self.supported[i - 1] || !self.supported[i] || !self.supported[i + 1] {
+            if !self.supported[i - 1]
+                || !self.supported[i]
+                || !self.supported[i + 1]
+                || in_pad(i - 1)
+                || in_pad(i)
+                || in_pad(i + 1)
+            {
                 continue;
             }
             let avg = 0.5 * (self.area[i - 1] + self.area[i + 1]);
@@ -660,7 +776,7 @@ impl Snowpack {
             };
             for i in range {
                 let dst = if downwind_pos { i + 1 } else { i - 1 };
-                if !self.supported[i] || !self.supported[dst] {
+                if !self.supported[i] || !self.supported[dst] || in_pad(i) || in_pad(dst) {
                     continue;
                 }
                 let upwind = if downwind_pos {
@@ -989,9 +1105,9 @@ impl Snow {
         let edge = self.layout.bounds_max.x - self.layout.frame_width - HALF.x;
         let deep = self.snowpack.is_some();
         let spawn_edge = if deep { (edge - 2.0).max(1.0) } else { edge };
-        for _ in 0..due {
+        for iter in 0..due {
             if self.stats.emitted >= cap || self.free_slots.is_empty() {
-                self.stats.throttled += 1;
+                self.stats.throttled += due - iter;
                 return;
             }
             let mut spawned = false;
@@ -1129,8 +1245,11 @@ impl Snow {
 
     /// Pack settled or overburdened floor clumps directly into the snowpack
     /// column(s) where they actually sit. Leaves a crisp top layer of live
-    /// clumps resting on the crust once snowfall stops.
+    /// clumps resting on the crust once snowfall stops, and defers direct
+    /// consolidation onto a standing snowman's foundation pad so its fixed
+    /// supporting collider never jumps underneath resting tiers.
     fn pack_into_snowpack(&mut self, world: &mut PhysicsWorld) {
+        let locked_pad = self.snowman.as_ref().map(Snowman::pad_cols);
         let Some(pack) = self.snowpack.as_mut() else {
             return;
         };
@@ -1143,6 +1262,13 @@ impl Snow {
             }
             if !pack.is_supported_x(f.position.x) {
                 return true;
+            }
+            if let Some((lo, hi)) = locked_pad {
+                let c0 = pack.column_for_x(f.position.x - HALF.x);
+                let c1 = pack.column_for_x(f.position.x + HALF.x);
+                if c1 >= lo && c0 <= hi {
+                    return true;
+                }
             }
             let surface = pack.surface_y(f.position.x);
             // Never swallow flakes falling freely through an open pit or resting
@@ -1167,7 +1293,7 @@ impl Snow {
             }
             assert!(world.remove_entity(f.body.entity));
             self.free_slots.push(f.slot);
-            pack.deposit(f.position.x, PACK_AREA);
+            pack.deposit_avoiding(f.position.x, PACK_AREA, locked_pad);
             live -= 1;
             packed_this_tick += 1;
             false

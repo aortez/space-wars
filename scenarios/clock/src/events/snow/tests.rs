@@ -1338,3 +1338,138 @@ fn snow_duration_reports_latched_storm_length_and_allows_evergreen_replacement()
         "small snowpack exhausted unevenly at midpoint: {mid_packed}/100"
     );
 }
+
+#[test]
+fn portrait_snowman_foundation_pad_stays_stable_until_thaw() {
+    // Regression for B8: once the snowman foundation pad is leveled, late
+    // consolidation and snowpack relaxation must never abruptly grow the
+    // occupied pad collider underneath resting tiers (including 1:4 portrait).
+    let mut s = clock_with_amount(0.25, false, ClockSnowAmount::Deep);
+    s.preview_event(KIND);
+    advance(&mut s, DEEP_FALL);
+    let mut locked_pad_heights: Option<((usize, usize), Vec<f32>)> = None;
+    for step_idx in 0..(DEEP_MELT - DEEP_FALL) {
+        advance(&mut s, 1);
+        let (e, _) = active(&mut s);
+        let pack = e.snowpack.as_ref().unwrap();
+        let sm = e
+            .snowman
+            .as_ref()
+            .expect("expected snowman on portrait crest");
+        let pad = sm.pad_cols();
+        let cur: Vec<f32> = (pad.0..=pad.1).map(|c| pack.heights[c]).collect();
+        if let Some((prev_pad, prev_h)) = &locked_pad_heights {
+            assert_eq!(*prev_pad, pad);
+            for (c, (&a, &b)) in prev_h.iter().zip(&cur).enumerate() {
+                assert!(
+                    b <= a + 1e-4 && (a - b) <= 0.06,
+                    "pad column {} jumped at build+{step_idx}: {a:.4} -> {b:.4}",
+                    pad.0 + c
+                );
+            }
+        }
+        locked_pad_heights = Some((pad, cur));
+    }
+    let (e, _) = active(&mut s);
+    let [Some(base), Some(torso), Some(head)] = e.snowman.as_ref().unwrap().tiers else {
+        panic!("expected a complete snowman before thaw");
+    };
+    for (lower, upper) in [(torso, head), (base, torso)] {
+        let top = lower.position + Vec2::Y.rotate_radians(lower.angle) * lower.half.y;
+        let bottom = upper.position - Vec2::Y.rotate_radians(upper.angle) * upper.half.y;
+        let gap = (top - bottom).length();
+        assert!(
+            gap <= snowman::PIXEL,
+            "face centers separated by {gap:.3} m"
+        );
+    }
+    advance(&mut s, DEEP_TICKS - DEEP_MELT);
+    check(s.snow_state().unwrap());
+}
+
+#[test]
+fn leased_bank_site_selection_leaves_room_for_rolling_and_counts_all_opportunities() {
+    // Regression for N1 (leased Duck bank) and N5 (emission opportunity count).
+    let mut s = ClockScenario::init(
+        ClockConfig {
+            aspect_ratio: 800. / 480.,
+            event_profile: ClockEventProfile::Off,
+            snow_amount: ClockSnowAmount::Deep,
+            ..Default::default()
+        },
+        4,
+    );
+    read(&mut s, 34);
+    s.preview_event(Event::Duck);
+    advance(&mut s, 100);
+    let toggle = |s: &mut ClockState| {
+        ClockScenario::step(s, &[ClockAction::toggle_player_duck(1)], Duration::ZERO);
+    };
+    toggle(&mut s);
+    s.preview_event(KIND);
+    advance(&mut s, 45);
+    toggle(&mut s);
+    advance(&mut s, DEEP_FALL - 45);
+    assert!(!s.has_duck_visit());
+    let mut left = f32::INFINITY;
+    let mut right = f32::NEG_INFINITY;
+    let mut reached_crest = false;
+    for _ in DEEP_FALL..DEEP_MELT {
+        advance(&mut s, 1);
+        let (e, _) = active(&mut s);
+        let sm = e.snowman.as_ref().expect("a viable bank exists");
+        if sm.rolling.is_some() && sm.duck.present {
+            let p = sm.duck.position;
+            left = left.min(p.x);
+            right = right.max(p.x);
+            reached_crest |= p.y >= e.snowpack.as_ref().unwrap().surface_y(p.x);
+        }
+        if sm.duck.present {
+            let rects = crate::render::duck_silhouette_rects(
+                sm.duck.position,
+                DUCK_RADIUS,
+                sm.duck.facing,
+                sm.duck.stride,
+                sm.duck.lean,
+                sm.duck.hop,
+            );
+            if let Some(door) = sm.door() {
+                for &(rmin, rmax) in &rects {
+                    assert!(!aabb_overlaps_obb(
+                        rmin,
+                        rmax,
+                        door.center(),
+                        door.half_extents(),
+                        door.angle
+                    ));
+                }
+            }
+            if let Some(base) = sm.tiers[0] {
+                for &(rmin, rmax) in &rects {
+                    assert!(!aabb_overlaps_obb(
+                        rmin,
+                        rmax,
+                        base.position,
+                        base.half,
+                        base.angle
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        right - left > 3.0 && reached_crest,
+        "builder during rolls: x range {left:.2}..{right:.2} m, reached_crest={reached_crest}"
+    );
+
+    // Regression for N5: every scheduled Deep Snow emission opportunity must
+    // be accounted for as either emitted or throttled (`emitted + throttled == emit_cap`).
+    let mut narrow = clock_with_amount(480. / 800., false, ClockSnowAmount::Deep);
+    narrow.preview_event(KIND);
+    advance(&mut narrow, DEEP_FALL);
+    let (e, _) = active(&mut narrow);
+    assert_eq!(
+        e.stats.emitted as u64 + e.stats.throttled,
+        e.timings.emit_cap as u64
+    );
+}

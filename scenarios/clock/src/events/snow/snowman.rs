@@ -227,35 +227,16 @@ impl Snowman {
         if has_duck_visit || pack.packed_units < 45 {
             return None;
         }
-        let col = pack.choose_snowman_column(layout, world)?;
+        let (door_clear_abs, safe_left, safe_right) = Self::safe_bounds(layout, pack);
+        let (col, duck_side) = pack.choose_snowman_site(
+            layout,
+            world,
+            STAND_OFFSET,
+            safe_left,
+            safe_right,
+            door_clear_abs,
+        )?;
         let build_x = pack.column_center_x(col);
-        let (_, safe_left, safe_right) = Self::safe_bounds(layout, pack);
-        let (lo, hi) = pack.pad_range(col);
-        let left_bank_ok = (0..lo).all(|c| pack.supported[c]);
-        let right_bank_ok = (hi + 1..super::PACK_COLUMNS).all(|c| pack.supported[c]);
-        let left_room_ok = left_bank_ok && build_x - STAND_OFFSET >= safe_left;
-        let right_room_ok = right_bank_ok && build_x + STAND_OFFSET <= safe_right;
-        let preferred_side = -pack.wind_dir;
-        let duck_side = if preferred_side < 0.0 && left_room_ok {
-            -1.0
-        } else if preferred_side > 0.0 && right_room_ok {
-            1.0
-        } else if left_room_ok {
-            -1.0
-        } else if right_room_ok {
-            1.0
-        } else if preferred_side < 0.0 && left_bank_ok {
-            -1.0
-        } else if preferred_side > 0.0 && right_bank_ok {
-            1.0
-        } else if left_bank_ok {
-            -1.0
-        } else if right_bank_ok {
-            1.0
-        } else {
-            return None;
-        };
-
         let facing = if build_x <= 0.0 { 1.0 } else { -1.0 };
         let outer_x = duck_side * (layout.bounds_max.x + DUCK_RADIUS * 3.8);
 
@@ -384,20 +365,20 @@ impl Snowman {
         let spec = TIER_SPECS[index];
         if self.tiers[index].is_some() {
             for _ in 0..units {
-                pack.deposit(self.build_x, PACK_AREA);
+                pack.deposit_avoiding(self.build_x, PACK_AREA, Some(self.pad_cols));
             }
             return;
         }
         if units < spec.max_units {
             // Never inflate a partial snowball into a full-size cuboid.
             for _ in 0..units {
-                pack.deposit(self.build_x, PACK_AREA);
+                pack.deposit_avoiding(self.build_x, PACK_AREA, Some(self.pad_cols));
             }
             return;
         }
         if units > spec.max_units {
             for _ in 0..(units - spec.max_units) {
-                pack.deposit(self.build_x, PACK_AREA);
+                pack.deposit_avoiding(self.build_x, PACK_AREA, Some(self.pad_cols));
             }
         }
         let half = spec.full_half();
@@ -493,7 +474,7 @@ impl Snowman {
     pub fn drop_rolling_to_pack(&mut self, pack: &mut Snowpack) {
         if let Some(ball) = self.rolling.take() {
             for _ in 0..ball.units {
-                pack.deposit(ball.position.x, PACK_AREA);
+                pack.deposit_avoiding(ball.position.x, PACK_AREA, Some(self.pad_cols));
             }
         }
     }
