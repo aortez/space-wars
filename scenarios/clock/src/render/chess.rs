@@ -53,26 +53,33 @@ pub(super) fn render(frame: &mut RenderFrame, visit: &Visit, exhibition: &Exhibi
 }
 
 /// The visit's birds, drawn with the Clock's other visitors.
-pub(super) fn render_birds(frame: &mut RenderFrame, visit: &Visit) {
-    render_crow(frame, visit);
+pub(super) fn render_birds(frame: &mut RenderFrame, visit: &Visit, christmas_lights: f32) {
+    render_crow(frame, visit, christmas_lights);
     let duck = visit.duck();
     if duck.present() {
         let scarf = visit
             .remote()
             .filter(|remote| remote.local_bird == Bird::Crow)
-            .map(|remote| super::duck::visitor_scarf_color(remote.peer_scarf));
+            .map(|remote| super::duck::visitor_scarf_color(remote.peer_scarf))
+            .or_else(|| {
+                (christmas_lights > 0.0).then_some(RenderColor {
+                    a: christmas_lights,
+                    ..super::duck::CHRISTMAS_SCARF
+                })
+            });
         super::duck::silhouette(frame, &pose(duck, scarf), &|point| point);
     }
 }
 
 /// The visit's crow, while it is in the scene.
-pub(super) fn render_crow(frame: &mut RenderFrame, visit: &Visit) {
+pub(super) fn render_crow(frame: &mut RenderFrame, visit: &Visit, christmas_lights: f32) {
     let crow = visit.crow();
     if crow.present() {
         let scarf = visit
             .remote()
             .filter(|remote| remote.local_bird == Bird::Duck)
-            .map(|remote| super::duck::visitor_scarf_color(remote.peer_scarf));
+            .map(|remote| super::duck::visitor_scarf_color(remote.peer_scarf))
+            .or_else(|| super::crow::christmas_scarf(christmas_lights));
         super::crow::silhouette(frame, &crow_pose(crow, scarf));
     }
 }

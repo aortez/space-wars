@@ -35,6 +35,7 @@ const DIGIT_SLIDE_ONLY: ClockEvents = ClockEvents {
     chess: false,
     snow: false,
     evergreen: false,
+    cocoa: false,
 };
 
 fn ready_with(aspect: f32, seed: u64, time: [u8; 3], sliding: bool) -> ClockState {

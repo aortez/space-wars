@@ -71,6 +71,7 @@ fn next_event_cycles_compatible_events_and_blocked_previews_do_not_evict_anythin
     settings.events.coins = true;
     settings.events.snow = true;
     settings.events.evergreen = true;
+    settings.events.cocoa = true;
     state.configure(settings);
     let session = state.player_duck_state();
     for cycle in 0..3 {
@@ -85,6 +86,7 @@ fn next_event_cycles_compatible_events_and_blocked_previews_do_not_evict_anythin
                         | ClockEventKind::Spider
                         | ClockEventKind::Tanks
                         | ClockEventKind::Chess
+                        | ClockEventKind::Cocoa
                 )
             })
             .filter(|k| cycle == 0 || *k != ClockEventKind::Crow)

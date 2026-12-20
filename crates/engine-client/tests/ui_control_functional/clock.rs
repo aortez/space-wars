@@ -2748,6 +2748,9 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                     let snow = active.snow.unwrap();
                     assert!(snow.peak_live <= 256);
                 }
+                ClockEventKind::Cocoa => {
+                    assert!(active.body_count <= 10 && active.collider_count <= 40);
+                }
                 ClockEventKind::Rain | ClockEventKind::Meltdown | ClockEventKind::Aquarium => {
                     // Two panels plus the one bounded retained-soil body;
                     // its derived geometry uses at most 30 compound colliders.
@@ -4206,6 +4209,7 @@ fn chess_schedule_switch_trigger_and_restart_through_the_real_client() {
         chess: true,
         snow: false,
         evergreen: false,
+        cocoa: false,
     };
     run_functional_test_with_settings(
         "clock-chess-schedule",

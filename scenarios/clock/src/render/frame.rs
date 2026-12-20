@@ -27,7 +27,11 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
     let chess = state
         .chess_visit
         .as_ref()
-        .and_then(|visit| visit.duck().door());
+        .and_then(|visit| visit.duck().door())
+        .or_else(|| match &state.active_event {
+            Some(crate::events::ActiveEvent::Cocoa(visit)) => visit.door(),
+            _ => None,
+        });
     let doors = door_panels(state.duck_scene().as_deref(), chess);
     inner_shadow(frame, layout, width, doors);
     for door in doors.into_iter().flatten() {

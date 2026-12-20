@@ -453,7 +453,7 @@ impl Evergreen {
         )
     }
 
-    fn ball(&self) -> BodyId {
+    pub(crate) fn ball(&self) -> BodyId {
         self.body(0)
     }
 

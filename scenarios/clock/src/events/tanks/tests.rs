@@ -710,6 +710,8 @@ fn health_outcomes_and_periodic_registration_cover_every_result() {
         };
         payload[4] = 0;
         payload[5] = 128;
+        payload[6] = 0;
+        payload[7] = 0;
         let settings = match ClockAction::decode(&engine_common::Action::scenario(
             crate::CLOCK_ACTION_CONFIGURE,
             payload,

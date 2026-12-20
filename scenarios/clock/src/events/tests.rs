@@ -23,6 +23,7 @@ fn catalog_covers_every_kind_once_and_has_bounded_timing() {
             ClockEventKind::Spider => 65 * 60,
             ClockEventKind::Coins => 45 * 60,
             ClockEventKind::Chess => 10 * 60 * 60,
+            ClockEventKind::Cocoa => cocoa::VISIT_TICKS,
             _ => 12 * 60,
         };
         assert!(definition.duration_ticks > 0 && definition.duration_ticks <= max_duration);
@@ -79,6 +80,7 @@ fn automatic_selection_respects_enablement_and_each_events_reuse_delay() {
             chess: kind == ClockEventKind::Chess,
             snow: kind == ClockEventKind::Snow,
             evergreen: kind == ClockEventKind::Evergreen,
+            cocoa: kind == ClockEventKind::Cocoa,
         };
         let mut schedule = EventSchedule::new(ClockEventProfile::Demo, enabled, 2);
         let wait = schedule.next_event_tick.unwrap();
@@ -127,6 +129,7 @@ fn off_and_an_empty_enabled_set_never_schedule_automatic_events() {
                 chess: false,
                 snow: false,
                 evergreen: false,
+                cocoa: false,
             },
         ),
     ] {
@@ -183,6 +186,7 @@ fn slide_only_configuration_never_schedules_periodic_work() {
         chess: false,
         snow: false,
         evergreen: false,
+        cocoa: false,
     };
     let mut schedule = EventSchedule::new(ClockEventProfile::Calm, events, 4);
     assert_eq!(schedule.next_event_tick, None);
@@ -249,6 +253,7 @@ fn demo_smoke_seed_resident_id_does_not_imply_active_lifecycle() {
     enabled.chess = false;
     enabled.snow = false;
     enabled.evergreen = false;
+    enabled.cocoa = false;
     let mut schedule = EventSchedule::new(ClockEventProfile::Demo, enabled, 4242);
     advance(&mut schedule, 420);
     assert_eq!(schedule.due_event(true), Some(ClockEventKind::ColorCycle));
@@ -306,4 +311,37 @@ fn demo_timed_catalog_keeps_bounded_automatic_cadence() {
             );
         }
     }
+}
+
+#[test]
+fn december_scheduling_weights_snow_and_cocoa_higher_without_blocking_other_events() {
+    let mut dec_winter = 0usize;
+    let mut normal_winter = 0usize;
+    let mut dec_other = 0usize;
+    for seed in 0..300u64 {
+        let mut dec = EventSchedule::new(ClockEventProfile::Demo, ClockEvents::default(), seed);
+        let dec_wait = dec.next_event_tick.unwrap();
+        advance(&mut dec, dec_wait);
+        let dk = dec.due_event_for_season(true, true).unwrap();
+        if matches!(dk, ClockEventKind::Snow | ClockEventKind::Cocoa) {
+            dec_winter += 1;
+        } else {
+            dec_other += 1;
+        }
+        let mut reg = EventSchedule::new(ClockEventProfile::Demo, ClockEvents::default(), seed);
+        let reg_wait = reg.next_event_tick.unwrap();
+        advance(&mut reg, reg_wait);
+        let rk = reg.due_event_for_season(true, false).unwrap();
+        if matches!(rk, ClockEventKind::Snow | ClockEventKind::Cocoa) {
+            normal_winter += 1;
+        }
+    }
+    assert!(
+        dec_other > 100,
+        "other events must still run in December: {dec_other}"
+    );
+    assert!(
+        dec_winter > normal_winter + 25,
+        "December should favor Snow/Cocoa: dec={dec_winter} normal={normal_winter}"
+    );
 }

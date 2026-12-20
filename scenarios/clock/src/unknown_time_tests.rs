@@ -27,6 +27,7 @@ fn events(enabled: impl Fn(ClockEventKind) -> bool) -> ClockEvents {
         chess: enabled(ClockEventKind::Chess),
         snow: enabled(ClockEventKind::Snow),
         evergreen: enabled(ClockEventKind::Evergreen),
+        cocoa: enabled(ClockEventKind::Cocoa),
     }
 }
 
@@ -512,6 +513,7 @@ fn the_rest_of_the_scene_carries_on_while_the_time_is_unknown() {
     let mut config = all_enabled(ClockEventProfile::Demo);
     config.events.snow = false;
     config.events.evergreen = false;
+    config.events.cocoa = false;
     let mut state = clock(config, 6);
     act(&mut state, ClockAction::set_time_unknown());
     let mut started = Vec::new();

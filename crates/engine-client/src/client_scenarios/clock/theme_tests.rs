@@ -202,3 +202,89 @@ fn autos_nights_follow_the_hosts_local_time_in_every_zone() {
     // The zone set back to 05:00 on January 1.
     assert_eq!(wears(last, -9), Christmas);
 }
+
+#[test]
+fn christmas_deep_snowdrift_and_snowman_render_clearly_in_the_rasters_pixels() {
+    use engine_common::{ClockEventKind, ClockSnowAmount};
+    let dt = Duration::from_nanos(16_666_667);
+    for viewport in [Viewport::new(800.0, 480.0), Viewport::new(1024.0, 768.0)] {
+        let size = format!("{}x{}", viewport.width, viewport.height);
+        let mut clock = face(
+            viewport,
+            ClockThemeChoice::Christmas,
+            ClockTimeFormat::TwelveHour,
+        );
+        let mut settings = clock.state.settings();
+        settings.snow_amount = ClockSnowAmount::Deep;
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::configure(settings)],
+            Duration::ZERO,
+        );
+        // Grow a lit evergreen grove first, then let it finish its initial storm.
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::trigger_event(ClockEventKind::Evergreen)],
+            Duration::ZERO,
+        );
+        for _ in 0..380 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        // Replace with a Deep Drift snowfall and step into the assembled snowman showcase.
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::preview_event(ClockEventKind::Snow)],
+            Duration::ZERO,
+        );
+        for _ in 0..1460 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        let snow = clock.state.snow_state().expect("deep snow active");
+        assert!(snow.deep_drift && snow.snowman_present, "{size}: {snow:?}");
+        let (frames, pixels) = render(&clock, viewport);
+        assert_eq!(frames, clock.render_frames(viewport));
+        save(&pixels, &format!("xmas-{size}-deep-snow-snowman.png"));
+        // Substantial snowbank + snowman bright white/ice pixels and carrot-orange nose.
+        assert!(near(&pixels, [245, 252, 255], 24) > 3_000, "{size}");
+        assert!(near(&pixels, [247, 112, 23], 30) > 8, "{size}");
+    }
+}
+
+#[test]
+fn christmas_fireside_cocoa_renders_fire_mugs_and_birds_in_the_rasters_pixels() {
+    use engine_common::ClockEventKind;
+    let dt = Duration::from_nanos(16_666_667);
+    for viewport in [Viewport::new(800.0, 480.0), Viewport::new(1024.0, 768.0)] {
+        let size = format!("{}x{}", viewport.width, viewport.height);
+        let mut clock = face(
+            viewport,
+            ClockThemeChoice::Christmas,
+            ClockTimeFormat::TwelveHour,
+        );
+        // Grow a lit evergreen grove first so the hearth sets up beside it.
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::trigger_event(ClockEventKind::Evergreen)],
+            Duration::ZERO,
+        );
+        for _ in 0..380 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::preview_event(ClockEventKind::Cocoa)],
+            Duration::ZERO,
+        );
+        // Step into the cozy fireside phase (mid-marshmallow toast & glowing flames).
+        for _ in 0..1360 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        assert_eq!(clock.state.event_kind(), Some(ClockEventKind::Cocoa));
+        let (frames, pixels) = render(&clock, viewport);
+        assert_eq!(frames, clock.render_frames(viewport));
+        save(&pixels, &format!("xmas-{size}-fireside-cocoa.png"));
+        // Bright campfire orange-gold flames and duck yellow + holly-red scarf/mug.
+        assert!(near(&pixels, [252, 118, 23], 36) > 25, "{size}");
+        assert!(near(&pixels, [219, 43, 48], 32) > 20, "{size}");
+    }
+}

@@ -614,6 +614,7 @@ enabled = true
                 chess: false,
                 snow: false,
                 evergreen: false,
+                cocoa: false,
             };
             save_settings(&loaded.settings, &path).unwrap();
             assert_eq!(
@@ -740,6 +741,24 @@ enabled = true
     }
 
     #[test]
+    fn snow_amount_and_cocoa_default_for_old_settings_and_round_trip() {
+        use engine_common::ClockSnowAmount;
+        let mut settings: Settings =
+            toml::from_str("[clock]\nevent_profile = 'off'\n[clock.events]\nsnow = false\n")
+                .unwrap();
+        assert_eq!(settings.clock.snow_amount, ClockSnowAmount::Varied);
+        assert!(settings.clock.events.cocoa);
+        assert!(!settings.clock.events.snow);
+        for amount in ClockSnowAmount::ALL {
+            settings.clock.snow_amount = amount;
+            settings.clock.events.cocoa = amount != ClockSnowAmount::Flurry;
+            let saved = toml::to_string(&settings).unwrap();
+            let loaded: Settings = toml::from_str(&saved).unwrap();
+            assert_eq!(loaded.clock, settings.clock);
+        }
+    }
+
+    #[test]
     fn lamps_are_lively_in_old_settings_and_round_trip_both_modes() {
         use engine_common::ClockLampMode;
         let mut settings: Settings =
@@ -799,6 +818,7 @@ enabled = true
                         | engine_common::ClockEventKind::Chess
                         | engine_common::ClockEventKind::Snow
                         | engine_common::ClockEventKind::Evergreen
+                        | engine_common::ClockEventKind::Cocoa
                 )
             );
         }
@@ -832,6 +852,7 @@ enabled = true
                         | engine_common::ClockEventKind::Chess
                         | engine_common::ClockEventKind::Snow
                         | engine_common::ClockEventKind::Evergreen
+                        | engine_common::ClockEventKind::Cocoa
                 )
             );
         }

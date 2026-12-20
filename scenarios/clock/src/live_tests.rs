@@ -35,6 +35,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
                         event_profile,
                         marquee_preset,
                         rain_amount: ClockRainAmount::ALL[bits % ClockRainAmount::ALL.len()],
+                        snow_amount: ClockSnowAmount::ALL[(bits >> 5) % ClockSnowAmount::ALL.len()],
                         crow_water_tolerance: ClockCrowWaterTolerance::ALL
                             [bits % ClockCrowWaterTolerance::ALL.len()],
                         duck_brains: ClockDuckBrainMode::ALL
@@ -62,6 +63,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
                             chess: bits & 65536 != 0,
                             snow: bits & 131072 != 0,
                             evergreen: bits & 262144 != 0,
+                            cocoa: bits & 524288 != 0,
                         },
                     };
                     assert_eq!(
@@ -131,7 +133,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
     for (offset, invalid) in [
         (2, 13),
         (3, 3),
-        (6, 8),
+        (6, 16),
         (7, 0x80),
         (8, 255),
         (9, 4),
@@ -140,6 +142,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
         (14, 3),
         (15, 2),
         (16, 3),
+        (18, 3),
     ] {
         let mut bytes = payload.clone();
         bytes[offset] = invalid;
@@ -197,9 +200,11 @@ fn live_settings_preserve_falling_physics_and_reform_to_the_new_format() {
             chess: false,
             snow: false,
             evergreen: false,
+            cocoa: false,
         },
         marquee_preset: ClockMarqueePreset::default(),
         rain_amount: ClockRainAmount::Varied,
+        snow_amount: ClockSnowAmount::Varied,
         crow_water_tolerance: ClockCrowWaterTolerance::Varied,
         duck_brains: ClockDuckBrainMode::Scripted,
         lamps: ClockLampMode::Steady,
@@ -271,6 +276,7 @@ fn live_cadence_changes_reschedule_only_when_needed_and_preserve_cooldowns() {
     settings.events.chess = false;
     settings.events.snow = false;
     settings.events.evergreen = false;
+    settings.events.cocoa = false;
     ClockScenario::step(
         &mut state,
         &[ClockAction::configure(settings)],

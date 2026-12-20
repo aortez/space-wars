@@ -12,6 +12,7 @@ mod aquarium;
 pub(crate) mod ceiling;
 mod cell_swap;
 mod chess;
+mod cocoa;
 mod coins;
 mod crow;
 mod digit_slide;
@@ -176,7 +177,13 @@ fn compose(state: &ClockState) -> RenderFrame {
     render_canopy(&mut frame, layout);
     let lights = state.appearance().lights;
     if lights > 0.0 {
-        string_lights::render(&mut frame, layout, lights, flash_level(state));
+        string_lights::render(
+            &mut frame,
+            layout,
+            lights,
+            flash_level(state),
+            state.schedule.tick,
+        );
     }
     if state.spider.is_some() {
         spider::render_hatch(&mut frame, layout);
@@ -350,6 +357,7 @@ fn compose(state: &ClockState) -> RenderFrame {
                 &mut frame,
                 state.config.grass_inspection,
                 lights,
+                state.schedule.tick,
                 cut,
             );
         }
@@ -396,6 +404,9 @@ fn compose(state: &ClockState) -> RenderFrame {
     }
     if let Some(crate::events::ActiveEvent::Snow(event)) = &state.active_event {
         snow::render(&mut frame, event, layout);
+    }
+    if let Some(crate::events::ActiveEvent::Cocoa(visit)) = &state.active_event {
+        cocoa::render(&mut frame, visit);
     }
     render_colon(&mut frame, state, face);
     render_meridiem(&mut frame, state, face);
@@ -608,11 +619,11 @@ pub(crate) fn plant_actor_polygons(state: &ClockState) -> Vec<Vec<Vec2>> {
     let layout = Layout::new(state.aspect_ratio());
     if let Some(visit) = &state.crow_visit {
         for crow in visit.crows() {
-            crow::render(&mut frame, crow, layout);
+            crow::render(&mut frame, crow, layout, 0.0);
         }
     }
     if let Some(visit) = &state.chess_visit {
-        chess::render_crow(&mut frame, visit);
+        chess::render_crow(&mut frame, visit, 0.0);
     }
     if let Some(crate::events::ActiveEvent::Coins(event)) = &state.active_event
         && let Some(magpie) = event.magpie().filter(|magpie| magpie.in_view())
@@ -711,9 +722,10 @@ fn filled_polygons(frame: RenderFrame, z: i32) -> Vec<Vec<Vec2>> {
 }
 
 fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
+    let lights = state.appearance().lights;
     if let Some(visit) = &state.crow_visit {
         for crow in visit.crows() {
-            crow::render(frame, crow, layout);
+            crow::render(frame, crow, layout, lights);
         }
     }
     stranded::render(frame, state, layout);
@@ -725,7 +737,7 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
         );
     }
     if let Some(visit) = &state.chess_visit {
-        chess::render_birds(frame, visit);
+        chess::render_birds(frame, visit, lights);
     }
     // Kept outside the marquee's face fade and early return. The duck/course
     // retain their own opacity and geometry while clock content transforms.
@@ -741,9 +753,16 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
                 state.config.duck_debug_overlay,
                 false,
                 layout,
+                lights,
             );
         } else {
-            duck::render(frame, &event, state.config.duck_debug_overlay, layout);
+            duck::render(
+                frame,
+                &event,
+                state.config.duck_debug_overlay,
+                layout,
+                lights,
+            );
         }
     }
     if let Some((_, player)) = state.player_duck_session() {
@@ -1100,7 +1119,7 @@ mod tests {
                 members
             );
             for crow in crows {
-                crow::render(&mut alone, crow, layout);
+                crow::render(&mut alone, crow, layout, 0.0);
             }
             assert_eq!(creatures(&alone).is_empty(), members.is_empty());
             assert_eq!(creatures(&render_frame(state)), creatures(&alone));
@@ -1152,7 +1171,7 @@ mod tests {
     fn the_crows_of_a_flock_that_have_come_down_draw_apart() {
         let extent = |crow: &crate::crow::Crow, layout: Layout| {
             let mut frame = RenderFrame::default();
-            crow::render(&mut frame, crow, layout);
+            crow::render(&mut frame, crow, layout, 0.0);
             let points: Vec<_> = frame
                 .layers
                 .iter()

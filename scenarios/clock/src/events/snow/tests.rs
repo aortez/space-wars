@@ -8,10 +8,14 @@ use std::time::Duration;
 const FRAME: Duration = Duration::from_nanos(16_666_667);
 
 fn clock(aspect_ratio: f32, tree: bool) -> ClockState {
+    clock_with_amount(aspect_ratio, tree, ClockSnowAmount::Flurry)
+}
+fn clock_with_amount(aspect_ratio: f32, tree: bool, snow_amount: ClockSnowAmount) -> ClockState {
     let mut s = ClockScenario::init(
         ClockConfig {
             aspect_ratio,
             event_profile: ClockEventProfile::Off,
+            snow_amount,
             ..Default::default()
         },
         9,
@@ -421,4 +425,111 @@ fn intact_dead_wood_still_carries_snow() {
     s.preview_event(Event::ColorCycle);
     check(s.snow_state().unwrap());
     assert_eq!(s.evergreen().unwrap().imported, tree.imported);
+}
+
+#[test]
+fn deep_snowdrift_rises_halfway_up_digits_assembles_snowman_and_melts_cleanly() {
+    for tree in [false, true] {
+        let mut s = clock_with_amount(800. / 480., tree, ClockSnowAmount::Deep);
+        let layout = Layout::new(800. / 480.);
+        s.preview_event(KIND);
+        assert_eq!(s.event_kind(), Some(KIND));
+        advance(&mut s, DEEP_ASSEMBLE_END + 60);
+        let showcase = s.snow_state().unwrap();
+        assert!(showcase.deep_drift, "tree={tree}: expected deep drift");
+        assert!(
+            showcase.snowman_present,
+            "tree={tree}: snowman should stand"
+        );
+        // Floor sits 16.36 m below digit bottom (-18 m) and 34.36 m below digit
+        // midpoint (0 m); peak crest should rise well into the digit band (~halfway).
+        let crest_y = layout.floor_y + showcase.peak_drift_milli as f32 / 1000.0;
+        let digit_bottom = layout.face_origin.y;
+        assert!(
+            crest_y > digit_bottom + 12.0,
+            "tree={tree}: expected drift crest ({crest_y:.2} m) halfway up digits (bottom {digit_bottom:.2} m)"
+        );
+        // Physical snowman bodies and snowdrift collider live in the shared arena.
+        let world = s.arena.world().unwrap();
+        let snowman_count = world
+            .entity_ids()
+            .filter(|id| SNOWMAN.contains(&id.value()))
+            .count();
+        assert_eq!(snowman_count, SNOWMAN_BODIES, "tree={tree}");
+        assert!(
+            world
+                .entity_ids()
+                .any(|id| SNOW_DRIFT.contains(&id.value())),
+            "tree={tree}: drift collider missing"
+        );
+        // Frame renders cleanly without panicking.
+        let frame = ClockScenario::render_frame(&s);
+        assert!(!frame.layers.is_empty());
+
+        advance(&mut s, DEEP_TICKS - (DEEP_ASSEMBLE_END + 60));
+        let end = s.snow_state().unwrap();
+        assert!(end.finished && !end.interrupted, "tree={tree}: {end:?}");
+        assert!(
+            !end.snowman_present,
+            "tree={tree}: snowman should melt away"
+        );
+        assert_eq!((end.frozen, end.pooled, end.in_flight), (0, 0, 0));
+        assert!(end.melted > 0 && end.drained > 0);
+        if let Some(world) = s.arena.world() {
+            assert!(
+                !world.entity_ids().any(|id| {
+                    SNOW.contains(&id.value())
+                        || SNOW_DRIFT.contains(&id.value())
+                        || SNOWMAN.contains(&id.value())
+                }),
+                "tree={tree}: leftover snow bodies after deep storm"
+            );
+        }
+    }
+}
+
+#[test]
+fn deep_snowdrift_interrupted_cleanup_leaves_zero_bodies_and_conserves_mass() {
+    let mut s = clock_with_amount(4. / 3., true, ClockSnowAmount::Deep);
+    s.preview_event(KIND);
+    advance(&mut s, DEEP_ASSEMBLE_END + 120);
+    assert!(s.snow_state().unwrap().snowman_present);
+    s.preview_event(Event::ColorCycle);
+    let end = s.snow_state().unwrap();
+    check(end);
+    assert!(end.finished && end.interrupted && end.reclaimed_snow > 0);
+    assert!(!end.snowman_present);
+    assert_eq!(end.frozen, 0);
+    let world = s.arena.world().unwrap();
+    assert!(!world.entity_ids().any(|id| {
+        SNOW.contains(&id.value())
+            || SNOW_DRIFT.contains(&id.value())
+            || SNOWMAN.contains(&id.value())
+    }));
+}
+
+#[test]
+fn varied_snow_mixes_flurry_and_deep_and_favors_deep_in_december() {
+    let mut dec_deep = 0usize;
+    let mut other_deep = 0usize;
+    for seed in 0..200u64 {
+        if choose_deep(&Start::Snow, ClockSnowAmount::Varied, seed, true) {
+            dec_deep += 1;
+        }
+        if choose_deep(&Start::Snow, ClockSnowAmount::Varied, seed, false) {
+            other_deep += 1;
+        }
+    }
+    assert!(dec_deep > 80 && dec_deep < 140, "dec_deep={dec_deep}");
+    assert!(
+        other_deep > 35 && other_deep < 85,
+        "other_deep={other_deep}"
+    );
+    assert!(dec_deep > other_deep);
+    assert!(!choose_deep(
+        &Start::Resident,
+        ClockSnowAmount::Deep,
+        0,
+        true
+    ));
 }

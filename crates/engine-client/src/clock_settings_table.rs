@@ -4,7 +4,8 @@
 
 use engine_common::{
     ClockCrowWaterTolerance, ClockDuckBrainMode, ClockEventProfile, ClockLampMode,
-    ClockMarqueePreset, ClockRainAmount, ClockSettings, ClockThemeChoice, ClockTimeFormat,
+    ClockMarqueePreset, ClockRainAmount, ClockSettings, ClockSnowAmount, ClockThemeChoice,
+    ClockTimeFormat,
 };
 
 use crate::ui_navigation;
@@ -86,7 +87,7 @@ impl Section {
 /// The settings in the order the pages list them: the Look page's, then the
 /// Events page's, how often first and then the events by group, alphabetical
 /// within each.
-pub(crate) static SETTINGS: [&dyn ClockSetting; 24] = [
+pub(crate) static SETTINGS: [&dyn ClockSetting; 25] = [
     &Choice::<ClockTimeFormat> {
         about: about("time-format", "Time", Look, "24-hour or 12-hour digits."),
         value: |settings| &mut settings.time_format,
@@ -218,6 +219,15 @@ pub(crate) static SETTINGS: [&dyn ClockSetting; 24] = [
         ),
         on: |settings| &mut settings.events.chess,
     },
+    &Switch {
+        about: about(
+            "cocoa",
+            "Cocoa",
+            Visitors,
+            "The duck and the crow warm up with hot cocoa beside a small fire.",
+        ),
+        on: |settings| &mut settings.events.cocoa,
+    },
     &OffOr::<ClockCrowWaterTolerance> {
         about: about(
             "crow",
@@ -284,14 +294,15 @@ pub(crate) static SETTINGS: [&dyn ClockSetting; 24] = [
         on: |settings| &mut settings.events.rain,
         value: |settings| &mut settings.rain_amount,
     },
-    &Switch {
+    &OffOr::<ClockSnowAmount> {
         about: about(
             "snow",
             "Snow",
             Room,
-            "Snow piles up on the digits and floor, then melts and drains away.",
+            "Snow piles on the digits and floor. Deep drifts halfway up the digits with a snowman; Varied mixes them.",
         ),
         on: |settings| &mut settings.events.snow,
+        value: |settings| &mut settings.snow_amount,
     },
     &Switch {
         about: about(
@@ -489,6 +500,13 @@ impl Choices for ClockRainAmount {
     }
 }
 
+impl Choices for ClockSnowAmount {
+    const ALL: &'static [Self] = &ClockSnowAmount::ALL;
+    fn label(self) -> &'static str {
+        ClockSnowAmount::label(self)
+    }
+}
+
 impl Choices for ClockThemeChoice {
     const ALL: &'static [Self] = &ClockThemeChoice::ALL;
     fn label(self) -> &'static str {
@@ -681,6 +699,7 @@ mod tests {
                         "event-profile" => rest.event_profile = start.event_profile,
                         "marquee" => rest.marquee_preset = start.marquee_preset,
                         "rain" => rest.rain_amount = start.rain_amount,
+                        "snow" => rest.snow_amount = start.snow_amount,
                         "crow" => rest.crow_water_tolerance = start.crow_water_tolerance,
                         "duck" => rest.duck_brains = start.duck_brains,
                         _ => {}

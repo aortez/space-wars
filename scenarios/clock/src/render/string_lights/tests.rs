@@ -78,14 +78,19 @@ fn on_layer(frame: &RenderFrame, z: i32) -> Vec<&RenderPrimitive> {
         .collect()
 }
 
-/// The string's own primitives, drawn alone.
-fn string(layout: Layout) -> Vec<RenderPrimitive> {
+/// The string's own primitives, drawn alone at `tick`.
+fn string_at(layout: Layout, tick: u64) -> Vec<RenderPrimitive> {
     let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, layout.room_height()));
-    render(&mut frame, layout, 1.0, 0.0);
+    render(&mut frame, layout, 1.0, 0.0, tick);
     on_layer(&frame, LIGHTS_LAYER)
         .into_iter()
         .cloned()
         .collect()
+}
+
+/// The string's own primitives, drawn alone at tick 0.
+fn string(layout: Layout) -> Vec<RenderPrimitive> {
+    string_at(layout, 0)
 }
 
 /// `frame` with the string taken off the wall, checking that it hangs there,
@@ -416,7 +421,7 @@ fn a_flash_lights_a_fading_string_as_it_lights_the_whole_one() {
     // The string as the frame shows it once the room's flash has lit it.
     let lit = |opacity: f32, flash: f32| {
         let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, layout.room_height()));
-        render(&mut frame, layout, opacity, flash);
+        render(&mut frame, layout, opacity, flash, 0);
         super::super::lightning::flash(&mut frame, flash);
         on_layer(&frame, LIGHTS_LAYER)
             .into_iter()
@@ -533,11 +538,49 @@ fn hung(frame: &RenderFrame, layout: Layout) -> Vec<RenderPrimitive> {
         .collect()
 }
 
+/// Whether `primitive` is a Christmas winter scarf pixel drawn on a visiting
+/// duck on `ACTIVE_CELL_LAYER`.
+fn is_duck_christmas_scarf(primitive: &RenderPrimitive) -> Option<f32> {
+    let RenderPrimitive::Polygon(polygon) = primitive else {
+        return None;
+    };
+    let color = polygon.fill?.color;
+    let target = super::super::duck::CHRISTMAS_SCARF;
+    ((color.r - target.r).abs() < 1e-4
+        && (color.g - target.g).abs() < 1e-4
+        && (color.b - target.b).abs() < 1e-4)
+        .then_some(color.a)
+}
+
+/// Returns `frame` with any Christmas duck scarf pixels removed from
+/// `ACTIVE_CELL_LAYER`, returning the removed scarf alphas.
+fn strip_duck_christmas_scarf(frame: &RenderFrame) -> (RenderFrame, Vec<f32>) {
+    let mut stripped = frame.clone();
+    let mut alphas = Vec::new();
+    for layer in &mut stripped.layers {
+        if layer.z == ACTIVE_CELL_LAYER {
+            layer.primitives.retain(|p| {
+                if let Some(a) = is_duck_christmas_scarf(p) {
+                    alphas.push(a);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
+    (stripped, alphas)
+}
+
 /// Checks that `themed` draws the scene `normal` draws, with only the face's
-/// colors changed and, if it is `hung`, the string on the wall at whatever
-/// opacity its fade has reached.
+/// colors changed, winter scarves on visiting ducks/crows when lit, and, if
+/// `hung`, the string on the wall at whatever opacity its fade has reached.
 fn same_scene(normal: &RenderFrame, themed: &RenderFrame, layout: Layout, hung: bool, at: &str) {
-    let mut bare = themed.clone();
+    let mut bare = if hung {
+        strip_duck_christmas_scarf(themed).0
+    } else {
+        themed.clone()
+    };
     if hung {
         let string: Vec<_> = string(layout).iter().map(shape).collect();
         let wall = bare
@@ -562,6 +605,13 @@ fn same_scene(normal: &RenderFrame, themed: &RenderFrame, layout: Layout, hung: 
                 shapes(&themed.primitives),
                 "{at}: layer {}",
                 normal.z
+            );
+        } else if hung && normal.z == CREATURE_LAYER {
+            // Crow winter scarf recolors neck pixels in place with identical geometry.
+            assert_eq!(
+                shapes(&normal.primitives),
+                shapes(&themed.primitives),
+                "{at}: creature layer shapes"
             );
         } else {
             assert_eq!(
@@ -622,7 +672,25 @@ fn turns_cleanly(
         Appearance::of(turn.to).lights,
     );
     same_scene(normal, &frame, layout, lights > 0.0, at);
-    let [drawn, from, to] = [&frame, twin(turn.from), twin(turn.to)].map(face_paints);
+    let (frame_stripped, scarf_alphas) = strip_duck_christmas_scarf(&frame);
+    let (dressed_stripped, _) = strip_duck_christmas_scarf(dressed);
+    let (normal_stripped, _) = strip_duck_christmas_scarf(normal);
+    for a in scarf_alphas {
+        assert!(
+            (a - lights).abs() < 1e-4,
+            "{at}: duck scarf alpha {a} != {lights}"
+        );
+    }
+    let twin_stripped = |theme| match theme {
+        ClockTheme::Normal => &normal_stripped,
+        ClockTheme::Christmas => &dressed_stripped,
+    };
+    let [drawn, from, to] = [
+        &frame_stripped,
+        twin_stripped(turn.from),
+        twin_stripped(turn.to),
+    ]
+    .map(face_paints);
     assert_eq!(drawn.len(), from.len(), "{at}");
     assert_eq!(drawn.len(), to.len(), "{at}");
     for ((drawn, from), to) in drawn.iter().zip(&from).zip(&to) {
@@ -818,10 +886,34 @@ fn a_visit_wears_the_theme() {
         ClockEventKind::Duck,
         ClockEventKind::Spider,
         ClockEventKind::Crow,
+        ClockEventKind::Cocoa,
+        ClockEventKind::Snow,
     ] {
-        let ticks = wears_the_theme(kind, |_| {}).ticks;
+        let ticks = wears_the_theme(kind, |config| {
+            config.snow_amount = engine_common::ClockSnowAmount::Flurry;
+        })
+        .ticks;
         assert!(ticks > 100, "{kind:?}: visited for {ticks} ticks");
     }
+}
+
+#[test]
+fn string_lights_gently_twinkle_over_time_and_hold_still_when_paused() {
+    let layout = Layout::new(800.0 / 480.0);
+    let draw = |tick: u64| {
+        let mut frame = RenderFrame::new(Camera2::new(RenderPoint::ZERO, layout.room_height()));
+        render(&mut frame, layout, 1.0, 0.0, tick);
+        on_layer(&frame, LIGHTS_LAYER)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let at_zero = draw(0);
+    let at_zero_again = draw(0);
+    let later = draw(90);
+    assert_eq!(at_zero, at_zero_again, "same tick draws identically");
+    assert_eq!(at_zero.len(), later.len());
+    assert_ne!(at_zero, later, "bulb halos should shimmer gently over time");
 }
 
 #[test]
@@ -971,7 +1063,6 @@ fn a_notice_and_a_players_tag_wear_the_date_lines_color_through_a_fade() {
 fn the_string_fades_in_and_out_with_its_theme() {
     let aspect = 800.0 / 480.0;
     let layout = Layout::new(aspect);
-    let full = string(layout);
     let mut state = clock(
         aspect,
         ClockThemeChoice::Normal,
@@ -987,7 +1078,8 @@ fn the_string_fades_in_and_out_with_its_theme() {
         let mut last = state.appearance().lights;
         for tick in 1..FADE_TICKS {
             // The whole string hangs at every step of the fade, each part as
-            // faint as the fade has come.
+            // faint as the fade has come (matching the same scene tick's twinkle).
+            let full = string_at(layout, state.schedule.tick);
             let frame = crate::render::render_frame(&state);
             let wall = on_layer(&frame, LIGHTS_LAYER);
             for (part, whole) in wall[1..=full.len()].iter().zip(&full) {

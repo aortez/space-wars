@@ -61,7 +61,10 @@ fn next_cycles_enabled_events_in_all_profiles_without_changing_preferences() {
                 settings.events.enabled(*kind)
                     && !matches!(
                         kind,
-                        ClockEventKind::Spider | ClockEventKind::Tanks | ClockEventKind::Chess
+                        ClockEventKind::Spider
+                            | ClockEventKind::Tanks
+                            | ClockEventKind::Chess
+                            | ClockEventKind::Cocoa
                     )
             })
             .collect();
@@ -108,6 +111,7 @@ fn no_enabled_events_is_a_bounded_noop_and_feedback_expires_only_while_running()
         chess: false,
         snow: false,
         evergreen: false,
+        cocoa: false,
     };
     next(&mut state);
     assert_eq!(state.event_id(), 0);
@@ -164,6 +168,7 @@ fn replacing_each_live_event_recovers_its_resources_and_keeps_the_latest_time() 
             chess: false,
             snow: false,
             evergreen: false,
+            cocoa: false,
         };
         ClockScenario::step(
             &mut state,
@@ -271,6 +276,7 @@ fn next_after_automatic_or_preview_events_follows_the_last_started_kind() {
             chess: true,
             snow: true,
             evergreen: true,
+            cocoa: true,
         };
         ClockScenario::step(
             &mut state,

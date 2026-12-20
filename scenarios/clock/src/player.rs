@@ -93,7 +93,10 @@ impl ClockState {
         self.duck_visit.is_some()
             && (matches!(
                 kind,
-                ClockEventKind::Duck | ClockEventKind::Tanks | ClockEventKind::Chess
+                ClockEventKind::Duck
+                    | ClockEventKind::Tanks
+                    | ClockEventKind::Chess
+                    | ClockEventKind::Cocoa
             ) || (kind == ClockEventKind::Meltdown
                 && self.config.water_lab != ClockWaterLab::Off))
     }
@@ -121,6 +124,7 @@ impl ClockState {
             chess: enabled(ClockEventKind::Chess),
             snow: enabled(ClockEventKind::Snow),
             evergreen: enabled(ClockEventKind::Evergreen),
+            cocoa: enabled(ClockEventKind::Cocoa),
         };
         self.schedule
             .configure(self.config.event_profile, effective);

@@ -1,8 +1,16 @@
 use super::*;
 use crate::events::duck::{ArenaTerrain, DuckView};
 
-pub(super) fn render(frame: &mut RenderFrame, event: &DuckView<'_>, debug: bool, layout: Layout) {
-    render_with_course(frame, event, debug, true, layout);
+pub(super) const CHRISTMAS_SCARF: RenderColor = RenderColor::rgb(0.86, 0.17, 0.19);
+
+pub(super) fn render(
+    frame: &mut RenderFrame,
+    event: &DuckView<'_>,
+    debug: bool,
+    layout: Layout,
+    christmas_lights: f32,
+) {
+    render_with_course(frame, event, debug, true, layout, christmas_lights);
 }
 
 pub(super) fn render_with_course(
@@ -11,6 +19,7 @@ pub(super) fn render_with_course(
     debug: bool,
     draw_course: bool,
     layout: Layout,
+    christmas_lights: f32,
 ) {
     if draw_course {
         render_arena(frame, &event.terrain, event.arena_opacity());
@@ -20,7 +29,7 @@ pub(super) fn render_with_course(
         return;
     }
     render_portals_and_waypoints(frame, event, opacity, layout);
-    render_actor(frame, event, debug, opacity, layout);
+    render_actor(frame, event, debug, opacity, layout, christmas_lights);
 }
 
 pub(super) fn render_arena(frame: &mut RenderFrame, terrain: &ArenaTerrain, opacity: f32) {
@@ -245,6 +254,7 @@ fn render_actor(
     debug: bool,
     opacity: f32,
     layout: Layout,
+    christmas_lights: f32,
 ) {
     let radius = event.radius;
     if debug && let Some(arc) = event.debug_arc() {
@@ -350,7 +360,13 @@ fn render_actor(
             scarf: event
                 .visitor()
                 .filter(|v| !v.returning)
-                .map(|v| visitor_scarf_color(v.scarf)),
+                .map(|v| visitor_scarf_color(v.scarf))
+                .or_else(|| {
+                    (christmas_lights > 0.0).then_some(RenderColor {
+                        a: christmas_lights,
+                        ..CHRISTMAS_SCARF
+                    })
+                }),
         },
         actor_layer,
         &place,
@@ -491,7 +507,7 @@ pub(super) fn silhouette(frame: &mut RenderFrame, pose: &Pose, place: &impl Fn(V
     silhouette_on_layer(frame, pose, ACTIVE_CELL_LAYER, place);
 }
 
-fn silhouette_on_layer(
+pub(super) fn silhouette_on_layer(
     frame: &mut RenderFrame,
     pose: &Pose,
     layer: i32,
