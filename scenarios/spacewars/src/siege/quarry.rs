@@ -19,6 +19,11 @@ impl QuarryCut {
         ([Self::Short, Self::Through], 0),
     ];
 
+    /// Shoot at 5° and repeat each excavation with and without
+    /// redistribution after the first pressure fracture.
+    pub const RUPTURE: [Self; 3] = [Self::Idle, Self::Through, Self::Short];
+    pub const RUPTURE_TICKS: u64 = 720;
+
     pub const START: u64 = 181;
     pub const PIER: u8 = 34;
     pub const WALL: u8 = 90;

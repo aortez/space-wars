@@ -13,7 +13,7 @@ const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         "Ship   A/D steer, W thrust, S brake, X reverse, K cannon, Space laser, J wings.\n",
         "Tank   Num 4/6 drive, release to brake. Hold PageDown to aim with 4/6 and set power with 8/5. Home fires.\n",
         "Material trials   Space cuts rock. T switches tank weapon. E toggles direct drive in traction, soil and shock trials.\n",
-        "Quarry   Up/down aims the tunnel cutter. Hold Z to cut.\n",
+        "Quarry and Rupture   Up/down aims the tunnel cutter. Hold Z to cut.\n",
         "Pads   Ship uses standard controls. Tank drives with left stick, aims with right stick and fires with X."
     ),
     ..TERRAIN_REGISTRATION
@@ -27,6 +27,7 @@ pub(super) struct Trial(Siege, bool, bool);
 impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "rupture" => Site::Shock(Hill::Keystone(Floor::Rupture)),
             "quarry" => Site::Shock(Hill::Keystone(Floor::Quarry)),
             "keystone" | "keystone-undercut" => Site::Shock(Hill::Keystone(Floor::Undercut)),
             "keystone-notched" => Site::Shock(Hill::Keystone(Floor::Notched)),
@@ -451,7 +452,9 @@ impl ClientScenario for Trial {
                 );
             }
             if let Some(f) = self.0.flexure() {
-                let load = match (f.opened, f.latest, f.stress_map()) {
+                let rupture = matches!(hill, Hill::Keystone(Floor::Rupture));
+                let load = match (f.handoff, f.latest, f.stress_map()) {
+                    (Some(t), _, _) if rupture => format!("Frame released at {t}"),
                     (Some(t), _, _) => format!("Floor cracked at {t}"),
                     (_, Some(r), Some(map)) => {
                         let mode = if map.cells[map.peak].stress < 0. {
@@ -465,6 +468,9 @@ impl ClientScenario for Trial {
                     _ => "No sustained load".to_owned(),
                 };
                 pilot = format!("{load}   Below {:.2} t", self.0.below_floor());
+                if rupture {
+                    pilot.push_str(&format!("   Breaks {}", f.failures.len()));
+                }
             } else if let Some(c) = self.0.creep() {
                 let bearing = c.latest.first().map_or_else(
                     || "No load".to_owned(),

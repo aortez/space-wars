@@ -108,3 +108,110 @@ fn pier_cut_is_a_real_sight_line_and_the_later_loss_needs_no_more_energy() {
     assert_eq!(uncut.flexure().unwrap().damage, 0);
     assert_eq!(g.material_cells(), uncut.material_cells());
 }
+
+fn rupture() -> Siege {
+    Siege::new(7, Site::Shock(Hill::Keystone(Floor::Rupture)))
+}
+
+#[test]
+fn a_direct_breach_hands_off_without_counting_a_pressure_break() {
+    let mut g = rupture();
+    play(&mut g, QuarryCut::Idle, 18, 240);
+    let f = g.flexure().unwrap();
+    assert_eq!(f.handoff, Some(140));
+    assert!(f.failures.is_empty() && f.opened.is_none());
+    assert_eq!(f.damage, 0);
+    assert!(g.shelves().any(|s| s.first_release == Some(151)));
+    assert_eq!(g.below_floor(), 7.);
+}
+
+#[test]
+fn the_surviving_pier_needs_a_fresh_window_before_the_walls_take_the_load() {
+    let mut g = rupture();
+    let cut = QuarryCut::Short;
+    play(&mut g, cut, 0, 296);
+    let f = g.flexure().unwrap();
+    assert_eq!((f.opened, f.handoff, f.damage), (Some(296), None, 100));
+    let initial = f.stress_map().unwrap().cells.len();
+    let charge = g.tunnel_cutter().unwrap().gun.charge_kj;
+    for t in 297..308 {
+        play(&mut g, cut, 0, t);
+        let f = g.flexure().unwrap();
+        assert!(f.latest.is_none() && f.stress_map().is_none());
+        assert_eq!(f.damage, 100);
+    }
+    play(&mut g, cut, 0, 308);
+    let f = g.flexure().unwrap();
+    let map = f.stress_map().unwrap();
+    assert_eq!(map.cells.len(), initial - 1);
+    let lost = f.failures[0].stone.local;
+    assert!(map.cells.iter().all(|c| c.local != lost));
+    assert_eq!(map.cells[map.peak].local.x, lost.x + 0.5);
+    assert!(map.reactions[2].y > 160.);
+    play(&mut g, cut, 0, 373);
+    let f = g.flexure().unwrap();
+    assert_eq!((f.failures.len(), f.handoff), (2, None));
+    let map = f.stress_map().unwrap();
+    assert_eq!(map.cells.len(), initial - 2);
+    assert_eq!(map.reactions[2].y, 0.);
+    assert!(map.cells[map.peak].stress > 0.);
+    assert!(map.reactions[0].y > 100. && map.reactions[1].y > 80.);
+
+    play(&mut g, cut, 0, QuarryCut::RUPTURE_TICKS);
+    let f = g.flexure().unwrap();
+    assert_eq!((f.opened, f.handoff, f.damage), (Some(296), Some(429), 300));
+    assert_eq!(
+        f.failures.iter().map(|b| b.tick).collect::<Vec<_>>(),
+        [296, 361, 429]
+    );
+    assert!(f.failures[0].stone.stress < 0. && f.failures[1].stone.stress < 0.);
+    assert!(f.failures[2].stone.stress > 0.);
+    assert_eq!(f.latest.unwrap().tick, 429);
+    assert!(g.shelves().any(|s| s.first_release == Some(442)));
+    assert_eq!(g.below_floor(), 8.);
+    assert_eq!(g.tunnel_cutter().unwrap().gun.charge_kj, charge);
+}
+
+#[test]
+fn the_last_brace_releases_the_deferred_ledge_only_after_an_admitted_break() {
+    let mut g = rupture();
+    let cut = QuarryCut::Through;
+    play(&mut g, cut, 0, 354);
+    let f = g.flexure().unwrap();
+    assert_eq!((f.opened, f.handoff), (Some(293), None));
+    let damage = f.damage;
+    let mut denied = g.clone();
+    let before = denied.world.terrain.planets[&0].field.hash();
+    denied.world.terrain.next_fragment = u64::MAX;
+    super::super::commit(&mut denied.world);
+    let f = denied.flexure().unwrap();
+    assert_eq!(
+        (f.refused, f.damage, f.failures.len(), f.handoff),
+        (1, damage, 1, None)
+    );
+    assert_eq!(denied.world.terrain.planets[&0].field.hash(), before);
+    assert_eq!(denied.material_cells(), g.material_cells());
+
+    play(&mut g, cut, 0, 480);
+    let f = g.flexure().unwrap();
+    assert_eq!((f.handoff, f.damage, f.failures.len()), (Some(355), 200, 2));
+    assert!(
+        g.shelves()
+            .any(|s| s.formed == 355 && s.first_release == Some(369))
+    );
+    assert!(g.below_floor() > 1.);
+}
+
+#[test]
+fn the_uncut_roof_can_lose_four_stones_without_a_cave_in() {
+    let mut g = rupture();
+    play(&mut g, QuarryCut::Idle, 0, QuarryCut::RUPTURE_TICKS);
+    let f = g.flexure().unwrap();
+    assert_eq!(
+        f.failures.iter().map(|b| b.tick).collect::<Vec<_>>(),
+        [315, 381, 515, 618]
+    );
+    assert_eq!((f.handoff, f.refused, f.limited), (Some(618), 0, 0));
+    assert_eq!(g.tunnel_cutter().unwrap().gun.charge_kj, Laser::CAPACITY_KJ);
+    assert_eq!(g.below_floor(), 0.25);
+}

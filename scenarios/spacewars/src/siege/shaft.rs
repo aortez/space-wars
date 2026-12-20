@@ -18,6 +18,8 @@ pub enum Floor {
     Undercut,
     /// Full pier, intact abutments and a recess for a steerable cutter.
     Quarry,
+    /// Same excavation, with pressure redistributed after each break.
+    Rupture,
 }
 
 impl Floor {
@@ -40,7 +42,7 @@ impl Floor {
             | Self::Notched
             | Self::Severed
             | Self::Undercut => 19,
-            Self::Quarry => 7,
+            Self::Quarry | Self::Rupture => 7,
             Self::Solid | Self::Layered => 17,
             Self::Thick => {
                 if second {
@@ -67,14 +69,18 @@ impl Floor {
                 | Self::Notched
                 | Self::Severed
                 | Self::Undercut
-                | Self::Quarry => 2,
+                | Self::Quarry
+                | Self::Rupture => 2,
                 Self::Solid | Self::Layered => 4,
                 Self::Thick => 5,
             }
     }
 
     pub(super) fn cell(self, x: i32, y: i32) -> Option<MaterialId> {
-        if self == Self::Quarry && x == Self::LEFT - 1 && (37..self.bottom() - 2).contains(&y) {
+        if matches!(self, Self::Quarry | Self::Rupture)
+            && x == Self::LEFT - 1
+            && (37..self.bottom() - 2).contains(&y)
+        {
             return Some(MaterialId::VOID);
         }
         // A vertical kerf severs the four faces at the left abutment.
@@ -96,7 +102,12 @@ impl Floor {
             }
             if matches!(
                 self,
-                Self::Pier | Self::Notched | Self::Severed | Self::Undercut | Self::Quarry
+                Self::Pier
+                    | Self::Notched
+                    | Self::Severed
+                    | Self::Undercut
+                    | Self::Quarry
+                    | Self::Rupture
             ) {
                 let pier = (-4..=-3).contains(&x);
                 if depth == 2 && pier {

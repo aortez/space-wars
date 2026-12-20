@@ -196,10 +196,21 @@ pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
         let creep = flexure || matches!(pair[1], Hill::Creep(_));
         let pinch = creep || matches!(pair[1], Hill::Pinch(_));
         for (side, hill) in pair.into_iter().enumerate() {
-            let pass = (hill == Hill::Keystone(Floor::Quarry)).then(|| QuarryCut::PAIRS[i].0[side]);
+            let progressive = pair[1] == Hill::Keystone(Floor::Rupture);
+            let pass = if progressive {
+                Some(QuarryCut::RUPTURE[i])
+            } else {
+                (hill == Hill::Keystone(Floor::Quarry)).then(|| QuarryCut::PAIRS[i].0[side])
+            };
             let mut game = Siege::new(7, Site::Shock(hill));
             let cells = game.material_cells();
-            let end = if stone { 480 } else { 360 };
+            let end = if progressive {
+                QuarryCut::RUPTURE_TICKS
+            } else if stone {
+                480
+            } else {
+                360
+            };
             for tick in 1..=end {
                 if let Some(pass) = pass {
                     let (angle, fire) = pass.input(tick);
@@ -328,6 +339,18 @@ pub fn run(trials: [([Hill; 2], u64); 3], samples: &[u64]) {
                         t.gun.beam.and_then(|b| b.durability).map_or(-1., f32::from),
                     ] {
                         print!(" | {v:.6}");
+                    }
+                }
+                if progressive {
+                    let f = game.flexure().unwrap();
+                    assert_eq!(f.opened, f.failures.first().map(|b| b.tick));
+                    print!(" | {} | {}", f.handoff.unwrap_or(0), f.failures.len());
+                    for b in &f.failures {
+                        let p = b.stone.local;
+                        print!(
+                            " | {} | {} | {} | {:.6} | {:.6}",
+                            b.tick, p.x, p.y, b.stone.stress, b.stone.limit
+                        );
                     }
                 }
                 println!(" | {cells} cells");

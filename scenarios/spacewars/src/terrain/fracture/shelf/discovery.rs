@@ -98,7 +98,10 @@ pub(super) fn discover(state: &mut SpacewarsState, tick: u64) {
     if holes.is_empty() {
         return;
     }
-    let braced = trial.flexure.as_ref().and_then(|f| f.braced_roof(field));
+    let braced = trial
+        .flexure
+        .as_mut()
+        .and_then(|f| f.braced_roof(field, tick));
     let mut seeds = std::mem::take(&mut survey.deferred);
     let mut deferred = BTreeSet::new();
     for hole in holes {

@@ -140,19 +140,30 @@ impl Flexure {
     /// A two-bank roof can acquire a free edge without losing the pier.
     /// While the frame owns it, the ledge survey must leave it in place.
     pub(crate) fn braced_roof(
-        &self,
+        &mut self,
         field: &Terrain,
+        tick: u64,
     ) -> Option<impl Fn(CellCoord) -> bool + use<>> {
-        if self.floor != Floor::Quarry || self.opened.is_some() {
+        if !matches!(self.floor, Floor::Quarry | Floor::Rupture) || self.handoff.is_some() {
             return None;
         }
+        let Some((low, top)) = self.braced_bounds(field) else {
+            if self.floor == Floor::Rupture {
+                self.handoff = Some(tick);
+            }
+            return None;
+        };
+        Some(move |c: CellCoord| {
+            (low.x..low.x + Floor::WIDTH as i32).contains(&c.x) && (low.y..top).contains(&c.y)
+        })
+    }
+
+    fn braced_bounds(&self, field: &Terrain) -> Option<(CellCoord, i32)> {
         let base = self.origin(field)?;
         let low = CellCoord::new(base.x, base.y - Floor::CHAMBER);
         let top = base.y + Floor::TOP - self.floor.bottom();
         let profile = Profile::trace(field, low, (top - low.y) as usize)?;
-        profile.braced().then_some(move |c: CellCoord| {
-            (base.x..base.x + Floor::WIDTH as i32).contains(&c.x) && (low.y..top).contains(&c.y)
-        })
+        profile.braced().then_some((low, top))
     }
 }
 

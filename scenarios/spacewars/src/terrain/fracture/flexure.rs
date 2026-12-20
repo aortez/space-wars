@@ -1,5 +1,5 @@
 //! Sustained pressure on the roof and supports of the second chamber.
-//! Once a hole opens, the existing ledge survey owns the remaining rock.
+//! In Rupture a surviving frame can carry a new load after a stone opens.
 use super::*;
 use crate::siege::Floor;
 use engine_material::{Beam, ROCK};
@@ -42,6 +42,13 @@ struct Sample {
     dt: f32,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct StoneFailure {
+    pub tick: u64,
+    /// Stress on the failing face just before the stone left the frame.
+    pub stone: StoneStress,
+}
+
 #[derive(Clone, Debug)]
 pub struct Flexure {
     floor: Floor,
@@ -50,10 +57,15 @@ pub struct Flexure {
     history: VecDeque<Loads>,
     wear: Vec<f32>,
     frame: Option<frame::Masonry>,
-    /// Frozen at the breakthrough tick after the first cell opens.
+    /// Committed pressure breaks in the frame, one per removed stone.
+    pub failures: Vec<StoneFailure>,
+    /// Tick when the ledge survey took over permanently.
+    pub handoff: Option<u64>,
+    /// Frozen at handoff. Absent while collecting fresh contacts.
     pub latest: Option<Section>,
     /// First tick with a committed score on the underside.
     pub first: Option<u64>,
+    /// First pressure breakthrough, even if later stones also open.
     pub opened: Option<u64>,
     pub damage: u32,
     pub stale: u32,
@@ -116,6 +128,8 @@ impl Flexure {
             latest: None,
             first: None,
             opened: None,
+            handoff: None,
+            failures: Vec::new(),
             damage: 0,
             stale: 0,
             refused: 0,
@@ -160,7 +174,7 @@ impl Flexure {
         dt: f32,
     ) {
         self.pending = None;
-        if self.opened.is_some() || !dt.is_finite() || dt <= 0. {
+        if self.handoff.is_some() || !dt.is_finite() || dt <= 0. {
             return;
         }
         let field = &planet.field;
@@ -277,9 +291,17 @@ impl Flexure {
         )
     }
 
-    fn clear_window(&mut self) {
+    fn reset_loads(&mut self) {
         self.history.clear();
         self.wear.fill(0.);
+    }
+
+    fn clear_window(&mut self) {
+        self.reset_loads();
+        self.clear_reading();
+    }
+
+    fn clear_reading(&mut self) {
         self.latest = None;
         if let Some(f) = &mut self.frame {
             f.latest = None
@@ -287,7 +309,7 @@ impl Flexure {
     }
 
     pub(super) fn commit(&mut self, state: &mut SpacewarsState, dust: &mut Dust) {
-        if self.opened.is_some() {
+        if self.handoff.is_some() {
             return;
         }
         let Some(sample) = self.pending.take() else {
@@ -305,6 +327,7 @@ impl Flexure {
         }
         self.history.push_back(sample.loads);
         if self.history.len() < WINDOW {
+            self.clear_reading();
             return;
         }
         let loads = sustained(&self.history);
@@ -368,7 +391,20 @@ impl Flexure {
                 self.first.get_or_insert(tick);
                 self.damage += u32::from(damage);
                 if report.remaining == 0 {
-                    self.opened = Some(tick)
+                    self.opened.get_or_insert(tick);
+                    if let Some(map) = self.stress_map() {
+                        self.failures.push(StoneFailure {
+                            tick,
+                            stone: map.cells[map.peak],
+                        });
+                    }
+                    if self.floor == Floor::Rupture {
+                        // Durability stays on surviving cells. Do not reuse
+                        // contact impulses or fractional wear across a break.
+                        self.reset_loads();
+                    } else {
+                        self.handoff = Some(tick);
+                    }
                 }
             } else {
                 *wear = 0.;
