@@ -133,6 +133,12 @@ impl LooseTerrain {
     /// this small queue preserves transient CCD hits across scenario clones.
     /// The next material boundary consumes each hit once, even if refused.
     pub fn sample_impact_contacts(&mut self, world: &PhysicsWorld) {
+        self.sample_other_impacts(world, None);
+    }
+
+    /// A landing that resolves both sides of the collision owns the block's
+    /// damage this step. Other bodies retain their ordinary chip requests.
+    pub fn sample_other_impacts(&mut self, world: &PhysicsWorld, reserved: Option<BodyId>) {
         let Some(config) = self.config.impact_fracture else {
             return;
         };
@@ -172,6 +178,9 @@ impl LooseTerrain {
                 continue;
             }
             for (id, contact) in [(a, pa), (b, pb)] {
+                if Some(id) == reserved {
+                    continue;
+                }
                 let Some(&(revision, mass)) = state.sources.get(&id) else {
                     continue;
                 };

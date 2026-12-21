@@ -4,6 +4,9 @@ use super::*;
 #[derive(Clone, Copy, Debug)]
 pub struct Landing {
     pub body: BodyId,
+    /// On the falling block, paired with the same impulse as the ground face.
+    pub rock: ContactPoint,
+    pub revision: u64,
     pub ground: ContactPoint,
     pub mass: f32,
     pub approach: f32,
@@ -62,7 +65,7 @@ impl LooseTerrain {
                 } else {
                     return None;
                 };
-                let &(_, mass) = state.sources.get(&body)?;
+                let &(revision, mass) = state.sources.get(&body)?;
                 let before = *state.incoming.get(&body)?;
                 let normal_speed = |rock: Incoming, floor: Incoming| {
                     (rock.velocity(on_body.position) - floor.velocity(on_ground.position)).dot(n)
@@ -84,6 +87,8 @@ impl LooseTerrain {
                 let loss = work.min(spent);
                 (loss.is_finite() && loss > 0.).then_some(Landing {
                     body,
+                    rock: on_body,
+                    revision,
                     ground: on_ground,
                     mass,
                     approach,

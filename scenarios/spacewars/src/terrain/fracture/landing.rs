@@ -18,6 +18,7 @@ pub struct Touchdown {
 pub struct Landings {
     pending: Option<(u64, Landing)>,
     pub wave: pulse::Wave,
+    pub shatter: Option<Box<flexure::fault::shatter::Shatter>>,
     pub last: Option<Touchdown>,
     pub count: u32,
     /// Largest individual pulse into the ground in kJ.
@@ -34,6 +35,7 @@ impl Landings {
     pub(crate) fn new(bed: MaterialId) -> Self {
         Self {
             pending: None,
+            shatter: None,
             wave: pulse::Wave::new(bed),
             last: None,
             count: 0,
@@ -94,6 +96,9 @@ impl Landings {
         if self.wave.frames.is_empty() {
             self.stale += 1;
             return;
+        }
+        if let Some(blocks) = &mut self.shatter {
+            blocks.strike(state, contact);
         }
         self.count += 1;
         self.work += work;

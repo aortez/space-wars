@@ -1,6 +1,7 @@
 //! A gravity-loaded outcrop, without preselected beam sections.
 //! Only a fully disconnected cluster becomes a rigid body.
 use super::*;
+pub(crate) mod shatter;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -163,16 +164,9 @@ impl Mesh {
             .links
             .iter()
             .map(|&(l, edge)| {
-                let (a, b) = ends(edge);
-                let hp = field
-                    .cell(a)
-                    .unwrap()
-                    .durability
-                    .min(field.cell(b).unwrap().durability);
-                let remaining = f64::from(hp) / f64::from(pulse::HARDNESS);
-                let ks = stiffness.map(|v| v * remaining);
+                let (ks, price) = properties(field, edge, beam, stiffness);
                 l.assemble(&mut k, f64::from(w), ks);
-                (l, edge, ks, remaining)
+                (l, edge, ks, price)
             })
             .collect::<Vec<_>>();
         if !k.factor() {
@@ -185,7 +179,7 @@ impl Mesh {
         k.solve(&mut u);
         links
             .into_iter()
-            .map(|(l, key, ks, remaining)| {
+            .map(|(l, key, ks, price)| {
                 let mut d = l.deformation(f64::from(w), &u);
                 // Compression closes the face. Only opening, shear and bending pay for a crack.
                 d[0] = d[0].max(0.);
@@ -194,7 +188,6 @@ impl Mesh {
                     .zip(ks)
                     .map(|(x, k)| 0.5 * x * x * k)
                     .sum::<f64>() as f32;
-                let price = ROCK.toughness * beam.area() * w * remaining as f32;
                 let at = field.cell_center(self.cells[l.a]) + l.axis * (0.5 * w);
                 (
                     key,
@@ -214,6 +207,19 @@ impl Mesh {
             .max_by(|a, b| a.1.ratio().total_cmp(&b.1.ratio()))
     }
 }
+// Both the supported hill and the moving rock use the weaker neighbour.
+fn properties(field: &Terrain, edge: Edge, beam: Beam, stiffness: [f64; 3]) -> ([f64; 3], f32) {
+    let (a, b) = ends(edge);
+    let hp = field
+        .cell(a)
+        .unwrap()
+        .durability
+        .min(field.cell(b).unwrap().durability);
+    let remaining = f64::from(hp) / f64::from(pulse::HARDNESS);
+    let price = ROCK.toughness * beam.area() * beam.length * remaining as f32;
+    (stiffness.map(|v| v * remaining), price)
+}
+
 fn solid(f: &Terrain, at: CellCoord) -> bool {
     f.cell(at).is_some_and(|c| c.material != MaterialId::VOID)
 }
@@ -267,15 +273,28 @@ impl Fault {
             broken = Some(edge);
         }
         if !groups.is_empty() {
-            let Ok(plan) = PreparedRelease::partition(f, groups) else {
+            let Ok(plan) = PreparedRelease::partition(f, groups.iter().cloned()) else {
                 self.report.refused += 1;
                 return;
             };
             let id = ground.assembly.body().entity;
+            let first = state.terrain.next_fragment;
             let Some((pieces, tonnes)) = commit_release(state, id, plan, 0) else {
                 self.report.refused += 1;
                 return;
             };
+            if let Some(blocks) = state
+                .terrain
+                .fracture
+                .as_mut()
+                .and_then(|t| t.landings.as_mut())
+                .and_then(|l| l.shatter.as_mut())
+            {
+                for (i, group) in groups.iter().enumerate() {
+                    let id = physics::primary_body(PhysicsId::new(first + i as u64));
+                    blocks.inherit(id, group, &self.open);
+                }
+            }
             self.report.falls.push(Fall {
                 tick,
                 pieces,

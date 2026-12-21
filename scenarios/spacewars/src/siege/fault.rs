@@ -21,6 +21,12 @@ impl FaultTrial {
         [Self::Drive(6), Self::Drive(205), Self::Drive(105)],
     ];
 
+    pub const SHATTER: [[Self; 3]; 3] = [
+        [Self::Laser(85), Self::Laser(86), Self::Laser(78)],
+        [Self::Cannon(32), Self::Cannon(46), Self::Cannon(33)],
+        [Self::Drive(53), Self::Drive(52), Self::Drive(6)],
+    ];
+
     pub fn start(self, seed: u64) -> Siege {
         let high = matches!(self, Self::Cannon(_));
         let mut g = Siege::new(seed, Site::Shock(Hill::Fault { high }));

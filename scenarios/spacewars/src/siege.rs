@@ -42,6 +42,7 @@ pub use traction::{Recovery, Traction};
 pub use transfer::TransferTrial;
 mod bed;
 pub use bed::Bed;
+pub use terrain::fracture::flexure::fault::shatter::{Burst, Shatter, Split};
 pub use terrain::fracture::flexure::fault::{
     Crack, Face as FaultFace, Fall, Report as FaultReport,
 };
@@ -735,6 +736,22 @@ impl Siege {
         if let Some(t) = &mut self.world.terrain.fracture {
             t.guns[1].enabled ^= true;
         }
+    }
+
+    /// Spend the falling side's share of a ground impact on internal fracture.
+    pub fn enable_shatter(&mut self) {
+        let trial = self.world.terrain.fracture.as_mut().unwrap();
+        assert!(trial.fault.is_some());
+        trial
+            .landings
+            .as_mut()
+            .unwrap()
+            .shatter
+            .get_or_insert_with(Default::default);
+    }
+
+    pub fn shatter(&self) -> Option<&Shatter> {
+        self.landings()?.shatter.as_deref()
     }
 
     pub fn fault(&self) -> Option<&FaultReport> {

@@ -619,7 +619,14 @@ pub(crate) fn sample_impacts(state: &mut SpacewarsState, dt: f32) {
             let used = trial.landings.as_ref().and_then(|l| l.source());
             collisions.sample(pool, &state.physics.world, used);
         } else {
-            pool.sample_impact_contacts(&state.physics.world);
+            let reserved = state
+                .terrain
+                .fracture
+                .as_ref()
+                .and_then(|trial| trial.landings.as_ref())
+                .filter(|l| l.shatter.is_some())
+                .and_then(|l| l.source());
+            pool.sample_other_impacts(&state.physics.world, reserved);
         }
     }
 }

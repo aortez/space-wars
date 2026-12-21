@@ -2,9 +2,21 @@
 use scenario_spacewars::{siege::FaultTrial, tanks::TankDamageCause};
 
 fn main() {
-    for (scene, runs) in FaultTrial::RUNS.into_iter().enumerate() {
+    // Both landing trials use exactly the same controls. The default
+    // remains the original supported-bluff comparison.
+    let mode = std::env::args().nth(1);
+    let shatter = matches!(mode.as_deref(), Some("--shatter" | "--chips"));
+    let cases = if shatter {
+        FaultTrial::SHATTER
+    } else {
+        FaultTrial::RUNS
+    };
+    for (scene, runs) in cases.into_iter().enumerate() {
         for (variant, run) in runs.into_iter().enumerate() {
             let mut g = run.start(7);
+            if mode.as_deref() == Some("--shatter") {
+                g.enable_shatter();
+            }
             let cells = g.material_cells();
             let mut at = g.local(
                 g.world
@@ -104,6 +116,49 @@ fn main() {
                 for value in readings.into_iter().chain(slope) {
                     assert!(value.is_finite());
                     print!(" {value}");
+                }
+                if shatter {
+                    let s = g.shatter();
+                    let b = s.and_then(|r| r.strongest.as_deref());
+                    let last = s.and_then(|r| r.latest.as_deref());
+                    let block = [
+                        s.map_or(0., |r| r.count as f32),
+                        s.map_or(0., |r| r.splits as f32),
+                        s.map_or(0., |r| r.breaks as f32),
+                        s.map_or(0., |r| r.work),
+                        s.map_or(0., |r| r.fracture),
+                        s.map_or(0., |r| r.kinetic),
+                        s.map_or(0., |r| r.refused as f32),
+                        s.map_or(0., |r| r.stale as f32),
+                        b.map_or(0., |x| x.tick as f32),
+                        b.map_or(0., |x| x.mass),
+                        b.map_or(0., |x| x.work),
+                        b.map_or(0., |x| x.fracture),
+                        b.map_or(0., |x| x.kinetic),
+                        b.map_or(0., |x| x.breaks.len() as f32),
+                        b.map_or(0., |x| x.pieces.len() as f32),
+                        b.and_then(|x| x.pieces.first()).copied().unwrap_or(0.),
+                        b.and_then(|x| x.pieces.get(1)).copied().unwrap_or(0.),
+                        b.and_then(|x| x.breaks.last()).map_or(0., |c| c.ms),
+                        b.map_or(0., |x| x.speed),
+                        last.map_or(0., |x| x.tick as f32),
+                        last.map_or(0., |x| x.pieces.len() as f32),
+                        s.is_some() as u8 as f32,
+                    ];
+                    if let Some(r) = s {
+                        assert_eq!((r.stale, r.refused), (0, 0));
+                        assert!(r.kinetic + r.fracture <= r.work + 0.001);
+                    }
+                    if let Some(hit) = last.filter(|x| x.tick == tick) {
+                        assert!((hit.pieces.iter().sum::<f32>() - hit.mass).abs() < 0.001);
+                        assert!(hit.fracture + hit.kinetic <= hit.work + 0.001);
+                        assert_eq!(hit.work, land.last.as_ref().unwrap().impact.work);
+                        assert_eq!(hit.frames.len(), 24);
+                    }
+                    for value in block {
+                        assert!(value.is_finite());
+                        print!(" {value}");
+                    }
                 }
                 println!();
             }

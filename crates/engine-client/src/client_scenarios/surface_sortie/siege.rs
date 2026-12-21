@@ -38,7 +38,11 @@ impl Trial {
     }
 
     pub(super) fn from_env(seed: u64) -> Option<Self> {
-        let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+        let lab = std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?;
+        let site = match lab.as_str() {
+            "shatter" | "shatter-high" => Site::Shock(Hill::Fault {
+                high: lab == "shatter-high",
+            }),
             "fault" => Site::Shock(Hill::Fault { high: false }),
             "fault-high" => Site::Shock(Hill::Fault { high: true }),
             "cleave" => Site::Shock(Hill::Cleave { heavy: true }),
@@ -136,7 +140,11 @@ impl Trial {
             "narrow-pier" => Site::NarrowPier,
             _ => return None,
         };
-        Some(Self(Siege::new(seed, site), false, false))
+        let mut game = Siege::new(seed, site);
+        if matches!(lab.as_str(), "shatter" | "shatter-high") {
+            game.enable_shatter();
+        }
+        Some(Self(game, false, false))
     }
 
     fn view(&self, center: Vec2, height: f32, label: String) -> RenderFrame {
@@ -167,6 +175,16 @@ impl Trial {
                 for c in &report.cracks {
                     if self.0.tick() - c.tick < 60 {
                         mark(c.face, RenderColor::rgb(1., 0.34, 0.22), 3.);
+                    }
+                }
+                if let Some(b) = self.0.shatter().and_then(|s| s.strongest.as_ref())
+                    && self.0.tick() - b.tick < 40
+                {
+                    for c in &b.breaks {
+                        let mut face = c.face;
+                        face.at = b.origin + face.at.rotate_radians(b.angle);
+                        face.normal = face.normal.rotate_radians(b.angle);
+                        mark(face, RenderColor::rgb(1., 0.62, 0.16), 3.);
                     }
                 }
             }
@@ -687,13 +705,23 @@ impl ClientScenario for Trial {
         }
         if let Some(r) = self.0.fault() {
             let at = |x, y| p.position + Vec2::new(x, y).rotate_radians(p.wrapper_angle);
-            let label = format!(
-                "T{}   Cracks {}   Loose {:.2} t   Peak {:.2}×",
-                self.0.tick(),
-                r.cracks.len(),
-                self.0.detached_tonnes(),
-                r.peak.ratio()
-            );
+            let label = if let Some(b) = self.0.shatter().and_then(|s| s.strongest.as_ref()) {
+                format!(
+                    "T{}   Impact {:.1} kJ   {} breaks   {} pieces",
+                    self.0.tick(),
+                    b.work,
+                    b.breaks.len(),
+                    b.pieces.len()
+                )
+            } else {
+                format!(
+                    "T{}   Cracks {}   Loose {:.2} t   Peak {:.2}×",
+                    self.0.tick(),
+                    r.cracks.len(),
+                    self.0.detached_tonnes(),
+                    r.peak.ratio()
+                )
+            };
             return vec![
                 self.view(at(-3., 39.), 20_f32.max(28. / aspect), label),
                 self.view(at(-3., 37.5), 11_f32.max(15. / aspect), status),
