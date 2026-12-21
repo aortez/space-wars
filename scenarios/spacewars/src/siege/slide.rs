@@ -9,6 +9,8 @@ mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slope {
+    /// A shorter ramp beneath the summit leaves space for loose fill.
+    Bank(Bank),
     Bare,
     Steps,
     Catch,
@@ -18,14 +20,17 @@ impl Slope {
     // Half-metre grid. Above the 45 degree incline the fixed cutter can
     // reach the five layers connecting the rounded summit to the wall.
     pub(super) fn rock(self, x: i32, y: i32) -> bool {
-        let u = x + 25;
+        let (u, ramp_len) = match self {
+            Self::Bank(_) => (x - Bank::WALL, Bank::RAMP),
+            _ => (x + 25, 25),
+        };
         let v = y - 101;
         let wall = (-9..0).contains(&u) && v <= 7 + u / 2;
         let neck = (0..=5).contains(&u) && (0..5).contains(&v);
         let cap = (1..=11).contains(&u)
             && (0..10).contains(&v)
             && (2 * u - 12).pow(2) * 100 + (2 * v - 9).pow(2) * 121 <= 12100;
-        let ramp = u >= 0 && y <= 68 - x;
+        let ramp = u >= 0 && y <= 68 + ramp_len - u;
         // One shelf sits directly above the next. Neither has prescribed
         // joints, durability changes or a scripted release time.
         let shelf = |left: i32, width: i32, rows: i32, support: i32| {
@@ -34,7 +39,7 @@ impl Slope {
                 || x == left + support && y <= foot
         };
         let outcrops = match self {
-            Self::Bare => false,
+            Self::Bare | Self::Bank(_) => false,
             Self::Steps => shelf(-18, 7, 4, 0) || shelf(-9, 5, 3, 0),
             Self::Catch => shelf(-18, 6, 5, 2),
         };
@@ -47,6 +52,8 @@ impl Slope {
 pub enum SlideTrial {
     Cut(u8),
     Cannon(u8),
+    /// Burn through an obstruction after the summit falls.
+    Clear(u8),
     Drive(u64),
 }
 
@@ -59,12 +66,24 @@ impl SlideTrial {
         [Self::Drive(300), Self::Drive(235), Self::Drive(210)],
     ];
 
+    pub const CLEAR_AT: u64 = 280;
+    pub const LANDSLIDE: [[Self; 3]; 3] = [
+        [Self::Cut(76), Self::Cut(77), Self::Cut(81)],
+        [Self::Clear(19), Self::Clear(20), Self::Clear(40)],
+        [Self::Drive(250), Self::Drive(220), Self::Drive(150)],
+    ];
+
     pub fn start(self, seed: u64, slope: Slope) -> Siege {
-        Siege::new(seed, Site::Shock(Hill::Rockslide(slope)))
+        let mut g = Siege::new(seed, Site::Shock(Hill::Rockslide(slope)));
+        if matches!(self, Self::Clear(_)) {
+            g.toggle_cutter();
+        }
+        g
     }
     pub fn driver(self, tick: u64) -> SurfaceTankAction {
         match self {
-            Self::Cut(_) => SurfaceTankAction {
+            Self::Cut(_) | Self::Clear(_) => SurfaceTankAction {
+                fire: matches!(self, Self::Clear(n) if (Self::CLEAR_AT..Self::CLEAR_AT + u64::from(n)).contains(&tick)),
                 brake: true,
                 ..Default::default()
             },

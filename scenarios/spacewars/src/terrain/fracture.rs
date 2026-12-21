@@ -14,6 +14,7 @@ use engine_rapier::{
         weapon::{Exclusion, Recipient, ShotContact, WeaponEvent},
     },
 };
+pub(crate) mod bank;
 pub(crate) mod cleave;
 pub(crate) mod collision;
 pub(crate) mod creep;

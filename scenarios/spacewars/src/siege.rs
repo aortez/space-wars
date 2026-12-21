@@ -30,6 +30,7 @@ pub use shelf::{Reading as JointReading, Report as ShelfReport};
 pub use slide::{Runout, SlideTrial, Slope, Stage, TankStrike};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
+pub use terrain::fracture::bank::{Bank, Clod, Flow};
 pub use terrain::fracture::cleave::{Layer as RoofLayer, Section as RoofSection, Span};
 pub use terrain::fracture::collision::{Collision, Collisions, Pinch};
 pub use terrain::fracture::creep::{Bearing, Creep};
@@ -358,6 +359,7 @@ pub struct Siege {
     pub pressure: Option<Pressure>,
     pub traction: Option<Traction>,
     pub soil: Option<Soil>,
+    pub flow: Option<Box<Flow>>,
     encoder: ShipIntentEncoder,
 }
 
@@ -568,6 +570,9 @@ impl Siege {
             let mut tool = TunnelCutter::default();
             match site {
                 Site::Shock(Hill::Fault { .. }) => tool.mount = Vec2::new(-4.45, 35.),
+                Site::Shock(Hill::Rockslide(Slope::Bank(_))) => {
+                    tool.mount = Vec2::new(Bank::WALL as f32 * 0.5 + 0.05, 49.5)
+                }
                 Site::Shock(Hill::Rockslide(_)) => tool.mount = Vec2::new(-12.45, 49.5),
                 _ => {}
             }
@@ -666,11 +671,15 @@ impl Siege {
             pressure,
             traction: None,
             soil: None,
+            flow: None,
             encoder: Default::default(),
         };
         if matches!(site, Site::Shock(Hill::Rockslide(_))) {
             game.enable_shatter();
             game.world.terrain.rockfall.as_mut().unwrap().runout = Some(Box::default());
+        }
+        if let Site::Shock(Hill::Rockslide(Slope::Bank(bank))) = site {
+            game.flow = Some(Box::new(bank.pour(&mut game.world)));
         }
         if matches!(site, Site::Soil(_)) {
             game.soil = Some(Soil::default());
@@ -838,6 +847,9 @@ impl Siege {
         if let Some(soil) = &mut self.soil {
             soil.step(&mut self.world, self.tank);
         }
+        if let Some(flow) = &mut self.flow {
+            flow.contacts(&self.world, self.tank);
+        }
         slide::contacts(&mut self.world, self.tank);
         terrain::fracture::fire(&mut self.world, self.tank, cut);
         if let Some(soil) = &mut self.soil {
@@ -846,6 +858,9 @@ impl Siege {
         let tick = self.tick();
         shelf::advance(&mut self.world, tick);
         terrain::fracture::flexure::fault::advance(&mut self.world, tick);
+        if let Some(flow) = &mut self.flow {
+            flow.measure(&self.world, self.tank);
+        }
         result
     }
 

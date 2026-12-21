@@ -1,6 +1,6 @@
 //! One line per solved tick. Keep traces in the local experiment directory.
 use scenario_spacewars::{
-    siege::{FaultTrial, SlideTrial, Slope},
+    siege::{Bank, FaultTrial, SlideTrial, Slope},
     tanks::TankDamageCause,
 };
 
@@ -13,6 +13,9 @@ enum Trial {
 fn main() {
     let mode = std::env::args().nth(1);
     let profile = match mode.as_deref() {
+        Some("--landslide") => Some(Slope::Bank(Bank::Deep)),
+        Some("--landslide-thin") => Some(Slope::Bank(Bank::Shallow)),
+        Some("--landslide-empty") => Some(Slope::Bank(Bank::Empty)),
         Some("--rockslide") => Some(Slope::Steps),
         Some("--bare") => Some(Slope::Bare),
         Some("--catch") => Some(Slope::Catch),
@@ -20,6 +23,9 @@ fn main() {
     };
     let with_blocks = profile.is_some() || matches!(mode.as_deref(), Some("--shatter" | "--chips"));
     let cases = match profile {
+        Some(slope @ Slope::Bank(_)) => {
+            SlideTrial::LANDSLIDE.map(|row| row.map(|run| Trial::Slide(run, slope)))
+        }
         Some(slope) => SlideTrial::RUNS.map(|row| row.map(|run| Trial::Slide(run, slope))),
         None if with_blocks => FaultTrial::SHATTER.map(|row| row.map(Trial::Bluff)),
         None => FaultTrial::RUNS.map(|row| row.map(Trial::Bluff)),
@@ -28,6 +34,10 @@ fn main() {
         for (variant, run) in runs.into_iter().enumerate() {
             let (mut g, line, ticks) = match run {
                 Trial::Bluff(f) => (f.start(7), FaultTrial::EDGE_X, FaultTrial::TICKS),
+                // Allow another two seconds for the bank to pack after the tank leaves.
+                Trial::Slide(s, slope @ Slope::Bank(_)) => {
+                    (s.start(7, slope), SlideTrial::LINE, 600)
+                }
                 Trial::Slide(s, slope) => (s.start(7, slope), SlideTrial::LINE, SlideTrial::TICKS),
             };
             if mode.as_deref() == Some("--shatter") {
@@ -207,6 +217,28 @@ fn main() {
                             < 0.001
                     );
                     assert_eq!(land.stale, 0);
+                }
+                if let Some(f) = &g.flow {
+                    let obstacle = g.rockfall().unwrap();
+                    for value in [
+                        f.initial() as f32,
+                        f.loose.len() as f32,
+                        f.packed.len() as f32,
+                        f.strike.unwrap_or(0) as f32,
+                        f.arrival.unwrap_or(0) as f32,
+                        f.touch.unwrap_or(0) as f32,
+                        f.beyond as f32,
+                        f.peak as f32,
+                        f.above as f32,
+                        f.obstructed.unwrap_or(0) as f32,
+                        f.blocked_ticks as f32,
+                        obstacle.clod as u8 as f32,
+                        obstacle.buried,
+                        obstacle.clods_cut as f32,
+                    ] {
+                        assert!(value.is_finite());
+                        print!(" {value}");
+                    }
                 }
                 println!();
             }

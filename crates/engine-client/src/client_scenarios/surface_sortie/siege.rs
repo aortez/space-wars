@@ -5,8 +5,8 @@ use engine_core::Vec2;
 use scenario_spacewars::{
     SpacewarsAction, SpacewarsScenario,
     siege::{
-        Bed, CleaveTrial, Excavation, Floor, Hill, Recovery, Rescue, Siege, Site, SlideTrial,
-        Slope, TransferTrial,
+        Bank, Bed, CleaveTrial, Excavation, Floor, Flow, Hill, Recovery, Rescue, Siege, Site,
+        SlideTrial, Slope, TransferTrial,
     },
 };
 
@@ -41,6 +41,9 @@ impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let lab = std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?;
         let site = match lab.as_str() {
+            "landslide" => Site::Shock(Hill::Rockslide(Slope::Bank(Bank::Deep))),
+            "landslide-thin" => Site::Shock(Hill::Rockslide(Slope::Bank(Bank::Shallow))),
+            "landslide-empty" => Site::Shock(Hill::Rockslide(Slope::Bank(Bank::Empty))),
             "rockslide" => Site::Shock(Hill::Rockslide(Slope::Steps)),
             "rockslide-bare" => Site::Shock(Hill::Rockslide(Slope::Bare)),
             "rockslide-catch" => Site::Shock(Hill::Rockslide(Slope::Catch)),
@@ -201,6 +204,28 @@ impl Trial {
                         Stroke::new(RenderColor::rgb(0.4, 1., 0.85), 2.),
                     )),
                 );
+                if let Some(flow) = &self.0.flow {
+                    let cyan = RenderColor::rgb(0.32, 0.88, 1.);
+                    frame.push_primitive(
+                        18,
+                        RenderPrimitive::Line(RenderLine::new(
+                            point(Vec2::new(Flow::GAUGE, 34.25)),
+                            point(Vec2::new(Flow::GAUGE, 37.75)),
+                            Stroke::new(cyan, 1.5),
+                        )),
+                    );
+                    for &cell in &flow.packed {
+                        frame.push_primitive(
+                            19,
+                            RenderPrimitive::Circle(RenderCircle {
+                                center: point(cell),
+                                radius: 0.12,
+                                fill: Some(Fill::new(cyan)),
+                                stroke: None,
+                            }),
+                        );
+                    }
+                }
                 for f in self.0.world.terrain_fragments() {
                     let Some(m) = self.0.world.terrain_fragment_motion(f.id) else {
                         continue;
@@ -738,6 +763,25 @@ impl ClientScenario for Trial {
         }
         if let Some(r) = self.0.runout() {
             let at = |x, y| p.position + Vec2::new(x, y).rotate_radians(p.wrapper_angle);
+            if let Some(flow) = &self.0.flow {
+                let label = format!(
+                    "T{}   Z cuts   {:.2} t past gauge   {} packed",
+                    self.0.tick(),
+                    flow.beyond as f32 * 0.25,
+                    flow.packed.len()
+                );
+                if let Some(tick) = flow.touch {
+                    status = format!(
+                        "Fill hit T{}   {:.2} m blocked   T weapon   R reset",
+                        tick,
+                        self.0.rockfall().unwrap().buried
+                    );
+                }
+                return vec![
+                    self.view(at(-2., 43.), 30_f32.max(34. / aspect), label),
+                    self.view(at(0., 37.5), 14_f32.max(23. / aspect), status),
+                ];
+            }
             let label = format!(
                 "T{}   Z cuts   {} stages   +{:.2} t",
                 self.0.tick(),
