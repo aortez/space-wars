@@ -6,6 +6,7 @@ use engine_terrain::{Material, MaterialId, Terrain, TerrainSurface};
 mod aftershock;
 mod cleave;
 mod excavation;
+mod fault;
 mod hill;
 mod pressure;
 mod quarry;
@@ -17,6 +18,7 @@ mod transfer;
 pub use aftershock::{Brace, Roof};
 pub use cleave::CleaveTrial;
 pub use excavation::Excavation;
+pub use fault::FaultTrial;
 pub use hill::Hill;
 pub use pressure::Pressure;
 pub use quarry::QuarryCut;
@@ -40,13 +42,16 @@ pub use traction::{Recovery, Traction};
 pub use transfer::TransferTrial;
 mod bed;
 pub use bed::Bed;
+pub use terrain::fracture::flexure::fault::{
+    Crack, Face as FaultFace, Fall, Report as FaultReport,
+};
 
 pub use crate::terrain::fracture::{Impact, TunnelCutter, rockfall::Rockfall};
 use engine_rapier::terrain::{cutter::Laser, fines::DustReport};
 
 pub const STEP: Duration = Duration::from_nanos(16_666_667);
 pub(super) const WARMUP: u64 = 90;
-const ROAD: f32 = 34.25;
+pub(crate) const ROAD: f32 = 34.25;
 // The second seat drives directly. There is no dismount or pilot body in this trial.
 const DRIVER: TankLease = TankLease::Crewed(SpacelingId(1));
 
@@ -368,7 +373,9 @@ impl Siege {
             Site::Shelf => (0., 32., 40.),
             Site::Crossing => (-8., 32., 12.),
             Site::WidePier | Site::NarrowPier => (0., 32., 30.),
-            Site::Shock(Hill::Transfer { .. } | Hill::Cleave { .. }) => (0., 32., 5.),
+            Site::Shock(Hill::Transfer { .. } | Hill::Cleave { .. } | Hill::Fault { .. }) => {
+                (0., 32., 5.)
+            }
             Site::Shock(_) if site.under_slab() => (Rescue::SPAWN.x, 32., 5.),
             Site::Shock(_) => (9., 32., 5.),
             Site::Soil(_) => (0., 32., 12.),
@@ -493,7 +500,12 @@ impl Siege {
             state.terrain.fracture.as_mut().unwrap().wave =
                 Some(engine_rapier::terrain::pulse::Wave::new(hill::BED));
             // The bearing trials count only debris shed from the slab and bank.
-            if !matches!(site, Site::Shock(h) if h.suspended()) {
+            if matches!(site, Site::Shock(Hill::Fault { .. })) {
+                let trial = state.terrain.fracture.as_mut().unwrap();
+                trial.fault = Some(Box::default());
+                trial.landings = Some(Box::new(Landings::new(hill::BED)));
+                terrain::fracture::flexure::fault::advance(&mut state, 0);
+            } else if !matches!(site, Site::Shock(h) if h.suspended()) {
                 terrain::fracture::coat(&mut state, hill::CREST);
             }
         }
@@ -537,6 +549,7 @@ impl Siege {
             )));
         }
         if site.under_slab()
+            || matches!(site, Site::Shock(Hill::Fault { .. }))
             || matches!(
                 site,
                 Site::Shock(Hill::Keystone(
@@ -545,6 +558,9 @@ impl Siege {
             )
         {
             let mut tool = TunnelCutter::default();
+            if matches!(site, Site::Shock(Hill::Fault { .. })) {
+                tool.mount = Vec2::new(-4.45, 35.);
+            }
             tool.mount.x += match site {
                 Site::Shock(Hill::Transfer { .. }) => 5.,
                 Site::Shock(Hill::Cleave { .. }) => 3.,
@@ -721,6 +737,9 @@ impl Siege {
         }
     }
 
+    pub fn fault(&self) -> Option<&FaultReport> {
+        Some(&self.world.terrain.fracture.as_ref()?.fault.as_ref()?.report)
+    }
     pub fn span(&self) -> Option<&Span> {
         Some(&self.world.terrain.fracture.as_ref()?.slab.as_ref()?.report)
     }
@@ -795,6 +814,7 @@ impl Siege {
         }
         let tick = self.tick();
         shelf::advance(&mut self.world, tick);
+        terrain::fracture::flexure::fault::advance(&mut self.world, tick);
         result
     }
 

@@ -4,6 +4,7 @@ use super::*;
 use std::sync::Arc;
 mod band;
 mod divide;
+pub(crate) mod fault;
 use band::Band;
 pub use divide::RoofPanel;
 
@@ -223,9 +224,9 @@ impl Link {
     }
 }
 
-impl Frame {
-    fn new(profile: Profile, width: f32) -> Option<Self> {
-        let section = Beam::new(pulse::DEPTH, width, width);
+impl Link {
+    fn stiffness(section: Beam) -> [f64; 3] {
+        let width = section.length;
         let l = f64::from(width);
         let e = f64::from(ROCK.stiffness);
         let ea = e * f64::from(section.area());
@@ -233,18 +234,32 @@ impl Frame {
         // Shear-flexible beams. Trial Poisson ratio 1/4 and rectangular
         // shear factor 5/6. Each bank fixes the neighbouring cell centre.
         let ga = ea / (2. * 1.25) * (5. / 6.);
-        let stiffness = [ea / l, 1. / (l * l * l / (12. * ei) + l / ga), ei / l];
-        let mut factor = Band::new(3 * profile.cells.len(), 3 * (profile.rows + 1));
-        for &link in &profile.links {
-            let ids = link.indices();
-            let n = if matches!(link.b, End::Bank(_)) { 3 } else { 6 };
-            for (mode, k) in link.modes(l).into_iter().zip(stiffness) {
-                for i in 0..n {
-                    for j in 0..n {
-                        factor.add(ids[i], ids[j], mode[i] * mode[j] * k);
-                    }
+        [ea / l, 1. / (l * l * l / (12. * ei) + l / ga), ei / l]
+    }
+    fn assemble(self, factor: &mut Band, l: f64, stiffness: [f64; 3]) {
+        let ids = self.indices();
+        let n = if matches!(self.b, End::Bank(_)) { 3 } else { 6 };
+        for (mode, k) in self.modes(l).into_iter().zip(stiffness) {
+            for i in 0..n {
+                for j in 0..n {
+                    factor.add(ids[i], ids[j], mode[i] * mode[j] * k);
                 }
             }
+        }
+    }
+    fn deformation(self, l: f64, u: &[f64]) -> [f64; 3] {
+        let dofs = self.indices().map(|i| u.get(i).copied().unwrap_or(0.));
+        self.modes(l)
+            .map(|mode| mode.into_iter().zip(dofs).map(|(x, d)| x * d).sum::<f64>())
+    }
+}
+impl Frame {
+    fn new(profile: Profile, width: f32) -> Option<Self> {
+        let section = Beam::new(pulse::DEPTH, width, width);
+        let stiffness = Link::stiffness(section);
+        let mut factor = Band::new(3 * profile.cells.len(), 3 * (profile.rows + 1));
+        for &link in &profile.links {
+            link.assemble(&mut factor, f64::from(width), stiffness);
         }
         factor.factor().then_some(Self {
             profile,
@@ -269,10 +284,7 @@ impl Frame {
         let mut banks = [Vec2::ZERO; 3];
         let mut stresses = Vec::with_capacity(self.profile.links.len());
         for &link in &self.profile.links {
-            let dofs = link.indices().map(|i| u.get(i).copied().unwrap_or(0.));
-            let forces = link
-                .modes(f64::from(self.section.length))
-                .map(|mode| mode.into_iter().zip(dofs).map(|(x, d)| x * d).sum::<f64>());
+            let forces = link.deformation(f64::from(self.section.length), &u);
             let [axial, shear, moment]: [f32; 3] =
                 std::array::from_fn(|i| (forces[i] * self.stiffness[i]) as f32);
             if let End::Bank(k) = link.b {

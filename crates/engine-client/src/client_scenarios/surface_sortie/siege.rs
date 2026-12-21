@@ -39,6 +39,8 @@ impl Trial {
 
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "fault" => Site::Shock(Hill::Fault { high: false }),
+            "fault-high" => Site::Shock(Hill::Fault { high: true }),
             "cleave" => Site::Shock(Hill::Cleave { heavy: true }),
             "cleave-light" => Site::Shock(Hill::Cleave { heavy: false }),
             "transfer" => Site::Shock(Hill::Transfer { short: false }),
@@ -147,6 +149,27 @@ impl Trial {
                 let v = p.position + at.rotate_radians(p.wrapper_angle);
                 RenderPoint::new(v.x, v.y)
             };
+            if let Some(report) = self.0.fault() {
+                let mut mark = |face: scenario_spacewars::siege::FaultFace, color, width| {
+                    let half = Vec2::new(-face.normal.y, face.normal.x) * 0.24;
+                    frame.push_primitive(
+                        18,
+                        RenderPrimitive::Line(RenderLine::new(
+                            point(face.at - half),
+                            point(face.at + half),
+                            Stroke::new(color, width),
+                        )),
+                    );
+                };
+                if report.peak.price > 0. {
+                    mark(report.peak, RenderColor::rgb(1., 0.75, 0.2), 2.);
+                }
+                for c in &report.cracks {
+                    if self.0.tick() - c.tick < 60 {
+                        mark(c.face, RenderColor::rgb(1., 0.34, 0.22), 3.);
+                    }
+                }
+            }
             if self.0.site.rescue() {
                 frame.push_primitive(
                     18,
@@ -660,6 +683,20 @@ impl ClientScenario for Trial {
             return vec![
                 self.view(at, zoom.max(zoom / aspect), label),
                 self.view(center(-7. + offset, 20.), 16_f32.max(21. / aspect), status),
+            ];
+        }
+        if let Some(r) = self.0.fault() {
+            let at = |x, y| p.position + Vec2::new(x, y).rotate_radians(p.wrapper_angle);
+            let label = format!(
+                "T{}   Cracks {}   Loose {:.2} t   Peak {:.2}×",
+                self.0.tick(),
+                r.cracks.len(),
+                self.0.detached_tonnes(),
+                r.peak.ratio()
+            );
+            return vec![
+                self.view(at(-3., 39.), 20_f32.max(28. / aspect), label),
+                self.view(at(-3., 37.5), 11_f32.max(15. / aspect), status),
             ];
         }
         let (center, overview) = if let Some(tool) = self.0.tunnel_cutter() {

@@ -6,6 +6,10 @@ pub(super) const CREST: Vec2 = Vec2::new(-2., 40.75);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hill {
+    /// Uniform bluff. The high profile has one more surface layer.
+    Fault {
+        high: bool,
+    },
     Bluff,
     Slot,
     Solid,
@@ -175,6 +179,19 @@ impl Hill {
 
     /// Coordinates in half-metre cells from the planet centre.
     pub(super) fn cell(self, x: i32, y: i32) -> Option<MaterialId> {
+        if let Self::Fault { high } = self
+            && y > 68
+        {
+            let height = 1 + i32::from(high);
+            let roof = (81 + height + (x + 10).div_euclid(2)).min(92 + height - (x - 5).max(0) * 2);
+            let floor = if x <= -11 { 69 } else { 76 + ((x + 10) / 6) };
+            let solid = (-30..=12).contains(&x) && (floor..=roof).contains(&y);
+            return Some(if solid {
+                MaterialId(1)
+            } else {
+                MaterialId::VOID
+            });
+        }
         if (matches!(self, Self::Monolith | Self::Gate) || self.suspended()) && y >= 34 {
             if let Self::Cleave { heavy } = self {
                 return Some(if terrain::fracture::cleave::cell(x, y, heavy) {
@@ -252,7 +269,8 @@ impl Hill {
             | Self::Gate
             | Self::Shear { .. }
             | Self::Transfer { .. }
-            | Self::Cleave { .. } => 0,
+            | Self::Cleave { .. }
+            | Self::Fault { .. } => 0,
             Self::Bank => {
                 if second {
                     11

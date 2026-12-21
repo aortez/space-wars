@@ -159,7 +159,7 @@ impl Flexure {
                 continue;
             }
             let loads = sustained(&panel.history);
-            let forces = weight(field, &model.profile, &planet);
+            let forces = weight(field, &model.profile.cells, &planet);
             if let Some(reading) = model.read(field, low, self.bed, &loads, &now, &forces) {
                 let total = forces.iter().copied().fold(Vec2::ZERO, |a, v| a + v);
                 readings.push((reading, total));
@@ -219,7 +219,7 @@ impl Flexure {
 
 // In planet axes the parent sphere pulls inward and spin relieves
 // some of that pull. Omit solar tides across this nine metre chamber.
-fn weight(field: &Terrain, profile: &Profile, planet: &PlanetState) -> Vec<Vec2> {
+pub(super) fn weight(field: &Terrain, cells: &[CellCoord], planet: &PlanetState) -> Vec<Vec2> {
     let center = GravityParticipant::spherical_source(
         GravityId::new(1),
         Vec2::ZERO,
@@ -232,8 +232,7 @@ fn weight(field: &Terrain, profile: &Profile, planet: &PlanetState) -> Vec<Vec2>
         interaction_scale: GRAVITY / siege::STEP.as_secs_f32(),
     };
     let mass = field.cell_size().powi(2);
-    profile
-        .cells
+    cells
         .iter()
         .map(|&c| {
             let p = field.cell_center(c);

@@ -6,6 +6,7 @@ use engine_material::{Beam, ROCK};
 use std::collections::{BTreeSet, VecDeque};
 
 mod frame;
+pub(crate) use frame::fault;
 pub use frame::{RoofPanel, StoneStress, StressMap};
 
 type Loads = [f32; Floor::WIDTH];
