@@ -4,7 +4,7 @@ use engine_common::{Camera2, RenderColor, RenderPoint, RenderPrimitive, RenderTe
 use engine_core::Vec2;
 use scenario_spacewars::{
     SpacewarsAction, SpacewarsScenario,
-    siege::{Bed, Excavation, Floor, Hill, Recovery, Rescue, Siege, Site, TunnelCutter},
+    siege::{Bed, Excavation, Floor, Hill, Recovery, Rescue, Siege, Site, TransferTrial},
 };
 
 const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -25,8 +25,18 @@ const BORE: u32 = u32::from_le_bytes(*b"BORE");
 pub(super) struct Trial(Siege, bool, bool);
 
 impl Trial {
+    fn refuge(&self) -> f32 {
+        if self.0.bearings().is_some() {
+            TransferTrial::REFUGE_X
+        } else {
+            Rescue::REFUGE_X
+        }
+    }
+
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "transfer" => Site::Shock(Hill::Transfer { short: false }),
+            "transfer-short" => Site::Shock(Hill::Transfer { short: true }),
             "shear" => Site::Shock(Hill::Shear { short: false }),
             "shear-short" => Site::Shock(Hill::Shear { short: true }),
             "excavation" => Site::Shock(Hill::Gate),
@@ -135,13 +145,13 @@ impl Trial {
                 frame.push_primitive(
                     18,
                     RenderPrimitive::Line(RenderLine::new(
-                        point(Vec2::new(Rescue::REFUGE_X, 16.75)),
-                        point(Vec2::new(Rescue::REFUGE_X, 18.75)),
+                        point(Vec2::new(self.refuge(), 16.75)),
+                        point(Vec2::new(self.refuge(), 18.75)),
                         Stroke::new(RenderColor::rgb(0.4, 1., 0.85), 2.),
                     )),
                 );
             }
-            let mount = point(TunnelCutter::MOUNT);
+            let mount = point(tool.mount);
             let (color, width) = if tool.gun.beam.is_some() {
                 (RenderColor::rgb(1., 0.41, 0.28), 2.8)
             } else {
@@ -554,7 +564,19 @@ impl ClientScenario for Trial {
             && let Some(meter) = &self.0.pressure
         {
             let center = |x, y| p.position + Vec2::new(x, y).rotate_radians(p.wrapper_angle);
-            let label = if let Some(s) = self.0.shear() {
+            let paired = self.0.bearings();
+            let label = if let Some([west, east]) = paired {
+                let readings = [west, east].map(|s| match s.dropped {
+                    Some(at) => format!("Off T{at}"),
+                    None => format!(
+                        "{}% {:.1}/{:.1} MN",
+                        s.strength,
+                        s.shear / 1000.,
+                        s.limit / 1000.
+                    ),
+                });
+                format!("T{}  L {}  R {}", self.0.tick(), readings[0], readings[1])
+            } else if let Some(s) = self.0.shear() {
                 if let Some(at) = s.dropped {
                     format!(
                         "T{}   Released T{at}   Sag {:.1} cm",
@@ -588,7 +610,7 @@ impl ClientScenario for Trial {
             };
             if let Some(t) = w.tank_snapshot(self.0.tank) {
                 let at = self.0.local(t.assembly.chassis.position);
-                let position = if at.x <= Rescue::REFUGE_X {
+                let position = if at.x <= self.refuge() {
                     "Refuge"
                 } else {
                     "Tunnel"
@@ -605,14 +627,15 @@ impl ClientScenario for Trial {
                     t.command.elevation.to_degrees()
                 );
             }
+            let offset = if paired.is_some() { 5. } else { 0. };
             let (at, zoom) = if self.0.site.under_slab() {
-                (center(-5., 36.), 54_f32)
+                (center(-5. + offset, 36.), 54_f32)
             } else {
                 (center(-2., 30.), 33_f32)
             };
             return vec![
                 self.view(at, zoom.max(zoom / aspect), label),
-                self.view(center(-7., 20.), 16_f32.max(21. / aspect), status),
+                self.view(center(-7. + offset, 20.), 16_f32.max(21. / aspect), status),
             ];
         }
         let (center, overview) = if let Some(tool) = self.0.tunnel_cutter() {

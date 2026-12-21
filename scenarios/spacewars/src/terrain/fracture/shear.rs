@@ -1,10 +1,10 @@
-//! A one-cell bearing between a bank and a live rock body. The weight
+//! One or two one-cell bearings between the banks and a live slab. The weight
 //! reaches the bank through a solver joint, even before the first cut.
 use super::*;
-use engine_material::Beam;
+use engine_material::{Beam, Connection, ROCK};
 use engine_rapier::{
     terrain::fines::{CELL_SIZE as CELL, DIVISIONS},
-    world::{Flexure, JointId, JointRole},
+    world::{AnchorSpec, Flexure, JointId, JointRole},
 };
 use siege::Hill;
 
@@ -12,8 +12,11 @@ use siege::Hill;
 // A 5 mm compliant seam bends through the remaining area of a 0.5 m
 // face. Nominal shear strength 120 MPa, filtered over 120 ms. One full
 // capacity of sustained excess wears 20 points of durability per second.
-const TOE: Vec2 = Vec2::new(-4., 20.);
+const TOE_HEIGHT: f32 = 20.;
 const JOINT_LENGTH: f32 = 0.005;
+// A 1 cm ligament can also give in shear and extension. This avoids
+// rigidly pinning two points on the same pair of bodies.
+const BEARING_LENGTH: f32 = 0.01;
 const CAPACITY: f32 = 120_000. * pulse::DEPTH * CELL;
 const WEAR: f32 = 20.;
 const FILTER: f32 = 0.12;
@@ -28,7 +31,7 @@ pub struct ShearReport {
     pub tonnes: f32,
     pub root: Vec2,
     pub toe: Vec2,
-    /// Drop of the bottom right corner, frozen on release.
+    /// Drop at the far end of the slab, frozen on release.
     pub sag: f32,
     pub max_sag: f32,
     pub turn: f32,
@@ -56,6 +59,7 @@ pub(crate) struct Support {
     chip: CellCoord,
     toe: Vec2,
 
+    demand: Option<f32>,
     fraction: f32,
     pub report: ShearReport,
 }
@@ -65,8 +69,6 @@ pub(crate) fn install(state: &mut SpacewarsState, hill: Hill) {
     let planet = ground.assembly.body();
     let field = &ground.field;
     let center = field.local_to_cell(Vec2::ZERO).unwrap();
-    let link = CellCoord::new(center.x - 13, center.y + 40);
-    let root = field.cell_center(link) + Vec2::X * (CELL * 0.5);
     let mut cap = Vec::new();
     for y in 0..field.height() as i32 {
         for x in 0..field.width() as i32 {
@@ -84,41 +86,73 @@ pub(crate) fn install(state: &mut SpacewarsState, hill: Hill) {
     let world = &mut state.physics.world;
     let p = world.motion(planet).unwrap();
     let b = world.motion(rock).unwrap();
+    // Fix both bearings to the same rigid body before either is loaded.
+    // Each measures the opposite toe so the surviving gauge follows the fall.
+    let paired = matches!(hill, Hill::Transfer { .. });
+    let mut supports = Vec::new();
     let axis = Vec2::X.rotate_radians(p.angle);
-    let at = p.position + root.rotate_radians(p.angle);
-    let local = |v: Vec2| (v - b.position).rotate_radians(-b.angle);
-    let face = piece
-        .terrain
-        .local_to_cell(local(at + axis * (CELL * 0.5)))
+    let mid = hill.roof_center();
+    for (role, inward) in [(1, 1), (2, -1)] {
+        if role == 2 && !paired {
+            break;
+        }
+        let link = CellCoord::new(center.x + mid - 3 * inward, center.y + 40);
+        let toe = Vec2::new(mid as f32 * CELL + inward as f32, TOE_HEIGHT);
+        let normal = Vec2::X * inward as f32;
+        let root = state.terrain.planets[&0].field.cell_center(link) + normal * (CELL * 0.5);
+        let at = p.position + root.rotate_radians(p.angle);
+        let local = |v: Vec2| (v - b.position).rotate_radians(-b.angle);
+        let face = piece
+            .terrain
+            .local_to_cell(local(at + axis * (inward as f32 * CELL * 0.5)))
+            .unwrap();
+        let id = JointId::new(rock.entity, JointRole::new(role));
+        let joint = if paired {
+            let beam = Beam::new(pulse::DEPTH, CELL, BEARING_LENGTH);
+            Flexure::insert_anchor(
+                world,
+                id,
+                AnchorSpec {
+                    support: planet,
+                    body: rock,
+                    at,
+                    axis,
+                    connection: Connection::new(ROCK, beam).unwrap(),
+                },
+            )
+        } else {
+            Flexure::insert(
+                world,
+                id,
+                [planet, rock],
+                at,
+                axis,
+                ROCK,
+                Beam::new(pulse::DEPTH, CELL, JOINT_LENGTH),
+            )
+        }
         .unwrap();
-    let joint = Flexure::insert(
-        world,
-        JointId::new(rock.entity, JointRole::new(1)),
-        [planet, rock],
-        at,
-        axis,
-        engine_material::ROCK,
-        Beam::new(pulse::DEPTH, CELL, JOINT_LENGTH),
-    )
-    .unwrap();
-    let support = Support {
-        joint,
-        link,
-        face,
-        chip: CellCoord::new(link.x - 1, link.y - 1),
-        toe: local(p.position + TOE.rotate_radians(p.angle)),
+        let support = Support {
+            joint,
+            link,
+            face,
+            chip: CellCoord::new(link.x - inward, link.y - 1),
+            toe: local(p.position + toe.rotate_radians(p.angle)),
 
-        fraction: 0.,
-        report: ShearReport {
-            tonnes,
-            root,
-            toe: TOE,
-            limit: CAPACITY,
-            strength: pulse::HARDNESS,
-            ..Default::default()
-        },
-    };
-    state.terrain.fracture.as_mut().unwrap().shear = Some(Box::new(support));
+            demand: paired.then_some(0.),
+            fraction: 0.,
+            report: ShearReport {
+                tonnes,
+                root,
+                toe,
+                limit: CAPACITY,
+                strength: pulse::HARDNESS,
+                ..Default::default()
+            },
+        };
+        supports.push(support);
+    }
+    state.terrain.fracture.as_mut().unwrap().supports = supports;
 }
 
 impl Support {
@@ -187,13 +221,20 @@ impl Support {
         let (body, cell, hp) = self.weakest(&state.terrain);
         let r = &mut self.report;
         r.toe = GrainRotation::Wide.rotate(tip, -p.angle);
-        r.sag = TOE.y - r.toe.y;
+        r.sag = TOE_HEIGHT - r.toe.y;
         r.max_sag = r.max_sag.max(r.sag);
         r.turn = sample.turn;
         // Rapier writes the impulse of the last solver iteration, just
         // as in PhysicsWorld::charge_connections. CCD can subdivide it.
         r.force = sample.impulse.y.abs() * world.solver_iterations() as f32 / dt;
-        r.shear += (r.force - r.shear) * dt / (dt + FILTER);
+        if let Some(demand) = &mut self.demand {
+            // Opposing reactions between bearings must cancel before
+            // taking the magnitude of the sustained shear.
+            *demand += (r.force.copysign(sample.impulse.y) - *demand) * dt / (dt + FILTER);
+            r.shear = demand.abs();
+        } else {
+            r.shear += (r.force - r.shear) * dt / (dt + FILTER);
+        }
         let excess = ((r.shear - r.limit) / CAPACITY).clamp(0., 1.);
         self.fraction += excess * WEAR * dt;
         let damage = (self.fraction as u8).min(r.strength);
@@ -204,7 +245,8 @@ impl Support {
         // neither the spring energy nor the last point of strength.
         let cost = SEPARATE * f32::from(damage) / f32::from(pulse::HARDNESS)
             + if damage == hp { SUBDIVIDE } else { 0. };
-        let available = 0.5 * sample.stiffness * sample.turn.powi(2) * f32::from(damage)
+        let available = (0.5 * sample.stiffness * sample.turn.powi(2) + sample.linear_energy)
+            * f32::from(damage)
             / f32::from(r.strength);
         if hp != r.strength || available + r.work_kj < cost + r.fracture_kj {
             self.fraction = self.fraction.min(1.);
@@ -264,14 +306,15 @@ pub(super) fn update(state: &mut SpacewarsState, tick: u64, dt: f32) {
         .terrain
         .fracture
         .as_ref()
-        .is_none_or(|t| t.shear.is_none())
+        .is_none_or(|t| t.supports.is_empty())
     {
         return;
     }
     let mut trial = state.terrain.fracture.take().unwrap();
-    let s = trial.shear.as_mut().unwrap();
-    if s.report.dropped.is_none() {
-        s.step(state, &mut trial.dust, tick, dt);
+    for s in &mut trial.supports {
+        if s.report.dropped.is_none() {
+            s.step(state, &mut trial.dust, tick, dt);
+        }
     }
     state.terrain.fracture = Some(trial);
 }

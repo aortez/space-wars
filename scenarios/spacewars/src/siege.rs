@@ -12,6 +12,7 @@ mod rescue;
 mod shaft;
 mod shear;
 mod traction;
+mod transfer;
 pub use aftershock::{Brace, Roof};
 pub use excavation::Excavation;
 pub use hill::Hill;
@@ -33,6 +34,7 @@ pub use terrain::fracture::shear::ShearReport;
 use terrain::fracture::shelf;
 pub use terrain::fracture::soil::Soil;
 pub use traction::{Recovery, Traction};
+pub use transfer::TransferTrial;
 mod bed;
 pub use bed::Bed;
 
@@ -363,9 +365,8 @@ impl Siege {
             Site::Shelf => (0., 32., 40.),
             Site::Crossing => (-8., 32., 12.),
             Site::WidePier | Site::NarrowPier => (0., 32., 30.),
-            Site::Shock(Hill::Monolith | Hill::Gate | Hill::Shear { .. }) => {
-                (Rescue::SPAWN.x, 32., 5.)
-            }
+            Site::Shock(Hill::Transfer { .. }) => (0., 32., 5.),
+            Site::Shock(_) if site.under_slab() => (Rescue::SPAWN.x, 32., 5.),
             Site::Shock(_) => (9., 32., 5.),
             Site::Soil(_) => (0., 32., 12.),
             Site::Crag => (8., 34., 45.),
@@ -489,7 +490,7 @@ impl Siege {
             state.terrain.fracture.as_mut().unwrap().wave =
                 Some(engine_rapier::terrain::pulse::Wave::new(hill::BED));
             // The bearing trials count only debris shed from the slab and bank.
-            if !matches!(site, Site::Shock(Hill::Shear { .. })) {
+            if !matches!(site, Site::Shock(h) if h.suspended()) {
                 terrain::fracture::coat(&mut state, hill::CREST);
             }
         }
@@ -532,14 +533,20 @@ impl Siege {
                 matches!(hill, Hill::Keystone(_)),
             )));
         }
-        if matches!(
-            site,
-            Site::Shock(Hill::Monolith | Hill::Gate | Hill::Shear { .. })
-                | Site::Shock(Hill::Keystone(
+        if site.under_slab()
+            || matches!(
+                site,
+                Site::Shock(Hill::Keystone(
                     Floor::Quarry | Floor::Rupture | Floor::Divide | Floor::Rescue
                 ))
-        ) {
-            state.terrain.fracture.as_mut().unwrap().tunnel = Some(TunnelCutter::default());
+            )
+        {
+            let mut tool = TunnelCutter::default();
+            if matches!(site, Site::Shock(Hill::Transfer { .. })) {
+                tool.mount.x += 5.;
+                tool.sight = tool.mount;
+            }
+            state.terrain.fracture.as_mut().unwrap().tunnel = Some(tool);
         }
         if site.bridge() {
             shelf::bridges(&mut state);
@@ -547,7 +554,9 @@ impl Siege {
         if let Some(layout) = site.layout() {
             layout.install(&mut state);
         }
-        if let Site::Shock(hill @ Hill::Shear { .. }) = site {
+        if let Site::Shock(hill) = site
+            && hill.suspended()
+        {
             terrain::fracture::shear::install(&mut state, hill);
         }
         let mut surface_gun = None;
@@ -576,7 +585,7 @@ impl Siege {
             SpacewarsScenario::step(&mut state, &[], STEP);
             if site.layout().is_some()
                 || site.bridge()
-                || matches!(site, Site::Shock(Hill::Shear { .. }))
+                || matches!(site, Site::Shock(h) if h.suspended())
             {
                 shelf::advance(&mut state, 0);
             }
@@ -704,7 +713,24 @@ impl Siege {
     }
 
     pub fn shear(&self) -> Option<&ShearReport> {
-        Some(&self.world.terrain.fracture.as_ref()?.shear.as_ref()?.report)
+        Some(
+            &self
+                .world
+                .terrain
+                .fracture
+                .as_ref()?
+                .supports
+                .first()?
+                .report,
+        )
+    }
+
+    /// West and east bearings, including their last readings after release.
+    pub fn bearings(&self) -> Option<[&ShearReport; 2]> {
+        let [west, east] = self.world.terrain.fracture.as_ref()?.supports.as_slice() else {
+            return None;
+        };
+        Some([&west.report, &east.report])
     }
     pub fn shelf(&self) -> Option<&ShelfReport> {
         self.shelves().last()
@@ -775,7 +801,7 @@ impl Siege {
             .filter(|f| {
                 !self.world.terrain.fracture.as_ref().is_some_and(|t| {
                     t.shelves.iter().any(|s| s.attached(f.id))
-                        || t.shear.as_ref().is_some_and(|s| s.attached(f.id))
+                        || t.supports.iter().any(|s| s.attached(f.id))
                 })
             })
             .filter_map(|f| self.world.physics.world.body_mass(f.assembly.body()))

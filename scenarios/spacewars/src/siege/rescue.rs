@@ -60,7 +60,7 @@ impl Site {
     pub fn under_slab(self) -> bool {
         matches!(
             self,
-            Site::Shock(Hill::Monolith | Hill::Gate | Hill::Shear { .. })
+            Site::Shock(Hill::Monolith | Hill::Gate | Hill::Shear { .. } | Hill::Transfer { .. })
         )
     }
 }

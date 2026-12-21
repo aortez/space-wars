@@ -30,6 +30,10 @@ pub enum Hill {
     Shear {
         short: bool,
     },
+    /// One live slab with a bearing on each side of the tunnel.
+    Transfer {
+        short: bool,
+    },
 }
 
 impl Hill {
@@ -135,26 +139,47 @@ impl Hill {
         self == Self::Bank || self.bends()
     }
 
+    pub(super) fn suspended(self) -> bool {
+        matches!(self, Self::Shear { .. } | Self::Transfer { .. })
+    }
+
+    // The two-bearing roof straddles the radial gravity line. The single
+    // bearing experiments keep their original position on the hillside.
+    pub(crate) fn roof_center(self) -> i32 {
+        if matches!(self, Self::Transfer { .. }) {
+            0
+        } else {
+            -10
+        }
+    }
+
     pub(crate) fn cap(self, x: i32, y: i32) -> bool {
-        let top = if self == (Self::Shear { short: true }) {
+        let top = if matches!(
+            self,
+            Self::Shear { short: true } | Self::Transfer { short: true }
+        ) {
             65
         } else {
             110
         };
         let radius = (2 + 2 * (y - 45).max(0)).min(29);
-        (40..=top).contains(&y) && (x + 10).abs() <= radius
+        (40..=top).contains(&y) && (x - self.roof_center()).abs() <= radius
     }
 
     /// Coordinates in half-metre cells from the planet centre.
     pub(super) fn cell(self, x: i32, y: i32) -> Option<MaterialId> {
-        if matches!(self, Self::Monolith | Self::Gate | Self::Shear { .. }) && y >= 34 {
-            // Leave the floor intact. The vertical cutter severs the one
-            // connection between the left bank and the tapered cap.
-            let left = (-52..-13).contains(&x) && y <= 40 && !(x >= -32 && y < 38);
-            let pin = x == -13 && y == 40;
+        if (matches!(self, Self::Monolith | Self::Gate) || self.suspended()) && y >= 34 {
+            // Leave the floor intact. The vertical cutter severs the link
+            // between the left bank and the tapered cap.
             let slab = self.cap(x, y);
-            let tooth = self == Self::Gate && x == -18 && (36..38).contains(&y);
-            return Some(if left || pin || slab || tooth {
+            let x = x - self.roof_center();
+            let left = (-42..-3).contains(&x) && y <= 40 && !(x >= -22 && y < 38);
+            let pin = x == -3 && y == 40;
+            let right = matches!(self, Self::Transfer { .. })
+                && ((x == 3 && y == 40)
+                    || ((4..=42).contains(&x) && y <= 40 && (x > 22 || y >= 38)));
+            let tooth = self == Self::Gate && x == -8 && (36..38).contains(&y);
+            return Some(if left || pin || right || slab || tooth {
                 MaterialId(1)
             } else {
                 MaterialId::VOID
@@ -209,7 +234,7 @@ impl Hill {
             | Self::Flexure(floor)
             | Self::Keystone(floor) => floor.pan(second),
             Self::Salvo => 21,
-            Self::Monolith | Self::Gate | Self::Shear { .. } => 0,
+            Self::Monolith | Self::Gate | Self::Shear { .. } | Self::Transfer { .. } => 0,
             Self::Bank => {
                 if second {
                     11

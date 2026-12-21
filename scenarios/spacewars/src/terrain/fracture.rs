@@ -64,7 +64,7 @@ pub(crate) struct Trial {
     pub last: Impact,
     pub guns: [Laser; 2],
     pub tunnel: Option<TunnelCutter>,
-    pub shear: Option<Box<shear::Support>>,
+    pub supports: Vec<shear::Support>,
     pub shelves: Vec<shelf::Shelf>,
     pub survey: Option<shelf::Survey>,
     pub landings: Option<Box<landing::Landings>>,
@@ -84,8 +84,8 @@ impl Trial {
         for shelf in &self.shelves {
             shelf.audit(world)?;
         }
-        if let Some(s) = &self.shear {
-            s.audit(world)?
+        for s in &self.supports {
+            s.audit(world)?;
         }
         self.dust.audit(world, ground)
     }
@@ -103,7 +103,7 @@ pub(crate) fn enable(state: &mut SpacewarsState, cutter: bool) {
         wave: None,
         guns,
         tunnel: None,
-        shear: None,
+        supports: Vec::new(),
         shelves: Vec::new(),
         survey: None,
         landings: None,

@@ -11,6 +11,7 @@ pub struct Flexure {
     stiffness: f32,
     damping: f32,
     remaining: f32,
+    pull: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -19,6 +20,8 @@ pub struct FlexureSample {
     pub angle: f32,
     pub turn: f32,
     pub stiffness: f32,
+    /// Energy in the two linear springs of a compliant anchor.
+    pub linear_energy: f32,
     /// Constraint impulse in the root frame for the last solver substep.
     pub impulse: Vec2,
 }
@@ -46,6 +49,36 @@ impl Flexure {
             connection,
             Joining::Flexure,
         )?;
+        Ok(Self::installed(world, id, ends, None))
+    }
+
+    /// Use the same three springs as PhysicsWorld::insert_anchor, with
+    /// damage owned by the host. Several such joints can support one body
+    /// without constraining the distance between the same bodies twice.
+    pub fn insert_anchor(
+        world: &mut PhysicsWorld,
+        id: JointId,
+        spec: AnchorSpec,
+    ) -> Result<Self, ConnectionRejection> {
+        let pull = anchor_stiffness(&spec.connection);
+        world.join(
+            id,
+            spec.support,
+            spec.body,
+            spec.at,
+            spec.axis,
+            spec.connection,
+            Joining::FlexibleAnchor,
+        )?;
+        Ok(Self::installed(
+            world,
+            id,
+            [spec.support, spec.body],
+            Some(pull),
+        ))
+    }
+
+    fn installed(world: &PhysicsWorld, id: JointId, ends: [BodyId; 2], pull: Option<f32>) -> Self {
         let spring = world
             .impulse_joint(id)
             .unwrap()
@@ -53,14 +86,15 @@ impl Flexure {
             .motor(JointAxis::AngX)
             .unwrap();
         let handle = world.joints[world.joint_indices[&id]].handle;
-        Ok(Self {
+        Self {
             id,
             handle,
             ends,
             stiffness: spring.stiffness,
             damping: spring.damping,
             remaining: 1.,
-        })
+            pull,
+        }
     }
 
     pub fn ends(&self) -> [BodyId; 2] {
@@ -85,8 +119,22 @@ impl Flexure {
         if stiffness != self.stiffness * self.remaining {
             return None;
         }
-        let [axial, shear, _] = hinge_impulses(joint, &world.raw.bodies);
+        let (impulse, linear_energy) = if let Some(pull) = self.pull {
+            let k = pull * self.remaining;
+            for axis in [JointAxis::LinX, JointAxis::LinY] {
+                if joint.data.motor(axis)?.stiffness != k {
+                    return None;
+                }
+            }
+            let end = *world.raw.bodies[joint.body2()].position() * joint.data.local_frame2;
+            let d = end.translation - root.translation;
+            (anchor_impulses(joint), 0.5 * k * d.dot(d))
+        } else {
+            (hinge_impulses(joint, &world.raw.bodies), 0.)
+        };
+        let [axial, shear, _] = impulse;
         Some(FlexureSample {
+            linear_energy,
             impulse: Vec2::new(axial, shear),
             root: super::super::from_rapier(root.translation),
             angle: root.rotation.angle(),
@@ -131,14 +179,16 @@ impl Flexure {
         if remaining == 0. {
             world.remove_joint(self.id);
         } else {
-            world.impulse_joint_mut(self.id)?.data.set_motor_position(
-                JointAxis::AngX,
-                0.,
-                k,
-                self.damping * remaining.sqrt(),
-            );
+            let joint = &mut world.impulse_joint_mut(self.id)?.data;
+            if let Some(pull) = self.pull {
+                for axis in [JointAxis::LinX, JointAxis::LinY] {
+                    joint.set_motor_position(axis, 0., pull * remaining, 0.);
+                }
+            }
+            joint.set_motor_position(JointAxis::AngX, 0., k, self.damping * remaining.sqrt());
         }
+        let work = s.linear_energy * ((self.remaining - remaining) / self.remaining);
         self.remaining = remaining;
-        Some(0.5 * (s.stiffness - k) * s.turn * s.turn)
+        Some(0.5 * (s.stiffness - k) * s.turn * s.turn + work)
     }
 }

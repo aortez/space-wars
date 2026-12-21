@@ -79,6 +79,7 @@ enum Joining {
     Hinge,
     Flexure,
     Anchor,
+    FlexibleAnchor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,7 +406,7 @@ impl PhysicsWorld {
                     )
                     .build()
             }
-            Joining::Anchor => {
+            Joining::Anchor | Joining::FlexibleAnchor => {
                 let (pull, turn) = (anchor_stiffness(&connection), hinge_stiffness(&connection));
                 // No axis is locked: an undamped force-based spring holds
                 // each.
@@ -432,7 +433,7 @@ impl PhysicsWorld {
         debug_assert!(inserted, "a checked identity and bodies");
         // Flexures lose only the energy of the spring the host softens.
         // Running the sustained law as well would charge the same bend twice.
-        if joining == Joining::Flexure {
+        if matches!(joining, Joining::Flexure | Joining::FlexibleAnchor) {
             return Ok(());
         }
         self.connections.insert(

@@ -14,6 +14,7 @@ use engine_rapier::{
 pub struct TunnelCutter {
     pub gun: Laser,
     pub degrees: u8,
+    pub mount: Vec2,
     pub sight: Vec2,
     trigger: bool,
 }
@@ -23,6 +24,7 @@ impl Default for TunnelCutter {
         Self {
             gun: Laser::new(),
             degrees: 90,
+            mount: Self::MOUNT,
             sight: Self::MOUNT,
             trigger: false,
         }
@@ -44,7 +46,7 @@ impl TunnelCutter {
     pub(super) fn advance(&mut self, state: &mut SpacewarsState, dust: &mut Dust) {
         self.gun.beam = None;
         let p = state.planets[0];
-        let from = p.position + dust.rotation.rotate(Self::MOUNT, p.wrapper_angle);
+        let from = p.position + dust.rotation.rotate(self.mount, p.wrapper_angle);
         let dir = dust.rotation.rotate(
             Vec2::X,
             p.wrapper_angle + f32::from(self.degrees).to_radians(),
