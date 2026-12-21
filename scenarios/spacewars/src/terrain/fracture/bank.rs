@@ -4,6 +4,9 @@ use super::*;
 use engine_terrain::Cell;
 use std::ops::Range;
 
+mod survey;
+pub use survey::{Excavated, Summit};
+
 const FILL: MaterialId = MaterialId(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +87,16 @@ pub struct Flow {
     pub loose: Vec<Clod>,
     /// Current fill cells in the planet, excluding loose and airborne material.
     pub packed: Vec<Vec2>,
+    /// Fine packet centres and cell count attached to moving rocks.
+    pub fines: Vec<Vec2>,
+    pub on_rocks: usize,
+    pub summit: Option<Summit>,
+    summit_id: Option<u64>,
+    /// Ground added after the last successful cannon excavation.
+    pub reformed: Vec<Vec2>,
+    /// Source cells in the latest blast that had filled since the previous one.
+    pub reopened: usize,
+    last_cut: Option<u64>,
     /// First positive normal impulses on original bank clods.
     pub strike: Option<u64>,
     pub touch: Option<u64>,
@@ -162,8 +175,8 @@ impl Flow {
     }
 
     pub(crate) fn measure(&mut self, state: &SpacewarsState, tank: tanks::TankId) {
-        self.locate(state);
         let tick = state.tick - siege::WARMUP;
+        self.survey(state, tick);
         self.beyond = self.loose.iter().filter(|c| c.at.x >= Self::GAUGE).count();
         if self.beyond > 0 {
             self.arrival.get_or_insert(tick);

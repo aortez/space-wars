@@ -1,6 +1,6 @@
 //! One line per solved tick. Keep traces in the local experiment directory.
 use scenario_spacewars::{
-    siege::{Bank, FaultTrial, SlideTrial, Slope},
+    siege::{Bank, FaultTrial, SecondStrike, SlideTrial, Slope},
     tanks::TankDamageCause,
 };
 
@@ -8,6 +8,7 @@ use scenario_spacewars::{
 enum Trial {
     Bluff(FaultTrial),
     Slide(SlideTrial, Slope),
+    Return(SecondStrike),
 }
 
 fn main() {
@@ -21,18 +22,22 @@ fn main() {
         Some("--catch") => Some(Slope::Catch),
         _ => None,
     };
-    let with_blocks = profile.is_some() || matches!(mode.as_deref(), Some("--shatter" | "--chips"));
+    let second = mode.as_deref() == Some("--second-strike");
+    let with_blocks =
+        second || profile.is_some() || matches!(mode.as_deref(), Some("--shatter" | "--chips"));
     let cases = match profile {
         Some(slope @ Slope::Bank(_)) => {
             SlideTrial::LANDSLIDE.map(|row| row.map(|run| Trial::Slide(run, slope)))
         }
         Some(slope) => SlideTrial::RUNS.map(|row| row.map(|run| Trial::Slide(run, slope))),
+        None if second => SecondStrike::RUNS.map(|row| row.map(Trial::Return)),
         None if with_blocks => FaultTrial::SHATTER.map(|row| row.map(Trial::Bluff)),
         None => FaultTrial::RUNS.map(|row| row.map(Trial::Bluff)),
     };
     for (scene, runs) in cases.into_iter().enumerate() {
         for (variant, run) in runs.into_iter().enumerate() {
             let (mut g, line, ticks) = match run {
+                Trial::Return(s) => (s.start(7), SlideTrial::LINE, SecondStrike::TICKS),
                 Trial::Bluff(f) => (f.start(7), FaultTrial::EDGE_X, FaultTrial::TICKS),
                 // Allow another two seconds for the bank to pack after the tank leaves.
                 Trial::Slide(s, slope @ Slope::Bank(_)) => {
@@ -55,6 +60,7 @@ fn main() {
             let mut crossed = 0;
             for tick in 1..=ticks {
                 match run {
+                    Trial::Return(s) => s.step(&mut g),
                     Trial::Bluff(f) => f.step(&mut g),
                     Trial::Slide(s, _) => s.step(&mut g),
                 }
@@ -238,6 +244,30 @@ fn main() {
                     ] {
                         assert!(value.is_finite());
                         print!(" {value}");
+                    }
+                    if second {
+                        let cut = shot.excavated.as_deref();
+                        let rock = f.summit;
+                        assert_eq!(f.accounted_packets(), f.initial_packets());
+                        assert!(shot.fracture + shot.kinetic <= shot.work + 0.001);
+                        for value in [
+                            f.on_rocks as f32,
+                            f.fines.len() as f32,
+                            f.reformed.len() as f32,
+                            f.reopened as f32,
+                            cut.map_or(0., |c| c.tick as f32),
+                            cut.map_or(0., |c| c.coarse.len() as f32),
+                            cut.map_or(0., |c| c.fine.len() as f32),
+                            cut.map_or(0., |c| c.detached as f32),
+                            rock.map_or(0., |r| r.at.x),
+                            rock.map_or(0., |r| r.at.y),
+                            rock.map_or(0., |r| r.angle),
+                            rock.map_or(0., |r| r.tonnes),
+                            g.world.terrain_cannon_hits() as f32,
+                        ] {
+                            assert!(value.is_finite());
+                            print!(" {value}");
+                        }
                     }
                 }
                 println!();

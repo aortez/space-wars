@@ -48,6 +48,8 @@ pub struct Impact {
     pub max_launch: f32,
     pub detached_tonnes: f32,
     pub refused: bool,
+    /// Packed soil removed from a planet by this impact.
+    pub excavated: Option<Box<bank::Excavated>>,
 }
 
 #[derive(Clone, Debug)]
@@ -400,10 +402,12 @@ fn displace(
     };
     if let Some(cut) = Cut::prepare(id, field, result) {
         let first_piece = state.terrain.next_fragment;
+        let fill = bank::Excavated::sample(id, field, &cut.result);
         cut.apply(state, dust, r);
         if r.refused {
             return;
         }
+        r.excavated = fill.and_then(|fill| fill.finish(state, first_piece));
         if r.detached_tonnes > 0.
             && id == physics::planet_entity(0)
             && let Some(wave) = planet_wave

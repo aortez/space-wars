@@ -4,6 +4,9 @@ use super::*;
 use engine_rapier::terrain::Landing;
 use std::collections::BTreeMap;
 
+mod second;
+pub use second::SecondStrike;
+
 #[cfg(test)]
 mod tests;
 

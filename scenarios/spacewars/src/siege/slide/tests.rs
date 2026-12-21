@@ -1,6 +1,7 @@
 use super::*;
 
 mod bank;
+mod second;
 
 fn through(run: SlideTrial, slope: Slope, ticks: u64) -> Siege {
     let mut g = run.start(7, slope);
