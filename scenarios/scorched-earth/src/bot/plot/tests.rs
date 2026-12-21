@@ -246,7 +246,14 @@ fn firing_power_meets_the_target_from_a_still_or_moving_tank() {
     for degrees in [15.0_f32, 30.0, 45.0, 60.0, 75.0] {
         let elevation = degrees.to_radians();
         let direction = Vec2::new(elevation.cos(), elevation.sin());
-        let power = firing_power(Vec2::ZERO, direction, Vec2::ZERO, Vec2::new(30.0, 0.0)).unwrap();
+        let power = firing_power(
+            Vec2::ZERO,
+            direction,
+            Vec2::ZERO,
+            Vec2::new(30.0, 0.0),
+            cannon::MAX_POWER,
+        )
+        .unwrap();
         let launch = direction * power;
         let t = 30.0 / launch.x;
         let height = (launch.y - 0.5 * gravity * DT) * t - 0.5 * gravity * t * t;
@@ -255,7 +262,8 @@ fn firing_power_meets_the_target_from_a_still_or_moving_tank() {
             (Vec2::new(1.5, 0.0), Vec2::new(25.0, -4.0)),
             (Vec2::new(-0.5, 0.3), Vec2::new(18.0, 3.0)),
         ] {
-            let power = firing_power(Vec2::ZERO, direction, velocity, target).unwrap();
+            let power =
+                firing_power(Vec2::ZERO, direction, velocity, target, cannon::MAX_POWER).unwrap();
             let launch = direction * power + velocity;
             let t = target.x / launch.x;
             let height = (launch.y - 0.5 * gravity * DT) * t - 0.5 * gravity * t * t;
@@ -265,14 +273,75 @@ fn firing_power_meets_the_target_from_a_still_or_moving_tank() {
     // A barrel pointing below the target, or away from it, has no power.
     let flat = Vec2::new(10.0_f32.to_radians().cos(), 10.0_f32.to_radians().sin());
     assert_eq!(
-        firing_power(Vec2::ZERO, flat, Vec2::ZERO, Vec2::new(10.0, 20.0)),
+        firing_power(
+            Vec2::ZERO,
+            flat,
+            Vec2::ZERO,
+            Vec2::new(10.0, 20.0),
+            cannon::MAX_POWER
+        ),
         None
     );
     let away = Vec2::new(-flat.x, flat.y);
     assert_eq!(
-        firing_power(Vec2::ZERO, away, Vec2::ZERO, Vec2::new(10.0, 0.0)),
+        firing_power(
+            Vec2::ZERO,
+            away,
+            Vec2::ZERO,
+            Vec2::new(10.0, 0.0),
+            cannon::MAX_POWER
+        ),
         None
     );
+}
+
+#[test]
+fn firing_power_prefers_an_in_range_speed_when_hull_lift_gives_two() {
+    let elevation = 45.0_f32.to_radians();
+    let direction = Vec2::new(elevation.cos(), elevation.sin());
+    let lift = Vec2::new(0.0, 12.0);
+    let check_hit = |power: f32, target: Vec2| {
+        let launch = direction * power + lift;
+        let t = target.x / launch.x;
+        let height = (launch.y - 0.5 * GRAVITY * DT) * t - 0.5 * GRAVITY * t * t;
+        assert!((height - target.y).abs() < 1e-3, "power={power} h={height}");
+    };
+
+    // Faster root is ~142 m/s (above MAX_POWER); slower root is ~25.3 m/s (valid).
+    let target = Vec2::new(20.0, 22.0);
+    let power = firing_power(Vec2::ZERO, direction, lift, target, cannon::MAX_POWER).unwrap();
+    assert!(
+        (cannon::MIN_POWER..=cannon::MAX_POWER).contains(&power),
+        "expected slower in-range speed, got {power}"
+    );
+    assert!((power - 25.3).abs() < 0.2, "{power}");
+    check_hit(power, target);
+
+    // Faster root is ~35.6 m/s (valid); slower root is ~6.3 m/s (below MIN_POWER).
+    let close = Vec2::new(5.0, 7.0);
+    let power = firing_power(Vec2::ZERO, direction, lift, close, cannon::MAX_POWER).unwrap();
+    assert!(
+        (cannon::MIN_POWER..=cannon::MAX_POWER).contains(&power),
+        "expected faster in-range speed, got {power}"
+    );
+    assert!((power - 35.6).abs() < 0.2, "{power}");
+    check_hit(power, close);
+
+    // Both roots (~38.4 and ~27.8 m/s) are in range: prefer the shorter flight.
+    let mid = Vec2::new(15.0, 18.8);
+    let power = firing_power(Vec2::ZERO, direction, lift, mid, cannon::MAX_POWER).unwrap();
+    assert!((power - 38.4).abs() < 0.2, "{power}");
+    check_hit(power, mid);
+
+    // Neither root is in range: pick the one closest to the cannon's limits
+    // (142 m/s vs ~11.1 m/s when max_power is 48 and target is slightly closer).
+    let near = Vec2::new(9.0, 11.0);
+    let power = firing_power(Vec2::ZERO, direction, lift, near, cannon::MAX_POWER).unwrap();
+    assert!(
+        power < cannon::MIN_POWER,
+        "expected closer out-of-range slower root, got {power}"
+    );
+    check_hit(power, near);
 }
 
 #[test]

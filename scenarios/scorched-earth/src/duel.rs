@@ -582,11 +582,13 @@ impl Duel {
             origin.x + facing * (target.x - origin.x).abs().max(1.0),
             target.y,
         );
-        let speed = bot::firing_power(origin, direction, Vec2::ZERO, target).unwrap_or(40.0);
+        let max_power = self.placement.max_power();
+        let speed =
+            bot::firing_power(origin, direction, Vec2::ZERO, target, max_power).unwrap_or(40.0);
         self.tanks[player].facing = facing;
         self.tanks[player].elevation = angle;
-        self.tanks[player].speed = (speed * (0.93 + phase as f32 * 0.025))
-            .clamp(cannon::MIN_POWER, self.placement.max_power());
+        self.tanks[player].speed =
+            (speed * (0.93 + phase as f32 * 0.025)).clamp(cannon::MIN_POWER, max_power);
     }
     pub(crate) fn clamp_aim(&mut self) {
         self.clamp_aim_for(self.selected);
