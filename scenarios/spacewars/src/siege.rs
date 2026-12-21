@@ -13,6 +13,7 @@ mod quarry;
 mod rescue;
 mod shaft;
 mod shear;
+mod slide;
 mod traction;
 mod transfer;
 pub use aftershock::{Brace, Roof};
@@ -26,6 +27,7 @@ pub use rescue::Rescue;
 pub use shaft::Floor;
 pub use shear::ShearTrial;
 pub use shelf::{Reading as JointReading, Report as ShelfReport};
+pub use slide::{Runout, SlideTrial, Slope, Stage, TankStrike};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
 pub use terrain::fracture::cleave::{Layer as RoofLayer, Section as RoofSection, Span};
@@ -374,6 +376,7 @@ impl Siege {
             Site::Shelf => (0., 32., 40.),
             Site::Crossing => (-8., 32., 12.),
             Site::WidePier | Site::NarrowPier => (0., 32., 30.),
+            Site::Shock(Hill::Rockslide(_)) => (4., 32., 5.),
             Site::Shock(Hill::Transfer { .. } | Hill::Cleave { .. } | Hill::Fault { .. }) => {
                 (0., 32., 5.)
             }
@@ -501,10 +504,14 @@ impl Siege {
             state.terrain.fracture.as_mut().unwrap().wave =
                 Some(engine_rapier::terrain::pulse::Wave::new(hill::BED));
             // The bearing trials count only debris shed from the slab and bank.
-            if matches!(site, Site::Shock(Hill::Fault { .. })) {
+            if matches!(site, Site::Shock(Hill::Fault { .. } | Hill::Rockslide(_))) {
                 let trial = state.terrain.fracture.as_mut().unwrap();
                 trial.fault = Some(Box::default());
-                trial.landings = Some(Box::new(Landings::new(hill::BED)));
+                let mut landings = Landings::new(hill::BED);
+                if matches!(site, Site::Shock(Hill::Rockslide(_))) {
+                    landings.rotation = GrainRotation::Wide;
+                }
+                trial.landings = Some(Box::new(landings));
                 terrain::fracture::flexure::fault::advance(&mut state, 0);
             } else if !matches!(site, Site::Shock(h) if h.suspended()) {
                 terrain::fracture::coat(&mut state, hill::CREST);
@@ -550,7 +557,7 @@ impl Siege {
             )));
         }
         if site.under_slab()
-            || matches!(site, Site::Shock(Hill::Fault { .. }))
+            || matches!(site, Site::Shock(Hill::Fault { .. } | Hill::Rockslide(_)))
             || matches!(
                 site,
                 Site::Shock(Hill::Keystone(
@@ -559,8 +566,10 @@ impl Siege {
             )
         {
             let mut tool = TunnelCutter::default();
-            if matches!(site, Site::Shock(Hill::Fault { .. })) {
-                tool.mount = Vec2::new(-4.45, 35.);
+            match site {
+                Site::Shock(Hill::Fault { .. }) => tool.mount = Vec2::new(-4.45, 35.),
+                Site::Shock(Hill::Rockslide(_)) => tool.mount = Vec2::new(-12.45, 49.5),
+                _ => {}
             }
             tool.mount.x += match site {
                 Site::Shock(Hill::Transfer { .. }) => 5.,
@@ -659,6 +668,10 @@ impl Siege {
             soil: None,
             encoder: Default::default(),
         };
+        if matches!(site, Site::Shock(Hill::Rockslide(_))) {
+            game.enable_shatter();
+            game.world.terrain.rockfall.as_mut().unwrap().runout = Some(Box::default());
+        }
         if matches!(site, Site::Soil(_)) {
             game.soil = Some(Soil::default());
         }
@@ -825,6 +838,7 @@ impl Siege {
         if let Some(soil) = &mut self.soil {
             soil.step(&mut self.world, self.tank);
         }
+        slide::contacts(&mut self.world, self.tank);
         terrain::fracture::fire(&mut self.world, self.tank, cut);
         if let Some(soil) = &mut self.soil {
             soil.refresh(&self.world);

@@ -6,6 +6,8 @@ pub(super) const CREST: Vec2 = Vec2::new(-2., 40.75);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hill {
+    /// A cuttable summit above the valley road.
+    Rockslide(Slope),
     /// Uniform bluff. The high profile has one more surface layer.
     Fault {
         high: bool,
@@ -179,6 +181,15 @@ impl Hill {
 
     /// Coordinates in half-metre cells from the planet centre.
     pub(super) fn cell(self, x: i32, y: i32) -> Option<MaterialId> {
+        if let Self::Rockslide(slope) = self
+            && y > 68
+        {
+            return Some(if slope.rock(x, y) {
+                MaterialId(1)
+            } else {
+                MaterialId::VOID
+            });
+        }
         if let Self::Fault { high } = self
             && y > 68
         {
@@ -270,7 +281,8 @@ impl Hill {
             | Self::Shear { .. }
             | Self::Transfer { .. }
             | Self::Cleave { .. }
-            | Self::Fault { .. } => 0,
+            | Self::Fault { .. }
+            | Self::Rockslide(_) => 0,
             Self::Bank => {
                 if second {
                     11

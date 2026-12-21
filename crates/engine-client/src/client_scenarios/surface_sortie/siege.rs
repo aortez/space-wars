@@ -5,7 +5,8 @@ use engine_core::Vec2;
 use scenario_spacewars::{
     SpacewarsAction, SpacewarsScenario,
     siege::{
-        Bed, CleaveTrial, Excavation, Floor, Hill, Recovery, Rescue, Siege, Site, TransferTrial,
+        Bed, CleaveTrial, Excavation, Floor, Hill, Recovery, Rescue, Siege, Site, SlideTrial,
+        Slope, TransferTrial,
     },
 };
 
@@ -40,6 +41,9 @@ impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let lab = std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?;
         let site = match lab.as_str() {
+            "rockslide" => Site::Shock(Hill::Rockslide(Slope::Steps)),
+            "rockslide-bare" => Site::Shock(Hill::Rockslide(Slope::Bare)),
+            "rockslide-catch" => Site::Shock(Hill::Rockslide(Slope::Catch)),
             "shatter" | "shatter-high" => Site::Shock(Hill::Fault {
                 high: lab == "shatter-high",
             }),
@@ -186,6 +190,35 @@ impl Trial {
                         face.normal = face.normal.rotate_radians(b.angle);
                         mark(face, RenderColor::rgb(1., 0.62, 0.16), 3.);
                     }
+                }
+            }
+            if let Some(r) = self.0.runout() {
+                frame.push_primitive(
+                    18,
+                    RenderPrimitive::Line(RenderLine::new(
+                        point(Vec2::new(SlideTrial::LINE, 34.25)),
+                        point(Vec2::new(SlideTrial::LINE, 36.75)),
+                        Stroke::new(RenderColor::rgb(0.4, 1., 0.85), 2.),
+                    )),
+                );
+                for f in self.0.world.terrain_fragments() {
+                    let Some(m) = self.0.world.terrain_fragment_motion(f.id) else {
+                        continue;
+                    };
+                    let tint = match r.depth(f.id.value()) {
+                        0 => RenderColor::rgb(1., 0.73, 0.34),
+                        1 => RenderColor::rgb(0.35, 0.89, 1.),
+                        _ => RenderColor::rgb(1., 0.45, 0.68),
+                    };
+                    frame.push_primitive(
+                        19,
+                        RenderPrimitive::Circle(RenderCircle {
+                            center: RenderPoint::new(m.position.x, m.position.y),
+                            radius: 0.13,
+                            fill: Some(Fill::new(tint)),
+                            stroke: None,
+                        }),
+                    );
                 }
             }
             if self.0.site.rescue() {
@@ -701,6 +734,25 @@ impl ClientScenario for Trial {
             return vec![
                 self.view(at, zoom.max(zoom / aspect), label),
                 self.view(center(-7. + offset, 20.), 16_f32.max(21. / aspect), status),
+            ];
+        }
+        if let Some(r) = self.0.runout() {
+            let at = |x, y| p.position + Vec2::new(x, y).rotate_radians(p.wrapper_angle);
+            let label = format!(
+                "T{}   Z cuts   {} stages   +{:.2} t",
+                self.0.tick(),
+                r.stages.len(),
+                self.0.landings().unwrap().detached.max(0.)
+            );
+            if let Some(f) = r.strongest {
+                status = format!(
+                    "Hit T{}   {:.2} t   {:.1} kN s   R reset",
+                    f.tick, f.tonnes, f.impulse
+                );
+            }
+            return vec![
+                self.view(at(-2., 43.), 30_f32.max(39. / aspect), label),
+                self.view(at(2., 37.), 18_f32.max(25. / aspect), status),
             ];
         }
         if let Some(r) = self.0.fault() {

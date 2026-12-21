@@ -16,6 +16,7 @@ pub struct Touchdown {
 
 #[derive(Clone, Debug)]
 pub struct Landings {
+    pub(crate) rotation: GrainRotation,
     pending: Option<(u64, Landing)>,
     pub wave: pulse::Wave,
     pub shatter: Option<Box<flexure::fault::shatter::Shatter>>,
@@ -34,6 +35,7 @@ pub struct Landings {
 impl Landings {
     pub(crate) fn new(bed: MaterialId) -> Self {
         Self {
+            rotation: GrainRotation::Standard,
             pending: None,
             shatter: None,
             wave: pulse::Wave::new(bed),
@@ -65,7 +67,7 @@ impl Landings {
         // The 2 m/s threshold excludes resting loads and small settling
         // motions. Only this lab asks the ground to respond.
         self.pending = pool
-            .strongest_landing(world, ground, 2.)
+            .strongest_landing_with_rotation(world, ground, 2., self.rotation)
             .map(|hit| (field.revision(), hit));
     }
 
@@ -92,10 +94,28 @@ impl Landings {
         };
         self.wave.frames.clear();
         self.wave.failures.clear();
+        let first = state.terrain.next_fragment;
         displace(state, dust, Some(&mut self.wave), hit, &mut impact);
         if self.wave.frames.is_empty() {
             self.stale += 1;
             return;
+        }
+        // Only new rigid terrain liberated by this ground wave counts.
+        // The incoming body may also split during the other half of the hit.
+        let tick = (state.tick + 1).saturating_sub(siege::WARMUP);
+        if impact.detached_tonnes > 0.
+            && let Some(report) = state
+                .terrain
+                .rockfall
+                .as_mut()
+                .and_then(|r| r.runout.as_mut())
+        {
+            report.entrain(
+                tick,
+                contact,
+                impact.detached_tonnes,
+                state.terrain.fragments.range(first..).map(|(&id, _)| id),
+            );
         }
         if let Some(blocks) = &mut self.shatter {
             blocks.strike(state, contact);
@@ -106,7 +126,7 @@ impl Landings {
         self.opened += impact.coarse + impact.pulverized;
         self.detached += impact.detached_tonnes;
         self.last = Some(Touchdown {
-            tick: (state.tick + 1).saturating_sub(siege::WARMUP),
+            tick,
             contact,
             impact,
             failures: self.wave.failures.len(),

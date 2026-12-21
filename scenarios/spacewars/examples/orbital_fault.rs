@@ -1,19 +1,35 @@
 //! One line per solved tick. Keep traces in the local experiment directory.
-use scenario_spacewars::{siege::FaultTrial, tanks::TankDamageCause};
+use scenario_spacewars::{
+    siege::{FaultTrial, SlideTrial, Slope},
+    tanks::TankDamageCause,
+};
+
+#[derive(Clone, Copy)]
+enum Trial {
+    Bluff(FaultTrial),
+    Slide(SlideTrial, Slope),
+}
 
 fn main() {
-    // Both landing trials use exactly the same controls. The default
-    // remains the original supported-bluff comparison.
     let mode = std::env::args().nth(1);
-    let shatter = matches!(mode.as_deref(), Some("--shatter" | "--chips"));
-    let cases = if shatter {
-        FaultTrial::SHATTER
-    } else {
-        FaultTrial::RUNS
+    let profile = match mode.as_deref() {
+        Some("--rockslide") => Some(Slope::Steps),
+        Some("--bare") => Some(Slope::Bare),
+        Some("--catch") => Some(Slope::Catch),
+        _ => None,
+    };
+    let with_blocks = profile.is_some() || matches!(mode.as_deref(), Some("--shatter" | "--chips"));
+    let cases = match profile {
+        Some(slope) => SlideTrial::RUNS.map(|row| row.map(|run| Trial::Slide(run, slope))),
+        None if with_blocks => FaultTrial::SHATTER.map(|row| row.map(Trial::Bluff)),
+        None => FaultTrial::RUNS.map(|row| row.map(Trial::Bluff)),
     };
     for (scene, runs) in cases.into_iter().enumerate() {
         for (variant, run) in runs.into_iter().enumerate() {
-            let mut g = run.start(7);
+            let (mut g, line, ticks) = match run {
+                Trial::Bluff(f) => (f.start(7), FaultTrial::EDGE_X, FaultTrial::TICKS),
+                Trial::Slide(s, slope) => (s.start(7, slope), SlideTrial::LINE, SlideTrial::TICKS),
+            };
             if mode.as_deref() == Some("--shatter") {
                 g.enable_shatter();
             }
@@ -27,8 +43,11 @@ fn main() {
                     .position,
             );
             let mut crossed = 0;
-            for tick in 1..=FaultTrial::TICKS {
-                run.step(&mut g);
+            for tick in 1..=ticks {
+                match run {
+                    Trial::Bluff(f) => f.step(&mut g),
+                    Trial::Slide(s, _) => s.step(&mut g),
+                }
                 let p = g.pressure.as_ref().unwrap();
                 let d = g.traction.as_ref().unwrap();
                 let gun = &g.lasers().unwrap()[1];
@@ -39,7 +58,7 @@ fn main() {
                 gun.audit().unwrap();
                 if let Some(tank) = g.world.tank_snapshot(g.tank) {
                     at = g.local(tank.assembly.chassis.position);
-                    if crossed == 0 && at.x >= FaultTrial::EDGE_X {
+                    if crossed == 0 && at.x >= line {
                         crossed = tick;
                     }
                     assert_eq!((p.armor, p.frame), (tank.health, tank.frame_integrity));
@@ -117,7 +136,7 @@ fn main() {
                     assert!(value.is_finite());
                     print!(" {value}");
                 }
-                if shatter {
+                if with_blocks {
                     let s = g.shatter();
                     let b = s.and_then(|r| r.strongest.as_deref());
                     let last = s.and_then(|r| r.latest.as_deref());
@@ -159,6 +178,35 @@ fn main() {
                         assert!(value.is_finite());
                         print!(" {value}");
                     }
+                }
+                if let Some(r) = g.runout() {
+                    let mut extra = vec![land.detached, r.stages.len() as f32];
+                    for i in 0..2 {
+                        extra.extend(r.stages.get(i).map_or([0.; 6], |f| {
+                            [
+                                f.tick as f32,
+                                f.tonnes,
+                                f.total,
+                                f.incoming,
+                                f.point.x,
+                                f.point.y,
+                            ]
+                        }));
+                    }
+                    for hit in [r.first, r.strongest] {
+                        extra.extend(hit.map_or([0.; 4], |f| {
+                            [f.tick as f32, f.tonnes, f.depth as f32, f.impulse]
+                        }));
+                    }
+                    for value in extra {
+                        assert!(value.is_finite());
+                        print!(" {value}");
+                    }
+                    assert!(
+                        (r.stages.iter().map(|s| s.total).sum::<f32>() - land.detached).abs()
+                            < 0.001
+                    );
+                    assert_eq!(land.stale, 0);
                 }
                 println!();
             }

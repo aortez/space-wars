@@ -5,6 +5,7 @@ use engine_rapier::world::RayHit;
 
 #[derive(Clone, Debug)]
 pub struct Rockfall {
+    pub(crate) runout: Option<Box<siege::Runout>>,
     // Block size and depth of the jointed band, in half-metre cells.
     width: i32,
     height: i32,
@@ -22,6 +23,7 @@ pub struct Rockfall {
 impl Rockfall {
     pub(crate) fn new(width: i32, height: i32, depth: i32) -> Self {
         Self {
+            runout: None,
             width,
             height,
             depth,

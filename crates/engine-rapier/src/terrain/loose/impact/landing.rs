@@ -44,6 +44,18 @@ impl LooseTerrain {
         ground: BodyId,
         min_speed: f32,
     ) -> Option<Landing> {
+        self.strongest_landing_with_rotation(world, ground, min_speed, GrainRotation::Standard)
+    }
+
+    /// Match the release projection when computing the two point velocities.
+    /// A last-bit difference in a rotated lever arm can change rebound work.
+    pub fn strongest_landing_with_rotation(
+        &self,
+        world: &PhysicsWorld,
+        ground: BodyId,
+        min_speed: f32,
+        rotation: GrainRotation,
+    ) -> Option<Landing> {
         let state = &self.impact;
         let config = self.config.impact_fracture?;
         let base = *state.incoming.get(&ground)?;
@@ -68,7 +80,9 @@ impl LooseTerrain {
                 let &(revision, mass) = state.sources.get(&body)?;
                 let before = *state.incoming.get(&body)?;
                 let normal_speed = |rock: Incoming, floor: Incoming| {
-                    (rock.velocity(on_body.position) - floor.velocity(on_ground.position)).dot(n)
+                    (rock.velocity_at(on_body.position, rotation)
+                        - floor.velocity_at(on_ground.position, rotation))
+                    .dot(n)
                 };
                 let approach = normal_speed(before, base);
                 let impulse = e.impulse.dot(e.normal);

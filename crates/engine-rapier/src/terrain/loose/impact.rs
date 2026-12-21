@@ -60,7 +60,11 @@ struct Incoming {
 }
 impl Incoming {
     fn velocity(self, local: Vec2) -> Vec2 {
-        let offset = self.motion.position + local.rotate_radians(self.motion.angle) - self.center;
+        self.velocity_at(local, GrainRotation::Standard)
+    }
+
+    fn velocity_at(self, local: Vec2, rotation: GrainRotation) -> Vec2 {
+        let offset = self.motion.position + rotation.rotate(local, self.motion.angle) - self.center;
         self.motion.linear_velocity + Vec2::new(-offset.y, offset.x) * self.motion.angular_velocity
     }
 }

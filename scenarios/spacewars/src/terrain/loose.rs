@@ -336,6 +336,13 @@ pub(super) fn register_release(
                 .is_some_and(|c| c.material != MaterialId::VOID)
         });
     }
+    if let Some(report) = terrain.rockfall.as_mut().and_then(|r| r.runout.as_mut()) {
+        report.inherit(
+            id.value(),
+            terrain.fragments.contains_key(&id.value()),
+            committed.fragments.iter().map(|f| f.id.value()),
+        );
+    }
     for fragment in committed.fragments {
         let id = fragment.id().value();
         state.physics.terrain_fragments.insert(id);
