@@ -664,13 +664,16 @@ A plot begins a second before the next shot is due, once the tank's last shell
 has landed, and begins again if the tank moves more than a unit or tilts more
 than 8°. A full plot is about 10,000 rays. At most 512 are cast in a tick, so a
 plot takes about 20 ticks, and the shot waits for it. Each arc leaves the
-barrel as the hull carried it when the plot began. Firing keeps the plotted
-elevation and aims its power at where the target is then, from where the tank
-is then and as its hull carries the barrel then. That is the plotted power when
-neither tank has moved and the hull carries the barrel as it did when the plot
-began. A tank whose hull was still moving when its plot began, as one landing
-at the start of a duel may be, fires a different arc through the target, one
-the plot didn't trace. A plotted tank learns nothing from its shots.
+barrel as the hull carried it when the plot began; when hull lift gives two
+positive launch speeds to a target above the barrel, the solver picks one
+within the cannon's power limits (preferring the shorter flight when both fit).
+Firing keeps the plotted elevation and aims its power at where the target is
+then, from where the tank is then and as its hull carries the barrel then. That
+is the plotted power when neither tank has moved and the hull carries the
+barrel as it did when the plot began. A tank whose hull was still moving when
+its plot began, as one landing at the start of a duel may be, fires a different
+arc through the target, one the plot didn't trace. A plotted tank learns
+nothing from its shots.
 
 It moves after enemy hits as Learning + move does, except that it counts as
 confident while its last plot found an arc that reaches. With a plotted hit it

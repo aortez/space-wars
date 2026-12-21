@@ -29,9 +29,13 @@ impl Duel {
         self.tanks[1].elevation = 65.0_f32.to_radians();
         let muzzle = self.barrel(physics, 1).muzzle;
         let target = Vec2::new(-4.0, 8.0);
-        if let Some(power) =
-            bot::firing_power(muzzle, self.tanks[1].direction(), Vec2::ZERO, target)
-        {
+        if let Some(power) = bot::firing_power(
+            muzzle,
+            self.tanks[1].direction(),
+            Vec2::ZERO,
+            target,
+            cannon::MAX_POWER,
+        ) {
             self.tanks[1].speed = power.clamp(cannon::MIN_POWER, cannon::MAX_POWER);
         }
     }

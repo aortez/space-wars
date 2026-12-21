@@ -240,9 +240,10 @@ impl Plot {
         let (barrel_geom, direction) = barrel(self.shooter, self.facing, elevation);
         let Barrel { pivot, muzzle } = barrel_geom;
         let carried = self.shooter.carriage().velocity_at(pivot);
-        let power = firing_power(muzzle, direction, carried, self.target)
+        let max_power = state.placement.max_power();
+        let power = firing_power(muzzle, direction, carried, self.target, max_power)
             .ok_or("unreachable")?
-            .clamp(cannon::MIN_POWER, state.placement.max_power());
+            .clamp(cannon::MIN_POWER, max_power);
         *casts += 1;
         // Share the exact radius-aware barrel sweep with `Duel::launch` so
         // off-axis obstacles and obstructed pivots agree between plot and fire.
@@ -316,14 +317,17 @@ fn barrel(pose: Pose, facing: f32, elevation: f32) -> (Barrel, Vec2) {
 /// matching how carried cannon rounds fly in Rapier. The `velocity` the hull
 /// carries the barrel's pivot at carries the shell too, as it does in `fire`.
 /// From a still hull there is none when the barrel points below the target, or
-/// away from it. A hull that lifts the shell can let two speeds reach a target
-/// above the barrel; this answers the faster, which may be more than the cannon
-/// fires.
+/// away from it. A hull that lifts the shell can let two positive speeds reach
+/// a target above the barrel; when only one lies within
+/// `cannon::MIN_POWER..=max_power`, this answers that speed. When both do, it
+/// prefers the shorter flight; when neither does, it answers the one closest to
+/// the cannon's limits.
 pub(crate) fn firing_power(
     muzzle: Vec2,
     direction: Vec2,
     velocity: Vec2,
     target: Vec2,
+    max_power: f32,
 ) -> Option<f32> {
     let cross = |a: Vec2, b: Vec2| a.x * b.y - a.y * b.x;
     let offset = target - muzzle;
@@ -340,11 +344,26 @@ pub(crate) fn firing_power(
     let root = discriminant.sqrt();
     let mut times = [(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)];
     times.sort_by(f32::total_cmp);
-    times.into_iter().filter(|t| *t > 0.0).find_map(|t| {
+    let in_range = |power: f32| (cannon::MIN_POWER..=max_power).contains(&power);
+    let mut powers = times.into_iter().filter(|t| *t > 0.0).filter_map(|t| {
         let along = offset - effective * t + Vec2::new(0.0, 0.5 * GRAVITY * t * t);
         let power = along.dot(direction) / t;
         (power > 0.0).then_some(power)
-    })
+    });
+    let first = powers.next()?;
+    match powers.next() {
+        Some(second) if !in_range(first) => {
+            if in_range(second)
+                || (second - second.clamp(cannon::MIN_POWER, max_power)).abs()
+                    < (first - first.clamp(cannon::MIN_POWER, max_power)).abs()
+            {
+                Some(second)
+            } else {
+                Some(first)
+            }
+        }
+        _ => Some(first),
+    }
 }
 
 /// The middle of the widest band of neighboring arcs that reach the target,
@@ -465,15 +484,15 @@ impl Duel {
         let tank = &mut self.tanks[player];
         tank.facing = facing;
         tank.elevation = arc.elevation;
+        let max_power = self.placement.max_power();
         tank.speed = firing_power(
             muzzle,
             direction,
             pose.carriage().velocity_at(pivot),
             target,
+            max_power,
         )
-        .map_or(arc.power, |power| {
-            power.clamp(cannon::MIN_POWER, self.placement.max_power())
-        });
+        .map_or(arc.power, |power| power.clamp(cannon::MIN_POWER, max_power));
     }
 }
 
@@ -499,10 +518,9 @@ impl Duel {
         let pose = Pose::of(self, physics, player)?;
         let (Barrel { pivot, muzzle }, direction) = barrel(pose, plot.facing, arc.elevation);
         let carried = pose.carriage().velocity_at(pivot);
-        let speed = firing_power(muzzle, direction, carried, plot.target)
-            .map_or(arc.power, |power| {
-                power.clamp(cannon::MIN_POWER, self.placement.max_power())
-            });
+        let max_power = self.placement.max_power();
+        let speed = firing_power(muzzle, direction, carried, plot.target, max_power)
+            .map_or(arc.power, |power| power.clamp(cannon::MIN_POWER, max_power));
         let tank = &mut self.tanks[player];
         tank.facing = plot.facing;
         tank.elevation = arc.elevation;
