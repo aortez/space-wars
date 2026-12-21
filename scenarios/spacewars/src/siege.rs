@@ -4,6 +4,7 @@ use super::*;
 use engine_rapier::terrain::{GrainRotation, ImpactFractureConfig};
 use engine_terrain::{Material, MaterialId, Terrain, TerrainSurface};
 mod aftershock;
+mod cleave;
 mod excavation;
 mod hill;
 mod pressure;
@@ -14,6 +15,7 @@ mod shear;
 mod traction;
 mod transfer;
 pub use aftershock::{Brace, Roof};
+pub use cleave::CleaveTrial;
 pub use excavation::Excavation;
 pub use hill::Hill;
 pub use pressure::Pressure;
@@ -24,6 +26,7 @@ pub use shear::ShearTrial;
 pub use shelf::{Reading as JointReading, Report as ShelfReport};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
+pub use terrain::fracture::cleave::{Layer as RoofLayer, Section as RoofSection, Span};
 pub use terrain::fracture::collision::{Collision, Collisions, Pinch};
 pub use terrain::fracture::creep::{Bearing, Creep};
 pub use terrain::fracture::flexure::{
@@ -365,7 +368,7 @@ impl Siege {
             Site::Shelf => (0., 32., 40.),
             Site::Crossing => (-8., 32., 12.),
             Site::WidePier | Site::NarrowPier => (0., 32., 30.),
-            Site::Shock(Hill::Transfer { .. }) => (0., 32., 5.),
+            Site::Shock(Hill::Transfer { .. } | Hill::Cleave { .. }) => (0., 32., 5.),
             Site::Shock(_) if site.under_slab() => (Rescue::SPAWN.x, 32., 5.),
             Site::Shock(_) => (9., 32., 5.),
             Site::Soil(_) => (0., 32., 12.),
@@ -542,10 +545,12 @@ impl Siege {
             )
         {
             let mut tool = TunnelCutter::default();
-            if matches!(site, Site::Shock(Hill::Transfer { .. })) {
-                tool.mount.x += 5.;
-                tool.sight = tool.mount;
-            }
+            tool.mount.x += match site {
+                Site::Shock(Hill::Transfer { .. }) => 5.,
+                Site::Shock(Hill::Cleave { .. }) => 3.,
+                _ => 0.,
+            };
+            tool.sight = tool.mount;
             state.terrain.fracture.as_mut().unwrap().tunnel = Some(tool);
         }
         if site.bridge() {
@@ -557,7 +562,11 @@ impl Siege {
         if let Site::Shock(hill) = site
             && hill.suspended()
         {
-            terrain::fracture::shear::install(&mut state, hill);
+            if let Hill::Cleave { heavy } = hill {
+                terrain::fracture::cleave::install(&mut state, heavy);
+            } else {
+                terrain::fracture::shear::install(&mut state, hill);
+            }
         }
         let mut surface_gun = None;
         // Insertion invalidates placement queries until the next physics step.
@@ -712,6 +721,10 @@ impl Siege {
         }
     }
 
+    pub fn span(&self) -> Option<&Span> {
+        Some(&self.world.terrain.fracture.as_ref()?.slab.as_ref()?.report)
+    }
+
     pub fn shear(&self) -> Option<&ShearReport> {
         Some(
             &self
@@ -802,6 +815,7 @@ impl Siege {
                 !self.world.terrain.fracture.as_ref().is_some_and(|t| {
                     t.shelves.iter().any(|s| s.attached(f.id))
                         || t.supports.iter().any(|s| s.attached(f.id))
+                        || t.slab.as_ref().is_some_and(|s| s.attached(f.id))
                 })
             })
             .filter_map(|f| self.world.physics.world.body_mass(f.assembly.body()))

@@ -30,6 +30,10 @@ pub enum Hill {
     Shear {
         short: bool,
     },
+    /// A crown between two shoulders, joined in three layers.
+    Cleave {
+        heavy: bool,
+    },
     /// One live slab with a bearing on each side of the tunnel.
     Transfer {
         short: bool,
@@ -140,7 +144,10 @@ impl Hill {
     }
 
     pub(super) fn suspended(self) -> bool {
-        matches!(self, Self::Shear { .. } | Self::Transfer { .. })
+        matches!(
+            self,
+            Self::Shear { .. } | Self::Transfer { .. } | Self::Cleave { .. }
+        )
     }
 
     // The two-bearing roof straddles the radial gravity line. The single
@@ -169,6 +176,13 @@ impl Hill {
     /// Coordinates in half-metre cells from the planet centre.
     pub(super) fn cell(self, x: i32, y: i32) -> Option<MaterialId> {
         if (matches!(self, Self::Monolith | Self::Gate) || self.suspended()) && y >= 34 {
+            if let Self::Cleave { heavy } = self {
+                return Some(if terrain::fracture::cleave::cell(x, y, heavy) {
+                    MaterialId(1)
+                } else {
+                    MaterialId::VOID
+                });
+            }
             // Leave the floor intact. The vertical cutter severs the link
             // between the left bank and the tapered cap.
             let slab = self.cap(x, y);
@@ -234,7 +248,11 @@ impl Hill {
             | Self::Flexure(floor)
             | Self::Keystone(floor) => floor.pan(second),
             Self::Salvo => 21,
-            Self::Monolith | Self::Gate | Self::Shear { .. } | Self::Transfer { .. } => 0,
+            Self::Monolith
+            | Self::Gate
+            | Self::Shear { .. }
+            | Self::Transfer { .. }
+            | Self::Cleave { .. } => 0,
             Self::Bank => {
                 if second {
                     11

@@ -14,6 +14,7 @@ use engine_rapier::{
         weapon::{Exclusion, Recipient, ShotContact, WeaponEvent},
     },
 };
+pub(crate) mod cleave;
 pub(crate) mod collision;
 pub(crate) mod creep;
 mod cutter;
@@ -65,6 +66,7 @@ pub(crate) struct Trial {
     pub guns: [Laser; 2],
     pub tunnel: Option<TunnelCutter>,
     pub supports: Vec<shear::Support>,
+    pub slab: Option<Box<cleave::Slab>>,
     pub shelves: Vec<shelf::Shelf>,
     pub survey: Option<shelf::Survey>,
     pub landings: Option<Box<landing::Landings>>,
@@ -83,6 +85,9 @@ impl Trial {
         }
         for shelf in &self.shelves {
             shelf.audit(world)?;
+        }
+        if let Some(s) = &self.slab {
+            s.audit(world)?;
         }
         for s in &self.supports {
             s.audit(world)?;
@@ -104,6 +109,7 @@ pub(crate) fn enable(state: &mut SpacewarsState, cutter: bool) {
         guns,
         tunnel: None,
         supports: Vec::new(),
+        slab: None,
         shelves: Vec::new(),
         survey: None,
         landings: None,

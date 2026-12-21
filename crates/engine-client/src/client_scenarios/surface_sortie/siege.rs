@@ -4,7 +4,9 @@ use engine_common::{Camera2, RenderColor, RenderPoint, RenderPrimitive, RenderTe
 use engine_core::Vec2;
 use scenario_spacewars::{
     SpacewarsAction, SpacewarsScenario,
-    siege::{Bed, Excavation, Floor, Hill, Recovery, Rescue, Siege, Site, TransferTrial},
+    siege::{
+        Bed, CleaveTrial, Excavation, Floor, Hill, Recovery, Rescue, Siege, Site, TransferTrial,
+    },
 };
 
 const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -26,7 +28,9 @@ pub(super) struct Trial(Siege, bool, bool);
 
 impl Trial {
     fn refuge(&self) -> f32 {
-        if self.0.bearings().is_some() {
+        if self.0.span().is_some() {
+            CleaveTrial::REFUGE_X
+        } else if self.0.bearings().is_some() {
             TransferTrial::REFUGE_X
         } else {
             Rescue::REFUGE_X
@@ -35,6 +39,8 @@ impl Trial {
 
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let site = match std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?.as_str() {
+            "cleave" => Site::Shock(Hill::Cleave { heavy: true }),
+            "cleave-light" => Site::Shock(Hill::Cleave { heavy: false }),
             "transfer" => Site::Shock(Hill::Transfer { short: false }),
             "transfer-short" => Site::Shock(Hill::Transfer { short: true }),
             "shear" => Site::Shock(Hill::Shear { short: false }),
@@ -565,7 +571,21 @@ impl ClientScenario for Trial {
         {
             let center = |x, y| p.position + Vec2::new(x, y).rotate_radians(p.wrapper_angle);
             let paired = self.0.bearings();
-            let label = if let Some([west, east]) = paired {
+            let label = if let Some(span) = self.0.span() {
+                let links = span
+                    .joints
+                    .map(|j| j.layers.iter().filter(|l| l.broken.is_none()).count());
+                format!(
+                    "T{}   Bonds {} {} {} {}   Drop {:.2} m   Z {:.1} kJ",
+                    self.0.tick(),
+                    links[0],
+                    links[1],
+                    links[2],
+                    links[3],
+                    span.sag,
+                    tool.gun.charge_kj
+                )
+            } else if let Some([west, east]) = paired {
                 let readings = [west, east].map(|s| match s.dropped {
                     Some(at) => format!("Off T{at}"),
                     None => format!(
@@ -627,7 +647,11 @@ impl ClientScenario for Trial {
                     t.command.elevation.to_degrees()
                 );
             }
-            let offset = if paired.is_some() { 5. } else { 0. };
+            let offset = if paired.is_some() || self.0.span().is_some() {
+                5.
+            } else {
+                0.
+            };
             let (at, zoom) = if self.0.site.under_slab() {
                 (center(-5. + offset, 36.), 54_f32)
             } else {
