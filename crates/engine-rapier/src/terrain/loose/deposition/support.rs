@@ -18,7 +18,7 @@ impl ContactGraph {
         fields: &BTreeMap<BodyId, TerrainBodyMut<'_>>,
     ) -> Self {
         let _span = crate::profile::span("support_graph");
-        let ids: std::collections::HashMap<_, _> = grains
+        let ids: crate::world::FastMap<_, _> = grains
             .iter()
             .enumerate()
             .map(|(i, g)| (g.id(), i))
@@ -37,7 +37,7 @@ impl ContactGraph {
             destination: vec![None; grains.len()],
             positions: grains
                 .iter()
-                .map(|g| world.motion(g.body()).unwrap().position)
+                .map(|g| world.kinematics(g.body()).unwrap().0)
                 .collect(),
             sizes: grains.iter().map(|g| g.cell_size()).collect(),
         };

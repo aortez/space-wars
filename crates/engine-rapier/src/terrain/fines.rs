@@ -503,8 +503,8 @@ impl Dust {
         let fwd_sc = self.rotation.sin_cos(pose.angle);
         for p in &self.packets {
             let id = p.grain.body();
-            let m = world.motion(id).unwrap();
-            let point = GrainRotation::rotate_with(m.position - pose.position, inv_sc);
+            let (position, linear_velocity, angular_velocity) = world.kinematics(id).unwrap();
+            let point = GrainRotation::rotate_with(position - pose.position, inv_sc);
             let Some(cell) = geometry.source_cell(field, point) else {
                 continue;
             };
@@ -513,18 +513,14 @@ impl Dust {
             else {
                 continue;
             };
+            let angle = world.motion(id).unwrap().angle;
             let outside = pose.position + GrainRotation::rotate_with(outside, fwd_sc);
             let normal = GrainRotation::rotate_with(normal, fwd_sc);
-            let into = (m.linear_velocity - frame.velocity(outside))
+            let into = (linear_velocity - frame.velocity(outside))
                 .dot(normal)
                 .min(0.);
-            world.set_pose(id, outside, m.angle, true);
-            world.set_velocity(
-                id,
-                m.linear_velocity - normal * into,
-                m.angular_velocity,
-                true,
-            );
+            world.set_pose(id, outside, angle, true);
+            world.set_velocity(id, linear_velocity - normal * into, angular_velocity, true);
         }
     }
 
@@ -593,17 +589,15 @@ impl Dust {
             ground.terrain,
             ground.geometry,
         );
-        let spin = world
-            .motion(ground.assembly.body())
-            .unwrap()
-            .angular_velocity;
+        let spin = world.kinematics(ground.assembly.body()).unwrap().2;
         let frame = self.frame.cache(world);
         for p in &mut self.packets {
-            let m = world.motion(p.grain.body()).unwrap();
-            let up = frame.up(m.position);
-            let relative = m.linear_velocity - frame.velocity(m.position);
+            let (position, linear_velocity, angular_velocity) =
+                world.kinematics(p.grain.body()).unwrap();
+            let up = frame.up(position);
+            let relative = linear_velocity - frame.velocity(position);
             let still = relative.length_squared() < 0.22 * 0.22
-                && (m.angular_velocity - spin).abs() * WIDTH < 0.35
+                && (angular_velocity - spin).abs() * WIDTH < 0.35
                 && world.visit_active_contacts(
                     p.grain.collider(),
                     |_, pos, normal, sep, other_vel| {

@@ -300,7 +300,7 @@ impl LoadingState {
 
     pub(super) fn sync_handles(
         &mut self,
-        collider_indices: &std::collections::HashMap<ColliderId, usize>,
+        collider_indices: &super::FastMap<ColliderId, usize>,
         colliders: &[super::ColliderEntry],
     ) {
         self.bound_handles.clear();

@@ -6,9 +6,63 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    hash::{BuildHasherDefault, Hasher},
     sync::Mutex,
     time::{Duration, Instant},
 };
+
+/// Fast non-cryptographic hasher for internal ID-to-index lookup tables.
+/// Never used where iteration order affects simulation determinism.
+#[derive(Default)]
+pub(crate) struct FastHasher(u64);
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in chunks.by_ref() {
+            let word = u64::from_ne_bytes(chunk.try_into().unwrap());
+            h = (h.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            let mut tail = 0u64;
+            for (i, &b) in rem.iter().enumerate() {
+                tail |= (b as u64) << (i * 8);
+            }
+            h = (h.rotate_left(5) ^ tail).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        self.0 = h;
+    }
+
+    #[inline]
+    fn write_u16(&mut self, i: u16) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+pub(crate) type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 use engine_core::Vec2;
 use rapier2d::prelude::{
@@ -833,13 +887,15 @@ impl PassThrough<'_> {
 pub struct PhysicsWorld {
     pub(crate) raw: RapierWorld,
     bodies: Vec<BodyEntry>,
-    body_indices: HashMap<BodyId, usize>,
+    body_indices: FastMap<BodyId, usize>,
     colliders: Vec<ColliderEntry>,
-    collider_indices: HashMap<ColliderId, usize>,
+    collider_indices: FastMap<ColliderId, usize>,
     joints: Vec<JointEntry>,
-    joint_indices: HashMap<JointId, usize>,
+    joint_indices: FastMap<JointId, usize>,
     entities: BTreeMap<PhysicsId, EntityRecord>,
     contact_events: Vec<ContactEvent>,
+    contact_events_scratch: Vec<ContactEvent>,
+    contact_event_sort_keys: Vec<(u64, u64, u32)>,
     contact_event_collector: ContactEventCollector,
     sensor_intersections: Vec<SensorIntersection>,
     collect_events: bool,
@@ -894,6 +950,8 @@ impl Clone for PhysicsWorld {
                 joint_indices: self.joint_indices.clone(),
                 entities: self.entities.clone(),
                 contact_events: Vec::new(),
+                contact_events_scratch: Vec::new(),
+                contact_event_sort_keys: Vec::new(),
                 contact_event_collector: ContactEventCollector::default(),
                 sensor_intersections: Vec::new(),
                 collect_events: self.collect_events,
@@ -1015,9 +1073,11 @@ impl PhysicsWorld {
             cell.set(c);
         });
         let config = normalized_world_config(config);
+        let mut narrow_phase = NarrowPhase::with_query_dispatcher(ccd::CompoundCcdDispatcher);
+        narrow_phase.set_skip_empty_ball_manifolds(true);
         let mut raw = RapierWorld {
             gravity: to_rapier(config.gravity),
-            narrow_phase: NarrowPhase::with_query_dispatcher(ccd::CompoundCcdDispatcher),
+            narrow_phase,
             ..RapierWorld::default()
         };
         raw.integration_parameters.dt = 1.0 / 60.0;
@@ -1030,13 +1090,15 @@ impl PhysicsWorld {
         Self {
             raw,
             bodies: Vec::new(),
-            body_indices: HashMap::new(),
+            body_indices: FastMap::default(),
             colliders: Vec::new(),
-            collider_indices: HashMap::new(),
+            collider_indices: FastMap::default(),
             joints: Vec::new(),
-            joint_indices: HashMap::new(),
+            joint_indices: FastMap::default(),
             entities: BTreeMap::new(),
             contact_events: Vec::new(),
+            contact_events_scratch: Vec::new(),
+            contact_event_sort_keys: Vec::new(),
             contact_event_collector: ContactEventCollector::default(),
             sensor_intersections: Vec::new(),
             collect_events: config.collect_events,
@@ -1713,6 +1775,19 @@ impl PhysicsWorld {
     pub fn motion(&self, id: BodyId) -> Option<BodyMotion> {
         let handle = self.body_handle(id)?;
         self.raw.bodies.get(handle).map(body_motion)
+    }
+
+    /// Position, linear velocity and angular velocity without computing `atan2`
+    /// for callers that do not need the body's orientation angle.
+    #[inline]
+    pub fn kinematics(&self, id: BodyId) -> Option<(Vec2, Vec2, f32)> {
+        let handle = self.body_handle(id)?;
+        let body = self.raw.bodies.get(handle)?;
+        Some((
+            from_rapier(body.translation()),
+            from_rapier(body.linvel()),
+            body.angvel(),
+        ))
     }
 
     /// Motion entering a solve, including a position-driven body's prescribed
@@ -2700,52 +2775,54 @@ impl PhysicsWorld {
         let Some(handle) = self.collider_handle(collider) else {
             return false;
         };
-        for pair in self.raw.contact_pairs_with(handle) {
-            if !pair.has_any_active_contact() {
-                continue;
-            }
-            let (other_handle, direction) = if pair.collider1 == handle {
-                (pair.collider2, -1.0)
-            } else {
-                (pair.collider1, 1.0)
-            };
-            let Some(other) = self.raw.colliders.get(other_handle) else {
-                continue;
-            };
-            let Some(other_id) = decode_collider(other.user_data) else {
-                continue;
-            };
-            let Some(body) = other.parent().and_then(|h| self.raw.bodies.get(h)) else {
-                continue;
-            };
-            for manifold in &pair.manifolds {
-                if manifold.data.solver_contacts.is_empty() {
-                    continue;
+        self.raw
+            .narrow_phase
+            .try_for_each_contact_pair_with(handle, |pair| {
+                if !pair.has_any_active_contact() {
+                    return false;
                 }
-                let normal = from_rapier(manifold.data.normal) * direction;
-                for contact in &manifold.data.solver_contacts {
-                    if manifold
-                        .points
-                        .get(contact.contact_id[0] as usize)
-                        .is_none()
-                    {
+                let (other_handle, direction) = if pair.collider1 == handle {
+                    (pair.collider2, -1.0)
+                } else {
+                    (pair.collider1, 1.0)
+                };
+                let Some(other) = self.raw.colliders.get(other_handle) else {
+                    return false;
+                };
+                let Some(other_id) = decode_collider(other.user_data) else {
+                    return false;
+                };
+                let Some(body) = other.parent().and_then(|h| self.raw.bodies.get(h)) else {
+                    return false;
+                };
+                for manifold in &pair.manifolds {
+                    if manifold.data.solver_contacts.is_empty() {
                         continue;
                     }
-                    let pt = contact.point;
-                    let mut other_vel = || from_rapier(body.velocity_at_point(pt));
-                    if visit(
-                        other_id.entity,
-                        from_rapier(pt),
-                        normal,
-                        contact.dist,
-                        &mut other_vel,
-                    ) {
-                        return true;
+                    let normal = from_rapier(manifold.data.normal) * direction;
+                    for contact in &manifold.data.solver_contacts {
+                        if manifold
+                            .points
+                            .get(contact.contact_id[0] as usize)
+                            .is_none()
+                        {
+                            continue;
+                        }
+                        let pt = contact.point;
+                        let mut other_vel = || from_rapier(body.velocity_at_point(pt));
+                        if visit(
+                            other_id.entity,
+                            from_rapier(pt),
+                            normal,
+                            contact.dist,
+                            &mut other_vel,
+                        ) {
+                            return true;
+                        }
                     }
                 }
-            }
-        }
-        false
+                false
+            })
     }
 
     /// Lightweight contact visitor for loose-terrain support graphs. Filters
@@ -2760,58 +2837,62 @@ impl PhysicsWorld {
         let Some(handle) = self.collider_handle(collider) else {
             return;
         };
-        for pair in self.raw.contact_pairs_with(handle) {
-            if !pair.has_any_active_contact() {
-                continue;
-            }
-            let (other_handle, direction) = if pair.collider1 == handle {
-                (pair.collider2, -1.0f32)
-            } else {
-                (pair.collider1, 1.0f32)
-            };
-            let Some(other) = self.raw.colliders.get(other_handle) else {
-                continue;
-            };
-            let Some(other_id) = decode_collider(other.user_data) else {
-                continue;
-            };
-            let Some(parent_handle) = other.parent() else {
-                continue;
-            };
-            let Some(body) = self.raw.bodies.get(parent_handle) else {
-                continue;
-            };
-            let Some(body_id) = decode_body(body.user_data) else {
-                continue;
-            };
-            for manifold in &pair.manifolds {
-                if manifold.data.solver_contacts.is_empty() {
-                    continue;
+        self.raw
+            .narrow_phase
+            .try_for_each_contact_pair_with(handle, |pair| {
+                if !pair.has_any_active_contact() {
+                    return false;
                 }
-                for contact in &manifold.data.solver_contacts {
-                    if contact.dist > max_separation {
+                let (other_handle, direction) = if pair.collider1 == handle {
+                    (pair.collider2, -1.0f32)
+                } else {
+                    (pair.collider1, 1.0f32)
+                };
+                let Some(other) = self.raw.colliders.get(other_handle) else {
+                    return false;
+                };
+                let Some(other_id) = decode_collider(other.user_data) else {
+                    return false;
+                };
+                let Some(parent_handle) = other.parent() else {
+                    return false;
+                };
+                let Some(body) = self.raw.bodies.get(parent_handle) else {
+                    return false;
+                };
+                let Some(body_id) = decode_body(body.user_data) else {
+                    return false;
+                };
+                for manifold in &pair.manifolds {
+                    if manifold.data.solver_contacts.is_empty() {
                         continue;
                     }
-                    let Some(point) = manifold.points.get(contact.contact_id[0] as usize) else {
-                        continue;
-                    };
-                    let mut local_surface = || {
-                        let (subshape, position, normal) = if direction < 0.0 {
-                            (manifold.subshape_pos2, point.local_p2, manifold.local_n2)
-                        } else {
-                            (manifold.subshape_pos1, point.local_p1, manifold.local_n1)
-                        };
-                        let pose = other.position_wrt_parent().copied().unwrap_or_default()
-                            * subshape.unwrap_or_default();
-                        ContactPoint {
-                            position: from_rapier(pose * position),
-                            normal: from_rapier(pose.rotation * normal),
+                    for contact in &manifold.data.solver_contacts {
+                        if contact.dist > max_separation {
+                            continue;
                         }
-                    };
-                    visit(other_id, body_id, &mut local_surface);
+                        let Some(point) = manifold.points.get(contact.contact_id[0] as usize)
+                        else {
+                            continue;
+                        };
+                        let mut local_surface = || {
+                            let (subshape, position, normal) = if direction < 0.0 {
+                                (manifold.subshape_pos2, point.local_p2, manifold.local_n2)
+                            } else {
+                                (manifold.subshape_pos1, point.local_p1, manifold.local_n1)
+                            };
+                            let pose = other.position_wrt_parent().copied().unwrap_or_default()
+                                * subshape.unwrap_or_default();
+                            ContactPoint {
+                                position: from_rapier(pose * position),
+                                normal: from_rapier(pose.rotation * normal),
+                            }
+                        };
+                        visit(other_id, body_id, &mut local_surface);
+                    }
                 }
-            }
-        }
+                false
+            });
     }
 
     /// Each pair, manifold and solver contact consumes one unit before filtering.
@@ -4010,6 +4091,7 @@ impl PhysicsWorld {
         snapshot
             .narrow_phase
             .set_query_dispatcher(ccd::CompoundCcdDispatcher);
+        snapshot.narrow_phase.set_skip_empty_ball_manifolds(true);
 
         let body_indices = snapshot
             .body_entries
@@ -4052,6 +4134,8 @@ impl PhysicsWorld {
             joint_indices,
             entities: snapshot.entities,
             contact_events: Vec::new(),
+            contact_events_scratch: Vec::new(),
+            contact_event_sort_keys: Vec::new(),
             contact_event_collector: ContactEventCollector::default(),
             sensor_intersections: Vec::new(),
             collect_events: snapshot.collect_events,
@@ -4229,15 +4313,24 @@ impl PhysicsWorld {
         let mut contacts = 0;
         for pair in self.raw.contact_pairs() {
             candidate_pairs += 1;
-            if !pair.has_any_active_contact() {
+            let mut pair_contacts = 0usize;
+            let mut pair_impulse = 0.0f32;
+            for manifold in &pair.manifolds {
+                let sc = manifold.data.solver_contacts.len();
+                if sc > 0 {
+                    pair_contacts += sc;
+                }
+                if from_step {
+                    for pt in &manifold.points {
+                        pair_impulse += pt.data.impulse;
+                    }
+                }
+            }
+            if pair_contacts == 0 {
                 continue;
             }
             contact_pairs += 1;
-            contacts += pair
-                .manifolds
-                .iter()
-                .map(|manifold| manifold.data.solver_contacts.len())
-                .sum::<usize>();
+            contacts += pair_contacts;
             let (Some(a), Some(b)) = (
                 self.raw.colliders.get(pair.collider1),
                 self.raw.colliders.get(pair.collider2),
@@ -4253,7 +4346,7 @@ impl PhysicsWorld {
             // the end of the final substep (threshold 0.0). Skip rebuilding
             // and re-sorting those duplicates; keep zero-impulse and sleeping
             // contacts as fallback.
-            if from_step && pair.total_impulse_magnitude() > 0.0 {
+            if from_step && pair_impulse > 0.0 {
                 let active_dynamic = |co: &Collider| {
                     co.parent()
                         .and_then(|h| self.raw.bodies.get(h))
@@ -4267,42 +4360,52 @@ impl PhysicsWorld {
         }
         // A CCD pair may be reported in more than one solver substep and in
         // the final graph. Gameplay receives the strongest occurrence once.
-        self.contact_events.sort_unstable_by(|left, right| {
-            (
-                left.collider_a,
-                left.subshape_a,
-                left.collider_b,
-                left.subshape_b,
-            )
-                .cmp(&(
-                    right.collider_a,
-                    right.subshape_a,
-                    right.collider_b,
-                    right.subshape_b,
-                ))
-                .then_with(|| right.impulse_magnitude.total_cmp(&left.impulse_magnitude))
-        });
-        self.contact_events.dedup_by(|removed, retained| {
-            let same = (
-                removed.collider_a,
-                removed.subshape_a,
-                removed.collider_b,
-                removed.subshape_b,
-            ) == (
-                retained.collider_a,
-                retained.subshape_a,
-                retained.collider_b,
-                retained.subshape_b,
-            );
-            if same {
-                retained.minimum_separation = retained
-                    .minimum_separation
-                    .into_iter()
-                    .chain(removed.minimum_separation)
-                    .reduce(f32::min);
+        // Sort compact 24-byte `(entity_a, entity_b, index)` keys instead of
+        // swapping full `ContactEvent` records, then compact/dedup in one pass.
+        if self.contact_events.len() > 1 {
+            self.contact_event_sort_keys.clear();
+            self.contact_event_sort_keys
+                .extend(self.contact_events.iter().enumerate().map(|(idx, e)| {
+                    (
+                        e.collider_a.entity.value(),
+                        e.collider_b.entity.value(),
+                        idx as u32,
+                    )
+                }));
+            let events = &self.contact_events;
+            self.contact_event_sort_keys.sort_unstable_by(|x, y| {
+                x.0.cmp(&y.0).then_with(|| x.1.cmp(&y.1)).then_with(|| {
+                    let left = &events[x.2 as usize];
+                    let right = &events[y.2 as usize];
+                    left.collider_a
+                        .cmp(&right.collider_a)
+                        .then_with(|| left.subshape_a.cmp(&right.subshape_a))
+                        .then_with(|| left.collider_b.cmp(&right.collider_b))
+                        .then_with(|| left.subshape_b.cmp(&right.subshape_b))
+                        .then_with(|| right.impulse_magnitude.total_cmp(&left.impulse_magnitude))
+                })
+            });
+            self.contact_events_scratch.clear();
+            self.contact_events_scratch
+                .reserve(self.contact_event_sort_keys.len());
+            for &(_, _, idx) in &self.contact_event_sort_keys {
+                let event = events[idx as usize];
+                if let Some(retained) = self.contact_events_scratch.last_mut()
+                    && event.collider_a == retained.collider_a
+                    && event.subshape_a == retained.subshape_a
+                    && event.collider_b == retained.collider_b
+                    && event.subshape_b == retained.subshape_b
+                {
+                    if let Some(sep) = event.minimum_separation {
+                        retained.minimum_separation =
+                            Some(retained.minimum_separation.map_or(sep, |cur| cur.min(sep)));
+                    }
+                } else {
+                    self.contact_events_scratch.push(event);
+                }
             }
-            same
-        });
+            std::mem::swap(&mut self.contact_events, &mut self.contact_events_scratch);
+        }
 
         for (_, collider_a, _, collider_b, intersecting) in self.raw.intersection_pairs() {
             if !intersecting {
