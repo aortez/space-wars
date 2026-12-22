@@ -51,3 +51,34 @@ Open the studio with a chosen folder or export the originals without a window.
 cargo run --locked -p engine-client -- --clock-art "target/Clock Art"
 cargo run --locked -p engine-client -- --export-clock-art "target/Clock Art"
 ```
+
+## Checking a Windows build
+
+Use the same trusted ZIP at all three stages. Record its SHA-256 so everyone
+can tell which build was tested. Keep the screenshots and logs outside Git.
+
+1. **Wine on Linux.** Run the command below with the artist kit or a nightly
+   containing the studio. It uses a disposable Wine prefix and Xvfb. It checks
+   the five exported PNGs, compares both panes through an edit, a broken save
+   and recovery, switches poses, checks animation and reopens the studio after
+   removing one drawing. It prints the directory with screenshots and a log.
+   Install Wine with a working 64-bit loader, Xvfb, xauth, Python 3, Pillow,
+   Python Xlib and a TrueType font such as DejaVu Sans.
+
+   ```sh
+   python3 tools/test-clock-art-wine.py /path/to/Clock-Bird-Studio-Windows-x64.zip
+   ```
+
+2. **Windows VM.** Start with a clean Windows desktop. Copy the ZIP into the
+   guest and use Explorer's **Extract All** in a writable folder with spaces.
+   Launch `clock-art.cmd`, click **Open PNG folder** and check the five files.
+   Try the first edit above. Check the small and large previews and switch
+   poses with animation on. Close the studio, move one unedited file aside,
+   then reopen. The missing drawing should return and the edited duck should
+   stay intact. Record any Windows warnings or missing dependencies. Keep the
+   captures before restoring the VM.
+
+3. **Artist's PC.** After the first two passes, have the artist try the same
+   ZIP with their usual pixel editor and display scaling. Ask which step was
+   confusing, whether saving updated the preview and whether the art remained
+   clear at both sizes. A changed PNG and any warning text are useful feedback.
