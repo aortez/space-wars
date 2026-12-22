@@ -1,5 +1,10 @@
 //! Opt-in, thread-local lifecycle timings for fixed-input diagnostic replays.
 //! No counters enter simulation state or run in the normal client build.
+//!
+//! Scopes are inclusive. In the siege replay, terrain.commit includes the
+//! ground pulse and a possible slab strike. hill.support runs afterwards.
+//! Either path can publish fragments, so release.publish is a cross-cutting
+//! total and cannot be added to those scopes.
 use serde::Serialize;
 use std::{cell::RefCell, collections::BTreeMap, time::Instant};
 
@@ -64,6 +69,41 @@ impl Drop for Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn siege_distinguishes_ground_pressure_support_loss_and_slab_impacts() {
+        let run = crate::siege::Escape::Park;
+        let mut siege = run.start(7);
+        let mut step = |tick| {
+            while siege.tick() + 1 < tick {
+                run.step(&mut siege);
+            }
+            measure(|| run.step(&mut siege)).1
+        };
+        let idle = step(1);
+        assert!(!idle.contains_key("hill.support"));
+        assert!(!idle.contains_key("release.pressure"));
+
+        let blast = step(65);
+        for name in ["release.pressure", "hill.factor", "hill.solve"] {
+            assert_eq!(blast[name].calls, 1);
+        }
+        assert!(!blast.contains_key("slab.strike"));
+
+        let crack = step(66);
+        assert_eq!(crack["hill.solve"].calls, 1);
+        assert!(!crack.contains_key("release.pressure"));
+        assert!(!crack.contains_key("hill.partition"));
+
+        let fall = step(67);
+        assert_eq!(fall["hill.partition"].calls, 1);
+        assert_eq!(fall["release.publish"].calls, 1);
+
+        let landing = step(406);
+        assert_eq!(landing["release.pressure"].calls, 1);
+        assert_eq!(landing["slab.propagate"].calls, 1);
+        assert_eq!(landing["release.publish"].calls, 2);
+    }
 
     #[test]
     fn scopes_are_inert_outside_measurement_and_count_each_call() {

@@ -302,8 +302,14 @@ impl Shatter {
             ..Default::default()
         };
         let mut open = self.open.get(&id).cloned().unwrap_or_default();
+        #[cfg(feature = "ccd-diagnostics")]
+        let _trace_strike = crate::step_diagnostics::Scope::new("slab.strike");
         let mut mesh = Mesh::trace(field, -1, &BTreeSet::new());
+        #[cfg(feature = "ccd-diagnostics")]
+        let trace_propagate = crate::step_diagnostics::Scope::new("slab.propagate");
         let nodes = propagate(&mut mesh, field, cell, at, &mut burst, &mut open);
+        #[cfg(feature = "ccd-diagnostics")]
+        drop(trace_propagate);
         let mut groups = mesh.loose(None);
         groups.sort_by_key(|g| std::cmp::Reverse(g.len()));
         if groups.len() > 1 {

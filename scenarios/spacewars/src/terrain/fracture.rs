@@ -246,10 +246,14 @@ fn release(
     plan: PreparedRelease,
     packets: usize,
 ) -> Option<(usize, f32)> {
+    #[cfg(feature = "ccd-diagnostics")]
+    let trace_filter = crate::step_diagnostics::Scope::new("release.filter");
     let plan = match (&state.terrain.rockfall, physics::planet_index(id)) {
         (Some(roof), Some(0)) => roof.separate(plan, &state.terrain.planets[&0].field).ok()?,
         _ => plan,
     };
+    #[cfg(feature = "ccd-diagnostics")]
+    drop(trace_filter);
     commit_release(state, id, plan, packets)
 }
 
@@ -273,6 +277,8 @@ fn commit_release(
     plan: PreparedRelease,
     packets: usize,
 ) -> Option<(usize, f32)> {
+    #[cfg(feature = "ccd-diagnostics")]
+    let _trace_publish = crate::step_diagnostics::Scope::new("release.publish");
     let count = plan.fragment_count();
     if !admit(state, count, plan.grain_count(), packets) {
         return None;
@@ -367,6 +373,8 @@ fn displace(
     landing: Option<engine_rapier::terrain::Landing>,
     r: &mut Impact,
 ) {
+    #[cfg(feature = "ccd-diagnostics")]
+    let _trace_displace = crate::step_diagnostics::Scope::new("release.displace");
     let id = hit.body;
     let Some((field, geometry)) = source(&state.terrain, id) else {
         return;
@@ -383,6 +391,8 @@ fn displace(
     let body = physics::primary_body(id);
     let pose = world.motion(body).unwrap();
     let mut lifts = dust.supported_by(world, id, field, geometry);
+    #[cfg(feature = "ccd-diagnostics")]
+    let trace_pressure = crate::step_diagnostics::Scope::new("release.pressure");
     let result = if let Some(wave) = planet_wave.as_deref_mut() {
         wave.solve(
             field,
@@ -402,6 +412,8 @@ fn displace(
             &mut lifts,
         )
     };
+    #[cfg(feature = "ccd-diagnostics")]
+    drop(trace_pressure);
     if let Some(cut) = Cut::prepare(id, field, result) {
         let first_piece = state.terrain.next_fragment;
         let fill = bank::Excavated::sample(id, field, &cut.result);
@@ -498,6 +510,8 @@ impl Cut {
         if result.edits.is_empty() {
             return None;
         }
+        #[cfg(feature = "ccd-diagnostics")]
+        let _trace_prepare = crate::step_diagnostics::Scope::new("release.prepare");
         let (plan, ejecta) = result.prepare(field);
         Some(Self {
             id,
@@ -529,6 +543,8 @@ impl Cut {
         r.coarse = result.kicks.len() - fine;
         dust.totals.kept_coarse += result.limited as u64;
         let first = dust.packets.len();
+        #[cfg(feature = "ccd-diagnostics")]
+        let _trace_eject = crate::step_diagnostics::Scope::new("release.eject");
         r.kinetic = ejecta.launch(
             &mut state.physics.world,
             dust,

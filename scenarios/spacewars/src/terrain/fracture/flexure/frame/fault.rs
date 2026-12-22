@@ -191,6 +191,8 @@ impl Mesh {
         let w = field.cell_size();
         let beam = Beam::new(pulse::DEPTH, w, w);
         let stiffness = Link::stiffness(beam);
+        #[cfg(feature = "ccd-diagnostics")]
+        let trace_assemble = crate::step_diagnostics::Scope::new("hill.assemble");
         let mut k = Band::new(self.cells.len(), self.links.iter().map(|&(link, _)| link));
         let links = self
             .links
@@ -210,14 +212,24 @@ impl Mesh {
             .as_ref()
             .filter(|s| s.width == w)
             .map(|s| (&s.factor, s.unchanged(&links, self.cells.len())));
+        #[cfg(feature = "ccd-diagnostics")]
+        drop(trace_assemble);
+        #[cfg(feature = "ccd-diagnostics")]
+        let trace_factor = crate::step_diagnostics::Scope::new("hill.factor");
         if !k.factor(previous) {
             return None;
         }
+        #[cfg(feature = "ccd-diagnostics")]
+        drop(trace_factor);
+        #[cfg(feature = "ccd-diagnostics")]
+        let trace_solve = crate::step_diagnostics::Scope::new("hill.solve");
         let mut u = divide::weight(field, &self.cells, planet)
             .into_iter()
             .flat_map(|g| [f64::from(g.x), f64::from(g.y), 0.])
             .collect::<Vec<_>>();
         k.solve(&mut u);
+        #[cfg(feature = "ccd-diagnostics")]
+        drop(trace_solve);
         let next = support.insert(Arc::new(Support {
             width: w,
             cells: self.cells.len(),
@@ -285,6 +297,8 @@ impl Fault {
         if self.revision == Some(f.revision()) {
             return;
         }
+        #[cfg(feature = "ccd-diagnostics")]
+        let _trace_support = crate::step_diagnostics::Scope::new("hill.support");
         self.revision = Some(f.revision());
         self.open.retain(|&edge| {
             let (a, b) = ends(edge);
@@ -294,11 +308,15 @@ impl Fault {
             .local_to_cell(Vec2::new(0., siege::ROAD - 0.25))
             .unwrap()
             .y;
+        #[cfg(feature = "ccd-diagnostics")]
+        let trace_mesh = crate::step_diagnostics::Scope::new("hill.trace");
         let mesh = Mesh::trace(f, base, &self.open);
         self.report.faces = mesh.links.len();
         self.report.peak = Face::default();
         self.report.stressed.clear();
         let mut groups = mesh.loose(None);
+        #[cfg(feature = "ccd-diagnostics")]
+        drop(trace_mesh);
         let mut broken = None;
         if groups.is_empty() {
             if mesh.cells.is_empty() {
@@ -326,10 +344,14 @@ impl Fault {
             broken = Some(edge);
         }
         if !groups.is_empty() {
+            #[cfg(feature = "ccd-diagnostics")]
+            let trace_partition = crate::step_diagnostics::Scope::new("hill.partition");
             let Ok(plan) = PreparedRelease::partition(f, groups.iter().cloned()) else {
                 self.report.refused += 1;
                 return;
             };
+            #[cfg(feature = "ccd-diagnostics")]
+            drop(trace_partition);
             let id = ground.assembly.body().entity;
             let first = state.terrain.next_fragment;
             let Some((pieces, tonnes)) = commit_release(state, id, plan, 0) else {
