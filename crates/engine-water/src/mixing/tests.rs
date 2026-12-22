@@ -58,6 +58,7 @@ fn mix_in_phase(
         parcels.as_ptr(),
         spills.as_ptr(),
         scratch.candidates.as_ptr(),
+        scratch.partners.as_ptr(),
         scratch.groups.as_ptr(),
         scratch.ribbons.as_ptr(),
     );
@@ -83,6 +84,7 @@ fn mix_in_phase(
             parcels.as_ptr(),
             spills.as_ptr(),
             scratch.candidates.as_ptr(),
+            scratch.partners.as_ptr(),
             scratch.groups.as_ptr(),
             scratch.ribbons.as_ptr()
         )
@@ -339,6 +341,52 @@ fn deep_collision_retains_both_material_footprints_without_inventing_a_bridge() 
             }
         }
     }
+}
+
+#[test]
+fn leading_slices_mix_first_even_when_the_trailing_slices_sort_lower() {
+    // The thick trailing slices can reach the opposite leaders in this
+    // step, but the leaders meet each other first. Only the closer pair
+    // of trailers can also reach each other in the time left.
+    for (distance, pairs) in [(2.0, 1), (1.2, 2)] {
+        let input = [
+            parcel(-distance, 0.0, 60.0, 1.2),
+            parcel(-0.7, 0.0, 60.0, 0.4),
+            parcel(0.7, 0.0, -60.0, 0.4),
+            parcel(distance, 0.0, -60.0, 1.2),
+        ];
+        let sources = input.map(|p| metadata(p, usize::from(p.velocity.x < 0.0)));
+        let (output, _, stats) = mix(&input, &sources);
+        assert_eq!(stats.pairs, pairs);
+        let mixed = if pairs == 1 {
+            assert_eq!(output[..2], [input[0], input[3]]);
+            &output[2..]
+        } else {
+            &output[..]
+        };
+        assert!(!mixed.is_empty());
+        for p in mixed {
+            assert_eq!(p.position.x, 0.0);
+            assert_eq!(p.velocity.x, 0.0);
+        }
+    }
+}
+
+#[test]
+fn runoff_falling_at_different_speeds_mixes_from_the_bottom_up() {
+    // Both left slices can meet the right slice. It falls past them at a
+    // different speed, so the lower contact feeds the splash as before.
+    let mut input = [
+        parcel(-2.0, 0.0, 60.0, 1.2),
+        parcel(-0.7, 0.0, 60.0, 0.4),
+        parcel(0.7, 0.0, -60.0, 0.4),
+    ];
+    input[2].velocity.y = -12.0;
+    let sources = input.map(|p| metadata(p, usize::from(p.velocity.x < 0.0)));
+    let (output, _, stats) = mix(&input, &sources);
+    assert_eq!(stats.pairs, 1);
+    assert_eq!(output[0], input[1]);
+    assert_eq!(output[1].volume, input[0].volume + input[2].volume);
 }
 
 #[test]
