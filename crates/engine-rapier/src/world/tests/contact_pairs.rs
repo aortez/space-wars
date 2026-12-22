@@ -1,4 +1,5 @@
 use super::*;
+use rapier2d::parry::query::DefaultQueryDispatcher;
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -14,6 +15,63 @@ fn candidate(world: &mut PhysicsWorld, id: u64, x: f32) -> ColliderHandle {
         &[ColliderSpec::ball(collider, 0.25)]
     ));
     world.collider_handle(collider).unwrap()
+}
+
+#[test]
+fn separated_balls_can_collide_at_speed_after_restoring_an_empty_pair() {
+    for max_ccd_substeps in [1, 4] {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            length_unit: 10.0,
+            max_ccd_substeps,
+            ..Default::default()
+        });
+        let fixed = candidate(&mut world, 1, 0.0);
+        let (_, body, collider) = ball_ids(2);
+        // The boxes overlap at one corner, with a gap between the circles.
+        assert!(world.insert_body(
+            body,
+            BodySpec {
+                position: Vec2::new(-0.45, 0.45),
+                can_sleep: false,
+                ccd_enabled: true,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(collider, 0.25)]
+        ));
+        let moving = world.collider_handle(collider).unwrap();
+        let mut reference = world.clone();
+        reference
+            .raw
+            .narrow_phase
+            .set_query_dispatcher(DefaultQueryDispatcher);
+        world.step(DT);
+        reference.step(DT);
+        let pair = world.raw.narrow_phase.contact_pair(fixed, moving).unwrap();
+        assert!(pair.manifolds.is_empty());
+        let original = reference
+            .raw
+            .narrow_phase
+            .contact_pair(fixed, moving)
+            .unwrap();
+        assert!(original.manifolds[0].points.is_empty());
+
+        let mut restored = cloning::snapshot_clone(&world);
+        for w in [&mut world, &mut restored, &mut reference] {
+            assert!(w.set_velocity(body, Vec2::new(60.0, -60.0), 0.0, true));
+        }
+        let mut collided = false;
+        for _ in 0..4 {
+            for w in [&mut world, &mut restored, &mut reference] {
+                w.step(DT);
+            }
+            cloning::assert_same(&world, &restored);
+            assert_eq!(world.motion(body), reference.motion(body));
+            assert_eq!(world.contact_events(), reference.contact_events());
+            assert!(world.motion(body).unwrap().position.x < 0.0);
+            collided |= !world.contact_events().is_empty();
+        }
+        assert!(collided);
+    }
 }
 
 #[test]

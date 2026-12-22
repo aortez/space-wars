@@ -2,6 +2,43 @@ use super::*;
 use rapier2d::parry::shape::SharedShape;
 
 #[test]
+fn separated_balls_defer_storage_until_the_first_predicted_point() {
+    let a = Ball::new(0.25);
+    let b = Ball::new(0.125);
+    let prediction = 0.125;
+    let mut actual = Vec::<ContactManifold<u32, u32>>::new();
+    let mut reference = actual.clone();
+    // Exactly at the prediction threshold Parry still reports no point.
+    for x in [0.75, 0.5, 0.5_f32.next_down(), 0.3, 0.875, 0.0] {
+        let pose = Pose::translation(x, 0.0);
+        CompoundCcdDispatcher
+            .contact_manifolds(&pose, &a, &b, prediction, &mut actual, &mut None)
+            .unwrap();
+        DefaultQueryDispatcher
+            .contact_manifolds(&pose, &a, &b, prediction, &mut reference, &mut None)
+            .unwrap();
+        if x == 0.75 || x == 0.5 {
+            assert!(reference[0].points.is_empty());
+            assert_eq!(actual.capacity(), 0);
+            continue;
+        }
+        assert_eq!(
+            bincode::serialize(&actual).unwrap(),
+            bincode::serialize(&reference).unwrap()
+        );
+        if x == 0.5_f32.next_down() {
+            assert!(actual[0].points[0].dist > 0.0);
+            // Subsequent updates must preserve manifold and warm-start data
+            // exactly as Parry would, even across separation and recontact.
+            for pair in [&mut actual, &mut reference] {
+                pair[0].data = 5;
+                pair[0].points[0].data = 7;
+            }
+        }
+    }
+}
+
+#[test]
 fn unbounded_boxes_fall_back_to_the_default_sweep() {
     let sweep = SweptBounds::new(&NonlinearRigidMotion::identity(), 0.0, 1.0);
     assert!(

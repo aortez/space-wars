@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Compound traversal adapted from Parry 0.29.0, Copyright Dimforge.
 // See vendor/rapier2d/LICENSE for the Apache-2.0 license text.
-//! Conservative pruning for compound and polyline CCD sweeps.
+//! Contact queries for round debris and conservative pruning for CCD sweeps.
 //!
 //! Parry 0.29's compound traversal bounds each node with a sphere. Thin terrain
 //! pieces have large spheres, so many distant pieces reach its iterative sweep.
@@ -18,7 +18,7 @@ use rapier2d::parry::{
         ClosestPoints, Contact, ContactManifold, ContactManifoldsWorkspace, DefaultQueryDispatcher,
         NonlinearRigidMotion, PersistentQueryDispatcher, QueryDispatcher, ShapeCastHit,
         ShapeCastOptions, Unsupported,
-        details::{NonlinearShapeCastMode, NormalConstraints},
+        details::{NonlinearShapeCastMode, NormalConstraints, contact_manifold_ball_ball},
     },
     shape::{Ball, Compound, Polyline, Shape},
 };
@@ -122,16 +122,37 @@ impl QueryDispatcher for CompoundCcdDispatcher {
 impl<ManifoldData: Default + Clone, ContactData: Default + Copy>
     PersistentQueryDispatcher<ManifoldData, ContactData> for CompoundCcdDispatcher
 {
-    delegate!(
-        contact_manifolds(
-            pos12: &Pose,
-            a: &dyn Shape,
-            b: &dyn Shape,
-            prediction: Real,
-            manifolds: &mut Vec<ContactManifold<ManifoldData, ContactData>>,
-            workspace: &mut Option<ContactManifoldsWorkspace>,
-        ) -> ()
-    );
+    fn contact_manifolds(
+        &self,
+        pos12: &Pose,
+        a: &dyn Shape,
+        b: &dyn Shape,
+        prediction: Real,
+        manifolds: &mut Vec<ContactManifold<ManifoldData, ContactData>>,
+        workspace: &mut Option<ContactManifoldsWorkspace>,
+    ) -> Result<(), Unsupported> {
+        // The tree can retain two overlapping swept boxes long after their
+        // grains have moved apart. Ask Parry for the exact point first, using
+        // the same prediction distance (including skin and soft CCD). Only
+        // allocate a persistent manifold when there is a point to remember.
+        if manifolds.is_empty()
+            && workspace.is_none()
+            && let Some(ball1) = a.as_ball()
+            && let Some(ball2) = b.as_ball()
+        {
+            let mut candidate = ContactManifold::new();
+            contact_manifold_ball_ball(pos12, ball1, ball2, prediction, &mut candidate);
+            if !candidate.points.is_empty() {
+                manifolds.push(candidate);
+            }
+            return Ok(());
+        }
+
+        // Keep all existing manifolds on the usual path, including separation,
+        // cached impulses and shape changes.
+        DefaultQueryDispatcher.contact_manifolds(pos12, a, b, prediction, manifolds, workspace)
+    }
+
     delegate!(
         contact_manifold_convex_convex(
             pos12: &Pose,
