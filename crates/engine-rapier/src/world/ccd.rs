@@ -20,7 +20,7 @@ use rapier2d::parry::{
         ShapeCastOptions, Unsupported,
         details::{NonlinearShapeCastMode, NormalConstraints, contact_manifold_ball_ball},
     },
-    shape::{Ball, Compound, Polyline, Shape},
+    shape::{Ball, Compound, Polyline, Shape, ShapeType},
 };
 
 #[derive(Clone, Copy)]
@@ -131,25 +131,36 @@ impl<ManifoldData: Default + Clone, ContactData: Default + Copy>
         manifolds: &mut Vec<ContactManifold<ManifoldData, ContactData>>,
         workspace: &mut Option<ContactManifoldsWorkspace>,
     ) -> Result<(), Unsupported> {
-        // The tree can retain two overlapping swept boxes long after their
-        // grains have moved apart. Ask Parry for the exact point first, using
-        // the same prediction distance (including skin and soft CCD). Only
-        // allocate a persistent manifold when there is a point to remember.
-        if manifolds.is_empty()
-            && workspace.is_none()
-            && let Some(ball1) = a.as_ball()
-            && let Some(ball2) = b.as_ball()
-        {
-            let mut candidate = ContactManifold::new();
-            contact_manifold_ball_ball(pos12, ball1, ball2, prediction, &mut candidate);
-            if !candidate.points.is_empty() {
-                manifolds.push(candidate);
+        if a.shape_type() == ShapeType::Ball && b.shape_type() == ShapeType::Ball {
+            let ball1 = a.as_ball().unwrap();
+            let ball2 = b.as_ball().unwrap();
+            let sum = ball1.radius + ball2.radius + prediction;
+            let safe = sum * 1.0001 + 1.0e-5;
+            if pos12.translation.length_squared() > safe * safe {
+                if !manifolds.is_empty() {
+                    manifolds[0].points.clear();
+                }
+                return Ok(());
             }
+            // The tree can retain two overlapping swept boxes long after
+            // their grains have moved apart. Only allocate a persistent
+            // manifold when there is a point to remember.
+            if manifolds.is_empty() && workspace.is_none() {
+                let mut candidate = ContactManifold::new();
+                contact_manifold_ball_ball(pos12, ball1, ball2, prediction, &mut candidate);
+                if !candidate.points.is_empty() {
+                    manifolds.push(candidate);
+                }
+                return Ok(());
+            }
+            if manifolds.is_empty() {
+                manifolds.push(ContactManifold::new());
+            }
+            contact_manifold_ball_ball(pos12, ball1, ball2, prediction, &mut manifolds[0]);
             return Ok(());
         }
 
-        // Keep all existing manifolds on the usual path, including separation,
-        // cached impulses and shape changes.
+        // Keep all other shape pairs on Parry's default dispatcher.
         DefaultQueryDispatcher.contact_manifolds(pos12, a, b, prediction, manifolds, workspace)
     }
 

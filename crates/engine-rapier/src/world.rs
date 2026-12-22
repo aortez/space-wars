@@ -2492,7 +2492,7 @@ impl PhysicsWorld {
         self.charge_connections(dt_seconds);
 
         let counts = if self.collect_events {
-            Some(self.rebuild_events())
+            Some(self.rebuild_events_inner(true))
         } else {
             self.contact_events.clear();
             self.sensor_intersections.clear();
@@ -2746,6 +2746,72 @@ impl PhysicsWorld {
             }
         }
         false
+    }
+
+    /// Lightweight contact visitor for loose-terrain support graphs. Filters
+    /// by separation and yields `(collider, parent_body, lazy_local_surface)`
+    /// without computing velocities or transforming unused dust contacts.
+    pub(crate) fn visit_support_contacts(
+        &self,
+        collider: ColliderId,
+        max_separation: f32,
+        mut visit: impl FnMut(ColliderId, BodyId, &mut dyn FnMut() -> ContactPoint),
+    ) {
+        let Some(handle) = self.collider_handle(collider) else {
+            return;
+        };
+        for pair in self.raw.contact_pairs_with(handle) {
+            if !pair.has_any_active_contact() {
+                continue;
+            }
+            let (other_handle, direction) = if pair.collider1 == handle {
+                (pair.collider2, -1.0f32)
+            } else {
+                (pair.collider1, 1.0f32)
+            };
+            let Some(other) = self.raw.colliders.get(other_handle) else {
+                continue;
+            };
+            let Some(other_id) = decode_collider(other.user_data) else {
+                continue;
+            };
+            let Some(parent_handle) = other.parent() else {
+                continue;
+            };
+            let Some(body) = self.raw.bodies.get(parent_handle) else {
+                continue;
+            };
+            let Some(body_id) = decode_body(body.user_data) else {
+                continue;
+            };
+            for manifold in &pair.manifolds {
+                if manifold.data.solver_contacts.is_empty() {
+                    continue;
+                }
+                for contact in &manifold.data.solver_contacts {
+                    if contact.dist > max_separation {
+                        continue;
+                    }
+                    let Some(point) = manifold.points.get(contact.contact_id[0] as usize) else {
+                        continue;
+                    };
+                    let mut local_surface = || {
+                        let (subshape, position, normal) = if direction < 0.0 {
+                            (manifold.subshape_pos2, point.local_p2, manifold.local_n2)
+                        } else {
+                            (manifold.subshape_pos1, point.local_p1, manifold.local_n1)
+                        };
+                        let pose = other.position_wrt_parent().copied().unwrap_or_default()
+                            * subshape.unwrap_or_default();
+                        ContactPoint {
+                            position: from_rapier(pose * position),
+                            normal: from_rapier(pose.rotation * normal),
+                        }
+                    };
+                    visit(other_id, body_id, &mut local_surface);
+                }
+            }
+        }
     }
 
     /// Each pair, manifold and solver contact consumes one unit before filtering.
@@ -4144,6 +4210,10 @@ impl PhysicsWorld {
     }
 
     fn rebuild_events(&mut self) -> (usize, usize, usize) {
+        self.rebuild_events_inner(false)
+    }
+
+    fn rebuild_events_inner(&mut self, from_step: bool) -> (usize, usize, usize) {
         self.contact_events.clear();
         // Solver callbacks preserve CCD impacts that resolve and separate
         // before Rapier's final contact graph is observable.
@@ -4177,6 +4247,21 @@ impl PhysicsWorld {
             if !(a.active_events() | b.active_events()).contains(ActiveEvents::CONTACT_FORCE_EVENTS)
             {
                 continue;
+            }
+            // After a step, every active-island pair with positive total
+            // impulse was already emitted by `handle_contact_force_event` at
+            // the end of the final substep (threshold 0.0). Skip rebuilding
+            // and re-sorting those duplicates; keep zero-impulse and sleeping
+            // contacts as fallback.
+            if from_step && pair.total_impulse_magnitude() > 0.0 {
+                let active_dynamic = |co: &Collider| {
+                    co.parent()
+                        .and_then(|h| self.raw.bodies.get(h))
+                        .is_some_and(|rb| rb.is_dynamic() && !rb.is_sleeping())
+                };
+                if active_dynamic(a) || active_dynamic(b) {
+                    continue;
+                }
             }
             append_contact_events(&self.raw.colliders, pair, &mut self.contact_events);
         }
@@ -4641,6 +4726,16 @@ fn encode_collider(id: ColliderId) -> u128 {
         | ((id.role.value() as u128) << USER_DATA_ROLE_SHIFT)
         | ((id.part as u128) << USER_DATA_PART_SHIFT)
         | (USER_DATA_COLLIDER_TAG << USER_DATA_TAG_SHIFT)
+}
+
+fn decode_body(user_data: u128) -> Option<BodyId> {
+    if user_data >> USER_DATA_TAG_SHIFT != USER_DATA_BODY_TAG {
+        return None;
+    }
+    Some(BodyId {
+        entity: PhysicsId::new(user_data as u64),
+        role: BodyRole::new((user_data >> USER_DATA_ROLE_SHIFT) as u32),
+    })
 }
 
 fn decode_collider(user_data: u128) -> Option<ColliderId> {
