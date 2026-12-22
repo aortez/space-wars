@@ -2,7 +2,6 @@
 //! Only a fully disconnected cluster becomes a rigid body.
 use super::*;
 pub(crate) mod shatter;
-use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Face {
@@ -51,32 +50,69 @@ type Edge = (i32, i32, bool);
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Fault {
     revision: Option<u64>,
+    support: Option<Arc<Support>>,
     open: BTreeSet<Edge>,
     pub report: Report,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Member {
+    link: Link,
+    edge: Edge,
+    stiffness: [f64; 3],
+    price: f32,
+}
+
+// Share the last successful factor across snapshots. Gravity and the
+// stress on each face are evaluated again, even if every row matches.
+#[derive(Clone, Debug)]
+struct Support {
+    width: f32,
+    cells: usize,
+    links: Vec<Member>,
+    factor: Band,
+}
+
+impl Support {
+    fn unchanged(&self, links: &[Member], cells: usize) -> usize {
+        // Mesh::trace visits links in order of their lower numbered end.
+        // A changed link affects both diagonals, so stop before the first
+        // endpoint in either list. This also covers insertions and removals.
+        let first = self
+            .links
+            .iter()
+            .zip(links)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let changed = |edges: &[Member], count| edges.get(first).map_or(count, |e| e.link.a);
+        changed(&self.links, self.cells).min(changed(links, cells))
+    }
 }
 
 struct Mesh {
     cells: Vec<CellCoord>,
     links: Vec<(Link, Edge)>,
-    stride: usize,
 }
 
 impl Mesh {
     fn trace(field: &Terrain, base: i32, open: &BTreeSet<Edge>) -> Self {
         let mut cells = Vec::new();
-        let mut indices = BTreeMap::new();
         for x in 0..field.width() as i32 {
             for y in base + 1..field.height() as i32 {
                 let c = CellCoord::new(x, y);
                 if solid(field, c) {
-                    indices.insert((x, y), cells.len());
                     cells.push(c);
                 }
             }
         }
-        let mut links = Vec::new();
-        let mut stride = 3;
+        // Cells are ordered by (x, y). An upper neighbour can only be
+        // the next cell. The search for right neighbours never backs up.
+        let mut right = 0;
+        let mut links = Vec::with_capacity(cells.len() * 2);
         for (a, &CellCoord { x, y }) in cells.iter().enumerate() {
+            while right < cells.len() && (cells[right].x, cells[right].y) < (x + 1, y) {
+                right += 1;
+            }
             for (dx, dy) in [(0, -1), (1, 0), (0, 1)] {
                 let edge = (x, y + dy.min(0), dy != 0);
                 if open.contains(&edge) {
@@ -84,13 +120,12 @@ impl Mesh {
                 }
                 let b = if y + dy == base && solid(field, CellCoord::new(x, base)) {
                     End::Bank(0)
-                } else if dy >= 0
-                    && let Some(&b) = indices.get(&(x + dx, y + dy))
-                {
-                    stride = stride.max(3 * (b - a + 1));
-                    End::Node(b)
                 } else {
-                    continue;
+                    let b = if dx == 1 { right } else { a + 1 };
+                    if dy < 0 || cells.get(b) != Some(&CellCoord::new(x + dx, y + dy)) {
+                        continue;
+                    }
+                    End::Node(b)
                 };
                 links.push((
                     Link {
@@ -102,11 +137,7 @@ impl Mesh {
                 ));
             }
         }
-        Self {
-            cells,
-            links,
-            stride,
-        }
+        Self { cells, links }
     }
 
     fn loose(&self, skip: Option<Edge>) -> Vec<Vec<CellCoord>> {
@@ -155,21 +186,31 @@ impl Mesh {
         field: &Terrain,
         planet: &PlanetState,
         stress: &mut Vec<Face>,
+        support: &mut Option<Arc<Support>>,
     ) -> Option<(Edge, Face)> {
         let w = field.cell_size();
         let beam = Beam::new(pulse::DEPTH, w, w);
         let stiffness = Link::stiffness(beam);
-        let mut k = Band::new(self.cells.len() * 3, self.stride);
+        let mut k = Band::new(self.cells.len(), self.links.iter().map(|&(link, _)| link));
         let links = self
             .links
             .iter()
             .map(|&(l, edge)| {
                 let (ks, price) = properties(field, edge, beam, stiffness);
                 l.assemble(&mut k, f64::from(w), ks);
-                (l, edge, ks, price)
+                Member {
+                    link: l,
+                    edge,
+                    stiffness: ks,
+                    price,
+                }
             })
             .collect::<Vec<_>>();
-        if !k.factor() {
+        let previous = support
+            .as_ref()
+            .filter(|s| s.width == w)
+            .map(|s| (&s.factor, s.unchanged(&links, self.cells.len())));
+        if !k.factor(previous) {
             return None;
         }
         let mut u = divide::weight(field, &self.cells, planet)
@@ -177,25 +218,32 @@ impl Mesh {
             .flat_map(|g| [f64::from(g.x), f64::from(g.y), 0.])
             .collect::<Vec<_>>();
         k.solve(&mut u);
-        links
-            .into_iter()
-            .map(|(l, key, ks, price)| {
+        let next = support.insert(Arc::new(Support {
+            width: w,
+            cells: self.cells.len(),
+            links,
+            factor: k,
+        }));
+        next.links
+            .iter()
+            .map(|m| {
+                let l = m.link;
                 let mut d = l.deformation(f64::from(w), &u);
                 // Compression closes the face. Only opening, shear and bending pay for a crack.
                 d[0] = d[0].max(0.);
                 let energy = d
                     .into_iter()
-                    .zip(ks)
+                    .zip(m.stiffness)
                     .map(|(x, k)| 0.5 * x * x * k)
                     .sum::<f64>() as f32;
                 let at = field.cell_center(self.cells[l.a]) + l.axis * (0.5 * w);
                 (
-                    key,
+                    m.edge,
                     Face {
                         at,
                         normal: l.axis,
                         energy,
-                        price,
+                        price: m.price,
                     },
                 )
             })
@@ -254,10 +302,15 @@ impl Fault {
         let mut broken = None;
         if groups.is_empty() {
             if mesh.cells.is_empty() {
+                self.support = None;
                 return;
             }
-            let Some((edge, face)) = mesh.peak(f, &state.planets[0], &mut self.report.stressed)
-            else {
+            let Some((edge, face)) = mesh.peak(
+                f,
+                &state.planets[0],
+                &mut self.report.stressed,
+                &mut self.support,
+            ) else {
                 self.report.refused += 1;
                 return;
             };
@@ -295,6 +348,7 @@ impl Fault {
                     blocks.inherit(id, group, &self.open);
                 }
             }
+            self.support = None;
             self.report.falls.push(Fall {
                 tick,
                 pieces,
@@ -316,5 +370,55 @@ pub(crate) fn advance(state: &mut SpacewarsState, tick: u64) {
     if let Some(mut rock) = state.terrain.fracture.as_mut().and_then(|t| t.fault.take()) {
         rock.solve(state, tick);
         state.terrain.fracture.as_mut().unwrap().fault = Some(rock);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::siege::Escape;
+
+    #[test]
+    fn excavation_and_successive_cracks_match_fresh_solves() {
+        let run = Escape::Park;
+        let mut game = run.start(7);
+        for _ in 1..65 {
+            run.step(&mut game);
+        }
+        let fault = |s: &mut siege::Siege| {
+            s.world
+                .terrain
+                .fracture
+                .as_mut()
+                .unwrap()
+                .fault
+                .as_mut()
+                .unwrap()
+                .support
+                .take()
+        };
+        for tick in 65..=67 {
+            let mut cold = game.clone();
+            let old = fault(&mut cold).unwrap();
+            run.step(&mut cold);
+            run.step(&mut game);
+            let expected = cold.fault().unwrap();
+            let actual = game.fault().unwrap();
+            assert_eq!(actual.cracks.len(), (tick - 64) as usize);
+            assert_eq!(actual.stressed.len(), expected.stressed.len());
+            for (a, b) in actual.stressed.iter().zip(&expected.stressed) {
+                assert_eq!((a.at, a.normal, a.price), (b.at, b.normal, b.price));
+                assert_eq!(a.energy.to_bits(), b.energy.to_bits());
+            }
+            let fresh = fault(&mut cold);
+            if tick < 67 {
+                let next = fresh.unwrap();
+                let rows = old.unchanged(&next.links, next.cells);
+                assert!(rows > 0 && rows < next.cells);
+            } else {
+                assert_eq!(actual.falls[0].tick, tick);
+                assert!(fresh.is_none() && fault(&mut game).is_none());
+            }
+        }
     }
 }

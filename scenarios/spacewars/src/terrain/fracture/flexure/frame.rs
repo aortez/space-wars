@@ -241,8 +241,13 @@ impl Link {
         let n = if matches!(self.b, End::Bank(_)) { 3 } else { 6 };
         for (mode, k) in self.modes(l).into_iter().zip(stiffness) {
             for i in 0..n {
+                if mode[i] == 0. {
+                    continue;
+                }
                 for j in 0..n {
-                    factor.add(ids[i], ids[j], mode[i] * mode[j] * k);
+                    if mode[j] != 0. {
+                        factor.add(ids[i], ids[j], mode[i] * mode[j] * k);
+                    }
                 }
             }
         }
@@ -257,11 +262,11 @@ impl Frame {
     fn new(profile: Profile, width: f32) -> Option<Self> {
         let section = Beam::new(pulse::DEPTH, width, width);
         let stiffness = Link::stiffness(section);
-        let mut factor = Band::new(3 * profile.cells.len(), 3 * (profile.rows + 1));
+        let mut factor = Band::new(profile.cells.len(), profile.links.iter().copied());
         for &link in &profile.links {
             link.assemble(&mut factor, f64::from(width), stiffness);
         }
-        factor.factor().then_some(Self {
+        factor.factor(None).then_some(Self {
             profile,
             factor,
             section,

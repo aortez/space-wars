@@ -43,6 +43,66 @@ fn no_artificial_support_for_a_floating_roof() {
 }
 
 #[test]
+fn irregular_rows_match_scalar_elimination_including_fill() {
+    // The long link spans two shorter rows. Eliminating 0 creates an
+    // indirect coupling between 1 and 3, absent from the input.
+    let links = [(0, 1), (1, 2), (0, 3), (2, 4)].map(|(a, b)| Link {
+        a,
+        b: End::Node(b),
+        axis: Vec2::X,
+    });
+    let mut band = Band::new(5, links.into_iter());
+    let mut dense = [[0.0_f64; 15]; 15];
+    for (i, row) in dense.iter_mut().enumerate() {
+        for (j, v) in row[..=i].iter_mut().enumerate() {
+            if i == j {
+                *v = 20. + i as f64;
+            } else if i / 3 == j / 3
+                || links
+                    .iter()
+                    .any(|l| l.a == j / 3 && l.b == End::Node(i / 3))
+            {
+                *v = (3 * i + j + 1) as f64 / 40.;
+            } else {
+                continue;
+            }
+            band.add(i, j, *v);
+        }
+    }
+    assert!(band.factor(None));
+    // Independent dense solve in scalar index order.
+    for i in 0..15 {
+        for j in 0..=i {
+            let mut v = dense[i][j];
+            for (&x, &y) in dense[i][..j].iter().zip(&dense[j]) {
+                v -= x * y;
+            }
+            dense[i][j] = if i == j { v.sqrt() } else { v / dense[j][j] };
+        }
+    }
+    assert_ne!(dense[9][3], 0.);
+    for loaded in 0..15 {
+        let mut f = [0.; 15];
+        f[loaded] = 1.;
+        let mut actual = f;
+        band.solve(&mut actual);
+        for i in 0..15 {
+            for j in 0..i {
+                f[i] -= dense[i][j] * f[j];
+            }
+            f[i] /= dense[i][i];
+        }
+        for i in (0..15).rev() {
+            for j in i + 1..15 {
+                f[i] -= dense[j][i] * f[j];
+            }
+            f[i] /= dense[i][i];
+        }
+        assert_eq!(actual.map(f64::to_bits), f.map(f64::to_bits));
+    }
+}
+
+#[test]
 fn a_detached_foot_is_not_a_second_support() {
     let mut p = profile(Floor::Quarry);
     assert!(p.braced());
