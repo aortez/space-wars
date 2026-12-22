@@ -6,7 +6,11 @@ use engine_common::brain_controls::{
 use engine_rapier::world::polar::policy::CREATURE_SELF_FEATURES;
 pub use engine_rapier::world::polar::{
     PolarSensor,
-    policy::{CREATURE_OBJECT_WIDTH, CreatureObservation},
+    policy::{
+        CREATURE_OBJECT_WIDTH, CreatureObservation, SELF_DIVE_RECHARGING_INDEX,
+        SELF_DIVE_RESERVE_INDEX, SELF_GOAL_RANGE, SELF_LEDGE_GRIP_INDEX, SELF_PREV_CTRL_RANGE,
+        SELF_SUBMERGED_INDEX, SELF_TOUCH_RANGE, SELF_WATER_RANGE,
+    },
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,7 +26,8 @@ use layers::{
 };
 use std::sync::Arc;
 
-pub const ARCHITECTURE: &str = "polar-conv8x8-rayconv-nearfield-diagrec48-hybrid16mgu16-topdown-v7";
+pub const ARCHITECTURE: &str =
+    "polar-conv8x8-rayconv-nearfield-diagrec48-hybrid16mgu16-topdown-water-v8";
 pub const DECISION_TICKS: u32 = 1;
 pub const PARAMETER_LIMIT: f32 = 8.0;
 pub const TRUNK_UNITS: usize = 48;
@@ -85,6 +90,10 @@ pub enum C3Lesion {
     NoFastMem,
     /// Zero the 23x64 polar occupancy grid (`geometry.cells`).
     NoCells,
+    /// Clear the 23x64 polar water coverage map (`geometry.water_cells`), keeping immersion/reserve body state.
+    NoWaterMap,
+    /// Clear the water coverage map and reset water body state (`submerged_fraction`, `dive_reserve_fraction`, `dive_recharging`).
+    NoWater,
     /// Zero the 128 polar depth rays (`geometry.rays`).
     NoRays,
     /// Zero the 8-sector body-touch ring and signed `ledge_grip` (`self_goal[31..40]`).
@@ -99,11 +108,12 @@ pub enum C3Lesion {
 
 impl C3Lesion {
     /// All active (non-`None`) causal knockouts in canonical analysis order.
-    pub const KNOCKOUTS: [Self; 9] = [
+    pub const KNOCKOUTS: [Self; 10] = [
         Self::NoMemory,
         Self::NoSlowMem,
         Self::NoFastMem,
         Self::NoCells,
+        Self::NoWaterMap,
         Self::NoRays,
         Self::NoTouch,
         Self::NoObjects,
@@ -118,6 +128,8 @@ impl C3Lesion {
             Self::NoSlowMem => "no_slow_mem",
             Self::NoFastMem => "no_fast_mem",
             Self::NoCells => "no_cells",
+            Self::NoWaterMap => "no_water_map",
+            Self::NoWater => "no_water",
             Self::NoRays => "no_rays",
             Self::NoTouch => "no_touch",
             Self::NoObjects => "no_objects",
@@ -133,6 +145,8 @@ impl C3Lesion {
             Self::NoSlowMem => "No Slow Mem",
             Self::NoFastMem => "No Fast Mem",
             Self::NoCells => "No Cells",
+            Self::NoWaterMap => "No Water Map",
+            Self::NoWater => "No Water",
             Self::NoRays => "No Rays",
             Self::NoTouch => "No Touch",
             Self::NoObjects => "No Objects",
@@ -148,6 +162,8 @@ impl C3Lesion {
             Self::NoSlowMem => "No Slow",
             Self::NoFastMem => "No Fast",
             Self::NoCells => "No Cell",
+            Self::NoWaterMap => "No H2O",
+            Self::NoWater => "No Wet",
             Self::NoRays => "No Ray",
             Self::NoTouch => "No Tch",
             Self::NoObjects => "No Obj",
@@ -162,13 +178,29 @@ impl C3Lesion {
             Self::NoMemory => Self::NoSlowMem,
             Self::NoSlowMem => Self::NoFastMem,
             Self::NoFastMem => Self::NoCells,
-            Self::NoCells => Self::NoRays,
+            Self::NoCells => Self::NoWaterMap,
+            Self::NoWaterMap => Self::NoWater,
+            Self::NoWater => Self::NoRays,
             Self::NoRays => Self::NoTouch,
             Self::NoTouch => Self::NoObjects,
             Self::NoObjects => Self::NoPrevCtrl,
             Self::NoPrevCtrl => Self::NoGoal,
             Self::NoGoal => Self::None,
         }
+    }
+
+    pub const fn modifies_observation(self) -> bool {
+        matches!(
+            self,
+            Self::NoCells
+                | Self::NoWaterMap
+                | Self::NoWater
+                | Self::NoRays
+                | Self::NoTouch
+                | Self::NoObjects
+                | Self::NoPrevCtrl
+                | Self::NoGoal
+        )
     }
 
     /// Bitmask of recurrent hidden units kept active (`bit i == 1` keeps unit `i`)
@@ -197,11 +229,21 @@ impl C3Lesion {
     pub fn apply_observation(self, observation: &mut CreatureObservation) {
         match self {
             Self::NoCells => observation.geometry.cells.fill([0.0; 2]),
+            Self::NoWaterMap => observation.geometry.water_cells.clear(),
+            Self::NoWater => {
+                observation.geometry.water_cells.clear();
+                observation.self_goal[SELF_SUBMERGED_INDEX] = 0.0;
+                observation.self_goal[SELF_DIVE_RESERVE_INDEX] = observation.self_goal[26];
+                observation.self_goal[SELF_DIVE_RECHARGING_INDEX] = 0.0;
+            }
             Self::NoRays => observation.geometry.rays.fill([0.0; 4]),
-            Self::NoTouch => observation.self_goal[31..40].fill(0.0),
+            Self::NoTouch => {
+                observation.self_goal[SELF_TOUCH_RANGE].fill(0.0);
+                observation.self_goal[SELF_LEDGE_GRIP_INDEX] = 0.0;
+            }
             Self::NoObjects => observation.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
-            Self::NoPrevCtrl => observation.self_goal[27..31].fill(0.0),
-            Self::NoGoal => observation.self_goal[..2].fill(0.0),
+            Self::NoPrevCtrl => observation.self_goal[SELF_PREV_CTRL_RANGE].fill(0.0),
+            Self::NoGoal => observation.self_goal[SELF_GOAL_RANGE].fill(0.0),
             Self::None | Self::NoMemory | Self::NoSlowMem | Self::NoFastMem => {}
         }
     }
@@ -1165,18 +1207,12 @@ impl C3Genome {
             self.forward_lesioned(observation, state, lesion)?
         };
         let mut masked_obs;
-        let obs_ref = match lesion {
-            C3Lesion::NoCells
-            | C3Lesion::NoRays
-            | C3Lesion::NoTouch
-            | C3Lesion::NoObjects
-            | C3Lesion::NoPrevCtrl
-            | C3Lesion::NoGoal => {
-                masked_obs = observation.clone();
-                lesion.apply_observation(&mut masked_obs);
-                &masked_obs
-            }
-            _ => observation,
+        let obs_ref = if lesion.modifies_observation() {
+            masked_obs = observation.clone();
+            lesion.apply_observation(&mut masked_obs);
+            &masked_obs
+        } else {
+            observation
         };
         let mut prev_latch = [0.0_f32; LATCH_UNITS];
         let mask2 = lesion.hidden_mask_for(RECURRENT_UNITS);
@@ -1230,6 +1266,7 @@ impl C3Genome {
                 Inputs {
                     self_goal: &observation.self_goal,
                     cells: &observation.geometry.cells,
+                    water_cells: &observation.geometry.water_cells,
                     rays: &observation.geometry.rays,
                     nearest: &observation.geometry.nearest,
                     objects: &observation.objects,
@@ -1321,18 +1358,12 @@ impl C3Genome {
             return Err(ModelError("invalid C3 recurrent state".into()));
         }
         let mut masked_obs;
-        let obs_ref = match lesion {
-            C3Lesion::NoCells
-            | C3Lesion::NoRays
-            | C3Lesion::NoTouch
-            | C3Lesion::NoObjects
-            | C3Lesion::NoPrevCtrl
-            | C3Lesion::NoGoal => {
-                masked_obs = observation.clone();
-                lesion.apply_observation(&mut masked_obs);
-                &masked_obs
-            }
-            _ => observation,
+        let obs_ref = if lesion.modifies_observation() {
+            masked_obs = observation.clone();
+            lesion.apply_observation(&mut masked_obs);
+            &masked_obs
+        } else {
+            observation
         };
         let mask1 = lesion.hidden_mask_for(TRUNK_UNITS);
         let mask2 = lesion.hidden_mask_for(RECURRENT_UNITS);
@@ -1358,6 +1389,7 @@ impl C3Genome {
                 Inputs {
                     self_goal: &obs_ref.self_goal,
                     cells: &obs_ref.geometry.cells,
+                    water_cells: &obs_ref.geometry.water_cells,
                     rays: &obs_ref.geometry.rays,
                     nearest: &obs_ref.geometry.nearest,
                     objects: &obs_ref.objects,

@@ -791,7 +791,7 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
     activate("training.duck.brain.best");
     assert_eq!(viewer.get_duck_inspect(), 1);
     activate("training.duck.brain.step");
-    wait(&|| viewer.get_duck_drivers().row_count() == 9);
+    wait(&|| viewer.get_duck_drivers().row_count() == 10);
     assert_eq!(
         viewer.get_duck_units().row_count(),
         spacewars_ai::c3::RECURRENT_UNITS
@@ -826,7 +826,7 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
     viewer.invoke_duck_scrub(0.5);
     wait(&|| {
         let (_, _, seeking) = parse_timeline();
-        !seeking && viewer.get_duck_drivers().row_count() == 9
+        !seeking && viewer.get_duck_drivers().row_count() == 10
     });
     let (mid_tick, total_ticks, _) = parse_timeline();
     let expected_mid = (0.5 * total_ticks as f64).round() as u64;
@@ -951,7 +951,9 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
     activate("training.duck.insights");
     assert!(viewer.get_duck_insights());
     wait(&|| {
-        !viewer.get_duck_insights_loading() && viewer.get_duck_insights_senses().row_count() == 8
+        !viewer.get_duck_insights_loading()
+            && viewer.get_duck_insights_senses().row_count()
+                == engine_agent::duck_analysis::SensoryPathway::ALL.len()
     });
     assert!(viewer.get_duck_insights_tiers().row_count() >= 1);
     assert!(viewer.get_duck_insights_archetypes().row_count() >= 1);

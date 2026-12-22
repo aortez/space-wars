@@ -6,7 +6,7 @@ fn saved_genome_reproduces_tournament_draws_and_mutation() {
     let parent = C3Genome::random(42, 0);
     let restored = C3Genome::from_json(&parent.to_json().unwrap()).unwrap();
     assert_eq!(parent.id(), restored.id());
-    assert_eq!(parent.parameter_count(), 19_524);
+    assert_eq!(parent.parameter_count(), 19_836);
     assert_ne!(parent.id(), C3Genome::random(42, 1).id());
     let offspring = |genome: &C3Genome| {
         let mut draws = EvolutionDraws::new(42, 4, 2, b"offspring");
@@ -209,6 +209,7 @@ fn observation() -> CreatureObservation {
         self_goal: [0.; CREATURE_SELF_FEATURES.len()],
         geometry: PolicyGeometry {
             cells: vec![[0., 0.]; 1472],
+            water_cells: vec![],
             rays: vec![[0.; 4]; 128],
             nearest: [0.; 6],
             ray_sources: vec![],
@@ -356,17 +357,21 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
     }
 
     let w = &genome.file.weights;
-    let mut map = vec![0.0; 4 * 23 * 64];
+    obs.geometry.water_cells = (0..23 * 64)
+        .map(|i| (((i * 7) % 5) as f32) * 0.25)
+        .collect();
+    let mut map = vec![0.0; 5 * 23 * 64];
     for r in 0..23 {
         for a in 0..64 {
             let i = r * 64 + a;
             map[i] = obs.geometry.cells[i][0];
             map[23 * 64 + i] = obs.geometry.cells[i][1];
-            map[2 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r] / DISTANCE_SCALE;
-            map[3 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r + 1] / DISTANCE_SCALE;
+            map[2 * 23 * 64 + i] = obs.geometry.water_cells[i];
+            map[3 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r] / DISTANCE_SCALE;
+            map[4 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r + 1] / DISTANCE_SCALE;
         }
     }
-    let m1 = ref_conv::<64>(&map, 4, 23, &w["conv1.weight"], &w["conv1.bias"]);
+    let m1 = ref_conv::<64>(&map, 5, 23, &w["conv1.weight"], &w["conv1.bias"]);
     let m2 = ref_conv::<32>(&m1, 8, 12, &w["conv2.weight"], &w["conv2.bias"]);
     let mut pooled = Vec::with_capacity(192);
     for c in 0..8 {
@@ -779,28 +784,36 @@ fn recurrent_state_persists_across_multi_second_horizon() {
         "coupled recurrent state should retain memory over 60 ticks, got mean sep {coupled_sep}",
     );
 
-    // Single-unit impulse retention |h_u(+1) - h_u(-1)|: the fastest leaky unit
-    // forgets within 1s while the slowest MGU latch retains strong separation
-    // across a 3-second (180-tick) horizon when its gate stays closed.
-    let mut fast_pos = C3State::default();
-    let mut fast_neg = C3State::default();
-    fast_pos.hidden[0] = 1.0;
-    fast_neg.hidden[0] = -1.0;
+    // Single-unit impulse retention |h_u(+1) - h_u(-1)| averaged across 8
+    // random seeds (avoiding single-seed gate-weight luck): the fastest leaky
+    // unit forgets within 1s while the slowest MGU latch retains strong
+    // separation across a 3-second (180-tick) horizon.
+    let mut fast_sum = 0.0_f32;
+    let mut slow_sum = 0.0_f32;
+    for seed in 0..8_u64 {
+        let g = C3Genome::random(seed, 0);
+        let mut fast_pos = C3State::default();
+        let mut fast_neg = C3State::default();
+        fast_pos.hidden[0] = 1.0;
+        fast_neg.hidden[0] = -1.0;
 
-    let mut slow_pos = C3State::default();
-    let mut slow_neg = C3State::default();
-    slow_pos.hidden[RECURRENT_UNITS - 1] = 1.0;
-    slow_neg.hidden[RECURRENT_UNITS - 1] = -1.0;
+        let mut slow_pos = C3State::default();
+        let mut slow_neg = C3State::default();
+        slow_pos.hidden[RECURRENT_UNITS - 1] = 1.0;
+        slow_neg.hidden[RECURRENT_UNITS - 1] = -1.0;
 
-    for _ in 0..180 {
-        genome.infer(&obs, &mut fast_pos).unwrap();
-        genome.infer(&obs, &mut fast_neg).unwrap();
-        genome.infer(&obs, &mut slow_pos).unwrap();
-        genome.infer(&obs, &mut slow_neg).unwrap();
+        for _ in 0..180 {
+            g.infer(&obs, &mut fast_pos).unwrap();
+            g.infer(&obs, &mut fast_neg).unwrap();
+            g.infer(&obs, &mut slow_pos).unwrap();
+            g.infer(&obs, &mut slow_neg).unwrap();
+        }
+        fast_sum += (fast_pos.hidden[0] - fast_neg.hidden[0]).abs();
+        slow_sum +=
+            (slow_pos.hidden[RECURRENT_UNITS - 1] - slow_neg.hidden[RECURRENT_UNITS - 1]).abs();
     }
-    let fast_sep = (fast_pos.hidden[0] - fast_neg.hidden[0]).abs();
-    let slow_sep =
-        (slow_pos.hidden[RECURRENT_UNITS - 1] - slow_neg.hidden[RECURRENT_UNITS - 1]).abs();
+    let fast_sep = fast_sum / 8.0;
+    let slow_sep = slow_sum / 8.0;
     assert!(
         slow_sep > 0.15 && slow_sep > fast_sep * 20.0,
         "slowest MGU latch should retain far more separation over 180 ticks than fastest leaky unit, got slow={slow_sep} fast={fast_sep}",
@@ -1498,4 +1511,88 @@ fn near_field_proximity_expands_close_range_contrast_and_stays_monotonic_with_ze
     assert_eq!((encoded[4], encoded[5]), (0.25, -0.5));
     let zero_d = encoder::encode_near_field_nearest(&[1.0, 0.0, 0.0, 0.0, 0.1, 0.2]);
     assert_eq!(zero_d, [1.0, 1.0, 0.0, 0.0, 0.1, 0.2]);
+}
+
+#[test]
+fn water_map_empty_skip_is_bit_identical_to_zero_layer_and_lesions_mask_water_cleanly() {
+    use engine_rapier::world::polar::policy::{
+        SELF_DIVE_RECHARGING_INDEX, SELF_DIVE_RESERVE_INDEX, SELF_SUBMERGED_INDEX,
+    };
+
+    for seed in [1_u64, 7, 42] {
+        let genome = C3Genome::random(seed, 0);
+        let mut dry = observation();
+        for (i, slot) in dry.self_goal.iter_mut().enumerate() {
+            *slot = ((i as f32) * 0.37).sin() * 0.5;
+        }
+        dry.self_goal[26] = 1.0; // can_dive
+        dry.self_goal[SELF_SUBMERGED_INDEX] = 0.45;
+        dry.self_goal[SELF_DIVE_RESERVE_INDEX] = 0.6;
+        dry.self_goal[SELF_DIVE_RECHARGING_INDEX] = 1.0;
+        for (i, cell) in dry.geometry.cells.iter_mut().enumerate() {
+            *cell = [((i % 5) as f32) * 0.25, (((i * 3) % 5) as f32) * 0.25];
+        }
+
+        let mut zero_water = dry.clone();
+        zero_water.geometry.water_cells = vec![0.0; 1472];
+
+        let mut state_empty = C3State::default();
+        let mut state_zero = C3State::default();
+        for _ in 0..3 {
+            let a_empty = genome.infer(&dry, &mut state_empty).unwrap();
+            let a_zero = genome.infer(&zero_water, &mut state_zero).unwrap();
+            for (u, v) in a_empty.iter().zip(&a_zero) {
+                assert_eq!(u.to_bits(), v.to_bits(), "seed={seed}: {u} vs {v}");
+            }
+            for (u, v) in state_empty.h1.iter().zip(&state_zero.h1) {
+                assert_eq!(u.to_bits(), v.to_bits());
+            }
+            for (u, v) in state_empty.hidden.iter().zip(&state_zero.hidden) {
+                assert_eq!(u.to_bits(), v.to_bits());
+            }
+        }
+
+        // Non-zero water map changes output, and NoWaterMap restores the empty-map output bit-for-bit.
+        let mut wet = dry.clone();
+        wet.geometry.water_cells = (0..1472).map(|i| (((i * 11) % 5) as f32) * 0.25).collect();
+        let mut s_wet = C3State::default();
+        let a_wet = genome.infer(&wet, &mut s_wet).unwrap();
+        let mut s_dry0 = C3State::default();
+        let a_dry0 = genome.infer(&dry, &mut s_dry0).unwrap();
+        assert_ne!(a_wet, a_dry0, "water map must influence v8 outputs");
+
+        let mut s_masked = C3State::default();
+        let a_masked = genome
+            .infer_lesioned(&wet, &mut s_masked, C3Lesion::NoWaterMap)
+            .unwrap();
+        for (u, v) in a_masked.iter().zip(&a_dry0) {
+            assert_eq!(u.to_bits(), v.to_bits());
+        }
+        assert_eq!(s_masked, s_dry0);
+
+        // NoWater clears water_cells and resets water body state to dry rest.
+        let mut reset_obs = wet.clone();
+        C3Lesion::NoWater.apply_observation(&mut reset_obs);
+        assert!(reset_obs.geometry.water_cells.is_empty());
+        assert_eq!(reset_obs.self_goal[SELF_SUBMERGED_INDEX], 0.0);
+        assert_eq!(reset_obs.self_goal[SELF_DIVE_RESERVE_INDEX], 1.0);
+        assert_eq!(reset_obs.self_goal[SELF_DIVE_RECHARGING_INDEX], 0.0);
+
+        // Invalid water_cells length or NaN must be rejected.
+        let mut bad_len = dry.clone();
+        bad_len.geometry.water_cells = vec![0.0; 10];
+        assert!(
+            genome
+                .infer_with_state(&bad_len, &C3State::default())
+                .is_err()
+        );
+        let mut bad_nan = dry.clone();
+        bad_nan.geometry.water_cells = vec![0.0; 1472];
+        bad_nan.geometry.water_cells[42] = f32::NAN;
+        assert!(
+            genome
+                .infer_with_state(&bad_nan, &C3State::default())
+                .is_err()
+        );
+    }
 }

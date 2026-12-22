@@ -140,9 +140,11 @@ counts. Omit the deadline for an open-ended attempt.
 
 The [creature encoder](../../crates/engine-rapier/src/world/polar/policy/creature.rs)
 continues to project only the destination and velocity from the request into
-`creature_polar_v3` (40 self fields: the 31 motion/body/`prev_ctrl` fields plus
+`creature_polar_v4` (43 self fields: the 31 motion/body/`prev_ctrl` fields,
 the 8-sector gravity-upright body-touch ring `touch_e..touch_se` and signed
-`ledge_grip`). Its self fields still cannot distinguish a pass from a stop at
+`ledge_grip`, plus live post-step `submerged_fraction`, pace-adjusted
+`dive_reserve_fraction`, and `dive_recharging`, along with an optional
+`water_coverage` polar map channel over swimmable basins). Its self fields still cannot distinguish a pass from a stop at
 the same point. Introduce a new schema when a recipe varies these requirements
 within a run. Pair optional inputs with presence bits and test a close-range
 offset in the gravity-aligned frame, divided by the requested radius and
@@ -182,17 +184,19 @@ lips and shortens edge-triggered re-jump latency. The genome and replay record
 the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
 · [#753](https://github.com/aortez/space-wars/issues/753)
 
-The creature C3 currently has 19,524 parameters across 15 logical layers
-(`polar-conv8x8-rayconv-nearfield-diagrec48-hybrid16mgu16-topdown-v7`, building
-on the earlier 18,804-parameter `topdown-v6`, 18,292-parameter
-`hybrid16mgu16-v5`, 17,012-parameter `leaky32-v4`, 47,444-parameter
-`leaky64x64-v3`, 42,740-parameter MGU-16 sidecar, and 39,124-parameter
-stateless trunk): `cells` uses `conv1 -> conv2 -> pool -> map_fc (192->16)`,
+The creature C3 currently has 19,836 parameters across 15 logical layers
+(`polar-conv8x8-rayconv-nearfield-diagrec48-hybrid16mgu16-topdown-water-v8`,
+building on the earlier 19,524-parameter `topdown-v7`, 18,804-parameter
+`topdown-v6`, 18,292-parameter `hybrid16mgu16-v5`, 17,012-parameter
+`leaky32-v4`, 47,444-parameter `leaky64x64-v3`, 42,740-parameter MGU-16
+sidecar, and 39,124-parameter stateless trunk): `cells` uses a 3-dynamic-channel
+`conv1` (solid sampled, solid overlap, optional `water_coverage` skipped bit-identically
+when dry) `-> conv2 -> pool -> map_fc (192->16)`,
 `rays` uses a 2-layer 1D circular conv with near-field inverse-proximity
 scaling (`hit / (1 + d_body_lengths / 2)`) and pre-folded `(sin, cos)` bearings
 (`ray_conv1 -> ray_conv2 -> 16-sector max-pool -> ray_fc (128->16)`), `objects`
-uses masked set attention whose `query` (`56->32`) reads
-`[self_goal(40), prev_latch(16)]` for top-down memory-steered object selection,
+uses masked set attention whose `query` (`59->32`) reads
+`[self_goal(43), prev_latch(16)]` for top-down memory-steered object selection,
 `h1` has 48 diagonal leaky units, and `h2` has 32 hybrid recurrent units: 16
 fast leaky units (`u00..u15`, `α ∈ [0.02, 0.98]`) paired with 16 Minimal Gated
 Unit (MGU) input-gated latches (`u16..u31`, `latch_gate` with closed-by-default
@@ -404,7 +408,7 @@ sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
   an island receives `≥ 2` local NES slots (falling back to a single proposal
   or probe when an island gets only 1 slot). In generation summaries,
   `mutation.perturbations` is a rounded, share-weighted nominal budget while
-  the `nes` operator itself perturbs all 19,524 parameters densely at
+  the `nes` operator itself perturbs all 19,836 parameters densely at
   `0.08 × σ`. Per-island NES state persists atomically in `nes/<gen>.bin` and
   resets before breeding on evaluation/island-partition edits and after
   curriculum graduations.

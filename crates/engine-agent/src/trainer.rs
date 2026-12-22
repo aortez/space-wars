@@ -2,7 +2,10 @@
 //! and commits one scored generation at a time.
 use crate::{
     creature_task::{self, CreatureCase},
-    duck_recipe::{self, DuckControls, Fitness, Score, Visit},
+    duck_recipe::{
+        self, DuckControls, DuckSwimCase, DuckSwimPairFitness, DuckSwimProgress, DuckSwimScore,
+        Fitness, Score, Visit,
+    },
     evolution::runtime_id,
     training_workers::{EpisodePool, WorkerConfig, WorkerControl},
 };
@@ -30,6 +33,7 @@ mod tests;
 pub use crate::duck_recipe::MirrorAggregation;
 pub use selection::{
     ArmStats, MIGRATION_INTERVAL, MIN_ARM_SHARE, Mutation, MutationArm, MutationStats, Phase,
+    SelectionKey,
 };
 pub use store::Contract as TrainerContract;
 
@@ -112,6 +116,18 @@ pub struct TrainerConfig {
     /// How left- and right-door scores combine across mirrored course pairs.
     #[serde(default)]
     pub mirror_aggregation: MirrorAggregation,
+    /// Add one seeded 15-second mirrored composite bank-to-bank swim pair each
+    /// generation alongside the dry courses (`CreatureTask::ClockDuck` only).
+    #[serde(default)]
+    pub swim_lesson: bool,
+    /// Weight assigned to global swim percentile rank in multi-objective
+    /// breeding (`0.0..=0.5`, default `0.20`) when `swim_lesson` is enabled.
+    #[serde(default = "default_swim_weight")]
+    pub swim_weight: f32,
+    /// Mask polar `water_coverage` to empty while preserving immersion, dive
+    /// reserve, and recharge body state (matched-shape A/B water-vision control).
+    #[serde(default)]
+    pub mask_water_map: bool,
 }
 
 fn default_target_cpu_percent() -> u8 {
@@ -124,6 +140,10 @@ fn default_islands() -> usize {
 
 fn default_migration_interval() -> u32 {
     MIGRATION_INTERVAL
+}
+
+fn default_swim_weight() -> f32 {
+    0.20
 }
 
 impl Default for TrainerConfig {
@@ -159,6 +179,9 @@ impl Default for TrainerConfig {
             migration_interval: default_migration_interval(),
             curriculum_review: CurriculumReviewMode::default(),
             mirror_aggregation: MirrorAggregation::default(),
+            swim_lesson: false,
+            swim_weight: default_swim_weight(),
+            mask_water_map: false,
         }
     }
 }
@@ -244,6 +267,12 @@ impl TrainerConfig {
         }
         if self.auto_curriculum && self.case_mix.iter().any(|p| p.curriculum_tier().is_none()) {
             return Err("Auto curriculum requires tiered curriculum course patterns".into());
+        }
+        if self.swim_lesson && self.task != CreatureTask::ClockDuck {
+            return Err("Swim lessons are supported only for the Clock duck task".into());
+        }
+        if !self.swim_weight.is_finite() || !(0.0..=0.5).contains(&self.swim_weight) {
+            return Err("Choose a swim_weight between 0.0 and 0.5".into());
         }
         creature_task::training_cases(self.task, self.seed, 0, &self.case_mix, 1)
             .map_err(reason)?;
@@ -458,6 +487,47 @@ pub struct GenerationSummary {
     /// Weight-space diversity across the kept breeding population and islands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diversity: Option<PopulationDiversity>,
+    /// Composite swim-lesson progress, NES dry/wet rank diagnostics, and
+    /// separate dual-qualified live candidate when `config.swim_lesson` is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swim: Option<SwimSummary>,
+}
+
+/// Separate live Clock candidate tracked independently of the dry curriculum
+/// benchmark champion: requires demonstrated two-way swimming alongside dry
+/// retention so marginal early swim scores never veto dry tier progress while
+/// deployment still selects a verified swimmer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveChampion {
+    pub genome: String,
+    pub generation: u32,
+    pub dry_fitness: Fitness,
+    pub swim_both_ways: u32,
+    pub swim_completed: u32,
+    pub swim_visits: u32,
+    pub swim_median: DuckSwimPairFitness,
+}
+
+/// Per-generation composite swim lesson telemetry and NES dry/wet diagnostics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwimSummary {
+    pub submerged_case: bool,
+    pub completion_fraction: f32,
+    pub both_ways_fraction: f32,
+    pub underwater_fraction: f32,
+    pub surface_fraction: f32,
+    pub far_bank_fraction: f32,
+    pub mean_stages: f32,
+    pub mean_leg_progress: f32,
+    pub nes_pairs: u32,
+    pub nes_dry_ties: u32,
+    pub nes_conflicts: u32,
+    pub nes_wet_decided: u32,
+    pub best_swim: DuckSwimPairFitness,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_champion: Option<LiveChampion>,
 }
 
 /// An automatic 2D curriculum tier advance triggered at the end of a generation.
@@ -686,7 +756,7 @@ fn summarize_generation_behavior<'a>(
     })
 }
 
-fn summarize_diversity(islands: &[Vec<(Arc<C3Genome>, Fitness)>]) -> Option<PopulationDiversity> {
+fn summarize_diversity<T>(islands: &[Vec<(Arc<C3Genome>, T)>]) -> Option<PopulationDiversity> {
     let total: usize = islands.iter().map(Vec::len).sum();
     if total == 0 {
         return None;
@@ -1347,7 +1417,10 @@ impl Trainer {
                 || active_tier != self.state.curriculum_tier
                 || config.case_mix != prev_effective.case_mix
                 || config.curriculum_review != prev_effective.curriculum_review
-                || config.mirror_aggregation != prev_effective.mirror_aggregation);
+                || config.mirror_aggregation != prev_effective.mirror_aggregation
+                || config.swim_lesson != prev_effective.swim_lesson
+                || config.swim_weight.to_bits() != prev_effective.swim_weight.to_bits()
+                || config.mask_water_map != prev_effective.mask_water_map);
         let islands_changed = self.latest.is_some() && {
             let parent_count = self.population.len();
             let prev_n = prev_effective
@@ -1418,8 +1491,13 @@ impl Trainer {
                 &tasks,
                 || on_start(generation, &config, latest.clone()),
                 |&(slot, case)| {
-                    let visit = duck_recipe::run_model(cases[case], &population[slot], true)
-                        .map_err(reason)?;
+                    let visit = duck_recipe::run_model_masked(
+                        cases[case],
+                        &population[slot],
+                        true,
+                        config.mask_water_map,
+                    )
+                    .map_err(reason)?;
                     let replay = Arc::new(Replay {
                         generation,
                         genome_id: population[slot].id().into(),
@@ -1452,13 +1530,59 @@ impl Trainer {
                 )
             })
             .collect();
+        let swim_eval = if config.swim_lesson {
+            let swim_seed = swim_gen_seed(config.seed, generation);
+            let swim_pair = DuckSwimCase::pair_for_seed(swim_seed);
+            let swim_tasks: Vec<(usize, usize)> = (0..population.len())
+                .flat_map(|slot| [(slot, 0), (slot, 1)])
+                .collect();
+            let swim_progress: Vec<DuckSwimProgress> = self
+                .pool
+                .map(&swim_tasks, |&(slot, door)| {
+                    duck_recipe::run_swim_model(
+                        swim_pair[door],
+                        &population[slot],
+                        config.mask_water_map,
+                    )
+                    .map_err(reason)
+                })
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()?;
+            let swim_fitness: Vec<DuckSwimPairFitness> = swim_progress
+                .chunks_exact(2)
+                .map(|pair| {
+                    DuckSwimPairFitness::from_pair(
+                        DuckSwimScore::from_progress(pair[0]),
+                        DuckSwimScore::from_progress(pair[1]),
+                    )
+                })
+                .collect();
+            let selection_keys =
+                selection::blended_selection_keys(&fitness, &swim_fitness, config.swim_weight);
+            Some((
+                swim_pair[0].submerged_target,
+                swim_progress,
+                swim_fitness,
+                selection_keys,
+            ))
+        } else {
+            None
+        };
+        let swim_visit_count = swim_eval.as_ref().map_or(0, |(_, prog, _, _)| prog.len());
         let ranked = selection::rank(&fitness, first_child);
         let leader = ranked[0];
-        let (leader_island, leader_arm) = if leader < first_child {
+        let (leader_island, dry_leader_arm) = if leader < first_child {
             (selection::island_of(&plan.parent_ranges, leader), None)
         } else {
             let meta = &plan.children[leader - first_child];
             (meta.island, Some(meta.arm))
+        };
+        let (blended_leader, leader_arm) = if let Some((_, _, _, sel_keys)) = &swim_eval {
+            let bl = selection::rank(sel_keys, first_child)[0];
+            let arm = (bl >= first_child).then(|| plan.children[bl - first_child].arm);
+            (bl, arm)
+        } else {
+            (leader, dry_leader_arm)
         };
         let mut phase = self.state.phase.clone();
         let mut checked = 0usize;
@@ -1630,9 +1754,42 @@ impl Trainer {
                 / fitness.len() as f64)
                 .sqrt()
         });
+        let mut next_live_champion = self.state.live_champion.clone();
+        let mut live_champion_genome: Option<Arc<C3Genome>> = None;
+        if let Some((_, _, swim_fitness, _)) = &swim_eval {
+            let cand_swim = swim_fitness[blended_leader];
+            let cand_id = population[blended_leader].id();
+            let incumbent_id = next_live_champion.as_ref().map(|c| c.genome.as_str());
+            let worth_checking = cand_swim.worse.completed
+                && incumbent_id != Some(cand_id)
+                && next_live_champion.as_ref().is_none_or(|inc| {
+                    inc.swim_both_ways < 3 || fitness[blended_leader] >= inc.dry_fitness
+                });
+            if worth_checking {
+                let (cand_live, extra) = self.evaluate_live_champion(
+                    &config,
+                    generation,
+                    active_tier,
+                    &population[blended_leader],
+                    (blended_leader == leader)
+                        .then(|| robust.as_ref())
+                        .flatten(),
+                )?;
+                checked += extra;
+                if let Some(candidate) = cand_live {
+                    let promote_live = next_live_champion
+                        .as_ref()
+                        .is_none_or(|inc| live_champion_key(&candidate) > live_champion_key(inc));
+                    if promote_live {
+                        live_champion_genome = Some(population[blended_leader].clone());
+                        next_live_champion = Some(candidate);
+                    }
+                }
+            }
+        }
         let num_islands = plan.parent_ranges.len();
         let mut survived_mask = vec![false; population.len()];
-        let mut island_survivors: Vec<Vec<(Arc<C3Genome>, Fitness)>> =
+        let mut island_survivors: Vec<Vec<(Arc<C3Genome>, (Fitness, Option<SelectionKey>))>> =
             Vec::with_capacity(num_islands);
         for island_idx in 0..num_islands {
             let mut candidates: Vec<usize> = plan.parent_ranges[island_idx].clone().collect();
@@ -1643,15 +1800,21 @@ impl Trainer {
                 .child_ranges
                 .get(island_idx)
                 .map_or_else(|| plan.parent_ranges[island_idx].len(), |r| r.len());
-            let kept_idx =
-                selection::keep_subset(&candidates, &fitness, &population, first_child, target_len);
+            let kept_idx = if let Some((_, _, _, sel_keys)) = &swim_eval {
+                selection::keep_subset(&candidates, sel_keys, &population, first_child, target_len)
+            } else {
+                selection::keep_subset(&candidates, &fitness, &population, first_child, target_len)
+            };
             for &idx in &kept_idx {
                 survived_mask[idx] = true;
             }
             island_survivors.push(
                 kept_idx
                     .into_iter()
-                    .map(|idx| (population[idx].clone(), fitness[idx]))
+                    .map(|idx| {
+                        let sel = swim_eval.as_ref().map(|(_, _, _, sk)| sk[idx]);
+                        (population[idx].clone(), (fitness[idx], sel))
+                    })
                     .collect(),
             );
         }
@@ -1670,17 +1833,26 @@ impl Trainer {
         {
             (isl, false)
         } else {
-            let (champ_genome, champ_fitness) =
+            let (champ_genome, champ_fitness, champ_sel) =
                 if let Some(idx) = population.iter().position(|g| g.id() == champion.genome) {
-                    (population[idx].clone(), fitness[idx])
+                    (
+                        population[idx].clone(),
+                        fitness[idx],
+                        swim_eval.as_ref().map(|(_, _, _, sk)| sk[idx]),
+                    )
                 } else {
                     (
                         Arc::new(store::load_genome(&self.dir, &champion.genome)?),
                         champion.fitness,
+                        swim_eval.as_ref().map(|_| SelectionKey {
+                            blended_rank: 0,
+                            dry: champion.fitness,
+                            swim: DuckSwimPairFitness::default(),
+                        }),
                     )
                 };
             if let Some(slot) = island_survivors[target_champion_island].last_mut() {
-                *slot = (champ_genome, champ_fitness);
+                *slot = (champ_genome, (champ_fitness, champ_sel));
             }
             (target_champion_island, true)
         };
@@ -1697,10 +1869,18 @@ impl Trainer {
 
         let mut survivors = Vec::with_capacity(config.population);
         let mut survivor_fitness = Vec::with_capacity(config.population);
+        let mut survivor_selection_keys = if swim_eval.is_some() {
+            Vec::with_capacity(config.population)
+        } else {
+            Vec::new()
+        };
         for island in island_survivors {
-            for (genome, fit) in island {
+            for (genome, (fit, sel)) in island {
                 survivors.push(genome);
                 survivor_fitness.push(fit);
+                if let Some(key) = sel {
+                    survivor_selection_keys.push(key);
+                }
             }
         }
 
@@ -1718,7 +1898,12 @@ impl Trainer {
             let slot = first_child + c_idx;
             let entry = &mut arm_stats[meta.arm.index()];
             entry.children += 1;
-            if fitness[slot] > fitness[meta.parent_slot] {
+            let beat = if let Some((_, _, _, sel_keys)) = &swim_eval {
+                sel_keys[slot] > sel_keys[meta.parent_slot]
+            } else {
+                fitness[slot] > fitness[meta.parent_slot]
+            };
+            if beat {
                 entry.beat_parent += 1;
                 total_beat_parent += 1;
             }
@@ -1761,6 +1946,10 @@ impl Trainer {
         if eval_changed || curriculum_graduation.is_some() {
             next_portfolio.reset();
         }
+        let mut nes_pair_count = 0u32;
+        let mut nes_dry_ties = 0u32;
+        let mut nes_conflicts = 0u32;
+        let mut nes_wet_decided = 0u32;
         if curriculum_graduation.is_some() || !config.adaptive_mutation {
             next_nes.reset();
             next_nes_bases.clear();
@@ -1780,35 +1969,82 @@ impl Trainer {
                 {
                     next_nes.clear_island(island_idx);
                 }
-                let pairs: Vec<(Fitness, Fitness, &[f32])> = plan
-                    .nes_pairs
-                    .iter()
-                    .filter(|p| p.island == island_idx)
-                    .map(|p| {
-                        (
-                            fitness[first_child + p.plus_child],
-                            fitness[first_child + p.minus_child],
-                            p.eps.as_slice(),
-                        )
-                    })
-                    .collect();
-                let grad = selection::rank_nes_gradient(&pairs);
+                let grad = if let Some((_, _, swim_fit, sel_keys)) = &swim_eval {
+                    let pairs: Vec<(SelectionKey, SelectionKey, &[f32])> = plan
+                        .nes_pairs
+                        .iter()
+                        .filter(|p| p.island == island_idx)
+                        .map(|p| {
+                            let pi = first_child + p.plus_child;
+                            let mi = first_child + p.minus_child;
+                            let dry_cmp = fitness[pi].cmp(&fitness[mi]);
+                            let wet_cmp = swim_fit[pi].cmp(&swim_fit[mi]);
+                            let sel_cmp = sel_keys[pi].cmp(&sel_keys[mi]);
+                            nes_pair_count += 1;
+                            if dry_cmp == std::cmp::Ordering::Equal {
+                                nes_dry_ties += 1;
+                            }
+                            if dry_cmp != std::cmp::Ordering::Equal
+                                && wet_cmp != std::cmp::Ordering::Equal
+                                && dry_cmp != wet_cmp
+                            {
+                                nes_conflicts += 1;
+                            }
+                            if sel_cmp != dry_cmp && sel_cmp != std::cmp::Ordering::Equal {
+                                nes_wet_decided += 1;
+                            }
+                            (sel_keys[pi], sel_keys[mi], p.eps.as_slice())
+                        })
+                        .collect();
+                    selection::rank_nes_gradient(&pairs)
+                } else {
+                    let pairs: Vec<(Fitness, Fitness, &[f32])> = plan
+                        .nes_pairs
+                        .iter()
+                        .filter(|p| p.island == island_idx)
+                        .map(|p| {
+                            (
+                                fitness[first_child + p.plus_child],
+                                fitness[first_child + p.minus_child],
+                                p.eps.as_slice(),
+                            )
+                        })
+                        .collect();
+                    selection::rank_nes_gradient(&pairs)
+                };
                 next_nes.update_island(island_idx, grad);
             }
         }
 
-        // The kept genomes, NES base anchors, and the children that the record replays.
+        // The kept genomes, NES base anchors, live candidate, and replayed children.
         let replayed = [sample_slot, last_index / cases.len()].map(|i| population[i].clone());
         let mut to_save =
-            Vec::with_capacity(survivors.len() + replayed.len() + next_nes_bases.len());
+            Vec::with_capacity(survivors.len() + replayed.len() + next_nes_bases.len() + 1);
         to_save.extend(survivors.iter().cloned());
         to_save.extend(replayed);
         to_save.extend(next_nes_bases.iter().flatten().cloned());
+        if let Some(live_g) = live_champion_genome {
+            to_save.push(live_g);
+        }
         store::save_population(&self.dir, &to_save)?;
         let behavior = summarize_generation_behavior(
             results.iter().map(|r| &r.visit),
             primary_tier_pattern(config.task, active_tier),
         );
+        let swim = swim_eval
+            .as_ref()
+            .map(|(submerged_case, progress, swim_fit, _)| {
+                summarize_swim_generation(
+                    *submerged_case,
+                    progress,
+                    swim_fit,
+                    nes_pair_count,
+                    nes_dry_ties,
+                    nes_conflicts,
+                    nes_wet_decided,
+                    next_live_champion.clone(),
+                )
+            });
         let elapsed_seconds = start.elapsed().as_secs_f64();
         let record = Generation {
             report: GenerationSummary {
@@ -1824,12 +2060,14 @@ impl Trainer {
                 mean_terms,
                 spread_terms,
                 elapsed_seconds,
-                episodes_per_second: (tasks.len() + checked) as f64 / elapsed_seconds,
+                episodes_per_second: (tasks.len() + swim_visit_count + checked) as f64
+                    / elapsed_seconds,
                 curriculum_tier: active_tier,
                 curriculum_graduation,
                 behavior,
                 mutation_stats,
                 diversity,
+                swim,
             },
             current,
             best,
@@ -1852,6 +2090,8 @@ impl Trainer {
             champion_island,
             &next_nes,
             nes_base_ids,
+            survivor_selection_keys,
+            next_live_champion,
         )?;
         self.population = survivors;
         self.state = next;
@@ -1942,7 +2182,8 @@ impl Trainer {
         let visits = self
             .pool
             .map(&cases, |&case| {
-                duck_recipe::run_model(case, leader, false).map_err(reason)
+                duck_recipe::run_model_masked(case, leader, false, config.mask_water_map)
+                    .map_err(reason)
             })
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
@@ -2013,7 +2254,8 @@ impl Trainer {
         let visits = self
             .pool
             .map(&cases, |&case| {
-                duck_recipe::run_model(case, genome, false).map_err(reason)
+                duck_recipe::run_model_masked(case, genome, false, config.mask_water_map)
+                    .map_err(reason)
             })
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
@@ -2078,7 +2320,8 @@ impl Trainer {
         let visits = self
             .pool
             .map(&cases, |&case| {
-                duck_recipe::run_model(case, champion, false).map_err(reason)
+                duck_recipe::run_model_masked(case, champion, false, config.mask_water_map)
+                    .map_err(reason)
             })
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
@@ -2097,7 +2340,9 @@ impl Trainer {
             })
             .expect("at least one rebaseline visit")
             .case;
-        let recorded = duck_recipe::run_model(best_case, champion, true).map_err(reason)?;
+        let recorded =
+            duck_recipe::run_model_masked(best_case, champion, true, config.mask_water_map)
+                .map_err(reason)?;
         let replay = Replay {
             generation: champion_generation,
             genome_id: champion.id().into(),
@@ -2130,11 +2375,101 @@ impl Trainer {
         let visits = self
             .pool
             .map(&cases, |&case| {
-                duck_recipe::run_model(case, champion, false).map_err(reason)
+                duck_recipe::run_model_masked(case, champion, false, config.mask_water_map)
+                    .map_err(reason)
             })
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
         Ok((merged(&visits, config.mirror_aggregation), visits.len()))
+    }
+
+    /// Evaluates a candidate live Clock swimmer on 4 fresh held-out composite
+    /// swim pairs (3 submerged + 1 surface-only = 8 visits) plus dry robust
+    /// and earlier-tier retention checks. Returns `Ok((Some(LiveChampion), visits))`
+    /// only when dry retention passes and the candidate completes at least 2/4
+    /// held-out swim pairs in both directions.
+    fn evaluate_live_champion(
+        &self,
+        config: &TrainerConfig,
+        generation: u32,
+        active_tier: Option<u8>,
+        candidate: &Arc<C3Genome>,
+        reusable_robust: Option<&RobustCheck>,
+    ) -> Result<(Option<LiveChampion>, usize), String> {
+        let mut total_checked = 0usize;
+        let base_seed = swim_gen_seed(config.seed, generation) ^ 0x4C49_5645_5357_494D;
+        let mut swim_cases = Vec::with_capacity(8);
+        for pair_idx in 0_u64..4 {
+            let s = base_seed.wrapping_add(pair_idx.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let mut pair = DuckSwimCase::pair_for_seed(s);
+            let submerged = pair_idx < 3;
+            pair[0].submerged_target = submerged;
+            pair[1].submerged_target = submerged;
+            swim_cases.extend(pair);
+        }
+        let swim_progress: Vec<DuckSwimProgress> = self
+            .pool
+            .map(&swim_cases, |&case| {
+                duck_recipe::run_swim_model(case, candidate, config.mask_water_map).map_err(reason)
+            })
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        total_checked += swim_progress.len();
+
+        let mut pair_scores: Vec<DuckSwimPairFitness> = swim_progress
+            .chunks_exact(2)
+            .map(|p| {
+                DuckSwimPairFitness::from_pair(
+                    DuckSwimScore::from_progress(p[0]),
+                    DuckSwimScore::from_progress(p[1]),
+                )
+            })
+            .collect();
+        let swim_both_ways = pair_scores.iter().filter(|p| p.worse.completed).count() as u32;
+        let swim_completed = swim_progress.iter().filter(|p| p.completed).count() as u32;
+        if swim_both_ways < 2 {
+            return Ok((None, total_checked));
+        }
+        pair_scores.sort();
+        let swim_median = pair_scores[pair_scores.len() / 2];
+
+        let (dry_fitness, review_passed) = if let Some(rob) = reusable_robust
+            && rob.genome == candidate.id()
+        {
+            (rob.fitness, rob.review.as_ref().is_none_or(|r| r.passed))
+        } else {
+            let (rob, extra) = self.robust_check(
+                config,
+                generation,
+                active_tier,
+                candidate,
+                Fitness::default(),
+                None,
+            )?;
+            total_checked += extra;
+            let Some(check) = rob else {
+                return Ok((None, total_checked));
+            };
+            (
+                check.fitness,
+                check.review.as_ref().is_none_or(|r| r.passed),
+            )
+        };
+        if !review_passed {
+            return Ok((None, total_checked));
+        }
+        Ok((
+            Some(LiveChampion {
+                genome: candidate.id().into(),
+                generation,
+                dry_fitness,
+                swim_both_ways,
+                swim_completed,
+                swim_visits: swim_progress.len() as u32,
+                swim_median,
+            }),
+            total_checked,
+        ))
     }
 
     /// The genomes a generation scores: the kept ones laid out by island, then
@@ -2206,15 +2541,23 @@ impl Trainer {
         let mut nes_pairs = Vec::new();
         let mut nes_bases = Vec::with_capacity(num_islands);
         let mut nes_invalidated = Vec::with_capacity(num_islands);
+        let use_selection_keys = self.state.selection_keys.len() == self.population.len();
         for (island_idx, (p_range, c_range)) in parent_ranges.iter().zip(&child_ranges).enumerate()
         {
             let p_fit = &self.state.fitness[p_range.clone()];
+            let p_sel = use_selection_keys.then(|| &self.state.selection_keys[p_range.clone()]);
             let leader_slot = p_range
                 .clone()
                 .max_by(|&a, &b| {
-                    self.state.fitness[a]
-                        .cmp(&self.state.fitness[b])
-                        .then(b.cmp(&a))
+                    if use_selection_keys {
+                        self.state.selection_keys[a]
+                            .cmp(&self.state.selection_keys[b])
+                            .then(b.cmp(&a))
+                    } else {
+                        self.state.fitness[a]
+                            .cmp(&self.state.fitness[b])
+                            .then(b.cmp(&a))
+                    }
                 })
                 .unwrap_or(p_range.start);
             let leader_genome = Arc::clone(&self.population[leader_slot]);
@@ -2343,7 +2686,11 @@ impl Trainer {
                 }
                 let mut draws =
                     EvolutionDraws::new(config.seed, generation as usize, child_idx, b"offspring");
-                let local_parent = selection::tournament(p_fit, config.tournament, &mut draws);
+                let local_parent = if let Some(sel) = p_sel {
+                    selection::tournament(sel, config.tournament, &mut draws)
+                } else {
+                    selection::tournament(p_fit, config.tournament, &mut draws)
+                };
                 let parent_slot = p_range.start + local_parent;
                 let spec = if config.adaptive_mutation {
                     selection::arm_spec(arm, baseline, phase_now)
@@ -2441,6 +2788,65 @@ fn summarize_review_retention(visits: &[Visit]) -> ReviewRetention {
         min_exits,
         passed,
         tiers,
+    }
+}
+
+fn swim_gen_seed(run_seed: u64, generation: u32) -> u64 {
+    run_seed
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(u64::from(generation).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+        ^ 0x5357_494D_4745_4E38
+}
+
+fn live_champion_key(c: &LiveChampion) -> (bool, Fitness, u32, u32, DuckSwimPairFitness) {
+    (
+        c.swim_both_ways >= 3,
+        c.dry_fitness,
+        c.swim_both_ways,
+        c.swim_completed,
+        c.swim_median,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn summarize_swim_generation(
+    submerged_case: bool,
+    progress: &[DuckSwimProgress],
+    pair_fitness: &[DuckSwimPairFitness],
+    nes_pairs: u32,
+    nes_dry_ties: u32,
+    nes_conflicts: u32,
+    nes_wet_decided: u32,
+    live_champion: Option<LiveChampion>,
+) -> SwimSummary {
+    let visits = progress.len().max(1) as f32;
+    let pairs = pair_fitness.len().max(1) as f32;
+    let completed = progress.iter().filter(|p| p.completed).count() as f32;
+    let both_ways = pair_fitness.iter().filter(|p| p.worse.completed).count() as f32;
+    let underwater = progress.iter().filter(|p| p.underwater_reached).count() as f32;
+    let surface = progress.iter().filter(|p| p.surface_reached).count() as f32;
+    let far_bank = progress.iter().filter(|p| p.far_bank_landed).count() as f32;
+    let stages_sum: f32 = progress.iter().map(|p| f32::from(p.stages_reached)).sum();
+    let leg_sum: f32 = progress
+        .iter()
+        .map(|p| p.leg_progress_milli as f32 / 1000.0)
+        .sum();
+    let best_swim = pair_fitness.iter().copied().max().unwrap_or_default();
+    SwimSummary {
+        submerged_case,
+        completion_fraction: completed / visits,
+        both_ways_fraction: both_ways / pairs,
+        underwater_fraction: underwater / visits,
+        surface_fraction: surface / visits,
+        far_bank_fraction: far_bank / visits,
+        mean_stages: stages_sum / visits,
+        mean_leg_progress: leg_sum / visits,
+        nes_pairs,
+        nes_dry_ties,
+        nes_conflicts,
+        nes_wet_decided,
+        best_swim,
+        live_champion,
     }
 }
 

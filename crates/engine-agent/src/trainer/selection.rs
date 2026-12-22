@@ -1,9 +1,78 @@
 //! Evolution selection, island demes, adaptive mutation portfolio, and phase
 //! tracking. Fitness compares term by term, so ties are exact.
-use crate::duck_recipe::Fitness;
+use crate::duck_recipe::{DuckSwimPairFitness, Fitness};
 use serde::{Deserialize, Serialize};
 use spacewars_ai::c3::{C3Genome, EvolutionDraws, PARAMETER_LIMIT};
 use std::{ops::Range, sync::Arc};
+
+/// Multi-objective breeding selection key combining a global tie-averaged
+/// percentile rank across all candidates on the same generation's courses with
+/// exact dry and swim tie-breakers. Because `blended_rank` is computed globally
+/// across the whole generation, migrants copied by [`migrate_ring`] remain
+/// directly comparable across islands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectionKey {
+    /// Scaled global tie-averaged percentile rank (`0..=1_000_000_000`).
+    pub blended_rank: u64,
+    pub dry: Fitness,
+    pub swim: DuckSwimPairFitness,
+}
+
+/// Computes exact tie-averaged normalized percentile ranks in `[0.0, 1.0]`
+/// for `keys` (0.0 = worst, 1.0 = best; ties receive the midpoint rank).
+pub(super) fn tie_averaged_percentiles<K: Ord>(keys: &[K]) -> Vec<f64> {
+    let n = keys.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![0.5];
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
+    let denom = (n - 1) as f64;
+    let mut out = vec![0.0_f64; n];
+    let mut start = 0usize;
+    while start < n {
+        let mut end = start + 1;
+        while end < n && keys[order[end]] == keys[order[start]] {
+            end += 1;
+        }
+        let avg = 0.5 * (start + end - 1) as f64 / denom;
+        for &idx in &order[start..end] {
+            out[idx] = avg;
+        }
+        start = end;
+    }
+    out
+}
+
+/// Builds global tie-averaged blended breeding keys (`(1 - w) * dry_pct + w * swim_pct`)
+/// across all candidates evaluated on the same generation's dry and swim courses.
+pub(super) fn blended_selection_keys(
+    dry: &[Fitness],
+    swim: &[DuckSwimPairFitness],
+    swim_weight: f32,
+) -> Vec<SelectionKey> {
+    debug_assert_eq!(dry.len(), swim.len());
+    let w = f64::from(swim_weight.clamp(0.0, 1.0));
+    let dry_pct = tie_averaged_percentiles(dry);
+    let swim_pct = tie_averaged_percentiles(swim);
+    dry.iter()
+        .zip(swim)
+        .enumerate()
+        .map(|(i, (&d, &s))| {
+            let combined = (1.0 - w) * dry_pct[i] + w * swim_pct[i];
+            let blended_rank = (combined.clamp(0.0, 1.0) * 1_000_000_000.0).round() as u64;
+            SelectionKey {
+                blended_rank,
+                dry: d,
+                swim: s,
+            }
+        })
+        .collect()
+}
 
 /// Generations without improvement before a plateau. Twice as many is stuck.
 const STAGNATION_WINDOW: u32 = 5;
@@ -67,9 +136,9 @@ pub(super) fn island_of(ranges: &[Range<usize>], slot: usize) -> usize {
         .unwrap_or(0)
 }
 
-/// Scored genomes by fitness, children first on ties, then in scoring order.
+/// Scored genomes by key, children first on ties, then in scoring order.
 /// Genomes from `first_child` on are children.
-pub(super) fn rank(fitness: &[Fitness], first_child: usize) -> Vec<usize> {
+pub(super) fn rank<K: Ord>(fitness: &[K], first_child: usize) -> Vec<usize> {
     let mut order: Vec<usize> = (0..fitness.len()).collect();
     order.sort_by(|&a, &b| {
         fitness[b]
@@ -81,9 +150,9 @@ pub(super) fn rank(fitness: &[Fitness], first_child: usize) -> Vec<usize> {
 }
 
 /// Rank a subset of candidate indices using the same ordering as [`rank`].
-pub(super) fn rank_subset(
+pub(super) fn rank_subset<K: Ord>(
     candidates: &[usize],
-    fitness: &[Fitness],
+    fitness: &[K],
     first_child: usize,
 ) -> Vec<usize> {
     let mut order = candidates.to_vec();
@@ -99,9 +168,9 @@ pub(super) fn rank_subset(
 /// The `count` genomes to keep from a ranking: the best, then a diversity
 /// elite (the genome tied with the best whose weights are furthest from it),
 /// then the rest in rank order.
-pub(super) fn keep(
+pub(super) fn keep<K: PartialEq>(
     ranked: &[usize],
-    fitness: &[Fitness],
+    fitness: &[K],
     genomes: &[Arc<C3Genome>],
     count: usize,
 ) -> Vec<usize> {
@@ -130,9 +199,9 @@ pub(super) fn keep(
 }
 
 /// Keep up to `count` survivors from a single island's candidate indices.
-pub(super) fn keep_subset(
+pub(super) fn keep_subset<K: Ord>(
     candidates: &[usize],
-    fitness: &[Fitness],
+    fitness: &[K],
     genomes: &[Arc<C3Genome>],
     first_child: usize,
     count: usize,
@@ -143,11 +212,11 @@ pub(super) fn keep_subset(
 
 /// Simultaneous fixed one-way ring migration across islands. Each island sends
 /// a copy of its local leader (slot 0) to `(src + 1) % islands`, replacing the
-/// lowest-ranked non-leader, non-pinned-champion slot when distinct.
+/// lowest-ranked non-leader, non-pinned slot when distinct.
 /// Setting `interval == 0` disables migration. Returns `true` if at least one
 /// migrant moved.
-pub(super) fn migrate_ring(
-    islands: &mut [Vec<(Arc<C3Genome>, Fitness)>],
+pub(super) fn migrate_ring<T: Clone>(
+    islands: &mut [Vec<(Arc<C3Genome>, T)>],
     generation: u32,
     interval: u32,
     pinned_champion: &str,
@@ -156,11 +225,11 @@ pub(super) fn migrate_ring(
     if interval == 0 || count <= 1 || generation == 0 || !generation.is_multiple_of(interval) {
         return false;
     }
-    let migrants: Vec<Option<(Arc<C3Genome>, Fitness)>> =
+    let migrants: Vec<Option<(Arc<C3Genome>, T)>> =
         islands.iter().map(|isl| isl.first().cloned()).collect();
     let mut moved = false;
     for (src, migrant) in migrants.into_iter().enumerate() {
-        let Some((genome, fit)) = migrant else {
+        let Some((genome, payload)) = migrant else {
             continue;
         };
         let dst = (src + 1) % count;
@@ -173,7 +242,7 @@ pub(super) fn migrate_ring(
             .rev()
             .find(|&pos| target[pos].0.id() != pinned_champion)
         {
-            target[replace_pos] = (genome, fit);
+            target[replace_pos] = (genome, payload);
             moved = true;
         }
     }
@@ -181,7 +250,7 @@ pub(super) fn migrate_ring(
 }
 
 /// The fittest of `size` draws with replacement, the first drawn on ties.
-pub(super) fn tournament(fitness: &[Fitness], size: usize, draws: &mut EvolutionDraws) -> usize {
+pub(super) fn tournament<K: Ord>(fitness: &[K], size: usize, draws: &mut EvolutionDraws) -> usize {
     let mut chosen = draws.index(fitness.len());
     for _ in 1..size {
         let next = draws.index(fitness.len());
@@ -844,10 +913,10 @@ impl NesState {
 }
 
 /// Computes a tie-averaged centered-rank antithetic Natural ES gradient across
-/// mirrored probe pairs `(fitness_plus, fitness_minus, eps)` using exact
-/// lexicographic [`Fitness`] ordering. Exact ties cancel identically (`0.0`);
-/// returns a unit-RMS direction or `None` when all pairs tie.
-pub(super) fn rank_nes_gradient(pairs: &[(Fitness, Fitness, &[f32])]) -> Option<Vec<f32>> {
+/// mirrored probe pairs `(key_plus, key_minus, eps)` using exact ordering on `K`.
+/// Exact ties cancel identically (`0.0`); returns a unit-RMS direction or `None`
+/// when all pairs tie.
+pub(super) fn rank_nes_gradient<K: Ord + Copy>(pairs: &[(K, K, &[f32])]) -> Option<Vec<f32>> {
     let m = pairs.len();
     if m == 0 {
         return None;
@@ -857,7 +926,7 @@ pub(super) fn rank_nes_gradient(pairs: &[(Fitness, Fitness, &[f32])]) -> Option<
         return None;
     }
     let n = m * 2;
-    let mut ranked: Vec<(Fitness, usize, bool)> = Vec::with_capacity(n);
+    let mut ranked: Vec<(K, usize, bool)> = Vec::with_capacity(n);
     for (idx, (fp, fm, _)) in pairs.iter().enumerate() {
         ranked.push((*fp, idx, true));
         ranked.push((*fm, idx, false));
@@ -1257,5 +1326,51 @@ mod tests {
         // exact mean = 1312.5 / 7 = 187.5 -> rounds to 188.
         let eff = portfolio.effective_mutation(baseline, Phase::Normal);
         assert_eq!(eff.perturbations, 188);
+    }
+
+    #[test]
+    fn global_tie_averaged_blended_ranks_handle_ties_and_preserve_migrant_comparability() {
+        use crate::duck_recipe::{DuckSwimPairFitness, DuckSwimScore};
+
+        let dry = vec![gaps(1), gaps(1), gaps(5), gaps(10)];
+        let mk_swim = |stages: u8, leg: u32| {
+            let s = DuckSwimScore {
+                completed: false,
+                stages_reached: stages,
+                leg_progress_milli: leg,
+                completion_ticks: u64::MAX,
+            };
+            DuckSwimPairFitness::from_pair(s, s)
+        };
+        let swim = vec![
+            mk_swim(2, 500), // tied worst dry (pct = 1/6), best swim (pct = 1.0)
+            mk_swim(0, 100), // tied worst dry (pct = 1/6), worst swim (pct = 0.0)
+            mk_swim(1, 300), // 2nd best dry (pct = 2/3), 2nd swim (pct = 1/3)
+            mk_swim(1, 800), // best dry (pct = 1.0), 3rd swim (pct = 2/3)
+        ];
+
+        let dry_pct = tie_averaged_percentiles(&dry);
+        assert!((dry_pct[0] - 1.0 / 6.0).abs() < 1e-12);
+        assert!((dry_pct[1] - 1.0 / 6.0).abs() < 1e-12);
+        assert!((dry_pct[2] - 2.0 / 3.0).abs() < 1e-12);
+        assert!((dry_pct[3] - 1.0).abs() < 1e-12);
+
+        let keys = blended_selection_keys(&dry, &swim, 0.20);
+        // 80/20 keeps best dry on top, breaks the dry tie cleanly in favor of the better swimmer,
+        // and preserves global ordering when a migrant moves between islands.
+        assert!(keys[3] > keys[2]);
+        assert!(keys[0] > keys[1]);
+        assert!(keys[2] > keys[0]);
+
+        let g = |seed| Arc::new(C3Genome::random(seed, 0));
+        let mut islands = vec![
+            vec![(g(1), (dry[3], keys[3])), (g(2), (dry[2], keys[2]))],
+            vec![(g(3), (dry[0], keys[0])), (g(4), (dry[1], keys[1]))],
+        ];
+        assert!(migrate_ring(&mut islands, 500, 500, "none"));
+        // Island 0's global top leader migrated into Island 1 keeping its global SelectionKey,
+        // so it outranks Island 1's local leader on the next generation's tournament/NES base.
+        assert_eq!(islands[1][1].1.1, keys[3]);
+        assert!(islands[1][1].1.1 > islands[1][0].1.1);
     }
 }

@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 use spacewars_ai::{
     c3::{
         C3Genome, C3Lesion, C3State, CREATURE_OBJECT_WIDTH, CreatureObservation, DECISION_TICKS,
-        RECURRENT_UNITS,
+        RECURRENT_UNITS, SELF_DIVE_RECHARGING_INDEX, SELF_DIVE_RESERVE_INDEX, SELF_GOAL_RANGE,
+        SELF_LEDGE_GRIP_INDEX, SELF_PREV_CTRL_RANGE, SELF_SUBMERGED_INDEX, SELF_TOUCH_RANGE,
+        SELF_WATER_RANGE,
     },
     evolution_draws::EvolutionDraws,
 };
@@ -297,8 +299,11 @@ pub enum SensoryPathway {
     BodyMotion,
     /// `self_goal[27..31]`: previous controls `(move, jump, run, dive)`.
     PrevControls,
-    /// `geometry.cells`: 23x64 polar occupancy grid (`conv1 -> conv2 -> map_fc`).
+    /// `geometry.cells`: 23x64 polar solid occupancy grid (`conv1 -> conv2 -> map_fc`).
     Cells,
+    /// `geometry.water_cells` + `self_goal[40..43]`: swimmable water coverage map,
+    /// post-step immersion fraction, dive reserve, and recharge lockout.
+    Water,
     /// `geometry.rays`: 128 polar depth rays (`ray_conv1 -> ray_conv2 -> max-pool -> ray_fc`).
     Rays,
     /// `geometry.nearest`: 6 nearest-surface features.
@@ -310,11 +315,12 @@ pub enum SensoryPathway {
 }
 
 impl SensoryPathway {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Goal,
         Self::BodyMotion,
         Self::PrevControls,
         Self::Cells,
+        Self::Water,
         Self::Rays,
         Self::Nearest,
         Self::Objects,
@@ -327,6 +333,7 @@ impl SensoryPathway {
             Self::BodyMotion => "body_motion",
             Self::PrevControls => "prev_ctrl",
             Self::Cells => "cells",
+            Self::Water => "water",
             Self::Rays => "rays",
             Self::Nearest => "nearest",
             Self::Objects => "objects",
@@ -336,13 +343,23 @@ impl SensoryPathway {
 
     fn substitute(self, dst: &mut CreatureObservation, src: &CreatureObservation) {
         match self {
-            Self::Goal => dst.self_goal[..2].copy_from_slice(&src.self_goal[..2]),
+            Self::Goal => {
+                dst.self_goal[SELF_GOAL_RANGE].copy_from_slice(&src.self_goal[SELF_GOAL_RANGE])
+            }
             Self::BodyMotion => {
                 dst.self_goal[2..27].copy_from_slice(&src.self_goal[2..27]);
-                dst.self_goal[31..40].copy_from_slice(&src.self_goal[31..40]);
+                dst.self_goal[SELF_TOUCH_RANGE].copy_from_slice(&src.self_goal[SELF_TOUCH_RANGE]);
+                dst.self_goal[SELF_LEDGE_GRIP_INDEX] = src.self_goal[SELF_LEDGE_GRIP_INDEX];
             }
-            Self::PrevControls => dst.self_goal[27..31].copy_from_slice(&src.self_goal[27..31]),
+            Self::PrevControls => dst.self_goal[SELF_PREV_CTRL_RANGE]
+                .copy_from_slice(&src.self_goal[SELF_PREV_CTRL_RANGE]),
             Self::Cells => dst.geometry.cells.clone_from(&src.geometry.cells),
+            Self::Water => {
+                dst.geometry
+                    .water_cells
+                    .clone_from(&src.geometry.water_cells);
+                dst.self_goal[SELF_WATER_RANGE].copy_from_slice(&src.self_goal[SELF_WATER_RANGE]);
+            }
             Self::Rays => dst.geometry.rays.clone_from(&src.geometry.rays),
             Self::Nearest => dst.geometry.nearest = src.geometry.nearest,
             Self::Objects => dst.objects = src.objects,
@@ -352,13 +369,20 @@ impl SensoryPathway {
 
     fn zero(self, dst: &mut CreatureObservation) {
         match self {
-            Self::Goal => dst.self_goal[..2].fill(0.0),
+            Self::Goal => dst.self_goal[SELF_GOAL_RANGE].fill(0.0),
             Self::BodyMotion => {
                 dst.self_goal[2..27].fill(0.0);
-                dst.self_goal[31..40].fill(0.0);
+                dst.self_goal[SELF_TOUCH_RANGE].fill(0.0);
+                dst.self_goal[SELF_LEDGE_GRIP_INDEX] = 0.0;
             }
-            Self::PrevControls => dst.self_goal[27..31].fill(0.0),
+            Self::PrevControls => dst.self_goal[SELF_PREV_CTRL_RANGE].fill(0.0),
             Self::Cells => dst.geometry.cells.fill([0.0; 2]),
+            Self::Water => {
+                dst.geometry.water_cells.clear();
+                dst.self_goal[SELF_SUBMERGED_INDEX] = 0.0;
+                dst.self_goal[SELF_DIVE_RESERVE_INDEX] = dst.self_goal[26];
+                dst.self_goal[SELF_DIVE_RECHARGING_INDEX] = 0.0;
+            }
             Self::Rays => dst.geometry.rays.fill([0.0; 4]),
             Self::Nearest => dst.geometry.nearest = [0.0; 6],
             Self::Objects => dst.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
@@ -1378,7 +1402,7 @@ pub fn analyze_sensory_sensitivity(
 
 /// Computes raw actor outputs `[move, jump, run, dive]` on every probe
 /// `(observation, state)` pair and on-manifold permutation sensitivity across
-/// all eight pathways (including carried leaky-recurrent [`SensoryPathway::Memory`]).
+/// all nine pathways (including carried leaky-recurrent [`SensoryPathway::Memory`]).
 pub fn analyze_sensory_sensitivity_with_states(
     genome: &C3Genome,
     probes: &[CreatureObservation],

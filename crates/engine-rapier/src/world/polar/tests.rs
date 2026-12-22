@@ -29,6 +29,9 @@ fn creature_reads_the_same_course_at_two_body_sizes_and_gravity_directions() {
             support: None,
             energy_fraction: 0.25,
             ledge_grip: 0.0,
+            submerged_fraction: 0.0,
+            dive_reserve_fraction: 1.0,
+            dive_recharging: false,
             can_run: false,
             can_dive: true,
         };
@@ -129,6 +132,9 @@ fn creature_eight_sector_touch_ring_reports_walls_chimneys_slopes_and_rotates_wi
             support: None,
             energy_fraction: 1.0,
             ledge_grip,
+            submerged_fraction: 0.0,
+            dive_reserve_fraction: 1.0,
+            dive_recharging: false,
             can_run: true,
             can_dive: true,
         };
@@ -230,6 +236,9 @@ fn creature_eight_sector_touch_ring_reports_walls_chimneys_slopes_and_rotates_wi
                 support: None,
                 energy_fraction: 1.0,
                 ledge_grip: 0.0,
+                submerged_fraction: 0.0,
+                dive_reserve_fraction: 1.0,
+                dive_recharging: false,
                 can_run: true,
                 can_dive: true,
             };
@@ -464,6 +473,9 @@ fn creature_eight_sector_touch_ring_reports_walls_chimneys_slopes_and_rotates_wi
             support: Some(support),
             energy_fraction: 1.0,
             ledge_grip: 0.0,
+            submerged_fraction: 0.0,
+            dive_reserve_fraction: 1.0,
+            dive_recharging: false,
             can_run: true,
             can_dive: true,
         };

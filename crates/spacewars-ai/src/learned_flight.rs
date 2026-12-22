@@ -157,6 +157,7 @@ impl FlightPolicy {
         let x = self.encoder.encode(Inputs {
             self_goal: &inputs.self_goal,
             cells: &inputs.cells,
+            water_cells: &[],
             rays: &inputs.rays,
             nearest: &inputs.nearest,
             objects: &inputs.objects,

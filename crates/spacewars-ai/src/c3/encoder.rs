@@ -135,7 +135,7 @@ pub(crate) fn shapes(
         expected.insert(format!("{name}.weight"), vec![output, input]);
         expected.insert(format!("{name}.bias"), vec![output]);
     }
-    expected.insert("conv1.weight".into(), vec![8, 4, 3, 3]);
+    expected.insert("conv1.weight".into(), vec![8, 5, 3, 3]);
     expected.insert("conv1.bias".into(), vec![8]);
     expected.insert("conv2.weight".into(), vec![8, 8, 3, 3]);
     expected.insert("conv2.bias".into(), vec![8]);
@@ -168,7 +168,7 @@ pub(crate) fn creature_shapes(
         expected.insert(format!("{name}.weight"), vec![output, input]);
         expected.insert(format!("{name}.bias"), vec![output]);
     }
-    expected.insert("conv1.weight".into(), vec![8, 4, 3, 3]);
+    expected.insert("conv1.weight".into(), vec![8, 5, 3, 3]);
     expected.insert("conv1.bias".into(), vec![8]);
     expected.insert("conv2.weight".into(), vec![8, 8, 3, 3]);
     expected.insert("conv2.bias".into(), vec![8]);
@@ -182,6 +182,7 @@ pub(crate) fn creature_shapes(
 pub(crate) struct Inputs<'a, const N: usize> {
     pub self_goal: &'a [f32],
     pub cells: &'a [[f32; 2]],
+    pub water_cells: &'a [f32],
     pub rays: &'a [[f32; 4]],
     pub nearest: &'a [f32; 6],
     pub objects: &'a [[f32; N]],
@@ -192,9 +193,12 @@ const MAX_QUERY_WIDTH: usize = MAX_SELF_WIDTH + 32;
 const MAX_FUSION_INPUT: usize = MAX_SELF_WIDTH + 102;
 
 /// Shared 2-layer circular polar-grid CNN (`conv1 -> conv2 -> pool -> map_fc`).
+/// Supports 2 dynamic solid channels (flight `[8, 4, 3, 3]`) or 2 solid + 1
+/// optional water coverage channel (creatures `[8, 5, 3, 3]`).
 #[derive(Debug, Clone)]
 struct CompiledMapConv {
     conv1_weight: [[[[f32; 3]; 3]; 2]; 8],
+    conv1_water_weight: Option<[[[f32; 3]; 3]; 8]>,
     conv1_bias: [f32; 8],
     /// Pre-folded contribution of the two constant radial-coordinate channels
     /// (`BAND_EDGES_BODY_LENGTHS[y]` and `[y + 1]` divided by `DISTANCE_SCALE`)
@@ -206,35 +210,50 @@ struct CompiledMapConv {
 }
 
 impl CompiledMapConv {
-    fn new(weights: &BTreeMap<String, Tensor>, expected_out: usize) -> Result<Self, &'static str> {
+    fn new(
+        weights: &BTreeMap<String, Tensor>,
+        expected_out: usize,
+        dynamic_channels: usize,
+    ) -> Result<Self, &'static str> {
+        debug_assert!(dynamic_channels == 2 || dynamic_channels == 3);
         let get = |name: &str| weights.get(name).ok_or("missing C3 encoder tensor");
         let conv1_w = get("conv1.weight")?;
         let conv1_b = get("conv1.bias")?;
-        if conv1_w.shape != [8, 4, 3, 3] || conv1_b.shape != [8] {
+        let total_in = dynamic_channels + 2;
+        if conv1_w.shape != [8, total_in, 3, 3] || conv1_b.shape != [8] {
             return Err("invalid conv1 tensor shape");
         }
         let mut conv1_weight = [[[[0.0_f32; 3]; 3]; 2]; 8];
+        let mut conv1_water_weight = (dynamic_channels == 3).then_some([[[0.0_f32; 3]; 3]; 8]);
         let mut conv1_coord_bias = [[0.0_f32; 12]; 8];
+        let per_ch_stride = total_in * 9;
         for (ch, (w_dst, bias_dst)) in conv1_weight
             .iter_mut()
             .zip(conv1_coord_bias.iter_mut())
             .enumerate()
         {
-            let filter = &conv1_w.values[ch * 36..(ch + 1) * 36];
+            let filter = &conv1_w.values[ch * per_ch_stride..(ch + 1) * per_ch_stride];
             for (ic, ic_dst) in w_dst.iter_mut().enumerate() {
                 for (kr, kr_dst) in ic_dst.iter_mut().enumerate() {
                     let base = ic * 9 + kr * 3;
                     *kr_dst = [filter[base], filter[base + 1], filter[base + 2]];
                 }
             }
+            if let Some(water_w) = conv1_water_weight.as_mut() {
+                for (kr, kr_dst) in water_w[ch].iter_mut().enumerate() {
+                    let base = 2 * 9 + kr * 3;
+                    *kr_dst = [filter[base], filter[base + 1], filter[base + 2]];
+                }
+            }
             for (r, r_dst) in bias_dst.iter_mut().enumerate() {
                 let mut offset = 0.0_f32;
-                for ic in 2_usize..4 {
+                for ic in dynamic_channels..total_in {
                     for kr in 0_usize..3 {
                         let Some(y) = (r * 2 + kr).checked_sub(1).filter(|&y| y < 23) else {
                             continue;
                         };
-                        let edge = BAND_EDGES_BODY_LENGTHS[y + (ic - 2)] / DISTANCE_SCALE;
+                        let edge =
+                            BAND_EDGES_BODY_LENGTHS[y + (ic - dynamic_channels)] / DISTANCE_SCALE;
                         let base = ic * 9 + kr * 3;
                         offset += filter[base] * edge;
                         offset += filter[base + 1] * edge;
@@ -277,6 +296,7 @@ impl CompiledMapConv {
         }
         Ok(Self {
             conv1_weight,
+            conv1_water_weight,
             conv1_bias,
             conv1_coord_bias,
             conv2_weight,
@@ -286,7 +306,7 @@ impl CompiledMapConv {
     }
 
     #[inline]
-    fn encode_into(&self, cells: &[[f32; 2]], out: &mut [f32]) {
+    fn encode_into(&self, cells: &[[f32; 2]], water_cells: &[f32], out: &mut [f32]) {
         let mut map_in = [[SplitRow64::ZERO; 23]; 2];
         let [ch0_plane, ch1_plane] = &mut map_in;
         for r in 0..23 {
@@ -311,10 +331,31 @@ impl CompiledMapConv {
             ch1.p3[0] = ch1.p3[16];
         }
 
+        let mut water_plane = [SplitRow64::ZERO; 23];
+        let water_arg = if let Some(water_w) = self.conv1_water_weight.as_ref()
+            && !water_cells.is_empty()
+        {
+            for r in 0..23 {
+                let row_water = &water_cells[r * 64..(r + 1) * 64];
+                let dst = &mut water_plane[r];
+                for a in 0..16 {
+                    dst.p0[a] = row_water[a * 4];
+                    dst.p1[a] = row_water[a * 4 + 1];
+                    dst.p2[a] = row_water[a * 4 + 2];
+                    dst.p3[a + 1] = row_water[a * 4 + 3];
+                }
+                dst.p3[0] = dst.p3[16];
+            }
+            Some((&water_plane, water_w))
+        } else {
+            None
+        };
+
         let mut conv1_out = [[SplitRow32::ZERO; 12]; 8];
         conv1_into(
             &map_in,
             &self.conv1_weight,
+            water_arg,
             &self.conv1_bias,
             &self.conv1_coord_bias,
             &mut conv1_out,
@@ -523,7 +564,7 @@ impl CompiledEncoder {
                 get(&format!("{name}.bias"))?,
             )
         };
-        let map = CompiledMapConv::new(weights, 32)?;
+        let map = CompiledMapConv::new(weights, 32, 2)?;
         let rays_fc = packed("rays_fc")?;
         let objects = CompiledObjectAttention::new(weights)?;
         let fusion1 = packed("fusion1")?;
@@ -601,7 +642,7 @@ impl CompiledEncoder {
         }
 
         let mut map_feat = [0.0_f32; 32];
-        self.map.encode_into(inputs.cells, &mut map_feat);
+        self.map.encode_into(inputs.cells, &[], &mut map_feat);
 
         let mut rays_feat = [0.0_f32; 32];
         self.rays_fc
@@ -661,7 +702,7 @@ impl CompiledCreatureEncoder {
                 .get(name)
                 .ok_or("missing C3 creature encoder tensor")
         };
-        let map = CompiledMapConv::new(weights, 16)?;
+        let map = CompiledMapConv::new(weights, 16, 3)?;
 
         let rc1_w = get("ray_conv1.weight")?;
         let rc1_b = get("ray_conv1.bias")?;
@@ -772,11 +813,13 @@ impl CompiledCreatureEncoder {
             || query_context.len() != self.query_context_width
             || N != self.object_payload_width + 1
             || inputs.cells.len() != 1472
+            || (!inputs.water_cells.is_empty() && inputs.water_cells.len() != 1472)
             || inputs.rays.len() != 128
             || inputs.objects.len() != 32
             || !all_finite(inputs.self_goal)
             || !all_finite(query_context)
             || !all_finite(inputs.cells.as_flattened())
+            || !all_finite(inputs.water_cells)
             || !all_finite(inputs.rays.as_flattened())
             || !all_finite(inputs.nearest)
             || !all_finite(inputs.objects.as_flattened())
@@ -788,7 +831,8 @@ impl CompiledCreatureEncoder {
         }
 
         let mut map_feat = [0.0_f32; 16];
-        self.map.encode_into(inputs.cells, &mut map_feat);
+        self.map
+            .encode_into(inputs.cells, inputs.water_cells, &mut map_feat);
 
         let mut near_rays = [[0.0_f32; 4]; 128];
         for (dst, src) in near_rays.iter_mut().zip(inputs.rays.iter()) {

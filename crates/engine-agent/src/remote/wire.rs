@@ -219,6 +219,12 @@ pub struct EditPatch {
     pub curriculum_review: Option<crate::trainer::CurriculumReviewMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror_aggregation: Option<crate::trainer::MirrorAggregation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swim_lesson: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swim_weight: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_water_map: Option<bool>,
 }
 
 impl EditPatch {
@@ -270,6 +276,15 @@ impl EditPatch {
         }
         if let Some(v) = self.mirror_aggregation {
             config.mirror_aggregation = v;
+        }
+        if let Some(v) = self.swim_lesson {
+            config.swim_lesson = v;
+        }
+        if let Some(v) = self.swim_weight {
+            config.swim_weight = v;
+        }
+        if let Some(v) = self.mask_water_map {
+            config.mask_water_map = v;
         }
     }
 }
@@ -745,6 +760,7 @@ mod tests {
                 }),
                 mutation_stats: None,
                 diversity: None,
+                swim: None,
             }
         };
 

@@ -1,14 +1,27 @@
 use super::*;
 use crate::navigation::NavigationGoal;
 
+/// Shared index ranges into [`CREATURE_SELF_FEATURES`] so encoders, analysis,
+/// and the Brain Inspector all reference one authoritative feature layout.
+pub const SELF_GOAL_RANGE: std::ops::Range<usize> = 0..2;
+pub const SELF_PREV_CTRL_RANGE: std::ops::Range<usize> = 27..31;
+pub const SELF_TOUCH_RANGE: std::ops::Range<usize> = 31..39;
+pub const SELF_LEDGE_GRIP_INDEX: usize = 39;
+pub const SELF_SUBMERGED_INDEX: usize = 40;
+pub const SELF_DIVE_RESERVE_INDEX: usize = 41;
+pub const SELF_DIVE_RECHARGING_INDEX: usize = 42;
+pub const SELF_WATER_RANGE: std::ops::Range<usize> = 40..43;
+
 /// The first sixteen columns are the shared motion block. Distances and speeds
 /// in that block use the local sensor scales. Body dimensions and jump height
 /// are in body lengths. Indices `27..31` are the four previous outputs in
 /// creature profile order. Indices `31..39` are an 8-sector polar body-surface
 /// touch ring (`E, NE, N, NW, W, SW, S, SE` in the gravity-upright local frame,
-/// pointing from the body toward the touched surface), followed by `ledge_grip`
-/// (`-1` left ledge, `0` none, `+1` right ledge).
-pub const CREATURE_SELF_FEATURES: [&str; 40] = [
+/// pointing from the body toward the touched surface), index `39` is
+/// `ledge_grip` (`-1` left ledge, `0` none, `+1` right ledge), and indices
+/// `40..43` are water body state (`submerged_fraction`, `dive_reserve_fraction`,
+/// and `dive_recharging`).
+pub const CREATURE_SELF_FEATURES: [&str; 43] = [
     "goal_com_x",
     "goal_com_y",
     "target_minus_com_velocity_x",
@@ -49,6 +62,9 @@ pub const CREATURE_SELF_FEATURES: [&str; 40] = [
     "touch_s",
     "touch_se",
     "ledge_grip",
+    "submerged_fraction",
+    "dive_reserve_fraction",
+    "dive_recharging",
 ];
 
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
@@ -86,6 +102,12 @@ pub struct CreatureBody {
     /// Active ledge-hang attachment in the creature's upright local X axis:
     /// `-1.0` when gripping a ledge on the left, `+1.0` on the right, `0.0` none.
     pub ledge_grip: f32,
+    /// Post-step fraction of the creature's hull submerged in enterable water (`0.0..=1.0`).
+    pub submerged_fraction: f32,
+    /// Pace-adjusted remaining dive budget (`0.0..=1.0`; `0.0` when `!can_dive`).
+    pub dive_reserve_fraction: f32,
+    /// True when diving is locked out until surface recovery refills the budget.
+    pub dive_recharging: bool,
     pub can_run: bool,
     pub can_dive: bool,
 }
@@ -180,6 +202,8 @@ impl CreatureBody {
         if !(0.0..=1.0).contains(&self.health_fraction)
             || !(0.0..=1.0).contains(&self.energy_fraction)
             || !(-1.0..=1.0).contains(&self.ledge_grip)
+            || !(0.0..=1.0).contains(&self.submerged_fraction)
+            || !(0.0..=1.0).contains(&self.dive_reserve_fraction)
             || !(-1.0..=1.0).contains(&context.previous_move)
             || ![self.body_length, self.width, self.height]
                 .into_iter()
@@ -262,8 +286,15 @@ impl CreatureBody {
             f32::from(self.can_run && context.previous_run),
             f32::from(self.can_dive && context.previous_dive),
         ]);
-        self_goal[31..39].copy_from_slice(&touch);
-        self_goal[39] = self.ledge_grip;
+        self_goal[SELF_TOUCH_RANGE].copy_from_slice(&touch);
+        self_goal[SELF_LEDGE_GRIP_INDEX] = self.ledge_grip;
+        self_goal[SELF_SUBMERGED_INDEX] = self.submerged_fraction;
+        self_goal[SELF_DIVE_RESERVE_INDEX] = if self.can_dive {
+            self.dive_reserve_fraction
+        } else {
+            0.0
+        };
+        self_goal[SELF_DIVE_RECHARGING_INDEX] = f32::from(self.can_dive && self.dive_recharging);
         observer.observe_into(
             world,
             sensor,
@@ -370,6 +401,7 @@ impl CreatureBody {
         out.object_sources = object_sources;
         if !(super::super::all_finite(&out.self_goal)
             && super::super::all_finite(out.geometry.cells.as_flattened())
+            && super::super::all_finite(&out.geometry.water_cells)
             && super::super::all_finite(out.geometry.rays.as_flattened())
             && super::super::all_finite(&out.geometry.nearest)
             && super::super::all_finite(out.objects.as_flattened()))
@@ -382,12 +414,16 @@ impl CreatureBody {
 
 impl CreatureObservation {
     pub fn values(&self) -> impl Iterator<Item = f32> + '_ {
+        let cell_count = self.geometry.cells.len();
         self.self_goal
             .iter()
-            .chain(self.geometry.cells.iter().flatten())
-            .chain(self.geometry.rays.iter().flatten())
-            .chain(&self.geometry.nearest)
-            .chain(self.objects.iter().flatten())
             .copied()
+            .chain(self.geometry.cells.iter().flatten().copied())
+            .chain(
+                (0..cell_count).map(|i| self.geometry.water_cells.get(i).copied().unwrap_or(0.0)),
+            )
+            .chain(self.geometry.rays.iter().flatten().copied())
+            .chain(self.geometry.nearest.iter().copied())
+            .chain(self.objects.iter().flatten().copied())
     }
 }

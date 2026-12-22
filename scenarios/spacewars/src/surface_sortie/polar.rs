@@ -129,6 +129,9 @@ impl SurfaceSortieState {
             support: snap.support,
             energy_fraction: body.energy(),
             ledge_grip: 0.0,
+            submerged_fraction: 0.0,
+            dive_reserve_fraction: 0.0,
+            dive_recharging: false,
             can_run: false,
             can_dive: false,
         };

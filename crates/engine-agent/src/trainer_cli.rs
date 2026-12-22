@@ -371,6 +371,15 @@ pub(super) struct Settings {
     /// How mirrored course doors combine into `Fitness` (`by-door` or `per-pair`).
     #[arg(long, value_enum)]
     mirror_aggregation: Option<MirrorAggregationArg>,
+    /// Add one 15-second mirrored composite bank-to-bank swim pair each generation.
+    #[arg(long)]
+    swim_lesson: Option<bool>,
+    /// Weight assigned to global swim percentile rank when `swim_lesson` is enabled (`0.0..=0.5`, default `0.20`).
+    #[arg(long)]
+    swim_weight: Option<f32>,
+    /// Mask polar `water_coverage` to empty while keeping immersion/reserve body inputs (v8 A/B control).
+    #[arg(long)]
+    mask_water_map: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -454,6 +463,15 @@ impl Settings {
         }
         if let Some(agg) = self.mirror_aggregation {
             config.mirror_aggregation = agg.into();
+        }
+        if let Some(swim) = self.swim_lesson {
+            config.swim_lesson = swim;
+        }
+        if let Some(weight) = self.swim_weight {
+            config.swim_weight = weight;
+        }
+        if let Some(mask) = self.mask_water_map {
+            config.mask_water_map = mask;
         }
     }
 }

@@ -6,16 +6,17 @@ use engine_rapier::world::polar::{
     PolarSensor,
     policy::{
         BAND_EDGES_BODY_LENGTHS, CREATURE_OBJECT_WIDTH, CreatureObservation, DISTANCE_SCALE,
-        ObjectKind,
+        ObjectKind, SELF_DIVE_RECHARGING_INDEX, SELF_DIVE_RESERVE_INDEX, SELF_GOAL_RANGE,
+        SELF_LEDGE_GRIP_INDEX, SELF_PREV_CTRL_RANGE, SELF_SUBMERGED_INDEX, SELF_TOUCH_RANGE,
     },
 };
 use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
 use spacewars_ai::c3::{C3Genome, C3Lesion, C3State, DECISION_TICKS, RECURRENT_UNITS};
 use std::{f32::consts::TAU, sync::OnceLock};
 
-/// Canonical labels for the 9 causal sensory & memory attribution bars in the Brain Inspector.
-pub(super) const SENSORY_LABELS: [&str; 9] = [
-    "Rays", "Touch", "Body", "Cells", "Goal", "Objects", "Prev", "Nearest", "Memory",
+/// Canonical labels for the 10 causal sensory & memory attribution bars in the Brain Inspector.
+pub(super) const SENSORY_LABELS: [&str; 10] = [
+    "Rays", "Touch", "Body", "Cells", "Water", "Goal", "Objects", "Prev", "Nearest", "Memory",
 ];
 pub(super) const SENSORY_PATHWAY_COUNT: usize = SENSORY_LABELS.len();
 pub(super) const MEMORY_ATTRIBUTION_INDEX: usize = SENSORY_PATHWAY_COUNT - 1;
@@ -45,10 +46,12 @@ pub(super) struct Decision {
     biases: [f32; 4],
     /// Signed single-tick causal shift `raw[action] - ablated[action]` per pathway
     /// in [`SENSORY_LABELS`] order
-    /// (`[Rays, Touch, Body, Cells, Goal, Objects, Prev, Nearest, Memory]`).
+    /// (`[Rays, Touch, Body, Cells, Water, Goal, Objects, Prev, Nearest, Memory]`).
     pub attribution: Option<[[f32; 4]; SENSORY_PATHWAY_COUNT]>,
     /// Each cell has four equal-area samples. Two counts in 0..=4 fit in one byte.
     cells: Box<[u8]>,
+    /// Optional per-cell quantized water coverage (`0..=4`); empty on dry ticks.
+    water_cells: Box<[u8]>,
     /// Quantized ray hit distance fraction (`0` = no hit, `1..=255` = distance / range).
     ray_hits: [u8; RAY_COUNT],
     /// 8-sector gravity-upright body-touch ring (`E, NE, N, NW, W, SW, S, SE` in `[0, 1]`).
@@ -107,6 +110,12 @@ impl Decision {
                 sampled * 5 + overlap
             })
             .collect();
+        let water_cells: Box<[u8]> = observation
+            .geometry
+            .water_cells
+            .iter()
+            .map(|&w| (w.clamp(0.0, 1.0) * 4.0).round() as u8)
+            .collect();
         let mut ray_hits = [0_u8; RAY_COUNT];
         for (dst, ray) in ray_hits.iter_mut().zip(&observation.geometry.rays) {
             if ray[0] > 0.5 {
@@ -149,8 +158,8 @@ impl Decision {
         let velocity = Vec2::new(motion[4], motion[5]);
         let grounded = motion[18] > 0.5;
         let mut touch = [0.0_f32; 8];
-        touch.copy_from_slice(&motion[31..39]);
-        let ledge_grip = motion[39];
+        touch.copy_from_slice(&motion[SELF_TOUCH_RANGE]);
+        let ledge_grip = motion[SELF_LEDGE_GRIP_INDEX];
         let ledge_attached = episode.secondary_posture();
         let wall_jumps = episode.wall_jumps();
         let wall_sliding = episode.wall_sliding();
@@ -175,6 +184,7 @@ impl Decision {
             biases: trace.biases,
             attribution,
             cells,
+            water_cells,
             ray_hits,
             touch,
             ledge_grip,
@@ -263,7 +273,11 @@ impl Decision {
         let pixels = buffer.make_mut_slice();
         for (pixel, sample) in pixels.iter_mut().zip(map_pixels()) {
             *pixel = match sample {
-                Some((index, grid)) => cell_color(self.cells[usize::from(*index)], *grid),
+                Some((index, grid)) => {
+                    let i = usize::from(*index);
+                    let water = self.water_cells.get(i).copied().unwrap_or(0);
+                    cell_color(self.cells[i], water, *grid)
+                }
                 None => Rgb8Pixel::new(9, 19, 30),
             };
         }
@@ -359,23 +373,33 @@ pub(super) fn compute_single_tick_attribution(
                 // Rays
                 0 => scratch.geometry.rays.fill([0.0; 4]),
                 // Touch (8-sector body-touch ring + signed ledge_grip)
-                1 => scratch.self_goal[31..40].fill(0.0),
+                1 => {
+                    scratch.self_goal[SELF_TOUCH_RANGE].fill(0.0);
+                    scratch.self_goal[SELF_LEDGE_GRIP_INDEX] = 0.0;
+                }
                 // Body (dynamic motion, grounded, energy, remaining_time;
-                // preserve static body/gravity constants and tactile channels)
+                // preserve static body/gravity constants, tactile, and water channels)
                 2 => {
                     scratch.self_goal[2..11].fill(0.0);
                     scratch.self_goal[13..17].fill(0.0);
                     scratch.self_goal[18] = 0.0;
                     scratch.self_goal[19] = 1.0;
                 }
-                // Cells
+                // Cells (solid occupancy)
                 3 => scratch.geometry.cells.fill([0.0; 2]),
+                // Water (polar water coverage map + immersion/reserve/recharge state)
+                4 => {
+                    scratch.geometry.water_cells.clear();
+                    scratch.self_goal[SELF_SUBMERGED_INDEX] = 0.0;
+                    scratch.self_goal[SELF_DIVE_RESERVE_INDEX] = scratch.self_goal[26];
+                    scratch.self_goal[SELF_DIVE_RECHARGING_INDEX] = 0.0;
+                }
                 // Goal
-                4 => scratch.self_goal[..2].fill(0.0),
+                5 => scratch.self_goal[SELF_GOAL_RANGE].fill(0.0),
                 // Objects
-                5 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
+                6 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
                 // Prev controls
-                6 => scratch.self_goal[27..31].fill(0.0),
+                7 => scratch.self_goal[SELF_PREV_CTRL_RANGE].fill(0.0),
                 // Nearest surface
                 _ => scratch.geometry.nearest = [0.0; 6],
             }
@@ -422,15 +446,14 @@ fn map_pixels() -> &'static [Option<(u16, bool)>] {
     })
 }
 
-fn cell_color(code: u8, grid: bool) -> Rgb8Pixel {
+fn cell_color(code: u8, water: u8, grid: bool) -> Rgb8Pixel {
     let sampled = code / 5;
     let overlap = code % 5;
     let line = if grid { 22 } else { 0 };
-    Rgb8Pixel::new(
-        11 + sampled * 9 + line,
-        28 + sampled * 32 + overlap * 13 + line,
-        40 + sampled * 26 + overlap * 18 + line,
-    )
+    let r = (11 + sampled * 9 + line).saturating_sub(water * 2);
+    let g = (28 + sampled * 32 + overlap * 13 + line).saturating_add(water * 14);
+    let b = (40 + sampled * 26 + overlap * 18 + line).saturating_add(water * 32);
+    Rgb8Pixel::new(r, g, b)
 }
 
 fn set_pixel(pixels: &mut [Rgb8Pixel], x: i32, y: i32, color: Rgb8Pixel) {
@@ -720,6 +743,7 @@ mod tests {
             biases: [0.0; 4],
             attribution: None,
             cells: vec![0; 1472].into_boxed_slice(),
+            water_cells: Box::new([]),
             ray_hits: [0; RAY_COUNT],
             touch: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], // East touch
             ledge_grip: 1.0,

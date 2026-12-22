@@ -2,8 +2,53 @@ use super::*;
 use engine_rapier::navigation::NavigationGoal;
 use engine_rapier::world::polar::{
     PolarSensor,
-    policy::{CreatureBody, CreatureContext, CreatureLandmark, CreatureObservation, ObjectKind},
+    policy::{
+        CreatureBody, CreatureContext, CreatureLandmark, CreatureObservation, ObjectKind, Observer,
+    },
 };
+
+/// Samples swimmable water coverage (`0.0..=1.0` per polar cell) over `pools`,
+/// matching [`engine_water::WaterWorld::sample_pools`] cell for cell while
+/// rejecting empty pools and out-of-bounds bands/cells in L1 cache.
+pub(crate) fn sample_water_coverage_into(
+    sensor: &PolarSensor,
+    origin: Vec2,
+    angle: f32,
+    pools: &[engine_water::Pool],
+    out: &mut Vec<f32>,
+) {
+    if pools.is_empty() {
+        out.clear();
+        return;
+    }
+    let mut wet_pools: Vec<(&engine_water::Pool, [f32; 4])> = Vec::with_capacity(pools.len());
+    let mut bounds: Vec<[f32; 4]> = Vec::with_capacity(pools.len());
+    for pool in pools {
+        if let Some(b) = pool.wet_bounds() {
+            wet_pools.push((pool, b));
+            bounds.push(b);
+        }
+    }
+    if bounds.is_empty() {
+        out.clear();
+        return;
+    }
+    sensor.sample_point_coverage_into(
+        origin,
+        angle,
+        &bounds,
+        |pt| {
+            wet_pools.iter().any(|&(pool, b)| {
+                pt.x >= b[0]
+                    && pt.x <= b[1]
+                    && pt.y >= b[2]
+                    && pt.y <= b[3]
+                    && pool.contains_point(pt)
+            })
+        },
+        out,
+    );
+}
 
 impl DuckEvent {
     /// Course order, independent of which edge the duck entered from.
@@ -67,6 +112,20 @@ impl crate::ClockState {
         context: CreatureContext,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
+        self.duck_polar_observation_with_water_map_into(sensor, context, true, out)
+    }
+
+    /// Like [`Self::duck_polar_observation_into`], with an explicit toggle for
+    /// sampling the polar `water_coverage` map (used by masked-vision A/B
+    /// controls to share the exact v8 network shape while keeping immersion,
+    /// dive reserve, and recharge state intact).
+    pub fn duck_polar_observation_with_water_map_into(
+        &self,
+        sensor: &PolarSensor,
+        context: CreatureContext,
+        include_water_map: bool,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
         let duck = self.duck_visit.as_ref().ok_or("no duck visit")?;
         let world = self
             .arena
@@ -74,6 +133,13 @@ impl crate::ClockState {
             .ok_or("duck arena unavailable")?;
         let diameter = 2. * duck.radius;
         let support = duck.support_contact(world);
+        let pools = self.duck_water_pools();
+        let submerged_fraction = duck.submerged_fraction(world, pools);
+        let (dive_reserve_fraction, dive_recharging) = duck.dive_reserve_state();
+        let gravity = world.gravity()
+            * world
+                .gravity_scale(DUCK_BODY)
+                .ok_or("duck has not spawned")?;
         let body = CreatureBody {
             id: DUCK_BODY,
             body_length: diameter,
@@ -81,14 +147,14 @@ impl crate::ClockState {
             height: diameter,
             top_speed: duck.movement.speed(Gait::Sprint(1.0)),
             jump_height: duck.movement.jump_height,
-            gravity: world.gravity()
-                * world
-                    .gravity_scale(DUCK_BODY)
-                    .ok_or("duck has not spawned")?,
+            gravity,
             health_fraction: 1.0,
             support,
             energy_fraction: duck.energy_fraction(),
             ledge_grip: duck.ledge_grip_local(),
+            submerged_fraction,
+            dive_reserve_fraction,
+            dive_recharging,
             can_run: true,
             can_dive: true,
         };
@@ -142,7 +208,21 @@ impl crate::ClockState {
                 }
             },
             out,
-        )
+        )?;
+        if include_water_map
+            && !pools.is_empty()
+            && let Some(motion) = world.motion(DUCK_BODY)
+        {
+            let angle = Observer::upright_angle(gravity);
+            sample_water_coverage_into(
+                sensor,
+                motion.position,
+                angle,
+                pools,
+                &mut out.geometry.water_cells,
+            );
+        }
+        Ok(())
     }
 
     /// Claims an automatic duck visit for an external neural brain while

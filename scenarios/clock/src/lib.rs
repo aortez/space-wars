@@ -109,7 +109,7 @@ use engine_common::{
 };
 pub use events::cell_swap::{CELL_SWAP_FADE_TICKS, CELL_SWAP_MAX_TICKS, CELL_SWAP_TICKS};
 pub use events::digit_slide::DIGIT_SLIDE_TICKS;
-pub use events::duck::{DUCK_TICKS, episode as duck_training};
+pub use events::duck::{DUCK_TICKS, episode as duck_training, swim_lesson as duck_swim};
 
 /// Parameters to admit a two-Clock birds' chess visit (one Clock's duck vs
 /// the other Clock's crow).
@@ -679,6 +679,8 @@ pub struct ClockState {
     // One physical visit, independent of the event scheduler and command source.
     // Automatic ducks keep their own bounded lifetime; players may stay longer.
     duck_visit: Option<Box<events::duck::DuckEvent>>,
+    // Still-water basin owned by a standalone swim lesson episode (no storm or drainage).
+    pub(crate) swim_water: Option<engine_water::WaterWorld>,
     // The shared rigid world and who holds it. A visit builds it on its first
     // step or when an event claims it, and it stays while that visit or an
     // event leasing it needs it. Standalone events keep their own worlds.
@@ -2430,6 +2432,22 @@ impl ClockState {
         }
     }
 
+    /// Swimmable pools the active Clock duck can enter, matching the exact
+    /// pool slice passed to `DuckEvent::pre_step` (never airborne drops or
+    /// runoff resting on clock digits).
+    pub(crate) fn duck_water_pools(&self) -> &[engine_water::Pool] {
+        if let Some(water) = &self.swim_water {
+            return water.pools();
+        }
+        match &self.active_event {
+            Some(ActiveEvent::Rain(rain)) => rain.floor_pools(),
+            Some(ActiveEvent::Snow(event)) => event.water.pools(),
+            Some(ActiveEvent::Aquarium(event)) if event.shares_visit_arena() => event.water.pools(),
+            Some(ActiveEvent::Meltdown(event)) if event.shares_visit_arena() => event.water.pools(),
+            _ => &[],
+        }
+    }
+
     /// What a stranded spaceling goes by, apart from the surfaces and pools.
     fn stranded_view(&self) -> stranded::Surroundings<'static> {
         let event = self.event_kind();
@@ -3232,19 +3250,23 @@ impl ClockState {
         }
         // Water advances once, then the one duck mechanics world samples only
         // the floor or course basins, never runoff held on digit cells.
-        let water_pools = match &self.active_event {
-            Some(ActiveEvent::Rain(rain)) => {
-                if let Some(duck) = &mut self.duck_visit
-                    && let Some(floor) = rain.responsive_floor()
-                {
-                    duck.terrain.sync_responsive_floor(floor);
+        let water_pools = if let Some(water) = &self.swim_water {
+            water.pools()
+        } else {
+            match &self.active_event {
+                Some(ActiveEvent::Rain(rain)) => {
+                    if let Some(duck) = &mut self.duck_visit
+                        && let Some(floor) = rain.responsive_floor()
+                    {
+                        duck.terrain.sync_responsive_floor(floor);
+                    }
+                    rain.floor_pools()
                 }
-                rain.floor_pools()
+                Some(ActiveEvent::Snow(event)) => event.water.pools(),
+                Some(ActiveEvent::Aquarium(event)) if shared.is_some() => event.water.pools(),
+                Some(ActiveEvent::Meltdown(event)) if shared.is_some() => event.water.pools(),
+                _ => &[],
             }
-            Some(ActiveEvent::Snow(event)) => event.water.pools(),
-            Some(ActiveEvent::Aquarium(event)) if shared.is_some() => event.water.pools(),
-            Some(ActiveEvent::Meltdown(event)) if shared.is_some() => event.water.pools(),
-            _ => &[],
         };
         let visit = match &mut self.duck_visit {
             Some(duck) => {
@@ -3839,6 +3861,7 @@ impl Scenario for ClockScenario {
             chess_pack_notified: false,
             pending_chess_net_events: Vec::new(),
             duck_visit: None,
+            swim_water: None,
             arena: arena::ClockArena::default(),
             arena_fixtures: Vec::new(),
             grove: Vec::new(),

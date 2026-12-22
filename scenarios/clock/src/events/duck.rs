@@ -31,6 +31,7 @@ mod responsive;
 #[cfg(test)]
 mod responsive_tests;
 mod shared;
+pub mod swim_lesson;
 pub(crate) use shared::{end_lease, leased_terrain, prepare_vacant};
 #[cfg(test)]
 mod takeover_tests;
@@ -328,6 +329,31 @@ impl DuckEvent {
     /// Remaining regenerating organism energy in `[0.0, 1.0]`.
     pub fn energy_fraction(&self) -> f32 {
         self.energy.clamp(0.0, 1.0)
+    }
+
+    /// Live read-only post-step immersion fraction (`0.0..=1.0`) measured
+    /// directly against `pools` at the duck's current physics pose so water
+    /// vision and immersion never desync by a tick at the waterline.
+    pub(super) fn submerged_fraction(
+        &self,
+        world: &PhysicsWorld,
+        pools: &[engine_water::Pool],
+    ) -> f32 {
+        self.buoyant
+            .as_ref()
+            .map_or(0.0, |hull| hull.submerged_fraction(world, pools))
+    }
+
+    /// Pace-adjusted remaining dive budget (`0.0..=1.0`) and recharge lockout flag.
+    pub(super) fn dive_reserve_state(&self) -> (f32, bool) {
+        let Some(player) = &self.player else {
+            return (1.0, false);
+        };
+        let full = self.movement.ticks(player_control::DIVE_TICKS).max(1) as f32;
+        (
+            (player.dive_ticks_left as f32 / full).clamp(0.0, 1.0),
+            player.dive_recharging,
+        )
     }
 
     /// A person's or a brain's energy while it is less than full.

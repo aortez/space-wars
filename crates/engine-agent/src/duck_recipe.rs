@@ -9,6 +9,10 @@ use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask,
     brain_controls::{CreatureControls, CreatureDecision},
 };
+pub use scenario_clock::duck_swim::{
+    DuckSwimCase, DuckSwimEpisode, DuckSwimPairFitness, DuckSwimProgress, DuckSwimScore,
+    SWIM_VISIT_TICKS,
+};
 pub use scenario_clock::duck_training::{DuckCase, DuckControls};
 use scenario_clock::duck_training::{DuckDriver, DuckProgress, VISIT_TICKS};
 use serde::{Deserialize, Serialize};
@@ -573,6 +577,15 @@ pub fn run_model(
     model: &C3Genome,
     capture: bool,
 ) -> Result<Visit, EvolutionError> {
+    run_model_masked(case, model, capture, false)
+}
+
+pub fn run_model_masked(
+    case: impl Into<CreatureCase>,
+    model: &C3Genome,
+    capture: bool,
+    mask_water_map: bool,
+) -> Result<Visit, EvolutionError> {
     let case = case.into();
     let body = case.body_profile();
     model.binding().bind(&body).map_err(EvolutionError)?;
@@ -592,6 +605,9 @@ pub fn run_model(
             episode
                 .observation_into(&sensor, &mut observation)
                 .map_err(|e| EvolutionError(e.into()))?;
+            if mask_water_map {
+                observation.geometry.water_cells.clear();
+            }
             let output = model
                 .infer(&observation, &mut state)
                 .map_err(|e| EvolutionError(e.to_string()))?;
@@ -615,6 +631,43 @@ pub fn run_model(
         visit.behavior = Some(behavior);
     }
     Ok(visit)
+}
+
+/// Evaluates `model` on one 15-second composite bank-to-bank swimming case
+/// using Clock's production duck physics and `creature_polar_v4` senses.
+/// Setting `mask_water_map = true` leaves `water_cells` empty while preserving
+/// immersion, dive reserve, and recharge state for matched A/B vision studies.
+pub fn run_swim_model(
+    case: DuckSwimCase,
+    model: &C3Genome,
+    mask_water_map: bool,
+) -> Result<DuckSwimProgress, EvolutionError> {
+    let body = engine_common::brain_controls::BodyProfile::duck();
+    model.binding().bind(&body).map_err(EvolutionError)?;
+    let mut episode = DuckSwimEpisode::new(case).map_err(|e| EvolutionError(e.into()))?;
+    let sensor = episode
+        .shared_sensor()
+        .map_err(|e| EvolutionError(e.into()))?;
+    let mut observation = Default::default();
+    let mut state = C3State::default();
+    let mut controls = DuckControls::default();
+    while !episode.done() {
+        if episode
+            .progress()
+            .tick
+            .is_multiple_of(u64::from(DECISION_TICKS))
+        {
+            episode
+                .observation_with_water_map_into(&sensor, !mask_water_map, &mut observation)
+                .map_err(|e| EvolutionError(e.into()))?;
+            let output = model
+                .infer(&observation, &mut state)
+                .map_err(|e| EvolutionError(e.to_string()))?;
+            controls = CreatureControls::decode(&output, &body).controls;
+        }
+        episode.step(controls);
+    }
+    Ok(episode.progress())
 }
 
 pub fn run_reference(

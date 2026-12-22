@@ -3185,6 +3185,7 @@ mod tests {
             behavior: None,
             mutation_stats: None,
             diversity: None,
+            swim: None,
         }
     }
 

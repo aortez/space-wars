@@ -329,6 +329,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
                 behavior: None,
                 mutation_stats: None,
                 diversity: None,
+                swim: None,
             },
             current: current.clone(),
             best: best_replay.clone(),
@@ -349,6 +350,8 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
                 job.state.champion_island,
                 &job.nes,
                 Vec::new(),
+                Vec::new(),
+                None,
             )
             .unwrap();
         job.state.prune(&path).unwrap();
@@ -2065,4 +2068,62 @@ fn nes_invalidates_only_islands_whose_base_leader_jumped_distantly() {
             .map(|g| g.id())
             .collect::<Vec<_>>(),
     );
+}
+
+#[test]
+fn swim_lesson_trains_resumes_deterministically_logs_nes_diagnostics_and_respects_water_mask() {
+    let base_dir = tempfile::tempdir().unwrap();
+    let split_dir = tempfile::tempdir().unwrap();
+    let masked_dir = tempfile::tempdir().unwrap();
+
+    let make_cfg = |mask_water_map: bool| TrainerConfig {
+        task: CreatureTask::ClockDuck,
+        population: 6,
+        islands: 2,
+        migration_interval: 0,
+        seed: 17,
+        generations: 3,
+        tournament: 2,
+        case_mix: vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)],
+        cases_per_generation: 1,
+        workers: 2,
+        auto_curriculum: true,
+        curriculum_review: CurriculumReviewMode::PrimaryRobustRetention,
+        swim_lesson: true,
+        swim_weight: 0.20,
+        mask_water_map,
+        ..TrainerConfig::default()
+    };
+
+    // Full uninterrupted 3-gen run with water vision enabled.
+    let mut reference = Trainer::new(make_cfg(false), base_dir.path().to_path_buf()).unwrap();
+    let ref_g1 = reference.run_generation().unwrap();
+    let ref_g2 = reference.run_generation().unwrap();
+    let ref_g3 = reference.run_generation().unwrap();
+    let swim3 = ref_g3.swim.as_ref().expect("swim summary recorded");
+    assert_eq!(reference.state.selection_keys.len(), 6);
+    assert!(ref_g1.swim.is_some() && ref_g2.swim.is_some());
+    assert!(swim3.nes_dry_ties <= swim3.nes_pairs);
+    assert!(swim3.nes_conflicts <= swim3.nes_pairs);
+    assert!(swim3.nes_wet_decided <= swim3.nes_pairs);
+
+    // Split run: stop after gen 2, resume from disk, and verify gen 3 matches bit-for-bit
+    // (proving Checkpoint.selection_keys reproduces exact tournament + NES bases).
+    {
+        let mut first = Trainer::new(make_cfg(false), split_dir.path().to_path_buf()).unwrap();
+        first.run_generation().unwrap();
+        first.run_generation().unwrap();
+    }
+    let mut resumed = Trainer::resume(split_dir.path().to_path_buf()).unwrap();
+    let res_g3 = resumed.run_generation().unwrap();
+    assert_eq!(res_g3.swim, ref_g3.swim);
+    assert_eq!(resumed.state.population, reference.state.population);
+    assert_eq!(resumed.state.selection_keys, reference.state.selection_keys);
+
+    // Masked water-map control arm shares the exact same 19,836-weight v8 genome shape & seed.
+    let mut masked = Trainer::new(make_cfg(true), masked_dir.path().to_path_buf()).unwrap();
+    assert_eq!(masked.population[0].parameter_count(), 19_836);
+    let m_g1 = masked.run_generation().unwrap();
+    assert!(m_g1.config.mask_water_map);
+    assert!(m_g1.swim.is_some());
 }

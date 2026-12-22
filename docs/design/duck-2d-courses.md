@@ -19,16 +19,19 @@ Stage 1 of moving Clock duck training from 1D heightfield execution to genuine
    bounded) identically for brains and human players (`PlayerControl` path; the
    scripted baseline runs the older planned-jump driver without wall kicks or
    wall slides).
-2. **Unified polar vision, tactile somatosensation, and recurrent working memory.**
-   Courses stay inside Clock's `PhysicsWorld` and use `creature_polar_v3` (40
-   self features: the 31 original motion/body/`prev_ctrl` fields plus an
-   8-sector gravity-upright body-touch ring `touch_e..touch_se` and signed
-   `ledge_grip`) alongside near-field inverse-proximity ray and nearest-surface
-   scaling (`1 / (1 + d_body_lengths / 2)`) inside `CompiledCreatureEncoder`.
-   The v7 `19,524`-parameter `C3Genome` (`polar-conv8x8-rayconv-nearfield-diagrec48-hybrid16mgu16-topdown-v7`)
+2. **Unified polar vision, water sensing, tactile somatosensation, and recurrent working memory.**
+   Courses stay inside Clock's `PhysicsWorld` and use `creature_polar_v4` (43
+   self features: the 31 original motion/body/`prev_ctrl` fields, the 8-sector
+   gravity-upright body-touch ring `touch_e..touch_se` and signed `ledge_grip`,
+   plus live post-step `submerged_fraction`, pace-adjusted `dive_reserve_fraction`,
+   and `dive_recharging`, together with an optional `water_coverage` layer over
+   swimmable pools on the `23 × 64` polar grid) alongside near-field
+   inverse-proximity ray and nearest-surface scaling
+   (`1 / (1 + d_body_lengths / 2)`) inside `CompiledCreatureEncoder`.
+   The v8 `19,836`-parameter `C3Genome` (`polar-conv8x8-rayconv-nearfield-diagrec48-hybrid16mgu16-topdown-water-v8`)
    encodes the 128 polar rays with a 2-layer 1D circular conv + 16-sector max pool
    (replacing the `16,416`-parameter dense `rays_fc`), conditions object-attention
-   `query` (`56->32`) on `[self_goal(40), prev_latch(16)]` so multi-second memory
+   `query` (`59->32`) on `[self_goal(43), prev_latch(16)]` so multi-second memory
    can steer which objects win softmax attention, and runs all senses and
    `prev_ctrl` through a 48-unit diagonal leaky sensory-fusion layer (`h1`) into
    a 32-unit hybrid recurrent decision trunk (`h2`: 16 fast leaky units for
