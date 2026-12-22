@@ -27,7 +27,10 @@ pub use rescue::Rescue;
 pub use shaft::Floor;
 pub use shear::ShearTrial;
 pub use shelf::{Reading as JointReading, Report as ShelfReport};
-pub use slide::{Runout, SecondStrike, SlideTrial, Slope, Stage, TankStrike};
+pub use slide::{
+    ChainTrial, Crater, Ledges, Reaction, Runout, SecondStrike, SlideTrial, Slope, Stage,
+    TankStrike,
+};
 use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
 pub use terrain::fracture::bank::{Bank, Clod, Excavated, Flow, Summit};
@@ -676,7 +679,11 @@ impl Siege {
         };
         if matches!(site, Site::Shock(Hill::Rockslide(_))) {
             game.enable_shatter();
-            game.world.terrain.rockfall.as_mut().unwrap().runout = Some(Box::default());
+            let mut report = Box::<Runout>::default();
+            if matches!(site, Site::Shock(Hill::Rockslide(Slope::Chain(_)))) {
+                report.reaction = Some(Reaction::default());
+            }
+            game.world.terrain.rockfall.as_mut().unwrap().runout = Some(report);
         }
         if let Site::Shock(Hill::Rockslide(Slope::Bank(bank))) = site {
             game.flow = Some(Box::new(bank.pour(&mut game.world)));

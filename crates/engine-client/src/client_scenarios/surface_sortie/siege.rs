@@ -5,8 +5,8 @@ use engine_core::Vec2;
 use scenario_spacewars::{
     SpacewarsAction, SpacewarsScenario,
     siege::{
-        Bank, Bed, CleaveTrial, Excavation, Floor, Flow, Hill, Recovery, Rescue, SecondStrike,
-        Siege, Site, SlideTrial, Slope, TransferTrial,
+        Bank, Bed, ChainTrial, CleaveTrial, Excavation, Floor, Flow, Hill, Recovery, Rescue,
+        SecondStrike, Siege, Site, SlideTrial, Slope, TransferTrial,
     },
 };
 
@@ -31,7 +31,36 @@ pub(super) struct Trial(Siege, Controls);
 struct Controls {
     tool_held: bool,
     drive_held: bool,
-    opening: Option<SecondStrike>,
+    opening: Option<Opening>,
+}
+
+#[derive(Clone, Copy)]
+enum Opening {
+    Second(SecondStrike),
+    Chain(ChainTrial),
+}
+
+impl Opening {
+    fn start(self, seed: u64) -> Siege {
+        match self {
+            Self::Second(run) => run.start(seed),
+            Self::Chain(run) => run.start(seed),
+        }
+    }
+
+    fn trigger(self) -> u64 {
+        match self {
+            Self::Second(run) => run.trigger(),
+            Self::Chain(_) => ChainTrial::TRIGGER,
+        }
+    }
+
+    fn step(self, game: &mut Siege) {
+        match self {
+            Self::Second(run) => run.step(game),
+            Self::Chain(run) => run.step(game),
+        }
+    }
 }
 
 impl Trial {
@@ -48,9 +77,12 @@ impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let lab = std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?;
         let opening = match lab.as_str() {
-            "second-strike" => Some(SecondStrike::RUNS[0][1]),
-            "second-strike-early" => Some(SecondStrike::RUNS[1][1]),
-            "second-strike-repeat" => Some(SecondStrike::RUNS[2][1]),
+            "chain-reaction" => Some(Opening::Chain(ChainTrial::RUNS[0][1])),
+            "chain-reaction-offset" => Some(Opening::Chain(ChainTrial::RUNS[1][1])),
+            "chain-reaction-single" => Some(Opening::Chain(ChainTrial::RUNS[2][1])),
+            "second-strike" => Some(Opening::Second(SecondStrike::RUNS[0][1])),
+            "second-strike-early" => Some(Opening::Second(SecondStrike::RUNS[1][1])),
+            "second-strike-repeat" => Some(Opening::Second(SecondStrike::RUNS[2][1])),
             _ => None,
         };
         if let Some(run) = opening {
@@ -801,6 +833,38 @@ impl ClientScenario for Trial {
         }
         if let Some(r) = self.0.runout() {
             let at = |x, y| p.position + Vec2::new(x, y).rotate_radians(p.wrapper_angle);
+            if let Some(chain) = &r.reaction {
+                let cells: usize = chain.craters.iter().map(|h| h.cells.len()).sum();
+                let depth = chain
+                    .craters
+                    .iter()
+                    .map(|h| h.generation)
+                    .max()
+                    .unwrap_or(0);
+                let label = format!(
+                    "T{}   {} cells opened   {} generations",
+                    self.0.tick(),
+                    cells,
+                    depth
+                );
+                if self.1.opening.is_some() {
+                    status = "Home fires    PageDown + Num 4/6 aims".to_owned();
+                } else if let Some(mark) = chain.craters.last() {
+                    let source = mark.parent.map_or_else(
+                        || "Shell".to_owned(),
+                        |i| format!("{:.2} t from T{}", mark.incoming, chain.craters[i].tick),
+                    );
+                    status = format!(
+                        "{source}   T{}   +{} cells   R reset",
+                        mark.tick,
+                        mark.cells.len()
+                    );
+                }
+                return vec![
+                    self.view(at(-5., 44.), 30_f32.max(30. / aspect), label),
+                    self.view(at(0., 38.), 15_f32.max(23. / aspect), status),
+                ];
+            }
             if let Some(flow) = &self.0.flow {
                 let label = format!(
                     "T{}   Z cuts   {:.2} t past gauge   {} packed",
@@ -913,12 +977,42 @@ mod tests {
     use scenario_spacewars::siege::STEP;
 
     #[test]
+    fn the_chain_opens_with_a_live_gun_and_no_cutter() {
+        let run = Opening::Chain(ChainTrial::RUNS[0][1]);
+        let mut game = Trial(
+            run.start(7),
+            Controls {
+                opening: Some(run),
+                ..Default::default()
+            },
+        );
+        let mut input = ClientInput::default();
+        for _ in 0..run.trigger() + 3 {
+            let actions = game.map_input(&mut input, false);
+            game.step(&actions, STEP);
+        }
+        assert_eq!(game.0.tick(), 60);
+        assert_eq!(game.0.world.terrain_cannon_hits(), 0);
+        input.press(GameKey::P2ZoomOut);
+        let fire = game.map_input(&mut input, false);
+        game.step(&fire, STEP);
+        input.release(GameKey::P2ZoomOut);
+        for _ in 62..=320 {
+            let actions = game.map_input(&mut input, false);
+            game.step(&actions, STEP);
+        }
+        assert_eq!(game.0.world.terrain_cannon_hits(), 1);
+        let marks = &game.0.runout().unwrap().reaction.as_ref().unwrap().craters;
+        assert!(marks.iter().any(|h| h.generation == 3));
+    }
+
+    #[test]
     fn opening_waits_for_the_player_and_home_fires_the_live_shot() {
         let run = SecondStrike::RUNS[0][1];
         let mut game = Trial(
             run.start(7),
             Controls {
-                opening: Some(run),
+                opening: Some(Opening::Second(run)),
                 ..Default::default()
             },
         );

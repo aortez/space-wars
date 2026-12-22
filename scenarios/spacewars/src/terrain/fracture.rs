@@ -324,6 +324,7 @@ pub(super) fn commit(state: &mut SpacewarsState) {
                 &mut trial.dust,
                 trial.wave.as_mut(),
                 strike,
+                None,
                 &mut report,
             );
         }
@@ -363,6 +364,7 @@ fn displace(
     dust: &mut Dust,
     wave: Option<&mut pulse::Wave>,
     hit: Strike,
+    landing: Option<engine_rapier::terrain::Landing>,
     r: &mut Impact,
 ) {
     let id = hit.body;
@@ -403,9 +405,53 @@ fn displace(
     if let Some(cut) = Cut::prepare(id, field, result) {
         let first_piece = state.terrain.next_fragment;
         let fill = bank::Excavated::sample(id, field, &cut.result);
+        // Sample the original sites before terrain changes. Publish only
+        // admitted cuts on the planet, before the incoming body can split.
+        let crater = (id == physics::planet_entity(0)
+            && state
+                .terrain
+                .rockfall
+                .as_ref()
+                .and_then(|f| f.runout.as_ref())
+                .is_some_and(|r| r.reaction.is_some())
+            && !cut.result.kicks.is_empty())
+        .then(|| siege::Crater {
+            tick: (state.tick + 1).saturating_sub(siege::WARMUP),
+            point: hit.local.position,
+            work: r.work,
+            incoming: landing.map_or(0., |l| l.mass),
+            detached: 0.,
+            parent: None,
+            generation: 0,
+            cells: cut
+                .result
+                .kicks
+                .iter()
+                .map(|k| field.cell_center(k.cell))
+                .collect(),
+        });
         cut.apply(state, dust, r);
         if r.refused {
             return;
+        }
+        if let Some(mut crater) = crater
+            && let Some(chain) = state
+                .terrain
+                .rockfall
+                .as_mut()
+                .and_then(|f| f.runout.as_mut())
+                .and_then(|r| r.reaction.as_mut())
+        {
+            crater.detached = r.detached_tonnes;
+            chain.record(
+                crater,
+                landing.map(|l| l.body.entity.value()),
+                state
+                    .terrain
+                    .fragments
+                    .range(first_piece..)
+                    .map(|(&id, _)| id),
+            );
         }
         r.excavated = fill.and_then(|fill| fill.finish(state, first_piece));
         if r.detached_tonnes > 0.

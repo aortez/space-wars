@@ -1,6 +1,6 @@
 //! One line per solved tick. Keep traces in the local experiment directory.
 use scenario_spacewars::{
-    siege::{Bank, FaultTrial, SecondStrike, SlideTrial, Slope},
+    siege::{Bank, ChainTrial, FaultTrial, SecondStrike, SlideTrial, Slope},
     tanks::TankDamageCause,
 };
 
@@ -9,6 +9,7 @@ enum Trial {
     Bluff(FaultTrial),
     Slide(SlideTrial, Slope),
     Return(SecondStrike),
+    Chain(ChainTrial),
 }
 
 fn main() {
@@ -22,14 +23,18 @@ fn main() {
         Some("--catch") => Some(Slope::Catch),
         _ => None,
     };
+    let chain = mode.as_deref() == Some("--chain");
     let second = mode.as_deref() == Some("--second-strike");
-    let with_blocks =
-        second || profile.is_some() || matches!(mode.as_deref(), Some("--shatter" | "--chips"));
+    let with_blocks = chain
+        || second
+        || profile.is_some()
+        || matches!(mode.as_deref(), Some("--shatter" | "--chips"));
     let cases = match profile {
         Some(slope @ Slope::Bank(_)) => {
             SlideTrial::LANDSLIDE.map(|row| row.map(|run| Trial::Slide(run, slope)))
         }
         Some(slope) => SlideTrial::RUNS.map(|row| row.map(|run| Trial::Slide(run, slope))),
+        None if chain => ChainTrial::RUNS.map(|row| row.map(Trial::Chain)),
         None if second => SecondStrike::RUNS.map(|row| row.map(Trial::Return)),
         None if with_blocks => FaultTrial::SHATTER.map(|row| row.map(Trial::Bluff)),
         None => FaultTrial::RUNS.map(|row| row.map(Trial::Bluff)),
@@ -37,6 +42,7 @@ fn main() {
     for (scene, runs) in cases.into_iter().enumerate() {
         for (variant, run) in runs.into_iter().enumerate() {
             let (mut g, line, ticks) = match run {
+                Trial::Chain(s) => (s.start(7), SlideTrial::LINE, ChainTrial::TICKS),
                 Trial::Return(s) => (s.start(7), SlideTrial::LINE, SecondStrike::TICKS),
                 Trial::Bluff(f) => (f.start(7), FaultTrial::EDGE_X, FaultTrial::TICKS),
                 // Allow another two seconds for the bank to pack after the tank leaves.
@@ -60,6 +66,7 @@ fn main() {
             let mut crossed = 0;
             for tick in 1..=ticks {
                 match run {
+                    Trial::Chain(s) => s.step(&mut g),
                     Trial::Return(s) => s.step(&mut g),
                     Trial::Bluff(f) => f.step(&mut g),
                     Trial::Slide(s, _) => s.step(&mut g),
@@ -223,6 +230,28 @@ fn main() {
                             < 0.001
                     );
                     assert_eq!(land.stale, 0);
+                    if let Some(chain) = &r.reaction {
+                        let marks = &chain.craters;
+                        let opened: usize = marks.iter().map(|h| h.cells.len()).sum();
+                        let deepest = marks.iter().map(|h| h.generation).max().unwrap_or(0);
+                        print!(" {} {opened} {deepest}", marks.len());
+                        for value in marks.last().map_or([0.; 9], |h| {
+                            [
+                                h.tick as f32,
+                                h.parent.map_or(0., |p| marks[p].tick as f32),
+                                h.generation as f32,
+                                h.point.x,
+                                h.point.y,
+                                h.work,
+                                h.incoming,
+                                h.detached,
+                                h.cells.len() as f32,
+                            ]
+                        }) {
+                            assert!(value.is_finite());
+                            print!(" {value}");
+                        }
+                    }
                 }
                 if let Some(f) = &g.flow {
                     let obstacle = g.rockfall().unwrap();

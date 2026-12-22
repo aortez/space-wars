@@ -4,6 +4,8 @@ use super::*;
 use engine_rapier::terrain::Landing;
 use std::collections::BTreeMap;
 
+mod chain;
+pub use chain::{ChainTrial, Crater, Ledges, Reaction};
 mod second;
 pub use second::SecondStrike;
 
@@ -12,6 +14,7 @@ mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slope {
+    Chain(Ledges),
     /// A shorter ramp beneath the summit leaves space for loose fill.
     Bank(Bank),
     Bare,
@@ -24,6 +27,7 @@ impl Slope {
     // reach the five layers connecting the rounded summit to the wall.
     pub(super) fn rock(self, x: i32, y: i32) -> bool {
         let (u, ramp_len) = match self {
+            Self::Chain(_) => (x + 25, 3),
             Self::Bank(_) => (x - Bank::WALL, Bank::RAMP),
             _ => (x + 25, 25),
         };
@@ -42,6 +46,7 @@ impl Slope {
                 || x == left + support && y <= foot
         };
         let outcrops = match self {
+            Self::Chain(ledges) => ledges.rock(x, y),
             Self::Bare | Self::Bank(_) => false,
             Self::Steps => shelf(-18, 7, 4, 0) || shelf(-9, 5, 3, 0),
             Self::Catch => shelf(-18, 6, 5, 2),
@@ -130,6 +135,7 @@ pub struct Runout {
     // An unmarked body came free directly (gravity or tool). A body
     // dislodged by that rock's ground impact has depth one.
     depths: BTreeMap<u64, usize>,
+    pub reaction: Option<Reaction>,
     pub stages: Vec<Stage>,
     pub first: Option<TankStrike>,
     pub strongest: Option<TankStrike>,
@@ -142,7 +148,15 @@ impl Runout {
 
     // A split does not pull new mass off the mountain. All resulting
     // pieces retain the depth of the parent, even if the parent vanished.
-    pub(crate) fn inherit(&mut self, parent: u64, kept: bool, children: impl Iterator<Item = u64>) {
+    pub(crate) fn inherit(
+        &mut self,
+        parent: u64,
+        kept: bool,
+        children: impl Iterator<Item = u64> + Clone,
+    ) {
+        if let Some(chain) = &mut self.reaction {
+            chain.inherit(parent, kept, children.clone());
+        }
         let Some(&depth) = self.depths.get(&parent) else {
             return;
         };

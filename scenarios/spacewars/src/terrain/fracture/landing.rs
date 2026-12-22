@@ -95,7 +95,14 @@ impl Landings {
         self.wave.frames.clear();
         self.wave.failures.clear();
         let first = state.terrain.next_fragment;
-        displace(state, dust, Some(&mut self.wave), hit, &mut impact);
+        displace(
+            state,
+            dust,
+            Some(&mut self.wave),
+            hit,
+            Some(contact),
+            &mut impact,
+        );
         if self.wave.frames.is_empty() {
             self.stale += 1;
             return;
