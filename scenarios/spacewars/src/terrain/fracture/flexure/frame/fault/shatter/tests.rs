@@ -2,6 +2,42 @@ use super::*;
 use crate::siege::{FaultTrial, Siege};
 
 #[test]
+fn joint_axes_match_projection_and_force_on_both_faces() {
+    let a = Motion {
+        v: Vec2::new(0.5, -1.25),
+        spin: -0.25,
+    };
+    let b = Motion {
+        v: Vec2::new(-0.75, 2.5),
+        spin: 1.5,
+    };
+    let h = 0.25;
+    for (up, normal) in [(false, Vec2::X), (true, Vec2::Y)] {
+        let joint = Joint {
+            a: 0,
+            b: 1,
+            key: (0, 0, up),
+            broken: false,
+            k: [1.; 3],
+            face: Face {
+                normal,
+                ..Default::default()
+            },
+        };
+        let d = b.v - a.v;
+        assert_eq!(
+            joint.modes(a, b, h),
+            [
+                d.dot(normal),
+                d.dot(perp(normal)) - h * (a.spin + b.spin),
+                b.spin - a.spin,
+            ]
+        );
+        assert_eq!(joint.force(2., -3.), normal * 2. - perp(normal) * 3.);
+    }
+}
+
+#[test]
 fn a_cropped_piece_keeps_only_the_cracks_between_its_own_cells() {
     let id = physics::primary_body(PhysicsId::new(1234));
     let cells = [(8, 6), (8, 7), (9, 7), (9, 6), (10, 6)].map(|(x, y)| CellCoord::new(x, y));

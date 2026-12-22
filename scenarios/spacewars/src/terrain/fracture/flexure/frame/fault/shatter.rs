@@ -80,13 +80,19 @@ struct Joint {
 
 impl Joint {
     fn modes(&self, a: Motion, b: Motion, h: f32) -> [f32; 3] {
-        let n = self.face.normal;
         let d = b.v - a.v;
-        [
-            d.dot(n),
-            d.dot(perp(n)) - h * (a.spin + b.spin),
-            b.spin - a.spin,
-        ]
+        // The block can turn in the world. In the block's own frame
+        // Mesh::trace only joins a cell to its right or upper neighbour.
+        let (normal, tangent) = if self.key.2 { (d.y, -d.x) } else { (d.x, d.y) };
+        [normal, tangent - h * (a.spin + b.spin), b.spin - a.spin]
+    }
+
+    fn force(&self, axial: f32, shear: f32) -> Vec2 {
+        if self.key.2 {
+            Vec2::new(-shear, axial)
+        } else {
+            Vec2::new(axial, shear)
+        }
     }
 }
 
@@ -149,6 +155,7 @@ fn propagate(
         .iter()
         .map(|&(l, key)| {
             let End::Node(b) = l.b else { unreachable!() };
+            debug_assert_eq!(l.axis, if key.2 { Vec2::Y } else { Vec2::X });
             let (ks, price) = properties(field, key, section, stiffness);
             let at = field.cell_center(mesh.cells[l.a]) + l.axis * h;
             Joint {
@@ -197,9 +204,14 @@ fn propagate(
                 energy
             };
             for i in [a, b] {
-                if sample.abs() > nodes[i].peak.abs() {
-                    nodes[i].peak = sample;
-                }
+                // Keep the first signed load on a tie. Selecting the value
+                // before the store avoids two unpredictable branches per joint.
+                let peak = nodes[i].peak;
+                nodes[i].peak = if sample.abs() > peak.abs() {
+                    sample
+                } else {
+                    peak
+                };
             }
             if !l.broken && energy >= l.face.price && burst.fracture + l.face.price <= burst.work {
                 burst.fracture += l.face.price;
@@ -220,7 +232,7 @@ fn propagate(
             } else {
                 std::array::from_fn(|i| l.k[i] * (u[i] + damping * rate[i]) * dt)
             };
-            let f = l.face.normal * axial + perp(l.face.normal) * shear;
+            let f = l.force(axial, shear);
             nodes[a].impulse.v += f;
             nodes[b].impulse.v -= f;
             nodes[a].impulse.spin += h * shear + bend;
