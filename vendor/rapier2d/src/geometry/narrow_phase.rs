@@ -8,6 +8,7 @@ use crate::dynamics::{
     CoefficientCombineRule, ImpulseJointSet, IslandManager, RigidBodyDominance, RigidBodySet,
     RigidBodyType,
 };
+use crate::geometry::pair_bits::PairBits;
 use crate::geometry::{
     BoundingVolume, BroadPhasePairEvent, ColliderChanges, ColliderGraphIndex, ColliderHandle,
     ColliderPair, ColliderSet, CollisionEvent, ContactData, ContactManifold, ContactManifoldData,
@@ -71,6 +72,9 @@ pub struct NarrowPhase {
     contact_graph: InteractionGraph<ColliderHandle, ContactPair>,
     intersection_graph: InteractionGraph<ColliderHandle, IntersectionPair>,
     graph_indices: Coarena<ColliderGraphIndices>,
+    // Derived from the contact graph. A restored snapshot needs one lazy rebuild.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    contact_slots: Option<PairBits>,
 }
 
 pub(crate) type ContactManifoldIndex = usize;
@@ -97,6 +101,7 @@ impl NarrowPhase {
             contact_graph: InteractionGraph::new(),
             intersection_graph: InteractionGraph::new(),
             graph_indices: Coarena::new(),
+            contact_slots: Some(PairBits::default()),
         }
     }
 
@@ -370,6 +375,9 @@ impl NarrowPhase {
         // Wake up every body in contact with the deleted collider and generate Stopped collision events.
         if let Some(islands) = islands {
             for (a, b, pair) in self.contact_graph.interactions_with(contact_graph_id) {
+                if let Some(slots) = &mut self.contact_slots {
+                    slots.remove(a, b);
+                }
                 if let Some(parent) = colliders.get(a).and_then(|c| c.parent.as_ref()) {
                     islands.wake_up(bodies, parent.handle, true)
                 }
@@ -390,6 +398,9 @@ impl NarrowPhase {
         } else {
             // If there is no island, don’t wake-up bodies, but do send the Stopped collision event.
             for (a, b, pair) in self.contact_graph.interactions_with(contact_graph_id) {
+                if let Some(slots) = &mut self.contact_slots {
+                    slots.remove(a, b);
+                }
                 if pair.start_event_emitted {
                     events.handle_collision_event(
                         bodies,
@@ -604,6 +615,9 @@ impl NarrowPhase {
                     // Emit a contact stopped event if we had a contact before removing the edge.
                     // Also wake up the dynamic bodies that were in contact.
                     if let Some(mut ctct) = contact_pair {
+                        if let Some(slots) = &mut self.contact_slots {
+                            slots.remove(pair.collider1, pair.collider2);
+                        }
                         if ctct.has_any_active_contact() {
                             if let Some(islands) = islands {
                                 if let Some(co_parent1) = &co1.parent {
@@ -681,11 +695,23 @@ impl NarrowPhase {
                     gid2.contact_graph_index = self.contact_graph.graph.add_node(pair.collider2);
                 }
 
-                if self
-                    .contact_graph
-                    .graph
-                    .find_edge(gid1.contact_graph_index, gid2.contact_graph_index)
-                    .is_none()
+                // Each live collider owns a distinct arena slot. Removing a
+                // collider clears its incident pairs before a slot is reused.
+                // A clear bit proves absence. Keep the original duplicate
+                // check for possible repeats and out-of-range slots.
+                let slots = self.contact_slots.get_or_insert_with(|| {
+                    let mut bits = PairBits::default();
+                    for (a, b, _) in self.contact_graph.interactions_with_endpoints() {
+                        bits.insert(a, b);
+                    }
+                    bits
+                });
+                if slots.insert(pair.collider1, pair.collider2) == Some(true)
+                    || self
+                        .contact_graph
+                        .graph
+                        .find_edge(gid1.contact_graph_index, gid2.contact_graph_index)
+                        .is_none()
                 {
                     let interaction = ContactPair::new(pair.collider1, pair.collider2);
                     let _ = self.contact_graph.add_edge(

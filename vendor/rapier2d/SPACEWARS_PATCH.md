@@ -112,6 +112,22 @@ includes those answers. The regression
 `world/tests/compound.rs` covers empty and occupied lines and a fast crossing
 with one and four allowed CCD substeps.
 
+Contact registration and the CCD searches now share the bounded table
+implementation in `src/geometry/pair_bits.rs`. Each CCD search still owns
+its own empty table. The narrow phase keeps a separate table for the
+current contact graph. A clear bit proves that a pair is new. A set bit
+or an out-of-range slot keeps the original undirected duplicate check.
+The original pair order, sensor graph and collision events are preserved.
+
+`narrow_phase.rs` clears bits on edge removal and as it visits the incident
+edges of a removed collider. The key uses arena slots, so swapping graph
+nodes requires no index updates. Clones copy the table. Serialization skips
+it and the first contact registration after a restore rebuilds it from
+the remaining graph edges. The regressions in
+`crates/engine-rapier/src/world/tests/contact_pairs.rs` cover duplicate
+reports after a restore, the slot limit, sensor transfers, separation and
+reuse of an arena slot by a new collider.
+
 With diagnostics enabled, contact-lookup time now nests inside TOI time; do not
 sum those inclusive timers. The feature-gated
 `ccd_shared_motion_rejects_before_contact_graph_lookup` regression exercises

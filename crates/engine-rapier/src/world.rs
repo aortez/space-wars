@@ -4487,6 +4487,7 @@ mod tests {
     mod compound;
     mod connection;
     mod contact_impulses;
+    mod contact_pairs;
     mod pass_through;
     mod pieces;
     mod proximity;

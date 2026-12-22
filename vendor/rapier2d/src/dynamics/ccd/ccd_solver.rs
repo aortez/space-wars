@@ -3,6 +3,7 @@ use crate::alloc_prelude::*;
 #[cfg(feature = "ccd-diagnostics")]
 use crate::counters::ccd_probe::{self, Phase, PhaseSpan};
 use crate::dynamics::{IntegrationParameters, IslandManager, RigidBodyHandle, RigidBodySet};
+use crate::geometry::pair_bits::PairBits;
 use crate::geometry::{
     BroadPhaseBvh, Collider, ColliderHandle, ColliderParent, ColliderSet, CollisionEvent,
     NarrowPhase,
@@ -47,35 +48,17 @@ impl ThicknessCache {
 /// Only membership matters here. Always process the first visit in BVH order.
 #[derive(Default)]
 struct PairsSeen {
-    bits: Vec<u64>,
+    bits: PairBits,
     overflow: HashMap<SortedPair<u32>, ()>,
 }
 
 impl PairsSeen {
-    // Bound the triangular table to just under 64 KiB, even for sparse arenas.
-    const SLOT_LIMIT: u32 = 1024;
-
     #[inline]
     fn insert(&mut self, a: ColliderHandle, b: ColliderHandle) -> bool {
-        let pair = SortedPair::new(a.into_raw_parts().0, b.into_raw_parts().0);
-        let (lo, hi) = *pair;
-        debug_assert!(lo < hi); // Both searches already skip self-intersections.
-        if hi >= Self::SLOT_LIMIT {
-            return self.overflow.insert(pair, ()).is_none();
-        }
-
-        // Row hi contains exactly the hi partners in 0..hi. Grow in blocks
-        // of rows so that a few low slots don't need the whole table.
-        let bit = (hi * (hi - 1) / 2 + lo) as usize;
-        let word = bit / 64;
-        if word >= self.bits.len() {
-            let rows = (hi as usize + 1).next_power_of_two();
-            self.bits.resize((rows * (rows - 1) / 2).div_ceil(64), 0);
-        }
-        let mask = 1 << (bit % 64);
-        let first = self.bits[word] & mask == 0;
-        self.bits[word] |= mask;
-        first
+        self.bits.insert(a, b).unwrap_or_else(|| {
+            let pair = SortedPair::new(a.into_raw_parts().0, b.into_raw_parts().0);
+            self.overflow.insert(pair, ()).is_none()
+        })
     }
 }
 
