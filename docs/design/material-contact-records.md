@@ -95,7 +95,8 @@ complete observation with no point that could start an episode accumulates
 absence time. At `separation_grace_seconds` (default 1/60 s), the episode ends
 once and can be rearmed by a subsequent contact. This time-based grace
 suppresses short contact gaps without tying the rule to render frames. Pause,
-invalid time and rejected batches do not advance the absence timer.
+invalid time and incomplete scans leave the timer unchanged. A complete scan
+can still confirm separation when new pairs exceed the episode limit.
 
 The policy has explicit limits: a real departure and return inside the grace
 period can be coalesced; distinct independent surfaces sharing one source ID
@@ -159,12 +160,22 @@ Contact ordering costs at most a sort of the admitted contact limit; episode
 preparation also visits/clones at most the episode limit. These are capture
 bounds, not bounds on Rapier's own collision detection or solver work.
 
-A whole batch is staged before episode state, sequence counters or output are
-committed. On overflow or nonfinite input, it is rejected in full. There is no
-backend-order-dependent prefix admission, no partial episode update, and no
-discarding of earlier admitted batches. Diagnostics identify the last rejection
-and count rejected/observed batches. A rejected observation cannot imply that
-all contacts separated: cached episodes retain their previous state.
+Capture admits all contact records and new episodes of a substep together.
+Traversal order cannot decide which impacts get charged. Earlier substeps
+keep their records. Diagnostics count observed and rejected batches and
+identify the last rejection.
+
+At `EpisodeLimit` the scan is complete. It resets the absence timer for
+each continuing pair and ages each absent pair, so a full table can free
+slots while new contacts arrive. The substep admits no contacts or starts
+and spends no episode IDs. If any episodes end, `loading_batches()` reports
+their `End` events together on that substep with an empty contact list.
+The response still sees a rejection. If the ends exceed the remaining
+record budget, `StepLimit` leaves the timers and table unchanged.
+
+All other rejections leave the episode state unchanged. In particular, a
+visit or contact limit or a nonfinite record can interrupt a scan before
+it reaches a pair that is still touching.
 
 This is an observation admission policy. It makes missing data explicit; it
 does not define what gameplay should do if a damaging event cannot be
@@ -203,8 +214,10 @@ The loading tests exercise actual canonical worlds with:
   common velocity shifts, resting and speculative contact, and repeated impact.
 - Retirement and backend handle reuse, explicit repartition rebinding, pause,
   identity exhaustion, malformed snapshots and exact serialized continuation.
-- Atomic rejection at visit/contact/episode/output limits, preservation of prior
-  CCD batches, real CCD substeps, and moving-surface hook composition.
+- Recovery at the episode limit, a return during the separation grace period,
+  and rejection of incomplete scans or a set of ends that exceeds the record
+  budget. Earlier CCD batches survive later rejections.
+- Real CCD substeps and moving-surface hook composition.
 - Matching motion with capture enabled and disabled.
 - Speculative arrivals:
   - Impacts start on the incoming approach for one, two and four collider
