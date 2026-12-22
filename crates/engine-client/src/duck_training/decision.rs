@@ -331,8 +331,10 @@ impl Decision {
             "WallSlide"
         } else if self.submerged >= 0.85 {
             "Submerged"
-        } else if self.submerged >= 0.05 {
+        } else if self.submerged >= 0.20 && !self.grounded {
             "Swim"
+        } else if self.submerged >= 0.05 {
+            "Wet"
         } else if self.grounded {
             "Ground"
         } else {
@@ -835,7 +837,12 @@ mod tests {
         assert_eq!(decision.state_badge(), "WallSlide · Leg 2");
         decision.wall_sliding = false;
         decision.waypoints = 0;
+        decision.grounded = true;
+        decision.submerged = 0.12;
+        assert_eq!(decision.state_badge(), "Wet");
         decision.submerged = 0.45;
+        assert_eq!(decision.state_badge(), "Wet");
+        decision.grounded = false;
         assert_eq!(decision.state_badge(), "Swim");
         decision.submerged = 0.92;
         assert_eq!(decision.state_badge(), "Submerged");

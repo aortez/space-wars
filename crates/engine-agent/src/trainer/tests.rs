@@ -2240,13 +2240,16 @@ fn live_champion_enforces_dry_retention_revalidates_on_context_change_and_surviv
     assert!(visits >= 8);
     assert!(res.is_none(), "untrained zero-exit duck must not qualify");
 
-    // Seed a valid LiveChampion into the checkpoint with matching context and verify resume preserves it.
+    // Seed a valid 1-exit LiveChampion into the checkpoint with matching context and verify resume preserves it.
     drop(trainer);
+    let mut valid_dry = g1.champion.fitness;
+    valid_dry.worse.exits = 1;
+    valid_dry.better.exits = 1;
     let seeded_live = LiveChampion {
         genome: g1.champion.genome.clone(),
         generation: 1,
         context: ctx.clone(),
-        dry_fitness: g1.champion.fitness,
+        dry_fitness: valid_dry,
         swim_both_ways: 3,
         swim_completed: 7,
         swim_visits: 8,
@@ -2262,8 +2265,8 @@ fn live_champion_enforces_dry_retention_revalidates_on_context_change_and_surviv
     let mut resumed = Trainer::resume(dir.path().to_path_buf()).unwrap();
     assert_eq!(resumed.state.live_champion.as_ref(), Some(&seeded_live));
 
-    // Flipping mask_water_map mismatches LiveChampionContext -> next generation revalidates and
-    // expires the stale incumbent cleanly instead of keeping it across changed evaluation settings.
+    // Flipping mask_water_map mismatches LiveChampionContext -> read_live_champion rejects once committed,
+    // and next generation revalidates and expires the stale incumbent cleanly.
     let mut masked_cfg = cfg.clone();
     masked_cfg.mask_water_map = true;
     Trainer::submit_edit(dir.path(), masked_cfg).unwrap();
@@ -2285,4 +2288,108 @@ fn live_champion_enforces_dry_retention_revalidates_on_context_change_and_surviv
     let g3 = resumed.run_generation().unwrap();
     assert!(g3.swim.is_none());
     assert!(resumed.state.live_champion.is_none());
+}
+
+#[test]
+fn live_champion_dry_gate_uses_ceiling_75_percent_pure_active_tier_and_expires_on_same_tier_rise() {
+    // Ceiling rounding for "at least 75%": 2->2, 3->3, 4->3, 5->4, 6->5, and 0->1.
+    assert_eq!(min_live_dry_exits(0), 1);
+    assert_eq!(min_live_dry_exits(1), 1);
+    assert_eq!(min_live_dry_exits(2), 2);
+    assert_eq!(min_live_dry_exits(3), 3);
+    assert_eq!(min_live_dry_exits(4), 3);
+    assert_eq!(min_live_dry_exits(5), 4);
+    assert_eq!(min_live_dry_exits(6), 5);
+
+    // Same-tier benchmark rise (1 exit -> 5 exits => required rises from 1 -> 4) must both
+    // block read_live_champion and force revalidation/expiry on the next resumed generation
+    // even when context fields (tier, mix, mask) are unchanged.
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = TrainerConfig {
+        task: CreatureTask::ClockDuck,
+        population: 4,
+        islands: 1,
+        migration_interval: 0,
+        seed: 101,
+        generations: 3,
+        tournament: 2,
+        case_mix: vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Overhangs)],
+        cases_per_generation: 6,
+        workers: 2,
+        auto_curriculum: true,
+        curriculum_review: CurriculumReviewMode::PrimaryRobustRetention,
+        swim_lesson: true,
+        swim_weight: 0.20,
+        mask_water_map: false,
+        ..TrainerConfig::default()
+    };
+    let mut trainer = Trainer::new(cfg.clone(), dir.path().to_path_buf()).unwrap();
+    let g1 = trainer.run_generation().unwrap();
+    let cand = Arc::clone(&trainer.population[0]);
+
+    // Positive-swim dry-gate check under Mixed mode on Tier 2 (Forks):
+    // must NOT reuse a Mixed robust result with 2 review exits and 0 Forks exits!
+    let mixed_cfg = TrainerConfig {
+        curriculum_review: CurriculumReviewMode::Mixed,
+        ..cfg.clone()
+    };
+    let mut mixed_rob_fit = Fitness::default();
+    mixed_rob_fit.worse.exits = 3;
+    mixed_rob_fit.better.exits = 3;
+    let fake_mixed_robust = RobustCheck {
+        genome: cand.id().to_owned(),
+        fitness: mixed_rob_fit,
+        samples: vec![mixed_rob_fit],
+        promoted: false,
+        review: None,
+    };
+    let (gate_res, extra_visits) = trainer
+        .check_live_champion_dry_gate(&mixed_cfg, 1, Some(2), 3, &cand, Some(&fake_mixed_robust))
+        .unwrap();
+    assert!(
+        extra_visits > 0,
+        "Mixed-mode live dry gate must re-evaluate on pure active-tier courses instead of reusing Mixed robust check"
+    );
+    assert!(
+        gate_res.is_none(),
+        "untrained duck with 0 Forks exits must not pass live dry gate under Mixed mode"
+    );
+
+    // Seed a 1-exit incumbent on Tier 0 while benchmark rises to 5 exits on the SAME tier.
+    drop(trainer);
+    let mut ckpt = store::Checkpoint::load(dir.path()).unwrap();
+    let ctx = LiveChampionContext::from_config(&ckpt.config, ckpt.curriculum_tier);
+    let mut one_exit = Fitness::default();
+    one_exit.worse.exits = 1;
+    one_exit.better.exits = 1;
+    let mut five_exits = Fitness::default();
+    five_exits.worse.exits = 5;
+    five_exits.better.exits = 5;
+    ckpt.champion_override = Some(five_exits);
+    ckpt.live_champion = Some(LiveChampion {
+        genome: g1.champion.genome.clone(),
+        generation: 1,
+        context: ctx,
+        dry_fitness: one_exit,
+        swim_both_ways: 3,
+        swim_completed: 7,
+        swim_visits: 8,
+        swim_median: DuckSwimPairFitness::default(),
+    });
+    std::fs::write(
+        dir.path().join("checkpoint.json"),
+        serde_json::to_vec(&ckpt).unwrap(),
+    )
+    .unwrap();
+
+    assert!(
+        Trainer::read_live_champion(dir.path()).is_err(),
+        "read_live_champion must reject a 1-exit incumbent when same-tier benchmark requires 4 exits"
+    );
+    let mut resumed = Trainer::resume(dir.path().to_path_buf()).unwrap();
+    resumed.run_generation().unwrap();
+    assert!(
+        resumed.state.live_champion.is_none(),
+        "resumed generation must revalidate and expire a 1-exit incumbent when same-tier required exits rose to 4"
+    );
 }

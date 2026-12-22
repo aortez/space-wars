@@ -1189,13 +1189,44 @@ impl Trainer {
     }
 
     /// The run's latest dual-qualified live swimmer candidate, returning an
-    /// explicit error when none has qualified under the run's current context.
+    /// explicit error when none has qualified or when a saved record is stale
+    /// relative to the run's committed context and current-tier dry threshold.
     pub fn read_live_champion(dir: &Path) -> Result<(LiveChampion, C3Genome), String> {
         let state = store::Checkpoint::load(dir)?;
+        if !state.config.swim_lesson {
+            return Err("Swim lesson is disabled for this run".to_owned());
+        }
         let live = state
             .live_champion
             .clone()
             .ok_or_else(|| "No qualified live swimmer champion recorded for this run".to_owned())?;
+        let expected_context =
+            LiveChampionContext::from_config(&state.config, state.curriculum_tier);
+        if live.context != expected_context {
+            return Err("Saved live swimmer belongs to an outdated run context".to_owned());
+        }
+        if live.swim_both_ways < 2 || live.dry_fitness.worse.exits < 1 {
+            return Err(
+                "Saved live swimmer does not meet minimum qualification criteria".to_owned(),
+            );
+        }
+        if (state.config.curriculum_review == CurriculumReviewMode::PrimaryRobustRetention
+            || state.curriculum_tier.is_none())
+            && let Some(latest) = state.latest(dir)?
+        {
+            let benchmark_exits = state
+                .champion_override
+                .unwrap_or(latest.champion.fitness)
+                .worse
+                .exits;
+            let required = min_live_dry_exits(benchmark_exits);
+            if live.dry_fitness.worse.exits < required {
+                return Err(format!(
+                    "Saved live swimmer has {} dry exits, below current required {required}",
+                    live.dry_fitness.worse.exits
+                ));
+            }
+        }
         let genome = Self::read_genome(dir, &live.genome)?;
         Ok((live, genome))
     }
@@ -1823,30 +1854,78 @@ impl Trainer {
         let mut live_champion_genome: Option<Arc<C3Genome>> = None;
         if let Some((_, _, swim_fitness, _)) = &swim_eval {
             let live_context = LiveChampionContext::from_config(&config, next_tier);
-            let mut live_eval_config = config.clone();
-            live_eval_config.case_mix = live_context.case_mix.clone();
-            let benchmark_dry_exits = next_override.unwrap_or(champion.fitness).worse.exits;
+            let live_dry_cfg = live_dry_config(&config, next_tier);
             let same_tier_as_robust = curriculum_graduation.is_none();
-
-            // Revalidate or expire any incumbent whose evaluation context no longer matches
-            // (e.g. after curriculum graduation, case-mix/cases_per_generation edit, or mask change).
-            if let Some(inc) = next_live_champion.clone()
-                && inc.context != live_context
-            {
-                let inc_genome = Arc::new(store::load_genome(&self.dir, &inc.genome)?);
-                let (rechecked, extra) = self.evaluate_live_champion(
-                    &live_eval_config,
+            let can_reuse_robust = same_tier_as_robust
+                && (config.curriculum_review == CurriculumReviewMode::PrimaryRobustRetention
+                    || next_tier.is_none());
+            let mixed_tier =
+                config.curriculum_review == CurriculumReviewMode::Mixed && next_tier.is_some();
+            let dry_champ_changed = dry_eval_changed
+                || curriculum_graduation.is_some()
+                || robust.as_ref().is_some_and(|c| c.promoted)
+                || promoted_on_graduation;
+            let load_genome_in_run = |id: &str| -> Result<Arc<C3Genome>, String> {
+                if let Some(g) = population.iter().find(|g| g.id() == id) {
+                    return Ok(Arc::clone(g));
+                }
+                store::load_genome(&self.dir, id).map(Arc::new)
+            };
+            // Resolve the active-tier-only dry benchmark lazily so Mixed-mode runs
+            // pay zero extra visits unless an incumbent revalidates or a challenger
+            // passes the 2-way swim gate.
+            let mut cached_active_benchmark: Option<u32> =
+                (!mixed_tier).then(|| next_override.unwrap_or(champion.fitness).worse.exits);
+            let mut resolve_active_benchmark = |checked_acc: &mut usize| -> Result<u32, String> {
+                if let Some(exits) = cached_active_benchmark {
+                    return Ok(exits);
+                }
+                let champ_genome = load_genome_in_run(&champion.genome)?;
+                let (rob, extra) = self.robust_check(
+                    &live_dry_cfg,
                     generation,
                     next_tier,
-                    &live_context,
-                    benchmark_dry_exits,
-                    &inc_genome,
-                    (same_tier_as_robust && inc.genome == population[leader].id())
-                        .then(|| robust.as_ref())
-                        .flatten(),
+                    &champ_genome,
+                    Fitness::default(),
+                    None,
                 )?;
-                checked += extra;
-                next_live_champion = rechecked;
+                *checked_acc += extra;
+                let exits = rob.map_or(0, |r| r.fitness.worse.exits);
+                cached_active_benchmark = Some(exits);
+                Ok(exits)
+            };
+
+            // Revalidate or expire any incumbent whose evaluation context no longer matches
+            // OR whose recorded active-tier dry exits fell below the rising required threshold
+            // (including on the same tier and across resumes).
+            if let Some(inc) = next_live_champion.clone() {
+                let context_changed = inc.context != live_context;
+                let needs_threshold_check = context_changed || !mixed_tier || dry_champ_changed;
+                let needs_recheck = if context_changed {
+                    true
+                } else if needs_threshold_check {
+                    let bench_exits = resolve_active_benchmark(&mut checked)?;
+                    inc.dry_fitness.worse.exits < min_live_dry_exits(bench_exits)
+                } else {
+                    false
+                };
+                if needs_recheck {
+                    let bench_exits = resolve_active_benchmark(&mut checked)?;
+                    let inc_genome = load_genome_in_run(&inc.genome)?;
+                    let (rechecked, extra) = self.evaluate_live_champion(
+                        &live_dry_cfg,
+                        generation,
+                        next_tier,
+                        &live_context,
+                        bench_exits,
+                        &inc_genome,
+                        (can_reuse_robust && inc.genome == population[leader].id())
+                            .then(|| robust.as_ref())
+                            .flatten(),
+                    )?;
+                    checked += extra;
+                    next_live_champion = rechecked;
+                }
             }
 
             // Consider the blended leader (or dry leader if it completed both swim doors).
@@ -1861,14 +1940,15 @@ impl Trainer {
                 let cand_id = population[slot].id();
                 let incumbent_id = next_live_champion.as_ref().map(|c| c.genome.as_str());
                 if incumbent_id != Some(cand_id) {
+                    let bench_exits = resolve_active_benchmark(&mut checked)?;
                     let (cand_live, extra) = self.evaluate_live_champion(
-                        &live_eval_config,
+                        &live_dry_cfg,
                         generation,
                         next_tier,
                         &live_context,
-                        benchmark_dry_exits,
+                        bench_exits,
                         &population[slot],
-                        (same_tier_as_robust && slot == leader)
+                        (can_reuse_robust && slot == leader)
                             .then(|| robust.as_ref())
                             .flatten(),
                     )?;
@@ -1876,16 +1956,16 @@ impl Trainer {
                     if let Some(candidate) = cand_live {
                         let promote_live = if let Some(inc) = next_live_champion.as_ref() {
                             // Compare challenger and incumbent head-to-head on the exact same
-                            // fresh dry and wet cases so a stale or lucky draw cannot block progress.
-                            let inc_genome = Arc::new(store::load_genome(&self.dir, &inc.genome)?);
+                            // fresh active-tier dry and wet cases so a stale or lucky draw cannot block progress.
+                            let inc_genome = load_genome_in_run(&inc.genome)?;
                             let (inc_fresh, extra_inc) = self.evaluate_live_champion(
-                                &live_eval_config,
+                                &live_dry_cfg,
                                 generation,
                                 next_tier,
                                 &live_context,
-                                benchmark_dry_exits,
+                                bench_exits,
                                 &inc_genome,
-                                (same_tier_as_robust && inc.genome == population[leader].id())
+                                (can_reuse_robust && inc.genome == population[leader].id())
                                     .then(|| robust.as_ref())
                                     .flatten(),
                             )?;
@@ -2577,13 +2657,58 @@ impl Trainer {
         pair_scores.sort();
         let swim_median = pair_scores[pair_scores.len() / 2];
 
-        let (dry_fitness, review_passed) = if let Some(rob) = reusable_robust
+        let (dry_gate, extra_dry) = self.check_live_champion_dry_gate(
+            config,
+            generation,
+            active_tier,
+            benchmark_dry_exits,
+            candidate,
+            reusable_robust,
+        )?;
+        total_checked += extra_dry;
+        let Some(dry_fitness) = dry_gate else {
+            return Ok((None, total_checked));
+        };
+        Ok((
+            Some(LiveChampion {
+                genome: candidate.id().into(),
+                generation,
+                context: context.clone(),
+                dry_fitness,
+                swim_both_ways,
+                swim_completed,
+                swim_visits: swim_progress.len() as u32,
+                swim_median,
+            }),
+            total_checked,
+        ))
+    }
+
+    /// Evaluates the pure active-tier dry retention gate for a live swimmer:
+    /// always uses active-tier-only draws (even when the run uses Mixed review),
+    /// enforces separate earlier-tier review retention when `active_tier > 0`,
+    /// and requires `>= ceil(0.75 * benchmark_dry_exits).max(1)` worse-door exits.
+    fn check_live_champion_dry_gate(
+        &self,
+        config: &TrainerConfig,
+        generation: u32,
+        active_tier: Option<u8>,
+        benchmark_dry_exits: u32,
+        candidate: &Arc<C3Genome>,
+        reusable_robust: Option<&RobustCheck>,
+    ) -> Result<(Option<Fitness>, usize), String> {
+        let live_dry_cfg = live_dry_config(config, active_tier);
+        let mut total_checked = 0usize;
+        let can_reuse = config.curriculum_review == CurriculumReviewMode::PrimaryRobustRetention
+            || active_tier.is_none();
+        let (dry_fitness, review_passed) = if can_reuse
+            && let Some(rob) = reusable_robust
             && rob.genome == candidate.id()
         {
             (rob.fitness, rob.review.as_ref().is_none_or(|r| r.passed))
         } else {
             let (rob, extra) = self.robust_check(
-                config,
+                &live_dry_cfg,
                 generation,
                 active_tier,
                 candidate,
@@ -2599,23 +2724,11 @@ impl Trainer {
                 check.review.as_ref().is_none_or(|r| r.passed),
             )
         };
-        let min_live_dry_exits = ((benchmark_dry_exits as usize * 3) / 4).max(1) as u32;
-        if !review_passed || dry_fitness.worse.exits < min_live_dry_exits {
+        let min_exits = min_live_dry_exits(benchmark_dry_exits);
+        if !review_passed || dry_fitness.worse.exits < min_exits {
             return Ok((None, total_checked));
         }
-        Ok((
-            Some(LiveChampion {
-                genome: candidate.id().into(),
-                generation,
-                context: context.clone(),
-                dry_fitness,
-                swim_both_ways,
-                swim_completed,
-                swim_visits: swim_progress.len() as u32,
-                swim_median,
-            }),
-            total_checked,
-        ))
+        Ok((Some(dry_fitness), total_checked))
     }
 
     /// The genomes a generation scores: the kept ones laid out by island, then
@@ -2944,6 +3057,19 @@ fn swim_gen_seed(run_seed: u64, generation: u32) -> u64 {
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
         .wrapping_add(u64::from(generation).wrapping_mul(0xBF58_476D_1CE4_E5B9))
         ^ 0x5357_494D_4745_4E38
+}
+
+pub(crate) fn min_live_dry_exits(benchmark_dry_exits: u32) -> u32 {
+    (benchmark_dry_exits as usize * 3).div_ceil(4).max(1) as u32
+}
+
+fn live_dry_config(config: &TrainerConfig, active_tier: Option<u8>) -> TrainerConfig {
+    let mut eval_cfg = config.clone();
+    eval_cfg.case_mix = LiveChampionContext::from_config(config, active_tier).case_mix;
+    if active_tier.is_some() {
+        eval_cfg.curriculum_review = CurriculumReviewMode::PrimaryRobustRetention;
+    }
+    eval_cfg
 }
 
 fn live_champion_key(c: &LiveChampion) -> (bool, Fitness, u32, u32, DuckSwimPairFitness) {

@@ -83,11 +83,15 @@ pub(super) enum PlaybackTarget {
         case: CreatureCase,
     },
     /// Live composite bank-to-bank swim lesson with explicit water-map masking
-    /// matching the run's training configuration.
+    /// matching the candidate's qualification or run configuration. When `genome`
+    /// is `None`, the replay worker loads `genome_id` asynchronously from `source`
+    /// so remote heads never block the UI thread.
     LiveSwim {
         label: String,
         generation: u32,
-        genome: Arc<C3Genome>,
+        source: Option<RunSource>,
+        genome_id: String,
+        genome: Option<Arc<C3Genome>>,
         case: DuckSwimCase,
         mask_water_map: bool,
     },
@@ -125,12 +129,12 @@ impl PlaybackTarget {
             ),
             Self::LiveSwim {
                 generation,
-                genome,
+                genome_id,
                 case,
                 mask_water_map,
                 ..
             } => PlaybackKey::Swim(
-                genome.id().to_owned(),
+                genome_id.clone(),
                 *generation,
                 DuckSwimCase {
                     entrance_right,
@@ -302,9 +306,20 @@ fn load_model(replay: &Replay, source: &RunSource) -> Result<Arc<C3Genome>, Stri
 fn load_target_genome(target: &PlaybackTarget) -> Result<Option<Arc<C3Genome>>, String> {
     match target {
         PlaybackTarget::Recorded { replay, source } => load_model(replay, source).map(Some),
-        PlaybackTarget::LiveGenome { genome, .. } | PlaybackTarget::LiveSwim { genome, .. } => {
-            Ok(Some(Arc::clone(genome)))
-        }
+        PlaybackTarget::LiveGenome { genome, .. } => Ok(Some(Arc::clone(genome))),
+        PlaybackTarget::LiveSwim {
+            source,
+            genome_id,
+            genome,
+            ..
+        } => match genome {
+            Some(g) => Ok(Some(Arc::clone(g))),
+            None => source
+                .as_ref()
+                .ok_or_else(|| "Run source not available".to_owned())?
+                .read_genome(genome_id)
+                .map(Some),
+        },
         PlaybackTarget::ArchiveGenome {
             source, genome_id, ..
         } => source.read_genome(genome_id).map(Some),
@@ -551,6 +566,7 @@ impl Playback {
         ))
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new_swim(
         label: String,
         generation: u32,
@@ -560,16 +576,44 @@ impl Playback {
         lesion: C3Lesion,
         inspect: Arc<AtomicBool>,
     ) -> Result<Self, String> {
+        let genome_id = genome.id().to_owned();
+        Self::new_swim_with_source(
+            label,
+            generation,
+            None,
+            genome_id,
+            Some(genome),
+            case,
+            mask_water_map,
+            lesion,
+            inspect,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_swim_with_source(
+        label: String,
+        generation: u32,
+        source: Option<RunSource>,
+        genome_id: String,
+        genome: Option<Arc<C3Genome>>,
+        case: DuckSwimCase,
+        mask_water_map: bool,
+        lesion: C3Lesion,
+        inspect: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
         let target = PlaybackTarget::LiveSwim {
             label,
             generation,
-            genome: Arc::clone(&genome),
+            source: source.clone(),
+            genome_id: genome_id.clone(),
+            genome: genome.clone(),
             case,
             mask_water_map,
         };
         let episode = DuckSwimEpisode::new(case).map_err(str::to_owned)?;
         let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
-        let model = Arc::clone(&genome);
+        let worker_genome = genome.clone();
         let trace_cancel = Arc::new(AtomicBool::new(false));
         let seek_hint = Arc::new(AtomicU64::new(0));
         let cancel = Arc::clone(&trace_cancel);
@@ -577,16 +621,26 @@ impl Playback {
         thread::Builder::new()
             .name("duck-swim-replay".into())
             .spawn(move || {
-                if let Err(e) = trace_swim_genome(
-                    model,
-                    case,
-                    mask_water_map,
-                    lesion,
-                    inspect,
-                    hint,
-                    cancel,
-                    &tx,
-                ) {
+                let model_res = match worker_genome {
+                    Some(g) => Ok(g),
+                    None => match source {
+                        Some(src) => src.read_genome(&genome_id),
+                        None => Err("Run source not available".to_owned()),
+                    },
+                };
+                let res = model_res.and_then(|model| {
+                    trace_swim_genome(
+                        model,
+                        case,
+                        mask_water_map,
+                        lesion,
+                        inspect,
+                        hint,
+                        cancel,
+                        &tx,
+                    )
+                });
+                if let Err(e) = res {
                     let _ = tx.send(Err(e));
                 }
             })
@@ -604,7 +658,7 @@ impl Playback {
             Some(receiver),
             trace_cancel,
             seek_hint,
-            Some(genome),
+            genome,
         ))
     }
 
@@ -1433,17 +1487,17 @@ impl Playback {
                 generation,
                 genome,
                 ..
-            }
-            | PlaybackTarget::LiveSwim {
-                label,
-                generation,
-                genome,
-                ..
             } => format!(
                 "{label} · G{generation} · {}",
                 genome.id().chars().take(8).collect::<String>()
             ),
-            PlaybackTarget::ArchiveGenome {
+            PlaybackTarget::LiveSwim {
+                label,
+                generation,
+                genome_id,
+                ..
+            }
+            | PlaybackTarget::ArchiveGenome {
                 label,
                 generation,
                 genome_id,
@@ -1523,12 +1577,18 @@ impl Playback {
                 } else {
                     ""
                 };
+                let live_pct = episode
+                    .kinematics()
+                    .map_or(0_u32, |(_, _, _, sub, _)| (sub * 100.0).round() as u32);
+                let max_pct = (p.max_submerged_milli + 5) / 10;
+                let sub_text = if max_pct > live_pct {
+                    format!("Sub {live_pct}% (max {max_pct}%)")
+                } else {
+                    format!("Sub {live_pct}%")
+                };
                 format!(
-                    "Swim ({kind}) · {side} bank · Seed {} · Tick {clock} · Stage {}/{} · Sub {}%{mask_tag}{terminal}",
-                    case.seed,
-                    p.stages_reached,
-                    p.total_stages,
-                    (p.max_submerged_milli + 5) / 10,
+                    "Swim ({kind}) · {side} bank · Seed {} · Tick {clock} · Stage {}/{} · {sub_text}{mask_tag}{terminal}",
+                    case.seed, p.stages_reached, p.total_stages,
                 )
             }
         };

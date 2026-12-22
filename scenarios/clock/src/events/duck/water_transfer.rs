@@ -77,8 +77,18 @@ impl TwinBasinCase {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TwinBasinProgress {
     pub tick: u64,
-    /// True when the duck left the central bank toward the flooded basin before
-    /// ever dropping into the dry pit.
+    /// True when the duck first left the central dry bank toward the flooded side
+    /// (recorded before falling into the basin or touching water).
+    #[serde(default)]
+    pub departed_flooded_side: bool,
+    /// True when the duck first left the central dry bank toward the dry pit side.
+    #[serde(default)]
+    pub departed_dry_side: bool,
+    /// First tick the duck left the central dry bank horizontally.
+    #[serde(default)]
+    pub first_departure_tick: Option<u64>,
+    /// True when the duck dropped into the flooded basin before ever dropping
+    /// into the dry pit.
     pub chose_flooded_basin: bool,
     /// True when the duck dropped into the unflooded deep pit first.
     pub trapped_dry_pit: bool,
@@ -88,7 +98,7 @@ pub struct TwinBasinProgress {
     /// True once the duck reached the shared central upper-bridge target.
     pub reached_target: bool,
     pub fell: bool,
-    /// Tick when the duck first left the central dry bank (or touched water).
+    /// Tick when the duck first dropped below bank height into either basin.
     pub first_commit_tick: Option<u64>,
     pub max_submerged_milli: u32,
     pub dive_ticks: u32,
@@ -346,7 +356,7 @@ impl TwinBasinEpisode {
         course_pos.x >= self.central_left
             && course_pos.x <= self.central_right
             && course_pos.y >= duck.layout.floor_y + self.bank_top
-            && f64::from(sub) < player_control::SWIM_MIN_IMMERSION
+            && sub <= 0.0
     }
 
     pub fn kinematics(&self) -> Option<(Vec2, Vec2, f32, f32, bool)> {
@@ -429,7 +439,25 @@ impl TwinBasinEpisode {
         let grounded = duck.grounded(world);
         let course_pos = duck.position(world).unwrap_or(Vec2::ZERO);
 
-        // Record first commitment off the central dry bank (left vs right basin).
+        // Record first horizontal departure off the central dry bank before water contact.
+        if self.progress.first_departure_tick.is_none() {
+            let left_of_bank = course_pos.x < self.central_left;
+            let right_of_bank = course_pos.x > self.central_right;
+            if left_of_bank || right_of_bank {
+                self.progress.first_departure_tick = Some(self.progress.tick);
+                let toward_flooded = matches!(
+                    (self.case.flooded_side, left_of_bank),
+                    (FloodedSide::Left, true) | (FloodedSide::Right, false)
+                );
+                if toward_flooded {
+                    self.progress.departed_flooded_side = true;
+                } else {
+                    self.progress.departed_dry_side = true;
+                }
+            }
+        }
+
+        // Record actual basin entry below bank height (left vs right basin).
         if !self.progress.chose_flooded_basin && !self.progress.trapped_dry_pit {
             let in_left_basin =
                 course_pos.x < self.central_left - r && course_pos.y < floor_y + self.bank_top;
@@ -524,6 +552,10 @@ pub struct UnderpassProgress {
     pub tick: u64,
     pub completed: bool,
     pub passed_under_baffle: bool,
+    /// True when the duck actively dove (`player.diving`) prior to clearing
+    /// the baffle, separating deliberate submerged dives from running-jump momentum passes.
+    #[serde(default)]
+    pub dived_before_baffle: bool,
     pub fell: bool,
     pub max_submerged_milli: u32,
     pub dive_ticks: u32,
@@ -760,7 +792,7 @@ impl UnderpassEpisode {
         let sub = duck.submerged_fraction(world, self.state.duck_water_pools());
         course_pos.x <= self.pool_start
             && course_pos.y >= duck.layout.floor_y + self.bank_top
-            && f64::from(sub) < player_control::SWIM_MIN_IMMERSION
+            && sub <= 0.0
     }
 
     pub fn kinematics(&self) -> Option<(Vec2, Vec2, f32, f32, bool)> {
@@ -811,6 +843,9 @@ impl UnderpassEpisode {
         if let Some(player) = duck.player.as_ref() {
             if player.diving {
                 self.progress.dive_ticks += 1;
+                if !self.progress.passed_under_baffle {
+                    self.progress.dived_before_baffle = true;
+                }
             }
             self.progress.swim_strokes = player.swim_strokes;
             self.progress.suppressed_dive_ticks = player.dive_suppressed_ticks;
@@ -986,7 +1021,7 @@ impl DuckWeatherEpisode {
             .duck_visit
             .as_ref()
             .ok_or("no duck visit")?;
-        let goal = duck.navigation_goal(false);
+        let goal = self.episode.navigation_goal().ok_or("no duck visit")?;
         let prev = self.controls;
         self.episode
             .state
@@ -1415,6 +1450,10 @@ mod tests {
                     }
                 }
                 if w_dive.progress().completed {
+                    assert!(
+                        w_dive.progress().dived_before_baffle,
+                        "diving script must record dived_before_baffle on seed={seed}"
+                    );
                     flooded_with_dive_ok += 1;
                 }
             }
@@ -1428,6 +1467,112 @@ mod tests {
             flooded_with_dive_ok, total,
             "flooded underpass with Dive must solve 100%"
         );
+    }
+
+    #[test]
+    fn twin_basin_separates_bank_departure_from_basin_entry_and_underpass_separates_no_dive_passes()
+    {
+        // Verify TwinBasin records bank departure strictly before basin entry.
+        let case = TwinBasinCase::pair_for_seed(1)[0];
+        let mut tb = TwinBasinEpisode::new(case).unwrap();
+        for _ in 0..120 {
+            tb.step(DuckControls {
+                move_milli: -1000,
+                jump: false,
+                run: false,
+                dive: false,
+            });
+            if tb.progress().first_commit_tick.is_some() {
+                break;
+            }
+        }
+        let p = tb.progress();
+        assert!(p.departed_flooded_side && !p.departed_dry_side);
+        assert!(p.chose_flooded_basin && !p.trapped_dry_pit);
+        assert!(
+            p.first_departure_tick.unwrap() < p.first_commit_tick.unwrap(),
+            "expected first_departure_tick < first_commit_tick: {p:?}"
+        );
+
+        // Verify a momentum running-jump pass under the flooded baffle records
+        // passed_under_baffle=true with dived_before_baffle=false.
+        let wet = UnderpassCase::matched_pair(1, false)[1];
+        let mut ep = UnderpassEpisode::new(wet).unwrap();
+        for tick in 0..420 {
+            let controls = if tick <= 27 {
+                DuckControls {
+                    move_milli: 750,
+                    jump: true,
+                    run: true,
+                    dive: false,
+                }
+            } else if tick <= 264 {
+                DuckControls {
+                    move_milli: 750,
+                    jump: false,
+                    run: true,
+                    dive: false,
+                }
+            } else if tick <= 271 {
+                DuckControls {
+                    move_milli: 1000,
+                    jump: false,
+                    run: false,
+                    dive: false,
+                }
+            } else {
+                DuckControls {
+                    move_milli: 1000,
+                    jump: true,
+                    run: false,
+                    dive: false,
+                }
+            };
+            ep.step(controls);
+            if ep.done() {
+                break;
+            }
+        }
+        let up = ep.progress();
+        assert!(
+            up.passed_under_baffle && !up.dived_before_baffle && up.dive_ticks == 0,
+            "momentum pass must record passed_under_baffle without dived_before_baffle: {up:?}"
+        );
+    }
+
+    #[test]
+    fn delayed_weather_preserves_the_return_goal_on_a_wall_course() {
+        for entrance_right in [false, true] {
+            let case = DuckCase {
+                pattern: ClockDuckCoursePattern::Platforms,
+                entrance_right,
+                ..DuckCase::seeded(0)
+            };
+            let mut plain = DuckEpisode::new(case, DuckDriver::External).unwrap();
+            let mut weather = DuckWeatherEpisode::new(DuckWeatherCase {
+                duck: case,
+                weather: ClockWeatherKind::LightRain,
+                weather_start_tick: VISIT_TICKS + 1,
+            })
+            .unwrap();
+            let sensor = plain.shared_sensor().unwrap();
+            let mut observed = CreatureObservation::default();
+            while plain.progress().crossings == 0 && !weather.done() {
+                let controls = DuckControls {
+                    move_milli: if entrance_right { -1000 } else { 1000 },
+                    jump: plain.progress().gap_reached,
+                    run: true,
+                    dive: false,
+                };
+                plain.step(controls);
+                weather.step(controls);
+            }
+            assert_eq!(plain.progress().crossings, 1);
+            weather
+                .observation_with_water_map_into(&sensor, true, &mut observed)
+                .unwrap();
+            assert_eq!(plain.observation(&sensor).unwrap(), observed);
+        }
     }
 
     #[test]

@@ -396,6 +396,19 @@ impl View {
                 0,
                 String::new(),
             ),
+            Some(CompareMode::BothDoors {
+                target:
+                    PlaybackTarget::LiveSwim {
+                        label, generation, ..
+                    },
+                ..
+            }) => (
+                "Left bank".into(),
+                "Right bank".into(),
+                format!("{label} G{generation} · Same swim lesson from both banks"),
+                1,
+                String::new(),
+            ),
             Some(CompareMode::BothDoors { .. }) => (
                 "Left door".into(),
                 "Right door".into(),
@@ -590,10 +603,14 @@ impl View {
     fn cached_pane1_genome(&self, genome_id: &str) -> Option<Arc<C3Genome>> {
         if let Some(player) = self.playing[1].as_ref() {
             match player.target() {
-                PlaybackTarget::LiveSwim { genome, .. }
-                | PlaybackTarget::LiveGenome { genome, .. }
-                    if genome.id() == genome_id =>
-                {
+                PlaybackTarget::LiveSwim {
+                    genome_id: id,
+                    genome: Some(genome),
+                    ..
+                } if id == genome_id => {
+                    return Some(Arc::clone(genome));
+                }
+                PlaybackTarget::LiveGenome { genome, .. } if genome.id() == genome_id => {
                     return Some(Arc::clone(genome));
                 }
                 _ => {}
@@ -606,36 +623,94 @@ impl View {
             .and_then(|r| r.live_genome())
     }
 
-    /// Resolves the brain shown in the live Swim lens: prefers the qualified
-    /// `LiveChampion` (dry-gated two-way swimmer) when available, otherwise
-    /// falls back to the current generation champion.
-    fn load_swim_candidate(&self) -> Result<(String, u32, Arc<C3Genome>), String> {
+    /// Resolves the brain shown in the live Swim lens without blocking the UI
+    /// thread on remote genome RPCs: prefers the qualified `LiveChampion` (with
+    /// its recorded qualification mask) when available, otherwise falls back to
+    /// the current dry champion (with the committed scored config's mask).
+    fn resolve_swim_target(&self, case: DuckSwimCase) -> Result<(PlaybackTarget, bool), String> {
         let source = self.source.as_ref().ok_or("Run source not available")?;
         if let Some(live) = self
             .last_swim
             .as_ref()
             .and_then(|s| s.live_champion.as_ref())
         {
-            if let Some(genome) = self.cached_pane1_genome(&live.genome) {
-                return Ok(("Live champ".into(), live.generation, genome));
-            }
-            if let Ok(genome) = source.read_genome(&live.genome) {
-                return Ok(("Live champ".into(), live.generation, genome));
-            }
+            let cached = self.cached_pane1_genome(&live.genome);
+            return Ok((
+                PlaybackTarget::LiveSwim {
+                    label: "Live champ".into(),
+                    generation: live.generation,
+                    source: Some(source.clone()),
+                    genome_id: live.genome.clone(),
+                    genome: cached,
+                    case,
+                    mask_water_map: live.context.mask_water_map,
+                },
+                case.entrance_right,
+            ));
         }
-        if let Some(replay) = self.pinned[1].as_ref().or(self.latest[1].as_ref())
-            && let Some(genome) = self.cached_pane1_genome(&replay.genome_id)
-        {
-            return Ok(("Swim".into(), replay.generation, genome));
+        let mask_water_map = self
+            .scored_config
+            .as_ref()
+            .unwrap_or(&self.config)
+            .mask_water_map;
+        if let Some(replay) = self.pinned[1].as_ref().or(self.latest[1].as_ref()) {
+            let cached = self.cached_pane1_genome(&replay.genome_id);
+            return Ok((
+                PlaybackTarget::LiveSwim {
+                    label: "Swim".into(),
+                    generation: replay.generation,
+                    source: Some(source.clone()),
+                    genome_id: replay.genome_id.clone(),
+                    genome: cached,
+                    case,
+                    mask_water_map,
+                },
+                case.entrance_right,
+            ));
         }
         let (gen_at, genome) = self.load_current_champion()?;
-        Ok(("Swim".into(), gen_at, genome))
+        let genome_id = genome.id().to_owned();
+        Ok((
+            PlaybackTarget::LiveSwim {
+                label: "Swim".into(),
+                generation: gen_at,
+                source: Some(source.clone()),
+                genome_id,
+                genome: Some(genome),
+                case,
+                mask_water_map,
+            },
+            case.entrance_right,
+        ))
     }
 
     fn save_inspected_brain_to_library(&mut self, w: &MainWindow) -> Result<String, String> {
         let source = self.source.as_ref().ok_or("Run source not available")?;
         let inspected_idx = usize::try_from(w.get_duck_inspect()).ok();
-        let (generation, genome) = if inspected_idx == Some(0)
+        let committed_mask = self
+            .scored_config
+            .as_ref()
+            .unwrap_or(&self.config)
+            .mask_water_map;
+        let (generation, genome, mask_water_map) = if let Some(PlaybackTarget::LiveSwim {
+            generation,
+            source: target_source,
+            genome_id,
+            genome,
+            mask_water_map,
+            ..
+        }) =
+            inspected_idx.and_then(|i| self.playing.get(i)?.as_ref().map(Playback::target))
+        {
+            let g = match genome {
+                Some(g) => Arc::clone(g),
+                None => target_source
+                    .as_ref()
+                    .unwrap_or(source)
+                    .read_genome(genome_id)?,
+            };
+            (*generation, g, *mask_water_map)
+        } else if inspected_idx == Some(0)
             && self.compare.is_none()
             && let Some(replay) = self.pinned[0].as_ref().or(self.latest[0].as_ref())
         {
@@ -643,16 +718,10 @@ impl View {
                 Some(g) => g,
                 None => source.read_genome(&replay.genome_id)?,
             };
-            (replay.generation, g)
-        } else if inspected_idx == Some(1)
-            && self.compare.is_none()
-            && let Some(PlaybackTarget::LiveSwim {
-                generation, genome, ..
-            }) = self.playing[1].as_ref().map(Playback::target)
-        {
-            (*generation, Arc::clone(genome))
+            (replay.generation, g, committed_mask)
         } else {
-            self.load_current_champion()?
+            let (generation, genome) = self.load_current_champion()?;
+            (generation, genome, committed_mask)
         };
         let task = self.config.task;
         let run_id = (!self.id.is_empty()).then(|| self.id.clone());
@@ -668,7 +737,7 @@ impl View {
                 generation: Some(generation),
                 recipe: Some(creature_task::recipe_id(task).to_owned()),
                 notes: None,
-                mask_water_map: self.config.mask_water_map,
+                mask_water_map,
             },
             (*genome).clone(),
         )
@@ -873,13 +942,19 @@ impl View {
                 if self.compare.is_some() {
                     self.end_comparison(w);
                 } else {
-                    let source = self.pinned[1]
-                        .as_ref()
-                        .or(self.latest[1].as_ref())
-                        .cloned()
-                        .ok_or("Waiting for a scored champion")?;
+                    let target = match self.playing[1].as_ref().map(Playback::target) {
+                        Some(target @ PlaybackTarget::LiveSwim { .. }) => target.clone(),
+                        _ => PlaybackTarget::Recorded {
+                            replay: self.pinned[1]
+                                .as_ref()
+                                .or(self.latest[1].as_ref())
+                                .cloned()
+                                .ok_or("Waiting for a scored champion")?,
+                            source: self.source.clone().ok_or("Run source not available")?,
+                        },
+                    };
                     self.compare = Some(CompareMode::BothDoors {
-                        champion: source,
+                        target,
                         return_mode: w.get_training_preview_mode(),
                         original: std::mem::take(&mut self.playing),
                     });
@@ -1086,19 +1161,9 @@ impl View {
                                     case.entrance_right(),
                                 ))
                             }),
-                            BestLens::Swim => self.swim_course.and_then(|case| {
-                                let (label, gen_at, genome) = self.load_swim_candidate().ok()?;
-                                Some((
-                                    PlaybackTarget::LiveSwim {
-                                        label,
-                                        generation: gen_at,
-                                        genome,
-                                        case,
-                                        mask_water_map: self.config.mask_water_map,
-                                    },
-                                    case.entrance_right,
-                                ))
-                            }),
+                            BestLens::Swim => self
+                                .swim_course
+                                .and_then(|case| self.resolve_swim_target(case).ok()),
                             BestLens::Best => None,
                         };
                         for (i, slot) in self.playing.iter_mut().enumerate() {
@@ -1236,22 +1301,9 @@ impl View {
         // Resolve desired PlaybackTarget for each visible pane.
         let targets: [Option<(PlaybackTarget, bool)>; 2] = if let Some(compare) = &self.compare {
             match compare {
-                CompareMode::BothDoors { champion, .. } => [
-                    Some((
-                        PlaybackTarget::Recorded {
-                            replay: Arc::clone(champion),
-                            source: run_source.clone(),
-                        },
-                        false,
-                    )),
-                    Some((
-                        PlaybackTarget::Recorded {
-                            replay: Arc::clone(champion),
-                            source: run_source.clone(),
-                        },
-                        true,
-                    )),
-                ],
+                CompareMode::BothDoors { target, .. } => {
+                    [false, true].map(|side| Some((target.clone(), side)))
+                }
                 CompareMode::VsScripted {
                     label,
                     generation,
@@ -1417,18 +1469,9 @@ impl View {
                         continue;
                     }
                     if let Some(case) = self.swim_course
-                        && let Ok((label, champ_gen, champ_genome)) = self.load_swim_candidate()
+                        && let Ok(resolved_swim) = self.resolve_swim_target(case)
                     {
-                        *out = Some((
-                            PlaybackTarget::LiveSwim {
-                                label,
-                                generation: champ_gen,
-                                genome: champ_genome,
-                                case,
-                                mask_water_map: self.config.mask_water_map,
-                            },
-                            case.entrance_right,
-                        ));
+                        *out = Some(resolved_swim);
                     } else if self.playing[1].is_none()
                         && let Some(replay) = self.pinned[1].as_ref().or(self.latest[1].as_ref())
                     {
@@ -1508,14 +1551,21 @@ impl View {
                     PlaybackTarget::LiveSwim {
                         label,
                         generation,
+                        source,
+                        genome_id,
                         genome,
                         case,
                         mask_water_map,
-                    } => Playback::new_swim(
+                    } => Playback::new_swim_with_source(
                         label.clone(),
                         *generation,
-                        Arc::clone(genome),
-                        *case,
+                        source.clone(),
+                        genome_id.clone(),
+                        genome.clone(),
+                        DuckSwimCase {
+                            entrance_right: *side,
+                            ..*case
+                        },
                         *mask_water_map,
                         pane_lesion,
                         Arc::clone(&self.inspect_active),
@@ -1704,13 +1754,26 @@ impl View {
             }
             if advance_swim {
                 let case = self.roll_swim_course();
-                if let Ok((label, champ_gen, champ_genome)) = self.load_swim_candidate()
-                    && let Ok(next_player) = Playback::new_swim(
+                if let Ok((
+                    PlaybackTarget::LiveSwim {
                         label,
-                        champ_gen,
-                        champ_genome,
+                        generation,
+                        source,
+                        genome_id,
+                        genome,
                         case,
-                        self.config.mask_water_map,
+                        mask_water_map,
+                    },
+                    _,
+                )) = self.resolve_swim_target(case)
+                    && let Ok(next_player) = Playback::new_swim_with_source(
+                        label,
+                        generation,
+                        source,
+                        genome_id,
+                        genome,
+                        case,
+                        mask_water_map,
                         C3Lesion::None,
                         Arc::clone(&self.inspect_active),
                     )

@@ -54,7 +54,7 @@ impl WaterEvalSelector {
         match self {
             Self::Champion => "champion".into(),
             Self::LiveChampion => "live_champion".into(),
-            Self::Genome(id) => format!("genome:{}", &id[..12.min(id.len())]),
+            Self::Genome(id) => format!("genome:{}", id.chars().take(12).collect::<String>()),
         }
     }
 }
@@ -94,6 +94,7 @@ pub struct ResolvedCandidate {
     pub selector: String,
     pub generation: Option<u32>,
     pub recorded_mask_water_map: bool,
+    pub mask_provenance: String,
     pub live_summary: Option<LiveChampion>,
     pub genome: Arc<C3Genome>,
 }
@@ -131,6 +132,7 @@ impl Default for WaterEvalConfig {
                 ClockDuckCoursePattern::Forks,
             ],
             weathers: vec![
+                ClockWeatherKind::LightRain,
                 ClockWeatherKind::MediumRain,
                 ClockWeatherKind::HeavyRain,
                 ClockWeatherKind::Aquarium,
@@ -156,6 +158,8 @@ impl WaterEvalConfig {
 pub struct TwinBasinReport {
     pub pairs: usize,
     pub visits: usize,
+    pub departed_flooded: usize,
+    pub departed_both_sides_pairs: usize,
     pub chose_flooded: usize,
     pub chose_both_sides_pairs: usize,
     pub trapped_dry_pit: usize,
@@ -175,8 +179,11 @@ pub struct UnderpassReport {
     pub matched_pairs: usize,
     pub dry_completed: usize,
     pub flooded_completed: usize,
+    pub flooded_completed_with_dive: usize,
+    pub flooded_completed_without_dive: usize,
     pub both_fills_solved: usize,
     pub flooded_passed_baffle: usize,
+    pub flooded_passed_baffle_with_dive: usize,
     pub pre_contact_ticks_compared: u64,
     pub pre_contact_move_l1: f32,
     pub pre_contact_button_diff_rate: f32,
@@ -218,6 +225,9 @@ pub struct WeatherReport {
     pub mean_suppressed_dive_ticks: f32,
     pub saw_water_map_visits: usize,
     pub immersed_visits: usize,
+    pub saw_before_immersion_visits: usize,
+    pub mean_first_water_map_tick: Option<f32>,
+    pub mean_first_immersion_tick: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -240,6 +250,7 @@ pub struct CandidateWaterEval {
     pub generation: Option<u32>,
     pub selector: String,
     pub recorded_mask_water_map: bool,
+    pub mask_provenance: String,
     pub evaluated_mask_water_map: bool,
     pub intervention: String,
     pub seed: u64,
@@ -261,26 +272,38 @@ pub fn resolve_input(input: &WaterEvalInput) -> Result<ResolvedCandidate, String
     let body = BodyProfile::duck();
     match input {
         WaterEvalInput::Run { dir, selector } => {
-            let config = Trainer::read_config(dir)?;
+            let snapshot = Trainer::read_snapshot(dir)?;
+            let committed_mask = snapshot.config.mask_water_map;
             let run_name = dir
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("run")
                 .to_owned();
-            let snapshot = Trainer::read_snapshot(dir).ok();
-            let (genome, generation, recorded_mask, live_summary) = match selector {
+            let (genome, generation, recorded_mask, mask_provenance, live_summary) = match selector
+            {
                 WaterEvalSelector::Champion => {
-                    let g = Trainer::read_champion(dir)?;
-                    let gen_num = snapshot
-                        .as_ref()
-                        .and_then(|s| s.history.last().map(|h| h.champion.generation));
-                    (g, gen_num, config.mask_water_map, None)
+                    let (champ, g) = snapshot
+                        .champion
+                        .ok_or_else(|| "No generation has finished".to_owned())?;
+                    (
+                        g,
+                        Some(champ.generation),
+                        committed_mask,
+                        "run_committed_config".to_owned(),
+                        None,
+                    )
                 }
                 WaterEvalSelector::LiveChampion => {
                     let (live, g) = Trainer::read_live_champion(dir)?;
                     let gen_num = Some(live.generation);
                     let mask = live.context.mask_water_map;
-                    (g, gen_num, mask, Some(live))
+                    (
+                        Arc::new(g),
+                        gen_num,
+                        mask,
+                        "live_champion_context".to_owned(),
+                        Some(live),
+                    )
                 }
                 WaterEvalSelector::Genome(spec) => {
                     let path = Path::new(spec);
@@ -290,7 +313,39 @@ pub fn resolve_input(input: &WaterEvalInput) -> Result<ResolvedCandidate, String
                     } else {
                         Trainer::read_genome(dir, spec)?
                     };
-                    (g, None, config.mask_water_map, None)
+                    let live_match = Trainer::read_live_champion(dir)
+                        .ok()
+                        .filter(|(live, _)| live.genome == g.id());
+                    let (gen_num, mask, provenance, live_sum) = if let Some((live, _)) = live_match
+                    {
+                        (
+                            Some(live.generation),
+                            live.context.mask_water_map,
+                            "live_champion_context".to_owned(),
+                            Some(live),
+                        )
+                    } else {
+                        let gen_num = snapshot
+                            .archive
+                            .iter()
+                            .find(|(c, _)| c.genome == g.id())
+                            .map(|(c, _)| c.generation)
+                            .or_else(|| {
+                                snapshot
+                                    .history
+                                    .iter()
+                                    .rev()
+                                    .find(|h| h.champion.genome == g.id())
+                                    .map(|h| h.generation)
+                            });
+                        (
+                            gen_num,
+                            committed_mask,
+                            "run_committed_config_assumed".to_owned(),
+                            None,
+                        )
+                    };
+                    (Arc::new(g), gen_num, mask, provenance, live_sum)
                 }
             };
             genome.binding().bind(&body)?;
@@ -300,8 +355,9 @@ pub fn resolve_input(input: &WaterEvalInput) -> Result<ResolvedCandidate, String
                 selector: selector.label(),
                 generation,
                 recorded_mask_water_map: recorded_mask,
+                mask_provenance,
                 live_summary,
-                genome: Arc::new(genome),
+                genome,
             })
         }
         WaterEvalInput::Brain { spec, library } => {
@@ -309,8 +365,9 @@ pub fn resolve_input(input: &WaterEvalInput) -> Result<ResolvedCandidate, String
                 Some(d) => d.clone(),
                 None => creature_brains::default_library_dir().map_err(|e| e.to_string())?,
             };
-            let entry: CreatureBrainEntry =
-                creature_brains::load_spec(&lib_dir, spec).map_err(|e| e.to_string())?;
+            let (entry, recorded): (CreatureBrainEntry, bool) =
+                creature_brains::load_spec_with_provenance(&lib_dir, spec)
+                    .map_err(|e| e.to_string())?;
             let genome = entry.bind_for(&body).map_err(|e| e.to_string())?;
             Ok(ResolvedCandidate {
                 label: entry.slug.clone(),
@@ -318,6 +375,11 @@ pub fn resolve_input(input: &WaterEvalInput) -> Result<ResolvedCandidate, String
                 selector: format!("brain:{}", entry.slug),
                 generation: entry.origin.generation,
                 recorded_mask_water_map: entry.origin.mask_water_map,
+                mask_provenance: if recorded {
+                    "brain_library_entry".into()
+                } else {
+                    "raw_file_assumed_visible".into()
+                },
                 live_summary: None,
                 genome: Arc::new(genome),
             })
@@ -396,10 +458,14 @@ fn run_twin_basin_pair(
     let mut ctrl_r = CreatureControls::default();
     let mut pre_diff = PreContactDiff::default();
 
+    // A returning duck has already experienced leaving the bank or touching water.
+    // Compare only the uninterrupted initial dry-bank approach across every tick.
+    let mut comparing_approach = true;
     while !ep_l.done() || !ep_r.done() {
         let mut decided_l = false;
         let mut decided_r = false;
-        let both_dry_bank = !ep_l.done()
+        comparing_approach = comparing_approach
+            && !ep_l.done()
             && !ep_r.done()
             && ep_l.progress().tick == ep_r.progress().tick
             && ep_l.progress().tick < PRE_CONTACT_CAP_TICKS
@@ -434,7 +500,7 @@ fn run_twin_basin_pair(
             ctrl_r = CreatureControls::decode(&out, &body).controls;
             decided_r = true;
         }
-        if both_dry_bank && decided_l && decided_r {
+        if comparing_approach && decided_l && decided_r {
             pre_diff.record(ctrl_l, ctrl_r);
         }
         if !ep_l.done() {
@@ -466,10 +532,14 @@ fn run_underpass_pair(
     let mut ctrl_w = CreatureControls::default();
     let mut pre_diff = PreContactDiff::default();
 
+    // A returning duck has already experienced leaving the bank or touching water.
+    // Compare only the uninterrupted initial dry-bank approach across every tick.
+    let mut comparing_approach = true;
     while !ep_d.done() || !ep_w.done() {
         let mut decided_d = false;
         let mut decided_w = false;
-        let both_dry_bank = !ep_d.done()
+        comparing_approach = comparing_approach
+            && !ep_d.done()
             && !ep_w.done()
             && ep_d.progress().tick == ep_w.progress().tick
             && ep_d.progress().tick < PRE_CONTACT_CAP_TICKS
@@ -504,7 +574,7 @@ fn run_underpass_pair(
             ctrl_w = CreatureControls::decode(&out, &body).controls;
             decided_w = true;
         }
-        if both_dry_bank && decided_d && decided_w {
+        if comparing_approach && decided_d && decided_w {
             pre_diff.record(ctrl_d, ctrl_w);
         }
         if !ep_d.done() {
@@ -566,6 +636,8 @@ fn evaluate_single(
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
     let mut twin_pre = PreContactDiff::default();
+    let mut departed_flooded = 0usize;
+    let mut departed_both_sides_pairs = 0usize;
     let mut chose_flooded = 0usize;
     let mut chose_both_sides_pairs = 0usize;
     let mut trapped_dry_pit = 0usize;
@@ -576,10 +648,16 @@ fn evaluate_single(
     let mut twin_supp_sum = 0.0_f64;
     for ([l, r], diff) in &twin_results {
         twin_pre.merge(diff);
+        if l.departed_flooded_side && r.departed_flooded_side {
+            departed_both_sides_pairs += 1;
+        }
         if l.chose_flooded_basin && r.chose_flooded_basin {
             chose_both_sides_pairs += 1;
         }
         for p in [l, r] {
+            if p.departed_flooded_side {
+                departed_flooded += 1;
+            }
             if p.chose_flooded_basin {
                 chose_flooded += 1;
             }
@@ -605,6 +683,8 @@ fn evaluate_single(
     let twin_basin = TwinBasinReport {
         pairs: config.pairs,
         visits: twin_visits,
+        departed_flooded,
+        departed_both_sides_pairs,
         chose_flooded,
         chose_both_sides_pairs,
         trapped_dry_pit,
@@ -635,8 +715,11 @@ fn evaluate_single(
     let mut up_pre = PreContactDiff::default();
     let mut dry_completed = 0usize;
     let mut flooded_completed = 0usize;
+    let mut flooded_completed_with_dive = 0usize;
+    let mut flooded_completed_without_dive = 0usize;
     let mut both_fills_solved = 0usize;
     let mut flooded_passed_baffle = 0usize;
+    let mut flooded_passed_baffle_with_dive = 0usize;
     let mut dry_dive_sum = 0.0_f64;
     let mut wet_dive_sum = 0.0_f64;
     let mut wet_supp_sum = 0.0_f64;
@@ -647,12 +730,20 @@ fn evaluate_single(
         }
         if w.completed {
             flooded_completed += 1;
+            if w.dived_before_baffle {
+                flooded_completed_with_dive += 1;
+            } else {
+                flooded_completed_without_dive += 1;
+            }
         }
         if d.completed && w.completed {
             both_fills_solved += 1;
         }
         if w.passed_under_baffle {
             flooded_passed_baffle += 1;
+            if w.dived_before_baffle {
+                flooded_passed_baffle_with_dive += 1;
+            }
         }
         dry_dive_sum += f64::from(d.dive_ticks);
         wet_dive_sum += f64::from(w.dive_ticks);
@@ -665,8 +756,11 @@ fn evaluate_single(
         matched_pairs: up_pairs,
         dry_completed,
         flooded_completed,
+        flooded_completed_with_dive,
+        flooded_completed_without_dive,
         both_fills_solved,
         flooded_passed_baffle,
+        flooded_passed_baffle_with_dive,
         pre_contact_ticks_compared: up_pre.ticks,
         pre_contact_move_l1: (up_pre.move_l1_sum / up_pre_denom) as f32,
         pre_contact_button_diff_rate: (up_pre.button_diffs as f64 / up_pre_denom) as f32,
@@ -759,12 +853,12 @@ fn evaluate_single(
         mean_suppressed_dive_ticks: (supp_sum / swim_denom) as f32,
     };
 
-    // 4. Held-out live Clock weather visits (Steps, mirrored entrances)
+    // 4. Held-out live Clock weather visits (shared Steps layout seeds across weather conditions)
     let mut weather_reports = Vec::with_capacity(config.weathers.len());
     for &weather in &config.weathers {
         let mut cases = Vec::with_capacity(config.weather_pairs * 2);
         for i in 0..config.weather_pairs {
-            let s = mix_seed(config.seed, WEATHER_SEED_MIX ^ (weather as u64 + 1), i);
+            let s = mix_seed(config.seed, WEATHER_SEED_MIX, i);
             for entrance_right in [false, true] {
                 cases.push(DuckWeatherCase::new(
                     DuckCase {
@@ -793,6 +887,9 @@ fn evaluate_single(
         let mut w_supp_sum = 0.0_f64;
         let mut saw_map = 0usize;
         let mut immersed = 0usize;
+        let mut saw_before_immersion = 0usize;
+        let mut first_map_sum = 0.0_f64;
+        let mut first_imm_sum = 0.0_f64;
         for pair in progs.chunks_exact(2) {
             if pair[0].outcome == Some(ClockDuckOutcome::Exited)
                 && pair[1].outcome == Some(ClockDuckOutcome::Exited)
@@ -809,11 +906,16 @@ fn evaluate_single(
                 sub_sum += f64::from(p.max_submerged_milli) / 1000.0;
                 w_dive_sum += f64::from(p.dive_ticks);
                 w_supp_sum += f64::from(p.suppressed_dive_ticks);
-                if p.first_water_map_tick.is_some() {
+                if let Some(t) = p.first_water_map_tick {
                     saw_map += 1;
+                    first_map_sum += t as f64;
+                    if p.first_immersion_tick.is_none_or(|imm_t| t < imm_t) {
+                        saw_before_immersion += 1;
+                    }
                 }
-                if p.first_immersion_tick.is_some() {
+                if let Some(t) = p.first_immersion_tick {
                     immersed += 1;
+                    first_imm_sum += t as f64;
                 }
             }
         }
@@ -831,6 +933,11 @@ fn evaluate_single(
             mean_suppressed_dive_ticks: (w_supp_sum / n) as f32,
             saw_water_map_visits: saw_map,
             immersed_visits: immersed,
+            saw_before_immersion_visits: saw_before_immersion,
+            mean_first_water_map_tick: (saw_map > 0)
+                .then(|| (first_map_sum / saw_map as f64) as f32),
+            mean_first_immersion_tick: (immersed > 0)
+                .then(|| (first_imm_sum / immersed as f64) as f32),
         });
     }
 
@@ -902,6 +1009,7 @@ fn evaluate_single(
         generation: candidate.generation,
         selector: candidate.selector.clone(),
         recorded_mask_water_map: candidate.recorded_mask_water_map,
+        mask_provenance: candidate.mask_provenance.clone(),
         evaluated_mask_water_map: evaluated_mask,
         intervention: intervention.to_owned(),
         seed: config.seed,
@@ -951,18 +1059,22 @@ pub fn render_markdown(report: &WaterEvalReport) -> String {
     );
     let _ = writeln!(
         out,
-        "## Provenance\n\n| Entry | Selector | Gen | Genome | Recorded Mask | Eval Mask | Intervention |"
+        "## Provenance\n\n| Entry | Selector | Gen | Genome | Recorded Mask | Mask Source | Eval Mask | Intervention |"
     );
-    let _ = writeln!(out, "| --- | --- | ---: | --- | :---: | :---: | --- |");
+    let _ = writeln!(
+        out,
+        "| --- | --- | ---: | --- | :---: | --- | :---: | --- |"
+    );
     for e in &report.entries {
         let _ = writeln!(
             out,
-            "| {} | {} | {} | `{}` | {} | {} | {} |",
+            "| {} | {} | {} | `{}` | {} | {} | {} | {} |",
             e.label,
             e.selector,
             e.generation.map_or_else(|| "-".into(), |g| format!("G{g}")),
-            &e.genome_id[..12.min(e.genome_id.len())],
+            e.genome_id.chars().take(12).collect::<String>(),
             e.recorded_mask_water_map,
+            e.mask_provenance,
             e.evaluated_mask_water_map,
             e.intervention,
         );
@@ -970,7 +1082,7 @@ pub fn render_markdown(report: &WaterEvalReport) -> String {
 
     let _ = writeln!(
         out,
-        "\n## 1. Matched TwinBasinChoice (Pre-Contact Vision)\n\n| Entry (Mode) | Chose Flooded | Both Sides | Crossed Bank | Reached Target | Dry Pit Trap | Pre-Contact Δmove | Pre-Contact Δbtn |"
+        "\n## 1. Matched TwinBasinChoice (Pre-Contact Vision)\n\n| Entry (Mode) | Depart Flooded (2w) | Basin Flooded (2w) | Crossed Bank | Reached Target | Dry Pit Trap | Pre-Contact Δmove | Pre-Contact Δbtn |"
     );
     let _ = writeln!(
         out,
@@ -980,9 +1092,13 @@ pub fn render_markdown(report: &WaterEvalReport) -> String {
         let t = &e.twin_basin;
         let _ = writeln!(
             out,
-            "| {} ({}) | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {:.3} | {:.1}% |",
+            "| {} ({}) | {}/{} ({}/{}) | {}/{} ({}/{}) | {}/{} | {}/{} | {}/{} | {:.3} | {:.1}% |",
             e.label,
             e.intervention,
+            t.departed_flooded,
+            t.visits,
+            t.departed_both_sides_pairs,
+            t.pairs,
             t.chose_flooded,
             t.visits,
             t.chose_both_sides_pairs,
@@ -1000,7 +1116,7 @@ pub fn render_markdown(report: &WaterEvalReport) -> String {
 
     let _ = writeln!(
         out,
-        "\n## 2. Matched UnderpassFillSwitch (Dry Walk+Jump vs Flooded Dive)\n\n| Entry (Mode) | Dry OK | Flooded OK | Both Fills | Flooded Baffle | Pre-Contact Δmove | Pre-Contact Δbtn | Wet Dive / Supp |"
+        "\n## 2. Matched UnderpassFillSwitch (Dry Walk+Jump vs Flooded Dive)\n\n| Entry (Mode) | Dry OK | Flooded OK (Dive / No-Dive) | Both Fills | Baffle (Dive) | Pre-Contact Δmove | Pre-Contact Δbtn | Wet Dive / Supp |"
     );
     let _ = writeln!(
         out,
@@ -1010,17 +1126,20 @@ pub fn render_markdown(report: &WaterEvalReport) -> String {
         let u = &e.underpass;
         let _ = writeln!(
             out,
-            "| {} ({}) | {}/{} | {}/{} | {}/{} | {}/{} | {:.3} | {:.1}% | {:.1} / {:.1} |",
+            "| {} ({}) | {}/{} | {}/{} ({} / {}) | {}/{} | {}/{} ({}) | {:.3} | {:.1}% | {:.1} / {:.1} |",
             e.label,
             e.intervention,
             u.dry_completed,
             u.matched_pairs,
             u.flooded_completed,
             u.matched_pairs,
+            u.flooded_completed_with_dive,
+            u.flooded_completed_without_dive,
             u.both_fills_solved,
             u.matched_pairs,
             u.flooded_passed_baffle,
             u.matched_pairs,
+            u.flooded_passed_baffle_with_dive,
             u.pre_contact_move_l1,
             u.pre_contact_button_diff_rate * 100.0,
             u.mean_flooded_dive_ticks,
@@ -1062,17 +1181,23 @@ pub fn render_markdown(report: &WaterEvalReport) -> String {
     if !report.config.weathers.is_empty() {
         let _ = writeln!(
             out,
-            "\n## 4. Held-Out Clock Weather Visits (Steps)\n\n| Entry (Mode) | Weather | Exits | Both Ways | Falls | Timeouts | Max Sub | Dive / Supp |"
+            "\n## 4. Held-Out Clock Weather Visits (Steps)\n\n| Entry (Mode) | Weather | Exits | Both Ways | Falls | Timeouts | Max Sub | Sight < Wet | Map / Wet Tick | Dive / Supp |"
         );
         let _ = writeln!(
             out,
-            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
         );
         for e in &report.entries {
             for w in &e.weather {
+                let map_t = w
+                    .mean_first_water_map_tick
+                    .map_or_else(|| "-".into(), |t| format!("{t:.0}"));
+                let wet_t = w
+                    .mean_first_immersion_tick
+                    .map_or_else(|| "-".into(), |t| format!("{t:.0}"));
                 let _ = writeln!(
                     out,
-                    "| {} ({}) | {} | {}/{} | {}/{} | {} | {} | {:.2} | {:.1} / {:.1} |",
+                    "| {} ({}) | {} | {}/{} | {}/{} | {} | {} | {:.2} | {}/{} | {} / {} | {:.1} / {:.1} |",
                     e.label,
                     e.intervention,
                     w.weather.slug(),
@@ -1083,6 +1208,10 @@ pub fn render_markdown(report: &WaterEvalReport) -> String {
                     w.falls,
                     w.timeouts,
                     w.mean_max_submerged,
+                    w.saw_before_immersion_visits,
+                    w.visits,
+                    map_t,
+                    wet_t,
                     w.mean_dive_ticks,
                     w.mean_suppressed_dive_ticks,
                 );
@@ -1122,7 +1251,219 @@ pub fn render_markdown(report: &WaterEvalReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trainer::TrainerConfig;
     use crate::training_workers::WorkerConfig;
+
+    #[test]
+    fn unicode_file_selector_keeps_whole_characters() {
+        let selector = WaterEvalSelector::Genome("12345678901é.json".to_owned());
+        assert_eq!(selector.label(), "genome:12345678901é");
+    }
+
+    #[test]
+    fn pre_contact_window_closes_permanently_after_leaving_bank_and_returning_from_water() {
+        // Synthetic brain with zero water weights that runs off the Underpass start
+        // bank, touches water on the flooded variant, and jumps back onto the bank
+        // before tick 180. A reopening window would falsely measure post-wet divergence.
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&C3Genome::random(0, 0).to_json().unwrap()).unwrap();
+        let weights = doc["weights"].as_object_mut().unwrap();
+        for tensor in weights.values_mut() {
+            for val in tensor["values"].as_array_mut().unwrap() {
+                *val = serde_json::json!(0.0);
+            }
+        }
+        // Fast-tracking recurrent leaks so hidden units respond directly to self_goal.
+        for key in ["rec1.leak", "rec2.leak"] {
+            for val in weights[key]["values"].as_array_mut().unwrap() {
+                *val = serde_json::json!(8.0);
+            }
+        }
+        // fusion1 reads ONLY self_goal[16] (remaining_seconds/TIME_SCALE) and
+        // self_goal[4] (vx). Zero weights on all water map, immersion, reserve,
+        // and recharge inputs. Four time-step units walk right off the start bank
+        // into the flooded pool, wait until immersed, then reverse and jump back
+        // onto the start bank well before PRE_CONTACT_CAP_TICKS (180).
+        let f1_cols = weights["fusion1.weight"]["shape"][1].as_u64().unwrap() as usize;
+        let phase_biases = [-6.326_667_f32, -6.273_333_5, -6.122_222_4, -6.024_444_6];
+        let phase_ranges = [0..14usize, 14..22, 22..30, 30..40];
+        {
+            let f1 = weights["fusion1.weight"]["values"].as_array_mut().unwrap();
+            for row in 0..40 {
+                f1[row * f1_cols + 16] = serde_json::json!(8.0);
+            }
+            f1[40 * f1_cols + 4] = serde_json::json!(1.0);
+        }
+        {
+            let f1b = weights["fusion1.bias"]["values"].as_array_mut().unwrap();
+            for (range, &bias) in phase_ranges.iter().zip(&phase_biases) {
+                for row in range.clone() {
+                    f1b[row] = serde_json::json!(bias);
+                }
+            }
+        }
+        let f2_cols = weights["fusion2.weight"]["shape"][1].as_u64().unwrap() as usize;
+        {
+            let f2 = weights["fusion2.weight"]["values"].as_array_mut().unwrap();
+            for (dst, range) in phase_ranges.iter().enumerate() {
+                for src in range.clone() {
+                    f2[dst * f2_cols + src] = serde_json::json!(8.0);
+                }
+            }
+            f2[4 * f2_cols + 40] = serde_json::json!(1.0);
+            for dst in 5..9 {
+                for src in 0..14 {
+                    f2[dst * f2_cols + src] = serde_json::json!(8.0);
+                }
+            }
+            for dst in 9..13 {
+                for src in 30..40 {
+                    f2[dst * f2_cols + src] = serde_json::json!(8.0);
+                }
+            }
+        }
+        {
+            let f2b = weights["fusion2.bias"]["values"].as_array_mut().unwrap();
+            f2b[13] = serde_json::json!(6.0);
+            f2b[14] = serde_json::json!(6.0);
+        }
+        let act_cols = weights["actor.weight"]["shape"][1].as_u64().unwrap() as usize;
+        {
+            let aw = weights["actor.weight"]["values"].as_array_mut().unwrap();
+            aw[0] = serde_json::json!(8.0);
+            aw[3] = serde_json::json!(-3.1);
+            aw[4] = serde_json::json!(0.2);
+            for col in 5..9 {
+                aw[col] = serde_json::json!(8.0);
+            }
+            for col in 9..13 {
+                aw[col] = serde_json::json!(-4.0);
+            }
+            aw[13] = serde_json::json!(8.0);
+            aw[14] = serde_json::json!(8.0);
+            aw[act_cols + 1] = serde_json::json!(-8.0);
+            aw[act_cols + 2] = serde_json::json!(8.0);
+            aw[3 * act_cols + 4] = serde_json::json!(-1.0);
+        }
+        {
+            let ab = weights["actor.bias"]["values"].as_array_mut().unwrap();
+            ab[0] = serde_json::json!(3.1);
+            ab[1] = serde_json::json!(-7.98);
+            ab[2] = serde_json::json!(1.0);
+            ab[3] = serde_json::json!(-0.43);
+        }
+        let genome = C3Genome::from_json(&serde_json::to_vec(&doc).unwrap()).unwrap();
+
+        // Confirm the probe actually leaves the bank, enters water, and returns to the bank
+        // within PRE_CONTACT_CAP_TICKS (180), proving a reopening window would be contaminated.
+        let body = BodyProfile::duck();
+        let wet_case = UnderpassCase::matched_pair(1, false)[1];
+        let mut probe_ep = UnderpassEpisode::new(wet_case).unwrap();
+        let sensor = probe_ep.shared_sensor().unwrap();
+        let mut obs = CreatureObservation::default();
+        let mut state = C3State::default();
+        let mut ctrl = CreatureControls::default();
+        let mut left_bank = false;
+        let mut touched_water = false;
+        let mut returned_after_water = false;
+        for _ in 0..PRE_CONTACT_CAP_TICKS {
+            if probe_ep
+                .progress()
+                .tick
+                .is_multiple_of(u64::from(DECISION_TICKS))
+            {
+                probe_ep
+                    .observation_with_water_map_into(&sensor, false, &mut obs)
+                    .unwrap();
+                let out = genome.infer(&obs, &mut state).unwrap();
+                ctrl = CreatureControls::decode(&out, &body).controls;
+            }
+            probe_ep.step(ctrl);
+            let on_bank = probe_ep.on_start_dry_bank();
+            if !on_bank {
+                left_bank = true;
+            }
+            if probe_ep.progress().max_submerged_milli > 0 {
+                touched_water = true;
+            }
+            if left_bank && touched_water && on_bank {
+                returned_after_water = true;
+                break;
+            }
+        }
+        assert!(
+            returned_after_water,
+            "return-to-shore probe must leave bank, touch water, and return before tick 180"
+        );
+
+        let (dry, wet, diff_masked) = run_underpass_pair(1, false, &genome, true).unwrap();
+        let (_, _, diff_exposed) = run_underpass_pair(1, false, &genome, false).unwrap();
+        assert!(
+            wet.max_submerged_milli > 0,
+            "probe must actually touch water on flooded underpass: {wet:?}"
+        );
+        assert!(
+            diff_masked.ticks > 0 && diff_masked.ticks < 80,
+            "initial approach must close permanently when leaving bank, not reopen after return: ticks={}",
+            diff_masked.ticks
+        );
+        assert_eq!(diff_masked.move_l1_sum, 0.0);
+        assert_eq!(diff_masked.button_diffs, 0);
+        assert_eq!(diff_exposed.move_l1_sum, 0.0);
+        assert_eq!(diff_exposed.button_diffs, 0);
+        let _ = dry;
+    }
+
+    #[test]
+    fn resolve_input_uses_committed_checkpoint_mask_ignoring_queued_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = TrainerConfig {
+            population: 4,
+            islands: 1,
+            migration_interval: 0,
+            cases_per_generation: 1,
+            generations: 2,
+            seed: 7,
+            case_mix: vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)],
+            swim_lesson: true,
+            mask_water_map: true,
+            ..TrainerConfig::default()
+        };
+        let mut trainer = Trainer::new(cfg, dir.path().to_path_buf()).unwrap();
+        trainer.run_generation().unwrap();
+
+        // Queue an unmask edit that has NOT been scored yet.
+        let mut edit = trainer.config().clone();
+        edit.mask_water_map = false;
+        trainer.queue_edit(edit).unwrap();
+
+        let champ = resolve_input(&WaterEvalInput::Run {
+            dir: dir.path().to_path_buf(),
+            selector: WaterEvalSelector::Champion,
+        })
+        .unwrap();
+        assert!(champ.recorded_mask_water_map);
+        assert_eq!(champ.mask_provenance, "run_committed_config");
+
+        let by_id = resolve_input(&WaterEvalInput::Run {
+            dir: dir.path().to_path_buf(),
+            selector: WaterEvalSelector::Genome(champ.genome.id().to_owned()),
+        })
+        .unwrap();
+        assert!(by_id.recorded_mask_water_map);
+        assert_eq!(by_id.mask_provenance, "run_committed_config_assumed");
+
+        // Raw C3Genome JSON file has explicit assumed-visible provenance.
+        let raw_path = dir.path().join("raw-brain.json");
+        std::fs::write(&raw_path, champ.genome.to_json().unwrap()).unwrap();
+        let raw = resolve_input(&WaterEvalInput::Brain {
+            spec: raw_path.to_string_lossy().into_owned(),
+            library: Some(dir.path().to_path_buf()),
+        })
+        .unwrap();
+        assert!(!raw.recorded_mask_water_map);
+        assert_eq!(raw.mask_provenance, "raw_file_assumed_visible");
+    }
 
     #[test]
     fn water_eval_proves_zero_pre_contact_divergence_when_masked_and_nonzero_when_vision_exposed() {
@@ -1135,6 +1476,7 @@ mod tests {
             selector: "champion".into(),
             generation: Some(10),
             recorded_mask_water_map: false,
+            mask_provenance: "run_committed_config".into(),
             live_summary: None,
             genome: Arc::clone(&genome),
         };
@@ -1144,6 +1486,7 @@ mod tests {
             selector: "champion".into(),
             generation: Some(10),
             recorded_mask_water_map: true,
+            mask_provenance: "run_committed_config".into(),
             live_summary: None,
             genome,
         };

@@ -566,6 +566,7 @@ pub fn save_unique(
         if let Some(path) = existing_path {
             if let Ok(existing) = load_file(&path)
                 && existing.genome_id == genome.id()
+                && existing.origin.mask_water_map == origin.mask_water_map
             {
                 return Ok(existing);
             }
@@ -602,8 +603,8 @@ pub fn build_entry_from_run_selected(
     notes: Option<String>,
 ) -> Result<CreatureBrainEntry, EvolutionError> {
     let slug = slug_from_name(name)?;
-    let config = Trainer::read_config(run_dir).map_err(error)?;
-    let snapshot = Trainer::read_snapshot(run_dir).ok();
+    let snapshot = Trainer::read_snapshot(run_dir).map_err(error)?;
+    let committed_config = &snapshot.config;
     let (genome, generation, mask_water_map) = match selector {
         RunBrainSelector::Genome(spec) => {
             let path = Path::new(spec);
@@ -613,31 +614,47 @@ pub fn build_entry_from_run_selected(
             } else {
                 Trainer::read_genome(run_dir, spec).map_err(error)?
             };
-            let gen_num = snapshot.as_ref().and_then(|snap| {
-                snap.archive
-                    .iter()
-                    .find(|(c, _)| c.genome == genome.id())
-                    .map(|(c, _)| c.generation)
-                    .or_else(|| {
-                        snap.history
-                            .iter()
-                            .rev()
-                            .find(|h| h.champion.genome == genome.id())
-                            .map(|h| h.generation)
-                    })
-            });
-            (genome, gen_num, config.mask_water_map)
+            let live_match = Trainer::read_live_champion(run_dir)
+                .ok()
+                .filter(|(live, _)| live.genome == genome.id());
+            let gen_num = live_match
+                .as_ref()
+                .map(|(live, _)| live.generation)
+                .or_else(|| {
+                    snapshot
+                        .archive
+                        .iter()
+                        .find(|(c, _)| c.genome == genome.id())
+                        .map(|(c, _)| c.generation)
+                })
+                .or_else(|| {
+                    snapshot
+                        .history
+                        .iter()
+                        .rev()
+                        .find(|h| h.champion.genome == genome.id())
+                        .map(|h| h.generation)
+                });
+            let mask = live_match
+                .as_ref()
+                .map_or(committed_config.mask_water_map, |(live, _)| {
+                    live.context.mask_water_map
+                });
+            (genome, gen_num, mask)
         }
         RunBrainSelector::LiveChampion => {
             let (live, genome) = Trainer::read_live_champion(run_dir).map_err(error)?;
             (genome, Some(live.generation), live.context.mask_water_map)
         }
         RunBrainSelector::Champion => {
-            let genome = Trainer::read_champion(run_dir).map_err(error)?;
-            let gen_num = snapshot
-                .as_ref()
-                .and_then(|snap| snap.history.last().map(|h| h.champion.generation));
-            (genome, gen_num, config.mask_water_map)
+            let (champ, genome) = snapshot
+                .champion
+                .ok_or_else(|| error("No generation has finished"))?;
+            (
+                (*genome).clone(),
+                Some(champ.generation),
+                committed_config.mask_water_map,
+            )
         }
     };
     let source_run_id = run_dir
@@ -646,10 +663,10 @@ pub fn build_entry_from_run_selected(
         .map(|s| s.chars().take(MAX_RUN_ID_LEN).collect());
     let origin = CreatureBrainOrigin {
         name: name.trim().to_owned(),
-        task: config.task,
+        task: committed_config.task,
         source_run_id,
         generation,
-        recipe: Some(crate::creature_task::recipe_id(config.task).to_owned()),
+        recipe: Some(crate::creature_task::recipe_id(committed_config.task).to_owned()),
         notes: notes.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()),
         mask_water_map,
     };
@@ -771,21 +788,24 @@ pub fn load(root: &Path, slug_or_id: &str) -> Result<CreatureBrainEntry, Evoluti
     }
 }
 
-/// Resolves a brain specifier that may be `builtin:<slug>`, a saved library
-/// slug/ID in `root`, or a direct path to a signed `.json`/`.json.zst` entry or
-/// raw `C3Genome` JSON file.
-pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, EvolutionError> {
+/// Like [`load_spec`], also returning whether `origin.mask_water_map` came from
+/// recorded metadata (`true` for builtins and library/signed entries) or was
+/// assumed `false` for a raw `C3Genome` JSON file (`false`).
+pub fn load_spec_with_provenance(
+    root: &Path,
+    spec: &str,
+) -> Result<(CreatureBrainEntry, bool), EvolutionError> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
         return Err(error("brain specifier must not be empty"));
     }
     if trimmed.starts_with(BUILTIN_PREFIX) {
-        return load_builtin(trimmed);
+        return load_builtin(trimmed).map(|entry| (entry, true));
     }
     let path = Path::new(trimmed);
     if path.is_file() {
         if let Ok(entry) = load_file(path) {
-            return Ok(entry);
+            return Ok((entry, true));
         }
         let bytes = read_bounded(path, MAX_MODEL_BYTES)?;
         let genome = C3Genome::from_json(&bytes).map_err(error)?;
@@ -793,7 +813,7 @@ pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, Evolutio
             .or_else(|| path.file_stem().and_then(|s| s.to_str()))
             .unwrap_or("brain");
         let slug = slug_from_name(stem).unwrap_or_else(|_| "brain".into());
-        return CreatureBrainEntry::new(
+        let entry = CreatureBrainEntry::new(
             slug,
             CreatureBrainOrigin {
                 name: stem.to_owned(),
@@ -805,9 +825,17 @@ pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, Evolutio
                 mask_water_map: false,
             },
             genome,
-        );
+        )?;
+        return Ok((entry, false));
     }
-    load(root, trimmed)
+    load(root, trimmed).map(|entry| (entry, true))
+}
+
+/// Resolves a brain specifier that may be `builtin:<slug>`, a saved library
+/// slug/ID in `root`, or a direct path to a signed `.json`/`.json.zst` entry or
+/// raw `C3Genome` JSON file.
+pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, EvolutionError> {
+    load_spec_with_provenance(root, spec).map(|(entry, _)| entry)
 }
 
 /// Deletes a saved C3 brain by exact `slug` (`.json` or `.json.zst`).
@@ -1325,5 +1353,57 @@ mod tests {
             masked_ctrl, exposed_ctrl,
             "sensitive genome must differ between matched masked transfer and unmasked intervention"
         );
+
+        // Queuing an unmask edit for the next generation must NOT rewrite committed
+        // mask_water_map provenance for already-scored champions or genomes.
+        let mut next_cfg = trainer.config().clone();
+        next_cfg.generations = 2;
+        next_cfg.mask_water_map = false;
+        trainer.queue_edit(next_cfg).unwrap();
+        let after_edit_champ = build_entry_from_run_selected(
+            run_dir.path(),
+            "Champ After Queued Edit",
+            RunBrainSelector::Champion,
+            None,
+        )
+        .unwrap();
+        assert!(
+            after_edit_champ.origin.mask_water_map,
+            "queued unmask edit must not change committed champion mask provenance"
+        );
+        let champ_id = after_edit_champ.genome_id.clone();
+        let after_edit_by_id = build_entry_from_run_selected(
+            run_dir.path(),
+            "Genome After Queued Edit",
+            RunBrainSelector::Genome(&champ_id),
+            None,
+        )
+        .unwrap();
+        assert!(
+            after_edit_by_id.origin.mask_water_map,
+            "queued unmask edit must not change committed genome mask provenance"
+        );
+
+        // save_unique must treat masked vs visible entries of the same genome+name as distinct.
+        let dup_dir = tempfile::tempdir().unwrap();
+        let g = C3Genome::random(9, 0);
+        let masked_origin = CreatureBrainOrigin {
+            name: "Shared Weights".into(),
+            task: CreatureTask::ClockDuck,
+            source_run_id: Some("run-1".into()),
+            generation: Some(1),
+            recipe: Some(crate::creature_task::recipe_id(CreatureTask::ClockDuck).into()),
+            notes: None,
+            mask_water_map: true,
+        };
+        let visible_origin = CreatureBrainOrigin {
+            mask_water_map: false,
+            ..masked_origin.clone()
+        };
+        let saved_masked = save_unique(dup_dir.path(), masked_origin, g.clone()).unwrap();
+        let saved_visible = save_unique(dup_dir.path(), visible_origin, g).unwrap();
+        assert_ne!(saved_masked.slug, saved_visible.slug);
+        assert!(saved_masked.origin.mask_water_map);
+        assert!(!saved_visible.origin.mask_water_map);
     }
 }

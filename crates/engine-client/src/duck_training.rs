@@ -263,7 +263,7 @@ impl Trend {
 
 enum CompareMode {
     BothDoors {
-        champion: Arc<Replay>,
+        target: playback::PlaybackTarget,
         return_mode: i32,
         original: [Option<Playback>; 2],
     },
@@ -4963,5 +4963,163 @@ mod tests {
         view.swim_group = view.swim_group.next();
         view.publish(&w);
         assert_eq!(w.get_duck_chart_sub_label(), "Controls");
+    }
+
+    #[test]
+    fn swim_inspector_preserves_swimmer_identity_and_mask_across_both_doors_edit_save_and_unpin() {
+        use engine_agent::trainer::{
+            CurriculumReviewMode, LiveChampion, LiveChampionContext, MirrorAggregation,
+        };
+        use scenario_clock::duck_swim::DuckSwimPairFitness;
+
+        let root = tempfile::tempdir().unwrap();
+        let run_dir = root.path().join("duck-runs").join("run-masked");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let mut trainer = Trainer::new(
+            TrainerConfig {
+                population: 4,
+                islands: 1,
+                migration_interval: 0,
+                cases_per_generation: 1,
+                generations: 2,
+                seed: 37,
+                case_mix: vec![CoursePattern::ClockDuck(Pattern::Steps)],
+                swim_lesson: true,
+                mask_water_map: true,
+                ..Default::default()
+            },
+            run_dir.clone(),
+        )
+        .unwrap();
+        let g1 = trainer.run_generation().unwrap();
+        let dry_champ_id = g1.champion.genome.clone();
+        let dry_champ_fit = g1.champion.fitness;
+
+        // Pick a second distinct genome stored in the run as a masked LiveChampion.
+        let snapshot = Trainer::read_snapshot(&run_dir).unwrap();
+        let swimmer_id = snapshot
+            .population
+            .iter()
+            .map(|m| m.genome.id().to_owned())
+            .find(|id| *id != dry_champ_id)
+            .expect("distinct population member");
+        let live_ctx = LiveChampionContext {
+            tier: g1.curriculum_tier,
+            case_mix: vec![CoursePattern::ClockDuck(Pattern::Steps)],
+            cases_per_generation: 1,
+            curriculum_review: CurriculumReviewMode::Mixed,
+            mirror_aggregation: MirrorAggregation::default(),
+            mask_water_map: true,
+        };
+
+        let (w, mut view) = make_test_view();
+        view.local_root = root.path().join("duck-runs");
+        view.config.swim_lesson = true;
+        view.config.mask_water_map = true;
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_history(false);
+        w.set_duck_job(true);
+        w.window().set_size(slint::LogicalSize::new(1024., 768.));
+        w.set_training_preview_mode(2);
+        w.set_training_preview_speed(0);
+        w.set_training_preview_follow(true);
+        view.source = Some(RunSource::Local(run_dir));
+        view.event(&w, Event::Finished(Box::new(g1)));
+        view.last_swim.as_mut().unwrap().live_champion = Some(LiveChampion {
+            genome: swimmer_id.clone(),
+            generation: 1,
+            context: live_ctx,
+            dry_fitness: dry_champ_fit,
+            swim_both_ways: 3,
+            swim_completed: 7,
+            swim_visits: 8,
+            swim_median: DuckSwimPairFitness::default(),
+        });
+        view.state = State::Running;
+        view.publish(&w);
+
+        // Open Swim lens and inspect pane 1: should show LiveChampion (swimmer_id, masked).
+        view.best_lens = inspector::BestLens::Swim;
+        let rolled = view.roll_swim_course();
+        view.sync_compare_properties(&w);
+        view.play(&w);
+        view.brain_command(&w, "training.duck.brain.best").unwrap();
+        view.play(&w);
+        assert_eq!(w.get_duck_inspect(), 1);
+        match view.playing[1].as_ref().unwrap().target() {
+            playback::PlaybackTarget::LiveSwim {
+                genome_id,
+                mask_water_map,
+                case,
+                ..
+            } => {
+                assert_eq!(genome_id, &swimmer_id);
+                assert!(*mask_water_map);
+                assert_eq!(case.seed, rolled.seed);
+            }
+            _ => panic!("expected LiveSwim on pane 1"),
+        }
+
+        // Trigger Both doors: BOTH panes must stay on swimmer_id + same swim seed + masked,
+        // differing ONLY in Left vs Right bank!
+        view.brain_command(&w, "training.duck.brain.compare")
+            .unwrap();
+        view.play(&w);
+        assert_eq!(w.get_duck_left_heading(), "Left bank");
+        assert_eq!(w.get_duck_right_heading(), "Right bank");
+        for (pane_idx, expected_right) in [(0, false), (1, true)] {
+            let player = view.playing[pane_idx].as_ref().expect("compare pane");
+            assert_eq!(player.entrance_right(), expected_right);
+            match player.target() {
+                playback::PlaybackTarget::LiveSwim {
+                    genome_id,
+                    mask_water_map,
+                    case,
+                    ..
+                } => {
+                    assert_eq!(genome_id, &swimmer_id);
+                    assert!(*mask_water_map);
+                    assert_eq!(case.seed, rolled.seed);
+                }
+                _ => panic!("Both doors must keep LiveSwim on pane {pane_idx}"),
+            }
+        }
+
+        // End comparison, change current editable config mask to false while pinned, and Save:
+        // saved entry must keep swimmer_id AND mask_water_map == true.
+        view.brain_command(&w, "training.duck.brain.compare")
+            .unwrap();
+        view.config.mask_water_map = false;
+        view.play(&w);
+        view.brain_command(&w, "training.duck.brain.save").unwrap();
+        let lib_dir = engine_agent::creature_brains::library_dir(root.path());
+        let catalog = engine_agent::creature_brains::list(&lib_dir);
+        assert_eq!(catalog.entries.len(), 1);
+        assert_eq!(catalog.entries[0].genome_id, swimmer_id);
+        assert!(
+            catalog.entries[0].origin.mask_water_map,
+            "saving inspected masked swimmer must preserve mask_water_map=true even after config edit"
+        );
+
+        // Close inspector (resuming follow) and play: swimmer still runs with its qualification mask=true.
+        view.brain_command(&w, "training.duck.brain.close").unwrap();
+        view.playing[1] = None;
+        view.play(&w);
+        match view.playing[1].as_ref().unwrap().target() {
+            playback::PlaybackTarget::LiveSwim {
+                genome_id,
+                mask_water_map,
+                ..
+            } => {
+                assert_eq!(genome_id, &swimmer_id);
+                assert!(
+                    *mask_water_map,
+                    "unpinned swimmer must retain its LiveChampion qualification mask=true"
+                );
+            }
+            _ => panic!("expected LiveSwim after closing inspector"),
+        }
     }
 }

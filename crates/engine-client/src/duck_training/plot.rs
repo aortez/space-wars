@@ -823,16 +823,6 @@ pub(super) fn build_view_with_swim(
                             })
                         })
                         .collect();
-                    let bank: Vec<Option<f64>> = chunks
-                        .iter()
-                        .map(|c| {
-                            chunk_avg_opt(c, |g| {
-                                g.swim
-                                    .as_ref()
-                                    .map(|s| f64::from(s.far_bank_fraction) * 100.0)
-                            })
-                        })
-                        .collect();
                     let summary = (0..n_pts)
                         .map(|i| [two_way[i].unwrap_or(0.0), comp[i].unwrap_or(0.0)])
                         .collect();
@@ -849,13 +839,6 @@ pub(super) fn build_view_with_swim(
                                 values: uw,
                                 color: CYAN,
                                 dashed: true,
-                                step: false,
-                                band: None,
-                            },
-                            Series {
-                                values: bank,
-                                color: CORAL,
-                                dashed: false,
                                 step: false,
                                 band: None,
                             },
@@ -1316,11 +1299,6 @@ fn default_legend_with_swim(
                 LegendSpec {
                     label: "Surf",
                     color: MEAN,
-                    dot: false,
-                },
-                LegendSpec {
-                    label: "Bank",
-                    color: CORAL,
                     dot: false,
                 },
             ],
@@ -2549,7 +2527,7 @@ mod tests {
             SwimGroup::Stages,
             400.0,
         );
-        assert_eq!(stages.series.len(), 5);
+        assert_eq!(stages.series.len(), 4);
         // Series 1 is `uw` (underwater reach): None on surface-only gen 2, Some on submerged gen 3.
         assert_eq!(stages.series[1].values[1], None);
         assert!(stages.series[1].values[2].is_some());
