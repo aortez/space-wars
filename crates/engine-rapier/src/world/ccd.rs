@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Compound traversal adapted from Parry 0.29.0, Copyright Dimforge.
 // See vendor/rapier2d/LICENSE for the Apache-2.0 license text.
-//! Conservative pruning for compound CCD sweeps.
+//! Conservative pruning for compound and polyline CCD sweeps.
 //!
 //! Parry 0.29's compound traversal bounds each node with a sphere. Thin terrain
 //! pieces have large spheres, so many distant pieces reach its iterative sweep.
@@ -9,7 +9,7 @@
 //! full time interval and exact leaf query, including separating penetrations.
 //!
 //! The traversal follows Parry's nonlinear_shape_cast_composite_shape_shape.rs
-//! (Apache-2.0); this adapter only specializes our compound colliders.
+//! (Apache-2.0). Polyline sweeps also check the segment tree before dispatch.
 
 use rapier2d::parry::{
     bounding_volume::{Aabb, BoundingVolume},
@@ -20,7 +20,7 @@ use rapier2d::parry::{
         ShapeCastOptions, Unsupported,
         details::{NonlinearShapeCastMode, NormalConstraints},
     },
-    shape::{Ball, Compound, Shape},
+    shape::{Ball, Compound, Polyline, Shape},
 };
 
 #[derive(Clone, Copy)]
@@ -65,6 +65,22 @@ impl QueryDispatcher for CompoundCcdDispatcher {
     ) -> Result<Option<ShapeCastHit>, Unsupported> {
         #[cfg(feature = "ccd-diagnostics")]
         let _scope = super::ccd_diagnostics::Scope::enter(shape1, shape2);
+        // The world boundary surrounds every body. Its overall box cannot
+        // eliminate a single one, even those far from every segment.
+        let boundary = if let Some(line) = shape1.as_polyline() {
+            Some((line, motion1, shape2, motion2))
+        } else {
+            shape2
+                .as_polyline()
+                .map(|line| (line, motion2, shape1, motion1))
+        };
+        if let Some((line, motion, other, other_motion)) = boundary
+            && misses_line(line, motion, other, other_motion, start_time, end_time)
+        {
+            #[cfg(feature = "ccd-diagnostics")]
+            super::ccd_diagnostics::polyline_miss();
+            return Ok(None);
+        }
         if let Some(compound) = shape1.as_compound() {
             return Ok(cast_compound(
                 motion1,
@@ -194,6 +210,32 @@ fn cast_compound(
             },
         )
         .map(|(_, hit)| hit)
+}
+
+// Only rule out the whole pair. If any swept segment box could touch the
+// other shape, keep the original dispatch order, hit ties and witnesses.
+fn misses_line(
+    line: &Polyline,
+    motion: &NonlinearRigidMotion,
+    other: &dyn Shape,
+    other_motion: &NonlinearRigidMotion,
+    start: Real,
+    end: Real,
+) -> bool {
+    let Some(target) =
+        SweptBounds::new(other_motion, start, end).bounds(other.compute_local_aabb())
+    else {
+        return false;
+    };
+    let sweep = SweptBounds::new(motion, start, end);
+    line.bvh()
+        .leaves(|node| {
+            sweep
+                .bounds(node.aabb())
+                .is_none_or(|bounds| bounds.intersects(&target))
+        })
+        .next()
+        .is_none()
 }
 
 struct SweptBounds {
