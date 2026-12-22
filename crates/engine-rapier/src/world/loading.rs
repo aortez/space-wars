@@ -107,8 +107,8 @@ pub struct CaptureConfig {
     pub max_records_per_step: usize,
     pub touch_tolerance: f32,
     pub min_approach_speed: f32,
-    /// Absent-contact grace period. The last complete observation remains
-    /// authoritative across rejected batches; those cannot rearm an episode.
+    /// Absent-contact grace period. A complete scan can still observe
+    /// separation when the new pairs exceed the episode limit.
     pub separation_grace_seconds: f32,
 }
 
@@ -209,12 +209,6 @@ struct RegionEntry {
 struct Episode {
     id: EpisodeId,
     absent_seconds: f64,
-}
-
-struct PreparedBatch {
-    batch: ContactBatch,
-    episodes: BTreeMap<[ContactSource; 2], Episode>,
-    next_episode: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -467,18 +461,10 @@ impl LoadingState {
         let result = if substep >= self.config.max_batches_per_step {
             Err(CaptureRejection::StepLimit)
         } else {
-            self.prepare(context, substep)
+            self.capture_batch(context, substep)
         };
         match result {
-            Ok(PreparedBatch {
-                batch,
-                episodes,
-                next_episode,
-            }) => {
-                self.records += batch.contacts.len() + batch.events.len();
-                self.episodes = episodes;
-                self.next_episode = next_episode;
-                self.batches.push(batch);
+            Ok(()) => {
                 if let Some(mut response) = self.response.take() {
                     response.respond(context, self, external_constraints);
                     self.response = Some(response);
@@ -496,13 +482,11 @@ impl LoadingState {
         self.capture_time += started.elapsed();
     }
 
-    // Stage a whole batch before committing any episode transition. Overflow
-    // cannot admit a traversal-order-dependent prefix or discard earlier events.
-    fn prepare(
+    // Only a complete scan can establish which pairs have separated.
+    fn contacts(
         &self,
         context: &SolverContactBatchContext<'_>,
-        substep: usize,
-    ) -> Result<PreparedBatch, CaptureRejection> {
+    ) -> Result<Vec<ContactRecord>, CaptureRejection> {
         let mut contacts = Vec::new();
         let mut visits = 0;
         let mut visit = || {
@@ -590,6 +574,25 @@ impl LoadingState {
                 .then(a.point.y.total_cmp(&b.point.y))
                 .then(a.separation.total_cmp(&b.separation))
         });
+        Ok(contacts)
+    }
+
+    fn record(&mut self, batch: ContactBatch) -> Result<(), CaptureRejection> {
+        let records = self.records + batch.contacts.len() + batch.events.len();
+        if records > self.config.max_records_per_step {
+            return Err(CaptureRejection::StepLimit);
+        }
+        self.records = records;
+        self.batches.push(batch);
+        Ok(())
+    }
+
+    fn capture_batch(
+        &mut self,
+        context: &SolverContactBatchContext<'_>,
+        substep: usize,
+    ) -> Result<(), CaptureRejection> {
+        let mut contacts = self.contacts(context)?;
         // The pairs that start or continue an episode, with their fastest
         // approach.
         let mut acting = BTreeMap::<_, f32>::new();
@@ -604,7 +607,7 @@ impl LoadingState {
         let mut episodes = self.episodes.clone();
         let mut events = Vec::new();
         episodes.retain(|sources, episode| {
-            if acting.contains_key(sources) {
+            if acting.remove(sources).is_some() {
                 episode.absent_seconds = 0.0;
                 return true;
             }
@@ -620,14 +623,24 @@ impl LoadingState {
             });
             false
         });
+        // Only new pairs remain in acting. Admit all of them or none, so
+        // traversal order cannot choose which impacts get charged. Even if
+        // they don't fit, the scan saw every old pair. Keep its timers and
+        // report its ends together, within the same step's record budget.
+        if episodes.len() + acting.len() > self.config.max_episodes {
+            if !events.is_empty() {
+                self.record(ContactBatch {
+                    substep,
+                    duration: context.dt,
+                    contacts: Vec::new(),
+                    events,
+                })?;
+            }
+            self.episodes = episodes;
+            return Err(CaptureRejection::EpisodeLimit);
+        }
         let mut next_episode = self.next_episode;
         for (sources, speed) in acting {
-            if episodes.contains_key(&sources) {
-                continue;
-            }
-            if episodes.len() == self.config.max_episodes {
-                return Err(CaptureRejection::EpisodeLimit);
-            }
             let id = EpisodeId(next_episode);
             next_episode = next_episode
                 .checked_add(1)
@@ -651,22 +664,18 @@ impl LoadingState {
             });
         }
         events.sort_by_key(|e| e.sources);
-        if self.records + contacts.len() + events.len() > self.config.max_records_per_step {
-            return Err(CaptureRejection::StepLimit);
-        }
         for record in &mut contacts {
             record.episode = episodes.get(&record.sources).map(|e| e.id);
         }
-        Ok(PreparedBatch {
-            batch: ContactBatch {
-                substep,
-                duration: context.dt,
-                contacts,
-                events,
-            },
-            episodes,
-            next_episode,
-        })
+        self.record(ContactBatch {
+            substep,
+            duration: context.dt,
+            contacts,
+            events,
+        })?;
+        self.episodes = episodes;
+        self.next_episode = next_episode;
+        Ok(())
     }
 }
 
@@ -1124,6 +1133,8 @@ impl PhysicsWorld {
         (entry.token == token).then_some(entry.body)
     }
     /// Last positive step's captures, or empty after a paused/invalid step.
+    /// A substep refused at the episode limit can still report confirmed
+    /// ends, with no contacts or starts. See [`Self::loading_diagnostics`].
     pub fn loading_batches(&self) -> &[ContactBatch] {
         self.loading.as_ref().map_or(&[], |s| &s.batches)
     }
