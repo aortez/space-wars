@@ -1065,10 +1065,11 @@ and contact. The parcel centers can pass each other while the faces are still
 approaching.
 
 Each slice finds its earliest contact. Simultaneous contacts favor the nearer
-slice horizontally. Pairs that choose each other mix first. The remaining
-slices get one more pass to find an available partner. This keeps a trailing
-slice from taking the opposite stream's leading slice before the two fronts
-meet. The same rule applies during the half-step at birth and in flight.
+slice horizontally. When two slices fall at the same speed and choose each
+other, they meet head-on. The mixer reserves that pair so a thicker trailing
+slice cannot take one of the two fronts. The remaining slices mix from the
+bottom up, preserving the order in which angled runoff feeds the drain's
+splashes. The same rule applies during the half-step at birth and in flight.
 
 Colliding slices become a local inelastic volume: volume, center of mass, and
 momentum are preserved, while relative kinetic energy is dissipated. Equal jets

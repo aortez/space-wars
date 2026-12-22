@@ -34,6 +34,7 @@ struct Contact {
     other: usize,
     time: f64,
     separation: f32,
+    head_on: bool,
     retained: bool,
 }
 
@@ -69,27 +70,35 @@ fn select_pairs(
         }
     }
 
-    // Reserve mutual first contacts. A slice that lost its first choice
-    // can still meet another unpaired slice before the sweep ends.
-    fn paired(partners: &[Option<Contact>], i: usize) -> bool {
-        partners[i].is_some_and(|hit| partners[hit.other].is_some_and(|back| back.other == i))
+    // For a head-on collision, both fronts fall together. Reserve their
+    // mutual first contact before a thicker trailing slice can take one.
+    // Oblique runoff still mixes from the bottom up. Reordering those
+    // contacts changes how much water and momentum feed each splash.
+    let mut remaining = false;
+    for i in 0..partners.len() {
+        if let Some(hit) = partners[i]
+            && (!hit.head_on || partners[hit.other].is_none_or(|back| back.other != i))
+        {
+            partners[i] = None;
+            remaining = true;
+        }
     }
+    if !remaining {
+        return;
+    }
+
     for i in 0..candidates.len() {
-        if partners[i].is_none() || paired(partners, i) {
+        if partners[i].is_some() {
             continue;
         }
-        let mut next = None;
         for j in neighbors(i) {
-            if partners[j].is_some()
-                && !paired(partners, j)
+            if partners[j].is_none()
                 && let Some(hit) = contact(i, j)
             {
-                hit.offer(&mut next);
+                partners[i] = Some(hit);
+                partners[j] = Some(Contact { other: i, ..hit });
+                break;
             }
-        }
-        partners[i] = next;
-        if let Some(hit) = next {
-            partners[hit.other] = Some(Contact { other: i, ..hit });
         }
     }
 }
@@ -350,6 +359,7 @@ pub(crate) fn step(
             other: j,
             time,
             separation: dx.abs(),
+            head_on: relative.y.abs() < 1e-9,
             retained: ribbons.is_some(),
         })
     });

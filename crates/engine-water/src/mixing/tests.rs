@@ -373,6 +373,23 @@ fn leading_slices_mix_first_even_when_the_trailing_slices_sort_lower() {
 }
 
 #[test]
+fn runoff_falling_at_different_speeds_mixes_from_the_bottom_up() {
+    // Both left slices can meet the right slice. It falls past them at a
+    // different speed, so the lower contact feeds the splash as before.
+    let mut input = [
+        parcel(-2.0, 0.0, 60.0, 1.2),
+        parcel(-0.7, 0.0, 60.0, 0.4),
+        parcel(0.7, 0.0, -60.0, 0.4),
+    ];
+    input[2].velocity.y = -12.0;
+    let sources = input.map(|p| metadata(p, usize::from(p.velocity.x < 0.0)));
+    let (output, _, stats) = mix(&input, &sources);
+    assert_eq!(stats.pairs, 1);
+    assert_eq!(output[0], input[1]);
+    assert_eq!(output[1].volume, input[0].volume + input[2].volume);
+}
+
+#[test]
 fn swept_contacts_catch_fast_streams_before_they_pass_through() {
     let mut input = [parcel(-4.0, 0.0, 600.0, 0.1), parcel(4.0, 0.0, -600.0, 0.1)];
     // Thin slices are disjoint at BOTH ends of the step, but cross within it.
