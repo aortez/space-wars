@@ -32,6 +32,7 @@ mod responsive;
 mod responsive_tests;
 mod shared;
 pub mod swim_lesson;
+pub mod water_transfer;
 pub(crate) use shared::{end_lease, leased_terrain, prepare_vacant};
 #[cfg(test)]
 mod takeover_tests;

@@ -109,7 +109,10 @@ use engine_common::{
 };
 pub use events::cell_swap::{CELL_SWAP_FADE_TICKS, CELL_SWAP_MAX_TICKS, CELL_SWAP_TICKS};
 pub use events::digit_slide::DIGIT_SLIDE_TICKS;
-pub use events::duck::{DUCK_TICKS, episode as duck_training, swim_lesson as duck_swim};
+pub use events::duck::{
+    DUCK_TICKS, episode as duck_training, swim_lesson as duck_swim,
+    water_transfer as duck_water_transfer,
+};
 
 /// Parameters to admit a two-Clock birds' chess visit (one Clock's duck vs
 /// the other Clock's crow).

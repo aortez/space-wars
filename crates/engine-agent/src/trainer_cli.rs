@@ -10,8 +10,9 @@ use engine_agent::{
     },
     trainer::{CurriculumReviewMode, MirrorAggregation, Trainer, TrainerConfig},
     training_workers::{EpisodePool, WorkerConfig},
+    water_eval::{self, WaterEvalConfig, WaterEvalInput, WaterEvalSelector, WaterInterventionMode},
 };
-use engine_common::{CoursePattern, CreatureTask};
+use engine_common::{ClockDuckCoursePattern, CoursePattern, CreatureTask};
 use spacewars_ai::{c3::C3Genome, model::MAX_MODEL_BYTES};
 use std::{
     fs::File,
@@ -193,6 +194,49 @@ pub(super) enum Command {
         #[command(subcommand)]
         action: BrainCommand,
     },
+    /// Run matched dry-vs-flooded transfer probes, counterfactual map-masking
+    /// interventions, held-out swim lessons, unseen Clock weather visits, and
+    /// dry retention across one or more runs or promoted brains.
+    WaterEval {
+        /// Saved Clock duck training run directories.
+        directories: Vec<PathBuf>,
+        /// Optional promoted brain slugs or `.json`/`.json.zst` paths to evaluate alongside runs.
+        #[arg(long = "brain")]
+        brains: Vec<String>,
+        /// Override the C3 brain library directory when resolving `--brain` slugs.
+        #[arg(long)]
+        library: Option<PathBuf>,
+        /// Which genome to select from each run directory (`champion` or `live`).
+        #[arg(long, value_enum, default_value_t = WaterSelectorArg::Champion, conflicts_with = "genome")]
+        selector: WaterSelectorArg,
+        /// Explicit genome file or ID within each run directory.
+        #[arg(long, value_name = "FILE_OR_ID")]
+        genome: Option<String>,
+        /// Water-map masking / counterfactual intervention mode.
+        #[arg(long, value_enum, default_value_t = WaterInterventionArg::Both)]
+        intervention: WaterInterventionArg,
+        /// Independent evaluation seed (disjoint from training via suite domain mixes).
+        #[arg(long, default_value_t = 101)]
+        seed: u64,
+        /// Matched pairs for TwinBasinChoice, UnderpassFillSwitch, and held-out swim lessons.
+        #[arg(long, default_value_t = 8)]
+        pairs: usize,
+        /// Mirrored `Steps` pairs per Clock weather condition (`medium_rain`, `heavy_rain`, `aquarium`).
+        #[arg(long, default_value_t = 4)]
+        weather_pairs: usize,
+        /// Mirrored qualification pairs per held-out dry retention pattern.
+        #[arg(long, default_value_t = 8)]
+        dry_pairs: usize,
+        /// Comma-separated Clock duck dry-retention patterns (defaults to `steps,overhangs,forks`).
+        #[arg(long, value_delimiter = ',', value_parser = clock_pattern)]
+        dry_patterns: Option<Vec<ClockDuckCoursePattern>>,
+        /// Output format (`table` renders Markdown; `json` writes full structured provenance and metrics).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+        /// Fixed worker count. Omit to use the normal CPU target.
+        #[arg(long)]
+        workers: Option<usize>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -272,6 +316,40 @@ pub(super) enum AnalyzeSuiteArg {
 pub(super) enum OutputFormat {
     Table,
     Json,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(super) enum WaterSelectorArg {
+    Champion,
+    Live,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(super) enum WaterInterventionArg {
+    Matched,
+    HideMap,
+    ExposeMap,
+    Both,
+}
+
+impl From<WaterInterventionArg> for WaterInterventionMode {
+    fn from(arg: WaterInterventionArg) -> Self {
+        match arg {
+            WaterInterventionArg::Matched => Self::Matched,
+            WaterInterventionArg::HideMap => Self::HideMap,
+            WaterInterventionArg::ExposeMap => Self::ExposeMap,
+            WaterInterventionArg::Both => Self::Both,
+        }
+    }
+}
+
+fn clock_pattern(value: &str) -> Result<ClockDuckCoursePattern, String> {
+    match pattern(value)? {
+        CoursePattern::ClockDuck(p) => Ok(p),
+        _ => Err(format!(
+            "'{value}' is not a Clock duck pattern (choose steps, overhangs, forks, parkour-2d, dense-2d, etc.)"
+        )),
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -831,6 +909,78 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Command::Brain { action } => run_brain_command(action),
+        Command::WaterEval {
+            directories,
+            brains,
+            library,
+            selector,
+            genome,
+            intervention,
+            seed,
+            pairs,
+            weather_pairs,
+            dry_pairs,
+            dry_patterns,
+            format,
+            workers,
+        } => {
+            if directories.is_empty() && brains.is_empty() {
+                return Err(
+                    "Provide at least one run directory or --brain spec for water-eval".into(),
+                );
+            }
+            let run_selector = if let Some(spec) = genome {
+                WaterEvalSelector::Genome(spec)
+            } else {
+                match selector {
+                    WaterSelectorArg::Champion => WaterEvalSelector::Champion,
+                    WaterSelectorArg::Live => WaterEvalSelector::LiveChampion,
+                }
+            };
+            let mut inputs = Vec::with_capacity(directories.len() + brains.len());
+            for dir in directories {
+                inputs.push(WaterEvalInput::Run {
+                    dir,
+                    selector: run_selector.clone(),
+                });
+            }
+            for spec in brains {
+                inputs.push(WaterEvalInput::Brain {
+                    spec,
+                    library: library.clone(),
+                });
+            }
+            let resolved: Vec<_> = inputs
+                .iter()
+                .map(water_eval::resolve_input)
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut config = WaterEvalConfig {
+                seed,
+                pairs,
+                weather_pairs,
+                dry_pairs,
+                intervention: intervention.into(),
+                ..WaterEvalConfig::default()
+            };
+            if let Some(patterns) = dry_patterns {
+                config.dry_patterns = patterns;
+            }
+            let pool = EpisodePool::new(workers.map_or_else(WorkerConfig::default, |workers| {
+                WorkerConfig::Fixed { workers }
+            }))?;
+            let report = water_eval::evaluate_water_transfer(&resolved, &config, &pool)?;
+            let mut out = io::stdout().lock();
+            match format {
+                OutputFormat::Table => {
+                    write!(out, "{}", water_eval::render_markdown(&report))?;
+                }
+                OutputFormat::Json => {
+                    serde_json::to_writer(&mut out, &report)?;
+                    writeln!(out)?;
+                }
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1337,5 +1487,66 @@ mod tests {
                 action: BrainCommand::Delete { .. }
             })
         ));
+    }
+
+    #[test]
+    fn water_eval_cli_parses_runs_brains_selector_and_interventions() {
+        let parsed = crate::Args::try_parse_from([
+            "engine-agent",
+            "water-eval",
+            "/tmp/v8-ab-vision",
+            "/tmp/v8-ab-masked",
+            "--selector",
+            "live",
+            "--intervention",
+            "both",
+            "--seed",
+            "202",
+            "--pairs",
+            "6",
+            "--weather-pairs",
+            "2",
+            "--dry-pairs",
+            "4",
+            "--dry-patterns",
+            "steps,overhangs",
+            "--format",
+            "json",
+            "--workers",
+            "8",
+        ])
+        .unwrap();
+        let Some(Command::WaterEval {
+            directories,
+            selector,
+            intervention,
+            seed,
+            pairs,
+            weather_pairs,
+            dry_pairs,
+            dry_patterns,
+            format,
+            workers,
+            ..
+        }) = parsed.command
+        else {
+            panic!("water-eval");
+        };
+        assert_eq!(directories.len(), 2);
+        assert!(matches!(selector, WaterSelectorArg::Live));
+        assert!(matches!(intervention, WaterInterventionArg::Both));
+        assert_eq!(seed, 202);
+        assert_eq!(pairs, 6);
+        assert_eq!(weather_pairs, 2);
+        assert_eq!(dry_pairs, 4);
+        assert_eq!(
+            dry_patterns,
+            Some(vec![
+                ClockDuckCoursePattern::Steps,
+                ClockDuckCoursePattern::Overhangs
+            ])
+        );
+        assert!(matches!(format, OutputFormat::Json));
+        assert_eq!(workers, Some(8));
     }
 }

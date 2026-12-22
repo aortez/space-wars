@@ -47,17 +47,16 @@ impl CourseGeometry {
     }
 
     /// Exactly the visible/collidable top of each ground bank, with gaps left open.
-    /// Higher adjacent slabs are spill lips, not permeable vertical walls. On 2D
-    /// portal courses, only horizontally disjoint ground floor columns (`bottom.is_none()`)
-    /// form water pools so rising floor water can never vertically overlap a
-    /// floating slab's water volume and double-count buoyancy.
+    /// Higher adjacent slabs are spill lips, not permeable vertical walls. Only
+    /// horizontally disjoint ground floor columns (`bottom.is_none()`) form water
+    /// pools so rising floor water can never vertically overlap a floating slab's
+    /// water volume and double-count buoyancy.
     pub fn water_pools(&self) -> Vec<PoolSpec> {
-        let portal = self.course.is_portal_course();
         let mut spans: Vec<_> = self
             .course
             .surfaces
             .iter()
-            .filter(|s| !portal || s.bottom.is_none())
+            .filter(|s| s.bottom.is_none())
             .map(|s| {
                 let a = self.screen_position(Vec2::new(s.start.max(0.0), 0.0)).x;
                 let b = self
