@@ -73,10 +73,7 @@ const RESTS_AFTER_LEAVING: u32 = 3 * FIXED_HZ;
 fn degrees_off(lamp: &engine_common::ClockLampBrainState, head: Vec2, point: Vec2) -> f32 {
     let aim = Vec2::new(lamp.aim_milli[0] as f32, lamp.aim_milli[1] as f32) * 0.001 - head;
     let to = point - head;
-    (aim.dot(to) / (aim.length() * to.length()))
-        .clamp(-1.0, 1.0)
-        .acos()
-        .to_degrees()
+    libm::acosf((aim.dot(to) / (aim.length() * to.length())).clamp(-1.0, 1.0)).to_degrees()
 }
 
 fn resting(lamp: &engine_common::ClockLampBrainState) -> bool {

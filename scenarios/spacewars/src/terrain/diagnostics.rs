@@ -282,7 +282,7 @@ impl SpacewarsState {
                     .issues
                     .push(format!("body {id:?} has non-finite motion"));
             } else {
-                let speed = motion.linear_velocity.x.hypot(motion.linear_velocity.y);
+                let speed = libm::hypotf(motion.linear_velocity.x, motion.linear_velocity.y);
                 if speed > result.max_speed {
                     result.max_speed = speed;
                     result.fastest_body = Some(format!("{id:?}"));

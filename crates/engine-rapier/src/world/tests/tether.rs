@@ -74,7 +74,7 @@ fn a_pendulum_keeps_the_textbook_period_at_both_scales() {
     for (g, r, unit) in [(400.0_f32, 6.0_f32, 20.0_f32), (9.81, 0.05, 1.0)] {
         let length = 20.0 * r;
         let theta = 0.3_f32;
-        let start = Vec2::new(theta.sin(), -theta.cos()) * length - Vec2::new(0.0, r);
+        let start = Vec2::new(libm::sinf(theta), -libm::cosf(theta)) * length - Vec2::new(0.0, r);
         let mut world = fixture(g, r, unit, start, Vec2::ZERO);
         tie(&mut world, r, length);
         let mass = world.body_mass(bob_id()).unwrap();

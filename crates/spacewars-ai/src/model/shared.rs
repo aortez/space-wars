@@ -218,7 +218,7 @@ fn forward(layer: &DenseLayer, values: &[f32]) -> Result<Vec<f32>, ModelError> {
         }
         next.push(match layer.activation {
             Activation::Linear => sum,
-            Activation::Tanh => sum.tanh(),
+            Activation::Tanh => libm::tanhf(sum),
         });
     }
     Ok(next)

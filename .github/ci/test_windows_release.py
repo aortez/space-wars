@@ -223,8 +223,9 @@ class WorkflowTests(unittest.TestCase):
         jobs = ci['jobs']
         self.assertEqual(set(jobs), {
             'ota-publisher', 'yocto-tools', 'nes-core', 'linux-workspace', 'linux-headless', 'linux-ui',
-            'linux-graphics', 'physics-diagnostics', 'linux-validation', 'clock-extended', 'spacewars-extended', 'spacewars-recovery',
-            'spacewars-ai-regression', 'windows-client', 'aarch64-core', 'windows-release',
+            'linux-graphics', 'physics-diagnostics', 'simulation-math', 'linux-validation', 'clock-extended',
+            'spacewars-extended', 'spacewars-recovery', 'spacewars-ai-regression', 'windows-client',
+            'aarch64-core', 'windows-release',
         })
         for name, job in jobs.items():
             if name == 'linux-validation':
@@ -247,6 +248,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(command, graphics)
         self.assertIn('--features engine-rapier/ccd-diagnostics,scenario-spacewars/ccd-diagnostics',
                       str(jobs['physics-diagnostics']))
+        self.assertIn('clippy::disallowed_methods', str(jobs['simulation-math']))
         self.assertIn('assert_fresh_build.py', str(jobs['linux-workspace']))
         self.assertIn('assert_ui_selection.py', str(jobs['linux-workspace']))
         self.assertIn("inputs.full && 'ui' || 'ui-pr'", str(jobs['linux-ui']))
@@ -270,6 +272,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(job['name'], 'Linux workspace')
         self.assertEqual(set(job['needs']), {
             'linux-workspace', 'linux-headless', 'linux-ui', 'linux-graphics', 'physics-diagnostics',
+            'simulation-math',
         })
         self.assertEqual(job['if'], '${{ always() }}')
         step, = job['steps']

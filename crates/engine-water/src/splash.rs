@@ -98,11 +98,11 @@ impl Pattern {
         let Some(variation) = config.variation else {
             if wall {
                 for direction in &mut pattern.directions {
-                    let base = direction.x.atan2(direction.y);
+                    let base = libm::atan2f(direction.x, direction.y);
                     let angle = Self::clamp_wall_angle(base.abs(), normal);
                     // Keep the original ray when it already clears the wall.
                     if angle != base {
-                        let (x, y) = angle.sin_cos();
+                        let (x, y) = libm::sincosf(angle);
                         *direction = Vec2::new(x, y).normalized();
                     }
                 }
@@ -123,14 +123,14 @@ impl Pattern {
         // Close the sum explicitly so randomized shares never invent water.
         pattern.weights[2] = 1.0 - pattern.weights[0] - pattern.weights[1];
         for i in 0..DROPS {
-            let base = pattern.directions[i].x.atan2(pattern.directions[i].y);
+            let base = libm::atan2f(pattern.directions[i].x, pattern.directions[i].y);
             let jitter = (random_unit_f32(&mut rng) * 20.0 - 10.0).to_radians();
             let angle = if wall {
                 Self::clamp_wall_angle(base.abs() + jitter, normal)
             } else {
                 base + jitter
             };
-            let (x, y) = angle.sin_cos();
+            let (x, y) = libm::sincosf(angle);
             pattern.directions[i] = Vec2::new(x, y).normalized();
             pattern.speed_factors[i] = 0.75 + 0.25 * random_unit_f32(&mut rng);
         }
@@ -140,7 +140,7 @@ impl Pattern {
     fn clamp_wall_angle(angle: f32, normal: Vec2) -> f32 {
         // Both patterns must clear tilted faces. Clamp the outward angle before
         // mirroring it so opposite walls produce reflected fans.
-        let minimum = (-normal.y).atan2(normal.x.abs()).max(0.0) + 0.001;
+        let minimum = libm::atan2f(-normal.y, normal.x.abs()).max(0.0) + 0.001;
         angle.clamp(minimum, 55.0_f32.to_radians()) * normal.x.signum()
     }
 }

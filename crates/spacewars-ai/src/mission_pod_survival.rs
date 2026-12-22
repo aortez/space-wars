@@ -454,7 +454,10 @@ impl MaterialMissionPilot {
             0.0
         };
         let toward = (entry - target.motion.position).normalized();
-        let angle = (planet_up.x * toward.y - planet_up.y * toward.x).atan2(planet_up.dot(toward));
+        let angle = libm::atan2f(
+            planet_up.x * toward.y - planet_up.y * toward.x,
+            planet_up.dot(toward),
+        );
         let limb_obstructed = proj_t > 0.0
             && proj_t < 1.0
             && angle.abs() >= 0.05
@@ -636,7 +639,7 @@ impl MaterialMissionPilot {
         let has_gravity = jp.is_some_and(|j| j.gravity.length_squared() > 1e-6);
         let upright_for_pack = if has_gravity {
             let grav_up = -jp.unwrap().gravity.normalized();
-            let desired_angle = grav_up.y.atan2(grav_up.x) - std::f32::consts::FRAC_PI_2;
+            let desired_angle = libm::atan2f(grav_up.y, grav_up.x) - std::f32::consts::FRAC_PI_2;
             let tilt = (desired_angle - actor.angle + std::f32::consts::PI)
                 .rem_euclid(std::f32::consts::TAU)
                 - std::f32::consts::PI;

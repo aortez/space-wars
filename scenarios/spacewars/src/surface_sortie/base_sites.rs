@@ -191,7 +191,7 @@ impl SurfaceSortieState {
         }
         let axis = (right - left).normalized();
         let up = Vec2::new(-axis.y, axis.x);
-        if radial.dot(up) < bases::MAX_TILT_DEGREES.to_radians().cos() {
+        if radial.dot(up) < libm::cosf(bases::MAX_TILT_DEGREES.to_radians()) {
             return Err(SiteStatus::WaitingForGround);
         }
         let surface = (left + right) * 0.5;
@@ -205,7 +205,7 @@ impl SurfaceSortieState {
             }
         }
         let position = surface + up * (HEIGHT * 0.5 + GAP);
-        let angle = axis.y.atan2(axis.x);
+        let angle = libm::atan2f(axis.y, axis.x);
         // Include the room, both openings and a little headroom over the roof.
         let clear = |center, half| {
             p.world

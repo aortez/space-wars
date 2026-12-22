@@ -313,7 +313,7 @@ fn walk(surface: TerrainSurface, bearing: f32, direction: f32) -> (f32, usize, u
     }
     let snapshot = state.spaceling_snapshot(0).unwrap();
     let end = snapshot.motion.position - center;
-    let angle = (initial.x * end.y - initial.y * end.x).atan2(initial.dot(end));
+    let angle = libm::atan2f(initial.x * end.y - initial.y * end.x, initial.dot(end));
     (angle.abs() * 59.4, grounded, snapshot.knockdowns)
 }
 

@@ -79,7 +79,7 @@ impl Duel {
             let left = ground.probes[2]?.point?;
             let right = ground.probes[8]?.point?;
             let grade = (right[1] - left[1]) / (right[0] - left[0]);
-            let predicted_pitch = grade.abs().atan().to_degrees();
+            let predicted_pitch = libm::atanf(grade.abs()).to_degrees();
             let rough = ground.probes[2..].iter().flatten().any(|probe| {
                 let p = probe.point.unwrap();
                 (p[1] - (left[1] + grade * (p[0] - left[0]))).abs() > 0.35

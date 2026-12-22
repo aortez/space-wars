@@ -121,7 +121,7 @@ impl Lighting {
             let x = (cell.center.x - bounds.min.x) / bounds.size().x;
             (seconds * 0.22 - x).rem_euclid(1.0)
         };
-        (-trail / 0.14).exp()
+        libm::expf(-trail / 0.14)
     }
 }
 
@@ -174,7 +174,7 @@ impl Recipe {
             // spins. Include wave displacement in its conservative envelope.
             let size = placement.content.size();
             let wave_margin = self.wave.map_or(0.0, |wave| wave.amplitude.abs() * 2.0);
-            let diameter = size.x.hypot(size.y + wave_margin);
+            let diameter = libm::hypotf(size.x, size.y + wave_margin);
             pitch = pitch.min(available.x.min(available.y) / diameter);
         } else if !self.scroll && (self.rotation.is_some() || self.wave.is_some()) {
             // Glyph rotation can extend beyond a thin letter's normal bounds.
@@ -215,9 +215,10 @@ impl Recipe {
                 };
                 p.y += wave.amplitude
                     * playback.strength
-                    * (TAU
-                        * (sample_x / wave.wavelength - playback.seconds * wave.cycles_per_second))
-                        .sin();
+                    * libm::sinf(
+                        TAU * (sample_x / wave.wavelength
+                            - playback.seconds * wave.cycles_per_second),
+                    );
             }
             if let Some(rotation) = self.rotation {
                 let pivot = match rotation.target {

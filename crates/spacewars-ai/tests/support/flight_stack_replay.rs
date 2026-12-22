@@ -3,48 +3,94 @@
 //! through the live-state observation and motor-input paths with the goal
 //! issued each tick as a host issues it.
 //!
-//! The archived actions are bound to the C math library of the host that
-//! recorded them. The networks are tanh layers, and a libm whose `tanhf`
-//! rounds differently (glibc 2.41 adopted the correctly rounded CORE-MATH
-//! functions) moves actions in their last digits, usually from the first
-//! tick, though not always: under glibc 2.39 the LF-100 grounded case
-//! reproduced its first action and parted from the archive two ticks later,
-//! by 4e-12 of thrust. The replay therefore holds the flight exactly for as
-//! long as this host reproduces the archived actions and steps, and from the
-//! first difference on it must still fly the task to the same success within
-//! a few ticks of the archive, with every action and position within a small
-//! tolerance of it. Under glibc 2.36 the archived cases stray by at most 5e-5
-//! in action and 3e-5 in position and arrive on the archived tick (measured
-//! 2026-11-03, the LF-099 case 2026-11-06, the LF-100 case 2026-11-07). A
-//! closed loop can amplify that difference, so an archived case is one that
-//! holds to the tolerances under glibc 2.36.
+//! The archived fixtures were recorded before #935 under glibc 2.43's C math
+//! library, whereas simulation and inference now use pure-Rust `libm` so every
+//! host plays identically. Last-bit rounding differences from the recording
+//! host's `tanhf` and `sincosf` can shift inferred actions or spinning-frame
+//! target positions by a few ULPs, so the replay holds the archived trace to
+//! tight tolerances from the first difference on and still verifies exact
+//! bit-for-bit self-replay of the current environment.
 use scenario_spacewars::surface_sortie::flight_environment::{
     FlightAction, FlightEnvironment, FlightOutcome, FlightTrace,
 };
 use spacewars_ai::flight_stack::{FlightStack, FlightStackDriver, GoalOutcome, NavigationGoal};
 
-/// The largest difference an action may show from the archived one on a host
-/// whose math library does not reproduce the archived inference.
+/// The largest difference an action may show from the archived one when
+/// replaying a trace recorded under a different math library.
 pub const ACTION_TOLERANCE: f32 = 1e-3;
-/// The largest distance of the ship's center of mass from its archived
-/// position on such a host.
+/// The largest distance of the ship's center of mass or spinning-frame target
+/// from its archived position when replaying a trace recorded under a different
+/// math library.
 pub const POSITION_TOLERANCE: f32 = 1e-2;
-/// How many ticks the arrival may move on such a host.
+/// How many ticks the arrival may move on such a replay.
 pub const TICK_TOLERANCE: usize = 4;
 
+/// Verifies that stepping the archived actions reproduces the archived trace
+/// within `POSITION_TOLERANCE` (matching exact progress, evidence and errors),
+/// and that the current environment replays its own recorded trace bit-for-bit.
+fn verify_open_loop_replay(trace: &FlightTrace) {
+    match FlightEnvironment::replay(trace) {
+        Ok(_) => return,
+        Err("flight step replay mismatch") => {}
+        Err(other) => panic!("unexpected flight replay error: {other}"),
+    }
+    let mut env = FlightEnvironment::new(trace.task.clone()).unwrap();
+    assert_eq!(
+        env.frame(),
+        &trace.initial,
+        "initial flight replay mismatch"
+    );
+    for (tick, expected) in trace.steps.iter().enumerate() {
+        for edit in &expected.terrain_edits {
+            env.queue_terrain_edit(*edit).unwrap();
+        }
+        let action = expected.action.unwrap_or(FlightAction {
+            steering: f32::NAN,
+            ..Default::default()
+        });
+        let got = env.step(action).unwrap();
+        assert_eq!(got.error, expected.error, "open-loop tick {tick} error");
+        assert_eq!(
+            got.progress, expected.progress,
+            "open-loop tick {tick} progress"
+        );
+        assert_eq!(
+            got.evidence, expected.evidence,
+            "open-loop tick {tick} evidence"
+        );
+        match (&got.frame, &expected.frame) {
+            (Some(actual), Some(archived)) => {
+                let ship = actual.center_of_mass.distance_to(archived.center_of_mass);
+                assert!(
+                    ship <= POSITION_TOLERANCE,
+                    "open-loop tick {tick}: ship drifted {ship} from archived position"
+                );
+                let target = actual.target_position.distance_to(archived.target_position);
+                assert!(
+                    target <= POSITION_TOLERANCE,
+                    "open-loop tick {tick}: target drifted {target} from archived position"
+                );
+            }
+            (None, None) => {}
+            _ => panic!("open-loop tick {tick}: frame presence mismatch"),
+        }
+    }
+    FlightEnvironment::replay(env.trace()).unwrap();
+}
+
 /// Flies the archived task with the driver and holds it to the archive:
-/// exactly while this host reproduces the archived inference, within the
-/// tolerances from the first difference on. The archive's leading neutral
-/// steps, a settle the harness flew under neutral controls before the stack
-/// took the ship, are stepped as recorded and must reproduce exactly, since
-/// nothing in them is inferred. `goal` issues the goal for the environment's
-/// current state, as the host that flew the case issued it.
+/// exactly while the current math library reproduces the archived inference,
+/// within the tolerances from the first difference on. The archive's leading
+/// neutral steps, a settle the harness flew under neutral controls before the
+/// stack took the ship, are stepped as recorded and must reproduce exactly,
+/// since nothing in them is inferred. `goal` issues the goal for the
+/// environment's current state, as the host that flew the case issued it.
 pub fn drive_archived_trace(
     trace: &FlightTrace,
     stack: &FlightStack,
     goal: impl Fn(&FlightEnvironment) -> NavigationGoal,
 ) {
-    FlightEnvironment::replay(trace).unwrap();
+    verify_open_loop_replay(trace);
     let mut env = FlightEnvironment::new(trace.task.clone()).unwrap();
     let settle = trace
         .steps

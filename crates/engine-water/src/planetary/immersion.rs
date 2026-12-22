@@ -105,7 +105,7 @@ pub(super) fn query_planet(
     let alpha = if covers_origin {
         PI
     } else {
-        (radius / body_r).clamp(0.0, 1.0).asin()
+        libm::asin((radius / body_r).clamp(0.0, 1.0))
     };
 
     let (col_count, start_offset) = if covers_origin {
@@ -189,7 +189,7 @@ pub(super) fn query_planet(
                 let cos_x =
                     (body_r * body_r + r_ring * r_ring - radius * radius) / (2.0 * body_r * r_ring);
                 if cos_x > -1.0 && cos_x < 1.0 {
-                    let x = cos_x.acos();
+                    let x = libm::acos(cos_x);
                     for raw in [-x, x] {
                         let candidate = col_center_delta + wrap_angle_delta(raw, col_center_delta);
                         if candidate > delta_lo + 1e-12 && candidate < delta_hi - 1e-12 {
@@ -216,8 +216,8 @@ pub(super) fn query_planet(
             // square-root singularity at `d = ±alpha` completely.
             let (u_a, u_b) = if !covers_origin {
                 (
-                    (body_r * a.sin() / radius).clamp(-1.0, 1.0).asin(),
-                    (body_r * b.sin() / radius).clamp(-1.0, 1.0).asin(),
+                    libm::asin((body_r * libm::sin(a) / radius).clamp(-1.0, 1.0)),
+                    libm::asin((body_r * libm::sin(b) / radius).clamp(-1.0, 1.0)),
                 )
             } else {
                 (a, b)
@@ -228,15 +228,15 @@ pub(super) fn query_planet(
                 let u = mid + half * GL8_NODES[k];
                 let weight_u = half * GL8_WEIGHTS[k];
                 let (d, cos_d, half_chord, weight) = if !covers_origin {
-                    let (sin_phi, cos_phi) = u.sin_cos();
+                    let (sin_phi, cos_phi) = libm::sincos(u);
                     let sin_d = (radius / body_r) * sin_phi;
                     let cos_d = (1.0 - sin_d * sin_d).max(1e-18).sqrt();
-                    let d = sin_d.asin();
+                    let d = libm::asin(sin_d);
                     let half_chord = radius * cos_phi;
                     let weight = weight_u * (radius * cos_phi) / (body_r * cos_d);
                     (d, cos_d, half_chord, weight)
                 } else {
-                    let (sin_d, cos_d) = u.sin_cos();
+                    let (sin_d, cos_d) = libm::sincos(u);
                     let perp = body_r * sin_d;
                     let half_chord = (radius * radius - perp * perp).max(0.0).sqrt();
                     (u, cos_d, half_chord, weight_u)
@@ -259,7 +259,7 @@ pub(super) fn query_planet(
                 // Exact annular-wedge radial centroid `(2/3) * (r_hi³ - r_lo³) / (r_hi² - r_lo²)`.
                 let r_c = (2.0 / 3.0) * (r_hi * r_hi + r_hi * r_lo + r_lo * r_lo) / (r_hi + r_lo);
                 let theta = (body_angle + d).rem_euclid(TAU);
-                let (sin_w, cos_w) = (planet_angle + theta).sin_cos();
+                let (sin_w, cos_w) = libm::sincos(planet_angle + theta);
                 let px = planet_cx + r_c * cos_w;
                 let py = planet_cy + r_c * sin_w;
 
@@ -282,7 +282,7 @@ pub(super) fn query_planet(
                 let vby = body_vy + body_omega * arm_x;
                 let rel_x = vbx - vwx;
                 let rel_y = vby - vwy;
-                let rel_speed = rel_x.hypot(rel_y);
+                let rel_speed = libm::hypot(rel_x, rel_y);
                 let coeff = config.density
                     * (config.linear_drag + config.quadratic_drag * rel_speed)
                     * slice_sub;

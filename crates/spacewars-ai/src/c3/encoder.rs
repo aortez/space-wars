@@ -388,7 +388,7 @@ impl CompiledObjectAttention {
             let mut weights = [0.0_f32; 32];
             let mut total = 0.0_f32;
             for (dst, &score) in weights[..obj_count].iter_mut().zip(active_scores) {
-                let w = (score - max).exp();
+                let w = libm::expf(score - max);
                 *dst = w;
                 total += w;
             }

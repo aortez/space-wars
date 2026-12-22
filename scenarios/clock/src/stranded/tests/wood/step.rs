@@ -134,7 +134,7 @@ fn carrying_step_seed(seed: u64, reading: [u8; 3]) -> (ClockState, BodyId) {
 }
 
 fn carrying_step() -> (ClockState, BodyId) {
-    carrying_step_seed(9715, [11, 22, 50])
+    carrying_step_seed(43264, [11, 22, 50])
 }
 
 fn stand_on_step_seed(seed: u64, reading: [u8; 3]) -> (ClockState, BodyId) {
@@ -161,7 +161,7 @@ fn stand_on_step_seed(seed: u64, reading: [u8; 3]) -> (ClockState, BodyId) {
 }
 
 fn stand_on_step_at(reading: [u8; 3]) -> (ClockState, BodyId) {
-    stand_on_step_seed(9715, reading)
+    stand_on_step_seed(43264, reading)
 }
 
 fn stand_on_step() -> (ClockState, BodyId) {

@@ -315,7 +315,7 @@ impl Winner {
 /// top, never down through the hull.
 pub fn turn_barrel([pivot, muzzle]: [Vec2; 2], target: Vec2) -> Vec2 {
     let over = |v: Vec2| {
-        let angle = v.y.atan2(v.x);
+        let angle = libm::atan2f(v.y, v.x);
         if angle < -FRAC_PI_2 {
             angle + TAU
         } else {
@@ -331,7 +331,7 @@ pub fn turn_barrel([pivot, muzzle]: [Vec2; 2], target: Vec2) -> Vec2 {
 /// Whether a `barrel` points at `target`, near enough.
 fn on_target([pivot, muzzle]: [Vec2; 2], target: Vec2) -> bool {
     let along = (muzzle - pivot).normalized();
-    along.dot((target - pivot).normalized()) > 0.05_f32.cos()
+    along.dot((target - pivot).normalized()) > libm::cosf(0.05_f32)
 }
 
 /// What a stowaway finds under a point on its way.
@@ -520,7 +520,7 @@ fn take_lift(from: Vec2, to: Vec2, way: &Way, across: f32, scale: f32) -> f32 {
             continue;
         }
         let line = from.y + (to.y - from.y) * at;
-        let arc = (TAKE_ARC * scale * (PI * at).sin())
+        let arc = (TAKE_ARC * scale * libm::sinf(PI * at))
             .min(way.ceiling - line)
             .max(0.0);
         keep(Vec2::new(at, arc.max(ground.y + clear - line)));
@@ -1709,7 +1709,7 @@ impl Survivors {
         let scale = self.scale;
         let survivor = &mut self.out[index];
         let pile = survivor.pile.as_mut().expect("dirt to rebuild from");
-        let upright = |winner: &Winner| winner.hull.angle.cos() >= UPRIGHT;
+        let upright = |winner: &Winner| libm::cosf(winner.hull.angle) >= UPRIGHT;
         if pile.watched {
             pile.watched = false;
             if let Some(winner) = winner.filter(|winner| {
@@ -1835,7 +1835,7 @@ impl Survivors {
         let at = survivor.position;
         let clear = winner.is_some_and(|winner| {
             // Only a winner standing on its wheels has a roof to ride.
-            if winner.hull.angle.cos() < 0.8 {
+            if libm::cosf(winner.hull.angle) < 0.8 {
                 return false;
             }
             let near = if at.x < winner.hull.position.x {
@@ -1982,7 +1982,7 @@ impl Survivors {
             }
             match winner {
                 Some(winner)
-                    if winner.hull.angle.cos() >= UPRIGHT
+                    if libm::cosf(winner.hull.angle) >= UPRIGHT
                         && winner.hull.position.distance_to(at) >= SHOT_RANGE * scale =>
                 {
                     survivor.facing = (winner.hull.position.x - at.x).signum();
@@ -2004,7 +2004,7 @@ impl Survivors {
             // Covered, as the winner plots its shot and its turret turns
             // onto the arc.
             (None, _) => {
-                let Some(winner) = winner.filter(|winner| winner.hull.angle.cos() >= UPRIGHT)
+                let Some(winner) = winner.filter(|winner| libm::cosf(winner.hull.angle) >= UPRIGHT)
                 else {
                     survivor.fall_back(Fallback::NoShot, tick);
                     return;

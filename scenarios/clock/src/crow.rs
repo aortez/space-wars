@@ -441,7 +441,7 @@ impl Crow {
     pub fn lean(&self) -> f32 {
         if self.phase == Phase::Perched && self.treetop().is_some() {
             let t = self.phase_tick as f32 / self.duration as f32;
-            (std::f32::consts::PI * t).sin().powi(2)
+            libm::sinf(std::f32::consts::PI * t).powi(2)
         } else {
             0.0
         }

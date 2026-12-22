@@ -203,7 +203,7 @@ impl ResponsiveFloorFixture {
     pub fn frame(&self) -> RenderFrame {
         let mut frame = super::frame(&self.water, scene_unit(), 0.0, -20.0, 140.0);
         if let Some((position, angle)) = self.duck_pose() {
-            let (sin, cos) = angle.sin_cos();
+            let (sin, cos) = libm::sincosf(angle);
             let (x, y) = (units32(3.0), units32(1.2));
             let points = [(-x, -y), (x, -y), (x, y), (-x, y)].map(|(x, y)| {
                 RenderPoint::new(
@@ -390,7 +390,7 @@ mod tests {
                         BodyRole::PRIMARY,
                     ))
                     .unwrap();
-                let (sin, cos) = motion.angle.sin_cos();
+                let (sin, cos) = libm::sincosf(motion.angle);
                 for c in f.water.pools()[side].columns() {
                     let x = (c.left + c.width * 0.5) as f32;
                     // The collider's local top y=2, rotated into world space.

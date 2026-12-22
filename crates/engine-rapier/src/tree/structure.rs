@@ -176,7 +176,7 @@ pub fn wood_shape(
     let axis = to - from;
     let length = axis.length();
     let width = width(t.size);
-    let rest = ((from + to) * 0.5, axis.y.atan2(axis.x) - FRAC_PI_2);
+    let rest = ((from + to) * 0.5, libm::atan2f(axis.y, axis.x) - FRAC_PI_2);
     let own = engine_material::WOOD.density * width * width * length;
     let mut parts = vec![(
         own,

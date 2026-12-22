@@ -72,7 +72,10 @@ impl FlightCalibration {
         SurfaceSortieScenario::step(&mut state, &[], CALIBRATION_DT);
         let observed = state.free_flight_observation(0).unwrap();
         let velocity = observed.frame_velocity
-            + Vec2::new(start.velocity_bearing.cos(), start.velocity_bearing.sin()) * start.speed;
+            + Vec2::new(
+                libm::cosf(start.velocity_bearing),
+                libm::sinf(start.velocity_bearing),
+            ) * start.speed;
         let ship = &mut state.world.ships[0];
         ship.velocity = velocity;
         ship.omega = 0.0;

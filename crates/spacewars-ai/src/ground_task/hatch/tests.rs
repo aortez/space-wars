@@ -121,7 +121,7 @@ fn same_return_task_works_with_another_pilot_and_match_rules() {
         HatchTrial::Jammed,
         HatchTrial::Rock,
     ] {
-        let mut state = SurfaceSortieScenario::init_material_match(42);
+        let mut state = SurfaceSortieScenario::init_material_match(11);
         SurfaceSortieScenario::prepare_hatch_trial(&mut state, trial).unwrap();
         assert!(!state.is_grip_trial());
         assert!(state.match_observation().is_some());

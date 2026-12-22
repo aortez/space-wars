@@ -204,12 +204,12 @@ fn overlapping_moving_displacers_replay_spill_and_reclaim_without_changing_the_l
             let t = tick as f32 * dt as f32 / 1.5;
             let input = [
                 DisplacementBody {
-                    center: Vec2::new(t.sin() * 10.0, 20.0 + (t * 2.0).cos() * 6.0),
+                    center: Vec2::new(libm::sinf(t) * 10.0, 20.0 + libm::cosf(t * 2.0) * 6.0),
                     angle: t,
                     ..box_at(20.0)
                 },
                 DisplacementBody {
-                    center: Vec2::new(t.sin() * 10.0 + 5.0, 20.0),
+                    center: Vec2::new(libm::sinf(t) * 10.0 + 5.0, 20.0),
                     angle: 0.0,
                     shape: HullShape::Circle { radius: 5.0 },
                 },

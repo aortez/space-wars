@@ -91,7 +91,7 @@ impl SpacewarsConfig {
     }
 
     pub fn universe_hypot(&self) -> f64 {
-        f64::hypot(self.universe_width() as f64, self.universe_height() as f64)
+        libm::hypot(self.universe_width() as f64, self.universe_height() as f64)
     }
 
     pub fn delta_time(&self) -> f32 {
@@ -189,6 +189,6 @@ mod tests {
 
         assert_eq!(config.universe_width(), 2400);
         assert_eq!(config.universe_height(), 2400);
-        assert_eq!(config.universe_hypot(), f64::hypot(2400.0, 2400.0));
+        assert_eq!(config.universe_hypot(), libm::hypot(2400.0, 2400.0));
     }
 }

@@ -261,7 +261,7 @@ impl ActualLanding {
                     (None, None) => false,
                     _ => true,
                 })
-            || ((self.angle - new.angle) * 0.5).sin().abs() > 0.0001
+            || libm::sinf((self.angle - new.angle) * 0.5).abs() > 0.0001
     }
     pub fn matches(self, p: &PilotObservationV1) -> bool {
         LiveObjectivePlanner::actual(p).is_some_and(|current| !self.changed(current))

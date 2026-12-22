@@ -97,8 +97,9 @@ pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState, layout
             let step = if hanging {
                 0.0
             } else {
-                0.18 * (gait + index as f32 * std::f32::consts::FRAC_PI_2 + sign.max(0.0) * 1.1)
-                    .sin()
+                0.18 * libm::sinf(
+                    gait + index as f32 * std::f32::consts::FRAC_PI_2 + sign.max(0.0) * 1.1,
+                )
             };
             let reach = if hanging { 0.8 } else { 1.0 };
             let knee =

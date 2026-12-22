@@ -556,7 +556,8 @@ impl Scenario for TerrainLabScenario {
 
         let elapsed = (state.tick + 1) as f32 * dt;
         let phase = elapsed * 0.15;
-        let center = Vec2::new(phase.cos() - 1.0, phase.sin()) * state.config.orbit_radius;
+        let center =
+            Vec2::new(libm::cosf(phase) - 1.0, libm::sinf(phase)) * state.config.orbit_radius;
         state.physics.set_next_kinematic_pose(
             state.terrain_assembly.body(),
             center,

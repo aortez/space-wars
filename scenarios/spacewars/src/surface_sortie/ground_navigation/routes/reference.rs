@@ -55,9 +55,7 @@ pub(super) fn reference_route(
     // Surface arc distance still measures progress near the opposite side
     // of a planet, where a useful walk barely changes straight-line distance.
     let remaining = |point: Vec2| {
-        (point.x * target.y - point.y * target.x)
-            .atan2(point.dot(target))
-            .abs()
+        libm::atan2f(point.x * target.y - point.y * target.x, point.dot(target)).abs()
             * target.length()
     };
     let mut frontier = usize::from(initial.id);

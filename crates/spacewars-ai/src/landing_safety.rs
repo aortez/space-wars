@@ -69,7 +69,7 @@ pub(crate) fn assess(
     let up = (p.ship.position - p.planet.motion.position).normalized();
     let site_offset = site.vehicle_position - p.planet.motion.position;
     let direction = site_offset.normalized();
-    let short = (up.x * direction.y - up.y * direction.x).atan2(up.dot(direction));
+    let short = libm::atan2f(up.x * direction.y - up.y * direction.x, up.dot(direction));
     let angle = directed_angle(short, side);
     let circle_radius = p.planet.radius + CIRCLE_HEIGHT;
     let travel_seconds = if circling {

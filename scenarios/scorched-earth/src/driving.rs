@@ -242,7 +242,7 @@ impl Duel {
                 let run = (hit.point.x - previous[0]).abs();
                 if run >= support_span
                     && (hit.point.y - previous[1]).abs()
-                        > run * 40.0_f32.to_radians().tan() + PROFILE_TOLERANCE
+                        > run * libm::tanf(40.0_f32.to_radians()) + PROFILE_TOLERANCE
                 {
                     result.reason = Some("steep profile");
                     return result;

@@ -210,7 +210,7 @@ impl Match {
 /// planet's turning frame.
 fn bearing(state: &SurfaceSortieState, index: usize, way: Vec2) -> f32 {
     let frame = motion::SurfaceFrame::read(&state.world.physics, index);
-    way.y.atan2(way.x) - core::f32::consts::FRAC_PI_2 - frame.angle
+    libm::atan2f(way.y, way.x) - core::f32::consts::FRAC_PI_2 - frame.angle
 }
 
 /// Plays a normal match on `seed`, with dirt of `shape`, through #232's

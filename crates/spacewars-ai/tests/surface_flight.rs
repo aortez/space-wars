@@ -53,7 +53,7 @@ fn grounded_circuit_brake_land_claim_and_depart_both_directions_and_seats() {
                 }
                 if brain.telemetry().circuit_tick.is_none() {
                     let offset = p.ship.position - p.planet.motion.position;
-                    let angle = offset.y.atan2(offset.x) - p.planet.motion.angle;
+                    let angle = libm::atan2f(offset.y, offset.x) - p.planet.motion.angle;
                     if let Some(last) = last_angle {
                         let delta: f32 = angle - last;
                         angle_travel += (delta + std::f32::consts::PI)

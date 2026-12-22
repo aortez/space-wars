@@ -34,7 +34,7 @@ fn hidden(model: &DenseModel, inputs: &[f32; 9]) -> [f32; 8] {
             for (weight, value) in weights.iter().zip(inputs) {
                 sum += weight * value;
             }
-            sum.tanh()
+            libm::tanhf(sum)
         })
         .collect();
     result.try_into().unwrap()

@@ -202,7 +202,7 @@ fn simultaneous_lethal_hits_win_over_the_last_work_step_and_break_up_only_once()
 fn a_lost_factory_drops_only_its_own_build_on_both_material_shapes() {
     use engine_common::DirtMode;
     for mode in [DirtMode::Round, DirtMode::Angular] {
-        let mut s = SurfaceSortieScenario::init_material_match(42);
+        let mut s = SurfaceSortieScenario::init_material_match(17);
         s.enable_dirt_mode(mode);
         // Let each base buy soon enough for the local impact to interrupt
         // assembly. Otherwise use the ordinary work duration and match.

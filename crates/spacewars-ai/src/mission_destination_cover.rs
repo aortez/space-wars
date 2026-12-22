@@ -46,7 +46,7 @@ impl MaterialMissionPilot {
         for (i, planet) in planets.into_iter().take(2).enumerate() {
             let bearing = |direction: Vec2| {
                 let local = direction.rotate_radians(-planet.motion.angle);
-                ((-local.x).atan2(local.y).rem_euclid(std::f32::consts::TAU)
+                (libm::atan2f(-local.x, local.y).rem_euclid(std::f32::consts::TAU)
                     * f32::from(LANDING_SITE_COUNT)
                     / std::f32::consts::TAU)
                     .round() as u8

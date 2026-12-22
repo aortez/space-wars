@@ -8,7 +8,7 @@
       "controllers": ["rule_ship_v5", "rule_ship_v5"],
       "max_ticks": 36000,
       "ticks": 36000,
-      "trace_sha256": "a4e9dfa05ca9d0d43d405bb7aa1c03e0f958afe705dcbb82c74bfd8969e24c5d"
+      "trace_sha256": "bda6f3024188fbbd649c34cf20842f280dc0ee7c6db9f3ae83769e56e1c88e19"
     },
     {
       "seed": 1,
@@ -16,7 +16,7 @@
       "controllers": ["rule_ship_v5", "rule_ship_v5"],
       "max_ticks": 36000,
       "ticks": 36000,
-      "trace_sha256": "92cff923ab4df9d4515751be1d0c169984712195acb1497c7297028f66c6d101"
+      "trace_sha256": "899ffe8e31a9963d3208b43c6a3850951f41165d5031feaed5cdd6b8abfc77b1"
     },
     {
       "seed": 2,
@@ -24,7 +24,7 @@
       "controllers": ["rule_ship_v5", "rule_ship_v5"],
       "max_ticks": 36000,
       "ticks": 36000,
-      "trace_sha256": "b0d186f7cbbe27df1b3045c545f62dbe0e44a201d76279beb7d7443a9129df09"
+      "trace_sha256": "4415e0a67cf6da93c4c5403298c9e85c0048e039339828b0dfb97d99c26d7b6c"
     },
     {
       "seed": 3,
@@ -32,7 +32,7 @@
       "controllers": ["rule_ship_v5", "rule_ship_v5"],
       "max_ticks": 36000,
       "ticks": 36000,
-      "trace_sha256": "69c723084a932535568e3c8c80845a9b96445350b71d7efcf8bdb2947d7b1d42"
+      "trace_sha256": "55001cb0c0e371407fe6e07160380815148bbb95a291752a1a4d5dba46d1b88a"
     },
     {
       "seed": 4,
@@ -40,7 +40,7 @@
       "controllers": ["rule_ship_v5", "rule_ship_v5"],
       "max_ticks": 36000,
       "ticks": 36000,
-      "trace_sha256": "4d106639bd7dcdebf4ca90a9fdcaa5bcb3b0c4b53bffe91649495b559732811c"
+      "trace_sha256": "1b2c93896049dafc144d47157a5ebfff05fbec020bdeccc60e9c06cbce2d85a5"
     },
     {
       "seed": 5,
@@ -48,7 +48,7 @@
       "controllers": ["rule_ship_v5", "rule_ship_v5"],
       "max_ticks": 36000,
       "ticks": 36000,
-      "trace_sha256": "6e0b71356c1e24420ad9dc39173f553d9579df3682dac1812062477716cdb596"
+      "trace_sha256": "4c9f1523a43793d29dc55a728468ee7cac60f38c64bb87f0add5629c36a69612"
     }
   ]
 }

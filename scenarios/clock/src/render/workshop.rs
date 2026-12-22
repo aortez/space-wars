@@ -97,8 +97,8 @@ fn exhaust(frame: &mut RenderFrame, bounds: Bounds, nozzle: Vec2, out: Vec2, tic
     let t = tick as f32;
     let across = Vec2::new(-out.y, out.x);
     let height =
-        thruster::EXHAUST_LENGTH * (0.83 + 0.09 * (t * 1.6).sin() + 0.05 * (t * 2.7).cos());
-    let sway = 0.034 * (t * 1.37).sin();
+        thruster::EXHAUST_LENGTH * (0.83 + 0.09 * libm::sinf(t * 1.6) + 0.05 * libm::cosf(t * 2.7));
+    let sway = 0.034 * libm::sinf(t * 1.37);
     let at = |x, y| nozzle + out * (height * y) + across * (x + sway * y);
     for (width, length, color) in [
         (0.11, 1., faded(RenderColor::rgb(0.15, 0.57, 1.), 0.34)),
@@ -135,7 +135,7 @@ pub(super) fn render(
     if let Some((entry, progress)) = shop.saw_progress() {
         // Saw through from the motor end, just above the casing.
         let along = Vec2::X * pilot.facing;
-        let stroke = (progress * 5. * std::f32::consts::TAU).sin();
+        let stroke = libm::sinf(progress * 5. * std::f32::consts::TAU);
         let grip = entry - along * (0.13 + stroke * 0.055);
         let tip = entry + along * (progress * 0.5);
         strip(frame, layer, grip, tip, 0.052, bounds, STEEL);

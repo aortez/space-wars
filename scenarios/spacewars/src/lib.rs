@@ -2233,7 +2233,7 @@ fn seed_benchmark_particles(state: &mut SpacewarsState, center: Vec2, universe_r
 }
 
 fn rotation_for_direction(direction: Vec2) -> f32 {
-    direction.y.atan2(direction.x) - core::f32::consts::FRAC_PI_2
+    libm::atan2f(direction.y, direction.x) - core::f32::consts::FRAC_PI_2
 }
 
 pub fn render_ship_bounds_debug_frame(ship: &ShipState, mode: BoundsDrawMode) -> RenderFrame {
@@ -2327,7 +2327,7 @@ fn build_starfield(config: &SpacewarsConfig, seed: u64) -> Option<StarFieldState
     let mut stars = Vec::new();
 
     while area_filled / total_area < STARFIELD_DENSITY && stars.len() < STARFIELD_MAX_STARS {
-        let size = random_unit_f32(&mut rng).powf(3.0) * 0.5 + 1.2;
+        let size = libm::powf(random_unit_f32(&mut rng), 3.0) * 0.5 + 1.2;
         let angle = random_unit_f32(&mut rng) * core::f32::consts::TAU;
         let distance = random_unit_f32(&mut rng) * (radius - size).max(0.0);
         let position = center + Vec2::from_radians(angle) * distance;
@@ -2654,8 +2654,8 @@ fn spawn_impact_particles(
     }
 
     let normal = intercept - entity_center;
-    let laser_theta = flack_dir.y.atan2(flack_dir.x);
-    let normal_theta = normal.y.atan2(normal.x);
+    let laser_theta = libm::atan2f(flack_dir.y, flack_dir.x);
+    let normal_theta = libm::atan2f(normal.y, normal.x);
     let flack_theta = core::f32::consts::PI + laser_theta - (laser_theta - normal_theta) * 2.0;
     let triangle = [
         intercept + Vec2::from_radians(flack_theta),
@@ -6068,7 +6068,7 @@ impl ShipState {
         }
 
         if self.form == ShipForm::EscapePod {
-            let pulse = ((tick % 614) as f32 * 0.001).cos() + core::f32::consts::FRAC_PI_2;
+            let pulse = libm::cosf((tick % 614) as f32 * 0.001) + core::f32::consts::FRAC_PI_2;
             let velocity = direction * (self.thrust_power * -0.5 * pulse * 0.001);
             let thruster = ship_thruster_center(self);
             self.exhaust_trails.push(ExhaustTrailState::new(
@@ -6086,7 +6086,7 @@ impl ShipState {
 
         if self.velocity.length() > MAX_SPEED {
             let (left_wing, right_wing) = ship_wing_centers(self);
-            let variance = ((tick % 621) as f32 * 0.001 * 0.09).sin();
+            let variance = libm::sinf((tick % 621) as f32 * 0.001 * 0.09);
             let random = random_unit_f32(rng);
             let left_velocity = (self.velocity
                 + direction * (self.thrust_power * -0.5 * 0.00025 * (0.5 + random_unit_f32(rng))))
@@ -6103,7 +6103,7 @@ impl ShipState {
                 .push(ExhaustTrailState::new(right_wing, right_velocity, rng));
         }
 
-        let pulse = ((tick as f32 + self.owner_id as f32 * 17.0) * 0.073).sin()
+        let pulse = libm::sinf((tick as f32 + self.owner_id as f32 * 17.0) * 0.073)
             + core::f32::consts::FRAC_PI_2;
         let velocity = direction * (self.thrust_power * -0.5 * pulse * 0.03);
         let thruster = ship_thruster_center(self);
@@ -6197,7 +6197,7 @@ impl ShipState {
 }
 
 fn direction_from_rotation(rotation_radians: f32) -> Vec2 {
-    let (sin, cos) = (rotation_radians + core::f32::consts::FRAC_PI_2).sin_cos();
+    let (sin, cos) = libm::sincosf(rotation_radians + core::f32::consts::FRAC_PI_2);
     Vec2::new(cos, sin)
 }
 
@@ -6582,7 +6582,7 @@ fn render_starfield(frame: &mut RenderFrame, state: &SpacewarsState) {
 
 fn starfield_color(starfield: &StarFieldState, tick: u64) -> RenderColor {
     let intensity = 1.0 - STARFIELD_COLOR_ROTATE_RANGE * 0.5
-        + (starfield.color_theta + tick as f32 * STARFIELD_COLOR_ROTATE_RATE).sin()
+        + libm::sinf(starfield.color_theta + tick as f32 * STARFIELD_COLOR_ROTATE_RATE)
             * STARFIELD_COLOR_ROTATE_RANGE;
     let color = starfield.base_color.with_intensity(intensity);
     RenderColor::rgba(
@@ -7093,7 +7093,7 @@ fn spaceport_feedback_stroke(
 ) -> Option<Stroke> {
     let status = spaceport_status(state, planet_index);
     if status == SpaceportStatus::Contested {
-        let pulse = ((state.tick as f32 * 0.35).sin() + 1.0) * 0.5;
+        let pulse = (libm::sinf(state.tick as f32 * 0.35) + 1.0) * 0.5;
         let color = blend_color(
             RenderColor::rgba(1.0, 0.48, 0.02, 0.95),
             RenderColor::rgba(1.0, 0.95, 0.7, 1.0),

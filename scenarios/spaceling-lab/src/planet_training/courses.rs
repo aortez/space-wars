@@ -177,14 +177,14 @@ impl PlanetCourse {
     ) -> engine_core::Vec2 {
         let world_angle = planet_angle + local_angle;
         self.planet.center
-            + engine_core::Vec2::new(world_angle.cos(), world_angle.sin())
+            + engine_core::Vec2::new(libm::cosf(world_angle), libm::sinf(world_angle))
                 * (self.planet.radius + clearance)
     }
 
     /// Signed planet-local angular displacement from `start_angle` along the outbound direction.
     pub fn outbound_arc_of(&self, planet_angle: f32, world_pos: engine_core::Vec2) -> f32 {
         let local = world_pos - self.planet.center;
-        let local_angle = local.y.atan2(local.x) - planet_angle;
+        let local_angle = libm::atan2f(local.y, local.x) - planet_angle;
         let mut delta = local_angle - self.start_angle;
         while delta > std::f32::consts::PI {
             delta -= std::f32::consts::TAU;

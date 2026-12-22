@@ -61,7 +61,7 @@ impl DrivingCourse {
     pub(super) fn floor(self, x: f32) -> f32 {
         match self {
             Self::Step if x >= -20.0 => -4.5,
-            Self::Slope => -5.0 + (x + 20.0).clamp(0.0, 8.0) * 20.0_f32.to_radians().tan(),
+            Self::Slope => -5.0 + (x + 20.0).clamp(0.0, 8.0) * libm::tanf(20.0_f32.to_radians()),
             Self::Trench if (-18.0..-16.0).contains(&x) => -7.0,
             _ => -5.0,
         }

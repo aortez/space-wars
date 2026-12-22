@@ -279,7 +279,7 @@ fn a_mover_stands_out_by_its_speed_and_size_and_more_while_new() {
         look();
     }
     let seen = look();
-    let novelty = 1.0 + (-1.0_f32).exp();
+    let novelty = 1.0 + libm::expf(-1.0_f32);
     assert!((seen[0].1 - 2.0 * novelty).abs() < 1e-4, "{seen:?}");
 }
 

@@ -1,0 +1,3 @@
+# Rendering, audio synthesis and UI code in engine-client do not feed
+# simulation state and may use the system math library (#935).
+disallowed-methods = []

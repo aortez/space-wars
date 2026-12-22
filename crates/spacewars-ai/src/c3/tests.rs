@@ -247,7 +247,7 @@ fn contributions_and_bias_reconstruct_every_inferred_action() {
         let latent = contributions
             .iter()
             .fold(trace.biases[action], |sum, term| sum + term);
-        assert_eq!(latent.tanh(), trace.outputs[action]);
+        assert_eq!(libm::tanhf(latent), trace.outputs[action]);
     }
 }
 
@@ -261,7 +261,7 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
             .zip(&b.values)
             .map(|(row, bias)| {
                 let v = row.iter().zip(x).fold(*bias, |s, (wi, xi)| s + wi * xi);
-                if act { v.tanh() } else { v }
+                if act { libm::tanhf(v) } else { v }
             })
             .collect()
     }
@@ -294,7 +294,7 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
                     }
                 }
                 for s in sums {
-                    *s = s.tanh();
+                    *s = libm::tanhf(*s);
                 }
             }
         }
@@ -317,7 +317,7 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
                 }
             }
             for s in plane {
-                *s = s.tanh();
+                *s = libm::tanhf(*s);
             }
         }
         out
@@ -333,20 +333,20 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         .unwrap();
     let mut obs = observation();
     for (i, v) in obs.self_goal.iter_mut().enumerate() {
-        *v = ((i as f32) * 0.37).sin();
+        *v = libm::sinf((i as f32) * 0.37);
     }
     for (i, cell) in obs.geometry.cells.iter_mut().enumerate() {
         cell[0] = ((i % 5) as f32) * 0.25;
         cell[1] = (((i + 2) % 5) as f32) * 0.25;
     }
     for (i, ray) in obs.geometry.rays.iter_mut().enumerate() {
-        *ray = [1.0, (i as f32) / 128.0, ((i as f32) * 0.1).cos(), -0.25];
+        *ray = [1.0, (i as f32) / 128.0, libm::cosf((i as f32) * 0.1), -0.25];
     }
     obs.geometry.nearest = [1.0, 0.12, 0.08, -0.09, 0.02, -0.01];
     for obj_i in [0, 5, 19, 23, 31] {
         obs.objects[obj_i][0] = 1.0;
         for (j, slot) in obs.objects[obj_i].iter_mut().enumerate().skip(1) {
-            *slot = ((obj_i * 19 + j) as f32 * 0.23).sin();
+            *slot = libm::sinf((obj_i * 19 + j) as f32 * 0.23);
         }
     }
 
@@ -411,7 +411,7 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         objs.push(o);
     }
     let max = sc.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let ew: Vec<_> = sc.iter().map(|s| (s - max).exp()).collect();
+    let ew: Vec<_> = sc.iter().map(|s| libm::expf(s - max)).collect();
     let tot: f32 = ew.iter().sum();
     let mut op = vec![0.0; 32];
     for (o, weight) in objs.iter().zip(ew) {
@@ -429,12 +429,12 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
     let alpha1: Vec<f32> = w["rec1.leak"]
         .values
         .iter()
-        .map(|&l| (1.0 / (1.0 + (-l).exp())).clamp(LEAK_ALPHA_MIN, LEAK_ALPHA_MAX))
+        .map(|&l| (1.0 / (1.0 + libm::expf(-l))).clamp(LEAK_ALPHA_MIN, LEAK_ALPHA_MAX))
         .collect();
     let alpha2: Vec<f32> = w["rec2.leak"]
         .values
         .iter()
-        .map(|&l| (1.0 / (1.0 + (-l).exp())).clamp(LEAK_ALPHA_MIN, LEAK_ALPHA_MAX))
+        .map(|&l| (1.0 / (1.0 + libm::expf(-l))).clamp(LEAK_ALPHA_MIN, LEAK_ALPHA_MAX))
         .collect();
     let mut state = C3State::default();
     // Run two consecutive steps so non-zero recurrent state in h1 (diagonal leaky)
@@ -451,7 +451,7 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         let f1_x = ref_linear(&x, &w["fusion1.weight"], &w["fusion1.bias"], false);
         let rec1_w = &w["rec1.weight"].values;
         for i in 0..TRUNK_UNITS {
-            let cand = (f1_x[i] + rec1_w[i] * ref_h1[i]).tanh();
+            let cand = libm::tanhf(f1_x[i] + rec1_w[i] * ref_h1[i]);
             ref_h1[i] = (ref_h1[i] + alpha1[i] * (cand - ref_h1[i])).clamp(-1.0, 1.0);
         }
         let gx = ref_linear(
@@ -463,7 +463,7 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         let gr = ref_linear(&ref_h2, &w["latch_gate.r_weight"], &zero_bias_latch, false);
         let mut latch_z = [0.0_f32; LATCH_UNITS];
         for m in 0..LATCH_UNITS {
-            latch_z[m] = 1.0 / (1.0 + (-(gx[m] + gr[m])).exp());
+            latch_z[m] = 1.0 / (1.0 + libm::expf(-(gx[m] + gr[m])));
         }
         let f2_x = ref_linear(&ref_h1, &w["fusion2.weight"], &w["fusion2.bias"], false);
         let f2_r_fast = ref_linear(&ref_h2, &w["rec2.weight"], &zero_bias2, false);
@@ -473,12 +473,12 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         }
         let f2_r_latch = ref_linear(&gated_h2, &w["rec2.weight"], &zero_bias2, false);
         for i in 0..FAST_RECURRENT_UNITS {
-            let cand = (f2_x[i] + f2_r_fast[i]).tanh();
+            let cand = libm::tanhf(f2_x[i] + f2_r_fast[i]);
             ref_h2[i] = (ref_h2[i] + alpha2[i] * (cand - ref_h2[i])).clamp(-1.0, 1.0);
         }
         for (m, &z) in latch_z.iter().enumerate() {
             let u = FAST_RECURRENT_UNITS + m;
-            let cand = (f2_x[u] + f2_r_latch[u]).tanh();
+            let cand = libm::tanhf(f2_x[u] + f2_r_latch[u]);
             ref_h2[u] = (ref_h2[u] + z * (cand - ref_h2[u])).clamp(-1.0, 1.0);
         }
         let expected = ref_linear(&ref_h2, &w["actor.weight"], &w["actor.bias"], true);
@@ -520,7 +520,7 @@ fn fast_tanh_matches_std_tanh_within_single_precision_tolerance() {
     assert!(fast_tanh(f32::NAN).is_nan());
     for i in -12000..=12000 {
         let x = i as f32 * 0.001;
-        let err = (fast_tanh(x) - x.tanh()).abs();
+        let err = (fast_tanh(x) - libm::tanhf(x)).abs();
         assert!(err < 5e-7, "fast_tanh({x}) error {err}");
     }
     for x in [
@@ -533,7 +533,7 @@ fn fast_tanh_matches_std_tanh_within_single_precision_tolerance() {
         f32::MAX,
         f32::MIN,
     ] {
-        let err = (fast_tanh(x) - x.tanh()).abs();
+        let err = (fast_tanh(x) - libm::tanhf(x)).abs();
         assert!(err < 5e-7, "fast_tanh({x}) error {err}");
     }
 }
@@ -660,8 +660,9 @@ fn vectorized_fast_tanh_and_batched_linear_match_scalar_bit_for_bit() {
     let w = &genome.file.weights["object_fc1.weight"];
     let b = &genome.file.weights["object_fc1.bias"];
     let layer = PackedLinear::from_tensors(w, b).unwrap();
-    let inputs: [[f32; 17]; 4] =
-        std::array::from_fn(|row| std::array::from_fn(|j| ((row * 17 + j) as f32 * 0.41).sin()));
+    let inputs: [[f32; 17]; 4] = std::array::from_fn(|row| {
+        std::array::from_fn(|j| libm::sinf((row * 17 + j) as f32 * 0.41))
+    });
     for activate in [false, true] {
         let mut batched = [[0.0_f32; 32]; 4];
         layer.run_batch4_32_into(
@@ -706,7 +707,7 @@ fn fast_sigmoid_16_matches_scalar_and_std_sigmoid() {
     for i in 0..16 {
         assert_eq!(out[i].to_bits(), fast_sigmoid(sample[i]).to_bits());
         if sample[i].is_finite() {
-            let exact = 1.0 / (1.0 + (-sample[i]).exp());
+            let exact = 1.0 / (1.0 + libm::expf(-sample[i]));
             assert!(
                 (out[i] - exact).abs() < 3e-7,
                 "fast_sigmoid({})={} vs exact={exact}",
@@ -923,7 +924,7 @@ fn ray_bearing_sin_cos_matches_independent_polar_quadrants_and_seam() {
     for i in 0..128 {
         let (s, c) = encoder::ray_bearing_sin_cos(i);
         let angle = (i as f64 + 0.5) * (std::f64::consts::TAU / 128.0);
-        let (ref_s, ref_c) = angle.sin_cos();
+        let (ref_s, ref_c) = libm::sincos(angle);
         assert_eq!(s.to_bits(), (ref_s as f32).to_bits(), "ray {i} sin");
         assert_eq!(c.to_bits(), (ref_c as f32).to_bits(), "ray {i} cos");
         assert!((s * s + c * c - 1.0).abs() < 1e-6, "ray {i} norm");

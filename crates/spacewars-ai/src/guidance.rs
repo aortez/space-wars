@@ -115,7 +115,7 @@ impl Movement {
             return Err(GuidanceError("invalid guidance outputs".into()));
         }
         Ok(Self {
-            turn: raw[0].tanh(),
+            turn: libm::tanhf(raw[0]),
             thrust: raw[1] > 0.0,
             brake: raw[2] > 0.0,
         })

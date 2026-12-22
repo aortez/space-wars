@@ -194,12 +194,12 @@ impl PlanningJob for ProposalJob {
         } else {
             self.done = true;
             if let [Some(left), Some(right)] = self.nearest {
-                let angle = left
-                    .position
-                    .normalized()
-                    .dot(right.position.normalized())
-                    .clamp(-1.0, 1.0)
-                    .acos();
+                let angle = libm::acosf(
+                    left.position
+                        .normalized()
+                        .dot(right.position.normalized())
+                        .clamp(-1.0, 1.0),
+                );
                 if angle <= 0.55 && left.position.distance_to(right.position) < 30.0 {
                     self.result = Some(Proposal {
                         nodes: [right.id, left.id],

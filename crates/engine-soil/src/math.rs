@@ -56,11 +56,11 @@ impl Mat {
         if !determinant.is_finite() || determinant <= 1.0e-12 {
             return None;
         }
-        let theta = 0.5 * (2.0 * (a * b + c * d)).atan2(a * a + c * c - b * b - d * d);
-        let (sin, cos) = theta.sin_cos();
+        let theta = 0.5 * libm::atan2(2.0 * (a * b + c * d), a * a + c * c - b * b - d * d);
+        let (sin, cos) = libm::sincos(theta);
         let x = a * cos + b * sin;
         let y = c * cos + d * sin;
-        let s0 = x.hypot(y);
+        let s0 = libm::hypot(x, y);
         let s1 = determinant / s0;
         if s1 <= 1.0e-6 || s0 >= 1.0e6 {
             return None;

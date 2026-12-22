@@ -914,7 +914,7 @@ impl SpacelingAssembly {
 }
 
 fn angle_error(up: Vec2, angle: f32) -> f32 {
-    let desired = up.y.atan2(up.x) - std::f32::consts::FRAC_PI_2;
+    let desired = libm::atan2f(up.y, up.x) - std::f32::consts::FRAC_PI_2;
     (desired - angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
         - std::f32::consts::PI
 }

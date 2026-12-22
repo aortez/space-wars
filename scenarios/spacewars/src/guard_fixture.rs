@@ -330,7 +330,7 @@ impl GuardFixture {
         };
         for &(owner, arc) in spacelings {
             let (above, up) = fixture.above(arc, 3.0);
-            let angle = up.y.atan2(up.x) - FRAC_PI_2;
+            let angle = libm::atan2f(up.y, up.x) - FRAC_PI_2;
             let pilot = SurfacePilot::standing(&mut fixture.state, owner, above, angle);
             fixture.pilots.push(pilot);
         }
@@ -436,7 +436,7 @@ impl GuardFixture {
     fn arc_of(&self, point: Vec2) -> f32 {
         let (center, angle, radius) = self.planet();
         let local = (point - center).rotate_radians(-angle);
-        let turn = (local.y.atan2(local.x) - FRAC_PI_2 + PI).rem_euclid(TAU) - PI;
+        let turn = (libm::atan2f(local.y, local.x) - FRAC_PI_2 + PI).rem_euclid(TAU) - PI;
         -turn * radius
     }
 
@@ -534,7 +534,7 @@ impl GuardFixture {
                     // The ships start on opposite sides of the planet.
                     let (height, rate) = CROWD_SHIPS[n];
                     let angle = FRAC_PI_2 + n as f32 * PI - rate * t;
-                    let out = Vec2::new(angle.cos(), angle.sin());
+                    let out = Vec2::new(libm::cosf(angle), libm::sinf(angle));
                     let velocity = Vec2::new(out.y, -out.x) * (rate * (radius + height));
                     let nose = velocity.normalized();
                     self.fly(n, center + out * (radius + height), velocity, nose);

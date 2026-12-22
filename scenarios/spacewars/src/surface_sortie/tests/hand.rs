@@ -419,7 +419,7 @@ fn excavated(seed: u64, shape: GrainShape) -> SurfaceSortieState {
 fn a_tonne_of_rock_can_stall_or_leave_the_pilot_without_footing() {
     for (seed, shape, expected) in [
         (42, GrainShape::Round, GripMotion::Stalled),
-        (11, GrainShape::Hexagon, GripMotion::Stalled),
+        (10, GrainShape::Hexagon, GripMotion::Stalled),
         (25, GrainShape::Round, GripMotion::NeedFooting),
     ] {
         let mut s = excavated(seed, shape);

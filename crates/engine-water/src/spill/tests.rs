@@ -20,7 +20,7 @@ fn retained_sloping_outfalls_cover_the_vertical_lip_and_advect_the_same_face() {
             for height in [2.0, 35.5, 71.0] {
                 let mut w = ledge(0.0, 18.0, edge);
                 w.config.retain_spill_shapes = true;
-                let rise = 8.0 * 15.0_f64.to_radians().tan();
+                let rise = 8.0 * libm::tan(15.0_f64.to_radians());
                 w.configure_sloped_bed(0, &[if edge == 1 { [rise, 0.0] } else { [0.0, rise] }])
                     .unwrap();
                 let volume = w.pools[0].column(0).area_below(height);

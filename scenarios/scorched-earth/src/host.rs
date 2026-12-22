@@ -590,7 +590,7 @@ impl HostedDuel {
     pub fn point_barrel(&mut self, slot: usize, direction: Vec2) {
         let tank = &mut self.duel.tanks[slot];
         tank.facing = if direction.x < 0.0 { -1.0 } else { 1.0 };
-        tank.elevation = direction.y.atan2(direction.x.abs());
+        tank.elevation = libm::atan2f(direction.y, direction.x.abs());
     }
     /// Begins a shot from `slot`'s tank, as it stands, at `target` in the
     /// world.

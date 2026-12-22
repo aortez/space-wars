@@ -451,7 +451,7 @@ fn crosses_heat(center: Vec2, height: f32, from: Vec2, angle: f32, sun: MissionO
 
 /// The angle from `from` to `to`, counterclockwise positive.
 fn signed_angle(from: Vec2, to: Vec2) -> f32 {
-    (from.x * to.y - from.y * to.x).atan2(from.dot(to))
+    libm::atan2f(from.x * to.y - from.y * to.x, from.dot(to))
 }
 
 /// The planet and hostile tank to attack: the nearest hostile tank on a

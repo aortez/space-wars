@@ -24,7 +24,7 @@ pub(super) fn render(frame: &mut RenderFrame, snow: &Snow, layout: Layout) {
                     let angle = i as f32 * std::f32::consts::FRAC_PI_6;
                     let size = 0.74 + 0.08 * (f.variant % 4) as f32;
                     let r = size * if i % 2 == 0 { HALF.x } else { HALF.y * 0.65 };
-                    point(angle.cos() * r, angle.sin() * r)
+                    point(libm::cosf(angle) * r, libm::sinf(angle) * r)
                 })
                 .collect();
             draw(points, white);

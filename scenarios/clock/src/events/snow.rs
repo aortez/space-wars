@@ -344,8 +344,8 @@ impl Snow {
         // pile never gets a sideways kick just for losing one manifold.
         let seconds = self.tick as f32 / 60.0;
         for f in self.flakes.iter().filter(|f| f.drifting) {
-            let gust = (seconds * 1.8 + f.position.y * 0.055).sin()
-                + 0.5 * (seconds * 3. + f.variant as f32).sin();
+            let gust = libm::sinf(seconds * 1.8 + f.position.y * 0.055)
+                + 0.5 * libm::sinf(seconds * 3. + f.variant as f32);
             world.apply_velocity_delta(f.body, Vec2::X * (gust * 0.065), false);
         }
         let hull = player

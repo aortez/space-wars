@@ -247,7 +247,8 @@ fn arena_side_walls_keep_falling_cell_geometry_inside_the_view() {
                 for cell in digits::cells(segment.id.kind) {
                     let center = position
                         + (layout.cell_center(segment.id, *cell) - anchor).rotate_radians(angle);
-                    let extent = layout.pitch * 0.4 * (angle.sin().abs() + angle.cos().abs());
+                    let extent =
+                        layout.pitch * 0.4 * (libm::sinf(angle).abs() + libm::cosf(angle).abs());
                     // Contacts permit a small transient solver penetration;
                     // bars must not escape through the walls or tunnel outside.
                     assert!(

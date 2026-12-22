@@ -100,7 +100,7 @@ fn occupancy(
     let mut count = 0;
     for &(_, shape) in pieces {
         let half = shape.half_extents;
-        let diameter = 2. * f64::from(half.x).hypot(half.y.into());
+        let diameter = 2. * libm::hypot(f64::from(half.x), half.y.into());
         if used + diameter <= 0.75 * width && count < bodies.len() {
             bodies[count] = shape.into();
             used += diameter;

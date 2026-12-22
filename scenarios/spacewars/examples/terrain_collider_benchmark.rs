@@ -121,7 +121,10 @@ fn main() {
                     let t = (tick + 1) as f32 / 60.0;
                     world.set_next_kinematic_pose(
                         assembly.body(),
-                        Vec2::new(i as f32 * 1000.0 + 20.0 * t.sin(), 20.0 * t.cos()),
+                        Vec2::new(
+                            i as f32 * 1000.0 + 20.0 * libm::sinf(t),
+                            20.0 * libm::cosf(t),
+                        ),
                         t * (0.03 + i as f32 * 0.02),
                     );
                 }
@@ -136,7 +139,10 @@ fn main() {
                 assert_eq!(metrics.contact_pairs, 0);
                 for (i, (_, _, assembly)) in terrain.iter().enumerate() {
                     let t = (tick + 1) as f32 / 60.0;
-                    let expected = Vec2::new(i as f32 * 1000.0 + 20.0 * t.sin(), 20.0 * t.cos());
+                    let expected = Vec2::new(
+                        i as f32 * 1000.0 + 20.0 * libm::sinf(t),
+                        20.0 * libm::cosf(t),
+                    );
                     let motion = world.motion(assembly.body()).unwrap();
                     max_pose_error = max_pose_error.max(motion.position.distance_to(expected));
                     assert!(max_pose_error < 0.002, "prescribed pose drift");

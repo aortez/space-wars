@@ -105,7 +105,7 @@ fn far_poses_are_clear_as_testing_each_shape_says() {
             let turn = numbers.next() * std::f32::consts::TAU;
             let bearing = numbers.next() * std::f32::consts::TAU;
             let distance = numbers.next() * 24.0;
-            let point = at + Vec2::new(bearing.cos(), bearing.sin()) * distance;
+            let point = at + Vec2::new(libm::cosf(bearing), libm::sinf(bearing)) * distance;
             let angle = numbers.next() * std::f32::consts::TAU;
             let answer = test(point, angle, at, turn);
             assert_eq!(

@@ -2080,7 +2080,10 @@ impl MaterialMissionPilot {
         let ship = o.local.combat.recovery.flight.pilot.ship.position;
         let radial = (ship - position).normalized();
         let toward = (entry - position).normalized();
-        let angle = (radial.x * toward.y - radial.y * toward.x).atan2(radial.dot(toward));
+        let angle = libm::atan2f(
+            radial.x * toward.y - radial.y * toward.x,
+            radial.dot(toward),
+        );
         let mut turn = if angle.abs() < 0.01 {
             0.5
         } else {

@@ -143,7 +143,7 @@ fn polygon_circles(vertices: &[Vec2]) -> Vec<(Vec2, f32)> {
         yy += (a.y * a.y + a.y * b.y + b.y * b.y) * cross;
         xy += (a.x * b.y + 2.0 * a.x * a.y + 2.0 * b.x * b.y + b.x * a.y) * cross;
     }
-    let axis = Vec2::from_radians(0.5 * (winding * xy).atan2(winding * (xx - yy)));
+    let axis = Vec2::from_radians(0.5 * libm::atan2f(winding * xy, winding * (xx - yy)));
     // Each edge's inward normal, and how deep the centroid lies behind it.
     let sides: Vec<(Vec2, f32)> = edges()
         .filter_map(|(a, b)| {

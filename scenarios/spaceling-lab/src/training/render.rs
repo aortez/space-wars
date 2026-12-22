@@ -189,7 +189,7 @@ pub(super) fn render_episode(ep: &SpacelingEpisode) -> RenderFrame {
         let stride = if snap.balance != SpacelingBalance::Balanced {
             0.2
         } else if snap.grounded() {
-            ep.gait_phase.sin() * (snap.relative_speed.abs() / ep.spec.walk_speed).min(1.0)
+            libm::sinf(ep.gait_phase) * (snap.relative_speed.abs() / ep.spec.walk_speed).min(1.0)
         } else {
             0.45
         };

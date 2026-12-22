@@ -681,8 +681,8 @@ pub(crate) fn filled_polygons_with_alpha(frame: &RenderFrame, z: i32) -> Vec<(Ve
                         .map(|k| {
                             let theta = std::f32::consts::TAU * k as f32 / 24.0;
                             Vec2::new(
-                                circle.center.x + circle.radius * theta.cos(),
-                                circle.center.y + circle.radius * theta.sin(),
+                                circle.center.x + circle.radius * libm::cosf(theta),
+                                circle.center.y + circle.radius * libm::sinf(theta),
                             )
                         })
                         .collect();

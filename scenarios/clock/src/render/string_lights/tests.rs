@@ -33,7 +33,7 @@ const FACE_LAYERS: [i32; 5] = [
 /// Aspects from the narrowest strip to the widest, much closer together than
 /// the layouts the Clock is drawn at.
 fn sweep() -> impl Iterator<Item = f32> {
-    (0..=240).map(|i| 0.25 * 16f32.powf(i as f32 / 240.0))
+    (0..=240).map(|i| 0.25 * libm::powf(16f32, i as f32 / 240.0))
 }
 
 /// An idle clock with its date, under Steady lamps, which never change a

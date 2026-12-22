@@ -16,8 +16,7 @@ fn fixture(player: usize) -> (SurfaceSortieState, FlagSurveyRequest) {
     let o = observation(&state, player);
     p.planet = o.planets[1 - player].clone();
     let objective = LandingObjective::read(&p).unwrap();
-    let b = (((-objective.position.x)
-        .atan2(objective.position.y)
+    let b = ((libm::atan2f(-objective.position.x, objective.position.y)
         .rem_euclid(std::f32::consts::TAU)
         * 64.0
         / std::f32::consts::TAU)
@@ -358,8 +357,7 @@ fn completed_source(
     p.planet.claim.as_mut().unwrap().flag_interaction_range = 1.2;
     p.sites = vec![pending.sample.measurement.site.unwrap()];
     let objective = LandingObjective::read(&p).unwrap();
-    let center = ((-objective.position.x)
-        .atan2(objective.position.y)
+    let center = (libm::atan2f(-objective.position.x, objective.position.y)
         .rem_euclid(std::f32::consts::TAU)
         * ground_navigation::GROUND_SAMPLES as f32
         / std::f32::consts::TAU)

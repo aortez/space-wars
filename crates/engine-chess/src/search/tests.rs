@@ -1375,7 +1375,7 @@ fn a_reduction_spares_the_first_moves_and_leaves_a_full_half_move() {
     }
     // The table of logarithms is what it says.
     for (number, &stored) in LOGARITHMS.iter().enumerate().skip(1) {
-        let exact = 64.0 * (number as f64).ln();
+        let exact = 64.0 * libm::log(number as f64);
         assert!((f64::from(stored) - exact).abs() <= 0.5, "{number}");
     }
 }

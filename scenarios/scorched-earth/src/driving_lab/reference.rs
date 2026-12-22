@@ -61,10 +61,10 @@ pub(super) fn ground_check(
             .any(|other| other.body.entity == hit.collider.entity)
         {
             Some("tank ahead")
-        } else if hit.normal.y < 40.0_f32.to_radians().cos() {
+        } else if hit.normal.y < libm::cosf(40.0_f32.to_radians()) {
             Some("steep surface")
         } else if (hit.point.y - previous.y).abs()
-            > (hit.point.x - previous.x).abs() * 40.0_f32.to_radians().tan() + 0.35
+            > (hit.point.x - previous.x).abs() * libm::tanf(40.0_f32.to_radians()) + 0.35
         {
             Some("height change")
         } else {

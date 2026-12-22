@@ -107,7 +107,7 @@ fn refit_the_same_motor_and_move_the_loaded_deck_without_a_push_at_launch() {
         assert!(pilot.spaceling.grip(world).is_none());
         assert!((motor.position.x - pilot.feet.x) * side > 2.);
         assert!((travel * 1000. - info.travel_mm.unwrap() as f32).abs() < 1.);
-        assert!((block.angle - start[0].angle).sin().abs() < 0.03);
+        assert!(libm::sinf(block.angle - start[0].angle).abs() < 0.03);
         if info.firing {
             pulses += 1;
             burnout = Some(travel);

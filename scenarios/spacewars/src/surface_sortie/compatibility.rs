@@ -67,7 +67,7 @@ impl GeneratedSurfaceCase {
             .rotate_radians(self.bearing as f32 * std::f32::consts::FRAC_PI_2);
         // Keep the terminal approximately the same walking distance away as
         // in the radius-60 fixture; do not rescale the ship or spaceling.
-        let terminal_angle = up.y.atan2(up.x) - planet.wrapper_angle - 20.4 / planet.radius;
+        let terminal_angle = libm::atan2f(up.y, up.x) - planet.wrapper_angle - 20.4 / planet.radius;
         world.ships[0].omega = planet.wrapper_omega;
         let mut state = SurfaceSortieScenario::on_surface(
             world,
@@ -285,7 +285,7 @@ fn settle(state: &mut SurfaceSortieState) -> bool {
 fn local_pilot_angle(state: &SurfaceSortieState) -> f32 {
     let frame = state.planet_motion(0);
     let offset = state.spaceling_snapshot(0).unwrap().motion.position - frame.position;
-    offset.y.atan2(offset.x) - frame.angle
+    libm::atan2f(offset.y, offset.x) - frame.angle
 }
 
 fn pilot_altitude(state: &SurfaceSortieState) -> f32 {

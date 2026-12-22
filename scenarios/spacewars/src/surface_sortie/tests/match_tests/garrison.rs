@@ -289,7 +289,7 @@ fn a_site_that_cant_take_the_tank_passes_it_to_the_next() {
     };
     assert_eq!(tick, 3);
     // The next site round the planet, a site's spacing from the first.
-    let apart = way_out(&state, 1, tank).dot(first).acos();
+    let apart = libm::acosf(way_out(&state, 1, tank).dot(first));
     let spacing = TAU / GARRISON_SITES as f32;
     assert!((apart - spacing).abs() < spacing / 4.0, "{apart}");
 }

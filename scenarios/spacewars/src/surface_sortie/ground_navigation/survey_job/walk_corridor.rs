@@ -85,7 +85,8 @@ impl GroundSurveyJob {
         extended: bool,
     ) -> Result<(u16, i32), WalkCorridorBounds> {
         let id = |point: Vec2| {
-            ((-point.x).atan2(point.y).rem_euclid(std::f32::consts::TAU) * GROUND_SAMPLES as f32
+            (libm::atan2f(-point.x, point.y).rem_euclid(std::f32::consts::TAU)
+                * GROUND_SAMPLES as f32
                 / std::f32::consts::TAU)
                 .round() as u16
                 % GROUND_SAMPLES as u16
@@ -383,8 +384,7 @@ impl PlanningJob for WalkCorridorJob {
                 };
                 self.first = Some(first);
                 // The initial angular bound already includes this displacement.
-                let target_id = ((-self.target.x)
-                    .atan2(self.target.y)
+                let target_id = (libm::atan2f(-self.target.x, self.target.y)
                     .rem_euclid(std::f32::consts::TAU)
                     * GROUND_SAMPLES as f32
                     / std::f32::consts::TAU)

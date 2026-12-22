@@ -132,7 +132,7 @@ impl Light {
 pub(super) fn floor_light(frame: &mut RenderFrame, samples: &[FloorSample], cell: f32) {
     for stretch in samples.chunk_by(|a, b| a.stretch == b.stretch) {
         let (first, last) = (stretch[0], stretch[stretch.len() - 1]);
-        let along = Vec2::new(first.angle.cos(), first.angle.sin());
+        let along = Vec2::new(libm::cosf(first.angle), libm::sinf(first.angle));
         let down = Vec2::new(along.y, -along.x);
         // The floor line at the stretch's left end; the samples lie half a
         // soil cell above it.
@@ -499,7 +499,7 @@ fn throw(frame: &mut RenderFrame, light: &Light, layout: Layout) {
         return;
     }
     let reach = layout.room_height() * THROW_REACH;
-    let along = Vec2::new(light.aim.cos(), light.aim.sin());
+    let along = Vec2::new(libm::cosf(light.aim), libm::sinf(light.aim));
     for disc in 0..THROW_DISCS {
         let t = (disc as f32 + 0.5) / THROW_DISCS as f32;
         let center = light.center + along * (reach * t);
@@ -536,7 +536,7 @@ fn beam(frame: &mut RenderFrame, light: &Light, layout: Layout) {
         fan.push(light.center);
         for k in 0..=BEAM_ARC_POINTS {
             let angle = light.aim - spread + 2.0 * spread * k as f32 / BEAM_ARC_POINTS as f32;
-            fan.push(light.center + Vec2::new(angle.cos(), angle.sin()) * reach);
+            fan.push(light.center + Vec2::new(libm::cosf(angle), libm::sinf(angle)) * reach);
         }
         let fan = clip(&fan, bounds);
         if fan.len() >= 3 {
@@ -577,7 +577,8 @@ fn pool_of_light(frame: &mut RenderFrame, pool: Pool) {
 
 /// Where the bulb sits in the head, a little forward along its aim.
 fn bulb(light: &Light, layout: Layout) -> Vec2 {
-    light.center + Vec2::new(light.aim.cos(), light.aim.sin()) * (layout.frame_width * 0.16)
+    light.center
+        + Vec2::new(libm::cosf(light.aim), libm::sinf(light.aim)) * (layout.frame_width * 0.16)
 }
 
 /// The glow the lamp spreads around its corner.
@@ -637,7 +638,8 @@ fn head(frame: &mut RenderFrame, light: &Light, layout: Layout) {
     let hood = (0..=8)
         .map(|k| {
             let angle = light.aim + FRAC_PI_2 + PI * k as f32 / 8.0;
-            let point = light.center + Vec2::new(angle.cos(), angle.sin()) * (width * 0.62);
+            let point =
+                light.center + Vec2::new(libm::cosf(angle), libm::sinf(angle)) * (width * 0.62);
             RenderPoint::new(point.x, point.y)
         })
         .collect();

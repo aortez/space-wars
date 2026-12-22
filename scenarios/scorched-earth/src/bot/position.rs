@@ -72,7 +72,7 @@ impl Duel {
         let first = points[0];
         let last = points[6];
         let grade = (last[1] - first[1]) / (last[0] - first[0]);
-        let pitch = grade.atan();
+        let pitch = libm::atanf(grade);
         let roughness = points
             .iter()
             .map(|p| (p[1] - (first[1] + grade * (p[0] - first[0]))).abs())
@@ -109,7 +109,7 @@ impl Duel {
         let y = first[1] + grade * (site.x - first[0]);
         let facing = (Geometry::read(self, physics, player).target.x - site.x).signum();
         let direction = cannon::direction(elevation, facing, Vec2::Y);
-        let origin = Vec2::new(site.x, y + clearance * pitch.cos());
+        let origin = Vec2::new(site.x, y + clearance * libm::cosf(pitch));
         let pivot = Barrel::new(origin, pitch, direction).pivot;
         let barrel = direction * cannon::BARREL_LENGTH;
         if self

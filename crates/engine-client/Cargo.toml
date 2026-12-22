@@ -39,6 +39,7 @@ clap = { workspace = true }
 cpal = { workspace = true }
 directories = { workspace = true }
 gilrs = { workspace = true }
+libm = { workspace = true }
 png = { workspace = true }
 sha2 = { workspace = true }
 serde = { workspace = true }

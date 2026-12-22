@@ -100,7 +100,7 @@ impl FlightCandidate {
                                 &mut task,
                                 rotate((p + q) * 0.5),
                                 Vec2::new(p.distance_to(q) * 0.5 + 0.5, 1.5),
-                                angle + (q - p).y.atan2((q - p).x),
+                                angle + libm::atan2f((q - p).y, (q - p).x),
                             );
                         }
                     }

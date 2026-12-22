@@ -732,7 +732,7 @@ impl PhysicsWorld {
             // What holds an anchor gives way to the force it carries,
             // whichever way that points.
             let pull = if anchor {
-                load.axial.hypot(load.shear)
+                libm::hypotf(load.axial, load.shear)
             } else {
                 load.axial
             };

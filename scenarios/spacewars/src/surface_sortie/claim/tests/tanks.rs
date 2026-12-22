@@ -74,7 +74,7 @@ fn overturned(state: &mut SurfaceSortieState, up: Vec2, allegiance: Allegiance) 
             &mut state.world.physics.world,
             RoverSpawnPose {
                 wheel_center,
-                up_angle: (-up).y.atan2((-up).x),
+                up_angle: libm::atan2f((-up).y, (-up).x),
             },
             spec,
             allegiance,
@@ -783,7 +783,7 @@ fn a_tank_carrying_another_keeps_its_block_through_a_hop() {
             RoverSpawnPose {
                 wheel_center: chassis.position
                     + up * (spec.chassis_half_height + spec.wheel_radius + 0.05),
-                up_angle: up.y.atan2(up.x),
+                up_angle: libm::atan2f(up.y, up.x),
             },
             spec,
             GOVERNMENT,

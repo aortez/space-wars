@@ -47,7 +47,7 @@ fn close(a: f32, b: f32) -> bool {
 /// The fraction of a blast's directions that a circle of `radius` at
 /// `distance` subtends.
 fn subtends(radius: f32, distance: f32) -> f32 {
-    (radius / distance).asin() / std::f32::consts::PI
+    libm::asinf(radius / distance) / std::f32::consts::PI
 }
 
 const ORIGIN: Vec2 = Vec2::ZERO;
@@ -81,7 +81,13 @@ fn a_crowd_divides_the_blast_and_cannot_multiply_it() {
         .map(|i| {
             let angle = i as f32 * std::f32::consts::TAU / 12.0;
             let distance = if i % 2 == 0 { 3.0 } else { 4.5 };
-            target(i, distance * angle.cos(), distance * angle.sin(), 1.0, 1.0)
+            target(
+                i,
+                distance * libm::cosf(angle),
+                distance * libm::sinf(angle),
+                1.0,
+                1.0,
+            )
         })
         .collect();
     let reaches = blast_reach(ORIGIN, 10.0, 1.0, &ring).unwrap();
@@ -103,7 +109,13 @@ fn a_crowd_divides_the_blast_and_cannot_multiply_it() {
     let mut crowd = ring.clone();
     crowd.extend((0..100).map(|i| {
         let angle = i as f32 * std::f32::consts::TAU / 100.0;
-        target(100 + i, 7.0 * angle.cos(), 7.0 * angle.sin(), 0.2, 1.0)
+        target(
+            100 + i,
+            7.0 * libm::cosf(angle),
+            7.0 * libm::sinf(angle),
+            0.2,
+            1.0,
+        )
     }));
     let shielded = blast_reach(ORIGIN, 10.0, 1.0, &crowd).unwrap();
     assert_eq!(shielded.len(), 12);
@@ -132,7 +144,7 @@ fn nearer_thick_targets_shadow_farther_ones() {
     assert_eq!(reaches.len(), 1);
     assert!(close(coupling(&reaches, 1), 1.0 / 6.0));
     // Turned thirty degrees, half the far plate shows past the near one.
-    let (sin, cos) = 30.0f32.to_radians().sin_cos();
+    let (sin, cos) = libm::sincosf(30.0f32.to_radians());
     let aside = target(2, 6.0 * cos, 6.0 * sin, 3.0, 1.0);
     let reaches = blast_reach(ORIGIN, 10.0, 1.0, &[near, aside]).unwrap();
     assert!(close(coupling(&reaches, 2), 1.0 / 12.0));
@@ -152,7 +164,7 @@ fn energy_meets_targets_in_the_order_each_line_reaches_them() {
     // face, which that line reaches at 4.27 wu, though the plate's nearest
     // point, at 3 wu, is nearer than the blade's.
     let plate = target(1, 6.0, 0.0, 3.0, 1.0);
-    let (sin, cos) = 28.0f32.to_radians().sin_cos();
+    let (sin, cos) = libm::sincosf(28.0f32.to_radians());
     let blade = target(2, 3.9 * cos, 3.9 * sin, 0.1, 0.2);
     let reaches = blast_reach(ORIGIN, 10.0, 1.0, &[plate, blade]).unwrap();
     let blade_share = 0.2 * subtends(0.1, 3.9);
@@ -192,8 +204,8 @@ fn the_blast_radius_bounds_its_reach() {
     let inside = target(3, 0.0, -9.0, 1.0, 1.0);
     let reaches = blast_reach(ORIGIN, 10.0, 1.0, &[beyond, edge, inside]).unwrap();
     assert_eq!(reaches.len(), 2);
-    let half = ((10.5f64 * 10.5 + 10.0 * 10.0 - 1.0) / (2.0 * 10.5 * 10.0)).acos();
-    let subtended = (1.0f64 / 10.5).asin();
+    let half = libm::acos((10.5f64 * 10.5 + 10.0 * 10.0 - 1.0) / (2.0 * 10.5 * 10.0));
+    let subtended = libm::asin(1.0f64 / 10.5);
     assert!(close(
         coupling(&reaches, 2),
         (half / std::f64::consts::PI) as f32
@@ -473,7 +485,7 @@ fn slivers_and_giants_still_make_valid_faces() {
 
 /// `point` turned 37 degrees about the origin and moved by (3, -2).
 fn moved(point: Vec2) -> Vec2 {
-    let (sin, cos) = 37.0f32.to_radians().sin_cos();
+    let (sin, cos) = libm::sincosf(37.0f32.to_radians());
     Vec2::new(
         3.0 + point.x * cos - point.y * sin,
         -2.0 + point.x * sin + point.y * cos,

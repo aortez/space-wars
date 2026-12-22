@@ -55,7 +55,7 @@ impl Fixture {
         match self {
             Self::Flat | Self::Slope => (Vec2::ZERO, 0.0),
             Self::MovingPlanet => (
-                Vec2::new(2.0 * (seconds * 0.2).sin(), -PLANET_RADIUS),
+                Vec2::new(2.0 * libm::sinf(seconds * 0.2), -PLANET_RADIUS),
                 seconds * 0.025,
             ),
         }

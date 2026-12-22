@@ -473,7 +473,7 @@ impl Crow {
             return 0.0;
         }
         let through = (self.pose_ticks % HOP_TICKS) as f32 / HOP_TICKS as f32;
-        (through * PI).sin() * HOP_HEIGHT
+        libm::sinf(through * PI) * HOP_HEIGHT
     }
 
     /// The crow's wing while it is spread, from raised, 1, to lowered, -1:
@@ -484,7 +484,7 @@ impl Crow {
             Task::Coming | Task::Going => Some(self.flight.wing),
             Task::Seated if self.hopping() => {
                 let through = (self.pose_ticks % HOP_TICKS) as f32 / HOP_TICKS as f32;
-                Some(-(through * 2.0 * PI).cos())
+                Some(-libm::cosf(through * 2.0 * PI))
             }
             Task::Seated | Task::Gone => None,
         }

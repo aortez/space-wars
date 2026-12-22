@@ -210,7 +210,7 @@ impl Placement {
         else {
             return false;
         };
-        let (s, c) = self.angle.sin_cos();
+        let (s, c) = libm::sincosf(self.angle);
         draws.iter().zip(self.definition.polygons()).all(|(d, p)| {
             let Shape::Polygon(points) = &d.shape else {
                 return false;
@@ -620,7 +620,7 @@ impl Cache {
                         continue;
                     }
                 }
-                let sc = p.angle.sin_cos();
+                let sc = libm::sincosf(p.angle);
                 if culling {
                     let removed = entry
                         .visibility
@@ -1431,7 +1431,7 @@ mod tests {
     }
 
     fn scene(p: &Placement) -> Scene {
-        let (s, c) = p.angle.sin_cos();
+        let (s, c) = libm::sincosf(p.angle);
         Scene {
             width: 100,
             height: 100,

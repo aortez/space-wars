@@ -696,7 +696,7 @@ pub(super) fn draw_spaceling(
         SpacelingBalance::Recovering => RenderColor::rgb(1.0, 0.85, 0.3),
     };
     let stride = if snapshot.grounded() && snapshot.balance == SpacelingBalance::Balanced {
-        phase.sin()
+        libm::sinf(phase)
             * (snapshot.relative_speed.abs() / SurfaceSortieState::spec().walk_speed).min(1.0)
     } else {
         0.2
@@ -704,7 +704,7 @@ pub(super) fn draw_spaceling(
     for side in [-1.0, 1.0] {
         let swing = stride * side;
         let foot = if snapshot.swimming {
-            let kick = side * (snapshot.swim_seconds * std::f32::consts::TAU * 1.8).sin();
+            let kick = side * libm::sinf(snapshot.swim_seconds * std::f32::consts::TAU * 1.8);
             local(side * 0.24 + facing * 0.18 * kick, -0.72 + 0.15 * kick)
         } else {
             local(side * 0.12 + swing * 0.25, -0.8)
@@ -722,7 +722,8 @@ pub(super) fn draw_spaceling(
             circle(frame, 5, point, 0.13 * scale, AMBER);
         } else if snapshot.swimming {
             // Both hands scull in unison while legs alternate, matching Clock's spaceling.
-            let lift = -0.2 + 0.75 * (snapshot.swim_seconds * std::f32::consts::TAU * 1.8).cos();
+            let lift =
+                -0.2 + 0.75 * libm::cosf(snapshot.swim_seconds * std::f32::consts::TAU * 1.8);
             let arm_angle = if side > 0.0 {
                 lift
             } else {

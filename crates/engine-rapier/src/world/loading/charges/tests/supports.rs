@@ -259,7 +259,7 @@ fn a_corner_folded_into_an_open_landing_is_not_priced_as_a_support() {
     floor(&mut world, &mut host, ROCK, Depth::Fixed(SECTION.depth));
     let tilt = 0.1_f32;
     let dropped = BodySpec {
-        position: Vec2::Y * (0.2 + 0.5 * tilt.cos() + tilt.sin()),
+        position: Vec2::Y * (0.2 + 0.5 * libm::cosf(tilt) + libm::sinf(tilt)),
         angle: tilt,
         can_sleep: false,
         ..Default::default()
@@ -428,8 +428,8 @@ fn a_box_tilted_onto_a_corner_is_priced_across_the_corner_it_rests_on() {
         world.step(DT);
         world.charge_contact_supports(&mut host).unwrap();
     }
-    let angle = (0.0019_f32 / 2.0).asin();
-    let (sin, cos) = angle.sin_cos();
+    let angle = libm::asinf(0.0019_f32 / 2.0);
+    let (sin, cos) = libm::sincosf(angle);
     let center = Vec2::new(-1.0 + cos - 0.5 * sin, sin + 0.5 * cos);
     assert!(world.set_pose(body(2), center, angle, true));
     assert!(world.set_velocity(body(2), Vec2::ZERO, 0.0, true));
@@ -742,7 +742,7 @@ fn a_support_by_a_wall_is_priced_across_what_carries_it() {
                 .collect();
             beside += usize::from(!wall.is_empty());
             for record in wall {
-                let moving = record.closing_speed.hypot(record.tangent_speed);
+                let moving = libm::hypotf(record.closing_speed, record.tangent_speed);
                 assert!(
                     close(
                         moving,
