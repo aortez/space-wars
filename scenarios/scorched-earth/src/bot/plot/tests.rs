@@ -391,3 +391,148 @@ fn the_choice_is_the_middle_of_the_widest_band_that_reaches() {
     );
     assert!(choose(&[arc(40, None)], None).is_none());
 }
+
+#[test]
+fn a_plot_restarts_when_the_hull_velocity_at_the_pivot_changes() {
+    let mut state = driving::tests::fixture(GrainShape::Round, BankStrength::Off, |_| -5.0);
+    state.config.demo = true;
+    state.config.cpu_driving = false;
+    state.config.cpu_policy = [CpuPolicy::Plotted; 2];
+    let body = state.tanks[0].body;
+    assert!(
+        state
+            .physics
+            .set_velocity(body, Vec2::new(0.8, 0.0), 0.0, true)
+    );
+    let plot = Plot::new(&state.duel, &state.physics, 0);
+    // Small jitter within the margin keeps the plot.
+    assert!(
+        state
+            .physics
+            .set_velocity(body, Vec2::new(0.5, 0.0), 0.0, true)
+    );
+    assert!(!plot.moved(&state.duel, &state.physics, 0));
+
+    // Coming to rest shifts the pivot velocity by 0.8 > PIVOT_VELOCITY_MARGIN.
+    assert!(state.physics.set_velocity(body, Vec2::ZERO, 0.0, true));
+    assert!(plot.moved(&state.duel, &state.physics, 0));
+
+    // Hull spin alone also shifts the pivot's carried velocity (PIVOT_HEIGHT = 0.8).
+    let resting = Plot::new(&state.duel, &state.physics, 0);
+    assert!(state.physics.set_velocity(body, Vec2::ZERO, 0.4, true));
+    assert!(!resting.moved(&state.duel, &state.physics, 0));
+    assert!(state.physics.set_velocity(body, Vec2::ZERO, 0.8, true));
+    assert!(resting.moved(&state.duel, &state.physics, 0));
+}
+
+#[test]
+fn a_driving_plotted_tank_waits_for_the_hull_to_settle_before_plotting() {
+    let mut state = driving::tests::fixture(GrainShape::Round, BankStrength::Off, |_| -5.0);
+    state.config.demo = true;
+    state.config.cpu_driving = true;
+    state.config.cpu_policy = [CpuPolicy::Plotted; 2];
+    state.tanks[0].next_shot = state.tick;
+    let body = state.tanks[0].body;
+    assert!(
+        state
+            .physics
+            .set_velocity(body, Vec2::new(0.0, -2.0), 0.0, true)
+    );
+    state.duel.advance_plot(&state.physics, 0);
+    assert!(state.bots[0].plot.is_none());
+    assert_eq!(state.bots[0].mode, "waiting to plot");
+
+    // Once the hull settles, plotting begins on the next tick.
+    assert!(state.physics.set_velocity(body, Vec2::ZERO, 0.0, true));
+    state.duel.advance_plot(&state.physics, 0);
+    assert!(state.bots[0].plot.is_some());
+    assert_eq!(state.bots[0].mode, "plotting");
+}
+
+#[test]
+fn fired_plotted_arcs_stay_close_to_their_traced_arcs_against_a_still_target() {
+    let simulate_arc = |origin: Vec2, mut velocity: Vec2, ticks: u32| -> Vec<Vec2> {
+        let mut p = origin;
+        let mut pts = Vec::with_capacity(ticks as usize + 1);
+        pts.push(p);
+        for _ in 0..ticks {
+            velocity.y -= GRAVITY * DT;
+            p += velocity * DT;
+            pts.push(p);
+        }
+        pts
+    };
+
+    let mut checked = 0usize;
+    for seed in 1..=8u64 {
+        let mut state = ScorchedState::new(
+            ScorchedConfig {
+                shape: if seed % 2 == 0 {
+                    GrainShape::Hexagon
+                } else {
+                    GrainShape::Round
+                },
+                demo: true,
+                cpu_footing: [true; 2],
+                cpu_policy: [CpuPolicy::Plotted; 2],
+                ..Default::default()
+            },
+            seed,
+        );
+        let mut prev_shots = [0u64; 2];
+        while state.tick < 40 * u64::from(FIXED_HZ) && state.winner().is_none() {
+            let pre_poses = [
+                Pose::of(&state.duel, &state.physics, 0).unwrap(),
+                Pose::of(&state.duel, &state.physics, 1).unwrap(),
+            ];
+            step(&mut state);
+            for p in 0..2 {
+                if state.tanks[p].shots > prev_shots[p] {
+                    prev_shots[p] = state.tanks[p].shots;
+                    let pl = state.bots[p].plot.as_ref().unwrap();
+                    let arc = pl.chosen.unwrap();
+                    let dv = pre_poses[p]
+                        .pivot_velocity()
+                        .distance_to(pl.shooter.pivot_velocity());
+                    assert!(
+                        dv <= PIVOT_VELOCITY_MARGIN + 1e-4,
+                        "seed {seed} tank {p}: pivot velocity shifted {dv}"
+                    );
+                    if pre_poses[1 - p].position.distance_to(pl.target) < 0.1 {
+                        let sh = state
+                            .shells
+                            .iter()
+                            .rev()
+                            .find(|s| s.owner == p)
+                            .and_then(|s| s.flight.as_ref())
+                            .unwrap();
+                        let (b, dir) = barrel(pl.shooter, pl.facing, arc.elevation);
+                        let traced_v =
+                            cannon::launch_velocity(dir, arc.power, b.pivot, pl.shooter.carriage());
+                        let pts_traced = simulate_arc(b.muzzle, traced_v, arc.ticks);
+                        let pts_fired =
+                            simulate_arc(sh.launch.origin, sh.launch.velocity, arc.ticks);
+                        let stray = pts_fired
+                            .iter()
+                            .map(|a| {
+                                pts_traced
+                                    .iter()
+                                    .map(|b| a.distance_to(*b))
+                                    .fold(f32::INFINITY, f32::min)
+                            })
+                            .fold(0.0_f32, f32::max);
+                        assert!(
+                            stray < 1.0,
+                            "seed {seed} tank {p}: fired arc strayed {stray} from traced arc"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        checked >= 20,
+        "expected >= 20 still-target shots, got {checked}"
+    );
+}

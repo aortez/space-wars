@@ -58,7 +58,7 @@ fn portrait_delivery(seed: u64, reading: [u8; 3], hauling: Stage) {
 
 #[test]
 fn in_portrait_the_pilot_can_fly_a_piece_of_a_fallen_branch() {
-    portrait_delivery(21, [0, 30, 50], Stage::Carrying);
+    portrait_delivery(61, [0, 30, 50], Stage::Carrying);
 }
 
 #[test]
@@ -137,7 +137,7 @@ fn the_pilot_slows_down_and_keeps_hold_of_a_heavy_upright_log() {
 fn a_slipping_log_can_roll_onto_a_different_face_before_the_next_grip() {
     // One comes to rest upright. The other rolls onto its side, exposing
     // the tip. The pilot sees the same initial loss and makes two choices.
-    for (seed, reading, split) in [(133, [11, 54, 50], false), (68, [20, 8, 50], true)] {
+    for (seed, reading, split) in [(72, [13, 47, 50], false), (68, [20, 8, 50], true)] {
         let mut state = stranded_at(9. / 16., seed, reading, false);
         drop_tree(&mut state, tick);
         let start = until_trip(&mut state, Stage::Pulling, 30 * SECOND);

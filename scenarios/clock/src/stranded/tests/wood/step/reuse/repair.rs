@@ -326,7 +326,7 @@ fn rain_can_prove_a_step_even_when_it_rolled_too_far_to_count_as_delivered() {
 
 #[test]
 fn after_two_losses_the_pilot_rebuilds_on_another_ledge_of_the_same_digit() {
-    let (mut state, original, wood) = build_with_seed(3189623, [19, 0, 50]);
+    let (mut state, original, wood) = build_with_seed(3189623, [19, 16, 50]);
     assert_eq!(original.key, [1, 3, 0]);
     for _ in 0..72 * SECOND {
         advance_clock(&mut state);

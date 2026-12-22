@@ -72,9 +72,9 @@ fn finish_delivery(mut state: ClockState, remaining: u64) -> (ClockState, Block,
 // On the fixed 12:32 clock, the last 2 is low enough for the first
 // delivery and the 3 has room above it for a second one.
 fn build_below_three() -> (ClockState, Block, BodyId) {
-    let mut state = first_shower_after(16. / 9., 6889, [12, 32, 50], tick, 123);
+    let mut state = first_shower_after(16. / 9., 6889, [12, 32, 50], tick, 105);
     // This pause after the drain sets where the pilot meets the falling tree.
-    for _ in 0..143 {
+    for _ in 0..195 {
         tick(&mut state);
     }
     let built = build_fixed(state);

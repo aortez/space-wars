@@ -351,16 +351,20 @@ impl Duel {
         direction
     }
 
+    /// Whether `player`'s hull is still enough to plot or fire a shot.
+    pub(super) fn hull_settled(&self, physics: &PhysicsWorld, player: usize) -> bool {
+        let motion = self.motion(physics, self.tanks[player].body).unwrap();
+        motion.linear_velocity.length() < 0.6 && motion.angular_velocity.abs() < 0.35
+    }
+
     pub(super) fn ready_to_shoot(
         &self,
         physics: &PhysicsWorld,
         player: usize,
         support_check: SupportCheckFn,
     ) -> bool {
-        let motion = self.motion(physics, self.tanks[player].body).unwrap();
         support_check(self, physics, player)
-            && motion.linear_velocity.length() < 0.6
-            && motion.angular_velocity.abs() < 0.35
+            && self.hull_settled(physics, player)
             && self.driving[player].diagnostics.track_speed.abs() < 0.2
     }
 

@@ -1798,7 +1798,7 @@ fn midair_round_interceptions_break_cpu_lockstep() {
     use engine_common::Scenario;
     use std::time::Duration;
 
-    // Seed 68 with two plotted CPUs collides midair when both launch on the
+    // Seed 30 with two plotted CPUs collides midair when both launch on the
     // same 300-tick cadence; de-syncing reload and arc bias lets the duel
     // finish cleanly in a kill instead of stalemating.
     let config = ScorchedConfig {
@@ -1808,7 +1808,7 @@ fn midair_round_interceptions_break_cpu_lockstep() {
         cpu_driving: true,
         ..Default::default()
     };
-    let mut state = ScorchedState::new(config, 68);
+    let mut state = ScorchedState::new(config, 30);
     let mut saw_intercept = false;
     let mut killed = false;
     for _ in 0..60 * 60 {

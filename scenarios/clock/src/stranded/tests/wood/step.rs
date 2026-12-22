@@ -241,7 +241,7 @@ fn only_the_changed_digit_loses_its_high_water_marks() {
 
 #[test]
 fn a_wet_ledge_out_of_range_still_allows_a_floor_delivery() {
-    let mut state = first_shower_with_seed(4. / 3., 4265, [12, 28, 50], tick);
+    let mut state = first_shower_with_seed(4. / 3., 4265, [12, 21, 50], tick);
     let pilot = spaceling(&state);
     assert!(
         blocks_of(&state)

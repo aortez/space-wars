@@ -518,7 +518,7 @@ fn two_showers_bring_the_pilot_back_to_both_pieces_with_both_digits_intact() {
 
     // The next shower catches the pilot in flight above the first
     // step. With this much charge it can still reach the higher wood.
-    for _ in 0..427 {
+    for _ in 0..435 {
         tick(&mut state);
     }
     let pilot = spaceling(&state);

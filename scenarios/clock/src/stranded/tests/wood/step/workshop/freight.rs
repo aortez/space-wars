@@ -3,9 +3,9 @@
 use super::*;
 use engine_common::{ClockPlankDelivery, ClockPlankRoute as Route};
 
-pub(super) fn proven(first_delay: u64) -> ClockState {
+fn proven_at(seed: u64, reading: [u8; 3], first_delay: u64) -> ClockState {
     for delay in [first_delay, 0] {
-        let mut state = first_shower_after(4. / 3., 19549, [12, 28, 1], advance_clock, delay);
+        let mut state = first_shower_after(4. / 3., seed, reading, advance_clock, delay);
         drop_tree(&mut state, advance_clock);
         for _ in 0..60 * SECOND {
             advance_clock(&mut state);
@@ -22,6 +22,10 @@ pub(super) fn proven(first_delay: u64) -> ClockState {
         }
     }
     panic!("neither opening supplied a test stand")
+}
+
+pub(super) fn proven(first_delay: u64) -> ClockState {
+    proven_at(41362, [12, 27, 45], first_delay)
 }
 
 fn planned() -> ClockState {
@@ -131,7 +135,8 @@ fn send_the_sled_under_a_low_gate_and_fly_back_over_it_for_the_plank() {
 }
 
 fn deliver() -> (ClockState, BodyId) {
-    let mut state = planned();
+    let mut state = proven_at(12249, [12, 28, 10], 0);
+    wait_for(&mut state, Work::Sawing, 15);
     let job = target(&state);
     let original = workshop(&state).stand.unwrap();
     let plank = original.timber.body;
@@ -582,7 +587,7 @@ fn finish_the_cut_but_wait_if_the_roof_disappears_while_pulling_the_pin() {
 
 #[test]
 fn choose_which_way_to_tip_an_upright_jet_before_hauling_it_home() {
-    let mut state = first_shower_after(4. / 3., 19549, [12, 28, 1], advance_clock, 60);
+    let mut state = first_shower_after(4. / 3., 41362, [12, 27, 45], advance_clock, 0);
     drop_tree(&mut state, advance_clock);
     wait_for(&mut state, Work::Fetching, 70);
     let plan = target(&state);

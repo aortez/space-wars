@@ -333,7 +333,7 @@ fn the_hills_leave_a_spaceling_that_drew_no_beam_behind_on_the_clock() {
 #[test]
 fn only_one_of_a_fights_two_spacelings_is_left_behind() {
     // Neither tank survives this fight, and both spacelings roll no beam.
-    let mut state = ready_with(4.0 / 3.0, 336, [23, 59, 58], false);
+    let mut state = ready_with(4.0 / 3.0, 4767, [23, 59, 58], false);
     fight(&mut state);
     let mut saw_two = false;
     while state.event_kind().is_some() {
@@ -717,8 +717,8 @@ fn a_bar_that_knocks_it_down_on_the_floor_leaves_it_to_get_up() {
 
 #[test]
 fn a_bar_that_comes_down_on_it_kills_it_and_it_turns_to_dirt_where_grass_takes_root() {
-    // Seed 3 brings a bar down on it squarely.
-    let mut state = falling_on_the_floor(3, 218.4);
+    // Seed 10 brings a bar down on it squarely.
+    let mut state = falling_on_the_floor(10, 218.4);
     state.config.events.grass = true;
     let added = state
         .soil

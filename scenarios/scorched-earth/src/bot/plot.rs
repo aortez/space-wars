@@ -22,6 +22,9 @@ const OVERRUN_TICKS: u32 = 30;
 const REACH: f32 = 1.5;
 /// A plot that found nothing it could fire is redone this much later.
 const RETRY_TICKS: u64 = 60;
+/// A plot begins again if the hull's velocity at the barrel pivot changes by
+/// more than this, in duel units per second.
+const PIVOT_VELOCITY_MARGIN: f32 = 0.5;
 
 /// One traced arc: its elevation and power, and where its shell stopped.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -90,6 +93,12 @@ impl Pose {
             spin: self.spin,
         }
     }
+
+    /// The velocity the hull carries the barrel's pivot at, spin included.
+    fn pivot_velocity(self) -> Vec2 {
+        let pivot = self.position + Vec2::Y.rotate_radians(self.angle) * cannon::PIVOT_HEIGHT;
+        self.carriage().velocity_at(pivot)
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -151,12 +160,16 @@ impl Plot {
         }
     }
 
-    /// Whether the tank has moved off the plot's pose, by the margins that
-    /// also reset a learned aim.
+    /// Whether the tank has moved off the plot's pose, or the hull velocity at
+    /// the barrel pivot has shifted enough to change the traced arcs.
     fn moved(&self, state: &Duel, physics: &PhysicsWorld, player: usize) -> bool {
-        let motion = state.motion(physics, state.tanks[player].body).unwrap();
-        motion.position.distance_to(self.shooter.position) > 1.0
-            || (motion.angle - self.shooter.angle).abs() > 8.0_f32.to_radians()
+        let now = Pose::of(state, physics, player).unwrap();
+        now.position.distance_to(self.shooter.position) > 1.0
+            || (now.angle - self.shooter.angle).abs() > 8.0_f32.to_radians()
+            || now
+                .pivot_velocity()
+                .distance_to(self.shooter.pivot_velocity())
+                > PIVOT_VELOCITY_MARGIN
     }
 
     /// Traces arcs until this tick's rays are spent or every arc is traced.
@@ -401,8 +414,9 @@ fn choose(arcs: &[TracedArc], band_bias: Option<bool>) -> Option<TracedArc> {
 
 impl Bot {
     /// Advances the plot for this tank's next shot. A plot begins a little
-    /// before the shot is due, once the last shell has landed and any dodge is
-    /// over, and begins again whenever the tank moves off its pose.
+    /// before the shot is due, once the last shell has landed, any dodge is
+    /// over, and (when driving) the hull has settled, and begins again
+    /// whenever the tank moves off its pose or its pivot velocity shifts.
     fn advance_plot(&mut self, state: &Duel, physics: &PhysicsWorld, player: usize) {
         if self.pending.is_some()
             || self.dodging()
@@ -418,6 +432,15 @@ impl Bot {
                     .is_some_and(|tick| plot.chosen.is_none() && state.tick >= tick + RETRY_TICKS)
         });
         if redo {
+            if state.config.cpu_driving && !state.hull_settled(physics, player) {
+                if self.plot.as_ref().is_some_and(|plot| !plot.fired) {
+                    self.plot = None;
+                }
+                if self.relocation.is_none() && state.tick >= self.hold_until {
+                    self.mode = "waiting to plot";
+                }
+                return;
+            }
             let mut plot = Plot::new(state, physics, player);
             if self
                 .last_shot
