@@ -11,7 +11,8 @@ use engine_agent::{
     duck_recipe::DuckControls,
     trainer::Replay,
 };
-use engine_common::{ClockDuckOutcome, CreatureTask};
+use engine_common::{ClockDuckOutcome, CreatureTask, RenderFrame};
+use scenario_clock::duck_swim::{DuckSwimCase, DuckSwimEpisode, SWIM_VISIT_TICKS};
 use spacewars_ai::c3::{C3Genome, C3Lesion, C3State, DECISION_TICKS};
 use std::{
     sync::{
@@ -63,6 +64,12 @@ pub(super) struct InspectionKey {
     pub lesion: C3Lesion,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum PlaybackKey {
+    Creature(String, u32, CreatureCase),
+    Swim(String, u32, DuckSwimCase, bool),
+}
+
 #[derive(Clone)]
 pub(super) enum PlaybackTarget {
     Recorded {
@@ -74,6 +81,15 @@ pub(super) enum PlaybackTarget {
         generation: u32,
         genome: Arc<C3Genome>,
         case: CreatureCase,
+    },
+    /// Live composite bank-to-bank swim lesson with explicit water-map masking
+    /// matching the run's training configuration.
+    LiveSwim {
+        label: String,
+        generation: u32,
+        genome: Arc<C3Genome>,
+        case: DuckSwimCase,
+        mask_water_map: bool,
     },
     /// Loads a single archived champion genome asynchronously on the playback
     /// worker thread so entering or cycling Archive never blocks the UI thread.
@@ -90,9 +106,9 @@ pub(super) enum PlaybackTarget {
 }
 
 impl PlaybackTarget {
-    pub fn key(&self, entrance_right: bool) -> (String, u32, CreatureCase) {
+    pub fn key(&self, entrance_right: bool) -> PlaybackKey {
         match self {
-            Self::Recorded { replay, .. } => (
+            Self::Recorded { replay, .. } => PlaybackKey::Creature(
                 replay.genome_id.clone(),
                 replay.generation,
                 replay.case.with_entrance_right(entrance_right),
@@ -102,28 +118,99 @@ impl PlaybackTarget {
                 genome,
                 case,
                 ..
-            } => (
+            } => PlaybackKey::Creature(
                 genome.id().to_owned(),
                 *generation,
                 case.with_entrance_right(entrance_right),
+            ),
+            Self::LiveSwim {
+                generation,
+                genome,
+                case,
+                mask_water_map,
+                ..
+            } => PlaybackKey::Swim(
+                genome.id().to_owned(),
+                *generation,
+                DuckSwimCase {
+                    entrance_right,
+                    ..*case
+                },
+                *mask_water_map,
             ),
             Self::ArchiveGenome {
                 generation,
                 genome_id,
                 case,
                 ..
-            } => (
+            } => PlaybackKey::Creature(
                 genome_id.clone(),
                 *generation,
                 case.with_entrance_right(entrance_right),
             ),
-            Self::Scripted { case } => (
+            Self::Scripted { case } => PlaybackKey::Creature(
                 "scripted".into(),
                 0,
                 case.with_entrance_right(entrance_right),
             ),
         }
     }
+}
+
+/// Worker loop for live composite swim playback, producing full Brain Inspector
+/// decisions (including quantized polar `water_cells` and `Water` attribution).
+#[allow(clippy::too_many_arguments)]
+fn trace_swim_genome(
+    model: Arc<C3Genome>,
+    case: DuckSwimCase,
+    mask_water_map: bool,
+    lesion: C3Lesion,
+    inspect: Arc<AtomicBool>,
+    seek_hint: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+    tx: &SyncSender<Result<Option<Decision>, String>>,
+) -> Result<(), String> {
+    let mut episode = DuckSwimEpisode::new(case).map_err(str::to_owned)?;
+    let sensor = episode.shared_sensor().map_err(str::to_owned)?;
+    let mut held = DuckControls::default();
+    let mut prev_jump = false;
+    let mut brain_state = C3State::default();
+    while !episode.done() {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let tick = episode.progress().tick;
+        let is_decision = tick.is_multiple_of(u64::from(DECISION_TICKS));
+        let pending_decision = if is_decision {
+            let hint = seek_hint.load(Ordering::Relaxed);
+            let compute_attr = inspect.load(Ordering::Relaxed) && (hint == 0 || tick + 2 >= hint);
+            let decision = Decision::read_swim(
+                &episode,
+                &sensor,
+                &model,
+                &mut brain_state,
+                lesion,
+                mask_water_map,
+                prev_jump,
+                compute_attr,
+            )?;
+            held = decision.applied;
+            prev_jump = held.jump;
+            Some(Some(decision))
+        } else {
+            None
+        };
+        let done = episode.step(held);
+        if let Some(decision) = pending_decision
+            && tx.send(Ok(decision)).is_err()
+        {
+            return Ok(());
+        }
+        if done.completed || done.fell || done.tick >= SWIM_VISIT_TICKS {
+            return Ok(());
+        }
+    }
+    Ok(())
 }
 
 /// Each displayed visit reads its own genome and works a few decisions ahead.
@@ -215,11 +302,100 @@ fn load_model(replay: &Replay, source: &RunSource) -> Result<Arc<C3Genome>, Stri
 fn load_target_genome(target: &PlaybackTarget) -> Result<Option<Arc<C3Genome>>, String> {
     match target {
         PlaybackTarget::Recorded { replay, source } => load_model(replay, source).map(Some),
-        PlaybackTarget::LiveGenome { genome, .. } => Ok(Some(Arc::clone(genome))),
+        PlaybackTarget::LiveGenome { genome, .. } | PlaybackTarget::LiveSwim { genome, .. } => {
+            Ok(Some(Arc::clone(genome)))
+        }
         PlaybackTarget::ArchiveGenome {
             source, genome_id, ..
         } => source.read_genome(genome_id).map(Some),
         PlaybackTarget::Scripted { .. } => Ok(None),
+    }
+}
+
+enum PlaybackEpisode {
+    Creature {
+        case: CreatureCase,
+        driver: EpisodeDriver,
+        episode: CreatureEpisode,
+    },
+    Swim {
+        case: DuckSwimCase,
+        mask_water_map: bool,
+        episode: DuckSwimEpisode,
+    },
+}
+
+impl PlaybackEpisode {
+    fn tick(&self) -> u64 {
+        match self {
+            Self::Creature { episode, .. } => episode.progress().tick,
+            Self::Swim { episode, .. } => episode.progress().tick,
+        }
+    }
+
+    fn max_total_ticks(&self) -> u64 {
+        match self {
+            Self::Creature { case, .. } => case.max_total_ticks(),
+            Self::Swim { .. } => SWIM_VISIT_TICKS,
+        }
+    }
+
+    fn width(&self) -> u16 {
+        match self {
+            Self::Creature { case, .. } => case.width(),
+            Self::Swim { case, .. } => case.width,
+        }
+    }
+
+    fn height(&self) -> u16 {
+        match self {
+            Self::Creature { case, .. } => case.height(),
+            Self::Swim { case, .. } => case.height,
+        }
+    }
+
+    fn entrance_right(&self) -> bool {
+        match self {
+            Self::Creature { case, .. } => case.entrance_right(),
+            Self::Swim { case, .. } => case.entrance_right,
+        }
+    }
+
+    fn done(&self) -> bool {
+        match self {
+            Self::Creature { episode, .. } => episode.progress().outcome.is_some(),
+            Self::Swim { episode, .. } => episode.done(),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Self::Creature {
+                case,
+                driver,
+                episode,
+            } => {
+                *episode = CreatureEpisode::new(*case, *driver).expect("validated replay case");
+            }
+            Self::Swim { case, episode, .. } => {
+                *episode = DuckSwimEpisode::new(*case).expect("validated swim case");
+            }
+        }
+    }
+
+    fn render_frame(&self) -> RenderFrame {
+        match self {
+            Self::Creature { episode, .. } => episode.render_frame(),
+            Self::Swim { episode, .. } => episode.render(),
+        }
+    }
+
+    #[cfg(test)]
+    fn creature_progress(&self) -> scenario_clock::duck_training::DuckProgress {
+        match self {
+            Self::Creature { episode, .. } => episode.progress(),
+            Self::Swim { .. } => panic!("expected creature playback episode"),
+        }
     }
 }
 
@@ -236,10 +412,9 @@ struct AttributionJob {
 pub(super) struct Playback {
     pub source: Option<Arc<Replay>>,
     target: PlaybackTarget,
-    case: CreatureCase,
     lesion: C3Lesion,
     driver: EpisodeDriver,
-    episode: CreatureEpisode,
+    episode: PlaybackEpisode,
     renderer: RasterRenderer,
     last_frame: Option<(u64, u32, u32)>,
     receiver: Option<Receiver<Result<Option<Decision>, String>>>,
@@ -315,10 +490,13 @@ impl Playback {
         Ok(Self::from_parts(
             Some(replay),
             target,
-            case,
             lesion,
             EpisodeDriver::External,
-            episode,
+            PlaybackEpisode::Creature {
+                case,
+                driver: EpisodeDriver::External,
+                episode,
+            },
             Some(receiver),
             trace_cancel,
             seek_hint,
@@ -359,10 +537,70 @@ impl Playback {
         Ok(Self::from_parts(
             None,
             target,
-            case,
             lesion,
             EpisodeDriver::External,
-            episode,
+            PlaybackEpisode::Creature {
+                case,
+                driver: EpisodeDriver::External,
+                episode,
+            },
+            Some(receiver),
+            trace_cancel,
+            seek_hint,
+            Some(genome),
+        ))
+    }
+
+    pub fn new_swim(
+        label: String,
+        generation: u32,
+        genome: Arc<C3Genome>,
+        case: DuckSwimCase,
+        mask_water_map: bool,
+        lesion: C3Lesion,
+        inspect: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
+        let target = PlaybackTarget::LiveSwim {
+            label,
+            generation,
+            genome: Arc::clone(&genome),
+            case,
+            mask_water_map,
+        };
+        let episode = DuckSwimEpisode::new(case).map_err(str::to_owned)?;
+        let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
+        let model = Arc::clone(&genome);
+        let trace_cancel = Arc::new(AtomicBool::new(false));
+        let seek_hint = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::clone(&trace_cancel);
+        let hint = Arc::clone(&seek_hint);
+        thread::Builder::new()
+            .name("duck-swim-replay".into())
+            .spawn(move || {
+                if let Err(e) = trace_swim_genome(
+                    model,
+                    case,
+                    mask_water_map,
+                    lesion,
+                    inspect,
+                    hint,
+                    cancel,
+                    &tx,
+                ) {
+                    let _ = tx.send(Err(e));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self::from_parts(
+            None,
+            target,
+            lesion,
+            EpisodeDriver::External,
+            PlaybackEpisode::Swim {
+                case,
+                mask_water_map,
+                episode,
+            },
             Some(receiver),
             trace_cancel,
             seek_hint,
@@ -406,10 +644,13 @@ impl Playback {
         Ok(Self::from_parts(
             None,
             target,
-            case,
             lesion,
             EpisodeDriver::External,
-            episode,
+            PlaybackEpisode::Creature {
+                case,
+                driver: EpisodeDriver::External,
+                episode,
+            },
             Some(receiver),
             trace_cancel,
             seek_hint,
@@ -423,10 +664,13 @@ impl Playback {
         Ok(Self::from_parts(
             None,
             target,
-            case,
             C3Lesion::None,
             EpisodeDriver::Scripted,
-            episode,
+            PlaybackEpisode::Creature {
+                case,
+                driver: EpisodeDriver::Scripted,
+                episode,
+            },
             None,
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicU64::new(0)),
@@ -448,10 +692,13 @@ impl Playback {
         Self::from_parts(
             Some(source),
             target,
-            case,
             C3Lesion::None,
             EpisodeDriver::External,
-            episode,
+            PlaybackEpisode::Creature {
+                case,
+                driver: EpisodeDriver::External,
+                episode,
+            },
             Some(receiver),
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicU64::new(0)),
@@ -463,10 +710,9 @@ impl Playback {
     fn from_parts(
         source: Option<Arc<Replay>>,
         target: PlaybackTarget,
-        case: CreatureCase,
         lesion: C3Lesion,
         driver: EpisodeDriver,
-        episode: CreatureEpisode,
+        episode: PlaybackEpisode,
         receiver: Option<Receiver<Result<Option<Decision>, String>>>,
         trace_cancel: Arc<AtomicBool>,
         seek_hint: Arc<AtomicU64>,
@@ -475,7 +721,6 @@ impl Playback {
         Self {
             source,
             target,
-            case,
             lesion,
             driver,
             episode,
@@ -510,7 +755,7 @@ impl Playback {
     }
 
     pub fn entrance_right(&self) -> bool {
-        self.case.entrance_right()
+        self.episode.entrance_right()
     }
 
     pub fn matches(&self, source: &Replay) -> bool {
@@ -532,20 +777,23 @@ impl Playback {
         lesion: C3Lesion,
     ) -> bool {
         self.lesion == lesion
-            && self.target.key(self.case.entrance_right()) == target.key(entrance_right)
+            && self.target.key(self.entrance_right()) == target.key(entrance_right)
     }
 
     /// Returns the recorded replay only when playback is intact (unlesioned)
     /// and running on the recorded side, so lesioned inspections never step
     /// physics or clamp termination against the intact recording.
     fn recorded_source(&self) -> Option<&Replay> {
+        let PlaybackEpisode::Creature { case, .. } = &self.episode else {
+            return None;
+        };
         (self.lesion == C3Lesion::None)
-            .then(|| self.source.as_deref().filter(|src| self.case == src.case))
+            .then(|| self.source.as_deref().filter(|src| *case == src.case))
             .flatten()
     }
 
     pub fn current_tick(&self) -> u64 {
-        self.episode.progress().tick
+        self.episode.tick()
     }
 
     pub fn total_ticks(&self) -> u64 {
@@ -554,7 +802,7 @@ impl Playback {
         } else if let Some((tick, _)) = self.terminal_outcome {
             tick.max(1)
         } else {
-            self.case.max_total_ticks().max(1)
+            self.episode.max_total_ticks().max(1)
         };
         if let Some(target) = self.pending_seek {
             base.max(target)
@@ -569,7 +817,7 @@ impl Playback {
         } else if let Some((term, _)) = self.terminal_outcome {
             term
         } else {
-            self.case.max_total_ticks()
+            self.episode.max_total_ticks()
         }
     }
 
@@ -596,17 +844,15 @@ impl Playback {
     }
 
     pub fn terminal(&self) -> bool {
-        let progress = self.episode.progress();
-        progress.outcome.is_some()
-            || self
-                .recorded_source()
-                .is_some_and(|s| progress.tick >= s.ticks())
+        let tick = self.episode.tick();
+        self.episode.done()
+            || self.recorded_source().is_some_and(|s| tick >= s.ticks())
             || (self.recorded_source().is_none() && self.error.is_some())
     }
 
     pub fn reset(&mut self) {
         self.cancel_navigation();
-        self.episode = CreatureEpisode::new(self.case, self.driver).expect("validated replay case");
+        self.episode.reset();
         self.invalidate_display();
         self.terminal_time = Duration::ZERO;
     }
@@ -620,7 +866,7 @@ impl Playback {
         if self.terminal() || self.driver == EpisodeDriver::Scripted {
             return true;
         }
-        let index = (self.episode.progress().tick / u64::from(DECISION_TICKS)) as usize;
+        let index = (self.episode.tick() / u64::from(DECISION_TICKS)) as usize;
         self.drain_to_index(index)
     }
 
@@ -683,7 +929,7 @@ impl Playback {
         if self.terminal() {
             return;
         }
-        let tick = self.episode.progress().tick;
+        let tick = self.episode.tick();
         let controls = if self.driver == EpisodeDriver::Scripted {
             DuckControls::default()
         } else if let Some(src) = self.recorded_source() {
@@ -694,22 +940,43 @@ impl Playback {
                 .and_then(|d| d.as_ref())
                 .map_or_else(DuckControls::default, |d| d.applied)
         };
-        let progress = self.episode.step(controls);
-        if let Some(outcome) = progress.outcome {
-            if self.terminal_outcome.is_none() {
-                self.terminal_outcome = Some((progress.tick, outcome));
-                self.events.push(TimelineEvent {
-                    tick: progress.tick,
-                    kind: TimelineEventKind::Terminal,
-                });
+        match &mut self.episode {
+            PlaybackEpisode::Creature { episode, .. } => {
+                let progress = episode.step(controls);
+                if let Some(outcome) = progress.outcome {
+                    if self.terminal_outcome.is_none() {
+                        self.terminal_outcome = Some((progress.tick, outcome));
+                        self.events.push(TimelineEvent {
+                            tick: progress.tick,
+                            kind: TimelineEventKind::Terminal,
+                        });
+                    }
+                }
+                if let Some(src) = self.recorded_source()
+                    && self.terminal()
+                    && progress != src.progress
+                {
+                    self.error =
+                        Some("Terminal physics differs from the scored visit in this build".into());
+                }
             }
-        }
-        if let Some(src) = self.recorded_source()
-            && self.terminal()
-            && progress != src.progress
-        {
-            self.error =
-                Some("Terminal physics differs from the scored visit in this build".into());
+            PlaybackEpisode::Swim { episode, .. } => {
+                let progress = episode.step(controls);
+                if episode.done() && self.terminal_outcome.is_none() {
+                    let outcome = if progress.completed {
+                        ClockDuckOutcome::Exited
+                    } else if progress.fell {
+                        ClockDuckOutcome::Fell
+                    } else {
+                        ClockDuckOutcome::TimedOut
+                    };
+                    self.terminal_outcome = Some((progress.tick, outcome));
+                    self.events.push(TimelineEvent {
+                        tick: progress.tick,
+                        kind: TimelineEventKind::Terminal,
+                    });
+                }
+            }
         }
     }
 
@@ -720,14 +987,13 @@ impl Playback {
         let target = target_tick.min(self.seek_upper_bound());
         self.pending_event_after = None;
         self.pending_seek = Some(target);
-        if target > self.episode.progress().tick {
+        if target > self.episode.tick() {
             self.seek_hint.store(target, Ordering::Relaxed);
         } else {
             self.seek_hint.store(0, Ordering::Relaxed);
         }
-        if target < self.episode.progress().tick {
-            self.episode =
-                CreatureEpisode::new(self.case, self.driver).expect("validated replay case");
+        if target < self.episode.tick() {
+            self.episode.reset();
             self.terminal_time = Duration::ZERO;
             self.invalidate_display();
         }
@@ -775,7 +1041,7 @@ impl Playback {
         // Any event target `t` lands at `t + 1` (displaying decision `t`), so
         // `after = current_tick` strictly advances past the current decision
         // without skipping adjacent ground-jump -> wall-kick pairs two ticks apart.
-        let after = self.episode.progress().tick;
+        let after = self.episode.tick();
         if let Some(dest) = self.next_buffered_event_after(after) {
             self.request_seek(dest);
             return Some(dest);
@@ -791,7 +1057,7 @@ impl Playback {
         self.pending_seek = None;
         self.pending_event_after = Some(after);
         self.seek_hint
-            .store(self.case.max_total_ticks(), Ordering::Relaxed);
+            .store(self.episode.max_total_ticks(), Ordering::Relaxed);
         self.advance_event_search_budget(SEEK_TICKS_PER_POLL)
     }
 
@@ -820,14 +1086,13 @@ impl Playback {
         let target = target.min(self.seek_upper_bound());
         self.pending_seek = Some(target);
         let mut progressed = false;
-        if target < self.episode.progress().tick {
-            self.episode =
-                CreatureEpisode::new(self.case, self.driver).expect("validated replay case");
+        if target < self.episode.tick() {
+            self.episode.reset();
             self.terminal_time = Duration::ZERO;
             progressed = true;
         }
         let mut stepped = 0;
-        while self.episode.progress().tick < target && !self.terminal() && stepped < max_ticks {
+        while self.episode.tick() < target && !self.terminal() && stepped < max_ticks {
             if !self.ready() {
                 break;
             }
@@ -835,7 +1100,7 @@ impl Playback {
             stepped += 1;
             progressed = true;
         }
-        if self.episode.progress().tick >= target || self.terminal() || self.error.is_some() {
+        if self.episode.tick() >= target || self.terminal() || self.error.is_some() {
             self.pending_seek = None;
             self.seek_hint.store(0, Ordering::Relaxed);
             progressed = true;
@@ -961,7 +1226,7 @@ impl Playback {
         {
             return;
         }
-        let Some(tick) = self.episode.progress().tick.checked_sub(1) else {
+        let Some(tick) = self.episode.tick().checked_sub(1) else {
             return;
         };
         let idx = (tick / u64::from(DECISION_TICKS)) as usize;
@@ -977,18 +1242,29 @@ impl Playback {
         let target_tick = decision.tick;
         let raw_outputs = decision.outputs;
         let prev_state = decision.prev_state;
-        let case = self.case;
+        enum AttrEpisodeSpec {
+            Creature(CreatureCase),
+            Swim(DuckSwimCase, bool),
+        }
+        let ep_spec = match &self.episode {
+            PlaybackEpisode::Creature { case, .. } => AttrEpisodeSpec::Creature(*case),
+            PlaybackEpisode::Swim {
+                case,
+                mask_water_map,
+                ..
+            } => AttrEpisodeSpec::Swim(*case, *mask_water_map),
+        };
         let lesion = self.lesion;
         let cached_model = self.loaded_genome.clone();
         let target = self.target.clone();
-        let recorded = (lesion == C3Lesion::None)
-            .then(|| {
-                self.source
-                    .as_ref()
-                    .filter(|src| self.case == src.case)
-                    .cloned()
-            })
-            .flatten();
+        let recorded = match &self.episode {
+            PlaybackEpisode::Creature { case, .. } if lesion == C3Lesion::None => self
+                .source
+                .as_ref()
+                .filter(|src| *case == src.case)
+                .cloned(),
+            _ => None,
+        };
         let controls_prefix: Vec<DuckControls> = if recorded.is_some() {
             Vec::new()
         } else {
@@ -1019,29 +1295,64 @@ impl Playback {
                             None => load_target_genome(&target)?
                                 .ok_or_else(|| "No neural model for attribution".to_string())?,
                         };
-                        let mut ep = CreatureEpisode::new(case, EpisodeDriver::External)?;
-                        let sensor = ep.shared_sensor()?;
-                        while ep.progress().tick < target_tick {
-                            let t = ep.progress().tick;
-                            if t.is_multiple_of(64) && worker_cancel.load(Ordering::Relaxed) {
-                                return Err("cancelled".into());
+                        let obs = match ep_spec {
+                            AttrEpisodeSpec::Creature(case) => {
+                                let mut ep = CreatureEpisode::new(case, EpisodeDriver::External)?;
+                                let sensor = ep.shared_sensor()?;
+                                while ep.progress().tick < target_tick {
+                                    let t = ep.progress().tick;
+                                    if t.is_multiple_of(64) && worker_cancel.load(Ordering::Relaxed)
+                                    {
+                                        return Err("cancelled".into());
+                                    }
+                                    let controls = if let Some(src) = &recorded {
+                                        src.controls_at(t)
+                                    } else {
+                                        controls_prefix
+                                            .get((t / u64::from(DECISION_TICKS)) as usize)
+                                            .copied()
+                                            .unwrap_or_default()
+                                    };
+                                    if ep.step(controls).outcome.is_some() {
+                                        return Err("Episode ended before target tick".into());
+                                    }
+                                }
+                                if worker_cancel.load(Ordering::Relaxed) {
+                                    return Err("cancelled".into());
+                                }
+                                ep.observation(&sensor)?
                             }
-                            let controls = if let Some(src) = &recorded {
-                                src.controls_at(t)
-                            } else {
-                                controls_prefix
-                                    .get((t / u64::from(DECISION_TICKS)) as usize)
-                                    .copied()
-                                    .unwrap_or_default()
-                            };
-                            if ep.step(controls).outcome.is_some() {
-                                return Err("Episode ended before target tick".into());
+                            AttrEpisodeSpec::Swim(case, mask_water_map) => {
+                                let mut ep = DuckSwimEpisode::new(case).map_err(str::to_owned)?;
+                                let sensor = ep.shared_sensor().map_err(str::to_owned)?;
+                                while ep.progress().tick < target_tick {
+                                    let t = ep.progress().tick;
+                                    if t.is_multiple_of(64) && worker_cancel.load(Ordering::Relaxed)
+                                    {
+                                        return Err("cancelled".into());
+                                    }
+                                    let controls = controls_prefix
+                                        .get((t / u64::from(DECISION_TICKS)) as usize)
+                                        .copied()
+                                        .unwrap_or_default();
+                                    ep.step(controls);
+                                    if ep.done() {
+                                        return Err("Swim episode ended before target tick".into());
+                                    }
+                                }
+                                if worker_cancel.load(Ordering::Relaxed) {
+                                    return Err("cancelled".into());
+                                }
+                                let mut obs = Default::default();
+                                ep.observation_with_water_map_into(
+                                    &sensor,
+                                    !mask_water_map,
+                                    &mut obs,
+                                )
+                                .map_err(str::to_owned)?;
+                                obs
                             }
-                        }
-                        if worker_cancel.load(Ordering::Relaxed) {
-                            return Err("cancelled".into());
-                        }
-                        let obs = ep.observation(&sensor)?;
+                        };
                         let attr = compute_single_tick_attribution(
                             &model,
                             &obs,
@@ -1065,19 +1376,15 @@ impl Playback {
     }
 
     pub fn decision(&self) -> Option<&Decision> {
-        self.episode
-            .progress()
-            .tick
-            .checked_sub(1)
-            .and_then(|tick| {
-                self.decisions
-                    .get((tick / u64::from(DECISION_TICKS)) as usize)?
-                    .as_ref()
-            })
+        self.episode.tick().checked_sub(1).and_then(|tick| {
+            self.decisions
+                .get((tick / u64::from(DECISION_TICKS)) as usize)?
+                .as_ref()
+        })
     }
 
     pub fn signal(&self, action: usize) -> Vec<f32> {
-        let Some(tick) = self.episode.progress().tick.checked_sub(1) else {
+        let Some(tick) = self.episode.tick().checked_sub(1) else {
             return Vec::new();
         };
         let end = self
@@ -1096,13 +1403,14 @@ impl Playback {
         max_width: u32,
         max_height: u32,
     ) -> (String, String, Option<slint::Image>) {
-        let case = self.case;
+        let case_w = u32::from(self.episode.width());
+        let case_h = u32::from(self.episode.height());
         let width = max_width
-            .min(max_height.saturating_mul(u32::from(case.width())) / u32::from(case.height()))
+            .min(max_height.saturating_mul(case_w) / case_h)
             .max(1);
-        let height = (width * u32::from(case.height()) / u32::from(case.width())).max(1);
-        let progress = self.episode.progress();
-        let key = (progress.tick, width, height);
+        let height = (width * case_h / case_w).max(1);
+        let tick = self.episode.tick();
+        let key = (tick, width, height);
         let image = if self.last_frame == Some(key) {
             None
         } else {
@@ -1125,6 +1433,12 @@ impl Playback {
                 generation,
                 genome,
                 ..
+            }
+            | PlaybackTarget::LiveSwim {
+                label,
+                generation,
+                genome,
+                ..
             } => format!(
                 "{label} · G{generation} · {}",
                 genome.id().chars().take(8).collect::<String>()
@@ -1140,52 +1454,85 @@ impl Playback {
             ),
             PlaybackTarget::Scripted { .. } => "Scripted reference".into(),
         };
-        let side = if case.entrance_right() {
+        let side = if self.entrance_right() {
             "Right"
         } else {
             "Left"
         };
         let clock = if let Some(src) = self.recorded_source() {
-            format!("{} / {}", progress.tick, src.ticks())
+            format!("{tick} / {}", src.ticks())
         } else if let Some((term, _)) = self.terminal_outcome {
-            format!("{} / {}", progress.tick, term)
+            format!("{tick} / {term}")
+        } else if matches!(self.episode, PlaybackEpisode::Swim { .. }) {
+            format!("{tick} / {SWIM_VISIT_TICKS}")
         } else {
-            progress.tick.to_string()
+            tick.to_string()
         };
-        let posture = self
-            .decision()
-            .map(|d| format!(" · {}", d.state_badge()))
-            .unwrap_or_else(|| {
-                if self.driver == EpisodeDriver::Scripted
-                    && self.episode.controls_active()
-                    && self.episode.secondary_posture()
-                {
-                    match case.task() {
-                        CreatureTask::ClockDuck => " · Ledge".into(),
-                        CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => {
-                            " · Knocked".into()
+        let details = match &self.episode {
+            PlaybackEpisode::Creature { case, episode, .. } => {
+                let progress = episode.progress();
+                let posture = self
+                    .decision()
+                    .map(|d| format!(" · {}", d.state_badge()))
+                    .unwrap_or_else(|| {
+                        if self.driver == EpisodeDriver::Scripted
+                            && episode.controls_active()
+                            && episode.secondary_posture()
+                        {
+                            match case.task() {
+                                CreatureTask::ClockDuck => " · Ledge".into(),
+                                CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => {
+                                    " · Knocked".into()
+                                }
+                            }
+                        } else {
+                            String::new()
                         }
-                    }
+                    });
+                let terminal = progress
+                    .outcome
+                    .map_or(String::new(), |o| format!(" · {o:?}"));
+                let pattern_name = match case.pattern() {
+                    engine_common::CoursePattern::ClockDuck(p) => format!("{p:?}"),
+                    engine_common::CoursePattern::SpacelingFlat(p) => p.label().to_owned(),
+                    engine_common::CoursePattern::SpacelingPlanet(p) => p.label().to_owned(),
+                };
+                format!(
+                    "{pattern_name} · {side} door · Case {} · Tick {clock}{posture}{terminal}",
+                    case.seed()
+                )
+            }
+            PlaybackEpisode::Swim {
+                case,
+                mask_water_map,
+                episode,
+            } => {
+                let p = episode.progress();
+                let kind = if case.submerged_target {
+                    "Dive"
                 } else {
-                    String::new()
-                }
-            });
-        let terminal = progress
-            .outcome
-            .map_or(String::new(), |o| format!(" · {o:?}"));
-        let pattern_name = match case.pattern() {
-            engine_common::CoursePattern::ClockDuck(p) => format!("{p:?}"),
-            engine_common::CoursePattern::SpacelingFlat(p) => p.label().to_owned(),
-            engine_common::CoursePattern::SpacelingPlanet(p) => p.label().to_owned(),
+                    "Surface"
+                };
+                let mask_tag = if *mask_water_map { " · Masked" } else { "" };
+                let terminal = if p.completed {
+                    " · Completed"
+                } else if p.fell {
+                    " · Fell"
+                } else if episode.done() {
+                    " · TimedOut"
+                } else {
+                    ""
+                };
+                format!(
+                    "Swim ({kind}) · {side} bank · Seed {} · Tick {clock} · Stage {}/{} · Sub {}%{mask_tag}{terminal}",
+                    case.seed,
+                    p.stages_reached,
+                    p.total_stages,
+                    (p.max_submerged_milli + 5) / 10,
+                )
+            }
         };
-        (
-            id,
-            format!(
-                "{pattern_name} · {side} door · Case {} · Tick {clock}{posture}{terminal}",
-                case.seed()
-            ),
-            image,
-        )
+        (id, details, image)
     }
 }
 
@@ -1256,7 +1603,7 @@ mod tests {
             player.step();
         }
         assert_eq!(player.error, None);
-        assert_eq!(player.episode.progress().tick, 60);
+        assert_eq!(player.current_tick(), 60);
     }
 
     #[test]
@@ -1654,7 +2001,7 @@ mod tests {
         assert_eq!(live.error, None);
         // Verify the lesion actually diverged from the intact recorded visit.
         assert_ne!(
-            recorded.episode.progress(),
+            recorded.episode.creature_progress(),
             {
                 let mut ep = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
                 for tick in 0..80 {
@@ -1665,8 +2012,8 @@ mod tests {
             "NoMemory lesion should diverge from intact recorded controls by tick 80"
         );
         assert_eq!(
-            recorded.episode.progress(),
-            live.episode.progress(),
+            recorded.episode.creature_progress(),
+            live.episode.creature_progress(),
             "recorded playback under a lesion must step the lesioned controls, not the intact recording"
         );
         let rec_d = recorded.decision().expect("recorded decision");
@@ -1857,5 +2204,86 @@ mod tests {
                 .any(|ev| ev.tick == 4049 && ev.kind == TimelineEventKind::WallJump),
             "terminal-tick WallJump decision delivered before channel close must be recorded"
         );
+    }
+
+    #[test]
+    fn live_swim_playback_traces_water_vision_masking_and_attribution() {
+        let genome = Arc::new(C3Genome::random(42, 0));
+        let case = DuckSwimCase {
+            seed: 7,
+            entrance_right: false,
+            width: 800,
+            height: 480,
+            submerged_target: true,
+        };
+        let mut unmasked = Playback::new_swim(
+            "Swim".into(),
+            3,
+            Arc::clone(&genome),
+            case,
+            false,
+            C3Lesion::None,
+            Arc::new(AtomicBool::new(true)),
+        )
+        .unwrap();
+        let mut masked = Playback::new_swim(
+            "Swim".into(),
+            3,
+            Arc::clone(&genome),
+            case,
+            true,
+            C3Lesion::None,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while unmasked.current_tick() < 30 || masked.current_tick() < 30 {
+            assert!(std::time::Instant::now() < deadline);
+            if unmasked.current_tick() < 30 && unmasked.ready() {
+                unmasked.step();
+            }
+            if masked.current_tick() < 30 && masked.ready() {
+                masked.step();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(unmasked.error, None);
+        assert_eq!(masked.error, None);
+
+        let (id, details, img) = unmasked.frame(320, 192);
+        assert!(id.starts_with("Swim · G3"));
+        assert!(details.contains("Swim (Dive)"));
+        assert!(details.contains("Left bank"));
+        assert!(!details.contains("Masked"));
+        assert!(img.is_some());
+
+        let (_, masked_details, _) = masked.frame(320, 192);
+        assert!(masked_details.contains("Masked"));
+
+        let d_unmasked = unmasked.decision().expect("unmasked swim decision");
+        let d_masked = masked.decision().expect("masked swim decision");
+        assert!(
+            d_unmasked.water_cells().iter().any(|&v| v > 0),
+            "unmasked swim playback must populate polar water channel"
+        );
+        assert!(
+            d_masked.water_cells().iter().all(|&v| v == 0),
+            "masked swim playback must zero the polar water channel"
+        );
+        assert!(
+            d_unmasked.attribution.is_some(),
+            "swim playback with inspect enabled must compute causal attribution"
+        );
+
+        // Rewind & reset cleanly return to tick 0.
+        unmasked.request_seek(0);
+        while unmasked.has_pending_navigation() {
+            assert!(std::time::Instant::now() < deadline);
+            let _ = unmasked.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+        }
+        assert_eq!(unmasked.current_tick(), 0);
+        unmasked.reset();
+        assert_eq!(unmasked.current_tick(), 0);
     }
 }

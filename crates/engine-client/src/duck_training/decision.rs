@@ -104,7 +104,7 @@ impl Decision {
     /// Reads one decision from a reproducible composite swim lesson with explicit
     /// `mask_water_map` handling, sharing the exact same attribution and polar
     /// rasterizer used by the Brain Inspector.
-    #[allow(dead_code, clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub fn read_swim(
         episode: &scenario_clock::duck_swim::DuckSwimEpisode,
         sensor: &PolarSensor,
@@ -281,6 +281,11 @@ impl Decision {
 
     pub fn memory_gates(&self) -> &[f32; RECURRENT_UNITS] {
         &self.gate
+    }
+
+    #[cfg(test)]
+    pub(super) fn water_cells(&self) -> &[u8] {
+        &self.water_cells
     }
 
     pub fn memory_summary(&self) -> String {

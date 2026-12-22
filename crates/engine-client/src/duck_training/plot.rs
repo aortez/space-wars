@@ -40,6 +40,8 @@ pub(super) enum ChartView {
     Doors,
     /// Population motor & skill rates over generations (`Skills` or `Motor`).
     Behavior,
+    /// Composite bank-to-bank swimming lesson stages and dive controls.
+    Swim,
     /// Adaptive 5-arm mutation shares (`fine`, `base`, `explore`, `layer`, `head`)
     /// with migration and champion-pin ticks.
     Mutation,
@@ -48,11 +50,18 @@ pub(super) enum ChartView {
 }
 
 impl ChartView {
-    pub fn next(self) -> Self {
+    pub fn next(self, has_swim: bool) -> Self {
         match self {
             Self::Progress => Self::Doors,
             Self::Doors => Self::Behavior,
-            Self::Behavior => Self::Mutation,
+            Self::Behavior => {
+                if has_swim {
+                    Self::Swim
+                } else {
+                    Self::Mutation
+                }
+            }
+            Self::Swim => Self::Mutation,
             Self::Mutation => Self::Terms,
             Self::Terms => Self::Progress,
         }
@@ -63,6 +72,7 @@ impl ChartView {
             Self::Progress => "Progress",
             Self::Doors => "Doors",
             Self::Behavior => "Behavior",
+            Self::Swim => "Swim",
             Self::Mutation => "Mutation",
             Self::Terms => "Terms",
         }
@@ -76,10 +86,36 @@ impl ChartView {
             (Self::Doors, false) => "Doors",
             (Self::Behavior, true) => "Behavior by generation",
             (Self::Behavior, false) => "Behavior",
+            (Self::Swim, true) => "Swim lesson by generation",
+            (Self::Swim, false) => "Swim",
             (Self::Mutation, true) => "Mutation arms",
             (Self::Mutation, false) => "Mutation",
             (Self::Terms, true) => "Worse door by generation",
             (Self::Terms, false) => "Score",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SwimGroup {
+    /// Two-way completion, single-visit completion, underwater, surface, and far-bank rates (%).
+    Stages,
+    /// Dive ticks, Jump-suppressed Dive ticks, swim strokes, and max immersion (%).
+    Controls,
+}
+
+impl SwimGroup {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Stages => Self::Controls,
+            Self::Controls => Self::Stages,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stages => "Stages",
+            Self::Controls => "Controls",
         }
     }
 }
@@ -332,20 +368,47 @@ fn max_of_series(series: &[Series]) -> f64 {
     m
 }
 
-fn view_as_percent(view: ChartView, term: usize, behavior_group: BehaviorGroup) -> bool {
+fn view_as_percent(
+    view: ChartView,
+    term: usize,
+    behavior_group: BehaviorGroup,
+    swim_group: SwimGroup,
+) -> bool {
     match view {
         ChartView::Terms => term == 0,
         ChartView::Behavior => behavior_group != BehaviorGroup::Walls,
+        ChartView::Swim => swim_group == SwimGroup::Stages,
         ChartView::Progress | ChartView::Doors | ChartView::Mutation => true,
     }
 }
 
 /// Builds a multi-series chart for `view` across `history` at logical `width`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn build_view(
     history: &[Trend],
     view: ChartView,
     term: usize,
     behavior_group: BehaviorGroup,
+    width: f32,
+) -> MultiPlot {
+    build_view_with_swim(
+        history,
+        view,
+        term,
+        behavior_group,
+        SwimGroup::Stages,
+        width,
+    )
+}
+
+/// Builds a multi-series chart for `view` across `history` at logical `width`,
+/// including the active [`SwimGroup`] sub-mode when `view == ChartView::Swim`.
+pub(super) fn build_view_with_swim(
+    history: &[Trend],
+    view: ChartView,
+    term: usize,
+    behavior_group: BehaviorGroup,
+    swim_group: SwimGroup,
     width: f32,
 ) -> MultiPlot {
     if history.is_empty() {
@@ -355,10 +418,10 @@ pub(super) fn build_view(
             marks: Vec::new(),
             bottom_ticks: Vec::new(),
             mix_changes: Vec::new(),
-            legend: default_legend(view, term, behavior_group),
+            legend: default_legend_with_swim(view, term, behavior_group, swim_group),
             summary_points: Vec::new(),
             maximum: 0.0,
-            as_percent: view_as_percent(view, term, behavior_group),
+            as_percent: view_as_percent(view, term, behavior_group, swim_group),
             empty_message: "Waiting for generation 1",
         };
     }
@@ -691,7 +754,7 @@ pub(super) fn build_view(
                     ]
                 })
                 .collect();
-            let as_percent = view_as_percent(view, term, behavior_group);
+            let as_percent = view_as_percent(view, term, behavior_group, swim_group);
             let raw_max = max_of_series(&series);
             let maximum = if as_percent {
                 raw_max.min(100.0)
@@ -704,7 +767,7 @@ pub(super) fn build_view(
                 marks: Vec::new(),
                 bottom_ticks: Vec::new(),
                 mix_changes,
-                legend: default_legend(view, term, behavior_group),
+                legend: default_legend_with_swim(view, term, behavior_group, swim_group),
                 summary_points,
                 maximum,
                 as_percent,
@@ -712,6 +775,224 @@ pub(super) fn build_view(
                     "Zero across these generations"
                 } else {
                     "No behavior telemetry in this range"
+                },
+            }
+        }
+        ChartView::Swim => {
+            let any_swim = history.iter().any(|g| g.swim.is_some());
+            let (series, summary_points, as_percent) = match swim_group {
+                SwimGroup::Stages => {
+                    let two_way: Vec<Option<f64>> = chunks
+                        .iter()
+                        .map(|c| {
+                            chunk_avg_opt(c, |g| {
+                                g.swim
+                                    .as_ref()
+                                    .map(|s| f64::from(s.both_ways_fraction) * 100.0)
+                            })
+                        })
+                        .collect();
+                    let comp: Vec<Option<f64>> = chunks
+                        .iter()
+                        .map(|c| {
+                            chunk_avg_opt(c, |g| {
+                                g.swim
+                                    .as_ref()
+                                    .map(|s| f64::from(s.completion_fraction) * 100.0)
+                            })
+                        })
+                        .collect();
+                    let uw: Vec<Option<f64>> = chunks
+                        .iter()
+                        .map(|c| {
+                            chunk_avg_opt(c, |g| {
+                                g.swim
+                                    .as_ref()
+                                    .and_then(|s| s.underwater_fraction)
+                                    .map(|v| f64::from(v) * 100.0)
+                            })
+                        })
+                        .collect();
+                    let surf: Vec<Option<f64>> = chunks
+                        .iter()
+                        .map(|c| {
+                            chunk_avg_opt(c, |g| {
+                                g.swim
+                                    .as_ref()
+                                    .map(|s| f64::from(s.surface_fraction) * 100.0)
+                            })
+                        })
+                        .collect();
+                    let bank: Vec<Option<f64>> = chunks
+                        .iter()
+                        .map(|c| {
+                            chunk_avg_opt(c, |g| {
+                                g.swim
+                                    .as_ref()
+                                    .map(|s| f64::from(s.far_bank_fraction) * 100.0)
+                            })
+                        })
+                        .collect();
+                    let summary = (0..n_pts)
+                        .map(|i| [two_way[i].unwrap_or(0.0), comp[i].unwrap_or(0.0)])
+                        .collect();
+                    (
+                        vec![
+                            Series {
+                                values: surf,
+                                color: MEAN,
+                                dashed: false,
+                                step: false,
+                                band: None,
+                            },
+                            Series {
+                                values: uw,
+                                color: CYAN,
+                                dashed: true,
+                                step: false,
+                                band: None,
+                            },
+                            Series {
+                                values: bank,
+                                color: CORAL,
+                                dashed: false,
+                                step: false,
+                                band: None,
+                            },
+                            Series {
+                                values: comp,
+                                color: GREEN,
+                                dashed: false,
+                                step: false,
+                                band: None,
+                            },
+                            Series {
+                                values: two_way,
+                                color: CHAMP,
+                                dashed: false,
+                                step: false,
+                                band: None,
+                            },
+                        ],
+                        summary,
+                        true,
+                    )
+                }
+                SwimGroup::Controls => {
+                    let dive: Vec<Option<f64>> = chunks
+                        .iter()
+                        .map(|c| {
+                            chunk_avg_opt(c, |g| {
+                                g.swim.as_ref().map(|s| f64::from(s.mean_dive_ticks))
+                            })
+                        })
+                        .collect();
+                    let supp: Vec<Option<f64>> = chunks
+                        .iter()
+                        .map(|c| {
+                            chunk_avg_opt(c, |g| {
+                                g.swim
+                                    .as_ref()
+                                    .map(|s| f64::from(s.mean_suppressed_dive_ticks))
+                            })
+                        })
+                        .collect();
+                    let strokes: Vec<Option<f64>> = chunks
+                        .iter()
+                        .map(|c| {
+                            chunk_avg_opt(c, |g| {
+                                g.swim.as_ref().map(|s| f64::from(s.mean_swim_strokes))
+                            })
+                        })
+                        .collect();
+                    let sub_pct: Vec<Option<f64>> = chunks
+                        .iter()
+                        .map(|c| {
+                            chunk_avg_opt(c, |g| {
+                                g.swim
+                                    .as_ref()
+                                    .map(|s| f64::from(s.mean_max_submerged) * 100.0)
+                            })
+                        })
+                        .collect();
+                    let summary = (0..n_pts)
+                        .map(|i| [dive[i].unwrap_or(0.0), supp[i].unwrap_or(0.0)])
+                        .collect();
+                    (
+                        vec![
+                            Series {
+                                values: sub_pct,
+                                color: MEAN,
+                                dashed: false,
+                                step: false,
+                                band: None,
+                            },
+                            Series {
+                                values: strokes,
+                                color: GREEN,
+                                dashed: false,
+                                step: false,
+                                band: None,
+                            },
+                            Series {
+                                values: supp,
+                                color: RED,
+                                dashed: true,
+                                step: false,
+                                band: None,
+                            },
+                            Series {
+                                values: dive,
+                                color: CYAN,
+                                dashed: false,
+                                step: false,
+                                band: None,
+                            },
+                        ],
+                        summary,
+                        false,
+                    )
+                }
+            };
+            let mut bottom_ticks = Vec::new();
+            let mut prev_live: Option<String> = None;
+            let span = (n_pts.saturating_sub(1)).max(1) as f32;
+            for (i, c) in chunks.iter().enumerate() {
+                let mut changed = false;
+                for g in *c {
+                    let cur = g
+                        .swim
+                        .as_ref()
+                        .and_then(|s| s.live_champion.as_ref())
+                        .map(|l| l.genome.clone());
+                    if cur.is_some() && cur != prev_live {
+                        changed = true;
+                        prev_live = cur;
+                    }
+                }
+                if changed {
+                    bottom_ticks.push((i as f32 / span, NEW));
+                }
+            }
+            let maximum = if as_percent {
+                max_of_series(&series).min(100.0)
+            } else {
+                max_of_series(&series)
+            };
+            MultiPlot {
+                series,
+                guides: Vec::new(),
+                marks: Vec::new(),
+                bottom_ticks,
+                mix_changes,
+                legend: default_legend_with_swim(view, term, behavior_group, swim_group),
+                summary_points,
+                maximum,
+                as_percent,
+                empty_message: if any_swim {
+                    "Zero across these generations"
+                } else {
+                    "Swim lesson off in this range"
                 },
             }
         }
@@ -903,6 +1184,15 @@ pub(super) fn default_legend(
     term: usize,
     behavior_group: BehaviorGroup,
 ) -> Vec<LegendSpec> {
+    default_legend_with_swim(view, term, behavior_group, SwimGroup::Stages)
+}
+
+fn default_legend_with_swim(
+    view: ChartView,
+    term: usize,
+    behavior_group: BehaviorGroup,
+    swim_group: SwimGroup,
+) -> Vec<LegendSpec> {
     match view {
         ChartView::Progress => vec![
             LegendSpec {
@@ -1002,6 +1292,57 @@ pub(super) fn default_legend(
                 LegendSpec {
                     label: "WS %",
                     color: CYAN,
+                    dot: false,
+                },
+            ],
+        },
+        ChartView::Swim => match swim_group {
+            SwimGroup::Stages => vec![
+                LegendSpec {
+                    label: "2-Way",
+                    color: CHAMP,
+                    dot: false,
+                },
+                LegendSpec {
+                    label: "Comp",
+                    color: GREEN,
+                    dot: false,
+                },
+                LegendSpec {
+                    label: "UW",
+                    color: CYAN,
+                    dot: false,
+                },
+                LegendSpec {
+                    label: "Surf",
+                    color: MEAN,
+                    dot: false,
+                },
+                LegendSpec {
+                    label: "Bank",
+                    color: CORAL,
+                    dot: false,
+                },
+            ],
+            SwimGroup::Controls => vec![
+                LegendSpec {
+                    label: "Dive",
+                    color: CYAN,
+                    dot: false,
+                },
+                LegendSpec {
+                    label: "Supp",
+                    color: RED,
+                    dot: false,
+                },
+                LegendSpec {
+                    label: "Strk",
+                    color: GREEN,
+                    dot: false,
+                },
+                LegendSpec {
+                    label: "Sub%",
+                    color: MEAN,
                     dot: false,
                 },
             ],
@@ -1308,16 +1649,25 @@ pub(super) enum RaceMetric {
     Falls,
     /// Population run-held rate (0–100%).
     Run,
+    /// Population composite swim completion rate (0–100%).
+    Swim,
 }
 
 impl RaceMetric {
-    pub fn next(self) -> Self {
+    pub fn next(self, has_swim: bool) -> Self {
         match self {
             Self::Progress => Self::ChampExits,
             Self::ChampExits => Self::PopExits,
             Self::PopExits => Self::Falls,
             Self::Falls => Self::Run,
-            Self::Run => Self::Progress,
+            Self::Run => {
+                if has_swim {
+                    Self::Swim
+                } else {
+                    Self::Progress
+                }
+            }
+            Self::Swim => Self::Progress,
         }
     }
 
@@ -1328,6 +1678,7 @@ impl RaceMetric {
             Self::PopExits => "Pop %",
             Self::Falls => "Fall %",
             Self::Run => "Run %",
+            Self::Swim => "Swim %",
         }
     }
 
@@ -1689,6 +2040,7 @@ mod tests {
             champion_worse_exits: best.round().max(0.0) as u32,
             promoted,
             behavior: None,
+            swim: None,
             mutation_arms: None,
             migrated: false,
             champion_pinned: false,
@@ -1841,6 +2193,7 @@ mod tests {
                         wall_slide_fraction: 0.025,
                         ..Default::default()
                     }),
+                    swim: None,
                     mutation_arms: Some([0.22, 0.18, 0.10, 0.14, 0.10, 0.12, 0.14]),
                     migrated: g == 25 || g == 50,
                     champion_pinned: g == 12,
@@ -2083,6 +2436,7 @@ mod tests {
                     champion_worse_exits: 4,
                     promoted: g == 5_000,
                     behavior: None,
+                    swim: None,
                     mutation_arms: None,
                     migrated: false,
                     champion_pinned: false,
@@ -2110,5 +2464,111 @@ mod tests {
         assert_eq!(last100.len(), 100);
         assert_eq!(last100.first().unwrap().generation, 24_901);
         assert_eq!(last100.last().unwrap().generation, 25_000);
+    }
+
+    #[test]
+    fn swim_chart_and_race_metric_gate_and_render_cleanly() {
+        use engine_agent::duck_recipe::Fitness;
+        use engine_agent::trainer::{
+            CurriculumReviewMode, LiveChampion, LiveChampionContext, MirrorAggregation, SwimSummary,
+        };
+        use scenario_clock::duck_swim::{DuckSwimPairFitness, DuckSwimScore};
+
+        // Dry runs omit Swim from both chart and Runs Dashboard race metric cycles.
+        assert_eq!(ChartView::Behavior.next(false), ChartView::Mutation);
+        assert_eq!(ChartView::Behavior.next(true), ChartView::Swim);
+        assert_eq!(ChartView::Swim.next(true), ChartView::Mutation);
+        assert_eq!(RaceMetric::Run.next(false), RaceMetric::Progress);
+        assert_eq!(RaceMetric::Run.next(true), RaceMetric::Swim);
+        assert_eq!(RaceMetric::Swim.next(true), RaceMetric::Progress);
+        assert_eq!(RaceMetric::Swim.label(), "Swim %");
+
+        let live = LiveChampion {
+            genome: "deadbeef".into(),
+            generation: 4,
+            context: LiveChampionContext {
+                tier: Some(1),
+                case_mix: vec![CoursePattern::ClockDuck(Pattern::Overhangs)],
+                cases_per_generation: 6,
+                curriculum_review: CurriculumReviewMode::PrimaryRobustRetention,
+                mirror_aggregation: MirrorAggregation::default(),
+                mask_water_map: false,
+            },
+            dry_fitness: Fitness::default(),
+            swim_both_ways: 1,
+            swim_completed: 2,
+            swim_visits: 2,
+            swim_median: DuckSwimPairFitness {
+                worse: DuckSwimScore::default(),
+                better: DuckSwimScore::default(),
+            },
+        };
+        let history: Vec<Trend> = (1..=6)
+            .map(|g| {
+                let mut t = trend(g, 2.0, 1.0, g == 4);
+                let submerged_case = g != 2;
+                t.swim = Some(SwimSummary {
+                    submerged_case,
+                    completion_fraction: 0.1 * g as f32,
+                    both_ways_fraction: 0.05 * g as f32,
+                    underwater_fraction: submerged_case.then_some(0.12 * g as f32),
+                    surface_fraction: 0.15 * g as f32,
+                    far_bank_fraction: 0.1 * g as f32,
+                    mean_stages: 0.5 * g as f32,
+                    mean_leg_progress: 0.4,
+                    mean_max_submerged: 0.6,
+                    mean_dive_ticks: 18.0 * g as f32,
+                    mean_swim_strokes: 4.0 * g as f32,
+                    mean_suppressed_dive_ticks: 3.0 * g as f32,
+                    nes_pairs: 16,
+                    nes_dry_ties: 4,
+                    nes_conflicts: 2,
+                    nes_wet_decided: 4,
+                    best_swim: DuckSwimPairFitness {
+                        worse: DuckSwimScore::default(),
+                        better: DuckSwimScore::default(),
+                    },
+                    live_champion: (g >= 4).then(|| {
+                        let mut c = live.clone();
+                        if g >= 6 {
+                            c.genome = "cafebabe".into();
+                            c.generation = 6;
+                        }
+                        c
+                    }),
+                });
+                t
+            })
+            .collect();
+
+        let stages = build_view_with_swim(
+            &history,
+            ChartView::Swim,
+            0,
+            BehaviorGroup::Skills,
+            SwimGroup::Stages,
+            400.0,
+        );
+        assert_eq!(stages.series.len(), 5);
+        // Series 1 is `uw` (underwater reach): None on surface-only gen 2, Some on submerged gen 3.
+        assert_eq!(stages.series[1].values[1], None);
+        assert!(stages.series[1].values[2].is_some());
+        // Bottom ticks mark LiveChampion promotions (gen 4 and gen 6).
+        assert_eq!(stages.bottom_ticks.len(), 2);
+        let img = stages.image(160, 80, 1.0);
+        assert!(img.as_slice().iter().any(|p| p.a > 200));
+
+        let controls = build_view_with_swim(
+            &history,
+            ChartView::Swim,
+            0,
+            BehaviorGroup::Skills,
+            SwimGroup::Controls,
+            400.0,
+        );
+        assert_eq!(controls.series.len(), 4);
+        assert!(!controls.as_percent);
+        let c_img = controls.image(160, 80, 1.0);
+        assert!(c_img.as_slice().iter().any(|p| p.a > 200));
     }
 }

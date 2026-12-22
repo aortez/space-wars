@@ -211,6 +211,7 @@ struct Trend {
     /// A robust check made the generation's leader champion.
     promoted: bool,
     behavior: Option<GenerationBehavior>,
+    swim: Option<engine_agent::trainer::SwimSummary>,
     /// Share of [`MutationArm::ALL`] (`[Fine, Base, Explore, Layer, Head, Unit, Nes]`) from
     /// `mutation_stats` when available.
     mutation_arms: Option<[f32; MutationArm::ALL.len()]>,
@@ -249,6 +250,7 @@ impl Trend {
             champion_worse_exits: r.champion.fitness.worse.exits,
             promoted: r.robust.as_ref().is_some_and(|check| check.promoted),
             behavior: r.behavior,
+            swim: r.swim.clone(),
             mutation_arms,
             migrated: r.mutation_stats.as_ref().is_some_and(|ms| ms.migrated),
             champion_pinned: r
@@ -393,6 +395,8 @@ struct View {
     best_lens: inspector::BestLens,
     random_course: Option<CreatureCase>,
     random_seq: u64,
+    swim_course: Option<scenario_clock::duck_swim::DuckSwimCase>,
+    swim_seq: u64,
     random_salt: u64,
     pending_challenge_adopt: bool,
     last_follow: bool,
@@ -413,8 +417,10 @@ struct View {
     /// tier baseline (including automatic graduation re-baselining).
     champ_tier_baseline: Option<(u8, usize, u32)>,
     last_behavior: Option<GenerationBehavior>,
+    last_swim: Option<engine_agent::trainer::SwimSummary>,
     chart_view: plot::ChartView,
     behavior_group: plot::BehaviorGroup,
+    swim_group: plot::SwimGroup,
     chart_scope: plot::ChartScope,
     stop_armed_until: Option<Instant>,
     system_history: VecDeque<(Option<f32>, f32)>,
@@ -845,11 +851,13 @@ impl Client {
         }
         match id {
             "training.duck.chart_view" => {
-                view.chart_view = view.chart_view.next();
+                view.chart_view = view.chart_view.next(view.has_swim());
             }
             "training.duck.term" => {
                 if view.chart_view == plot::ChartView::Behavior {
                     view.behavior_group = view.behavior_group.next();
+                } else if view.chart_view == plot::ChartView::Swim {
+                    view.swim_group = view.swim_group.next();
                 } else {
                     view.chart_view = plot::ChartView::Terms;
                     w.set_duck_term((w.get_duck_term() + 1) % TERM_COUNT);
@@ -869,7 +877,7 @@ impl Client {
                 view.chart_scope = view.chart_scope.next();
             }
             "training.duck.lens" => {
-                view.best_lens = view.best_lens.next();
+                view.best_lens = view.best_lens.next(view.has_swim());
                 view.pending_challenge_adopt = view.best_lens == inspector::BestLens::Challenge;
                 view.pinned_live_best = None;
                 match view.best_lens {
@@ -880,6 +888,11 @@ impl Client {
                             .is_none_or(|c| c.pattern() != view.active_pattern())
                         {
                             view.roll_random_course();
+                        }
+                    }
+                    inspector::BestLens::Swim => {
+                        if view.swim_course.is_none() {
+                            view.roll_swim_course();
                         }
                     }
                     inspector::BestLens::Best => {}
@@ -1246,6 +1259,8 @@ impl View {
             best_lens: inspector::BestLens::Best,
             random_course: None,
             random_seq: 0,
+            swim_course: None,
+            swim_seq: 0,
             random_salt: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(1, |d| d.as_nanos() as u64)
@@ -1267,8 +1282,10 @@ impl View {
             last_curriculum_tier: None,
             champ_tier_baseline: None,
             last_behavior: None,
+            last_swim: None,
             chart_view: plot::ChartView::Progress,
             behavior_group: plot::BehaviorGroup::Skills,
+            swim_group: plot::SwimGroup::Stages,
             chart_scope: plot::ChartScope::All,
             stop_armed_until: None,
             system_history: VecDeque::with_capacity(SYSTEM_HISTORY_LEN),
@@ -1372,6 +1389,7 @@ impl View {
         self.brain_save_notice = None;
         self.best_lens = inspector::BestLens::Best;
         self.random_course = None;
+        self.swim_course = None;
         self.pending_challenge_adopt = false;
         self.last_follow = true;
         self.challenge.reset();
@@ -1395,8 +1413,10 @@ impl View {
         self.last_curriculum_tier = None;
         self.champ_tier_baseline = None;
         self.last_behavior = None;
+        self.last_swim = None;
         self.chart_view = plot::ChartView::Progress;
         self.behavior_group = plot::BehaviorGroup::Skills;
+        self.swim_group = plot::SwimGroup::Stages;
         self.chart_scope = plot::ChartScope::All;
         self.stop_armed_until = None;
         w.set_duck_chart_view_label(self.chart_view.label().into());
@@ -1543,6 +1563,12 @@ impl View {
         Ok(())
     }
 
+    fn has_swim(&self) -> bool {
+        self.config.swim_lesson
+            || self.last_swim.is_some()
+            || self.history.iter().any(|g| g.swim.is_some())
+    }
+
     fn apply_summary(&mut self, record: &GenerationSummary) {
         self.scored_config = Some(record.config.clone());
         self.last_phase = Some(record.phase);
@@ -1550,6 +1576,7 @@ impl View {
         self.last_elapsed_seconds = record.elapsed_seconds;
         self.last_mutation = Some(record.mutation);
         self.last_behavior = record.behavior;
+        self.last_swim = record.swim.clone();
         if let Some(grad) = &record.curriculum_graduation {
             self.last_curriculum_tier = Some(grad.to_tier);
             self.champ_tier_baseline = Some((
@@ -2081,8 +2108,26 @@ impl View {
         );
         w.set_duck_phase_badge(phase_label.into());
         w.set_duck_phase_tone(phase_tone);
-        let (beh_summary, beh_alert, beh_tone) =
+        let (mut beh_summary, beh_alert, beh_tone) =
             behavior_summary_and_alert(score_cfg.task, self.last_behavior);
+        if let Some(swim) = &self.last_swim {
+            let live_tag = swim.live_champion.as_ref().map_or_else(String::new, |l| {
+                format!(" · Live G{} ({}/4)", l.generation, l.swim_both_ways)
+            });
+            let swim_str = format!(
+                "Swim {:.0}% (2w {:.0}%) · Dive {:.0}t · Sup {:.0}t{live_tag}",
+                swim.completion_fraction * 100.0,
+                swim.both_ways_fraction * 100.0,
+                swim.mean_dive_ticks,
+                swim.mean_suppressed_dive_ticks,
+            );
+            if beh_summary.is_empty() {
+                beh_summary = swim_str;
+            } else {
+                beh_summary.push_str(" · ");
+                beh_summary.push_str(&swim_str);
+            }
+        }
         w.set_duck_behavior_summary(beh_summary.into());
         w.set_duck_behavior_alert(beh_alert.into());
         w.set_duck_behavior_alert_tone(beh_tone);
@@ -2230,9 +2275,17 @@ impl View {
         let index = w.get_duck_term().clamp(0, names.len() as i32 - 1) as usize;
         let scoped = self.chart_scope.slice(&self.history);
         let (width, height) = self.plot_size.get();
-        let plot = plot::build_view(scoped, self.chart_view, index, self.behavior_group, width);
+        let plot = plot::build_view_with_swim(
+            scoped,
+            self.chart_view,
+            index,
+            self.behavior_group,
+            self.swim_group,
+            width,
+        );
         let sub_label = match self.chart_view {
             plot::ChartView::Behavior => self.behavior_group.label(),
+            plot::ChartView::Swim => self.swim_group.label(),
             plot::ChartView::Terms => names[index],
             _ => "",
         };
@@ -4832,5 +4885,83 @@ mod tests {
         assert_eq!(w.get_duck_inspect(), 1);
         view.brain_command(&w, "training.duck.brain.best").unwrap();
         assert_eq!(w.get_duck_inspect(), -1);
+    }
+
+    #[test]
+    fn swim_lens_and_chart_cycle_appear_only_for_swim_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut trainer = Trainer::new(
+            TrainerConfig {
+                population: 4,
+                cases_per_generation: 1,
+                generations: 1,
+                seed: 23,
+                case_mix: vec![CoursePattern::ClockDuck(Pattern::Steps)],
+                swim_lesson: true,
+                ..Default::default()
+            },
+            dir.path().to_path_buf(),
+        )
+        .unwrap();
+        let g1 = trainer.run_generation().unwrap();
+        assert!(g1.swim.is_some());
+
+        let (w, mut view) = make_test_view();
+        // Dry run before any swim summary: Swim lens and Swim chart are omitted.
+        view.config.swim_lesson = false;
+        assert!(!view.has_swim());
+        assert_eq!(
+            inspector::BestLens::Random.next(view.has_swim()),
+            inspector::BestLens::Best
+        );
+
+        // Swim-enabled run exposes Swim in both BestLens and ChartView cycles.
+        view.config.swim_lesson = true;
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_history(false);
+        w.set_duck_job(true);
+        w.set_training_preview_mode(2);
+        w.set_training_preview_speed(0);
+        w.set_training_preview_follow(true);
+        view.source = Some(RunSource::Local(dir.path().to_path_buf()));
+        view.event(&w, Event::Finished(Box::new(g1)));
+        view.state = State::Running;
+        view.publish(&w);
+
+        assert!(view.has_swim());
+        assert_eq!(
+            inspector::BestLens::Random.next(view.has_swim()),
+            inspector::BestLens::Swim
+        );
+        assert!(
+            w.get_duck_behavior_summary().contains("Swim"),
+            "behavior summary should include compact swim readout: {}",
+            w.get_duck_behavior_summary()
+        );
+
+        // Switch pane 1 into Swim lens, verify live playback boots and Next rolls a new swim seed.
+        view.best_lens = inspector::BestLens::Swim;
+        view.roll_swim_course();
+        view.sync_compare_properties(&w);
+        view.play(&w);
+        assert_eq!(w.get_duck_best_lens_label(), "Swim");
+        assert_eq!(w.get_duck_right_heading(), "Swim lesson");
+        let first_swim = view.swim_course.expect("first swim case");
+        view.advance_random_course(&w);
+        assert_eq!(view.best_lens, inspector::BestLens::Swim);
+        let second_swim = view.swim_course.expect("second swim case");
+        assert_ne!(first_swim.seed, second_swim.seed);
+        assert_ne!(first_swim.entrance_right, second_swim.entrance_right);
+
+        // Switch chart into Swim and cycle sub-groups (Stages -> Controls).
+        view.chart_view = plot::ChartView::Swim;
+        view.publish(&w);
+        assert_eq!(w.get_duck_chart_view_label(), "Swim");
+        assert_eq!(w.get_duck_chart_sub_label(), "Stages");
+        view.swim_group = view.swim_group.next();
+        view.publish(&w);
+        assert_eq!(w.get_duck_chart_sub_label(), "Controls");
     }
 }

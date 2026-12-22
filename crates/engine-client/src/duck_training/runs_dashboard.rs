@@ -212,8 +212,14 @@ impl RunsDashboardState {
         self.dirty_header = true;
     }
 
+    fn has_swim_history(&self) -> bool {
+        self.histories
+            .values()
+            .any(|(_, hist)| hist.iter().any(|g| g.swim.is_some()))
+    }
+
     pub fn cycle_metric(&mut self) {
-        self.race_metric = self.race_metric.next();
+        self.race_metric = self.race_metric.next(self.has_swim_history());
         self.dirty_chart = true;
         self.dirty_header = true;
     }
@@ -740,6 +746,10 @@ fn metric_value(g: &GenerationSummary, metric: RaceMetric) -> Option<f64> {
         }
         RaceMetric::Falls => g.behavior.map(|b| f64::from(b.fall_fraction) * 100.0),
         RaceMetric::Run => g.behavior.map(|b| f64::from(b.run_fraction) * 100.0),
+        RaceMetric::Swim => g
+            .swim
+            .as_ref()
+            .map(|s| f64::from(s.completion_fraction) * 100.0),
     }
 }
 
