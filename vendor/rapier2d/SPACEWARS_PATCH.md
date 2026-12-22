@@ -215,9 +215,16 @@ These Rust files and the diagnostic feature in `Cargo.toml` are the
 complete source/configuration differences from the published crate. See
 `docs/picade-late-match-physics.md` for the retained inputs and qualification.
 
-The bit-exact Orbital Escape performance pass adds three 2D-only optimizations
+The bit-exact Orbital Escape performance pass adds four 2D-only optimizations
 that preserve contact pairs, cast ordering, solver impulses and snapshot bytes:
 
+- `src/geometry/broad_phase_bvh.rs` and `src/geometry/pair_bits.rs` back
+  `BroadPhaseBvh`'s active-pair tracking with a bounded `PairBits` membership
+  and per-frame seen bitset plus a linear `Vec` of ordered pairs (preserving
+  the exact `Vec<((ColliderHandle, ColliderHandle), u32)>` snapshot wire format
+  and `AddPair`/`DeletePair` order, with overflow fallback above 1,024 slots).
+  This eliminates per-pair hashing in `pairs_collector` and full `IndexMap`
+  rebuilds during `retain`.
 - `src/dynamics/ccd/ccd_solver.rs` partitions colliders around a sampled median
   active velocity (`ComovingPartition`) whenever at least 16 CCD-active bodies
   exist, preserving BVH depth-first leaf order for tie-breaking. Co-moving
@@ -232,16 +239,29 @@ that preserve contact pairs, cast ordering, solver impulses and snapshot bytes:
   `world/tests/compound.rs` exercises the partition and outlier hits.
 - `src/geometry/narrow_phase.rs` hoists empty-joint-set checks outside the
   contact-graph loop, rejects shapes strictly inside a polyline's clear
-  interior disk, clears composite manifolds alongside `pair.workspace` on
-  `ColliderChanges::SHAPE`, and matches `(Compound, Convex)` and
-  `(Compound, Compound)` manifolds in place on `pair.manifolds` without
-  allocating per-pair `HashMap` workspaces or reallocating the manifold vector
-  each step. Empty `(Polyline, Convex)` BVH queries also avoid workspace
-  allocation, and empty manifold lists skip material/dominance setup.
+  interior disk, handles `(Ball, Ball)` directly before pose inversion and
+  virtual dispatch (with an opt-in non-serialized `set_skip_empty_ball_manifolds`
+  flag reset by `set_query_dispatcher` and coordinate-scaled separation margin
+  to preserve exact `inv_mul` boundary behavior), clears composite manifolds
+  alongside `pair.workspace` on `ColliderChanges::SHAPE`, rejects separated
+  `(ConvexPolygon, Ball)` compound leaves by conservative edge-normal
+  separating axis before Parry's GJK projection, and matches
+  `(Compound, Convex)` and `(Compound, Compound)` manifolds in place on
+  `pair.manifolds` without allocating per-pair `HashMap` workspaces or
+  reallocating the manifold vector each step. Empty `(Polyline, Convex)` BVH
+  queries also avoid workspace allocation, empty manifold lists skip
+  material/dominance setup, and `contact_pairs_with` /
+  `try_for_each_contact_pair_with` iterate contact edges directly without
+  unused endpoint lookups.
 - `src/dynamics/solver/` hoists step-constant `IntegrationParameters` scalars
-  out of the 2D contact constraint loop and specializes 1-contact and 1-body
-  (static-ground) 2D Coulomb-friction PGS iterations directly without enum
-  dispatch, keeping identical floating-point arithmetic and warmstart writes.
+  out of the 2D contact constraint loop, reserves a trailing zeroed dummy slot
+  in `SolverBodies` so single-contact isotropic-mass 2D constraints
+  (`Contact2dOne`, 100 bytes hot / `Contact2dOneCold` cold, with precomputed
+  `dir1 * im` and hoisted `cfm_factor`) solve and warmstart branchlessly,
+  fuses `update` and `warmstart` into a single pass per substep, and
+  specializes 1-contact and 1-body 2D Coulomb-friction PGS loops directly
+  without enum dispatch, keeping identical floating-point arithmetic, PGS order
+  and warmstart writes.
 
 Upstream metadata identifies commit
 `a1ef31035613154dfb97a9e1d480c6a5eb9d0010`, with a dirty publishing tree; the

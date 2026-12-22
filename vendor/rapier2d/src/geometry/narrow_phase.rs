@@ -75,6 +75,11 @@ pub struct NarrowPhase {
     // Derived from the contact graph. A restored snapshot needs one lazy rebuild.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     contact_slots: Option<PairBits>,
+    // When true, separated ball-ball pairs with no existing manifold or
+    // workspace skip allocating an empty manifold, matching custom dispatchers
+    // that only allocate a ball-ball manifold when a contact point exists.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    skip_empty_ball_manifolds: bool,
 }
 
 pub(crate) type ContactManifoldIndex = usize;
@@ -102,6 +107,7 @@ impl NarrowPhase {
             intersection_graph: InteractionGraph::new(),
             graph_indices: Coarena::new(),
             contact_slots: Some(PairBits::default()),
+            skip_empty_ball_manifolds: false,
         }
     }
 
@@ -120,6 +126,13 @@ impl NarrowPhase {
         D: 'static + PersistentQueryDispatcher<ContactManifoldData, ContactData>,
     {
         self.query_dispatcher = Arc::new(dispatcher);
+        self.skip_empty_ball_manifolds = false;
+    }
+
+    /// Opt into skipping empty manifold allocation for separated ball-ball
+    /// pairs that have no existing manifold or workspace.
+    pub fn set_skip_empty_ball_manifolds(&mut self, skip: bool) {
+        self.skip_empty_ball_manifolds = skip;
     }
 
     /// The contact graph containing all contact pairs and their contact information.
@@ -136,16 +149,21 @@ impl NarrowPhase {
     ///
     /// It is strongly recommended to use the [`NarrowPhase::contact_pairs_with`] method instead. This
     /// method can be used if the generation number of the collider handle isn't known.
+    #[inline]
     pub fn contact_pairs_with_unknown_gen(
         &self,
         collider: u32,
     ) -> impl Iterator<Item = &ContactPair> {
         self.graph_indices
             .get_unknown_gen(collider)
-            .map(|id| id.contact_graph_index)
+            .map(|id| {
+                self.contact_graph
+                    .graph
+                    .edges(id.contact_graph_index)
+                    .map(|e| e.weight())
+            })
             .into_iter()
-            .flat_map(move |id| self.contact_graph.interactions_with(id))
-            .map(|pair| pair.2)
+            .flatten()
     }
 
     /// All the contact pairs involving the given collider.
@@ -153,16 +171,41 @@ impl NarrowPhase {
     /// The returned contact pairs identify pairs of colliders with intersecting bounding-volumes.
     /// To check if any geometric contact happened between the collider shapes, check
     /// [`ContactPair::has_any_active_contact`].
+    #[inline]
     pub fn contact_pairs_with(
         &self,
         collider: ColliderHandle,
     ) -> impl Iterator<Item = &ContactPair> {
         self.graph_indices
             .get(collider.0)
-            .map(|id| id.contact_graph_index)
+            .map(|id| {
+                self.contact_graph
+                    .graph
+                    .edges(id.contact_graph_index)
+                    .map(|e| e.weight())
+            })
             .into_iter()
-            .flat_map(move |id| self.contact_graph.interactions_with(id))
-            .map(|pair| pair.2)
+            .flatten()
+    }
+
+    /// Visits each contact pair incident to `collider` without iterator adapter
+    /// overhead or unused endpoint lookups. Stops early when `visit` returns
+    /// `true`.
+    #[inline]
+    pub fn try_for_each_contact_pair_with(
+        &self,
+        collider: ColliderHandle,
+        mut visit: impl FnMut(&ContactPair) -> bool,
+    ) -> bool {
+        let Some(id) = self.graph_indices.get(collider.0) else {
+            return false;
+        };
+        for edge in self.contact_graph.graph.edges(id.contact_graph_index) {
+            if visit(edge.weight()) {
+                return true;
+            }
+        }
+        false
     }
 
     /// All the intersection pairs involving the given collider.
@@ -866,6 +909,8 @@ impl NarrowPhase {
         events: &dyn EventHandler,
     ) {
         let query_dispatcher = &*self.query_dispatcher;
+        #[cfg(feature = "dim2")]
+        let skip_empty_ball_manifolds = self.skip_empty_ball_manifolds;
         let has_impulse_joints = !impulse_joints.is_empty();
         let has_multibody_joints = !multibody_joints.multibodies.is_empty();
         #[cfg(all(feature = "dim2", not(feature = "parallel")))]
@@ -1036,6 +1081,68 @@ impl NarrowPhase {
                 #[cfg(feature = "dim2")]
                 let (ty1, ty2) = (co1.shape.shape_type(), co2.shape.shape_type());
 
+                // Fast path for ball-ball pairs before relative pose inversion
+                // and virtual query dispatch. Preserves existing empty-manifold
+                // counts (and MODIFY_SOLVER_CONTACTS hook calls) identically.
+                #[cfg(feature = "dim2")]
+                if ty1 == parry::shape::ShapeType::Ball && ty2 == parry::shape::ShapeType::Ball {
+                    let ball1 = co1.shape.as_ball().unwrap();
+                    let ball2 = co2.shape.as_ball().unwrap();
+                    let d = co2.pos.translation - co1.pos.translation;
+                    let max_dist = ball1.radius + ball2.radius + effective_prediction_distance;
+                    // Account for f32 rotation cancellation inside `co1.pos.inv_mul(&co2.pos)`
+                    // at large world coordinates so this prefilter never rejects a pair whose
+                    // `pos12.translation` would fall inside `max_dist`.
+                    let coord_scale = co1.pos.translation.x.abs() + co1.pos.translation.y.abs();
+                    let safe = max_dist * 1.001 + 1.0e-4 + coord_scale * 4.0e-6;
+                    if d.length_squared() > safe * safe {
+                        if pair.manifolds.is_empty() {
+                            if skip_empty_ball_manifolds && pair.workspace.is_none() {
+                                if !had_any_active_contact {
+                                    return;
+                                }
+                                break 'emit_events;
+                            }
+                        } else if !active_hooks.contains(ActiveHooks::MODIFY_SOLVER_CONTACTS) {
+                            pair.manifolds[0].points.clear();
+                            pair.manifolds[0].data.solver_contacts.clear();
+                            break 'emit_events;
+                        }
+                    }
+
+                    let pos12 = co1.pos.inv_mul(&co2.pos);
+                    if pair.manifolds.is_empty()
+                        && pair.workspace.is_none()
+                        && skip_empty_ball_manifolds
+                    {
+                        let mut candidate = ContactManifold::new();
+                        parry::query::details::contact_manifold_ball_ball(
+                            &pos12,
+                            ball1,
+                            ball2,
+                            effective_prediction_distance,
+                            &mut candidate,
+                        );
+                        if !candidate.points.is_empty() {
+                            pair.manifolds.push(candidate);
+                        }
+                    } else {
+                        if pair.manifolds.is_empty() {
+                            pair.manifolds.push(ContactManifold::new());
+                        }
+                        parry::query::details::contact_manifold_ball_ball(
+                            &pos12,
+                            ball1,
+                            ball2,
+                            effective_prediction_distance,
+                            &mut pair.manifolds[0],
+                        );
+                    }
+                    if pair.manifolds.is_empty() {
+                        break 'emit_events;
+                    }
+                } else {
+
                 // Fast conservative rejection for shapes strictly inside a
                 // polyline boundary's clear interior disk (e.g. world bounds).
                 // Parry's polyline narrow phase produces 0 manifolds when no
@@ -1190,8 +1297,13 @@ impl NarrowPhase {
                         }
                     }
                 }
+                if pair.manifolds.is_empty() {
+                    break 'emit_events;
+                }
+                }
                 #[cfg(not(feature = "dim2"))]
                 {
+                    let pos12 = co1.pos.inv_mul(&co2.pos);
                     let _ = query_dispatcher.contact_manifolds(
                         &pos12,
                         &*co1.shape,
@@ -1200,10 +1312,9 @@ impl NarrowPhase {
                         &mut pair.manifolds,
                         &mut pair.workspace,
                     );
-                }
-
-                if pair.manifolds.is_empty() {
-                    break 'emit_events;
+                    if pair.manifolds.is_empty() {
+                        break 'emit_events;
+                    }
                 }
 
                 let friction = CoefficientCombineRule::combine(
@@ -1856,15 +1967,15 @@ fn contact_manifolds_compound_convex(
                 if let Some(part_ball) = part_ref.as_ball() {
                     contact_manifold_ball_ball(&part_pose, ball, part_ball, prediction, manifold);
                 } else {
+                    let ball_pose = part_pose.inverse();
+                    if let Some(poly) = part_ref.as_convex_polygon()
+                        && convex_polygon_ball_separated(poly, ball_pose.translation, ball.radius + prediction)
+                    {
+                        manifold.clear();
+                        continue;
+                    }
                     contact_manifold_convex_ball(
-                        &part_pose.inverse(),
-                        part_ref,
-                        ball,
-                        None,
-                        None,
-                        prediction,
-                        manifold,
-                        true,
+                        &ball_pose, part_ref, ball, None, None, prediction, manifold, true,
                     );
                 }
             } else {
@@ -1878,6 +1989,12 @@ fn contact_manifolds_compound_convex(
                 if let Some(part_ball) = part_ref.as_ball() {
                     contact_manifold_ball_ball(&part_pose, part_ball, ball, prediction, manifold);
                 } else {
+                    if let Some(poly) = part_ref.as_convex_polygon()
+                        && convex_polygon_ball_separated(poly, part_pose.translation, ball.radius + prediction)
+                    {
+                        manifold.clear();
+                        continue;
+                    }
                     contact_manifold_convex_ball(
                         &part_pose, part_ref, ball, None, None, prediction, manifold, false,
                     );
@@ -1891,6 +2008,29 @@ fn contact_manifolds_compound_convex(
     }
 
     manifolds.truncate(leaves.len());
+}
+
+/// Conservative separating-axis check between a 2D `ConvexPolygon` and a point
+/// (ball center) at `local_pt`. Every polygon point satisfies
+/// `(q - v_i) · n_i <= 0`, so any edge with `(local_pt - v_i) · n_i > max_dist`
+/// proves Euclidean distance strictly exceeds `max_dist`, avoiding Parry's
+/// GJK projection on separated compound leaves.
+#[cfg(feature = "dim2")]
+#[inline]
+fn convex_polygon_ball_separated(
+    poly: &parry::shape::ConvexPolygon,
+    local_pt: crate::math::Vector,
+    max_dist: Real,
+) -> bool {
+    let safe_dist = max_dist * 1.0001 + 1.0e-5;
+    let pts = poly.points();
+    let normals = poly.normals();
+    for (pt, n) in pts.iter().zip(normals.iter()) {
+        if (local_pt - *pt).dot(*n) > safe_dist {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(feature = "dim2")]
