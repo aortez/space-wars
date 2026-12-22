@@ -73,7 +73,7 @@ impl NavigationCommand {
 
     /// The absolute motor command under the given speed cap.
     pub fn absolute_within(self, angle: f32, max_speed: f32) -> Result<MotorCommand, &'static str> {
-        let norm = self.heading_sin.hypot(self.heading_cos);
+        let norm = libm::hypotf(self.heading_sin, self.heading_cos);
         if !norm.is_finite()
             || norm < 0.1
             || !self.speed.is_finite()
@@ -81,9 +81,9 @@ impl NavigationCommand {
         {
             return Err("invalid navigation command");
         }
-        let heading = angle + self.heading_sin.atan2(self.heading_cos);
+        let heading = angle + libm::atan2f(self.heading_sin, self.heading_cos);
         Ok(MotorCommand {
-            heading: heading.sin().atan2(heading.cos()),
+            heading: libm::atan2f(libm::sinf(heading), libm::cosf(heading)),
             speed: self.speed,
             advisory: self.advisory,
         })
@@ -103,7 +103,8 @@ impl NavigationCommand {
         if !goal_velocity.x.is_finite() || !goal_velocity.y.is_finite() {
             return Err("non-finite goal velocity");
         }
-        let velocity = Vec2::new(-own.heading.sin(), own.heading.cos()) * own.speed + goal_velocity;
+        let velocity = Vec2::new(-libm::sinf(own.heading), libm::cosf(own.heading)) * own.speed
+            + goal_velocity;
         let speed = velocity.length();
         if speed < 1e-6 {
             return Ok(MotorCommand {
@@ -113,7 +114,7 @@ impl NavigationCommand {
             });
         }
         Ok(MotorCommand {
-            heading: (-velocity.x).atan2(velocity.y),
+            heading: libm::atan2f(-velocity.x, velocity.y),
             speed: speed.min(max_speed),
             advisory: own.advisory,
         })
@@ -188,13 +189,13 @@ impl NavigationPolicy {
         let (heads, value) = self.policy.heads(inputs)?;
         let latents = [heads[0], heads[1], heads[2]];
         let sense_latent = (self.contract == 3).then(|| heads[3]);
-        let mut speed = self.max_speed() / (1.0 + (-latents[2]).exp());
+        let mut speed = self.max_speed() / (1.0 + libm::expf(-latents[2]));
         if self.contract >= 2 && speed < SPEED_DEADBAND_V2 {
             speed = 0.0;
         }
         let mut advisory = [0.0; motor::ADVISORY_ELEMENTS];
         if let Some(latent) = sense_latent {
-            let sense = latent.tanh();
+            let sense = libm::tanhf(latent);
             advisory[0] = if sense > SENSE_THRESHOLD {
                 1.0
             } else if sense < -SENSE_THRESHOLD {
@@ -203,8 +204,8 @@ impl NavigationPolicy {
                 0.0
             };
         }
-        let (mut heading_sin, mut heading_cos) = (latents[0].tanh(), latents[1].tanh());
-        let norm = heading_sin.hypot(heading_cos);
+        let (mut heading_sin, mut heading_cos) = (libm::tanhf(latents[0]), libm::tanhf(latents[1]));
+        let norm = libm::hypotf(heading_sin, heading_cos);
         if norm < MIN_PAIR_NORM {
             (heading_sin, heading_cos) = if norm == 0.0 {
                 (0.0, MIN_PAIR_NORM)
@@ -337,7 +338,7 @@ mod tests {
         let output = policy.infer(&inputs()).unwrap();
         assert_eq!(output.latents, [0.0, 1.0, 0.0]);
         assert_eq!(output.command.heading_sin, 0.0);
-        assert!((output.command.heading_cos - 1.0_f32.tanh()).abs() < 1e-6);
+        assert!((output.command.heading_cos - libm::tanhf(1.0_f32)).abs() < 1e-6);
         assert!((output.command.speed - 10.0).abs() < 1e-6);
         assert_eq!(output.command.absolute(0.5).unwrap().heading, 0.5);
         // A collapsed pair is floored forward, so the command stays flyable;
@@ -383,7 +384,7 @@ mod tests {
             .absolute_with_goal(0.0, Vec2::new(-3.0, 4.0), 60.0)
             .unwrap();
         assert!((moving.speed - 5.0).abs() < 1e-6);
-        assert!((moving.heading - 3.0_f32.atan2(4.0)).abs() < 1e-6);
+        assert!((moving.heading - libm::atan2f(3.0_f32, 4.0)).abs() < 1e-6);
         // An approach that cancels the goal's velocity is a stop that keeps
         // the command's heading; the sum is capped at the motor's speed.
         let forward = NavigationCommand {
@@ -395,7 +396,7 @@ mod tests {
         let still = forward
             .absolute_with_goal(
                 0.5,
-                Vec2::new(10.0 * 0.5_f32.sin(), -10.0 * 0.5_f32.cos()),
+                Vec2::new(10.0 * libm::sinf(0.5_f32), -10.0 * libm::cosf(0.5_f32)),
                 60.0,
             )
             .unwrap();

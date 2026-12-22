@@ -117,7 +117,7 @@ impl Workshop {
             }
             // A tilted casing can already lean past the release angle
             // before the tug. Measure rotation from where the hand closed.
-            let turned = (motion.angle - self.turn_from).sin() * side;
+            let turned = libm::sinf(motion.angle - self.turn_from) * side;
             // A loose engine can also rise without rolling. Open the
             // hand as soon as it leaves its footing.
             let support = self.stand?.support;

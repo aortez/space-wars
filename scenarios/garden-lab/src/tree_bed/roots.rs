@@ -499,7 +499,10 @@ impl TreeBed {
             // The face it turns to the wind, as deep as it is wide: its
             // length where it stands, its width where it points along the
             // wind.
-            let (upright, level) = (motion.angle.cos().abs(), motion.angle.sin().abs());
+            let (upright, level) = (
+                libm::cosf(motion.angle).abs(),
+                libm::sinf(motion.angle).abs(),
+            );
             let face = width * (length * upright + width * level);
             let height = ((motion.position.y - surface) / WIND_RISE).clamp(0.0, 1.0);
             self.world

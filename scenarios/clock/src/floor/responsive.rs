@@ -186,7 +186,7 @@ impl FloorShape {
 
     pub fn panel_pose(self, side: usize, opening: f64) -> (Vec2, f32) {
         let sign = if side == 0 { -1.0 } else { 1.0 };
-        let angle = (opening * self.max_drop / (self.half_width - opening * self.max_gap)).atan()
+        let angle = libm::atan(opening * self.max_drop / (self.half_width - opening * self.max_gap))
             as f32
             * sign;
         let endpoint = Vec2::new(

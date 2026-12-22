@@ -590,7 +590,7 @@ fn steep_material_slope_refuses_motor_intent_without_righting_the_body() {
         for &(body, before) in &motions {
             let after = world.motion(body).unwrap();
             let delta = after.angle - before.angle;
-            rotated = rotated.max(delta.sin().atan2(delta.cos()).abs());
+            rotated = rotated.max(libm::atan2f(libm::sinf(delta), libm::cosf(delta)).abs());
             assert_eq!(
                 after,
                 reference_world.motion(body).unwrap(),
@@ -1203,7 +1203,7 @@ fn edited_planet_course(
     // Real queued cuts form a connected slope/step in the planetary field.
     for x in 0..64 {
         let px = (x as f32 + 0.5) - 32.0;
-        let roof = 16.0 + px * grade.tan() + if px >= 0.0 { step_height } else { 0.0 };
+        let roof = 16.0 + px * libm::tanf(grade) + if px >= 0.0 { step_height } else { 0.0 };
         let y = (roof + 32.0 + 0.5).floor() as i32;
         if y < 64 && y >= 0 {
             state
@@ -1234,8 +1234,8 @@ fn edited_planet_course(
         .field
         .clone()
         .with_surface_distances(|p| {
-            let roof = 16.0 + p.x * grade.tan() + if p.x >= 0.0 { step_height } else { 0.0 };
-            (22.8 - p.length()).min((roof - p.y) * grade.cos())
+            let roof = 16.0 + p.x * libm::tanf(grade) + if p.x >= 0.0 { step_height } else { 0.0 };
+            (22.8 - p.length()).min((roof - p.y) * libm::cosf(grade))
         })
         .unwrap();
     t.geometry = TerrainGeometry::with_surface(&t.field, state.terrain.surface);
@@ -1268,8 +1268,8 @@ fn edited_planet_course(
     );
 
     let x = if grade.abs() > 0.7 { 0.0 } else { -6.0 };
-    let point = Vec2::new(x, 16.0 + x * grade.tan());
-    let up = Vec2::new(-grade.sin(), grade.cos());
+    let point = Vec2::new(x, 16.0 + x * libm::tanf(grade));
+    let up = Vec2::new(-libm::sinf(grade), libm::cosf(grade));
     let planet = state.planets[0];
     // The explicit assembly API supplies a clearance above the sculpted
     // staircase; the ray-based convenience placer may conservatively reject
@@ -1284,7 +1284,7 @@ fn edited_planet_course(
             &mut state.physics.world,
             RoverSpawnPose {
                 wheel_center,
-                up_angle: up.y.atan2(up.x) + planet.wrapper_angle,
+                up_angle: libm::atan2f(up.y, up.x) + planet.wrapper_angle,
             },
             crate::physics::tank_spec(),
             Allegiance::INITIAL_GOVERNMENT,

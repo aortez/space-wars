@@ -29,7 +29,7 @@ impl Duel {
             angle: self.motion(physics, self.tanks[player].body).unwrap().angle,
             allowed: true,
             separation: 0.03 * self.placement.scale,
-            min_up: 40.0_f32.to_radians().cos(),
+            min_up: libm::cosf(40.0_f32.to_radians()),
         }
     }
 
@@ -43,8 +43,8 @@ impl Duel {
         // live contacts below an upright chassis. Neither proximity rays
         // nor the chassis alone can authorize airborne propulsion.
         context.allowed = span.x > 0.0
-            && span.y.abs() <= span.x * 40.0_f32.to_radians().tan()
-            && context.angle.cos() >= 40.0_f32.to_radians().cos();
+            && span.y.abs() <= span.x * libm::tanf(40.0_f32.to_radians())
+            && libm::cosf(context.angle) >= libm::cosf(40.0_f32.to_radians());
         context.min_up = 0.0;
         context
     }

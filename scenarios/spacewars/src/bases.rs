@@ -396,7 +396,7 @@ impl Base {
             return Support::Unsupported;
         }
         let vertical = Vec2::Y.rotate_radians(m.angle);
-        if up.dot(vertical) < MAX_TILT_DEGREES.to_radians().cos() {
+        if up.dot(vertical) < libm::cosf(MAX_TILT_DEGREES.to_radians()) {
             return Support::Tilted;
         }
         let right = Vec2::new(up.y, -up.x);

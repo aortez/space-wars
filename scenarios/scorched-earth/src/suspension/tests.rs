@@ -398,7 +398,7 @@ fn wheeled_tank_brakes_on_a_cell_slope_without_rolling_away() {
 fn wheels_do_not_drive_on_a_steep_grade_or_upside_down() {
     for slope in [-50.0_f32, 50.0] {
         let mut state = wheeled_fixture(GrainShape::Round, BankStrength::Off, |x| {
-            -5.0 + (x + 20.0).clamp(-6.0, 6.0) * slope.to_radians().tan()
+            -5.0 + (x + 20.0).clamp(-6.0, 6.0) * libm::tanf(slope.to_radians())
         });
         // Place the complete assembly on the incline. The long fixture warmup
         // otherwise lets an unsupported tank slide all the way to the flat toe.

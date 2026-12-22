@@ -278,8 +278,8 @@ fn rainfall_is_bounded_conserved_and_carries_one_passive_duck_to_the_drain() {
                             for c in event.water.pools()[side].columns() {
                                 let x = (c.left + c.width * 0.5) as f32;
                                 let y = position.y
-                                    + (x - position.x) * angle.tan()
-                                    + half.y / angle.cos();
+                                    + (x - position.x) * libm::tanf(angle)
+                                    + half.y / libm::cosf(angle);
                                 assert!((y as f64 - c.bed_at(x as f64)).abs() < 1e-4);
                             }
                         }

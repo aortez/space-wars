@@ -99,7 +99,7 @@ fn records_measure_nearest_surface_motion_and_size_in_the_ship_frame() {
         Vec2::X,
         [50.0, 2.0, 4.0, 1.0 / 3.0],
     );
-    let sun_size = (1.0_f32 / 3.0).asin() / FRAC_PI_2;
+    let sun_size = libm::asinf(1.0_f32 / 3.0) / FRAC_PI_2;
     expect(sun, Kind::Sun, Vec2::Y, [200.0, 4.0, -3.0, sun_size]);
     expect(edge, Kind::Edge, Vec2::X, [800.0, 3.0, 4.0, 1.0]);
 

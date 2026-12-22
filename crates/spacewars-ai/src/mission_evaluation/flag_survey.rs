@@ -69,7 +69,7 @@ pub(super) fn request(
             || !old.request.matches_objective(objective)
             || old.request.generation > p.tick
     }) {
-        let bearing = (((-local.x).atan2(local.y).rem_euclid(std::f32::consts::TAU)
+        let bearing = ((libm::atan2f(-local.x, local.y).rem_euclid(std::f32::consts::TAU)
             * f32::from(LANDING_SITE_COUNT)
             / std::f32::consts::TAU)
             .round() as u8)

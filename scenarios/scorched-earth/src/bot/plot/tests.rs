@@ -245,7 +245,7 @@ fn firing_power_meets_the_target_from_a_still_or_moving_tank() {
     let gravity = GRAVITY;
     for degrees in [15.0_f32, 30.0, 45.0, 60.0, 75.0] {
         let elevation = degrees.to_radians();
-        let direction = Vec2::new(elevation.cos(), elevation.sin());
+        let direction = Vec2::new(libm::cosf(elevation), libm::sinf(elevation));
         let power = firing_power(
             Vec2::ZERO,
             direction,
@@ -271,7 +271,10 @@ fn firing_power_meets_the_target_from_a_still_or_moving_tank() {
         }
     }
     // A barrel pointing below the target, or away from it, has no power.
-    let flat = Vec2::new(10.0_f32.to_radians().cos(), 10.0_f32.to_radians().sin());
+    let flat = Vec2::new(
+        libm::cosf(10.0_f32.to_radians()),
+        libm::sinf(10.0_f32.to_radians()),
+    );
     assert_eq!(
         firing_power(
             Vec2::ZERO,
@@ -298,7 +301,7 @@ fn firing_power_meets_the_target_from_a_still_or_moving_tank() {
 #[test]
 fn firing_power_prefers_an_in_range_speed_when_hull_lift_gives_two() {
     let elevation = 45.0_f32.to_radians();
-    let direction = Vec2::new(elevation.cos(), elevation.sin());
+    let direction = Vec2::new(libm::cosf(elevation), libm::sinf(elevation));
     let lift = Vec2::new(0.0, 12.0);
     let check_hit = |power: f32, target: Vec2| {
         let launch = direction * power + lift;

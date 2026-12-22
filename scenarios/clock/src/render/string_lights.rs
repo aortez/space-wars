@@ -195,8 +195,8 @@ pub(super) fn render(frame: &mut RenderFrame, layout: Layout, opacity: f32, flas
                             point(
                                 center
                                     + Vec2::new(
-                                        angle.cos() * unit * BULB_HALF_WIDTH * scale,
-                                        angle.sin() * unit * BULB_HALF_HEIGHT * scale,
+                                        libm::cosf(angle) * unit * BULB_HALF_WIDTH * scale,
+                                        libm::sinf(angle) * unit * BULB_HALF_HEIGHT * scale,
                                     ),
                             )
                         })

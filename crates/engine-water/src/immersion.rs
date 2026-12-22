@@ -59,7 +59,7 @@ impl WaterHull {
             HullShape::Circle { radius } if valid(radius) => {
                 for (i, p) in hull.points.iter_mut().enumerate() {
                     let a = std::f64::consts::TAU * i as f64 / SIDES as f64;
-                    *p = [radius as f64 * a.cos(), radius as f64 * a.sin()];
+                    *p = [radius as f64 * libm::cos(a), radius as f64 * libm::sin(a)];
                 }
                 hull.len = SIDES;
                 hull.circle = true;
@@ -86,7 +86,7 @@ impl WaterHull {
         let half = SIDES / 2;
         for i in 0..half {
             let angle = std::f64::consts::PI * i as f64 / (half - 1) as f64;
-            let (sin, cos) = angle.sin_cos();
+            let (sin, cos) = libm::sincos(angle);
             points[i] = [r * cos, h + r * sin];
             points[i + half] = [-r * cos, -h - r * sin];
         }
@@ -138,7 +138,7 @@ impl WaterHull {
         let (sin, cos) = if self.circle {
             (0.0, 1.0)
         } else {
-            (angle as f64).sin_cos()
+            libm::sincos(angle as f64)
         };
         let mut transformed = [[0.0; 2]; CLIPPED_VERTICES];
         let mut left = f64::INFINITY;

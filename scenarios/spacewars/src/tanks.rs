@@ -1752,7 +1752,7 @@ impl super::SpacewarsState {
         let spec = super::physics::tank_spec();
         let tangent = Vec2::new(up.y, -up.x);
         let wheel_center = point + up * (spec.wheel_radius + PLACEMENT_GAP);
-        let angle = up.y.atan2(up.x);
+        let angle = libm::atan2f(up.y, up.x);
         let chassis =
             wheel_center + up * (spec.suspension_rest_length - spec.suspension_anchor_height);
         let world = &self.physics.world;

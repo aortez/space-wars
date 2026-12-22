@@ -66,7 +66,8 @@ fn stepped(fall: Fall, elevation: f32, power: f32) -> f32 {
             let target = geometry
                 .target
                 .rotate_radians(fall.spin * tick as f32 / 60.0);
-            let past = wrap(position.y.atan2(position.x) - target.y.atan2(target.x));
+            let past =
+                wrap(libm::atan2f(position.y, position.x) - libm::atan2f(target.y, target.x));
             return -facing * past * radius;
         }
     }
@@ -211,7 +212,7 @@ fn a_round_comes_down_where_the_reckoning_tells() {
         let radius = target.length();
         for power in [reaching - 3.0, reaching, reaching + 3.0] {
             let landing = fall.lands(elevation, power, radius).unwrap();
-            let turn = wrap(landing.y.atan2(landing.x) - target.y.atan2(target.x));
+            let turn = wrap(libm::atan2f(landing.y, landing.x) - libm::atan2f(target.y, target.x));
             let past = -fall.geometry.facing() * turn * radius;
             let flown = stepped(fall, elevation, power);
             assert!(
@@ -317,7 +318,7 @@ fn a_guard_aims_where_a_flying_target_will_stand_as_its_round_comes_down() {
         (
             40.0,
             8.0,
-            Vec2::new((40.0_f32 / 60.0).sin(), (40.0_f32 / 60.0).cos()) * 14.0,
+            Vec2::new(libm::sinf(40.0_f32 / 60.0), libm::cosf(40.0_f32 / 60.0)) * 14.0,
             50.0,
         ),
         // Coming in close overhead, where a step of the search lands where no
@@ -325,7 +326,7 @@ fn a_guard_aims_where_a_flying_target_will_stand_as_its_round_comes_down() {
         (
             12.0,
             8.0,
-            Vec2::new((12.0_f32 / 60.0).sin(), (12.0_f32 / 60.0).cos()) * 5.0,
+            Vec2::new(libm::sinf(12.0_f32 / 60.0), libm::cosf(12.0_f32 / 60.0)) * 5.0,
             70.0,
         ),
     ] {
@@ -2048,7 +2049,7 @@ fn along_of(state: &SpacewarsState, tank: TankId) -> f32 {
     let planet = state.physics.world.motion(state.physics.planet_body(0));
     let planet = planet.unwrap();
     let at = (located(state, tank) - planet.position).rotate_radians(-planet.angle);
-    -wrap(at.y.atan2(at.x) - PI / 2.0) * state.planets[0].radius
+    -wrap(libm::atan2f(at.y, at.x) - PI / 2.0) * state.planets[0].radius
 }
 
 /// Holds `tank` still on the ground with its brakes.
@@ -3757,7 +3758,8 @@ fn a_guard_holds_its_fire_where_a_missed_round_would_come_down_beside_a_friend()
     let landing = fall
         .lands(shot.elevation, shot.power, here.length())
         .expect("missed round descends to tank height");
-    let landing_arc = (landing.y.atan2(landing.x) - std::f32::consts::FRAC_PI_2) * -planet.radius;
+    let landing_arc =
+        (libm::atan2f(landing.y, landing.x) - std::f32::consts::FRAC_PI_2) * -planet.radius;
 
     // Place a friendly tank right where the missed round comes down: well clear
     // of the elevated ship itself, yet within GROUND_CLEARANCE of the landing.

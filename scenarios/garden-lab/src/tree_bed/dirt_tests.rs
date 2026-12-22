@@ -264,7 +264,7 @@ fn a_root_ball_cut_loose_tips_into_its_trench_in_a_gale_and_the_stop_pulls_the_t
     while bed.wood.pulls == 0 {
         bed.step_wood(WOOD_DT);
     }
-    let wedged = -(1.0f32 / 8.0).asin();
+    let wedged = -libm::asinf(1.0f32 / 8.0);
     let ball = bed.blocks()[1];
     assert!(
         (ball.angle - wedged).abs() < 0.002,

@@ -133,7 +133,7 @@ pub fn measure(world: &PhysicsWorld, tree: &TreeBody, into: &mut Mechanics) -> O
         let up = (-gravity).normalized();
         let across = Vec2::new(up.y, -up.x);
         let tree_up = tree.up.normalized().rotate_radians(roots.angle);
-        let clockwise = -(up.x * tree_up.y - up.y * tree_up.x).atan2(up.dot(tree_up));
+        let clockwise = -libm::atan2f(up.x * tree_up.y - up.y * tree_up.x, up.dot(tree_up));
         balance.lean = Some(thousandths(clockwise) as i16);
         if mass > 0.0 {
             let foot = roots.position + tree.foot.rotate_radians(roots.angle);

@@ -16,6 +16,7 @@ name = "remote_seats_probe"
 required-features = ["render-hints"]
 
 [dependencies]
+libm = { workspace = true }
 engine-common = { workspace = true }
 engine-core = { workspace = true }
 engine-rapier = { workspace = true }

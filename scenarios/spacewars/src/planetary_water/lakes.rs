@@ -63,7 +63,7 @@ fn basin_profile_cut(bed_nominal: f64, dtheta: f64, half_arc: f64, depth: f64) -
         depth
     } else {
         let u = (dtheta - flat_half_arc) / beach_arc;
-        depth * 0.5 * (1.0 + (PI * u).cos())
+        depth * 0.5 * (1.0 + libm::cos(PI * u))
     }
 }
 
@@ -98,7 +98,7 @@ fn carve_basins_smoothly(
         .field
         .carve_distance_band(|point| {
             let r = f64::from(point.length());
-            let theta = f64::from(point.y).atan2(f64::from(point.x)).rem_euclid(TAU);
+            let theta = libm::atan2(f64::from(point.y), f64::from(point.x)).rem_euclid(TAU);
             let mut max_cut = 0.0_f64;
             for &(center, half_arc, depth) in &clamped {
                 let dtheta = angular_distance(theta, center);
@@ -235,14 +235,14 @@ impl SurfaceSortieState {
             let planet = self.world.planets[p_idx];
             if let Some(ship) = self.world.ships.get(pilot.vehicle_index()) {
                 let offset = ship.position - planet.position;
-                let angle = (f64::from(offset.y).atan2(f64::from(offset.x))
+                let angle = (libm::atan2(f64::from(offset.y), f64::from(offset.x))
                     - f64::from(planet.wrapper_angle))
                 .rem_euclid(TAU);
                 avoid_by_planet[p_idx].push(angle);
             }
             if let Some(snapshot) = pilot.snapshot(&self.world.physics) {
                 let offset = snapshot.motion.position - planet.position;
-                let angle = (f64::from(offset.y).atan2(f64::from(offset.x))
+                let angle = (libm::atan2(f64::from(offset.y), f64::from(offset.x))
                     - f64::from(planet.wrapper_angle))
                 .rem_euclid(TAU);
                 avoid_by_planet[p_idx].push(angle);
@@ -579,7 +579,7 @@ mod tests {
         let planet_idx = 0;
         let planet = state.world.planets[planet_idx];
         let ship_dir = (state.world.ships[0].position - planet.position).normalized();
-        let ship_local = (f64::from(ship_dir.y).atan2(f64::from(ship_dir.x))
+        let ship_local = (libm::atan2(f64::from(ship_dir.y), f64::from(ship_dir.x))
             - f64::from(planet.wrapper_angle))
         .rem_euclid(TAU);
         let lake_angle = (ship_local + PI).rem_euclid(TAU);

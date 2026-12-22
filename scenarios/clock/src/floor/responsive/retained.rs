@@ -8,18 +8,17 @@ impl FloorShape {
     pub fn aquarium(layout: Layout) -> Self {
         let mut shape = Self::clock(layout);
         shape.max_gap = shape.half_width * 0.18;
-        shape.max_drop = (shape.half_width - shape.max_gap) * FULL_ANGLE.to_radians().tan();
+        shape.max_drop = (shape.half_width - shape.max_gap) * libm::tan(FULL_ANGLE.to_radians());
         shape
     }
 
     pub fn angle_degrees(self, opening: f64) -> f64 {
-        (opening * self.max_drop / (self.half_width - opening * self.max_gap))
-            .atan()
+        libm::atan(opening * self.max_drop / (self.half_width - opening * self.max_gap))
             .to_degrees()
     }
 
     fn opening_for_angle(self, degrees: f64) -> f64 {
-        let slope = degrees.to_radians().tan();
+        let slope = libm::tan(degrees.to_radians());
         (self.half_width * slope / (self.max_drop + self.max_gap * slope)).clamp(0.0, 1.0)
     }
 }

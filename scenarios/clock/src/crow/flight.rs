@@ -309,19 +309,19 @@ impl Flight {
         let mut kick = 0.0;
         self.wing = if stroke.tick < raise {
             let t = (stroke.tick + 1) as f32 / raise as f32;
-            stroke.amplitude * (1.0 - (t * std::f32::consts::PI).cos()) * 0.5
+            stroke.amplitude * (1.0 - libm::cosf(t * std::f32::consts::PI)) * 0.5
         } else if stroke.tick < raise + down {
             let tick = stroke.tick - raise;
             let t = (tick as f32 + 0.5) / down as f32;
             // The sampled weights sum to one, making impulse independent of
             // the visual stroke shape. The matching wing travels downward.
             kick = stroke.impulse
-                * (t * std::f32::consts::PI).sin()
-                * (std::f32::consts::PI / (2 * down) as f32).sin();
-            stroke.amplitude * (((tick + 1) as f32 / down as f32) * std::f32::consts::PI).cos()
+                * libm::sinf(t * std::f32::consts::PI)
+                * libm::sinf(std::f32::consts::PI / (2 * down) as f32);
+            stroke.amplitude * libm::cosf(((tick + 1) as f32 / down as f32) * std::f32::consts::PI)
         } else {
             let t = (stroke.tick - raise - down + 1) as f32 / recover as f32;
-            -stroke.amplitude * (1.0 + (t * std::f32::consts::PI).cos()) * 0.5
+            -stroke.amplitude * (1.0 + libm::cosf(t * std::f32::consts::PI)) * 0.5
         };
         stroke.tick += 1;
         if stroke.tick == raise + down + recover {

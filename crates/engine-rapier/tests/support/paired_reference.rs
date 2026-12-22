@@ -62,7 +62,7 @@ impl Reference {
                 }
             } else {
                 let omega = (K / self.mass).sqrt();
-                let (sin, cos) = (omega * h).sin_cos();
+                let (sin, cos) = libm::sincos(omega * h);
                 let e = self.x - self.p;
                 self.x = self.p + e * cos + self.v / omega * sin;
                 self.v = self.v * cos - e * omega * sin;

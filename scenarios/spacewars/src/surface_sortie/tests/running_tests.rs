@@ -74,11 +74,12 @@ fn run_for_three_minutes(radius: f32, gravity: f32, spin: f32, direction: f32) {
             },
         );
         let after = state.spaceling_snapshot(0).unwrap();
-        let tilt = Vec2::Y
-            .rotate_radians(after.motion.angle)
-            .dot(after.up)
-            .clamp(-1.0, 1.0)
-            .acos();
+        let tilt = libm::acosf(
+            Vec2::Y
+                .rotate_radians(after.motion.angle)
+                .dot(after.up)
+                .clamp(-1.0, 1.0),
+        );
         max_tilt = max_tilt.max(tilt);
         assert!(
             !after.needs_get_up(),

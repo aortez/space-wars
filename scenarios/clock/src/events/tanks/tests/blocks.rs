@@ -334,7 +334,7 @@ fn a_shot_and_its_predicted_landing_stop_on_the_same_loose_cell() {
     let half = CELL_HALF * tanks(&state).layout.pitch;
     let aim = shell.velocity.normalized();
     let center = shell.position + aim * (half + 1.5 * shell.velocity.length() / 60.0);
-    place(&mut state, id, center, aim.y.atan2(aim.x));
+    place(&mut state, id, center, libm::atan2f(aim.y, aim.x));
     // A full solve publishes the moved collider to the world's queries.
     tick(&mut state);
     let face_hits = tanks(&state).face_hits;

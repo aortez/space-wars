@@ -177,7 +177,7 @@ fn losing_one_pad_tips_the_base_onto_its_roof_and_keeps_the_slot() {
     let b = s.base(0).unwrap();
     assert_eq!(b.id, start.id);
     assert_eq!(b.support, Support::Tilted);
-    assert!((b.motion.angle - start.motion.angle).cos() < -0.99);
+    assert!(libm::cosf(b.motion.angle - start.motion.angle) < -0.99);
     assert!(local(&s).x < 55.0);
     assert!(!s.request_base(0));
 }

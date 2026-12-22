@@ -548,7 +548,7 @@ impl PizzaState {
         };
         let color = random_color(&mut self.rng);
         let mut ball = self.allocate_ball(position, radius, color);
-        ball.velocity = Vec2::new(angle.cos(), angle.sin()) * speed;
+        ball.velocity = Vec2::new(libm::cosf(angle), libm::sinf(angle)) * speed;
         // Controlled benchmark churn owns lifecycle. Collision damage must not
         // make Classic and Rapier receive different population schedules.
         ball.hp = f32::INFINITY;

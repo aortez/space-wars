@@ -93,8 +93,7 @@ pub(super) fn envelopes(
         ));
     }
     let count = ground_navigation::GROUND_SAMPLES as u16;
-    let bearing = (((-objective.position.x)
-        .atan2(objective.position.y)
+    let bearing = ((libm::atan2f(-objective.position.x, objective.position.y)
         .rem_euclid(std::f32::consts::TAU)
         * f32::from(count)
         / std::f32::consts::TAU)

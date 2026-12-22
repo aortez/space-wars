@@ -363,9 +363,11 @@ impl FlagSurveyPlanner {
                 self.telemetry.snapshot_ms += clock.elapsed().as_secs_f64() * 1000.0;
                 let mut p = actor.pilot.clone();
                 p.sites = vec![sample.measurement.site.unwrap()];
-                let center = ((-actor.request.objective.position.x)
-                    .atan2(actor.request.objective.position.y)
-                    .rem_euclid(std::f32::consts::TAU)
+                let center = (libm::atan2f(
+                    -actor.request.objective.position.x,
+                    actor.request.objective.position.y,
+                )
+                .rem_euclid(std::f32::consts::TAU)
                     * ground_navigation::GROUND_SAMPLES as f32
                     / std::f32::consts::TAU)
                     .round() as u16

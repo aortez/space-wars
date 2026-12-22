@@ -53,7 +53,7 @@ pub(super) fn residents(frame: &mut RenderFrame, event: &AquariumEvent) {
 
 fn render_fish(frame: &mut RenderFrame, fish: &Fish, layout: Layout) {
     let scale = layout.pitch * 0.08;
-    let fin = fish.tail_phase.sin() * 0.7;
+    let fin = libm::sinf(fish.tail_phase) * 0.7;
     let (body, dark, light) = match fish.species {
         Species::Tetra => (
             RenderColor::rgb(0.13, 0.39, 0.51),

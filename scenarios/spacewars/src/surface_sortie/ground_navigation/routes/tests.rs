@@ -343,7 +343,7 @@ fn sparse_directed_surveys_match_complete_reference_routes() {
             .filter(|&id| variant == 0 || !(id + variant).is_multiple_of(11))
             .map(|id| {
                 let angle = f32::from(id) * std::f32::consts::TAU / GROUND_SAMPLES as f32;
-                node(id, angle.sin() * 60.0, angle.cos() * 60.0)
+                node(id, libm::sinf(angle) * 60.0, libm::cosf(angle) * 60.0)
             })
             .collect();
         let mut edges = vec![];
@@ -468,7 +468,7 @@ fn busy_round_trip_map() -> Arc<GroundMap> {
     let nodes: Vec<_> = (0..GROUND_SAMPLES as u16)
         .map(|id| {
             let angle = f32::from(id) * std::f32::consts::TAU / GROUND_SAMPLES as f32;
-            node(id, angle.sin() * 60.0, angle.cos() * 60.0)
+            node(id, libm::sinf(angle) * 60.0, libm::cosf(angle) * 60.0)
         })
         .collect();
     let mut edges = vec![];

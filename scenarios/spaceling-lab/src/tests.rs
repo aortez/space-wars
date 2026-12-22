@@ -239,7 +239,7 @@ fn spaceling_can_walk_around_both_bumps_and_whole_planet() {
             step(&mut state, direction, false);
             let snapshot = state.spaceling_snapshot();
             let position = snapshot.motion.position;
-            let angle = position.y.atan2(position.x);
+            let angle = libm::atan2f(position.y, position.x);
             total_angle += (angle - previous_angle + std::f32::consts::PI)
                 .rem_euclid(std::f32::consts::TAU)
                 - std::f32::consts::PI;

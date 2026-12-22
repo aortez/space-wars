@@ -81,7 +81,7 @@ pub fn specimen(index: usize, phase: f32, position: Vec2) -> ShipState {
         1.0 / 60.0,
     );
     ship.rotation_radians = phase * 0.6;
-    ship.wing_theta = MAX_WING_THETA * (0.5 + 0.5 * phase.sin());
+    ship.wing_theta = MAX_WING_THETA * (0.5 + 0.5 * libm::sinf(phase));
     if index % 4 == 3 {
         ship.form = ShipForm::EscapePod;
     } else {
@@ -90,8 +90,8 @@ pub fn specimen(index: usize, phase: f32, position: Vec2) -> ShipState {
         if index % 3 == 1 {
             let armament = ship.armament.as_mut().unwrap();
             armament.take_round();
-            armament.advance(0.5 + 0.4 * phase.sin());
-            armament.advance(0.5 + 0.4 * phase.sin());
+            armament.advance(0.5 + 0.4 * libm::sinf(phase));
+            armament.advance(0.5 + 0.4 * libm::sinf(phase));
         }
     }
     ship

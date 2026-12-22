@@ -765,7 +765,7 @@ pub fn raw_water_frame(water: &WaterWorld, camera: Camera2, unit: f32) -> Render
             continue;
         }
         for c in pool.columns() {
-            let thickness = 4.0 * f64::from(unit) * c.bed_slope().hypot(1.0);
+            let thickness = 4.0 * f64::from(unit) * libm::hypot(c.bed_slope(), 1.0);
             frame.push_primitive(
                 -1,
                 RenderPrimitive::Polygon(RenderPolygon::filled(

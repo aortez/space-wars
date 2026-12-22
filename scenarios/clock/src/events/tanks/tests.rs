@@ -1770,7 +1770,7 @@ fn a_spaceling_still_down_when_its_time_runs_out_is_lifted_out_as_it_lies() {
         let fallback = (ending != Ending::RescueBeam).then_some(Fallback::OutOfTime);
         assert_eq!(survivor.fallback, fallback);
         assert!(!survivor.stood_up);
-        assert!(survivor.lifted.unwrap().1.angle.cos().abs() < 0.2);
+        assert!(libm::cosf(survivor.lifted.unwrap().1.angle).abs() < 0.2);
         while state.event_kind().is_some() {
             tick(&mut state);
         }
@@ -2064,7 +2064,7 @@ fn a_turret_turns_over_the_top_onto_its_target_at_a_turrets_pace() {
         let from = (muzzle - pivot).normalized();
         let to = survivor::turn_barrel([pivot, muzzle], target);
         assert!((to.length() - 1.0).abs() < 1e-5);
-        assert!(from.dot(to) >= most.cos() - 1e-5);
+        assert!(from.dot(to) >= libm::cosf(most) - 1e-5);
         // Up and over, never down through the hull.
         assert!(to.y > -0.25, "{to:?}");
         over |= to.y > 0.999;
@@ -2273,7 +2273,7 @@ fn a_spaceling_that_surrenders_raises_a_white_flag_and_goes_up_beside_the_winner
         held += 1;
         // The winner's turret turns onto it at a turret's pace.
         let turned = barrel(&state);
-        assert!(aim.dot(turned) >= most.cos() - 1e-4);
+        assert!(aim.dot(turned) >= libm::cosf(most) - 1e-4);
         aim = turned;
     }
     assert_eq!(flag, 1.0);
@@ -2284,7 +2284,7 @@ fn a_spaceling_that_surrenders_raises_a_white_flag_and_goes_up_beside_the_winner
     let taken = survivor(&state, loser);
     assert_eq!(taken.phase, Phase::Taken);
     let [pivot, _] = winner(&state).barrel;
-    assert!(aim.dot((taken.position - pivot).normalized()) > 0.05_f32.cos());
+    assert!(aim.dot((taken.position - pivot).normalized()) > libm::cosf(0.05_f32));
     let &(from, beside, _) = taken.taken.as_ref().expect("taken by the winner's beam");
     assert_eq!(beside.x.signum(), -toward);
     assert!((beside.x.abs() - winner(&state).half.x - scale).abs() < 1e-3 * scale);
@@ -2324,7 +2324,7 @@ fn a_spaceling_that_surrenders_raises_a_white_flag_and_goes_up_beside_the_winner
             assert!(below.is_none_or(|hit| hit.distance > feet), "{drawn}");
         }
         let turned = barrel(&state);
-        assert!(aim.dot(turned) >= most.cos() - 1e-4);
+        assert!(aim.dot(turned) >= libm::cosf(most) - 1e-4);
         aim = turned;
     }
     assert_eq!(drawn, survivor::TAKE_TICKS);
@@ -2460,13 +2460,13 @@ fn the_winner_takes_a_parting_shot_and_the_spaceling_dodges_it_and_runs_off_the_
         let turned = barrel(&state);
         // Firing sets the barrel on the arc.
         if parting_shot(&state, loser).fired.is_none() {
-            assert!(aim.dot(turned) >= most.cos() - 1e-4);
+            assert!(aim.dot(turned) >= libm::cosf(most) - 1e-4);
         }
         aim = turned;
     }
     let fired = tanks(&state).tick;
     let direction = parting_shot(&state, loser).aim.direction().unwrap();
-    assert!(barrel(&state).dot(direction) > 0.05_f32.cos());
+    assert!(barrel(&state).dot(direction) > libm::cosf(0.05_f32));
     assert_eq!(tanks(&state).duel.active_shells(), 1);
     let shots = tanks(&state).duel.shots();
     // A moment later it sees the shell coming and traces where it bursts,
@@ -3008,7 +3008,7 @@ fn a_spaceling_rebuilds_its_tank_from_its_dirt_and_the_fight_reopens_for_a_sudde
     assert!(tank.present);
     assert_eq!(tank.health, rebuild::REBUILT_HEALTH);
     assert!(tank.motion.position.distance_to(pile.hull) < 0.05 * scale);
-    assert!(tank.motion.angle.cos() > 0.999);
+    assert!(libm::cosf(tank.motion.angle) > 0.999);
     let tanks_now = tanks(&state).duel.tanks(arena(&state));
     assert_eq!(tanks_now[winner].health, health);
     let puffs = tanks(&state)
@@ -3125,7 +3125,7 @@ fn a_sudden_death_that_runs_out_goes_to_the_tank_with_more_armor_left() {
     use survivor::Phase;
     // One winner kept all its armor, the other less than the rebuilt tank's
     // quarter.
-    for (seed, rebuilt_wins) in [(43, false), (3, true)] {
+    for (seed, rebuilt_wins) in [(43, false), (9, true)] {
         let (mut state, loser) = rebuilding(5.0 / 3.0, seed, false);
         let winner = 1 - loser;
         until_phase(&mut state, loser, Phase::Aboard, 15 * 60);
@@ -3474,7 +3474,7 @@ fn returning_rebuild_survivors_preserve_air_steering_and_wait_through_landing_im
 
     // The portrait pilot needs air steering to arrive just inside reach.
     // The wide fights include a fast landing and a tilted approach.
-    const TILTED: u64 = 137;
+    const TILTED: u64 = 1282;
     for (aspect, seed) in [(0.6, 1979), (16. / 9., 53), (16. / 9., TILTED)] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwentyFourHour);
         state.preview_event(ClockEventKind::Tanks);

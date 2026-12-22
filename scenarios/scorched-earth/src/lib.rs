@@ -251,7 +251,7 @@ pub struct ScorchedScenario;
 
 fn hill(x: f32, seed: u64) -> f32 {
     let phase = (seed % 1000) as f32 * 0.006;
-    -5.0 + 3.8 * (x * 0.09 + phase).sin() + 1.3 * (x * 0.22 - phase).cos()
+    -5.0 + 3.8 * libm::sinf(x * 0.09 + phase) + 1.3 * libm::cosf(x * 0.22 - phase)
 }
 
 impl ScorchedState {

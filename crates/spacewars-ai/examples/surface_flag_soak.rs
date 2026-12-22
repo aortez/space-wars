@@ -412,7 +412,7 @@ fn main() {
                 // Revise the retained planet away from the active corridor;
                 // the bot must revalidate the flight, then resume its objective.
                 let local = g.crossing.as_ref().unwrap().plan.as_ref().unwrap().start;
-                let bearing = ((-local.x).atan2(local.y) * GROUND_SAMPLES as f32
+                let bearing = (libm::atan2f(-local.x, local.y) * GROUND_SAMPLES as f32
                     / std::f32::consts::TAU)
                     .round() as i32;
                 RecoveryDisruption::GroundRouteNode {
@@ -477,7 +477,8 @@ fn main() {
                 - p.actor_up * scenario_spacewars::spaceling_geometry::HALF_HEIGHT
                 - p.planet.motion.position)
                 .rotate_radians(-p.planet.motion.angle);
-            let bearing = ((-foot.x).atan2(foot.y) * GROUND_SAMPLES as f32 / std::f32::consts::TAU)
+            let bearing = (libm::atan2f(-foot.x, foot.y) * GROUND_SAMPLES as f32
+                / std::f32::consts::TAU)
                 .round() as i32;
             let node = (bearing + 15).rem_euclid(GROUND_SAMPLES as i32) as u16;
             assert!(state.queue_recovery_disruption(

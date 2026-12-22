@@ -161,7 +161,7 @@ impl Stage {
     fn home(&self, lamp: usize) -> Vec2 {
         let inward = if lamp == 0 { 1.0 } else { -1.0 };
         let reach = (self.max.y - self.min.y) * HOME_REACH;
-        self.heads[lamp] + Vec2::new(inward * HOME_TILT.sin(), -HOME_TILT.cos()) * reach
+        self.heads[lamp] + Vec2::new(inward * libm::sinf(HOME_TILT), -libm::cosf(HOME_TILT)) * reach
     }
 
     fn within(&self, point: Vec2) -> Vec2 {
@@ -470,7 +470,7 @@ impl Lamp {
 
     /// Moves interest toward `goal` at the lamp's pace.
     fn attend(&mut self, goal: f32) {
-        let rate = 1.0 - (-DT / INTEREST_SECONDS[self.temper()]).exp();
+        let rate = 1.0 - libm::expf(-DT / INTEREST_SECONDS[self.temper()]);
         self.interest += (goal - self.interest) * rate;
     }
 
@@ -538,7 +538,7 @@ impl Lamp {
                 // Drift on a little the way it went, and sweep either side.
                 let drift = velocity * (self.ticks as f32 * DT).min(0.4);
                 let phase = self.ticks as f32 / SWEEP_TICKS * std::f32::consts::TAU;
-                let sweep = Vec2::new(phase.sin() * SEARCH_CELLS * stage.pitch, 0.0);
+                let sweep = Vec2::new(libm::sinf(phase) * SEARCH_CELLS * stage.pitch, 0.0);
                 (
                     stage.within(position + drift + sweep),
                     Vec2::ZERO,

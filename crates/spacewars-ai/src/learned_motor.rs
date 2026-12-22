@@ -135,7 +135,7 @@ impl MotorPolicy {
             .zip(&self.weights[&format!("{name}.bias")].values)
             .map(|(w, b)| {
                 let v = w.iter().zip(x).fold(*b, |sum, (w, x)| sum + w * x);
-                if tanh { v.tanh() } else { v }
+                if tanh { libm::tanhf(v) } else { v }
             })
             .collect()
     }
@@ -171,7 +171,7 @@ impl MotorPolicy {
                             .iter()
                             .zip(&features[18..])
                             .fold(0.0, |sum, (w, x)| sum + w * x);
-                        (original + error).tanh()
+                        libm::tanhf(original + error)
                     })
                     .collect::<Vec<_>>()
             } else {
@@ -206,9 +206,9 @@ impl MotorPolicy {
             brake_logit: a[2],
             value,
             action: FlightAction {
-                steering: a[0].tanh(),
-                thrust: 1.0 / (1.0 + (-a[1]).exp()),
-                brake: 1.0 / (1.0 + (-a[2]).exp()),
+                steering: libm::tanhf(a[0]),
+                thrust: 1.0 / (1.0 + libm::expf(-a[1])),
+                brake: 1.0 / (1.0 + libm::expf(-a[2])),
             },
         })
     }
@@ -343,8 +343,10 @@ mod tests {
         let mut x = [0.0; 18];
         x[..5].copy_from_slice(&[0.6, 0.8, 0.5, 0.2, -0.1]);
         let out = m.infer(&x).unwrap();
-        assert!((out.thrust_logit - (10.0 / 11.0) * (-0.5_f32).tanh().tanh()).abs() < 1e-6);
-        assert!((out.brake_logit - (10.0 / 11.0) * 0.5_f32.tanh().tanh()).abs() < 1e-6);
+        assert!(
+            (out.thrust_logit - (10.0 / 11.0) * libm::tanhf(libm::tanhf(-0.5_f32))).abs() < 1e-6
+        );
+        assert!((out.brake_logit - (10.0 / 11.0) * libm::tanhf(libm::tanhf(0.5_f32))).abs() < 1e-6);
     }
 
     #[test]

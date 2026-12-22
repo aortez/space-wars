@@ -58,7 +58,7 @@ fn rough_power(geometry: Geometry, elevation: f32) -> f32 {
     // Deliberately coarse flat-ground estimate. Height, the actual muzzle,
     // intervening terrain and launch motion are resolved through observations.
     let distance = (geometry.target.x - geometry.shooter.x).abs().max(1.0);
-    let estimate = (GRAVITY * distance / (2.0 * elevation).sin().max(0.1)).sqrt();
+    let estimate = (GRAVITY * distance / libm::sinf(2.0 * elevation).max(0.1)).sqrt();
     ((estimate / 4.0).round() * 4.0).clamp(cannon::MIN_POWER, geometry.max_power)
 }
 

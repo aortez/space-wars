@@ -173,7 +173,7 @@ fn a_position_driven_body_moves_as_its_next_pose_says_before_it_gets_there() {
     // a step old, still says it is still.
     let angle = 0.3_f32;
     assert!(world.set_next_kinematic_pose(body(1), Vec2::new(0.5, 0.0), angle));
-    let expected = (Vec2::new(0.5 + angle.cos(), angle.sin()) - point) / DT;
+    let expected = (Vec2::new(0.5 + libm::cosf(angle), libm::sinf(angle)) - point) / DT;
     let incoming = world
         .incoming_velocity_at_point(body(1), point, DT)
         .unwrap();

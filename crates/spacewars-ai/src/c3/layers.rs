@@ -410,7 +410,7 @@ impl DenseLinear {
             .zip(out.iter_mut())
         {
             let v = row.iter().zip(x).fold(b, |sum, (&w, &xi)| sum + w * xi);
-            *dst = if activation { v.tanh() } else { v };
+            *dst = if activation { libm::tanhf(v) } else { v };
         }
     }
 }

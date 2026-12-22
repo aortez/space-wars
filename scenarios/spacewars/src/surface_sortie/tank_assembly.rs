@@ -271,7 +271,7 @@ impl TankSearch {
         }
         if !p.world.current_cuboid_is_clear(
             surface + up * (top * 0.5),
-            axis.y.atan2(axis.x),
+            libm::atan2f(axis.y, axis.x),
             Vec2::new(half_span, top * 0.5),
             physics::tank_site_groups(),
             &[],

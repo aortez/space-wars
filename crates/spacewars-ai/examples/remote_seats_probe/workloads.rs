@@ -623,7 +623,7 @@ impl PlayerCamera {
             target.anchor.y - self.anchor.y,
         );
         let teleport_distance = (self.height.max(target.camera.height) * 1.5).max(100.0);
-        if movement.x.hypot(movement.y) > teleport_distance {
+        if libm::hypotf(movement.x, movement.y) > teleport_distance {
             *self = Self::new(target);
             return;
         }
@@ -631,15 +631,16 @@ impl PlayerCamera {
             self.offset.x -= movement.x;
             self.offset.y -= movement.y;
         }
-        let blend = 1.0 - (-std::f32::consts::LN_2 * dt.as_secs_f32() / FOCUS_HALF_LIFE).exp();
+        let blend = 1.0 - libm::expf(-std::f32::consts::LN_2 * dt.as_secs_f32() / FOCUS_HALF_LIFE);
         self.offset.x += (target.camera.center.x - target.anchor.x - self.offset.x) * blend;
         self.offset.y += (target.camera.center.y - target.anchor.y - self.offset.y) * blend;
         if (self.height - target.camera.height).abs() < 0.001 {
             self.height = target.camera.height;
         } else {
-            let blend = 1.0 - (-std::f32::consts::LN_2 * dt.as_secs_f32() / ZOOM_HALF_LIFE).exp();
-            self.height =
-                (self.height.ln() + (target.camera.height.ln() - self.height.ln()) * blend).exp();
+            let blend =
+                1.0 - libm::expf(-std::f32::consts::LN_2 * dt.as_secs_f32() / ZOOM_HALF_LIFE);
+            let h_ln = libm::logf(self.height);
+            self.height = libm::expf(h_ln + (libm::logf(target.camera.height) - h_ln) * blend);
         }
         self.anchor = target.anchor;
         self.focus = target.focus;

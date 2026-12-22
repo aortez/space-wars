@@ -41,8 +41,8 @@ impl EvolutionDraws {
     }
     /// A standard normal draw, by the Box–Muller transform.
     pub fn normal(&mut self) -> f32 {
-        let radius = (-2.0 * (1.0 - self.unit()).ln()).sqrt();
-        radius * (std::f32::consts::TAU * self.unit()).cos()
+        let radius = (-2.0 * libm::logf(1.0 - self.unit())).sqrt();
+        radius * libm::cosf(std::f32::consts::TAU * self.unit())
     }
     /// `count` distinct indices below `domain`, ascending, by Floyd's algorithm.
     pub fn distinct(&mut self, domain: usize, count: usize) -> Vec<usize> {

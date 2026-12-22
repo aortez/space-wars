@@ -672,7 +672,7 @@ fn place_built(state: &mut SurfaceSortieState, up: Vec2, spec: RoverSpec) -> Tan
     let rise = at(chassis) - wheel_center;
     let pose = RoverSpawnPose {
         wheel_center,
-        up_angle: rise.y.atan2(rise.x),
+        up_angle: libm::atan2f(rise.y, rise.x),
     };
     let physics = &mut state.world.physics;
     let tank = physics

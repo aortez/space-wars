@@ -128,7 +128,7 @@ impl Observer {
         if gravity == Vec2::ZERO {
             0.0
         } else {
-            gravity.x.atan2(-gravity.y)
+            libm::atan2f(gravity.x, -gravity.y)
         }
     }
 
@@ -208,7 +208,7 @@ impl Observer {
         let (sin_a, cos_a) = if angle == 0.0 {
             (0.0, 1.0)
         } else {
-            angle.sin_cos()
+            libm::sincosf(angle)
         };
         Ok([
             position.x,

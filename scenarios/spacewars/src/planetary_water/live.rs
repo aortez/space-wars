@@ -544,7 +544,7 @@ pub(crate) fn apply_fixture_controls(state: &mut SpacewarsState, actions: &[Acti
         let p0 = state.planets[water.slots[0].planet_index].position;
         let p1 = state.planets[water.slots[1].planet_index];
         let to_planet = p0 - p1.position;
-        let world_angle = f64::from(to_planet.y).atan2(f64::from(to_planet.x));
+        let world_angle = libm::atan2(f64::from(to_planet.y), f64::from(to_planet.x));
         let local_angle = (world_angle - f64::from(p1.wrapper_angle)).rem_euclid(TAU);
         let moon_water_idx = water.slots[1].water_index;
         let _ = water.world.kick_splash(
@@ -609,11 +609,11 @@ fn carved_arc_splashes(old_bed: &[f64], new_bed: &[f64], dtheta: f64) -> Vec<Spl
                 let col = (start + k) % n;
                 let drop = drops[col];
                 let theta = (col as f64 + 0.5) * dtheta;
-                sum_cos += theta.cos() * drop;
-                sum_sin += theta.sin() * drop;
+                sum_cos += libm::cos(theta) * drop;
+                sum_sin += libm::sin(theta) * drop;
                 max_drop = max_drop.max(drop);
             }
-            let crater_angle = sum_sin.atan2(sum_cos).rem_euclid(TAU);
+            let crater_angle = libm::atan2(sum_sin, sum_cos).rem_euclid(TAU);
             SplashImpulse {
                 local_angle: crater_angle,
                 half_arc: (len as f64 * dtheta * 0.65).clamp(0.12, 0.45),

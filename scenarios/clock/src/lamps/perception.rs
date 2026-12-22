@@ -419,7 +419,7 @@ fn describe(world: &PhysicsWorld, key: Key, age: u64, view: View) -> Option<Move
     let velocity = world
         .velocity_at_point(key.1, position)
         .unwrap_or(Vec2::ZERO);
-    let novelty = 1.0 + (-(age as f32) / NOVELTY_TICKS).exp();
+    let novelty = 1.0 + libm::expf(-(age as f32) / NOVELTY_TICKS);
     Some(Mover {
         world: key.0,
         body: key.1,

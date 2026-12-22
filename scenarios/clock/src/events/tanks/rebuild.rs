@@ -272,7 +272,7 @@ fn crawl_arc(world: &PhysicsWorld, from: Vec2, to: Vec2, scale: f32) -> f32 {
     let mut arc = CRAWL_ARC * scale;
     for step in 1..steps {
         let across = step as f32 / steps as f32;
-        let lift = (PI * across).sin();
+        let lift = libm::sinf(PI * across);
         if lift < 0.25 {
             continue;
         }
@@ -401,7 +401,7 @@ impl Rebuild {
             let eased = u * u * (3.0 - 2.0 * u);
             let position = from.position
                 + (crawl.home - from.position) * eased
-                + Vec2::Y * (arc * (PI * eased).sin());
+                + Vec2::Y * (arc * libm::sinf(PI * eased));
             let turn = (from.angle + PI).rem_euclid(2.0 * PI) - PI;
             world.set_next_kinematic_pose(crawl.cell.body, position, turn * (1.0 - eased));
         }

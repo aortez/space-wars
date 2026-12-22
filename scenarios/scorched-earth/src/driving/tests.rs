@@ -557,7 +557,7 @@ fn drive_packets_retain_legacy_controls_and_reject_nonfinite_axes() {
 #[test]
 fn tracks_climb_a_gentle_slope_and_do_not_drive_on_a_steep_one() {
     let mut state = fixture(GrainShape::Round, BankStrength::Off, |x| {
-        -5.0 + x * 25.0_f32.to_radians().tan()
+        -5.0 + x * libm::tanf(25.0_f32.to_radians())
     });
     let body = state.tanks[0].body;
     let before = state.physics.motion(body).unwrap().position;
@@ -578,7 +578,7 @@ fn tracks_climb_a_gentle_slope_and_do_not_drive_on_a_steep_one() {
     state.audit().unwrap();
 
     let mut steep = fixture(GrainShape::Round, BankStrength::Off, |x| {
-        x * 50.0_f32.to_radians().tan()
+        x * libm::tanf(50.0_f32.to_radians())
     });
     assert!(!steep.has_track_support(0));
     let mut control = steep.clone();

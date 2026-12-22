@@ -54,10 +54,7 @@ impl Fish {
         }
         let turn_step = 6.0 * DT;
         self.facing += (self.facing_target - self.facing).clamp(-turn_step, turn_step);
-        let desired_pitch = self
-            .velocity
-            .y
-            .atan2(self.velocity.x.abs().max(scale * 0.8))
+        let desired_pitch = libm::atan2f(self.velocity.y, self.velocity.x.abs().max(scale * 0.8))
             .clamp(-MAX_PITCH, MAX_PITCH);
         // Level out while turning edge-on, and relax toward level at rest.
         let desired_pitch = desired_pitch * self.facing.abs();
@@ -236,7 +233,7 @@ impl School {
                     // gather. They converge on the actual passage only at exit.
                     port + Vec2::new(
                         radius * 2.6 * i as f32,
-                        radius * 0.3 * (i as f32 * 2.1).sin(),
+                        radius * 0.3 * libm::sinf(i as f32 * 2.1),
                     )
                 } else if gathering && (fish.position - port).length() < layout.pitch * 1.5 {
                     port

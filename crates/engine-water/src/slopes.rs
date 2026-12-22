@@ -96,7 +96,10 @@ impl Pool {
     pub(crate) fn outlet_velocity(&self, edge: usize, speed: f64, limit: f64) -> Vec2 {
         let i = if edge == 0 { 0 } else { self.volume.len() - 1 };
         let slope = self.column(i).bed_slope();
-        let speed = speed.clamp(-limit / slope.hypot(1.0), limit / slope.hypot(1.0));
+        let speed = speed.clamp(
+            -limit / libm::hypot(slope, 1.0),
+            limit / libm::hypot(slope, 1.0),
+        );
         Vec2::new(speed as f32, (speed * slope) as f32)
     }
 }

@@ -33,7 +33,7 @@ pub(super) fn descent(position: Vec2, velocity: Vec2, mu: f32, radius: f32) -> D
     let (rx, ry) = (f64::from(position.x), f64::from(position.y));
     let (vx, vy) = (f64::from(velocity.x), f64::from(velocity.y));
     let (mu, radius) = (f64::from(mu), f64::from(radius));
-    let r = rx.hypot(ry);
+    let r = libm::hypot(rx, ry);
     let v2 = vx * vx + vy * vy;
     let energy = v2 / 2.0 - mu / r;
     // A round that rises with no negative energy escapes. Energy that isn't
@@ -46,7 +46,7 @@ pub(super) fn descent(position: Vec2, velocity: Vec2, mu: f32, radius: f32) -> D
     let rv = rx * vx + ry * vy;
     let ex = ((v2 - mu / r) * rx - rv * vx) / mu;
     let ey = ((v2 - mu / r) * ry - rv * vy) / mu;
-    let e = ex.hypot(ey);
+    let e = libm::hypot(ex, ey);
     // The orbit's farthest and nearest points bound the heights it meets.
     if radius > a * (1.0 + e) {
         return Descent::Below;
@@ -58,8 +58,8 @@ pub(super) fn descent(position: Vec2, velocity: Vec2, mu: f32, radius: f32) -> D
     // goes round: as it leaves, and where it next comes down to the height.
     // Both come from heights and the speed along them, so they hold for a
     // round fired straight up as for any other.
-    let launch = (rv / (mu * a).sqrt()).atan2(1.0 - r / a).rem_euclid(TAU);
-    let down = TAU - ((1.0 - radius / a) / e).clamp(-1.0, 1.0).acos();
+    let launch = libm::atan2(rv / (mu * a).sqrt(), 1.0 - r / a).rem_euclid(TAU);
+    let down = TAU - libm::acos(((1.0 - radius / a) / e).clamp(-1.0, 1.0));
     if launch > down {
         return Descent::Below;
     }
@@ -67,11 +67,9 @@ pub(super) fn descent(position: Vec2, velocity: Vec2, mu: f32, radius: f32) -> D
     // grows evenly with time.
     let root = (1.0 - e * e).max(0.0).sqrt();
     let anomaly = |eccentric: f64| {
-        (root * eccentric.sin())
-            .atan2(eccentric.cos() - e)
-            .rem_euclid(TAU)
+        libm::atan2(root * libm::sin(eccentric), libm::cos(eccentric) - e).rem_euclid(TAU)
     };
-    let mean = |eccentric: f64| eccentric - e * eccentric.sin();
+    let mean = |eccentric: f64| eccentric - e * libm::sin(eccentric);
     let sense = if h >= 0.0 { 1.0 } else { -1.0 };
     let motion = (mu / (a * a * a)).sqrt();
     Descent::Lands {
@@ -92,7 +90,7 @@ mod tests {
     /// carrying the pivot at `carried`.
     fn round(elevation: f32, power: f32, carried: Vec2) -> (Vec2, Vec2) {
         let elevation = elevation.to_radians();
-        let direction = Vec2::new(elevation.sin(), -elevation.cos());
+        let direction = Vec2::new(libm::sinf(elevation), -libm::cosf(elevation));
         let pivot = Vec2::new(62.375, 0.0);
         (pivot + direction * 2.8, direction * power + carried)
     }
@@ -101,13 +99,16 @@ mod tests {
     /// for at most `ticks`: the sweep and seconds to `radius`.
     fn stepped(position: Vec2, velocity: Vec2, radius: f32, ticks: u32) -> Option<(f32, f32)> {
         let (mut position, mut velocity) = (position, velocity);
-        let start = position.y.atan2(position.x);
+        let start = libm::atan2f(position.y, position.x);
         for tick in 1..=ticks {
             let r = position.length();
             velocity -= position * (MU / (r * r * r) / 60.0);
             position += velocity / 60.0;
             if position.length() <= radius {
-                return Some((position.y.atan2(position.x) - start, tick as f32 / 60.0));
+                return Some((
+                    libm::atan2f(position.y, position.x) - start,
+                    tick as f32 / 60.0,
+                ));
             }
         }
         None
@@ -153,7 +154,7 @@ mod tests {
             let Descent::Lands { sweep, .. } = descent(position, velocity, MU, 60.0) else {
                 panic!("{power}: the round comes down");
             };
-            let angle = position.y.atan2(position.x) + sweep;
+            let angle = libm::atan2f(position.y, position.x) + sweep;
             assert!(
                 (-angle * 60.0 - along).abs() < 1.5,
                 "{power}: {}",

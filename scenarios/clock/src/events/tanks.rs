@@ -678,7 +678,7 @@ impl TanksEvent {
                 let ready = self.duel.tanks(world).iter().all(|tank| {
                     tank.supported
                         && tank.health > 0.0
-                        && tank.motion.angle.cos() > 0.7
+                        && libm::cosf(tank.motion.angle) > 0.7
                         && tank.motion.linear_velocity.length() < 0.6 * self.duel.placement().scale
                 });
                 if ready {

@@ -271,7 +271,7 @@ impl Frame {
             self.fallback_groups += 1;
             return Ok(None);
         }
-        let (s, c) = p.angle.sin_cos();
+        let (s, c) = libm::sincosf(p.angle);
         // 20 bits address at most 1,000,000 streamed vertices + 4096 poses;
         // the remaining 12 bits identify a compact placement-table entry.
         // All resident modes share these exact references and data records.

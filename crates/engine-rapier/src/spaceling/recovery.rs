@@ -75,7 +75,7 @@ impl SpacelingAssembly {
             return;
         };
         let pose = snapshot.motion;
-        let upright_angle = self.up.y.atan2(self.up.x) - std::f32::consts::FRAC_PI_2;
+        let upright_angle = libm::atan2f(self.up.y, self.up.x) - std::f32::consts::FRAC_PI_2;
         let vertical_segment = Vec2::Y.rotate_radians(pose.angle).dot(self.up).abs();
         let base_lift = self.spec.half_segment * (1.0 - vertical_segment) + 0.08;
         let max_lift = self.spec.half_height() + 0.15;

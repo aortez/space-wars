@@ -137,7 +137,7 @@ fn away_seed(seed: u64, reading: [u8; 3]) -> (ClockState, Block, BodyId) {
 }
 
 fn away() -> (ClockState, Block, BodyId) {
-    away_seed(9715, [11, 22, 50])
+    away_seed(43264, [11, 22, 50])
 }
 
 #[test]
@@ -414,7 +414,7 @@ fn build_after_shower(mut state: ClockState) -> (ClockState, Block, BodyId) {
 
 #[test]
 fn a_fresh_cut_still_needs_a_destination_on_the_exposed_side() {
-    let mut start = first_shower_after(16. / 9., 9715, [0, 49, 55], advance_clock, 102);
+    let mut start = first_shower_after(16. / 9., 9715, [0, 49, 40], advance_clock, 102);
     // A short lull leaves a log to cut instead of a ready-made step.
     for _ in 0..20 {
         advance_clock(&mut start);

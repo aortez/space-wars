@@ -73,7 +73,7 @@ fn at_post(o: &mut MissionObservationV1, garrison: usize) {
     let p = &mut o.local.combat.recovery.flight.pilot;
     p.ship.position = post;
     p.ship.velocity = planet.velocity_at(post);
-    p.ship.angle = (-aim.x).atan2(aim.y);
+    p.ship.angle = libm::atan2f(-aim.x, aim.y);
     p.ship.spin = 0.0;
     p.planet = planet.clone();
 }
@@ -303,7 +303,7 @@ fn a_pilot_low_beside_the_defender_rises_before_it_leaves_its_reach() {
     let away = (ship - tank.mount).normalized();
     assert!(away.dot(lift) < -0.1, "{away:?} {lift:?}");
     // The ship is at rest, its nose on that way.
-    let angle = (-away.x).atan2(away.y);
+    let angle = libm::atan2f(-away.x, away.y);
     let p = &mut o.local.combat.recovery.flight.pilot;
     p.planet = planet.clone();
     p.gravity = Vec2::ZERO;
@@ -364,7 +364,7 @@ fn near_the_ground_of_another_planet_a_pilot_within_the_defenders_reach_flies_on
         p.gravity = Vec2::ZERO;
         p.ship.position = ship;
         p.ship.velocity = -across * falling;
-        p.ship.angle = (-across.x).atan2(across.y);
+        p.ship.angle = libm::atan2f(-across.x, across.y);
         p.ship.spin = 0.0;
         bot.intent(&o);
         assert_eq!(bot.telemetry.reason, Some(reason), "{height} {falling}");
@@ -397,7 +397,7 @@ fn a_pilot_over_another_planet_leaves_the_defender_however_that_planet_moves() {
     other.motion.spin = 0.0;
     // The ship moves with the other planet toward the tank, its nose along
     // the defender's planet.
-    let angle = (-across.x).atan2(across.y);
+    let angle = libm::atan2f(-across.x, across.y);
     let p = &mut o.local.combat.recovery.flight.pilot;
     p.planet = other;
     p.gravity = Vec2::ZERO;
@@ -439,7 +439,7 @@ fn a_pilot_climbing_clear_of_another_planet_comes_no_nearer_the_defender() {
     // The ship is at rest, its nose between the way along the defender's
     // planet and the way straight up from the other.
     let nose = (across * 2.0 - up).normalized();
-    let angle = (-nose.x).atan2(nose.y);
+    let angle = libm::atan2f(-nose.x, nose.y);
     let p = &mut o.local.combat.recovery.flight.pilot;
     p.planet = other;
     p.gravity = Vec2::ZERO;
@@ -460,7 +460,7 @@ fn a_pilot_climbing_clear_of_another_planet_comes_no_nearer_the_defender() {
     for nose in [across + up * 1.7, across * 3.0 + up] {
         next_tick(&mut o);
         let nose = nose.normalized();
-        let angle = (-nose.x).atan2(nose.y);
+        let angle = libm::atan2f(-nose.x, nose.y);
         let p = &mut o.local.combat.recovery.flight.pilot;
         p.planet.motion.velocity = -up * 40.0;
         p.ship.velocity = -up * 40.0;
@@ -546,7 +546,7 @@ fn a_pilot_near_the_defender_brakes_a_fall_too_fast_to_turn_and_stop() {
         p.gravity = Vec2::ZERO;
         p.ship.position = ship;
         p.ship.velocity = velocity;
-        p.ship.angle = (-nose.x).atan2(nose.y);
+        p.ship.angle = libm::atan2f(-nose.x, nose.y);
         p.ship.spin = 0.0;
         let intent = bot.intent(&o);
         (bot.telemetry.reason, intent.flight.controls.brake_held)
@@ -587,7 +587,7 @@ fn a_pilot_works_round_the_long_way_when_the_short_way_passes_the_sun() {
     let height = post.distance_to(center);
     let outward = up.rotate_radians(std::f32::consts::FRAC_PI_2);
     let counterclockwise = Vec2::new(-outward.y, outward.x);
-    let angle = (-outward.x).atan2(outward.y);
+    let angle = libm::atan2f(-outward.x, outward.y);
     let p = &mut o.local.combat.recovery.flight.pilot;
     p.planet = planet;
     p.gravity = Vec2::ZERO;

@@ -31,7 +31,12 @@ impl TerrainArtCache {
         if let Some(geom) = &self.ridge {
             return Some(geom.clone());
         }
-        let ridge = |x: f32| Vec2::new(x, 5.0 + 3.0 * (x * 0.16).sin() + 2.0 * (x * 0.37).cos());
+        let ridge = |x: f32| {
+            Vec2::new(
+                x,
+                5.0 + 3.0 * libm::sinf(x * 0.16) + 2.0 * libm::cosf(x * 0.37),
+            )
+        };
         let polys: Vec<RenderPolygon> = (0..26)
             .map(|i| {
                 let x = -65.0 + i as f32 * 5.0;
@@ -228,7 +233,12 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
         .iter()
         .find(|l| l.z == -25)
         .map_or(0, |l| l.primitives.len());
-    let ridge = |x: f32| Vec2::new(x, 5.0 + 3.0 * (x * 0.16).sin() + 2.0 * (x * 0.37).cos());
+    let ridge = |x: f32| {
+        Vec2::new(
+            x,
+            5.0 + 3.0 * libm::sinf(x * 0.16) + 2.0 * libm::cosf(x * 0.37),
+        )
+    };
     for i in 0..26 {
         let x = -65.0 + i as f32 * 5.0;
         polygon(

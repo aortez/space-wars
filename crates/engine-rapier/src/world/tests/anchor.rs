@@ -891,7 +891,7 @@ fn anchors_hold_toward_gravity_however_it_points() {
         let weight = weight(&world, scale);
         // Gravity half a radian off straight down, toward the right.
         let tilt = 0.5_f32;
-        let down = Vec2::new(tilt.sin(), -tilt.cos());
+        let down = Vec2::new(libm::sinf(tilt), -libm::cosf(tilt));
         assert!(world.set_gravity(down * scale.g));
         run(&mut world, 30.0, 60.0);
         // The two share the weight evenly, whichever way it pulls: along
@@ -901,11 +901,11 @@ fn anchors_hold_toward_gravity_however_it_points() {
             let load = load(&world, i);
             let case = format!("g {}, anchor {i}: {load:?}", scale.g);
             assert!(
-                (load.axial - 0.5 * weight * tilt.cos()).abs() < 2.0e-3 * weight,
+                (load.axial - 0.5 * weight * libm::cosf(tilt)).abs() < 2.0e-3 * weight,
                 "{case}"
             );
             assert!(
-                (load.shear - 0.5 * weight * tilt.sin()).abs() < 2.0e-3 * weight,
+                (load.shear - 0.5 * weight * libm::sinf(tilt)).abs() < 2.0e-3 * weight,
                 "{case}"
             );
             assert!((load.utilization - 0.125).abs() < 1.0e-3, "{case}");

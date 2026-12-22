@@ -635,10 +635,31 @@ jobs:
             target/nextest/physics-diagnostics/junit.xml
           if-no-files-found: ignore
 
+  simulation-math:
+    name: Simulation math determinism lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.source || github.sha }}
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: '1.100.1'
+          components: clippy
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Enforce pure-Rust libm in simulation crates
+        run: |
+          cargo clippy --locked --workspace --exclude engine-client --all-targets --no-deps -- -A clippy::all -D clippy::disallowed_methods
+          cargo clippy --locked -p spacewars-ai -p scenario-spacewars --features spacewars-ai/sensor-profile,scenario-spacewars/sensor-profile,spacewars-ai/render-hints,scenario-spacewars/render-hints --all-targets --no-deps -- -A clippy::all -D clippy::disallowed_methods
+          cargo clippy --locked -p engine-rapier -p scenario-spacewars --features engine-rapier/ccd-diagnostics,scenario-spacewars/ccd-diagnostics --all-targets --no-deps -- -A clippy::all -D clippy::disallowed_methods
+
   linux-validation:
     # Preserve the repository's required check while its work runs in parallel.
     name: Linux workspace
-    needs: [linux-workspace, linux-headless, linux-ui, linux-graphics, physics-diagnostics]
+    needs: [linux-workspace, linux-headless, linux-ui, linux-graphics, physics-diagnostics, simulation-math]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

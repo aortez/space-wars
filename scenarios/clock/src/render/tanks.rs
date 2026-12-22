@@ -398,7 +398,7 @@ fn survivors(
         // draws it in, until the winner's own beam takes them up together.
         if !beaming && survivor.phase == Phase::Taken {
             let mut team = TEAMS[1 - survivor.slot];
-            team.a = 0.16 + 0.06 * (event.tick as f32 * 0.4).sin().abs();
+            team.a = 0.16 + 0.06 * libm::sinf(event.tick as f32 * 0.4).abs();
             narrow_beam(
                 frame,
                 survivor.position - Vec2::Y * (0.6 * scale),
@@ -470,7 +470,7 @@ fn rescue_beam(
         return;
     };
     let mut beam = TEAMS[survivor.slot];
-    beam.a = 0.16 + 0.06 * (phase_tick as f32 * 0.4).sin().abs();
+    beam.a = 0.16 + 0.06 * libm::sinf(phase_tick as f32 * 0.4).abs();
     narrow_beam(
         frame,
         Vec2::new(survivor.position.x, from.position.y - 0.6 * scale),
@@ -622,11 +622,11 @@ pub(super) fn pilot(
         // the other, and lifts its foot as it comes forward.
         let foot = match (pose.swim, pose.stride) {
             (Some(seconds), _) => {
-                let kick = side * (seconds * TAU * 1.8).sin();
+                let kick = side * libm::sinf(seconds * TAU * 1.8);
                 at(side * 0.24 + facing * 0.18 * kick, -0.72 + 0.15 * kick)
             }
             (_, Some(seconds)) => {
-                let swing = (seconds * TAU * STRIDE_HZ + (side + 1.0) * FRAC_PI_2).sin();
+                let swing = libm::sinf(seconds * TAU * STRIDE_HZ + (side + 1.0) * FRAC_PI_2);
                 at(
                     side * 0.06 + facing * 0.3 * swing,
                     sole + 0.15 * swing.max(0.0),
@@ -662,13 +662,13 @@ pub(super) fn pilot(
             (Some((raised, _)), _, _, _) if side == facing => arm(-1.2 + 2.5 * raised),
             // The arm on the side it faces, raised and waving.
             (_, Some(seconds), _, _) if side == facing => {
-                let swing = 0.35 * (seconds * TAU * 2.0).sin();
+                let swing = 0.35 * libm::sinf(seconds * TAU * 2.0);
                 arm(FRAC_PI_2 - 0.45 - swing)
             }
-            (_, _, _, Some(seconds)) => arm(-0.2 + 0.75 * (seconds * TAU * 1.8).cos()),
+            (_, _, _, Some(seconds)) => arm(-0.2 + 0.75 * libm::cosf(seconds * TAU * 1.8)),
             // Running, the arms swing against the legs.
             (_, _, Some(seconds), _) => {
-                let swing = (seconds * TAU * STRIDE_HZ + (side + 1.0) * FRAC_PI_2).sin();
+                let swing = libm::sinf(seconds * TAU * STRIDE_HZ + (side + 1.0) * FRAC_PI_2);
                 arm(-FRAC_PI_2 - side * facing * 0.6 * swing)
             }
             // The arm on the side it faces goes out to the stick it plants.
@@ -706,7 +706,7 @@ pub(super) fn pilot(
             bounds,
             faded(POD_SHELL, color.a),
         );
-        let flicker = 0.8 + 0.2 * (seconds * TAU * 9.0).sin();
+        let flicker = 0.8 + 0.2 * libm::sinf(seconds * TAU * 9.0);
         for (half, length, flame) in [(0.1, 1.4, FLAME), (0.05, 0.7, FLAME_CORE)] {
             polygon(
                 frame,
@@ -768,7 +768,7 @@ fn white_flag(
         bounds,
         faded(STICK, alpha),
     );
-    let flutter = |phase: f32| up * (0.08 * (seconds * TAU * 2.5 + phase).sin());
+    let flutter = |phase: f32| up * (0.08 * libm::sinf(seconds * TAU * 2.5 + phase));
     polygon(
         frame,
         layer,
@@ -957,7 +957,7 @@ pub(super) fn render(
             };
             if matches!(event.phase, EventPhase::BeamDown | EventPhase::BeamUp) {
                 let mut beam = TEAMS[slot];
-                beam.a = 0.14 + 0.06 * (event.phase_tick as f32 * 0.4).sin().abs();
+                beam.a = 0.14 + 0.06 * libm::sinf(event.phase_tick as f32 * 0.4).abs();
                 let width = 2.1 * scale;
                 let x = tank.motion.position.x;
                 let bottom = if event.phase == EventPhase::BeamDown {

@@ -179,10 +179,11 @@ impl TransferEnvironment {
                     && a.gravity_radius == b.gravity_radius
                     && a.motion.position.distance_to(b.motion.position) < 0.002
                     && a.motion.velocity.distance_to(b.motion.velocity) < 0.02
-                    && (a.motion.angle - b.motion.angle)
-                        .sin()
-                        .atan2((a.motion.angle - b.motion.angle).cos())
-                        .abs()
+                    && libm::atan2f(
+                        libm::sinf(a.motion.angle - b.motion.angle),
+                        libm::cosf(a.motion.angle - b.motion.angle),
+                    )
+                    .abs()
                         < 0.002
                     && (a.motion.spin - b.motion.spin).abs() < 0.002
             })
@@ -228,10 +229,14 @@ impl TransferEnvironment {
             };
             source.wrapper_angle =
                 (source.wrapper_angle + source.wrapper_rate * DT).rem_euclid(std::f32::consts::TAU);
-            let angle = source.wrapper_angle.sin().atan2(source.wrapper_angle.cos());
-            let turn = (angle - before.angle)
-                .sin()
-                .atan2((angle - before.angle).cos());
+            let angle = libm::atan2f(
+                libm::sinf(source.wrapper_angle),
+                libm::cosf(source.wrapper_angle),
+            );
+            let turn = libm::atan2f(
+                libm::sinf(angle - before.angle),
+                libm::cosf(angle - before.angle),
+            );
             source.motion = PilotMotion {
                 position,
                 velocity: (position - before.position) / DT,

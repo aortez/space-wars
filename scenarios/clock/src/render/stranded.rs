@@ -47,7 +47,7 @@ fn planted_flag(
     strip(frame, CREATURE_LAYER, foot, top, 0.16 * size, bounds, STICK);
     let out = Vec2::X * (facing * CLOTH_REACH * size * raised);
     let down = Vec2::Y * (-CLOTH_DROP * size * raised);
-    let flutter = Vec2::Y * (0.1 * size * (seconds * TAU * 2.5).sin());
+    let flutter = Vec2::Y * (0.1 * size * libm::sinf(seconds * TAU * 2.5));
     polygon(
         frame,
         CREATURE_LAYER,
@@ -143,7 +143,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
     );
     if let Some((feet, descent)) = spaceling.beam() {
         let mut beam = color;
-        beam.a = 0.16 + 0.06 * (spaceling.age as f32 * 0.4).sin().abs();
+        beam.a = 0.16 + 0.06 * libm::sinf(spaceling.age as f32 * 0.4).abs();
         narrow_beam(frame, feet, descent, beam, scale, bounds);
     }
     let pose = Pose {

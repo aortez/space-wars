@@ -96,11 +96,12 @@ pub fn fixtures() -> Vec<Scene> {
                     let a = -FRAC_PI_2 + t * FRAC_PI_2;
                     let width = 16.
                         - if narrow {
-                            6. * (t.clamp(0., 1.) * PI).sin().powi(2)
+                            6. * libm::sinf(t.clamp(0., 1.) * PI).powi(2)
                         } else {
                             0.
                         };
-                    Vec2::new(0., 50.) + Vec2::new(a.cos(), a.sin()) * (50. + sign * width / 2.)
+                    Vec2::new(0., 50.)
+                        + Vec2::new(libm::cosf(a), libm::sinf(a)) * (50. + sign * width / 2.)
                 })
                 .collect();
             s.witnesses.extend(points.iter().copied());
@@ -115,7 +116,7 @@ pub fn fixtures() -> Vec<Scene> {
         s.route = (0..=32)
             .map(|i| {
                 let a = -FRAC_PI_2 + i as f32 / 32. * FRAC_PI_2;
-                Vec2::new(0., 50.) + Vec2::new(a.cos(), a.sin()) * 50.
+                Vec2::new(0., 50.) + Vec2::new(libm::cosf(a), libm::sinf(a)) * 50.
             })
             .collect();
         s.route[0] = s.origin;

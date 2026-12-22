@@ -882,7 +882,7 @@ impl Controller {
                 // using only ordinary `Pace`/`Sprint` player controls.
                 let rem = (plan.flight - tick as f32 * DT).max(DT * 2.0);
                 let a_rate = planner::graph::air_rate(radius, capabilities);
-                let e = (-a_rate * rem).exp();
+                let e = libm::expf(-a_rate * rem);
                 let free_dx = observed.velocity.x * (1.0 - e) / a_rate;
                 let gain = rem - (1.0 - e) / a_rate;
                 let remaining_dx = plan.landing.x - observed.position.x;

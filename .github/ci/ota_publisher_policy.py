@@ -36,6 +36,7 @@ CI_JOBS = (
         'Check default GPU kiosk client (no display required)',
         'Test GPU defaults, startup safety, text and rotation (no display required)')),
     ('CCD physics diagnostics', ('Test CCD cache and diagnostic lifecycle regressions',)),
+    ('Simulation math determinism lint', ('Enforce pure-Rust libm in simulation crates',)),
     ('Linux workspace', ('Require all Linux checks',)),
     ('Spacewars experimental recovery', ('Test recovery profiles and native ground/boarding behavior',
         'Test experimental supported-corridor observations', 'Lint recovery code and diagnostics')),
