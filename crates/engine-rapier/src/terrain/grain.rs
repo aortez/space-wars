@@ -22,14 +22,24 @@ pub enum GrainRotation {
 }
 
 impl GrainRotation {
+    pub fn sin_cos(self, angle: f32) -> (f32, f32) {
+        match self {
+            Self::Standard => angle.sin_cos(),
+            Self::Wide => {
+                let (sin, cos) = f64::from(angle).sin_cos();
+                (sin as f32, cos as f32)
+            }
+        }
+    }
+
+    pub fn rotate_with(v: Vec2, (sin, cos): (f32, f32)) -> Vec2 {
+        Vec2::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos)
+    }
+
     pub fn rotate(self, v: Vec2, angle: f32) -> Vec2 {
         match self {
             Self::Standard => v.rotate_radians(angle),
-            Self::Wide => {
-                let (sin, cos) = f64::from(angle).sin_cos();
-                let (sin, cos) = (sin as f32, cos as f32);
-                Vec2::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos)
-            }
+            Self::Wide => Self::rotate_with(v, self.sin_cos(angle)),
         }
     }
 
@@ -142,6 +152,7 @@ impl TerrainGrain {
         collider.restitution = spec.restitution;
         collider.collision_groups = spec.collision_groups;
         collider.solver_groups = spec.collision_groups;
+        collider.collect_events = spec.collect_events;
         world
             .insert_body(
                 grain.body(),

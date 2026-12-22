@@ -130,14 +130,59 @@ pub(crate) fn chunk(t: &Terrain, id: ChunkId) -> (Vec<SolidRect>, Vec<SolidPolyg
 
 pub(crate) fn source_cell(t: &Terrain, p: Vec2) -> Option<CellCoord> {
     let base = t.local_to_cell(p - Vec2::new(0.5, 0.5) * t.cell_size())?;
-    for region in regions(t, base) {
-        if contains(&region.vertices, p) {
-            return region.owners.into_iter().min_by(|&a, &b| {
-                (p - t.cell_center(a))
-                    .length_squared()
-                    .total_cmp(&(p - t.cell_center(b)).length_squared())
-            });
+    let cells = [
+        base,
+        offset(base, 1, 0),
+        offset(base, 1, 1),
+        offset(base, 0, 1),
+    ];
+    let mut mask = 0u8;
+    for (i, &c) in cells.iter().enumerate() {
+        mask |= u8::from(solid(t, c)) << i;
+    }
+    if mask == 0 {
+        return None;
+    }
+    if mask == 5 || mask == 10 {
+        for i in 0..4 {
+            if mask & (1 << i) == 0 {
+                continue;
+            }
+            let verts = [
+                t.cell_center(cells[i]),
+                crossing(t, cells[i], cells[(i + 1) % 4]),
+                crossing(t, cells[(i + 3) % 4], cells[i]),
+            ];
+            if contains(&verts, p) {
+                return Some(cells[i]);
+            }
         }
+        return None;
+    }
+    let mut verts = [Vec2::ZERO; 6];
+    let mut nv = 0usize;
+    let mut owners = [base; 4];
+    let mut no = 0usize;
+    for i in 0..4 {
+        let next = (i + 1) % 4;
+        let inside = mask & (1 << i) != 0;
+        if inside {
+            verts[nv] = t.cell_center(cells[i]);
+            nv += 1;
+            owners[no] = cells[i];
+            no += 1;
+        }
+        if inside != (mask & (1 << next) != 0) {
+            verts[nv] = crossing(t, cells[i], cells[next]);
+            nv += 1;
+        }
+    }
+    if contains(&verts[..nv], p) {
+        return owners[..no].iter().copied().min_by(|&a, &b| {
+            (p - t.cell_center(a))
+                .length_squared()
+                .total_cmp(&(p - t.cell_center(b)).length_squared())
+        });
     }
     None
 }

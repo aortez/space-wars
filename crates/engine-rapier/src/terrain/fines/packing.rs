@@ -18,6 +18,8 @@ impl Dust {
     ) -> Option<Vec<ChunkId>> {
         let id = ground.assembly.body();
         let pose = world.motion(id).unwrap();
+        let frame = self.frame.cache(world);
+        let inv_sc = self.rotation.sin_cos(-pose.angle);
         let field = &*ground.terrain;
         let mut sites = BTreeSet::new();
         let mut ready = Vec::new();
@@ -27,7 +29,7 @@ impl Dust {
             .filter(|p| p.resting())
             .map(|p| {
                 let point = world.motion(p.grain.body()).unwrap().position;
-                let local = self.rotation.rotate(point - pose.position, -pose.angle);
+                let local = GrainRotation::rotate_with(point - pose.position, inv_sc);
                 let height = if self.frame.planet.is_some() {
                     local.length_squared()
                 } else {
@@ -45,19 +47,22 @@ impl Dust {
         resting.sort_by(|a, b| a.3.total_cmp(&b.3).then(a.0.id().cmp(&b.0.id())));
         let mut supported = BTreeSet::new();
         for (grain, pos, point, _) in resting {
-            let up = self.frame.up(world, pos);
+            let up = frame.up(pos);
             let Some(cell) = field.local_to_cell(point) else {
                 continue;
             };
             let mut on_floor = false;
             let mut on_pile = false;
-            for c in world
-                .surface_contacts(grain.collider())
-                .filter(|c| self.frame.supports(world, c, up))
-            {
-                on_floor |= c.collider.entity == id.entity && c.normal.dot(up) > 0.5;
-                on_pile |= supported.contains(&c.collider.entity);
-            }
+            world.visit_active_contacts(
+                grain.collider(),
+                |other_entity, c_pos, normal, sep, other_vel| {
+                    if frame.supports_contact(c_pos, normal, sep, up, other_vel) {
+                        on_floor |= other_entity == id.entity && normal.dot(up) > 0.5;
+                        on_pile |= supported.contains(&other_entity);
+                    }
+                    on_floor && on_pile
+                },
+            );
             if !on_floor && !on_pile {
                 continue;
             }
@@ -66,7 +71,7 @@ impl Dust {
             if on_floor {
                 // A cell needs a solid face on its downhill side. On a
                 // diagonal both grid directions can carry that load.
-                let radial = self.rotation.rotate(up, -pose.angle);
+                let radial = GrainRotation::rotate_with(up, inv_sc);
                 for (dx, dy) in [(0, 1), (0, -1), (1, 0), (-1, 0)] {
                     if radial.dot(Vec2::new(dx as f32, dy as f32)) <= 0.5 {
                         continue;
@@ -90,10 +95,18 @@ impl Dust {
         // Rotate a small preview budget so one permanently blocked pile
         // cannot starve all the others. Publish at most one cell per pass.
         let start = self.cursor % sites.len();
-        for &(y, x, sideways) in sites.iter().cycle().skip(start).take(sites.len().min(3)) {
-            self.cursor = (self.cursor + 1) % sites.len();
+        let sites_vec: Vec<_> = sites
+            .iter()
+            .copied()
+            .cycle()
+            .skip(start)
+            .take(sites.len().min(3))
+            .collect();
+        let sites_len = sites.len();
+        for (y, x, sideways) in sites_vec {
+            self.cursor = (self.cursor + 1) % sites_len;
             let at = CellCoord::new(x, y);
-            let center = field.cell_center(at);
+            let center = ground.terrain.cell_center(at);
             let mut local: Vec<_> = ready
                 .iter()
                 .filter_map(|&(id, p, c)| {
@@ -114,18 +127,16 @@ impl Dust {
             }
             // The reconstructed surface may reach beyond the square.
             // Prioritize every grain it covers, including corner contacts.
-            let mut proposed = field.clone();
-            proposed
-                .deposit_cells(&[CellDeposit {
-                    coordinate: at,
-                    cell,
-                    cell_size: CELL_SIZE,
-                }])
-                .expect("vacant, supported deposit");
+            let deposit = CellDeposit {
+                coordinate: at,
+                cell,
+                cell_size: CELL_SIZE,
+            };
             let patches = ground
                 .geometry
                 .surface()
-                .added_surface(field, &proposed, &[at]);
+                .preview_single_deposit(ground.terrain, deposit)
+                .expect("vacant, supported deposit");
             let overlaps = world.current_polygon_obstacles(
                 pose.position,
                 pose.angle,
@@ -133,6 +144,10 @@ impl Dust {
                 CollisionGroups::ALL,
                 &[id.entity],
             );
+            // Invalid geometry reports `(false, empty)` and vetoes the deposit.
+            if overlaps.iter().any(|(clear, cs)| !clear && cs.is_empty()) {
+                continue;
+            }
             let inside = overlaps
                 .iter()
                 .flat_map(|(_, cs)| cs.iter().map(|c| c.entity))
@@ -143,18 +158,23 @@ impl Dust {
             local.sort_by_key(|g| !inside.contains(&g.0));
             // A moving grain, a tank, or any other obstacle outside the
             // selected sixteen vetoes this deposit, even on a patch edge.
-            let mut excluded = vec![id.entity];
-            excluded.extend(local.iter().take(PER_CELL).map(|g| g.0));
-            if !world.current_polygons_are_clear(
-                pose.position,
-                pose.angle,
-                &patches,
-                CollisionGroups::ALL,
-                &excluded,
-            ) {
+            // `overlaps` already collected every blocking collider against the
+            // same patches, so clearance equals every `inside` entity appearing
+            // among the selected sixteen.
+            let selected = &local[..PER_CELL];
+            if !inside
+                .iter()
+                .all(|entity| selected.iter().any(|g| g.0 == *entity))
+            {
                 continue;
             }
-            *ground.terrain = proposed;
+            let mut excluded = Vec::with_capacity(PER_CELL + 1);
+            excluded.push(id.entity);
+            excluded.extend(selected.iter().map(|g| g.0));
+            ground
+                .terrain
+                .deposit_cells(&[deposit])
+                .expect("vacant, supported deposit");
             let chunks = ground.geometry.refresh(ground.terrain);
             ground
                 .assembly

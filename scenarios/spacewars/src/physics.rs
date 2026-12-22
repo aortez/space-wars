@@ -1437,7 +1437,18 @@ impl SpacewarsPhysics {
         })
     }
 
+    #[cfg(test)]
     pub fn contacts(&mut self) -> Vec<MechanicalContact> {
+        self.contacts_with(|_| true)
+    }
+
+    /// Collect mechanical contacts while skipping terrain-grain-only pairs
+    /// (`TerrainFragment` entities not in `is_real_fragment` meeting each other
+    /// or a planet), which no collision rule or contact charge inspects.
+    pub(super) fn contacts_with(
+        &mut self,
+        is_real_fragment: impl Fn(u64) -> bool,
+    ) -> Vec<MechanicalContact> {
         let mut contacts = self
             .world
             .contact_events()
@@ -1445,7 +1456,29 @@ impl SpacewarsPhysics {
             .filter_map(|event| {
                 let a = classify_entity(event.collider_a.entity)?;
                 let b = classify_entity(event.collider_b.entity)?;
-                (a != b).then_some(MechanicalContact {
+                if a == b {
+                    return None;
+                }
+                match (a, b) {
+                    (
+                        MechanicalEntity::TerrainFragment(fa),
+                        MechanicalEntity::TerrainFragment(fb),
+                    ) if !is_real_fragment(fa) || !is_real_fragment(fb) => {
+                        return None;
+                    }
+                    (
+                        MechanicalEntity::TerrainFragment(f),
+                        MechanicalEntity::Body(BodyId::Planet(_)),
+                    )
+                    | (
+                        MechanicalEntity::Body(BodyId::Planet(_)),
+                        MechanicalEntity::TerrainFragment(f),
+                    ) if !is_real_fragment(f) => {
+                        return None;
+                    }
+                    _ => {}
+                }
+                Some(MechanicalContact {
                     a,
                     b,
                     point: event.point,

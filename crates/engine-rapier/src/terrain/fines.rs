@@ -128,27 +128,52 @@ struct Frame {
     planet: Option<BodyId>,
 }
 
-impl Frame {
-    fn up(self, world: &PhysicsWorld, point: Vec2) -> Vec2 {
-        self.planet.map_or(Vec2::Y, |id| {
-            (point - world.motion(id).unwrap().position).normalized()
-        })
+/// Hoisted reference frame for repeated per-grain checks in one step.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CachedFrame {
+    body: Option<crate::world::BodyFrame>,
+}
+
+impl CachedFrame {
+    pub(super) fn up(self, point: Vec2) -> Vec2 {
+        self.body
+            .map_or(Vec2::Y, |b| (point - b.position()).normalized())
     }
 
-    fn velocity(self, world: &PhysicsWorld, point: Vec2) -> Vec2 {
-        self.planet
-            .map_or(Vec2::ZERO, |id| world.velocity_at_point(id, point).unwrap())
+    pub(super) fn velocity(self, point: Vec2) -> Vec2 {
+        self.body.map_or(Vec2::ZERO, |b| b.velocity_at(point))
     }
 
-    fn supports(self, world: &PhysicsWorld, c: &crate::world::SurfaceContact, up: Vec2) -> bool {
+    pub(super) fn supports(self, c: &crate::world::SurfaceContact, up: Vec2) -> bool {
+        self.supports_contact(c.position, c.normal, c.separation, up, &mut || c.velocity)
+    }
+
+    pub(super) fn supports_contact(
+        self,
+        position: Vec2,
+        normal: Vec2,
+        separation: f32,
+        up: Vec2,
+        velocity: &mut dyn FnMut() -> Vec2,
+    ) -> bool {
         // A grain wedged between two neighbors on a curved surface may
         // transfer its load through very shallow contacts. Require actual
         // compression for these. Packing still traces a path of decreasing
         // radius to a solid footing with a substantial upward normal.
-        let lift = c.normal.dot(up);
-        (lift > 0.25 || (self.planet.is_some() && c.separation <= 0. && lift > 0.))
-            && c.separation <= 0.005
-            && (c.velocity - self.velocity(world, c.position)).length_squared() < 0.22 * 0.22
+        if separation > 0.005 {
+            return false;
+        }
+        let lift = normal.dot(up);
+        (lift > 0.25 || (self.body.is_some() && separation <= 0. && lift > 0.))
+            && (velocity() - self.velocity(position)).length_squared() < 0.22 * 0.22
+    }
+}
+
+impl Frame {
+    pub(super) fn cache(self, world: &PhysicsWorld) -> CachedFrame {
+        CachedFrame {
+            body: self.planet.map(|id| world.body_frame(id).unwrap()),
+        }
     }
 }
 
@@ -224,16 +249,15 @@ impl Dust {
         terrain: &Terrain,
         geometry: &TerrainGeometry,
     ) -> Vec<Lift> {
+        let frame = self.frame.cache(world);
         self.packets
             .iter()
             .filter(|p| p.resting())
             .filter_map(|p| {
-                let up = self
-                    .frame
-                    .up(world, world.motion(p.grain.body()).unwrap().position);
+                let up = frame.up(world.motion(p.grain.body()).unwrap().position);
                 let contact = world
                     .surface_contacts(p.grain.collider())
-                    .filter(|c| c.collider.entity == id && self.frame.supports(world, c, up))
+                    .filter(|c| c.collider.entity == id && frame.supports(c, up))
                     .max_by(|a, b| a.normal.dot(up).total_cmp(&b.normal.dot(up)))?
                     .local_surface;
                 let cell = geometry.contact_cell(terrain, contact.position, contact.normal)?;
@@ -474,12 +498,13 @@ impl Dust {
         geometry: &TerrainGeometry,
     ) {
         let pose = world.motion(body).unwrap();
+        let frame = self.frame.cache(world);
+        let inv_sc = self.rotation.sin_cos(-pose.angle);
+        let fwd_sc = self.rotation.sin_cos(pose.angle);
         for p in &self.packets {
             let id = p.grain.body();
             let m = world.motion(id).unwrap();
-            let point = self
-                .rotation
-                .rotate(m.position - pose.position, -pose.angle);
+            let point = GrainRotation::rotate_with(m.position - pose.position, inv_sc);
             let Some(cell) = geometry.source_cell(field, point) else {
                 continue;
             };
@@ -488,9 +513,9 @@ impl Dust {
             else {
                 continue;
             };
-            let outside = pose.position + self.rotation.rotate(outside, pose.angle);
-            let normal = self.rotation.rotate(normal, pose.angle);
-            let into = (m.linear_velocity - self.frame.velocity(world, outside))
+            let outside = pose.position + GrainRotation::rotate_with(outside, fwd_sc);
+            let normal = GrainRotation::rotate_with(normal, fwd_sc);
+            let into = (m.linear_velocity - frame.velocity(outside))
                 .dot(normal)
                 .min(0.);
             world.set_pose(id, outside, m.angle, true);
@@ -572,15 +597,19 @@ impl Dust {
             .motion(ground.assembly.body())
             .unwrap()
             .angular_velocity;
+        let frame = self.frame.cache(world);
         for p in &mut self.packets {
             let m = world.motion(p.grain.body()).unwrap();
-            let up = self.frame.up(world, m.position);
-            let relative = m.linear_velocity - self.frame.velocity(world, m.position);
+            let up = frame.up(m.position);
+            let relative = m.linear_velocity - frame.velocity(m.position);
             let still = relative.length_squared() < 0.22 * 0.22
                 && (m.angular_velocity - spin).abs() * WIDTH < 0.35
-                && world
-                    .surface_contacts(p.grain.collider())
-                    .any(|c| self.frame.supports(world, &c, up));
+                && world.visit_active_contacts(
+                    p.grain.collider(),
+                    |_, pos, normal, sep, other_vel| {
+                        frame.supports_contact(pos, normal, sep, up, other_vel)
+                    },
+                );
             if still {
                 p.quiet = p.quiet.saturating_add(1).min(WAIT);
                 if p.resting() {

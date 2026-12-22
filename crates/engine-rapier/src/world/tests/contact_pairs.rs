@@ -156,3 +156,38 @@ fn sensor_transfers_separation_and_slot_reuse_register_each_contact_once() {
     assert!(phase.contact_pair(c, next).is_some());
     assert!(phase.contact_pair(b, a).is_none());
 }
+
+#[test]
+fn collect_events_false_skips_only_pairs_where_both_colliders_opt_out() {
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig::default());
+    for (id, x, collect_events) in [(1, 0.0, false), (2, 0.3, false), (3, 0.6, true)] {
+        let (_, body, collider) = ball_ids(id);
+        let mut spec = ColliderSpec::ball(collider, 0.25);
+        spec.collect_events = collect_events;
+        assert!(world.insert_body(
+            body,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new(x, 0.0),
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[spec],
+        ));
+    }
+    world.step(DT);
+    let pairs: Vec<_> = world
+        .contact_events()
+        .iter()
+        .map(|e| {
+            let a = e.collider_a.entity.0;
+            let b = e.collider_b.entity.0;
+            (a.min(b), a.max(b))
+        })
+        .collect();
+    // Pair (1, 2) opted out on both sides; pair (2, 3) still emits because 3 opts in.
+    assert_eq!(pairs, vec![(2, 3)]);
+    // Both overlapping pairs still exist in Rapier and push bodies 1 and 2 apart.
+    assert_eq!(world.raw.narrow_phase.contact_pairs().count(), 2);
+    assert!(world.motion(ball_ids(1).1).unwrap().position.x < 0.0);
+}

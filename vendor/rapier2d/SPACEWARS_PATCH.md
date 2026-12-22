@@ -141,7 +141,8 @@ The #327 contact-batch experiment adds a default no-op
 re-exported by `src/pipeline/mod.rs`. `physics_pipeline.rs` invokes it once per
 actual solver substep, after kinematic velocity interpolation and before island
 construction/velocity solving. The context reads the complete retained contact
-set and can set bounded restitution on an existing manifold through a private,
+set (`contact_pairs`, `contact_pair_count`, `contact_pairs_with`) and can set
+bounded restitution on an existing manifold through a private,
 generation-checked `NarrowPhase::contact_pair_mut` accessor. Existing local contact modifiers run first;
 their tangent commands are preserved. The default does no work and introduces
 no persistent state or snapshot changes. External forces are not yet integrated

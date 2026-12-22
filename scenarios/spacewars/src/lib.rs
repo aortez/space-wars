@@ -1782,7 +1782,9 @@ impl SpacewarsScenario {
         terrain::queue_cannon_hits(state);
         shots::settle(state, surface_pilots, shots, dt);
         surface_sortie::match_rules::apply_blasts(state, surface_pilots);
-        let contacts = state.physics.contacts();
+        let contacts = state
+            .physics
+            .contacts_with(|id| state.terrain.fragments.contains_key(&id));
         let port_intersections = state.physics.spaceport_contacts();
         let accepted_ports = if experimental {
             BTreeSet::new()

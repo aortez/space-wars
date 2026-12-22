@@ -471,3 +471,72 @@ fn alternative_previews_track_distance_only_changes_with_the_same_revision() {
         );
     }
 }
+
+#[test]
+fn preview_single_deposit_matches_cloned_added_surface_and_restores_field() {
+    for surface in [
+        TerrainSurface::Blocks,
+        TerrainSurface::Contour,
+        TerrainSurface::Interpolated,
+    ] {
+        let mut terrain = Terrain::generate(
+            18,
+            10,
+            0.5,
+            vec![Material {
+                id: MaterialId(1),
+                hardness: 100,
+            }],
+            |c| {
+                if c.y < 4 || (c.y == 4 && c.x % 3 == 0) {
+                    MaterialId(1)
+                } else {
+                    MaterialId::VOID
+                }
+            },
+        )
+        .unwrap();
+        if surface == TerrainSurface::Interpolated {
+            let base = terrain.clone();
+            terrain = terrain
+                .with_surface_distances(|p| {
+                    let c = base.local_to_cell(p).unwrap();
+                    if base.cell(c).unwrap().material != MaterialId::VOID {
+                        0.17
+                    } else {
+                        -0.09
+                    }
+                })
+                .unwrap();
+        }
+        let snapshot = terrain.clone();
+        for at in [
+            CellCoord::new(1, 4),
+            CellCoord::new(5, 4),
+            CellCoord::new(6, 5),
+            CellCoord::new(17, 4),
+        ] {
+            let deposit = CellDeposit {
+                coordinate: at,
+                cell: Cell {
+                    material: MaterialId(1),
+                    durability: 37,
+                },
+                cell_size: 0.5,
+            };
+            let mut cloned = terrain.clone();
+            cloned.deposit_cells(&[deposit]).unwrap();
+            let expected = surface.added_surface(&terrain, &cloned, &[at]);
+            let actual = surface
+                .preview_single_deposit(&mut terrain, deposit)
+                .unwrap();
+            assert_eq!(actual, expected, "{surface:?} at {at:?}");
+            assert_eq!(terrain.revision(), snapshot.revision());
+            assert_eq!(terrain.cell(at), snapshot.cell(at));
+            assert_eq!(
+                terrain.distance(at).to_bits(),
+                snapshot.distance(at).to_bits()
+            );
+        }
+    }
+}
