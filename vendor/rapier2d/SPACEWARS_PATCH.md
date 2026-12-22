@@ -86,6 +86,16 @@ the original addition, comparison, cast order and response. The public
 takes a lazy contact-distance closure. No contact cache or new persistent state
 is introduced. This applies to first-impact searches, clamping and resweeps.
 
+The Orbital Escape debris experiment changes how the two initial searches
+in `ccd_solver.rs` identify duplicate collider pairs. Each search starts with
+an empty triangular bit table for slots below 1,024. The table grows on
+demand to at most 65,472 bytes. Pairs involving higher slots use the original
+map. Both paths use the same sorted arena indices and accept only the first
+encounter, in its original orientation. No table survives a search. Resweeps,
+contact hooks, casts, solver settings and snapshots are unchanged. The
+`ccd_counts_each_swept_pair_once_per_search_across_slot_boundaries` test in
+`world/tests/compound.rs` exercises both paths with `ccd-diagnostics`.
+
 With diagnostics enabled, contact-lookup time now nests inside TOI time; do not
 sum those inclusive timers. The feature-gated
 `ccd_shared_motion_rejects_before_contact_graph_lookup` regression exercises

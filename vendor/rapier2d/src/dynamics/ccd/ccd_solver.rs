@@ -42,6 +42,43 @@ impl ThicknessCache {
     }
 }
 
+/// Track first visits in one CCD search. Colliders cannot be inserted or
+/// removed during the search, so the arena slots alone identify the pair.
+/// Only membership matters here. Always process the first visit in BVH order.
+#[derive(Default)]
+struct PairsSeen {
+    bits: Vec<u64>,
+    overflow: HashMap<SortedPair<u32>, ()>,
+}
+
+impl PairsSeen {
+    // Bound the triangular table to just under 64 KiB, even for sparse arenas.
+    const SLOT_LIMIT: u32 = 1024;
+
+    #[inline]
+    fn insert(&mut self, a: ColliderHandle, b: ColliderHandle) -> bool {
+        let pair = SortedPair::new(a.into_raw_parts().0, b.into_raw_parts().0);
+        let (lo, hi) = *pair;
+        debug_assert!(lo < hi); // Both searches already skip self-intersections.
+        if hi >= Self::SLOT_LIMIT {
+            return self.overflow.insert(pair, ()).is_none();
+        }
+
+        // Row hi contains exactly the hi partners in 0..hi. Grow in blocks
+        // of rows so that a few low slots don't need the whole table.
+        let bit = (hi * (hi - 1) / 2 + lo) as usize;
+        let word = bit / 64;
+        if word >= self.bits.len() {
+            let rows = (hi as usize + 1).next_power_of_two();
+            self.bits.resize((rows * (rows - 1) / 2).div_ceil(64), 0);
+        }
+        let mask = 1 << (bit % 64);
+        let first = self.bits[word] & mask == 0;
+        self.bits[word] |= mask;
+        first
+    }
+}
+
 /// Returns `true` if the user's `filter_contact_pair` hook rejected this
 /// pair. Mirrors the narrow-phase filter call in `NarrowPhase::compute_contacts`
 /// so CCD respects the same user-level contact filtering (see issue #754).
@@ -242,7 +279,7 @@ impl CCDSolver {
             QueryFilter::default(),
         );
 
-        let mut pairs_seen = HashMap::default();
+        let mut pairs_seen = PairsSeen::default();
         let mut min_toi = dt;
 
         #[cfg(feature = "ccd-diagnostics")]
@@ -291,13 +328,7 @@ impl CCDSolver {
                             continue;
                         }
 
-                        if pairs_seen
-                            .insert(
-                                SortedPair::new(ch1.into_raw_parts().0, ch2.into_raw_parts().0),
-                                (),
-                            )
-                            .is_none()
-                        {
+                        if pairs_seen.insert(*ch1, ch2) {
                             let co1 = &colliders[*ch1];
                             let co2 = &colliders[ch2];
 
@@ -407,7 +438,7 @@ impl CCDSolver {
         let dt = params.dt;
         let mut frozen = HashMap::<_, Real>::default();
         let mut all_toi = BinaryHeap::new();
-        let mut pairs_seen = HashMap::default();
+        let mut pairs_seen = PairsSeen::default();
         let mut min_overstep = dt;
 
         // Update the query pipeline with the colliders’ `next_position`.
@@ -484,13 +515,7 @@ impl CCDSolver {
                             continue;
                         }
 
-                        if pairs_seen
-                            .insert(
-                                SortedPair::new(ch1.into_raw_parts().0, ch2.into_raw_parts().0),
-                                (),
-                            )
-                            .is_none()
-                        {
+                        if pairs_seen.insert(*ch1, ch2) {
                             let co1 = &colliders[*ch1];
                             let co2 = &colliders[ch2];
 

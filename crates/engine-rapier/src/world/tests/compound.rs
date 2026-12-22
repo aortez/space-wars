@@ -43,6 +43,49 @@ fn ccd_shared_motion_rejects_before_contact_graph_lookup() {
     }
 }
 
+#[cfg(feature = "ccd-diagnostics")]
+#[test]
+fn ccd_counts_each_swept_pair_once_per_search_across_slot_boundaries() {
+    use rapier2d::counters::ccd_probe;
+
+    // Six separated balls per row sweep through each other's starting
+    // positions. The last row straddles the bit table's 1,024-slot limit.
+    // Equal velocities keep the rows intact across searches and steps.
+    const ROWS: u64 = 171;
+    const WIDTH: u64 = 6;
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::ZERO,
+        max_ccd_substeps: 4,
+        ..Default::default()
+    });
+    for slot in 0..ROWS * WIDTH {
+        let (_, body, collider) = ball_ids(slot + 1);
+        assert!(world.insert_body(
+            body,
+            BodySpec {
+                position: Vec2::new((slot % WIDTH) as f32 * 0.3, (slot / WIDTH) as f32 * 2.0),
+                linear_velocity: Vec2::new(100.0, 0.0),
+                ccd_enabled: true,
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(collider, 0.1)]
+        ));
+    }
+    world.step(1.0 / 60.0);
+    for _ in 0..2 {
+        ccd_probe::begin();
+        world.step(1.0 / 60.0);
+        let counts = ccd_probe::finish();
+        // First impact and clamping each see both directions, including self.
+        assert_eq!(counts.first_candidates, ROWS * WIDTH * WIDTH);
+        assert_eq!(counts.clamp_candidates, ROWS * WIDTH * WIDTH);
+        assert_eq!(counts.toi_calls, 2 * ROWS * (WIDTH * (WIDTH - 1) / 2));
+        assert_eq!(counts.thickness_rejected, counts.toi_calls);
+        assert!(world.contact_events().is_empty());
+    }
+}
+
 fn thickness_wall(collider: ColliderId, parts: usize, half_width: f32) -> ColliderSpec {
     ColliderSpec {
         shape: ColliderShape::Compound {
