@@ -437,17 +437,20 @@ fn arena_contract_fixture_falls_rests_and_keeps_rolling_while_the_face_changes()
 
 #[test]
 fn arena_contract_fixture_keeps_to_the_banks_through_falling_and_a_player_who_leaves_and_rejoins() {
-    // Falling's segments tumble among the balls by chance. With some seeds,
-    // 3 of the first 31 at the HyperPixel's pace, one slides off a ball at the
-    // end and leaves it rolling, and the visit's timing decides which. With
-    // this seed they leave the balls still. See #917.
+    // Include visits where a bar leaves either ball rolling (#917).
+    for seed in 0..32 {
+        check_falling_banks(seed);
+    }
+}
+
+fn check_falling_banks(seed: u64) {
     let mut state = seeded(
         ClockConfig {
             aspect_ratio: ASPECT,
             event_profile: ClockEventProfile::Off,
             ..ClockConfig::default()
         },
-        9,
+        seed,
     );
     let fixture = state.default_arena_fixture();
     assert_eq!(state.admit_arena_fixture(&fixture), Ok(0));
@@ -481,32 +484,58 @@ fn arena_contract_fixture_keeps_to_the_banks_through_falling_and_a_player_who_le
     assert!(state.arena.holds(Owner::Visit));
     assert_eq!(balls(&state), before, "the balls move worlds unchanged");
     assert_eq!(own_floor(&state), 0, "Falling's world brings its banks");
-    keep(&mut state, 60, "a player joined to Falling");
+
+    // A bar can lift or push a ball. Each must stay over its own bank
+    // throughout the visit, including the time without a player.
+    let layout = Layout::new(ASPECT);
+    let bank = layout.drain_half_width()..=layout.bounds_max.x;
+    let keep_on_banks = |state: &mut ClockState, ticks: usize, what: &str| {
+        for tick in 0..ticks {
+            keep_with(state, &[], what);
+            let [left, right] = balls(state)[..] else {
+                panic!("seed {seed}, {what}, tick {tick} lost a bank ball");
+            };
+            assert_eq!((left.slot, right.slot), (0, 2), "seed {seed}, {what}");
+            for (ball, x) in [(left, -left.position.x), (right, right.position.x)] {
+                assert!(
+                    bank.contains(&x) && ball.position.y >= layout.floor_y,
+                    "seed {seed}, {what}, tick {tick} left the bank with {ball:?}"
+                );
+            }
+        }
+    };
+    keep_on_banks(&mut state, 60, "a player joined to Falling");
     assert_eq!(own_floor(&state), 0);
     toggle(&mut state, 1);
     while state.duck_visit.is_some() {
-        keep(&mut state, 1, "the player leaving");
+        keep_on_banks(&mut state, 1, "the player leaving");
     }
     assert!(state.arena.vacant.is_some());
-    keep(&mut state, 30, "a vacant lease");
+    keep_on_banks(&mut state, 30, "a vacant lease");
     assert_eq!(own_floor(&state), 0, "the vacant terrain is the floor");
     toggle(&mut state, 1);
     assert!(state.duck_visit.is_some() && state.arena.vacant.is_none());
-    keep(&mut state, 60, "the player rejoined");
+    keep_on_banks(&mut state, 60, "the player rejoined");
     toggle(&mut state, 1);
     while state.duck_visit.is_some() || state.event_kind().is_some() {
-        keep(&mut state, 1, "Falling ending");
+        keep_on_banks(&mut state, 1, "Falling ending");
     }
 
-    // The drain closes, and the balls rest on the closed floor again, where
-    // the bars left them.
-    keep(&mut state, 180, "the closed floor again");
-    assert_eq!(slots(&state), [0, 2]);
+    // Give the balls two seconds to land, then require a full second on
+    // the closed floor. A rolling ball keeps its horizontal motion.
+    keep(&mut state, 120, "the closed floor again");
     assert_eq!(own_floor(&state), 1);
-    for ball in balls(&state) {
-        assert!((ball.position.y - resting(0.0).y).abs() < room(0.1));
-        assert!(ball.velocity.length() < room(0.5));
+    for tick in 0..60 {
+        keep_with(&mut state, &[], "supported on the closed floor");
+        for ball in balls(&state) {
+            assert!(
+                (ball.position.y - resting(0.0).y).abs() < room(0.1)
+                    && ball.velocity.y.abs() < room(0.5),
+                "seed {seed}, tick {tick} expected floor support for {ball:?}"
+            );
+        }
     }
+    assert_eq!(slots(&state), [0, 2], "seed {seed}");
     let arena = state.arena_accounting();
     assert_eq!(
         (arena.claims, arena.residents, arena.bodies),
