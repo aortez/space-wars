@@ -7,6 +7,7 @@ use parry::math::SimdReal;
 use crate::dynamics::solver::ContactWithTwistFriction;
 use crate::prelude::ContactManifold;
 
+#[allow(dead_code)]
 #[derive(Debug)]
 pub enum AnyContactConstraintMut<'a> {
     Generic(&'a mut GenericContactConstraint),
@@ -15,6 +16,7 @@ pub enum AnyContactConstraintMut<'a> {
     WithTwistFriction(&'a mut ContactWithTwistFriction<SimdReal>),
 }
 
+#[allow(dead_code)]
 impl AnyContactConstraintMut<'_> {
     pub fn remove_bias(&mut self) {
         match self {

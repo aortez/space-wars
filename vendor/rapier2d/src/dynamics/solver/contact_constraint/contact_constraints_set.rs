@@ -107,6 +107,7 @@ impl ContactConstraintsSet {
     }
 
     // Returns the generic jacobians and a mutable iterator through all the constraints.
+    #[allow(dead_code)]
     pub fn iter_constraints_mut(
         &mut self,
     ) -> (&DVector, impl Iterator<Item = AnyContactConstraintMut<'_>>) {
@@ -490,17 +491,47 @@ impl ContactConstraintsSet {
         solver_bodies: &mut SolverBodies,
         generic_solver_vels: &mut DVector,
     ) {
-        let (jac, constraints) = self.iter_constraints_mut();
-        for mut c in constraints {
-            c.warmstart(jac, solver_bodies, generic_solver_vels);
+        #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+        {
+            let jac = &self.generic_jacobians;
+            for c in &mut self.generic_velocity_constraints {
+                c.warmstart(jac, solver_bodies, generic_solver_vels);
+            }
+            for c in &mut self.simd_velocity_coulomb_constraints {
+                c.warmstart_2d_scalar(solver_bodies);
+            }
+            return;
+        }
+
+        #[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
+        {
+            let (jac, constraints) = self.iter_constraints_mut();
+            for mut c in constraints {
+                c.warmstart(jac, solver_bodies, generic_solver_vels);
+            }
         }
     }
 
     #[profiling::function]
     pub fn solve(&mut self, solver_bodies: &mut SolverBodies, generic_solver_vels: &mut DVector) {
-        let (jac, constraints) = self.iter_constraints_mut();
-        for mut c in constraints {
-            c.solve(jac, solver_bodies, generic_solver_vels);
+        #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+        {
+            let jac = &self.generic_jacobians;
+            for c in &mut self.generic_velocity_constraints {
+                c.solve(jac, solver_bodies, generic_solver_vels, true, true);
+            }
+            for c in &mut self.simd_velocity_coulomb_constraints {
+                c.solve_2d_scalar(solver_bodies, false);
+            }
+            return;
+        }
+
+        #[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
+        {
+            let (jac, constraints) = self.iter_constraints_mut();
+            for mut c in constraints {
+                c.solve(jac, solver_bodies, generic_solver_vels);
+            }
         }
     }
 
@@ -510,17 +541,47 @@ impl ContactConstraintsSet {
         solver_bodies: &mut SolverBodies,
         generic_solver_vels: &mut DVector,
     ) {
-        let (jac, constraints) = self.iter_constraints_mut();
-        for mut c in constraints {
-            c.remove_bias();
-            c.solve(jac, solver_bodies, generic_solver_vels);
+        #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+        {
+            let jac = &self.generic_jacobians;
+            for c in &mut self.generic_velocity_constraints {
+                c.remove_cfm_and_bias_from_rhs();
+                c.solve(jac, solver_bodies, generic_solver_vels, true, true);
+            }
+            for c in &mut self.simd_velocity_coulomb_constraints {
+                c.solve_2d_scalar(solver_bodies, true);
+            }
+            return;
+        }
+
+        #[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
+        {
+            let (jac, constraints) = self.iter_constraints_mut();
+            for mut c in constraints {
+                c.remove_bias();
+                c.solve(jac, solver_bodies, generic_solver_vels);
+            }
         }
     }
 
     pub fn writeback_impulses(&mut self, manifolds_all: &mut [&mut ContactManifold]) {
-        let (_, constraints) = self.iter_constraints_mut();
-        for mut c in constraints {
-            c.writeback_impulses(manifolds_all);
+        #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+        {
+            for c in &self.generic_velocity_constraints {
+                c.writeback_impulses(manifolds_all);
+            }
+            for c in &self.simd_velocity_coulomb_constraints {
+                c.writeback_impulses(manifolds_all);
+            }
+            return;
+        }
+
+        #[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
+        {
+            let (_, constraints) = self.iter_constraints_mut();
+            for mut c in constraints {
+                c.writeback_impulses(manifolds_all);
+            }
         }
     }
 
@@ -555,6 +616,24 @@ impl ContactConstraintsSet {
             generic_velocity_constraints_builder,
             generic_velocity_constraints
         );
+        #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+        {
+            if !self.simd_velocity_coulomb_constraints.is_empty() {
+                let update_params = super::contact_with_coulomb_friction::CoulombUpdateParams::new(
+                    params,
+                    solved_dt,
+                    accumulate_impulse,
+                );
+                for (builder, constraint) in self
+                    .simd_velocity_coulomb_constraints_builder
+                    .iter()
+                    .zip(self.simd_velocity_coulomb_constraints.iter_mut())
+                {
+                    builder.update_2d_scalar(&update_params, solver_bodies, constraint);
+                }
+            }
+        }
+        #[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
         update_contacts!(
             simd_velocity_coulomb_constraints_builder,
             simd_velocity_coulomb_constraints

@@ -215,6 +215,34 @@ These Rust files and the diagnostic feature in `Cargo.toml` are the
 complete source/configuration differences from the published crate. See
 `docs/picade-late-match-physics.md` for the retained inputs and qualification.
 
+The bit-exact Orbital Escape performance pass adds three 2D-only optimizations
+that preserve contact pairs, cast ordering, solver impulses and snapshot bytes:
+
+- `src/dynamics/ccd/ccd_solver.rs` partitions colliders around a sampled median
+  active velocity (`ComovingPartition`) whenever at least 16 CCD-active bodies
+  exist, preserving BVH depth-first leaf order for tie-breaking. Co-moving
+  bodies satisfy `dt * dev < thickness` relative to the reference velocity, so
+  by the triangle inequality no co-moving pair can exceed its combined
+  thickness threshold; co-moving bodies test only against outliers and skip
+  force integration and swept-AABB computation for centered balls strictly
+  inside a static polyline's conservative clear interior disk
+  (`static_polyline_clear_disk`, cached per step in `ThicknessCache`). Setup
+  also computes ball swept AABBs directly without rotating around the center.
+  `ccd_comoving_cluster_skips_bvh_and_preserves_outlier_hits` in
+  `world/tests/compound.rs` exercises the partition and outlier hits.
+- `src/geometry/narrow_phase.rs` hoists empty-joint-set checks outside the
+  contact-graph loop, rejects shapes strictly inside a polyline's clear
+  interior disk, clears composite manifolds alongside `pair.workspace` on
+  `ColliderChanges::SHAPE`, and matches `(Compound, Convex)` and
+  `(Compound, Compound)` manifolds in place on `pair.manifolds` without
+  allocating per-pair `HashMap` workspaces or reallocating the manifold vector
+  each step. Empty `(Polyline, Convex)` BVH queries also avoid workspace
+  allocation, and empty manifold lists skip material/dominance setup.
+- `src/dynamics/solver/` hoists step-constant `IntegrationParameters` scalars
+  out of the 2D contact constraint loop and specializes 1-contact and 1-body
+  (static-ground) 2D Coulomb-friction PGS iterations directly without enum
+  dispatch, keeping identical floating-point arithmetic and warmstart writes.
+
 Upstream metadata identifies commit
 `a1ef31035613154dfb97a9e1d480c6a5eb9d0010`, with a dirty publishing tree; the
 published archive is the source of truth for this copy. The Apache-2.0 `LICENSE`

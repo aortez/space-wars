@@ -92,6 +92,7 @@ impl<N: ScalarType> ContactConstraintTangentPart<N> {
         self.impulse_accumulator + self.impulse
     }
 
+    #[allow(dead_code)]
     #[inline]
     pub fn warmstart(
         &mut self,
@@ -243,6 +244,7 @@ impl<N: ScalarType> ContactConstraintNormalPart<N> {
         self.impulse_accumulator + self.impulse
     }
 
+    #[allow(dead_code)]
     #[inline]
     pub fn warmstart(
         &mut self,

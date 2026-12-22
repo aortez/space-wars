@@ -51,7 +51,8 @@ fn ccd_counts_each_swept_pair_once_per_search_across_slot_boundaries() {
 
     // Six separated balls per row sweep through each other's starting
     // positions. The last row straddles the bit table's 1,024-slot limit.
-    // Equal velocities keep the rows intact across searches and steps.
+    // Alternating row directions prevent co-moving cluster pruning while
+    // keeping each row's balls moving together without colliding.
     const ROWS: u64 = 171;
     const WIDTH: u64 = 6;
     let mut world = PhysicsWorld::new(PhysicsWorldConfig {
@@ -61,11 +62,13 @@ fn ccd_counts_each_swept_pair_once_per_search_across_slot_boundaries() {
     });
     for slot in 0..ROWS * WIDTH {
         let (_, body, collider) = ball_ids(slot + 1);
+        let row = slot / WIDTH;
+        let vx = if row % 2 == 0 { 100.0 } else { -100.0 };
         assert!(world.insert_body(
             body,
             BodySpec {
-                position: Vec2::new((slot % WIDTH) as f32 * 0.3, (slot / WIDTH) as f32 * 2.0),
-                linear_velocity: Vec2::new(100.0, 0.0),
+                position: Vec2::new((slot % WIDTH) as f32 * 0.3, row as f32 * 2.0),
+                linear_velocity: Vec2::new(vx, 0.0),
                 ccd_enabled: true,
                 can_sleep: false,
                 ..Default::default()
@@ -88,6 +91,86 @@ fn ccd_counts_each_swept_pair_once_per_search_across_slot_boundaries() {
         assert_eq!(counts.primitive_thickness_calls, 1024 + 2 * 5 * 2);
         assert!(world.contact_events().is_empty());
     }
+}
+
+#[cfg(feature = "ccd-diagnostics")]
+#[test]
+fn ccd_comoving_cluster_skips_bvh_and_preserves_outlier_hits() {
+    use rapier2d::counters::ccd_probe;
+
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::ZERO,
+        max_ccd_substeps: 4,
+        ..Default::default()
+    });
+    let (_, wall, boundary) = ball_ids(1);
+    assert!(world.insert_body(
+        wall,
+        BodySpec {
+            kind: BodyKind::Fixed,
+            ..Default::default()
+        },
+        &[ColliderSpec::polyline(
+            boundary,
+            vec![
+                Vec2::new(-500.0, -500.0),
+                Vec2::new(500.0, -500.0),
+                Vec2::new(500.0, 500.0),
+                Vec2::new(-500.0, 500.0),
+                Vec2::new(-500.0, -500.0),
+            ],
+        )]
+    ));
+    // 24 co-moving balls far inside the boundary.
+    for i in 0..24u64 {
+        let (_, body, collider) = ball_ids(i + 2);
+        assert!(world.insert_body(
+            body,
+            BodySpec {
+                position: Vec2::new((i % 6) as f32 * 0.25, (i / 6) as f32 * 0.25),
+                linear_velocity: Vec2::new(50.0, 0.0),
+                ccd_enabled: true,
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(collider, 0.1)]
+        ));
+    }
+    world.step(1.0 / 60.0);
+    ccd_probe::begin();
+    world.step(1.0 / 60.0);
+    let quiet = ccd_probe::finish();
+    assert_eq!(quiet.first_candidates, 0);
+    assert_eq!(quiet.clamp_candidates, 0);
+    assert_eq!(quiet.toi_calls, 0);
+
+    // An oncoming outlier ball must still hit the front co-moving ball via CCD.
+    let target_x = world.motion(ball_ids(7).1).unwrap().position.x;
+    let (_, bullet, bullet_col) = ball_ids(100);
+    assert!(world.insert_body(
+        bullet,
+        BodySpec {
+            position: Vec2::new(target_x + 4.5, 0.0),
+            linear_velocity: Vec2::new(-150.0, 0.0),
+            ccd_enabled: true,
+            can_sleep: false,
+            ..Default::default()
+        },
+        &[ColliderSpec::ball(bullet_col, 0.1)]
+    ));
+    let mut collided = false;
+    for _ in 0..3 {
+        world.step(1.0 / 60.0);
+        collided |= !world.contact_events().is_empty();
+    }
+    assert!(
+        collided,
+        "fast oncoming outlier must still collide with co-moving cluster"
+    );
+    assert!(
+        world.motion(bullet).unwrap().linear_velocity.x > -100.0,
+        "collision must deflect oncoming outlier"
+    );
 }
 
 #[cfg(feature = "ccd-diagnostics")]
