@@ -499,6 +499,8 @@ fn changes_of_theme_leave_the_world_as_it_would_have_been() {
         // Keep the event sequence at the theme change times below.
         events: engine_common::ClockEvents {
             evergreen: false,
+            snow: false,
+            cocoa: false,
             ..Default::default()
         },
         show_date: true,

@@ -155,7 +155,7 @@ fn low_ceiling_blocks_standing_but_allows_crawling_to_open_ground() {
         tick(&mut world, &mut spaceling, held, GRAVITY);
         let motion = world.motion(spaceling.body()).unwrap();
         let half_height =
-            spaceling.spec.radius + spaceling.spec.half_segment * motion.angle.cos().abs();
+            spaceling.spec.radius + spaceling.spec.half_segment * libm::cosf(motion.angle).abs();
         assert!(
             motion.position.y + half_height <= 0.57,
             "must remain below the roof: {motion:?}"

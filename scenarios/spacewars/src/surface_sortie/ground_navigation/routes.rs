@@ -197,9 +197,7 @@ impl<'a> GroundRoutes<'a> {
                 .into_iter()
                 .flatten()
                 .map(|target| {
-                    (point.x * target.y - point.y * target.x)
-                        .atan2(point.dot(target))
-                        .abs()
+                    libm::atan2f(point.x * target.y - point.y * target.x, point.dot(target)).abs()
                         * target.length()
                 })
                 .min_by(f32::total_cmp)

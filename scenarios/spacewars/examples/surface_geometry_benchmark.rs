@@ -81,7 +81,7 @@ fn main() {
                 let radius = observation.radius * 0.99;
                 let center = field
                     .local_to_cell(
-                        Vec2::new(angle.cos(), angle.sin())
+                        Vec2::new(libm::cosf(angle), libm::sinf(angle))
                             * radius
                             * if cut < 40 { 0.97 } else { 0.55 },
                     )

@@ -343,7 +343,8 @@ impl SpacelingLabState {
                 let waypoint = |beacon: &PlanetBeacon| {
                     let a = self.planet.angle + beacon.angle;
                     let radius = self.planet.radius + self.spaceling_spec.half_height() + 0.2;
-                    let position = self.planet.center + Vec2::new(a.cos(), a.sin()) * radius;
+                    let position =
+                        self.planet.center + Vec2::new(libm::cosf(a), libm::sinf(a)) * radius;
                     let offset = position - self.planet.center;
                     let velocity =
                         Vec2::new(-offset.y, offset.x) * self.config.planet_angular_velocity;

@@ -28,10 +28,10 @@
 //! as the hills withdraw it is left on the clock, a visitor there for a
 //! while. The empty pods stay until the hills withdraw, and go with them.
 //!
-//! The spacelings and the pods meet the hills, the dirt, the floor and the
-//! winner, and pass the pieces of the wreck, the face and one another. One
-//! that leaves the view retires there. A spaceling still down when its time
-//! runs out is lifted out as it lies.
+//! The spacelings and the pods meet the hills, the dirt, the floor, the
+//! standing face and the winner, and pass the pieces of the wreck and one
+//! another. One that leaves the view retires there. A spaceling still down when
+//! its time runs out is lifted out as it lies.
 use super::*;
 use engine_common::ClockTanksSurvivor;
 use engine_rapier::{
@@ -40,10 +40,7 @@ use engine_rapier::{
         SpacelingControl, SpacelingGetUpResult, SpacelingSpec, jetpack,
     },
     terrain::RadialImpulse,
-    world::{
-        BodyRole, BodySpec, ColliderId, ColliderMassProperties, ColliderRole, ColliderSpec,
-        RayCastOptions,
-    },
+    world::{BodyRole, BodySpec, ColliderId, ColliderRole, RayCastOptions},
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use scenario_scorched_earth::host::{Aim, HostedDuel, ShotSource, TankState};
@@ -76,21 +73,6 @@ pub const BOARD_TICKS: u64 = 4 * FIXED_HZ as u64 / 5;
 /// The suit, its nozzle and its flag are drawn on a frame twice the
 /// spaceling's size.
 pub const SUIT_SCALE: f32 = 0.5;
-/// The pod's outline in the duel's units, around its body's origin: a flat
-/// base and a domed top. The dome above the hinge's height is the hatch.
-pub const POD: [Vec2; 7] = [
-    Vec2::new(-0.48, -0.45),
-    Vec2::new(0.48, -0.45),
-    Vec2::new(0.48, 0.05),
-    Vec2::new(0.34, 0.37),
-    Vec2::new(0.0, 0.5),
-    Vec2::new(-0.34, 0.37),
-    Vec2::new(-0.48, 0.05),
-];
-/// The area inside [`POD`], in the duel's units.
-const POD_AREA: f32 = 0.79;
-/// The hatch's hinge, on the pod's outline.
-pub const HINGE: Vec2 = Vec2::new(-0.48, 0.05);
 /// How long the hatch takes to swing open.
 pub const OPEN_TICKS: u64 = 2 * FIXED_HZ as u64 / 5;
 /// How long a spaceling looks around, then waves, before its beam may come.
@@ -333,7 +315,7 @@ impl Winner {
 /// top, never down through the hull.
 pub fn turn_barrel([pivot, muzzle]: [Vec2; 2], target: Vec2) -> Vec2 {
     let over = |v: Vec2| {
-        let angle = v.y.atan2(v.x);
+        let angle = libm::atan2f(v.y, v.x);
         if angle < -FRAC_PI_2 {
             angle + TAU
         } else {
@@ -349,7 +331,7 @@ pub fn turn_barrel([pivot, muzzle]: [Vec2; 2], target: Vec2) -> Vec2 {
 /// Whether a `barrel` points at `target`, near enough.
 fn on_target([pivot, muzzle]: [Vec2; 2], target: Vec2) -> bool {
     let along = (muzzle - pivot).normalized();
-    along.dot((target - pivot).normalized()) > 0.05_f32.cos()
+    along.dot((target - pivot).normalized()) > libm::cosf(0.05_f32)
 }
 
 /// What a stowaway finds under a point on its way.
@@ -538,7 +520,7 @@ fn take_lift(from: Vec2, to: Vec2, way: &Way, across: f32, scale: f32) -> f32 {
             continue;
         }
         let line = from.y + (to.y - from.y) * at;
-        let arc = (TAKE_ARC * scale * (PI * at).sin())
+        let arc = (TAKE_ARC * scale * libm::sinf(PI * at))
             .min(way.ceiling - line)
             .max(0.0);
         keep(Vec2::new(at, arc.max(ground.y + clear - line)));
@@ -640,30 +622,35 @@ fn dodge(
     })
 }
 
-/// Look up and away for a clear way out of the hills. Once underway
-/// the suit can still hit anything moving into its path.
+/// Look up and away for a clear way out of view, past the hills and any
+/// standing clock digits. Once underway the suit can still hit anything moving
+/// into its path.
 fn sky_clear(
     world: &PhysicsWorld,
+    layout: Layout,
     at: Vec2,
     away: f32,
-    top: f32,
     scale: f32,
     spaceling: PhysicsId,
 ) -> bool {
     let direction = Vec2::new(away * jetpack::AIR_SPEED, jetpack::RISE_SPEED).normalized();
-    at.y >= top
+    let side = layout.bounds_max.x - layout.frame_width;
+    let to_top = (layout.canopy_y - at.y) / direction.y;
+    let to_side = (side - away * at.x) / (away * direction.x);
+    let reach = to_top.min(to_side);
+    reach <= 0.0
         || world
             .cast_ray(
                 at,
                 direction,
                 RayCastOptions {
-                    max_distance: (top - at.y) / direction.y + spec(scale).half_height(),
+                    max_distance: reach + spec(scale).half_height(),
                     collision_groups: PROBE_GROUPS,
                     exclude_entity: Some(spaceling),
                     ..Default::default()
                 },
             )
-            .is_none_or(|hit| hit.point.y >= top)
+            .is_none_or(|hit| hit.distance >= reach)
 }
 
 /// For a spaceling rebuilding its tank: where it stands beside the tank's
@@ -1065,21 +1052,7 @@ impl Survivors {
         let scale = self.scale;
         let position = Self::clear_of(world, motion.position, Vec2::new(0.48, 0.5) * scale);
         let entity = PhysicsId::new(canonical::TANKS_SURVIVORS.start + 2 + slot as u64);
-        let mut shell = ColliderSpec::convex_polygon(
-            ColliderId::new(entity, ColliderRole::PRIMARY, 0),
-            POD.map(|corner| corner * scale).to_vec(),
-        );
-        shell.collision_groups = wreck::GROUPS;
-        shell.friction = 0.6;
-        shell.restitution = 0.0;
-        // Its weight lies in its base, so it takes a steep landing to tip it
-        // over, as a weighted toy's does.
-        let mass = POD_AREA * scale * scale;
-        shell.mass_properties = Some(ColliderMassProperties {
-            center: Vec2::new(0.0, -0.3) * scale,
-            mass,
-            inertia: mass * 0.15 * scale * scale,
-        });
+        let shell = pod::shell(entity, scale);
         let body = BodyId::new(entity, BodyRole::PRIMARY);
         assert!(
             world.insert_body(
@@ -1736,7 +1709,7 @@ impl Survivors {
         let scale = self.scale;
         let survivor = &mut self.out[index];
         let pile = survivor.pile.as_mut().expect("dirt to rebuild from");
-        let upright = |winner: &Winner| winner.hull.angle.cos() >= UPRIGHT;
+        let upright = |winner: &Winner| libm::cosf(winner.hull.angle) >= UPRIGHT;
         if pile.watched {
             pile.watched = false;
             if let Some(winner) = winner.filter(|winner| {
@@ -1862,7 +1835,7 @@ impl Survivors {
         let at = survivor.position;
         let clear = winner.is_some_and(|winner| {
             // Only a winner standing on its wheels has a roof to ride.
-            if winner.hull.angle.cos() < 0.8 {
+            if libm::cosf(winner.hull.angle) < 0.8 {
                 return false;
             }
             let near = if at.x < winner.hull.position.x {
@@ -2009,7 +1982,7 @@ impl Survivors {
             }
             match winner {
                 Some(winner)
-                    if winner.hull.angle.cos() >= UPRIGHT
+                    if libm::cosf(winner.hull.angle) >= UPRIGHT
                         && winner.hull.position.distance_to(at) >= SHOT_RANGE * scale =>
                 {
                     survivor.facing = (winner.hull.position.x - at.x).signum();
@@ -2031,7 +2004,7 @@ impl Survivors {
             // Covered, as the winner plots its shot and its turret turns
             // onto the arc.
             (None, _) => {
-                let Some(winner) = winner.filter(|winner| winner.hull.angle.cos() >= UPRIGHT)
+                let Some(winner) = winner.filter(|winner| libm::cosf(winner.hull.angle) >= UPRIGHT)
                 else {
                     survivor.fall_back(Fallback::NoShot, tick);
                     return;
@@ -2125,14 +2098,13 @@ impl Survivors {
         let run = run_ticks((side - at.x).abs(), scale);
         let runs = way_clear(world, feet, side, scale, body.entity)
             && tick + 2 * run + SHOT_SPARE_TICKS <= deadline;
-        let top = super::field_top(layout);
         let hop = hop_ticks(layout, at, away, scale);
         let lift = world.gravity().length() * hop as f32 * DT
             + (jetpack::RISE_SPEED - walker.jump_speed).max(0.);
         let charge = JUMP_TAKEOFF_ENERGY + lift / (jetpack::THRUST * jetpack::BURN_SECONDS);
         let hops = tick + hop + SHOT_SPARE_TICKS <= deadline
             && spaceling.energy() >= charge
-            && sky_clear(world, at, away, top, scale, body.entity);
+            && sky_clear(world, layout, at, away, scale, body.entity);
         survivor.facing = away;
         if runs && (run <= FLEE_RUN_TICKS || !hops) {
             survivor.run(scale, at.x, tick);
@@ -2279,10 +2251,20 @@ impl Survivors {
     }
 
     /// Lifts each survivor `phase_tick` ticks into the beam-up, before the
-    /// arena's step: its own beam comes down on it, then lifts it up and
-    /// out. Those the winner's beam carries, it follows as they go.
-    pub fn lift(&mut self, world: &mut PhysicsWorld, phase_tick: u64) {
+    /// arena's step: its own beam comes down on it, then lifts it up below the
+    /// standing digits (and AM/PM pixels where present). Those the winner's
+    /// beam carries, it follows as they go.
+    pub fn lift(
+        &mut self,
+        world: &mut PhysicsWorld,
+        layout: Layout,
+        digits: &super::digits::Solids,
+        phase_tick: u64,
+    ) {
         let rise = BEAM_UP_TICKS - RESCUE_DESCENT_TICKS;
+        let default_bottom = super::digits::bottom(layout);
+        let margin = 0.25 * self.scale;
+        let half_height = spec(self.scale).half_height();
         for survivor in &mut self.out {
             if let (Phase::Riding | Phase::Taken, Some(spaceling)) =
                 (survivor.phase, &survivor.spaceling)
@@ -2294,7 +2276,29 @@ impl Survivors {
             };
             let t = ((phase_tick + 1).saturating_sub(RESCUE_DESCENT_TICKS) as f32 / rise as f32)
                 .min(1.0);
-            let position = from.position + Vec2::Y * (RESCUE_RISE * self.scale * t);
+            let (min_x, max_x, body_top) = world
+                .body_solid_bounds(body)
+                .and_then(|(min, max)| {
+                    let current = world.motion(body)?.position;
+                    Some((min.x, max.x, from.position.y + (max.y - current.y)))
+                })
+                .unwrap_or_else(|| {
+                    let half_w = 0.5 * self.scale;
+                    let half_h = if survivor.pod_lifted() {
+                        0.5 * self.scale
+                    } else {
+                        half_height
+                    };
+                    (
+                        from.position.x - half_w,
+                        from.position.x + half_w,
+                        from.position.y + half_h,
+                    )
+                });
+            let ceiling =
+                digits.ceiling_over(min_x - margin, max_x + margin, default_bottom) - margin;
+            let distance = (RESCUE_RISE * self.scale).min((ceiling - body_top).max(0.0));
+            let position = from.position + Vec2::Y * (distance * t);
             world.set_next_kinematic_pose(body, position, from.angle);
             survivor.position = position;
         }
@@ -2335,6 +2339,7 @@ impl Survivors {
             scale: self.scale,
             fall,
             energy: pilot.energy(),
+            pod: survivor.pod,
             seed,
         })
     }

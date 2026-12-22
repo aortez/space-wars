@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 pub const CLOCK_STATE_COMMAND: &str = "clock state";
 pub const CLOCK_TRIGGER_COMMAND: &str = "clock trigger";
 pub const CLOCK_MESSAGE_COMMAND: &str = "clock message";
-pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 37;
+pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 38;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockEventInfo {
@@ -153,6 +153,7 @@ pub struct ClockState {
 
 impl ClockState {
     pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        validate_json_version(json)?;
         let state: Self = serde_json::from_str(json)?;
         validate_version(state.schema_version)?;
         Ok(state)
@@ -206,6 +207,7 @@ impl ClockTriggerRequest {
         }
     }
     pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        validate_json_version(json)?;
         let request: Self = serde_json::from_str(json)?;
         validate_version(request.schema_version)?;
         Ok(request)
@@ -236,6 +238,7 @@ impl ClockMessageRequest {
         }
     }
     pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        validate_json_version(json)?;
         let request: Self = serde_json::from_str(json)?;
         validate_version(request.schema_version)?;
         Ok(request)
@@ -244,6 +247,18 @@ impl ClockMessageRequest {
         validate_version(self.schema_version)?;
         Ok(serde_json::to_string(self)?)
     }
+}
+
+#[derive(Deserialize)]
+struct SchemaVersionEnvelope {
+    schema_version: u32,
+}
+
+fn validate_json_version(json: &str) -> Result<(), ProtocolError> {
+    if let Ok(envelope) = serde_json::from_str::<SchemaVersionEnvelope>(json) {
+        validate_version(envelope.schema_version)?;
+    }
+    Ok(())
 }
 
 fn validate_version(version: u32) -> Result<(), ProtocolError> {
@@ -627,6 +642,48 @@ mod tests {
             assert_eq!(
                 state.stranded.unwrap().spaceling.unwrap().wood_trip,
                 Some(trip)
+            );
+        }
+    }
+
+    #[test]
+    fn workshop_diagnostics_round_trip_both_plank_routes() {
+        use engine_common::{ClockPlankRoute, ClockStrandedAccounting, ClockWorkshopStage};
+        for (route, name, travel) in [
+            (ClockPlankRoute::Direct, "direct", None),
+            (ClockPlankRoute::Sled, "sled", Some(913)),
+        ] {
+            let mut value = serde_json::to_value(clock_state()).unwrap();
+            value["stranded"] = serde_json::json!({
+                "accounting": ClockStrandedAccounting::default(),
+                "spaceling": {
+                    "fight_id": 1, "slot": 0, "age_ticks": 600, "phase_tick": 0,
+                    "phase": "standing", "position_milli": [7200, 0], "facing_right": true,
+                    "flags": 0, "flights": 1, "knockdowns": 0,
+                    "workshop": {
+                        "stage": "awaiting-pickup", "engine": 10001, "timber": 10434,
+                        "remaining_ms": if travel.is_some() { 217 } else { 500 }, "firing": false,
+                        "delivery": {
+                            "route": name, "site": [3, 2, 0], "plank": 10144,
+                            "target_mm": -4050, "pickup_mm": -3400, "error_mm": -7
+                        }
+                    }
+                }
+            });
+            let workshop = &mut value["stranded"]["spaceling"]["workshop"];
+            if let Some(distance) = travel {
+                workshop["travel_mm"] = distance.into();
+            }
+            let state = ClockState::from_json(&value.to_string()).unwrap();
+            let shop = state.stranded.unwrap().spaceling.unwrap().workshop.unwrap();
+            assert_eq!(shop.stage, ClockWorkshopStage::AwaitingPickup);
+            assert_eq!(shop.travel_mm, travel);
+            assert_eq!(shop.delivery.unwrap().route, route);
+            let encoded: serde_json::Value =
+                serde_json::from_str(&state.to_json().unwrap()).unwrap();
+            assert_eq!(
+                encoded["stranded"]["spaceling"]["workshop"],
+                value["stranded"]["spaceling"]["workshop"]
             );
         }
     }
@@ -2288,5 +2345,19 @@ mod tests {
             assert_eq!(run.requests, 0);
             assert!(run.sleeps.is_empty());
         }
+    }
+
+    #[test]
+    fn old_schema_version_fails_with_version_mismatch_before_enum_decode() {
+        let payload = r#"{"schema_version":37,"event":"future-unknown-event","expected_scenario_revision":1,"expected_event_id":0}"#;
+        let err = ClockTriggerRequest::from_json(payload).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            ProtocolError::UnsupportedSchemaVersion {
+                found: 37,
+                supported: CLOCK_STATE_SCHEMA_VERSION,
+            }
+            .to_string()
+        );
     }
 }

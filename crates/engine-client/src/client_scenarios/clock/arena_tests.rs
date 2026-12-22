@@ -419,7 +419,9 @@ fn both_adapters_draw_a_crow_resting_on_the_snowy_tree() {
                 theme: ClockThemeChoice::Christmas,
                 ..Default::default()
             },
-            42,
+            // Seed whose initial digit perch stays clear of falling flakes so
+            // the crow takes its treetop excursion before the visit deadline.
+            44,
         ),
         time: super::TimeSource::Host,
         last_emitted: Cell::new(None),

@@ -278,8 +278,8 @@ fn rainfall_is_bounded_conserved_and_carries_one_passive_duck_to_the_drain() {
                             for c in event.water.pools()[side].columns() {
                                 let x = (c.left + c.width * 0.5) as f32;
                                 let y = position.y
-                                    + (x - position.x) * angle.tan()
-                                    + half.y / angle.cos();
+                                    + (x - position.x) * libm::tanf(angle)
+                                    + half.y / libm::cosf(angle);
                                 assert!((y as f64 - c.bed_at(x as f64)).abs() < 1e-4);
                             }
                         }
@@ -668,10 +668,13 @@ fn clock_stays_live_while_raining_or_draining_and_pause_resize_replace_clean_up(
             );
             if matches!(
                 kind,
-                ClockEventKind::Spider | ClockEventKind::Tanks | ClockEventKind::Chess
+                ClockEventKind::Spider
+                    | ClockEventKind::Tanks
+                    | ClockEventKind::Chess
+                    | ClockEventKind::Cocoa
             ) {
-                // The spider, Tanks and Chess wait for the duck and the crow,
-                // and for the event before them, rather than replacing it.
+                // The spider, Tanks, Chess and Cocoa wait for the duck and the
+                // crow, and for the event before them, rather than replacing it.
                 // Tanks did not start, so Coins is the event before Chess.
                 let before = match kind {
                     ClockEventKind::Chess => ClockEventKind::Coins,

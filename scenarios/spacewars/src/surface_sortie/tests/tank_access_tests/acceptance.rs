@@ -918,10 +918,7 @@ fn turret_pans_smoothly_overhead_and_stops_on_either_side() {
     let pan = |state: &SurfaceSortieState| {
         let s = state.world.tank_snapshot(tank).unwrap();
         let right = Vec2::new(s.up.y, -s.up.x);
-        s.muzzle_direction
-            .dot(right)
-            .atan2(s.muzzle_direction.dot(s.up))
-            .to_degrees()
+        libm::atan2f(s.muzzle_direction.dot(right), s.muzzle_direction.dot(s.up)).to_degrees()
     };
     let limit = 90.0 - cannon::MIN_ELEVATION.to_degrees();
     for aim in [-1.0, 1.0] {

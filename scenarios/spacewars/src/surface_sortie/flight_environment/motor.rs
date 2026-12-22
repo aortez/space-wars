@@ -222,7 +222,7 @@ pub fn sense_reading(
         )
         .map(|hit| {
             let local = (hit.point - own.ship.position).rotate_radians(-own.ship.angle);
-            (hit.distance, (-local.x).atan2(local.y))
+            (hit.distance, libm::atan2f(-local.x, local.y))
         });
     Ok(SenseReading {
         nearest,
@@ -390,7 +390,7 @@ pub struct MotorEnvironment {
 }
 
 fn wrap(angle: f32) -> f32 {
-    angle.sin().atan2(angle.cos())
+    libm::atan2f(libm::sinf(angle), libm::cosf(angle))
 }
 
 /// The eighteen motor inputs for a flight environment under a heading/speed
@@ -478,8 +478,8 @@ pub fn command_inputs_v2_at(
     let delta = wrap(command.heading - angle);
     let action = previous_action;
     let inputs = vec![
-        delta.sin(),
-        delta.cos(),
+        libm::sinf(delta),
+        libm::cosf(delta),
         command.speed / VELOCITY_SCALE_V2,
         relative.x / VELOCITY_SCALE_V2,
         relative.y / VELOCITY_SCALE_V2,
@@ -529,8 +529,8 @@ pub fn command_inputs_at(
     let delta = wrap(command.heading - angle);
     let action = previous_action;
     let inputs = vec![
-        delta.sin(),
-        delta.cos(),
+        libm::sinf(delta),
+        libm::cosf(delta),
         command.speed / 20.0,
         velocity.x / 20.0,
         velocity.y / 20.0,
@@ -648,7 +648,8 @@ impl MotorEnvironment {
         let frame = flight.frame.clone();
         let inputs = command_inputs_contract(flight, contract, command)?;
         let delta = wrap(command.heading - frame.angle);
-        let desired = Vec2::new(-command.heading.sin(), command.heading.cos()) * command.speed;
+        let desired =
+            Vec2::new(-libm::sinf(command.heading), libm::cosf(command.heading)) * command.speed;
         // The v2 command is relative to the pilot's planet frame.
         let reference = if contract != CONTRACT_V1 {
             flight
@@ -815,7 +816,7 @@ mod tests {
         let env = MotorEnvironment::new(task(0.7)).unwrap();
         let item = env.item();
         assert!((item.errors.heading - 0.7).abs() < 1e-6);
-        assert!((item.inputs[0] - 0.7_f32.sin()).abs() < 1e-6);
+        assert!((item.inputs[0] - libm::sinf(0.7_f32)).abs() < 1e-6);
         assert_eq!(item.inputs.len(), 18);
         assert!(item.inputs.iter().all(|v| v.is_finite()));
         let mut moving = task(0.0);
@@ -938,7 +939,7 @@ mod tests {
         // The ship starts at rest in the spinning frame while moving in the world.
         assert!(item.frame.velocity.length() > 1.0);
         assert!(item.inputs[3].abs() < 1e-3 && item.inputs[4].abs() < 1e-3);
-        assert!(item.inputs[8].hypot(item.inputs[9]) > 0.01);
+        assert!(libm::hypotf(item.inputs[8], item.inputs[9]) > 0.01);
         assert!((item.errors.velocity - 40.0).abs() < 0.1);
         assert_eq!(
             command_inputs_for(
@@ -1182,7 +1183,7 @@ mod tests {
         let env = MotorEnvironment::new(t.clone()).unwrap();
         let item = env.item();
         assert!(
-            item.inputs[8].hypot(item.inputs[9]) * 45.0 > 3.0,
+            libm::hypotf(item.inputs[8], item.inputs[9]) * 45.0 > 3.0,
             "arena gravity is felt"
         );
         assert!(
@@ -1311,7 +1312,7 @@ mod tests {
             env.step(FlightAction::default()).unwrap();
         }
         let item = env.item().clone();
-        let delta = item.inputs[0].atan2(item.inputs[1]);
+        let delta = libm::atan2f(item.inputs[0], item.inputs[1]);
         let expected = wrap(initial + 0.3 - item.frame.angle);
         assert!(wrap(delta - expected).abs() < 1e-4, "{delta} {expected}");
         assert_eq!(env.trace().command.heading, initial);

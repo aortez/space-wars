@@ -151,7 +151,7 @@ impl FlightEnvironment {
         self.planet == new.planet
             && predicted.center().distance_to(shift) <= 0.01
             && (self.spin - new.spin).abs() <= 0.0001
-            && ((angle - self.spin * seconds) * 0.5).sin().abs() <= 0.0001
+            && libm::sinf((angle - self.spin * seconds) * 0.5).abs() <= 0.0001
             && self.sources.len() == new.sources.len()
             && predicted.sources.iter().zip(&new.sources).all(|(a, b)| {
                 let velocity_roundoff = 2.0

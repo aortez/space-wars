@@ -66,7 +66,7 @@ impl Polygon {
     }
 
     pub fn project(&self, p: RenderPoint) -> RenderPoint {
-        let (s, c) = self.angle.sin_cos();
+        let (s, c) = libm::sincosf(self.angle);
         RenderPoint::new(
             self.translation.x + self.scale * (c * p.x - s * p.y),
             self.translation.y - self.scale * (s * p.x + c * p.y),
@@ -243,7 +243,7 @@ impl Builder {
             };
             if let (Some(slot), Some(p)) = (slot, hint) {
                 let first = self.instances.len();
-                let (s, c) = p.angle.sin_cos();
+                let (s, c) = libm::sincosf(p.angle);
                 let fill = premul(draw.fill);
                 let stroke = premul(draw.stroke.map(|s| s.color));
                 self.instances.push([

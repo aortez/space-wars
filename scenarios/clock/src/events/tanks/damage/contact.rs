@@ -40,13 +40,16 @@ fn index_of(entity: PhysicsId) -> Option<usize> {
 
 impl ContactSurfaces for Damage {
     fn surface(&self, source: ContactSource) -> Option<ContactSurface> {
-        // A slot can be reused mid-fight. Check the binding's generation.
-        let block = self
-            .blocks
-            .get(index_of(source.region.id.entity)?)?
-            .as_ref()
-            .filter(|b| b.contact == source)?;
-        let side = block.side;
+        let side = if source.region.id.entity == super::super::digits::BODY {
+            2.0 * CELL_HALF * self.pitch
+        } else {
+            // A slot can be reused mid-fight. Check the binding's generation.
+            self.blocks
+                .get(index_of(source.region.id.entity)?)?
+                .as_ref()
+                .filter(|b| b.contact == source)?
+                .side
+        };
         Some(ContactSurface {
             region: Region::new(ROCK, side * side * THICKNESS).ok()?,
             thickness: THICKNESS,
@@ -56,8 +59,9 @@ impl ContactSurfaces for Damage {
         })
     }
 
-    // Only a direct shell hit breaks a digit. The ground and armor can
-    // still take their own shares of a fall.
+    // Loose blocks only split from direct shell hits, and standing face cells
+    // knock loose by physical impact impulse. Pricing them as shielded rock
+    // still lets tank armor and frames absorb their own shares of a strike.
     fn protected(&self, _source: ContactSource) -> bool {
         true
     }
@@ -104,9 +108,6 @@ impl Damage {
         duel: &mut HostedDuel,
         surfaces: &mut SurfaceLedger,
     ) -> Result<(), HostError> {
-        if self.blocks.iter().all(Option::is_none) {
-            return duel.finish_step(world);
-        }
         let mut cover = Cover(Vec::new());
         if duel.active_shells() > 0 {
             // The drawing still describes the last tick. Use the solved poses.
@@ -122,6 +123,9 @@ impl Damage {
             }
         }
         duel.finish_step_among(world, &mut cover, self)?;
+        if self.blocks.iter().all(Option::is_none) {
+            return Ok(());
+        }
         for hit in duel.impacts() {
             self.strike(world, duel.placement(), hit);
         }
@@ -129,7 +133,7 @@ impl Damage {
         // strikes. Replace a broken cell only once, after both have landed.
         if !duel.impacts().is_empty() {
             for index in 0..self.blocks.len() {
-                if let Some(crack) = self.blocks[index].and_then(|b| b.crack)
+                if let Some(crack) = self.blocks[index].as_ref().and_then(|b| b.crack)
                     && crack.work >= crack.cost()
                 {
                     self.split(
@@ -173,7 +177,7 @@ impl Damage {
 
     /// The original 12 slots stay available for new cells, even while a
     /// broken cell is in play.
-    fn spare_slot(&mut self) -> usize {
+    pub(super) fn spare_slot(&mut self) -> usize {
         if let Some(free) = self.blocks[MAX_LOOSE..].iter().position(Option::is_none) {
             return MAX_LOOSE + free;
         }
@@ -182,7 +186,7 @@ impl Damage {
         self.blocks.len() - 1
     }
 
-    fn split(
+    pub(super) fn split(
         &mut self,
         world: &mut PhysicsWorld,
         surfaces: &mut SurfaceLedger,
@@ -190,7 +194,7 @@ impl Damage {
         surplus: f32,
         speed_limit: f32,
     ) {
-        let block = self.blocks[index].unwrap();
+        let block = self.blocks[index].take().unwrap();
         let id = body(index);
         let motion = world.motion(id).unwrap();
         let mass = world.body_mass(id).unwrap();
@@ -227,6 +231,37 @@ impl Damage {
             } else {
                 surfaces.admit(block.home.0, block.home.1, SurfaceSource::Rigid)
             };
+            let clearing = if block.clearing.is_empty() {
+                Vec::new()
+            } else {
+                let half = side * 0.5;
+                let square = vec![
+                    Vec2::new(-half, -half),
+                    Vec2::new(half, -half),
+                    Vec2::new(half, half),
+                    Vec2::new(-half, half),
+                ];
+                let child_entity = body(at).entity;
+                let overlapping: Vec<PhysicsId> = world
+                    .current_polygon_obstacles(
+                        position,
+                        motion.angle,
+                        &[square],
+                        CollisionGroups::ALL,
+                        &[child_entity],
+                    )
+                    .into_iter()
+                    .next()
+                    .map(|(_, blockers)| blockers.into_iter().map(|c| c.entity).collect())
+                    .unwrap_or_default();
+                let mut kept = Vec::new();
+                for &actor in &block.clearing {
+                    if overlapping.contains(&actor) && world.add_pass_through(child_entity, actor) {
+                        kept.push(actor);
+                    }
+                }
+                kept
+            };
             self.blocks[at] = Some(Block {
                 home: block.home,
                 surface,
@@ -235,6 +270,7 @@ impl Damage {
                 crack,
                 position,
                 angle: motion.angle,
+                clearing,
             });
         }
     }

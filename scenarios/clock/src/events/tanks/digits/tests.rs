@@ -31,14 +31,15 @@ fn box_at(world: &PhysicsWorld, point: Vec2) -> Option<ColliderId> {
 }
 
 #[test]
-fn rays_meet_the_face_and_bodies_fall_through_it() {
+fn rays_and_bodies_meet_the_face() {
     let layout = Layout::new(4.0 / 3.0);
     let mut world = PhysicsWorld::new(mechanics_config(layout));
     let mut solids = Solids::default();
     solids.synchronize(&mut world, layout, midnight(), WHOLE);
     let cells = cells(layout, midnight(), WHOLE);
     assert_eq!(solids.cells(), cells);
-    // A ball dropped onto the face's highest cell.
+    // An ordinary dynamic ball and a round-solver ball both stop on the face's
+    // highest standing cell.
     let top = *cells
         .iter()
         .max_by(|a, b| a.center.y.total_cmp(&b.center.y))
@@ -56,11 +57,6 @@ fn rays_meet_the_face_and_bodies_fall_through_it() {
             1.0,
         )],
     ));
-    world.exclude_solver_surface(
-        scenario_scorched_earth::host::ROUND_SURFACE,
-        scenario_scorched_earth::host::SHELL,
-    );
-    // A round-solver ball dropped onto the same cell stops against the face.
     let round = BodyId::new(PhysicsId::new(2), BodyRole::PRIMARY);
     let mut round_collider =
         ColliderSpec::ball(ColliderId::new(round.entity, ColliderRole::PRIMARY, 0), 0.5);
@@ -83,10 +79,16 @@ fn rays_meet_the_face_and_bodies_fall_through_it() {
             Some(ColliderId::new(BODY, ColliderRole::PRIMARY, part as u16)),
             "{cell:?}"
         );
+        assert_eq!(
+            decode_patch(encode_patch(cell.home)),
+            cell.home.map(|(slot, grid)| (usize::from(slot), grid)),
+        );
     }
-    let fallen = world.motion(ball).unwrap().position;
-    assert!(fallen.y < top.center.y - top.half - 1.0, "{fallen:?}");
-    assert!((fallen.x - top.center.x).abs() < 1e-3, "{fallen:?}");
+    let ordinary = world.motion(ball).unwrap().position;
+    assert!(
+        ordinary.y >= top.center.y + top.half + 0.9,
+        "ordinary body should rest on face cell: {ordinary:?} vs {top:?}"
+    );
     let stopped = world.motion(round).unwrap().position;
     assert!(
         stopped.y >= top.center.y + top.half,

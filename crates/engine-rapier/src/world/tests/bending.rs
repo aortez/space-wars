@@ -74,7 +74,7 @@ fn stiffness_for(world: &PhysicsWorld, scale: Scale, beam: Beam, turn: f32) -> f
 fn balance(stiffness: f32, weight: f32, reach: f32) -> f32 {
     let mut turn = 0.0_f32;
     for _ in 0..64 {
-        turn = weight * reach * turn.cos() / stiffness;
+        turn = weight * reach * libm::cosf(turn) / stiffness;
     }
     turn
 }
@@ -463,7 +463,11 @@ fn each_hinge_of_a_chain_carries_the_weight_beyond_it_where_it_now_lies() {
         // The tip hinge sits at the inner branch's end, four units along it.
         let inner_motion = at(BRANCH);
         let tip = inner_motion.position
-            + Vec2::new(inner_motion.angle.cos(), inner_motion.angle.sin()) * 2.0 * scale.k;
+            + Vec2::new(
+                libm::cosf(inner_motion.angle),
+                libm::sinf(inner_motion.angle),
+            ) * 2.0
+                * scale.k;
         let root_x = 0.5 * scale.k;
         let outer_x = at(TWIN).position.x;
         let tip_moment = outer * (outer_x - tip.x);
@@ -595,7 +599,11 @@ fn an_overloaded_hinge_severs_once_and_its_branch_falls_onto_the_ground() {
             "g {}: {motion:?}",
             scale.g
         );
-        assert!(motion.angle.sin().abs() < 0.05, "g {}: {motion:?}", scale.g);
+        assert!(
+            libm::sinf(motion.angle).abs() < 0.05,
+            "g {}: {motion:?}",
+            scale.g
+        );
         assert!(motion.linear_velocity.length() < 0.05 * scale.k);
         assert_eq!(world.identity_fault(), None);
     }

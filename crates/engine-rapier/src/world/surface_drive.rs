@@ -140,7 +140,7 @@ mod tests {
             local_normal: -Vec2::Y,
             min_normal_dot: 0.5,
             world_up: Vec2::Y,
-            min_up_dot: 40.0_f32.to_radians().cos(),
+            min_up_dot: libm::cosf(40.0_f32.to_radians()),
         };
         (world, tank, drive)
     }

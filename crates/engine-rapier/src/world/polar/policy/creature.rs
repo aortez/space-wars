@@ -121,7 +121,7 @@ fn accumulate_touch_sector(touch: &mut [f32; 8], local_dir: Vec2) {
     if len_sq <= 1e-12 || !len_sq.is_finite() {
         return;
     }
-    let mut angle = local_dir.y.atan2(local_dir.x);
+    let mut angle = libm::atan2f(local_dir.y, local_dir.x);
     if angle < 0.0 {
         angle += std::f32::consts::TAU;
     }
@@ -378,7 +378,7 @@ impl CreatureBody {
                     let (sin_a, cos_a) = if angle == 0.0 {
                         (0.0, 1.0)
                     } else {
-                        angle.sin_cos()
+                        libm::sincosf(angle)
                     };
                     row[OBJECT_MOTION_START..].copy_from_slice(&[
                         position.x,

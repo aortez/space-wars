@@ -297,7 +297,7 @@ impl Mesh {
             translation: RenderPoint::ZERO,
             unprojected: None,
         };
-        let sc = placement.angle.sin_cos();
+        let sc = libm::sincosf(placement.angle);
         let mut profile = EncodeProfile::default();
         let mut pending: Option<Piece> = None;
         let mut draw = Draw {
@@ -379,7 +379,7 @@ impl Mesh {
         profile: &mut EncodeProfile,
         clip: Option<super::presentation::Clip>,
     ) -> Result<Counts, String> {
-        let (s, c) = placement.angle.sin_cos();
+        let (s, c) = libm::sincosf(placement.angle);
         let stroke_culler = (output.stroke_culling == super::stroke_culling::Control::Conservative
             && clip.is_some()
             && !self.local_strokes.is_empty())

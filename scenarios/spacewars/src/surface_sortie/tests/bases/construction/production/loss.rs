@@ -112,7 +112,7 @@ fn direct_loss_of_a_finished_tank_requires_a_second_full_purchase_and_build() {
 #[test]
 fn destroyed_work_is_spent_and_only_new_starts_use_new_tuning() {
     let mut s = ready(recipe(1, 1, 10));
-    idle(&mut s, 120);
+    idle(&mut s, 135);
     let old = status(&s).occupant().unwrap();
     let next = recipe(3, 2, 2);
     s.enable_tank_production(next);

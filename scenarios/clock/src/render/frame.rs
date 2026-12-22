@@ -27,7 +27,12 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
     let chess = state
         .chess_visit
         .as_ref()
-        .and_then(|visit| visit.duck().door());
+        .and_then(|visit| visit.duck().door())
+        .or_else(|| match &state.active_event {
+            Some(crate::events::ActiveEvent::Cocoa(visit)) => visit.door(),
+            Some(crate::events::ActiveEvent::Snow(snow)) => snow.door(),
+            _ => None,
+        });
     let doors = door_panels(state.duck_scene().as_deref(), chess);
     inner_shadow(frame, layout, width, doors);
     for door in doors.into_iter().flatten() {
@@ -181,7 +186,7 @@ fn inner_shadow(
 
 fn door_shadow(frame: &mut RenderFrame, door: DoorPanel, width: f32) {
     let inward = door.angle.signum();
-    let lift = door.angle.sin().abs();
+    let lift = libm::sinf(door.angle).abs();
     let inner_x = door.hinge.x + inward * width;
     frame.push_primitive(
         SHADOW_LAYER,

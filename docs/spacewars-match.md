@@ -250,9 +250,11 @@ the check. Original settings and the running Clock were restored afterward.
 
 Release controls after boarding, exiting and vehicle replacement. A held
 launch/transfer input cannot immediately fire or thrust in the new state.
-The jetpack recharges while standing still with jump released. A tipped pod
-can briefly lift using brake plus thrust. Holding thrust, brake and transfer
-for three seconds scuttles a stranded full ship and allows ordinary recovery.
+On foot, release jump to recharge the [shared jump and jetpack reserve](design/spacelings.md#walking-jumping-and-jetpack-charge).
+Walking at full speed restores 15% per second. Standing still restores 25%.
+A tipped pod can briefly lift using brake plus thrust. Holding thrust, brake
+and transfer for three seconds scuttles a stranded full ship and allows
+ordinary recovery.
 
 Each physical pad retains its assigned seat; choosing a bot does not reassign
 the other pad. Human controls for a bot seat are ignored. A bot's view shows

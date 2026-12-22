@@ -59,8 +59,9 @@ impl SpacewarsScenario {
                         || ((-7..=6).contains(&x)
                             && ((if x == -7 || x == 6 { 58 } else { 52 })..=59).contains(&y))
                 } else if curved {
-                    let angle = (y as f32).atan2(x as f32);
-                    let radius = 58.0 + (angle * 5.0 + (seed % 1000) as f32 * 0.006).sin() * 8.0;
+                    let angle = libm::atan2f(y as f32, x as f32);
+                    let radius =
+                        58.0 + libm::sinf(angle * 5.0 + (seed % 1000) as f32 * 0.006) * 8.0;
                     (x * x + y * y) as f32 <= radius * radius
                 } else {
                     let underside = 57 + ((x + 9).max(0) / 4) % 2;

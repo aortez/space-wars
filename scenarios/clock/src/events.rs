@@ -1,5 +1,6 @@
 pub(crate) mod aquarium;
 pub(crate) mod cell_swap;
+pub(crate) mod cocoa;
 mod color_cycle;
 pub(crate) mod digit_slide;
 pub(crate) mod duck;
@@ -207,6 +208,7 @@ impl EventDefinition {
                 | ClockEventKind::Aquarium
                 | ClockEventKind::Coins
                 | ClockEventKind::Tanks
+                | ClockEventKind::Cocoa
         )
     }
 }
@@ -351,7 +353,7 @@ pub const EVENT_CATALOG: [EventDefinition; ClockEventKind::ALL.len()] = [
         kind: ClockEventKind::Snow,
         trigger: ClockEventTrigger::Periodic,
         effect: EventEffect::Arena,
-        duration_ticks: snow::TICKS,
+        duration_ticks: snow::DEEP_TICKS,
         cooldown_ticks: 45 * 60,
     },
     EventDefinition {
@@ -360,6 +362,13 @@ pub const EVENT_CATALOG: [EventDefinition; ClockEventKind::ALL.len()] = [
         effect: EventEffect::Arena,
         duration_ticks: crate::evergreen::GROW_TICKS + snow::TICKS,
         cooldown_ticks: 45 * 60,
+    },
+    EventDefinition {
+        kind: ClockEventKind::Cocoa,
+        trigger: ClockEventTrigger::Periodic,
+        effect: EventEffect::Arena,
+        duration_ticks: cocoa::VISIT_TICKS,
+        cooldown_ticks: cocoa::REUSE_TICKS,
     },
 ];
 
@@ -383,6 +392,7 @@ pub(super) enum ActiveEvent {
     CellSwap(Box<cell_swap::CellSwapEvent>),
     Rain(Box<crate::rain::RainEvent>),
     Snow(Box<snow::Snow>),
+    Cocoa(Box<cocoa::CocoaVisit>),
     Explosion(ExplosionEvent),
     /// Explosion's batch as round pieces that drop; see `explosion::Debris`.
     Coins(ExplosionEvent),
@@ -420,6 +430,9 @@ impl ActiveEvent {
             }
             ClockEventKind::Tanks => {
                 unreachable!("Tanks attaches to the canonical arena at admission")
+            }
+            ClockEventKind::Cocoa => {
+                unreachable!("Cocoa attaches to the canonical arena at admission")
             }
             ClockEventKind::Grass => Self::Grass(crate::grass::Introduction::default()),
             ClockEventKind::Aquarium => {
@@ -482,6 +495,7 @@ impl ActiveEvent {
             Self::Aquarium(_) => ClockEventKind::Aquarium,
             Self::Grass(_) => ClockEventKind::Grass,
             Self::Snow(event) => event.kind,
+            Self::Cocoa(_) => ClockEventKind::Cocoa,
             Self::Tanks(_) => ClockEventKind::Tanks,
             Self::Falling(_) => ClockEventKind::Falling,
             Self::Explosion(_) => ClockEventKind::Explosion,
@@ -498,7 +512,7 @@ impl ActiveEvent {
 
     pub fn shares_visit_arena(&self) -> bool {
         match self {
-            Self::Tanks(_) | Self::Snow(_) => true,
+            Self::Tanks(_) | Self::Snow(_) | Self::Cocoa(_) => true,
             Self::Aquarium(event) => event.shares_visit_arena(),
             Self::Falling(event) => event.shares_visit_arena(),
             Self::Explosion(event) | Self::Coins(event) => event.shares_visit_arena(),
@@ -591,6 +605,7 @@ impl ActiveEvent {
     pub fn release_arena(&mut self, player: Option<&mut duck::DuckEvent>, arena: &mut ClockArena) {
         match self {
             Self::Snow(event) => event.release(player, arena),
+            Self::Cocoa(event) => event.release(arena),
             Self::Tanks(event) => event.release(arena),
             Self::Aquarium(event) => event.release(player, arena),
             Self::Falling(event) => event.release(player, arena),
@@ -612,8 +627,11 @@ impl ActiveEvent {
     ) -> bool {
         match self {
             Self::Snow(event) => event.step(visit, arena),
+            Self::Cocoa(event) => event.step(arena),
             Self::Grass(event) => event.step(),
-            Self::Tanks(event) => event.step(arena, context.display, context.surfaces),
+            Self::Tanks(event) => {
+                event.step(arena, context.display, context.segments, context.surfaces)
+            }
             Self::Aquarium(event) => event.step(context, visit, arena),
             Self::Falling(event) => event.step(context),
             Self::Explosion(event) | Self::Coins(event) => {
@@ -648,6 +666,7 @@ impl ActiveEvent {
         match self {
             Self::Aquarium(event) => event.observe(visit, arena),
             Self::Snow(event) => event.observe(arena),
+            Self::Cocoa(event) => event.observe(arena),
             Self::Tanks(event) => event.observe(context, arena),
             Self::Falling(event) => event.observe(context, arena),
             Self::Explosion(event) | Self::Coins(event) => {
@@ -679,6 +698,7 @@ impl ActiveEvent {
                 }
             }
             Self::Snow(event) => event.phase().0,
+            Self::Cocoa(event) => event.phase(),
             Self::Rain(event) => event.phase(),
         }
     }
@@ -705,6 +725,7 @@ impl ActiveEvent {
                     })
             }
             Self::Snow(event) => event.phase().1,
+            Self::Cocoa(event) => event.phase_tick(),
             Self::Rain(event) => event.phase_tick(),
         }
     }
@@ -713,7 +734,11 @@ impl ActiveEvent {
     /// whoever is using it, and a standalone Aquarium has no rigid world.
     pub fn physics_counts(&self) -> (usize, usize) {
         match self {
-            Self::Snow(_) | Self::Grass(_) | Self::Aquarium(_) | Self::Tanks(_) => (0, 0),
+            Self::Snow(_)
+            | Self::Cocoa(_)
+            | Self::Grass(_)
+            | Self::Aquarium(_)
+            | Self::Tanks(_) => (0, 0),
             Self::Falling(event) => event.physics_counts(),
             Self::Explosion(event) | Self::Coins(event) => event.physics_counts(),
             Self::Meltdown(event) => event.physics_counts(),
@@ -858,6 +883,12 @@ impl EventSchedule {
         result
     }
 
+    pub fn next_seed(&self, kind: ClockEventKind) -> u64 {
+        self.seed
+            .wrapping_add(self.event_id)
+            .wrapping_add((kind as u64) << 32)
+    }
+
     pub fn start(&mut self, kind: ClockEventKind) -> u64 {
         self.event_id += 1;
         self.events_started += 1;
@@ -943,7 +974,16 @@ impl EventSchedule {
         }
     }
 
+    #[cfg(test)]
     pub fn due_event(&mut self, synchronized: bool) -> Option<ClockEventKind> {
+        self.due_event_for_season(synchronized, false)
+    }
+
+    pub fn due_event_for_season(
+        &mut self,
+        synchronized: bool,
+        december: bool,
+    ) -> Option<ClockEventKind> {
         if !synchronized
             || self.lifecycle != EventLifecycle::Idle
             || self.next_event_tick.is_none_or(|at| self.tick < at)
@@ -967,7 +1007,25 @@ impl EventSchedule {
         if eligible.len() > 1 {
             eligible.retain(|kind| Some(*kind) != self.last_kind);
         }
-        Some(eligible[self.rng.random_range(0..eligible.len())])
+        if !december {
+            return Some(eligible[self.rng.random_range(0..eligible.len())]);
+        }
+        // On December dates, weight winter Snow and Fireside Cocoa higher so
+        // holiday scenes appear regularly alongside the rest of the catalog.
+        let weight = |kind: ClockEventKind| match kind {
+            ClockEventKind::Snow | ClockEventKind::Cocoa => 3usize,
+            _ => 1usize,
+        };
+        let total: usize = eligible.iter().map(|&kind| weight(kind)).sum();
+        let mut draw = self.rng.random_range(0..total);
+        for kind in eligible {
+            let w = weight(kind);
+            if draw < w {
+                return Some(kind);
+            }
+            draw -= w;
+        }
+        None
     }
 
     fn schedule_next(&mut self) {

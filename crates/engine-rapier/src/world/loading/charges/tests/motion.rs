@@ -304,7 +304,7 @@ fn a_tilting_support_carries_the_weight_along_its_normal() {
         let expected = if tick == 0 {
             mass * GRAVITY
         } else {
-            mass * (GRAVITY * angle.cos() - spin * spin * arm)
+            mass * (GRAVITY * libm::cosf(angle) - spin * spin * arm)
         };
         let carried = force(&supports);
         assert!(

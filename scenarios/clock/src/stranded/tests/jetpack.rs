@@ -23,6 +23,7 @@ fn the_handoff_keeps_the_incoming_velocity_and_partial_charge() {
         fall: -world.gravity().y,
         scale: 1.,
         energy: 0.74,
+        pod: None,
         seed: 42,
     };
     let pilot = Stranded::new(world, layout, strand, 1, around);
@@ -182,7 +183,7 @@ fn a_solid_ceiling_stops_the_pack_and_removing_it_allows_the_climb() {
     let mut touched = false;
     let before = pilot.spaceling.energy();
     for _ in 0..SECOND / 2 {
-        pilot.drive(world, &[]);
+        pilot.drive(world, nowhere);
         world.step(DT);
         assert_eq!(pilot.step(world, nowhere, &mut flag), None);
         let suit = pilot.spaceling.snapshot(world).unwrap();
@@ -198,7 +199,7 @@ fn a_solid_ceiling_stops_the_pack_and_removing_it_allows_the_climb() {
     assert!(touched && pilot.spaceling.energy() < before);
     assert!(world.remove_entity(ceiling));
     for _ in 0..2 * SECOND {
-        pilot.drive(world, &[]);
+        pilot.drive(world, nowhere);
         world.step(DT);
         assert_eq!(pilot.step(world, nowhere, &mut flag), None);
         if pilot.phase == Phase::Hovering {
@@ -230,7 +231,7 @@ fn losing_a_departure_ledge_stops_the_recharge_even_if_the_landing_is_still_ther
     assert_eq!(pilot.place, floor);
     assert!(pilot.perch.is_none());
     for _ in 0..3 {
-        pilot.drive(world, &[]);
+        pilot.drive(world, changed);
         world.step(DT);
         assert_eq!(pilot.step(world, changed, &mut None), None);
         assert!(!pilot.spaceling.snapshot(world).unwrap().grounded());
@@ -376,7 +377,7 @@ fn a_vanishing_digit_cannot_hold_up_a_knocked_down_pilot() {
     let pilot = state.stranded.spaceling.as_mut().unwrap();
     assert!(pilot.perch.is_some());
     pilot.synchronize(world, changed);
-    pilot.drive(world, &[]);
+    pilot.drive(world, changed);
     assert!(pilot.perch.is_none());
     assert!(!world.contains_body(BodyId::new(perch(), BodyRole::PRIMARY)));
 }

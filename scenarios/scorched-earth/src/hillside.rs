@@ -15,7 +15,7 @@ pub(super) fn terrain(seed: u64) -> Terrain {
             let x = c.x - 48;
             let y = c.y - 32;
             let phase = (seed % 1000) as f32 * 0.006;
-            let roughness = (x as f32 * 0.31 + phase).sin().round() as i32;
+            let roughness = libm::sinf(x as f32 * 0.31 + phase).round() as i32;
             let hill =
                 7 + roughness - ((-18 - x).max(0) / 5) - ((x + 8).max(0) / 5) - (x - 4).max(0) * 3;
             // A filled hillside: the gun must excavate its own undercut. The
@@ -48,9 +48,13 @@ impl Duel {
         self.tanks[1].elevation = 34.0_f32.to_radians();
         let muzzle = self.barrel(physics, 1).muzzle;
         let target = Vec2::new(4.0, 0.25);
-        if let Some(power) =
-            bot::firing_power(muzzle, self.tanks[1].direction(), Vec2::ZERO, target)
-        {
+        if let Some(power) = bot::firing_power(
+            muzzle,
+            self.tanks[1].direction(),
+            Vec2::ZERO,
+            target,
+            cannon::MAX_POWER,
+        ) {
             self.tanks[1].speed = power.clamp(cannon::MIN_POWER, cannon::MAX_POWER);
         }
     }

@@ -375,7 +375,7 @@ pub fn shortest_heading_error(local_target: Vec2) -> f32 {
     if local_target.length_squared() <= TARGET_EPSILON {
         0.0
     } else {
-        local_target.x.atan2(local_target.y).clamp(-PI, PI)
+        libm::atan2f(local_target.x, local_target.y).clamp(-PI, PI)
     }
 }
 
@@ -678,7 +678,7 @@ fn body_tangent_direction(
         return -local_position;
     }
     let center_direction = local_position / distance;
-    let tangent_offset = ((required_separation.max(0.0) / distance).clamp(0.0, 1.0)).asin()
+    let tangent_offset = libm::asinf((required_separation.max(0.0) / distance).clamp(0.0, 1.0))
         + margin_radians.max(0.0);
     center_direction.rotate_radians(tangent_offset * tangent_sign.signum()) * distance
 }
@@ -3981,7 +3981,10 @@ mod tests {
         observation.planets[0].owner = Some(PlayerId::PLAYER_1);
         observation.planets[1].owner = Some(PlayerId::PLAYER_2);
         let captured_heading_error = -2.55_f32;
-        let desired_outward = Vec2::new(captured_heading_error.sin(), captured_heading_error.cos());
+        let desired_outward = Vec2::new(
+            libm::sinf(captured_heading_error),
+            libm::cosf(captured_heading_error),
+        );
         let obstacle_direction = -desired_outward;
         observation.planets[0].local_position = obstacle_direction
             * (observation.planets[0].radius + observation.own_ship.collision_radius - 3.096);
@@ -4047,7 +4050,10 @@ mod tests {
         let repair_target = observation.planets[0].id;
         observation.planets[0].owner = Some(PlayerId::PLAYER_2);
         let captured_heading_error = -2.55_f32;
-        let desired_outward = Vec2::new(captured_heading_error.sin(), captured_heading_error.cos());
+        let desired_outward = Vec2::new(
+            libm::sinf(captured_heading_error),
+            libm::cosf(captured_heading_error),
+        );
         let target_direction = -desired_outward;
         observation.planets[0].local_position = target_direction
             * (observation.planets[0].radius + observation.own_ship.collision_radius - 3.096);
@@ -4132,7 +4138,8 @@ mod tests {
         state.ships[1].velocity = orbit_velocity - outward * 0.195
             + outward.rotate_radians(core::f32::consts::FRAC_PI_2) * 24.0;
         let forward = outward.rotate_radians(-2.55);
-        state.ships[1].rotation_radians = forward.y.atan2(forward.x) - core::f32::consts::FRAC_PI_2;
+        state.ships[1].rotation_radians =
+            libm::atan2f(forward.y, forward.x) - core::f32::consts::FRAC_PI_2;
         state.ships[1].direction = forward;
         state.ships[1].omega = 0.441;
         state.ships[1].life = state.ships[1].life_max * 0.323;
@@ -4283,7 +4290,8 @@ mod tests {
             * state.planets[0].orbit_omega;
         state.ships[1].velocity = orbit_velocity + Vec2::Y * 20.0;
         let forward = outward.rotate_radians(2.2);
-        state.ships[1].rotation_radians = forward.y.atan2(forward.x) - core::f32::consts::FRAC_PI_2;
+        state.ships[1].rotation_radians =
+            libm::atan2f(forward.y, forward.x) - core::f32::consts::FRAC_PI_2;
         state.ships[1].direction = forward;
         state.ships[1].omega = 0.0;
 

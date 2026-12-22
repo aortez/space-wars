@@ -96,7 +96,7 @@ pub(crate) fn output(daylight: f32) -> f32 {
 /// How bright a lamp giving `output` of its light looks. The eye reads light
 /// about by its cube root, so the night's glow still shows.
 pub(crate) fn seen(output: f32) -> f32 {
-    output.clamp(0.0, 1.0).cbrt()
+    libm::cbrtf(output.clamp(0.0, 1.0))
 }
 
 /// Where `lamp`'s light enters the room: below its head, under the frame's
@@ -142,9 +142,9 @@ pub(crate) fn sources(lamp: usize, look: Look, layout: &Layout, output: f32) -> 
             1,
             spot,
             Some(Cone {
-                axis: Vec2::new(beam.aim.cos(), beam.aim.sin()),
-                full_cos: (beam.spread * FULL_SHARE).cos(),
-                edge_cos: beam.spread.cos(),
+                axis: Vec2::new(libm::cosf(beam.aim), libm::sinf(beam.aim)),
+                full_cos: libm::cosf(beam.spread * FULL_SHARE),
+                edge_cos: libm::cosf(beam.spread),
             }),
         ));
     }

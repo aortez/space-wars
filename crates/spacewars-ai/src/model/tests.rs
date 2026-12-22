@@ -40,7 +40,7 @@ fn row_major_layers_biases_and_activation_match_manual_arithmetic() {
 
     let model = DenseModel::new(genome()).unwrap();
     let actual = model.infer(&[1.0, 0.5]).unwrap();
-    let expected = 0.625_f32.tanh();
+    let expected = libm::tanhf(0.625_f32);
     assert_eq!(actual.len(), 1);
     // Allow last-bit rounding in the transcendental reference comparison.
     assert!(

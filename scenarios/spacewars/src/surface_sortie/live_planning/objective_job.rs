@@ -322,7 +322,7 @@ impl ObjectiveSurveyJob {
             .find(|c| c.site.is_none())
             .copied()
             .unwrap_or(self.candidates[cursor % self.candidates.len()]);
-        let bearing = |point: Vec2| (-point.x).atan2(point.y);
+        let bearing = |point: Vec2| libm::atan2f(-point.x, point.y);
         let start = bearing(candidate.hatch);
         let delta = (bearing(self.result.objective.position) - start + std::f32::consts::PI)
             .rem_euclid(std::f32::consts::TAU)
@@ -929,8 +929,7 @@ mod tests {
         let mut pilot = observation.local.combat.recovery.flight.pilot;
         pilot.planet = observation.planets[1].clone();
         let objective = LandingObjective::read(&pilot).unwrap();
-        let bearing = (((-objective.position.x)
-            .atan2(objective.position.y)
+        let bearing = ((libm::atan2f(-objective.position.x, objective.position.y)
             .rem_euclid(std::f32::consts::TAU)
             * f32::from(pilot::LANDING_SITE_COUNT)
             / std::f32::consts::TAU)

@@ -197,7 +197,7 @@ fn lean_and_center_read_against_local_gravity_however_it_points() {
     // tree as built: the tree leans 0.3 toward its side, and the center of
     // its weight lies that way too.
     let turn = 0.3_f32;
-    let world = tree(Vec2::new(turn.sin(), -turn.cos()) * 10.0, GRIP);
+    let world = tree(Vec2::new(libm::sinf(turn), -libm::cosf(turn)) * 10.0, GRIP);
     let (b, _) = measured(&world, &[]);
     assert_eq!(b.lean, Some(300));
     let [up, across] = b.center.unwrap();

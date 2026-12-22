@@ -971,7 +971,7 @@ impl TacticalSortiePilot {
     }
 }
 pub(crate) fn angle_between(a: Vec2, b: Vec2) -> f32 {
-    (a.x * b.y - a.y * b.x).atan2(a.dot(b))
+    libm::atan2f(a.x * b.y - a.y * b.x, a.dot(b))
 }
 
 #[cfg(test)]
@@ -1156,7 +1156,7 @@ mod tests {
         p.controls_armed = true;
         p.ship.position = site.vehicle_position;
         let up = (p.ship.position - p.planet.motion.position).normalized();
-        p.ship.angle = (-up.x).atan2(up.y);
+        p.ship.angle = libm::atan2f(-up.x, up.y);
         p.landing.supported_feet = 1;
         p.landing.altitude = 0.0;
         p.transfer = TransferResult::ShipNotSettled;

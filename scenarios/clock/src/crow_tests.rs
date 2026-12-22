@@ -272,6 +272,7 @@ fn crow_only_schedule_blocks_duplicates_then_obeys_departure_cooldown() {
         chess: false,
         snow: false,
         evergreen: false,
+        cocoa: false,
     };
     state.configure(settings);
     assert!(state.automatic_events_suspended());

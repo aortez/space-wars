@@ -73,9 +73,8 @@ const LEAD_ERROR: f32 = 0.5;
 /// How many rounds a guard reckons at most, after the one to where an opponent
 /// that flies stands, as it seeks where to aim ahead of the opponent.
 const LEAD_STEPS: usize = 8;
-/// Allow the same room around all ground units. The rover reaches about 2.6 m
-/// from its center. A tank reaches 2.13 m at full extension, leaving a margin
-/// for a guard to move while its round flies.
+/// Allow room around ground units. A tank reaches 2.13 m at full extension,
+/// leaving a margin for a guard to move while its round flies.
 const TANK_REACH: f32 = 2.7;
 /// How far from its center of mass a ship's hull reaches: about 5.9 with its
 /// wings closed, and 5.5 with them open. A pod's reaches less.
@@ -431,7 +430,7 @@ impl Geometry {
     fn matches(self, other: Self) -> bool {
         self.pivot.distance_to(other.pivot) <= 1.0
             && self.target.distance_to(other.target) <= 1.0
-            && self.up.dot(other.up) >= 8.0_f32.to_radians().cos()
+            && self.up.dot(other.up) >= libm::cosf(8.0_f32.to_radians())
     }
 
     /// The side of the tank's up that the target is on: 1 for the side
@@ -490,7 +489,7 @@ fn wrap(angle: f32) -> f32 {
 /// turning frame: the way a barrel facing 1 points, at `from`'s distance from
 /// the planet's center.
 fn along(from: Vec2, to: Vec2) -> f32 {
-    -wrap(to.y.atan2(to.x) - from.y.atan2(from.x)) * from.length()
+    -wrap(libm::atan2f(to.y, to.x) - libm::atan2f(from.y, from.x)) * from.length()
 }
 
 impl Fall {
@@ -525,7 +524,9 @@ impl Fall {
         // The target's angle round from the muzzle's. The sweep stays
         // unwrapped, so the overshoot grows on with the power even for a
         // round that would come down more than halfway round.
-        let target = wrap(geometry.target.y.atan2(geometry.target.x) - muzzle.y.atan2(muzzle.x));
+        let target = wrap(
+            libm::atan2f(geometry.target.y, geometry.target.x) - libm::atan2f(muzzle.y, muzzle.x),
+        );
         // Facing 1 is clockwise of up, which turns the angle down.
         -facing * (sweep - self.spin * time - target)
     }
@@ -821,7 +822,8 @@ fn assess(shot: &TankShot, tank: TankId, target: ShotBody, facing: f32, center: 
     };
     let (ended, aim) = (end.position - center, aim.position - center);
     let radius = aim.length();
-    let along = -facing * wrap(ended.y.atan2(ended.x) - aim.y.atan2(aim.x)) * radius;
+    let along =
+        -facing * wrap(libm::atan2f(ended.y, ended.x) - libm::atan2f(aim.y, aim.x)) * radius;
     if along < -BLOCKED_SHORT && ended.length() - radius > NEAR {
         Outcome::Blocked
     } else if along < -NEAR {

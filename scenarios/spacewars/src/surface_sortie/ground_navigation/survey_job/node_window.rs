@@ -28,9 +28,7 @@ impl GroundSurveyJob {
     ) -> GroundNodeWindowJob {
         // ProposalJob requires dot(normalized position, hull up) > .95:
         // fewer than 26 samples either side. Include bearing rounding margins.
-        let id = ((-center.x)
-            .atan2(center.y)
-            .rem_euclid(std::f32::consts::TAU)
+        let id = (libm::atan2f(-center.x, center.y).rem_euclid(std::f32::consts::TAU)
             * GROUND_SAMPLES as f32
             / std::f32::consts::TAU)
             .round() as u16

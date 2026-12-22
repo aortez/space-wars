@@ -13,6 +13,7 @@ pub mod spaceling;
 pub mod spider;
 pub mod tank;
 pub mod terrain;
+pub mod thruster;
 pub mod world;
 
 pub mod root_uptake;

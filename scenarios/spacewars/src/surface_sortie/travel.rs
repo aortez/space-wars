@@ -106,7 +106,7 @@ impl SurfaceSortieState {
                 .world
                 .sun
                 .map_or(Vec2::Y, |sun| (planet.position - sun.position).normalized());
-            let angle = away.y.atan2(away.x) - planet.wrapper_angle - 20.4 / planet.radius;
+            let angle = libm::atan2f(away.y, away.x) - planet.wrapper_angle - 20.4 / planet.radius;
             assert!(
                 self.world
                     .physics

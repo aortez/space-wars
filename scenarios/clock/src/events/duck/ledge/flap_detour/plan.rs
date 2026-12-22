@@ -72,6 +72,7 @@ impl DuckEvent {
             -Vec2::Y,
             BallCastOptions {
                 max_distance: r * 15.0,
+                collision_groups: crate::arena::DUCK_CLEARANCE_GROUPS,
                 exclude_entity: Some(DUCK_ENTITY),
                 ..Default::default()
             },

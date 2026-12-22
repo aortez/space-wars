@@ -71,12 +71,16 @@ pub(crate) fn fixture(
     }];
     for (i, x) in [-20.0, 20.0].into_iter().enumerate() {
         let position = Vec2::new(x, floor(x) + 1.5);
-        state
-            .physics
-            .set_pose(state.tanks[i].body, position, 0.0, true);
-        state
-            .physics
-            .set_velocity(state.tanks[i].body, Vec2::ZERO, 0.0, true);
+        assert!(state.physics.remove_entity(state.tanks[i].body.entity));
+        let (body, gear) = Duel::insert_tank(
+            &mut state.physics,
+            state.duel.config,
+            &state.duel.placement,
+            i,
+            position,
+        );
+        state.tanks[i].body = body;
+        state.running_gear[i] = gear;
         state.tanks[i].next_shot = u64::MAX;
         state.driving[i] = TankDrive::new(position);
     }
@@ -259,16 +263,26 @@ fn held_fire_leaves_the_cpus_driving_and_keeps_the_turns() {
     state.audit().unwrap();
 }
 
+fn place_tank(state: &mut ScorchedState, slot: usize, position: Vec2) {
+    assert!(state.physics.remove_entity(state.tanks[slot].body.entity));
+    let (body, gear) = Duel::insert_tank(
+        &mut state.physics,
+        state.duel.config,
+        &state.duel.placement,
+        slot,
+        position,
+    );
+    state.tanks[slot].body = body;
+    state.running_gear[slot] = gear;
+}
+
 #[test]
 fn cpu_refuses_a_cliff_and_rechecks_changed_ground() {
     let mut state = fixture(GrainShape::Hexagon, BankStrength::Off, |x| {
         if x < 0.0 { -5.0 } else { -20.0 }
     });
+    place_tank(&mut state, 0, Vec2::new(-2.5, -3.5));
     let body = state.tanks[0].body;
-    state
-        .physics
-        .set_pose(body, Vec2::new(-2.5, -4.0), 0.0, true);
-    state.physics.set_velocity(body, Vec2::ZERO, 0.0, true);
     for _ in 0..90 {
         step(&mut state, Controls::default());
     }
@@ -277,9 +291,7 @@ fn cpu_refuses_a_cliff_and_rechecks_changed_ground() {
     state.config.demo = true;
     state.config.cpu_driving = true;
     // The far enemy and blocked launch encourage approach, not range holding.
-    state
-        .physics
-        .set_pose(state.tanks[1].body, Vec2::new(35.0, -19.0), 0.0, true);
+    place_tank(&mut state, 1, Vec2::new(35.0, -18.5));
     let before = state.physics.motion(body).unwrap().position.x;
     for _ in 0..180 {
         step(&mut state, Controls::default());
@@ -304,7 +316,6 @@ fn cpu_backs_off_after_repeated_no_progress() {
     // valid support. Repeated attempts must still back off.
     let mut state = ScorchedState::new(
         ScorchedConfig {
-            suspension: true,
             wheel_tuning: WheelTuning::REFERENCE,
             course: Some(DrivingCourse::Slope),
             demo: true,
@@ -374,43 +385,37 @@ fn height_profiles_admit_a_cell_step_and_refuse_tall_steps_drops_and_steep_slope
 }
 
 #[test]
-fn cpu_finishes_small_step_courses_and_stays_before_the_trench_with_both_gears() {
+fn cpu_finishes_small_step_courses_and_stays_before_the_trench() {
     for shape in [GrainShape::Round, GrainShape::Hexagon] {
-        for suspension in [false, true] {
-            for course in [
-                DrivingCourse::Flat,
-                DrivingCourse::Step,
-                DrivingCourse::Trench,
-            ] {
-                let mut state = ScorchedState::new(
-                    ScorchedConfig {
-                        shape,
-                        suspension,
-                        course: Some(course),
-                        demo: true,
-                        ..Default::default()
-                    },
-                    42,
-                );
-                for _ in 0..900 {
-                    step(&mut state, Controls::default());
-                }
-                let drive = crate::driving_lab::snapshot(&state, 0, 1.0);
-                if course == DrivingCourse::Trench {
-                    assert!(
-                        drive.position[0] < -20.0,
-                        "{shape:?} {suspension}: {drive:?}"
-                    );
-                    assert!(drive.pitch_degrees.abs() < 10.0 && drive.supported);
-                    assert_eq!(drive.driving.mode, "blocked ground");
-                } else {
-                    assert!(
-                        drive.position[0] >= course.finish_x(),
-                        "{shape:?} {suspension}: {drive:?}"
-                    );
-                }
-                state.audit().unwrap();
+        for course in [
+            DrivingCourse::Flat,
+            DrivingCourse::Step,
+            DrivingCourse::Trench,
+        ] {
+            let mut state = ScorchedState::new(
+                ScorchedConfig {
+                    shape,
+                    course: Some(course),
+                    demo: true,
+                    ..Default::default()
+                },
+                42,
+            );
+            for _ in 0..900 {
+                step(&mut state, Controls::default());
             }
+            let drive = crate::driving_lab::snapshot(&state, 0, 1.0);
+            if course == DrivingCourse::Trench {
+                assert!(drive.position[0] < -20.0, "{shape:?}: {drive:?}");
+                assert!(drive.pitch_degrees.abs() < 10.0 && drive.supported);
+                assert_eq!(drive.driving.mode, "blocked ground");
+            } else {
+                assert!(
+                    drive.position[0] >= course.finish_x(),
+                    "{shape:?}: {drive:?}"
+                );
+            }
+            state.audit().unwrap();
         }
     }
 }
@@ -418,22 +423,13 @@ fn cpu_finishes_small_step_courses_and_stays_before_the_trench_with_both_gears()
 #[test]
 fn frozen_two_probe_failures_continue_with_the_candidate_without_resetting() {
     use crate::driving_lab::{physics_snapshot, snapshot, step_reference_support_trial};
-    // Source identities and the original hashes are retained in the
-    // driving-course receipt. These hashes were taken again for the physical
-    // cannon round, whose flight differs slightly while the hull still rocks;
-    // the blocked state itself matches the receipt. These assertions prevent
-    // an improved initialization masquerading as a successful continuation of
-    // the old blocked state.
-    for (shape, suspension, tick, expected) in [
-        (GrainShape::Round, false, 110, 0xc5ce29933fd8b022),
-        (GrainShape::Hexagon, false, 110, 0x46840b397a8910a2),
-        (GrainShape::Round, true, 124, 0xcc9f96a361969d6e),
-        (GrainShape::Hexagon, true, 124, 0x05e39267c9ee791e),
+    for (shape, tick, expected) in [
+        (GrainShape::Round, 124, 0xc7aaeb1a1708f5eb),
+        (GrainShape::Hexagon, 124, 0xe873f9a753808c0b),
     ] {
         let mut original = ScorchedState::new(
             ScorchedConfig {
                 shape,
-                suspension,
                 wheel_tuning: WheelTuning::REFERENCE,
                 demo: true,
                 ..Default::default()
@@ -443,11 +439,7 @@ fn frozen_two_probe_failures_continue_with_the_candidate_without_resetting() {
         for _ in 0..tick {
             step_reference_support_trial(&mut original, 0, None, false);
         }
-        assert_eq!(
-            original.observation_hash(),
-            expected,
-            "{shape:?} {suspension}"
-        );
+        assert_eq!(original.observation_hash(), expected, "{shape:?}");
         let mut candidate = original.clone();
         let native = physics_snapshot(&original);
         assert_eq!(physics_snapshot(&candidate), native);
@@ -457,10 +449,7 @@ fn frozen_two_probe_failures_continue_with_the_candidate_without_resetting() {
             step_reference_support_trial(&mut candidate, 0, None, true);
         }
         let moved = snapshot(&candidate, 0, 1.0);
-        assert!(
-            moved.position[0] > x + 5.0,
-            "{shape:?} {suspension}: {moved:?}"
-        );
+        assert!(moved.position[0] > x + 5.0, "{shape:?}: {moved:?}");
         assert!(moved.position[0] > snapshot(&original, 0, 1.0).position[0] + 4.0);
         assert!(moved.health > 0.0 && moved.pitch_degrees.abs() < 60.0);
         original.audit().unwrap();
@@ -568,7 +557,7 @@ fn drive_packets_retain_legacy_controls_and_reject_nonfinite_axes() {
 #[test]
 fn tracks_climb_a_gentle_slope_and_do_not_drive_on_a_steep_one() {
     let mut state = fixture(GrainShape::Round, BankStrength::Off, |x| {
-        -5.0 + x * 25.0_f32.to_radians().tan()
+        -5.0 + x * libm::tanf(25.0_f32.to_radians())
     });
     let body = state.tanks[0].body;
     let before = state.physics.motion(body).unwrap().position;
@@ -589,7 +578,7 @@ fn tracks_climb_a_gentle_slope_and_do_not_drive_on_a_steep_one() {
     state.audit().unwrap();
 
     let mut steep = fixture(GrainShape::Round, BankStrength::Off, |x| {
-        x * 50.0_f32.to_radians().tan()
+        x * libm::tanf(50.0_f32.to_radians())
     });
     assert!(!steep.has_track_support(0));
     let mut control = steep.clone();

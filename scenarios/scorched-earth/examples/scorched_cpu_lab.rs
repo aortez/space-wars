@@ -18,8 +18,6 @@ struct Args {
     #[arg(long, default_value = "off", value_parser = ["off", "weak", "strong"])]
     strength: String,
     #[arg(long)]
-    rigid: bool,
-    #[arg(long)]
     footing: bool,
     /// Capture the first better-footing opportunity with the old CPU, then
     /// compare the selected candidate against the untouched range controller.
@@ -40,7 +38,6 @@ fn initial(args: &Args) -> ScorchedState {
         } else {
             GrainShape::Hexagon
         },
-        suspension: !args.rigid,
         demo: true,
         cpu_footing: [args.footing; 2],
         ..Default::default()
@@ -91,7 +88,7 @@ fn trial(mut state: ScorchedState, args: &Args) -> Value {
             trace.push(json!({"tick":state.tick,"tanks":after,"impacts":state.impacts}));
         }
     }
-    json!({"seed":args.seed,"shape":args.shape,"strength":args.strength,"suspension":!args.rigid,
+    json!({"seed":args.seed,"shape":args.shape,"strength":args.strength,
         "cpu_footing":state.config.cpu_footing,"initial_tanks":initial,
         "seconds":args.seconds,"mode_ticks_while_fighting":modes,"first_death":first_death,
         "shots":shots,"trace":trace,"final_observation_hash":format!("{:016x}",state.observation_hash()),

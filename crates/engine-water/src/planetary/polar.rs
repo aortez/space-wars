@@ -62,7 +62,7 @@ impl PlanetPose {
     /// Maps planet-local polar `(radius, local_angle)` to world position.
     #[inline]
     pub fn world_point(self, radius: f64, local_angle: f64) -> Vec2 {
-        let (sin, cos) = (self.angle + local_angle).sin_cos();
+        let (sin, cos) = libm::sincos(self.angle + local_angle);
         Vec2::new(
             (f64::from(self.center.x) + radius * cos) as f32,
             (f64::from(self.center.y) + radius * sin) as f32,
@@ -72,14 +72,14 @@ impl PlanetPose {
     /// Outward radial unit vector in world space for `local_angle`.
     #[inline]
     pub fn radial_dir(self, local_angle: f64) -> Vec2 {
-        let (sin, cos) = (self.angle + local_angle).sin_cos();
+        let (sin, cos) = libm::sincos(self.angle + local_angle);
         Vec2::new(cos as f32, sin as f32)
     }
 
     /// Counter-clockwise tangential unit vector in world space for `local_angle`.
     #[inline]
     pub fn tangent_dir(self, local_angle: f64) -> Vec2 {
-        let (sin, cos) = (self.angle + local_angle).sin_cos();
+        let (sin, cos) = libm::sincos(self.angle + local_angle);
         Vec2::new((-sin) as f32, cos as f32)
     }
 
@@ -96,8 +96,8 @@ impl PlanetPose {
     pub fn world_to_local_polar(self, world: Vec2) -> (f64, f64) {
         let dx = f64::from(world.x) - f64::from(self.center.x);
         let dy = f64::from(world.y) - f64::from(self.center.y);
-        let r = dx.hypot(dy);
-        let world_angle = dy.atan2(dx);
+        let r = libm::hypot(dx, dy);
+        let world_angle = libm::atan2(dy, dx);
         let local_angle = (world_angle - self.angle).rem_euclid(TAU);
         (r, local_angle)
     }
@@ -547,7 +547,7 @@ impl PolarPlanet {
                 continue;
             }
             // Smooth raised-cosine weight peaked at impact center.
-            let weight = 0.5 * (1.0 + (std::f64::consts::PI * ad / half_arc).cos());
+            let weight = 0.5 * (1.0 + libm::cos(std::f64::consts::PI * ad / half_arc));
             let take = (vol * eject_fraction * weight).min(vol);
             if take <= WET_EPSILON {
                 continue;
@@ -649,7 +649,7 @@ impl PolarPlanet {
             // Continuous exponential shedding fraction: invariant to substep
             // splitting (`(1 - f)^k == exp(-rate * total_dt)`).
             let rate = excess_accel * 0.25;
-            let shed_frac = (1.0 - (-rate * dt).exp()).min(0.25);
+            let shed_frac = (1.0 - libm::exp(-rate * dt)).min(0.25);
             let take = vol * shed_frac;
             if take <= WET_EPSILON {
                 continue;

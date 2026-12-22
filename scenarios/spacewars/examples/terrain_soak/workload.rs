@@ -142,8 +142,8 @@ impl Workload {
                 let center = occupied_cell(field, random_unit_f32(&mut self.rng)).unwrap();
                 let angle = random_unit_f32(&mut self.rng) * std::f32::consts::TAU;
                 let length = field.width().max(field.height()) as f32;
-                let dx = (angle.cos() * length) as i32;
-                let dy = (angle.sin() * length) as i32;
+                let dx = (libm::cosf(angle) * length) as i32;
+                let dy = (libm::sinf(angle) * length) as i32;
                 state
                     .queue_planet_edit(
                         index,
@@ -203,9 +203,10 @@ impl Workload {
                 let cell = occupied_cell(field, random_unit_f32(&mut self.rng)).unwrap();
                 let target = *position + field.cell_center(cell).rotate_radians(*angle);
                 let theta = random_unit_f32(&mut self.rng) * std::f32::consts::TAU;
-                let direction = Vec2::new(theta.cos(), theta.sin());
-                let distance =
-                    (field.width() as f32).hypot(field.height() as f32) * field.cell_size() + 12.0;
+                let direction = Vec2::new(libm::cosf(theta), libm::sinf(theta));
+                let distance = libm::hypotf(field.width() as f32, field.height() as f32)
+                    * field.cell_size()
+                    + 12.0;
                 let shell = DebrisState::new_shell(
                     0,
                     tick,

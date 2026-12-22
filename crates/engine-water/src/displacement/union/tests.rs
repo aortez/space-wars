@@ -108,7 +108,7 @@ fn circle_union_is_bounded_unweighted_and_orientation_independent() {
         angle: 0.0,
         shape: HullShape::Circle { radius: 5.0 },
     };
-    let polygon_area = 16.0 * 25.0 * (std::f64::consts::TAU / 32.0).sin();
+    let polygon_area = 16.0 * 25.0 * libm::sin(std::f64::consts::TAU / 32.0);
     assert_area(&[circle], polygon_area);
     assert_area(
         &[
@@ -142,7 +142,8 @@ fn circle_union_is_bounded_unweighted_and_orientation_independent() {
             ],
         )
         .unwrap();
-    let true_union = 50.0 * std::f64::consts::PI - (50.0 * 0.5_f64.acos() - 2.5 * 75.0_f64.sqrt());
+    let true_union =
+        50.0 * std::f64::consts::PI - (50.0 * libm::acos(0.5_f64) - 2.5 * 75.0_f64.sqrt());
     assert!(water.stats().displaced <= true_union);
     assert!(true_union - water.stats().displaced < 2.0 * std::f64::consts::PI * 25.0 * 0.0065);
     assert!(water.sample(Vec2::new(4.9, 10.0)).is_none());
@@ -228,8 +229,8 @@ fn moving_mixed_bodies_replay_conserve_and_reuse_bounded_scratch() {
             for (i, body) in bodies.iter_mut().enumerate() {
                 *body = DisplacementBody {
                     center: Vec2::new(
-                        (phase + i as f32).sin() * 12.0,
-                        20.0 + (phase * 2.0 + i as f32).cos() * 14.0,
+                        libm::sinf(phase + i as f32) * 12.0,
+                        20.0 + libm::cosf(phase * 2.0 + i as f32) * 14.0,
                     ),
                     angle: phase * 2.0,
                     shape: if i % 2 == 0 {

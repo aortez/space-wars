@@ -1260,7 +1260,7 @@ fn oval(center: RenderPoint, rx: f32, ry: f32, color: RenderColor) -> RenderPrim
         (0..12)
             .map(|i| {
                 let a = i as f32 * std::f32::consts::TAU / 12.0;
-                RenderPoint::new(center.x + rx * a.cos(), center.y + ry * a.sin())
+                RenderPoint::new(center.x + rx * libm::cosf(a), center.y + ry * libm::sinf(a))
             })
             .collect(),
         color,

@@ -314,7 +314,7 @@ impl PolarSensor {
         let delta = TAU / (config.sectors * config.angular_samples) as f32;
         let half = delta / 2.;
         let range = *config.radial_edges.last().unwrap();
-        let max_arc_overreach = range * (1. / half.cos() - 1.) + margin / half.cos();
+        let max_arc_overreach = range * (1. / libm::cosf(half) - 1.) + margin / libm::cosf(half);
         let per_cell = config.angular_samples * config.radial_samples;
         let band_count = config.radial_edges.len() - 1;
         let total_subcells = band_count * config.sectors * per_cell;
@@ -326,7 +326,7 @@ impl PolarSensor {
         let mut outer_bound = range;
         for band in config.radial_edges.windows(2) {
             // The inner chord midpoint lies at `low * cos(half)`, inside `band[0] - margin`.
-            let band_min_r = (band[0] - margin).max(0.) * half.cos();
+            let band_min_r = (band[0] - margin).max(0.) * libm::cosf(half);
             let mut band_max_r = band[1] + margin;
             for sector in 0..config.sectors {
                 let mut cell_aabb: Option<Aabb> = None;
@@ -345,17 +345,18 @@ impl PolarSensor {
                         // the complete annular subcell, including thin features.
                         let low = (inner - margin).max(0.);
                         let high = outer + margin;
-                        let high_y = high * half.tan();
-                        let corner_r = high.hypot(high_y);
+                        let high_y = high * libm::tanf(half);
+                        let corner_r = libm::hypotf(high, high_y);
                         band_max_r = band_max_r.max(corner_r);
                         outer_bound = outer_bound.max(corner_r);
                         let mut vertices = vec![
-                            Vector::new(low * half.cos(), -low * half.sin()),
+                            Vector::new(low * libm::cosf(half), -low * libm::sinf(half)),
                             Vector::new(high, -high_y),
                             Vector::new(high, high_y),
                         ];
                         if low > 0. {
-                            vertices.push(Vector::new(low * half.cos(), low * half.sin()));
+                            vertices
+                                .push(Vector::new(low * libm::cosf(half), low * libm::sinf(half)));
                         }
                         let shape = SharedShape::convex_hull(&vertices)
                             .ok_or("degenerate polar subcell")?;
@@ -365,7 +366,7 @@ impl PolarSensor {
                         if poly.points().len() != vertices.len() {
                             return Err("degenerate polar subcell");
                         }
-                        let center = Vec2::new(bearing.cos(), bearing.sin()) * middle;
+                        let center = Vec2::new(libm::cosf(bearing), libm::sinf(bearing)) * middle;
                         let center_rapier = to_rapier(center);
                         let pose = Pose::new(Vector::ZERO, bearing);
                         if !shape.contains_point(&pose, center_rapier) {
@@ -383,7 +384,7 @@ impl PolarSensor {
                             let v1 = local_verts[(i + 1) % edge_count];
                             let ex = v1.x - v0.x;
                             let ey = v1.y - v0.y;
-                            let len = ex.hypot(ey);
+                            let len = libm::hypotf(ex, ey);
                             if !len.is_finite() || len <= 1e-6 {
                                 return Err("degenerate polar subcell");
                             }
@@ -432,7 +433,7 @@ impl PolarSensor {
         let rays = (0..ray_count)
             .map(|i| {
                 let bearing = (i as f32 + 0.5) * TAU / ray_count as f32;
-                let dir = Vector::new(bearing.cos(), bearing.sin());
+                let dir = Vector::new(libm::cosf(bearing), libm::sinf(bearing));
                 RaySpec {
                     bearing,
                     dir,
@@ -443,11 +444,11 @@ impl PolarSensor {
         let wedges = (0..ray_count)
             .map(|ai| {
                 let bearing = ai as f32 * delta + half;
-                let u = Vector::new(bearing.cos(), bearing.sin());
+                let u = Vector::new(libm::cosf(bearing), libm::sinf(bearing));
                 let lo_a = bearing - half;
                 let hi_a = bearing + half;
-                let dir_lo = Vector::new(lo_a.cos(), lo_a.sin());
-                let dir_hi = Vector::new(hi_a.cos(), hi_a.sin());
+                let dir_lo = Vector::new(libm::cosf(lo_a), libm::sinf(lo_a));
+                let dir_hi = Vector::new(libm::cosf(hi_a), libm::sinf(hi_a));
                 let ux_min = dir_lo.x.min(dir_hi.x);
                 let ux_max = dir_lo.x.max(dir_hi.x);
                 let uy_min = dir_lo.y.min(dir_hi.y);
@@ -470,7 +471,7 @@ impl PolarSensor {
             })
             .collect();
         let num_rad = band_count * config.radial_samples;
-        let cos_half = half.cos();
+        let cos_half = libm::cosf(half);
         let mut rad_low_r = Vec::with_capacity(num_rad);
         let mut rad_low_cos = Vec::with_capacity(num_rad);
         let mut rad_middle = Vec::with_capacity(num_rad);
@@ -588,7 +589,7 @@ impl PolarSensor {
                                 Vec2::new(spec.dir.x, spec.dir.y)
                             } else {
                                 let a = angle + spec.bearing;
-                                Vec2::new(a.cos(), a.sin())
+                                Vec2::new(libm::cosf(a), libm::sinf(a))
                             };
                             velocity_at(id, is_fixed, origin + world_dir * distance)
                         })
@@ -652,7 +653,7 @@ impl PolarSensor {
         let (sin_a, cos_a) = if angle == 0.0 {
             (0.0_f32, 1.0_f32)
         } else {
-            angle.sin_cos()
+            libm::sincosf(angle)
         };
         let mut local_regions: Vec<[f32; 4]> = Vec::with_capacity(region_bounds.len());
         for &[min_x, max_x, min_y, max_y] in region_bounds {
@@ -814,7 +815,7 @@ impl PolarSensor {
                                 Vec2::new(spec.dir.x, spec.dir.y)
                             } else {
                                 let a = angle + spec.bearing;
-                                Vec2::new(a.cos(), a.sin())
+                                Vec2::new(libm::cosf(a), libm::sinf(a))
                             };
                             let body = world.collider_body(id).ok_or("missing hit body")?;
                             let surface_v = world
@@ -1192,7 +1193,7 @@ impl PolarSensor {
                             (spec.dir, spec.dir)
                         } else {
                             let a = angle + spec.bearing;
-                            let wd = Vector::new(a.cos(), a.sin());
+                            let wd = Vector::new(libm::cosf(a), libm::sinf(a));
                             (wd, inv_rot * wd)
                         };
                         let local_ray = Ray::new(Vector::ZERO, local_dir);
@@ -2364,10 +2365,10 @@ fn subcell_intersects_rect(sub_aabb: &Aabb, edges: &SubcellEdges, rect: &Aabb) -
 fn aabb_radial_bounds(aabb: &Aabb) -> (f32, f32) {
     let dx = 0.0_f32.max(aabb.mins.x).max(-aabb.maxs.x);
     let dy = 0.0_f32.max(aabb.mins.y).max(-aabb.maxs.y);
-    let min_r = dx.hypot(dy);
+    let min_r = libm::hypotf(dx, dy);
     let max_x = aabb.mins.x.abs().max(aabb.maxs.x.abs());
     let max_y = aabb.mins.y.abs().max(aabb.maxs.y.abs());
-    (min_r, max_x.hypot(max_y))
+    (min_r, libm::hypotf(max_x, max_y))
 }
 
 /// Conservative angular interval `(a_lo, a_hi)` around the origin covering `aabb`,
@@ -2379,7 +2380,7 @@ fn aabb_angular_span(aabb: &Aabb) -> Option<(f32, f32)> {
     }
     let cx = 0.5 * (aabb.mins.x + aabb.maxs.x);
     let cy = 0.5 * (aabb.mins.y + aabb.maxs.y);
-    let base = cy.atan2(cx);
+    let base = libm::atan2f(cy, cx);
     let corners = [
         (aabb.mins.x, aabb.mins.y),
         (aabb.mins.x, aabb.maxs.y),
@@ -2391,7 +2392,7 @@ fn aabb_angular_span(aabb: &Aabb) -> Option<(f32, f32)> {
     for (x, y) in corners {
         let cross = cx * y - cy * x;
         let dot = cx * x + cy * y;
-        let delta = cross.atan2(dot);
+        let delta = libm::atan2f(cross, dot);
         min_delta = min_delta.min(delta);
         max_delta = max_delta.max(delta);
     }
@@ -2435,7 +2436,7 @@ impl PhysicsWorld {
                     (0..96)
                         .map(|i| {
                             let a = i as f32 * TAU / 96.;
-                            Vector::new(a.cos(), a.sin()) * s.radius
+                            Vector::new(libm::cosf(a), libm::sinf(a)) * s.radius
                         })
                         .collect(),
                     true,

@@ -213,9 +213,9 @@ impl MatchBirds {
                             let phase = (self.result_time.as_secs_f32()
                                 % WIN_HOP_DURATION.as_secs_f32())
                                 / WIN_HOP_DURATION.as_secs_f32();
-                            hop = (phase * std::f32::consts::PI).sin() * WIN_HOP_HEIGHT;
+                            hop = libm::sinf(phase * std::f32::consts::PI) * WIN_HOP_HEIGHT;
                             if slot.bird == Bird::Crow {
-                                wing = Some(0.2 + 0.8 * (phase * std::f32::consts::PI).sin());
+                                wing = Some(0.2 + 0.8 * libm::sinf(phase * std::f32::consts::PI));
                             }
                         }
                     }
@@ -231,12 +231,12 @@ impl MatchBirds {
                         if self.result_time < DRAW_NOD_DURATION {
                             let phase =
                                 self.result_time.as_secs_f32() / DRAW_NOD_DURATION.as_secs_f32();
-                            target_lean = (phase * std::f32::consts::PI).sin();
+                            target_lean = libm::sinf(phase * std::f32::consts::PI);
                         }
                     }
                 }
             } else if let Some(progress) = move_hop_progress {
-                let arc = (progress * std::f32::consts::PI).sin();
+                let arc = libm::sinf(progress * std::f32::consts::PI);
                 hop = arc * MOVE_HOP_HEIGHT;
                 target_lean = 1.0;
                 if slot.bird == Bird::Crow {

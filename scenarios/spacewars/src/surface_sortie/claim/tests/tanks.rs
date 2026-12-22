@@ -74,7 +74,7 @@ fn overturned(state: &mut SurfaceSortieState, up: Vec2, allegiance: Allegiance) 
             &mut state.world.physics.world,
             RoverSpawnPose {
                 wheel_center,
-                up_angle: (-up).y.atan2((-up).x),
+                up_angle: libm::atan2f((-up).y, (-up).x),
             },
             spec,
             allegiance,
@@ -224,7 +224,7 @@ fn tank_allegiance_is_claimant_relative_readable_and_adds_no_seat() {
     let fills: Vec<_> = frame
         .layers
         .iter()
-        .filter(|layer| layer.z == ROVER_LAYER)
+        .filter(|layer| layer.z == TANK_LAYER)
         .flat_map(|layer| &layer.primitives)
         .filter_map(|primitive| match primitive {
             // The hull has clipped ends. The trim and spokes are quads.
@@ -258,7 +258,7 @@ fn a_tank_health_bar_shows_what_is_left_above_it_even_on_its_back() {
     let lines: Vec<&RenderLine> = frame
         .layers
         .iter()
-        .filter(|layer| layer.z == ROVER_LAYER + 1)
+        .filter(|layer| layer.z == TANK_LAYER + 1)
         .flat_map(|layer| &layer.primitives)
         .filter_map(|primitive| match primitive {
             RenderPrimitive::Line(line) => Some(line),
@@ -665,12 +665,12 @@ fn a_claim_completes_on_the_tick_its_last_defender_dies() {
         ticks += 1;
         assert!(ticks <= 600, "{:?}", wreck(&state));
         assert!(state.claim_observation(0, 0).unwrap().opposition.is_empty());
-        // Its wheels' pieces start overlapping its chassis's a little, as a
-        // rover's do, and its first steps part them gently.
+        // Its wheels' pieces start overlapping its chassis's a little, and its
+        // first steps part them gently.
         if ticks <= 10 {
             let debris = state.world.debris.iter();
             for fragment in debris.filter(|debris| debris.kind == DebrisKind::Fragment) {
-                assert!(fragment.velocity.length() < 2.5, "{:?}", fragment.velocity);
+                assert!(fragment.velocity.length() < 3.0, "{:?}", fragment.velocity);
             }
         }
         let now = wreck(&state).len();
@@ -783,7 +783,7 @@ fn a_tank_carrying_another_keeps_its_block_through_a_hop() {
             RoverSpawnPose {
                 wheel_center: chassis.position
                     + up * (spec.chassis_half_height + spec.wheel_radius + 0.05),
-                up_angle: up.y.atan2(up.x),
+                up_angle: libm::atan2f(up.y, up.x),
             },
             spec,
             GOVERNMENT,

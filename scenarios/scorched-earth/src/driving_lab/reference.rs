@@ -26,11 +26,7 @@ pub(super) fn ground_check(
     };
     let tank = state.tanks[player];
     let motion = state.motion(physics, tank.body).unwrap();
-    let clearance = if state.running_gear[player].is_some() {
-        1.2
-    } else {
-        0.8
-    };
+    let clearance = engine_rapier::tank::SETTLED_CHASSIS_HEIGHT;
     let foot = motion.position + Vec2::new(0.0, -clearance).rotate_radians(motion.angle);
     let mut previous = foot;
     for (index, distance) in [2.0, 3.25].into_iter().enumerate() {
@@ -65,10 +61,10 @@ pub(super) fn ground_check(
             .any(|other| other.body.entity == hit.collider.entity)
         {
             Some("tank ahead")
-        } else if hit.normal.y < 40.0_f32.to_radians().cos() {
+        } else if hit.normal.y < libm::cosf(40.0_f32.to_radians()) {
             Some("steep surface")
         } else if (hit.point.y - previous.y).abs()
-            > (hit.point.x - previous.x).abs() * 40.0_f32.to_radians().tan() + 0.35
+            > (hit.point.x - previous.x).abs() * libm::tanf(40.0_f32.to_radians()) + 0.35
         {
             Some("height change")
         } else {

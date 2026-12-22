@@ -114,9 +114,9 @@ fn a_barrel_follows_its_elevation_facing_and_local_up() {
             "{direction:?} {up:?}"
         );
         // Its elevation above the horizontal, toward the side it faces.
-        assert!((direction.dot(up) - elevation.sin()).abs() < 1.0e-5);
+        assert!((direction.dot(up) - libm::sinf(elevation)).abs() < 1.0e-5);
         let across = Vec2::new(up.y, -up.x);
-        assert!((direction.dot(across) - facing * elevation.cos()).abs() < 1.0e-5);
+        assert!((direction.dot(across) - facing * libm::cosf(elevation)).abs() < 1.0e-5);
         let hull_up = Vec2::Y.rotate_radians(hull.angle);
         let pivot = hull.position + hull_up * cannon::PIVOT_HEIGHT;
         assert!(close(s.mount_position, pivot, 1.0e-5));

@@ -31,17 +31,42 @@ fn christmas_fades_with_the_face_and_leaves_the_grove_and_snow_alone() {
         Duration::ZERO,
     );
     assert!(lights(&festive).is_empty());
+    // Compare the half-faded tree against a settled Christmas twin at the same
+    // scene tick so gentle bulb twinkle matches tick-for-tick while alpha halves.
+    let mut settled = grove::start(42, 4. / 3.);
+    advance(&mut settled, GROW_TICKS as usize);
+    let mut settled_settings = settled.settings();
+    settled_settings.theme = ClockThemeChoice::Christmas;
+    ClockScenario::step(
+        &mut settled,
+        &[ClockAction::configure(settled_settings)],
+        Duration::ZERO,
+    );
+    advance(&mut settled, FADE_TICKS as usize);
+    // Catch `festive` up to `settled`'s tick at its own half-fade.
     advance(&mut festive, FADE_TICKS as usize / 2);
     let half = lights(&festive);
     assert!(!half.is_empty());
     ClockScenario::step(&mut festive, &[], Duration::ZERO);
-    assert_eq!(lights(&festive), half);
+    assert_eq!(lights(&festive), half, "paused twinkle stays still");
+    let mut twin = grove::start(42, 4. / 3.);
+    advance(&mut twin, GROW_TICKS as usize + FADE_TICKS as usize / 2);
+    twin.look = Look::settled(ClockTheme::Christmas);
+    let full_same_tick = lights(&twin);
+    assert_eq!(half.len(), full_same_tick.len());
+    for (a, b) in half.iter().zip(&full_same_tick) {
+        assert!((a.center.x - b.center.x).abs() < 1e-4 && (a.center.y - b.center.y).abs() < 1e-4);
+        assert!((a.radius - b.radius).abs() < 1e-4);
+        assert!((a.fill.unwrap().color.a - b.fill.unwrap().color.a * 0.5).abs() < 1e-5);
+    }
     advance(&mut festive, FADE_TICKS as usize / 2);
     let full = lights(&festive);
     assert_eq!(half.len(), full.len());
-    for (a, b) in half.iter().zip(full) {
-        assert_eq!(a.fill.unwrap().color.a, b.fill.unwrap().color.a * 0.5);
-    }
+    // Twinkle gently breathes over time when advancing.
+    assert_ne!(
+        full_same_tick, full,
+        "evergreen lights should gently twinkle over time"
+    );
     // Include an ordinary plant step and the first snow loads.
     advance(&mut festive, 420 - FADE_TICKS as usize);
     advance(&mut normal, 420);

@@ -7,5 +7,6 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+libm = { workspace = true }
 engine-core = { workspace = true }
 engine-terrain = { workspace = true }

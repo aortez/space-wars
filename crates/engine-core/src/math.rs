@@ -70,7 +70,7 @@ impl Vec2 {
 
     /// Return the original Java angle convention: `-atan2(y, x)`.
     pub fn angle_radians(self) -> f32 {
-        -self.y.atan2(self.x)
+        -libm::atan2f(self.y, self.x)
     }
 
     pub fn angle_degrees(self) -> f32 {
@@ -78,7 +78,7 @@ impl Vec2 {
     }
 
     pub fn rotate_radians(self, radians: f32) -> Self {
-        let (sin, cos) = radians.sin_cos();
+        let (sin, cos) = libm::sincosf(radians);
         Self::new(self.x * cos - self.y * sin, self.x * sin + self.y * cos)
     }
 

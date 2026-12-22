@@ -27,8 +27,8 @@ use super::{
 };
 use crate::{
     BODY_BOUNDS_RADIUS_SCALE, DebrisKind, DebrisState, GRAVITY, PLANET_LAYER, PlanetState,
-    RenderOptions, RoverBuildState, ShipForm, SpacewarsScenario, SpacewarsState, SunState,
-    direction_from_rotation, physics, player_camera, refresh_player_planet_counts, render_point,
+    RenderOptions, ShipForm, SpacewarsScenario, SpacewarsState, SunState, direction_from_rotation,
+    physics, player_camera, refresh_player_planet_counts, render_point,
     render_state_with_camera_and_viewport, surface_mass, surface_sortie,
 };
 
@@ -37,8 +37,6 @@ const SHIP_WATER_RADIUS: f32 = 3.8;
 const POD_WATER_RADIUS: f32 = 0.9;
 const TANK_CHASSIS_WATER_RADIUS: f32 = 1.35;
 const TANK_WHEEL_WATER_RADIUS: f32 = 0.45;
-const ROVER_CHASSIS_WATER_RADIUS: f32 = 1.0;
-const ROVER_WHEEL_WATER_RADIUS: f32 = 0.4;
 const WOOD_WATER_RADIUS: f32 = 0.6;
 const WATER_WORLD_BASE_LAYER: i32 = PLANET_LAYER + 2;
 const MAX_WATER_VOLUME: f64 = 1.0e12;
@@ -546,7 +544,7 @@ pub(crate) fn apply_fixture_controls(state: &mut SpacewarsState, actions: &[Acti
         let p0 = state.planets[water.slots[0].planet_index].position;
         let p1 = state.planets[water.slots[1].planet_index];
         let to_planet = p0 - p1.position;
-        let world_angle = f64::from(to_planet.y).atan2(f64::from(to_planet.x));
+        let world_angle = libm::atan2(f64::from(to_planet.y), f64::from(to_planet.x));
         let local_angle = (world_angle - f64::from(p1.wrapper_angle)).rem_euclid(TAU);
         let moon_water_idx = water.slots[1].water_index;
         let _ = water.world.kick_splash(
@@ -611,11 +609,11 @@ fn carved_arc_splashes(old_bed: &[f64], new_bed: &[f64], dtheta: f64) -> Vec<Spl
                 let col = (start + k) % n;
                 let drop = drops[col];
                 let theta = (col as f64 + 0.5) * dtheta;
-                sum_cos += theta.cos() * drop;
-                sum_sin += theta.sin() * drop;
+                sum_cos += libm::cos(theta) * drop;
+                sum_sin += libm::sin(theta) * drop;
                 max_drop = max_drop.max(drop);
             }
-            let crater_angle = sum_sin.atan2(sum_cos).rem_euclid(TAU);
+            let crater_angle = libm::atan2(sum_sin, sum_cos).rem_euclid(TAU);
             SplashImpulse {
                 local_angle: crater_angle,
                 half_arc: (len as f64 * dtheta * 0.65).clamp(0.12, 0.45),
@@ -784,20 +782,6 @@ pub(crate) fn apply_forces_before_physics(
         };
         let key = body.entity.value() ^ ((body.role.value() as u64) << 40);
         actors.push((key, body, radius, false));
-    }
-
-    for rover in &state.rovers {
-        if let Some(bodies) = state.physics.rover_bodies(rover) {
-            for (idx, body) in bodies.into_iter().enumerate() {
-                let radius = if idx == 0 {
-                    ROVER_CHASSIS_WATER_RADIUS
-                } else {
-                    ROVER_WHEEL_WATER_RADIUS
-                };
-                let key = body.entity.value() ^ ((body.role.value() as u64) << 40);
-                actors.push((key, body, radius, false));
-            }
-        }
     }
 
     for pilot in pilots {
@@ -1114,16 +1098,6 @@ impl SpacewarsScenario {
                 orbit_omega: 0.0,
                 wrapper_angle: 0.0,
                 wrapper_omega: -0.04,
-            },
-        ];
-        state.rover_builds = vec![
-            RoverBuildState {
-                owner_id: Some(0),
-                progress: 0.0,
-            },
-            RoverBuildState {
-                owner_id: None,
-                progress: 0.0,
             },
         ];
 

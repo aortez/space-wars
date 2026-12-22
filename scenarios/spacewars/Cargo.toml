@@ -19,6 +19,7 @@ name = "ccd_fixed_input"
 required-features = ["ccd-diagnostics"]
 
 [dependencies]
+libm = { workspace = true }
 engine-common = { workspace = true }
 engine-core = { workspace = true }
 engine-gravity = { workspace = true }

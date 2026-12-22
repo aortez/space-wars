@@ -49,7 +49,6 @@ fn run(args: &Args) -> (Value, Vec<u8>) {
             } else {
                 GrainShape::Hexagon
             },
-            suspension: true,
             wheel_tuning: WheelTuning {
                 radius: args.radius,
                 motor_torque: args.torque,

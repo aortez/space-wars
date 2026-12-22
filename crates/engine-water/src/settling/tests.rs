@@ -178,7 +178,7 @@ fn lateral_viscosity_selectively_damps_short_nyquist_spikes_over_broad_waves() {
             let pert = if nyquist {
                 if i % 2 == 0 { 0.15 } else { -0.15 }
             } else {
-                0.15 * (std::f64::consts::PI * (i as f64 + 0.5) / n as f64).cos()
+                0.15 * libm::cos(std::f64::consts::PI * (i as f64 + 0.5) / n as f64)
             };
             world.add_to_pool(0, i as f64 + 0.5, 1.2 + pert).unwrap();
         }
@@ -225,7 +225,7 @@ fn surface_tension_accelerates_short_capillary_restoring_stably_across_rates() {
         )
         .unwrap();
         for i in 0..n {
-            let phase = (std::f64::consts::PI * (i as f64 + 0.5) / 3.0).cos();
+            let phase = libm::cos(std::f64::consts::PI * (i as f64 + 0.5) / 3.0);
             world
                 .add_to_pool(0, (i as f64 + 0.5) * 0.8, (1.0 + 0.08 * phase) * 0.8)
                 .unwrap();
@@ -518,7 +518,7 @@ fn settling_is_consistent_across_column_resolutions() {
         .unwrap();
         for i in 0..cols {
             let x = (i as f64 + 0.5) * dx;
-            let wave = 0.25 * (std::f64::consts::TAU * x / width).cos();
+            let wave = 0.25 * libm::cos(std::f64::consts::TAU * x / width);
             world.add_to_pool(0, x, (1.5 + wave) * dx).unwrap();
         }
         let mut peak_amp = 0.0_f64;

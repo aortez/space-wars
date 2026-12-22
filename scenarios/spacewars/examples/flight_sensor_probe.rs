@@ -111,7 +111,7 @@ fn sample_index(o: &PolarObservation, p: Vec2) -> Option<usize> {
         .radial_edges
         .windows(2)
         .position(|b| r >= b[0] && r < b[1])?;
-    let a = local.y.atan2(local.x).rem_euclid(std::f32::consts::TAU);
+    let a = libm::atan2f(local.y, local.x).rem_euclid(std::f32::consts::TAU);
     let sector =
         ((a / std::f32::consts::TAU * o.config.sectors as f32) as usize).min(o.config.sectors - 1);
     Some(band * o.config.sectors + sector)
@@ -348,7 +348,7 @@ fn fixtures() -> Vec<Scene> {
     let vertices = (0..=96)
         .map(|i| {
             let a = i as f32 * std::f32::consts::TAU / 96.;
-            Vec2::new(a.cos(), a.sin()) * 160.
+            Vec2::new(libm::cosf(a), libm::sinf(a)) * 160.
         })
         .collect();
     insert(

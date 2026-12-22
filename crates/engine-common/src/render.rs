@@ -194,7 +194,7 @@ impl RenderFrame {
             for (index, primitive) in old.into_iter().enumerate() {
                 while let Some(group) = iter.next_if(|g| g.first == index) {
                     let first = merged.len();
-                    let rotation = group.angle.sin_cos();
+                    let rotation = libm::sincosf(group.angle);
                     for local in group.geometry.polygons() {
                         group.world_polygon_into(rotation, local, &mut scratch);
                         merged.push(RenderPrimitive::Polygon(scratch.clone()));
@@ -205,7 +205,7 @@ impl RenderFrame {
             }
             for group in iter {
                 let first = merged.len();
-                let rotation = group.angle.sin_cos();
+                let rotation = libm::sincosf(group.angle);
                 for local in group.geometry.polygons() {
                     group.world_polygon_into(rotation, local, &mut scratch);
                     merged.push(RenderPrimitive::Polygon(scratch.clone()));

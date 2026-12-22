@@ -202,3 +202,166 @@ fn autos_nights_follow_the_hosts_local_time_in_every_zone() {
     // The zone set back to 05:00 on January 1.
     assert_eq!(wears(last, -9), Christmas);
 }
+
+#[test]
+fn christmas_deep_snowpack_builds_organic_drifts_in_the_rasters_pixels() {
+    use engine_common::{ClockEventKind, ClockSnowAmount};
+    let dt = Duration::from_nanos(16_666_667);
+    for viewport in [Viewport::new(800.0, 480.0), Viewport::new(1024.0, 768.0)] {
+        let size = format!("{}x{}", viewport.width, viewport.height);
+        let mut clock = face(
+            viewport,
+            ClockThemeChoice::Christmas,
+            ClockTimeFormat::TwelveHour,
+        );
+        let mut settings = clock.state.settings();
+        settings.snow_amount = ClockSnowAmount::Deep;
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::configure(settings)],
+            Duration::ZERO,
+        );
+        // Grow a lit evergreen grove first, then replace with a Deep Snowstorm.
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::trigger_event(ClockEventKind::Evergreen)],
+            Duration::ZERO,
+        );
+        for _ in 0..380 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::preview_event(ClockEventKind::Snow)],
+            Duration::ZERO,
+        );
+        let base_clock = face(
+            viewport,
+            ClockThemeChoice::Christmas,
+            ClockTimeFormat::TwelveHour,
+        );
+        let (_, bare_pixels) = render(&base_clock, viewport);
+        // Capture early mound buildup (~9s), duck rolling snowball (~30s),
+        // finished pixel snowman with crow perched on top hat (~41s),
+        // calm showcase (~45.5s), and mid pixel-row melt (~52s).
+        let mut tick = 0usize;
+        for (target, label) in [
+            (540, "early"),
+            (1800, "rolling"),
+            (2480, "crow-perch"),
+            (2720, "peak"),
+            (3120, "melt"),
+        ] {
+            while tick < target {
+                ClockScenario::step(&mut clock.state, &[], dt);
+                tick += 1;
+            }
+            let (frames, pixels) = render(&clock, viewport);
+            assert_eq!(frames, clock.render_frames(viewport));
+            save(&pixels, &format!("xmas-{size}-deep-snow-{label}.png"));
+            if label == "peak" {
+                let snow = clock.state.snow_state().expect("deep snow active");
+                assert!(snow.deep_drift, "{size}: {snow:?}");
+                assert!(snow.peak_drift_milli > 18_000, "{size}: {snow:?}");
+                // Verify substantial ice-blue snowpack pixels in the lower half
+                // AND bright orange pixel carrot nose from the finished snowman.
+                let w = pixels.width() as usize;
+                let h = pixels.height() as usize;
+                let snowbank_band = |img: &slint::SharedPixelBuffer<slint::Rgb8Pixel>| {
+                    img.as_slice()
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, p)| {
+                            let row = i / w;
+                            row > h * 55 / 100
+                                && row < h * 92 / 100
+                                && p.b > 170
+                                && p.r > 130
+                                && p.g > 155
+                                && p.b >= p.r
+                        })
+                        .count()
+                };
+                let with_pack = snowbank_band(&pixels);
+                let without_pack = snowbank_band(&bare_pixels);
+                assert!(
+                    with_pack > without_pack + 15_000,
+                    "{size}: snowpack missing in lower band (with={with_pack}, bare={without_pack})"
+                );
+                let carrot_px = near(&pixels, [247, 112, 23], 30);
+                let bare_carrot_px = near(&bare_pixels, [247, 112, 23], 30);
+                assert!(
+                    carrot_px > bare_carrot_px + 6,
+                    "{size}: pixel snowman carrot missing (with={carrot_px}, bare={bare_carrot_px})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn christmas_fireside_cocoa_renders_fire_mugs_and_birds_in_the_rasters_pixels() {
+    use engine_common::ClockEventKind;
+    let dt = Duration::from_nanos(16_666_667);
+    for viewport in [Viewport::new(800.0, 480.0), Viewport::new(1024.0, 768.0)] {
+        let size = format!("{}x{}", viewport.width, viewport.height);
+        let mut clock = face(
+            viewport,
+            ClockThemeChoice::Christmas,
+            ClockTimeFormat::TwelveHour,
+        );
+        // Grow a lit evergreen grove first so the hearth sets up beside it.
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::trigger_event(ClockEventKind::Evergreen)],
+            Duration::ZERO,
+        );
+        for _ in 0..380 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        let (_, bare_pixels) = render(&clock, viewport);
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::preview_event(ClockEventKind::Cocoa)],
+            Duration::ZERO,
+        );
+        // Step into the cozy fireside phase (mid-marshmallow toast & glowing flames).
+        for _ in 0..1360 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        assert_eq!(clock.state.event_kind(), Some(ClockEventKind::Cocoa));
+        let (frames, pixels) = render(&clock, viewport);
+        assert_eq!(frames, clock.render_frames(viewport));
+        save(&pixels, &format!("xmas-{size}-fireside-cocoa.png"));
+        // Restrict to the floor-level fireside band (below digits, above wood rail)
+        // so string lights and PM indicators cannot satisfy these assertions.
+        let w = pixels.width() as usize;
+        let h = pixels.height() as usize;
+        let floor_band = |img: &slint::SharedPixelBuffer<slint::Rgb8Pixel>,
+                          pred: fn(&slint::Rgb8Pixel) -> bool| {
+            img.as_slice()
+                .iter()
+                .enumerate()
+                .filter(|&(i, p)| {
+                    let row = i / w;
+                    row > h * 72 / 100 && row < h * 92 / 100 && pred(p)
+                })
+                .count()
+        };
+        let is_flame = |p: &slint::Rgb8Pixel| p.r > 225 && (90..175).contains(&p.g) && p.b < 65;
+        let is_duck = |p: &slint::Rgb8Pixel| p.r > 235 && p.g > 210 && p.b < 60;
+        let is_scarf_or_mug = |p: &slint::Rgb8Pixel| p.r > 180 && p.g < 75 && p.b < 75;
+        assert!(
+            floor_band(&pixels, is_flame) > floor_band(&bare_pixels, is_flame) + 25,
+            "{size}: campfire flames missing in fireside band"
+        );
+        assert!(
+            floor_band(&pixels, is_duck) > floor_band(&bare_pixels, is_duck) + 30,
+            "{size}: yellow duck missing in fireside band"
+        );
+        assert!(
+            floor_band(&pixels, is_scarf_or_mug) > floor_band(&bare_pixels, is_scarf_or_mug) + 20,
+            "{size}: holly-red scarf/mug missing in fireside band"
+        );
+    }
+}

@@ -1233,7 +1233,7 @@ fn two_rounds_that_end_in_one_step_each_tell_their_own_stop_and_harm() {
 }
 
 /// A target that the world holds no body for adds nothing to a record:
-/// a seat, a pilot or a rover that is not there, and a piece of debris whose
+/// a seat or a pilot that is not there, and a piece of debris whose
 /// id is something else's in the physics.
 #[test]
 fn a_target_the_world_holds_no_body_for_adds_nothing_to_a_record() {
@@ -1244,7 +1244,6 @@ fn a_target_the_world_holds_no_body_for_adds_nothing_to_a_record() {
     let targets = [
         ShotBody::Ship(7),
         ShotBody::Spaceling(7),
-        ShotBody::Rover(99),
         debris(physics::planet_entity(0).value()),
         debris(physics::ship_entity(1).value()),
         debris(tank.entity()),

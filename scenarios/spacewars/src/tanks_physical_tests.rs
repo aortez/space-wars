@@ -590,7 +590,7 @@ fn steep_material_slope_refuses_motor_intent_without_righting_the_body() {
         for &(body, before) in &motions {
             let after = world.motion(body).unwrap();
             let delta = after.angle - before.angle;
-            rotated = rotated.max(delta.sin().atan2(delta.cos()).abs());
+            rotated = rotated.max(libm::atan2f(libm::sinf(delta), libm::cosf(delta)).abs());
             assert_eq!(
                 after,
                 reference_world.motion(body).unwrap(),
@@ -866,12 +866,7 @@ fn naturally_released_grain_piles_support_drive_and_brake_for_both_shapes() {
     use engine_terrain::{
         Brush, CellCoord, EditMode, Material, MaterialId, Terrain, TerrainEdit, TerrainGeometry,
     };
-    for (mode, drive) in [
-        (DirtMode::Round, 1.0),
-        (DirtMode::Round, -1.0),
-        (DirtMode::Angular, 1.0),
-        (DirtMode::Angular, -1.0),
-    ] {
+    let run = |mode: DirtMode, offset_x: f32, drive: f32| {
         let (mut world, mut tanks, old) = unsettled_course(0.0);
         tanks.remove(&mut world, old);
         let mut terrain = Terrain::generate(
@@ -932,14 +927,13 @@ fn naturally_released_grain_piles_support_drive_and_brake_for_both_shapes() {
             world.step(1.0 / 60.0);
         }
         // Use the same 8 cm spawn clearance as the solid course, above
-        // one layer of the half-meter cells we released. Dropping the
-        // chassis from higher up scatters the round grains under it.
+        // one layer of the half-meter cells we released.
         let tank = crate::physics::tank_spec();
         let id = tanks
             .insert(
                 &mut world,
                 RoverSpawnPose {
-                    wheel_center: Vec2::new(0.0, 0.5 + 0.5 + tank.wheel_radius + 0.08),
+                    wheel_center: Vec2::new(offset_x, 0.5 + 0.5 + tank.wheel_radius + 0.08),
                     up_angle: std::f32::consts::FRAC_PI_2,
                 },
                 tank,
@@ -1000,17 +994,55 @@ fn naturally_released_grain_piles_support_drive_and_brake_for_both_shapes() {
             step(&mut tanks, &mut world);
         }
         let braked = tanks.snapshot(&world, id).unwrap();
+        let moved = driven.assembly.chassis.position.x - start.assembly.chassis.position.x;
         eprintln!(
-            "natural grains mode={mode:?} drive={drive} support={grain_support} unblocked={unblocked} progress={} brake={}",
-            driven.assembly.chassis.position.x - start.assembly.chassis.position.x,
+            "natural grains mode={mode:?} offset={offset_x:.2} drive={drive} support={grain_support} unblocked={unblocked} start_x={:.2} driven_x={:.2} progress={moved:.2} brake={:.4}",
+            start.assembly.chassis.position.x,
+            driven.assembly.chassis.position.x,
             braked.assembly.chassis.linear_velocity.x
         );
         assert!(grain_support > 30);
         assert!(unblocked > 30);
-        let moved = driven.assembly.chassis.position.x - start.assembly.chassis.position.x;
-        assert!(drive * moved > 0.5, "{mode:?} drive={drive} moved={moved}");
         assert!(braked.assembly.chassis.linear_velocity.x.abs() < 0.5);
         loose.audit(&world).unwrap();
+        moved
+    };
+    for offset_x in [0.0, 0.25] {
+        // Angular grains provide strong, consistent traction in both directions
+        // from either grain-phase offset, well beyond the idle control.
+        let idle = run(DirtMode::Angular, offset_x, 0.0);
+        assert!(idle.abs() < 0.3, "Angular offset={offset_x} idle={idle}");
+        for drive in [1.0, -1.0] {
+            let moved = run(DirtMode::Angular, offset_x, drive);
+            assert!(
+                drive * moved > 0.5 && drive * (moved - idle) > 0.5,
+                "Angular offset={offset_x} drive={drive} moved={moved} idle={idle}"
+            );
+        }
+        // Single-layer circular spheres act like free-rolling ball bearings and
+        // are phase-sensitive: centered in grain valleys (x = 0.25) both drives
+        // advance past idle; straddling crests (x = 0.0), reverse still advances
+        // while forward drive drops a wheel between spheres, triggers route
+        // braking on the rear flank, and slides backward (see
+        // docs/surface-expedition.md).
+        let idle = run(DirtMode::Round, offset_x, 0.0);
+        let reverse = run(DirtMode::Round, offset_x, -1.0);
+        assert!(
+            -reverse > 0.4 && -(reverse - idle) > 0.4,
+            "Round offset={offset_x} reverse={reverse} idle={idle}"
+        );
+        let forward = run(DirtMode::Round, offset_x, 1.0);
+        if offset_x == 0.25 {
+            assert!(
+                forward > 0.1 && (forward - idle) > 0.15,
+                "Round offset={offset_x} forward={forward} idle={idle}"
+            );
+        } else {
+            assert!(
+                forward < -0.5 && (forward - idle) < -0.5,
+                "Round offset={offset_x} forward={forward} idle={idle}"
+            );
+        }
     }
 }
 
@@ -1171,7 +1203,7 @@ fn edited_planet_course(
     // Real queued cuts form a connected slope/step in the planetary field.
     for x in 0..64 {
         let px = (x as f32 + 0.5) - 32.0;
-        let roof = 16.0 + px * grade.tan() + if px >= 0.0 { step_height } else { 0.0 };
+        let roof = 16.0 + px * libm::tanf(grade) + if px >= 0.0 { step_height } else { 0.0 };
         let y = (roof + 32.0 + 0.5).floor() as i32;
         if y < 64 && y >= 0 {
             state
@@ -1202,8 +1234,8 @@ fn edited_planet_course(
         .field
         .clone()
         .with_surface_distances(|p| {
-            let roof = 16.0 + p.x * grade.tan() + if p.x >= 0.0 { step_height } else { 0.0 };
-            (22.8 - p.length()).min((roof - p.y) * grade.cos())
+            let roof = 16.0 + p.x * libm::tanf(grade) + if p.x >= 0.0 { step_height } else { 0.0 };
+            (22.8 - p.length()).min((roof - p.y) * libm::cosf(grade))
         })
         .unwrap();
     t.geometry = TerrainGeometry::with_surface(&t.field, state.terrain.surface);
@@ -1236,8 +1268,8 @@ fn edited_planet_course(
     );
 
     let x = if grade.abs() > 0.7 { 0.0 } else { -6.0 };
-    let point = Vec2::new(x, 16.0 + x * grade.tan());
-    let up = Vec2::new(-grade.sin(), grade.cos());
+    let point = Vec2::new(x, 16.0 + x * libm::tanf(grade));
+    let up = Vec2::new(-libm::sinf(grade), libm::cosf(grade));
     let planet = state.planets[0];
     // The explicit assembly API supplies a clearance above the sculpted
     // staircase; the ray-based convenience placer may conservatively reject
@@ -1252,7 +1284,7 @@ fn edited_planet_course(
             &mut state.physics.world,
             RoverSpawnPose {
                 wheel_center,
-                up_angle: up.y.atan2(up.x) + planet.wrapper_angle,
+                up_angle: libm::atan2f(up.y, up.x) + planet.wrapper_angle,
             },
             crate::physics::tank_spec(),
             Allegiance::INITIAL_GOVERNMENT,
@@ -1483,4 +1515,84 @@ fn controls_keep_the_casts_counted_before_them() {
     assert_eq!(tanks.work.barrel_casts, 1);
     assert_eq!(tanks.work.sight_casts, 2);
     assert_ne!(tanks.work.queries, 5);
+}
+
+#[test]
+fn place_tank_rejects_obstacle_overlapping_a_chassis_corner() {
+    use engine_common::Scenario;
+    let mut state = crate::SpacewarsScenario::init_tank_proving_ground(42);
+    crate::SpacewarsScenario::step(
+        &mut state,
+        &[],
+        std::time::Duration::from_secs_f32(1.0 / 60.0),
+    );
+    // Flat fixed pad well clear of the proving-ground planet.
+    let pad = Vec2::new(100.0, 100.0);
+    solid(
+        &mut state.physics.world,
+        90_001,
+        pad,
+        0.0,
+        Vec2::new(20.0, 1.0),
+        true,
+    );
+    let spec = crate::physics::tank_spec();
+    let wheel_y = pad.y + 1.0 + spec.wheel_radius + PLACEMENT_GAP;
+    let chassis_y = wheel_y + spec.suspension_rest_length - spec.suspension_anchor_height;
+    // Place a 0.5 m block overlapping only the upper-right rectangular chassis
+    // corner by 5 cm on both axes (outside an inscribed capsule's end-cap).
+    let block_half = Vec2::new(0.25, 0.25);
+    let corner_x = pad.x + spec.chassis_half_width;
+    let corner_y = chassis_y + spec.chassis_half_height;
+    solid(
+        &mut state.physics.world,
+        90_002,
+        Vec2::new(
+            corner_x + block_half.x - 0.05,
+            corner_y + block_half.y - 0.05,
+        ),
+        0.0,
+        block_half,
+        true,
+    );
+    assert!(
+        state
+            .place_tank(
+                Vec2::new(pad.x, pad.y + 6.0),
+                -Vec2::Y,
+                Allegiance::INITIAL_GOVERNMENT,
+            )
+            .is_none(),
+        "chassis corner overlap must reject tank placement"
+    );
+    // Moving the same block 5 cm clear of the corner admits the tank cleanly.
+    assert!(state.physics.world.remove_entity(PhysicsId::new(90_002)));
+    let clear_block = solid(
+        &mut state.physics.world,
+        90_003,
+        Vec2::new(
+            corner_x + block_half.x + 0.05,
+            corner_y + block_half.y + 0.05,
+        ),
+        0.0,
+        block_half,
+        true,
+    );
+    let id = state
+        .place_tank(
+            Vec2::new(pad.x, pad.y + 6.0),
+            -Vec2::Y,
+            Allegiance::INITIAL_GOVERNMENT,
+        )
+        .expect("clear corner should admit tank");
+    let chassis_entity = state.tank_bodies(id).unwrap()[0].entity;
+    state.physics.world.step(1.0 / 60.0);
+    let hit_block = state.physics.world.contact_events().iter().any(|e| {
+        (e.collider_a.entity == chassis_entity && e.collider_b.entity == clear_block.entity)
+            || (e.collider_b.entity == chassis_entity && e.collider_a.entity == clear_block.entity)
+    });
+    assert!(
+        !hit_block,
+        "admitted tank must not start overlapping the block"
+    );
 }

@@ -289,7 +289,7 @@ fn run(case: &Case, out: &std::path::Path) -> Value {
             .distance_to(previous.flight.ship.position);
         com_path += s.center_of_mass.distance_to(previous.center_of_mass);
         let da = s.flight.ship.angle - previous.flight.ship.angle;
-        angle += da.sin().atan2(da.cos());
+        angle += libm::atan2f(libm::sinf(da), libm::cosf(da));
         max_spin = max_spin.max(s.flight.ship.spin.abs());
         if tick == case.turn_ticks {
             turn_at_release = Some(angle)

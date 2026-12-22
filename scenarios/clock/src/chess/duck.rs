@@ -589,7 +589,7 @@ impl Duck {
             return 0.0;
         }
         let through = (self.pose_ticks % HOP_TICKS) as f32 / HOP_TICKS as f32;
-        (through * PI).sin() * HOP_HEIGHT
+        libm::sinf(through * PI) * HOP_HEIGHT
     }
 
     /// The case as the duck has it: held before it, on its way down to
@@ -602,8 +602,8 @@ impl Duck {
             // The case bobs with the duck's steps.
             let bob = self.stride() * self.radius * 0.1;
             Vec2::new(
-                self.position.x + self.toward * around.cos() * self.reach,
-                self.ground + self.lift + half + around.sin() * self.swing + bob,
+                self.position.x + self.toward * libm::cosf(around) * self.reach,
+                self.ground + self.lift + half + libm::sinf(around) * self.swing + bob,
             )
         };
         let down = match self.task {

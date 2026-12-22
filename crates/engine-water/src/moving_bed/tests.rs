@@ -330,7 +330,7 @@ fn repeated_slow_morphs_preserve_volume_and_reuse_geometry_storage() {
     ];
     let beds = w.pools[0].slopes.as_ref().unwrap().as_ptr();
     for tick in 0..3000 {
-        let drop = 0.1 * (tick as f64 * 0.004).sin();
+        let drop = 0.1 * libm::sin(tick as f64 * 0.004);
         let edges: Vec<_> = (0..16)
             .map(|i| [drop * i as f64 / 16.0, drop * (i + 1) as f64 / 16.0])
             .collect();
@@ -374,7 +374,7 @@ fn identical_snapshot_is_a_noop_and_mirrored_remaps_replay() {
     let mut a = basin(256);
     let mut b = basin(256);
     for tick in 0..900 {
-        let cut = 0.5 * (tick as f64 * 0.004).sin().abs();
+        let cut = 0.5 * libm::sin(tick as f64 * 0.004).abs();
         for (w, left) in [(&mut a, 0.0), (&mut b, cut)] {
             w.move_sloped_pools(
                 &[PoolGeometry {

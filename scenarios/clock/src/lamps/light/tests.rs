@@ -155,7 +155,7 @@ fn a_spotlight_sends_its_light_along_its_beam_and_a_lamp_that_is_out_sends_none(
         let spot = sources(0, look, &layout, 1.0);
         assert_eq!(spot.len(), 1, "a full spotlight is all beam");
         let beam = beam_from(0, entry(0, &layout), look, &layout);
-        let aim = Vec2::new(beam.aim.cos(), beam.aim.sin());
+        let aim = Vec2::new(libm::cosf(beam.aim), libm::sinf(beam.aim));
         let beside = beam.apex + aim.rotate_radians(beam.spread * 1.5) * beam.distance;
         let light = given(&spot, &[beam.target, beside]);
         // The pool takes the beam's whole share, as if it lit every way.

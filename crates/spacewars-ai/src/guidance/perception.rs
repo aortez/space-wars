@@ -176,7 +176,7 @@ impl Circle {
             size: if self.enclosing || self.engulfed() {
                 1.0
             } else {
-                (self.radius / self.center.length()).asin() / FRAC_PI_2
+                libm::asinf(self.radius / self.center.length()) / FRAC_PI_2
             },
         }
     }
@@ -207,21 +207,17 @@ impl Circle {
             let within = if d <= f32::EPSILON * r {
                 if r <= range { PI } else { 0.0 }
             } else {
-                ((r * r - d * d - range * range) / (2.0 * d * range))
-                    .clamp(-1.0, 1.0)
-                    .acos()
+                libm::acosf(((r * r - d * d - range * range) / (2.0 * d * range)).clamp(-1.0, 1.0))
             };
             (bearing(-self.center), within, PI)
         } else {
-            let full = (r / d).asin();
+            let full = libm::asinf(r / d);
             let within = if d - r > range {
                 0.0
             } else if d * d - r * r <= range * range {
                 full
             } else {
-                ((d * d + range * range - r * r) / (2.0 * d * range))
-                    .clamp(-1.0, 1.0)
-                    .acos()
+                libm::acosf(((d * d + range * range - r * r) / (2.0 * d * range)).clamp(-1.0, 1.0))
                     .min(full)
             };
             (bearing(self.center), within, full)
@@ -235,11 +231,11 @@ fn wrap(angle: f32) -> f32 {
 
 /// Counterclockwise from +x, matching `unit`.
 fn bearing(vector: Vec2) -> f32 {
-    vector.y.atan2(vector.x)
+    libm::atan2f(vector.y, vector.x)
 }
 
 fn unit(angle: f32) -> Vec2 {
-    let (sin, cos) = angle.sin_cos();
+    let (sin, cos) = libm::sincosf(angle);
     Vec2::new(cos, sin)
 }
 

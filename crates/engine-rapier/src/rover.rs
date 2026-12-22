@@ -195,7 +195,10 @@ impl PlanetAssembly {
         }
 
         for (index, bump) in bumps.iter().copied().enumerate() {
-            let normal = Vec2::new(bump.surface_angle.cos(), bump.surface_angle.sin());
+            let normal = Vec2::new(
+                libm::cosf(bump.surface_angle),
+                libm::sinf(bump.surface_angle),
+            );
             let mut collider = ColliderSpec::convex_polygon(
                 ColliderId::new(entity, PLANET_SURFACE_ROLE, u16::try_from(index + 1).ok()?),
                 bump.local_vertices().to_vec(),
@@ -261,7 +264,10 @@ impl RoverAssembly {
             return None;
         }
 
-        let normal = Vec2::new(spec.surface_angle.cos(), spec.surface_angle.sin());
+        let normal = Vec2::new(
+            libm::cosf(spec.surface_angle),
+            libm::sinf(spec.surface_angle),
+        );
         let wheel_surface_distance = planet_spec.radius + spec.wheel_radius + 0.03;
         let wheel_center = planet_spec.center + normal * wheel_surface_distance;
         Self::insert_at(
@@ -295,7 +301,7 @@ impl RoverAssembly {
             return None;
         }
 
-        let normal = Vec2::new(pose.up_angle.cos(), pose.up_angle.sin());
+        let normal = Vec2::new(libm::cosf(pose.up_angle), libm::sinf(pose.up_angle));
         let tangent_angle = pose.up_angle - std::f32::consts::FRAC_PI_2;
         let wheel_center = pose.wheel_center;
         let anchor_to_center = spec.suspension_rest_length - spec.suspension_anchor_height;
@@ -333,7 +339,7 @@ impl RoverAssembly {
             Vec2::new(-spec.wheel_offset, spec.suspension_anchor_height),
             Vec2::new(spec.wheel_offset, spec.suspension_anchor_height),
         ];
-        let tangent = Vec2::new(tangent_angle.cos(), tangent_angle.sin());
+        let tangent = Vec2::new(libm::cosf(tangent_angle), libm::sinf(tangent_angle));
         let wheels = [
             BodyId::new(entity, ROVER_LEFT_WHEEL_BODY_ROLE),
             BodyId::new(entity, ROVER_RIGHT_WHEEL_BODY_ROLE),
@@ -898,7 +904,7 @@ mod tests {
         let (mut physics, _, _, rover) = test_world();
         settle_rover(&mut physics, &rover);
         let start = rover.snapshot(&physics).unwrap().chassis.position;
-        let start_angle = start.y.atan2(start.x);
+        let start_angle = libm::atan2f(start.y, start.x);
 
         for _ in 0..600 {
             step_rover(
@@ -912,7 +918,7 @@ mod tests {
         }
 
         let end = rover.snapshot(&physics).unwrap().chassis.position;
-        let angular_travel = (end.y.atan2(end.x) - start_angle).abs();
+        let angular_travel = (libm::atan2f(end.y, end.x) - start_angle).abs();
         assert!(
             angular_travel > 0.35,
             "rover only traveled {angular_travel} radians"
@@ -954,7 +960,7 @@ mod tests {
         settle_rover(&mut physics, &rover);
 
         let start = rover.snapshot(&physics).unwrap().chassis.position;
-        let mut previous_angle = start.y.atan2(start.x);
+        let mut previous_angle = libm::atan2f(start.y, start.x);
         let mut accumulated_angle = 0.0_f32;
         for _ in 0..3600 {
             step_rover(
@@ -971,7 +977,7 @@ mod tests {
                 "rover radius was {}",
                 position.length()
             );
-            let angle = position.y.atan2(position.x);
+            let angle = libm::atan2f(position.y, position.x);
             let delta = (angle - previous_angle + std::f32::consts::PI)
                 .rem_euclid(std::f32::consts::TAU)
                 - std::f32::consts::PI;

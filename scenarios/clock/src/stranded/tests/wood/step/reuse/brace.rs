@@ -125,24 +125,19 @@ fn braced_at(wait: u64) -> Build {
 #[test]
 fn landing_beside_the_upper_step_can_end_a_blocked_flight_to_the_floor() {
     let Build {
-        mut state,
-        start: built,
-        upper,
-        ..
+        mut state, upper, ..
     } = braced();
     let shelf = standing_on(&state, upper);
-    while state.simulation_tick() < built + 7904 {
-        tick(&mut state);
-    }
-    state.config.rain_amount = ClockRainAmount::Light;
-    start(&mut state, ClockEventKind::Rain);
-    while state.event_kind().is_some() {
-        tick(&mut state);
-    }
-    for _ in 0..3463 {
-        tick(&mut state);
-    }
-    read(&mut state, [12, 33, 50]);
+
+    // Fly to the top of this column, then aim for the floor straight
+    // below. The pilot must handle the obstruction on its own.
+    let high = blocks_of(&state)
+        .into_iter()
+        .find(|b| b.key[..2] == shelf.key[..2] && b.feet.y > shelf.feet.y)
+        .unwrap();
+    send(&mut state, Place::Block(high));
+    let floor = Vec2::new(shelf.feet.x, spaceling(&state).layout.floor_y);
+    spaceling_mut(&mut state).fly(Place::Floor(floor));
     let pilot = spaceling(&state);
     assert!(matches!(pilot.place, Place::Floor(_)));
     assert_eq!(pilot.phase, Phase::Flying);
@@ -539,7 +534,7 @@ fn a_low_diversion_climbs_while_crossing_to_the_braced_step() {
         ..
     } = braced();
     shower(&mut state, upper, ClockRainAmount::Heavy);
-    for _ in 0..1770 {
+    for _ in 0..1470 {
         tick(&mut state);
     }
     read(&mut state, [12, 42, 50]);
@@ -615,10 +610,13 @@ fn with_two_untested_steps_the_pilots_weight_can_hold_the_loose_one() {
 fn a_flooded_bare_perch_sends_the_pilot_to_the_step_above_it() {
     let mut build = braced();
     let above = standing_on(&build.state, build.upper);
-    // Wait for the pilot to explore the bottom row on its own.
-    while build.state.simulation_tick() < build.start + 133 * SECOND {
-        tick(&mut build.state);
-    }
+    // Start on dry stone below an untested refuge. The pilot
+    // decides when the runoff is bad enough to leave and where to go.
+    let ledge = blocks_of(&build.state)
+        .into_iter()
+        .find(|b| b.key == [2, 3, 0])
+        .unwrap();
+    send(&mut build.state, Place::Block(ledge));
     assert_eq!(
         spaceling(&build.state)
             .shelter

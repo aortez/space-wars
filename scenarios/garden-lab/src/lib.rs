@@ -1362,7 +1362,7 @@ fn moss_cushion(frame: &Frame<'_>, t: &Tissue) -> RenderPrimitive {
             let theta = std::f32::consts::PI * k as f32 / 8.0;
             frame.point(
                 t.cell,
-                n * -0.5 + tangent * (0.5 * theta.cos()) + n * (0.36 * theta.sin()),
+                n * -0.5 + tangent * (0.5 * libm::cosf(theta)) + n * (0.36 * libm::sinf(theta)),
             )
         })
         .collect();
@@ -2335,7 +2335,7 @@ mod garden_lab_contract_moss {
         assert_eq!(rock.quarter_turns, 2);
         let motion = s.world.motion(rock.assembly.body()).unwrap();
         // Half a turn, whichever sign the canonical body reports.
-        assert!((motion.angle.cos() + 1.0).abs() < 1e-4);
+        assert!((libm::cosf(motion.angle) + 1.0).abs() < 1e-4);
         assert_eq!(moss_cells(&rock.plants)[..top.len()], top[..]);
         // Each moss dome follows its support-local cell through the turn.
         let frame = GardenLabScenario::render_frame(&s);

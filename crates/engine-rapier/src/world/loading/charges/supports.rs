@@ -21,7 +21,7 @@ impl ContactRecord {
     }
 
     fn relative_speed(&self) -> f64 {
-        f64::from(self.closing_speed).hypot(f64::from(self.tangent_speed))
+        libm::hypot(f64::from(self.closing_speed), f64::from(self.tangent_speed))
     }
 }
 

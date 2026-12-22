@@ -1202,7 +1202,7 @@ fn bending_balance(load: Load) -> f32 {
     let rise = branch::BRANCH_HALF.y + branch::WEIGHT_HALF.y;
     let mut turn = 0.0_f32;
     for _ in 0..64 {
-        let (sin, cos) = turn.sin_cos();
+        let (sin, cos) = libm::sincosf(turn);
         let moment = own * branch::BRANCH_HALF.x * cos
             + tip_load(load) * (branch::WEIGHT_REACH * cos + rise * sin);
         turn = moment / stiffness;
@@ -1308,7 +1308,7 @@ fn bending_branch_sags_springs_back_and_breaks_under_the_heavy_load() {
     assert_eq!((b.spent, s.phase()), (0.0, Phase::Holding));
     // The rock rides the branch, fastened where it was placed.
     let fastened = |b: &branch::Branch| {
-        let (sin, cos) = b.branch.angle.sin_cos();
+        let (sin, cos) = libm::sincosf(b.branch.angle);
         let (dx, dy) = (b.weight.x - b.branch.x, b.weight.y - b.branch.y);
         (
             dx * cos + dy * sin,
@@ -1357,7 +1357,7 @@ fn bending_branch_sags_springs_back_and_breaks_under_the_heavy_load() {
         end.drop > severed.drop + 0.5 * SURFACE_GRAVITY * fall * fall,
         "{end:?}"
     );
-    let (sin, cos) = end.branch.angle.sin_cos();
+    let (sin, cos) = libm::sincosf(end.branch.angle);
     let lowest =
         end.branch.y - sin.abs() * branch::BRANCH_HALF.x - cos.abs() * branch::BRANCH_HALF.y;
     assert!(

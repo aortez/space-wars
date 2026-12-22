@@ -168,7 +168,7 @@ fn light(strokes: &[Stroke], age: u64, fade: f32) -> f32 {
         .iter()
         .filter_map(|stroke| {
             let since = age.checked_sub(u64::from(stroke.at))?;
-            Some(stroke.peak * (-(since as f32) / fade).exp())
+            Some(stroke.peak * libm::expf(-(since as f32) / fade))
         })
         .fold(0.0, f32::max);
     if light < GONE { 0.0 } else { light }
@@ -482,7 +482,7 @@ fn sparks(rng: &mut StdRng) -> Vec<Spark> {
             let angle: f32 = rng.random_range(-1.25..1.25);
             let speed: f32 = rng.random_range(5.0 / SPARK_SLOWING..11.0 / SPARK_SLOWING);
             Spark {
-                velocity: Vec2::new(angle.sin(), angle.cos()) * speed,
+                velocity: Vec2::new(libm::sinf(angle), libm::cosf(angle)) * speed,
                 life: rng.random_range(SPARK_LIVES),
             }
         })

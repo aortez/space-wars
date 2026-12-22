@@ -27,7 +27,7 @@ fn screen(at: Vec2) -> P {
 /// The unit vector `i` steps of `count` around a turn.
 fn spoke(i: usize, count: usize) -> Vec2 {
     let angle = i as f32 * std::f32::consts::TAU / count as f32;
-    Vec2::new(angle.cos(), angle.sin())
+    Vec2::new(libm::cosf(angle), libm::sinf(angle))
 }
 
 /// A filled circle of `radius` world units around `center`.

@@ -66,7 +66,7 @@ use crate::{
     },
     events::{
         FIXED_HZ,
-        tanks::{BEAM_UP_TICKS, survivor, wreck::Puff},
+        tanks::{BEAM_UP_TICKS, pod, survivor, wreck::Puff},
     },
     layout::Layout,
 };
@@ -78,6 +78,7 @@ mod shelter;
 mod swimming;
 #[cfg(test)]
 mod tests;
+mod workshop;
 
 mod scavenging;
 
@@ -394,6 +395,10 @@ pub(crate) struct Surroundings<'a> {
 }
 
 impl Surroundings<'_> {
+    fn quiet_floor(&self) -> bool {
+        self.floor && self.event.is_none()
+    }
+
     fn near_crow(&self, at: Vec2, pitch: f32) -> bool {
         self.birds
             .iter()
@@ -467,6 +472,8 @@ pub(crate) struct Strand {
     pub fall: f32,
     /// Energy remaining when the survivor leaves the hills.
     pub energy: f32,
+    /// Only an empty pod left by this survivor can yield a jet.
+    pub pod: Option<BodyId>,
     /// The fight's seed.
     pub seed: u64,
 }
@@ -547,6 +554,7 @@ pub(crate) struct Stranded {
     knockdowns: u32,
     dodges: u32,
     trip: Option<scavenging::Trip>,
+    pub workshop: Option<workshop::Workshop>,
     /// Last fastened step and the block used to secure it. Keep the
     /// search mark separately from the shelters we can still land on.
     fastened: Option<(scavenging::StepMark, BodyId)>,
@@ -620,6 +628,10 @@ impl Stranded {
             knockdowns: 0,
             dodges: 0,
             trip: None,
+            workshop: strand
+                .pod
+                .and_then(|pod| pod::release_thruster(world, pod, strand.scale))
+                .map(|jet| workshop::Workshop::new(jet, world)),
             fastened: None,
         };
         let nearest = blocks(layout, around.surfaces)
@@ -639,6 +651,12 @@ impl Stranded {
             None => stranded.hover(world),
         }
         stranded
+    }
+
+    /// Drop any load before leaving a job to seek safety.
+    fn abandon_work(&mut self, world: &mut PhysicsWorld) {
+        self.abandon_wood(world);
+        self.interrupt_workshop(world);
     }
 
     fn enter(&mut self, phase: Phase) {
@@ -706,7 +724,7 @@ impl Stranded {
 
     /// Its beam comes for it, `why`.
     fn leave(&mut self, world: &mut PhysicsWorld, why: Departure) {
-        self.abandon_wood(world);
+        self.abandon_work(world);
         let body = self.spaceling.body();
         assert!(
             world.set_body_kind(body, BodyKind::KinematicPosition, true)
@@ -997,12 +1015,17 @@ impl Stranded {
         if self.leaving.is_some() || self.phase == Phase::Dead {
             return;
         }
-        let step_back = self.interrupt_wood(world, around);
+        let step_back = self.interrupt_work(world, around);
         if around.event != Some(ClockEventKind::Tanks) {
             self.home = false;
         }
         let previous = std::mem::replace(&mut self.digits, around.digits);
         let changed = previous != around.digits;
+        if previous.last() != around.digits.last()
+            && let Some(shop) = &mut self.workshop
+        {
+            shop.last_minute = Some(self.age);
+        }
         if changed {
             for (slot, digit) in previous.iter().enumerate() {
                 if *digit != around.digits[slot] {
@@ -1030,7 +1053,7 @@ impl Stranded {
         }
         let blocks = blocks(self.layout, around.surfaces);
         if self.lost_step_site(world, &blocks) {
-            self.abandon_wood(world);
+            self.abandon_work(world);
         }
         // Give it the launch press on the last step of a vanishing
         // ledge, even if the face was published twice between steps.
@@ -1099,7 +1122,7 @@ impl Stranded {
         }
         // A diversion interrupts the job. Release a real grip before
         // attempting a solo takeoff, even for a crow between events.
-        self.abandon_wood(world);
+        self.abandon_work(world);
         self.wary = self.age + WARY_TICKS;
         match self.choose(world, &blocks, around) {
             Some(place) if place == self.place => {
@@ -1126,8 +1149,9 @@ impl Stranded {
     /// Its part of the tick before the arena's step: its perch goes under
     /// the block it stands on or is going to, and its body takes what its
     /// jetpack, its beam or its own legs do next.
-    pub fn drive(&mut self, world: &mut PhysicsWorld, pools: &[engine_water::Pool]) {
+    pub fn drive(&mut self, world: &mut PhysicsWorld, around: Surroundings<'_>) {
         let body = self.spaceling.body();
+        self.run_engine(world, around);
         if let Some((_, from)) = self.leaving {
             self.bring_perch(world);
             let feet =
@@ -1145,8 +1169,8 @@ impl Stranded {
         // Keep the takeoff support through the actual launch press. The next
         // step needs the destination collider so the boots can land on it.
         self.bring_perch(world);
-        if !pools.is_empty() {
-            self.water_forces(world, pools);
+        if !around.pools.is_empty() {
+            self.water_forces(world, around.pools);
         }
         self.expected = world
             .motion(body)
@@ -1190,6 +1214,9 @@ impl Stranded {
         around: Surroundings<'_>,
         flag: &mut Option<Flag>,
     ) -> Option<Gone> {
+        if let Some(shop) = &self.workshop {
+            world.clear_body_forces(shop.jet.body());
+        }
         self.age += 1;
         let age = self.age;
         self.puffs.retain(|puff| age - puff.tick < PUFF_TICKS);
@@ -1224,7 +1251,7 @@ impl Stranded {
         {
             // Limp, it takes the friction a body comes to rest by,
             // for its grip was its controller's.
-            self.abandon_wood(world);
+            self.abandon_work(world);
             self.spaceling.go_limp(world);
             self.flight = None;
             self.enter(Phase::Dead);
@@ -1246,6 +1273,7 @@ impl Stranded {
             self.place = Place::Floor(self.feet);
         }
         self.track_load(world);
+        self.track_engine(world);
         let flying = self.flight.is_some();
         self.check_flight(world, snapshot, around, flag.is_some());
         if let Some(rain) = around.rain_step {
@@ -1298,7 +1326,7 @@ impl Stranded {
         self.still = if standing { self.still + 1 } else { 0 };
         self.control = SpacelingControl::default();
         if self.phase != Phase::GettingUp && snapshot.needs_get_up() {
-            self.abandon_wood(world);
+            self.abandon_work(world);
             self.knockdowns += 1;
             self.pressed = None;
             return self.enter(Phase::GettingUp);
@@ -1309,7 +1337,7 @@ impl Stranded {
         {
             return self.dodge(world, around);
         }
-        if self.tend_wood(world, snapshot, around) {
+        if self.tend_workshop(world, snapshot, around) || self.tend_wood(world, snapshot, around) {
             return;
         }
         match self.phase {
@@ -1631,6 +1659,10 @@ impl Stranded {
             facing_right: self.facing > 0.0,
             perch: self.place.block().map(|block| block.key),
             wood_trip: self.trip.map(|trip| trip.diagnostics()),
+            workshop: self
+                .workshop
+                .as_ref()
+                .map(|shop| shop.diagnostics(self.age)),
             flags: self.flags,
             flights: self.flights,
             energy_milli: (self.spaceling.energy() * 1000.).round() as u16,
@@ -1691,7 +1723,7 @@ impl Scene {
         let Some(gone) = spaceling.step(world, around, &mut self.flag) else {
             return false;
         };
-        self.end(gone);
+        self.end(world, gone);
         true
     }
 
@@ -1702,9 +1734,13 @@ impl Scene {
     }
 
     /// The spaceling's stay is over, as `gone` says. Its flag stays.
-    pub fn end(&mut self, gone: Gone) {
-        if self.spaceling.take().is_none() {
+    pub fn end(&mut self, world: &mut PhysicsWorld, gone: Gone) {
+        let Some(pilot) = self.spaceling.take() else {
             return;
+        };
+        // The peg connects two other owners and outlives the engine.
+        if let Some(stand) = pilot.workshop.and_then(|shop| shop.stand) {
+            world.remove_connection(stand.foot);
         }
         let count = match gone {
             Gone::Left(Departure::TimeUp) => &mut self.accounting.time_up,

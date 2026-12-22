@@ -64,7 +64,7 @@ pub fn sample_terrain_bed_radii(
     (0..n)
         .map(|col| {
             let theta = (col as f64 + 0.5) * dtheta;
-            let (sin, cos) = theta.sin_cos();
+            let (sin, cos) = libm::sincos(theta);
 
             // Distance (in grid cells) from the local origin to the grid border
             // along the outward ray `(cos, sin)`.
@@ -329,7 +329,7 @@ impl PlanetaryWaterFixture {
             |coord| {
                 let x = (coord.x - half_cells) as f32 * cell_size;
                 let y = (coord.y - half_cells) as f32 * cell_size;
-                if x.hypot(y) <= Self::PLANET_RADIUS {
+                if libm::hypotf(x, y) <= Self::PLANET_RADIUS {
                     ROCK_ID
                 } else {
                     MaterialId::VOID
@@ -401,8 +401,8 @@ impl PlanetaryWaterFixture {
         let heavy_angle = 1.25 * PI;
         let light_hull = BuoyantTestHull {
             position: Vec2::new(
-                (65.5 * light_angle.cos()) as f32,
-                (65.5 * light_angle.sin()) as f32,
+                (65.5 * libm::cos(light_angle)) as f32,
+                (65.5 * libm::sin(light_angle)) as f32,
             ),
             velocity: Vec2::ZERO,
             radius: 1.8,
@@ -411,8 +411,8 @@ impl PlanetaryWaterFixture {
         };
         let heavy_hull = BuoyantTestHull {
             position: Vec2::new(
-                (65.5 * heavy_angle.cos()) as f32,
-                (65.5 * heavy_angle.sin()) as f32,
+                (65.5 * libm::cos(heavy_angle)) as f32,
+                (65.5 * libm::sin(heavy_angle)) as f32,
             ),
             velocity: Vec2::ZERO,
             radius: 1.8,
@@ -435,8 +435,8 @@ impl PlanetaryWaterFixture {
     /// the polar bed radii, and kicks a volume-conserving splash arc.
     pub fn blast_crater(&mut self, local_angle: f64, radius_cells: u32) {
         let surface_point = Vec2::new(
-            (f64::from(Self::PLANET_RADIUS) * local_angle.cos()) as f32,
-            (f64::from(Self::PLANET_RADIUS) * local_angle.sin()) as f32,
+            (f64::from(Self::PLANET_RADIUS) * libm::cos(local_angle)) as f32,
+            (f64::from(Self::PLANET_RADIUS) * libm::sin(local_angle)) as f32,
         );
         if let Some(center) = self.terrain.local_to_cell(surface_point) {
             let _ = self.terrain.apply(TerrainEdit {
@@ -707,7 +707,7 @@ mod tests {
                 continue;
             }
             let theta = (col as f64 + 0.5) * dtheta;
-            let (sin, cos) = theta.sin_cos();
+            let (sin, cos) = libm::sincos(theta);
             for step in 0..=2400 {
                 let probe_r = step as f64 * 0.03;
                 let p = Vec2::new((probe_r * cos) as f32, (probe_r * sin) as f32);

@@ -31,7 +31,12 @@ impl TerrainArtCache {
         if let Some(geom) = &self.ridge {
             return Some(geom.clone());
         }
-        let ridge = |x: f32| Vec2::new(x, 5.0 + 3.0 * (x * 0.16).sin() + 2.0 * (x * 0.37).cos());
+        let ridge = |x: f32| {
+            Vec2::new(
+                x,
+                5.0 + 3.0 * libm::sinf(x * 0.16) + 2.0 * libm::cosf(x * 0.37),
+            )
+        };
         let polys: Vec<RenderPolygon> = (0..26)
             .map(|i| {
                 let x = -65.0 + i as f32 * 5.0;
@@ -189,10 +194,10 @@ fn circle(frame: &mut RenderFrame, at: Vec2, radius: f32, color: RenderColor) {
     );
 }
 fn button_center(index: usize) -> Vec2 {
-    if index == 20 {
+    if index == 19 {
         Vec2::new(41.25, 19.0)
     } else if index >= 16 {
-        let slot = if index == 21 { 4 } else { index - 16 };
+        let slot = if index == 20 { 4 } else { index - 16 };
         Vec2::new(slot as f32 * 20.0 - 40.0, -30.0)
     } else if index >= 11 {
         Vec2::new((index as f32 - 13.5) * 16.5, 19.0)
@@ -228,7 +233,12 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
         .iter()
         .find(|l| l.z == -25)
         .map_or(0, |l| l.primitives.len());
-    let ridge = |x: f32| Vec2::new(x, 5.0 + 3.0 * (x * 0.16).sin() + 2.0 * (x * 0.37).cos());
+    let ridge = |x: f32| {
+        Vec2::new(
+            x,
+            5.0 + 3.0 * libm::sinf(x * 0.16) + 2.0 * libm::cosf(x * 0.37),
+        )
+    };
     for i in 0..26 {
         let x = -65.0 + i as f32 * 5.0;
         polygon(
@@ -338,46 +348,19 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
         } else {
             RenderColor::rgb(0.24, 0.25, 0.26)
         };
-        if let Some(gear) = &state.running_gear[i] {
-            let spec = suspension::spec(state.config.wheel_tuning);
-            let snapshot = gear.snapshot(&state.physics).unwrap();
-            engine_core::tank::Drawing {
-                center: m.position,
-                angle: m.angle,
-                half_extents: Vec2::new(spec.chassis_half_width, spec.chassis_half_height),
-                wheels: snapshot.wheels.map(|w| (w.position, w.angle)),
-                wheel_radius: spec.wheel_radius,
-                barrel: [pivot, muzzle],
-                frame_integrity: tank.frame.integrity(),
-                color,
-            }
-            .draw(&mut frame, 4);
-        } else {
-            let local = |x, y| m.position + Vec2::new(x, y).rotate_radians(m.angle);
-            polygon(
-                &mut frame,
-                4,
-                [
-                    local(-1.7, -0.65),
-                    local(1.7, -0.65),
-                    local(1.9, 0.0),
-                    local(1.4, 0.6),
-                    local(-1.4, 0.6),
-                    local(-1.9, 0.0),
-                ],
-                color,
-            );
-            for x in [-1.2, -0.4, 0.4, 1.2] {
-                circle(
-                    &mut frame,
-                    local(x, -0.5),
-                    0.30,
-                    RenderColor::rgb(0.08, 0.11, 0.12),
-                );
-            }
-            circle(&mut frame, pivot, 0.7, color);
-            line(&mut frame, pivot, muzzle, color, 5.0);
+        let spec = suspension::spec(state.config.wheel_tuning);
+        let snapshot = state.running_gear[i].snapshot(&state.physics).unwrap();
+        engine_core::tank::Drawing {
+            center: m.position,
+            angle: m.angle,
+            half_extents: Vec2::new(spec.chassis_half_width, spec.chassis_half_height),
+            wheels: snapshot.wheels.map(|w| (w.position, w.angle)),
+            wheel_radius: spec.wheel_radius,
+            barrel: [pivot, muzzle],
+            frame_integrity: tank.frame.integrity(),
+            color,
         }
+        .draw(&mut frame, 4);
         let label = if state.config.course.is_some() && i == 1 {
             "PARKED"
         } else if state.is_cpu_controlled(i) {
@@ -719,13 +702,6 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
         } else {
             "CPU stationary"
         },
-        if !suspension::enabled(state.config) && state.config.suspension {
-            "Wheels: lab off"
-        } else if state.config.suspension {
-            "Sprung wheels"
-        } else {
-            "Rigid tracks"
-        },
         match state.config.course {
             None => "Drive course",
             Some(DrivingCourse::Flat) => "Course: flat",
@@ -754,9 +730,8 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                 || (i == 14 && state.config.hillside)
                 || (i == 15 && state.config.roof)
                 || (i == 18 && state.config.cpu_driving)
-                || (i == 19 && suspension::enabled(state.config))
-                || (i == 20 && state.config.course.is_some())
-                || (i == 21 && state.config.cpu_policy[0] != CpuPolicy::Sweep)
+                || (i == 19 && state.config.course.is_some())
+                || (i == 20 && state.config.cpu_policy[0] != CpuPolicy::Sweep)
             {
                 RenderColor::rgb(0.28, 0.36, 0.27)
             } else {

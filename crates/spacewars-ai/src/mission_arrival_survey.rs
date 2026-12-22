@@ -38,7 +38,7 @@ fn predicted_site(forecast: &TransferForecastReport) -> Option<LandingSiteId> {
     if !local.x.is_finite() || !local.y.is_finite() || local.length_squared() == 0.0 {
         return None;
     }
-    let bearing = ((-local.x).atan2(local.y).rem_euclid(std::f32::consts::TAU)
+    let bearing = (libm::atan2f(-local.x, local.y).rem_euclid(std::f32::consts::TAU)
         * f32::from(LANDING_SITE_COUNT)
         / std::f32::consts::TAU)
         .round() as u8

@@ -54,8 +54,8 @@ pub const PIVOT: f32 = engine_rapier::cannon::PIVOT_HEIGHT;
 /// Half the tank's width over its wheels, and how far its wheels reach below
 /// the middle of its hull and its hull above it, in the duel's units.
 pub const TANK_HALF_WIDTH: f32 = 1.85;
-const BELOW_HULL: f32 = 1.3;
-const ABOVE_HULL: f32 = 0.45;
+const BELOW_HULL: f32 = 1.17;
+pub(super) const ABOVE_HULL: f32 = 0.4;
 /// How high the hull's middle stands over the ground it rests on.
 pub const RESTS: f32 = BELOW_HULL + 0.05;
 /// The most the tank's place is raised above the ground to clear what lies
@@ -84,9 +84,9 @@ fn home(share: &Share, index: usize) -> Vec2 {
     let [columns, _] = share.dirt;
     let cell = Vec2::new((index % columns) as f32, (index / columns) as f32) * 0.5;
     let lower_left = match share.part {
-        Part::Wheel(side) => Vec2::new(if side == 0 { -1.45 } else { 0.95 }, -0.9),
+        Part::Wheel(side) => Vec2::new(if side == 0 { -1.45 } else { 0.95 }, -0.77),
         Part::Hull { index: piece, .. } => Vec2::new(-1.25 + 0.5 * (piece * columns) as f32, -0.25),
-        Part::Turret => Vec2::new(-0.25, 0.75),
+        Part::Turret => Vec2::new(-0.25, 0.55),
     };
     lower_left + cell
 }
@@ -272,7 +272,7 @@ fn crawl_arc(world: &PhysicsWorld, from: Vec2, to: Vec2, scale: f32) -> f32 {
     let mut arc = CRAWL_ARC * scale;
     for step in 1..steps {
         let across = step as f32 / steps as f32;
-        let lift = (PI * across).sin();
+        let lift = libm::sinf(PI * across);
         if lift < 0.25 {
             continue;
         }
@@ -401,7 +401,7 @@ impl Rebuild {
             let eased = u * u * (3.0 - 2.0 * u);
             let position = from.position
                 + (crawl.home - from.position) * eased
-                + Vec2::Y * (arc * (PI * eased).sin());
+                + Vec2::Y * (arc * libm::sinf(PI * eased));
             let turn = (from.angle + PI).rem_euclid(2.0 * PI) - PI;
             world.set_next_kinematic_pose(crawl.cell.body, position, turn * (1.0 - eased));
         }

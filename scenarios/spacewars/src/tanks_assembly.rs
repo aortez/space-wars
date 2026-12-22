@@ -312,12 +312,12 @@ impl TankAssembly {
         frame: &mut crate::RenderFrame,
         mut drawing: engine_core::tank::Drawing,
     ) {
-        use crate::{ROVER_LAYER, RenderColor, RenderPolygon, RenderPrimitive, render_point};
+        use crate::{RenderColor, RenderPolygon, RenderPrimitive, TANK_LAYER, render_point};
         let team = drawing.color;
         let amber = RenderColor::rgb(1.0, 0.69, 0.14);
         let steel = RenderColor::rgb(0.23, 0.33, 0.4);
         drawing.color = steel;
-        drawing.draw_chassis(frame, ROVER_LAYER);
+        drawing.draw_chassis(frame, TANK_LAYER);
         let mut plate = |points: [(f32, f32); 4], color| {
             let vertices = points
                 .into_iter()
@@ -327,7 +327,7 @@ impl TankAssembly {
                 })
                 .collect();
             frame.push_primitive(
-                ROVER_LAYER,
+                TANK_LAYER,
                 RenderPrimitive::Polygon(RenderPolygon::filled(vertices, color)),
             );
         };

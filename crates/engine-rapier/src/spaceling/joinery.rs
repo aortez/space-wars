@@ -13,6 +13,13 @@ use crate::{
 use engine_core::Vec2;
 use engine_material::{Beam, Connection, WOOD};
 
+mod freight;
+mod sled;
+mod stand;
+pub use freight::PLANK_THICKNESS;
+pub use sled::{RUNOUT, SledRun};
+pub use stand::TestStand;
+
 /// Allow for solver contact slop, never pull the pieces into position.
 const GAP: f32 = 0.01;
 
@@ -41,10 +48,6 @@ impl Board {
         support: ColliderId,
         up: Vec2,
     ) -> Option<Self> {
-        let half = world.centered_box(piece.body)?;
-        if piece.rounded || piece.half != half {
-            return None;
-        }
         let pose = world.motion(piece.body)?;
         let contact = world.surface_contacts(solid(piece)).find(|c| {
             c.collider == support && c.normal.dot(up) > 0.99 && c.separation.abs() <= GAP
@@ -54,6 +57,15 @@ impl Board {
         {
             return None;
         }
+        Self::level(world, piece, up)
+    }
+
+    fn level(world: &PhysicsWorld, piece: LooseWood, up: Vec2) -> Option<Self> {
+        let half = world.centered_box(piece.body)?;
+        if piece.rounded || piece.half != half {
+            return None;
+        }
+        let pose = world.motion(piece.body)?;
         // Either wide face may be down. Reject a corner resting on the
         // ground if the opposite end is more than a contact gap higher.
         let along = Vec2::from_radians(pose.angle);

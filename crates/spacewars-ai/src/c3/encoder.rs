@@ -479,7 +479,7 @@ impl CompiledObjectAttention {
             let mut weights = [0.0_f32; 32];
             let mut total = 0.0_f32;
             for (dst, &score) in weights[..obj_count].iter_mut().zip(active_scores) {
-                let w = (score - max).exp();
+                let w = libm::expf(score - max);
                 *dst = w;
                 total += w;
             }
@@ -531,7 +531,7 @@ impl CompiledObjectAttention {
             .fold(f32::NEG_INFINITY, f32::max);
         let mut total = 0.0_f32;
         for score in &mut scores[..obj_count] {
-            *score = (*score - max).exp();
+            *score = libm::expf(*score - max);
             total += *score;
         }
         if total > 0.0 && total.is_finite() {

@@ -357,7 +357,8 @@ impl ExplosionEvent {
         match (self.debris, self.phase) {
             (Debris::Blast, _) => (1.0, 0.0),
             (Debris::Coins, EventPhase::Warning) => {
-                let width = (std::f32::consts::PI * self.tick as f32 / WARNING_TICKS as f32).cos();
+                let width =
+                    libm::cosf(std::f32::consts::PI * self.tick as f32 / WARNING_TICKS as f32);
                 (width.abs().max(0.04), if width >= 0.0 { 0.0 } else { 1.0 })
             }
             (Debris::Coins, EventPhase::Exploding | EventPhase::Gathering) => (1.0, 1.0),

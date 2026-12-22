@@ -38,7 +38,7 @@ pub enum ClockCommand {
     },
     /// Preview an event from idle, including with Off or that event disabled.
     Trigger {
-        /// Event ID: falling, color-cycle, meltdown, duck, marquee, digit-slide, rain, crow, explosion, aquarium, cell-swap, grass, slot-machine, spider, coins, tanks, chess, snow or evergreen.
+        /// Event ID: falling, color-cycle, meltdown, duck, marquee, digit-slide, rain, crow, explosion, aquarium, cell-swap, grass, slot-machine, spider, coins, tanks, chess, snow, evergreen or cocoa.
         #[arg(value_parser = parse_event)]
         event: ClockEventKind,
         /// Reject a stale Clock instance; defaults to the current instance.
@@ -279,6 +279,27 @@ fn print_stranded(stranded: &engine_common::ClockStrandedState) {
                 trip.at_milli,
                 trip.goal_milli,
             );
+        }
+        if let Some(job) = spaceling.workshop {
+            let stand = job
+                .timber
+                .map_or_else(String::new, |wood| format!(" on wood {wood}"));
+            let travel = job
+                .travel_mm
+                .map_or_else(String::new, |mm| format!(", travel={mm} mm"));
+            println!(
+                "Engine {}{} {:?}  {} ms of thrust left, firing={}{}",
+                job.engine, stand, job.stage, job.remaining_ms, job.firing, travel
+            );
+            if let Some(load) = job.delivery {
+                let error = load
+                    .error_mm
+                    .map_or_else(String::new, |mm| format!(", error={mm:+} mm"));
+                println!(
+                    "Plank {} for {:?} via {:?}  target={} mm, pickup={} mm{}",
+                    load.plank, load.site, load.route, load.target_mm, load.pickup_mm, error
+                );
+            }
         }
     }
     if let Some(flag) = &stranded.flag {

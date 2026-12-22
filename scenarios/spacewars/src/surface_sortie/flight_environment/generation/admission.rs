@@ -437,7 +437,7 @@ pub(super) fn segment_clear(
     // A capsule is the exact swept disk for this whole straight segment.
     world.capsule_is_clear_except(
         (a + b) * 0.5,
-        d.y.atan2(d.x) - FRAC_PI_2,
+        libm::atan2f(d.y, d.x) - FRAC_PI_2,
         d.length() * 0.5,
         radius,
         CollisionGroups::ALL,

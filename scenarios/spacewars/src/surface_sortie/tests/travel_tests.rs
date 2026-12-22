@@ -5,7 +5,6 @@ fn pair(preset: SurfaceMotionPreset) -> SurfaceSortieState {
     let mut second = world.planets[0];
     second.position += Vec2::Y * 300.0;
     world.planets.push(second);
-    world.rover_builds.push(RoverBuildState::default());
     let mut state = SurfaceSortieScenario::on_surface(world, preset, 0, Vec2::Y, Some(-0.34));
     // Controlled route: both terminals sit beside the respective departure/
     // arrival spots. Only fixture construction writes poses or geometry.

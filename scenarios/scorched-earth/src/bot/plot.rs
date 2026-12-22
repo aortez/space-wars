@@ -22,6 +22,9 @@ const OVERRUN_TICKS: u32 = 30;
 const REACH: f32 = 1.5;
 /// A plot that found nothing it could fire is redone this much later.
 const RETRY_TICKS: u64 = 60;
+/// A plot begins again if the hull's velocity at the barrel pivot changes by
+/// more than this, in duel units per second.
+const PIVOT_VELOCITY_MARGIN: f32 = 0.5;
 
 /// One traced arc: its elevation and power, and where its shell stopped.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -90,6 +93,12 @@ impl Pose {
             spin: self.spin,
         }
     }
+
+    /// The velocity the hull carries the barrel's pivot at, spin included.
+    fn pivot_velocity(self) -> Vec2 {
+        let pivot = self.position + Vec2::Y.rotate_radians(self.angle) * cannon::PIVOT_HEIGHT;
+        self.carriage().velocity_at(pivot)
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -151,12 +160,16 @@ impl Plot {
         }
     }
 
-    /// Whether the tank has moved off the plot's pose, by the margins that
-    /// also reset a learned aim.
+    /// Whether the tank has moved off the plot's pose, or the hull velocity at
+    /// the barrel pivot has shifted enough to change the traced arcs.
     fn moved(&self, state: &Duel, physics: &PhysicsWorld, player: usize) -> bool {
-        let motion = state.motion(physics, state.tanks[player].body).unwrap();
-        motion.position.distance_to(self.shooter.position) > 1.0
-            || (motion.angle - self.shooter.angle).abs() > 8.0_f32.to_radians()
+        let now = Pose::of(state, physics, player).unwrap();
+        now.position.distance_to(self.shooter.position) > 1.0
+            || (now.angle - self.shooter.angle).abs() > 8.0_f32.to_radians()
+            || now
+                .pivot_velocity()
+                .distance_to(self.shooter.pivot_velocity())
+                > PIVOT_VELOCITY_MARGIN
     }
 
     /// Traces arcs until this tick's rays are spent or every arc is traced.
@@ -240,9 +253,10 @@ impl Plot {
         let (barrel_geom, direction) = barrel(self.shooter, self.facing, elevation);
         let Barrel { pivot, muzzle } = barrel_geom;
         let carried = self.shooter.carriage().velocity_at(pivot);
-        let power = firing_power(muzzle, direction, carried, self.target)
+        let max_power = state.placement.max_power();
+        let power = firing_power(muzzle, direction, carried, self.target, max_power)
             .ok_or("unreachable")?
-            .clamp(cannon::MIN_POWER, state.placement.max_power());
+            .clamp(cannon::MIN_POWER, max_power);
         *casts += 1;
         // Share the exact radius-aware barrel sweep with `Duel::launch` so
         // off-axis obstacles and obstructed pivots agree between plot and fire.
@@ -316,14 +330,17 @@ fn barrel(pose: Pose, facing: f32, elevation: f32) -> (Barrel, Vec2) {
 /// matching how carried cannon rounds fly in Rapier. The `velocity` the hull
 /// carries the barrel's pivot at carries the shell too, as it does in `fire`.
 /// From a still hull there is none when the barrel points below the target, or
-/// away from it. A hull that lifts the shell can let two speeds reach a target
-/// above the barrel; this answers the faster, which may be more than the cannon
-/// fires.
+/// away from it. A hull that lifts the shell can let two positive speeds reach
+/// a target above the barrel; when only one lies within
+/// `cannon::MIN_POWER..=max_power`, this answers that speed. When both do, it
+/// prefers the shorter flight; when neither does, it answers the one closest to
+/// the cannon's limits.
 pub(crate) fn firing_power(
     muzzle: Vec2,
     direction: Vec2,
     velocity: Vec2,
     target: Vec2,
+    max_power: f32,
 ) -> Option<f32> {
     let cross = |a: Vec2, b: Vec2| a.x * b.y - a.y * b.x;
     let offset = target - muzzle;
@@ -340,11 +357,26 @@ pub(crate) fn firing_power(
     let root = discriminant.sqrt();
     let mut times = [(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)];
     times.sort_by(f32::total_cmp);
-    times.into_iter().filter(|t| *t > 0.0).find_map(|t| {
+    let in_range = |power: f32| (cannon::MIN_POWER..=max_power).contains(&power);
+    let mut powers = times.into_iter().filter(|t| *t > 0.0).filter_map(|t| {
         let along = offset - effective * t + Vec2::new(0.0, 0.5 * GRAVITY * t * t);
         let power = along.dot(direction) / t;
         (power > 0.0).then_some(power)
-    })
+    });
+    let first = powers.next()?;
+    match powers.next() {
+        Some(second) if !in_range(first) => {
+            if in_range(second)
+                || (second - second.clamp(cannon::MIN_POWER, max_power)).abs()
+                    < (first - first.clamp(cannon::MIN_POWER, max_power)).abs()
+            {
+                Some(second)
+            } else {
+                Some(first)
+            }
+        }
+        _ => Some(first),
+    }
 }
 
 /// The middle of the widest band of neighboring arcs that reach the target,
@@ -382,8 +414,9 @@ fn choose(arcs: &[TracedArc], band_bias: Option<bool>) -> Option<TracedArc> {
 
 impl Bot {
     /// Advances the plot for this tank's next shot. A plot begins a little
-    /// before the shot is due, once the last shell has landed and any dodge is
-    /// over, and begins again whenever the tank moves off its pose.
+    /// before the shot is due, once the last shell has landed, any dodge is
+    /// over, and (when driving) the hull has settled, and begins again
+    /// whenever the tank moves off its pose or its pivot velocity shifts.
     fn advance_plot(&mut self, state: &Duel, physics: &PhysicsWorld, player: usize) {
         if self.pending.is_some()
             || self.dodging()
@@ -399,6 +432,15 @@ impl Bot {
                     .is_some_and(|tick| plot.chosen.is_none() && state.tick >= tick + RETRY_TICKS)
         });
         if redo {
+            if state.config.cpu_driving && !state.hull_settled(physics, player) {
+                if self.plot.as_ref().is_some_and(|plot| !plot.fired) {
+                    self.plot = None;
+                }
+                if self.relocation.is_none() && state.tick >= self.hold_until {
+                    self.mode = "waiting to plot";
+                }
+                return;
+            }
             let mut plot = Plot::new(state, physics, player);
             if self
                 .last_shot
@@ -465,15 +507,15 @@ impl Duel {
         let tank = &mut self.tanks[player];
         tank.facing = facing;
         tank.elevation = arc.elevation;
+        let max_power = self.placement.max_power();
         tank.speed = firing_power(
             muzzle,
             direction,
             pose.carriage().velocity_at(pivot),
             target,
+            max_power,
         )
-        .map_or(arc.power, |power| {
-            power.clamp(cannon::MIN_POWER, self.placement.max_power())
-        });
+        .map_or(arc.power, |power| power.clamp(cannon::MIN_POWER, max_power));
     }
 }
 
@@ -499,10 +541,9 @@ impl Duel {
         let pose = Pose::of(self, physics, player)?;
         let (Barrel { pivot, muzzle }, direction) = barrel(pose, plot.facing, arc.elevation);
         let carried = pose.carriage().velocity_at(pivot);
-        let speed = firing_power(muzzle, direction, carried, plot.target)
-            .map_or(arc.power, |power| {
-                power.clamp(cannon::MIN_POWER, self.placement.max_power())
-            });
+        let max_power = self.placement.max_power();
+        let speed = firing_power(muzzle, direction, carried, plot.target, max_power)
+            .map_or(arc.power, |power| power.clamp(cannon::MIN_POWER, max_power));
         let tank = &mut self.tanks[player];
         tank.facing = plot.facing;
         tank.elevation = arc.elevation;

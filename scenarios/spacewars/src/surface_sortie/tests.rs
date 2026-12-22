@@ -427,7 +427,6 @@ fn parked_exit_walk_jump_return_and_reboard_preserves_identity_and_vehicle() {
     assert_eq!(after.physical_bodies, original.physical_bodies);
     assert_eq!(after.transfers, 2);
     assert_eq!(state.world.planets[0].owner_id, None);
-    assert!(state.world.rovers.is_empty());
 }
 
 #[test]

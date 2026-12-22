@@ -342,7 +342,7 @@ fn expand_refs_into_frame(
                 cursor += 1;
             }
             let first = out.len();
-            let (sin_a, cos_a) = r.angle.sin_cos();
+            let (sin_a, cos_a) = libm::sincosf(r.angle);
             for local in geom.polygons() {
                 let mut points = Vec::with_capacity(local.points.len());
                 for pt in &local.points {
@@ -1951,15 +1951,14 @@ pub fn verify_roundtrip(
             for (ep, ap) in el.primitives.iter().zip(al.primitives.iter()) {
                 match (ep, ap) {
                     (RenderPrimitive::Circle(a), RenderPrimitive::Circle(b)) => {
-                        let d = (a.center.x - b.center.x)
-                            .hypot(a.center.y - b.center.y)
+                        let d = libm::hypotf(a.center.x - b.center.x, a.center.y - b.center.y)
                             .max((a.radius - b.radius).abs())
                             * px_per_world;
                         max_px_err = max_px_err.max(d);
                     }
                     (RenderPrimitive::Line(a), RenderPrimitive::Line(b)) => {
-                        let d1 = (a.start.x - b.start.x).hypot(a.start.y - b.start.y);
-                        let d2 = (a.end.x - b.end.x).hypot(a.end.y - b.end.y);
+                        let d1 = libm::hypotf(a.start.x - b.start.x, a.start.y - b.start.y);
+                        let d2 = libm::hypotf(a.end.x - b.end.x, a.end.y - b.end.y);
                         max_px_err = max_px_err.max(d1.max(d2) * px_per_world);
                     }
                     (RenderPrimitive::Polygon(a), RenderPrimitive::Polygon(b)) => {
@@ -1967,7 +1966,7 @@ pub fn verify_roundtrip(
                             return Err("polygon vertex count mismatch".into());
                         }
                         for (pa, pb) in a.points.iter().zip(b.points.iter()) {
-                            let d = (pa.x - pb.x).hypot(pa.y - pb.y) * px_per_world;
+                            let d = libm::hypotf(pa.x - pb.x, pa.y - pb.y) * px_per_world;
                             max_px_err = max_px_err.max(d);
                         }
                     }
@@ -1975,8 +1974,9 @@ pub fn verify_roundtrip(
                         if a.text != b.text || a.anchor != b.anchor {
                             return Err("text content/anchor mismatch".into());
                         }
-                        let d = (a.position.x - b.position.x).hypot(a.position.y - b.position.y)
-                            * px_per_world;
+                        let d =
+                            libm::hypotf(a.position.x - b.position.x, a.position.y - b.position.y)
+                                * px_per_world;
                         max_px_err = max_px_err.max(d);
                     }
                     _ => return Err("primitive kind mismatch".into()),

@@ -71,24 +71,6 @@ pub(super) fn spec(tuning: WheelTuning) -> RoverSpec {
     spec
 }
 
-pub(super) const fn enabled(config: ScorchedConfig) -> bool {
-    config.suspension
-        && !config.undercut
-        && config.drop_height.is_none()
-        && config.bombardment_seconds == 0
-        && !((config.hillside || config.roof) && config.demo)
-}
-
-#[cfg(test)]
-pub(super) fn insert(
-    physics: &mut PhysicsWorld,
-    entity: PhysicsId,
-    position: Vec2,
-    tuning: WheelTuning,
-) -> RoverAssembly {
-    insert_scaled(physics, entity, position, tuning, 1.0)
-}
-
 pub(super) fn insert_scaled(
     physics: &mut PhysicsWorld,
     entity: PhysicsId,
@@ -112,6 +94,9 @@ pub(super) fn insert_scaled(
     spec.wheel_motor_torque *= scale.powi(4);
     spec.wheel_brake_torque *= scale.powi(4);
     spec.wheel_motor_damping *= scale.powi(4);
+    if let Some(damping) = &mut spec.wheel_brake_damping {
+        *damping *= scale.powi(4);
+    }
     RoverAssembly::insert_at(
         physics,
         entity,

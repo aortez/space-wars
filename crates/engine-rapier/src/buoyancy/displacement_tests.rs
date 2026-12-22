@@ -361,7 +361,7 @@ fn rotating_displacer_settles_after_tilt_and_spin_across_timesteps() {
                 f.step(dt);
                 let m = f.physics.motion(f.body.body()).unwrap();
                 // Upright and upside-down are equivalent for this uniform box.
-                let tilt = m.angle.sin().abs();
+                let tilt = libm::sinf(m.angle).abs();
                 if tick as f64 * dt < 10.0 {
                     early = early.max(tilt);
                 }

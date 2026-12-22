@@ -110,8 +110,9 @@ fn wire_at(from: Vec2, to: Vec2, sag: f32, t: f32) -> Vec2 {
 /// Hangs the string at `opacity`, from 0 for none to 1 for all of it, so a
 /// change of theme fades it in or out (#457). Its shape is the same at every
 /// opacity, and so are its colors under a lightning flash at `flash`, from 0
-/// for none to 1 at full.
-pub(super) fn render(frame: &mut RenderFrame, layout: Layout, opacity: f32, flash: f32) {
+/// for none to 1 at full. `tick` drives a gentle, calm shimmer on each bulb's
+/// translucent glow halos (held still while paused).
+pub(super) fn render(frame: &mut RenderFrame, layout: Layout, opacity: f32, flash: f32, tick: u64) {
     let unit = layout.frame_width;
     let hang = hang(layout);
     // The flash lights only what it cannot see through, and a fading string
@@ -152,15 +153,23 @@ pub(super) fn render(frame: &mut RenderFrame, layout: Layout, opacity: f32, flas
             )),
         );
     }
+    let seconds = tick as f32 / 60.0;
     for (index, &center) in hang.bulbs.iter().enumerate() {
         let color = BULB_COLORS[index % BULB_COLORS.len()];
+        // Calm, staggered slow breathing on the glow halos (~4-5s period per bulb).
+        let speed = 1.15 + 0.17 * (index % 4) as f32;
+        let phase = index as f32 * 1.67;
+        let twinkle = 0.72 + 0.34 * (0.5 + 0.5 * libm::sinf(seconds * speed + phase));
         for (radius, alpha) in HALOS {
             frame.push_primitive(
                 LIGHTS_LAYER,
                 RenderPrimitive::Circle(RenderCircle::filled(
                     point(center),
                     unit * radius,
-                    faded(RenderColor { a: alpha, ..color }),
+                    faded(RenderColor {
+                        a: (alpha * twinkle).min(1.0),
+                        ..color
+                    }),
                 )),
             );
         }
@@ -195,8 +204,8 @@ pub(super) fn render(frame: &mut RenderFrame, layout: Layout, opacity: f32, flas
                             point(
                                 center
                                     + Vec2::new(
-                                        angle.cos() * unit * BULB_HALF_WIDTH * scale,
-                                        angle.sin() * unit * BULB_HALF_HEIGHT * scale,
+                                        libm::cosf(angle) * unit * BULB_HALF_WIDTH * scale,
+                                        libm::sinf(angle) * unit * BULB_HALF_HEIGHT * scale,
                                     ),
                             )
                         })

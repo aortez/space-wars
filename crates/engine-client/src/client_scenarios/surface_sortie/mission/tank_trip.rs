@@ -127,8 +127,18 @@ impl Drivers {
             );
             job
         });
-        // P1 starts closer to a ship hatch, P2 to a tank. A few steps
-        // change which vehicle P1's next press will actually board.
+        // Both pilots start near their tanks. Walk left to put P1 closer
+        // to the ship hatch while P2 still has the tank prompt.
+        self.hold(
+            game,
+            6,
+            &[GameKey::P1TurnLeft, GameKey::P2TurnLeft],
+            Pad {
+                dpad_left: true,
+                ..neutral()
+            },
+        );
+        self.wait(game, 24);
         assert_eq!(
             state(game).player_hud(0).prompt.unwrap().title,
             "At your hatch"
@@ -139,14 +149,14 @@ impl Drivers {
         );
         self.hold(
             game,
-            8,
+            5,
             &[GameKey::P1TurnRight, GameKey::P2TurnRight],
             Pad {
                 dpad_right: true,
                 ..neutral()
             },
         );
-        self.wait(game, 40);
+        self.wait(game, 24);
         jobs
     }
 }

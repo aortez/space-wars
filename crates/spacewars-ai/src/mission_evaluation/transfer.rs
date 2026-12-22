@@ -328,14 +328,14 @@ impl TransferSource {
 }
 
 fn angle_distance(a: f32, b: f32) -> f32 {
-    (a - b).sin().atan2((a - b).cos()).abs()
+    libm::atan2f(libm::sinf(a - b), libm::cosf(a - b)).abs()
 }
 
 fn turn_seconds(from: Vec2, to: Vec2, spin: f32, limits: FlightControlLimits) -> f32 {
     if to.length_squared() < 0.001 {
         return spin.abs() / limits.turn_acceleration;
     }
-    let angle = from.dot(to).clamp(-1.0, 1.0).acos();
+    let angle = libm::acosf(from.dot(to).clamp(-1.0, 1.0));
     rest_to_rest(angle, limits.turn_acceleration, limits.turn_speed)
         + spin.abs() / limits.turn_acceleration
 }

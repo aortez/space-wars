@@ -182,6 +182,108 @@ impl Trip {
 }
 
 impl Stranded {
+    pub(in crate::stranded) fn plank_edge(&self, site: Block, way: f32) -> f32 {
+        edge(site, way, self.layout.pitch)
+    }
+
+    /// Start with the near end in a relaxed hand. The shared flight can
+    /// steer toward the edge while climbing. Check the whole approach,
+    /// including the wood below the hand and the return landing beside it.
+    pub(in crate::stranded) fn plank_takeoff(
+        &self,
+        world: &PhysicsWorld,
+        site: Block,
+        plank: LooseWood,
+        mark: Vec2,
+        mass: f32,
+        remount: Option<PhysicsId>,
+    ) -> Option<Vec2> {
+        let gravity = world.gravity().length();
+        let floor = self.layout.floor_y;
+        let way = (site.feet.x - mark.x).signum();
+        let half = plank.half.x.max(plank.half.y);
+        let pickup = mark.x + way * (half + HAND_OFFSET);
+        let lip = self.plank_edge(site, way);
+        let spec = self.spaceling.spec();
+        let goal = boots(site.feet.x, way, spec);
+        let rise = site.feet.y - floor;
+        let energy = Carry::ascent_energy(
+            goal - pickup,
+            rise,
+            lip - goal,
+            gravity,
+            mass / world.body_mass(body())?,
+        );
+        let [lo, hi] = self.floor_span();
+        let swing = floor + rise - Carry::RISE;
+        let back = mark.x - way * half;
+        let landing = pickup + way * (half + spec.radius);
+        let bottom = mark.y - 0.5 * engine_rapier::spaceling::joinery::PLANK_THICKNESS;
+        let top = site.feet.y + Carry::RISE + 1.5;
+        // An upright casing can touch the proposed cut. Before pickup
+        // it must be moved below the saw. Check its real pose again then.
+        let clear: &[PhysicsId] = match remount {
+            Some(motor) => &[body().entity, perch(), plank.body.entity, motor],
+            None => &[body().entity, perch(), plank.body.entity],
+        };
+        (site.covered
+            && (lo..=hi).contains(&landing)
+            && (pickup - lip) * way + spec.radius < EDGE_GAP
+            && Carry::can_lift(mass, gravity)
+            && energy + flight::RESERVE <= 1.
+            && self.clear_perch(world, &site)
+            && lane_clear(
+                world,
+                clear,
+                pickup - way * spec.radius,
+                landing,
+                floor,
+                WALK_HEIGHT,
+            )
+            && lane_clear(world, clear, back, landing, bottom, top - bottom)
+            && lane_clear(
+                world,
+                clear,
+                back,
+                lip + way * EDGE_GAP,
+                floor + flight::CLEARANCE,
+                top - floor - flight::CLEARANCE,
+            )
+            && lane_clear(
+                world,
+                clear,
+                lip,
+                site.feet.x + way * ROOM_BEYOND,
+                swing,
+                top - swing,
+            ))
+        .then_some(Vec2::new(pickup, floor))
+    }
+
+    /// The grip has to work at the surveyed takeoff. Once closed,
+    /// use the ordinary loaded ascent, set-down, climb and shelter memory.
+    pub(in crate::stranded) fn take_plank(
+        &mut self,
+        world: &mut PhysicsWorld,
+        site: Block,
+        wood: BodyId,
+        pickup: Vec2,
+    ) -> Option<()> {
+        let old = self.trip?;
+        let Plan::FlyBase { log } = old.plan else {
+            return None;
+        };
+        if old.wood != wood || old.stage != Stage::Delivered || old.site.is_some() {
+            return None;
+        }
+        let motion = world.motion(wood)?;
+        let mut trip = Trip::pickup(wood, motion.position.x, site.feet.x, pickup, self.age);
+        trip.plan = Plan::FlyBase { log };
+        trip.site = Some(site);
+        self.facing = -trip.way();
+        self.pick_up(world, trip, motion).then_some(())
+    }
+
     pub(in crate::stranded) fn lost_step_site(
         &self,
         world: &PhysicsWorld,

@@ -29,40 +29,28 @@ impl Duel {
             angle: self.motion(physics, self.tanks[player].body).unwrap().angle,
             allowed: true,
             separation: 0.03 * self.placement.scale,
-            min_up: 40.0_f32.to_radians().cos(),
+            min_up: libm::cosf(40.0_f32.to_radians()),
         }
     }
 
     pub(crate) fn support_context(&self, physics: &PhysicsWorld, player: usize) -> SupportContext {
         let mut context = self.reference_support_context(physics, player);
-        if let Some(gear) = &self.running_gear[player] {
-            let [_, left, right] = gear.bodies();
-            let span = self.motion(physics, right).unwrap().position
-                - self.motion(physics, left).unwrap().position;
-            // Cell corners may have 45° contact normals on a shallow hill.
-            // Limit the grade across the actual wheelbase instead, and retain
-            // live contacts below an upright chassis. Neither proximity rays
-            // nor the chassis alone can authorize airborne propulsion.
-            context.allowed = span.x > 0.0
-                && span.y.abs() <= span.x * 40.0_f32.to_radians().tan()
-                && context.angle.cos() >= 40.0_f32.to_radians().cos();
-            context.min_up = 0.0;
-        }
+        let [_, left, right] = self.running_gear[player].bodies();
+        let span = self.motion(physics, right).unwrap().position
+            - self.motion(physics, left).unwrap().position;
+        // Cell corners may have 45° contact normals on a shallow hill.
+        // Limit the grade across the actual wheelbase instead, and retain
+        // live contacts below an upright chassis. Neither proximity rays
+        // nor the chassis alone can authorize airborne propulsion.
+        context.allowed = span.x > 0.0
+            && span.y.abs() <= span.x * libm::tanf(40.0_f32.to_radians())
+            && libm::cosf(context.angle) >= libm::cosf(40.0_f32.to_radians());
+        context.min_up = 0.0;
         context
     }
 
-    fn support_colliders(&self, player: usize) -> [Option<ColliderId>; 2] {
-        self.running_gear[player].as_ref().map_or(
-            [
-                Some(ColliderId::new(
-                    self.tanks[player].body.entity,
-                    ColliderRole::PRIMARY,
-                    0,
-                )),
-                None,
-            ],
-            |gear| gear.wheel_colliders().map(Some),
-        )
+    fn support_colliders(&self, player: usize) -> [ColliderId; 2] {
+        self.running_gear[player].wheel_colliders()
     }
 
     fn has_support_with_context(
@@ -71,14 +59,11 @@ impl Duel {
         player: usize,
         context: SupportContext,
     ) -> bool {
-        self.support_colliders(player)
-            .into_iter()
-            .flatten()
-            .any(|collider| {
-                physics
-                    .surface_contacts(collider)
-                    .any(|c| context.accepts(c))
-            })
+        self.support_colliders(player).into_iter().any(|collider| {
+            physics
+                .surface_contacts(collider)
+                .any(|c| context.accepts(c))
+        })
     }
 
     pub(crate) fn has_track_support(&self, physics: &PhysicsWorld, player: usize) -> bool {

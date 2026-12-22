@@ -28,6 +28,7 @@ fn ready(profile: ClockEventProfile, seed: u64) -> ClockState {
                 chess: false,
                 snow: false,
                 evergreen: false,
+                cocoa: false,
             },
             ..ClockConfig::default()
         },
@@ -247,7 +248,8 @@ fn arena_side_walls_keep_falling_cell_geometry_inside_the_view() {
                 for cell in digits::cells(segment.id.kind) {
                     let center = position
                         + (layout.cell_center(segment.id, *cell) - anchor).rotate_radians(angle);
-                    let extent = layout.pitch * 0.4 * (angle.sin().abs() + angle.cos().abs());
+                    let extent =
+                        layout.pitch * 0.4 * (libm::sinf(angle).abs() + libm::cosf(angle).abs());
                     // Contacts permit a small transient solver penetration;
                     // bars must not escape through the walls or tunnel outside.
                     assert!(
@@ -972,6 +974,7 @@ fn slot_machine_reports_a_preview_only_when_a_person_asked_for_one() {
         chess: false,
         snow: false,
         evergreen: false,
+        cocoa: false,
     };
     let mut state = ready(ClockEventProfile::Demo, 7);
     let mut settings = state.settings();

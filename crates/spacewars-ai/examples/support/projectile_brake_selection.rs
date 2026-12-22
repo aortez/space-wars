@@ -110,7 +110,7 @@ pub(super) fn select(
             - f64::from(frame.velocity.y)
             - f64::from(frame.spin) * offset[0],
     ];
-    let speed = relative[0].hypot(relative[1]);
+    let speed = libm::hypot(relative[0], relative[1]);
     let brake = relative.map(|v| {
         if speed == 0.0 {
             0.0
@@ -120,7 +120,7 @@ pub(super) fn select(
         }
     });
     let angle = f64::from(ship.angle);
-    let forward = [-angle.sin(), angle.cos()];
+    let forward = [-libm::sin(angle), libm::cos(angle)];
     let governor =
         ((f64::from(limits.cruise_speed) - relative[0] * forward[0] - relative[1] * forward[1])
             / 10.0)
@@ -135,7 +135,7 @@ pub(super) fn select(
             f64::from(q.relative_position.x),
             f64::from(q.relative_position.y),
         ];
-        let distance = r[0].hypot(r[1]);
+        let distance = libm::hypot(r[0], r[1]);
         result.warnings.push(BrakeWarning {
             id: q.id,
             entry_seconds,

@@ -128,7 +128,7 @@ pub(crate) fn build(
             let mut groups = groups.into_iter().peekable();
             for (index, primitive) in layer.primitives.iter().enumerate() {
                 while let Some(group) = groups.next_if(|g| g.first == index) {
-                    let rotation = group.angle.sin_cos();
+                    let rotation = libm::sincosf(group.angle);
                     for local in group.geometry.polygons() {
                         group.world_polygon_into(rotation, local, &mut scratch);
                         builder.polygon(&scratch)?;
@@ -137,7 +137,7 @@ pub(crate) fn build(
                 builder.primitive(primitive)?;
             }
             for group in groups {
-                let rotation = group.angle.sin_cos();
+                let rotation = libm::sincosf(group.angle);
                 for local in group.geometry.polygons() {
                     group.world_polygon_into(rotation, local, &mut scratch);
                     builder.polygon(&scratch)?;
@@ -234,7 +234,7 @@ pub(super) fn frame_scene(
                              scratch: &mut RenderPrimitive|
          -> Result<(), String> {
             let start = builder.next_draw;
-            let rotation = group.angle.sin_cos();
+            let rotation = libm::sincosf(group.angle);
             for local in group.geometry.polygons() {
                 if let RenderPrimitive::Polygon(polygon) = scratch {
                     group.world_polygon_into(rotation, local, polygon);
@@ -345,7 +345,7 @@ fn hint_matches(
     mode: PlanMode,
 ) -> bool {
     let position = Vec2::new(hint.position.x, hint.position.y);
-    let rotation = mode.prepares_camera().then(|| hint.angle.sin_cos());
+    let rotation = mode.prepares_camera().then(|| libm::sincosf(hint.angle));
     primitives
         .iter()
         .zip(hint.geometry.polygons())
@@ -760,7 +760,7 @@ impl<'a> Projection<'a> {
                 continue;
             }
             let position = Vec2::new(hint.position.x, hint.position.y);
-            let rotation = hint.angle.sin_cos();
+            let rotation = libm::sincosf(hint.angle);
             match compare(hint, primitives, position, rotation) {
                 Match::No => continue,
                 Match::Equal => return None,
@@ -812,7 +812,7 @@ impl<'a> Projection<'a> {
                 return None;
             }
             let position = Vec2::new(group.position.x, group.position.y);
-            let rotation = group.angle.sin_cos();
+            let rotation = libm::sincosf(group.angle);
             let reach = (2. * group.geometry.extent()) as f32;
             if [-reach, reach].into_iter().any(|r| {
                 self.point(RenderPoint::new(position.x + r, position.y + r))

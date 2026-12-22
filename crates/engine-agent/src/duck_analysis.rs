@@ -751,7 +751,7 @@ fn run_profiled_model_with_options(
                 accum.gate_sum[u] += z;
                 accum.gate_min[u] = accum.gate_min[u].min(z);
                 accum.gate_max[u] = accum.gate_max[u].max(z);
-                accum.log_keep_sum[u] += (-z).clamp(-0.999_999, 0.0).ln_1p();
+                accum.log_keep_sum[u] += libm::log1p((-z).clamp(-0.999_999, 0.0));
                 accum.act_sum[u] += f64::from(h);
                 accum.act_sq_sum[u] += f64::from(h) * f64::from(h);
                 let sign = if h > 0.05 {
@@ -1532,7 +1532,7 @@ fn summarize_memory_dynamics(
             let (gate_bias, fusion2_weight_rms) = stats[unit];
             let mean_gate = total.gate_sum[unit] / ticks_f;
             let mean_log_keep = total.log_keep_sum[unit] / ticks_f;
-            let full_open_log = (-0.999_999_f64).ln_1p();
+            let full_open_log = libm::log1p(-0.999_999_f64);
             let effective_half_life_s = if mean_log_keep <= full_open_log + 1e-6 {
                 0.0
             } else if mean_log_keep < -1e-6 {

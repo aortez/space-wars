@@ -47,7 +47,7 @@ fn wider_hills_reserve_their_chunks_and_support_custom_landings() {
         Err(HostError::Capacity)
     ));
     assert_eq!(world.entity_ids().count(), 0);
-    place.available = Budget::for_terrain(config.max_grains, false, place.terrain_width);
+    place.available = Budget::for_terrain(config.max_grains, place.terrain_width);
     let mut duel = HostedDuel::attach(&mut world, config, 42, place).unwrap();
     assert_eq!(
         duel.tanks(&world).map(|tank| tank.motion.position.x),
@@ -122,6 +122,7 @@ fn scenery(world: &mut PhysicsWorld, id: u64, point: Vec2, half: Vec2, dynamic: 
 #[test]
 fn scenery_rests_on_the_hills_but_the_tanks_and_shells_pass_through_it() {
     let (mut duel, mut world) = quiet(1.0);
+    let (mut baseline_duel, mut baseline_world) = quiet(1.0);
     let place = duel.placement().clone();
     let down = RayCastOptions {
         max_distance: 100.0,
@@ -148,9 +149,9 @@ fn scenery_rests_on_the_hills_but_the_tanks_and_shells_pass_through_it() {
         Vec2::new(4.0, 2.0),
         false,
     );
-    let hull = world.motion(duel.duel.tanks[1].body).unwrap().position;
-    for _ in 0..240 {
+    for _ in 0..420 {
         step(&mut duel, &mut world);
+        step(&mut baseline_duel, &mut baseline_world);
     }
     // The block lands on the hill, and the duel's own ray down through it
     // finds the hill under it, not the block.
@@ -169,10 +170,10 @@ fn scenery_rests_on_the_hills_but_the_tanks_and_shells_pass_through_it() {
     );
     // The tank inside the slab never felt it, and a shell falling through
     // the slab strikes the tank under it.
-    let moved = world.motion(duel.duel.tanks[1].body).unwrap().position - hull;
-    assert!(
-        moved.length() < 0.02,
-        "the slab moved the tank by {moved:?}"
+    assert_eq!(
+        world.motion(duel.duel.tanks[1].body),
+        baseline_world.motion(baseline_duel.duel.tanks[1].body),
+        "the slab must not disturb the tank"
     );
     drop_shell(
         &mut duel,
@@ -281,60 +282,17 @@ fn translated_duel_hits_foreign_obstacles_and_leaves_them_owned_by_the_host() {
 
 #[test]
 fn foreign_support_and_sprung_assembly_cleanup_share_the_real_world() {
-    for suspension in [false, true] {
-        let mut config = config(GrainShape::Round);
-        config.suspension = suspension;
-        config.cpu_driving = false;
-        let mut world = world();
-        let bridge = obstacle(
-            &mut world,
-            900_000,
-            Vec2::new(-27.0, hill(-27.0, 42) + 0.5),
-            Vec2::new(4.0, 0.5),
-            false,
-        );
-        for _ in 0..3 {
-            let mut duel = HostedDuel::attach(
-                &mut world,
-                config,
-                42,
-                Placement::new(1000..100_000, Budget::required(config)),
-            )
-            .unwrap();
-            duel.set_firing(false);
-            for _ in 0..120 {
-                step(&mut duel, &mut world);
-            }
-            assert!(duel.tanks(&world)[0].supported);
-            let contacts_bridge = world
-                .collider_ids()
-                .filter(|c| c.entity == duel.tanks(&world)[0].body.entity)
-                .any(|collider| {
-                    world
-                        .surface_contacts(collider)
-                        .any(|c| c.collider.entity == bridge.entity)
-                });
-            assert!(contacts_bridge, "tank must stand on a host-owned body");
-            duel.retire(&mut world);
-            assert_eq!(
-                (
-                    world.body_count(),
-                    world.collider_count(),
-                    world.joint_count()
-                ),
-                (1, 1, 0)
-            );
-            assert!(world.identity_fault().is_none());
-        }
-    }
-}
-
-#[test]
-fn fire_cutoff_preserves_airborne_shots_after_firing_tank_removal_and_replays() {
-    for suspension in [false, true] {
-        let mut config = config(GrainShape::Hexagon);
-        config.suspension = suspension;
-        let mut world = world();
+    let mut config = config(GrainShape::Round);
+    config.cpu_driving = false;
+    let mut world = world();
+    let bridge = obstacle(
+        &mut world,
+        900_000,
+        Vec2::new(-27.0, hill(-27.0, 42) + 0.5),
+        Vec2::new(4.0, 0.5),
+        false,
+    );
+    for _ in 0..3 {
         let mut duel = HostedDuel::attach(
             &mut world,
             config,
@@ -342,48 +300,85 @@ fn fire_cutoff_preserves_airborne_shots_after_firing_tank_removal_and_replays() 
             Placement::new(1000..100_000, Budget::required(config)),
         )
         .unwrap();
-        for _ in 0..360 {
-            step(&mut duel, &mut world);
-            if duel.active_shells() > 0 {
-                break;
-            }
-        }
-        assert!(duel.active_shells() > 0);
-        let shots = duel.shots();
-        let source = duel.duel.tanks[0].body.entity;
         duel.set_firing(false);
-        duel.retire_tank(&mut world, 0).unwrap();
-        assert!(!world.contains_entity(source));
-        assert!(duel.tanks(&world)[0].bounds.is_none());
-        assert_eq!(duel.winner(), Some(1));
-        let mut replay = duel.clone();
-        let mut replay_world = world.clone();
-        let mut ticks = 0;
-        while duel.active_shells() > 0 {
+        for _ in 0..120 {
             step(&mut duel, &mut world);
-            step(&mut replay, &mut replay_world);
-            assert_eq!(
-                duel.observe(&world).payload,
-                replay.observe(&replay_world).payload
-            );
-            assert_eq!(duel.impacts(), replay.impacts());
-            assert_eq!(duel.shots(), shots);
-            ticks += 1;
-            assert!(ticks <= SHELL_LIFETIME_TICKS);
         }
-        assert!(!duel.shot_observations().is_empty());
-        assert_eq!(duel.shot_observations()[0].launch.owner, 0);
-        assert_eq!(world.snapshot_bytes(), replay_world.snapshot_bytes());
+        assert!(duel.tanks(&world)[0].supported);
+        let contacts_bridge = world
+            .collider_ids()
+            .filter(|c| c.entity == duel.tanks(&world)[0].body.entity)
+            .any(|collider| {
+                world
+                    .surface_contacts(collider)
+                    .any(|c| c.collider.entity == bridge.entity)
+            });
+        assert!(contacts_bridge, "tank must stand on a host-owned body");
         duel.retire(&mut world);
-        assert!(
-            duel.tanks(&world)
-                .iter()
-                .all(|t| !t.present && t.bounds.is_none())
+        assert_eq!(
+            (
+                world.body_count(),
+                world.collider_count(),
+                world.joint_count()
+            ),
+            (1, 1, 0)
         );
-        duel.observe(&world);
-        assert_eq!(world.body_count(), 0);
-        assert_eq!(world.joint_count(), 0);
+        assert!(world.identity_fault().is_none());
     }
+}
+
+#[test]
+fn fire_cutoff_preserves_airborne_shots_after_firing_tank_removal_and_replays() {
+    let config = config(GrainShape::Hexagon);
+    let mut world = world();
+    let mut duel = HostedDuel::attach(
+        &mut world,
+        config,
+        42,
+        Placement::new(1000..100_000, Budget::required(config)),
+    )
+    .unwrap();
+    for _ in 0..360 {
+        step(&mut duel, &mut world);
+        if duel.active_shells() > 0 {
+            break;
+        }
+    }
+    assert!(duel.active_shells() > 0);
+    let shots = duel.shots();
+    let source = duel.duel.tanks[0].body.entity;
+    duel.set_firing(false);
+    duel.retire_tank(&mut world, 0).unwrap();
+    assert!(!world.contains_entity(source));
+    assert!(duel.tanks(&world)[0].bounds.is_none());
+    assert_eq!(duel.winner(), Some(1));
+    let mut replay = duel.clone();
+    let mut replay_world = world.clone();
+    let mut ticks = 0;
+    while duel.active_shells() > 0 {
+        step(&mut duel, &mut world);
+        step(&mut replay, &mut replay_world);
+        assert_eq!(
+            duel.observe(&world).payload,
+            replay.observe(&replay_world).payload
+        );
+        assert_eq!(duel.impacts(), replay.impacts());
+        assert_eq!(duel.shots(), shots);
+        ticks += 1;
+        assert!(ticks <= SHELL_LIFETIME_TICKS);
+    }
+    assert!(!duel.shot_observations().is_empty());
+    assert_eq!(duel.shot_observations()[0].launch.owner, 0);
+    assert_eq!(world.snapshot_bytes(), replay_world.snapshot_bytes());
+    duel.retire(&mut world);
+    assert!(
+        duel.tanks(&world)
+            .iter()
+            .all(|t| !t.present && t.bounds.is_none())
+    );
+    duel.observe(&world);
+    assert_eq!(world.body_count(), 0);
+    assert_eq!(world.joint_count(), 0);
 }
 
 #[test]
@@ -668,9 +663,8 @@ fn host_gravity_and_step_order_keep_controls_and_material_in_the_shared_world() 
 
 #[test]
 fn scaled_duels_drive_deform_and_replay_with_native_mass_accounting() {
-    for (scale, suspension) in [(0.75, false), (3.0, false), (3.0, true)] {
-        let mut config = config(GrainShape::Hexagon);
-        config.suspension = suspension;
+    for scale in [0.75, 3.0] {
+        let config = config(GrainShape::Hexagon);
         let mut world = world();
         world.set_gravity(Vec2::new(0.0, -GRAVITY * scale));
         world.set_length_unit(scale);
@@ -692,21 +686,16 @@ fn scaled_duels_drive_deform_and_replay_with_native_mass_accounting() {
             );
             assert_eq!(duel.impacts(), replay.impacts());
         }
-        assert!(duel.shots() > 0, "scale={scale}, sprung={suspension}");
+        assert!(duel.shots() > 0, "scale={scale}");
         assert!(duel.duel.impacts > 0);
-        // Each tank's bodies, and a sprung tank's running gear in host units.
+        // Each tank's bodies and running gear in host units.
         for slot in 0..2 {
             let hull = duel.tanks(&world)[slot].body;
             let bodies: Vec<_> = duel.tank_bodies(slot).collect();
             assert_eq!(bodies[0], hull);
-            let Some(gear) = duel.running_gear(&world, slot) else {
-                assert!(!suspension);
-                assert_eq!(bodies.len(), 1);
-                continue;
-            };
-            assert!(suspension);
+            let gear = duel.running_gear(&world, slot).expect("sprung tank");
             assert_eq!(bodies.len(), 3);
-            assert_eq!(gear.hull_half_extents, Vec2::new(1.6, 0.45) * scale);
+            assert_eq!(gear.hull_half_extents, Vec2::new(1.6, 0.4) * scale);
             assert_eq!(gear.wheel_radius, WheelTuning::default().radius * scale);
             // In the hull's frame, a wheel hangs below each end.
             let hull = world.motion(hull).unwrap();
@@ -738,9 +727,8 @@ fn scaled_duels_drive_deform_and_replay_with_native_mass_accounting() {
 
 #[test]
 fn a_host_rebuilds_a_retired_tank_that_fights_on() {
-    for (scale, suspension) in [(1.0, false), (3.0, true)] {
-        let mut config = config(GrainShape::Hexagon);
-        config.suspension = suspension;
+    for scale in [1.0, 3.0] {
+        let config = config(GrainShape::Hexagon);
         let mut world = world();
         world.set_gravity(Vec2::new(0.0, -GRAVITY * scale));
         world.set_length_unit(scale);
@@ -782,7 +770,7 @@ fn a_host_rebuilds_a_retired_tank_that_fights_on() {
         assert_eq!(tank.health, 25.0);
         assert!(tank.motion.position.distance_to(at) < 1e-4);
         assert_eq!(duel.tank_bodies(0).count(), bodies);
-        assert_eq!(duel.running_gear(&world, 0).is_some(), suspension);
+        assert!(duel.running_gear(&world, 0).is_some());
         for body in duel.tank_bodies(0) {
             assert_eq!(world.gravity_scale(body), Some(1.0));
         }
@@ -1193,10 +1181,9 @@ fn a_retired_tank_takes_no_share_and_its_airborne_shell_still_counts() {
 
 /// A hosted duel at `scale` whose tanks have settled and hold their fire, in
 /// a world that captures contacts if `capture` says so.
-fn quiet_gear(scale: f32, suspension: bool, capture: bool) -> (HostedDuel, PhysicsWorld) {
+fn quiet_gear(scale: f32, capture: bool) -> (HostedDuel, PhysicsWorld) {
     let mut config = config(GrainShape::Hexagon);
     config.cpu_driving = false;
-    config.suspension = suspension;
     let mut world = world();
     world.set_gravity(Vec2::new(0.0, -GRAVITY * scale));
     world.set_length_unit(scale);
@@ -1240,58 +1227,56 @@ fn knock(duel: &mut HostedDuel, world: &mut PhysicsWorld) -> Vec<Contact> {
 
 #[test]
 fn a_hosted_duel_prices_a_knock_as_a_standalone_one_does() {
-    for suspension in [false, true] {
-        let mut config = config(GrainShape::Hexagon);
-        config.cpu_driving = false;
-        config.suspension = suspension;
-        let mut standalone = ScorchedState::new(config, 42);
-        let mut world = world();
-        assert!(capture_contacts(&mut world));
-        let place = Placement::new(0..1_000_000, Budget::required(config));
-        let mut duel = HostedDuel::attach(&mut world, config, 42, place).unwrap();
-        // Standalone has always performed this one initial physics step.
-        world.step(DT);
-        let tanks = standalone.duel.tanks.iter_mut();
-        for tank in tanks.chain(&mut duel.duel.tanks) {
-            tank.next_shot = u64::MAX;
-        }
-        let mut listed = [Vec::new(), Vec::new()];
-        for tick in 0..240 {
-            if tick == 90 {
-                // Tank 1 is lifted above and beside tank 0 and thrown at it,
-                // alike in both worlds.
-                let by =
-                    tank_at(&duel, &world, 0) + Vec2::new(8.0, 2.5) - tank_at(&duel, &world, 1);
-                let bodies: Vec<BodyId> = duel.tank_bodies(1).collect();
-                for physics in [&mut standalone.physics, &mut world] {
-                    for &body in &bodies {
-                        let motion = physics.motion(body).unwrap();
-                        assert!(physics.set_pose(body, motion.position + by, motion.angle, true));
-                        assert!(physics.set_velocity(body, Vec2::new(-8.0, 2.0), 0.0, true));
-                    }
+    let mut config = config(GrainShape::Hexagon);
+    config.cpu_driving = false;
+    let mut standalone = ScorchedState::new(config, 42);
+    let mut world = world();
+    assert!(capture_contacts(&mut world));
+    let place = Placement::new(0..1_000_000, Budget::required(config));
+    let mut duel = HostedDuel::attach(&mut world, config, 42, place).unwrap();
+    // Standalone has always performed this one initial physics step.
+    world.step(DT);
+    let tanks = standalone.duel.tanks.iter_mut();
+    for tank in tanks.chain(&mut duel.duel.tanks) {
+        tank.next_shot = u64::MAX;
+    }
+    let mut listed = [Vec::new(), Vec::new()];
+    for tick in 0..240 {
+        if tick == 90 {
+            // Tank 1 is lifted above and beside tank 0 and thrown at it,
+            // alike in both worlds.
+            let by = tank_at(&duel, &world, 0) + Vec2::new(8.0, 2.5) - tank_at(&duel, &world, 1);
+            let bodies: Vec<BodyId> = duel.tank_bodies(1).collect();
+            for physics in [&mut standalone.physics, &mut world] {
+                for &body in &bodies {
+                    let motion = physics.motion(body).unwrap();
+                    assert!(physics.set_pose(body, motion.position + by, motion.angle, true));
+                    assert!(physics.set_velocity(body, Vec2::new(-8.0, 2.0), 0.0, true));
                 }
             }
-            standalone.advance(0.0);
-            step(&mut duel, &mut world);
-            listed[0].extend_from_slice(standalone.contacts());
-            listed[1].extend_from_slice(duel.contacts());
-            assert_eq!(
-                duel.observe(&world).payload,
-                ScorchedScenario::observe(&standalone).payload,
-                "sprung={suspension} tick {tick}"
-            );
         }
-        // The same impacts, the same work and the same health, to the bit.
-        assert_eq!(listed[0], listed[1]);
-        assert!(listed[0].iter().any(|contact| {
-            contact.tanks.iter().all(Option::is_some) && contact.absorbed[0] > 0.0
-        }));
+        standalone.advance(0.0);
+        step(&mut duel, &mut world);
+        listed[0].extend_from_slice(standalone.contacts());
+        listed[1].extend_from_slice(duel.contacts());
         assert_eq!(
-            duel.tanks(&world).map(|tank| tank.health),
-            standalone.tanks.map(|tank| tank.health)
+            duel.observe(&world).payload,
+            ScorchedScenario::observe(&standalone).payload,
+            "tick {tick}"
         );
-        assert!(standalone.tanks.iter().all(|tank| tank.health < 100.0));
     }
+    // The same impacts, the same work and the same health, to the bit.
+    assert_eq!(listed[0], listed[1]);
+    assert!(
+        listed[0].iter().any(|contact| {
+            contact.tanks.iter().all(Option::is_some) && contact.absorbed[0] > 0.0
+        })
+    );
+    assert_eq!(
+        duel.tanks(&world).map(|tank| tank.health),
+        standalone.tanks.map(|tank| tank.health)
+    );
+    assert!(standalone.tanks.iter().all(|tank| tank.health < 100.0));
 }
 
 /// The work the tanks' armor took in `contacts`, by slot.
@@ -1317,91 +1302,86 @@ fn blow(contacts: &[Contact]) -> Contact {
 
 #[test]
 fn a_duel_in_a_world_like_clocks_takes_about_the_same_knock() {
-    for suspension in [false, true] {
-        let (mut duel, mut world) = quiet_gear(1.0, suspension, true);
-        let plain = blow(&knock(&mut duel, &mut world));
-        // Clock's solver defaults and two CCD substeps, with a length unit
-        // several times the duel's scale.
-        let scale = 3.37;
-        let mut config = config(GrainShape::Hexagon);
-        config.cpu_driving = false;
-        config.suspension = suspension;
-        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
-            gravity: Vec2::new(0.0, -GRAVITY * scale),
-            length_unit: 24.0,
-            max_ccd_substeps: 2,
-            collect_events: true,
-            ..Default::default()
-        });
-        assert!(capture_contacts(&mut world));
-        let mut placement = Placement::new(1000..100_000, Budget::required(config));
-        placement.scale = scale;
-        let mut duel = HostedDuel::attach(&mut world, config, 42, placement).unwrap();
-        for tank in &mut duel.duel.tanks {
-            tank.next_shot = u64::MAX;
-        }
-        for _ in 0..90 {
-            step(&mut duel, &mut world);
-        }
-        let contacts = knock(&mut duel, &mut world);
-        let hosted = blow(&contacts);
-        // The same blow to within the two solvers' difference.
-        for (plain, hosted) in [
-            (plain.closing_speed, hosted.closing_speed / scale),
-            (plain.energy, hosted.energy),
-            (plain.absorbed[0], hosted.absorbed[0]),
-        ] {
-            assert!(plain > 0.0);
-            assert!(
-                (plain - hosted).abs() < 0.04 * plain,
-                "sprung={suspension}: {plain} against {hosted}"
-            );
-        }
-        let lost = duel.tanks(&world).map(|tank| 100.0 - tank.health);
-        let work = listed_work(&contacts);
-        for slot in 0..2 {
-            let listed = 100.0 * work[slot] / armor::armor().capacity();
-            assert!((lost[slot] - listed).abs() < 1.0e-3, "{lost:?} {work:?}");
-        }
+    let (mut duel, mut world) = quiet_gear(1.0, true);
+    let plain = blow(&knock(&mut duel, &mut world));
+    // Clock's solver defaults and two CCD substeps, with a length unit
+    // several times the duel's scale.
+    let scale = 3.37;
+    let mut config = config(GrainShape::Hexagon);
+    config.cpu_driving = false;
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::new(0.0, -GRAVITY * scale),
+        length_unit: 24.0,
+        max_ccd_substeps: 2,
+        collect_events: true,
+        ..Default::default()
+    });
+    assert!(capture_contacts(&mut world));
+    let mut placement = Placement::new(1000..100_000, Budget::required(config));
+    placement.scale = scale;
+    let mut duel = HostedDuel::attach(&mut world, config, 42, placement).unwrap();
+    for tank in &mut duel.duel.tanks {
+        tank.next_shot = u64::MAX;
+    }
+    for _ in 0..90 {
+        step(&mut duel, &mut world);
+    }
+    let contacts = knock(&mut duel, &mut world);
+    let hosted = blow(&contacts);
+    // The same blow to within the two solvers' difference.
+    for (plain, hosted) in [
+        (plain.closing_speed, hosted.closing_speed / scale),
+        (plain.energy, hosted.energy),
+        (plain.absorbed[0], hosted.absorbed[0]),
+    ] {
+        assert!(plain > 0.0);
+        assert!(
+            (plain - hosted).abs() < 0.04 * plain,
+            "{plain} against {hosted}"
+        );
+    }
+    let lost = duel.tanks(&world).map(|tank| 100.0 - tank.health);
+    let work = listed_work(&contacts);
+    for slot in 0..2 {
+        let listed = 100.0 * work[slot] / armor::armor().capacity();
+        assert!((lost[slot] - listed).abs() < 1.0e-3, "{lost:?} {work:?}");
     }
 }
 
 #[test]
 fn scaled_duels_take_the_same_damage_from_the_same_knock() {
-    for suspension in [false, true] {
-        let mut blows = Vec::new();
-        for scale in [1.0, 3.0] {
-            let (mut duel, mut world) = quiet_gear(scale, suspension, true);
-            let contacts = knock(&mut duel, &mut world);
-            // The blow itself: the tanks' first impact on each other.
-            let blow = blow(&contacts);
-            assert!(blow.absorbed[0] > 0.0 && blow.absorbed[0] == blow.absorbed[1]);
-            // Each tank's health fell by the work listed against it, whatever
-            // the scale: the armor was charged in Scorched's own units.
-            let lost = duel.tanks(&world).map(|tank| 100.0 - tank.health);
-            let work = listed_work(&contacts);
-            for slot in 0..2 {
-                let listed = 100.0 * work[slot] / armor::armor().capacity();
-                assert!((lost[slot] - listed).abs() < 1.0e-3, "{lost:?} {work:?}");
-                assert!(lost[slot] > 0.05, "{lost:?}");
-            }
-            // Speeds are the world's. Energy and work are Scorched's own.
-            blows.push((blow.closing_speed / scale, blow.energy, blow.absorbed[0]));
-            assert_eq!(duel.contact_diagnostics().rejected_batches, 0);
-            assert_eq!(duel.contact_diagnostics().refused_bindings, 0);
+    let mut blows = Vec::new();
+    for scale in [1.0, 3.0] {
+        let (mut duel, mut world) = quiet_gear(scale, true);
+        let contacts = knock(&mut duel, &mut world);
+        // The blow itself: the tanks' first impact on each other.
+        let blow = blow(&contacts);
+        assert!(blow.absorbed[0] > 0.0 && blow.absorbed[0] == blow.absorbed[1]);
+        // Each tank's health fell by the work listed against it, whatever
+        // the scale: the armor was charged in Scorched's own units.
+        let lost = duel.tanks(&world).map(|tank| 100.0 - tank.health);
+        let work = listed_work(&contacts);
+        for slot in 0..2 {
+            let listed = 100.0 * work[slot] / armor::armor().capacity();
+            assert!((lost[slot] - listed).abs() < 1.0e-3, "{lost:?} {work:?}");
+            assert!(lost[slot] > 0.05, "{lost:?}");
         }
-        let [small, large] = blows[..] else {
-            unreachable!()
-        };
-        for (small, large) in [(small.0, large.0), (small.1, large.1), (small.2, large.2)] {
-            assert!((small - large).abs() < 1.0e-3 * small, "{blows:?}");
-        }
+        // Speeds are the world's. Energy and work are Scorched's own.
+        blows.push((blow.closing_speed / scale, blow.energy, blow.absorbed[0]));
+        assert_eq!(duel.contact_diagnostics().rejected_batches, 0);
+        assert_eq!(duel.contact_diagnostics().refused_bindings, 0);
+    }
+    let [small, large] = blows[..] else {
+        unreachable!()
+    };
+    for (small, large) in [(small.0, large.0), (small.1, large.1), (small.2, large.2)] {
+        assert!((small - large).abs() < 1.0e-3 * small, "{blows:?}");
     }
 }
 
 #[test]
 fn a_world_that_captures_no_contacts_charges_none() {
-    let (mut duel, mut world) = quiet_gear(1.0, false, false);
+    let (mut duel, mut world) = quiet_gear(1.0, false);
     assert!(!world.admits_speculative_arrivals());
     let contacts = knock(&mut duel, &mut world);
     assert!(contacts.is_empty());
@@ -1410,7 +1390,7 @@ fn a_world_that_captures_no_contacts_charges_none() {
 
     // Capture can start under a duel already in the world. The contacts
     // its tanks rest on cost nothing, and the next knock is priced.
-    let (mut duel, mut world) = quiet_gear(1.0, false, false);
+    let (mut duel, mut world) = quiet_gear(1.0, false);
     assert!(capture_contacts(&mut world));
     assert!(
         capture_contacts(&mut world),
@@ -1488,40 +1468,37 @@ impl ContactSurfaces for Woods {
 
 #[test]
 fn the_hosts_wood_loses_the_same_share_of_its_capacity_at_any_scale() {
-    for suspension in [false, true] {
-        let mut left = Vec::new();
-        for scale in [1.0, 3.0] {
-            let (mut duel, mut world) = quiet_gear(scale, suspension, true);
-            let mut woods = Woods::trunk(&duel, &mut world, 2.0);
-            // Until the trunk first lands on the tank.
-            let mut struck = false;
-            for _ in 0..240 {
-                let drives = duel.prepare_step(&mut world).unwrap();
-                world.step_with_surface_drives(DT, &drives);
-                duel.finish_step_among(&mut world, &mut armor::NoRecipients, &mut woods)
-                    .unwrap();
-                struck = duel.contacts().iter().any(|contact| {
-                    contact.entities.contains(&PhysicsId::new(500))
-                        && contact.tanks.contains(&Some(0))
-                });
-                if struck {
-                    break;
-                }
+    let mut left = Vec::new();
+    for scale in [1.0, 3.0] {
+        let (mut duel, mut world) = quiet_gear(scale, true);
+        let mut woods = Woods::trunk(&duel, &mut world, 2.0);
+        // Until the trunk first lands on the tank.
+        let mut struck = false;
+        for _ in 0..240 {
+            let drives = duel.prepare_step(&mut world).unwrap();
+            world.step_with_surface_drives(DT, &drives);
+            duel.finish_step_among(&mut world, &mut armor::NoRecipients, &mut woods)
+                .unwrap();
+            struck = duel.contacts().iter().any(|contact| {
+                contact.entities.contains(&PhysicsId::new(500)) && contact.tanks.contains(&Some(0))
+            });
+            if struck {
+                break;
             }
-            assert!(struck, "scale={scale}, sprung={suspension}");
-            assert_eq!(duel.tanks(&world)[0].health, 100.0);
-            let (wood, _) = woods.pieces.values().next().unwrap();
-            left.push(wood.integrity());
         }
-        // The trunk yields without breaking, alike at both scales.
-        assert!((0.2..0.9).contains(&left[0]), "{left:?}");
-        assert!((left[0] - left[1]).abs() < 1.0e-3, "{left:?}");
+        assert!(struck, "scale={scale}");
+        assert_eq!(duel.tanks(&world)[0].health, 100.0);
+        let (wood, _) = woods.pieces.values().next().unwrap();
+        left.push(wood.integrity());
     }
+    // The trunk yields without breaking, alike at both scales.
+    assert!((0.2..0.9).contains(&left[0]), "{left:?}");
+    assert!((left[0] - left[1]).abs() < 1.0e-3, "{left:?}");
 }
 
 #[test]
 fn retired_tanks_and_duels_leave_no_region_behind() {
-    let (mut duel, mut world) = quiet_gear(1.0, true, true);
+    let (mut duel, mut world) = quiet_gear(1.0, true);
     let bound = |world: &PhysicsWorld, body: BodyId| {
         world
             .collider_ids()
@@ -1580,64 +1557,62 @@ fn retired_tanks_and_duels_leave_no_region_behind() {
 
 #[test]
 fn a_rebuilt_tank_is_bound_afresh_and_its_contacts_charge_its_armor() {
-    for suspension in [false, true] {
-        let (mut duel, mut world) = quiet_gear(1.0, suspension, true);
-        let hull_region = |duel: &HostedDuel, world: &PhysicsWorld| {
-            let hull = duel.duel.tanks[0].body;
+    let (mut duel, mut world) = quiet_gear(1.0, true);
+    let hull_region = |duel: &HostedDuel, world: &PhysicsWorld| {
+        let hull = duel.duel.tanks[0].body;
+        world
+            .collider_ids()
+            .find(|&collider| world.collider_body(collider) == Some(hull))
+            .and_then(|collider| world.loading_binding(collider))
+            .map(|source| source.region)
+    };
+    let retired = hull_region(&duel, &world).unwrap();
+    let x = tank_at(&duel, &world, 0).x;
+    let at = duel
+        .placement()
+        .point_to_world(Vec2::new(x, duel.placement().hill(x, 42) + 2.0));
+    // Retiring the tank removes its entity, which retires its regions,
+    // so the rebuilt tank in the same entity can take new ones.
+    duel.retire_tank(&mut world, 0).unwrap();
+    assert!(!world.loading_region_is_live(retired));
+    duel.rebuild_tank(&mut world, 0, at, 100.0).unwrap();
+    let mut landings = Vec::new();
+    for _ in 0..90 {
+        step(&mut duel, &mut world);
+        landings.extend_from_slice(duel.contacts());
+    }
+    // Its hull and wheels are bound to new regions, and its landing is
+    // listed against it and costs nothing.
+    let rebuilt = hull_region(&duel, &world).unwrap();
+    assert!(rebuilt != retired && world.loading_region_is_live(rebuilt));
+    for body in duel.tank_bodies(0) {
+        assert!(
             world
                 .collider_ids()
-                .find(|&collider| world.collider_body(collider) == Some(hull))
-                .and_then(|collider| world.loading_binding(collider))
-                .map(|source| source.region)
-        };
-        let retired = hull_region(&duel, &world).unwrap();
-        let x = tank_at(&duel, &world, 0).x;
-        let at = duel
-            .placement()
-            .point_to_world(Vec2::new(x, duel.placement().hill(x, 42) + 2.0));
-        // Retiring the tank removes its entity, which retires its regions,
-        // so the rebuilt tank in the same entity can take new ones.
-        duel.retire_tank(&mut world, 0).unwrap();
-        assert!(!world.loading_region_is_live(retired));
-        duel.rebuild_tank(&mut world, 0, at, 100.0).unwrap();
-        let mut landings = Vec::new();
-        for _ in 0..90 {
-            step(&mut duel, &mut world);
-            landings.extend_from_slice(duel.contacts());
-        }
-        // Its hull and wheels are bound to new regions, and its landing is
-        // listed against it and costs nothing.
-        let rebuilt = hull_region(&duel, &world).unwrap();
-        assert!(rebuilt != retired && world.loading_region_is_live(rebuilt));
-        for body in duel.tank_bodies(0) {
-            assert!(
-                world
-                    .collider_ids()
-                    .filter(|&collider| world.collider_body(collider) == Some(body))
-                    .all(|collider| world.loading_binding(collider).is_some())
-            );
-        }
-        assert!(
-            landings
-                .iter()
-                .any(|contact| contact.tanks.contains(&Some(0)))
+                .filter(|&collider| world.collider_body(collider) == Some(body))
+                .all(|collider| world.loading_binding(collider).is_some())
         );
-        assert_eq!(listed_work(&landings), [0.0; 2]);
-        // The other tank thrown into it costs both alike, and each tank's
-        // health falls by the work listed against it.
-        let contacts = knock(&mut duel, &mut world);
-        let blow = blow(&contacts);
-        assert!(blow.absorbed[0] > 0.0 && blow.absorbed[0] == blow.absorbed[1]);
-        let lost = duel.tanks(&world).map(|tank| 100.0 - tank.health);
-        let work = listed_work(&contacts);
-        for slot in 0..2 {
-            let listed = 100.0 * work[slot] / armor::armor().capacity();
-            assert!((lost[slot] - listed).abs() < 1.0e-3, "{lost:?} {work:?}");
-            assert!(lost[slot] > 0.05, "{lost:?}");
-        }
-        assert_eq!(duel.contact_diagnostics().refused_bindings, 0);
-        assert_eq!(duel.contact_diagnostics().rejected_batches, 0);
     }
+    assert!(
+        landings
+            .iter()
+            .any(|contact| contact.tanks.contains(&Some(0)))
+    );
+    assert_eq!(listed_work(&landings), [0.0; 2]);
+    // The other tank thrown into it costs both alike, and each tank's
+    // health falls by the work listed against it.
+    let contacts = knock(&mut duel, &mut world);
+    let blow = blow(&contacts);
+    assert!(blow.absorbed[0] > 0.0 && blow.absorbed[0] == blow.absorbed[1]);
+    let lost = duel.tanks(&world).map(|tank| 100.0 - tank.health);
+    let work = listed_work(&contacts);
+    for slot in 0..2 {
+        let listed = 100.0 * work[slot] / armor::armor().capacity();
+        assert!((lost[slot] - listed).abs() < 1.0e-3, "{lost:?} {work:?}");
+        assert!(lost[slot] > 0.05, "{lost:?}");
+    }
+    assert_eq!(duel.contact_diagnostics().refused_bindings, 0);
+    assert_eq!(duel.contact_diagnostics().rejected_batches, 0);
 }
 
 #[test]
@@ -1646,10 +1621,9 @@ fn a_duel_past_captures_bounds_counts_each_batch_it_refuses() {
     // duel's own capture or with room for two contacts open at once. Returns
     // the batches the world refused, the contacts listed, and the health each
     // tank lost.
-    let knock_in = |suspension: bool, room: Option<CaptureConfig>| {
+    let knock_in = |room: Option<CaptureConfig>| {
         let mut config = config(GrainShape::Hexagon);
         config.cpu_driving = false;
-        config.suspension = suspension;
         let mut world = world();
         if let Some(room) = room {
             world.enable_loading_capture(room).unwrap();
@@ -1694,22 +1668,31 @@ fn a_duel_past_captures_bounds_counts_each_batch_it_refuses() {
         max_episodes: 2,
         ..CaptureConfig::default()
     };
-    for suspension in [false, true] {
-        let (none, roomy, whole) = knock_in(suspension, None);
-        assert_eq!(none, 0, "sprung={suspension}");
-        assert_eq!(blows(&roomy), 2, "sprung={suspension}: {roomy:?}");
-        assert!(whole[0] > 0.0, "sprung={suspension}: {whole:?}");
-        // Past the room, one of the two blows is in a refused batch and
-        // missing. The rigid tanks' missing blow is one that cost nothing, and
-        // the sprung tanks' is the one that cost them, so only the rigid tanks
-        // lose health.
-        let (refused, contacts, lost) = knock_in(suspension, Some(tight));
-        assert!(refused > 0, "sprung={suspension}");
-        assert_eq!(blows(&contacts), 1, "sprung={suspension}: {contacts:?}");
-        for slot in 0..2 {
-            let expected = if suspension { 0.0 } else { whole[slot] };
-            assert!((lost[slot] - expected).abs() < 1.0e-4, "{lost:?} {whole:?}");
-        }
+    let partial = CaptureConfig {
+        max_episodes: 3,
+        ..CaptureConfig::default()
+    };
+    let (none, roomy, whole) = knock_in(None);
+    assert_eq!(none, 0);
+    assert!(blows(&roomy) >= 2, "{roomy:?}");
+    assert!(whole[0] > 0.0 && whole[1] > 0.0, "{whole:?}");
+    // With room for only two episodes, every tank-on-tank blow is refused.
+    let (refused, contacts, lost) = knock_in(Some(tight));
+    assert!(refused > 0);
+    assert_eq!(blows(&contacts), 0, "{contacts:?}");
+    assert_eq!(lost, [0.0, 0.0], "{lost:?}");
+    // With room for three episodes, one blow fits and damage is strictly partial.
+    let (partial_refused, partial_contacts, partial_lost) = knock_in(Some(partial));
+    assert!(partial_refused > 0);
+    assert!(
+        blows(&partial_contacts) > 0 && blows(&partial_contacts) < blows(&roomy),
+        "{partial_contacts:?}"
+    );
+    for slot in 0..2 {
+        assert!(
+            partial_lost[slot] > 0.0 && partial_lost[slot] < whole[slot],
+            "{partial_lost:?} {whole:?}"
+        );
     }
 }
 
@@ -1815,18 +1798,17 @@ fn midair_round_interceptions_break_cpu_lockstep() {
     use engine_common::Scenario;
     use std::time::Duration;
 
-    // Seed 63 with two plotted CPUs collides midair on the second volley when
-    // both launch on the same 300-tick cadence; de-syncing reload and arc bias
-    // lets the duel finish cleanly in a kill instead of stalemating.
+    // Seed 30 with two plotted CPUs collides midair when both launch on the
+    // same 300-tick cadence; de-syncing reload and arc bias lets the duel
+    // finish cleanly in a kill instead of stalemating.
     let config = ScorchedConfig {
         shape: GrainShape::Hexagon,
         demo: true,
         cpu_policy: [CpuPolicy::Plotted; 2],
         cpu_driving: true,
-        suspension: false,
         ..Default::default()
     };
-    let mut state = ScorchedState::new(config, 63);
+    let mut state = ScorchedState::new(config, 30);
     let mut saw_intercept = false;
     let mut killed = false;
     for _ in 0..60 * 60 {

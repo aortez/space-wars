@@ -1,8 +1,8 @@
 //! Material regions over Spacewars health (#330).
 //!
 //! Each body a weapon can harm has a region of material: a ship's hull, an
-//! escape pod's hull, a pilot on foot, a piece of rock, a shell, a rover's
-//! hull, a tank's armor and a base frame. A base stores its region directly.
+//! escape pod's hull, a pilot on foot, a piece of rock, a shell, a tank's
+//! armor and a base frame. A base stores its region directly.
 //! For other bodies the game still stores health, and the
 //! region is a view of it: the region's integrity is the body's health over
 //! its full health. So the rules that change health, such as contacts, solar
@@ -12,8 +12,8 @@
 //!
 //! A [`HealthMap`] is that view for one body. It turns the work a weapon
 //! charges the region into the health the body loses, and health back into
-//! work, which healing paid for in energy needs (#246). A ship or a rover built
-//! with more health has more hull rather than tougher hull, so a point of its
+//! work, which healing paid for in energy needs (#246). A ship built with
+//! more health has more hull rather than tougher hull, so a point of its
 //! health stands for the same work however it was built.
 //!
 //! The hulls and asteroid rock keep their reference materials' stiffness and
@@ -46,7 +46,7 @@ const PLATE_DEPTH: f32 = 0.2;
 /// Depth of rock that gives way behind a struck face, `wu`: about the width
 /// of the patch a shell strikes, whatever the rock's size.
 const ROCK_DEPTH: f32 = 1.0;
-/// Represented depth into the screen of ships, rovers and debris, `wu`.
+/// Represented depth into the screen of ships and debris, `wu`.
 pub(super) const THICKNESS: f32 = 2.0;
 /// Represented depth of an escape pod into the screen, `wu`.
 const POD_THICKNESS: f32 = 1.0;
@@ -54,14 +54,10 @@ const POD_THICKNESS: f32 = 1.0;
 const SHIP_HULL_PERIMETER: f32 = 28.351;
 /// Perimeter of the escape pod's collision hull, `wu`.
 const POD_HULL_PERIMETER: f32 = 7.385;
-/// Perimeter of a rover's chassis, `wu`.
-const ROVER_HULL_PERIMETER: f32 = 11.2;
 /// A ship built at 100 percent health has this much hull.
 const SHIP_HULL_VOLUME: f32 = SHIP_HULL_PERIMETER * PLATE_DEPTH * THICKNESS;
 const SHIP_HEALTH: f32 = 100.0;
 const POD_HULL_VOLUME: f32 = POD_HULL_PERIMETER * PLATE_DEPTH * POD_THICKNESS;
-/// A rover built with `ROVER_LIFE_MAX` health has this much hull.
-const ROVER_HULL_VOLUME: f32 = ROVER_HULL_PERIMETER * PLATE_DEPTH * THICKNESS;
 /// A pilot is as deep into the screen as the capsule is wide.
 const PILOT_THICKNESS: f32 = 2.0 * spaceling_geometry::RADIUS;
 /// Area of the pilot's capsule, `wu^2`.
@@ -169,17 +165,6 @@ impl HealthMap {
         }
     }
 
-    /// A rover's hull: plate around the chassis, more of it the more health
-    /// the rover is built with.
-    pub fn rover_hull(full_health: f32) -> Self {
-        Self {
-            material: HULL,
-            section: Section::new(THICKNESS, PLATE_DEPTH),
-            volume: ROVER_HULL_VOLUME * (full_health / ROVER_LIFE_MAX),
-            full_health,
-        }
-    }
-
     /// The shared tank's armor, independent of the chassis a scenario fields.
     pub fn tank_armor() -> Self {
         Self {
@@ -273,12 +258,6 @@ impl ShipState {
     }
 }
 
-impl RoverState {
-    pub fn health_map(self) -> HealthMap {
-        HealthMap::rover_hull(self.life_max)
-    }
-}
-
 impl DebrisState {
     pub fn health_map(&self) -> HealthMap {
         HealthMap::debris(self)
@@ -347,7 +326,6 @@ mod tests {
             ("ship at 500 percent", ship(500).health_map()),
             ("pod", pod().health_map()),
             ("pilot", HealthMap::pilot()),
-            ("rover", RoverState::new(1, 0, 0, 0).health_map()),
             ("tank", HealthMap::tank_armor()),
             ("grit", asteroid(0.5).health_map()),
             ("boulder", asteroid(6.0).health_map()),
@@ -363,9 +341,6 @@ mod tests {
         assert!((perimeter(&open) - SHIP_HULL_PERIMETER).abs() < 1.0e-3);
         let pod = physics::ship_collision_hull_for(ShipForm::EscapePod, 0.0);
         assert!((perimeter(&pod) - POD_HULL_PERIMETER).abs() < 1.0e-3);
-        let rover = physics::spacewars_rover_spec();
-        let chassis = 4.0 * (rover.chassis_half_width + rover.chassis_half_height);
-        assert!((chassis - ROVER_HULL_PERIMETER).abs() < 1.0e-5);
         let tank = physics::tank_spec();
         // Plate on the chassis's top and its bottom leaves room between them.
         assert!(tank::ARMOR_SECTION.depth < tank.chassis_half_height);
@@ -374,7 +349,6 @@ mod tests {
         let hulls = [
             (HealthMap::ship_hull(SHIP_HEALTH), SHIP_HULL_PERIMETER),
             (HealthMap::pod_hull(), POD_HULL_PERIMETER),
-            (HealthMap::rover_hull(ROVER_LIFE_MAX), ROVER_HULL_PERIMETER),
         ];
         for (map, perimeter) in hulls {
             let plate = perimeter * map.section.depth * map.section.thickness;
@@ -428,13 +402,7 @@ mod tests {
             (ship(100).health_map(), 88_455.0, 884.55, (2.0, 0.2)),
             (pod().health_map(), 17_724.0, 177.24, (1.0, 0.2)),
             (HealthMap::pilot(), 2_632.2, 26.322, (0.3, 0.15)),
-            (
-                RoverState::new(1, 0, 0, 0).health_map(),
-                8_960.0,
-                358.4,
-                (2.0, 0.2),
-            ),
-            (HealthMap::tank_armor(), 37_440.0, 374.4, (2.0, 0.2)),
+            (HealthMap::tank_armor(), 34_109.3, 341.09, (2.0, 0.2)),
             (asteroid(3.0).health_map(), 13_195.0, 1_400.0, (2.0, 1.0)),
             (shell().health_map(), 4_712.4, 4_712.4, (2.0, 2.0)),
             (round().health_map(), 375.0, 375.0, (2.0, 2.0)),
@@ -506,10 +474,6 @@ mod tests {
         let ratio = durable.work_per_health() / standard.work_per_health();
         assert!((ratio - 1.0).abs() < 1.0e-6);
         assert_eq!(standard.capacity(), SHIP_HULL.toughness * SHIP_HULL_VOLUME);
-        let rover = HealthMap::rover_hull(ROVER_LIFE_MAX);
-        let sturdy = HealthMap::rover_hull(2.0 * ROVER_LIFE_MAX);
-        assert_eq!(sturdy.capacity(), 2.0 * rover.capacity());
-        assert_eq!(sturdy.work_per_health(), rover.work_per_health());
     }
 
     #[test]
@@ -562,13 +526,5 @@ mod tests {
             ship.health_map().region(ship.life).unwrap().integrity(),
             0.8
         );
-        let mut rover = RoverState::new(1, 0, 0, 0);
-        rover.apply_damage(5.0);
-        assert_eq!(
-            rover.health_map().region(rover.life).unwrap().integrity(),
-            0.8
-        );
-        rover.apply_damage(25.0);
-        assert!(rover.health_map().region(rover.life).unwrap().failed());
     }
 }

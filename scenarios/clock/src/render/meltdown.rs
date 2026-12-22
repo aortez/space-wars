@@ -142,9 +142,9 @@ fn clip_channel<const N: usize>(points: [Vec2; N], bounds: Option<[f64; 2]>) -> 
 fn droplet_highlight(drop: DropletShape) -> [Vec2; 5] {
     let along = drop.axis * drop.half_length;
     let across = Vec2::new(-drop.axis.y, drop.axis.x) * drop.half_width;
-    let theta0 = across.y.atan2(along.y);
+    let theta0 = libm::atan2f(across.y, along.y);
     let point = |angle: f32, scale: f32| {
-        let (s, c) = angle.sin_cos();
+        let (s, c) = libm::sincosf(angle);
         drop.center + (along * c + across * s) * scale
     };
     [
@@ -546,7 +546,7 @@ pub(super) fn render(
                     half_height,
                 } => (4, 0.0, half_width, half_height),
             };
-            let (sin, cos) = motion.angle.sin_cos();
+            let (sin, cos) = libm::sincosf(motion.angle);
             let points = (0..sides)
                 .map(|i| {
                     let p = if sides == 4 {
@@ -558,7 +558,7 @@ pub(super) fn render(
                         ][i]
                     } else {
                         let a = std::f32::consts::TAU * i as f32 / sides as f32;
-                        Vec2::new(a.cos() * radius, a.sin() * radius)
+                        Vec2::new(libm::cosf(a) * radius, libm::sinf(a) * radius)
                     };
                     RenderPoint::new(
                         motion.position.x + p.x * cos - p.y * sin,

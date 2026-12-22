@@ -606,7 +606,7 @@ impl MutationPortfolio {
     pub fn shares(&self) -> [f64; MutationArm::COUNT] {
         let max_ema = self.ema.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let exps: [f64; MutationArm::COUNT] =
-            std::array::from_fn(|i| ((self.ema[i] - max_ema) / PORTFOLIO_TEMPERATURE).exp());
+            std::array::from_fn(|i| libm::exp((self.ema[i] - max_ema) / PORTFOLIO_TEMPERATURE));
         let sum: f64 = exps.iter().sum();
         let adaptive_pool = 1.0 - (MutationArm::COUNT as f64) * MIN_ARM_SHARE;
         let uniform = 1.0 / MutationArm::COUNT as f64;

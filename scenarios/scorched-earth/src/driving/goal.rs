@@ -279,7 +279,7 @@ impl TravelGoal {
         // finished climbing the current step.
         let climbing = candidate
             && (grade * direction > 0.08
-                || motion.angle.sin() * direction > 5.0_f32.to_radians().sin());
+                || libm::sinf(motion.angle) * direction > libm::sinf(5.0_f32.to_radians()));
         let terrain_speed = if uneven && !climbing {
             self.cruise_speed.min(1.5)
         } else {

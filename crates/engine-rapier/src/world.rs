@@ -771,7 +771,7 @@ struct EntityRecord {
 /// filtering.
 #[derive(Clone, Copy)]
 struct PassThrough<'a> {
-    passes: &'a BTreeMap<PhysicsId, PhysicsId>,
+    passes: &'a BTreeMap<PhysicsId, BTreeSet<PhysicsId>>,
     pieces: &'a BTreeMap<PhysicsId, u64>,
 }
 
@@ -793,7 +793,11 @@ impl PassThrough<'_> {
         let (Some(a), Some(b)) = (entity(a), entity(b)) else {
             return false;
         };
-        let passes = |from: PhysicsId, to: PhysicsId| self.passes.get(&from) == Some(&to);
+        let passes = |from: PhysicsId, to: PhysicsId| {
+            self.passes
+                .get(&from)
+                .is_some_and(|others| others.contains(&to))
+        };
         let one_piece = self
             .pieces
             .get(&a)
@@ -819,9 +823,10 @@ pub struct PhysicsWorld {
     loading: Option<loading::LoadingState>,
     /// Bodies whose weight the next step carries; see [`Self::carry_weight`].
     carried_weights: Vec<RigidBodyHandle>,
-    /// The entities whose colliders pass through another's, each with the
-    /// other; see [`Self::pass_through`].
-    passes: BTreeMap<PhysicsId, PhysicsId>,
+    /// The entities whose colliders pass through others', each with its
+    /// excluded counterparts; see [`Self::pass_through`] and
+    /// [`Self::add_pass_through`].
+    passes: BTreeMap<PhysicsId, BTreeSet<PhysicsId>>,
     /// The entities that are parts of pieces, each with its piece; see
     /// [`Self::join_piece`].
     pieces: BTreeMap<PhysicsId, u64>,
@@ -1385,6 +1390,33 @@ impl PhysicsWorld {
         changed
     }
 
+    /// Rewrites every collider belonging to `entity` whose solver groups equal
+    /// `from` to `to`, leaving collision groups, sensors and queries intact.
+    pub fn replace_entity_solver_groups(
+        &mut self,
+        entity: PhysicsId,
+        from: CollisionGroups,
+        to: CollisionGroups,
+    ) -> usize {
+        let from = from.to_rapier();
+        let to = to.to_rapier();
+        if from == to {
+            return 0;
+        }
+        let mut changed = 0;
+        for entry in &self.colliders {
+            if entry.id.entity == entity && self.raw.colliders[entry.handle].solver_groups() == from
+            {
+                self.raw.colliders[entry.handle].set_solver_groups(to);
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.invalidate_gravity(GravityInvalidation::ExternalEdit);
+        }
+        changed
+    }
+
     /// Removes `surface_bits` from the solver filter of every collider whose
     /// solver memberships are not exactly `only_memberships`, preserving all
     /// other collision and solver group bits (such as `FIGHT` or wreck groups).
@@ -1458,25 +1490,58 @@ impl PhysicsWorld {
     /// fired it does. From the next step the two make no contact, even where
     /// they rest on each other, while each still meets everything else. Only
     /// contacts stop: sensors and queries still see both. That step wakes
-    /// `entity`'s bodies and any near them. An entity passes through one other
-    /// at a time, the last named here. False when the world lacks either
-    /// entity, or for `other` the same as `entity`.
+    /// `entity`'s bodies and any near them. Replaces any previous pass-throughs
+    /// held by `entity`; use [`Self::add_pass_through`] to keep existing ones.
+    /// False when the world lacks either entity, or for `other` the same as
+    /// `entity`.
     pub fn pass_through(&mut self, entity: PhysicsId, other: PhysicsId) -> bool {
-        if entity == other || !self.entities.contains_key(&other) {
+        if entity == other
+            || !self.entities.contains_key(&other)
+            || !self.entities.contains_key(&entity)
+        {
             return false;
         }
-        let Some(record) = self.entities.get(&entity) else {
-            return false;
-        };
-        for id in record.colliders.clone() {
-            self.filter_contact_pairs(id, true);
-        }
-        self.passes.insert(entity, other);
+        self.passes.insert(entity, BTreeSet::from([other]));
+        self.refilter(entity);
         true
     }
 
-    /// Ends what [`Self::pass_through`] began for `entity`: from the next step
-    /// its colliders meet the other entity's again, and that step wakes
+    /// Adds `other` to the entities whose colliders pass through `entity`'s,
+    /// keeping any existing pass-throughs held by `entity`, until
+    /// [`Self::remove_pass_through`] or [`Self::end_pass_through`]. False when
+    /// the world lacks either entity, or for `other` the same as `entity`.
+    pub fn add_pass_through(&mut self, entity: PhysicsId, other: PhysicsId) -> bool {
+        if entity == other
+            || !self.entities.contains_key(&other)
+            || !self.entities.contains_key(&entity)
+        {
+            return false;
+        }
+        self.passes.entry(entity).or_default().insert(other);
+        self.refilter(entity);
+        true
+    }
+
+    /// Ends `entity`'s pass-through with `other`, keeping any other
+    /// pass-throughs `entity` holds. From the next step their colliders meet
+    /// again, and that step wakes `entity`'s bodies and any near them. False
+    /// when `entity` does not pass through `other`.
+    pub fn remove_pass_through(&mut self, entity: PhysicsId, other: PhysicsId) -> bool {
+        let Some(others) = self.passes.get_mut(&entity) else {
+            return false;
+        };
+        if !others.remove(&other) {
+            return false;
+        }
+        if others.is_empty() {
+            self.passes.remove(&entity);
+        }
+        self.refilter(entity);
+        true
+    }
+
+    /// Ends every pass-through initiated by `entity`: from the next step its
+    /// colliders meet the other entities' again, and that step wakes
     /// `entity`'s bodies and any near them. False for an entity that passes
     /// through nothing.
     pub fn end_pass_through(&mut self, entity: PhysicsId) -> bool {
@@ -1536,22 +1601,32 @@ impl PhysicsWorld {
         }
     }
 
-    /// Ends every pass-through that names `entity` as the one passed through.
+    /// Ends every pass-through that names `entity` as the one passed through,
+    /// keeping any other pass-throughs those callers hold.
     fn end_passes_naming(&mut self, entity: PhysicsId) {
         let named: Vec<_> = self
             .passes
             .iter()
-            .filter(|&(_, other)| *other == entity)
+            .filter(|&(_, others)| others.contains(&entity))
             .map(|(from, _)| *from)
             .collect();
         for from in named {
-            self.end_pass_through(from);
+            self.remove_pass_through(from, entity);
         }
     }
 
-    /// The entity whose colliders `entity`'s pass through, if any.
+    /// The first entity whose colliders `entity`'s pass through, if any.
     pub fn passes_through(&self, entity: PhysicsId) -> Option<PhysicsId> {
-        self.passes.get(&entity).copied()
+        self.passes
+            .get(&entity)
+            .and_then(|others| others.iter().next().copied())
+    }
+
+    /// Whether `entity` has an active pass-through entry targeting `other`.
+    pub fn passes_through_entity(&self, entity: PhysicsId, other: PhysicsId) -> bool {
+        self.passes
+            .get(&entity)
+            .is_some_and(|others| others.contains(&other))
     }
 
     /// Marks the collider `id` for the step's hooks to filter its contact
@@ -3074,15 +3149,61 @@ impl PhysicsWorld {
         {
             return Err(());
         }
-        let direction = direction.normalized();
-        let ray = Ray::new(to_rapier(origin), to_rapier(direction));
         let capsule = SharedShape::capsule_y(half_segment, radius);
         let capsule_pose = Pose::new(to_rapier(capsule_position), capsule_angle);
+        self.tank_shape_query(
+            Some((origin, direction, options)),
+            &capsule_pose,
+            capsule.as_ref(),
+            clearance_groups,
+            remaining,
+        )
+    }
+
+    /// Linear, metered oriented-cuboid clearance query sharing the traversal
+    /// and budget rules of [`Self::tank_route_query`].
+    pub fn tank_cuboid_clear(
+        &self,
+        position: Vec2,
+        angle: f32,
+        half_extents: Vec2,
+        clearance_groups: CollisionGroups,
+        remaining: &mut usize,
+    ) -> Result<bool, ()> {
+        if !finite_vec2(position)
+            || !angle.is_finite()
+            || !finite_vec2(half_extents)
+            || half_extents.x <= 0.0
+            || half_extents.y <= 0.0
+        {
+            return Err(());
+        }
+        let cuboid = SharedShape::cuboid(half_extents.x, half_extents.y);
+        let pose = Pose::new(to_rapier(position), angle);
+        self.tank_shape_query(None, &pose, cuboid.as_ref(), clearance_groups, remaining)
+            .map(|(_, clear)| clear)
+    }
+
+    fn tank_shape_query(
+        &self,
+        ray_query: Option<(Vec2, Vec2, RayCastOptions)>,
+        shape_pose: &Pose,
+        query_shape: &dyn rapier2d::parry::shape::Shape,
+        clearance_groups: CollisionGroups,
+        remaining: &mut usize,
+    ) -> Result<(Option<RayHit>, bool), ()> {
         use rapier2d::parry::bounding_volume::{Aabb, BoundingVolume};
-        let ray_end = to_rapier(origin + direction * options.max_distance);
-        let ray_start = to_rapier(origin);
-        let mut bounds = Aabb::new(ray_start.min(ray_end), ray_start.max(ray_end));
-        bounds.merge(&capsule.compute_aabb(&capsule_pose));
+        let ray_data = ray_query.map(|(origin, direction, options)| {
+            let direction = direction.normalized();
+            let ray = Ray::new(to_rapier(origin), to_rapier(direction));
+            (origin, direction, options, ray)
+        });
+        let mut bounds = query_shape.compute_aabb(shape_pose);
+        if let Some((origin, direction, options, _)) = ray_data {
+            let ray_start = to_rapier(origin);
+            let ray_end = to_rapier(origin + direction * options.max_distance);
+            bounds.merge(&Aabb::new(ray_start.min(ray_end), ray_start.max(ray_end)));
+        }
         let mut nearest: Option<RayHit> = None;
         let mut clear = true;
         let spend = |remaining: &mut usize| -> Result<(), ()> {
@@ -3096,7 +3217,9 @@ impl PhysicsWorld {
                 continue;
             }
             let id = decode_collider(collider.user_data).ok_or(())?;
-            if Some(id.entity) == options.exclude_entity {
+            if let Some((_, _, options, _)) = ray_data
+                && Some(id.entity) == options.exclude_entity
+            {
                 continue;
             }
             let groups = collider.collision_groups();
@@ -3104,7 +3227,8 @@ impl PhysicsWorld {
                 groups.memberships.bits() & wanted.filter != 0
                     && groups.filter.bits() & wanted.memberships != 0
             };
-            let ground = matches(options.collision_groups);
+            let ground =
+                ray_data.is_some_and(|(_, _, options, _)| matches(options.collision_groups));
             let obstacle = matches(clearance_groups);
             if !ground && !obstacle {
                 continue;
@@ -3123,27 +3247,28 @@ impl PhysicsWorld {
                 if shape.as_composite_shape().is_some() {
                     return Err(());
                 }
-                if ground {
-                    if let Some(hit) = shape.cast_ray_and_get_normal(
+                if ground
+                    && let Some((origin, direction, options, ray)) = ray_data
+                    && let Some(hit) = shape.cast_ray_and_get_normal(
                         &pose,
                         &ray,
                         options.max_distance,
                         options.solid,
-                    ) {
-                        if nearest.is_none_or(|old| hit.time_of_impact < old.distance) {
-                            nearest = Some(RayHit {
-                                collider: id,
-                                point: origin + direction * hit.time_of_impact,
-                                normal: from_rapier(hit.normal),
-                                distance: hit.time_of_impact,
-                            });
-                        }
+                    )
+                {
+                    if nearest.is_none_or(|old| hit.time_of_impact < old.distance) {
+                        nearest = Some(RayHit {
+                            collider: id,
+                            point: origin + direction * hit.time_of_impact,
+                            normal: from_rapier(hit.normal),
+                            distance: hit.time_of_impact,
+                        });
                     }
                 }
                 if obstacle {
                     clear &= rapier2d::parry::query::intersection_test(
-                        &capsule_pose,
-                        capsule.as_ref(),
+                        shape_pose,
+                        query_shape,
                         &pose,
                         shape,
                     )

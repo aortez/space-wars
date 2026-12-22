@@ -46,10 +46,10 @@ fn crosscut(frame: &mut RenderFrame, log: Frame, width: f32, hand: Vec2, progres
     );
 
     let reach = tip - hand;
-    let stroke = 0.08 + 0.06 * (progress * 5. * std::f32::consts::TAU).sin();
+    let stroke = 0.08 + 0.06 * libm::sinf(progress * 5. * std::f32::consts::TAU);
     let blade = Frame {
         at: (hand + tip + reach.normalized() * stroke) * 0.5,
-        angle: reach.y.atan2(reach.x),
+        angle: libm::atan2f(reach.y, reach.x),
     };
     block(
         frame,
@@ -103,6 +103,7 @@ impl Evergreen {
         frame: &mut RenderFrame,
         inspect: bool,
         lights: f32,
+        tick: u64,
         cut: Option<(BodyId, Vec2, f32, Crosscut)>,
     ) {
         if inspect {
@@ -142,13 +143,40 @@ impl Evergreen {
             let pose = Frame::of(world, piece.body);
             // Loose cargo crosses the face in the same plane as the hand.
             let layer = crate::render::CREATURE_LAYER;
-            frame.push_primitive(layer, board(pose, piece.half, Color::rgb(0.67, 0.41, 0.20)));
-            // A pale cut face keeps the moving piece legible as it turns.
+            // A plank can come off either face of a quarter-turned block.
+            // Keep the grain along the long edge as the cargo turns.
+            let (pose, half) = if piece.half.x < piece.half.y {
+                (
+                    Frame {
+                        angle: pose.angle + std::f32::consts::FRAC_PI_2,
+                        ..pose
+                    },
+                    Vec2::new(piece.half.y, piece.half.x),
+                )
+            } else {
+                (pose, piece.half)
+            };
+            let plank = half.y <= 0.5 * engine_rapier::spaceling::joinery::PLANK_THICKNESS;
+            let color = if plank {
+                Color::rgb(0.87, 0.54, 0.22)
+            } else {
+                Color::rgb(0.67, 0.41, 0.20)
+            };
+            frame.push_primitive(layer, board(pose, half, color));
+            if plank {
+                for (y, color) in [(0.75, CUT_FACE), (-0.75, Color::rgb(0.47, 0.24, 0.11))] {
+                    let line = Frame {
+                        at: pose.point(Vec2::Y * (half.y * y)),
+                        ..pose
+                    };
+                    frame.push_primitive(layer, board(line, Vec2::new(half.x, 0.012), color));
+                }
+            }
             let end = Frame {
-                at: pose.point(Vec2::X * (piece.half.x - 0.035)),
+                at: pose.point(Vec2::X * (half.x - 0.035)),
                 ..pose
             };
-            frame.push_primitive(layer, board(end, Vec2::new(0.035, piece.half.y), CUT_FACE));
+            frame.push_primitive(layer, board(end, Vec2::new(0.035, half.y), CUT_FACE));
         }
         let mut bulbs = Vec::new();
         for b in self.wood.values() {
@@ -169,7 +197,12 @@ impl Evergreen {
                     && self.has_bulb(b, t.cell)
                     && self.connected(world, b)
                 {
-                    bulbs.push(pose.point(cell(t.cell)));
+                    let key = (self.slot as u64)
+                        .wrapping_mul(31)
+                        .wrapping_add((t.cell[0] as u32) as u64)
+                        .wrapping_mul(131)
+                        .wrapping_add((t.cell[1] as u32) as u64);
+                    bulbs.push((pose.point(cell(t.cell)), key));
                 }
             }
         }
@@ -182,7 +215,7 @@ impl Evergreen {
             crosscut(frame, mark, b.shape.width, hand, progress);
         }
         if !bulbs.is_empty() {
-            glow(frame, &bulbs, lights);
+            glow(frame, &bulbs, lights, tick);
         }
     }
 
@@ -200,27 +233,42 @@ impl Evergreen {
 
 /// Lay the amber light over the foliage first, then the little warm-white
 /// centers, all behind the snow. Radii are in the same meters as the fans.
-fn glow(frame: &mut RenderFrame, bulbs: &[Vec2], lights: f32) {
+/// Outer amber halos shimmer gently with scene `tick` (held still when paused),
+/// keyed by each bulb's stable resting cell so a broken branch never shifts
+/// another bulb's phase.
+fn glow(frame: &mut RenderFrame, bulbs: &[(Vec2, u64)], lights: f32, tick: u64) {
     const AMBER: Color = Color::rgb(1.0, 0.54, 0.10);
     const GOLD: Color = Color::rgb(1.0, 0.73, 0.24);
     const WARM_WHITE: Color = Color::rgb(1.0, 0.97, 0.79);
-    for (radius, alpha, color) in [
+    let seconds = tick as f32 / 60.0;
+    for (ring, (radius, alpha, color)) in [
         (1.70, 0.055, AMBER),
         (1.10, 0.095, AMBER),
         (0.64, 0.20, AMBER),
         (0.34, 0.94, GOLD),
         (0.19, 0.98, WARM_WHITE),
-    ] {
-        let fill = Color {
-            a: alpha * lights,
-            ..color
-        };
-        for bulb in bulbs {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for &(bulb, key) in bulbs {
+            let (r, a) = if ring < 3 {
+                let speed = 1.05 + 0.19 * (key % 5) as f32;
+                let phase = (key % 97) as f32 * 2.399_963;
+                let wave = 0.5 + 0.5 * libm::sinf(seconds * speed + phase);
+                (radius * (0.94 + 0.12 * wave), alpha * (0.78 + 0.30 * wave))
+            } else {
+                (radius, alpha)
+            };
+            let fill = Color {
+                a: (a * lights).min(1.0),
+                ..color
+            };
             frame.push_primitive(
                 crate::render::INACTIVE_CELL_LAYER,
                 RenderPrimitive::Circle(RenderCircle::filled(
                     RenderPoint::new(bulb.x, bulb.y),
-                    radius,
+                    r,
                     fill,
                 )),
             );
