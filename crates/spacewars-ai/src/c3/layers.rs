@@ -483,10 +483,12 @@ impl SplitRow32 {
 ///
 /// When `water` is `None`, the 3rd channel loop is skipped completely, which
 /// is bit-identical to passing an all-zero water plane.
+pub(super) type WaterConv1Input<'a> = (&'a [SplitRow64; 23], &'a [[[f32; 3]; 3]; 8]);
+
 pub(super) fn conv1_into(
     x: &[[SplitRow64; 23]; 2],
     weights: &[[[[f32; 3]; 3]; 2]; 8],
-    water: Option<(&[SplitRow64; 23], &[[[f32; 3]; 3]; 8])>,
+    water: Option<WaterConv1Input<'_>>,
     bias: &[f32; 8],
     coord_bias: &[[f32; 12]; 8],
     out: &mut [[SplitRow32; 12]; 8],
