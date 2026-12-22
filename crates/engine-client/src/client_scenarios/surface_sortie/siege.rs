@@ -5,8 +5,8 @@ use engine_core::Vec2;
 use scenario_spacewars::{
     SpacewarsAction, SpacewarsScenario,
     siege::{
-        Bank, Bed, ChainTrial, CleaveTrial, Excavation, Floor, Flow, Hill, Recovery, Rescue,
-        SecondStrike, Siege, Site, SlideTrial, Slope, TransferTrial,
+        Bank, Bed, ChainTrial, CleaveTrial, Escape, Excavation, Floor, Flow, Hill, Recovery,
+        Rescue, SecondStrike, Siege, Site, SlideTrial, Slope, TransferTrial,
     },
 };
 
@@ -38,6 +38,7 @@ struct Controls {
 enum Opening {
     Second(SecondStrike),
     Chain(ChainTrial),
+    Escape(u64),
 }
 
 impl Opening {
@@ -45,6 +46,7 @@ impl Opening {
         match self {
             Self::Second(run) => run.start(seed),
             Self::Chain(run) => run.start(seed),
+            Self::Escape(_) => Escape::Park.start(seed),
         }
     }
 
@@ -52,6 +54,7 @@ impl Opening {
         match self {
             Self::Second(run) => run.trigger(),
             Self::Chain(_) => ChainTrial::TRIGGER,
+            Self::Escape(tick) => tick,
         }
     }
 
@@ -59,11 +62,16 @@ impl Opening {
         match self {
             Self::Second(run) => run.step(game),
             Self::Chain(run) => run.step(game),
+            Self::Escape(_) => Escape::Park.step(game),
         }
     }
 }
 
 impl Trial {
+    fn overhang(&self) -> bool {
+        matches!(self.0.site, Site::Shock(Hill::Rockslide(Slope::Overhang)))
+    }
+
     fn refuge(&self) -> f32 {
         if self.0.span().is_some() {
             CleaveTrial::REFUGE_X
@@ -77,6 +85,9 @@ impl Trial {
     pub(super) fn from_env(seed: u64) -> Option<Self> {
         let lab = std::env::var("SPACEWARS_ORBITAL_SIEGE").ok()?;
         let opening = match lab.as_str() {
+            "escape" => Some(Opening::Escape(Escape::SHOT)),
+            "escape-edge" => Some(Opening::Escape(168)),
+            "escape-late" => Some(Opening::Escape(301)),
             "chain-reaction" => Some(Opening::Chain(ChainTrial::RUNS[0][1])),
             "chain-reaction-offset" => Some(Opening::Chain(ChainTrial::RUNS[1][1])),
             "chain-reaction-single" => Some(Opening::Chain(ChainTrial::RUNS[2][1])),
@@ -248,14 +259,39 @@ impl Trial {
                 }
             }
             if let Some(r) = self.0.runout() {
-                frame.push_primitive(
-                    18,
-                    RenderPrimitive::Line(RenderLine::new(
-                        point(Vec2::new(SlideTrial::LINE, 34.25)),
-                        point(Vec2::new(SlideTrial::LINE, 36.75)),
-                        Stroke::new(RenderColor::rgb(0.4, 1., 0.85), 2.),
-                    )),
-                );
+                let mint = RenderColor::rgb(0.4, 1., 0.85);
+                if self.overhang() {
+                    if let Some(c) = self.0.clearance() {
+                        let color = if c.gap() > 0. {
+                            mint
+                        } else {
+                            RenderColor::rgb(1., 0.64, 0.4)
+                        };
+                        for (a, b) in [
+                            ((c.edge, 33.8), (c.rear, 33.8)),
+                            ((c.edge, 33.8), (c.edge, 34.25)),
+                            ((c.rear, 33.8), (c.rear, 34.25)),
+                        ] {
+                            frame.push_primitive(
+                                18,
+                                RenderPrimitive::Line(RenderLine::new(
+                                    point(Vec2::new(a.0, a.1)),
+                                    point(Vec2::new(b.0, b.1)),
+                                    Stroke::new(color, 2.),
+                                )),
+                            );
+                        }
+                    }
+                } else {
+                    frame.push_primitive(
+                        18,
+                        RenderPrimitive::Line(RenderLine::new(
+                            point(Vec2::new(SlideTrial::LINE, 34.25)),
+                            point(Vec2::new(SlideTrial::LINE, 36.75)),
+                            Stroke::new(mint, 2.),
+                        )),
+                    );
+                }
                 if let Some(flow) = &self.0.flow {
                     let cyan = RenderColor::rgb(0.32, 0.88, 1.);
                     frame.push_primitive(
@@ -833,6 +869,38 @@ impl ClientScenario for Trial {
         }
         if let Some(r) = self.0.runout() {
             let at = |x, y| p.position + Vec2::new(x, y).rotate_radians(p.wrapper_angle);
+            if self.overhang() {
+                let tick = self.0.tick();
+                let gap = self.0.clearance().map(|c| c.gap());
+                let first = self.0.fault().and_then(|r| r.falls.first());
+                let detail = match self.1.opening {
+                    Some(Opening::Escape(t)) if tick + 1 < t => format!("Take over at T{t}"),
+                    Some(Opening::Escape(Escape::SHOT)) => "Home fires    Num 6 drives".to_owned(),
+                    Some(Opening::Escape(_)) => "Num 6 drives    Num 4 reverses".to_owned(),
+                    _ => match (gap, r.first, first) {
+                        (Some(g), _, _) if g > 0. => format!("Clear by {g:.2} m"),
+                        (_, Some(h), _) => format!("Rock contact T{}", h.tick),
+                        (_, _, Some(f)) => format!("{:.2} t released", f.tonnes),
+                        _ => "R resets".to_owned(),
+                    },
+                };
+                if self.1.opening.is_none()
+                    && let Some(m) = &self.0.pressure
+                    && m.loss.is_none()
+                {
+                    status = format!(
+                        "Armor {:.0}    Frame {:.1}%    Work {:.0} kJ",
+                        m.armor,
+                        m.frame * 100.,
+                        m.steady_kj + m.impact_kj
+                    );
+                }
+                let label = format!("T{tick}   {detail}");
+                return vec![
+                    self.view(at(2., 46.), 33_f32.max(39. / aspect), label),
+                    self.view(at(10., 37.), 14_f32.max(22. / aspect), status),
+                ];
+            }
             if let Some(chain) = &r.reaction {
                 let cells: usize = chain.craters.iter().map(|h| h.cells.len()).sum();
                 let depth = chain
@@ -975,6 +1043,32 @@ mod tests {
     use super::*;
     use crate::input::GameKey;
     use scenario_spacewars::siege::STEP;
+
+    #[test]
+    fn a_driver_can_take_over_during_the_fall() {
+        let run = Opening::Escape(168);
+        let mut game = Trial(
+            run.start(7),
+            Controls {
+                opening: Some(run),
+                ..Default::default()
+            },
+        );
+        let mut input = ClientInput::default();
+        for _ in 0..172 {
+            let actions = game.map_input(&mut input, false);
+            game.step(&actions, STEP);
+        }
+        assert_eq!(game.0.tick(), 167);
+        assert_eq!(game.0.world.terrain_cannon_hits(), 1);
+        input.press(GameKey::P2TurnRight);
+        for _ in 168..=422 {
+            let actions = game.map_input(&mut input, false);
+            game.step(&actions, STEP);
+        }
+        assert!(game.0.runout().unwrap().first.is_none());
+        assert!(game.0.clearance().unwrap().gap() > 0.);
+    }
 
     #[test]
     fn the_chain_opens_with_a_live_gun_and_no_cutter() {

@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 
 mod chain;
 pub use chain::{ChainTrial, Crater, Ledges, Reaction};
+mod escape;
+pub use escape::{Clearance, Escape};
 mod second;
 pub use second::SecondStrike;
 
@@ -15,6 +17,7 @@ mod tests;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slope {
     Chain(Ledges),
+    Overhang,
     /// A shorter ramp beneath the summit leaves space for loose fill.
     Bank(Bank),
     Bare,
@@ -26,6 +29,9 @@ impl Slope {
     // Half-metre grid. Above the 45 degree incline the fixed cutter can
     // reach the five layers connecting the rounded summit to the wall.
     pub(super) fn rock(self, x: i32, y: i32) -> bool {
+        if self == Self::Overhang {
+            return Escape::rock(x, y);
+        }
         let (u, ramp_len) = match self {
             Self::Chain(_) => (x + 25, 3),
             Self::Bank(_) => (x - Bank::WALL, Bank::RAMP),
@@ -47,7 +53,7 @@ impl Slope {
         };
         let outcrops = match self {
             Self::Chain(ledges) => ledges.rock(x, y),
-            Self::Bare | Self::Bank(_) => false,
+            Self::Overhang | Self::Bare | Self::Bank(_) => false,
             Self::Steps => shelf(-18, 7, 4, 0) || shelf(-9, 5, 3, 0),
             Self::Catch => shelf(-18, 6, 5, 2),
         };

@@ -28,8 +28,8 @@ pub use shaft::Floor;
 pub use shear::ShearTrial;
 pub use shelf::{Reading as JointReading, Report as ShelfReport};
 pub use slide::{
-    ChainTrial, Crater, Ledges, Reaction, Runout, SecondStrike, SlideTrial, Slope, Stage,
-    TankStrike,
+    ChainTrial, Clearance, Crater, Escape, Ledges, Reaction, Runout, SecondStrike, SlideTrial,
+    Slope, Stage, TankStrike,
 };
 use surface_sortie::{SpacelingId, SurfaceTankAction};
 use tanks::{TankCommand, TankId, TankLease};
@@ -381,6 +381,7 @@ impl Siege {
             Site::Shelf => (0., 32., 40.),
             Site::Crossing => (-8., 32., 12.),
             Site::WidePier | Site::NarrowPier => (0., 32., 30.),
+            Site::Shock(Hill::Rockslide(Slope::Overhang)) => (6.5, 32., 5.),
             Site::Shock(Hill::Rockslide(_)) => (4., 32., 5.),
             Site::Shock(Hill::Transfer { .. } | Hill::Cleave { .. } | Hill::Fault { .. }) => {
                 (0., 32., 5.)
@@ -680,7 +681,10 @@ impl Siege {
         if matches!(site, Site::Shock(Hill::Rockslide(_))) {
             game.enable_shatter();
             let mut report = Box::<Runout>::default();
-            if matches!(site, Site::Shock(Hill::Rockslide(Slope::Chain(_)))) {
+            if matches!(
+                site,
+                Site::Shock(Hill::Rockslide(Slope::Chain(_) | Slope::Overhang))
+            ) {
                 report.reaction = Some(Reaction::default());
             }
             game.world.terrain.rockfall.as_mut().unwrap().runout = Some(report);

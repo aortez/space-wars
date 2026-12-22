@@ -2,6 +2,7 @@ use super::*;
 
 mod bank;
 mod chain;
+mod escape;
 mod second;
 
 fn through(run: SlideTrial, slope: Slope, ticks: u64) -> Siege {

@@ -1,6 +1,6 @@
 //! One line per solved tick. Keep traces in the local experiment directory.
 use scenario_spacewars::{
-    siege::{Bank, ChainTrial, FaultTrial, SecondStrike, SlideTrial, Slope},
+    siege::{Bank, ChainTrial, Escape, FaultTrial, SecondStrike, SlideTrial, Slope},
     tanks::TankDamageCause,
 };
 
@@ -10,6 +10,7 @@ enum Trial {
     Slide(SlideTrial, Slope),
     Return(SecondStrike),
     Chain(ChainTrial),
+    Escape(Escape),
 }
 
 fn main() {
@@ -23,9 +24,11 @@ fn main() {
         Some("--catch") => Some(Slope::Catch),
         _ => None,
     };
+    let escape = mode.as_deref() == Some("--escape");
     let chain = mode.as_deref() == Some("--chain");
     let second = mode.as_deref() == Some("--second-strike");
-    let with_blocks = chain
+    let with_blocks = escape
+        || chain
         || second
         || profile.is_some()
         || matches!(mode.as_deref(), Some("--shatter" | "--chips"));
@@ -34,6 +37,7 @@ fn main() {
             SlideTrial::LANDSLIDE.map(|row| row.map(|run| Trial::Slide(run, slope)))
         }
         Some(slope) => SlideTrial::RUNS.map(|row| row.map(|run| Trial::Slide(run, slope))),
+        None if escape => Escape::RUNS.map(|row| row.map(Trial::Escape)),
         None if chain => ChainTrial::RUNS.map(|row| row.map(Trial::Chain)),
         None if second => SecondStrike::RUNS.map(|row| row.map(Trial::Return)),
         None if with_blocks => FaultTrial::SHATTER.map(|row| row.map(Trial::Bluff)),
@@ -42,6 +46,7 @@ fn main() {
     for (scene, runs) in cases.into_iter().enumerate() {
         for (variant, run) in runs.into_iter().enumerate() {
             let (mut g, line, ticks) = match run {
+                Trial::Escape(s) => (s.start(7), SlideTrial::LINE, Escape::TICKS),
                 Trial::Chain(s) => (s.start(7), SlideTrial::LINE, ChainTrial::TICKS),
                 Trial::Return(s) => (s.start(7), SlideTrial::LINE, SecondStrike::TICKS),
                 Trial::Bluff(f) => (f.start(7), FaultTrial::EDGE_X, FaultTrial::TICKS),
@@ -66,6 +71,7 @@ fn main() {
             let mut crossed = 0;
             for tick in 1..=ticks {
                 match run {
+                    Trial::Escape(s) => s.step(&mut g),
                     Trial::Chain(s) => s.step(&mut g),
                     Trial::Return(s) => s.step(&mut g),
                     Trial::Bluff(f) => f.step(&mut g),
@@ -79,9 +85,16 @@ fn main() {
                 assert_eq!(diagnostic.rejected_releases, 0);
                 assert_eq!(g.material_cells(), cells);
                 gun.audit().unwrap();
+                let gap = if escape { g.clearance() } else { None };
                 if let Some(tank) = g.world.tank_snapshot(g.tank) {
                     at = g.local(tank.assembly.chassis.position);
-                    if crossed == 0 && at.x >= line {
+                    if crossed == 0
+                        && if escape {
+                            gap.is_some_and(|c| c.gap() > 0.)
+                        } else {
+                            at.x >= line
+                        }
+                    {
                         crossed = tick;
                     }
                     assert_eq!((p.armor, p.frame), (tank.health, tank.frame_integrity));
@@ -251,6 +264,30 @@ fn main() {
                             assert!(value.is_finite());
                             print!(" {value}");
                         }
+                    }
+                }
+                if escape {
+                    let w = p.load.and_then(|l| l.window);
+                    for value in [
+                        p.load.map_or(0., |l| l.roof_kn),
+                        p.load.map_or(0., |l| l.underside_kn),
+                        w.map_or(0., |w| w.transmitted_kn),
+                        w.is_some_and(|w| w.steady) as u8 as f32,
+                        p.peak_kn,
+                        p.peak_steady_kn,
+                        p.first_yield.unwrap_or(0) as f32,
+                        p.steady_kj,
+                        p.impact_kj,
+                        p.first_contact.unwrap_or(0) as f32,
+                        p.loaded_ticks as f32,
+                        w.map_or(0., |w| w.work_kj),
+                        gap.map_or(0., |c| c.tonnes),
+                        gap.map_or(0., |c| c.edge),
+                        gap.map_or(0., |c| c.rear),
+                        gap.map_or(0., |c| c.gap()),
+                    ] {
+                        assert!(value.is_finite());
+                        print!(" {value}");
                     }
                 }
                 if let Some(f) = &g.flow {
