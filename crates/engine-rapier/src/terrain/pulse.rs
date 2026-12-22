@@ -16,6 +16,7 @@ const SIDE: usize = 37;
 const LONG_SIDE: usize = 61;
 const LONG_STEPS: usize = 96;
 const INTERVAL: usize = 4;
+const _: () = assert!(LONG_STEPS.is_multiple_of(INTERVAL));
 // A friable interface. Compression still needs rock's elastic limit.
 // Once open, separating it is cheaper than pulverizing the rock within.
 const BED_STRENGTH: f32 = 0.05;
@@ -143,7 +144,14 @@ fn run<const SIDE: usize>(
     let mut grid = [[usize::MAX; SIDE]; SIDE];
     let index = grid.as_flattened_mut();
     let mut weight = 0.;
-    for y in y_range {
+    // The bonds are in scan order. Store each row's first bond so the
+    // leading and trailing untouched rows need no spring calculations.
+    let mut rows = [0; SIDE];
+    for (row, y) in rows.iter_mut().zip(-radius..=radius) {
+        *row = bonds.len();
+        if !y_range.contains(&y) {
+            continue;
+        }
         for x in x_range.clone() {
             let at = CellCoord::new(entry.x + x, entry.y + y);
             let Some(cell) = field.cell(at).filter(|c| c.material != MaterialId::VOID) else {
@@ -245,6 +253,16 @@ fn run<const SIDE: usize>(
     // Calibrate a viscous loss to one cycle at the reference frequency
     // (wave speed / cell width). The transient is integrated in these units.
     let loss = -(1. - ROCK.damping).ln() / std::f32::consts::TAU;
+    // Expansion reaches the source and its immediate neighbours. The
+    // integrator adds impulses only after visiting every spring, so the
+    // next step can reach at most one more row in either direction.
+    // Include supporting packets as potential sources too.
+    let mut reach = second.map_or(0, |b| {
+        first.entry.y.abs_diff(b.entry.y).div_ceil(2) as usize
+    });
+    for (_, lift) in &supports {
+        reach = reach.max(lift.cell.y.abs_diff(entry.y) as usize);
+    }
     for step in 0..steps {
         for (i, lift) in &mut supports {
             lift.press(&mut nodes[*i].velocity, mass);
@@ -253,25 +271,36 @@ fn run<const SIDE: usize>(
             node.offset += node.velocity * COURANT;
             node.impulse = Vec2::ZERO;
         }
-        for &(a, b, axis, k) in &bonds {
+        // Vertical and diagonal springs are stored in the higher row.
+        let span = reach + 1 + step;
+        let start = rows[(SIDE / 2).saturating_sub(span)];
+        let end = rows
+            .get(SIDE / 2 + span + 2)
+            .copied()
+            .unwrap_or(bonds.len());
+        for &(a, b, axis, k) in &bonds[start..end] {
             let stretch = (nodes[b].offset - nodes[a].offset).dot(axis);
             let rate = (nodes[b].velocity - nodes[a].velocity).dot(axis);
             let impulse = axis * (k * (stretch + rate * loss) * COURANT);
             nodes[a].impulse += impulse;
             nodes[b].impulse -= impulse;
             let strain_sq = stretch * stretch * k * 1.5;
-            nodes[a].strain_sq = nodes[a].strain_sq.max(strain_sq);
-            nodes[b].strain_sq = nodes[b].strain_sq.max(strain_sq);
             if extended {
+                // Keep the first peak on a tie. A negative signed strain
+                // closes the face, so it cannot raise the opening maximum.
+                let signed = strain_sq.copysign(stretch);
                 for i in [a, b] {
                     let n = &mut nodes[i];
-                    if stretch > 0. {
-                        n.opening_sq = n.opening_sq.max(strain_sq);
-                    }
-                    if strain_sq > n.signed_peak.abs() {
-                        n.signed_peak = strain_sq.copysign(stretch);
-                    }
+                    n.opening_sq = n.opening_sq.max(signed);
+                    n.signed_peak = if strain_sq > n.signed_peak.abs() {
+                        signed
+                    } else {
+                        n.signed_peak
+                    };
                 }
+            } else {
+                nodes[a].strain_sq = nodes[a].strain_sq.max(strain_sq);
+                nodes[b].strain_sq = nodes[b].strain_sq.max(strain_sq);
             }
         }
         if (step + 1).is_multiple_of(INTERVAL)
@@ -279,6 +308,8 @@ fn run<const SIDE: usize>(
         {
             let mut frame = vec![];
             for node in &mut nodes {
+                // Fold in all peaks, including those too small to display.
+                node.strain_sq = node.strain_sq.max(node.signed_peak.abs());
                 let signed_work = 0.5 * mass * node.signed_peak;
                 if signed_work.abs() > 0.0001 {
                     frame.push(Sample {

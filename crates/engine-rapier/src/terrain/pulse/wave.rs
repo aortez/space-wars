@@ -266,4 +266,80 @@ mod tests {
             .is_none()
         );
     }
+
+    #[test]
+    fn advancing_by_rows_matches_a_horizontal_strip() {
+        // Horizontal bonds all share one row. Turning the same strip
+        // upright exercises both boundaries of the advancing front.
+        let strip = |vertical: bool, start, other: Option<i32>| {
+            let at = |i| {
+                if vertical {
+                    CellCoord::new(0, i)
+                } else {
+                    CellCoord::new(i, 0)
+                }
+            };
+            let axis = if vertical { Vec2::Y } else { Vec2::X };
+            let field = Terrain::generate(
+                if vertical { 1 } else { 61 },
+                if vertical { 61 } else { 1 },
+                0.5,
+                vec![Material {
+                    id: MaterialId(1),
+                    hardness: HARDNESS,
+                }],
+                |_| MaterialId(1),
+            )
+            .unwrap();
+            let mut wave = Wave::new(MaterialId(1));
+            let result = if let Some(end) = other {
+                wave.solve_opposed(
+                    &field,
+                    [
+                        Source {
+                            entry: at(start),
+                            normal: -axis,
+                            work: 12.,
+                        },
+                        Source {
+                            entry: at(end),
+                            normal: axis,
+                            work: 8.,
+                        },
+                    ],
+                    None,
+                )
+                .unwrap()
+            } else {
+                wave.solve(&field, at(start), -axis, 20., None, &mut [])
+            };
+            assert_eq!(wave.frames.len(), LONG_STEPS / INTERVAL);
+            let frames = wave
+                .frames
+                .iter()
+                .map(|frame| {
+                    frame
+                        .iter()
+                        .map(|s| {
+                            (
+                                s.cell.x + s.cell.y,
+                                s.signed_work.to_bits(),
+                                s.velocity.dot(axis).to_bits(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            (frames, result.fracture.to_bits(), result.kicks.len())
+        };
+        for (start, other) in [
+            (0, None),
+            (60, None),
+            (30, None),
+            (21, Some(30)),
+            (37, Some(27)),
+        ] {
+            assert_eq!(strip(true, start, other), strip(false, start, other));
+        }
+    }
 }
