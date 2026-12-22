@@ -73,12 +73,13 @@ impl LandingTelemetry {
             .velocity_at_point(physics.ship_body(index), motion.position)
             .unwrap()
             - motion::point_velocity(surface, motion.position);
-        let angle_degrees = Vec2::Y
-            .rotate_radians(motion.angle)
-            .dot(up)
-            .clamp(-1.0, 1.0)
-            .acos()
-            .to_degrees();
+        let angle_degrees = libm::acosf(
+            Vec2::Y
+                .rotate_radians(motion.angle)
+                .dot(up)
+                .clamp(-1.0, 1.0),
+        )
+        .to_degrees();
         let (feet, foot_radius) = physics.landing_geometry(index);
         let foot_clearances = feet.map(|foot| {
             if physics.material_planets.contains(&planet_index) {

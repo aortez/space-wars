@@ -28,11 +28,7 @@ fn relative_motion_bound(a: &Collider, b: &Collider, old_frame: &Pose, new_frame
     let a = old_frame.inv_mul(a.position());
     let b = new_frame.inv_mul(b.position());
     (a.translation - b.translation).length()
-        + 2.0
-            * ((a.rotation.angle() - b.rotation.angle()) * 0.5)
-                .sin()
-                .abs()
-            * extent
+        + 2.0 * libm::sinf((a.rotation.angle() - b.rotation.angle()) * 0.5).abs() * extent
 }
 
 /// Conservative query bounds in the anchor's local frame. Callers must cover

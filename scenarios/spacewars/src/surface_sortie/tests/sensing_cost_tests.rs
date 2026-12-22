@@ -106,18 +106,18 @@ impl Body {
             let outward = origin - self.center;
             let m = outward.length();
             let reach = (self.radius * self.radius - m * m - range * range) / (2.0 * m * range);
-            (bearing(outward), reach.clamp(-1.0, 1.0).acos(), PI)
+            (bearing(outward), libm::acosf(reach.clamp(-1.0, 1.0)), PI)
         } else {
             let to = self.center - origin;
             let d = to.length();
-            let full = (self.radius / d).min(1.0).asin();
+            let full = libm::asinf((self.radius / d).min(1.0));
             let within = if d - self.radius > range {
                 0.0
             } else if d * d - self.radius * self.radius <= range * range {
                 full
             } else {
                 let reach = (d * d + range * range - self.radius * self.radius) / (2.0 * d * range);
-                reach.clamp(-1.0, 1.0).acos().min(full)
+                libm::acosf(reach.clamp(-1.0, 1.0)).min(full)
             };
             (bearing(to), within, full)
         }
@@ -137,11 +137,11 @@ fn wrap(angle: f32) -> f32 {
 /// Counterclockwise bearing, matching `unit`. `Vec2::angle_radians` keeps an
 /// older clockwise convention.
 fn bearing(vector: Vec2) -> f32 {
-    vector.y.atan2(vector.x)
+    libm::atan2f(vector.y, vector.x)
 }
 
 fn unit(angle: f32) -> Vec2 {
-    let (sin, cos) = angle.sin_cos();
+    let (sin, cos) = libm::sincosf(angle);
     Vec2::new(cos, sin)
 }
 

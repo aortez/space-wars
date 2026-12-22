@@ -322,7 +322,7 @@ impl CocoaVisit {
             let u = (t - 280) as f32 / 50.0;
             self.duck.position = Vec2::new(duck_place_x, floor_y + DUCK_RADIUS);
             self.duck.facing = -self.duck_side;
-            self.duck.lean = (u * PI).sin() * 0.75;
+            self.duck.lean = libm::sinf(u * PI) * 0.75;
             self.carrying_tray = u < 0.5;
             self.hearth_placed = u >= 0.45;
             self.mugs_placed = false;
@@ -358,7 +358,7 @@ impl CocoaVisit {
                     0.0
                 };
                 if u > 0.75 {
-                    self.duck.lean = ((u - 0.75) / 0.25 * PI).sin() * 0.6;
+                    self.duck.lean = libm::sinf((u - 0.75) / 0.25 * PI) * 0.6;
                     self.carrying_tray = u > 0.88;
                 }
             }
@@ -408,12 +408,12 @@ impl CocoaVisit {
             let x = lerp(crow_outside_x, crow_seat_x, u);
             // Smooth descending glide curve into its floor seat.
             let glide = smoothstep(((u - 0.55) / 0.45).clamp(0.0, 1.0));
-            let bob = (1.0 - glide) * (t as f32 * 0.14).sin() * 0.9;
+            let bob = (1.0 - glide) * libm::sinf(t as f32 * 0.14) * 0.9;
             let y = lerp(crow_cruise_y, floor_y, glide) + bob;
             self.crow.position = Vec2::new(x, y);
             self.crow.facing = self.duck_side;
             if t >= 40 && u < 0.985 {
-                self.crow.wing = Some((t as f32 * 0.42).sin());
+                self.crow.wing = Some(libm::sinf(t as f32 * 0.42));
             }
         } else if t < EMBERS_END + 30 {
             self.crow.position = Vec2::new(crow_seat_x, floor_y);
@@ -423,11 +423,11 @@ impl CocoaVisit {
             let u = smoothstep(fly_t as f32 / 260.0);
             let climb = smoothstep((u / 0.45).clamp(0.0, 1.0));
             let x = lerp(crow_seat_x, crow_outside_x, u);
-            let bob = climb * (t as f32 * 0.15).sin() * 0.85;
+            let bob = climb * libm::sinf(t as f32 * 0.15) * 0.85;
             let y = lerp(floor_y, crow_cruise_y, climb) + bob;
             self.crow.position = Vec2::new(x, y);
             self.crow.facing = -self.duck_side;
-            self.crow.wing = Some((t as f32 * 0.45).sin());
+            self.crow.wing = Some(libm::sinf(t as f32 * 0.45));
         }
 
         // --- FIRE INTENSITY, EMBERS & COZY VIGNETTES ---
@@ -439,7 +439,7 @@ impl CocoaVisit {
             let u = (t - ARRIVE_END) as f32 / (LIGHT_END - ARRIVE_END) as f32;
             // Duck leans in briefly to spark the kindling.
             if u < 0.42 {
-                self.duck.lean = ((u / 0.42) * PI).sin() * 0.82;
+                self.duck.lean = libm::sinf((u / 0.42) * PI) * 0.82;
             }
             let kindle = smoothstep(((u - 0.22) / 0.78).clamp(0.0, 1.0));
             self.fire_intensity = kindle;
@@ -455,7 +455,7 @@ impl CocoaVisit {
             let u = (t - COZY_END) as f32 / (EMBERS_END - COZY_END) as f32;
             self.fire_intensity = (1.0 - smoothstep((u / 0.58).clamp(0.0, 1.0))).max(0.0);
             self.ember_glow = (1.0 - smoothstep(((u - 0.35) / 0.65).clamp(0.0, 1.0))).max(0.0);
-            self.smoke_level = ((u * PI).sin()).clamp(0.0, 1.0) * 0.9;
+            self.smoke_level = libm::sinf(u * PI).clamp(0.0, 1.0) * 0.9;
         } else {
             self.fire_intensity = 0.0;
             self.ember_glow = 0.0;
@@ -485,23 +485,23 @@ impl CocoaVisit {
             Vignette::Relax => {}
             Vignette::DuckSip => {
                 if local < 0.58 {
-                    let s = (local / 0.58 * PI).sin();
+                    let s = libm::sinf(local / 0.58 * PI);
                     self.duck.lean = s * 0.85;
                     self.duck_mug_lift = smoothstep((s * 1.25).clamp(0.0, 1.0));
                 } else if local < 0.72 {
                     // Contented little warm hop after sipping!
-                    let h = ((local - 0.58) / 0.14 * PI).sin();
+                    let h = libm::sinf((local - 0.58) / 0.14 * PI);
                     self.duck.hop = h * 1.1;
                 }
             }
             Vignette::CrowSip => {
                 if local < 0.58 {
-                    let s = (local / 0.58 * PI).sin();
+                    let s = libm::sinf(local / 0.58 * PI);
                     self.crow.lean = s * 0.88;
                     self.crow.pecking = s > 0.78;
                     self.crow_mug_lift = smoothstep((s * 1.25).clamp(0.0, 1.0));
                 } else if local < 0.72 {
-                    let h = ((local - 0.58) / 0.14 * PI).sin();
+                    let h = libm::sinf((local - 0.58) / 0.14 * PI);
                     self.crow.hop = h * 1.4;
                 }
             }
@@ -513,7 +513,7 @@ impl CocoaVisit {
                     self.duck.lean = self.toast_reach * 0.45;
                 } else if local < 0.72 {
                     self.toast_reach = 1.0;
-                    self.duck.lean = 0.45 + 0.08 * ((local - 0.18) * 14.0).sin();
+                    self.duck.lean = 0.45 + 0.08 * libm::sinf((local - 0.18) * 14.0);
                     self.toast_brown = smoothstep(((local - 0.22) / 0.46).clamp(0.0, 1.0));
                 } else if local < 0.86 {
                     let retract = 1.0 - smoothstep((local - 0.72) / 0.14);
@@ -521,23 +521,23 @@ impl CocoaVisit {
                     self.toast_brown = 1.0;
                     self.duck.lean = retract * 0.45;
                 } else {
-                    let h = ((local - 0.86) / 0.14 * PI).sin();
+                    let h = libm::sinf((local - 0.86) / 0.14 * PI);
                     self.duck.hop = h * 1.3;
                     self.crow.hop = h * 0.9;
                 }
             }
             Vignette::SharedNod => {
                 let bob = if local < 0.35 {
-                    (local / 0.35 * PI).sin()
+                    libm::sinf(local / 0.35 * PI)
                 } else if local > 0.45 && local < 0.80 {
-                    ((local - 0.45) / 0.35 * PI).sin()
+                    libm::sinf((local - 0.45) / 0.35 * PI)
                 } else {
                     0.0
                 };
                 self.duck.lean = bob * 0.38;
                 self.crow.lean = bob * 0.42;
                 if local > 0.82 && local < 0.96 {
-                    let h = ((local - 0.82) / 0.14 * PI).sin();
+                    let h = libm::sinf((local - 0.82) / 0.14 * PI);
                     self.duck.hop = h * 0.8;
                     self.crow.hop = h * 1.0;
                 }

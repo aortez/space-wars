@@ -46,10 +46,10 @@ fn crosscut(frame: &mut RenderFrame, log: Frame, width: f32, hand: Vec2, progres
     );
 
     let reach = tip - hand;
-    let stroke = 0.08 + 0.06 * (progress * 5. * std::f32::consts::TAU).sin();
+    let stroke = 0.08 + 0.06 * libm::sinf(progress * 5. * std::f32::consts::TAU);
     let blade = Frame {
         at: (hand + tip + reach.normalized() * stroke) * 0.5,
-        angle: reach.y.atan2(reach.x),
+        angle: libm::atan2f(reach.y, reach.x),
     };
     block(
         frame,
@@ -255,7 +255,7 @@ fn glow(frame: &mut RenderFrame, bulbs: &[(Vec2, u64)], lights: f32, tick: u64) 
             let (r, a) = if ring < 3 {
                 let speed = 1.05 + 0.19 * (key % 5) as f32;
                 let phase = (key % 97) as f32 * 2.399_963;
-                let wave = 0.5 + 0.5 * (seconds * speed + phase).sin();
+                let wave = 0.5 + 0.5 * libm::sinf(seconds * speed + phase);
                 (radius * (0.94 + 0.12 * wave), alpha * (0.78 + 0.30 * wave))
             } else {
                 (radius, alpha)

@@ -65,15 +65,6 @@ pub const MAX_SHELLS: usize = cannon::MAX_ROUNDS;
 /// The ticks a shell flies before it expires, the cannon's round lifetime.
 pub const SHELL_LIFETIME_TICKS: u32 = cannon::ROUND_LIFETIME_TICKS;
 pub const MAX_TERRAIN_FRAGMENTS: usize = 64;
-/// Native rigid-hull geometry shared by collision and embedded presentation.
-pub const RIGID_TANK_HULL: [Vec2; 6] = [
-    Vec2::new(-1.5, -0.8),
-    Vec2::new(1.5, -0.8),
-    Vec2::new(1.9, -0.3),
-    Vec2::new(1.6, 0.6),
-    Vec2::new(-1.6, 0.6),
-    Vec2::new(-1.9, -0.3),
-];
 
 #[derive(Debug, Clone, Copy)]
 pub struct ScorchedConfig {
@@ -97,8 +88,6 @@ pub struct ScorchedConfig {
     /// The tank whose first shot comes due at once; the other's comes five
     /// seconds later.
     pub first_to_fire: usize,
-    /// Compare real sprung wheels with the original rigid moving surface.
-    pub suspension: bool,
     /// Explicit wheel experiments; the default retains the established assembly.
     pub wheel_tuning: WheelTuning,
     /// Repeatable driving obstacle, with firing disabled and the far tank parked.
@@ -133,7 +122,6 @@ impl Default for ScorchedConfig {
             cpu_policy: [CpuPolicy::Sweep; 2],
             cpu_range: FiringRange::default(),
             first_to_fire: 0,
-            suspension: false,
             wheel_tuning: WheelTuning::default(),
             course: None,
             course_goal_driving: false,
@@ -229,7 +217,7 @@ pub struct Duel {
     driving: [driving::TankDrive; 2],
     course_goal: Option<driving_lab::TravelGoal>,
     course_decision: Option<driving_lab::GoalDecision>,
-    running_gear: [Option<engine_rapier::rover::RoverAssembly>; 2],
+    running_gear: [engine_rapier::rover::RoverAssembly; 2],
     manual_drive_armed: bool,
     select_used: bool,
     pointer_drive: f32,
@@ -263,7 +251,7 @@ pub struct ScorchedScenario;
 
 fn hill(x: f32, seed: u64) -> f32 {
     let phase = (seed % 1000) as f32 * 0.006;
-    -5.0 + 3.8 * (x * 0.09 + phase).sin() + 1.3 * (x * 0.22 - phase).cos()
+    -5.0 + 3.8 * libm::sinf(x * 0.09 + phase) + 1.3 * libm::cosf(x * 0.22 - phase)
 }
 
 impl ScorchedState {
@@ -550,10 +538,6 @@ impl ScorchedState {
                     }
                 }
                 self.clear_driving_input();
-            }
-            Command::Suspension => {
-                self.config.suspension = !self.config.suspension;
-                self.rebuild_preserving_labels();
             }
             Command::CpuAim => {
                 self.config.next_cpu();

@@ -104,12 +104,12 @@ fn expanded_material_can_recompact_before_developing_pressure() {
         .project(Mat::diagonal([2.0, 2.0]), &mut dilation)
         .unwrap();
     close(stress.norm(), 0.0, 1.0e-6);
-    close(dilation, 4.0_f32.ln(), 1.0e-6);
+    close(dilation, libm::logf(4.0_f32), 1.0e-6);
     let (partly_compacted, stress, _) = material
         .project(expanded.scale(0.75), &mut dilation)
         .unwrap();
     close(stress.norm(), 0.0, 1.0e-6);
-    close(dilation, 2.25_f32.ln(), 1.0e-6);
+    close(dilation, libm::logf(2.25_f32), 1.0e-6);
     let (_, stress, _) = material
         .project(partly_compacted.scale(0.5), &mut dilation)
         .unwrap();

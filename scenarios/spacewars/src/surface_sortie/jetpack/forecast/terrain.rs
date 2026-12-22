@@ -173,12 +173,12 @@ impl SurfaceSortieState {
                     })
                     || cruise <= a.position.length().min(b.position.length()) + 10.0
                     || cruise >= a.position.length().min(b.position.length()) + 20.0
-                    || a.position
-                        .normalized()
-                        .dot(b.position.normalized())
-                        .clamp(-1.0, 1.0)
-                        .acos()
-                        > 0.55
+                    || libm::acosf(
+                        a.position
+                            .normalized()
+                            .dot(b.position.normalized())
+                            .clamp(-1.0, 1.0),
+                    ) > 0.55
                 {
                     continue;
                 }

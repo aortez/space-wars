@@ -10,7 +10,7 @@ pub fn draw_loose_wood(
     rounded: bool,
     outline: Stroke,
 ) {
-    let (sin, cos) = angle.sin_cos();
+    let (sin, cos) = libm::sincosf(angle);
     let at = |x: f32, y: f32| {
         let (x, y) = (x * half.x, y * half.y);
         RenderPoint::new(
@@ -25,8 +25,8 @@ pub fn draw_loose_wood(
             .flat_map(|side| {
                 (0..=6).map(move |i| {
                     let angle = (i as f32 - 3.0) * std::f32::consts::PI / 6.0;
-                    let x = 1.0 + (angle.cos() - 1.0) * half.y / half.x;
-                    at(x * side, angle.sin() * side)
+                    let x = 1.0 + (libm::cosf(angle) - 1.0) * half.y / half.x;
+                    at(x * side, libm::sinf(angle) * side)
                 })
             })
             .collect()

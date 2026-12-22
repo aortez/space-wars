@@ -171,12 +171,12 @@ impl Duel {
             assembly,
             edited_chunks: Vec::new(),
         };
-        let mut running_gear = [None, None];
+        let mut running_gear = Vec::with_capacity(2);
         let tanks = std::array::from_fn(|index| {
             let x = if config.course.is_some() {
                 if index == 0 { course::START_X } else { 38.0 }
             } else if config.roof {
-                if index == 0 { 0.0 } else { 4.0 }
+                if index == 0 { 0.0 } else { 5.0 }
             } else if index == 0 {
                 if config.hillside {
                     -1.0
@@ -191,14 +191,14 @@ impl Duel {
                 if let Some(course) = config.course {
                     course.floor(x) + 2.0
                 } else if config.roof {
-                    if index == 0 { 15.0 } else { -8.7 }
+                    if index == 0 { 16.0 } else { -8.2 }
                 } else if config.drop_height.is_some() {
                     -8.0
                 } else if config.undercut || config.hillside {
                     if index == 0 {
                         9.0
                     } else if config.hillside {
-                        -8.7
+                        -8.2
                     } else {
                         -8.0
                     }
@@ -207,7 +207,7 @@ impl Duel {
                 },
             );
             let (body, gear) = Self::insert_tank(physics, config, &placement, index, position);
-            running_gear[index] = gear;
+            running_gear.push(gear);
             Tank {
                 body,
                 elevation: 50.0_f32.to_radians(),
@@ -297,7 +297,7 @@ impl Duel {
                 driving_lab::TravelGoal::new(course.finish_x(), engine_rapier::tank::DRIVE_SPEED)
             }),
             course_decision: None,
-            running_gear,
+            running_gear: running_gear.try_into().expect("two tanks"),
             manual_drive_armed: false,
             select_used: false,
             pointer_drive: 0.0,
@@ -312,52 +312,24 @@ impl Duel {
     pub(crate) fn is_cpu_controlled(&self, player: usize) -> bool {
         self.config.demo || (!self.config.two_player && player != self.selected)
     }
-    /// Inserts the hull of the tank numbered `index`, or its sprung
-    /// assembly, upright and at rest with the hull at `position` in the
-    /// duel's units. Answers the hull and any running gear.
+    /// Inserts the sprung tank assembly numbered `index`, upright and at rest
+    /// with its hull at `position` in the duel's units.
     pub(crate) fn insert_tank(
         physics: &mut PhysicsWorld,
         config: ScorchedConfig,
         placement: &host::Placement,
         index: usize,
         position: Vec2,
-    ) -> (BodyId, Option<engine_rapier::rover::RoverAssembly>) {
+    ) -> (BodyId, engine_rapier::rover::RoverAssembly) {
         let id = PhysicsId::new(placement.ids.start + 10 + index as u64);
-        if suspension::enabled(config) {
-            let assembly = suspension::insert_scaled(
-                physics,
-                id,
-                placement.point_to_world(position),
-                config.wheel_tuning,
-                placement.scale,
-            );
-            return (assembly.bodies()[0], Some(assembly));
-        }
-        let mut collider = ColliderSpec::convex_polygon(
-            ColliderId::new(id, ColliderRole::PRIMARY, 0),
-            RIGID_TANK_HULL.to_vec(),
+        let assembly = suspension::insert_scaled(
+            physics,
+            id,
+            placement.point_to_world(position),
+            config.wheel_tuning,
+            placement.scale,
         );
-        if let engine_rapier::world::ColliderShape::ConvexPolygon { vertices } = &mut collider.shape
-        {
-            for vertex in vertices {
-                *vertex *= placement.scale;
-            }
-        }
-        collider.density = 8.0;
-        collider.friction = 1.0;
-        collider.collision_groups = host::FIGHT;
-        let body = BodyId::new(id, BodyRole::PRIMARY);
-        assert!(physics.insert_body(
-            body,
-            BodySpec {
-                position: placement.point_to_world(position),
-                angular_damping: 2.0,
-                ccd_enabled: true,
-                ..Default::default()
-            },
-            &[collider]
-        ));
-        (body, None)
+        (assembly.bodies()[0], assembly)
     }
     pub fn loose_cells(&self) -> usize {
         self.loose.len()
@@ -610,11 +582,13 @@ impl Duel {
             origin.x + facing * (target.x - origin.x).abs().max(1.0),
             target.y,
         );
-        let speed = bot::firing_power(origin, direction, Vec2::ZERO, target).unwrap_or(40.0);
+        let max_power = self.placement.max_power();
+        let speed =
+            bot::firing_power(origin, direction, Vec2::ZERO, target, max_power).unwrap_or(40.0);
         self.tanks[player].facing = facing;
         self.tanks[player].elevation = angle;
-        self.tanks[player].speed = (speed * (0.93 + phase as f32 * 0.025))
-            .clamp(cannon::MIN_POWER, self.placement.max_power());
+        self.tanks[player].speed =
+            (speed * (0.93 + phase as f32 * 0.025)).clamp(cannon::MIN_POWER, max_power);
     }
     pub(crate) fn clamp_aim(&mut self) {
         self.clamp_aim_for(self.selected);
@@ -1030,26 +1004,19 @@ impl Duel {
                 serde_json::json!(state.shells.iter().map(|s| s.flight).collect::<Vec<_>>());
             payload["shot_observations"] = serde_json::json!(state.shot_observations);
         }
-        if state.config.suspension {
-            payload["suspension"] = serde_json::json!(true);
-            // Keep legacy capture identities; record every changed tuning,
-            // including a new default, rather than silently relabeling it.
-            if state.config.wheel_tuning != WheelTuning::REFERENCE {
-                payload["wheel_tuning"] = serde_json::json!(state.config.wheel_tuning);
-            }
-            payload["wheel_motion"] = serde_json::json!(
-                state
-                    .running_gear
-                    .iter()
-                    .enumerate()
-                    .map(|(slot, gear)| {
-                        gear.as_ref()
-                            .filter(|_| state.retired[slot].is_none())
-                            .map(|gear| gear.bodies().map(motion))
-                    })
-                    .collect::<Vec<_>>()
-            );
+        if state.config.wheel_tuning != WheelTuning::REFERENCE {
+            payload["wheel_tuning"] = serde_json::json!(state.config.wheel_tuning);
         }
+        payload["wheel_motion"] = serde_json::json!(
+            state
+                .running_gear
+                .iter()
+                .enumerate()
+                .map(|(slot, gear)| {
+                    (state.retired[slot].is_none()).then(|| gear.bodies().map(motion))
+                })
+                .collect::<Vec<_>>()
+        );
         Observation {
             payload: serde_json::to_vec(&payload).expect("finite scenario observation"),
         }

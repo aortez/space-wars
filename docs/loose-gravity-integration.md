@@ -17,8 +17,9 @@ When a loose-material pool is enabled, all gravity-driven rigid bodies use the
 existing `PhysicsWorld::apply_acceleration` binding. The adapter divides the
 sampled velocity change by the tick duration, preserving its integrated amount
 while Rapier distributes the force across solver substeps. Ships, spacelings,
-rover bodies, debris, detached clumps and individual grains use the same path.
-Rover frame compensation and debris's existing sampling cadence are retained.
+tank bodies, debris, detached clumps and individual grains use the same path.
+Debris's existing sampling cadence is retained (as was frame compensation for
+the now-retired patrol rovers).
 Visual particles retain their existing update.
 
 The scenario clears applied forces once before each gravity/control pass. This

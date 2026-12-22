@@ -404,7 +404,7 @@ fn carry_tanks(
         tank.mount = carry(tank.mount);
         tank.motion.velocity = planet.velocity_at(tank.motion.position);
         let angle = tank.motion.angle + turn;
-        tank.motion.angle = angle.sin().atan2(angle.cos());
+        tank.motion.angle = libm::atan2f(libm::sinf(angle), libm::cosf(angle));
     }
 }
 
@@ -728,7 +728,7 @@ pub(super) mod tests {
                 );
                 assert!((predicted.spin - a.ship.spin).abs() < 0.00002);
                 let error = predicted.angle - a.ship.angle;
-                assert!(error.sin().atan2(error.cos()).abs() < 0.00002);
+                assert!(libm::atan2f(libm::sinf(error), libm::cosf(error)).abs() < 0.00002);
                 assert!(
                     (sweep - actual.local.combat.recovery.flight.flight.sweep).abs() < 0.000002
                 );

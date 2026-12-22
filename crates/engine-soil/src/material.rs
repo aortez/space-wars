@@ -62,13 +62,13 @@ impl Material {
         // immediately acquires pressure on recompression, even while still
         // sparse, and can support artificial hollow piles. Distribute this
         // scalar volume memory isotropically, leaving deviatoric strain intact.
-        let mut strain = sigma.map(|s| s.ln() + *log_dilation * 0.5);
+        let mut strain = sigma.map(|s| libm::logf(s) + *log_dilation * 0.5);
         let trace = strain[0] + strain[1];
         let dilation = trace.max(0.0);
         let dev = [(strain[0] - strain[1]) * 0.5, (strain[1] - strain[0]) * 0.5];
-        let norm = dev[0].hypot(dev[1]);
+        let norm = libm::hypotf(dev[0], dev[1]);
         let (mu, lambda) = self.lame();
-        let sin_phi = self.friction_angle_degrees.to_radians().sin();
+        let sin_phi = libm::sinf(self.friction_angle_degrees.to_radians());
         let alpha = (2.0_f32 / 3.0).sqrt() * 2.0 * sin_phi / (3.0 - sin_phi);
         let delta = norm + (lambda + mu) / mu * trace * alpha;
         let yielded = trace > 0.0 || delta > 0.0;
@@ -82,7 +82,7 @@ impl Material {
             }
         }
         let projected = u
-            .mul(Mat::diagonal(strain.map(f32::exp)))
+            .mul(Mat::diagonal(strain.map(libm::expf)))
             .mul(v.transpose());
         let trace = strain[0] + strain[1];
         let stress = u

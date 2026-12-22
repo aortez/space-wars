@@ -34,7 +34,7 @@ impl Board {
             .is_some_and(|(p, _)| p.distance_to(end) < 0.03)
             && world.current_cuboid_is_clear(
                 front + forward * (room * 0.5) + up * 0.02,
-                forward.y.atan2(forward.x),
+                libm::atan2f(forward.y, forward.x),
                 Vec2::new(room * 0.5, self.half_height),
                 CollisionGroups::ALL,
                 except,

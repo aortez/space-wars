@@ -60,7 +60,7 @@ impl BlastLab {
             .physics
             .velocity_at_point(self.bodies[0].assembly.body(), position)
             .unwrap();
-        let angle = -up.x.atan2(up.y);
+        let angle = -libm::atan2f(up.x, up.y);
         if self.probe {
             self.physics.set_pose(body(), position, angle, true);
             self.physics

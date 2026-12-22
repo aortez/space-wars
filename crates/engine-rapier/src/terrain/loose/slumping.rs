@@ -321,7 +321,7 @@ pub(super) fn oversteep_with(
     vacant(up)
         && [-1.0, 1.0].into_iter().any(|side| {
             let across = tangent * side;
-            vacant(across) && vacant(across - up * degrees.to_radians().tan())
+            vacant(across) && vacant(across - up * libm::tanf(degrees.to_radians()))
         })
 }
 

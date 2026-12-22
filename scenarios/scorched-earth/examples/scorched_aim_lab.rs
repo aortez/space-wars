@@ -43,7 +43,6 @@ fn run(args: &Args) -> Value {
             ScorchedConfig {
                 shape,
                 demo: true,
-                suspension: true,
                 cpu_footing: [true; 2],
                 cpu_policy: [policy; 2],
                 ..Default::default()

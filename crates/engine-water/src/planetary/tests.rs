@@ -412,7 +412,7 @@ fn radial_buoyancy_floats_light_hull_and_sinks_heavy_hull_in_every_quadrant() {
     // Light hull (density 0.45 t/m² < 1.0) vs heavy hull (density 2.2 t/m² > 1.0)
     // tested across all four cardinal directions around the planet.
     for angle in [0.0_f64, FRAC_PI_2, PI, 3.0 * FRAC_PI_2] {
-        let r_dir = Vec2::new(angle.cos() as f32, angle.sin() as f32);
+        let r_dir = Vec2::new(libm::cos(angle) as f32, libm::sin(angle) as f32);
         let mut light_pos = r_dir * 71.0;
         let mut light_vel = Vec2::ZERO;
         let mut heavy_pos = r_dir * 71.0;
@@ -549,7 +549,7 @@ fn analytic_circle_overlap_fraction(dist: f64, hull_r: f64, surf_r: f64) -> f64 
             .clamp(-1.0, 1.0);
         let y = ((dist * dist + surf_r * surf_r - hull_r * hull_r) / (2.0 * dist * surf_r))
             .clamp(-1.0, 1.0);
-        let lens = hull_r * hull_r * x.acos() + surf_r * surf_r * y.acos()
+        let lens = hull_r * hull_r * libm::acos(x) + surf_r * surf_r * libm::acos(y)
             - 0.5
                 * ((-dist + hull_r + surf_r)
                     * (dist + hull_r - surf_r)
@@ -745,8 +745,8 @@ fn continuous_swept_capture_handles_fast_crossings_comoving_planets_and_rotating
     rot_world
         .spawn_droplet(
             Vec2::new(
-                (16.5 * drop_angle.cos()) as f32,
-                (16.5 * drop_angle.sin()) as f32,
+                (16.5 * libm::cos(drop_angle)) as f32,
+                (16.5 * libm::sin(drop_angle)) as f32,
             ),
             Vec2::ZERO,
             0.5,

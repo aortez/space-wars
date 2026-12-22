@@ -82,7 +82,7 @@ fn fixed_and_varied_fans_stay_in_free_space_and_inside_water_energy_and_speed_bu
         for seed in [None, Some(0), Some(7), Some(19), Some(u64::MAX)] {
             for tilt in [-0.5_f32, -0.25, 0.0, 0.25, 0.5] {
                 for sign in [-1.0, 1.0] {
-                    let normal = Vec2::new(sign * tilt.cos(), tilt.sin());
+                    let normal = Vec2::new(sign * libm::cosf(tilt), libm::sinf(tilt));
                     let mut state = State::default();
                     for _ in 0..32 {
                         let mut p = source();
@@ -135,8 +135,16 @@ fn fixed_and_varied_fans_stay_in_free_space_and_inside_water_energy_and_speed_bu
 fn fixed_and_varied_wall_fans_mirror() {
     for config in [SplashConfig::default(), varied(19).splash.unwrap()] {
         for burst in 0..32 {
-            let a = Pattern::new(config, Vec2::new(-0.25_f32.cos(), -0.25_f32.sin()), burst);
-            let b = Pattern::new(config, Vec2::new(0.25_f32.cos(), -0.25_f32.sin()), burst);
+            let a = Pattern::new(
+                config,
+                Vec2::new(-libm::cosf(0.25_f32), -libm::sinf(0.25_f32)),
+                burst,
+            );
+            let b = Pattern::new(
+                config,
+                Vec2::new(libm::cosf(0.25_f32), -libm::sinf(0.25_f32)),
+                burst,
+            );
             assert_eq!(a.interval, b.interval);
             assert_eq!(a.weights, b.weights);
             assert_eq!(a.speed_factors, b.speed_factors);

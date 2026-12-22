@@ -79,7 +79,7 @@ impl Duel {
             let left = ground.probes[2]?.point?;
             let right = ground.probes[8]?.point?;
             let grade = (right[1] - left[1]) / (right[0] - left[0]);
-            let predicted_pitch = grade.abs().atan().to_degrees();
+            let predicted_pitch = libm::atanf(grade.abs()).to_degrees();
             let rough = ground.probes[2..].iter().flatten().any(|probe| {
                 let p = probe.point.unwrap();
                 (p[1] - (left[1] + grade * (p[0] - left[0]))).abs() > 0.35
@@ -126,12 +126,10 @@ impl Duel {
             return false;
         }
         let context = self.support_context(physics, player);
-        self.running_gear[player].as_ref().is_none_or(|gear| {
-            gear.wheel_colliders().iter().all(|c| {
-                physics
-                    .surface_contacts(*c)
-                    .any(|contact| context.accepts(contact))
-            })
+        self.running_gear[player].wheel_colliders().iter().all(|c| {
+            physics
+                .surface_contacts(*c)
+                .any(|contact| context.accepts(contact))
         })
     }
 }

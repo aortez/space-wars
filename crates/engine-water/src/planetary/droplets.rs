@@ -372,7 +372,7 @@ fn builtin_gravity_at(planets: &[PolarPlanet], poses: &[PlanetPose], position: V
     for (planet, pose) in planets.iter().zip(poses.iter()) {
         let dx = f64::from(pose.center.x) - f64::from(position.x);
         let dy = f64::from(pose.center.y) - f64::from(position.y);
-        let r = dx.hypot(dy);
+        let r = libm::hypot(dx, dy);
         if r <= 1e-6 {
             continue;
         }
@@ -644,7 +644,7 @@ fn find_earliest_capture_on_planet(
     let local_angle_at = |t: f64| -> f64 {
         let qx = q0x + dqx * t;
         let qy = q0y + dqy * t;
-        let world_angle = qy.atan2(qx);
+        let world_angle = libm::atan2(qy, qx);
         (world_angle - (pose0.angle + dalpha * t)).rem_euclid(TAU)
     };
 
@@ -672,7 +672,7 @@ fn find_earliest_capture_on_planet(
         let world_sweep = if (qax * qax + qay * qay) < 1e-12 || (qbx * qbx + qby * qby) < 1e-12 {
             PI
         } else {
-            wrap_angle_delta(qby.atan2(qbx), qay.atan2(qax)).abs()
+            wrap_angle_delta(libm::atan2(qby, qbx), libm::atan2(qay, qax)).abs()
         };
         let total_sweep = world_sweep + (dalpha * seg_dt_frac).abs();
         let sub_n = ((total_sweep / (0.5 * dtheta)).ceil() as usize).clamp(1, 256);

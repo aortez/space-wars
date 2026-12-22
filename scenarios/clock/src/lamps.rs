@@ -128,10 +128,13 @@ pub(crate) fn beam_from(lamp: usize, apex: Vec2, look: Look, layout: &Layout) ->
     Beam {
         apex,
         narrow,
-        aim: mix(-FRAC_PI_2 + inward * REST_TILT, toward.y.atan2(toward.x)),
+        aim: mix(
+            -FRAC_PI_2 + inward * REST_TILT,
+            libm::atan2f(toward.y, toward.x),
+        ),
         // The steady light gathers into the beam, which narrows until it is
         // just wide enough to hold its pool.
-        spread: mix(OPEN_SPREAD, (pool_radius * 0.85 / distance).atan()),
+        spread: mix(OPEN_SPREAD, libm::atanf(pool_radius * 0.85 / distance)),
         target,
         distance,
         pool_radius,

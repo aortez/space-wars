@@ -1752,41 +1752,44 @@ impl super::SpacewarsState {
         let spec = super::physics::tank_spec();
         let tangent = Vec2::new(up.y, -up.x);
         let wheel_center = point + up * (spec.wheel_radius + PLACEMENT_GAP);
-        let angle = up.y.atan2(up.x);
+        let angle = libm::atan2f(up.y, up.x);
         let chassis =
             wheel_center + up * (spec.suspension_rest_length - spec.suspension_anchor_height);
         let world = &self.physics.world;
+        let clearance_groups = super::physics::tank_clearance_groups();
+        if !world
+            .tank_cuboid_clear(
+                chassis,
+                angle - std::f32::consts::FRAC_PI_2,
+                Vec2::new(spec.chassis_half_width, spec.chassis_half_height),
+                clearance_groups,
+                remaining,
+            )
+            .is_ok_and(|clear| clear)
+        {
+            return None;
+        }
         let clear_options = RayCastOptions {
             max_distance: 0.0,
             collision_groups: engine_rapier::world::CollisionGroups::new(0, 0),
             ..Default::default()
         };
-        let mut clear = |position, rotation, segment, radius| {
-            world
+        for sign in [-1.0, 1.0] {
+            let wheel = wheel_center + tangent * (sign * spec.wheel_offset);
+            if !world
                 .tank_route_query(
                     origin,
                     down,
                     clear_options,
-                    position,
-                    rotation,
-                    segment,
-                    radius,
-                    super::physics::tank_clearance_groups(),
+                    wheel,
+                    0.0,
+                    0.0,
+                    spec.wheel_radius,
+                    clearance_groups,
                     remaining,
                 )
                 .is_ok_and(|(_, clear)| clear)
-        };
-        if !clear(
-            chassis,
-            angle - std::f32::consts::PI,
-            spec.chassis_half_width,
-            spec.chassis_half_height,
-        ) {
-            return None;
-        }
-        for sign in [-1.0, 1.0] {
-            let wheel = wheel_center + tangent * (sign * spec.wheel_offset);
-            if !clear(wheel, 0.0, 0.0, spec.wheel_radius) {
+            {
                 return None;
             }
         }

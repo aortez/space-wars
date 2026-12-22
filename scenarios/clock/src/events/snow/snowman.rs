@@ -668,7 +668,7 @@ impl Snowman {
             );
             let r = RollingBall::half_height(TIER_SPECS[1].max_units);
             let start_pos = Vec2::new(start_x, pack.surface_y(start_x) + r);
-            let lift_arc = (u * PI).sin() * 1.4;
+            let lift_arc = libm::sinf(u * PI) * 1.4;
             let ball_pos = Vec2::new(
                 lerp(start_pos.x, target_pos.x, u),
                 lerp(start_pos.y, target_pos.y, u) + lift_arc,
@@ -679,7 +679,7 @@ impl Snowman {
             }
             self.duck.position = Vec2::new(stand_x, duck_ground_y(stand_x, pack));
             self.duck.facing = push_dir;
-            self.duck.hop = (u * PI).sin() * 2.4;
+            self.duck.hop = libm::sinf(u * PI) * 2.4;
             self.duck.present = true;
         } else if elapsed == TORSO_LIFT_END {
             let units = self.rolling.take().map_or(0, |r| r.units);
@@ -740,7 +740,7 @@ impl Snowman {
                     pack.surface_y(start_x) + r,
                     torso_top + TIER_SPECS[2].full_half().y + 0.08,
                     u,
-                ) + (u * PI).sin() * 2.0,
+                ) + libm::sinf(u * PI) * 2.0,
             );
             if let Some(ball) = self.rolling.as_mut() {
                 ball.position = ball_pos;
@@ -748,7 +748,7 @@ impl Snowman {
             }
             self.duck.position = Vec2::new(stand_x, duck_ground_y(stand_x, pack));
             self.duck.facing = push_dir;
-            self.duck.hop = (u * PI).sin() * 3.0;
+            self.duck.hop = libm::sinf(u * PI) * 3.0;
             self.duck.present = true;
         } else if elapsed == HEAD_LIFT_END {
             let units = self.rolling.take().map_or(0, |r| r.units);
@@ -767,7 +767,7 @@ impl Snowman {
                 let cheer = (elapsed - HAT_PLACE_END) as f32;
                 let hop_phase = (cheer / 28.0) * PI;
                 if cheer < 56.0 {
-                    self.duck.hop = hop_phase.sin().abs() * 1.9;
+                    self.duck.hop = libm::sinf(hop_phase).abs() * 1.9;
                 }
             }
             self.duck.present = true;
@@ -855,13 +855,13 @@ impl Snowman {
                 (elapsed - CROW_ARRIVE_START) as f32 / (HEAD_LIFT_END - CROW_ARRIVE_START) as f32,
             );
             let hover_pos = Vec2::new(head_center.x + self.facing * 4.8, head_center.y + 1.8);
-            let bob = (1.0 - u) * (tick as f32 * 0.16).sin() * 0.9;
+            let bob = (1.0 - u) * libm::sinf(tick as f32 * 0.16) * 0.9;
             self.crow.position = Vec2::new(
                 lerp(crow_outer_x, hover_pos.x, u),
                 lerp(crow_cruise_y, hover_pos.y, u) + bob,
             );
             self.crow.facing_right = head_center.x >= self.crow.position.x;
-            self.crow.wing = Some((tick as f32 * 0.45).sin());
+            self.crow.wing = Some(libm::sinf(tick as f32 * 0.45));
             self.crow.lean = 0.0;
             self.crow.hop = 0.0;
             self.crow.carrying_hat = true;
@@ -870,13 +870,13 @@ impl Snowman {
         } else if elapsed < DRESS_END {
             let u = (elapsed - HEAD_LIFT_END) as f32 / (DRESS_END - HEAD_LIFT_END) as f32;
             self.accessories = self.accessories.max(smoothstep(u));
-            let bob = (u * PI * 3.0).sin() * 0.8;
+            let bob = libm::sinf(u * PI * 3.0) * 0.8;
             self.crow.position = Vec2::new(
-                head_center.x + self.facing * (4.0 - 0.6 * (u * PI).sin()),
+                head_center.x + self.facing * (4.0 - 0.6 * libm::sinf(u * PI)),
                 head_center.y + 0.4 + bob,
             );
             self.crow.facing_right = self.facing < 0.0;
-            self.crow.wing = Some((tick as f32 * 0.52).sin());
+            self.crow.wing = Some(libm::sinf(tick as f32 * 0.52));
             self.crow.lean = 0.35;
             self.crow.hop = 0.0;
             self.crow.carrying_hat = true;
@@ -886,13 +886,13 @@ impl Snowman {
             self.accessories = 1.0;
             let u = smoothstep((elapsed - DRESS_END) as f32 / (HAT_PLACE_END - DRESS_END) as f32);
             let start = Vec2::new(head_center.x + self.facing * 4.0, head_center.y + 0.8);
-            let arc = (u * PI).sin() * 2.8;
+            let arc = libm::sinf(u * PI) * 2.8;
             self.crow.position = Vec2::new(
                 lerp(start.x, hat_top_pos.x, u),
                 lerp(start.y, hat_top_pos.y, u) + arc,
             );
             self.crow.facing_right = self.facing > 0.0;
-            self.crow.wing = (u < 0.88).then_some((tick as f32 * 0.48).sin());
+            self.crow.wing = (u < 0.88).then_some(libm::sinf(tick as f32 * 0.48));
             self.crow.lean = 0.0;
             self.crow.hop = 0.0;
             self.crow.carrying_hat = u < 0.72;
@@ -908,9 +908,9 @@ impl Snowman {
             self.crow.position = hat_top_pos;
             self.crow.facing_right = self.duck_side > 0.0;
             self.crow.wing = None;
-            self.crow.lean = (local * 0.06).sin().max(0.0) * 0.42;
+            self.crow.lean = libm::sinf(local * 0.06).max(0.0) * 0.42;
             self.crow.hop = if (60.0..84.0).contains(&local) {
-                ((local - 60.0) / 24.0 * PI).sin() * 1.1
+                libm::sinf((local - 60.0) / 24.0 * PI) * 1.1
             } else {
                 0.0
             };
@@ -921,13 +921,13 @@ impl Snowman {
             let u =
                 smoothstep((elapsed - ADMIRE_END) as f32 / (DEPART_WALK_END - ADMIRE_END) as f32);
             let climb = smoothstep((u / 0.55).clamp(0.0, 1.0));
-            let bob = climb * (tick as f32 * 0.16).sin() * 0.8;
+            let bob = climb * libm::sinf(tick as f32 * 0.16) * 0.8;
             self.crow.position = Vec2::new(
                 lerp(hat_top_pos.x, crow_outer_x, u),
                 lerp(hat_top_pos.y, crow_cruise_y, climb) + bob,
             );
             self.crow.facing_right = crow_outer_x >= hat_top_pos.x;
-            self.crow.wing = Some((tick as f32 * 0.45).sin());
+            self.crow.wing = Some(libm::sinf(tick as f32 * 0.45));
             self.crow.lean = 0.0;
             self.crow.hop = 0.0;
             self.crow.carrying_hat = false;

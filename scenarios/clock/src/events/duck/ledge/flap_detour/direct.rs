@@ -380,7 +380,7 @@ impl DuckEvent {
             vec![DUCK_ENTITY, flaps::body(0).entity, landing.body.entity],
         )(
             (from + to) * 0.5,
-            delta.y.atan2(delta.x) - std::f32::consts::FRAC_PI_2,
+            libm::atan2f(delta.y, delta.x) - std::f32::consts::FRAC_PI_2,
         )
     }
 }

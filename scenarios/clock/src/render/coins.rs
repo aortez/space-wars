@@ -185,7 +185,7 @@ fn piece(
     let points = (0..OUTLINE_POINTS)
         .map(|k| {
             let theta = std::f32::consts::TAU * k as f32 / OUTLINE_POINTS as f32;
-            let (sin, cos) = theta.sin_cos();
+            let (sin, cos) = libm::sincosf(theta);
             // The square's radius in this direction, then the disc's.
             let square = half / cos.abs().max(sin.abs());
             let radius = square + (half - square) * roundness;

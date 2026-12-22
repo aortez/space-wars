@@ -141,9 +141,9 @@ impl FlightPolicy {
             brake_logit: actor[2],
             value,
             action: FlightAction {
-                steering: actor[0].tanh(),
-                thrust: 1.0 / (1.0 + (-actor[1]).exp()),
-                brake: 1.0 / (1.0 + (-actor[2]).exp()),
+                steering: libm::tanhf(actor[0]),
+                thrust: 1.0 / (1.0 + libm::expf(-actor[1])),
+                brake: 1.0 / (1.0 + libm::expf(-actor[2])),
             },
         })
     }

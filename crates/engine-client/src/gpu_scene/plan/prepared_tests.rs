@@ -118,7 +118,7 @@ fn prepared_rotations_keep_exact_hint_validation() {
                 }
                 // The lazy plan's own check places the same groups.
                 let position = Vec2::new(hint.position.x, hint.position.y);
-                let compared = compare(hint, &primitives, position, hint.angle.sin_cos());
+                let compared = compare(hint, &primitives, position, libm::sincosf(hint.angle));
                 assert_eq!(!matches!(compared, Match::No), matches);
             }
         }

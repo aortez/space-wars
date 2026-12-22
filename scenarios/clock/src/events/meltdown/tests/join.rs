@@ -67,7 +67,7 @@ fn promotion_preserves_every_solid_pose_velocity_release_time_and_water_sample()
                         .motion(id)
                         .expect("already released block is interactive immediately");
                     assert_eq!(body.position, cell.position);
-                    assert!((body.angle - cell.angle).sin().abs() < 1e-6);
+                    assert!(libm::sinf(body.angle - cell.angle).abs() < 1e-6);
                     assert_eq!(body.linear_velocity, cell.velocity);
                     assert_eq!(body.angular_velocity, cell.spin);
                 } else {

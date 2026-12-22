@@ -240,8 +240,8 @@ fn beam() -> LocalSource {
         range: 100.0,
         cone: Some(Cone {
             axis: Vec2::X,
-            full_cos: 30_f32.to_radians().cos(),
-            edge_cos: 45_f32.to_radians().cos(),
+            full_cos: libm::cosf(30_f32.to_radians()),
+            edge_cos: libm::cosf(45_f32.to_radians()),
         }),
         ..source(1)
     }
@@ -307,8 +307,8 @@ fn a_cone_lights_what_it_points_at_and_fades_at_its_edge() {
     let hard = snapshot(&[LocalSource {
         cone: Some(Cone {
             axis: Vec2::X,
-            full_cos: 30_f32.to_radians().cos(),
-            edge_cos: 30_f32.to_radians().cos(),
+            full_cos: libm::cosf(30_f32.to_radians()),
+            edge_cos: libm::cosf(30_f32.to_radians()),
         }),
         ..beam()
     }]);

@@ -120,7 +120,7 @@ fn dynamic_tank_previews_float_sink_replay_and_clean_up() {
                         lab.world.body_rotation_locked(body.body.body()),
                         Some(false)
                     );
-                    peak_tilt = peak_tilt.max(motion.angle.sin().abs());
+                    peak_tilt = peak_tilt.max(libm::sinf(motion.angle).abs());
                 } else {
                     assert_eq!((motion.angle, motion.angular_velocity), (0.0, 0.0));
                 }
@@ -134,7 +134,7 @@ fn dynamic_tank_previews_float_sink_replay_and_clean_up() {
                     if mode.is_rotating_tank() {
                         assert!(peak_tilt > 0.5);
                         assert!(
-                            motion.angle.sin().abs() < 0.025,
+                            libm::sinf(motion.angle).abs() < 0.025,
                             "{mode:?} {aspect} {motion:?}"
                         );
                         // This short preview is still settling; long-lived
@@ -349,10 +349,10 @@ fn rotating_clock_scale_tank_settles_when_allowed_to_run_past_event_deadline() {
                     .all(|c| c.volume >= 0.0 && c.surface.is_finite())
             );
             if tick < 600 {
-                early_tilt = early_tilt.max(m.angle.sin().abs());
+                early_tilt = early_tilt.max(libm::sinf(m.angle).abs());
             }
             if tick >= 3000 {
-                late_tilt = late_tilt.max(m.angle.sin().abs());
+                late_tilt = late_tilt.max(libm::sinf(m.angle).abs());
                 late_spin = late_spin.max(m.angular_velocity.abs());
                 late_speed = late_speed.max(m.linear_velocity.length());
             }

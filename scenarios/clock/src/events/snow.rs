@@ -788,7 +788,7 @@ impl Snowpack {
                 };
                 let exposed = upwind.is_none_or(|u| self.area[i] + 0.3 * self.dx >= self.area[u]);
                 if self.area[i] > min_creep && exposed && self.area[dst] < cap_room {
-                    let gust = 0.65 + 0.35 * (seconds * 1.1 + i as f32 * 0.25).sin();
+                    let gust = 0.65 + 0.35 * libm::sinf(seconds * 1.1 + i as f32 * 0.25);
                     let blow = (self.area[i] * 0.0022 * gust)
                         .min(0.055 * self.dx)
                         .min(cap_room - self.area[dst]);
@@ -1474,12 +1474,12 @@ impl Snow {
         // asymmetric windblown banks against obstacles and the downwind rail,
         // and scour excess upper-layer snow off already-capped digit ledges.
         if let Some(pack) = &self.snowpack {
-            let prevail = pack.wind_dir * (0.054 + 0.032 * (seconds * 0.65).sin());
+            let prevail = pack.wind_dir * (0.054 + 0.032 * libm::sinf(seconds * 0.65));
             let wind_active = self.tick < tm.fall;
             for f in &self.flakes {
                 if f.drifting {
-                    let gust = (seconds * 1.8 + f.position.y * 0.055).sin()
-                        + 0.5 * (seconds * 3. + f.variant as f32).sin();
+                    let gust = libm::sinf(seconds * 1.8 + f.position.y * 0.055)
+                        + 0.5 * libm::sinf(seconds * 3. + f.variant as f32);
                     world.apply_velocity_delta(f.body, Vec2::X * (prevail + gust * 0.068), false);
                 } else if wind_active && f.support == Support::Digit && f.stacked_on_snow {
                     // Upper snow stacked above a digit's base snow cap catches
@@ -1490,8 +1490,8 @@ impl Snow {
             }
         } else {
             for f in self.flakes.iter().filter(|f| f.drifting) {
-                let gust = (seconds * 1.8 + f.position.y * 0.055).sin()
-                    + 0.5 * (seconds * 3. + f.variant as f32).sin();
+                let gust = libm::sinf(seconds * 1.8 + f.position.y * 0.055)
+                    + 0.5 * libm::sinf(seconds * 3. + f.variant as f32);
                 world.apply_velocity_delta(f.body, Vec2::X * (gust * 0.065), false);
             }
         }

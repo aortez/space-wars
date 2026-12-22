@@ -402,10 +402,10 @@ impl RulePilotV1 {
                             return action;
                         }
                         let correction =
-                            (((feet[0] - feet[1]) / 6.0).atan() * 0.5).clamp(-0.1, 0.1);
+                            (libm::atanf((feet[0] - feet[1]) / 6.0) * 0.5).clamp(-0.1, 0.1);
                         let normal = Vec2::Y.rotate_radians(o.ship.angle + correction);
                         let radial = (o.ship.position - o.planet.motion.position).normalized();
-                        if normal.dot(radial) > 18.0_f32.to_radians().cos() {
+                        if normal.dot(radial) > libm::cosf(18.0_f32.to_radians()) {
                             self.settling_normal =
                                 Some(normal.rotate_radians(-o.planet.motion.angle));
                             self.telemetry.touchdown_adjustments += 1;
@@ -532,7 +532,7 @@ mod tests {
         o.controls_armed = true;
         o.ship.position = site.vehicle_position;
         o.ship.velocity = o.planet.velocity_at(o.ship.position);
-        o.ship.angle = (-site.normal.x).atan2(site.normal.y);
+        o.ship.angle = libm::atan2f(-site.normal.x, site.normal.y);
         o.ship.spin = o.planet.motion.spin;
         o.landing.phase = LandingPhase::Settling;
         o.landing.supported_feet = 1;
@@ -601,7 +601,7 @@ mod tests {
         o.controls_armed = true;
         o.ship.position = site.vehicle_position + site.normal * 6.0;
         o.ship.velocity = o.planet.velocity_at(o.ship.position);
-        o.ship.angle = (-site.normal.x).atan2(site.normal.y) + 0.3;
+        o.ship.angle = libm::atan2f(-site.normal.x, site.normal.y) + 0.3;
         o.landing.phase = LandingPhase::Assisted;
         o.transfer = TransferResult::ShipNotSettled;
         let mut historical = RulePilotV1::with_site(context, site);
@@ -639,7 +639,7 @@ mod tests {
                 + site.normal * height
                 + Vec2::new(site.normal.y, -site.normal.x) * lateral;
             o.ship.velocity = o.planet.velocity_at(o.ship.position) + site.normal * speed;
-            o.ship.angle = (-site.normal.x).atan2(site.normal.y) + angle;
+            o.ship.angle = libm::atan2f(-site.normal.x, site.normal.y) + angle;
             pilot.intent(&o);
             assert_eq!(pilot.telemetry().goal, PilotGoal::Approach);
         }

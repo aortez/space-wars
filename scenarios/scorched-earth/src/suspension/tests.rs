@@ -12,25 +12,7 @@ fn wheeled_fixture(
     strength: BankStrength,
     floor: impl Fn(f32) -> f32,
 ) -> ScorchedState {
-    let mut state = fixture(shape, strength, floor);
-    state.config.suspension = true;
-    for i in 0..2 {
-        let body = state.tanks[i].body;
-        let position = state.physics.motion(body).unwrap().position + Vec2::Y * 0.6;
-        assert!(state.physics.remove_entity(body.entity));
-        let gear = insert(
-            &mut state.physics,
-            body.entity,
-            position,
-            state.duel.config.wheel_tuning,
-        );
-        state.tanks[i].body = gear.bodies()[0];
-        state.running_gear[i] = Some(gear);
-    }
-    for _ in 0..120 {
-        step(&mut state, Controls::default());
-    }
-    state
+    fixture(shape, strength, floor)
 }
 
 #[test]
@@ -50,13 +32,12 @@ fn wheel_comparisons_preserve_mass_cruising_speed_brakes_and_replay() {
         let mut state = ScorchedState::new(
             ScorchedConfig {
                 course: Some(DrivingCourse::Flat),
-                suspension: true,
                 wheel_tuning: tuning,
                 ..Default::default()
             },
             42,
         );
-        let gear = state.running_gear[0].as_ref().unwrap();
+        let gear = &state.running_gear[0];
         let masses = gear
             .bodies()
             .map(|body| state.physics.body_mass(body).unwrap());
@@ -159,7 +140,7 @@ fn suspension_moves_over_a_step_and_wheels_cannot_drive_in_air() {
             -5.0
         }
     });
-    let gear = state.running_gear[0].clone().unwrap();
+    let gear = state.running_gear[0].clone();
     let before = gear.snapshot(&state.physics).unwrap();
     let mut min_length = f32::INFINITY;
     let mut max_length = 0.0_f32;
@@ -261,20 +242,12 @@ fn suspended_cpu_drives_and_fires_and_comparison_rebuilds_cleanly() {
     );
     assert_eq!(firing_speeds.len(), 2, "{firing_speeds:?}");
     assert!(firing_speeds.iter().all(|s| *s < 0.7));
-    state.command(Command::Suspension);
-    assert!(state.running_gear.iter().all(Option::is_none));
-    assert_eq!(state.body_count(), 3);
-    state.command(Command::Suspension);
-    assert!(state.running_gear.iter().all(Option::is_some));
+    state.command(Command::Reset);
     assert_eq!(state.body_count(), 7);
     state.command(Command::Roof);
-    assert!(state.running_gear.iter().all(Option::is_none));
-    assert!(
-        state.config.suspension,
-        "lab keeps the chosen comparison for manual play"
-    );
+    assert_eq!(state.body_count(), 7);
     state.command(Command::Demo);
-    assert!(state.running_gear.iter().all(Option::is_some));
+    assert_eq!(state.body_count(), 7);
     state.audit().unwrap();
 }
 
@@ -288,7 +261,6 @@ fn wheelbase_support_admits_cell_corners_and_both_drivers_clear_rough_courses() 
                     ScorchedConfig {
                         shape,
                         course: Some(course),
-                        suspension: true,
                         demo: true,
                         ..Default::default()
                     },
@@ -329,7 +301,6 @@ fn frozen_support_failure_keeps_native_state_and_goal_history() {
     let mut state = ScorchedState::new(
         ScorchedConfig {
             course: Some(DrivingCourse::Slope),
-            suspension: true,
             demo: true,
             wheel_tuning: WheelTuning::REFERENCE,
             ..Default::default()
@@ -348,7 +319,7 @@ fn frozen_support_failure_keeps_native_state_and_goal_history() {
         step_support_trial(&mut state, 0, Some(decision.axis), SupportCheck::Reference);
     }
     assert_eq!(
-        state.tick, 603,
+        state.tick, 568,
         "retain the original goal-controller failure"
     );
     let mut candidate = state.clone();
@@ -382,7 +353,6 @@ fn wheeled_tank_brakes_on_a_cell_slope_without_rolling_away() {
             ScorchedConfig {
                 shape,
                 course: Some(DrivingCourse::Slope),
-                suspension: true,
                 ..Default::default()
             },
             42,
@@ -428,7 +398,7 @@ fn wheeled_tank_brakes_on_a_cell_slope_without_rolling_away() {
 fn wheels_do_not_drive_on_a_steep_grade_or_upside_down() {
     for slope in [-50.0_f32, 50.0] {
         let mut state = wheeled_fixture(GrainShape::Round, BankStrength::Off, |x| {
-            -5.0 + (x + 20.0).clamp(-6.0, 6.0) * slope.to_radians().tan()
+            -5.0 + (x + 20.0).clamp(-6.0, 6.0) * libm::tanf(slope.to_radians())
         });
         // Place the complete assembly on the incline. The long fixture warmup
         // otherwise lets an unsupported tank slide all the way to the flat toe.
@@ -446,7 +416,7 @@ fn wheels_do_not_drive_on_a_steep_grade_or_upside_down() {
         )
         .unwrap();
         state.tanks[0].body = gear.bodies()[0];
-        state.running_gear[0] = Some(gear);
+        state.running_gear[0] = gear;
         for _ in 0..30 {
             step(&mut state, Controls::default());
         }
@@ -486,7 +456,7 @@ fn wheels_do_not_drive_on_a_steep_grade_or_upside_down() {
         }
     }
     let mut inverted = wheeled_fixture(GrainShape::Round, BankStrength::Off, |_| -5.0);
-    let gear = inverted.running_gear[0].clone().unwrap();
+    let gear = inverted.running_gear[0].clone();
     let center = inverted
         .physics
         .motion(inverted.tanks[0].body)

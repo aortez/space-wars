@@ -262,7 +262,7 @@ fn frame(water: &WaterWorld, unit: f64, x: f64, y: f64, height: f64) -> RenderFr
     ));
     for pool in water.pools() {
         for c in pool.columns() {
-            let thickness = 4.0 * unit * c.bed_slope().hypot(1.0);
+            let thickness = 4.0 * unit * libm::hypot(c.bed_slope(), 1.0);
             frame.push_primitive(
                 -1,
                 RenderPrimitive::Polygon(RenderPolygon::filled(

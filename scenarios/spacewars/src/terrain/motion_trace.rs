@@ -108,7 +108,7 @@ pub(crate) fn capture_motion(state: &mut SpacewarsState, stage: TerrainMotionSta
     let speed_limit = 120.0 * state.config.universe_radius as f32;
     for record in world.motions() {
         let motion = record.motion;
-        let speed = motion.linear_velocity.x.hypot(motion.linear_velocity.y);
+        let speed = libm::hypotf(motion.linear_velocity.x, motion.linear_velocity.y);
         trace.peaks.speed = trace.peaks.speed.max(speed);
         trace.peaks.spin = trace.peaks.spin.max(motion.angular_velocity.abs());
         if let Some(frame) = &mut frame {

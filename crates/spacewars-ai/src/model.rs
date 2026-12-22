@@ -168,7 +168,7 @@ impl DenseModel {
                 }
                 next.push(match layer.activation {
                     Activation::Linear => sum,
-                    Activation::Tanh => sum.tanh(),
+                    Activation::Tanh => libm::tanhf(sum),
                 });
             }
             values = next;

@@ -93,8 +93,7 @@ pub(super) fn envelopes(
         ));
     }
     let count = ground_navigation::GROUND_SAMPLES as u16;
-    let bearing = (((-objective.position.x)
-        .atan2(objective.position.y)
+    let bearing = ((libm::atan2f(-objective.position.x, objective.position.y)
         .rem_euclid(std::f32::consts::TAU)
         * f32::from(count)
         / std::f32::consts::TAU)
@@ -147,7 +146,6 @@ pub(super) fn diagnose(
                 Some(MechanicalEntity::TerrainFragment(_)) => "terrain fragment",
                 Some(MechanicalEntity::Ship(_)) => "ship or pod",
                 Some(MechanicalEntity::Spaceling(_)) => "spaceling",
-                Some(MechanicalEntity::Rover(_)) => "rover",
                 Some(MechanicalEntity::Tank(_)) => "tank",
                 Some(MechanicalEntity::Base(_)) => "base",
                 Some(MechanicalEntity::Debris(_)) => "debris",

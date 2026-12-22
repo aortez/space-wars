@@ -5,7 +5,6 @@ use crate::driving_lab::{physics_snapshot, snapshot, step_trial};
 fn course_controls_reset_preserve_options_and_park_the_other_tank() {
     let mut state = ScorchedState::new(
         ScorchedConfig {
-            suspension: true,
             demo: true,
             ..Default::default()
         },
@@ -14,7 +13,7 @@ fn course_controls_reset_preserve_options_and_park_the_other_tank() {
     for course in DrivingCourse::ALL {
         state.command(Command::Course);
         assert_eq!(state.config.course, Some(course));
-        assert!(state.config.suspension && state.config.demo && state.config.cpu_driving);
+        assert!(state.config.demo && state.config.cpu_driving);
         let initial = state.observation_hash();
         let parked = snapshot(&state, 1, -1.0).position[0];
         for _ in 0..240 {
@@ -42,50 +41,47 @@ fn course_controls_reset_preserve_options_and_park_the_other_tank() {
 }
 
 #[test]
-fn all_courses_conserve_and_clone_continuations_replay_both_gears_and_shapes() {
+fn all_courses_conserve_and_clone_continuations_replay_both_shapes() {
     for shape in [GrainShape::Round, GrainShape::Hexagon] {
-        for suspension in [false, true] {
-            for course in DrivingCourse::ALL {
-                let mut state = ScorchedState::new(
-                    ScorchedConfig {
-                        shape,
-                        suspension,
-                        course: Some(course),
-                        demo: true,
-                        ..Default::default()
-                    },
-                    42,
-                );
-                if course == DrivingCourse::Rubble {
-                    assert!(state.loose_cells() > 20, "actual released dirt");
-                }
-                for _ in 0..120 {
-                    step_trial(&mut state, 0, Some(0.0));
-                }
-                let before = state.observation_hash();
-                let native = physics_snapshot(&state);
-                let _ = snapshot(&state, 0, 1.0);
-                assert_eq!(state.observation_hash(), before);
-                assert_eq!(
-                    physics_snapshot(&state),
-                    native,
-                    "inspection must be read-only"
-                );
-                let mut replay = state.clone();
-                assert_eq!(
-                    physics_snapshot(&replay),
-                    native,
-                    "fork preserves contacts and motor state"
-                );
-                for _ in 0..720 {
-                    step_trial(&mut state, 0, Some(1.0));
-                    step_trial(&mut replay, 0, Some(1.0));
-                }
-                assert_eq!(state.observation_hash(), replay.observation_hash());
-                state.audit().unwrap();
-                if course == DrivingCourse::Flat {
-                    assert!(snapshot(&state, 0, 1.0).position[0] > course.finish_x());
-                }
+        for course in DrivingCourse::ALL {
+            let mut state = ScorchedState::new(
+                ScorchedConfig {
+                    shape,
+                    course: Some(course),
+                    demo: true,
+                    ..Default::default()
+                },
+                42,
+            );
+            if course == DrivingCourse::Rubble {
+                assert!(state.loose_cells() > 20, "actual released dirt");
+            }
+            for _ in 0..120 {
+                step_trial(&mut state, 0, Some(0.0));
+            }
+            let before = state.observation_hash();
+            let native = physics_snapshot(&state);
+            let _ = snapshot(&state, 0, 1.0);
+            assert_eq!(state.observation_hash(), before);
+            assert_eq!(
+                physics_snapshot(&state),
+                native,
+                "inspection must be read-only"
+            );
+            let mut replay = state.clone();
+            assert_eq!(
+                physics_snapshot(&replay),
+                native,
+                "fork preserves contacts and motor state"
+            );
+            for _ in 0..720 {
+                step_trial(&mut state, 0, Some(1.0));
+                step_trial(&mut replay, 0, Some(1.0));
+            }
+            assert_eq!(state.observation_hash(), replay.observation_hash());
+            state.audit().unwrap();
+            if course == DrivingCourse::Flat {
+                assert!(snapshot(&state, 0, 1.0).position[0] > course.finish_x());
             }
         }
     }
@@ -93,35 +89,32 @@ fn all_courses_conserve_and_clone_continuations_replay_both_gears_and_shapes() {
 
 #[test]
 fn unchanged_cpu_trial_matches_normal_steps_without_resetting_combat() {
-    for suspension in [false, true] {
-        let mut ordinary = ScorchedState::new(
-            ScorchedConfig {
-                suspension,
-                demo: true,
-                ..Default::default()
-            },
-            42,
-        );
-        let mut trial = ordinary.clone();
-        for _ in 0..360 {
-            ScorchedScenario::step(&mut ordinary, &[], Duration::from_secs_f32(DT));
-            step_trial(&mut trial, 0, None);
-            assert_eq!(ordinary.observation_hash(), trial.observation_hash());
-        }
-        assert!(ordinary.shots > 0);
-        let frozen_controller = serde_json::to_value(&trial.driving[0]).unwrap();
-        let mut held = trial.clone();
-        step_trial(&mut held, 0, Some(1.0));
-        let controller = serde_json::to_value(&held.driving[0]).unwrap();
-        for field in [
-            "next_plan",
-            "retry_at",
-            "cpu_direction",
-            "stalled_plans",
-            "planned_x",
-        ] {
-            assert_eq!(controller[field], frozen_controller[field], "{field}");
-        }
+    let mut ordinary = ScorchedState::new(
+        ScorchedConfig {
+            demo: true,
+            ..Default::default()
+        },
+        42,
+    );
+    let mut trial = ordinary.clone();
+    for _ in 0..360 {
+        ScorchedScenario::step(&mut ordinary, &[], Duration::from_secs_f32(DT));
+        step_trial(&mut trial, 0, None);
+        assert_eq!(ordinary.observation_hash(), trial.observation_hash());
+    }
+    assert!(ordinary.shots > 0);
+    let frozen_controller = serde_json::to_value(&trial.driving[0]).unwrap();
+    let mut held = trial.clone();
+    step_trial(&mut held, 0, Some(1.0));
+    let controller = serde_json::to_value(&held.driving[0]).unwrap();
+    for field in [
+        "next_plan",
+        "retry_at",
+        "cpu_direction",
+        "stalled_plans",
+        "planned_x",
+    ] {
+        assert_eq!(controller[field], frozen_controller[field], "{field}");
     }
 }
 
@@ -150,7 +143,6 @@ fn playable_goal_courses_stop_at_the_flag_and_replay_both_shapes() {
             let mut state = ScorchedState::new(
                 ScorchedConfig {
                     shape,
-                    suspension: true,
                     course: Some(course),
                     course_goal_driving: true,
                     demo: true,
@@ -194,7 +186,6 @@ fn playable_goal_courses_stop_at_the_flag_and_replay_both_shapes() {
 fn driver_switches_preserve_goal_history_and_reset_explicitly_starts_over() {
     let mut state = ScorchedState::new(
         ScorchedConfig {
-            suspension: true,
             course: Some(DrivingCourse::Slope),
             course_goal_driving: true,
             demo: true,

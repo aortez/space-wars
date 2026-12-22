@@ -155,7 +155,7 @@ impl TerrainLabState {
                 pointer - character.motion.position
             });
         if aim.length_squared() > f32::EPSILON {
-            self.mining.angle = aim.y.atan2(aim.x) - character.motion.angle;
+            self.mining.angle = libm::atan2f(aim.y, aim.x) - character.motion.angle;
         } else {
             self.mining.angle += self.mining.controls.turn * AIM_RADIANS_PER_SECOND * dt;
         }

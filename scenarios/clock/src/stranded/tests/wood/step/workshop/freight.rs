@@ -3,9 +3,9 @@
 use super::*;
 use engine_common::{ClockPlankDelivery, ClockPlankRoute as Route};
 
-fn proven(first_delay: u64) -> ClockState {
-    for delay in [first_delay, 220] {
-        let mut state = first_shower_after(4. / 3., 3268, [12, 28, 6], advance_clock, delay);
+fn proven_at(seed: u64, reading: [u8; 3], first_delay: u64) -> ClockState {
+    for delay in [first_delay, 0] {
+        let mut state = first_shower_after(4. / 3., seed, reading, advance_clock, delay);
         drop_tree(&mut state, advance_clock);
         for _ in 0..60 * SECOND {
             advance_clock(&mut state);
@@ -24,8 +24,12 @@ fn proven(first_delay: u64) -> ClockState {
     panic!("neither opening supplied a test stand")
 }
 
+pub(super) fn proven(first_delay: u64) -> ClockState {
+    proven_at(41362, [12, 27, 45], first_delay)
+}
+
 fn planned() -> ClockState {
-    let mut state = proven(150);
+    let mut state = proven(0);
     wait_for(&mut state, Work::Sawing, 15);
     state
 }
@@ -75,7 +79,7 @@ fn gate(state: &mut ClockState) -> ColliderId {
 }
 
 pub(super) fn with_gate() -> (ClockState, ColliderId) {
-    let mut state = proven(240);
+    let mut state = proven(60);
     let shop = workshop(&state);
     let bench = shop.stand.unwrap();
     let world = state.arena.world().unwrap();
@@ -131,7 +135,8 @@ fn send_the_sled_under_a_low_gate_and_fly_back_over_it_for_the_plank() {
 }
 
 fn deliver() -> (ClockState, BodyId) {
-    let mut state = planned();
+    let mut state = proven_at(12249, [12, 28, 10], 0);
+    wait_for(&mut state, Work::Sawing, 15);
     let job = target(&state);
     let original = workshop(&state).stand.unwrap();
     let plank = original.timber.body;
@@ -377,7 +382,7 @@ fn a_direct_lift_restarts_its_dwell_after_losing_footing() {
 #[test]
 fn only_a_powered_pickup_needs_half_a_second_left_to_burn() {
     for powered in [false, true] {
-        let mut state = proven(240);
+        let mut state = proven(60);
         wait_for(&mut state, Work::Unclamping, 10);
         let deadline = spaceling(&state).age + scavenging::LIMIT;
         wait_for(&mut state, Work::Clearing, 15);
@@ -482,7 +487,7 @@ fn the_saw_needs_a_full_second_of_contact_after_a_bump() {
 
 #[test]
 fn a_shift_during_the_retreat_cannot_move_the_starting_mark() {
-    let mut state = proven(240);
+    let mut state = proven(60);
     wait_for(&mut state, Work::Clearing, 20);
     let job = target(&state);
     assert_eq!(job.route, Route::Direct);
@@ -521,7 +526,7 @@ fn a_shift_during_the_retreat_cannot_move_the_starting_mark() {
 
 #[test]
 fn a_blocked_runway_still_allows_a_direct_pickup() {
-    let mut state = proven(240);
+    let mut state = proven(60);
     sled::block_lane(&mut state);
     wait_for(&mut state, Work::AwaitingPickup, 20);
     let shop = workshop(&state);
@@ -536,7 +541,7 @@ fn a_blocked_runway_still_allows_a_direct_pickup() {
 #[test]
 fn reconsider_the_route_when_the_gate_changes_after_the_cut() {
     for add in [true, false] {
-        let mut state = proven(240);
+        let mut state = proven(60);
         let before = (!add).then(|| gate(&mut state));
         wait_for(&mut state, Work::Clearing, 20);
         let first = target(&state);
@@ -564,7 +569,7 @@ fn reconsider_the_route_when_the_gate_changes_after_the_cut() {
 
 #[test]
 fn finish_the_cut_but_wait_if_the_roof_disappears_while_pulling_the_pin() {
-    let mut state = proven(240);
+    let mut state = proven(60);
     wait_for(&mut state, Work::Unpinning, 10);
     let order = target(&state);
     read(&mut state, [12, 31, 0]);
@@ -582,7 +587,9 @@ fn finish_the_cut_but_wait_if_the_roof_disappears_while_pulling_the_pin() {
 
 #[test]
 fn choose_which_way_to_tip_an_upright_jet_before_hauling_it_home() {
-    let mut state = until(Work::Fetching);
+    let mut state = first_shower_after(4. / 3., 41362, [12, 27, 45], advance_clock, 0);
+    drop_tree(&mut state, advance_clock);
+    wait_for(&mut state, Work::Fetching, 70);
     let plan = target(&state);
     let way = (plan.pickup_mm - plan.target_mm).signum() as f32;
     let floor = spaceling(&state).layout.floor_y;

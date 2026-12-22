@@ -43,8 +43,8 @@ fn main() {
                 let phase = std::f64::consts::TAU * tick as f64 * DT / 6.0;
                 let body = DisplacementBox {
                     center: Vec2::new(
-                        (15.0 * phase.sin()) as f32,
-                        (20.0 + 12.0 * phase.cos()) as f32,
+                        (15.0 * libm::sin(phase)) as f32,
+                        (20.0 + 12.0 * libm::cos(phase)) as f32,
                     ),
                     half_extents: Vec2::new(10.0, 5.0),
                     angle: if rotating { phase as f32 } else { 0.0 },

@@ -43,7 +43,10 @@ pub fn body_circles(
         .filter_map(|handle| world.raw.colliders.get(*handle))
     {
         if collider.is_enabled() && !collider.is_sensor() {
-            shape_circles(collider.shape(), collider.position(), &mut circles);
+            let pose = collider
+                .position_wrt_parent()
+                .map_or(*collider.position(), |local| *rigid.position() * *local);
+            shape_circles(collider.shape(), &pose, &mut circles);
         }
     }
     circles
@@ -140,7 +143,7 @@ fn polygon_circles(vertices: &[Vec2]) -> Vec<(Vec2, f32)> {
         yy += (a.y * a.y + a.y * b.y + b.y * b.y) * cross;
         xy += (a.x * b.y + 2.0 * a.x * a.y + 2.0 * b.x * b.y + b.x * a.y) * cross;
     }
-    let axis = Vec2::from_radians(0.5 * (winding * xy).atan2(winding * (xx - yy)));
+    let axis = Vec2::from_radians(0.5 * libm::atan2f(winding * xy, winding * (xx - yy)));
     // Each edge's inward normal, and how deep the centroid lies behind it.
     let sides: Vec<(Vec2, f32)> = edges()
         .filter_map(|(a, b)| {
@@ -374,5 +377,34 @@ mod tests {
         assert!(body_circles(&world, body, RECIPIENT, 2.0).is_empty());
         let missing = BodyId::new(PhysicsId::new(8), BodyRole::PRIMARY);
         assert!(body_circles(&world, missing, RECIPIENT, 2.0).is_empty());
+    }
+
+    #[test]
+    fn body_circles_reflect_set_pose_before_stepping() {
+        let (mut world, body) = body(
+            Vec2::ZERO,
+            0.0,
+            &[ColliderSpec::cuboid(collider(0), 1.6, 0.4)],
+        );
+        assert!(world.set_pose(
+            body,
+            Vec2::new(5.0, -2.0),
+            std::f32::consts::FRAC_PI_2,
+            true
+        ));
+        let circles = body_circles(&world, body, RECIPIENT, 2.0);
+        assert_eq!(circles.len(), 4);
+        let mean = circles
+            .iter()
+            .map(|c| c.center)
+            .fold(Vec2::ZERO, |a, b| a + b)
+            / circles.len() as f32;
+        assert!(
+            mean.distance_to(Vec2::new(5.0, -2.0)) < 1.0e-4,
+            "{circles:?}"
+        );
+        for circle in &circles {
+            assert!((circle.center.x - 5.0).abs() < 1.0e-4, "{circle:?}");
+        }
     }
 }

@@ -14,7 +14,8 @@ pub(super) fn render(
     let mut palette = look.digits;
     if event.phase() == EventPhase::Warning {
         // One smooth amber pulse, not a strobe or full-screen flash.
-        let pulse = (std::f32::consts::PI * event.phase_tick() as f32 / WARNING_TICKS as f32).sin();
+        let pulse =
+            libm::sinf(std::f32::consts::PI * event.phase_tick() as f32 / WARNING_TICKS as f32);
         palette.fill = RenderColor::rgb(
             palette.fill.r + (1.0 - palette.fill.r) * pulse,
             palette.fill.g + (0.72 - palette.fill.g) * pulse,

@@ -152,7 +152,7 @@ impl QuerySnapshot {
             let b = new_frame.inv_mul(b.position());
             let angle = a.rotation.angle() - b.rotation.angle();
             (a.translation - b.translation).length()
-                + 2.0 * (angle * 0.5).sin().abs() * region.radius
+                + 2.0 * libm::sinf(angle * 0.5).abs() * region.radius
                 <= 0.002
         };
         self.colliders

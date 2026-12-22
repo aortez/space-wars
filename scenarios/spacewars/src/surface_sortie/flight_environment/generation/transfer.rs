@@ -286,7 +286,7 @@ mod tests {
         let offset = later.target_position - planet.position;
         assert!((offset.length() - task.goal_offset.length()).abs() < 1e-3);
         let (a, b) = (task.goal_offset, offset);
-        let turned = (a.x * b.y - a.y * b.x).atan2(a.x * b.x + a.y * b.y);
+        let turned = libm::atan2f(a.x * b.y - a.y * b.x, a.x * b.x + a.y * b.y);
         assert!(
             (turned - planet.angular_velocity).abs() < 2e-3,
             "the goal turns with the spin"

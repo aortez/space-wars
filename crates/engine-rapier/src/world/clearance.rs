@@ -225,7 +225,7 @@ impl PhysicsWorld {
         };
         let pose = Pose::new(
             to_rapier(first + along * center.x + across * center.y),
-            along.y.atan2(along.x),
+            libm::atan2f(along.y, along.x),
         );
         let predicate = |_: ColliderHandle, collider: &Collider| {
             decode_collider(collider.user_data).is_none_or(|id| !excluded.contains(&id.entity))

@@ -49,7 +49,7 @@ impl MeltCell {
         } else {
             pitch * 0.4
         };
-        let (sin, cos) = self.angle.sin_cos();
+        let (sin, cos) = libm::sincosf(self.angle);
         [
             Vec2::new(-half, -half),
             Vec2::new(half, -half),

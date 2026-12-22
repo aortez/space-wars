@@ -65,7 +65,7 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
     // Subtle radial spin spokes inside the planet so rotation is visibly clear.
     for i in 0..12 {
         let angle = ep.planet_angle + i as f32 * (std::f32::consts::TAU / 12.0);
-        let dir = Vec2::new(angle.cos(), angle.sin());
+        let dir = Vec2::new(libm::cosf(angle), libm::sinf(angle));
         line(
             &mut frame,
             -2,
@@ -79,7 +79,7 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
     // Curved-surface bumps / ridges.
     for bump in &ep.course.bumps {
         let world_angle = ep.planet_angle + bump.surface_angle;
-        let up = Vec2::new(world_angle.cos(), world_angle.sin());
+        let up = Vec2::new(libm::cosf(world_angle), libm::sinf(world_angle));
         let center = ep.course.planet.center + up * bump.radial_center_distance(r);
         let rot = world_angle - std::f32::consts::FRAC_PI_2;
         let pts: Vec<RenderPoint> = bump
@@ -190,7 +190,7 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
         let stride = if snap.balance != SpacelingBalance::Balanced {
             0.2
         } else if snap.grounded() {
-            ep.gait_phase.sin() * (snap.relative_speed.abs() / ep.spec.walk_speed).min(1.0)
+            libm::sinf(ep.gait_phase) * (snap.relative_speed.abs() / ep.spec.walk_speed).min(1.0)
         } else {
             0.45
         };

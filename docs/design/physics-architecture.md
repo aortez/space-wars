@@ -215,8 +215,8 @@ Spacewars' implemented mapping is:
 
 - planets and orbiting spaceports: fixed or kinematic bodies;
 - ships, escape pods, asteroids, and collision-relevant debris: dynamic bodies;
-- rovers: three-body dynamic assemblies whose chassis and independent wheels
-  are joined by motorized suspension constraints;
+- tanks: three-body dynamic assemblies (`RoverAssembly`) whose chassis and
+  independent wheels are joined by motorized suspension constraints;
 - spaceport and capture volumes: sensors with explicit collision roles;
 - thrusters, braking, gravity, and ejection: forces or impulses;
 - cannon shells: dynamic bodies with selective CCD;
@@ -225,14 +225,12 @@ Spacewars' implemented mapping is:
   pre-solver closing speed;
 - visual particles and trails: lightweight scenario storage.
 
-Rover construction, ownership, health, patrol intent, and death are Spacewars
-state. Eligible owned planets advance a normalized six-second construction
-state before inserting one rover at the lifecycle boundary. Laser ray hits and
-armed debris contacts are mapped back to the stable rover ID; Spacewars turns
-those typed events into damage. On death or an ownership change, the assembly
-is removed at the next reconciliation and six bounded ordinary debris pieces
-inherit the final Rapier motion of the chassis and wheels. No rover pose or
-contact response is duplicated in gameplay code.
+Spacewars originally deployed an automatic patrol rover on eligible owned
+planets, using the same three-body suspension assembly. That legacy patrol
+rover has been retired in favor of base-built unified tanks (#766), which
+inherit the same three-body assembly, material damage, and six-piece breakup
+behavior. Rover Lab retains `RoverAssembly` directly for standalone vehicle
+experiments.
 
 Pizza balls opt into both sourcing and responding to gravity. Spacewars keeps
 its established gameplay policy: suns and planets are direct source-only
@@ -244,7 +242,7 @@ than solver limitations; a game mode can opt selected dynamic entities into
 hierarchical source mass without changing Rapier ownership.
 
 Planets are kinematic assemblies with one continuous circular ship surface and
-a separate smooth traction surface for rovers. A rotating rectangular sensor
+a separate smooth traction surface for surface craft and spacelings. A rotating rectangular sensor
 pad begins at the surface and extends outward to a low-orbit berth. Full ships
 may touch the pad, but only a braking ship establishes the compact kinematic
 landing hold used by capture and healing. Owned escape pods establish the same

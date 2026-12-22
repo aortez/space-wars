@@ -493,7 +493,10 @@ fn corridor_clear(
     {
         return false;
     }
-    let angle = (top_start.x * top_end.y - top_start.y * top_end.x).atan2(top_start.dot(top_end));
+    let angle = libm::atan2f(
+        top_start.x * top_end.y - top_start.y * top_end.x,
+        top_start.dot(top_end),
+    );
     angle.abs() <= 0.55
         && (0..16).all(|i| {
             segment(

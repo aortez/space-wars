@@ -238,7 +238,7 @@ impl RulePilotV2 {
                 )
             }
             FlightGoal::Circuit => {
-                let bearing = offset.y.atan2(offset.x) - p.planet.motion.angle;
+                let bearing = libm::atan2f(offset.y, offset.x) - p.planet.motion.angle;
                 if let Some(previous) = self.last_bearing {
                     let delta = (bearing - previous + std::f32::consts::PI)
                         .rem_euclid(std::f32::consts::TAU)

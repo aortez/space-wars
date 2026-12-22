@@ -142,14 +142,13 @@ pub(super) fn settle(
     let SpacewarsState {
         ships,
         debris,
-        rovers,
         physics,
         shot_hits,
         blast_hits,
         round_ends,
         ..
     } = state;
-    let mut bodies = Bodies::new(ships, debris, rovers, tanks, exposed, &physics.bases);
+    let mut bodies = Bodies::new(ships, debris, tanks, exposed, &physics.bases);
     // The bodies have circles only while a payload flies, so a beam and the
     // other shells cost what they did.
     let payload = debris.iter().any(|item| item.shot && item.blast.is_some());
@@ -384,7 +383,7 @@ fn velocities(world: &PhysicsWorld, debris: &[DebrisState]) -> BTreeMap<PhysicsI
 
 /// Carries what blasts' pushes changed of the velocities of ships and debris
 /// in the physics into their state, which the next step writes back over the
-/// physics. Tanks, rovers and pilots keep their motion in the physics.
+/// physics. Tanks and pilots keep their motion in the physics.
 fn carry_pushes(
     world: &PhysicsWorld,
     ships: &mut [ShipState],
@@ -413,9 +412,9 @@ fn carry_pushes(
     }
 }
 
-/// Charges ships, rovers and debris for their shares of a blast. Tanks
-/// already took theirs in delivery order. A match's pods and pilots on
-/// foot take theirs from the match rules.
+/// Charges ships and debris for their shares of a blast. Tanks already took
+/// theirs in delivery order. A match's pods and pilots on foot take theirs
+/// from the match rules.
 fn charge_blasts(state: &mut SpacewarsState) {
     for at in 0..state.blast_hits.len() {
         let hit = state.blast_hits[at];
@@ -432,11 +431,6 @@ fn charge_blasts(state: &mut SpacewarsState) {
         match hit.target {
             MechanicalEntity::Ship(ship) => {
                 state.ships[ship].translate_life_with_impulse(-hit.health, away * hit.health);
-            }
-            MechanicalEntity::Rover(id) => {
-                if let Some(rover) = state.rovers.iter_mut().find(|rover| rover.id == id) {
-                    rover.apply_damage(hit.health);
-                }
             }
             MechanicalEntity::Debris(id) => {
                 if let Some(debris) = state.debris.iter().position(|item| item.physics_id == id) {
@@ -464,7 +458,6 @@ pub(super) fn charged(state: &SpacewarsState, shell: u64, target: MechanicalEnti
 pub(super) struct Bodies<'a> {
     ships: &'a [ShipState],
     debris: &'a [DebrisState],
-    rovers: &'a [RoverState],
     /// Each tank's entity value and health, in entity order. The tanks live
     /// in the physics, which the weapons hold while they read this.
     tanks: Vec<(u64, f32)>,
@@ -483,7 +476,6 @@ impl<'a> Bodies<'a> {
     pub(super) fn new(
         ships: &'a [ShipState],
         debris: &'a [DebrisState],
-        rovers: &'a [RoverState],
         tanks: Vec<(u64, f32)>,
         exposed: Vec<match_rules::Exposed>,
         bases: &bases::Bases,
@@ -497,7 +489,6 @@ impl<'a> Bodies<'a> {
         Self {
             ships,
             debris,
-            rovers,
             tanks,
             bases: bases.regions(),
             index,
@@ -519,14 +510,6 @@ impl<'a> Bodies<'a> {
                     .then(|| (ship.health_map(), ship.life))
             }
             MechanicalEntity::Spaceling(_) => exposed.map(|body| (HealthMap::pilot(), body.health)),
-            MechanicalEntity::Rover(id) => {
-                let at = self
-                    .rovers
-                    .binary_search_by_key(&id, |rover| rover.id)
-                    .ok()?;
-                let rover = self.rovers[at];
-                (!rover.dead).then(|| (rover.health_map(), rover.life))
-            }
             MechanicalEntity::Base(entity) => {
                 let region = self.base_region(entity)?;
                 Some((HealthMap::base_frame(), region.normalized_health()))
@@ -993,173 +976,29 @@ mod tests {
         assert!(state.ships[1].life <= 1.0e-4, "{charged:?}");
     }
 
-    /// A world with a rover of ship 0's on the largest planet that takes one,
-    /// and a round of ship 1's closing on its chassis from 7 units above at
-    /// `speed`, as the chassis rides the planet.
-    fn rover_under_fire(speed: f32) -> (SpacewarsState, usize, RoverState) {
-        let config = SpacewarsConfig {
-            asteroid_probability_per_sec: 0.0,
-            use_starfield: false,
-            ..SpacewarsConfig::default()
-        };
-        let mut state = SpacewarsScenario::init(config, 123);
-        let planet = (0..state.planets.len())
-            .filter(|&at| state.planets[at].radius >= ROVER_MIN_PLANET_RADIUS)
-            .max_by(|&a, &b| state.planets[a].radius.total_cmp(&state.planets[b].radius))
-            .unwrap();
-        state.planets[planet].owner_id = Some(0);
-        state.rover_builds[planet] = RoverBuildState {
-            owner_id: Some(0),
-            progress: 1.0,
-        };
-        step(&mut state);
-        let rover = state.rovers[0];
-        let chassis = state.physics.rover_snapshot(&rover).unwrap().chassis;
-        let riding = state.physics.rover_body_motions(&rover).unwrap()[0].linear_velocity;
-        let radial = (chassis.position - state.planets[planet].position).normalized();
-        let mut shell = DebrisState::new_shell(
-            1,
-            state.tick.saturating_sub(1),
-            chassis.position + radial * 7.0,
-            riding - radial * speed,
-            0.0,
-        );
-        shell.inertial_mass = Some(weapons::ROUND_MASS);
-        state.debris.push(shell);
-        (state, planet, rover)
-    }
-
-    #[test]
-    fn a_round_destroys_a_rover_as_a_shell_did() {
-        let (mut state, planet, rover) = rover_under_fire(CANNON_SHELL_SPEED);
-        let mut charged = None;
-        for _ in 0..30 {
-            step(&mut state);
-            charged = charged.or(state.shot_hits.values().next().copied());
-            if state.rovers.is_empty() {
-                break;
-            }
-        }
-        assert!(state.rovers.is_empty());
-        assert_eq!(state.rover_builds[planet].progress, 0.0);
-        let hit = charged.unwrap();
-        assert_eq!(hit.target, MechanicalEntity::Rover(rover.id));
-        assert!(hit.health >= ROVER_LIFE_MAX, "{hit:?}");
-    }
-
-    #[test]
-    fn a_slow_round_costs_a_rover_what_its_shot_charged() {
-        let (mut state, _, rover) = rover_under_fire(60.0);
-        let hit = hit(&mut state);
-        assert_eq!(hit.target, MechanicalEntity::Rover(rover.id));
-        assert!(hit.health > 0.0 && hit.health < ROVER_LIFE_MAX, "{hit:?}");
-        let left = state.rovers.iter().find(|r| r.id == rover.id).unwrap();
-        assert!(
-            (rover.life - left.life - hit.health).abs() < 1.0e-4,
-            "{hit:?}"
-        );
-    }
-
-    /// A tank's round that stops on a rover names the rover in its shot's
-    /// record, with what the round cost it.
-    #[test]
-    fn a_tank_shots_record_names_the_rover_its_round_stopped_on() {
-        use engine_rapier::rover::RoverSpawnPose;
-        use tanks::{ShotBody, ShotOutcome, ShotStop, TankCommand};
-
-        let (mut state, planet, rover) = rover_under_fire(60.0);
-        state.debris.retain(|item| item.kind != DebrisKind::Shell);
-        // A tank far from the rover fires, and its round is put where the
-        // fixture's shell was: 7 units above the chassis, closing at 60.
-        let radius = state.config.universe_radius as f32;
-        let pose = RoverSpawnPose {
-            wheel_center: Vec2::splat(radius * 1.6),
-            up_angle: core::f32::consts::FRAC_PI_2,
-        };
-        let tanks = &mut state.physics.tanks;
-        let tank = tanks
-            .insert(
-                &mut state.physics.world,
-                pose,
-                physics::tank_spec(),
-                Allegiance::INITIAL_GOVERNMENT,
-            )
-            .expect("room for the tank");
-        state.physics.material_queries_dirty = true;
-        step(&mut state);
-        let fire = TankCommand {
-            fire: true,
-            ..TankCommand::default()
-        };
-        assert!(state.command_tank(tank, fire));
-        step(&mut state);
-        assert!(state.command_tank(tank, TankCommand::default()));
-        let chassis = state.physics.rover_snapshot(&rover).unwrap().chassis;
-        let riding = state.physics.rover_body_motions(&rover).unwrap()[0].linear_velocity;
-        let radial = (chassis.position - state.planets[planet].position).normalized();
-        let mut rounds = state.debris.iter_mut();
-        let round = rounds
-            .find(|item| item.tank_round.is_some())
-            .expect("the tank's round");
-        round.position = chassis.position + radial * 7.0;
-        round.velocity = riding - radial * 60.0;
-        let life = |state: &SpacewarsState| {
-            let mut rovers = state.rovers.iter();
-            rovers.find(|r| r.id == rover.id).map_or(0.0, |r| r.life)
-        };
-        let before = life(&state);
-        for _ in 0..30 {
-            if !state.tank_shots_ended.is_empty() {
-                break;
-            }
-            step(&mut state);
-        }
-        let [shot] = &state.tank_shots_ended[..] else {
-            panic!("{:?}", state.tank_shots_ended);
-        };
-        let end = shot.end.as_ref().unwrap();
-        let on = ShotBody::Rover(rover.id);
-        let struck = ShotOutcome::Burst {
-            on: Some(ShotStop::Body(on)),
-        };
-        assert_eq!(end.outcome, struck);
-        let [harm] = end.harm[..] else {
-            panic!("{:?}", end.harm);
-        };
-        assert_eq!(harm.body, on);
-        let lost = before - life(&state);
-        assert!(lost > 0.0, "{lost}");
-        assert!((harm.health - lost).abs() < 1.0e-3, "{harm:?} {lost}");
-    }
-
     #[test]
     fn a_shot_records_no_contact_with_a_body_it_did_not_charge() {
-        let (mut state, _, rover) = rover_under_fire(CANNON_SHELL_SPEED);
+        let mut state = space();
+        let at = state.ships[0].position + Vec2::Y * 100.0;
+        fire(&mut state, at, Vec2::Y * CANNON_SHELL_SPEED, true);
         step(&mut state);
         let round = *state.debris.iter().find(|d| d.shot).unwrap();
         assert!(state.shot_hits.is_empty());
-        let (rover_life, ship_life) = (state.rovers[0].life, state.ships[1].life);
-        // The round touches a rover and a ship its shot did not charge, as
-        // when the shot stops on another body or its shell dies earlier in the
-        // step.
-        let touch = |a: MechanicalEntity| MechanicalContact {
-            a,
+        let ship_life = state.ships[1].life;
+        // The round touches a ship its shot did not charge, as when the shot
+        // stops on another body or its shell dies earlier in the step.
+        let contacts = [MechanicalContact {
+            a: MechanicalEntity::Ship(1),
             b: MechanicalEntity::Debris(round.physics_id),
             point: Some(round.position),
             normal: Vec2::X,
             impulse_magnitude: 2_000.0,
             closing_speed: 100.0,
             started: true,
-        };
-        let contacts = [
-            touch(MechanicalEntity::Rover(rover.id)),
-            touch(MechanicalEntity::Ship(1)),
-        ];
+        }];
         let masses = DebrisMasses::before_damage(&state.debris);
         resolve_physics_collisions(&mut state, &contacts, &BTreeSet::new(), &masses);
-        assert!(state.rover_debris_collisions.is_empty());
         assert!(state.ship_debris_collisions.is_empty());
-        assert_eq!(state.rovers[0].life, rover_life);
         assert_eq!(state.ships[1].life, ship_life);
     }
 

@@ -39,7 +39,7 @@ pub(super) fn render(frame: &mut RenderFrame, snow: &Snow, layout: Layout, duck_
                     let angle = i as f32 * std::f32::consts::FRAC_PI_6;
                     let size = 0.74 + 0.08 * (f.variant % 4) as f32;
                     let r = size * if i % 2 == 0 { HALF.x } else { HALF.y * 0.65 };
-                    point(angle.cos() * r, angle.sin() * r)
+                    point(libm::cosf(angle) * r, libm::sinf(angle) * r)
                 })
                 .collect();
             draw(points, white);
@@ -213,7 +213,7 @@ fn render_snowpack(frame: &mut RenderFrame, pack: &Snowpack, tick: u64, layer: i
         let x = pack.column_center_x(col);
         let y_frac = 0.34 + 0.44 * ((col * 7) % 5) as f32 / 4.0;
         let y = floor_y + h * y_frac;
-        let shimmer = 0.5 + 0.5 * (t * 1.4 + col as f32 * 1.3).sin();
+        let shimmer = 0.5 + 0.5 * libm::sinf(t * 1.4 + col as f32 * 1.3);
         let alpha = (0.18 + 0.42 * shimmer) * (h / 12.0).min(1.0);
         let s = 0.30 + 0.16 * shimmer;
         frame.push_primitive(

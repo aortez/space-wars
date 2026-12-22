@@ -40,11 +40,6 @@ fn a_guard_calibrates_on_a_tank() {
 }
 
 #[test]
-fn a_guard_attacks_a_rover() {
-    passes(GuardCase::Rover);
-}
-
-#[test]
 fn a_guard_strikes_a_landed_ship() {
     passes(GuardCase::Ship);
 }

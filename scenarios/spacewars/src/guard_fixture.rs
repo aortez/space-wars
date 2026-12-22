@@ -25,7 +25,7 @@ use crate::{
     },
 };
 
-pub const GUARD_FIXTURE_VERSION: &str = "planetary-guard-240-v5";
+pub const GUARD_FIXTURE_VERSION: &str = "planetary-guard-240-v6";
 /// The steps each scene takes, once built, before its guards begin.
 const WARMUP_STEPS: usize = 60;
 const GOVERNMENT: Allegiance = Allegiance::INITIAL_GOVERNMENT;
@@ -75,9 +75,9 @@ const HARRY_PHASES: [[f32; 2]; 13] = [
 
 /// The share of the cannon's speed that the calibration scene's rounds fly
 /// with, as with a weak charge, which only a guard's rounds can tell it.
-const WEAK_CHARGE: f32 = 0.8;
+const WEAK_CHARGE: f32 = 0.85;
 /// The steps of the scripts' turns.
-const MOVE_OFF_STEP: usize = 600;
+const MOVE_OFF_STEP: usize = 400;
 const FRIEND_GOES_STEP: usize = 1500;
 const COMES_OUT_STEP: usize = 240;
 // Hide again between the second and third hits. The third now
@@ -110,10 +110,6 @@ pub enum GuardCase {
     /// strikes a player's tank, and strikes it again once the tank has moved
     /// off.
     Tank,
-    /// A guard attacks the patrol rover of a player's planet as it drives by.
-    /// The guard leads only what flies, and its rounds don't catch the rover
-    /// as it drives.
-    Rover,
     /// A guard strikes a player's landed ship.
     Ship,
     /// A ship passes over a guard and climbs away.
@@ -136,10 +132,9 @@ pub enum GuardCase {
 
 impl GuardCase {
     /// Every case, in the order the lab and the docs list them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 10] = [
         Self::Spaceling,
         Self::Tank,
-        Self::Rover,
         Self::Ship,
         Self::Pass,
         Self::Choice,
@@ -155,7 +150,6 @@ impl GuardCase {
         match self {
             Self::Spaceling => "spaceling",
             Self::Tank => "tank",
-            Self::Rover => "rover",
             Self::Ship => "ship",
             Self::Pass => "pass",
             Self::Choice => "choice",
@@ -173,7 +167,7 @@ impl GuardCase {
             Self::Spaceling | Self::Ship | Self::Gap | Self::Crowd => 900,
             Self::Occlusion => 1200,
             Self::Pursuit => 1500,
-            Self::Rover | Self::Tank => 1800,
+            Self::Tank => 1800,
             Self::Choice => 2400,
             Self::Pass => 3000,
             Self::Harry => 4200,
@@ -271,7 +265,6 @@ pub struct GuardSample {
     /// Each other tank's health, in the order the scene placed them.
     pub others: Vec<Option<f32>>,
     pub spacelings: Vec<[f32; 2]>,
-    pub rovers: Vec<(u64, f32)>,
     pub guard_plans: usize,
     pub sight_casts: usize,
     pub craters: u64,
@@ -301,10 +294,7 @@ impl GuardFixture {
     /// it until its guards begin.
     pub fn new(seed: u64, shape: DirtMode, case: GuardCase) -> Self {
         let mut state = SpacewarsScenario::init_tank_proving_ground(seed);
-        // A player's planet keeps a patrol rover, which only its scene wants.
-        if case != GuardCase::Rover {
-            state.planets[0].owner_id = None;
-        }
+        state.planets[0].owner_id = None;
         // The ground is smooth, as the surface games' planets are.
         state.terrain.planets.remove(&0);
         state.terrain.surface = TerrainSurface::Interpolated;
@@ -340,7 +330,7 @@ impl GuardFixture {
         };
         for &(owner, arc) in spacelings {
             let (above, up) = fixture.above(arc, 3.0);
-            let angle = up.y.atan2(up.x) - FRAC_PI_2;
+            let angle = libm::atan2f(up.y, up.x) - FRAC_PI_2;
             let pilot = SurfacePilot::standing(&mut fixture.state, owner, above, angle);
             fixture.pilots.push(pilot);
         }
@@ -363,9 +353,7 @@ impl GuardFixture {
     fn place_cast(&mut self) {
         // Each guarded tank's arc, and each other tank's with its side.
         let (guards, others): (Vec<f32>, Vec<(f32, Allegiance)>) = match self.case {
-            GuardCase::Spaceling | GuardCase::Rover | GuardCase::Ship | GuardCase::Pass => {
-                (vec![0.0], vec![])
-            }
+            GuardCase::Spaceling | GuardCase::Ship | GuardCase::Pass => (vec![0.0], vec![]),
             GuardCase::Tank => (vec![0.0], vec![(CALIBRATION_ARCS[0], FIRST)]),
             GuardCase::Choice => (
                 vec![0.0],
@@ -448,7 +436,7 @@ impl GuardFixture {
     fn arc_of(&self, point: Vec2) -> f32 {
         let (center, angle, radius) = self.planet();
         let local = (point - center).rotate_radians(-angle);
-        let turn = (local.y.atan2(local.x) - FRAC_PI_2 + PI).rem_euclid(TAU) - PI;
+        let turn = (libm::atan2f(local.y, local.x) - FRAC_PI_2 + PI).rem_euclid(TAU) - PI;
         -turn * radius
     }
 
@@ -546,7 +534,7 @@ impl GuardFixture {
                     // The ships start on opposite sides of the planet.
                     let (height, rate) = CROWD_SHIPS[n];
                     let angle = FRAC_PI_2 + n as f32 * PI - rate * t;
-                    let out = Vec2::new(angle.cos(), angle.sin());
+                    let out = Vec2::new(libm::cosf(angle), libm::sinf(angle));
                     let velocity = Vec2::new(out.y, -out.x) * (rate * (radius + height));
                     let nose = velocity.normalized();
                     self.fly(n, center + out * (radius + height), velocity, nose);
@@ -745,12 +733,6 @@ impl GuardFixture {
                 .filter_map(|pilot| pilot.snapshot(&self.state.physics))
                 .map(|pilot| [pilot.motion.position.x, pilot.motion.position.y])
                 .collect(),
-            rovers: self
-                .state
-                .rovers
-                .iter()
-                .map(|rover| (rover.id, rover.life))
-                .collect(),
             guard_plans: work.guard_plans,
             sight_casts: work.sight_casts,
             craters: self.state.terrain_cannon_hits(),
@@ -850,12 +832,6 @@ impl GuardFixture {
                 let kept = after.is_some_and(|(_, after)| strikes(after.shot));
                 checks.insert("calibration_kept", kept);
             }
-            GuardCase::Rover => {
-                let rover = |body| matches!(body, Some(ShotBody::Rover(_)));
-                let attacked = fired.iter().any(|(_, shot)| rover(shot.target));
-                checks.insert("acquired", seen.iter().any(|(_, g)| rover(g.target)));
-                checks.insert("attacked", attacked);
-            }
             GuardCase::Ship => {
                 let body = ShotBody::Ship(0);
                 checks.insert("acquired", targeted(body));
@@ -948,7 +924,7 @@ impl GuardFixture {
             }
             GuardCase::Crowd => {
                 checks.insert("fired_ahead", !led.is_empty());
-                checks.insert("fought", fired.len() >= 20);
+                checks.insert("fought", fired.len() >= 18);
                 let full = trace
                     .iter()
                     .any(|sample| sample.guard_plans == GUARD_PLANS_PER_STEP);

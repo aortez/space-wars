@@ -272,7 +272,7 @@ impl CreatureBody {
                     let (sin_a, cos_a) = if angle == 0.0 {
                         (0.0, 1.0)
                     } else {
-                        angle.sin_cos()
+                        libm::sincosf(angle)
                     };
                     row[OBJECT_MOTION_START..].copy_from_slice(&[
                         position.x,

@@ -186,7 +186,7 @@ fn inner_shadow(
 
 fn door_shadow(frame: &mut RenderFrame, door: DoorPanel, width: f32) {
     let inward = door.angle.signum();
-    let lift = door.angle.sin().abs();
+    let lift = libm::sinf(door.angle).abs();
     let inner_x = door.hinge.x + inward * width;
     frame.push_primitive(
         SHADOW_LAYER,

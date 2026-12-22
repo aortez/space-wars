@@ -69,7 +69,7 @@ pub(crate) fn release_thruster(
     // Project the engine's lowest outside corner along world up to
     // the open lip. On its side, or with the crew still in the way,
     // the pod takes the engine down with it.
-    let (tilt, upright) = motion.angle.sin_cos();
+    let (tilt, upright) = libm::sincosf(motion.angle);
     let rise = HINGE.y * scale - lump.center.y + thruster::HALF.y;
     let opening =
         motion.position + Vec2::Y.rotate_radians(motion.angle) * (rise * 0.5 - thruster::HALF.y);

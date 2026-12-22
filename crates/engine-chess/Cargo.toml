@@ -8,6 +8,7 @@ rust-version.workspace = true
 description = "Deterministic, platform-independent chess rules and computer opponent"
 
 [dependencies]
+libm = { workspace = true }
 
 [[example]]
 name = "uci"

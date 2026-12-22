@@ -1555,6 +1555,7 @@ dependencies = [
  "clap",
  "engine-common",
  "engine-core",
+ "libm",
  "rayon",
  "scenario-clock",
  "scenario-line-mover",
@@ -1571,6 +1572,9 @@ dependencies = [
 [[package]]
 name = "engine-chess"
 version = "0.1.0"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "engine-chess-board"
@@ -1621,6 +1625,7 @@ dependencies = [
  "i-slint-backend-linuxkms",
  "i-slint-core",
  "i-slint-renderer-femtovg",
+ "libm",
  "lyon_tessellation",
  "nix 0.31.4",
  "png 0.18.1",
@@ -1659,6 +1664,7 @@ dependencies = [
 name = "engine-common"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "serde",
  "toml 1.2.3+spec-1.1.0",
 ]
@@ -1668,6 +1674,7 @@ name = "engine-core"
 version = "0.1.0"
 dependencies = [
  "engine-common",
+ "libm",
  "rand 0.9.5",
  "serde",
  "serde_json",
@@ -1678,6 +1685,7 @@ name = "engine-gravity"
 version = "0.1.0"
 dependencies = [
  "engine-core",
+ "libm",
 ]
 
 [[package]]
@@ -1775,6 +1783,7 @@ version = "0.1.0"
 dependencies = [
  "engine-core",
  "engine-terrain",
+ "libm",
 ]
 
 [[package]]
@@ -1792,6 +1801,7 @@ name = "engine-water"
 version = "0.1.0"
 dependencies = [
  "engine-core",
+ "libm",
 ]
 
 [[package]]
@@ -5301,6 +5311,7 @@ dependencies = [
  "engine-chess-board",
  "engine-chess-save",
  "engine-common",
+ "libm",
 ]
 
 [[package]]
@@ -5316,6 +5327,7 @@ dependencies = [
  "engine-terrain",
  "engine-water",
  "fontdue",
+ "libm",
  "rand 0.9.5",
  "scenario-scorched-earth",
  "serde",
@@ -5339,6 +5351,7 @@ dependencies = [
  "engine-material",
  "engine-rapier",
  "engine-terrain",
+ "libm",
  "serde_json",
 ]
 
@@ -5360,6 +5373,7 @@ dependencies = [
  "engine-core",
  "engine-material",
  "engine-rapier",
+ "libm",
  "serde",
  "serde_json",
 ]
@@ -5388,6 +5402,7 @@ dependencies = [
  "engine-gravity",
  "engine-material",
  "engine-rapier",
+ "libm",
  "rand 0.9.5",
  "serde",
  "serde_json",
@@ -5413,6 +5428,7 @@ dependencies = [
  "engine-material",
  "engine-rapier",
  "engine-terrain",
+ "libm",
  "serde",
  "serde_json",
 ]
@@ -5427,6 +5443,7 @@ dependencies = [
  "engine-material",
  "engine-rapier",
  "engine-water",
+ "libm",
  "rand 0.9.5",
  "serde",
 ]
@@ -5445,6 +5462,7 @@ dependencies = [
  "engine-terrain",
  "engine-water",
  "image",
+ "libm",
  "rayon",
  "serde",
  "serde_json",
@@ -5463,6 +5481,7 @@ dependencies = [
  "engine-rapier",
  "engine-soil",
  "engine-terrain",
+ "libm",
  "serde_json",
  "sha2",
 ]
@@ -5981,6 +6000,7 @@ dependencies = [
  "engine-core",
  "engine-rapier",
  "flate2",
+ "libm",
  "scenario-clock",
  "scenario-pizza",
  "scenario-scorched-earth",

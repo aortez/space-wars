@@ -214,13 +214,13 @@ pub(crate) fn air_rate(radius: f32, capabilities: Capabilities) -> f32 {
 /// Horizontal displacement per unit constant airborne push target velocity `u`
 /// from `v0 = 0` over time `t` under `push_delta`.
 fn push_air_gain(rate: f32, t: f32) -> f32 {
-    t - (1.0 - (-rate * t).exp()) / rate
+    t - (1.0 - libm::expf(-rate * t)) / rate
 }
 
 /// Horizontal velocity at time `t` from `v0 = 0` under constant airborne push
 /// target `u` in `push_delta`.
 fn push_air_vel(rate: f32, u: f32, t: f32) -> f32 {
-    u * (1.0 - (-rate * t).exp())
+    u * (1.0 - libm::expf(-rate * t))
 }
 
 /// Exact ground distance needed under `push_delta` (pushing `Sprint(1.0)`) to
@@ -241,7 +241,7 @@ pub(crate) fn push_accel_dist(
     if v0 >= clamped_target {
         return 0.0;
     }
-    let t = ((max_push - v0) / (max_push - clamped_target)).ln() / g_rate;
+    let t = libm::logf((max_push - v0) / (max_push - clamped_target)) / g_rate;
     (max_push * t - (clamped_target - v0) / g_rate).max(0.0)
 }
 

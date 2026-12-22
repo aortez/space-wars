@@ -458,7 +458,7 @@ fn only_the_points_a_substep_closes_take_its_load() {
     block.density = 4.0;
     let tilt = 0.0012_f32;
     let falling = BodySpec {
-        position: Vec2::Y * (0.0004 + 0.25 * tilt.cos() + 0.5 * tilt.sin()),
+        position: Vec2::Y * (0.0004 + 0.25 * libm::cosf(tilt) + 0.5 * libm::sinf(tilt)),
         angle: tilt,
         linear_velocity: -Vec2::Y * 0.12,
         can_sleep: false,
@@ -822,7 +822,7 @@ fn a_patch_keeps_its_two_ends_and_covers_only_where_its_pieces_meet() {
         normal,
     };
     let tilted = |degrees: f32| {
-        let (sin, cos) = degrees.to_radians().sin_cos();
+        let (sin, cos) = libm::sincosf(degrees.to_radians());
         Vec2::new(-sin, cos)
     };
     let points = [

@@ -623,6 +623,40 @@ fn deep_snowpack_interrupted_cleanup_leaves_zero_bodies_and_conserves_mass() {
 }
 
 #[test]
+fn tanks_can_replace_deep_snow_but_must_leave_room_for_residents() {
+    use crate::{arena::Unavailable, arena_fixture::FixtureBall, events::tanks};
+
+    let aspect = 1.85;
+    let layout = Layout::new(aspect);
+    let mut s = clock_with_amount(aspect, false, ClockSnowAmount::Deep);
+    s.preview_event(KIND);
+    advance(&mut s, DEEP_FALL);
+
+    // The drift occupies the hills, but only the resident ball will still
+    // be there when the tanks arrive.
+    let seed = s.schedule.next_seed(Event::Tanks);
+    assert!(tanks::placement(layout, s.arena.world(), Some(seed)).is_none());
+    let fixture = s
+        .admit_arena_fixture(&[FixtureBall {
+            position: Vec2::new(0.0, layout.floor_y + 10.0),
+            velocity: Vec2::ZERO,
+        }])
+        .unwrap();
+    assert_eq!(
+        s.event_blocked_by_arena(Event::Tanks),
+        Some(Unavailable::Placement)
+    );
+    s.preview_event(Event::Tanks);
+    assert_eq!(s.event_kind(), Some(KIND));
+
+    assert!(s.remove_arena_fixture(fixture));
+    assert_eq!(s.event_refusal(Event::Tanks), None);
+    s.preview_event(Event::Tanks);
+    assert_eq!(s.event_kind(), Some(Event::Tanks));
+    assert!(s.snow_state().unwrap().interrupted);
+}
+
+#[test]
 fn snowman_is_solid_physics_across_layouts_and_conserves_mass_when_bumped_or_interrupted() {
     // 1. Mid-roll interruption preserves exact mass conservation with zero leaked bodies.
     let mut mid = clock_with_amount(4. / 3., false, ClockSnowAmount::Deep);

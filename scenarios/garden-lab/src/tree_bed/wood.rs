@@ -473,7 +473,7 @@ impl Lying {
     /// How far the box reaches from its center across and up: the half
     /// extents of its bounds.
     fn bounds(&self) -> Vec2 {
-        let (sin, cos) = self.angle.sin_cos();
+        let (sin, cos) = libm::sincosf(self.angle);
         let (sin, cos) = (sin.abs(), cos.abs());
         Vec2::new(
             cos * self.half.x + sin * self.half.y,

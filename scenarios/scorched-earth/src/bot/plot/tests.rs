@@ -211,7 +211,6 @@ fn plotted_duels_clone_replay_and_conserve_both_shapes() {
             ScorchedConfig {
                 shape,
                 demo: true,
-                suspension: true,
                 cpu_footing: [true; 2],
                 cpu_policy: [CpuPolicy::Plotted; 2],
                 ..Default::default()
@@ -246,8 +245,15 @@ fn firing_power_meets_the_target_from_a_still_or_moving_tank() {
     let gravity = GRAVITY;
     for degrees in [15.0_f32, 30.0, 45.0, 60.0, 75.0] {
         let elevation = degrees.to_radians();
-        let direction = Vec2::new(elevation.cos(), elevation.sin());
-        let power = firing_power(Vec2::ZERO, direction, Vec2::ZERO, Vec2::new(30.0, 0.0)).unwrap();
+        let direction = Vec2::new(libm::cosf(elevation), libm::sinf(elevation));
+        let power = firing_power(
+            Vec2::ZERO,
+            direction,
+            Vec2::ZERO,
+            Vec2::new(30.0, 0.0),
+            cannon::MAX_POWER,
+        )
+        .unwrap();
         let launch = direction * power;
         let t = 30.0 / launch.x;
         let height = (launch.y - 0.5 * gravity * DT) * t - 0.5 * gravity * t * t;
@@ -256,7 +262,8 @@ fn firing_power_meets_the_target_from_a_still_or_moving_tank() {
             (Vec2::new(1.5, 0.0), Vec2::new(25.0, -4.0)),
             (Vec2::new(-0.5, 0.3), Vec2::new(18.0, 3.0)),
         ] {
-            let power = firing_power(Vec2::ZERO, direction, velocity, target).unwrap();
+            let power =
+                firing_power(Vec2::ZERO, direction, velocity, target, cannon::MAX_POWER).unwrap();
             let launch = direction * power + velocity;
             let t = target.x / launch.x;
             let height = (launch.y - 0.5 * gravity * DT) * t - 0.5 * gravity * t * t;
@@ -264,16 +271,80 @@ fn firing_power_meets_the_target_from_a_still_or_moving_tank() {
         }
     }
     // A barrel pointing below the target, or away from it, has no power.
-    let flat = Vec2::new(10.0_f32.to_radians().cos(), 10.0_f32.to_radians().sin());
+    let flat = Vec2::new(
+        libm::cosf(10.0_f32.to_radians()),
+        libm::sinf(10.0_f32.to_radians()),
+    );
     assert_eq!(
-        firing_power(Vec2::ZERO, flat, Vec2::ZERO, Vec2::new(10.0, 20.0)),
+        firing_power(
+            Vec2::ZERO,
+            flat,
+            Vec2::ZERO,
+            Vec2::new(10.0, 20.0),
+            cannon::MAX_POWER
+        ),
         None
     );
     let away = Vec2::new(-flat.x, flat.y);
     assert_eq!(
-        firing_power(Vec2::ZERO, away, Vec2::ZERO, Vec2::new(10.0, 0.0)),
+        firing_power(
+            Vec2::ZERO,
+            away,
+            Vec2::ZERO,
+            Vec2::new(10.0, 0.0),
+            cannon::MAX_POWER
+        ),
         None
     );
+}
+
+#[test]
+fn firing_power_prefers_an_in_range_speed_when_hull_lift_gives_two() {
+    let elevation = 45.0_f32.to_radians();
+    let direction = Vec2::new(libm::cosf(elevation), libm::sinf(elevation));
+    let lift = Vec2::new(0.0, 12.0);
+    let check_hit = |power: f32, target: Vec2| {
+        let launch = direction * power + lift;
+        let t = target.x / launch.x;
+        let height = (launch.y - 0.5 * GRAVITY * DT) * t - 0.5 * GRAVITY * t * t;
+        assert!((height - target.y).abs() < 1e-3, "power={power} h={height}");
+    };
+
+    // Faster root is ~142 m/s (above MAX_POWER); slower root is ~25.3 m/s (valid).
+    let target = Vec2::new(20.0, 22.0);
+    let power = firing_power(Vec2::ZERO, direction, lift, target, cannon::MAX_POWER).unwrap();
+    assert!(
+        (cannon::MIN_POWER..=cannon::MAX_POWER).contains(&power),
+        "expected slower in-range speed, got {power}"
+    );
+    assert!((power - 25.3).abs() < 0.2, "{power}");
+    check_hit(power, target);
+
+    // Faster root is ~35.6 m/s (valid); slower root is ~6.3 m/s (below MIN_POWER).
+    let close = Vec2::new(5.0, 7.0);
+    let power = firing_power(Vec2::ZERO, direction, lift, close, cannon::MAX_POWER).unwrap();
+    assert!(
+        (cannon::MIN_POWER..=cannon::MAX_POWER).contains(&power),
+        "expected faster in-range speed, got {power}"
+    );
+    assert!((power - 35.6).abs() < 0.2, "{power}");
+    check_hit(power, close);
+
+    // Both roots (~38.4 and ~27.8 m/s) are in range: prefer the shorter flight.
+    let mid = Vec2::new(15.0, 18.8);
+    let power = firing_power(Vec2::ZERO, direction, lift, mid, cannon::MAX_POWER).unwrap();
+    assert!((power - 38.4).abs() < 0.2, "{power}");
+    check_hit(power, mid);
+
+    // Neither root is in range: pick the one closest to the cannon's limits
+    // (142 m/s vs ~11.1 m/s when max_power is 48 and target is slightly closer).
+    let near = Vec2::new(9.0, 11.0);
+    let power = firing_power(Vec2::ZERO, direction, lift, near, cannon::MAX_POWER).unwrap();
+    assert!(
+        power < cannon::MIN_POWER,
+        "expected closer out-of-range slower root, got {power}"
+    );
+    check_hit(power, near);
 }
 
 #[test]
@@ -319,4 +390,149 @@ fn the_choice_is_the_middle_of_the_widest_band_that_reaches() {
         15.0_f32.to_radians()
     );
     assert!(choose(&[arc(40, None)], None).is_none());
+}
+
+#[test]
+fn a_plot_restarts_when_the_hull_velocity_at_the_pivot_changes() {
+    let mut state = driving::tests::fixture(GrainShape::Round, BankStrength::Off, |_| -5.0);
+    state.config.demo = true;
+    state.config.cpu_driving = false;
+    state.config.cpu_policy = [CpuPolicy::Plotted; 2];
+    let body = state.tanks[0].body;
+    assert!(
+        state
+            .physics
+            .set_velocity(body, Vec2::new(0.8, 0.0), 0.0, true)
+    );
+    let plot = Plot::new(&state.duel, &state.physics, 0);
+    // Small jitter within the margin keeps the plot.
+    assert!(
+        state
+            .physics
+            .set_velocity(body, Vec2::new(0.5, 0.0), 0.0, true)
+    );
+    assert!(!plot.moved(&state.duel, &state.physics, 0));
+
+    // Coming to rest shifts the pivot velocity by 0.8 > PIVOT_VELOCITY_MARGIN.
+    assert!(state.physics.set_velocity(body, Vec2::ZERO, 0.0, true));
+    assert!(plot.moved(&state.duel, &state.physics, 0));
+
+    // Hull spin alone also shifts the pivot's carried velocity (PIVOT_HEIGHT = 0.8).
+    let resting = Plot::new(&state.duel, &state.physics, 0);
+    assert!(state.physics.set_velocity(body, Vec2::ZERO, 0.4, true));
+    assert!(!resting.moved(&state.duel, &state.physics, 0));
+    assert!(state.physics.set_velocity(body, Vec2::ZERO, 0.8, true));
+    assert!(resting.moved(&state.duel, &state.physics, 0));
+}
+
+#[test]
+fn a_driving_plotted_tank_waits_for_the_hull_to_settle_before_plotting() {
+    let mut state = driving::tests::fixture(GrainShape::Round, BankStrength::Off, |_| -5.0);
+    state.config.demo = true;
+    state.config.cpu_driving = true;
+    state.config.cpu_policy = [CpuPolicy::Plotted; 2];
+    state.tanks[0].next_shot = state.tick;
+    let body = state.tanks[0].body;
+    assert!(
+        state
+            .physics
+            .set_velocity(body, Vec2::new(0.0, -2.0), 0.0, true)
+    );
+    state.duel.advance_plot(&state.physics, 0);
+    assert!(state.bots[0].plot.is_none());
+    assert_eq!(state.bots[0].mode, "waiting to plot");
+
+    // Once the hull settles, plotting begins on the next tick.
+    assert!(state.physics.set_velocity(body, Vec2::ZERO, 0.0, true));
+    state.duel.advance_plot(&state.physics, 0);
+    assert!(state.bots[0].plot.is_some());
+    assert_eq!(state.bots[0].mode, "plotting");
+}
+
+#[test]
+fn fired_plotted_arcs_stay_close_to_their_traced_arcs_against_a_still_target() {
+    let simulate_arc = |origin: Vec2, mut velocity: Vec2, ticks: u32| -> Vec<Vec2> {
+        let mut p = origin;
+        let mut pts = Vec::with_capacity(ticks as usize + 1);
+        pts.push(p);
+        for _ in 0..ticks {
+            velocity.y -= GRAVITY * DT;
+            p += velocity * DT;
+            pts.push(p);
+        }
+        pts
+    };
+
+    let mut checked = 0usize;
+    for seed in 1..=8u64 {
+        let mut state = ScorchedState::new(
+            ScorchedConfig {
+                shape: if seed % 2 == 0 {
+                    GrainShape::Hexagon
+                } else {
+                    GrainShape::Round
+                },
+                demo: true,
+                cpu_footing: [true; 2],
+                cpu_policy: [CpuPolicy::Plotted; 2],
+                ..Default::default()
+            },
+            seed,
+        );
+        let mut prev_shots = [0u64; 2];
+        while state.tick < 40 * u64::from(FIXED_HZ) && state.winner().is_none() {
+            let pre_poses = [
+                Pose::of(&state.duel, &state.physics, 0).unwrap(),
+                Pose::of(&state.duel, &state.physics, 1).unwrap(),
+            ];
+            step(&mut state);
+            for p in 0..2 {
+                if state.tanks[p].shots > prev_shots[p] {
+                    prev_shots[p] = state.tanks[p].shots;
+                    let pl = state.bots[p].plot.as_ref().unwrap();
+                    let arc = pl.chosen.unwrap();
+                    let dv = pre_poses[p]
+                        .pivot_velocity()
+                        .distance_to(pl.shooter.pivot_velocity());
+                    assert!(
+                        dv <= PIVOT_VELOCITY_MARGIN + 1e-4,
+                        "seed {seed} tank {p}: pivot velocity shifted {dv}"
+                    );
+                    if pre_poses[1 - p].position.distance_to(pl.target) < 0.1 {
+                        let sh = state
+                            .shells
+                            .iter()
+                            .rev()
+                            .find(|s| s.owner == p)
+                            .and_then(|s| s.flight.as_ref())
+                            .unwrap();
+                        let (b, dir) = barrel(pl.shooter, pl.facing, arc.elevation);
+                        let traced_v =
+                            cannon::launch_velocity(dir, arc.power, b.pivot, pl.shooter.carriage());
+                        let pts_traced = simulate_arc(b.muzzle, traced_v, arc.ticks);
+                        let pts_fired =
+                            simulate_arc(sh.launch.origin, sh.launch.velocity, arc.ticks);
+                        let stray = pts_fired
+                            .iter()
+                            .map(|a| {
+                                pts_traced
+                                    .iter()
+                                    .map(|b| a.distance_to(*b))
+                                    .fold(f32::INFINITY, f32::min)
+                            })
+                            .fold(0.0_f32, f32::max);
+                        assert!(
+                            stray < 1.0,
+                            "seed {seed} tank {p}: fired arc strayed {stray} from traced arc"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        checked >= 20,
+        "expected >= 20 still-target shots, got {checked}"
+    );
 }

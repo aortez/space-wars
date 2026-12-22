@@ -66,18 +66,22 @@ fn circle(
     }
     // Construct in f64 so very large radii cannot round the ratio to one.
     let count = (std::f64::consts::PI
-        / ((radius as f64) / (radius as f64 + LIGHT_SILHOUETTE_ERROR as f64)).acos())
+        / libm::acos((radius as f64) / (radius as f64 + LIGHT_SILHOUETTE_ERROR as f64)))
     .ceil()
     .clamp(16.0, MAX_LIGHT_CIRCLE_VERTICES as f64) as usize;
     if count > *remaining {
         return Err(LightingError::Capacity);
     }
-    let outer = radius as f64 / (std::f64::consts::PI / count as f64).cos();
+    let outer = radius as f64 / libm::cos(std::f64::consts::PI / count as f64);
     polygon(
         (0..count)
             .map(|i| {
                 let angle = std::f64::consts::TAU * i as f64 / count as f64;
-                center + Vector::new((angle.cos() * outer) as f32, (angle.sin() * outer) as f32)
+                center
+                    + Vector::new(
+                        (libm::cos(angle) * outer) as f32,
+                        (libm::sin(angle) * outer) as f32,
+                    )
             })
             .collect(),
         pose,

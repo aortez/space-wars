@@ -107,7 +107,7 @@ fn refit_the_same_motor_and_move_the_loaded_deck_without_a_push_at_launch() {
         assert!(pilot.spaceling.grip(world).is_none());
         assert!((motor.position.x - pilot.feet.x) * side > 2.);
         assert!((travel * 1000. - info.travel_mm.unwrap() as f32).abs() < 1.);
-        assert!((block.angle - start[0].angle).sin().abs() < 0.03);
+        assert!(libm::sinf(block.angle - start[0].angle).abs() < 0.03);
         if info.firing {
             pulses += 1;
             burnout = Some(travel);
@@ -212,7 +212,8 @@ fn a_new_obstacle_cuts_thrust_before_the_next_physics_step() {
 
 #[test]
 fn an_interrupted_turn_releases_the_engine_and_keeps_the_peg() {
-    let mut state = until(Work::Turning);
+    let mut state = freight::proven(60);
+    freight::wait_for(&mut state, Work::Turning, 20);
     let bench = workshop(&state).stand.unwrap();
     assert!(
         spaceling(&state)

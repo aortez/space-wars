@@ -214,7 +214,7 @@ impl RebuildLocalForecast {
         }
         let frame = motion::SurfaceFrame::read(&state.world.physics, self.report.planet);
         let delta = frame.angle - launch.frame.angle;
-        let angle_error = delta.sin().atan2(delta.cos()).abs();
+        let angle_error = libm::atan2f(libm::sinf(delta), libm::cosf(delta)).abs();
         (pose.center - frame.position)
             .rotate_radians(-frame.angle)
             .distance_to(model.initial_local)

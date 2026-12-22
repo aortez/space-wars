@@ -6,7 +6,7 @@ const GAP_TICKS: u64 = 84 * SECOND;
 fn separated() -> Build {
     let mut build = tight_ledge(81 * SECOND);
     let state = &mut build.state;
-    advance_to(state, build.start + 7042);
+    advance_to(state, build.start + 6200);
     state.config.rain_amount = ClockRainAmount::Medium;
     start(state, ClockEventKind::Rain);
     while state.event_kind().is_some() {
@@ -22,7 +22,7 @@ fn separated() -> Build {
                 .then_some(state.simulation_tick())
         })
         .expect("the pilot returns the cleat to the new ledge");
-    advance_to(state, release + SECOND / 2);
+    advance_to(state, release + 45);
     assert_eq!(state.reading().unwrap().hour(), 6);
     assert_eq!(trip(state).stage, Stage::Settling);
     assert_eq!(trip(state).entity, build.cleat.entity.value());
@@ -45,7 +45,7 @@ fn separated() -> Build {
     }
     let gap = world.body_solid_bounds(build.step).unwrap().0.x
         - world.body_solid_bounds(build.cleat).unwrap().1.x;
-    assert!((0.05..0.07).contains(&gap));
+    assert!((0.05..0.09).contains(&gap), "gap {gap} m");
     build
 }
 

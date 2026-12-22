@@ -152,7 +152,7 @@ fn clump_impact_uses_next_material_boundary_and_replays_on_a_rotating_planet() {
             },
             BodyMotion {
                 position,
-                angle: normal.y.atan2(normal.x) - std::f32::consts::FRAC_PI_2,
+                angle: libm::atan2f(normal.y, normal.x) - std::f32::consts::FRAC_PI_2,
                 linear_velocity: -normal * 30.0,
                 angular_velocity: 0.0,
             },

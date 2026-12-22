@@ -56,14 +56,14 @@ fn main() {
                             std::array::from_fn::<_, MAX_DISPLACERS, _>(|i| DisplacementBody {
                                 center: Vec2::new(
                                     if overlap {
-                                        (phase + i as f32).sin() * 3.0
+                                        libm::sinf(phase + i as f32) * 3.0
                                     } else {
                                         -35.0 + i as f32 * 10.0
                                     },
-                                    20.0 + (phase * 1.5
-                                        + if overlap { i as f32 * 0.3 } else { i as f32 })
-                                    .cos()
-                                        * 8.0,
+                                    20.0 + libm::cosf(
+                                        phase * 1.5
+                                            + if overlap { i as f32 * 0.3 } else { i as f32 },
+                                    ) * 8.0,
                                 ),
                                 angle: phase + i as f32,
                                 shape: if i % 2 == 0 {

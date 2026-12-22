@@ -66,7 +66,7 @@ fn over_tank(o: &mut MissionObservationV1, garrison: usize, height: f32, closing
     let p = &mut o.local.combat.recovery.flight.pilot;
     p.ship.position = ground + up * height;
     p.ship.velocity = planet.velocity_at(p.ship.position) - up * closing;
-    p.ship.angle = (-up.x).atan2(up.y);
+    p.ship.angle = libm::atan2f(-up.x, up.y);
     p.ship.spin = 0.0;
     p.planet = planet;
 }
@@ -894,7 +894,7 @@ fn a_launch_in_a_narrow_gap_beside_a_tank_climbs_out_without_stalling_or_touchin
                 .clone();
             let mut pos = launch_center + up * (r_launch + 5.0);
             let mut vel = Vec2::ZERO;
-            let mut angle = (-up.x).atan2(up.y);
+            let mut angle = libm::atan2f(-up.x, up.y);
             let mut spin = 0.0_f32;
             let mut prev_feet = 2;
             let mut liftoffs = 0;

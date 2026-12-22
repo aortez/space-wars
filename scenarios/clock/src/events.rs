@@ -629,7 +629,9 @@ impl ActiveEvent {
             Self::Snow(event) => event.step(visit, arena),
             Self::Cocoa(event) => event.step(arena),
             Self::Grass(event) => event.step(),
-            Self::Tanks(event) => event.step(arena, context.display, context.surfaces),
+            Self::Tanks(event) => {
+                event.step(arena, context.display, context.segments, context.surfaces)
+            }
             Self::Aquarium(event) => event.step(context, visit, arena),
             Self::Falling(event) => event.step(context),
             Self::Explosion(event) | Self::Coins(event) => {
@@ -879,6 +881,12 @@ impl EventSchedule {
         };
         result.schedule_next();
         result
+    }
+
+    pub fn next_seed(&self, kind: ClockEventKind) -> u64 {
+        self.seed
+            .wrapping_add(self.event_id)
+            .wrapping_add((kind as u64) << 32)
     }
 
     pub fn start(&mut self, kind: ClockEventKind) -> u64 {

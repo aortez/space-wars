@@ -87,10 +87,7 @@ fn off_by(brain: &Brain, lamp: usize, stage: &Stage, point: Vec2) -> f32 {
     let head = stage.heads[lamp];
     let aim = brain.lamps[lamp].aim - head;
     let to = point - head;
-    (aim.dot(to) / (aim.length() * to.length()))
-        .clamp(-1.0, 1.0)
-        .acos()
-        .to_degrees()
+    libm::acosf((aim.dot(to) / (aim.length() * to.length())).clamp(-1.0, 1.0)).to_degrees()
 }
 
 fn target(brain: &Brain, lamp: usize) -> Option<u64> {
@@ -198,7 +195,7 @@ fn the_eager_lamp_notices_movers_the_lazy_one_lets_pass() {
     // Movers between the two lamps' thresholds, one on each side, moving
     // back and forth on the spot.
     for tick in 0..3 * FIXED_HZ {
-        let sway = Vec2::new((tick as f32 * 0.1).sin() * stage.pitch, 0.0);
+        let sway = Vec2::new(libm::sinf(tick as f32 * 0.1) * stage.pitch, 0.0);
         let percepts = seeing(vec![
             mover(1, at(&stage, 6.0, 4.0) + sway, drift(&stage), 4.5),
             mover(
@@ -226,7 +223,8 @@ fn a_lamp_tires_of_a_mover_and_leaves_it_alone_for_a_while() {
         let temper = usize::from(left_eager);
         let circling = |tick: u32| {
             let angle = tick as f32 * DT;
-            at(&stage, 8.0, 6.0) + Vec2::new(angle.cos(), angle.sin()) * (2.0 * stage.pitch)
+            at(&stage, 8.0, 6.0)
+                + Vec2::new(libm::cosf(angle), libm::sinf(angle)) * (2.0 * stage.pitch)
         };
         let (mut tracked, mut tired, mut again) = (None, None, None);
         for tick in 0..30 * FIXED_HZ {
@@ -348,7 +346,7 @@ fn a_lamp_takes_up_only_movers_that_catch_its_eye_on_their_own() {
         let (mut brain, mut rng) = brain_with(left_eager);
         let (mut searched, mut tired) = (false, false);
         for tick in 0..circling + 17 * FIXED_HZ {
-            let sway = Vec2::new((tick as f32 * 0.07).sin() * 2.0 * stage.pitch, 0.0);
+            let sway = Vec2::new(libm::sinf(tick as f32 * 0.07) * 2.0 * stage.pitch, 0.0);
             let mut movers = vec![
                 mover(2, at(&stage, 8.0, 7.0) + sway, drift(&stage), 0.5),
                 mover(
@@ -364,7 +362,7 @@ fn a_lamp_takes_up_only_movers_that_catch_its_eye_on_their_own() {
             } else if (circling..circling + 14 * FIXED_HZ).contains(&tick) {
                 let angle = tick as f32 * DT;
                 let position = at(&stage, 8.0, 4.0)
-                    + Vec2::new(angle.cos(), angle.sin()) * (2.0 * stage.pitch);
+                    + Vec2::new(libm::cosf(angle), libm::sinf(angle)) * (2.0 * stage.pitch);
                 movers.push(mover(4, position, drift(&stage), 10.0));
             }
             brain.lamps[0].heat = 0.0;
@@ -387,7 +385,7 @@ fn a_lamp_takes_up_only_movers_that_catch_its_eye_on_their_own() {
 fn the_lamps_share_only_a_mover_that_far_outshines_the_rest() {
     let stage = stage();
     let place = |n: u64, x: f32, tick: u32| {
-        at(&stage, x, 4.0) + Vec2::new(0.0, (tick as f32 * 0.05 + n as f32).sin() * stage.pitch)
+        at(&stage, x, 4.0) + Vec2::new(0.0, libm::sinf(tick as f32 * 0.05 + n as f32) * stage.pitch)
     };
     for seed in 0..8 {
         // Two movers on the left: the lamps never hold the same one.
@@ -428,7 +426,7 @@ fn a_bulb_kept_bright_goes_out_and_the_lamps_are_never_out_together() {
         let mut bright = [0u32; 2];
         for tick in 0..4 * 60 * FIXED_HZ {
             let wave = u64::from(tick / (4 * FIXED_HZ));
-            let sway = Vec2::new((tick as f32 * 0.05).sin() * 2.0 * stage.pitch, 0.0);
+            let sway = Vec2::new(libm::sinf(tick as f32 * 0.05) * 2.0 * stage.pitch, 0.0);
             let percepts = seeing(vec![
                 mover(
                     10 + 2 * wave,
@@ -817,8 +815,8 @@ fn the_beam_moves_under_its_limits() {
             let t = tick as f32 * DT;
             let position = at(
                 &stage,
-                8.0 + 5.0 * (3.0 * t).sin(),
-                6.0 + 3.0 * (5.0 * t).cos(),
+                8.0 + 5.0 * libm::sinf(3.0 * t),
+                6.0 + 3.0 * libm::cosf(5.0 * t),
             );
             let percepts = seeing(vec![mover(1, position, Vec2::new(60.0, 0.0), 10.0)]);
             brain.step(&mut rng, &percepts, stage, true);
@@ -865,7 +863,8 @@ fn a_beam_stops_at_the_rooms_edge_for_a_mover_that_runs_out() {
                     Vec2::new(speed, 0.0)
                 } else {
                     let angle = tick as f32 * DT * 2.0;
-                    position = start + Vec2::new(angle.cos(), angle.sin()) * (2.0 * stage.pitch);
+                    position = start
+                        + Vec2::new(libm::cosf(angle), libm::sinf(angle)) * (2.0 * stage.pitch);
                     drift(&stage)
                 };
                 // In view until three cells past the edge.
@@ -928,7 +927,7 @@ fn the_same_seed_gives_the_same_lamps() {
             let percepts = Percepts {
                 movers: vec![mover(
                     1,
-                    at(&stage, 16.0 + 14.0 * (0.4 * t).sin(), 4.0),
+                    at(&stage, 16.0 + 14.0 * libm::sinf(0.4 * t), 4.0),
                     drift(&stage),
                     12.0,
                 )],

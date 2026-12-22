@@ -422,7 +422,7 @@ impl Mulberry32 {
             let y = self.next_f32() * 2.0 - 1.0;
             let magnitude_squared = x * x + y * y;
             if magnitude_squared > 0.0 && magnitude_squared < 1.0 {
-                let scale = (-2.0 * magnitude_squared.ln() / magnitude_squared).sqrt();
+                let scale = (-2.0 * libm::logf(magnitude_squared) / magnitude_squared).sqrt();
                 self.spare_normal = Some(y * scale);
                 return x * scale;
             }

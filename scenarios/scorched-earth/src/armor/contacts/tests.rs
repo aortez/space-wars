@@ -4,9 +4,8 @@ use engine_rapier::world::loading::RegionId;
 
 const TICK: Duration = Duration::from_nanos(16_666_667);
 
-fn config(suspension: bool, course: Option<DrivingCourse>) -> ScorchedConfig {
+fn config(course: Option<DrivingCourse>) -> ScorchedConfig {
     ScorchedConfig {
-        suspension,
         cpu_driving: false,
         course,
         demo: course.is_some(),
@@ -16,8 +15,8 @@ fn config(suspension: bool, course: Option<DrivingCourse>) -> ScorchedConfig {
 
 /// A duel whose tanks hold their fire and stay put, settled on its ground:
 /// the hills, or a course's floor.
-fn quiet(suspension: bool, course: Option<DrivingCourse>) -> ScorchedState {
-    let mut state = ScorchedState::new(config(suspension, course), 42);
+fn quiet(course: Option<DrivingCourse>) -> ScorchedState {
+    let mut state = ScorchedState::new(config(course), 42);
     for tank in &mut state.duel.tanks {
         tank.next_shot = u64::MAX;
     }
@@ -55,10 +54,7 @@ fn run_among(
 }
 
 fn bodies(state: &ScorchedState, slot: usize) -> Vec<BodyId> {
-    match &state.running_gear[slot] {
-        Some(assembly) => assembly.bodies().to_vec(),
-        None => vec![state.tanks[slot].body],
-    }
+    state.running_gear[slot].bodies().to_vec()
 }
 
 /// Moves a tank by `offset`, turns each of its bodies by `turn` and gives
@@ -110,97 +106,67 @@ fn knock(state: &mut ScorchedState, speed: f32) -> Vec<Contact> {
 }
 
 #[test]
-fn resting_driving_and_small_drops_cost_neither_gear_anything() {
-    for suspension in [false, true] {
-        // Settling from spawn, then resting, on the hills.
-        let mut state = ScorchedState::new(config(suspension, None), 42);
-        for tank in &mut state.duel.tanks {
-            tank.next_shot = u64::MAX;
-        }
-        let settling = run(&mut state, 120);
-        assert!(
-            (0..2).all(|slot| settling.iter().any(|c| c.tanks.contains(&Some(slot)))),
-            "each landing is priced, sprung={suspension}"
-        );
-        let resting = run(&mut state, 600);
-        assert_eq!(absorbed(&settling), [0.0; 2]);
-        assert_eq!(absorbed(&resting), [0.0; 2]);
-        assert_eq!(state.tanks.map(|tank| tank.health), [100.0; 2]);
-
-        // The roughest courses, driven to their flags.
-        for course in [DrivingCourse::Slope, DrivingCourse::Rubble] {
-            let mut state = ScorchedState::new(
-                ScorchedConfig {
-                    cpu_driving: true,
-                    course_goal_driving: true,
-                    ..config(suspension, Some(course))
-                },
-                42,
-            );
-            let driving = run(&mut state, 1500);
-            assert!(position(&state, 0).x - course::START_X > 15.0);
-            assert!(driving.len() > 5, "{course:?} sprung={suspension}");
-            assert_eq!(absorbed(&driving), [0.0; 2], "{course:?}");
-            assert_eq!(state.tanks[0].health, 100.0);
-        }
-
-        // Ten drops of half a unit, each its own impact.
-        let mut state = quiet(suspension, Some(DrivingCourse::Flat));
-        for drop in 0..10 {
-            shift(&mut state, 0, Vec2::Y * 0.5, 0.0, Vec2::ZERO);
-            let landing = run(&mut state, 90);
-            let fastest = landing.iter().map(|c| c.closing_speed).fold(0.0, f32::max);
-            assert!(
-                (3.5..5.5).contains(&fastest),
-                "drop {drop} lands at {fastest}, sprung={suspension}"
-            );
-            assert_eq!(absorbed(&landing), [0.0; 2]);
-        }
-        assert_eq!(state.tanks.map(|tank| tank.health), [100.0; 2]);
-        let diagnostics = state.contact_diagnostics();
-        assert_eq!(diagnostics.rejected_batches, 0);
-        assert_eq!(diagnostics.refused_bindings, 0);
+fn resting_driving_and_small_drops_cost_the_tank_nothing() {
+    // Settling from spawn, then resting, on the hills.
+    let mut state = ScorchedState::new(config(None), 42);
+    for tank in &mut state.duel.tanks {
+        tank.next_shot = u64::MAX;
     }
+    let settling = run(&mut state, 120);
+    assert!(
+        (0..2).all(|slot| settling.iter().any(|c| c.tanks.contains(&Some(slot)))),
+        "each landing is priced"
+    );
+    let resting = run(&mut state, 600);
+    assert_eq!(absorbed(&settling), [0.0; 2]);
+    assert_eq!(absorbed(&resting), [0.0; 2]);
+    assert_eq!(state.tanks.map(|tank| tank.health), [100.0; 2]);
+
+    // The roughest courses, driven to their flags.
+    for course in [DrivingCourse::Slope, DrivingCourse::Rubble] {
+        let mut state = ScorchedState::new(
+            ScorchedConfig {
+                cpu_driving: true,
+                course_goal_driving: true,
+                ..config(Some(course))
+            },
+            42,
+        );
+        let driving = run(&mut state, 1500);
+        assert!(position(&state, 0).x - course::START_X > 15.0);
+        assert!(driving.len() > 5, "{course:?}");
+        assert_eq!(absorbed(&driving), [0.0; 2], "{course:?}");
+        assert_eq!(state.tanks[0].health, 100.0);
+    }
+
+    // Ten drops of half a unit, each its own impact.
+    let mut state = quiet(Some(DrivingCourse::Flat));
+    for drop in 0..10 {
+        shift(&mut state, 0, Vec2::Y * 0.5, 0.0, Vec2::ZERO);
+        let landing = run(&mut state, 90);
+        let fastest = landing.iter().map(|c| c.closing_speed).fold(0.0, f32::max);
+        assert!(
+            (3.5..5.5).contains(&fastest),
+            "drop {drop} lands at {fastest}"
+        );
+        assert_eq!(absorbed(&landing), [0.0; 2]);
+    }
+    assert_eq!(state.tanks.map(|tank| tank.health), [100.0; 2]);
+    let diagnostics = state.contact_diagnostics();
+    assert_eq!(diagnostics.rejected_batches, 0);
+    assert_eq!(diagnostics.refused_bindings, 0);
 }
 
 #[test]
-fn a_flat_landing_costs_nothing_and_a_corner_takes_the_blow() {
-    // A hull that lands flat spreads the blow over the rock under its face,
-    // which yields first. Its closing speed and energy are listed.
-    let mut state = quiet(false, Some(DrivingCourse::Flat));
-    shift(&mut state, 0, Vec2::Y * 10.0, 0.0, Vec2::ZERO);
-    let landing = run(&mut state, 240);
-    let flat = landing[0];
-    assert!((18.5..20.0).contains(&flat.closing_speed), "{flat:?}");
-    // Half the hull's mass, 38.8, times the approach squared.
-    assert!((6_600.0..7_800.0).contains(&flat.energy), "{flat:?}");
-    assert_eq!(flat.entities[0], GROUND);
-    assert_eq!(flat.tanks, [None, Some(0)]);
-    assert_eq!(flat.absorbed, [0.0; 2]);
-    assert_eq!(flat.unpriced, None);
-    assert_eq!(state.tanks[0].health, 100.0);
-
-    // Tilted, the same hull lands on one corner from a quarter of the
-    // height, and the plate there takes work: the corner's patch is a
-    // twelfth as wide as the face.
-    let mut state = quiet(false, Some(DrivingCourse::Flat));
-    shift(&mut state, 0, Vec2::Y * 2.5, 0.3, Vec2::ZERO);
-    let landing = run(&mut state, 240);
-    let corner = landing[0];
-    assert!((8.0..9.5).contains(&corner.closing_speed), "{corner:?}");
-    assert!(corner.energy < 0.2 * flat.energy, "{corner:?}");
-    assert!(corner.absorbed[1] > 0.0, "{corner:?}");
-    let work = absorbed(&landing)[0];
-    let lost = 100.0 - state.tanks[0].health;
-    assert!((0.2..2.0).contains(&lost), "lost {lost}: {landing:?}");
-    assert!((health(work) - lost).abs() < 1.0e-3, "{work} for {lost}");
-    assert_eq!(state.tanks[1].health, 100.0);
-
-    // A sprung tank lands on its wheels, each on its own mass of 2.9, and
-    // the rock under them takes the work. These land under the 21 u/s at
-    // which a wheel alone could cost.
+fn a_wheeled_landing_costs_nothing_and_a_tilted_hull_corner_takes_the_blow() {
+    // A sprung tank lands on its wheels, and the rock under them takes the
+    // work. These land under the speed at which a wheel alone could cost.
     for (height, speed) in [(5.0, 13.3), (10.0, 18.7)] {
-        let mut state = quiet(true, Some(DrivingCourse::Flat));
+        let mut state = quiet(Some(DrivingCourse::Flat));
+        let wheel_mass = state
+            .physics
+            .body_mass(state.running_gear[0].bodies()[1])
+            .unwrap();
         shift(&mut state, 0, Vec2::Y * height, 0.0, Vec2::ZERO);
         let landing = run(&mut state, 100);
         let [left, right] = landing[..2] else {
@@ -211,67 +177,84 @@ fn a_flat_landing_costs_nothing_and_a_corner_takes_the_blow() {
                 (wheel.closing_speed - speed).abs() < 0.5,
                 "from {height}: {wheel:?}"
             );
-            let own = 0.5 * 2.92 * wheel.closing_speed.powi(2);
+            let own = 0.5 * wheel_mass * wheel.closing_speed.powi(2);
             assert!((wheel.energy - own).abs() < 0.05 * own, "{wheel:?}");
+            assert_eq!(wheel.entities[0], GROUND);
             assert_eq!(wheel.tanks, [None, Some(0)]);
             assert_eq!(wheel.absorbed, [0.0; 2]);
+            assert_eq!(wheel.unpriced, None);
         }
         assert_eq!(state.tanks[0].health, 100.0, "from {height}");
     }
+
+    // Overturned, the hull itself lands on one corner, and the plate there
+    // takes work.
+    let mut state = quiet(Some(DrivingCourse::Flat));
+    let center = position(&state, 0);
+    let turn = std::f32::consts::PI - 0.4;
+    for body in bodies(&state, 0) {
+        let motion = state.physics.motion(body).unwrap();
+        let rotated = center + (motion.position - center).rotate_radians(turn) + Vec2::Y * 14.0;
+        assert!(
+            state
+                .physics
+                .set_pose(body, rotated, motion.angle + turn, true)
+        );
+        assert!(state.physics.set_velocity(body, Vec2::ZERO, 0.0, true));
+    }
+    let landing = run(&mut state, 240);
+    let work = absorbed(&landing)[0];
+    let lost = 100.0 - state.tanks[0].health;
+    assert!(work > 0.0 && lost > 0.0, "lost {lost}: {landing:?}");
+    assert!((health(work) - lost).abs() < 1.0e-3, "{work} for {lost}");
+    assert_eq!(state.tanks[1].health, 100.0);
 }
 
 #[test]
 fn a_tank_thrown_into_the_other_costs_both_alike() {
-    let mut lost = Vec::new();
-    for suspension in [false, true] {
-        let mut state = quiet(suspension, Some(DrivingCourse::Flat));
-        let struck = position(&state, 0);
-        let contacts = knock(&mut state, 8.0);
-        let between: Vec<&Contact> = contacts
-            .iter()
-            .filter(|contact| contact.tanks.iter().all(Option::is_some))
-            .collect();
-        assert!(!between.is_empty(), "sprung={suspension}: {contacts:?}");
-        let mut tanks = between[0].tanks;
-        tanks.sort();
-        assert_eq!(tanks, [Some(0), Some(1)]);
-        // Armor meets armor, so both sides take the same work.
-        for contact in &between {
-            assert_eq!(contact.absorbed[0], contact.absorbed[1], "{contact:?}");
-        }
-        assert!(between[0].energy > 0.0 && between[0].absorbed[0] > 0.0);
-        // Health follows the armor, and what it lost is what was listed.
-        let work = absorbed(&contacts);
-        let health_lost = state.tanks.map(|tank| 100.0 - tank.health);
-        for slot in 0..2 {
-            assert!(
-                (health(work[slot]) - health_lost[slot]).abs() < 1.0e-3,
-                "{work:?} for {health_lost:?}"
-            );
-            assert_eq!(
-                state.tanks[slot].health,
-                state.tanks[slot].armor.normalized_health()
-            );
-        }
-        // The blow moves the tank it lands on.
-        assert!(
-            (position(&state, 0) - struck).length() > 0.25,
-            "sprung={suspension}: {:?}",
-            position(&state, 0) - struck
-        );
-        lost.push(health(
-            between.iter().map(|contact| contact.absorbed[0]).sum(),
-        ));
+    let mut state = quiet(Some(DrivingCourse::Flat));
+    let struck = position(&state, 0);
+    let contacts = knock(&mut state, 8.0);
+    let between: Vec<&Contact> = contacts
+        .iter()
+        .filter(|contact| contact.tanks.iter().all(Option::is_some))
+        .collect();
+    assert!(!between.is_empty(), "{contacts:?}");
+    let mut tanks = between[0].tanks;
+    tanks.sort();
+    assert_eq!(tanks, [Some(0), Some(1)]);
+    // Armor meets armor, so both sides take the same work.
+    for contact in &between {
+        assert_eq!(contact.absorbed[0], contact.absorbed[1], "{contact:?}");
     }
-    // The rigid hulls meet whole. A sprung chassis gives on its wheels.
-    assert!((0.5..3.0).contains(&lost[0]), "{lost:?}");
-    assert!((0.02..1.0).contains(&lost[1]), "{lost:?}");
+    assert!(between[0].energy > 0.0 && between[0].absorbed[0] > 0.0);
+    // Health follows the armor, and what it lost is what was listed.
+    let work = absorbed(&contacts);
+    let health_lost = state.tanks.map(|tank| 100.0 - tank.health);
+    for slot in 0..2 {
+        assert!(
+            (health(work[slot]) - health_lost[slot]).abs() < 1.0e-3,
+            "{work:?} for {health_lost:?}"
+        );
+        assert_eq!(
+            state.tanks[slot].health,
+            state.tanks[slot].armor.normalized_health()
+        );
+    }
+    // The blow moves the tank it lands on.
+    assert!(
+        (position(&state, 0) - struck).length() > 0.25,
+        "{:?}",
+        position(&state, 0) - struck
+    );
+    let lost = health(between.iter().map(|contact| contact.absorbed[0]).sum());
+    assert!((0.02..2.0).contains(&lost), "{lost}");
 }
 
 #[test]
 fn the_same_falling_clump_only_crushes_a_tank_braced_against_the_floor() {
     for (lift, speed) in [(0.0, 30.0), (10.0, 30.0), (0.0, 4.0)] {
-        let mut state = quiet(true, Some(DrivingCourse::Flat));
+        let mut state = quiet(Some(DrivingCourse::Flat));
         shift(&mut state, 0, Vec2::Y * lift, 0.0, Vec2::ZERO);
         let start = position(&state, 0);
         let joints = state.physics.joint_count();
@@ -282,7 +265,7 @@ fn the_same_falling_clump_only_crushes_a_tank_braced_against_the_floor() {
         state.duel.terrain.push(clump);
         let world = &mut state.physics;
         assert!(world.set_body_kind(body, BodyKind::Dynamic, true));
-        assert!(world.set_pose(body, start + Vec2::Y * 2.55, 0.0, true));
+        assert!(world.set_pose(body, start + Vec2::Y * 2.50, 0.0, true));
         assert!(world.set_velocity(body, -Vec2::Y * speed, 0.0, true));
         let contacts = run_among(&mut state, &mut NoSurfaces, 12);
         let tank = &state.tanks[0];
@@ -399,71 +382,69 @@ impl ContactSurfaces for Woods {
 
 #[test]
 fn wood_breaks_on_a_tank_without_marking_it_and_still_pushes_it() {
-    for suspension in [false, true] {
-        // A trunk of mass 3.6, from low and from high, and a branch of 0.36.
-        for (length, depth, height, breaks) in [
-            (6.0, 1.0, 2.0, false),
-            (6.0, 1.0, 20.0, true),
-            (2.0, 0.3, 5.0, true),
-        ] {
-            let mut state = quiet(suspension, Some(DrivingCourse::Flat));
-            let mut woods = Woods::default();
-            let rest = position(&state, 0);
-            let above = rest + Vec2::Y * (1.0 + depth * 0.5 + height);
-            let wood = woods.plank(&mut state.physics, 90_000, above, length, depth);
-            let label = format!("{length} by {depth} from {height}, sprung={suspension}");
-            let mut lowest = rest.y;
-            let mut struck = None;
-            for _ in 0..240 {
-                let contacts = run_among(&mut state, &mut woods, 1);
-                lowest = lowest.min(position(&state, 0).y);
-                for contact in contacts {
-                    if !contact.entities.contains(&wood.entity) {
-                        continue;
-                    }
-                    // The host's side shows no tank, and whatever the wood
-                    // strikes, the armor takes nothing.
-                    let side = usize::from(contact.entities[1] == wood.entity);
-                    assert_eq!(contact.tanks[side], None, "{label}");
-                    assert_eq!(contact.absorbed, [0.0; 2], "{label}");
-                    if struck.is_none() && contact.tanks[1 - side] == Some(0) {
-                        assert_eq!(contact.unpriced, None, "{label}");
-                        let (region, _) = woods.pieces.values().next().unwrap();
-                        struck = Some((region.integrity(), region.failed(), woods.charges));
-                    }
+    // A trunk of mass 3.6, from low and from high, and a branch of 0.36.
+    for (length, depth, height, breaks) in [
+        (6.0, 1.0, 2.0, false),
+        (6.0, 1.0, 20.0, true),
+        (2.0, 0.3, 5.0, true),
+    ] {
+        let mut state = quiet(Some(DrivingCourse::Flat));
+        let mut woods = Woods::default();
+        let rest = position(&state, 0);
+        let above = rest + Vec2::Y * (1.0 + depth * 0.5 + height);
+        let wood = woods.plank(&mut state.physics, 90_000, above, length, depth);
+        let label = format!("{length} by {depth} from {height}");
+        let mut lowest = rest.y;
+        let mut struck = None;
+        for _ in 0..240 {
+            let contacts = run_among(&mut state, &mut woods, 1);
+            lowest = lowest.min(position(&state, 0).y);
+            for contact in contacts {
+                if !contact.entities.contains(&wood.entity) {
+                    continue;
+                }
+                // The host's side shows no tank, and whatever the wood
+                // strikes, the armor takes nothing.
+                let side = usize::from(contact.entities[1] == wood.entity);
+                assert_eq!(contact.tanks[side], None, "{label}");
+                assert_eq!(contact.absorbed, [0.0; 2], "{label}");
+                if struck.is_none() && contact.tanks[1 - side] == Some(0) {
+                    assert_eq!(contact.unpriced, None, "{label}");
+                    let (region, _) = woods.pieces.values().next().unwrap();
+                    struck = Some((region.integrity(), region.failed(), woods.charges));
                 }
             }
-            assert_eq!(state.tanks[0].health, 100.0, "{label}");
-            // The wood yields on the tank, and breaks from high enough.
-            let (integrity, failed, charges) = struck.expect("the wood lands on the tank");
-            assert_eq!(charges, 1, "{label}");
-            assert!(integrity < 0.9, "{label}: {integrity}");
-            assert_eq!(failed, breaks, "{label}: {integrity}");
-            // Broken or not, it lands with its weight, and a sprung tank dips
-            // on its springs under a trunk.
-            if suspension && length > 5.0 {
-                assert!(
-                    rest.y - lowest > 0.02,
-                    "{label}: dipped {}",
-                    rest.y - lowest
-                );
-            }
+        }
+        assert_eq!(state.tanks[0].health, 100.0, "{label}");
+        // The wood yields on the tank, and breaks from high enough.
+        let (integrity, failed, charges) = struck.expect("the wood lands on the tank");
+        assert_eq!(charges, 1, "{label}");
+        assert!(integrity < 0.9, "{label}: {integrity}");
+        assert_eq!(failed, breaks, "{label}: {integrity}");
+        // Broken or not, it lands with its weight, and a sprung tank dips
+        // on its springs under a trunk.
+        if length > 5.0 {
+            assert!(
+                rest.y - lowest > 0.02,
+                "{label}: dipped {}",
+                rest.y - lowest
+            );
         }
     }
 }
 
 #[test]
 fn two_tanks_can_wreck_each_other_in_one_step() {
-    let mut state = quiet(false, Some(DrivingCourse::Flat));
-    // What is left of each tank's armor is half the knock's cost.
+    let mut state = quiet(Some(DrivingCourse::Flat));
+    // Leave each tank with less armor than one high-speed knock costs.
     for tank in &mut state.duel.tanks {
-        let left = tank.armor.remaining() - 0.006 * tank.armor.capacity();
+        let left = tank.armor.remaining() - 0.0005 * tank.armor.capacity();
         tank.absorb(left);
-        assert!((0.5..0.7).contains(&tank.health), "{}", tank.health);
+        assert!((0.04..0.06).contains(&tank.health), "{}", tank.health);
     }
     assert!(state.fighting());
     let gap = position(&state, 0) + Vec2::new(8.0, 2.5) - position(&state, 1);
-    shift(&mut state, 1, gap, 0.0, Vec2::new(-8.0, 2.0));
+    shift(&mut state, 1, gap, 0.0, Vec2::new(-12.0, 2.0));
     let mut ended = None;
     for tick in 0..150 {
         ScorchedScenario::step(&mut state, &[], TICK);
@@ -490,64 +471,62 @@ fn two_tanks_can_wreck_each_other_in_one_step() {
 
 #[test]
 fn pauses_clones_and_resets_price_each_impact_once() {
-    for suspension in [false, true] {
-        let mut plain = quiet(suspension, Some(DrivingCourse::Flat));
-        let contacts = knock(&mut plain, 8.0);
-        let lost = plain.tanks.map(|tank| 100.0 - tank.health);
-        assert!(lost[0] > 0.0);
+    let mut plain = quiet(Some(DrivingCourse::Flat));
+    let contacts = knock(&mut plain, 8.0);
+    let lost = plain.tanks.map(|tank| 100.0 - tank.health);
+    assert!(lost[0] > 0.0);
 
-        // A pause between every two steps prices nothing more.
-        let mut paused = quiet(suspension, Some(DrivingCourse::Flat));
-        let gap = position(&paused, 0) + Vec2::new(8.0, 2.5) - position(&paused, 1);
-        shift(&mut paused, 1, gap, 0.0, Vec2::new(-8.0, 2.0));
-        let mut listed = Vec::new();
-        for _ in 0..150 {
-            ScorchedScenario::step(&mut paused, &[], TICK);
-            listed.extend_from_slice(paused.contacts());
-            // A pause takes no step, and pricing the same step again finds
-            // nothing new in it.
-            let before = paused.tanks.map(|tank| tank.health);
-            let step = paused.contacts().to_vec();
-            ScorchedScenario::step(&mut paused, &[], Duration::ZERO);
-            paused
-                .duel
-                .charge_contacts(&mut paused.physics, &mut NoSurfaces);
-            assert_eq!(paused.tanks.map(|tank| tank.health), before);
-            assert_eq!(paused.contacts(), step);
-        }
-        assert_eq!(listed, contacts);
-        assert_eq!(paused.observation_hash(), plain.observation_hash());
-
-        // A clone taken mid-flight goes on as the duel does.
-        let mut first = quiet(suspension, Some(DrivingCourse::Flat));
-        let gap = position(&first, 0) + Vec2::new(8.0, 2.5) - position(&first, 1);
-        shift(&mut first, 1, gap, 0.0, Vec2::new(-8.0, 2.0));
-        let mut early = run(&mut first, 20);
-        let mut second = first.clone();
-        let late = run(&mut first, 130);
-        assert_eq!(run(&mut second, 130), late);
-        early.extend(late);
-        assert_eq!(early, contacts);
-        assert_eq!(second.tanks.map(|tank| 100.0 - tank.health), lost);
-        assert_eq!(second.observation_hash(), plain.observation_hash());
-
-        // A reset starts a world that prices contacts afresh.
-        plain.command(Command::Reset);
-        assert_eq!(plain.tanks.map(|tank| tank.health), [100.0; 2]);
-        assert_eq!(plain.contact_diagnostics(), Default::default());
-        assert!(plain.contacts().is_empty());
-        for tank in &mut plain.duel.tanks {
-            tank.next_shot = u64::MAX;
-        }
-        run(&mut plain, 120);
-        assert_eq!(knock(&mut plain, 8.0), contacts);
-        assert_eq!(plain.tanks.map(|tank| 100.0 - tank.health), lost);
+    // A pause between every two steps prices nothing more.
+    let mut paused = quiet(Some(DrivingCourse::Flat));
+    let gap = position(&paused, 0) + Vec2::new(8.0, 2.5) - position(&paused, 1);
+    shift(&mut paused, 1, gap, 0.0, Vec2::new(-8.0, 2.0));
+    let mut listed = Vec::new();
+    for _ in 0..150 {
+        ScorchedScenario::step(&mut paused, &[], TICK);
+        listed.extend_from_slice(paused.contacts());
+        // A pause takes no step, and pricing the same step again finds
+        // nothing new in it.
+        let before = paused.tanks.map(|tank| tank.health);
+        let step = paused.contacts().to_vec();
+        ScorchedScenario::step(&mut paused, &[], Duration::ZERO);
+        paused
+            .duel
+            .charge_contacts(&mut paused.physics, &mut NoSurfaces);
+        assert_eq!(paused.tanks.map(|tank| tank.health), before);
+        assert_eq!(paused.contacts(), step);
     }
+    assert_eq!(listed, contacts);
+    assert_eq!(paused.observation_hash(), plain.observation_hash());
+
+    // A clone taken mid-flight goes on as the duel does.
+    let mut first = quiet(Some(DrivingCourse::Flat));
+    let gap = position(&first, 0) + Vec2::new(8.0, 2.5) - position(&first, 1);
+    shift(&mut first, 1, gap, 0.0, Vec2::new(-8.0, 2.0));
+    let mut early = run(&mut first, 20);
+    let mut second = first.clone();
+    let late = run(&mut first, 130);
+    assert_eq!(run(&mut second, 130), late);
+    early.extend(late);
+    assert_eq!(early, contacts);
+    assert_eq!(second.tanks.map(|tank| 100.0 - tank.health), lost);
+    assert_eq!(second.observation_hash(), plain.observation_hash());
+
+    // A reset starts a world that prices contacts afresh.
+    plain.command(Command::Reset);
+    assert_eq!(plain.tanks.map(|tank| tank.health), [100.0; 2]);
+    assert_eq!(plain.contact_diagnostics(), Default::default());
+    assert!(plain.contacts().is_empty());
+    for tank in &mut plain.duel.tanks {
+        tank.next_shot = u64::MAX;
+    }
+    run(&mut plain, 120);
+    assert_eq!(knock(&mut plain, 8.0), contacts);
+    assert_eq!(plain.tanks.map(|tank| 100.0 - tank.health), lost);
 }
 
 /// Clock's fights at Scorched's own range, which its field fits: CPUs that
 /// plot or learn, drive and dodge, on slumping dirt.
-fn dodging(suspension: bool, seed: u64) -> ScorchedConfig {
+fn dodging(seed: u64) -> ScorchedConfig {
     ScorchedConfig {
         shape: if seed & 1 == 0 {
             GrainShape::Round
@@ -564,7 +543,6 @@ fn dodging(suspension: bool, seed: u64) -> ScorchedConfig {
         first_to_fire: (seed / 3 % 2) as usize,
         slumping: true,
         cohesion: BankStrength::Weak,
-        suspension,
         ..Default::default()
     }
 }
@@ -574,7 +552,7 @@ fn duels_cost_sprung_tanks_nothing_and_leave_the_physics_alone() {
     // A duel in a world that captures no contacts plays out tick for tick as
     // one that does, since no contact costs a sprung tank anything.
     for seed in [6, 13] {
-        let config = dodging(true, seed);
+        let config = dodging(seed);
         let mut priced = ScorchedState::new(config, seed);
         let mut unpriced = ScorchedState::in_world(ScorchedState::mechanics(), config, seed);
         let mut contacts = Vec::new();
@@ -619,7 +597,7 @@ fn duels_cost_sprung_tanks_nothing_and_leave_the_physics_alone() {
 #[test]
 fn a_charge_that_takes_all_the_scaled_armor_has_left_fails_the_armor() {
     // Any duel will do: the surfaces only need a tank's region.
-    let state = quiet(false, Some(DrivingCourse::Flat));
+    let state = quiet(Some(DrivingCourse::Flat));
     let region = state.duel.contacts.regions[&state.tanks[0].body];
     let source = ContactSource { region, patch: 0 };
     for scale in [0.75_f32, 1.0, 2.0, 3.37, 4.55, 7.3] {
@@ -660,8 +638,8 @@ fn a_landing_in_the_envelope_costs_nothing_wherever_the_terrains_seams_fall() {
     // Dropped at ten places a twentieth of a unit apart, across one of the
     // terrain's cells and the seams between its pieces. The health each place
     // cost a tank dropped from `height`.
-    let drops = |suspension: bool, height: f32| {
-        let quiet = quiet(suspension, Some(DrivingCourse::Flat));
+    let drops = |height: f32| {
+        let quiet = quiet(Some(DrivingCourse::Flat));
         (0..10)
             .map(|place| {
                 let mut state = quiet.clone();
@@ -669,21 +647,19 @@ fn a_landing_in_the_envelope_costs_nothing_wherever_the_terrains_seams_fall() {
                 shift(&mut state, 0, lift, 0.0, Vec2::ZERO);
                 let landing = run(&mut state, 150);
                 let fastest = landing.iter().map(|c| c.closing_speed).fold(0.0, f32::max);
-                assert!(fastest > 15.0, "sprung={suspension}: {landing:?}");
+                assert!(fastest > 15.0, "{landing:?}");
                 100.0 - state.tanks[0].health
             })
             .collect::<Vec<_>>()
     };
-    // A sprung tank from 12 units, the most its wheels land from for nothing,
-    // and a rigid one from 15.
-    assert_eq!(drops(true, 12.0), [0.0; 10]);
-    assert_eq!(drops(false, 15.0), [0.0; 10]);
-    // From 15 units, a sprung tank's wheels land faster, and where the seams
-    // fall sets the price: 0 to 0.34 here.
-    let fifteen = drops(true, 15.0);
-    assert!(fifteen.contains(&0.0), "{fifteen:?}");
+    // Dropped from 12 units, the wheels land cleanly everywhere.
+    assert_eq!(drops(12.0), [0.0; 10]);
+    // From 19 units, the wheels land faster, and where the seams fall sets
+    // the price: 0 or 0.48 here.
+    let nineteen = drops(19.0);
+    assert!(nineteen.contains(&0.0), "{nineteen:?}");
     assert!(
-        fifteen.iter().any(|&lost| lost > 0.1 && lost < 0.5),
-        "{fifteen:?}"
+        nineteen.iter().any(|&lost| lost > 0.1 && lost < 1.0),
+        "{nineteen:?}"
     );
 }

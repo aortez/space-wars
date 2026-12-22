@@ -28,7 +28,7 @@ fn screen(x: f32, y: f32) -> P {
 
 /// A box at its body's pose.
 fn body(f: &mut RenderFrame, at: &Placement, half: Vec2, color: C) {
-    let (sin, cos) = at.angle.sin_cos();
+    let (sin, cos) = libm::sincosf(at.angle);
     let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
         .map(|(sx, sy)| {
             let (dx, dy) = (sx * half.x, sy * half.y);

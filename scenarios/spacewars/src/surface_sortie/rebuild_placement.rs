@@ -182,11 +182,12 @@ fn position_replacement(ship: &mut ShipState, frame: motion::SurfaceFrame, pose:
 }
 
 fn settling_angle(normal: Vec2, center: Vec2, planet_center: Vec2) -> f32 {
-    normal
-        .dot((center - planet_center).normalized())
-        .clamp(-1.0, 1.0)
-        .acos()
-        .to_degrees()
+    libm::acosf(
+        normal
+            .dot((center - planet_center).normalized())
+            .clamp(-1.0, 1.0),
+    )
+    .to_degrees()
 }
 
 impl SurfaceSortieState {

@@ -34,7 +34,7 @@ impl Fixture {
         match self {
             Self::Flat => (Vec2::ZERO, 0.0),
             Self::MovingPlanet => (
-                Vec2::new(0.3 * (seconds as f32 * 0.2).sin(), -RADIUS),
+                Vec2::new(0.3 * libm::sinf(seconds as f32 * 0.2), -RADIUS),
                 seconds as f32 * 0.04,
             ),
         }
@@ -45,7 +45,8 @@ impl Fixture {
             Self::Flat => Vec2::ZERO,
             Self::MovingPlanet => {
                 let r = position - self.pose(seconds).0;
-                Vec2::new(0.06 * (seconds as f32 * 0.2).cos(), 0.0) + Vec2::new(-r.y, r.x) * 0.04
+                Vec2::new(0.06 * libm::cosf(seconds as f32 * 0.2), 0.0)
+                    + Vec2::new(-r.y, r.x) * 0.04
             }
         }
     }
@@ -60,7 +61,7 @@ impl Fixture {
             Self::MovingPlanet => {
                 let theta = local.x / (RADIUS + local.y);
                 center
-                    + (Vec2::new(theta.sin(), theta.cos()) * (RADIUS + local.y))
+                    + (Vec2::new(libm::sinf(theta), libm::cosf(theta)) * (RADIUS + local.y))
                         .rotate_radians(angle)
             }
         }
@@ -72,7 +73,7 @@ impl Fixture {
             Self::Flat => position,
             Self::MovingPlanet => {
                 let r = (position - center).rotate_radians(-angle);
-                Vec2::new(r.x.atan2(r.y) * r.length(), r.length() - RADIUS)
+                Vec2::new(libm::atan2f(r.x, r.y) * r.length(), r.length() - RADIUS)
             }
         }
     }
@@ -146,7 +147,7 @@ impl Ground {
                 for i in 0..=32 {
                     let x = 4.0 + (left - 4.0) * i as f32 / 32.0;
                     let theta = x / RADIUS;
-                    points.push(Vec2::new(theta.sin(), theta.cos()) * (RADIUS + 2.0));
+                    points.push(Vec2::new(libm::sinf(theta), libm::cosf(theta)) * (RADIUS + 2.0));
                 }
                 points
             }

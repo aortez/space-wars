@@ -75,7 +75,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     let stride = if spaceling.balance != SpacelingBalance::Balanced {
         0.2
     } else if spaceling.grounded() {
-        state.gait_phase.sin()
+        libm::sinf(state.gait_phase)
             * (spaceling.relative_speed.abs() / state.spaceling_spec.walk_speed).min(1.0)
     } else {
         0.45

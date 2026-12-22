@@ -35,7 +35,6 @@ fn main() {
         cpu_driving: true,
         cpu_footing: [true; 2],
         cpu_policy: [CpuPolicy::Reactive; 2],
-        suspension: true,
         slumping: args.cohesion != "off",
         breakup: args.cohesion != "off",
         cohesion: match args.cohesion.as_str() {

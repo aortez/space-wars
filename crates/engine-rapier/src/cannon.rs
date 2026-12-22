@@ -43,7 +43,7 @@ pub const ROUND_LIFETIME_TICKS: u32 = 600;
 pub const CLEARANCE_TICKS: u32 = 8;
 /// How far the barrel's pivot stands from the hull's origin, along the hull's
 /// up.
-pub const PIVOT_HEIGHT: f32 = 0.85;
+pub const PIVOT_HEIGHT: f32 = 0.80;
 /// How far the muzzle stands from the pivot.
 pub const BARREL_LENGTH: f32 = 2.8;
 /// A round's radius, for its contact patch and where it bursts on a surface.
@@ -79,7 +79,7 @@ pub const BLAST: Blast = Blast {
 /// +x when up is +y, and -1 for the other side.
 pub fn direction(elevation: f32, facing: f32, up: Vec2) -> Vec2 {
     let across = Vec2::new(up.y, -up.x);
-    across * (facing * elevation.cos()) + up * elevation.sin()
+    across * (facing * libm::cosf(elevation)) + up * libm::sinf(elevation)
 }
 
 /// A cannon's barrel: the pivot it turns on and the muzzle its rounds leave
@@ -195,15 +195,21 @@ mod tests {
     fn a_barrel_aims_its_elevation_above_the_horizontal_of_its_up() {
         let elevation = 30.0_f32.to_radians();
         let level = direction(elevation, 1.0, Vec2::Y);
-        assert_eq!(level, Vec2::new(elevation.cos(), elevation.sin()));
+        assert_eq!(
+            level,
+            Vec2::new(libm::cosf(elevation), libm::sinf(elevation))
+        );
         assert_eq!(
             direction(elevation, -1.0, Vec2::Y),
-            Vec2::new(-elevation.cos(), elevation.sin())
+            Vec2::new(-libm::cosf(elevation), libm::sinf(elevation))
         );
         // On a planet's left flank up is -x, and the side clockwise of it is
         // +y.
         let flank = direction(elevation, 1.0, Vec2::new(-1.0, 0.0));
-        assert!(near(flank, Vec2::new(-elevation.sin(), elevation.cos())));
+        assert!(near(
+            flank,
+            Vec2::new(-libm::sinf(elevation), libm::cosf(elevation))
+        ));
     }
 
     #[test]

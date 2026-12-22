@@ -90,7 +90,7 @@ pub struct DisplacementBox {
 
 impl DisplacementBox {
     pub(crate) fn contains(self, point: Vec2) -> bool {
-        let (sin, cos) = (self.angle as f64).sin_cos();
+        let (sin, cos) = libm::sincos(self.angle as f64);
         let x = point.x as f64 - self.center.x as f64;
         let y = point.y as f64 - self.center.y as f64;
         (x * cos + y * sin).abs() <= self.half_extents.x as f64
@@ -161,7 +161,7 @@ impl WaterWorld {
                 HullShape::Box {
                     half_width,
                     half_height,
-                } => 2.0 * (half_width as f64).hypot(half_height as f64),
+                } => 2.0 * libm::hypot(half_width as f64, half_height as f64),
                 HullShape::Circle { radius } => 2.0 * radius as f64,
             };
         }
@@ -245,7 +245,7 @@ impl Pool {
         // Work relative to the body origin, avoiding cancellation in polygon
         // areas when a small hull has large world coordinates. A rectangle
         // clipped against the tank/water/column bounds needs at most 8 vertices.
-        let (sin, cos) = (body.angle as f64).sin_cos();
+        let (sin, cos) = libm::sincos(body.angle as f64);
         let (x, y) = (body.half_extents.x as f64, body.half_extents.y as f64);
         let mut polygon = [[0.0; 2]; 12];
         for (p, [x, y]) in polygon.iter_mut().zip([[-x, -y], [x, -y], [x, y], [-x, y]]) {

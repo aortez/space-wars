@@ -19,7 +19,7 @@ pub(super) fn render(frame: &mut RenderFrame, visit: &CocoaVisit) {
     //    painting rings beneath the wooden floor.
     let glow = visit.fire_intensity.max(visit.ember_glow * 0.42);
     if glow > 0.01 {
-        let flicker = 0.94 + 0.06 * (t * 7.3).sin() + 0.03 * (t * 13.7).cos();
+        let flicker = 0.94 + 0.06 * libm::sinf(t * 7.3) + 0.03 * libm::cosf(t * 13.7);
         let center_y = floor_y + 2.4;
         for (radius, base_alpha, color) in [
             (22.0, 0.024, RenderColor::rgb(1.0, 0.42, 0.09)),
@@ -34,7 +34,10 @@ pub(super) fn render(frame: &mut RenderFrame, visit: &CocoaVisit) {
             let pts: Vec<_> = (0..24)
                 .map(|k| {
                     let a = k as f32 * std::f32::consts::TAU / 24.0;
-                    RenderPoint::new(hx + a.cos() * r, (center_y + a.sin() * r).max(floor_y))
+                    RenderPoint::new(
+                        hx + libm::cosf(a) * r,
+                        (center_y + libm::sinf(a) * r).max(floor_y),
+                    )
                 })
                 .collect();
             frame.push_primitive(
@@ -169,7 +172,7 @@ fn render_hearth(
 
     // Glowing coal bed & undersides of the logs.
     if ember > 0.02 {
-        let pulse = 0.85 + 0.15 * (t * 4.5).sin();
+        let pulse = 0.85 + 0.15 * libm::sinf(t * 4.5);
         for (ox, oy, r) in [
             (-1.2, 0.55, 0.52),
             (-0.4, 0.72, 0.62),
@@ -189,9 +192,9 @@ fn render_hearth(
 
     // Layered flickering flames!
     if fire > 0.02 {
-        let sway_a = 0.55 * (t * 6.8).sin() + 0.25 * (t * 11.4).cos();
-        let sway_b = -0.45 * (t * 8.1 + 1.2).sin() + 0.22 * (t * 13.1).sin();
-        let h_scale = fire * (0.92 + 0.10 * (t * 9.5).sin());
+        let sway_a = 0.55 * libm::sinf(t * 6.8) + 0.25 * libm::cosf(t * 11.4);
+        let sway_b = -0.45 * libm::sinf(t * 8.1 + 1.2) + 0.22 * libm::sinf(t * 13.1);
+        let h_scale = fire * (0.92 + 0.10 * libm::sinf(t * 9.5));
 
         // Left & right side flame licks (deep warm orange).
         flame_tongue(
@@ -246,9 +249,9 @@ fn render_hearth(
         // Rising glowing ember sparks drifting gently up in the warm draft.
         for i in 0..8 {
             let cycle = ((t * (0.42 + (i % 3) as f32 * 0.09) + i as f32 * 0.37) % 1.0).max(0.0);
-            let ex = hx + ((i as f32 * 2.1 + t * 2.3).sin()) * (1.2 + cycle * 2.4);
+            let ex = hx + libm::sinf(i as f32 * 2.1 + t * 2.3) * (1.2 + cycle * 2.4);
             let ey = floor_y + 1.8 + cycle * (11.5 + (i % 3) as f32 * 2.0);
-            let fade = (1.0 - cycle).powf(1.4) * fire;
+            let fade = libm::powf(1.0 - cycle, 1.4) * fire;
             let r = (0.16 + 0.06 * ((i + 1) % 2) as f32) * (0.6 + 0.4 * (1.0 - cycle));
             frame.push_primitive(
                 CREATURE_LAYER,
@@ -265,7 +268,7 @@ fn render_hearth(
     if smoke > 0.02 {
         for i in 0..5 {
             let cycle = (t * 0.28 + i as f32 * 0.21) % 1.0;
-            let sx = hx + (cycle * 4.5 + i as f32 * 1.3).sin() * (0.8 + cycle * 1.4);
+            let sx = hx + libm::sinf(cycle * 4.5 + i as f32 * 1.3) * (0.8 + cycle * 1.4);
             let sy = floor_y + 1.4 + cycle * 9.0;
             let alpha = (1.0 - cycle) * cycle * 2.2 * smoke * 0.35;
             frame.push_primitive(
@@ -305,8 +308,8 @@ fn render_hearth(
             .map(|k| {
                 let a = k as f32 * std::f32::consts::TAU / 8.0;
                 RenderPoint::new(
-                    hx + ox + a.cos() * rx,
-                    (floor_y + oy + a.sin() * ry).max(floor_y),
+                    hx + ox + libm::cosf(a) * rx,
+                    (floor_y + oy + libm::sinf(a) * ry).max(floor_y),
                 )
             })
             .collect();
@@ -357,7 +360,7 @@ fn render_kettle_and_mugs(frame: &mut RenderFrame, visit: &CocoaVisit, t: f32) {
         frame.push_primitive(
             ARENA_LAYER,
             RenderPrimitive::Circle(RenderCircle::filled(
-                RenderPoint::new(kx + a.cos() * 0.85, ky + 0.65 + a.sin() * 0.78),
+                RenderPoint::new(kx + libm::cosf(a) * 0.85, ky + 0.65 + libm::sinf(a) * 0.78),
                 0.13,
                 dark_metal,
             )),
@@ -507,9 +510,9 @@ fn render_mug(
 fn render_steam(frame: &mut RenderFrame, x: f32, base_y: f32, t: f32, intensity: f32) {
     for i in 0..3 {
         let cycle = (t * 0.55 + i as f32 * 0.33) % 1.0;
-        let sx = x + (cycle * 5.2 + i as f32 * 2.0).sin() * (0.28 + cycle * 0.35);
+        let sx = x + libm::sinf(cycle * 5.2 + i as f32 * 2.0) * (0.28 + cycle * 0.35);
         let sy = base_y + cycle * 2.8;
-        let alpha = (cycle * std::f32::consts::PI).sin() * 0.42 * intensity;
+        let alpha = libm::sinf(cycle * std::f32::consts::PI) * 0.42 * intensity;
         frame.push_primitive(
             CREATURE_LAYER,
             RenderPrimitive::Circle(RenderCircle::filled(

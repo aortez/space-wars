@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use engine_core::Vec2;
 use engine_rapier::{
     cannon,
-    rover::{RoverAssembly, RoverSnapshot, RoverSpawnPose, RoverSpec},
+    rover::RoverSpec,
     world::{
         BodyId as PhysicsBodyId, BodyKind, BodyMotion, BodyRole, BodySpec, ColliderId,
         ColliderRole, ColliderSpec, CollisionGroups, PhysicsId, PhysicsStepMetrics, PhysicsWorld,
@@ -18,17 +18,16 @@ use engine_rapier::{
 use super::{
     BODY_BOUNDS_RADIUS_SCALE, BodyId, CANNON_SHELL_RADIUS, DEFAULT_ELASTICITY, DebrisKind,
     DebrisState, MAX_SPACEWARS_SEATS, PLANET_ELASTICITY, POD_PIVOT, POD_TRIANGLES, PlanetState,
-    PlayerId, RoverState, SHELL_BODY, SHIP_BODY, SHIP_LASER, SHIP_LEFT_WING, SHIP_PIVOT,
-    SHIP_RIGHT_WING, SHIP_THRUSTER, SHIP_WING_MOUNT, SHIP_WING_PIVOT, SPACEPORT_PULL_SCALE,
-    ShipForm, ShipState, SunState, planet_surface_velocity, rotate_points,
-    spaceport_docking_anchor, spaceport_local_points,
+    PlayerId, SHELL_BODY, SHIP_BODY, SHIP_LASER, SHIP_LEFT_WING, SHIP_PIVOT, SHIP_RIGHT_WING,
+    SHIP_THRUSTER, SHIP_WING_MOUNT, SHIP_WING_PIVOT, SPACEPORT_PULL_SCALE, ShipForm, ShipState,
+    SunState, planet_surface_velocity, rotate_points, spaceport_docking_anchor,
+    spaceport_local_points,
 };
 
 const WORLD_ENTITY_VALUE: u64 = 1;
 const SUN_ENTITY_VALUE: u64 = 2;
 const PLANET_ENTITY_BASE: u64 = 100;
 const SHIP_ENTITY_BASE: u64 = 10_000;
-const ROVER_ENTITY_BASE: u64 = 50_000;
 const DEBRIS_ENTITY_BASE: u64 = 100_000;
 
 const WORLD_ROLE: ColliderRole = ColliderRole::new(1);
@@ -36,7 +35,7 @@ const BODY_SURFACE_ROLE: ColliderRole = ColliderRole::new(2);
 const SPACEPORT_SENSOR_ROLE: ColliderRole = ColliderRole::new(3);
 const SHIP_HULL_ROLE: ColliderRole = ColliderRole::new(5);
 const DEBRIS_ROLE: ColliderRole = ColliderRole::new(6);
-const ROVER_SURFACE_ROLE: ColliderRole = ColliderRole::new(7);
+const SURFACE_ROLE: ColliderRole = ColliderRole::new(7);
 const LANDING_FOOT_ROLE: ColliderRole = ColliderRole::new(8);
 const OUTPOST_TERMINAL_ROLE: ColliderRole = ColliderRole::new(9);
 
@@ -58,7 +57,7 @@ pub(super) fn is_planet_surface_support(collider: ColliderId, planet: usize) -> 
 
 /// Decode contact identity directly; support lookup must not scan the world.
 pub(super) fn planet_surface_support_index(collider: ColliderId) -> Option<usize> {
-    if collider.role == ROVER_SURFACE_ROLE
+    if collider.role == SURFACE_ROLE
         || collider.role == OUTPOST_TERMINAL_ROLE
         || collider.role.value() >= terrain_spec().first_chunk_role
     {
@@ -98,7 +97,6 @@ const GROUP_DEBRIS: u32 = 1 << 4;
 const GROUP_BODY: u32 = 1 << 5;
 const GROUP_WORLD: u32 = 1 << 6;
 const GROUP_SPACEPORT_SENSOR: u32 = 1 << 8;
-const GROUP_ROVER: u32 = 1 << 9;
 const GROUP_TANK: u32 = 1 << 14;
 const GROUP_BASE: u32 = 1 << 15;
 // Doors meet only actual on-foot pilots. Ordinary solid queries, terrain,
@@ -119,7 +117,7 @@ pub(super) fn door_groups(blocked: u32) -> CollisionGroups {
     CollisionGroups::new(GROUP_BASE_DOOR, blocked)
 }
 
-const GROUP_ROVER_SURFACE: u32 = 1 << 10;
+const GROUP_SURFACE: u32 = 1 << 10;
 const GROUP_SPACELING: u32 = 1 << 11;
 const GROUP_MATERIAL: u32 = 1 << 12;
 
@@ -137,12 +135,11 @@ const GROUP_ALL_SHIPS: u32 = GROUP_SHIP_0
     | GROUP_POD_2
     | GROUP_POD_3;
 // GROUP_BODY also includes dynamic terrain fragments. Celestial and boundary
-// filters must accept that group as well as ordinary ships, debris, and rovers.
+// filters must accept that group as well as ordinary ships and debris.
 const GROUP_ALL_SOLIDS: u32 = GROUP_ALL_SHIPS
     | GROUP_DEBRIS
     | GROUP_BODY
     | GROUP_WORLD
-    | GROUP_ROVER
     | GROUP_SPACELING
     | GROUP_TANK
     | GROUP_BASE;
@@ -156,7 +153,7 @@ pub(super) fn base_groups() -> CollisionGroups {
 pub(super) fn spaceling_collision_groups() -> CollisionGroups {
     CollisionGroups::new(
         GROUP_SPACELING,
-        GROUP_ROVER_SURFACE
+        GROUP_SURFACE
             | GROUP_MATERIAL
             | GROUP_SUN
             | GROUP_ALL_SHIPS
@@ -239,41 +236,13 @@ pub(super) fn tank_site_groups() -> CollisionGroups {
             | GROUP_TANK
             | GROUP_BASE
             | GROUP_BASE_DOOR
-            | GROUP_SPACELING
-            | GROUP_ROVER,
+            | GROUP_SPACELING,
     )
 }
 
 /// What a tank's round meets: every solid, from launch.
 pub(super) fn tank_round_groups() -> CollisionGroups {
     debris_collision_groups(None, true)
-}
-
-pub(super) fn spacewars_rover_spec() -> RoverSpec {
-    RoverSpec {
-        suspension_stiffness: 10_000.0,
-        suspension_damping: 350.0,
-        suspension_max_force: 10_000.0,
-        wheel_target_speed: 12.0,
-        wheel_motor_torque: 100.0,
-        wheel_brake_torque: 120.0,
-        collision_groups: CollisionGroups::new(
-            GROUP_ROVER,
-            GROUP_BODY | GROUP_WORLD | GROUP_DEBRIS | GROUP_ROVER_SURFACE | GROUP_BASE,
-        ),
-        ..RoverSpec::default()
-    }
-}
-
-pub(super) fn spacewars_rover_spawn_pose(planet: &PlanetState) -> RoverSpawnPose {
-    let spec = spacewars_rover_spec();
-    let up_angle = planet.wrapper_angle + core::f32::consts::PI;
-    let up = Vec2::from_radians(up_angle);
-    RoverSpawnPose {
-        wheel_center: planet.position
-            + up * (planet.radius * BODY_BOUNDS_RADIUS_SCALE + spec.wheel_radius + 0.03),
-        up_angle,
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -283,7 +252,6 @@ pub(super) enum MechanicalEntity {
     TerrainFragment(u64),
     Ship(usize),
     Spaceling(usize),
-    Rover(u64),
     Tank(u64),
     Base(u64),
     Debris(u64),
@@ -340,14 +308,6 @@ struct DebrisColliderKey {
 }
 
 #[derive(Debug, Clone)]
-struct RoverPhysicsEntry {
-    planet: usize,
-    owner_id: usize,
-    last_planet: PlanetState,
-    assembly: RoverAssembly,
-}
-
-#[derive(Debug, Clone)]
 pub(super) struct SpacewarsPhysics {
     pub(super) world: PhysicsWorld,
     pub(super) bases: super::bases::Bases,
@@ -370,7 +330,6 @@ pub(super) struct SpacewarsPhysics {
     contact_last_seen: BTreeMap<(MechanicalEntity, MechanicalEntity), u64>,
     pre_step_motions: BTreeMap<MechanicalEntity, BodyMotion>,
     planet_keys: Vec<Option<PlanetColliderKey>>,
-    rovers: BTreeMap<u64, RoverPhysicsEntry>,
     debris_keys: BTreeMap<u64, DebrisColliderKey>,
     next_debris_entity: u64,
     /// The cannon shells' shots and the lasers' beams (#330).
@@ -382,12 +341,10 @@ pub(super) struct SpacewarsPhysics {
 
 pub(super) struct PhysicsReconcileInput<'a> {
     pub tick: u64,
-    pub dt_seconds: f32,
     pub ships: &'a mut [ShipState],
     pub debris: &'a mut [DebrisState],
     pub sun: Option<SunState>,
     pub planets: &'a [PlanetState],
-    pub rovers: &'a [RoverState],
     pub docked_planets: &'a [Option<usize>],
 }
 
@@ -458,7 +415,6 @@ impl SpacewarsPhysics {
             contact_last_seen: BTreeMap::new(),
             pre_step_motions: BTreeMap::new(),
             planet_keys: vec![None; planet_count],
-            rovers: BTreeMap::new(),
             debris_keys: BTreeMap::new(),
             next_debris_entity: DEBRIS_ENTITY_BASE,
             weapons: Weapons::new(),
@@ -559,12 +515,10 @@ impl SpacewarsPhysics {
     pub fn reconcile(&mut self, input: PhysicsReconcileInput<'_>) -> PhysicsLifecycle {
         let PhysicsReconcileInput {
             tick,
-            dt_seconds,
             ships,
             debris,
             sun,
             planets,
-            rovers,
             docked_planets,
         } = input;
         self.tick = tick;
@@ -703,7 +657,6 @@ impl SpacewarsPhysics {
             }
         }
 
-        self.reconcile_rovers(rovers, planets, dt_seconds, &mut lifecycle);
         self.reconcile_debris(tick, debris, &mut lifecycle);
         lifecycle
     }
@@ -764,8 +717,8 @@ impl SpacewarsPhysics {
         terminal.density = 0.0;
         terminal.friction = 0.8;
         terminal.collision_groups = CollisionGroups::new(
-            GROUP_BODY | GROUP_ROVER_SURFACE,
-            GROUP_ALL_SHIPS | GROUP_DEBRIS | GROUP_ROVER | GROUP_SPACELING,
+            GROUP_BODY | GROUP_SURFACE,
+            GROUP_ALL_SHIPS | GROUP_DEBRIS | GROUP_SPACELING,
         );
         terminal.solver_groups = terminal.collision_groups;
         self.world.insert_collider(primary_body(entity), &terminal)
@@ -875,7 +828,7 @@ impl SpacewarsPhysics {
         }
         let mut groups = ship_collision_groups(ship, false);
         groups.filter = (groups.filter & !(GROUP_BODY | GROUP_SPACEPORT_SENSOR))
-            | GROUP_ROVER_SURFACE
+            | GROUP_SURFACE
             | GROUP_MATERIAL
             | GROUP_SUN;
         self.world.capsule_clearance_test_excluding(
@@ -1164,9 +1117,9 @@ impl SpacewarsPhysics {
     }
 
     /// Where the center of mass of the body that carries `entity` is, and
-    /// how it moves: a rover's or a tank's chassis, or the one body of a
-    /// ship, a pilot on foot or a piece of debris. None for anything else,
-    /// and while the world holds no such body.
+    /// how it moves: a tank's chassis, or the one body of a ship, a pilot on
+    /// foot or a piece of debris. None for anything else, and while the world
+    /// holds no such body.
     pub(super) fn carried_motion(&self, entity: MechanicalEntity) -> Option<(Vec2, Vec2)> {
         let body = match entity {
             MechanicalEntity::Ship(index) if index < MAX_SPACEWARS_SEATS => {
@@ -1175,7 +1128,6 @@ impl SpacewarsPhysics {
             MechanicalEntity::Spaceling(index) => primary_body(
                 super::surface_sortie::pilot_physics_id(PlayerId::from_index(index)?),
             ),
-            MechanicalEntity::Rover(id) => self.rovers.get(&id)?.assembly.bodies()[0],
             MechanicalEntity::Base(entity) => super::bases::BaseId::of_entity(entity)?.body(),
             MechanicalEntity::Tank(entity) => self
                 .tanks
@@ -1247,7 +1199,6 @@ impl SpacewarsPhysics {
             }
             MechanicalEntity::World
             | MechanicalEntity::Body(_)
-            | MechanicalEntity::Rover(_)
             | MechanicalEntity::Base(_)
             | MechanicalEntity::Tank(_) => {
                 return false;
@@ -1255,50 +1206,6 @@ impl SpacewarsPhysics {
         };
         self.world
             .apply_velocity_delta(primary_body(entity), delta_velocity, true)
-    }
-
-    pub fn rover_snapshot(&self, rover: &RoverState) -> Option<RoverSnapshot> {
-        let entry = self.rover_entry(rover)?;
-        entry.assembly.snapshot(&self.world)
-    }
-
-    pub(super) fn rover_bodies(&self, rover: &RoverState) -> Option<[PhysicsBodyId; 3]> {
-        let entry = self.rover_entry(rover)?;
-        Some(entry.assembly.bodies())
-    }
-
-    pub fn rover_body_motions(&self, rover: &RoverState) -> Option<[BodyMotion; 3]> {
-        let bodies = self.rover_entry(rover)?.assembly.bodies();
-        Some([
-            self.world.motion(bodies[0])?,
-            self.world.motion(bodies[1])?,
-            self.world.motion(bodies[2])?,
-        ])
-    }
-
-    pub fn rover_total_mass(&self, rover: &RoverState) -> Option<f32> {
-        self.rover_entry(rover)?
-            .assembly
-            .bodies()
-            .into_iter()
-            .try_fold(0.0, |total, body| Some(total + self.world.body_mass(body)?))
-    }
-
-    pub fn apply_rover_gravity_delta(
-        &mut self,
-        id: u64,
-        body_index: usize,
-        delta_velocity: Vec2,
-        dt: f32,
-    ) -> bool {
-        let Some(body) = self
-            .rovers
-            .get(&id)
-            .and_then(|entry| entry.assembly.bodies().get(body_index).copied())
-        else {
-            return false;
-        };
-        self.apply_gravity_delta(body, delta_velocity, dt)
     }
 
     #[cfg(test)]
@@ -1340,101 +1247,6 @@ impl SpacewarsPhysics {
             item.rotation_radians = motion.angle;
             item.omega = motion.angular_velocity;
         }
-    }
-
-    fn rover_entry(&self, rover: &RoverState) -> Option<&RoverPhysicsEntry> {
-        let entry = self.rovers.get(&rover.id)?;
-        (entry.planet == rover.planet && entry.owner_id == rover.owner_id).then_some(entry)
-    }
-
-    fn reconcile_rovers(
-        &mut self,
-        rovers: &[RoverState],
-        planets: &[PlanetState],
-        dt_seconds: f32,
-        lifecycle: &mut PhysicsLifecycle,
-    ) {
-        let mut active = BTreeSet::new();
-        for rover in rovers {
-            if !active.insert(rover.id) {
-                continue;
-            }
-            let key_matches = self
-                .rovers
-                .get(&rover.id)
-                .map(|entry| entry.planet == rover.planet && entry.owner_id == rover.owner_id)
-                .unwrap_or(false);
-            if !key_matches {
-                if let Some(entry) = self.rovers.remove(&rover.id) {
-                    lifecycle.removed += usize::from(entry.assembly.remove(&mut self.world));
-                }
-                let Some(planet) = planets.get(rover.planet) else {
-                    continue;
-                };
-                if let Some(entry) = self.insert_rover(rover, planet) {
-                    self.rovers.insert(rover.id, entry);
-                    lifecycle.added += 1;
-                }
-            }
-
-            if let Some(entry) = self.rovers.get_mut(&rover.id) {
-                if key_matches && let Some(planet) = planets.get(entry.planet) {
-                    transport_rover_with_planet(&mut self.world, entry, planet, dt_seconds);
-                }
-                let _ = entry
-                    .assembly
-                    .set_control(&mut self.world, rover.intent.control());
-            }
-        }
-
-        let stale = self
-            .rovers
-            .keys()
-            .copied()
-            .filter(|id| !active.contains(id))
-            .collect::<Vec<_>>();
-        for id in stale {
-            if let Some(entry) = self.rovers.remove(&id) {
-                lifecycle.removed += usize::from(entry.assembly.remove(&mut self.world));
-            }
-        }
-    }
-
-    fn insert_rover(
-        &mut self,
-        rover: &RoverState,
-        planet: &PlanetState,
-    ) -> Option<RoverPhysicsEntry> {
-        let spec = spacewars_rover_spec();
-        let assembly = RoverAssembly::insert_at(
-            &mut self.world,
-            rover_entity(rover.id),
-            spacewars_rover_spawn_pose(planet),
-            spec,
-        )?;
-
-        for body in assembly.bodies() {
-            let Some(motion) = self.world.motion(body) else {
-                assembly.remove(&mut self.world);
-                return None;
-            };
-            if !self.world.set_velocity(
-                body,
-                planet_surface_velocity(planet, motion.position),
-                planet.wrapper_omega,
-                true,
-            ) {
-                assembly.remove(&mut self.world);
-                return None;
-            }
-        }
-        let _ = assembly.set_control(&mut self.world, rover.intent.control());
-        Some(RoverPhysicsEntry {
-            planet: rover.planet,
-            owner_id: rover.owner_id,
-            last_planet: *planet,
-            assembly,
-        })
     }
 
     pub fn contacts(&mut self) -> Vec<MechanicalContact> {
@@ -1666,13 +1478,7 @@ impl SpacewarsPhysics {
         collider.friction = 0.0;
         collider.collision_groups = CollisionGroups::new(
             GROUP_WORLD,
-            GROUP_ALL_SHIPS
-                | GROUP_DEBRIS
-                | GROUP_ROVER
-                | GROUP_TANK
-                | GROUP_BASE
-                | GROUP_BODY
-                | GROUP_SPACELING,
+            GROUP_ALL_SHIPS | GROUP_DEBRIS | GROUP_TANK | GROUP_BASE | GROUP_BODY | GROUP_SPACELING,
         );
         collider.solver_groups = collider.collision_groups;
         let inserted = self.world.insert_body(
@@ -1754,19 +1560,17 @@ impl SpacewarsPhysics {
         let mut colliders = planet_solid_colliders(entity, planet.radius, body_groups);
         // Ordinary ships use the elastic surface. Surface vehicles and
         // spacelings opt into traction instead; never both coincident surfaces.
-        let mut rover_surface = ColliderSpec::ball(
-            collider_id(entity, ROVER_SURFACE_ROLE, 0),
+        let mut surface = ColliderSpec::ball(
+            collider_id(entity, SURFACE_ROLE, 0),
             planet.radius * BODY_BOUNDS_RADIUS_SCALE,
         );
-        rover_surface.density = 0.0;
-        rover_surface.friction = 1.25;
-        rover_surface.restitution = 0.0;
-        rover_surface.collision_groups = CollisionGroups::new(
-            GROUP_ROVER_SURFACE,
-            GROUP_ROVER | GROUP_SPACELING | GROUP_ALL_SHIPS,
-        );
-        rover_surface.solver_groups = rover_surface.collision_groups;
-        colliders.push(rover_surface);
+        surface.density = 0.0;
+        surface.friction = 1.25;
+        surface.restitution = 0.0;
+        surface.collision_groups =
+            CollisionGroups::new(GROUP_SURFACE, GROUP_SPACELING | GROUP_ALL_SHIPS);
+        surface.solver_groups = surface.collision_groups;
+        colliders.push(surface);
 
         let mut sensor = ColliderSpec::convex_polygon(
             collider_id(entity, SPACEPORT_SENSOR_ROLE, 0),
@@ -1940,40 +1744,6 @@ fn synchronize_debris_to_physics(world: &mut PhysicsWorld, debris: &DebrisState)
     }
 }
 
-/// Carry free dynamic rover motion between successive poses of its scripted
-/// kinematic planet. Rapier still resolves suspension, traction, contacts, and
-/// gravity; this supplies the non-physical frame acceleration implied by the
-/// legacy orbital path so the rover is not left behind by its moving terrain.
-fn transport_rover_with_planet(
-    world: &mut PhysicsWorld,
-    entry: &mut RoverPhysicsEntry,
-    planet: &PlanetState,
-    dt_seconds: f32,
-) {
-    if !dt_seconds.is_finite() || dt_seconds <= 0.0 {
-        entry.last_planet = *planet;
-        return;
-    }
-
-    let previous = entry.last_planet;
-    let angle_delta = planet.wrapper_angle - previous.wrapper_angle;
-    for body in entry.assembly.bodies() {
-        let Some(motion) = world.motion(body) else {
-            continue;
-        };
-        let next_position =
-            planet.position + (motion.position - previous.position).rotate_radians(angle_delta);
-        let frame_velocity = planet_surface_velocity(planet, next_position);
-        let relative_velocity =
-            motion.linear_velocity - planet_surface_velocity(&previous, motion.position);
-        let linear_velocity = frame_velocity + relative_velocity.rotate_radians(angle_delta);
-        let relative_angular_velocity = motion.angular_velocity - previous.wrapper_omega;
-        let angular_velocity = angle_delta / dt_seconds + relative_angular_velocity;
-        let _ = world.set_velocity(body, linear_velocity, angular_velocity, true);
-    }
-    entry.last_planet = *planet;
-}
-
 fn ship_collision_groups(ship: &ShipState, docked: bool) -> CollisionGroups {
     let membership = match ship.form {
         ShipForm::Ship => ship_group(ship.owner_id),
@@ -2081,7 +1851,7 @@ fn surface_ship_colliders(
     hull.restitution = 0.0;
     hull.collision_groups.filter = (hull.collision_groups.filter
         & !(GROUP_BODY | GROUP_SPACEPORT_SENSOR))
-        | GROUP_ROVER_SURFACE
+        | GROUP_SURFACE
         | GROUP_MATERIAL
         | GROUP_SUN;
     hull.solver_groups = hull.collision_groups;
@@ -2277,11 +2047,6 @@ pub(super) fn ship_entity(index: usize) -> PhysicsId {
     PhysicsId::new(SHIP_ENTITY_BASE + index as u64)
 }
 
-pub(super) fn rover_entity(id: u64) -> PhysicsId {
-    debug_assert!(id < DEBRIS_ENTITY_BASE - ROVER_ENTITY_BASE);
-    PhysicsId::new(ROVER_ENTITY_BASE + id)
-}
-
 pub(super) fn planet_index(entity: PhysicsId) -> Option<usize> {
     let value = entity.value();
     (PLANET_ENTITY_BASE..SHIP_ENTITY_BASE)
@@ -2318,9 +2083,6 @@ pub(super) fn classify_entity(entity: PhysicsId) -> Option<MechanicalEntity> {
         }
         value if (40_000..40_000 + MAX_SPACEWARS_SEATS as u64).contains(&value) => {
             Some(MechanicalEntity::Spaceling((value - 40_000) as usize))
-        }
-        value if (ROVER_ENTITY_BASE..DEBRIS_ENTITY_BASE).contains(&value) => {
-            Some(MechanicalEntity::Rover(value - ROVER_ENTITY_BASE))
         }
         value if value > super::tanks::ENTITY_BASE => Some(MechanicalEntity::Tank(value)),
         value if value >= super::bases::ENTITY_BASE => Some(MechanicalEntity::Base(value)),
@@ -2535,12 +2297,10 @@ mod tests {
 
         let lifecycle = physics.reconcile(PhysicsReconcileInput {
             tick: 1,
-            dt_seconds: 1.0 / 60.0,
             ships: &mut ships,
             debris: &mut debris,
             sun,
             planets: &planets,
-            rovers: &[],
             docked_planets: &[Some(0), None],
         });
 
@@ -2564,12 +2324,10 @@ mod tests {
 
         let lifecycle = physics.reconcile(PhysicsReconcileInput {
             tick: 2,
-            dt_seconds: 1.0 / 60.0,
             ships: &mut ships,
             debris: &mut debris,
             sun,
             planets: &planets,
-            rovers: &[],
             docked_planets: &[None, None],
         });
         assert_eq!(lifecycle.removed, 0);
@@ -2580,12 +2338,10 @@ mod tests {
         ships[0].turn = 1.0;
         let lifecycle = physics.reconcile(PhysicsReconcileInput {
             tick: 3,
-            dt_seconds: 1.0 / 60.0,
             ships: &mut ships,
             debris: &mut debris,
             sun,
             planets: &planets,
-            rovers: &[],
             docked_planets: &[None, None],
         });
         assert_eq!(lifecycle.removed, 0);
@@ -2595,12 +2351,10 @@ mod tests {
         ships[0].thrust = 1.0;
         let lifecycle = physics.reconcile(PhysicsReconcileInput {
             tick: 4,
-            dt_seconds: 1.0 / 60.0,
             ships: &mut ships,
             debris: &mut debris,
             sun,
             planets: &planets,
-            rovers: &[],
             docked_planets: &[None, None],
         });
         assert_eq!(lifecycle.removed, 1);
@@ -2641,12 +2395,10 @@ mod tests {
 
         physics.reconcile(PhysicsReconcileInput {
             tick: 1,
-            dt_seconds: 1.0 / 60.0,
             ships: &mut ships,
             debris: &mut debris,
             sun,
             planets: &planets,
-            rovers: &[],
             docked_planets: &[Some(0), None],
         });
         assert!(physics.ship_keys[0].unwrap().docked);
@@ -2655,12 +2407,10 @@ mod tests {
 
         physics.reconcile(PhysicsReconcileInput {
             tick: 2,
-            dt_seconds: 1.0 / 60.0,
             ships: &mut ships,
             debris: &mut debris,
             sun,
             planets: &planets,
-            rovers: &[],
             docked_planets: &[None, None],
         });
         assert!(!physics.ship_keys[0].unwrap().docked);
@@ -2704,12 +2454,10 @@ mod tests {
         )];
         let lifecycle = physics.reconcile(PhysicsReconcileInput {
             tick: 1,
-            dt_seconds: 1.0 / 60.0,
             ships: &mut ships,
             debris: &mut debris,
             sun: None,
             planets: &[],
-            rovers: &[],
             docked_planets: &[None; 2],
         });
         assert_eq!(lifecycle.added, 1);

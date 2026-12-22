@@ -92,7 +92,7 @@ impl Polygon {
         let (sin, cos) = if matches!(body.shape, crate::immersion::HullShape::Circle { .. }) {
             (0.0, 1.0)
         } else {
-            (body.angle as f64).sin_cos()
+            libm::sincos(body.angle as f64)
         };
         result.len = hull.points().len();
         for (out, p) in result.points.iter_mut().zip(hull.points()) {
@@ -140,8 +140,10 @@ impl Polygon {
             let start = cross(d, relative);
             let rate = cross(d, direction);
             let epsilon = 1e-12
-                * d[0].hypot(d[1])
-                * (1.0 + direction[0].hypot(direction[1]) + relative[0].hypot(relative[1]));
+                * libm::hypot(d[0], d[1])
+                * (1.0
+                    + libm::hypot(direction[0], direction[1])
+                    + libm::hypot(relative[0], relative[1]));
             if rate.abs() <= epsilon {
                 if start < -epsilon {
                     return None;

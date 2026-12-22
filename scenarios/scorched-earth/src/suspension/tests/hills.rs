@@ -5,7 +5,6 @@ fn hills(shape: GrainShape, tuning: WheelTuning, quiet: bool) -> ScorchedState {
     let mut state = ScorchedState::new(
         ScorchedConfig {
             shape,
-            suspension: true,
             wheel_tuning: tuning,
             ..Default::default()
         },

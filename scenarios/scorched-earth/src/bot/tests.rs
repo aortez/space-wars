@@ -233,7 +233,6 @@ fn learned_and_reactive_duels_clone_replay_and_conserve_both_shapes() {
                 ScorchedConfig {
                     shape,
                     demo: true,
-                    suspension: true,
                     cpu_footing: [true; 2],
                     cpu_policy: [policy; 2],
                     ..Default::default()

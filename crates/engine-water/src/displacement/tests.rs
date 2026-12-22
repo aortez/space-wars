@@ -114,8 +114,8 @@ fn repeated_entry_exit_and_translation_make_bounded_ripples_without_volume_drift
         let ptr = a.pools[0].displaced.as_ptr();
         for tick in 0..count {
             let phase = std::f64::consts::TAU * tick as f64 * dt / 6.0;
-            let mut hull = body((20.0 + 12.0 * phase.cos()) as f32);
-            hull.center.x = (15.0 * phase.sin()) as f32;
+            let mut hull = body((20.0 + 12.0 * libm::cos(phase)) as f32);
+            hull.center.x = (15.0 * libm::sin(phase)) as f32;
             for w in [&mut a, &mut b] {
                 w.set_displacer(0, Some(hull)).unwrap();
                 w.step(dt).unwrap();
@@ -289,8 +289,8 @@ fn rotating_entry_exit_replays_conserves_and_reuses_storage() {
             let phase = tick as f64 * dt * std::f64::consts::TAU / 6.0;
             let pose = DisplacementBox {
                 center: Vec2::new(
-                    (15.0 * phase.sin()) as f32,
-                    (20.0 + 16.0 * phase.cos()) as f32,
+                    (15.0 * libm::sin(phase)) as f32,
+                    (20.0 + 16.0 * libm::cos(phase)) as f32,
                 ),
                 angle: phase as f32,
                 ..body(0.0)

@@ -107,7 +107,7 @@ fn hit_velocities_include_rotation_and_preserve_misses_and_inside_hits() {
     let mut misses = 0;
     for ray in &observation.rays {
         if let Some(d) = ray.distance {
-            let point = Vec2::new(ray.bearing.cos(), ray.bearing.sin()) * d;
+            let point = Vec2::new(libm::cosf(ray.bearing), libm::sinf(ray.bearing)) * d;
             assert!((ray.surface_velocity.unwrap() - expected(point)).length() < 0.00001);
             hits += 1;
         } else {
@@ -356,7 +356,7 @@ fn occupied_points_are_never_in_cells_marked_clear() {
         block(
             &mut w,
             i + 1,
-            Vec2::new(a.cos(), a.sin()) * r,
+            Vec2::new(libm::cosf(a), libm::sinf(a)) * r,
             Vec2::new(0.02, 0.03),
         );
     }
@@ -366,7 +366,7 @@ fn occupied_points_are_never_in_cells_marked_clear() {
     for motion in w.motions() {
         let p = motion.motion.position;
         let r = p.length();
-        let a = p.y.atan2(p.x).rem_euclid(TAU);
+        let a = libm::atan2f(p.y, p.x).rem_euclid(TAU);
         let sector = (a / TAU * s.config.sectors as f32) as usize;
         let band = s
             .config
@@ -515,7 +515,7 @@ fn brute_force_observe(
     let rays = (0..count)
         .map(|i| {
             let bearing = sensor.rays[i].bearing;
-            let direction = Vector::new((angle + bearing).cos(), (angle + bearing).sin());
+            let direction = Vector::new(libm::cosf(angle + bearing), libm::sinf(angle + bearing));
             let hit = query
                 .intersect_ray(Ray::new(to_rapier(origin), direction), range, true)
                 .filter_map(|(_, collider, hit)| {
@@ -1016,7 +1016,7 @@ fn translated_rotated_grazing_and_nearest_ties_match_bruteforce() {
         let mut world = PhysicsWorld::new(Default::default());
         let ray0_dir = {
             let a = large_angle + sensor.rays[0].bearing;
-            Vec2::new(a.cos(), a.sin())
+            Vec2::new(libm::cosf(a), libm::sinf(a))
         };
         block(&mut world, 1, ray0_dir * 250.0, Vec2::splat(0.01));
         world.step(1.0 / 60.0);

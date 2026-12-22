@@ -212,7 +212,7 @@ pub(crate) fn render(frame: &mut RenderFrame, ship: &ShipState) {
             continue;
         }
         let phase = (effects.phase + index as f32 * 0.17 + ship.owner_id as f32 * 0.23).fract();
-        let pulse = 0.85 + 0.15 * (phase * std::f32::consts::TAU).sin();
+        let pulse = 0.85 + 0.15 * libm::sinf(phase * std::f32::consts::TAU);
         let size = form_scale(ship.form);
         let length = if index == 0 { 5.5 } else { 2.7 } * (0.45 + 0.55 * strength) * pulse * size;
         let width = if index == 0 { 0.72 } else { 0.35 } * size;

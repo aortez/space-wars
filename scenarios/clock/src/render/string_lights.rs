@@ -159,7 +159,7 @@ pub(super) fn render(frame: &mut RenderFrame, layout: Layout, opacity: f32, flas
         // Calm, staggered slow breathing on the glow halos (~4-5s period per bulb).
         let speed = 1.15 + 0.17 * (index % 4) as f32;
         let phase = index as f32 * 1.67;
-        let twinkle = 0.72 + 0.34 * (0.5 + 0.5 * (seconds * speed + phase).sin());
+        let twinkle = 0.72 + 0.34 * (0.5 + 0.5 * libm::sinf(seconds * speed + phase));
         for (radius, alpha) in HALOS {
             frame.push_primitive(
                 LIGHTS_LAYER,
@@ -204,8 +204,8 @@ pub(super) fn render(frame: &mut RenderFrame, layout: Layout, opacity: f32, flas
                             point(
                                 center
                                     + Vec2::new(
-                                        angle.cos() * unit * BULB_HALF_WIDTH * scale,
-                                        angle.sin() * unit * BULB_HALF_HEIGHT * scale,
+                                        libm::cosf(angle) * unit * BULB_HALF_WIDTH * scale,
+                                        libm::sinf(angle) * unit * BULB_HALF_HEIGHT * scale,
                                     ),
                             )
                         })

@@ -56,8 +56,6 @@ pub enum ShotBody {
     Ship(usize),
     /// The pilot on foot from a seat.
     Spaceling(usize),
-    /// A rover, by its id.
-    Rover(u64),
     Tank(TankId),
     Base(crate::bases::BaseId),
     /// A piece of debris, by the id [`DebrisState::id`] tells.
@@ -69,7 +67,6 @@ impl ShotBody {
         match self {
             Self::Ship(seat) => MechanicalEntity::Ship(seat),
             Self::Spaceling(seat) => MechanicalEntity::Spaceling(seat),
-            Self::Rover(id) => MechanicalEntity::Rover(id),
             Self::Tank(id) => MechanicalEntity::Tank(id.entity()),
             Self::Base(id) => MechanicalEntity::Base(id.entity().value()),
             Self::Debris(id) => MechanicalEntity::Debris(id.value()),
@@ -80,7 +77,6 @@ impl ShotBody {
         match entity {
             MechanicalEntity::Ship(seat) => Some(Self::Ship(seat)),
             MechanicalEntity::Spaceling(seat) => Some(Self::Spaceling(seat)),
-            MechanicalEntity::Rover(id) => Some(Self::Rover(id)),
             MechanicalEntity::Tank(entity) => TankId::of_entity(entity).map(Self::Tank),
             MechanicalEntity::Debris(id) => DebrisId::from_value(id).map(Self::Debris),
             MechanicalEntity::Base(key) => crate::bases::BaseId::of_entity(key).map(Self::Base),
@@ -495,10 +491,6 @@ mod tests {
             (
                 MechanicalEntity::Spaceling(0),
                 ShotStop::Body(ShotBody::Spaceling(0)),
-            ),
-            (
-                MechanicalEntity::Rover(7),
-                ShotStop::Body(ShotBody::Rover(7)),
             ),
             (
                 MechanicalEntity::Tank(tank.entity()),

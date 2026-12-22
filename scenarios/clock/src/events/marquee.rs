@@ -219,7 +219,7 @@ impl MarqueeEvent {
                 .brightness(content, self.content.bounds, playback.seconds);
         let pose = SurfacePose {
             origin: (quad[0] + quad[2]) * 0.5,
-            angle: edge.y.atan2(edge.x),
+            angle: libm::atan2f(edge.y, edge.x),
             scale: edge.length() / (2.0 * CELL_HALF * content.size),
             footprint: Footprint::CELL,
             source: SurfaceSource::Marquee,
