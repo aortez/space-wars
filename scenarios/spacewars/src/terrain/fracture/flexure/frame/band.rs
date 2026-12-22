@@ -149,11 +149,14 @@ impl Band {
                 }
                 let end = rhs.len().min(i + self.width);
                 for (j, x) in rhs.iter().enumerate().take(end).skip(i + 1) {
-                    let row = self.row(j);
-                    if row.len() <= j - i {
+                    // Count back from row j's diagonal. Each row has at
+                    // least its diagonal, so the subtraction cannot wrap.
+                    // Reaching the previous diagonal means a skyline gap.
+                    let at = self.diagonal[j] - (j - i);
+                    if at <= self.diagonal[j - 1] {
                         continue;
                     }
-                    let b = &row[row.len() - 1 - (j - i)];
+                    let b = &self.data[at];
                     for r in 0..3 {
                         value[c] -= b[c][r] * x[r];
                     }
