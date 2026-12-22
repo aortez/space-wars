@@ -29,6 +29,71 @@ struct Candidate {
     max: Vec2,
 }
 
+#[derive(Clone, Copy)]
+struct Contact {
+    other: usize,
+    time: f64,
+    separation: f32,
+    retained: bool,
+}
+
+impl Contact {
+    fn offer(self, best: &mut Option<Self>) {
+        // For simultaneous contacts prefer the closest pair. Exact ties
+        // keep the deterministic sweep order.
+        if best.is_none_or(|old| (self.time, self.separation) < (old.time, old.separation)) {
+            *best = Some(self);
+        }
+    }
+}
+
+/// The lowest swept bound can belong to a trailing slice. Find the first
+/// contact of each slice before consuming either stream's leading edge.
+/// Keep one choice per candidate even if every swept bound overlaps.
+fn select_pairs(
+    candidates: &[Candidate],
+    partners: &mut Vec<Option<Contact>>,
+    mut contact: impl FnMut(usize, usize) -> Option<Contact>,
+) {
+    partners.clear();
+    partners.resize(candidates.len(), None);
+    let neighbors = |i: usize| {
+        (i + 1..candidates.len()).take_while(move |&j| candidates[j].min.y <= candidates[i].max.y)
+    };
+    for i in 0..candidates.len() {
+        for j in neighbors(i) {
+            if let Some(hit) = contact(i, j) {
+                hit.offer(&mut partners[i]);
+                Contact { other: i, ..hit }.offer(&mut partners[j]);
+            }
+        }
+    }
+
+    // Reserve mutual first contacts. A slice that lost its first choice
+    // can still meet another unpaired slice before the sweep ends.
+    fn paired(partners: &[Option<Contact>], i: usize) -> bool {
+        partners[i].is_some_and(|hit| partners[hit.other].is_some_and(|back| back.other == i))
+    }
+    for i in 0..candidates.len() {
+        if partners[i].is_none() || paired(partners, i) {
+            continue;
+        }
+        let mut next = None;
+        for j in neighbors(i) {
+            if partners[j].is_some()
+                && !paired(partners, j)
+                && let Some(hit) = contact(i, j)
+            {
+                hit.offer(&mut next);
+            }
+        }
+        partners[i] = next;
+        if let Some(hit) = next {
+            partners[hit.other] = Some(Contact { other: i, ..hit });
+        }
+    }
+}
+
 struct Group {
     sheet: Option<Sheet>,
     deep: bool,
@@ -82,6 +147,7 @@ impl Group {
 
 pub(crate) struct Scratch {
     candidates: Vec<Candidate>,
+    partners: Vec<Option<Contact>>,
     groups: Vec<Group>,
     ribbons: Vec<Option<SpillRibbon>>,
 }
@@ -112,6 +178,7 @@ impl Scratch {
     pub fn new(capacity: usize) -> Self {
         Self {
             candidates: Vec::with_capacity(capacity),
+            partners: Vec::with_capacity(capacity),
             groups: Vec::with_capacity(capacity / 2),
             ribbons: Vec::with_capacity(capacity),
         }
@@ -145,7 +212,7 @@ fn footprint(index: usize, outlet: usize, p: Parcel, config: WaterConfig, dt: f6
     }
 }
 
-fn swept_overlap(a: Candidate, b: Candidate, pa: Parcel, pb: Parcel, dt: f64) -> bool {
+fn swept_contact(a: Candidate, b: Candidate, pa: Parcel, pb: Parcel, dt: f64) -> Option<f64> {
     // Freeze orientations at mid-step; shared gravity cancels from relative
     // translation. Intersect the time intervals on all four separating axes.
     let separation = pb.position - pa.position;
@@ -166,7 +233,7 @@ fn swept_overlap(a: Candidate, b: Candidate, pa: Parcel, pb: Parcel, dt: f64) ->
         let velocity = relative.dot(axis) as f64;
         if velocity.abs() < 1e-9 {
             if distance.abs() > radius as f64 {
-                return false;
+                return None;
             }
         } else {
             let t0 = (-radius as f64 - distance) / velocity;
@@ -174,11 +241,11 @@ fn swept_overlap(a: Candidate, b: Candidate, pa: Parcel, pb: Parcel, dt: f64) ->
             enter = enter.max(t0.min(t1));
             exit = exit.min(t0.max(t1));
             if enter > exit {
-                return false;
+                return None;
             }
         }
     }
-    true
+    Some(enter)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -236,57 +303,69 @@ pub(crate) fn step(
             .then(a.outlet.cmp(&b.outlet))
             .then(a.index.cmp(&b.index))
     });
-    let mut consumed = [false; MAX_PARCELS];
-    for (i, &a) in scratch.candidates.iter().enumerate() {
-        if consumed[a.index] {
-            continue;
+    let candidates = &scratch.candidates;
+    select_pairs(candidates, &mut scratch.partners, |i, j| {
+        let a = candidates[i];
+        let b = candidates[j];
+        if a.outlet == b.outlet || a.min.x > b.max.x || b.min.x > a.max.x {
+            return None;
         }
         let pa = parcels[a.index];
+        let pb = parcels[b.index];
         let start_a = phase.start(pa, config, dt);
-        for &b in &scratch.candidates[i + 1..] {
-            if b.min.y > a.max.y {
-                break;
-            }
-            if consumed[b.index] || a.outlet == b.outlet || a.min.x > b.max.x || b.min.x > a.max.x {
-                continue;
-            }
-            let pb = parcels[b.index];
-            let start_b = phase.start(pb, config, dt);
-            if pa.velocity.x * pb.velocity.x >= 0.0
-                || (start_b.position.x - start_a.position.x)
-                    * (start_b.velocity.x - start_a.velocity.x)
-                    > 0.0
-                || pa.horizontal_bounds != pb.horizontal_bounds
-            {
-                continue;
-            }
-            stats.checks += 1;
-            let (contact, shape_time) = match (&scratch.ribbons[a.index], &scratch.ribbons[b.index])
-            {
-                (Some(ra), Some(rb)) => {
-                    let time =
-                        geometry::contact(ra, rb, start_b.velocity - start_a.velocity, sweep_dt);
-                    let elapsed = if matches!(phase, Phase::Newborn { .. }) {
-                        sweep_dt
-                    } else {
-                        0.0
-                    };
-                    (time.is_some(), time.map(|t| t - elapsed))
-                }
-                _ => (swept_overlap(a, b, start_a, start_b, sweep_dt), None),
+        let start_b = phase.start(pb, config, dt);
+        let relative = start_b.velocity - start_a.velocity;
+        if pa.velocity.x * pb.velocity.x >= 0.0 || pa.horizontal_bounds != pb.horizontal_bounds {
+            return None;
+        }
+        let ribbons = scratch.ribbons[a.index]
+            .as_ref()
+            .zip(scratch.ribbons[b.index].as_ref());
+        // Material faces advect at their instantaneous outlet speeds. Their
+        // centers may still approach after the mean parcel centers cross.
+        let dx = if ribbons.is_some() {
+            let middle = |c: Candidate, p: Parcel| {
+                (c.min.x + c.max.x - p.velocity.x * sweep_dt as f32) * 0.5
             };
-            if !contact {
-                continue;
-            }
-            // Mixing replaces the two centers with their weighted mean.
-            // Do not move that volume through intervening scenery;
-            // the later wall sweep cannot recover each source's side of a wall.
-            if solids.iter().any(|solid| {
-                solid.blocks_segment(pa.position, pb.position)
-                    || solid.blocks_segment(start_a.position, start_b.position)
-            }) {
-                continue;
-            }
+            middle(b, start_b) - middle(a, start_a)
+        } else {
+            start_b.position.x - start_a.position.x
+        };
+        if dx * relative.x > 0.0 {
+            return None;
+        }
+        stats.checks += 1;
+        let time = match ribbons {
+            Some((ra, rb)) => geometry::contact(ra, rb, relative, sweep_dt)?,
+            None => swept_contact(a, b, start_a, start_b, sweep_dt)?,
+        };
+        // A later wall sweep cannot recover each source's side of a wall.
+        if solids.iter().any(|solid| {
+            solid.blocks_segment(pa.position, pb.position)
+                || solid.blocks_segment(start_a.position, start_b.position)
+        }) {
+            return None;
+        }
+        Some(Contact {
+            other: j,
+            time,
+            separation: dx.abs(),
+            retained: ribbons.is_some(),
+        })
+    });
+
+    let mut consumed = [false; MAX_PARCELS];
+    for (i, &a) in candidates.iter().enumerate() {
+        if let Some(hit) = scratch.partners[i]
+            && hit.other > i
+        {
+            let b = candidates[hit.other];
+            let pa = parcels[a.index];
+            let pb = parcels[b.index];
+            let shape_time = hit.retained.then_some(match phase {
+                Phase::InFlight => hit.time,
+                Phase::Newborn { .. } => hit.time - sweep_dt,
+            });
             consumed[a.index] = true;
             consumed[b.index] = true;
             let outlets = [a.outlet.min(b.outlet), a.outlet.max(b.outlet)];
@@ -374,7 +453,6 @@ pub(crate) fn step(
             );
             stats.pairs += 1;
             stats.volume += pa.volume + pb.volume;
-            break;
         }
     }
     if scratch.groups.is_empty() {

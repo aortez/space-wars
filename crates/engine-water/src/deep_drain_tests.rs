@@ -33,10 +33,14 @@ fn narrow_gap_mixes_at_birth_without_redepositing_a_deep_outfall() {
     // The narrowest gap is crossed during the half-frame birth advance. A
     // missed collision used to dump both outfalls into the opposite edge,
     // raising a 71 m surface above 120 m and preventing any drainage.
-    for depth in [2.0, 71.0] {
-        for gap in [0.02, 0.5, 4.0] {
+    // With a 2 m opening at 120 Hz the leading slices meet in flight.
+    // With retained sheets at 40 m depth and an 8 m opening, the parcel
+    // centers cross before the material faces touch.
+    for (depth, retain_spill_shapes) in [(2.0, false), (71.0, false), (40.0, true), (71.0, true)] {
+        for gap in [0.02, 0.5, 1.0, 4.0] {
             for hz in [30, 60, 120] {
                 let config = WaterConfig {
+                    retain_spill_shapes,
                     exit_y: -30.0,
                     max_parcels: 512,
                     ..Default::default()
@@ -44,7 +48,7 @@ fn narrow_gap_mixes_at_birth_without_redepositing_a_deep_outfall() {
                 let mut single = deep_outfalls(depth, gap, 1, config);
                 let mut opposed = deep_outfalls(depth, gap, 2, config);
                 let storage = (opposed.parcels.as_ptr(), opposed.spills.as_ptr());
-                for _ in 0..hz * 4 {
+                for step in 1..=hz * 4 {
                     for water in [&mut single, &mut opposed] {
                         water.step(1.0 / f64::from(hz)).unwrap();
                         assert_accounting(water);
@@ -57,12 +61,20 @@ fn narrow_gap_mixes_at_birth_without_redepositing_a_deep_outfall() {
                         );
                     }
                     assert_eq!(storage, (opposed.parcels.as_ptr(), opposed.spills.as_ptr()));
-                    for (a, b) in single.pools[0].columns().zip(opposed.pools[0].columns()) {
-                        assert!((a.volume - b.volume).abs() < 4e-10, "gap={gap}, {hz} Hz");
+                    let reference = &single.pools[0].volume;
+                    for (i, &isolated) in reference.iter().enumerate() {
+                        let left = opposed.pools[0].volume[i];
+                        let right = opposed.pools[1].volume[reference.len() - 1 - i];
+                        assert!(
+                            (isolated - left).abs() < 4e-10 && (isolated - right).abs() < 4e-10,
+                            "depth={depth}, gap={gap}, {hz} Hz, retained={retain_spill_shapes}, \
+                             step {step}, column {i}: isolated={isolated}, left={left}, right={right}",
+                        );
                     }
                 }
                 assert!(opposed.stats().spill_merges > 0);
                 assert!(opposed.stats().drained > 0.0);
+                assert!((opposed.stats().drained - 2.0 * single.stats().drained).abs() < 1e-8);
                 assert_eq!(opposed.stats().capacity_limited_ticks, 0);
             }
         }
