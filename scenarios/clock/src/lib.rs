@@ -1980,9 +1980,9 @@ impl ClockState {
             .collect()
     }
 
-    /// The water the active event holds, if it holds any.
+    /// The water the active event or standalone swim lesson holds, if any.
     fn scene_water(&self) -> Option<&engine_water::WaterWorld> {
-        Self::event_water(self.active_event.as_ref())
+        Self::event_water(self.active_event.as_ref()).or(self.swim_water.as_ref())
     }
 
     /// The water `event` holds, if it holds any.

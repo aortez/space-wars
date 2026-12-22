@@ -35,6 +35,7 @@ pub(super) struct Decision {
     pub applied: CreatureControls,
     pub jump_rising: bool,
     pub grounded: bool,
+    pub submerged: f32,
     pub ledge_attached: bool,
     pub wall_jumps: u32,
     /// True when the physics step driven by this exact decision executed a wall jump.
@@ -229,6 +230,7 @@ impl Decision {
         let goal = Vec2::new(motion[0] + motion[8], motion[1] + motion[9]);
         let velocity = Vec2::new(motion[4], motion[5]);
         let grounded = motion[18] > 0.5;
+        let submerged = motion[SELF_SUBMERGED_INDEX];
         let mut touch = [0.0_f32; 8];
         touch.copy_from_slice(&motion[SELF_TOUCH_RANGE]);
         let ledge_grip = motion[SELF_LEDGE_GRIP_INDEX];
@@ -242,6 +244,7 @@ impl Decision {
             applied,
             jump_rising: applied.jump && !prev_jump,
             grounded,
+            submerged,
             ledge_attached,
             wall_jumps,
             wall_jumped: false,
@@ -326,6 +329,10 @@ impl Decision {
             }
         } else if self.wall_sliding {
             "WallSlide"
+        } else if self.submerged >= 0.85 {
+            "Submerged"
+        } else if self.submerged >= 0.05 {
+            "Swim"
         } else if self.grounded {
             "Ground"
         } else {
@@ -791,7 +798,7 @@ mod tests {
 
     #[test]
     fn polar_image_renders_touch_ring_ledge_bracket_attention_halos_and_wall_slide_badge() {
-        let decision = Decision {
+        let mut decision = Decision {
             task: CreatureTask::ClockDuck,
             tick: 120,
             outputs: [0.0; 4],
@@ -806,6 +813,7 @@ mod tests {
             applied: CreatureControls::default(),
             jump_rising: false,
             grounded: false,
+            submerged: 0.0,
             ledge_attached: false,
             wall_jumps: 1,
             wall_jumped: true,
@@ -825,6 +833,15 @@ mod tests {
             goal: Vec2::ZERO,
         };
         assert_eq!(decision.state_badge(), "WallSlide · Leg 2");
+        decision.wall_sliding = false;
+        decision.waypoints = 0;
+        decision.submerged = 0.45;
+        assert_eq!(decision.state_badge(), "Swim");
+        decision.submerged = 0.92;
+        assert_eq!(decision.state_badge(), "Submerged");
+        decision.wall_sliding = true;
+        decision.waypoints = 2;
+        decision.submerged = 0.0;
         let summary = decision.memory_summary();
         assert!(
             summary.contains("z u16 0.65 · 2o") && summary.contains("attn 72%"),

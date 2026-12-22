@@ -751,7 +751,24 @@ mod tests {
         };
         let sub_ep = DuckSwimEpisode::new(sub_case).unwrap();
         let surf_ep = DuckSwimEpisode::new(surf_case).unwrap();
-        assert_ne!(sub_ep.render(), surf_ep.render());
+        let sub_frame = sub_ep.render();
+        assert_ne!(sub_frame, surf_ep.render());
+        // The still-water basin must render blue water polygons on the background layer.
+        let has_water_poly = sub_frame
+            .layers
+            .iter()
+            .filter(|layer| layer.z == 0)
+            .flat_map(|layer| layer.primitives.iter())
+            .any(|prim| match prim {
+                RenderPrimitive::Polygon(poly) => poly
+                    .fill
+                    .is_some_and(|f| f.color.b > 0.6 && f.color.b > f.color.r),
+                _ => false,
+            });
+        assert!(
+            has_water_poly,
+            "swim lesson render frame must draw the visible blue water basin"
+        );
 
         // Holding Jump + Dive simultaneously while submerged records suppressed_dive_ticks.
         let mut ep = sub_ep;
