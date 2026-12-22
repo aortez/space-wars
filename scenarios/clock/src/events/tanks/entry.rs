@@ -4,8 +4,9 @@ pub const BEAM_HALF_WIDTH: f32 = 2.1;
 
 /// What the tanks' below-face lanes and hills need not be clear of: the floor,
 /// the event's own bodies, and a stranded spaceling with its perch, which its
-/// beam lifts out as the hills rise.
-fn excluded(world: Option<&PhysicsWorld>) -> Vec<PhysicsId> {
+/// beam lifts out as the hills rise. A preview also skips the bodies that
+/// leave when this event replaces the current one.
+fn excluded(world: Option<&PhysicsWorld>, outgoing: &[PhysicsId]) -> Vec<PhysicsId> {
     world
         .into_iter()
         .flat_map(PhysicsWorld::entity_ids)
@@ -17,6 +18,7 @@ fn excluded(world: Option<&PhysicsWorld>) -> Vec<PhysicsId> {
                 || canonical::STRANDED_THRUSTER.contains(&id.value())
                 || canonical::STRANDED_PERCHES.contains(&id.value())
         })
+        .chain(outgoing.iter().copied())
         .collect()
 }
 
@@ -24,11 +26,12 @@ fn excluded(world: Option<&PhysicsWorld>) -> Vec<PhysicsId> {
 /// and staying strictly clear of the frame, AM/PM, any live floor residents
 /// below the standing digits, and (when `seed` is provided) high hill crests
 /// whose landing hull top would encroach on the standing digits.
-pub fn lanes(
+fn lanes(
     layout: Layout,
     world: Option<&PhysicsWorld>,
     place: &mut Placement,
     seed: Option<u64>,
+    excluded: &[PhysicsId],
 ) -> Option<[f32; 2]> {
     let scale = place.scale;
     let half = BEAM_HALF_WIDTH * scale + 0.01;
@@ -43,7 +46,6 @@ pub fn lanes(
         return None;
     }
     let landing_ceiling = top - (super::rebuild::ABOVE_HULL + super::BEAM_FACE_MARGIN) * scale;
-    let excluded = excluded(world);
     let mut is_valid = |x: f32| {
         let clear = world.is_none_or(|w| {
             w.current_cuboid_is_clear(
@@ -51,7 +53,7 @@ pub fn lanes(
                 0.0,
                 Vec2::new(half, (top - bottom) * 0.5),
                 CollisionGroups::ALL,
-                &excluded,
+                excluded,
             )
         });
         if !clear {
@@ -114,6 +116,15 @@ pub fn placement(
     world: Option<&PhysicsWorld>,
     seed: Option<u64>,
 ) -> Option<Placement> {
+    placement_excluding(layout, world, seed, &[])
+}
+
+pub fn placement_excluding(
+    layout: Layout,
+    world: Option<&PhysicsWorld>,
+    seed: Option<u64>,
+    outgoing: &[PhysicsId],
+) -> Option<Placement> {
     // The duel is in meters, as the room is.
     let scale = 1.0;
     let width = layout.bounds_max.x - layout.bounds_min.x - 2.0 * layout.frame_width;
@@ -128,13 +139,14 @@ pub fn placement(
     }
     let low = Vec2::new(-width * 0.5, layout.floor_y + 0.1065);
     let high = Vec2::new(width * 0.5, layout.floor_y + HILLS_TOP * scale);
+    let excluded = excluded(world, outgoing);
     if world.is_some_and(|w| {
         !w.current_cuboid_is_clear(
             (low + high) * 0.5,
             0.0,
             (high - low) * 0.5,
             CollisionGroups::ALL,
-            &excluded(world),
+            &excluded,
         )
     }) {
         return None;
@@ -143,7 +155,7 @@ pub fn placement(
     place.scale = scale;
     place.origin = Vec2::new(0.0, layout.floor_y + ORIGIN * scale);
     place.terrain_width = terrain_width;
-    let spawn_x = lanes(layout, world, &mut place, seed)?.map(|x| x / scale);
+    let spawn_x = lanes(layout, world, &mut place, seed, &excluded)?.map(|x| x / scale);
     place.spawn_x = spawn_x;
     place.reserved_grains = 2 * DIRT_PER_TANK;
     // A shell flies on in front of the face until it leaves the frame.

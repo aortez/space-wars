@@ -104,8 +104,8 @@ pub use chess::RemoteRole as ClockChessRemoteRole;
 use engine_common::{
     Action, ClockCrowWaterTolerance, ClockDuckBrainMode, ClockEventKind, ClockEventProfile,
     ClockEvents, ClockFont, ClockFontPool, ClockFontSettings, ClockLampMode, ClockMarqueeMessage,
-    ClockMarqueePreset, ClockRainAmount, ClockSettings, ClockTheme, ClockThemeChoice,
-    ClockTimeFormat, Observation, RenderFrame, Scenario, StepResult, TickModel,
+    ClockMarqueePreset, ClockRainAmount, ClockSettings, ClockSnowAmount, ClockTheme,
+    ClockThemeChoice, ClockTimeFormat, Observation, RenderFrame, Scenario, StepResult, TickModel,
 };
 pub use events::cell_swap::{CELL_SWAP_FADE_TICKS, CELL_SWAP_MAX_TICKS, CELL_SWAP_TICKS};
 pub use events::digit_slide::DIGIT_SLIDE_TICKS;
@@ -187,7 +187,7 @@ pub fn chess_uses_compact_face(aspect_ratio: f32) -> bool {
     Layout::new(aspect_ratio).compact_chess_face().is_some()
 }
 
-pub const CLOCK_ACTION_VERSION: u16 = 17;
+pub const CLOCK_ACTION_VERSION: u16 = 18;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
 pub const CLOCK_ACTION_CONFIGURE: u32 = 4;
@@ -205,7 +205,7 @@ pub const CLOCK_OBSERVATION_VERSION: u16 = 2;
 const DEFAULT_ASPECT_RATIO: f32 = 800.0 / 480.0;
 const MIN_ASPECT_RATIO: f32 = 0.25;
 const MAX_ASPECT_RATIO: f32 = 4.0;
-const MAX_CONFIGURE_BYTES: usize = 18 + engine_common::MAX_CLOCK_MESSAGE_BYTES;
+const MAX_CONFIGURE_BYTES: usize = 19 + engine_common::MAX_CLOCK_MESSAGE_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockReading {
@@ -302,6 +302,7 @@ impl ClockAction {
         payload.push(settings.lamps as u8);
         payload.push(settings.theme as u8);
         payload.push(settings.duck_brains as u8);
+        payload.push(settings.snow_amount as u8);
         payload.extend_from_slice(settings.marquee_message.as_str().as_bytes());
         Action::scenario(CLOCK_ACTION_CONFIGURE, payload)
     }
@@ -376,7 +377,7 @@ impl ClockAction {
                 .into_iter()
                 .find(|kind| *kind as u8 == payload[2])
                 .map(Self::PreviewEvent),
-            (CLOCK_ACTION_CONFIGURE, 19..=MAX_CONFIGURE_BYTES)
+            (CLOCK_ACTION_CONFIGURE, 20..=MAX_CONFIGURE_BYTES)
                 if payload[10] <= 1 && payload[12] <= 1 =>
             {
                 let flags = u32::from_le_bytes(payload[4..8].try_into().ok()?);
@@ -421,16 +422,18 @@ impl ClockAction {
                         chess: on(ClockEventKind::Chess),
                         snow: on(ClockEventKind::Snow),
                         evergreen: on(ClockEventKind::Evergreen),
+                        cocoa: on(ClockEventKind::Cocoa),
                     },
                     marquee_preset: *ClockMarqueePreset::ALL.get(usize::from(payload[8]))?,
                     rain_amount: *ClockRainAmount::ALL.get(usize::from(payload[9]))?,
+                    snow_amount: *ClockSnowAmount::ALL.get(usize::from(payload[18]))?,
                     crow_water_tolerance: *ClockCrowWaterTolerance::ALL
                         .get(usize::from(payload[14]))?,
                     duck_brains: *ClockDuckBrainMode::ALL.get(usize::from(payload[17]))?,
                     lamps: *ClockLampMode::ALL.get(usize::from(payload[15]))?,
                     theme: *ClockThemeChoice::ALL.get(usize::from(payload[16]))?,
                     show_date: payload[10] != 0,
-                    marquee_message: std::str::from_utf8(&payload[18..]).ok()?.parse().ok()?,
+                    marquee_message: std::str::from_utf8(&payload[19..]).ok()?.parse().ok()?,
                 }))
             }
             _ => None,
@@ -562,6 +565,7 @@ pub struct ClockConfig {
     pub marquee_preset: ClockMarqueePreset,
     pub marquee_message: ClockMarqueeMessage,
     pub rain_amount: ClockRainAmount,
+    pub snow_amount: ClockSnowAmount,
     pub crow_water_tolerance: ClockCrowWaterTolerance,
     pub duck_brains: ClockDuckBrainMode,
     pub lamps: ClockLampMode,
@@ -595,6 +599,7 @@ impl Default for ClockConfig {
             marquee_preset: ClockMarqueePreset::default(),
             marquee_message: ClockMarqueeMessage::default(),
             rain_amount: ClockRainAmount::default(),
+            snow_amount: ClockSnowAmount::default(),
             crow_water_tolerance: ClockCrowWaterTolerance::default(),
             duck_brains: ClockDuckBrainMode::default(),
             lamps: ClockLampMode::default(),
@@ -628,6 +633,7 @@ impl ClockConfig {
             marquee_preset: self.marquee_preset,
             marquee_message: self.marquee_message,
             rain_amount: self.rain_amount,
+            snow_amount: self.snow_amount,
             crow_water_tolerance: self.crow_water_tolerance,
             duck_brains: self.duck_brains,
             lamps: self.lamps,
@@ -1141,6 +1147,7 @@ impl ClockState {
             marquee_preset: self.config.marquee_preset,
             marquee_message: self.config.marquee_message,
             rain_amount: self.config.rain_amount,
+            snow_amount: self.config.snow_amount,
             crow_water_tolerance: self.config.crow_water_tolerance,
             duck_brains: self.config.duck_brains,
             lamps: self.config.lamps,
@@ -1177,6 +1184,7 @@ impl ClockState {
         self.config.marquee_preset = settings.marquee_preset;
         self.config.marquee_message = settings.marquee_message;
         self.config.rain_amount = settings.rain_amount;
+        self.config.snow_amount = settings.snow_amount;
         self.config.crow_water_tolerance = settings.crow_water_tolerance;
         self.config.duck_brains = settings.duck_brains;
         self.config.lamps = settings.lamps;
@@ -1407,8 +1415,22 @@ impl ClockState {
     }
     /// How long `kind` lasts on this display: its catalog length on the
     /// cabinet, and with what was made for the room's old pull at the room's
-    /// pace on another.
+    /// pace on another. For Snow, returns the latched duration of an active
+    /// snowfall, `TICKS` for Flurry, or `DEEP_TICKS` for Deep / Varied.
     pub fn event_duration_ticks(&self, kind: ClockEventKind) -> u64 {
+        if kind == ClockEventKind::Snow {
+            if let Some(ActiveEvent::Snow(snow)) = &self.active_event
+                && snow.kind == ClockEventKind::Snow
+            {
+                return snow.total_ticks();
+            }
+            return match self.config.snow_amount {
+                engine_common::ClockSnowAmount::Flurry => events::snow::TICKS,
+                engine_common::ClockSnowAmount::Varied | engine_common::ClockSnowAmount::Deep => {
+                    events::snow::DEEP_TICKS
+                }
+            };
+        }
         event_duration_ticks(kind, self.aspect_ratio())
     }
     /// The ticks on this display of what takes `ticks` on the cabinet at the
@@ -2046,7 +2068,7 @@ impl ClockState {
             ClockEventKind::Spider => vec![arena::Owner::Spider],
             ClockEventKind::Crow => vec![arena::Owner::Crow],
             ClockEventKind::Chess => vec![arena::Owner::Chess],
-            ClockEventKind::Tanks => vec![arena::Owner::Event(kind)],
+            ClockEventKind::Tanks | ClockEventKind::Cocoa => vec![arena::Owner::Event(kind)],
             ClockEventKind::Evergreen if self.grove.is_empty() => vec![
                 arena::Owner::Visit,
                 arena::Owner::Event(kind),
@@ -2081,6 +2103,32 @@ impl ClockState {
         Some(owners)
     }
 
+    /// Physics entities that belong to an outgoing event (and any vacant arena
+    /// terrain it releases) so replacement placement queries ignore them while
+    /// still checking all resident geometry.
+    fn outgoing_event_ids(&self) -> Vec<engine_rapier::world::PhysicsId> {
+        let Some(world) = self.arena.world() else {
+            return Vec::new();
+        };
+        let Some(active) = self.event_kind() else {
+            return Vec::new();
+        };
+        let event_ranges = arena::Owner::Event(active).ranges();
+        let vacant_ranges = if self.duck_visit.is_none() {
+            arena::Owner::Visit.ranges()
+        } else {
+            &[]
+        };
+        world
+            .entity_ids()
+            .filter(|id| {
+                let v = id.value();
+                event_ranges.iter().any(|r| r.contains(&v))
+                    || vacant_ranges.iter().any(|r| r.contains(&v))
+            })
+            .collect()
+    }
+
     /// Why the arena would refuse to start `kind`, if it would: it has no
     /// room for what `kind` adds, or `kind` uses the floor while the resting
     /// residents do not fit the view, so that its floor would be one they do
@@ -2093,19 +2141,24 @@ impl ClockState {
         {
             return Some(Unavailable::LayoutIncompatible);
         }
-        if kind == ClockEventKind::Evergreen && self.grove.is_empty() && self.seed_site(0).is_none()
-        {
-            return Some(Unavailable::Placement);
+        if kind == ClockEventKind::Evergreen && self.grove.is_empty() {
+            let outgoing = self.outgoing_event_ids();
+            if self.seed_site_excluding(0, &outgoing).is_none() {
+                return Some(Unavailable::Placement);
+            }
         }
-        if kind == ClockEventKind::Tanks
-            && events::tanks::placement(
+        if kind == ClockEventKind::Tanks {
+            let outgoing = self.outgoing_event_ids();
+            if events::tanks::placement_excluding(
                 Layout::new(self.aspect_ratio()),
                 self.arena.world(),
                 Some(self.schedule.next_seed(ClockEventKind::Tanks)),
+                &outgoing,
             )
             .is_none()
-        {
-            return Some(Unavailable::Placement);
+            {
+                return Some(Unavailable::Placement);
+            }
         }
         // A visit to the board needs a stage, and a floor no stranded
         // spaceling roams. While the birds are at the board, Chess waits for
@@ -2312,10 +2365,14 @@ impl ClockState {
     }
 
     pub fn event_blocked_by_crow(&self, kind: ClockEventKind) -> bool {
-        matches!(
+        (matches!(
             kind,
-            ClockEventKind::Crow | ClockEventKind::Tanks | ClockEventKind::Chess
-        ) && self.crow_visit.is_some()
+            ClockEventKind::Crow
+                | ClockEventKind::Tanks
+                | ClockEventKind::Chess
+                | ClockEventKind::Cocoa
+        ) && self.crow_visit.is_some())
+            || (kind == ClockEventKind::Crow && self.event_kind() == Some(ClockEventKind::Cocoa))
     }
 
     pub fn event_blocked_by_tanks(&self, kind: ClockEventKind) -> bool {
@@ -2325,6 +2382,7 @@ impl ClockState {
                 | ClockEventKind::Crow
                 | ClockEventKind::Spider
                 | ClockEventKind::Chess
+                | ClockEventKind::Cocoa
         ) && self.event_kind() == Some(ClockEventKind::Tanks)
     }
 
@@ -2809,8 +2867,17 @@ impl ClockState {
                 .any(|kind| self.config.events.enabled(kind))
         {
             "Waiting for the duck to leave"
-        } else if self.crow_visit.is_some() && self.config.events.crow {
+        } else if ClockEventKind::ALL
+            .into_iter()
+            .any(|kind| self.config.events.enabled(kind) && self.event_blocked_by_crow(kind))
+        {
             "Crow is already visiting"
+        } else if self.event_kind() == Some(ClockEventKind::Tanks)
+            && ClockEventKind::ALL
+                .into_iter()
+                .any(|kind| self.config.events.enabled(kind) && self.event_blocked_by_tanks(kind))
+        {
+            "Tanks are active"
         } else if self.spider_visit.is_some()
             && ClockEventKind::ALL
                 .into_iter()
@@ -2999,12 +3066,18 @@ impl ClockState {
             } else {
                 self.floor.acquire(kind);
             }
+            let december = self
+                .reading
+                .and_then(ClockReading::date)
+                .is_some_and(|d| d.month() == 12);
             for tree in &mut self.grove {
                 tree.catch_snow(self.arena.world_mut().unwrap(), true);
             }
             self.last_snow = None;
             self.active_event = Some(ActiveEvent::Snow(Box::new(events::snow::Snow::new(
                 start,
+                self.config.snow_amount,
+                december,
                 &mut self.arena,
                 self.duck_visit.as_deref_mut(),
                 layout,
@@ -3012,6 +3085,23 @@ impl ClockState {
                 self.display,
                 &mut self.segments,
             ))));
+            return;
+        }
+        if kind == ClockEventKind::Cocoa {
+            let evergreen_xs: Vec<f32> = self
+                .arena
+                .world()
+                .map(|world| {
+                    self.grove
+                        .iter()
+                        .filter_map(|tree| world.motion(tree.ball()).map(|m| m.position.x))
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.floor.acquire(kind);
+            self.active_event = Some(ActiveEvent::Cocoa(Box::new(
+                events::cocoa::CocoaVisit::new(&mut self.arena, layout, seed, &evergreen_xs),
+            )));
             return;
         }
         if kind == ClockEventKind::Rain
@@ -3204,8 +3294,14 @@ impl ClockState {
         let stepping = if self.active_event.is_some() {
             true
         } else {
+            let december = self
+                .reading
+                .and_then(ClockReading::date)
+                .is_some_and(|d| d.month() == 12);
             if self.chess_invite_pending_until.is_none()
-                && let Some(kind) = self.schedule.due_event(self.heard_the_time())
+                && let Some(kind) = self
+                    .schedule
+                    .due_event_for_season(self.heard_the_time(), december)
             {
                 self.trigger_event(kind);
             }

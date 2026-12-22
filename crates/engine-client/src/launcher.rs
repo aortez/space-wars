@@ -695,7 +695,7 @@ mod tests {
             window.invoke_ui_action(UiAction::Controls.code());
             assert!(window.get_launcher_controls_visible());
             assert!(!window.get_launcher_settings_visible());
-            assert_eq!(at(), (Page::Events, 14));
+            assert_eq!(at(), (Page::Events, 15));
             window.set_launcher_controls_visible(false);
         };
 

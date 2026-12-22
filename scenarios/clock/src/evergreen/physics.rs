@@ -48,6 +48,7 @@ impl Branch {
                 ColliderSpec {
                     density: 0.,
                     friction: 1.0,
+                    collision_groups: crate::arena::SNOW_CATCH_COLLISION,
                     solver_groups: crate::events::snow::CATCH,
                     ..ColliderSpec::convex_polygon(
                         ColliderId::new(self.body.entity, FOLIAGE, i as u16),

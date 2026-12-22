@@ -294,6 +294,7 @@ fn site_clear(
     duck: Option<&crate::events::duck::DuckEvent>,
     floor: f32,
     x: f32,
+    extra_excluded: &[PhysicsId],
 ) -> bool {
     // Leave room for the full crown before disturbing the bank.
     if let Some(duck) = duck {
@@ -311,16 +312,19 @@ fn site_clear(
     world.is_none_or(|world| {
         let top = floor + CROWN_HEIGHT;
         let bottom = floor + 0.01;
+        let mut excluded = Vec::with_capacity(1 + extra_excluded.len());
+        // The face catches snow only. On a shallow display the
+        // crown's narrow tip sits in a gap between these cells.
+        excluded.push(PhysicsId::new(
+            crate::arena::ids::canonical::SNOW_DIGITS.start,
+        ));
+        excluded.extend_from_slice(extra_excluded);
         world.current_cuboid_is_clear(
             Vec2::new(x, (top + bottom) * 0.5),
             0.,
             Vec2::new(CROWN_RADIUS, (top - bottom) * 0.5),
             CollisionGroups::ALL,
-            // The face catches snow only. On a shallow display the
-            // crown's narrow tip sits in a gap between these cells.
-            &[PhysicsId::new(
-                crate::arena::ids::canonical::SNOW_DIGITS.start,
-            )],
+            &excluded,
         )
     })
 }
@@ -342,7 +346,7 @@ impl ClockState {
             // A visitor can enter after the first seed. Skip a newly
             // occupied site without disturbing a tree that already grew.
             let floor = Layout::new(self.config.aspect_ratio).floor_y;
-            if site_clear(Some(world), self.duck_visit.as_deref(), floor, x)
+            if site_clear(Some(world), self.duck_visit.as_deref(), floor, x, &[])
                 && let Ok(mut tree) =
                     Evergreen::new(slot, first.tree.support.generation, Planting::Seed)
             {
@@ -383,17 +387,32 @@ impl ClockState {
     }
 
     pub(crate) fn seed_site(&self, seed: u64) -> Option<f32> {
+        self.seed_site_excluding(seed, &[])
+    }
+
+    pub(crate) fn seed_site_excluding(
+        &self,
+        seed: u64,
+        extra_excluded: &[PhysicsId],
+    ) -> Option<f32> {
         let x = self.left_bank();
         let first = if seed & 1 == 0 { x } else { -x };
-        [first, -first].into_iter().find(|&x| self.bank_clear(x))
+        [first, -first]
+            .into_iter()
+            .find(|&x| self.bank_clear_excluding(x, extra_excluded))
     }
 
     fn bank_clear(&self, x: f32) -> bool {
+        self.bank_clear_excluding(x, &[])
+    }
+
+    fn bank_clear_excluding(&self, x: f32, extra_excluded: &[PhysicsId]) -> bool {
         site_clear(
             self.arena.world(),
             self.duck_visit.as_deref(),
             Layout::new(self.aspect_ratio()).floor_y,
             x,
+            extra_excluded,
         )
     }
 
@@ -453,7 +472,7 @@ impl Evergreen {
         )
     }
 
-    fn ball(&self) -> BodyId {
+    pub(crate) fn ball(&self) -> BodyId {
         self.body(0)
     }
 

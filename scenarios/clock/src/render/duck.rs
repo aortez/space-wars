@@ -1,8 +1,17 @@
 use super::*;
 use crate::events::duck::{ArenaTerrain, DuckView};
 
-pub(super) fn render(frame: &mut RenderFrame, event: &DuckView<'_>, debug: bool, layout: Layout) {
-    render_with_course(frame, event, debug, true, layout);
+pub(super) const CHRISTMAS_SCARF: RenderColor = RenderColor::rgb(0.86, 0.17, 0.19);
+
+pub(super) fn render(
+    frame: &mut RenderFrame,
+    event: &DuckView<'_>,
+    debug: bool,
+    layout: Layout,
+    christmas_lights: f32,
+    flash: f32,
+) {
+    render_with_course(frame, event, debug, true, layout, christmas_lights, flash);
 }
 
 pub(super) fn render_with_course(
@@ -11,6 +20,8 @@ pub(super) fn render_with_course(
     debug: bool,
     draw_course: bool,
     layout: Layout,
+    christmas_lights: f32,
+    flash: f32,
 ) {
     if draw_course {
         render_arena(frame, &event.terrain, event.arena_opacity());
@@ -20,7 +31,15 @@ pub(super) fn render_with_course(
         return;
     }
     render_portals_and_waypoints(frame, event, opacity, layout);
-    render_actor(frame, event, debug, opacity, layout);
+    render_actor(
+        frame,
+        event,
+        debug,
+        opacity,
+        layout,
+        christmas_lights,
+        flash,
+    );
 }
 
 pub(super) fn render_arena(frame: &mut RenderFrame, terrain: &ArenaTerrain, opacity: f32) {
@@ -245,6 +264,8 @@ fn render_actor(
     debug: bool,
     opacity: f32,
     layout: Layout,
+    christmas_lights: f32,
+    flash: f32,
 ) {
     let radius = event.radius;
     if debug && let Some(arc) = event.debug_arc() {
@@ -350,7 +371,22 @@ fn render_actor(
             scarf: event
                 .visitor()
                 .filter(|v| !v.returning)
-                .map(|v| visitor_scarf_color(v.scarf)),
+                .map(|v| visitor_scarf_color(v.scarf))
+                .or_else(|| {
+                    (christmas_lights > 0.0).then(|| {
+                        let scarf = RenderColor {
+                            a: christmas_lights,
+                            ..CHRISTMAS_SCARF
+                        };
+                        // `lightning::flash` skips translucent fills, so light
+                        // a fading scarf once here to match opaque lighting.
+                        if scarf.a < 1.0 {
+                            lightning::lit(scarf, actor_layer, flash)
+                        } else {
+                            scarf
+                        }
+                    })
+                }),
         },
         actor_layer,
         &place,
@@ -491,7 +527,7 @@ pub(super) fn silhouette(frame: &mut RenderFrame, pose: &Pose, place: &impl Fn(V
     silhouette_on_layer(frame, pose, ACTIVE_CELL_LAYER, place);
 }
 
-fn silhouette_on_layer(
+pub(super) fn silhouette_on_layer(
     frame: &mut RenderFrame,
     pose: &Pose,
     layer: i32,
@@ -583,6 +619,57 @@ fn silhouette_on_layer(
             );
         }
     }
+}
+
+/// Exact world-space `(min, max)` rectangles of every rendered duck pixel for
+/// silhouette clearance tests.
+#[cfg(test)]
+pub(crate) fn silhouette_rects(
+    position: Vec2,
+    radius: f32,
+    facing: f32,
+    stride: f32,
+    lean: f32,
+    hop: f32,
+) -> Vec<(Vec2, Vec2)> {
+    let pixel = radius * PIXEL;
+    let rise = hop * pixel;
+    let mut out = Vec::new();
+    for (row, cells) in ART.into_iter().enumerate() {
+        let lean_dx = lean * LEAN[row] * pixel;
+        let dip = lean * DIP[row] * pixel;
+        for (column, cell) in cells.bytes().enumerate() {
+            if !matches!(cell, b'Y' | b'O' | b'K') {
+                continue;
+            }
+            let offset_x = (column as f32 - MIDDLE) * pixel + lean_dx;
+            let min = position
+                + Vec2::new(
+                    if facing > 0.0 {
+                        offset_x
+                    } else {
+                        -offset_x - pixel
+                    },
+                    -radius + (8 - row) as f32 * pixel + rise - dip,
+                );
+            out.push((min, min + Vec2::new(pixel, pixel)));
+        }
+    }
+    let stride_dx = stride * pixel;
+    for (x, offset) in [(-2.0, stride_dx), (1.0, -stride_dx)] {
+        let offset_x = x * pixel + offset;
+        let min = position
+            + Vec2::new(
+                if facing > 0.0 {
+                    offset_x
+                } else {
+                    -offset_x - pixel * 2.0
+                },
+                -radius + rise,
+            );
+        out.push((min, min + Vec2::new(pixel * 2.0, pixel)));
+    }
+    out
 }
 
 /// Rain retains this shared geometry even after the player leaves. It is drawn

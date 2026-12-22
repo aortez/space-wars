@@ -390,6 +390,8 @@ pub struct ClockSettings {
     pub marquee_preset: ClockMarqueePreset,
     pub marquee_message: ClockMarqueeMessage,
     pub rain_amount: ClockRainAmount,
+    /// Chosen once per snowfall; live setting changes affect the next storm.
+    pub snow_amount: ClockSnowAmount,
     /// Chosen once at admission; live setting changes affect the next crow.
     pub crow_water_tolerance: ClockCrowWaterTolerance,
     /// Chosen once per visit; live setting changes affect the next duck.
@@ -546,6 +548,28 @@ impl ClockRainAmount {
             Self::Light => "Light",
             Self::Medium => "Medium",
             Self::Heavy => "Heavy",
+        }
+    }
+}
+
+/// Depth per Snow visit, independent of the global event frequency.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[repr(u8)]
+pub enum ClockSnowAmount {
+    #[default]
+    Varied = 0,
+    Flurry = 1,
+    Deep = 2,
+}
+
+impl ClockSnowAmount {
+    pub const ALL: [Self; 3] = [Self::Varied, Self::Flurry, Self::Deep];
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Varied => "Varied",
+            Self::Flurry => "Flurry",
+            Self::Deep => "Deep",
         }
     }
 }
@@ -888,10 +912,11 @@ pub enum ClockEventKind {
     Chess = 16,
     Snow = 17,
     Evergreen = 18,
+    Cocoa = 19,
 }
 
 impl ClockEventKind {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Falling,
         Self::ColorCycle,
         Self::Meltdown,
@@ -911,6 +936,7 @@ impl ClockEventKind {
         Self::Chess,
         Self::Snow,
         Self::Evergreen,
+        Self::Cocoa,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -934,6 +960,7 @@ impl ClockEventKind {
             Self::Chess => "chess",
             Self::Snow => "snow",
             Self::Evergreen => "evergreen",
+            Self::Cocoa => "cocoa",
         }
     }
 
@@ -958,6 +985,7 @@ impl ClockEventKind {
             Self::Chess => "Chess",
             Self::Snow => "Snow",
             Self::Evergreen => "Evergreen",
+            Self::Cocoa => "Cocoa",
         }
     }
 }
@@ -992,6 +1020,12 @@ pub struct ClockSnowState {
     pub drained: u64,
     pub reclaimed_water: u64,
     pub reclaimed_snow: u64,
+    /// Whether this snowfall uses deep snowpack accumulation.
+    #[serde(default)]
+    pub deep_drift: bool,
+    /// Peak packed snowdrift crest height above the floor, in millimeters.
+    #[serde(default)]
+    pub peak_drift_milli: u32,
 }
 
 /// Automatic event selection. Explicit previews also work for disabled events.
@@ -1017,6 +1051,7 @@ pub struct ClockEvents {
     pub chess: bool,
     pub snow: bool,
     pub evergreen: bool,
+    pub cocoa: bool,
 }
 
 impl Default for ClockEvents {
@@ -1041,6 +1076,7 @@ impl Default for ClockEvents {
             chess: true,
             snow: true,
             evergreen: true,
+            cocoa: true,
         }
     }
 }
@@ -1067,6 +1103,7 @@ impl ClockEvents {
             ClockEventKind::Chess => self.chess,
             ClockEventKind::Snow => self.snow,
             ClockEventKind::Evergreen => self.evergreen,
+            ClockEventKind::Cocoa => self.cocoa,
         }
     }
 }

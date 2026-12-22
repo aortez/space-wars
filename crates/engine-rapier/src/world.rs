@@ -1390,6 +1390,33 @@ impl PhysicsWorld {
         changed
     }
 
+    /// Rewrites every collider belonging to `entity` whose solver groups equal
+    /// `from` to `to`, leaving collision groups, sensors and queries intact.
+    pub fn replace_entity_solver_groups(
+        &mut self,
+        entity: PhysicsId,
+        from: CollisionGroups,
+        to: CollisionGroups,
+    ) -> usize {
+        let from = from.to_rapier();
+        let to = to.to_rapier();
+        if from == to {
+            return 0;
+        }
+        let mut changed = 0;
+        for entry in &self.colliders {
+            if entry.id.entity == entity && self.raw.colliders[entry.handle].solver_groups() == from
+            {
+                self.raw.colliders[entry.handle].set_solver_groups(to);
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            self.invalidate_gravity(GravityInvalidation::ExternalEdit);
+        }
+        changed
+    }
+
     /// Removes `surface_bits` from the solver filter of every collider whose
     /// solver memberships are not exactly `only_memberships`, preserving all
     /// other collision and solver group bits (such as `FIGHT` or wreck groups).

@@ -129,7 +129,7 @@ impl Owner {
                 | Self::Crow
                 | Self::Stranded
                 | Self::Chess
-                | Self::Event(ClockEventKind::Falling)
+                | Self::Event(ClockEventKind::Falling | ClockEventKind::Cocoa)
         )
     }
 
@@ -181,6 +181,7 @@ impl Owner {
             Self::Event(ClockEventKind::Meltdown) => {
                 Population::new(MAX_MELTDOWN_CELLS, MAX_MELTDOWN_CELLS)
             }
+            Self::Event(ClockEventKind::Cocoa) => crate::events::cocoa::BUDGET,
             Self::Event(_) => Population::NONE,
             Self::Evergreen => {
                 let ledges = count(&ids::canonical::WOOD_LEDGES);
@@ -240,7 +241,7 @@ impl Owner {
 
     /// The identities this owner's bodies take. While other owners keep the
     /// world, letting go removes whatever is left in them.
-    fn ranges(self) -> &'static [Range<u64>] {
+    pub(crate) fn ranges(self) -> &'static [Range<u64>] {
         use ids::canonical::*;
         match self {
             // A drain-joined visit holds both of Falling's walls. The same ids
@@ -253,7 +254,9 @@ impl Owner {
                 FALLING_WALLS,
                 FLAPS,
             ],
-            Self::Event(ClockEventKind::Snow | ClockEventKind::Evergreen) => &[SNOW, SNOW_DIGITS],
+            Self::Event(ClockEventKind::Snow | ClockEventKind::Evergreen) => {
+                &[SNOW, SNOW_DIGITS, SNOW_DRIFT, SNOWMAN]
+            }
             Self::Event(ClockEventKind::Aquarium) => &[AQUARIUM_LINER, AQUARIUM_DIGITS],
             Self::Event(ClockEventKind::Explosion) => &[EXPLOSION_CELLS],
             Self::Event(ClockEventKind::Coins) => &[COIN_CELLS, MAGPIE],
@@ -268,6 +271,7 @@ impl Owner {
                 &[FALLING_SEGMENTS, FALLING_LETTERS, FALLING_ARENA_WALLS]
             }
             Self::Event(ClockEventKind::Meltdown) => &[MELTDOWN_CELLS],
+            Self::Event(ClockEventKind::Cocoa) => &[COCOA_HEARTH, COCOA_DUCK, COCOA_CROW],
             Self::Event(_) => &[],
             Self::Soil => &[SOIL],
             Self::Evergreen => &[EVERGREEN, WOOD_LEDGES],
@@ -583,6 +587,21 @@ pub(crate) const fn holding(crows: u32) -> CollisionGroups {
 /// frame the spider climbs. It holds in view whatever meets it but the
 /// birds, which come and go over the frame from beyond it.
 pub(crate) const FRAME: CollisionGroups = CollisionGroups::new(u32::MAX, !BIRDS);
+
+/// Collision group bit reserved for snow-only catchers (`SNOW_DRIFT`,
+/// `SNOW_DIGITS`, and evergreen needle fans) that support snow and snowman
+/// tiers without obstructing duck clearance casts.
+pub(crate) const SNOW_CATCH: u32 = 1 << 14;
+
+/// Collision groups for snow-only catchers: visible to snow/snowman bodies and
+/// default `CollisionGroups::ALL` colliders, excluded from `DUCK_CLEARANCE_GROUPS`.
+pub(crate) const SNOW_CATCH_COLLISION: CollisionGroups = CollisionGroups::new(SNOW_CATCH, u32::MAX);
+
+/// Collision filter for duck ledge and clearance queries: sees all solid
+/// terrain, walls, flaps, and solid snowman tiers, while ignoring snow-only
+/// catchers that cannot physically push or support a duck.
+pub(crate) const DUCK_CLEARANCE_GROUPS: CollisionGroups =
+    CollisionGroups::new(u32::MAX, !SNOW_CATCH);
 
 fn remove_floor(world: &mut PhysicsWorld) {
     for id in ids::canonical::ARENA_FLOOR {
@@ -1681,6 +1700,10 @@ pub(crate) mod ids {
         pub(crate) const CHESS_DUCK: Range<u64> = 8802..8803;
         /// The crow that flies in to play at the chess board.
         pub(crate) const CHESS_CROW: Range<u64> = 8803..8804;
+        /// Fireside Cocoa: the stone hearth, the visiting duck and the visiting crow.
+        pub(crate) const COCOA_HEARTH: Range<u64> = 8810..8811;
+        pub(crate) const COCOA_DUCK: Range<u64> = 8811..8812;
+        pub(crate) const COCOA_CROW: Range<u64> = 8812..8813;
         /// Each tree has a separate range for its soil, root plate and wood.
         pub(crate) const EVERGREEN: Range<u64> =
             10_000..10_000 + crate::evergreen::BUDGET.bodies as u64;
@@ -1688,9 +1711,13 @@ pub(crate) mod ids {
         /// Only those with loose wood need one after the pilot leaves.
         pub(crate) const WOOD_LEDGES: Range<u64> =
             EVERGREEN.end..EVERGREEN.end + crate::fonts::MAX_DIGIT_CELLS as u64;
-        /// A single batch of snow with a compound of live face cells.
+        /// A single batch of snow with a compound of live face cells, plus
+        /// an optional deep-storm packed snowbank compound and solid snowman tiers.
         pub(crate) const SNOW: Range<u64> = 11_000..11_000 + crate::events::snow::LIMIT as u64;
         pub(crate) const SNOW_DIGITS: Range<u64> = 11_300..11_301;
+        pub(crate) const SNOW_DRIFT: Range<u64> = 11_301..11_302;
+        pub(crate) const SNOWMAN: Range<u64> =
+            11_302..11_302 + crate::events::snow::SNOWMAN_TIERS as u64;
         /// The duel, its monotonic material allocator and reserved conversion tail.
         pub(crate) const TANKS: Range<u64> = 20_000..60_000;
         /// Retained soil, the one resident today that outlives its admitting
@@ -1765,6 +1792,8 @@ pub(crate) mod ids {
             ("COIN_CELLS", COIN_CELLS),
             ("SNOW", SNOW),
             ("SNOW_DIGITS", SNOW_DIGITS),
+            ("SNOW_DRIFT", SNOW_DRIFT),
+            ("SNOWMAN", SNOWMAN),
             ("TANKS", TANKS),
             ("AQUARIUM_LINER", AQUARIUM_LINER),
             ("AQUARIUM_DIGITS", AQUARIUM_DIGITS),
@@ -1787,6 +1816,9 @@ pub(crate) mod ids {
             ("CHESS_BOARD", CHESS_BOARD),
             ("CHESS_DUCK", CHESS_DUCK),
             ("CHESS_CROW", CHESS_CROW),
+            ("COCOA_HEARTH", COCOA_HEARTH),
+            ("COCOA_DUCK", COCOA_DUCK),
+            ("COCOA_CROW", COCOA_CROW),
             ("SOIL", SOIL),
             ("TEST_OBSTACLES", TEST_OBSTACLES),
         ];

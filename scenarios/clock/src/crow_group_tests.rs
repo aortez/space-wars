@@ -120,6 +120,7 @@ fn crows_leave_one_at_a_time_and_the_last_ends_the_visit_once() {
             chess: false,
             snow: false,
             evergreen: false,
+            cocoa: false,
         };
         state.configure(settings);
         for _ in 0..60 {

@@ -573,6 +573,7 @@ pub(crate) fn only(kind: ClockEventKind) -> ClockEvents {
         chess: kind == ClockEventKind::Chess,
         snow: kind == ClockEventKind::Snow,
         evergreen: kind == ClockEventKind::Evergreen,
+        cocoa: kind == ClockEventKind::Cocoa,
     }
 }
 

@@ -1007,6 +1007,7 @@ fn live(
             marquee_preset: settings.clock.marquee_preset,
             marquee_message: settings.clock.marquee_message,
             rain_amount: settings.clock.rain_amount,
+            snow_amount: settings.clock.snow_amount,
             crow_water_tolerance: settings.clock.crow_water_tolerance,
             duck_brains: settings.clock.duck_brains,
             lamps: settings.clock.lamps,

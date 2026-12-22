@@ -30,6 +30,7 @@ fn ready(aspect: f32, seed: u64) -> ClockState {
                 chess: false,
                 snow: false,
                 evergreen: false,
+                cocoa: false,
                 ..Default::default()
             },
             ..Default::default()
@@ -317,6 +318,7 @@ fn disabled_events_and_off_profile_do_not_disable_player_visits_or_change_prefer
         chess: false,
         snow: false,
         evergreen: false,
+        cocoa: false,
     };
     ClockScenario::step(
         &mut state,
@@ -495,7 +497,8 @@ fn replacing_events_and_player_visits_resize_and_repeated_cleanup_are_bounded() 
             );
             assert_eq!(
                 state.event_kind(),
-                active_at_spawn.filter(|kind| *kind != ClockEventKind::Duck)
+                active_at_spawn
+                    .filter(|kind| !matches!(kind, ClockEventKind::Duck | ClockEventKind::Cocoa))
             );
             assert_eq!(
                 state.rain_state().is_some(),
@@ -505,12 +508,17 @@ fn replacing_events_and_player_visits_resize_and_repeated_cleanup_are_bounded() 
                 state.meltdown_state().is_some(),
                 active_at_spawn == Some(ClockEventKind::Meltdown)
             );
+            let max_bodies = if active_at_spawn == Some(ClockEventKind::Snow) {
+                crate::events::snow::BUDGET.bodies + 64
+            } else {
+                128
+            };
             assert!(
-                state.body_count() <= 128,
+                state.body_count() <= max_bodies,
                 "existing physical events are adopted"
             );
             ticks(&mut state, 60);
-            assert!(state.body_count() <= 128);
+            assert!(state.body_count() <= max_bodies);
             ClockScenario::step(&mut state, &[ClockAction::next_event()], Duration::ZERO);
             assert!(state.player_duck_state().is_some());
             assert_eq!(state.event_id(), event_id + 1);

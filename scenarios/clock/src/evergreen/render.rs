@@ -103,6 +103,7 @@ impl Evergreen {
         frame: &mut RenderFrame,
         inspect: bool,
         lights: f32,
+        tick: u64,
         cut: Option<(BodyId, Vec2, f32, Crosscut)>,
     ) {
         if inspect {
@@ -196,7 +197,12 @@ impl Evergreen {
                     && self.has_bulb(b, t.cell)
                     && self.connected(world, b)
                 {
-                    bulbs.push(pose.point(cell(t.cell)));
+                    let key = (self.slot as u64)
+                        .wrapping_mul(31)
+                        .wrapping_add((t.cell[0] as u32) as u64)
+                        .wrapping_mul(131)
+                        .wrapping_add((t.cell[1] as u32) as u64);
+                    bulbs.push((pose.point(cell(t.cell)), key));
                 }
             }
         }
@@ -209,7 +215,7 @@ impl Evergreen {
             crosscut(frame, mark, b.shape.width, hand, progress);
         }
         if !bulbs.is_empty() {
-            glow(frame, &bulbs, lights);
+            glow(frame, &bulbs, lights, tick);
         }
     }
 
@@ -227,27 +233,42 @@ impl Evergreen {
 
 /// Lay the amber light over the foliage first, then the little warm-white
 /// centers, all behind the snow. Radii are in the same meters as the fans.
-fn glow(frame: &mut RenderFrame, bulbs: &[Vec2], lights: f32) {
+/// Outer amber halos shimmer gently with scene `tick` (held still when paused),
+/// keyed by each bulb's stable resting cell so a broken branch never shifts
+/// another bulb's phase.
+fn glow(frame: &mut RenderFrame, bulbs: &[(Vec2, u64)], lights: f32, tick: u64) {
     const AMBER: Color = Color::rgb(1.0, 0.54, 0.10);
     const GOLD: Color = Color::rgb(1.0, 0.73, 0.24);
     const WARM_WHITE: Color = Color::rgb(1.0, 0.97, 0.79);
-    for (radius, alpha, color) in [
+    let seconds = tick as f32 / 60.0;
+    for (ring, (radius, alpha, color)) in [
         (1.70, 0.055, AMBER),
         (1.10, 0.095, AMBER),
         (0.64, 0.20, AMBER),
         (0.34, 0.94, GOLD),
         (0.19, 0.98, WARM_WHITE),
-    ] {
-        let fill = Color {
-            a: alpha * lights,
-            ..color
-        };
-        for bulb in bulbs {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for &(bulb, key) in bulbs {
+            let (r, a) = if ring < 3 {
+                let speed = 1.05 + 0.19 * (key % 5) as f32;
+                let phase = (key % 97) as f32 * 2.399_963;
+                let wave = 0.5 + 0.5 * libm::sinf(seconds * speed + phase);
+                (radius * (0.94 + 0.12 * wave), alpha * (0.78 + 0.30 * wave))
+            } else {
+                (radius, alpha)
+            };
+            let fill = Color {
+                a: (a * lights).min(1.0),
+                ..color
+            };
             frame.push_primitive(
                 crate::render::INACTIVE_CELL_LAYER,
                 RenderPrimitive::Circle(RenderCircle::filled(
                     RenderPoint::new(bulb.x, bulb.y),
-                    radius,
+                    r,
                     fill,
                 )),
             );

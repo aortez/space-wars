@@ -125,7 +125,7 @@ fn player_duck_is_observable_and_renders_through_both_production_adapters() {
                 .iter()
                 .filter(|event| event.blocked_by_player)
                 .count(),
-            3
+            4
         );
         assert!(current.body_count <= 10 && current.collider_count <= 10);
         let frames = scenario.render_frames(viewport);
@@ -439,6 +439,59 @@ fn player_joins_live_rain_and_keeps_visible_panels_through_cleanup_in_all_layout
                 )
                 .unwrap();
             }
+        }
+    }
+}
+
+#[test]
+fn player_duck_remains_visible_during_deep_snowpack() {
+    use crate::thruster_visual_tests::raster;
+    use engine_common::{ClockEventKind, ClockSnowAmount, ClockThemeChoice};
+    for (name, viewport) in [
+        ("hyperpixel", Viewport::new(800.0, 480.0)),
+        ("picade", Viewport::new(1024.0, 768.0)),
+        ("portrait", Viewport::new(480.0, 800.0)),
+    ] {
+        for join_during in [false, true] {
+            let mut scene = scenario(viewport);
+            let mut settings = scene.state.settings();
+            settings.snow_amount = ClockSnowAmount::Deep;
+            settings.theme = ClockThemeChoice::Normal;
+            scene.step(&[ClockAction::configure(settings)], Duration::ZERO);
+            if !join_during {
+                scene.step(&[ClockAction::toggle_player_duck(1)], Duration::ZERO);
+                for _ in 0..90 {
+                    scene.step(&[], Duration::from_nanos(16_666_667));
+                }
+            }
+            scene.step(
+                &[ClockAction::preview_event(ClockEventKind::Snow)],
+                Duration::ZERO,
+            );
+            assert_eq!(scene.state.event_kind(), Some(ClockEventKind::Snow));
+            for t in 1..=1860 {
+                if join_during && t == 1720 {
+                    scene.step(&[ClockAction::toggle_player_duck(1)], Duration::ZERO);
+                }
+                scene.step(&[], Duration::from_nanos(16_666_667));
+            }
+            let snow = scene.state.snow_state().expect("deep snow active");
+            assert!(
+                snow.deep_drift && snow.peak_drift_milli > 15_000,
+                "{name} join={join_during}: {snow:?}"
+            );
+            assert!(scene.state.player_duck_state().is_some());
+            let frames = scene.render_frames(viewport);
+            let img = raster(&frames[0], viewport);
+            let yellow = img
+                .as_slice()
+                .iter()
+                .filter(|p| p.r > 240 && p.g > 220 && p.b < 50)
+                .count();
+            assert!(
+                yellow >= 15,
+                "{name} join={join_during}: playable duck hidden by deep snowpack ({yellow} yellow px)"
+            );
         }
     }
 }

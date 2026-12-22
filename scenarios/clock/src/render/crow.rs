@@ -54,6 +54,18 @@ pub(super) const WING_BEAT: f32 = 6.0;
 
 const OUTLINE: RenderColor = RenderColor::rgb(0.35, 0.40, 0.51);
 const BLACK: RenderColor = RenderColor::rgb(0.08, 0.105, 0.18);
+pub(super) const CHRISTMAS_SCARF: RenderColor = RenderColor::rgb(0.18, 0.72, 0.36);
+
+pub(super) fn christmas_scarf(lights: f32) -> Option<RenderColor> {
+    (lights > 0.0).then(|| {
+        let mix = |a: f32, b: f32| a * (1.0 - lights) + b * lights;
+        RenderColor::rgb(
+            mix(BLACK.r, CHRISTMAS_SCARF.r),
+            mix(BLACK.g, CHRISTMAS_SCARF.g),
+            mix(BLACK.b, CHRISTMAS_SCARF.b),
+        )
+    })
+}
 const EYE: RenderColor = RenderColor::rgb(0.9, 0.94, 1.0);
 const HORN: RenderColor = RenderColor::rgb(0.48, 0.51, 0.57);
 
@@ -79,7 +91,7 @@ pub(super) struct Pose {
 }
 
 /// A crow of a visit to the face.
-pub(super) fn render(frame: &mut RenderFrame, crow: &Crow, layout: Layout) {
+pub(super) fn render(frame: &mut RenderFrame, crow: &Crow, layout: Layout, christmas_lights: f32) {
     silhouette(
         frame,
         &Pose {
@@ -92,7 +104,7 @@ pub(super) fn render(frame: &mut RenderFrame, crow: &Crow, layout: Layout) {
                 .then_some(crow.flight.wing),
             lean: crow.lean(),
             hop: 0.0,
-            scarf: None,
+            scarf: christmas_scarf(christmas_lights),
         },
     );
 }
@@ -133,7 +145,12 @@ pub(super) fn silhouette(frame: &mut RenderFrame, pose: &Pose) {
         for (column, ink) in pattern.bytes().enumerate() {
             let color = match ink {
                 b'O' => OUTLINE,
-                b'B' if !pose.pecking && row == 4 && pose.scarf.is_some() => {
+                b'B' if pose.scarf.is_some()
+                    && ((!pose.pecking && row == 4)
+                        || (pose.pecking
+                            && (row == 5 || row == 6)
+                            && (column == 8 || column == 9))) =>
+                {
                     pose.scarf.expect("scarf checked above")
                 }
                 b'B' => BLACK,

@@ -288,7 +288,8 @@ fn previews_replacements_resize_and_repeats_are_bounded_and_deterministic() {
             if matches!(
                 kind,
                 ClockEventKind::Crow | ClockEventKind::Spider | ClockEventKind::Evergreen
-            ) {
+            ) || state.evergreen().is_some()
+            {
                 // Its bodies are the arena's, and nothing else is left.
                 assert_eq!(
                     (state.body_count(), state.collider_count()),
