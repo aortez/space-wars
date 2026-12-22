@@ -267,6 +267,7 @@ mod tests {
                     generation: Some(10),
                     recipe: None,
                     notes: None,
+                    mask_water_map: false,
                 },
                 C3Genome::random(seed, 0),
             )

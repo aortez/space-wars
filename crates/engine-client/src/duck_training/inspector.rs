@@ -605,6 +605,7 @@ impl View {
                 generation: Some(generation),
                 recipe: Some(creature_task::recipe_id(task).to_owned()),
                 notes: None,
+                mask_water_map: self.config.mask_water_map,
             },
             (*genome).clone(),
         )

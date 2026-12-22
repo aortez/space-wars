@@ -493,15 +493,50 @@ pub struct GenerationSummary {
     pub swim: Option<SwimSummary>,
 }
 
+/// Evaluation context under which a [`LiveChampion`] qualified.
+/// Changing any of these fields (including tier graduation or toggling
+/// `mask_water_map`) triggers revalidation or expiration of the incumbent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveChampionContext {
+    pub tier: Option<u8>,
+    pub case_mix: Vec<CoursePattern>,
+    pub cases_per_generation: usize,
+    pub curriculum_review: CurriculumReviewMode,
+    pub mirror_aggregation: MirrorAggregation,
+    pub mask_water_map: bool,
+}
+
+impl LiveChampionContext {
+    fn from_config(config: &TrainerConfig, tier: Option<u8>) -> Self {
+        let case_mix = match tier {
+            Some(t) => vec![
+                CoursePattern::from_task_tier(config.task, t).expect("clamped curriculum tier"),
+            ],
+            None => config.case_mix.clone(),
+        };
+        Self {
+            tier,
+            case_mix,
+            cases_per_generation: config.cases_per_generation,
+            curriculum_review: config.curriculum_review,
+            mirror_aggregation: config.mirror_aggregation,
+            mask_water_map: config.mask_water_map,
+        }
+    }
+}
+
 /// Separate live Clock candidate tracked independently of the dry curriculum
-/// benchmark champion: requires demonstrated two-way swimming alongside dry
-/// retention so marginal early swim scores never veto dry tier progress while
-/// deployment still selects a verified swimmer.
+/// benchmark champion: requires demonstrated two-way swimming alongside
+/// current-tier dry retention and earlier-tier reviews so marginal early swim
+/// scores never veto dry tier progress while deployment still selects a
+/// verified swimmer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LiveChampion {
     pub genome: String,
     pub generation: u32,
+    pub context: LiveChampionContext,
     pub dry_fitness: Fitness,
     pub swim_both_ways: u32,
     pub swim_completed: u32,
@@ -516,11 +551,18 @@ pub struct SwimSummary {
     pub submerged_case: bool,
     pub completion_fraction: f32,
     pub both_ways_fraction: f32,
-    pub underwater_fraction: f32,
+    /// Fraction of visits reaching the underwater target (`None` on surface-only draws).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underwater_fraction: Option<f32>,
     pub surface_fraction: f32,
     pub far_bank_fraction: f32,
     pub mean_stages: f32,
     pub mean_leg_progress: f32,
+    pub mean_max_submerged: f32,
+    pub mean_dive_ticks: f32,
+    pub mean_swim_strokes: f32,
+    /// Mean submerged ticks per visit where held Jump suppressed an available Dive request.
+    pub mean_suppressed_dive_ticks: f32,
     pub nes_pairs: u32,
     pub nes_dry_ties: u32,
     pub nes_conflicts: u32,
@@ -1139,11 +1181,23 @@ impl Trainer {
         store::load_genome(dir, id)
     }
 
-    /// The run's latest champion.
+    /// The run's latest dry champion.
     pub fn read_champion(dir: &Path) -> Result<C3Genome, String> {
         let state = store::Checkpoint::load(dir)?;
         let latest = state.latest(dir)?.ok_or("No generation has finished")?;
         Self::read_genome(dir, &latest.champion.genome)
+    }
+
+    /// The run's latest dual-qualified live swimmer candidate, returning an
+    /// explicit error when none has qualified under the run's current context.
+    pub fn read_live_champion(dir: &Path) -> Result<(LiveChampion, C3Genome), String> {
+        let state = store::Checkpoint::load(dir)?;
+        let live = state
+            .live_champion
+            .clone()
+            .ok_or_else(|| "No qualified live swimmer champion recorded for this run".to_owned())?;
+        let genome = Self::read_genome(dir, &live.genome)?;
+        Ok((live, genome))
     }
 
     /// Loads compatible C3 genomes from an existing saved run (without requiring
@@ -1411,16 +1465,18 @@ impl Trainer {
             .configure(config.worker_config())
             .map_err(reason)?;
         let prev_effective = self.state.effective_config();
-        let eval_changed = self.latest.is_some()
+        let dry_eval_changed = self.latest.is_some()
             && (config.cases_per_generation != prev_effective.cases_per_generation
                 || config.auto_curriculum != prev_effective.auto_curriculum
                 || active_tier != self.state.curriculum_tier
                 || config.case_mix != prev_effective.case_mix
                 || config.curriculum_review != prev_effective.curriculum_review
-                || config.mirror_aggregation != prev_effective.mirror_aggregation
-                || config.swim_lesson != prev_effective.swim_lesson
-                || config.swim_weight.to_bits() != prev_effective.swim_weight.to_bits()
-                || config.mask_water_map != prev_effective.mask_water_map);
+                || config.mirror_aggregation != prev_effective.mirror_aggregation);
+        let swim_breeding_changed = self.latest.is_some()
+            && (config.swim_lesson != prev_effective.swim_lesson
+                || (config.swim_lesson
+                    && (config.swim_weight.to_bits() != prev_effective.swim_weight.to_bits()
+                        || config.mask_water_map != prev_effective.mask_water_map)));
         let islands_changed = self.latest.is_some() && {
             let parent_count = self.population.len();
             let prev_n = prev_effective
@@ -1429,7 +1485,10 @@ impl Trainer {
             let next_n = config.effective_islands().min((parent_count / 2).max(1));
             prev_n != next_n || (!self.nes.islands.is_empty() && self.nes.islands.len() != next_n)
         };
-        let reset_nes_before_breed = eval_changed || islands_changed || !config.adaptive_mutation;
+        let reset_nes_before_breed = dry_eval_changed
+            || swim_breeding_changed
+            || islands_changed
+            || !config.adaptive_mutation;
         let empty_nes = selection::NesState::default();
         let (breed_nes, breed_bases): (&selection::NesState, &[Option<Arc<C3Genome>>]) =
             if reset_nes_before_breed {
@@ -1569,6 +1628,7 @@ impl Trainer {
             None
         };
         let swim_visit_count = swim_eval.as_ref().map_or(0, |(_, prog, _, _)| prog.len());
+        let use_swim_selection = config.swim_lesson && config.swim_weight > 0.0;
         let ranked = selection::rank(&fitness, first_child);
         let leader = ranked[0];
         let (leader_island, dry_leader_arm) = if leader < first_child {
@@ -1577,18 +1637,19 @@ impl Trainer {
             let meta = &plan.children[leader - first_child];
             (meta.island, Some(meta.arm))
         };
-        let (blended_leader, leader_arm) = if let Some((_, _, _, sel_keys)) = &swim_eval {
-            let bl = selection::rank(sel_keys, first_child)[0];
-            let arm = (bl >= first_child).then(|| plan.children[bl - first_child].arm);
-            (bl, arm)
-        } else {
-            (leader, dry_leader_arm)
-        };
+        let (blended_leader, leader_arm) =
+            if use_swim_selection && let Some((_, _, _, sel_keys)) = &swim_eval {
+                let bl = selection::rank(sel_keys, first_child)[0];
+                let arm = (bl >= first_child).then(|| plan.children[bl - first_child].arm);
+                (bl, arm)
+            } else {
+                (leader, dry_leader_arm)
+            };
         let mut phase = self.state.phase.clone();
         let mut checked = 0usize;
         let mut effective_override = self.state.champion_override;
         let mut rebaselined_best = None;
-        if eval_changed && let Some(last) = self.latest.as_ref() {
+        if dry_eval_changed && let Some(last) = self.latest.as_ref() {
             let champ_genome = Arc::new(store::load_genome(&self.dir, &last.champion.genome)?);
             let (rebaselined, refreshed_best, extra) = self.rebaseline_champion(
                 &config,
@@ -1660,7 +1721,7 @@ impl Trainer {
                 check.fitness,
                 generation,
             ))
-        } else if eval_changed && champion.fitness.worse.exits >= grad_threshold {
+        } else if dry_eval_changed && champion.fitness.worse.exits >= grad_threshold {
             let champ_genome = if champion.genome == population[leader].id() {
                 population[leader].clone()
             } else {
@@ -1754,35 +1815,100 @@ impl Trainer {
                 / fitness.len() as f64)
                 .sqrt()
         });
-        let mut next_live_champion = self.state.live_champion.clone();
+        let mut next_live_champion = if config.swim_lesson {
+            self.state.live_champion.clone()
+        } else {
+            None
+        };
         let mut live_champion_genome: Option<Arc<C3Genome>> = None;
         if let Some((_, _, swim_fitness, _)) = &swim_eval {
-            let cand_swim = swim_fitness[blended_leader];
-            let cand_id = population[blended_leader].id();
-            let incumbent_id = next_live_champion.as_ref().map(|c| c.genome.as_str());
-            let worth_checking = cand_swim.worse.completed
-                && incumbent_id != Some(cand_id)
-                && next_live_champion.as_ref().is_none_or(|inc| {
-                    inc.swim_both_ways < 3 || fitness[blended_leader] >= inc.dry_fitness
-                });
-            if worth_checking {
-                let (cand_live, extra) = self.evaluate_live_champion(
-                    &config,
+            let live_context = LiveChampionContext::from_config(&config, next_tier);
+            let mut live_eval_config = config.clone();
+            live_eval_config.case_mix = live_context.case_mix.clone();
+            let benchmark_dry_exits = next_override.unwrap_or(champion.fitness).worse.exits;
+            let same_tier_as_robust = curriculum_graduation.is_none();
+
+            // Revalidate or expire any incumbent whose evaluation context no longer matches
+            // (e.g. after curriculum graduation, case-mix/cases_per_generation edit, or mask change).
+            if let Some(inc) = next_live_champion.clone()
+                && inc.context != live_context
+            {
+                let inc_genome = Arc::new(store::load_genome(&self.dir, &inc.genome)?);
+                let (rechecked, extra) = self.evaluate_live_champion(
+                    &live_eval_config,
                     generation,
-                    active_tier,
-                    &population[blended_leader],
-                    (blended_leader == leader)
+                    next_tier,
+                    &live_context,
+                    benchmark_dry_exits,
+                    &inc_genome,
+                    (same_tier_as_robust && inc.genome == population[leader].id())
                         .then(|| robust.as_ref())
                         .flatten(),
                 )?;
                 checked += extra;
-                if let Some(candidate) = cand_live {
-                    let promote_live = next_live_champion
-                        .as_ref()
-                        .is_none_or(|inc| live_champion_key(&candidate) > live_champion_key(inc));
-                    if promote_live {
-                        live_champion_genome = Some(population[blended_leader].clone());
-                        next_live_champion = Some(candidate);
+                next_live_champion = rechecked;
+            }
+
+            // Consider the blended leader (or dry leader if it completed both swim doors).
+            let challenger_slot = if swim_fitness[blended_leader].worse.completed {
+                Some(blended_leader)
+            } else if blended_leader != leader && swim_fitness[leader].worse.completed {
+                Some(leader)
+            } else {
+                None
+            };
+            if let Some(slot) = challenger_slot {
+                let cand_id = population[slot].id();
+                let incumbent_id = next_live_champion.as_ref().map(|c| c.genome.as_str());
+                if incumbent_id != Some(cand_id) {
+                    let (cand_live, extra) = self.evaluate_live_champion(
+                        &live_eval_config,
+                        generation,
+                        next_tier,
+                        &live_context,
+                        benchmark_dry_exits,
+                        &population[slot],
+                        (same_tier_as_robust && slot == leader)
+                            .then(|| robust.as_ref())
+                            .flatten(),
+                    )?;
+                    checked += extra;
+                    if let Some(candidate) = cand_live {
+                        let promote_live = if let Some(inc) = next_live_champion.as_ref() {
+                            // Compare challenger and incumbent head-to-head on the exact same
+                            // fresh dry and wet cases so a stale or lucky draw cannot block progress.
+                            let inc_genome = Arc::new(store::load_genome(&self.dir, &inc.genome)?);
+                            let (inc_fresh, extra_inc) = self.evaluate_live_champion(
+                                &live_eval_config,
+                                generation,
+                                next_tier,
+                                &live_context,
+                                benchmark_dry_exits,
+                                &inc_genome,
+                                (same_tier_as_robust && inc.genome == population[leader].id())
+                                    .then(|| robust.as_ref())
+                                    .flatten(),
+                            )?;
+                            checked += extra_inc;
+                            match inc_fresh {
+                                Some(fresh_inc) => {
+                                    if live_champion_key(&candidate) > live_champion_key(&fresh_inc)
+                                    {
+                                        true
+                                    } else {
+                                        next_live_champion = Some(fresh_inc);
+                                        false
+                                    }
+                                }
+                                None => true,
+                            }
+                        } else {
+                            true
+                        };
+                        if promote_live {
+                            live_champion_genome = Some(population[slot].clone());
+                            next_live_champion = Some(candidate);
+                        }
                     }
                 }
             }
@@ -1800,7 +1926,7 @@ impl Trainer {
                 .child_ranges
                 .get(island_idx)
                 .map_or_else(|| plan.parent_ranges[island_idx].len(), |r| r.len());
-            let kept_idx = if let Some((_, _, _, sel_keys)) = &swim_eval {
+            let kept_idx = if use_swim_selection && let Some((_, _, _, sel_keys)) = &swim_eval {
                 selection::keep_subset(&candidates, sel_keys, &population, first_child, target_len)
             } else {
                 selection::keep_subset(&candidates, &fitness, &population, first_child, target_len)
@@ -1812,7 +1938,11 @@ impl Trainer {
                 kept_idx
                     .into_iter()
                     .map(|idx| {
-                        let sel = swim_eval.as_ref().map(|(_, _, _, sk)| sk[idx]);
+                        let sel = if use_swim_selection {
+                            swim_eval.as_ref().map(|(_, _, _, sk)| sk[idx])
+                        } else {
+                            None
+                        };
                         (population[idx].clone(), (fitness[idx], sel))
                     })
                     .collect(),
@@ -1838,17 +1968,25 @@ impl Trainer {
                     (
                         population[idx].clone(),
                         fitness[idx],
-                        swim_eval.as_ref().map(|(_, _, _, sk)| sk[idx]),
+                        if use_swim_selection {
+                            swim_eval.as_ref().map(|(_, _, _, sk)| sk[idx])
+                        } else {
+                            None
+                        },
                     )
                 } else {
                     (
                         Arc::new(store::load_genome(&self.dir, &champion.genome)?),
                         champion.fitness,
-                        swim_eval.as_ref().map(|_| SelectionKey {
-                            blended_rank: 0,
-                            dry: champion.fitness,
-                            swim: DuckSwimPairFitness::default(),
-                        }),
+                        if use_swim_selection {
+                            swim_eval.as_ref().map(|_| SelectionKey {
+                                blended_rank: 0,
+                                dry: champion.fitness,
+                                swim: DuckSwimPairFitness::default(),
+                            })
+                        } else {
+                            None
+                        },
                     )
                 };
             if let Some(slot) = island_survivors[target_champion_island].last_mut() {
@@ -1869,7 +2007,7 @@ impl Trainer {
 
         let mut survivors = Vec::with_capacity(config.population);
         let mut survivor_fitness = Vec::with_capacity(config.population);
-        let mut survivor_selection_keys = if swim_eval.is_some() {
+        let mut survivor_selection_keys = if use_swim_selection && swim_eval.is_some() {
             Vec::with_capacity(config.population)
         } else {
             Vec::new()
@@ -1898,7 +2036,7 @@ impl Trainer {
             let slot = first_child + c_idx;
             let entry = &mut arm_stats[meta.arm.index()];
             entry.children += 1;
-            let beat = if let Some((_, _, _, sel_keys)) = &swim_eval {
+            let beat = if use_swim_selection && let Some((_, _, _, sel_keys)) = &swim_eval {
                 sel_keys[slot] > sel_keys[meta.parent_slot]
             } else {
                 fitness[slot] > fitness[meta.parent_slot]
@@ -1943,7 +2081,7 @@ impl Trainer {
             self.nes.clone()
         };
         let mut next_nes_bases = plan.nes_bases.clone();
-        if eval_changed || curriculum_graduation.is_some() {
+        if dry_eval_changed || swim_breeding_changed || curriculum_graduation.is_some() {
             next_portfolio.reset();
         }
         let mut nes_pair_count = 0u32;
@@ -1954,7 +2092,7 @@ impl Trainer {
             next_nes.reset();
             next_nes_bases.clear();
         } else if !plan.children.is_empty() {
-            if !eval_changed {
+            if !(dry_eval_changed || swim_breeding_changed) {
                 next_portfolio.observe(&arm_stats, leader_arm);
             }
             if next_nes.islands.len() > num_islands {
@@ -2386,13 +2524,19 @@ impl Trainer {
     /// Evaluates a candidate live Clock swimmer on 4 fresh held-out composite
     /// swim pairs (3 submerged + 1 surface-only = 8 visits) plus dry robust
     /// and earlier-tier retention checks. Returns `Ok((Some(LiveChampion), visits))`
-    /// only when dry retention passes and the candidate completes at least 2/4
-    /// held-out swim pairs in both directions.
+    /// only when:
+    /// 1. The candidate completes at least 2/4 held-out swim pairs in both directions,
+    /// 2. Current-tier worse-door exits meet `((benchmark_dry_exits * 3) / 4).max(1)`
+    ///    (never allowing a zero-exit swimmer to qualify), and
+    /// 3. Earlier-tier review retention passes when active.
+    #[allow(clippy::too_many_arguments)]
     fn evaluate_live_champion(
         &self,
         config: &TrainerConfig,
         generation: u32,
         active_tier: Option<u8>,
+        context: &LiveChampionContext,
+        benchmark_dry_exits: u32,
         candidate: &Arc<C3Genome>,
         reusable_robust: Option<&RobustCheck>,
     ) -> Result<(Option<LiveChampion>, usize), String> {
@@ -2455,13 +2599,15 @@ impl Trainer {
                 check.review.as_ref().is_none_or(|r| r.passed),
             )
         };
-        if !review_passed {
+        let min_live_dry_exits = ((benchmark_dry_exits as usize * 3) / 4).max(1) as u32;
+        if !review_passed || dry_fitness.worse.exits < min_live_dry_exits {
             return Ok((None, total_checked));
         }
         Ok((
             Some(LiveChampion {
                 genome: candidate.id().into(),
                 generation,
+                context: context.clone(),
                 dry_fitness,
                 swim_both_ways,
                 swim_completed,
@@ -2541,7 +2687,9 @@ impl Trainer {
         let mut nes_pairs = Vec::new();
         let mut nes_bases = Vec::with_capacity(num_islands);
         let mut nes_invalidated = Vec::with_capacity(num_islands);
-        let use_selection_keys = self.state.selection_keys.len() == self.population.len();
+        let use_selection_keys = config.swim_lesson
+            && config.swim_weight > 0.0
+            && self.state.selection_keys.len() == self.population.len();
         for (island_idx, (p_range, c_range)) in parent_ranges.iter().zip(&child_ranges).enumerate()
         {
             let p_fit = &self.state.fitness[p_range.clone()];
@@ -2831,16 +2979,30 @@ fn summarize_swim_generation(
         .iter()
         .map(|p| p.leg_progress_milli as f32 / 1000.0)
         .sum();
+    let max_submerged_sum: f32 = progress
+        .iter()
+        .map(|p| p.max_submerged_milli as f32 / 1000.0)
+        .sum();
+    let dive_ticks_sum: f32 = progress.iter().map(|p| p.dive_ticks as f32).sum();
+    let swim_strokes_sum: f32 = progress.iter().map(|p| p.swim_strokes as f32).sum();
+    let suppressed_dive_sum: f32 = progress
+        .iter()
+        .map(|p| p.suppressed_dive_ticks as f32)
+        .sum();
     let best_swim = pair_fitness.iter().copied().max().unwrap_or_default();
     SwimSummary {
         submerged_case,
         completion_fraction: completed / visits,
         both_ways_fraction: both_ways / pairs,
-        underwater_fraction: underwater / visits,
+        underwater_fraction: submerged_case.then_some(underwater / visits),
         surface_fraction: surface / visits,
         far_bank_fraction: far_bank / visits,
         mean_stages: stages_sum / visits,
         mean_leg_progress: leg_sum / visits,
+        mean_max_submerged: max_submerged_sum / visits,
+        mean_dive_ticks: dive_ticks_sum / visits,
+        mean_swim_strokes: swim_strokes_sum / visits,
+        mean_suppressed_dive_ticks: suppressed_dive_sum / visits,
         nes_pairs,
         nes_dry_ties,
         nes_conflicts,

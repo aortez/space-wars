@@ -2125,5 +2125,164 @@ fn swim_lesson_trains_resumes_deterministically_logs_nes_diagnostics_and_respect
     assert_eq!(masked.population[0].parameter_count(), 19_836);
     let m_g1 = masked.run_generation().unwrap();
     assert!(m_g1.config.mask_water_map);
-    assert!(m_g1.swim.is_some());
+    let m_swim = m_g1.swim.as_ref().expect("masked swim summary recorded");
+    assert_eq!(m_swim.underwater_fraction.is_some(), m_swim.submerged_case);
+    assert!(m_swim.mean_max_submerged.is_finite() && m_swim.mean_max_submerged >= 0.0);
+    assert!(m_swim.mean_dive_ticks.is_finite() && m_swim.mean_dive_ticks >= 0.0);
+    assert!(m_swim.mean_swim_strokes.is_finite() && m_swim.mean_swim_strokes >= 0.0);
+    assert!(
+        m_swim.mean_suppressed_dive_ticks.is_finite() && m_swim.mean_suppressed_dive_ticks >= 0.0
+    );
+}
+
+#[test]
+fn swim_zero_weight_matches_dry_selection_and_edits_do_not_rebaseline_dry_champion() {
+    let dry_dir = tempfile::tempdir().unwrap();
+    let zero_dir = tempfile::tempdir().unwrap();
+    let base_cfg = TrainerConfig {
+        task: CreatureTask::ClockDuck,
+        population: 6,
+        islands: 2,
+        migration_interval: 0,
+        seed: 23,
+        generations: 4,
+        tournament: 2,
+        case_mix: vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)],
+        cases_per_generation: 1,
+        workers: 2,
+        auto_curriculum: true,
+        curriculum_review: CurriculumReviewMode::PrimaryRobustRetention,
+        swim_lesson: false,
+        swim_weight: 0.0,
+        mask_water_map: false,
+        ..TrainerConfig::default()
+    };
+    let zero_cfg = TrainerConfig {
+        swim_lesson: true,
+        swim_weight: 0.0,
+        ..base_cfg.clone()
+    };
+
+    let mut dry_trainer = Trainer::new(base_cfg, dry_dir.path().to_path_buf()).unwrap();
+    let mut zero_trainer = Trainer::new(zero_cfg, zero_dir.path().to_path_buf()).unwrap();
+    for _ in 0..3 {
+        let d = dry_trainer.run_generation().unwrap();
+        let z = zero_trainer.run_generation().unwrap();
+        assert_eq!(z.champion, d.champion);
+        assert_eq!(z.phase, d.phase);
+        assert_eq!(zero_trainer.state.population, dry_trainer.state.population);
+        assert_eq!(zero_trainer.state.fitness, dry_trainer.state.fitness);
+        assert!(zero_trainer.state.selection_keys.is_empty());
+        let swim = z
+            .swim
+            .as_ref()
+            .expect("zero-weight still logs swim telemetry");
+        assert_eq!(swim.nes_wet_decided, 0);
+    }
+
+    // Editing only swim_weight and mask_water_map must NOT reset dry PhaseTracker or
+    // rebaseline the dry champion (champion_override stays untouched).
+    let phase_before = zero_trainer.state.phase.clone();
+    let override_before = zero_trainer.state.champion_override;
+    let champ_before = zero_trainer.latest.as_ref().unwrap().champion.clone();
+    let mut edited_cfg = zero_trainer.config().clone();
+    edited_cfg.swim_weight = 0.20;
+    edited_cfg.mask_water_map = true;
+    Trainer::submit_edit(zero_dir.path(), edited_cfg).unwrap();
+    let g4 = zero_trainer.run_generation().unwrap();
+    assert!(g4.config.mask_water_map);
+    assert!((g4.config.swim_weight - 0.20).abs() < 1e-6);
+    assert_eq!(zero_trainer.state.champion_override, override_before);
+    // Dry champion is only changed by an actual dry promotion, never rebaselined by a swim edit.
+    if g4.robust.as_ref().is_none_or(|r| !r.promoted) {
+        assert_eq!(g4.champion, champ_before);
+        assert_eq!(
+            zero_trainer.state.phase.since_improvement(),
+            phase_before.since_improvement() + 1
+        );
+    }
+}
+
+#[test]
+fn live_champion_enforces_dry_retention_revalidates_on_context_change_and_survives_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = TrainerConfig {
+        task: CreatureTask::ClockDuck,
+        population: 4,
+        islands: 1,
+        migration_interval: 0,
+        seed: 31,
+        generations: 3,
+        tournament: 2,
+        case_mix: vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)],
+        cases_per_generation: 1,
+        workers: 2,
+        auto_curriculum: true,
+        curriculum_review: CurriculumReviewMode::PrimaryRobustRetention,
+        swim_lesson: true,
+        swim_weight: 0.20,
+        mask_water_map: false,
+        ..TrainerConfig::default()
+    };
+    let mut trainer = Trainer::new(cfg.clone(), dir.path().to_path_buf()).unwrap();
+    let g1 = trainer.run_generation().unwrap();
+    // Untrained gen-1 genomes have 0 exits and no completed swims -> no LiveChampion.
+    assert!(trainer.state.live_champion.is_none());
+    assert!(Trainer::read_live_champion(dir.path()).is_err());
+
+    // Verify zero-exit swimmer is rejected even if benchmark_dry_exits == 0:
+    // min_live_dry_exits = ((0 * 3) / 4).max(1) == 1.
+    let cand = Arc::clone(&trainer.population[0]);
+    let ctx = LiveChampionContext::from_config(&cfg, Some(0));
+    let (res, visits) = trainer
+        .evaluate_live_champion(&cfg, 1, Some(0), &ctx, 0, &cand, None)
+        .unwrap();
+    assert!(visits >= 8);
+    assert!(res.is_none(), "untrained zero-exit duck must not qualify");
+
+    // Seed a valid LiveChampion into the checkpoint with matching context and verify resume preserves it.
+    drop(trainer);
+    let seeded_live = LiveChampion {
+        genome: g1.champion.genome.clone(),
+        generation: 1,
+        context: ctx.clone(),
+        dry_fitness: g1.champion.fitness,
+        swim_both_ways: 3,
+        swim_completed: 7,
+        swim_visits: 8,
+        swim_median: DuckSwimPairFitness::default(),
+    };
+    let mut ckpt = store::Checkpoint::load(dir.path()).unwrap();
+    ckpt.live_champion = Some(seeded_live.clone());
+    let ckpt_bytes = serde_json::to_vec(&ckpt).unwrap();
+    std::fs::write(dir.path().join("checkpoint.json"), ckpt_bytes).unwrap();
+    let (read_live, read_genome) = Trainer::read_live_champion(dir.path()).unwrap();
+    assert_eq!(read_live, seeded_live);
+    assert_eq!(read_genome.id(), g1.champion.genome);
+    let mut resumed = Trainer::resume(dir.path().to_path_buf()).unwrap();
+    assert_eq!(resumed.state.live_champion.as_ref(), Some(&seeded_live));
+
+    // Flipping mask_water_map mismatches LiveChampionContext -> next generation revalidates and
+    // expires the stale incumbent cleanly instead of keeping it across changed evaluation settings.
+    let mut masked_cfg = cfg.clone();
+    masked_cfg.mask_water_map = true;
+    Trainer::submit_edit(dir.path(), masked_cfg).unwrap();
+    let g2 = resumed.run_generation().unwrap();
+    assert!(g2.config.mask_water_map);
+    assert!(
+        resumed.state.live_champion.is_none(),
+        "stale LiveChampion from unmasked context must expire when revalidation fails under mask change"
+    );
+
+    // Turning swim_lesson off also clears any retained LiveChampion.
+    resumed.state.live_champion = Some(LiveChampion {
+        context: LiveChampionContext::from_config(&g2.config, Some(0)),
+        ..seeded_live
+    });
+    let mut dry_only_cfg = g2.config.clone();
+    dry_only_cfg.swim_lesson = false;
+    Trainer::submit_edit(dir.path(), dry_only_cfg).unwrap();
+    let g3 = resumed.run_generation().unwrap();
+    assert!(g3.swim.is_none());
+    assert!(resumed.state.live_champion.is_none());
 }

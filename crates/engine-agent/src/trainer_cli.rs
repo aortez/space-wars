@@ -204,9 +204,13 @@ pub(super) enum BrainCommand {
         /// Human-friendly name for this brain (also derives its slug).
         #[arg(long)]
         name: String,
-        /// Optional genome file path or ID within the run. Defaults to the latest champion.
-        #[arg(long, value_name = "FILE_OR_ID")]
+        /// Optional genome file path or ID within the run. Defaults to the latest dry champion.
+        #[arg(long, value_name = "FILE_OR_ID", conflicts_with = "live")]
         genome: Option<String>,
+        /// Promote the run's dual-qualified live swimmer candidate instead of the dry champion
+        /// (returns an error if none has qualified).
+        #[arg(long, conflicts_with = "genome")]
+        live: bool,
         /// Override the C3 brain library directory. Defaults to `<config-dir>/training/creature-brains`.
         #[arg(long)]
         library: Option<PathBuf>,
@@ -845,14 +849,27 @@ fn run_brain_command(action: BrainCommand) -> Result<(), Box<dyn std::error::Err
             run_dir,
             name,
             genome,
+            live,
             library,
             out,
             compress,
             notes,
             overwrite,
         } => {
+            let selector = if live {
+                creature_brains::RunBrainSelector::LiveChampion
+            } else if let Some(spec) = genome.as_deref() {
+                creature_brains::RunBrainSelector::Genome(spec)
+            } else {
+                creature_brains::RunBrainSelector::Champion
+            };
             let entry =
-                creature_brains::build_entry_from_run(&run_dir, &name, genome.as_deref(), notes)?;
+                creature_brains::build_entry_from_run_selected(&run_dir, &name, selector, notes)?;
+            let mask_tag = if entry.origin.mask_water_map {
+                ", mask_water_map=true"
+            } else {
+                ""
+            };
             if let Some(out_path) = out {
                 if out_path.as_os_str() == "-" {
                     let bytes = creature_brains::encode_entry_bytes(&entry, compress)?;
@@ -864,7 +881,7 @@ fn run_brain_command(action: BrainCommand) -> Result<(), Box<dyn std::error::Err
                 let mut stdout = io::stdout().lock();
                 writeln!(
                     stdout,
-                    "Saved C3 brain '{}' (slug={}, task={}, gen={}, genome={}) -> {}",
+                    "Saved C3 brain '{}' (slug={}, task={}, gen={}, genome={}{mask_tag}) -> {}",
                     entry.origin.name,
                     entry.slug,
                     entry.origin.task.slug(),
@@ -886,7 +903,7 @@ fn run_brain_command(action: BrainCommand) -> Result<(), Box<dyn std::error::Err
             let mut stdout = io::stdout().lock();
             writeln!(
                 stdout,
-                "Saved C3 brain '{}' (slug={}, task={}, gen={}, genome={}) -> {}",
+                "Saved C3 brain '{}' (slug={}, task={}, gen={}, genome={}{mask_tag}) -> {}",
                 entry.origin.name,
                 entry.slug,
                 entry.origin.task.slug(),
@@ -914,6 +931,7 @@ fn run_brain_command(action: BrainCommand) -> Result<(), Box<dyn std::error::Err
                         genome_id: &'a str,
                         source_run_id: Option<&'a str>,
                         notes: Option<&'a str>,
+                        mask_water_map: bool,
                     }
                     let rows: Vec<BrainSummary<'_>> = catalog
                         .entries
@@ -926,6 +944,7 @@ fn run_brain_command(action: BrainCommand) -> Result<(), Box<dyn std::error::Err
                             genome_id: &e.genome_id,
                             source_run_id: e.origin.source_run_id.as_deref(),
                             notes: e.origin.notes.as_deref(),
+                            mask_water_map: e.origin.mask_water_map,
                         })
                         .collect();
                     serde_json::to_writer_pretty(&mut out, &rows)?;

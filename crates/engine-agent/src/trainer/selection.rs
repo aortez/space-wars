@@ -68,7 +68,13 @@ pub(super) fn blended_selection_keys(
             SelectionKey {
                 blended_rank,
                 dry: d,
-                swim: s,
+                // At zero weight, record wet telemetry separately and preserve
+                // exact dry ties for selection and antithetic NES pairs.
+                swim: if w == 0.0 {
+                    DuckSwimPairFitness::default()
+                } else {
+                    s
+                },
             }
         })
         .collect()
@@ -1004,6 +1010,11 @@ pub(super) struct PhaseTracker {
 }
 
 impl PhaseTracker {
+    #[cfg(test)]
+    pub(crate) fn since_improvement(&self) -> u32 {
+        self.since_improvement
+    }
+
     pub fn phase(&self) -> Phase {
         if self.stagnation >= 2 {
             Phase::Stuck
@@ -1354,6 +1365,12 @@ mod tests {
         assert!((dry_pct[1] - 1.0 / 6.0).abs() < 1e-12);
         assert!((dry_pct[2] - 2.0 / 3.0).abs() < 1e-12);
         assert!((dry_pct[3] - 1.0).abs() < 1e-12);
+
+        let zero = blended_selection_keys(&dry, &swim, 0.0);
+        assert_eq!(zero[0], zero[1]);
+        assert_eq!(rank(&zero, 1), rank(&dry, 1));
+        let eps: &[f32] = &[1.0, -1.0];
+        assert!(rank_nes_gradient(&[(zero[0], zero[1], eps)]).is_none());
 
         let keys = blended_selection_keys(&dry, &swim, 0.20);
         // 80/20 keeps best dry on top, breaks the dry tie cleanly in favor of the better swimmer,

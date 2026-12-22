@@ -74,6 +74,9 @@ pub(super) struct PlayerControl {
     pub dive_ticks_left: u32,
     pub dive_recharging: bool,
     pub diving: bool,
+    /// Submerged ticks where Dive was held with reserve available, but held Jump
+    /// took precedence and suppressed the dive stroke.
+    pub dive_suppressed_ticks: u32,
 }
 
 impl PlayerControl {
@@ -99,6 +102,7 @@ impl PlayerControl {
             dive_ticks_left: movement.ticks(DIVE_TICKS),
             dive_recharging: false,
             diving: false,
+            dive_suppressed_ticks: 0,
         }
     }
 
@@ -154,6 +158,9 @@ impl PlayerControl {
         // Jump wins over Down. Cooldown survives releases, water exits, and
         // landings, so mashing/edge transitions cannot bypass the cadence.
         if self.jump_held {
+            if self.dive_held && !self.dive_recharging && self.dive_ticks_left > 0 {
+                self.dive_suppressed_ticks = self.dive_suppressed_ticks.saturating_add(1);
+            }
             if tick < self.next_swim_tick {
                 return 0.0;
             }

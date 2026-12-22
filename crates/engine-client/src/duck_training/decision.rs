@@ -84,16 +84,88 @@ impl Decision {
             return Err(format!("No creature decision at tick {tick}"));
         }
         let observation = episode.observation(sensor)?;
+        Self::from_observation(
+            episode.task(),
+            &episode.body_profile(),
+            &observation,
+            genome,
+            state,
+            lesion,
+            tick,
+            prev_jump,
+            episode.secondary_posture(),
+            episode.wall_jumps(),
+            episode.wall_sliding(),
+            episode.progress().crossings,
+            compute_attribution,
+        )
+    }
+
+    /// Reads one decision from a reproducible composite swim lesson with explicit
+    /// `mask_water_map` handling, sharing the exact same attribution and polar
+    /// rasterizer used by the Brain Inspector.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub fn read_swim(
+        episode: &scenario_clock::duck_swim::DuckSwimEpisode,
+        sensor: &PolarSensor,
+        genome: &C3Genome,
+        state: &mut C3State,
+        lesion: C3Lesion,
+        mask_water_map: bool,
+        prev_jump: bool,
+        compute_attribution: bool,
+    ) -> Result<Self, String> {
+        let tick = episode.progress().tick;
+        if !tick.is_multiple_of(u64::from(DECISION_TICKS)) || episode.done() {
+            return Err(format!("No swim decision at tick {tick}"));
+        }
+        let mut observation = CreatureObservation::default();
+        episode
+            .observation_with_water_map_into(sensor, !mask_water_map, &mut observation)
+            .map_err(|e| e.to_owned())?;
+        Self::from_observation(
+            CreatureTask::ClockDuck,
+            &engine_common::brain_controls::BodyProfile::duck(),
+            &observation,
+            genome,
+            state,
+            lesion,
+            tick,
+            prev_jump,
+            false,
+            0,
+            false,
+            u32::from(episode.progress().stages_reached),
+            compute_attribution,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_observation(
+        task: CreatureTask,
+        body: &engine_common::brain_controls::BodyProfile<'_>,
+        observation: &CreatureObservation,
+        genome: &C3Genome,
+        state: &mut C3State,
+        lesion: C3Lesion,
+        tick: u64,
+        prev_jump: bool,
+        ledge_attached: bool,
+        wall_jumps: u32,
+        wall_sliding: bool,
+        waypoints: u32,
+        compute_attribution: bool,
+    ) -> Result<Self, String> {
         let prev_state = *state;
         let trace = genome
-            .inspect_lesioned(&observation, state, lesion)
+            .inspect_lesioned(observation, state, lesion)
             .map_err(|e| e.to_string())?;
-        let applied = CreatureControls::decode(&trace.outputs, &episode.body_profile()).controls;
+        let applied = CreatureControls::decode(&trace.outputs, body).controls;
         let attribution = compute_attribution
             .then(|| {
                 compute_single_tick_attribution(
                     genome,
-                    &observation,
+                    observation,
                     &prev_state,
                     lesion,
                     trace.outputs,
@@ -160,12 +232,8 @@ impl Decision {
         let mut touch = [0.0_f32; 8];
         touch.copy_from_slice(&motion[SELF_TOUCH_RANGE]);
         let ledge_grip = motion[SELF_LEDGE_GRIP_INDEX];
-        let ledge_attached = episode.secondary_posture();
-        let wall_jumps = episode.wall_jumps();
-        let wall_sliding = episode.wall_sliding();
-        let waypoints = episode.progress().crossings;
         Ok(Self {
-            task: episode.task(),
+            task,
             tick,
             outputs: trace.outputs,
             prev_state,
@@ -782,6 +850,140 @@ mod tests {
         assert!(
             has_violet_halo,
             "expected luminous violet attention halo around attended north object"
+        );
+    }
+
+    #[test]
+    fn swim_decision_renders_water_from_dry_bank_and_distinguishes_map_vs_all_water_lesions() {
+        use scenario_clock::duck_swim::{DuckControls, DuckSwimCase, DuckSwimEpisode};
+
+        let case = DuckSwimCase {
+            seed: 42,
+            entrance_right: false,
+            width: 800,
+            height: 480,
+            submerged_target: true,
+        };
+        let mut ep = DuckSwimEpisode::new(case).unwrap();
+        let sensor = ep.shared_sensor().unwrap();
+        let genome = C3Genome::random(42, 22);
+
+        // At tick 0 on the dry start bank, immersion is 0.0 while water_cells already sees the pool.
+        let (_, _, _, immersion0, grounded0) = ep.kinematics().unwrap();
+        assert_eq!(immersion0, 0.0);
+        assert!(grounded0);
+        let mut s_full = C3State::default();
+        let mut s_masked = C3State::default();
+        let mut s_nomap = C3State::default();
+        let mut s_nowater = C3State::default();
+        let d_full = Decision::read_swim(
+            &ep,
+            &sensor,
+            &genome,
+            &mut s_full,
+            C3Lesion::None,
+            false,
+            false,
+            true,
+        )
+        .unwrap();
+        let d_masked = Decision::read_swim(
+            &ep,
+            &sensor,
+            &genome,
+            &mut s_masked,
+            C3Lesion::None,
+            true,
+            false,
+            true,
+        )
+        .unwrap();
+        let d_nomap = Decision::read_swim(
+            &ep,
+            &sensor,
+            &genome,
+            &mut s_nomap,
+            C3Lesion::NoWaterMap,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        let d_nowater = Decision::read_swim(
+            &ep,
+            &sensor,
+            &genome,
+            &mut s_nowater,
+            C3Lesion::NoWater,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        // Water map must be populated and visibly tinted on the polar image while immersion == 0.
+        assert!(d_full.water_cells.iter().any(|&w| w > 0));
+        assert!(d_masked.water_cells.is_empty());
+        assert_ne!(
+            d_full.polar_image().to_rgb8().unwrap().as_slice(),
+            d_masked.polar_image().to_rgb8().unwrap().as_slice(),
+            "polar image must show water overlay while immersion is zero"
+        );
+        // Causal Water attribution (index 4) must be non-zero on the dry bank when map is visible.
+        let water_attr = d_full.attribution.unwrap()[4];
+        assert!(
+            water_attr.iter().any(|&v| v.abs() > 1e-6),
+            "expected non-zero dry-bank Water attribution from polar map: {water_attr:?}"
+        );
+        // On the dry bank (immersion=0, reserve=1, recharging=0), NoWaterMap and NoWater match bit-for-bit.
+        assert_eq!(d_nomap.outputs, d_masked.outputs);
+        assert_eq!(d_nowater.outputs, d_nomap.outputs);
+
+        // Step right into the water and dive so immersion > 0.2 and dive reserve drains.
+        for _ in 0..150 {
+            ep.step(DuckControls {
+                move_milli: 1000,
+                jump: false,
+                run: true,
+                dive: true,
+            });
+            let (_, _, _, sub, _) = ep.kinematics().unwrap();
+            if sub > 0.5 && ep.progress().dive_ticks >= 10 {
+                break;
+            }
+        }
+        let (_, _, _, sub_wet, _) = ep.kinematics().unwrap();
+        assert!(
+            sub_wet > 0.2,
+            "expected duck submerged in pool, got {sub_wet}"
+        );
+        // Once submerged, map-only removal (NoWaterMap) and all-water removal (NoWater) must differ.
+        let mut s_wet_nomap = C3State::default();
+        let mut s_wet_nowater = C3State::default();
+        let w_nomap = Decision::read_swim(
+            &ep,
+            &sensor,
+            &genome,
+            &mut s_wet_nomap,
+            C3Lesion::NoWaterMap,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        let w_nowater = Decision::read_swim(
+            &ep,
+            &sensor,
+            &genome,
+            &mut s_wet_nowater,
+            C3Lesion::NoWater,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_ne!(
+            w_nomap.outputs, w_nowater.outputs,
+            "submerged trace must distinguish map-only removal (NoWaterMap) from all-water removal (NoWater)"
         );
     }
 }

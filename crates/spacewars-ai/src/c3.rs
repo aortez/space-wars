@@ -108,12 +108,13 @@ pub enum C3Lesion {
 
 impl C3Lesion {
     /// All active (non-`None`) causal knockouts in canonical analysis order.
-    pub const KNOCKOUTS: [Self; 10] = [
+    pub const KNOCKOUTS: [Self; 11] = [
         Self::NoMemory,
         Self::NoSlowMem,
         Self::NoFastMem,
         Self::NoCells,
         Self::NoWaterMap,
+        Self::NoWater,
         Self::NoRays,
         Self::NoTouch,
         Self::NoObjects,

@@ -4,7 +4,8 @@ use super::planner::Surface;
 use super::*;
 use crate::{ClockAction, ClockConfig, ClockReading, ClockScenario, ClockState};
 use engine_common::{
-    ClockDuckCoursePattern, ClockEventKind, ClockEventProfile, RenderFrame, Scenario,
+    ClockDuckCoursePattern, ClockEventKind, ClockEventProfile, RenderCircle, RenderColor,
+    RenderFrame, RenderPoint, RenderPrimitive, Scenario,
 };
 use engine_rapier::navigation::NavigationGoal;
 use engine_rapier::world::polar::{
@@ -78,6 +79,9 @@ pub struct DuckSwimProgress {
     pub max_submerged_milli: u32,
     pub dive_ticks: u32,
     pub swim_strokes: u32,
+    /// Submerged ticks where held Jump suppressed an otherwise-valid Dive request.
+    #[serde(default)]
+    pub suppressed_dive_ticks: u32,
 }
 
 /// Exact open-water swim score for one visit:
@@ -85,13 +89,32 @@ pub struct DuckSwimProgress {
 /// 2. Ordered stages reached (`stages_reached`),
 /// 3. Monotonic best fraction of the current leg closed (`leg_progress_milli`),
 /// 4. Faster completion time (`-ticks`) only among finishers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct DuckSwimScore {
     pub completed: bool,
     pub stages_reached: u8,
     pub leg_progress_milli: u32,
     pub completion_ticks: u64,
 }
+
+impl Default for DuckSwimScore {
+    fn default() -> Self {
+        Self {
+            completed: false,
+            stages_reached: 0,
+            leg_progress_milli: 0,
+            completion_ticks: u64::MAX,
+        }
+    }
+}
+
+impl PartialEq for DuckSwimScore {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for DuckSwimScore {}
 
 impl DuckSwimScore {
     pub fn from_progress(progress: DuckSwimProgress) -> Self {
@@ -293,7 +316,7 @@ impl DuckSwimEpisode {
 
             visit.face(if case.entrance_right { -1.0 } else { 1.0 });
             visit.player = Some(PlayerControl::new(None, 1.0, u64::MAX, &visit.movement));
-            // Spawn already resting on the dry start bank so zero settle ticks are needed
+            // Start on the dry bank so support can be established before control
             // and water_coverage sees the pool from dry land before immersion rises.
             let spawn_course = Vec2::new(
                 spec.pool_start - spec.start_inland,
@@ -364,15 +387,17 @@ impl DuckSwimEpisode {
         };
         state.swim_water = Some(water);
 
-        // Enter Running immediately and spawn the duck body on the dry bank.
+        // Establish real bank contact before the first decision. The lesson clock
+        // and the duck controller stay at tick zero during this physics step.
         let start_pos_world = {
             let visit = state.duck_visit.as_mut().ok_or("duck visit unavailable")?;
             visit.spawn(&mut state.arena);
             visit.enter(EventPhase::Running);
             let world = state
                 .arena
-                .held(Owner::Visit)
+                .held_mut(Owner::Visit)
                 .ok_or("swim arena unavailable")?;
+            world.step(DT);
             world
                 .motion(DUCK_BODY)
                 .ok_or("duck body missing after spawn")?
@@ -469,7 +494,28 @@ impl DuckSwimEpisode {
     }
 
     pub fn render(&self) -> RenderFrame {
-        ClockScenario::render_frame(&self.state)
+        let mut frame = ClockScenario::render_frame(&self.state);
+        if let Some(stage) = self.stages.get(self.stage_idx) {
+            let radius = self
+                .state
+                .duck_visit
+                .as_ref()
+                .map_or(0.35, |visit| visit.radius * 0.55);
+            let color = match stage.kind {
+                StageKind::Underwater => RenderColor::rgba(0.18, 0.78, 0.96, 0.85),
+                StageKind::Surface => RenderColor::rgba(0.98, 0.86, 0.25, 0.85),
+                StageKind::FarBank => RenderColor::rgba(0.35, 0.92, 0.52, 0.85),
+            };
+            frame.push_primitive(
+                60,
+                RenderPrimitive::Circle(RenderCircle::filled(
+                    RenderPoint::new(stage.goal_world.x, stage.goal_world.y),
+                    radius,
+                    color,
+                )),
+            );
+        }
+        frame
     }
 
     /// World-space kinematics and live post-step immersion for diagnostic scripts/tests.
@@ -527,6 +573,7 @@ impl DuckSwimEpisode {
                 self.progress.dive_ticks += 1;
             }
             self.progress.swim_strokes = player.swim_strokes;
+            self.progress.suppressed_dive_ticks = player.dive_suppressed_ticks;
         }
 
         let pos_world = motion.position;
@@ -554,7 +601,9 @@ impl DuckSwimEpisode {
                     let milli = (raw_frac * 1000.0).round() as u32;
                     self.progress.leg_progress_milli =
                         self.progress.leg_progress_milli.max(milli.min(999));
-                    if dist <= radius && submerged <= 0.80 {
+                    let entered = self.stage_idx != 0
+                        || f64::from(submerged) >= player_control::SWIM_MIN_IMMERSION;
+                    if entered && dist <= radius && submerged <= 0.80 {
                         self.progress.surface_reached = true;
                         stage_done = true;
                     }
@@ -631,6 +680,96 @@ mod tests {
             run: false,
             dive,
         }
+    }
+
+    #[test]
+    fn first_decision_has_supported_feet_and_can_jump_from_either_bank() {
+        for case in DuckSwimCase::pair_for_seed(42) {
+            let mut ep = DuckSwimEpisode::new(case).unwrap();
+            let (start, _, r, immersion, grounded) = ep.kinematics().unwrap();
+            assert_eq!(ep.progress().tick, 0);
+            assert_eq!(immersion, 0.0);
+            assert!(grounded);
+            let sensor = ep.shared_sensor().unwrap();
+            let obs = ep.observation(&sensor).unwrap();
+            assert_eq!(obs.self_goal[18], 1.0);
+            for _ in 0..12 {
+                ep.step(DuckControls {
+                    jump: true,
+                    ..DuckControls::default()
+                });
+            }
+            assert!(ep.kinematics().unwrap().0.y > start.y + r);
+        }
+    }
+
+    #[test]
+    fn first_surface_target_requires_entering_swimmable_water() {
+        for case in DuckSwimCase::pair_for_seed(62) {
+            let mut ep = DuckSwimEpisode::new(DuckSwimCase {
+                submerged_target: false,
+                ..case
+            })
+            .unwrap();
+            while !ep.done() && !ep.progress().surface_reached {
+                let ctrl = scripted_swim_controls(&ep, ep.progress().tick, true, true);
+                ep.step(ctrl);
+            }
+            assert!(ep.progress().surface_reached);
+            let (_, _, _, immersion, _) = ep.kinematics().unwrap();
+            assert!(f64::from(immersion) >= player_control::SWIM_MIN_IMMERSION);
+            assert!(immersion <= 0.80);
+        }
+    }
+
+    #[test]
+    fn score_ord_eq_default_and_suppressed_dive_and_render_marker_are_consistent() {
+        let default_score = DuckSwimScore::default();
+        let measured_zero = DuckSwimScore::from_progress(DuckSwimProgress::default());
+        assert_eq!(default_score.cmp(&measured_zero), Ordering::Equal);
+        assert_eq!(default_score, measured_zero);
+        let arbitrary_incomplete = DuckSwimScore {
+            completed: false,
+            stages_reached: 0,
+            leg_progress_milli: 0,
+            completion_ticks: 123,
+        };
+        assert_eq!(default_score.cmp(&arbitrary_incomplete), Ordering::Equal);
+        assert_eq!(default_score, arbitrary_incomplete);
+
+        // Rendering must visually distinguish underwater vs surface initial target.
+        let sub_case = DuckSwimCase {
+            seed: 42,
+            entrance_right: false,
+            width: 800,
+            height: 480,
+            submerged_target: true,
+        };
+        let surf_case = DuckSwimCase {
+            submerged_target: false,
+            ..sub_case
+        };
+        let sub_ep = DuckSwimEpisode::new(sub_case).unwrap();
+        let surf_ep = DuckSwimEpisode::new(surf_case).unwrap();
+        assert_ne!(sub_ep.render(), surf_ep.render());
+
+        // Holding Jump + Dive simultaneously while submerged records suppressed_dive_ticks.
+        let mut ep = sub_ep;
+        for _ in 0..180 {
+            ep.step(DuckControls {
+                move_milli: 1000,
+                jump: true,
+                run: false,
+                dive: true,
+            });
+            if ep.progress().suppressed_dive_ticks > 0 {
+                break;
+            }
+        }
+        assert!(
+            ep.progress().suppressed_dive_ticks > 0,
+            "expected Jump+Dive in water to record suppressed_dive_ticks"
+        );
     }
 
     #[test]

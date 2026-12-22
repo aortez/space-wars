@@ -135,7 +135,7 @@ pub(crate) fn shapes(
         expected.insert(format!("{name}.weight"), vec![output, input]);
         expected.insert(format!("{name}.bias"), vec![output]);
     }
-    expected.insert("conv1.weight".into(), vec![8, 5, 3, 3]);
+    expected.insert("conv1.weight".into(), vec![8, 4, 3, 3]);
     expected.insert("conv1.bias".into(), vec![8]);
     expected.insert("conv2.weight".into(), vec![8, 8, 3, 3]);
     expected.insert("conv2.bias".into(), vec![8]);

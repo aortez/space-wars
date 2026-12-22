@@ -2421,6 +2421,7 @@ mod tests {
                 generation: Some(10),
                 recipe: None,
                 notes: None,
+                mask_water_map: false,
             },
             spacewars_ai::c3::C3Genome::random(31, 0),
         )
