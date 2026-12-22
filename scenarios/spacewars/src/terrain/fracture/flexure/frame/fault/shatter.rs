@@ -162,8 +162,8 @@ fn propagate(
         mass,
         inertia,
     };
+    wave.drift(dt);
     for step in 1..=STEPS {
-        wave.drift(dt);
         // Only the measured face is supported. Project out closing motion at
         // the contact, including the moment about its cell centre. Let it lift.
         let mut n = wave.get(entry);
@@ -177,7 +177,14 @@ fn propagate(
             n.rate.spin -= arm * approach / inertia;
         }
         wave.set(entry, n);
-        wave.transmit(&links, integration, step as f32 * dt * 1000., burst, open);
+        wave.transmit_and_drift(
+            &links,
+            integration,
+            step as f32 * dt * 1000.,
+            burst,
+            open,
+            step < STEPS,
+        );
         if step.is_multiple_of(STEPS / 24) {
             burst.frames.push(
                 mesh.cells

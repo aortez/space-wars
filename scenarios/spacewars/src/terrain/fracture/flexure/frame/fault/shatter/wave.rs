@@ -130,6 +130,8 @@ struct Incoming {
 struct Strip {
     right: usize,
     above: usize,
+    has_open_h: bool,
+    has_open_v: bool,
     joints: std::ops::Range<usize>,
     horizontal: Faces,
     vertical: Faces,
@@ -191,6 +193,10 @@ impl Wave {
             }
             if !link.broken {
                 faces.price.as_mut_array()[lane] = link.face.price;
+            } else if link.key.2 {
+                strip.has_open_v = true;
+            } else {
+                strip.has_open_h = true;
             }
         }
         let from_left = vec![Incoming::default(); cells.len()];
@@ -225,6 +231,7 @@ impl Wave {
         std::mem::take(&mut self.cells[i].peak.as_mut_array()[lane])
     }
 
+    #[cfg(test)]
     pub fn transmit(
         &mut self,
         links: &[Joint],
@@ -233,7 +240,34 @@ impl Wave {
         burst: &mut Burst,
         open: &mut BTreeSet<Edge>,
     ) {
+        self.transmit_step(links, step, ms, burst, open, false);
+    }
+
+    pub fn transmit_and_drift(
+        &mut self,
+        links: &[Joint],
+        step: Step,
+        ms: f32,
+        burst: &mut Burst,
+        open: &mut BTreeSet<Edge>,
+        drift_next: bool,
+    ) {
+        self.transmit_step(links, step, ms, burst, open, drift_next);
+    }
+
+    fn transmit_step(
+        &mut self,
+        links: &[Joint],
+        step: Step,
+        ms: f32,
+        burst: &mut Burst,
+        open: &mut BTreeSet<Edge>,
+        drift_next: bool,
+    ) {
         let mut bottom = Incoming::default();
+        let dt = Four::splat(step.dt);
+        let mass = Four::splat(step.mass);
+        let inertia = Four::splat(step.inertia);
         for (i, strip) in self.strips.iter_mut().enumerate().skip(1) {
             // Both neighbors are still at the start of this force pass.
             let a = self.cells[i];
@@ -248,10 +282,10 @@ impl Wave {
                 // Several faces can compete for the same last bit of work.
                 for link in &links[strip.joints.clone()] {
                     let lane = self.slots[link.a].1;
-                    let (response, faces) = if link.key.2 {
-                        (&top, &mut strip.vertical)
+                    let (response, faces, has_open) = if link.key.2 {
+                        (&top, &mut strip.vertical, &mut strip.has_open_v)
                     } else {
-                        (&right, &mut strip.horizontal)
+                        (&right, &mut strip.horizontal, &mut strip.has_open_h)
                     };
                     let energy = response.energy.as_array()[lane];
                     let price = &mut faces.price.as_mut_array()[lane];
@@ -266,11 +300,16 @@ impl Wave {
                         });
                         open.insert(link.key);
                         *price = f32::INFINITY;
+                        *has_open = true;
                     }
                 }
             }
-            strip.horizontal.release(&mut right, b.u[0] - a.u[0]);
-            strip.vertical.release(&mut top, c.u[1] - a.u[1]);
+            if strip.has_open_h {
+                strip.horizontal.release(&mut right, b.u[0] - a.u[0]);
+            }
+            if strip.has_open_v {
+                strip.vertical.release(&mut top, c.u[1] - a.u[1]);
+            }
 
             // Scatter once per cell in original order (left, below, right,
             // above). Keep the first signed peak on a tie. The top lane can
@@ -297,19 +336,27 @@ impl Wave {
                 sample: right.sample,
             };
             let row = &mut self.cells[i];
+            let mut peak = row.peak;
+            let mut peak_abs = peak.abs();
             for sample in [left.sample, down.sample, right.sample, top.sample] {
-                row.peak = sample
-                    .abs()
-                    .simd_gt(row.peak.abs())
-                    .select(sample, row.peak);
+                let s_abs = sample.abs();
+                let gt = s_abs.simd_gt(peak_abs);
+                peak = gt.select(sample, peak);
+                peak_abs = gt.select(s_abs, peak_abs);
             }
+            row.peak = peak;
             let x = Four::ZERO - left.x - down.x + right.axial - top.shear;
             let y = Four::ZERO - left.y - down.y + right.shear + top.axial;
             let spin =
                 left.spin + down.spin + (h * right.shear + right.bend) + (h * top.shear + top.bend);
-            row.rate[0] += x / step.mass;
-            row.rate[1] += y / step.mass;
-            row.rate[2] += spin / step.inertia;
+            row.rate[0] += x / mass;
+            row.rate[1] += y / mass;
+            row.rate[2] += spin / inertia;
+            if drift_next {
+                row.u[0] += row.rate[0] * dt;
+                row.u[1] += row.rate[1] * dt;
+                row.u[2] += row.rate[2] * dt;
+            }
         }
     }
 }

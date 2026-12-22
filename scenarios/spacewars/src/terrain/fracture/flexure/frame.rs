@@ -5,6 +5,7 @@ use std::sync::Arc;
 mod band;
 mod divide;
 pub(crate) mod fault;
+mod sparse;
 use band::Band;
 pub use divide::RoofPanel;
 

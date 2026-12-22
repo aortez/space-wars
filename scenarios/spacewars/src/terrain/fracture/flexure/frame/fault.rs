@@ -68,12 +68,13 @@ struct Member {
 #[derive(Clone, Debug)]
 struct Support {
     width: f32,
-    cells: usize,
+    cells: Vec<CellCoord>,
     links: Vec<Member>,
-    factor: Band,
+    factor: sparse::SparseFactor,
 }
 
 impl Support {
+    #[cfg(test)]
     fn unchanged(&self, links: &[Member], cells: usize) -> usize {
         // Mesh::trace visits links in order of their lower numbered end.
         // A changed link affects both diagonals, so stop before the first
@@ -85,7 +86,48 @@ impl Support {
             .take_while(|(a, b)| a == b)
             .count();
         let changed = |edges: &[Member], count| edges.get(first).map_or(count, |e| e.link.a);
-        changed(&self.links, self.cells).min(changed(links, cells))
+        changed(&self.links, self.cells.len()).min(changed(links, cells))
+    }
+
+    /// Collect removed or weakened links between `self` and `next` when the
+    /// cell set is identical. Returns `None` if any link was added, strengthened
+    /// or more than four links changed.
+    fn removed_links(&self, next: &[Member]) -> Option<Vec<(Link, [f64; 3])>> {
+        let mut removed = Vec::new();
+        let mut i = 0;
+        let mut j = 0;
+        while i < self.links.len() || j < next.len() {
+            match (self.links.get(i), next.get(j)) {
+                (Some(a), Some(b)) if a.edge == b.edge && a.link == b.link => {
+                    if a.stiffness != b.stiffness {
+                        let dk = [
+                            a.stiffness[0] - b.stiffness[0],
+                            a.stiffness[1] - b.stiffness[1],
+                            a.stiffness[2] - b.stiffness[2],
+                        ];
+                        if dk.iter().any(|&v| v < 0.0) {
+                            return None;
+                        }
+                        removed.push((a.link, dk));
+                    }
+                    i += 1;
+                    j += 1;
+                }
+                (Some(a), Some(b)) if (a.link.a, a.edge) < (b.link.a, b.edge) => {
+                    removed.push((a.link, a.stiffness));
+                    i += 1;
+                }
+                (Some(a), None) => {
+                    removed.push((a.link, a.stiffness));
+                    i += 1;
+                }
+                _ => return None,
+            }
+            if removed.len() > 4 {
+                return None;
+            }
+        }
+        Some(removed)
     }
 }
 
@@ -193,13 +235,11 @@ impl Mesh {
         let stiffness = Link::stiffness(beam);
         #[cfg(feature = "ccd-diagnostics")]
         let trace_assemble = crate::step_diagnostics::Scope::new("hill.assemble");
-        let mut k = Band::new(self.cells.len(), self.links.iter().map(|&(link, _)| link));
         let links = self
             .links
             .iter()
             .map(|&(l, edge)| {
                 let (ks, price) = properties(field, edge, beam, stiffness);
-                l.assemble(&mut k, f64::from(w), ks);
                 Member {
                     link: l,
                     edge,
@@ -208,15 +248,42 @@ impl Mesh {
                 }
             })
             .collect::<Vec<_>>();
-        let previous = support
+        let woodbury = support
             .as_ref()
-            .filter(|s| s.width == w)
-            .map(|s| (&s.factor, s.unchanged(&links, self.cells.len())));
+            .filter(|s| s.width == w && s.cells == self.cells)
+            .and_then(|s| s.removed_links(&links).map(|removed| (s, removed)));
+        if let Some((prev, removed)) = woodbury {
+            #[cfg(feature = "ccd-diagnostics")]
+            drop(trace_assemble);
+            #[cfg(feature = "ccd-diagnostics")]
+            let trace_solve = crate::step_diagnostics::Scope::new("hill.solve");
+            let mut u = divide::weight(field, &self.cells, planet)
+                .into_iter()
+                .flat_map(|g| [f64::from(g.x), f64::from(g.y), 0.])
+                .collect::<Vec<_>>();
+            let ok = prev.factor.solve_woodbury(&removed, f64::from(w), &mut u);
+            #[cfg(feature = "ccd-diagnostics")]
+            drop(trace_solve);
+            if ok {
+                return Self::score_peak(field, &self.cells, &links, w, &u, stress);
+            }
+        } else {
+            #[cfg(feature = "ccd-diagnostics")]
+            drop(trace_assemble);
+        }
+
         #[cfg(feature = "ccd-diagnostics")]
-        drop(trace_assemble);
+        let trace_assemble2 = crate::step_diagnostics::Scope::new("hill.assemble");
+        let raw_links: Vec<_> = links.iter().map(|m| m.link).collect();
+        let mut k = sparse::SparseFactor::new(&self.cells, &raw_links);
+        for m in &links {
+            k.add_link(m.link, f64::from(w), m.stiffness);
+        }
+        #[cfg(feature = "ccd-diagnostics")]
+        drop(trace_assemble2);
         #[cfg(feature = "ccd-diagnostics")]
         let trace_factor = crate::step_diagnostics::Scope::new("hill.factor");
-        if !k.factor(previous) {
+        if !k.factor() {
             return None;
         }
         #[cfg(feature = "ccd-diagnostics")]
@@ -232,15 +299,26 @@ impl Mesh {
         drop(trace_solve);
         let next = support.insert(Arc::new(Support {
             width: w,
-            cells: self.cells.len(),
+            cells: self.cells.clone(),
             links,
             factor: k,
         }));
-        next.links
+        Self::score_peak(field, &self.cells, &next.links, w, &u, stress)
+    }
+
+    fn score_peak(
+        field: &Terrain,
+        cells: &[CellCoord],
+        links: &[Member],
+        w: f32,
+        u: &[f64],
+        stress: &mut Vec<Face>,
+    ) -> Option<(Edge, Face)> {
+        links
             .iter()
             .map(|m| {
                 let l = m.link;
-                let mut d = l.deformation(f64::from(w), &u);
+                let mut d = l.deformation(f64::from(w), u);
                 // Compression closes the face. Only opening, shear and bending pay for a crack.
                 d[0] = d[0].max(0.);
                 let energy = d
@@ -248,7 +326,7 @@ impl Mesh {
                     .zip(m.stiffness)
                     .map(|(x, k)| 0.5 * x * x * k)
                     .sum::<f64>() as f32;
-                let at = field.cell_center(self.cells[l.a]) + l.axis * (0.5 * w);
+                let at = field.cell_center(cells[l.a]) + l.axis * (0.5 * w);
                 (
                     m.edge,
                     Face {
@@ -435,8 +513,8 @@ mod tests {
             let fresh = fault(&mut cold);
             if tick < 67 {
                 let next = fresh.unwrap();
-                let rows = old.unchanged(&next.links, next.cells);
-                assert!(rows > 0 && rows < next.cells);
+                let rows = old.unchanged(&next.links, next.cells.len());
+                assert!(rows > 0 && rows < next.cells.len());
             } else {
                 assert_eq!(actual.falls[0].tick, tick);
                 assert!(fresh.is_none() && fault(&mut game).is_none());
