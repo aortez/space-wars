@@ -169,7 +169,7 @@ fn a_pilot_that_notices_the_fall_can_rebuild_before_the_next_shower() {
     } = braced_at(4133);
     shower(&mut state, upper, ClockRainAmount::Light);
     // Catch the builder on a fresh perch with a long wait still ahead.
-    for _ in 0..5300 {
+    for _ in 0..6050 {
         tick(&mut state);
     }
     let pilot = spaceling(&state);
@@ -407,9 +407,7 @@ fn interrupt_pickup(before: u64, takeoff: Takeoff) -> (ClockState, BodyId, Block
     while state.simulation_tick() < delivered + 6430 {
         tick(&mut state);
     }
-    for amount in [ClockRainAmount::Medium, ClockRainAmount::Light] {
-        shower(&mut state, upper, amount);
-    }
+    shower(&mut state, upper, ClockRainAmount::Light);
     assert_eq!(shower(&mut state, upper, ClockRainAmount::Light), 0);
     let high = standing_on(&state, upper);
     for _ in 0..4400 {
@@ -468,20 +466,20 @@ fn interrupt_pickup(before: u64, takeoff: Takeoff) -> (ClockState, BodyId, Block
 
 #[test]
 fn the_step_is_a_stop_when_the_pack_is_low_or_there_is_no_room_to_brake() {
-    interrupt_pickup(1364, Takeoff::LowCharge);
-    interrupt_pickup(1405, Takeoff::BankTooClose);
+    interrupt_pickup(1371, Takeoff::LowCharge);
+    interrupt_pickup(1420, Takeoff::BankTooClose);
 }
 
 #[test]
 fn enough_charge_on_the_floor_can_save_a_proven_step_before_it_floats() {
-    save_upper_step(1367, Takeoff::ClimbFirst);
+    save_upper_step(1375, Takeoff::ClimbFirst);
 }
 
 #[test]
 fn room_to_brake_lets_the_pilot_turn_under_a_ledge_and_save_the_upper_step() {
     // A few more steps along the bank leave room to turn while
     // the ledge still blocks a vertical launch.
-    save_upper_step(1410, Takeoff::TurnUnderLedge);
+    save_upper_step(1442, Takeoff::TurnUnderLedge);
 }
 
 fn save_upper_step(before: u64, takeoff: Takeoff) {
@@ -526,7 +524,7 @@ fn a_recharge_stop_leaves_room_to_divert_if_the_higher_step_floats_away() {
         tick(&mut state);
     }
     shower(&mut state, upper, Light);
-    for _ in 0..322 * SECOND {
+    for _ in 0..312 * SECOND {
         tick(&mut state);
     }
 

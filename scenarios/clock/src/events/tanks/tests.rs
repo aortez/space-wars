@@ -1193,7 +1193,7 @@ fn a_loser_blows_apart_and_each_piece_turns_to_dirt_where_it_comes_to_rest() {
 
 #[test]
 fn a_fight_with_no_survivors_blows_up_both_tanks_then_withdraws() {
-    let mut state = ready(4.0 / 3.0, 336, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 372, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     event(&mut state).survivors.rolls = [None; 2];
     to_the_result(&mut state);
@@ -1843,7 +1843,7 @@ fn a_fight_cut_short_at_any_stage_of_a_survivor_leaves_nothing_behind() {
                 let loser = usize::from(result == ResultKind::Left);
                 (state, loser)
             } else {
-                survival(5.0 / 3.0, 43, ejection, ending)
+                survival(5.0 / 3.0, 1, ejection, ending)
             };
             if let Some(&phase) = phases.get(stage) {
                 until_phase(&mut state, loser, phase, 10 * 60);
@@ -2029,7 +2029,7 @@ fn a_survivor_draws_its_ending_evenly_from_those_that_fit_the_fight() {
     // A fight that leaves no winner gives a spaceling that drew an ending
     // with the winner the rescue beam, and waits no longer than a rescue
     // takes.
-    let mut state = ready(4.0 / 3.0, 336, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 372, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     event(&mut state).survivors.rolls = [Some(Ejection::Thrown); 2];
     event(&mut state).survivors.ending_rolls =
@@ -3125,7 +3125,7 @@ fn a_sudden_death_that_runs_out_goes_to_the_tank_with_more_armor_left() {
     use survivor::Phase;
     // One winner kept all its armor, the other less than the rebuilt tank's
     // quarter.
-    for (seed, rebuilt_wins) in [(43, false), (9, true)] {
+    for (seed, rebuilt_wins) in [(43, false), (21, true)] {
         let (mut state, loser) = rebuilding(5.0 / 3.0, seed, false);
         let winner = 1 - loser;
         until_phase(&mut state, loser, Phase::Aboard, 15 * 60);
@@ -3475,7 +3475,7 @@ fn returning_rebuild_survivors_preserve_air_steering_and_wait_through_landing_im
     // The portrait pilot needs air steering to arrive just inside reach.
     // The wide fights include a fast landing and a tilted approach.
     const TILTED: u64 = 1282;
-    for (aspect, seed) in [(0.6, 1979), (16. / 9., 53), (16. / 9., TILTED)] {
+    for (aspect, seed) in [(0.6, 53), (16. / 9., 53), (16. / 9., TILTED)] {
         let mut state = ready(aspect, seed, ClockTimeFormat::TwentyFourHour);
         state.preview_event(ClockEventKind::Tanks);
         let mut airborne = false;
@@ -3529,7 +3529,7 @@ fn a_slow_return_inside_reach_still_has_to_wait_for_an_upright_pilot() {
 
     // Here the pilot lands close enough and slows down while still
     // tilted. The speed and ground checks alone would start work early.
-    let mut state = ready(0.6, 498, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(0.6, 340, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     to_the_result(&mut state);
     let slot = tanks(&state)
@@ -3631,10 +3631,10 @@ fn a_rebuild_cut_short_at_any_stage_leaves_nothing_behind() {
     }
 }
 
-/// The fight at 4:3 from seed 336, in which each tank's last shell is in
+/// The fight at 4:3 from seed 372, in which each tank's last shell is in
 /// flight at once, ready to fight.
 fn last_shells_together() -> ClockState {
-    let mut state = ready(4.0 / 3.0, 336, ClockTimeFormat::TwentyFourHour);
+    let mut state = ready(4.0 / 3.0, 372, ClockTimeFormat::TwentyFourHour);
     start_fighting(&mut state);
     state
 }
