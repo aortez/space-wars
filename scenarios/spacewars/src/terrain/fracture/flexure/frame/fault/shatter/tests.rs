@@ -1,40 +1,188 @@
 use super::*;
 use crate::siege::{FaultTrial, Siege};
 
+fn joint(a: usize, b: usize, cell: CellCoord, up: bool) -> Joint {
+    Joint {
+        a,
+        b,
+        key: (cell.x, cell.y, up),
+        broken: false,
+        k: [2., 4., 1.],
+        face: Face {
+            at: Vec2::new(cell.x as f32, cell.y as f32),
+            normal: if up { Vec2::Y } else { Vec2::X },
+            price: 1.,
+            energy: 0.,
+        },
+    }
+}
+
+const STEP: wave::Step = wave::Step {
+    h: 0.25,
+    damping: 0.005,
+    dt: 0.004,
+    mass: 0.25,
+    inertia: 0.25 / 24.,
+};
+
 #[test]
-fn joint_axes_match_projection_and_force_on_both_faces() {
-    let a = Motion {
-        v: Vec2::new(0.5, -1.25),
-        spin: -0.25,
+fn simultaneous_cracks_spend_work_in_mesh_order_and_keep_the_first_signed_peak() {
+    // The bottom link compresses. The top two reach the same breaking
+    // load on the same step, with only enough work to break the right one.
+    let cells = [(0, 2), (0, 3), (0, 4), (1, 3)].map(|(x, y)| CellCoord::new(x, y));
+    let links = [
+        joint(0, 1, cells[0], true),
+        joint(1, 3, cells[1], false),
+        joint(1, 2, cells[1], true),
+    ];
+    let mut nodes = [Node::default(); 4];
+    nodes[0].u.v = Vec2::Y;
+    nodes[2].u.v = Vec2::Y;
+    nodes[3].u.v = Vec2::X;
+    let mut wave = wave::Wave::new(&cells, &nodes, &links);
+    let mut burst = Burst {
+        work: 1.,
+        ..Default::default()
     };
-    let b = Motion {
-        v: Vec2::new(-0.75, 2.5),
-        spin: 1.5,
-    };
-    let h = 0.25;
-    for (up, normal) in [(false, Vec2::X), (true, Vec2::Y)] {
-        let joint = Joint {
-            a: 0,
-            b: 1,
-            key: (0, 0, up),
-            broken: false,
-            k: [1.; 3],
-            face: Face {
-                normal,
-                ..Default::default()
-            },
-        };
-        let d = b.v - a.v;
-        assert_eq!(
-            joint.modes(a, b, h),
+    let mut open = BTreeSet::new();
+    wave.transmit(&links, STEP, 1., &mut burst, &mut open);
+    assert_eq!(open, BTreeSet::from([links[1].key]));
+    assert_eq!(burst.fracture, 1.);
+    assert_eq!(burst.breaks.len(), 1);
+    assert_eq!(burst.breaks[0].face.normal, Vec2::X);
+    assert_eq!(wave.get(3).rate.v, Vec2::ZERO);
+    assert!(wave.get(2).rate.v.y < 0.);
+    assert_eq!(wave.take_peak(1), -1.);
+    assert_eq!(wave.take_peak(1), 0.);
+    assert_eq!(wave.take_peak(3), 1.);
+    // That same face can push on the next step, without pulling or
+    // transmitting shear, and can never consume fracture work twice.
+    nodes[3].u.v = Vec2::new(-1., 1.);
+    wave.set(3, nodes[3]);
+    wave.transmit(&links, STEP, 2., &mut burst, &mut open);
+    assert!(wave.get(3).rate.v.x > 0.);
+    assert_eq!(wave.get(3).rate.v.y, 0.);
+    assert_eq!(wave.take_peak(3), -1.);
+    assert_eq!(burst.breaks.len(), 1);
+}
+
+#[test]
+fn strips_match_scalar_forces_through_holes_and_partial_columns() {
+    // Include missing rows, a whole missing strip and different column
+    // heights. The offsets put the same mesh across every lane boundary.
+    for offset in 0..4 {
+        let cells: Vec<_> = (0..6)
+            .flat_map(|x| {
+                (0..18 - x)
+                    .filter(move |&y| (x + y) % 5 != 2 && !(x == 2 && (4..12).contains(&y)))
+                    .map(move |y| CellCoord::new(x, y + offset))
+            })
+            .collect();
+        let mut links = Vec::new();
+        let mut nodes = Vec::new();
+        for (a, &c) in cells.iter().enumerate() {
+            let val = |i: usize| ((a * 17 + i * 13) % 41) as f32 * 0.03 - 0.6;
+            nodes.push(Node {
+                u: Motion {
+                    v: Vec2::new(val(0), val(1)),
+                    spin: val(2),
+                },
+                rate: Motion {
+                    v: Vec2::new(val(3), val(4)),
+                    spin: val(5),
+                },
+            });
+            for (dx, dy) in [(1, 0), (0, 1)] {
+                let other = CellCoord::new(c.x + dx, c.y + dy);
+                if let Some(b) = cells.iter().position(|&cell| cell == other) {
+                    let mut link = joint(a, b, c, dy == 1);
+                    link.k[0] += a as f32 * 0.02;
+                    link.broken = a % 7 == 0;
+                    links.push(link);
+                }
+            }
+        }
+        let mut wave = wave::Wave::new(&cells, &nodes, &links);
+        let mut burst = Burst::default();
+        let mut open = BTreeSet::new();
+        for _ in 0..32 {
+            wave.drift(STEP.dt);
+            wave.transmit(&links, STEP, 0., &mut burst, &mut open);
+            let peaks = scalar_step(&mut nodes, &links);
+            for (i, expected) in nodes.iter().enumerate() {
+                let actual = wave.get(i);
+                let bits = |m: Motion| [m.v.x, m.v.y, m.spin].map(f32::to_bits);
+                assert_eq!(bits(actual.u), bits(expected.u));
+                assert_eq!(bits(actual.rate), bits(expected.rate));
+                assert_eq!(wave.take_peak(i).to_bits(), peaks[i].to_bits());
+            }
+        }
+        assert!(burst.breaks.is_empty());
+    }
+}
+
+// A zero fracture budget leaves the initial cracks unchanged. Accumulate
+// both ends of one joint at a time using the original vector projections.
+fn scalar_step(nodes: &mut [Node], links: &[Joint]) -> Vec<f32> {
+    let mut impulses = vec![Motion::default(); nodes.len()];
+    let mut peaks = vec![0.0_f32; nodes.len()];
+    let wave::Step {
+        h,
+        damping,
+        dt,
+        mass,
+        inertia,
+    } = STEP;
+    for n in nodes.iter_mut() {
+        n.u.v += n.rate.v * dt;
+        n.u.spin += n.rate.spin * dt;
+    }
+    for l in links {
+        let (a, b) = (l.a, l.b);
+        let normal = l.face.normal;
+        let modes = |p: Motion, q: Motion| {
+            let d = q.v - p.v;
             [
                 d.dot(normal),
-                d.dot(perp(normal)) - h * (a.spin + b.spin),
-                b.spin - a.spin,
+                d.dot(perp(normal)) - h * (p.spin + q.spin),
+                q.spin - p.spin,
             ]
-        );
-        assert_eq!(joint.force(2., -3.), normal * 2. - perp(normal) * 3.);
+        };
+        let u = modes(nodes[a].u, nodes[b].u);
+        let [x, y, t] = u;
+        let [kx, ky, kt] = l.k;
+        let energy = 0.5 * (kx * x.max(0.).powi(2) + ky * y * y + kt * t * t);
+        let squeeze = 0.5 * kx * x.min(0.).powi(2);
+        let sample = if l.broken || squeeze > energy {
+            -squeeze
+        } else {
+            energy
+        };
+        for i in [a, b] {
+            if sample.abs() > peaks[i].abs() {
+                peaks[i] = sample;
+            }
+        }
+        let rate = modes(nodes[a].rate, nodes[b].rate);
+        let [axial, shear, bend] = if l.broken {
+            if x >= 0. {
+                continue;
+            }
+            [(kx * (x + damping * rate[0]) * dt).min(0.), 0., 0.]
+        } else {
+            std::array::from_fn(|i| l.k[i] * (u[i] + damping * rate[i]) * dt)
+        };
+        let f = normal * axial + perp(normal) * shear;
+        impulses[a].v += f;
+        impulses[b].v -= f;
+        impulses[a].spin += h * shear + bend;
+        impulses[b].spin += h * shear - bend;
     }
+    for (node, d) in nodes.iter_mut().zip(impulses) {
+        node.rate.v += d.v / mass;
+        node.rate.spin += d.spin / inertia;
+    }
+    peaks
 }
 
 #[test]

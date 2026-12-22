@@ -3,6 +3,7 @@
 use super::*;
 #[cfg(test)]
 mod tests;
+mod wave;
 use engine_rapier::{
     terrain::Landing,
     world::{BodyId, BodyMotion},
@@ -65,8 +66,6 @@ struct Motion {
 struct Node {
     u: Motion,
     rate: Motion,
-    impulse: Motion,
-    peak: f32,
 }
 
 struct Joint {
@@ -76,24 +75,6 @@ struct Joint {
     broken: bool,
     k: [f32; 3],
     face: Face,
-}
-
-impl Joint {
-    fn modes(&self, a: Motion, b: Motion, h: f32) -> [f32; 3] {
-        let d = b.v - a.v;
-        // The block can turn in the world. In the block's own frame
-        // Mesh::trace only joins a cell to its right or upper neighbour.
-        let (normal, tangent) = if self.key.2 { (d.y, -d.x) } else { (d.x, d.y) };
-        [normal, tangent - h * (a.spin + b.spin), b.spin - a.spin]
-    }
-
-    fn force(&self, axial: f32, shear: f32) -> Vec2 {
-        if self.key.2 {
-            Vec2::new(-shear, axial)
-        } else {
-            Vec2::new(axial, shear)
-        }
-    }
 }
 
 // Follow one game tick at less than 1/8 cell per wave step to resolve
@@ -150,7 +131,7 @@ fn propagate(
             spin,
         };
     }
-    let mut links = mesh
+    let links = mesh
         .links
         .iter()
         .map(|&(l, key)| {
@@ -173,15 +154,19 @@ fn propagate(
             }
         })
         .collect::<Vec<_>>();
+    let mut wave = wave::Wave::new(&mesh.cells, &nodes, &links);
+    let integration = wave::Step {
+        h,
+        damping,
+        dt,
+        mass,
+        inertia,
+    };
     for step in 1..=STEPS {
-        for n in &mut nodes {
-            n.u.v += n.rate.v * dt;
-            n.u.spin += n.rate.spin * dt;
-            n.impulse = Motion::default();
-        }
+        wave.drift(dt);
         // Only the measured face is supported. Project out closing motion at
         // the contact, including the moment about its cell centre. Let it lift.
-        let n = &mut nodes[entry];
+        let mut n = wave.get(entry);
         let penetration = n.u.v.dot(normal) + arm * n.u.spin;
         if penetration > 0. {
             let correction = local_mass * penetration;
@@ -191,69 +176,23 @@ fn propagate(
             n.rate.v -= normal * (approach / mass);
             n.rate.spin -= arm * approach / inertia;
         }
-        for l in &mut links {
-            let (a, b) = (l.a, l.b);
-            let u = l.modes(nodes[a].u, nodes[b].u, h);
-            let [x, y, t] = u;
-            let [kx, ky, kt] = l.k;
-            let energy = 0.5 * (kx * x.max(0.).powi(2) + ky * y * y + kt * t * t);
-            let squeeze = 0.5 * kx * x.min(0.).powi(2);
-            let sample = if l.broken || squeeze > energy {
-                -squeeze
-            } else {
-                energy
-            };
-            for i in [a, b] {
-                // Keep the first signed load on a tie. Selecting the value
-                // before the store avoids two unpredictable branches per joint.
-                let peak = nodes[i].peak;
-                nodes[i].peak = if sample.abs() > peak.abs() {
-                    sample
-                } else {
-                    peak
-                };
-            }
-            if !l.broken && energy >= l.face.price && burst.fracture + l.face.price <= burst.work {
-                burst.fracture += l.face.price;
-                burst.breaks.push(Split {
-                    face: Face { energy, ..l.face },
-                    ms: step as f32 * dt * 1000.,
-                });
-                open.insert(l.key);
-                l.broken = true;
-            }
-            let rate = l.modes(nodes[a].rate, nodes[b].rate, h);
-            // Open faces cannot pull or resist shear. Closing faces can still push.
-            let [axial, shear, bend] = if l.broken {
-                if x >= 0. {
-                    continue;
-                }
-                [(kx * (x + damping * rate[0]) * dt).min(0.), 0., 0.]
-            } else {
-                std::array::from_fn(|i| l.k[i] * (u[i] + damping * rate[i]) * dt)
-            };
-            let f = l.force(axial, shear);
-            nodes[a].impulse.v += f;
-            nodes[b].impulse.v -= f;
-            nodes[a].impulse.spin += h * shear + bend;
-            nodes[b].impulse.spin += h * shear - bend;
-        }
+        wave.set(entry, n);
+        wave.transmit(&links, integration, step as f32 * dt * 1000., burst, open);
         if step.is_multiple_of(STEPS / 24) {
             burst.frames.push(
-                nodes
-                    .iter_mut()
-                    .zip(&mesh.cells)
-                    .filter_map(|(n, &c)| {
-                        let load = std::mem::take(&mut n.peak);
+                mesh.cells
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &c)| {
+                        let load = wave.take_peak(i);
                         (load.abs() > 0.0001).then(|| (field.cell_center(c), load))
                     })
                     .collect(),
             );
         }
-        for n in &mut nodes {
-            n.rate.v += n.impulse.v / mass;
-            n.rate.spin += n.impulse.spin / inertia;
-        }
+    }
+    for (i, n) in nodes.iter_mut().enumerate() {
+        *n = wave.get(i);
     }
     mesh.links.retain(|(_, key)| !open.contains(key));
     nodes
