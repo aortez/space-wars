@@ -79,6 +79,73 @@ impl PairsSeen {
     }
 }
 
+/// A world boundary can overlap every swept box yet have no contact points.
+/// Check at most one repeated polyline per search. The proof is valid only
+/// while this search holds the same immutable narrow phase.
+#[derive(Default)]
+enum PolylineContacts {
+    #[default]
+    Unseen,
+    Seen(ColliderHandle),
+    Empty(ColliderHandle),
+    Occupied,
+}
+
+impl PolylineContacts {
+    fn distance(
+        &mut self,
+        narrow_phase: &NarrowPhase,
+        a: ColliderHandle,
+        b: ColliderHandle,
+        co1: &Collider,
+        co2: &Collider,
+    ) -> Real {
+        #[cfg(feature = "ccd-diagnostics")]
+        let _contact_span = PhaseSpan::new(Phase::ContactLookup);
+
+        // Avoid scanning the neighbors of a line used only once. Other
+        // shapes can appear between two requests for the same line.
+        if matches!(self, Self::Unseen | Self::Seen(_)) {
+            let line = if co2.shape.as_polyline().is_some() {
+                Some(b)
+            } else if co1.shape.as_polyline().is_some() {
+                Some(a)
+            } else {
+                None
+            };
+            if let Some(line) = line {
+                if matches!(*self, Self::Seen(previous) if previous == line) {
+                    let empty = narrow_phase.contact_pairs_with(line).all(|pair| {
+                        #[cfg(feature = "ccd-diagnostics")]
+                        ccd_probe::polyline_pair();
+                        // Include speculative points, even without a solver contact.
+                        pair.manifolds.iter().all(|m| m.points.is_empty())
+                    });
+                    *self = if empty {
+                        Self::Empty(line)
+                    } else {
+                        Self::Occupied
+                    };
+                } else {
+                    *self = Self::Seen(line);
+                }
+            }
+        }
+
+        if matches!(*self, Self::Empty(line) if a == line || b == line) {
+            #[cfg(feature = "ccd-diagnostics")]
+            ccd_probe::empty_polyline_hit();
+            return 0.0;
+        }
+
+        narrow_phase
+            .contact_pair(a, b)
+            .and_then(|p| p.find_deepest_contact())
+            .map(|c| c.1.dist)
+            .unwrap_or(0.0)
+    }
+}
+
 /// Returns `true` if the user's `filter_contact_pair` hook rejected this
 /// pair. Mirrors the narrow-phase filter call in `NarrowPhase::compute_contacts`
 /// so CCD respects the same user-level contact filtering (see issue #754).
@@ -280,6 +347,7 @@ impl CCDSolver {
         );
 
         let mut pairs_seen = PairsSeen::default();
+        let mut contacts = PolylineContacts::default();
         let mut min_toi = dt;
 
         #[cfg(feature = "ccd-diagnostics")]
@@ -353,15 +421,8 @@ impl CCDSolver {
 
                             // Most CCD candidates are rejected using shape thickness
                             // alone. Traverse the contact graph only if that check passes.
-                            let smallest_dist = || {
-                                #[cfg(feature = "ccd-diagnostics")]
-                                let _contact_span = PhaseSpan::new(Phase::ContactLookup);
-                                narrow_phase
-                                    .contact_pair(*ch1, ch2)
-                                    .and_then(|p| p.find_deepest_contact())
-                                    .map(|c| c.1.dist)
-                                    .unwrap_or(0.0)
-                            };
+                            let smallest_dist =
+                                || contacts.distance(narrow_phase, *ch1, ch2, co1, co2);
 
                             let rb2 = bh2.and_then(|h| bodies.get(h));
 
@@ -439,6 +500,7 @@ impl CCDSolver {
         let mut frozen = HashMap::<_, Real>::default();
         let mut all_toi = BinaryHeap::new();
         let mut pairs_seen = PairsSeen::default();
+        let mut contacts = PolylineContacts::default();
         let mut min_overstep = dt;
 
         // Update the query pipeline with the colliders’ `next_position`.
@@ -537,15 +599,8 @@ impl CCDSolver {
 
                             // Most CCD candidates are rejected using shape thickness
                             // alone. Traverse the contact graph only if that check passes.
-                            let smallest_dist = || {
-                                #[cfg(feature = "ccd-diagnostics")]
-                                let _contact_span = PhaseSpan::new(Phase::ContactLookup);
-                                narrow_phase
-                                    .contact_pair(*ch1, ch2)
-                                    .and_then(|p| p.find_deepest_contact())
-                                    .map(|c| c.1.dist)
-                                    .unwrap_or(0.0)
-                            };
+                            let smallest_dist =
+                                || contacts.distance(narrow_phase, *ch1, ch2, co1, co2);
 
                             let rb1 = bh1.map(|h| &bodies[h]);
                             let rb2 = bh2.map(|h| &bodies[h]);
@@ -693,15 +748,7 @@ impl CCDSolver {
 
                     // Most CCD candidates are rejected using shape thickness
                     // alone. Traverse the contact graph only if that check passes.
-                    let smallest_dist = || {
-                        #[cfg(feature = "ccd-diagnostics")]
-                        let _contact_span = PhaseSpan::new(Phase::ContactLookup);
-                        narrow_phase
-                            .contact_pair(*ch1, ch2)
-                            .and_then(|p| p.find_deepest_contact())
-                            .map(|c| c.1.dist)
-                            .unwrap_or(0.0)
-                    };
+                    let smallest_dist = || contacts.distance(narrow_phase, *ch1, ch2, co1, co2);
 
                     if let Some(toi) = TOIEntry::try_from_colliders_with_thickness(
                         query_pipeline.dispatcher,

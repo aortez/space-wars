@@ -96,6 +96,22 @@ contact hooks, casts, solver settings and snapshots are unchanged. The
 `ccd_counts_each_swept_pair_once_per_search_across_slot_boundaries` test in
 `world/tests/compound.rs` exercises both paths with `ccd-diagnostics`.
 
+The contact graph follow-up in `ccd_solver.rs` uses the first repeat of a
+polyline to check whether any manifold on that line holds a geometric point.
+When all are empty, the existing deepest-contact lookup would yield zero
+for every pair involving that handle. The rest of that search can reuse
+zero, including resweeps against the same immutable narrow phase. A single
+point, even one without a solver contact, keeps the normal lookups. Both
+searches create fresh local state. Shape sweeps, order, public solver
+signatures and snapshots are unchanged.
+
+`ccd_probe.rs` counts the pairs scanned and the distance requests answered
+by the empty-line check under `ccd-diagnostics`. The existing request count
+includes those answers. The regression
+`ccd_empty_polyline_proof_expires_and_never_skips_a_sweep` in
+`world/tests/compound.rs` covers empty and occupied lines and a fast crossing
+with one and four allowed CCD substeps.
+
 With diagnostics enabled, contact-lookup time now nests inside TOI time; do not
 sum those inclusive timers. The feature-gated
 `ccd_shared_motion_rejects_before_contact_graph_lookup` regression exercises

@@ -86,6 +86,104 @@ fn ccd_counts_each_swept_pair_once_per_search_across_slot_boundaries() {
     }
 }
 
+#[cfg(feature = "ccd-diagnostics")]
+#[test]
+fn ccd_empty_polyline_proof_expires_and_never_skips_a_sweep() {
+    use rapier2d::counters::ccd_probe;
+
+    for substeps in [1, 4] {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            max_ccd_substeps: substeps,
+            ..Default::default()
+        });
+        let (_, wall, boundary) = ball_ids(1);
+        assert!(world.insert_body(
+            wall,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                ..Default::default()
+            },
+            &[ColliderSpec::polyline(
+                boundary,
+                vec![
+                    Vec2::new(-20.0, -20.0),
+                    Vec2::new(20.0, -20.0),
+                    Vec2::new(20.0, 20.0),
+                    Vec2::new(-20.0, 20.0),
+                    Vec2::new(-20.0, -20.0),
+                ],
+            )]
+        ));
+        // All swept boxes overlap the boundary box. None reach a segment.
+        for id in 2..=9 {
+            let (_, body, collider) = ball_ids(id);
+            assert!(world.insert_body(
+                body,
+                BodySpec {
+                    position: Vec2::new(0.0, id as f32),
+                    linear_velocity: Vec2::new(100.0, 0.0),
+                    ccd_enabled: true,
+                    soft_ccd_prediction: if id == 9 { 0.25 } else { 0.0 },
+                    can_sleep: false,
+                    ..Default::default()
+                },
+                &[ColliderSpec::ball(collider, 0.1)]
+            ));
+        }
+        let dt = 1.0 / 60.0;
+        world.step(dt);
+        let passes = if substeps == 1 { 1 } else { 2 };
+        ccd_probe::begin();
+        world.step(dt);
+        let empty = ccd_probe::finish();
+        assert_eq!(empty.contact_lookup_calls, 8 * passes);
+        assert_eq!(empty.polyline_pairs_scanned, 8 * passes);
+        assert_eq!(empty.empty_polyline_hits, 7 * passes);
+        assert_eq!(empty.contact_lookup_calls, empty.toi_calls);
+
+        // Travel 0.12 m parallel to the wall with 0.05 m clearance. Soft
+        // prediction finds a point without a solver contact. The gap plus
+        // the 0.10 m radius is enough to reject this sweep only if CCD
+        // still reads the geometric point.
+        let (_, ball, _) = ball_ids(9);
+        // Establish tangential motion before moving the ball near the
+        // wall so both searches see it instead of the last head-on speed.
+        assert!(world.set_velocity(ball, Vec2::new(0.0, 7.2), 0.0, true));
+        world.step(dt);
+        assert!(world.set_pose(ball, Vec2::new(19.85, 9.0), 0.0, true));
+        ccd_probe::begin();
+        world.step(dt);
+        let near = ccd_probe::finish();
+        assert!(world.contact_points(boundary).is_empty());
+        assert_eq!(near.empty_polyline_hits, 0);
+        assert_eq!(near.contact_lookup_calls, near.toi_calls);
+        assert_eq!(near.thickness_rejected, passes);
+
+        // Actual contact disables reuse too, even for the other balls.
+        assert!(world.set_pose(ball, Vec2::new(19.91, 9.0), 0.0, true));
+        assert!(world.set_velocity(ball, Vec2::ZERO, 0.0, true));
+        ccd_probe::begin();
+        world.step(dt);
+        let occupied = ccd_probe::finish();
+        assert!(!world.contact_points(boundary).is_empty());
+        assert!(occupied.polyline_pairs_scanned > 0);
+        assert_eq!(occupied.empty_polyline_hits, 0);
+
+        // No point at the start of the sweep. This shot would cross the
+        // wall in one tick if the zero distance bypassed the actual cast.
+        assert!(world.set_pose(ball, Vec2::new(19.0, 9.0), 0.0, true));
+        assert!(world.set_velocity(ball, Vec2::new(100.0, 0.0), 0.0, true));
+        ccd_probe::begin();
+        world.step(dt);
+        let crossing = ccd_probe::finish();
+        assert!(crossing.empty_polyline_hits > 0);
+        assert!(world.motion(ball).unwrap().position.x < 20.0);
+        world.step(dt);
+        assert!(world.motion(ball).unwrap().linear_velocity.x < 1.0);
+    }
+}
+
 fn thickness_wall(collider: ColliderId, parts: usize, half_width: f32) -> ColliderSpec {
     ColliderSpec {
         shape: ColliderShape::Compound {
