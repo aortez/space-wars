@@ -15,31 +15,53 @@ use crate::prelude::{ActiveEvents, CollisionEventFlags};
 use alloc::collections::BinaryHeap;
 use parry::utils::hashmap::HashMap;
 
-/// Shape geometry is immutable throughout one `PhysicsPipeline::step`, even
-/// while collider poses change. Reuse compound thickness across candidate pairs,
-/// first-impact searches and motion-clamping passes within that step. This must
-/// remain step-local: discard it before callers can edit or replace colliders.
-/// It never enters persistent solver state or snapshots.
+/// Collider slots and local shapes stay fixed throughout one physics step.
+/// Reuse thickness across pairs and substeps, even when the solver changes
+/// velocities or poses. Drop this cache before any edits or slot reuse.
 #[derive(Default)]
-pub(crate) struct ThicknessCache(HashMap<ColliderHandle, Real>);
+pub(crate) struct ThicknessCache {
+    slots: Vec<Option<Real>>,
+    overflow_compounds: HashMap<ColliderHandle, Real>,
+}
 
 impl ThicknessCache {
+    // Bound the allocation for a sparse arena. Above this limit retain
+    // the original compound cache and direct primitive queries.
+    const SLOT_LIMIT: usize = 1024;
+
+    #[inline]
     fn get(&mut self, handle: ColliderHandle, collider: &Collider) -> Real {
-        if let Some(_compound) = collider.shape.as_compound() {
-            #[cfg(feature = "ccd-diagnostics")]
+        #[cfg(feature = "ccd-diagnostics")]
+        if collider.shape.as_compound().is_some() {
             ccd_probe::compound_lookup();
-            *self.0.entry(handle).or_insert_with(|| {
-                #[cfg(feature = "ccd-diagnostics")]
-                ccd_probe::compound_miss(_compound.shapes().len());
-                #[cfg(feature = "ccd-diagnostics")]
-                let _span = PhaseSpan::new(Phase::CompoundThickness);
-                collider.shape.ccd_thickness()
-            })
-        } else {
-            #[cfg(feature = "ccd-diagnostics")]
-            let _span = PhaseSpan::new(Phase::PrimitiveThickness);
-            collider.shape.ccd_thickness()
         }
+
+        let slot = handle.into_raw_parts().0 as usize;
+        if slot >= Self::SLOT_LIMIT {
+            if collider.shape.as_compound().is_some() {
+                return *self
+                    .overflow_compounds
+                    .entry(handle)
+                    .or_insert_with(|| Self::measure(collider));
+            }
+            return Self::measure(collider);
+        }
+
+        if slot >= self.slots.len() {
+            self.slots.resize((slot + 1).next_power_of_two(), None);
+        }
+        *self.slots[slot].get_or_insert_with(|| Self::measure(collider))
+    }
+
+    fn measure(collider: &Collider) -> Real {
+        #[cfg(feature = "ccd-diagnostics")]
+        let _span = if let Some(compound) = collider.shape.as_compound() {
+            ccd_probe::compound_miss(compound.shapes().len());
+            PhaseSpan::new(Phase::CompoundThickness)
+        } else {
+            PhaseSpan::new(Phase::PrimitiveThickness)
+        };
+        collider.shape.ccd_thickness()
     }
 }
 

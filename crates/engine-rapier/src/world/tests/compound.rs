@@ -33,6 +33,7 @@ fn ccd_shared_motion_rejects_before_contact_graph_lookup() {
         let counts = ccd_probe::finish();
         assert!(counts.toi_calls > 0, "substeps={substeps}: {counts:?}");
         assert_eq!(counts.thickness_rejected, counts.toi_calls);
+        assert_eq!(counts.primitive_thickness_calls, 2);
         assert_eq!(counts.contact_lookup_calls, 0, "{counts:?}");
         assert!(world.contact_events().is_empty());
         for id in [1, 2] {
@@ -82,6 +83,56 @@ fn ccd_counts_each_swept_pair_once_per_search_across_slot_boundaries() {
         assert_eq!(counts.clamp_candidates, ROWS * WIDTH * WIDTH);
         assert_eq!(counts.toi_calls, 2 * ROWS * (WIDTH * (WIDTH - 1) / 2));
         assert_eq!(counts.thickness_rejected, counts.toi_calls);
+        // Each of the first 1,024 shapes is measured once per step. The
+        // last two use direct queries for five partners in both searches.
+        assert_eq!(counts.primitive_thickness_calls, 1024 + 2 * 5 * 2);
+        assert!(world.contact_events().is_empty());
+    }
+}
+
+#[cfg(feature = "ccd-diagnostics")]
+#[test]
+fn ccd_rechecks_the_same_collider_after_a_radius_change() {
+    use rapier2d::{counters::ccd_probe, parry::shape::SharedShape};
+
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        max_ccd_substeps: 4,
+        ..Default::default()
+    });
+    let bodies = [(1, 0.0, 115.0), (2, 0.7, 100.0)];
+    for (id, x, speed) in bodies {
+        let (_, body, collider) = ball_ids(id);
+        assert!(world.insert_body(
+            body,
+            BodySpec {
+                position: Vec2::new(x, 0.0),
+                linear_velocity: Vec2::new(speed, 0.0),
+                ccd_enabled: true,
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(collider, 0.1)]
+        ));
+    }
+    let dt = 1.0 / 60.0;
+    world.step(dt);
+    let handle = world.collider_handle(ball_ids(2).2).unwrap();
+    // Both balls travel fast, but the gap only closes by 0.25 m. Changing
+    // the second radius moves their combined thickness across that limit.
+    for radius in [0.1, 0.25, 0.1] {
+        world.raw.colliders[handle].set_shape(SharedShape::ball(radius));
+        for (id, x, _) in bodies {
+            assert!(world.set_pose(ball_ids(id).1, Vec2::new(x, 0.0), 0.0, true));
+        }
+        ccd_probe::begin();
+        world.step(dt);
+        let counts = ccd_probe::finish();
+        assert_eq!(counts.toi_calls, 2);
+        assert_eq!(counts.primitive_thickness_calls, 2);
+        assert_eq!(
+            counts.thickness_rejected,
+            if radius == 0.25 { 2 } else { 0 }
+        );
         assert!(world.contact_events().is_empty());
     }
 }
@@ -257,8 +308,10 @@ fn ccd_compound_thickness_is_shared_across_passes_but_not_steps() {
             if substeps == 0 {
                 assert_eq!(counts.compound_lookups, 0);
                 assert_eq!(counts.compound_misses, 0);
+                assert_eq!(counts.primitive_thickness_calls, 0);
             } else {
                 assert_eq!(counts.compound_misses, 1, "tick={tick}: {counts:?}");
+                assert_eq!(counts.primitive_thickness_calls, 1);
                 assert_eq!(counts.compound_children, 2);
                 assert!(counts.clamp_candidates > 0);
                 if substeps > 1 {
