@@ -112,6 +112,24 @@ pub(super) fn render(frame: &mut RenderFrame, crow: &Crow, layout: Layout, chris
 /// Draws a crow as `pose` has it. Code-native pixel silhouette, shared by
 /// raster and vector adapters.
 pub(super) fn silhouette(frame: &mut RenderFrame, pose: &Pose) {
+    draw(frame, pose, |_, _, ink| color(ink));
+}
+
+pub(super) fn color(ink: u8) -> Option<RenderColor> {
+    match ink {
+        b'O' => Some(OUTLINE),
+        b'B' => Some(BLACK),
+        b'W' => Some(EYE),
+        b'K' => Some(HORN),
+        _ => None,
+    }
+}
+
+pub(super) fn draw(
+    frame: &mut RenderFrame,
+    pose: &Pose,
+    pixel_color: impl Fn(usize, usize, u8) -> Option<RenderColor>,
+) {
     let pixel = pose.pitch * PIXEL;
     let mirror = if pose.facing_right { 1.0 } else { -1.0 };
     let rows = if pose.pecking { PECKING } else { STANDING };
@@ -143,21 +161,16 @@ pub(super) fn silhouette(frame: &mut RenderFrame, pose: &Pose) {
         let across = lean * LEAN[row];
         let down = lean * DIP[row];
         for (column, ink) in pattern.bytes().enumerate() {
-            let color = match ink {
-                b'O' => OUTLINE,
-                b'B' if pose.scarf.is_some()
-                    && ((!pose.pecking && row == 4)
-                        || (pose.pecking
-                            && (row == 5 || row == 6)
-                            && (column == 8 || column == 9))) =>
-                {
-                    pose.scarf.expect("scarf checked above")
-                }
-                b'B' => BLACK,
-                b'W' => EYE,
-                b'K' => HORN,
-                _ => continue,
+            let Some(mut color) = pixel_color(row, column, ink) else {
+                continue;
             };
+            if let Some(scarf) = pose.scarf
+                && ink == b'B'
+                && ((!pose.pecking && row == 4)
+                    || (pose.pecking && (row == 5 || row == 6) && (column == 8 || column == 9)))
+            {
+                color = scarf;
+            }
             let a = transform(
                 column as f32 - FEET + across,
                 (rows.len() - row - 1) as f32 - down,

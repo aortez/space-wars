@@ -9,6 +9,7 @@ use crate::{
 use engine_core::Vec2;
 
 mod aquarium;
+pub mod bird_art;
 pub(crate) mod ceiling;
 mod cell_swap;
 mod chess;

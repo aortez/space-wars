@@ -861,6 +861,9 @@ software rendering when OpenGL is unavailable. To start Falling from a terminal:
 run-software.cmd --scenario falling
 ```
 
+To paint Clock's birds, double-click `clock-art.cmd`. The [Clock bird studio](docs/clock-bird-studio.md)
+creates five editable PNGs and shows saved changes beside the originals.
+
 Use Windows 10 version 1809 or newer (x64), or Windows 11, with current graphics
 drivers and Microsoft Visual C++ v14 Redistributable (x64) **14.44.35211 or newer**
 ([Microsoft download](https://aka.ms/vc14/vc_redist.x64.exe)). The bundled

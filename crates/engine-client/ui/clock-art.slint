@@ -1,0 +1,105 @@
+import { Button, CheckBox } from "std-widgets.slint";
+
+component Stage inherits Rectangle {
+    in property <string> caption;
+    in property <image> drawing;
+    in property <bool> light;
+    background: root.light ? #d6e6f5 : #05060e;
+    border-radius: 10px;
+    clip: true;
+    VerticalLayout {
+        padding: 14px;
+        HorizontalLayout {
+            Text {
+                text: root.caption;
+                font-size: 14px;
+                font-weight: 600;
+                vertical-alignment: center;
+                color: root.light ? #20324c : #d1dcea;
+            }
+            Image {
+                source: root.drawing;
+                width: 66px;
+                height: 44px;
+                image-fit: contain;
+                image-rendering: pixelated;
+            }
+        }
+        Image {
+            source: root.drawing;
+            min-width: 0px;
+            min-height: 0px;
+            vertical-stretch: 1;
+            image-fit: contain;
+            image-rendering: pixelated;
+        }
+    }
+}
+
+export component ClockArtWindow inherits Window {
+    title: "Spacewars • Clock bird studio";
+    preferred-width: 920px;
+    preferred-height: 610px;
+    min-width: 728px;
+    min-height: 500px;
+    background: #edf1f6;
+    default-font-size: 14px;
+    in property <image> original;
+    in property <image> draft;
+    in property <string> folder;
+    in property <string> filename;
+    in property <string> status;
+    in property <bool> warning;
+    in-out property <int> selected: 0;
+    out property <bool> playing: play.checked;
+    out property <bool> mirrored: mirror.checked;
+    out property <bool> accessory: extra.checked;
+    out property <bool> light: snow.checked;
+    callback open-folder();
+
+    VerticalLayout {
+        padding: 22px;
+        spacing: 14px;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 4px;
+                Text { text: "Clock bird studio"; color: #142238; font-size: 25px; font-weight: 700; }
+                Text { text: root.folder; color: #455873; overflow: elide; }
+            }
+            Button { text: "Open PNG folder"; clicked => { root.open-folder(); } }
+        }
+        HorizontalLayout {
+            spacing: 7px;
+            for label[i] in ["Duck", "Crow", "Crow peck", "Magpie", "Magpie peck"]: Button {
+                text: label;
+                primary: root.selected == i;
+                clicked => { root.selected = i; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            vertical-stretch: 1;
+            Stage { caption: "Original"; drawing: root.original; light: root.light; }
+            Stage { caption: "Your PNG"; drawing: root.draft; light: root.light; }
+        }
+        HorizontalLayout {
+            spacing: 18px;
+            play := CheckBox { text: "Animate"; }
+            mirror := CheckBox { text: "Face left"; }
+            extra := CheckBox { text: root.selected < 3 ? "Visitor scarf" : "Carry coin"; }
+            snow := CheckBox { text: "Light background"; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Rectangle {
+            height: 84px;
+            border-radius: 9px;
+            background: root.warning ? #fff0d5 : #d9ebe8;
+            VerticalLayout {
+                padding-left: 15px; padding-right: 15px; padding-top: 10px; padding-bottom: 10px;
+                Text { text: root.filename; color: #1a3144; font-weight: 700; }
+                Text { text: root.status; color: root.warning ? #72390d : #214f4c; wrap: word-wrap; overflow: elide; }
+            }
+        }
+    }
+}

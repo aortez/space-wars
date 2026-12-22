@@ -105,6 +105,8 @@ try {
     Assert-NativeExit $buildExit 'Cargo release build'
     Copy-Item 'target/x86_64-pc-windows-msvc/release/engine-client.exe' "$stage/engine-client.exe"
     Write-SoftwareLauncher "$stage/run-software.cmd"
+    $studio = Get-Content -Raw 'tools/clock-art.cmd'
+    $studio.Replace("`r`n", "`n").Replace("`n", "`r`n") | Set-Content "$stage/clock-art.cmd" -Encoding ascii -NoNewline
     # Conservative supported baseline, including dynamic MSVC and Windows UCRT.
     # Loaded modules are audited below; never infer clean-machine support from CI.
     $minimumRuntime = [version]'14.44.35211'
@@ -142,6 +144,10 @@ try {
 Space Wars Windows x64 nightly — source $head
 Extract all files, then double-click engine-client.exe to open the launcher.
 If default OpenGL startup fails, double-click run-software.cmd for software rendering.
+Double-click clock-art.cmd for the Clock bird studio. Edit the PNGs in the
+Clock Art folder beside the launcher. Save a PNG to see it next to the original.
+Keep filenames and dimensions, and use fully opaque or transparent pixels.
+Send back just the changed PNGs. Opening the studio preserves existing drawings.
 From a terminal: run-software.cmd --scenario falling
 No Rust toolchain or source checkout is needed. CLI/agent are not included.
 $vcInstructions

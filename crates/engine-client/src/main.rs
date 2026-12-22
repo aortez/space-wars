@@ -12,6 +12,7 @@ mod camera_probe;
 #[cfg(test)]
 mod chess_board_visual_tests;
 mod client_scenarios;
+mod clock_art;
 mod clock_controls;
 mod clock_fonts;
 mod clock_menu;
@@ -112,6 +113,14 @@ type SharedNesRomCatalog = Rc<RefCell<nes_roms::NesRomCatalog>>;
 #[derive(Parser, Debug)]
 #[command(name = "engine-client", about = "Spacewars scenario host")]
 struct Args {
+    /// Open the Clock bird studio and watch editable PNGs in this folder.
+    #[arg(long, value_name = "FOLDER", exclusive = true)]
+    clock_art: Option<PathBuf>,
+
+    /// Export missing Clock bird PNGs without opening a window.
+    #[arg(long, value_name = "FOLDER", exclusive = true)]
+    export_clock_art: Option<PathBuf>,
+
     #[command(flatten)]
     pizza_lab: pizza_lab::Options,
     #[command(flatten)]
@@ -381,6 +390,13 @@ struct EffectiveLaunch {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    // Art sessions have no game settings, controllers, network or simulation.
+    if let Some(folder) = args.export_clock_art {
+        return clock_art::export(&folder);
+    }
+    if let Some(folder) = args.clock_art {
+        return clock_art::run(&folder);
+    }
     let pizza_lab = args.pizza_lab.config(
         args.scenario.as_deref(),
         args.uses_benchmark(),
@@ -3541,8 +3557,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn clock_art_has_a_dedicated_launch_path() {
+        for flag in ["--clock-art", "--export-clock-art"] {
+            assert!(Args::try_parse_from(["engine-client", flag, "My drawings"]).is_ok());
+            assert!(
+                Args::try_parse_from(["engine-client", flag, "My drawings", "--scenario", "clock"])
+                    .is_err()
+            );
+        }
+    }
+
     fn base_args() -> Args {
         Args {
+            clock_art: None,
+            export_clock_art: None,
             pizza_lab: pizza_lab::Options::default(),
             ignore_physical_controllers: false,
             presentation: presentation_probe::Options::default(),

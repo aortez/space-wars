@@ -67,6 +67,7 @@ mod player_tests;
 mod presentation;
 mod rain;
 mod render;
+pub use render::bird_art;
 pub mod spider;
 mod stranded;
 mod theme;
