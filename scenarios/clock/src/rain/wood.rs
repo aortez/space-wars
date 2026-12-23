@@ -137,8 +137,8 @@ impl LedgeWood {
                 } else if self.next_roofs.len() < PIECES
                     && self.supported(world, piece.body)
                     && let Some(pool) = roof_over(pools, low, high)
+                    && let Ok(roof) = SolidBox::new(pose.position, piece.half, pose.angle)
                 {
-                    let roof = SolidBox::new(pose.position, piece.half, pose.angle).unwrap();
                     self.next_roofs.push((pool, roof));
                 }
             }
@@ -215,17 +215,23 @@ impl RainEvent {
         let mut solids = [panels[0]; MAX_SOLID_BOXES];
         solids[..2].copy_from_slice(&panels);
         let wood = &self.ledge_wood.pieces;
-        for (solid, &(_, shape)) in solids[2..].iter_mut().zip(wood) {
-            *solid = SolidBox::new(shape.center, shape.half_extents, shape.angle).unwrap();
+        let mut count = 2;
+        for &(_, shape) in wood {
+            if count < solids.len()
+                && let Ok(solid) = SolidBox::new(shape.center, shape.half_extents, shape.angle)
+            {
+                solids[count] = solid;
+                count += 1;
+            }
         }
-        let start = 2 + wood.len();
         let roofs = &self.ledge_wood.roofs;
-        for (solid, &(_, roof)) in solids[start..].iter_mut().zip(roofs) {
-            *solid = roof;
+        for &(_, roof) in roofs {
+            if count < solids.len() {
+                solids[count] = roof;
+                count += 1;
+            }
         }
-        self.water
-            .set_solid_boxes(&solids[..start + roofs.len()])
-            .unwrap();
+        self.water.set_solid_boxes(&solids[..count]).unwrap();
     }
 }
 

@@ -129,11 +129,18 @@ fn lift_the_roof_from_the_stack_then_return_for_the_original_deck() {
 #[test]
 fn launch_from_a_grounded_log_and_recharge_without_releasing_the_roof() {
     let (mut state, loft) = on_log(-0.2);
+    let stock = workshop(&state).stand.unwrap().timber.body;
     let world = state.arena.world().unwrap();
     let pilot = spaceling(&state);
     let Some(BoardWork::FromLog { support, .. }) = loft.inspect(&pilot.spaceling, world) else {
         panic!("the roof should be on a grounded log")
     };
+    assert_ne!(loft.ground, support);
+    assert!(
+        world
+            .surface_contacts(support)
+            .any(|c| c.collider == loft.ground)
+    );
     let falls = pilot.knockdowns;
     let mut lifted = false;
     let mut landed = false;
@@ -141,6 +148,7 @@ fn launch_from_a_grounded_log_and_recharge_without_releasing_the_roof() {
     let mut left_bank = false;
     for _ in 0..30 * SECOND {
         advance_clock(&mut state);
+        assert_ne!(workshop(&state).stage, Work::Milling);
         let world = state.arena.world().unwrap();
         let suit = spaceling(&state).spaceling.snapshot(world).unwrap();
         if !lifted && holds_roof(&state, loft) {
@@ -166,6 +174,7 @@ fn launch_from_a_grounded_log_and_recharge_without_releasing_the_roof() {
     }
     assert!(left_bank && charging > 2 * SECOND);
     wait_for(&mut state, Work::Inside, 35);
+    assert_eq!(workshop(&state).stand.unwrap().timber.body, stock);
     assert!(loft.intact(state.arena.world().unwrap()));
     assert_eq!(spaceling(&state).knockdowns, falls);
     stay_through_drain(&mut state, loft);

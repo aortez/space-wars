@@ -1,7 +1,7 @@
 # Watching a Clock pilot build
 
-Start with **12:21:06, seed 41660**. On the Clock with the changes
-through [#1108](https://github.com/aortez/space-wars/pull/1108),
+Start with **12:21:06, seed 41660**. On the integrated Clock
+(rebased onto [#1108](https://github.com/aortez/space-wars/pull/1108)),
 a survivor of this duel salvages a motor, cuts two boards and
 flies them to a tree. The pilot spends the next light shower on
 its own moving deck. A second run interrupts the last delivery
@@ -68,8 +68,11 @@ This selection measures how well the old examples travel across
 builds. It cannot estimate how often a random visit yields a home
 or isolate a single physics change. The timing sweeps in the
 [treehouse](spaceling-loft.md) and [mill](spaceling-mill.md)
-reports describe the earlier builds. We kept those results and the
-local replay records separate from the new tests.
+reports describe the earlier pre-integration development builds;
+commit hashes cited in those historical reports record branch
+provenance prior to squashing onto `main` rather than reachable
+commits on `main`. We kept those results and the local replay
+records separate from the new tests.
 
 ## What the physical setups isolate
 

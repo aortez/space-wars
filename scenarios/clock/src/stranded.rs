@@ -1789,8 +1789,12 @@ impl Scene {
         let Some(pilot) = self.spaceling.take() else {
             return;
         };
-        // The peg connects two other owners and outlives the engine.
-        if let Some(stand) = pilot.workshop.and_then(|shop| shop.stand) {
+        // Only remove Stranded's temporary test-stand peg. Grove-owned
+        // house/mill pegs stay with the wood after the pilot leaves.
+        if let Some(shop) = pilot.workshop
+            && let Some(stand) = shop.stand
+            && stand.foot.entity == shop.jet.body().entity
+        {
             world.remove_connection(stand.foot);
         }
         let count = match gone {

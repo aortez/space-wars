@@ -42,7 +42,7 @@ own floor through light rain. In deeper water it still needs the
 digit and a clear flight back to the tree. A shower during the
 build can send it back for the dropped board, a repair on the
 branch or [one more cut](spaceling-loft.md#finishing-an-interrupted-build).
-If the roof is already up, the pilot can
+If a loose roof is already aloft, the pilot can
 [store the deck on the lower branch](spaceling-loft-storage.md)
 and come back to peg both boards after the next storm.
 If the deck washes out, the pilot can [save its mill](spaceling-mill.md),

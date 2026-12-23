@@ -85,13 +85,17 @@ impl House {
 impl Stranded {
     /// A peg can come out after the pilot steps off the branch.
     /// Even if work stops, the suit still needs to brake for the bank.
-    pub(super) fn finish_exit(&mut self, world: &PhysicsWorld, around: Surroundings<'_>) {
-        if self.flight.is_none()
-            && around.quiet_floor()
-            && let Some(to) = self.house_landing(world, around, self.feet.x)
-            && self.can_divert_to(world, to)
-        {
-            self.fly(Place::Floor(to));
+    pub(super) fn finish_exit(&mut self, world: &mut PhysicsWorld, around: Surroundings<'_>) {
+        if self.flight.is_none() && around.quiet_floor() {
+            for offset in [0., 1., -1., 2., -2.] {
+                if let Some(to) = self.house_landing(world, around, self.feet.x + offset)
+                    && self.can_divert_to(world, to)
+                {
+                    self.fly(Place::Floor(to));
+                    return;
+                }
+            }
+            self.move_on(world, &blocks(self.layout, around.surfaces), around);
         }
     }
 
@@ -147,14 +151,15 @@ impl Workshop {
                     // Stay with the pilot's own flight controls while
                     // delivering a plank or leaving a moving branch.
                     Home::Tree(tree) => {
+                        let visiting = tree.visiting_mill() && !tree.leaving_mill();
                         tree.builder.stage() != LoftStage::Outside
                             || (self.stage == Stage::Building && tree.at_mill())
-                            || ((tree.securing_mill() || tree.visiting_mill())
+                            || ((tree.securing_mill() || visiting)
                                 && pilot.dry_landing(around).is_some())
                             // The panel can sink below the old mark as
                             // the boots approach it. Finish braking over
                             // a real, reachable patch of dry floor.
-                            || (tree.visiting_mill() && pilot.recharge_stop(world, around).is_some())
+                            || (visiting && pilot.recharge_stop(world, around).is_some())
                     }
                 }))
     }
@@ -241,7 +246,16 @@ impl Workshop {
         };
         if over_wood {
             if !pilot.approach_wood(world, to, true) {
-                self.enter(Stage::Stopped, pilot.age);
+                let stop = match self.house.as_mut().map(|h| &mut h.home) {
+                    Some(Home::Tree(tree)) => {
+                        tree.clear_landing();
+                        tree.job == TimberJob::Interrupted
+                    }
+                    _ => true,
+                };
+                if stop {
+                    self.enter(Stage::Stopped, pilot.age);
+                }
                 return None;
             }
             pilot.cross_gate(to);
@@ -306,8 +320,16 @@ impl Workshop {
                 let visiting = tree.visiting_mill();
                 let result = self.return_home(pilot, world, around);
                 if visiting && result.is_none() {
+                    self.clear_mill_landing();
                     self.enter(Stage::Away, pilot.age);
                     pilot.pause_on_floor();
+                    if !pilot
+                        .spaceling
+                        .snapshot(world)
+                        .is_some_and(|s| s.grounded())
+                    {
+                        pilot.finish_exit(world, around);
+                    }
                     return Some(());
                 }
                 return result;
@@ -319,8 +341,16 @@ impl Workshop {
         if next == Stage::Away {
             // Leaving from well outside the lip can skip the last
             // delivery input. Never take a load into the escape flight.
+            self.clear_mill_landing();
             pilot.spaceling.release_grip(world);
             pilot.pause_on_floor();
+            if !pilot
+                .spaceling
+                .snapshot(world)
+                .is_some_and(|s| s.grounded())
+            {
+                pilot.finish_exit(world, around);
+            }
             return Some(());
         }
         let phase = if action.walk == 0. {

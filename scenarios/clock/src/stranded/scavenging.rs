@@ -314,7 +314,8 @@ impl Trip {
                 center,
                 lip: Some(lip),
                 ..
-            } => (center.x - lip.x).signum(),
+            }
+            | Plan::Riser { center, lip, .. } => (center.x - lip.x).signum(),
             _ => (self.goal - self.from).signum(),
         }
     }
@@ -826,6 +827,15 @@ impl Stranded {
             {
                 return false;
             }
+        } else if self
+            .workshop
+            .as_ref()
+            .is_some_and(|shop| shop.manages_exit(self, world, around))
+        {
+            if let Some(shop) = &mut self.workshop {
+                shop.evacuate();
+            }
+            return false;
         }
         if around.raining()
             && let Some(shop) = &mut self.workshop

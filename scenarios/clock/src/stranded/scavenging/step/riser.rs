@@ -42,6 +42,7 @@ impl Stranded {
         let way = (top.x - from).signum();
         let lip = top - Vec2::X * (way * half);
         if seat.y + piece.length <= peak
+            || (seat.x - from) * way <= 0.
             || piece.width > 2. * foot.half.x.max(foot.half.y)
             || half * 2. < HAND_OFFSET + LANDING_GAP
             || ((lip.x - seat.x) * way - piece.width * 0.5).abs() > LANDING_GAP

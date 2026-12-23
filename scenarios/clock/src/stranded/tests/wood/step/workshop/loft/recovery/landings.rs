@@ -119,47 +119,6 @@ fn the_lower_branch_catches_the_roof_so_the_boards_can_trade_jobs() {
     stay_through_drain(&mut state, plan);
 }
 
-#[test]
-fn a_log_that_bears_both_ends_and_the_boots_can_be_a_takeoff_spot() {
-    let (mut state, _) = crossing::on_log(-0.2);
-    let rig = workshop(&state);
-    let plan = rig.loft().unwrap();
-    let stock = rig.stand.unwrap().timber.body;
-    let world = state.arena.world().unwrap();
-    let pilot = spaceling(&state);
-    let falls = pilot.knockdowns;
-    let Some(BoardWork::FromLog { support, .. }) = plan.inspect(&pilot.spaceling, world) else {
-        panic!("could not find the roof on the grounded log");
-    };
-    assert_ne!(plan.ground, support);
-    assert!(
-        world
-            .surface_contacts(support)
-            .any(|c| c.collider == plan.ground)
-    );
-    let mut lifted = false;
-    for _ in 0..45 * SECOND {
-        advance_clock(&mut state);
-        let world = state.arena.world().unwrap();
-        let pilot = spaceling(&state);
-        assert_eq!(pilot.knockdowns, falls);
-        assert_ne!(workshop(&state).stage, Work::Milling);
-        if !lifted && let Some(load) = pilot.spaceling.grip(world) {
-            assert_eq!(load.collider.entity, plan.roof.timber.body.entity);
-            let suit = pilot.spaceling.snapshot(world).unwrap();
-            assert_eq!(suit.support.unwrap().collider, support);
-            lifted = true;
-        }
-        if workshop(&state).stage == Work::Inside {
-            break;
-        }
-    }
-    assert!(lifted);
-    assert_eq!(workshop(&state).stage, Work::Inside);
-    assert_eq!(workshop(&state).stand.unwrap().timber.body, stock);
-    assert!(plan.intact(state.arena.world().unwrap()));
-}
-
 // Let the flood carry the loose deck to the bank. Set down a
 // metre of wood at either end while the pilot is still away.
 pub(super) fn trapped_deck() -> ClockState {

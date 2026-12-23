@@ -540,7 +540,10 @@ impl Stranded {
             shop.enter(Stage::Unclamping, self.age);
         }
         let ongoing = shop.work(self, world, suit, around).is_some();
-        let leaving = shop.stage == Stage::Evacuating;
+        let leaving = matches!(
+            shop.stage,
+            Stage::Evacuating | Stage::Building | Stage::Returning
+        );
         self.workshop = Some(shop);
         if !ongoing {
             self.interrupt_workshop(world);
@@ -586,6 +589,7 @@ impl Stranded {
         } else {
             Stage::Stopped
         };
+        shop.clear_mill_landing();
         shop.enter(next, self.age);
         self.spaceling.release_grip(world);
         if let Some(flight) = &mut self.flight {

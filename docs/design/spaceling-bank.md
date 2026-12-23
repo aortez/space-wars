@@ -577,7 +577,7 @@ knockdown after the first shower began.
 ## Checks
 
 The first delivery and the two interrupted trips use the same
-suit as [Spaceling Lab](spaceling-scavenging.md). Keep the
+suit as [Spaceling Lab](../spaceling-lab.md). Keep the
 [step visits at 12:58](spaceling-base.md#matched-visits) as
 a separate check. The six storm records for each of the nine
 schedules still matched at `c693e8d5`.

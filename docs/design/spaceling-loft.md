@@ -489,7 +489,7 @@ These are selected opportunities on one Clock. With waits every
 60 ticks over the same range at seeds 3268, 41647, 52115, 52441,
 83359 and 102911, 114 openings produced 12 successful motor tests.
 Eight led to freight work and four kept the stand. None produced
-a treehouse. The [12:58 step visits](spaceling-house.md#how-long-does-the-house-last)
+a treehouse. The [12:58 step visits](spaceling-house.md#did-the-earlier-step-change)
 also matched their prior records across 54 storms, including wet
 boots, dry footing, time on the original step, swimming, position
 totals, knockdowns and final perch.
@@ -524,6 +524,6 @@ The [Clock tests](../../scenarios/clock/src/stranded/tests/wood/step/workshop/lo
 follow the 12:21 duel through the first build and also start from a
 controlled landing. The [recovery tests](../../scenarios/clock/src/stranded/tests/wood/step/workshop/loft/recovery.rs)
 interrupt real grips and flights. The [landing tests](../../scenarios/clock/src/stranded/tests/wood/step/workshop/loft/recovery/landings.rs)
-check where the pilot lands after a diversion.
+check where a dropped board lands after a diversion.
 Timing sweeps used local observers.
 The game has no timing or site overrides for those comparisons.

@@ -38,6 +38,14 @@ pub(super) enum TimberJob {
 }
 
 impl Treehouse {
+    pub(super) fn clear_landing(&mut self) {
+        self.landing = Landing::Direct;
+    }
+
+    pub(super) fn leaving_mill(&self) -> bool {
+        matches!(self.landing, Landing::Mill(MillStop::Leave))
+    }
+
     pub(super) fn survey(
         pilot: &Stranded,
         world: &PhysicsWorld,
@@ -303,19 +311,34 @@ impl Treehouse {
 }
 
 impl Workshop {
+    pub(in crate::stranded::workshop) fn clear_mill_landing(&mut self) {
+        if let Some(plan) = &mut self.house
+            && let Home::Tree(tree) = &mut plan.home
+            && matches!(tree.landing, Landing::Mill(_))
+        {
+            tree.clear_landing();
+        }
+    }
+
     /// An empty flight interrupted by rain leaves the boards in
     /// place. Inspect both again once the water has drained.
     pub(in crate::stranded) fn defer_pickup(&mut self, age: u64) {
         if self.stage == Stage::Returning
-            && let Some(plan) = &self.house
-            && let Home::Tree(tree) = &plan.home
+            && let Some(plan) = &mut self.house
+            && let Home::Tree(tree) = &mut plan.home
             && (tree.job == TimberJob::Interrupted || tree.visiting_mill())
         {
+            if matches!(tree.landing, Landing::Mill(_)) {
+                tree.clear_landing();
+            }
             self.enter(Stage::Away, age);
         }
     }
 
     pub(in crate::stranded) fn landing_log(&self) -> Option<ColliderId> {
+        if !matches!(self.stage, Stage::Returning | Stage::Away) {
+            return None;
+        }
         let Home::Tree(tree) = &self.house.as_ref()?.home else {
             return None;
         };
@@ -351,14 +374,43 @@ impl Workshop {
         };
         let suit = &pilot.spaceling;
         let mut loft = tree.loft(&plan.planks, self.stand?.support)?;
+        let anchor_floor = |joint, body| {
+            let anchor = world.connection(joint)?;
+            if anchor.failure.is_some() || anchor.body != body {
+                return None;
+            }
+            let floor = ColliderId::new(anchor.root_body.entity, ColliderRole::PRIMARY, 0);
+            around.floor_surface(floor).then_some(floor)
+        };
         // Rain can replace the bank under both a peg and the pilot.
-        // Work against the panel actually supporting the boots. The
+        // Work against the live panel supporting the boots, the pegged
+        // wood, or the nearest active floor panel when airborne. The
         // permanent landing plan still refers to the closed bank.
-        if around.raining()
-            && let Some(footing) = suit.snapshot(world)?.support
-            && around.floor_surface(footing.collider)
-        {
-            loft.ground = footing.collider;
+        if around.raining() {
+            if let Some(footing) = suit.snapshot(world)?.support
+                && around.floor_surface(footing.collider)
+            {
+                loft.ground = footing.collider;
+            } else if let Some(floor) = anchor_floor(loft.deck.foot, loft.deck.timber.body)
+                .or_else(|| anchor_floor(loft.roof.foot, loft.roof.timber.body))
+            {
+                loft.ground = floor;
+            } else if world.collider_body(loft.ground).is_none() {
+                if let Some(panel) = world
+                    .collider_ids()
+                    .filter(|&id| around.floor_surface(id))
+                    .min_by(|&a, &b| {
+                        let dist = |c| {
+                            world
+                                .nearest_boundary_point(c, pilot.feet)
+                                .map_or(f32::INFINITY, |(p, _)| p.distance_to(pilot.feet))
+                        };
+                        dist(a).total_cmp(&dist(b))
+                    })
+                {
+                    loft.ground = panel;
+                }
+            }
         }
         let rooted = tree.rooted(world, around);
         if let Landing::Mill(stop) = &mut tree.landing {
@@ -374,11 +426,14 @@ impl Workshop {
             if stop.clearing() && around.raining() {
                 return Some(tree.stop_pulling(loft, pilot, world, around, elapsed));
             }
+            let stand = self.stand?;
+            let support = if around.raining() {
+                anchor_floor(stand.foot, stand.timber.body).unwrap_or(loft.ground)
+            } else {
+                loft.ground
+            };
             let mill = MillView {
-                stand: TestStand {
-                    support: loft.ground,
-                    ..self.stand?
-                },
+                stand: TestStand { support, ..stand },
                 jet: &self.jet,
                 planks: &plan.planks,
             };

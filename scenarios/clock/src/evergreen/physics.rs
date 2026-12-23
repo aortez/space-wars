@@ -549,6 +549,15 @@ impl Evergreen {
                     .detach(b.parent, id)
                     .expect("a fragment for each hinge");
             }
+        } else if joint.role == JointRole::new(2)
+            && self
+                .offcuts
+                .iter()
+                .any(|wood| wood.body.entity == joint.entity)
+        {
+            // Clear severed house/mill pegs so a free board or cutting block
+            // can take a fresh peg later instead of staying permanently poisoned.
+            world.remove_connection(joint);
         }
     }
 

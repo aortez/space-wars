@@ -360,7 +360,7 @@ impl Stranded {
         let ramp = net.recip() + self.fall.recip();
         let peak = jetpack::RISE_SPEED.min((2. * rise / ramp).sqrt());
         let duration = rise / peak + 0.5 * peak * ramp;
-        self.fall * duration - jetpack::THRUST * elapsed
+        (self.fall * duration - jetpack::THRUST * elapsed).max(0.)
     }
 
     pub(super) fn departure_energy(&self, offset: Vec2) -> f32 {

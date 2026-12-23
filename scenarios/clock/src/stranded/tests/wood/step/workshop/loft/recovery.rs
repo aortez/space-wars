@@ -589,7 +589,9 @@ fn rain_on_the_way_down_to_distant_stock_leaves_time_to_land_and_charge() {
         .snapshot(state.arena.world().unwrap())
         .unwrap();
     assert!(suit.motion.linear_velocity.y < -2.);
-    assert!(recharge_before_cover(state).unwrap().gained > 0.25);
+    let stop = recharge_before_cover(state).unwrap();
+    assert!(stop.from_deck < 1.);
+    assert!(stop.gained > JUMP_TAKEOFF_ENERGY);
 }
 
 fn interrupt_empty_return(distance: f32) -> ClockState {

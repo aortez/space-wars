@@ -461,13 +461,14 @@ Pulling for too long can leave the board standing on end. Once it
 lands flat the pilot walks back, pins it with an empty hand for a
 second and steps up.
 
-On seed 3268, ten openings with a working saw gave six pulls to
-the right and four to the left. The board moved 1.26 to 1.28 m.
-The pilot stood still on it for at least five seconds in every trial,
-about 6.2 cm higher than at the saw, with no new knockdowns. The
-regression keeps two openings, with 110 and 240 ticks of delay. This
-checks the supply of one piece beside the motor. Getting the right
-pieces to the same build site remains a separate job.
+On seed 3268, ten pre-integration openings with a working saw gave
+six pulls to the right and four to the left. The board moved 1.26
+to 1.28 m. The pilot stood still on it for at least five seconds in
+every trial, about 6.2 cm higher than at the saw, with no new
+knockdowns. The current regression keeps two openings — once after
+the 12:28:10 duel and once from the east bank landing. This checks
+the supply of one piece beside the motor. Getting the right pieces
+to the same build site remains a separate job.
 
 ## A roof from three cuts
 
@@ -759,10 +760,11 @@ floorboard. The other 32 settled outside their broken shelters.
 The [alternate Clock order](../../scenarios/clock/src/stranded/tests/wood/step/workshop/freight/floor.rs)
 starts at the same saw as the floorboard check. The Lab and Clock
 use the same [sawyer](../../crates/engine-rapier/src/spaceling/shelter/mill.rs).
-Both keep the three pieces the saw actually returned. In the
-12:28:06 visit with seed 3268, the regression checks both directions
-of pull and finds the three planks and the clamped remainder in the
-same tree's inventory.
+Both keep the three pieces the saw actually returned. Across the
+12:28:10 duel (seed 12249) and the east bank landing at 12:28:40
+(seed 3268), the regression checks both directions of pull and
+finds the three planks and the clamped remainder in the same tree's
+inventory.
 
 In the Spliced Roof trial you can also [peg the mill at its
 bare end](spaceling-mill.md#the-same-tool-in-the-lab) and

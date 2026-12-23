@@ -48,7 +48,10 @@ impl Evergreen {
     fn next_deck(&self, world: &PhysicsWorld, wood: BodyId, cut: PlankCut) -> Option<BodyId> {
         // A second pass spends the remainder of the same block. Keep
         // the first board's identity for the cleat and riser on its log.
-        let slot = if cut == PlankCut::Floor && wood == self.spare(DECK_START) {
+        let slot = if cut == PlankCut::Floor
+            && wood == self.spare(DECK_START)
+            && !world.contains_entity(self.spare(THIRD_DECK).entity)
+        {
             SECOND_DECK
         } else if cut == PlankCut::Floor && wood == self.spare(SECOND_DECK) {
             THIRD_DECK
