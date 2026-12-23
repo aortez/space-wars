@@ -3,7 +3,24 @@
 use super::*;
 use engine_rapier::spaceling::{fetch::FetchStep, shelter::Protection};
 
+mod memory;
+pub(super) use memory::Recall;
+
 impl Stranded {
+    fn matching_ledge(
+        &self,
+        sites: &[Block],
+        around: Surroundings<'_>,
+        old: Block,
+    ) -> Option<Block> {
+        sites.iter().copied().find(|b| {
+            b.key == old.key
+                && b.covered
+                && b.headroom == old.headroom
+                && !around.near_crow(b.feet, self.layout.pitch)
+        })
+    }
+
     pub(super) fn repair_step(
         &mut self,
         world: &PhysicsWorld,
@@ -27,12 +44,7 @@ impl Stranded {
         }
         // A new glyph may offer the same recess. Keep the location, never
         // the old support or its water readings.
-        let niche = sites.into_iter().find(|b| {
-            b.key == site.key
-                && b.covered
-                && b.headroom == site.headroom
-                && !around.near_crow(b.feet, self.layout.pitch)
-        });
+        let niche = self.matching_ledge(&sites, around, site);
         if niche.is_none() && self.shelter.step_sites(self.layout, around).is_empty() {
             return false;
         }
@@ -48,12 +60,28 @@ impl Stranded {
         };
         // Look one cell either side. Fetch only considers sightings in
         // this interval, even when the hand can see farther.
-        let search = Fetch::new(
-            (old.at - self.layout.pitch).max(left),
-            (old.at + self.layout.pitch).min(right),
-        );
+        let left = (old.at - self.layout.pitch).max(left);
+        let right = (old.at + self.layout.pitch).min(right);
+        // Sweep toward the bank where this piece last washed up first.
+        // Neither the extent nor the time allowed for the walk changes.
+        let search = if block.is_none()
+            && self.trip.is_some_and(|trip| {
+                trip.wood == old.wood
+                    && trip.recall.is_some()
+                    && trip.storage().is_none()
+                    && trip.from < old.at
+            }) {
+            Fetch::new(right, left)
+        } else {
+            Fetch::new(left, right)
+        };
         let trip = Trip {
-            plan: Plan::FindBase { log, search, block },
+            plan: Plan::FindBase {
+                log,
+                search,
+                block,
+                original: site,
+            },
             site: niche,
             ..Trip::pickup(old.wood, old.at, old.goal, landing, self.age)
         };
@@ -130,26 +158,51 @@ impl Stranded {
         let Some(trip) = self.trip.as_mut().filter(|t| t.active()) else {
             return false;
         };
-        let Plan::FindBase { log, search, block } = &mut trip.plan else {
+        let Plan::FindBase {
+            log, search, block, ..
+        } = &mut trip.plan
+        else {
             return false;
         };
-        if self.phase == Phase::Standing {
-            if self.place != Place::Floor(trip.landing) {
-                let next = *trip;
-                if !self.send_for_wood(world, around, next) {
-                    self.abandon_wood(world);
-                }
-            } else if self.still >= STAND_TICKS {
-                self.enter(Phase::Walking);
+        if self.phase == Phase::Standing && self.place != Place::Floor(trip.landing) {
+            let next = *trip;
+            if !self.send_for_wood(world, around, next) {
+                self.abandon_wood(world);
             }
             return true;
         }
+        if self.phase == Phase::Standing && self.still < STAND_TICKS {
+            return true;
+        }
+        // One check from the ground. An empty spot ends the return
+        // without starting another sweep or cutting a replacement.
+        if matches!(trip.recall, Some(Recall::Returning { .. })) {
+            let job = Trip {
+                plan: Plan::FlyBase { log: *log },
+                ..*trip
+            };
+            if self.phase != Phase::Standing
+                || !job.visible(world, &self.spaceling)
+                || !self.recover(world, around, job, None)
+            {
+                self.abandon_wood(world);
+            }
+            return true;
+        }
+        if self.phase == Phase::Standing {
+            self.enter(Phase::Walking);
+            return true;
+        }
+        let mut seen = false;
         let action = search.decide(
             snapshot,
             None,
             || {
-                self.spaceling
-                    .visible_material(world, |id| id == solid(trip.wood))
+                let nearby = self
+                    .spaceling
+                    .visible_material(world, |id| id == solid(trip.wood));
+                seen = !nearby.is_empty();
+                nearby
             },
             |p| p.x,
             1. / SECOND as f32,
@@ -159,12 +212,18 @@ impl Stranded {
         if search.target().is_some() {
             let found = Trip {
                 plan: Plan::FlyBase { log: *log },
+                recall: None,
                 ..*trip
             };
             if self.recover(world, around, found, block) {
                 return true;
             }
         } else if search.step() != FetchStep::Exhausted {
+            // The eye can see past the end of the walk. Keep the
+            // sighting for later without extending this search.
+            if seen && block.is_none() {
+                trip.saw_step(world, around.grove);
+            }
             self.control.walk = action.walk;
             if action.walk != 0. {
                 self.facing = action.walk.signum();
@@ -217,7 +276,12 @@ impl Stranded {
         if let Some(block) = block {
             return self.board_pair(world, trip, block, load, height, &sites);
         }
-        if !trip.plan_lift(world, self, load, height, &sites) {
+        if let Some(roof) = trip.storage() {
+            // The floor sighting and the eventual pickup can be far apart.
+            if trip.storage_cost(self, world, roof, load, &sites).is_none() {
+                return false;
+            }
+        } else if !trip.plan_lift(world, self, load, height, &sites) {
             return false;
         }
         let way = trip.way();

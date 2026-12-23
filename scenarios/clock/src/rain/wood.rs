@@ -2,7 +2,12 @@
 //! pool needs one snapshot of all its pieces, even after the pilot leaves.
 use super::{RainArena, RainEvent};
 use crate::evergreen::Evergreen;
-use engine_rapier::{tree::LooseWood, world::PhysicsWorld};
+use engine_core::Vec2;
+use engine_rapier::{
+    spaceling::SpacelingSpec,
+    tree::LooseWood,
+    world::{ColliderId, ColliderRole, PhysicsWorld},
+};
 use engine_water::{
     MAX_SOLID_BOXES, Pool, SolidBox, WaterWorld,
     displacement::{DisplacementBody, DisplacementBox, MAX_DISPLACERS},
@@ -10,24 +15,56 @@ use engine_water::{
 
 /// Two slots always belong to the floor panels.
 const PIECES: usize = MAX_SOLID_BOXES - 2;
+const CONTACT_GAP: f32 = 0.01;
+
+/// Spend spare drop colliders on supported timber with standing room
+/// above the nearest collecting surface. Keep the dry timber out
+/// of the pool's displacement budget until runoff reaches it.
+fn roof_over(
+    world: &PhysicsWorld,
+    piece: LooseWood,
+    pools: &[Pool],
+    low: Vec2,
+    high: Vec2,
+) -> Option<usize> {
+    let solid = ColliderId::new(piece.body.entity, ColliderRole::PRIMARY, 0);
+    if !world.surface_contacts(solid).any(|c| c.normal.y > 0.8) {
+        return None;
+    }
+    let (pool, bed, surface) = pools
+        .iter()
+        .enumerate()
+        .flat_map(|(i, p)| {
+            p.columns_in_range(low.x.into(), high.x.into())
+                .map(move |c| (i, c.bed as f32, c.surface as f32))
+        })
+        .filter(|&(_, bed, _)| bed <= low.y + CONTACT_GAP)
+        .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))?;
+    (low.y > surface + CONTACT_GAP && low.y - bed >= 2. * SpacelingSpec::default().half_height())
+        .then_some(pool)
+}
 
 #[derive(Default)]
 pub(super) struct LedgeWood {
     pieces: Vec<(usize, DisplacementBox)>,
     next: Vec<(usize, DisplacementBox)>,
+    roofs: Vec<(usize, SolidBox)>,
+    next_roofs: Vec<(usize, SolidBox)>,
 }
 
 impl LedgeWood {
     pub(super) fn is_empty(&self) -> bool {
-        self.pieces.is_empty()
+        self.pieces.is_empty() && self.roofs.is_empty()
     }
 
     /// Disabling a pool already cleared its occupancy in the water world.
     pub(super) fn lost_support(&mut self, water: &WaterWorld) -> bool {
-        let count = self.pieces.len();
+        let count = self.pieces.len() + self.roofs.len();
         self.pieces
             .retain(|&(pool, _)| water.pools()[pool].enabled());
-        self.pieces.len() != count
+        self.roofs
+            .retain(|&(pool, _)| water.pools()[pool].enabled());
+        self.pieces.len() + self.roofs.len() != count
     }
 
     fn sync(
@@ -38,35 +75,53 @@ impl LedgeWood {
         pieces: impl Iterator<Item = LooseWood>,
     ) -> bool {
         self.next.clear();
+        self.next_roofs.clear();
         if let Some(world) = world {
-            let pool_for = |piece: LooseWood| {
-                let (low, high) = world.body_solid_bounds(piece.body)?;
-                let pools = water.pools();
-                let (pool, _) = pools
+            let pools = water.pools();
+            for piece in pieces {
+                let Some((low, high)) = world.body_solid_bounds(piece.body) else {
+                    continue;
+                };
+                let Some(pose) = world.motion(piece.body) else {
+                    continue;
+                };
+                let wet = pools
                     .iter()
                     .enumerate()
                     .skip(floor_pools)
                     .find(|(_, pool)| {
                         pool.columns_in_range(low.x.into(), high.x.into())
                             .any(|col| {
-                                low.y <= col.surface as f32 + 0.01 && high.y > col.bed as f32
+                                low.y <= col.surface as f32 + CONTACT_GAP && high.y > col.bed as f32
                             })
-                    })?;
-                let pose = world.motion(piece.body)?;
-                Some((
-                    pool,
-                    DisplacementBox {
-                        center: pose.position,
-                        half_extents: piece.half,
-                        angle: pose.angle,
-                    },
-                ))
-            };
-            self.next.extend(pieces.filter_map(pool_for).take(PIECES));
+                    });
+                if let Some((pool, _)) = wet {
+                    self.next.push((
+                        pool,
+                        DisplacementBox {
+                            center: pose.position,
+                            half_extents: piece.half,
+                            angle: pose.angle,
+                        },
+                    ));
+                    if self.next.len() == PIECES {
+                        break;
+                    }
+                } else if self.next_roofs.len() < PIECES
+                    && let Some(pool) = roof_over(world, piece, pools, low, high)
+                {
+                    let roof = SolidBox::new(pose.position, piece.half, pose.angle).unwrap();
+                    self.next_roofs.push((pool, roof));
+                }
+            }
             self.next.sort_by_key(|&(pool, _)| pool);
+            // Keep the original order and budget for displacing wood.
+            self.next_roofs.truncate(PIECES - self.next.len());
         }
+        let changed = self.next_roofs != self.roofs;
+        std::mem::swap(&mut self.roofs, &mut self.next_roofs);
         if self.next == self.pieces {
-            return false;
+            return changed;
         }
         for group in self.pieces.chunk_by(|a, b| a.0 == b.0) {
             let old = group[0].0;
@@ -135,8 +190,13 @@ impl RainEvent {
         for (solid, &(_, shape)) in solids[2..].iter_mut().zip(wood) {
             *solid = SolidBox::new(shape.center, shape.half_extents, shape.angle).unwrap();
         }
+        let start = 2 + wood.len();
+        let roofs = &self.ledge_wood.roofs;
+        for (solid, &(_, roof)) in solids[start..].iter_mut().zip(roofs) {
+            *solid = roof;
+        }
         self.water
-            .set_solid_boxes(&solids[..2 + wood.len()])
+            .set_solid_boxes(&solids[..start + roofs.len()])
             .unwrap();
     }
 }
@@ -146,7 +206,6 @@ mod tests {
     use super::*;
     use crate::{ClockReading, digits, layout::Layout};
     use engine_common::{ClockRainAmount, ClockTimeFormat};
-    use engine_core::Vec2;
     use engine_rapier::world::{BodyId, BodyRole, BodySpec, PhysicsId};
 
     #[test]
@@ -225,3 +284,6 @@ mod tests {
         assert!((stats.injected - stats.pooled - stats.in_flight).abs() < 1e-7);
     }
 }
+
+#[cfg(test)]
+mod canopy;

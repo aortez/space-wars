@@ -35,10 +35,12 @@ pub const MAX_TREES: usize = START_RATES.len();
 const CROWN_HEIGHT: f32 = 16.;
 const CROWN_RADIUS: f32 = 7.;
 const BODIES_PER_TREE: usize = MAX_WOOD + 2;
-// Each original segment can give up one bare end. One additional
-// cut per tree leaves a cleat for a step or a deck for a sled.
-const OFFCUT_END: usize = MAX_TREES * (BODIES_PER_TREE + MAX_WOOD);
-const WOOD_BODIES: usize = OFFCUT_END + MAX_TREES;
+// Each segment can give up one bare end. A tree can also supply
+// a sled deck, a cleat and a loose riser, all in play at once.
+const DECK_START: usize = MAX_TREES * (BODIES_PER_TREE + MAX_WOOD);
+const CLEAT_START: usize = DECK_START + MAX_TREES;
+const RISER_START: usize = CLEAT_START + MAX_TREES;
+const WOOD_BODIES: usize = RISER_START + MAX_TREES;
 pub(crate) const BUDGET: Population = Population {
     bodies: WOOD_BODIES,
     colliders: WOOD_BODIES,
@@ -237,6 +239,8 @@ pub(crate) struct Evergreen {
     imported: Admitted,
     wood: BTreeMap<u64, Branch>,
     offcuts: Vec<LooseWood>,
+    /// The board sawn on the stand and the original length of its half log.
+    plank_stock: Option<(BodyId, f32)>,
     recovery: Recovery,
     anchors: BTreeMap<u64, JointId>,
     pulled: BTreeSet<u64>,
@@ -649,6 +653,7 @@ impl Evergreen {
             imported,
             wood: BTreeMap::new(),
             offcuts: Vec::new(),
+            plank_stock: None,
             recovery: Recovery::default(),
             anchors: BTreeMap::new(),
             pulled: BTreeSet::new(),

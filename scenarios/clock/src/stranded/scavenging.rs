@@ -29,6 +29,7 @@ const REST_TICKS: u64 = SECOND / 2;
 const STILL_SPEED: f32 = 0.12;
 const APPROACH_TICKS: u64 = 3 * SECOND;
 const CUT_TICKS: u64 = SECOND;
+const FIT_TICKS: u64 = SECOND;
 // Rest between legs of the same build. Starting another trip still
 // requires a full pack and stable footing.
 pub(super) const WORK_PAUSE: u64 = 2 * SECOND;
@@ -59,6 +60,7 @@ enum Plan {
     FindBase {
         log: BodyId,
         search: Fetch,
+        original: Block,
         block: Option<BodyId>,
     },
     // Stand on the fallen cleat and lift from that side of the step.
@@ -85,6 +87,14 @@ enum Plan {
         refuge: BodyId,
         watch_until: u64,
     },
+    // A loose board on the cleat, leaving the plank available.
+    Riser {
+        log: BodyId,
+        step: BodyId,
+        cleat: BodyId,
+        center: Vec2,
+        lip: Vec2,
+    },
     // Remember the last delivery until the pilot takes off.
     MoveStep {
         log: BodyId,
@@ -110,6 +120,9 @@ pub(super) struct Trip {
     resting: u64,
     hand: Option<Vec2>,
     first_foothold: Option<f32>,
+    /// Stays with this offcut through an unsuccessful search and one
+    /// return. A replacement or a different job starts with no sighting.
+    recall: Option<repair::Recall>,
 }
 
 /// Remember where to look for a missing step. A new digit still
@@ -201,9 +214,13 @@ impl Trip {
     }
 
     fn step_mark(self) -> Option<StepMark> {
-        let (Stage::Delivered, Plan::FlyBase { log } | Plan::Salvage { log, .. }) =
-            (self.stage, self.plan)
-        else {
+        if !matches!(
+            (self.stage, self.recall),
+            (Stage::Delivered, _) | (Stage::Abandoned, Some(repair::Recall::Sheltered))
+        ) {
+            return None;
+        }
+        let (Plan::FlyBase { log } | Plan::Salvage { log, .. }) = self.plan else {
             return None;
         };
         Some(StepMark {
@@ -231,21 +248,21 @@ impl Trip {
             resting: 0,
             hand: None,
             first_foothold: None,
+            recall: None,
         }
     }
 
     fn needs_cut(&self) -> bool {
         matches!(self.plan, Plan::FirstPickup)
-            || matches!(self.plan, Plan::Brace { log, .. } if log == self.wood)
+            || matches!(self.plan, Plan::Brace { log, .. } | Plan::Riser { log, .. } if log == self.wood)
     }
 
     fn cut(&self) -> Cut {
-        if let Plan::Brace { step, .. } = self.plan {
-            Cut::Cleat(step)
-        } else if self.site.is_some() {
-            Cut::Log(Crosscut::Quarter)
-        } else {
-            Cut::Log(Crosscut::Half)
+        match self.plan {
+            Plan::Brace { step, .. } => Cut::Cleat(step),
+            Plan::Riser { step, cleat, .. } => Cut::Riser { plank: step, cleat },
+            _ if self.site.is_some() => Cut::Log(Crosscut::Quarter),
+            _ => Cut::Log(Crosscut::Half),
         }
     }
 
@@ -257,7 +274,9 @@ impl Trip {
         let mm = |v: f32| (v * 1000.).round() as i32;
         let (cut_from, offcut) = match self.plan {
             Plan::FirstPickup | Plan::Retry => (None, None),
-            Plan::Brace { log, .. } => ((log != self.wood).then_some(log.entity.value()), None),
+            Plan::Brace { log, .. } | Plan::Riser { log, .. } => {
+                ((log != self.wood).then_some(log.entity.value()), None)
+            }
             Plan::PullTip { offcut, .. } => (None, Some(offcut.entity.value())),
             Plan::Salvage { log, .. }
             | Plan::FindBase { log, .. }
@@ -304,7 +323,7 @@ impl Trip {
     fn lift_clear(&self, world: &PhysicsWorld, floor: f32, start: f32) -> bool {
         let (mark, rise) = self.site.map_or((self.at + self.way() * HAUL, 0.), |site| {
             let height = match self.plan {
-                Plan::Brace { lip: Some(lip), .. } => lip.y,
+                Plan::Brace { lip: Some(lip), .. } | Plan::Riser { lip, .. } => lip.y,
                 _ => site.feet.y,
             };
             (self.goal, height - floor)
@@ -316,14 +335,23 @@ impl Trip {
             (
                 Plan::Brace {
                     step,
-                    reclaimed: Some(_),
+                    reclaimed,
+                    refuge,
                     ..
                 },
                 Some(site),
-            ) => &[
+            ) if reclaimed.is_some() || step == refuge => &[
                 body().entity,
                 self.wood.entity,
                 step.entity,
+                site.ledge(),
+                perch(),
+            ],
+            (Plan::Riser { step, cleat, .. }, Some(site)) => &[
+                body().entity,
+                self.wood.entity,
+                step.entity,
+                cleat.entity,
                 site.ledge(),
                 perch(),
             ],
@@ -385,7 +413,8 @@ impl Trip {
     ) -> bool {
         // Only take the exposed end. The tip can be pulled under a
         // ceiling too low for the pack to carry the bare end away.
-        let toward_hand = Vec2::Y.rotate_radians(motion.angle).x * self.way();
+        let axis = Vec2::Y.rotate_radians(motion.angle);
+        let toward_hand = axis.x * self.way();
         if !(self.needs_cut() || matches!(self.plan, Plan::Retry))
             || !resting(world, self.wood, motion)
         {
@@ -398,9 +427,31 @@ impl Trip {
             return false;
         };
         match self.plan {
-            Plan::FirstPickup | Plan::Brace { .. } if toward_hand < -0.98 => {
+            Plan::FirstPickup | Plan::Brace { .. } | Plan::Riser { .. } if toward_hand < -0.98 => {
+                let launch = self.haul_to_launch();
+                if let Some(x) = launch {
+                    // The hand reaches under the bough. The short piece
+                    // must clear the whole lane from the cut face, but
+                    // only the pilot's side needs standing height.
+                    let half = piece.length * 0.5 / self.cut().at().fraction();
+                    let face = self.at - axis.x * half;
+                    let shoulder =
+                        face + self.way() * (HAND_OFFSET - engine_rapier::spaceling::RADIUS);
+                    let except = [body().entity, self.wood.entity];
+                    if !lane_clear(
+                        world,
+                        &except,
+                        face,
+                        x,
+                        floor,
+                        piece.width.max(piece.length) + FLOOR_GAP,
+                    ) || !lane_clear(world, &except, shoulder, x, floor, WALK_HEIGHT)
+                    {
+                        return false;
+                    }
+                }
                 Carry::can_lift(piece.mass.mass, world.gravity().length())
-                    && self.lift_clear(world, floor, self.at)
+                    && self.lift_clear(world, floor, launch.unwrap_or(self.at))
             }
             // Leave a meter to haul so the shift in the tip's center
             // cannot put it in the delivery zone by itself.
@@ -569,6 +620,9 @@ impl Stranded {
             {
                 return true;
             }
+            if self.improve_storage(world, around, trip) {
+                return true;
+            }
             if let Some(roof) = self.scout_shelter(world, around) {
                 self.fly(Place::Block(roof));
                 return true;
@@ -687,7 +741,7 @@ impl Stranded {
             };
             world.motion(log).unwrap().position.x
         } else {
-            if !matches!(trip.plan, Plan::Brace { .. }) {
+            if !matches!(trip.plan, Plan::Brace { .. } | Plan::Riser { .. }) {
                 trip.plan = Plan::FlyBase { log };
             }
             trip.wood = piece.body;
@@ -737,6 +791,15 @@ impl Stranded {
             && let Some(trip) = self.trip.as_mut()
             && let Some(site) = trip.site
         {
+            // Work can stop when rain arrives. A pilot in midair
+            // must finish braking onto a tread already pinned in place.
+            if trip.stage == Stage::Climbing
+                && matches!(trip.plan, Plan::Riser { .. })
+                && self.perch == Some(site)
+                && site.braced(world, trip.wood)
+            {
+                return false;
+            }
             // A recovered step already over the lip can still be put
             // down. Let the boots settle into contact before judging
             // the height. On the return trip the mark is for tipping
@@ -759,12 +822,18 @@ impl Stranded {
                 }
                 _ => false,
             };
+            // A recalled piece can arrive just as it starts raining.
+            // Finish only over the dry mark, never out on the crossing.
+            let arrived = matches!(trip.recall, Some(repair::Recall::Returning { .. }))
+                && self.perch == Some(site)
+                && self.feet.y + LANDING_GAP >= site.feet.y
+                && (trip.at - trip.goal).abs() <= TOLERANCE;
             let placing = matches!(
                 trip.stage,
                 Stage::Carrying | Stage::Settling | Stage::Climbing
-            ) && self.shelter.steps().any(|(id, _)| id != trip.wood);
+            ) && (arrived || self.shelter.steps().any(|(id, _)| id != trip.wood));
             if !step_back
-                && !matches!(trip.plan, Plan::Brace { .. })
+                && !matches!(trip.plan, Plan::Brace { .. } | Plan::Riser { .. })
                 && (matches!(trip.plan, Plan::MoveStep { .. }) || placing)
             {
                 let mark = Vec2::new(trip.goal, site.feet.y);
@@ -836,7 +905,11 @@ impl Stranded {
             return false;
         }
         job.hand = self.spaceling.grip(world).map(|g| g.point);
-        if matches!(job.plan, Plan::FlyBase { .. } | Plan::Brace { .. }) {
+        if matches!(
+            job.plan,
+            Plan::FlyBase { .. } | Plan::Brace { .. } | Plan::Riser { .. }
+        ) && job.haul_to_launch().is_none()
+        {
             job.stage = Stage::Carrying;
             self.lift(job);
         } else {
@@ -1019,7 +1092,12 @@ impl Stranded {
                     trip.progress = (self.age, trip.at);
                 }
                 let gap = trip.goal - trip.at;
-                if gap * way < 0.08 {
+                if let Some(x) = trip.haul_to_launch()
+                    && (trip.at - x) * way >= 0.
+                {
+                    let load = *trip;
+                    self.launch_after_pull(world, load, snapshot);
+                } else if gap * way < 0.08 {
                     self.spaceling.release_grip(world);
                     trip.hand = None;
                     trip.stage = Stage::Settling;
@@ -1039,12 +1117,17 @@ impl Stranded {
                             self.abandon_wood(world);
                             return true;
                         }
-                        // Steer over the step after a short jump press.
-                        trip.resting = 0;
-                        trip.first_foothold = Some(trip.at);
-                        trip.stage = Stage::Climbing;
-                        self.enter(Phase::Standing);
-                        self.control.jump_held = true;
+                        if let Plan::Riser { step, .. } = trip.plan
+                            && snapshot
+                                .support
+                                .is_some_and(|foot| foot.collider == solid(step))
+                        {
+                            trip.resting = 0;
+                            trip.stage = Stage::Fitting;
+                            self.enter(Phase::Standing);
+                        } else {
+                            self.start_climb();
+                        }
                         return true;
                     }
                     trip.stage = Stage::Delivered;
@@ -1061,6 +1144,9 @@ impl Stranded {
                 if !self.align_step(world, snapshot, around.grove) {
                     self.abandon_wood(world);
                 }
+            }
+            Stage::Fitting if matches!(trip.plan, Plan::Riser { .. }) => {
+                self.fit_riser(world, snapshot, around.grove)
             }
             Stage::Fitting => self.fit_cleat(world, around.grove),
             Stage::Delivered | Stage::Abandoned => unreachable!(),

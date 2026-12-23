@@ -858,12 +858,20 @@ impl Stranded {
         {
             return Some(Place::Block(*ledge));
         }
+        // A long climb back from the floor can leave the step floating
+        // before we arrive. Keep exploring the tops when we have a choice.
+        let stay_high = can_wait
+            && !on_floor
+            && around.quiet_floor()
+            && !tops.is_empty()
+            && self.has_floating_risk(world, blocks, around);
         let down = if (around.floor
             || around.drain.is_some()
             || self.needs_panel(blocks, around)
             || around.event == Some(ClockEventKind::Meltdown))
             && !around.raining()
             && !on_floor
+            && !stay_high
         {
             let [left, right] = self.bank(around);
             let x = if around.bars_falling() {
@@ -1099,6 +1107,11 @@ impl Stranded {
             && blocks
                 .iter()
                 .any(|b| self.accessible_cover(world, b, around));
+        // A change can both dislodge the pilot and restore the roof.
+        // Check for a useful destination before picking a random one.
+        if !crowded && self.revisit_step(world, around, &blocks) {
+            return;
+        }
         if held && !crowded && !exposed && !returning {
             if around.snow_panels && self.phase == Phase::Walking {
                 self.pause_on_floor();
@@ -1288,6 +1301,9 @@ impl Stranded {
         {
             self.act(world, around, snapshot, flag);
         }
+        // The last stride of an unsuccessful search can itself bring
+        // the missing piece into view.
+        self.watch_for_step(world, around);
         None
     }
 
@@ -1386,6 +1402,11 @@ impl Stranded {
             }
             Phase::Sheltering => {
                 if raining {
+                    if let Some(rain) = around.rain_step
+                        && self.change_level(world, snapshot, rain)
+                    {
+                        return;
+                    }
                     self.balance_on_step(world, snapshot);
                 } else {
                     self.until = self.age + self.rng.random_range(AFTER_RAIN);

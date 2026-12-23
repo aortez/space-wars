@@ -256,20 +256,8 @@ impl Flight {
                 }
             }
         }
-        let burn = if !above
-            && !matches!(pilot.place, Place::Air(_))
-            && rise.abs() < 0.08
-            && climbing > -2.0
-        {
-            false
-        } else if height > 0. {
-            // Stop thrust when the remaining rise can be coasted under gravity.
-            climbing < (2. * pilot.fall * height).sqrt()
-        } else {
-            // The pack has to overcome gravity before it can slow a descent.
-            let brake = (jetpack::THRUST - pilot.fall) * BRAKING;
-            climbing < -(2. * brake * -height).sqrt()
-        };
+        let landing = !above && !matches!(pilot.place, Place::Air(_));
+        let burn = pilot.vertical_burn(height, climbing, landing.then_some(rise));
         // When the bars break loose, climb clear of the ones beside
         // the takeoff block before dropping toward a bank.
         let escape = pilot
@@ -285,6 +273,22 @@ impl Flight {
 }
 
 impl Stranded {
+    /// Coast the last few centimetres of a soft landing. A fast
+    /// descent still needs thrust all the way down.
+    pub(super) fn vertical_burn(&self, height: f32, climbing: f32, landing: Option<f32>) -> bool {
+        if landing.is_some_and(|rise| rise.abs() < 0.08) && climbing > -2.0 {
+            return false;
+        }
+        if height > 0. {
+            // Stop thrust when the remaining rise can be coasted under gravity.
+            climbing < (2. * self.fall * height).sqrt()
+        } else {
+            // The pack has to overcome gravity before it can slow a descent.
+            let brake = (jetpack::THRUST - self.fall) * BRAKING;
+            climbing < -(2. * brake * -height).sqrt()
+        }
+    }
+
     /// Fraction of a full pack needed after launch. Horizontal steering
     /// and braking can overlap, so budget for the larger upward impulse.
     fn flight_charge(&self, offset: Vec2, velocity: Vec2) -> f32 {

@@ -112,10 +112,7 @@ impl Stranded {
             return false;
         };
         let seam = ledges::seam(trip.wood);
-        let Some(joint) = world.connection(seam) else {
-            return false;
-        };
-        if joint.failure.is_some() || joint.body != trip.wood || joint.root_body != block {
+        if !Cleat::free_pair(world, block, trip.wood, seam) {
             return false;
         }
         let Some(motion) = world.motion(block).filter(|&m| still(m)) else {

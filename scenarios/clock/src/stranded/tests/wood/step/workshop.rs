@@ -1,10 +1,14 @@
-//! The running clock supplies both parts and the pilot. Only the
-//! weather, the tree and Falling are requested after the duel.
+//! Follow full visits from combat and exercise individual jobs from
+//! a controlled landing. Both use the running clock and its real wood.
 use super::*;
 use crate::stranded::workshop::{Stage as Work, Workshop};
 use engine_rapier::{spaceling::joinery::TestStand, thruster};
 
+use bank::Bank;
+
+mod bank;
 mod freight;
+mod memory;
 mod pickup;
 mod sled;
 

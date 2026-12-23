@@ -8,6 +8,7 @@ use std::f32::consts::FRAC_PI_2;
 pub(crate) enum Cut {
     Log(Crosscut),
     Cleat(BodyId),
+    Riser { plank: BodyId, cleat: BodyId },
 }
 
 impl Cut {
@@ -15,6 +16,7 @@ impl Cut {
         match self {
             Self::Log(at) => at,
             Self::Cleat(_) => Crosscut::Quarter,
+            Self::Riser { .. } => Crosscut::Half,
         }
     }
 }
@@ -24,15 +26,14 @@ impl Evergreen {
         &self.offcuts
     }
 
-    /// One extra cut per tree. The cleat and the sled deck use the same
-    /// reserve. Both results of a cut stay with the grove.
-    fn spare(&self) -> BodyId {
-        let slot = EVERGREEN.start + (OFFCUT_END + self.slot) as u64;
+    fn spare(&self, start: usize) -> BodyId {
+        let slot = EVERGREEN.start + (start + self.slot) as u64;
         BodyId::new(PhysicsId::new(slot), BodyRole::PRIMARY)
     }
 
     pub(crate) fn can_saw(&self, world: &PhysicsWorld, wood: BodyId) -> bool {
-        !world.contains_entity(self.spare().entity) && self.offcuts.iter().any(|p| p.body == wood)
+        !world.contains_entity(self.spare(DECK_START).entity)
+            && self.offcuts.iter().any(|p| p.body == wood)
     }
 
     pub(crate) fn saw_plank(
@@ -43,12 +44,13 @@ impl Evergreen {
         jet: &engine_rapier::thruster::Thruster,
         facing: f32,
     ) -> Option<LooseWood> {
-        let deck = self.spare();
+        let deck = self.spare(DECK_START);
         let wood = self
             .offcuts
             .iter_mut()
             .find(|p| p.body == stand.timber.body)?;
         let plank = stand.saw_plank(pilot, world, jet, facing, PlankCut::Tread, deck)?;
+        self.plank_stock = Some((plank.body, 2. * wood.half.x));
         *wood = plank;
         self.offcuts.push(stand.timber);
         Some(plank)
@@ -72,13 +74,33 @@ impl Evergreen {
             // Ordinary jobs may only take an end from a full segment.
             Cut::Log(at) if length >= 1. && length * (1. - at.fraction()) < 1. => first,
             Cut::Cleat(step) if step == first && world.contains_body(step) => {
-                // Only the matching three quarters. Neither a half log
-                // nor the tip left by this second cut is fresh stock.
+                // An ordinary step leaves three quarters. A workshop
+                // plank came from a half log, sawn along either axis.
+                // After a second cut the tip no longer matches either.
                 let end = self.offcuts.iter().find(|p| p.body == step)?;
-                if (length - 3. * (2. * end.half.x)).abs() > 1e-5 {
+                let expected = match self.plank_stock {
+                    Some((board, half)) if board == step => half,
+                    _ => 3. * (2. * end.half.x),
+                };
+                if (length - expected).abs() > 1e-5 {
                     return None;
                 }
-                self.spare()
+                self.spare(CLEAT_START)
+            }
+            Cut::Riser { plank: step, cleat } if step == first && world.contains_body(step) => {
+                // Only the tip of this plank's log, after its cleat.
+                // Cutting it in half spends the stock even if the loose
+                // riser is later lost and its body slot becomes free.
+                let (plank, half) = self.plank_stock?;
+                let remaining = half * (1. - Cut::Cleat(step).at().fraction());
+                if cleat != self.spare(CLEAT_START) {
+                    return None;
+                }
+                if plank != step || (length - remaining).abs() > 1e-5 || !world.contains_body(cleat)
+                {
+                    return None;
+                }
+                self.spare(RISER_START)
             }
             _ => return None,
         };
