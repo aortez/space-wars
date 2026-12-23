@@ -887,7 +887,7 @@ impl Client {
                             inspector::RandomCourse::Dry(case) => {
                                 case.pattern() != view.active_pattern()
                             }
-                            inspector::RandomCourse::Swim(_) => !view.has_swim(),
+                            inspector::RandomCourse::Swim(_) => !view.active_swim_enabled(),
                         }) {
                             view.roll_random_course();
                         }
@@ -1569,6 +1569,13 @@ impl View {
         self.config.swim_lesson
             || self.last_swim.is_some()
             || self.history.iter().any(|g| g.swim.is_some())
+    }
+
+    fn active_swim_enabled(&self) -> bool {
+        self.scored_config
+            .as_ref()
+            .unwrap_or(&self.config)
+            .swim_lesson
     }
 
     fn apply_summary(&mut self, record: &GenerationSummary) {
@@ -5287,13 +5294,25 @@ mod tests {
             "expected Random wet draws to use configured swim_bank_exit_fraction and swim_bank_return_fraction"
         );
 
-        // Once a committed edit disables swimming, Random returns to dry-only
-        // draws while historical swim telemetry keeps `has_swim()` available
-        // for charts and the dedicated Swim lens.
+        // Once a committed edit disables swimming, Random immediately replaces
+        // any cached wet playback with dry courses and stops drawing wet lessons,
+        // while historical swim telemetry keeps `has_swim()` available for charts
+        // and the dedicated Swim lens.
+        view.random_course = Some(inspector::RandomCourse::Swim(
+            scenario_clock::duck_swim::DuckSwimCase::pair_for_seed(7)[0],
+        ));
+        view.playing[1] = None;
         if let Some(scored) = view.scored_config.as_mut() {
             scored.swim_lesson = false;
         }
+        view.config.swim_lesson = false;
+        view.last_swim = None;
         assert!(view.has_swim(), "historical swim chart remains available");
+        view.play(&w);
+        assert!(
+            matches!(view.random_course, Some(inspector::RandomCourse::Dry(_))),
+            "cached wet Random course must be replaced once committed swim_lesson=false"
+        );
         for _ in 0..12 {
             assert!(
                 matches!(view.roll_random_course(), inspector::RandomCourse::Dry(_)),

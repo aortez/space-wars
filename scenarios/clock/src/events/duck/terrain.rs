@@ -27,6 +27,11 @@ pub(crate) struct ArenaTerrain {
     /// Incremented whenever a live `Digits` course updates on minute rollover
     /// or font switch so `DuckEpisode` can rebuild its geodesic route fields.
     pub(super) course_revision: u64,
+    /// Stable `canonical::course_surface(slot)` index for each surface in
+    /// `course.surfaces`. Preserving physical slots across live rollovers keeps
+    /// Rapier support contacts and ledge attachments intact even when
+    /// `course.surfaces` shrinks.
+    pub(super) course_body_slots: Vec<usize>,
     // Derived from current retained soil; never changes authored arena geometry.
     pub(super) soil_course: Option<planner::Course>,
     pub(super) soil_supports: Vec<(usize, Vec2, Vec2)>,
@@ -76,6 +81,7 @@ impl ArenaTerrain {
             course: None,
             digits_face: None,
             course_revision: 0,
+            course_body_slots: Vec::new(),
             soil_course: None,
             soil_supports: Vec::new(),
             soil_navigation_owners: Vec::new(),
@@ -127,6 +133,28 @@ impl ArenaTerrain {
     /// when there is any.
     pub(super) fn navigation(&self) -> Option<&planner::Course> {
         self.soil_course.as_ref().or(self.course.as_ref())
+    }
+
+    /// Physical `PhysicsId` assigned to `course.surfaces[surface_index]`.
+    pub(crate) fn course_surface_entity(&self, surface_index: usize) -> PhysicsId {
+        let slot = self
+            .course_body_slots
+            .get(surface_index)
+            .copied()
+            .unwrap_or(surface_index);
+        canonical::course_surface(slot)
+    }
+
+    /// Maps a `canonical::COURSE` physics entity back to its current index in
+    /// `course.surfaces` (falling back to the raw slot when no course body map
+    /// is active, such as Falling's drain banks 0 and 1).
+    pub(crate) fn surface_index_for_entity(&self, entity: PhysicsId) -> Option<usize> {
+        let slot = canonical::course_surface_index(entity)?;
+        if self.course_body_slots.is_empty() {
+            Some(slot)
+        } else {
+            self.course_body_slots.iter().position(|&s| s == slot)
+        }
     }
 
     /// The fixed bodies a character stands on: Rain's panels, the course's
@@ -237,38 +265,66 @@ impl ArenaTerrain {
     }
 
     /// Synchronizes `canonical::COURSE` fixed bodies in `world` after a live
-    /// `Digits` course updates, leaving unchanged bodies untouched at their
-    /// existing indices so Rapier keeps live support contacts intact.
+    /// `Digits` course updates, preserving the exact physical body slot of
+    /// every unchanged surface even when `course.surfaces` shrinks so Rapier
+    /// keeps live ground contacts and ledge attachments intact.
     pub(super) fn replace_course_bodies(
-        &self,
+        &mut self,
         world: &mut PhysicsWorld,
         old_surfaces: &[planner::Surface],
     ) {
-        let Some(course) = &self.course else {
-            for index in 0..old_surfaces.len() {
-                world.remove_entity(canonical::course_surface(index));
+        let old_slots: Vec<usize> = if self.course_body_slots.len() == old_surfaces.len() {
+            self.course_body_slots.clone()
+        } else {
+            (0..old_surfaces.len()).collect()
+        };
+        let Some(new_surfaces) = self.course.as_ref().map(|c| c.surfaces.clone()) else {
+            for slot in old_slots {
+                world.remove_entity(canonical::course_surface(slot));
             }
+            self.course_body_slots.clear();
             return;
         };
-        let new_surfaces = &course.surfaces;
-        let max_len = old_surfaces.len().max(new_surfaces.len());
-        for index in 0..max_len {
-            match (old_surfaces.get(index), new_surfaces.get(index)) {
-                (Some(&old_s), Some(&new_s)) if planner::courses_2d::same_surface(old_s, new_s) => {
-                }
-                (Some(_), Some(&new_s)) => {
-                    world.remove_entity(canonical::course_surface(index));
-                    self.insert_course_surface_body(world, index, new_s);
-                }
-                (Some(_), None) => {
-                    world.remove_entity(canonical::course_surface(index));
-                }
-                (None, Some(&new_s)) => {
-                    self.insert_course_surface_body(world, index, new_s);
-                }
-                (None, None) => {}
+
+        let mut old_kept = vec![false; old_surfaces.len()];
+        let mut new_slots: Vec<Option<usize>> = vec![None; new_surfaces.len()];
+        let mut slot_in_use = [false; planner::MAX_SURFACES];
+
+        // 1. Keep the exact existing physical body slot for every surviving surface.
+        for (ni, &new_s) in new_surfaces.iter().enumerate() {
+            if let Some(oi) = old_surfaces.iter().enumerate().position(|(oi, &old_s)| {
+                !old_kept[oi] && planner::courses_2d::same_surface(old_s, new_s)
+            }) {
+                let slot = old_slots[oi];
+                old_kept[oi] = true;
+                new_slots[ni] = Some(slot);
+                slot_in_use[slot] = true;
             }
         }
+
+        // 2. Remove physical bodies ONLY for surfaces that actually vanished.
+        for (oi, &kept) in old_kept.iter().enumerate() {
+            if !kept {
+                world.remove_entity(canonical::course_surface(old_slots[oi]));
+            }
+        }
+
+        // 3. Allocate the lowest free physical slot for each newly added surface.
+        let mut final_slots = Vec::with_capacity(new_surfaces.len());
+        for (ni, &new_s) in new_surfaces.iter().enumerate() {
+            if let Some(slot) = new_slots[ni] {
+                final_slots.push(slot);
+            } else {
+                let slot = slot_in_use
+                    .iter()
+                    .position(|&used| !used)
+                    .expect("MAX_SURFACES bounds active course surfaces");
+                slot_in_use[slot] = true;
+                self.insert_course_surface_body(world, slot, new_s);
+                final_slots.push(slot);
+            }
+        }
+        self.course_body_slots = final_slots;
     }
 
     pub(super) fn panel_spawn_y(&self, x: f32) -> f32 {

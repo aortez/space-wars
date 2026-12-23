@@ -2089,10 +2089,58 @@ pub(crate) fn sealed_digit_escape(
         return None;
     }
 
-    // Local 2D flood-fill at 0.45r resolution over a ±14r window: if a circle
-    // of radius 0.92r can reach open sky above the digits or escape past the
-    // open horizontal window without intersecting any non-floor slab, the duck
-    // is in open space and must not be relocated.
+    // 1. Direct straight-up clearance check at true hull radius (`1.02r`): if
+    //    nothing blocks the vertical ray from `(local_x, local_y)` to open sky,
+    //    the duck has an unobstructed upward exit and is definitely not sealed.
+    let hull_ray_rad = r * 1.02;
+    let upward_ray_clear = non_floor.iter().all(|s| {
+        let bot = s.bottom.unwrap_or(-100.0);
+        if s.height < local_y - hull_ray_rad || bot > sky_y + hull_ray_rad {
+            return true;
+        }
+        let near_x = local_x.clamp(s.start, s.end);
+        let dx = local_x - near_x;
+        if dx * dx >= hull_ray_rad * hull_ray_rad {
+            return true;
+        }
+        let near_y = local_y.clamp(bot, s.height);
+        let dy = local_y - near_y;
+        s.height < local_y && dx * dx + dy * dy >= hull_ray_rad * hull_ray_rad
+    });
+    if upward_ray_clear {
+        return None;
+    }
+
+    // 2. Local 2D flood-fill at true hull clearance (`0.98r`) against real
+    //    solids, plus virtual bridges across same-digit 1-cell vertical seams
+    //    (gap <= 1.35 * pitch, e.g. Classic `0`'s mid-wall seam) so narrow
+    //    open-air passages outside digits stay open while closed digit loops
+    //    cannot ghost through a 1-cell bar seam.
+    let mut seam_bridges: Vec<(f32, f32, f32, f32)> = Vec::new();
+    let max_seam_gap = layout.pitch * 1.35;
+    for (i, a) in non_floor.iter().enumerate() {
+        if !a.digit {
+            continue;
+        }
+        let ab = a.bottom.unwrap_or(0.0);
+        for b in &non_floor[(i + 1)..] {
+            if !b.digit {
+                continue;
+            }
+            let bb = b.bottom.unwrap_or(0.0);
+            let x_lo = a.start.max(b.start);
+            let x_hi = a.end.min(b.end);
+            if x_hi - x_lo < layout.pitch * 0.25 {
+                continue;
+            }
+            if bb > a.height && bb - a.height <= max_seam_gap {
+                seam_bridges.push((x_lo, x_hi, a.height, bb));
+            } else if ab > b.height && ab - b.height <= max_seam_gap {
+                seam_bridges.push((x_lo, x_hi, b.height, ab));
+            }
+        }
+    }
+
     let step = r * 0.45;
     let wall_lo = layout.frame_width + r;
     let wall_hi = width - layout.frame_width - r;
@@ -2105,18 +2153,24 @@ pub(crate) fn sealed_digit_escape(
     }
     let nx = (((max_x - min_x) / step).ceil() as usize + 1).clamp(3, 128);
     let ny = (((max_y - min_y) / step).ceil() as usize + 1).clamp(3, 128);
-    // A 1-cell 7-segment seam spans `(1 + 2*(0.5 - CELL_HALF)) * pitch` (~1.20 * pitch,
-    // half-width ~0.60 * pitch), whereas real 2-cell digit openings span ~2.20 * pitch
-    // (half-width ~1.10 * pitch). Using `0.68 * pitch` keeps 1-cell seams sealed across
-    // aspect ratios while open digit mouths and open air stay passable.
-    let rad = (r * 1.18).max(layout.pitch * 0.68);
+    let rad = r * 0.98;
     let cell_clear = |ix: usize, iy: usize| -> bool {
         let cx = min_x + ix as f32 * step;
         let cy = min_y + iy as f32 * step;
-        non_floor.iter().all(|s| {
+        let solid_clear = non_floor.iter().all(|s| {
             let bot = s.bottom.unwrap_or(-100.0);
             let near_x = cx.clamp(s.start, s.end);
             let near_y = cy.clamp(bot, s.height);
+            let dx = cx - near_x;
+            let dy = cy - near_y;
+            dx * dx + dy * dy >= rad * rad
+        });
+        if !solid_clear {
+            return false;
+        }
+        seam_bridges.iter().all(|&(x0, x1, y0, y1)| {
+            let near_x = cx.clamp(x0, x1);
+            let near_y = cy.clamp(y0, y1);
             let dx = cx - near_x;
             let dy = cy - near_y;
             dx * dx + dy * dy >= rad * rad
@@ -2298,13 +2352,14 @@ pub(crate) fn update_digits_course(
         return generate_digits(layout, width, radius, seed, Some(display), 16);
     };
     let old_has_digits = old.surfaces.iter().any(|s| s.digit);
-    if old.fallback || !old_has_digits {
-        // Portrait / extreme-aspect fallbacks use split ground columns (`authored_2d`)
-        // with zero digit slabs; never mix a full-width floor with a fallback ground
-        // column. If the new reading still falls back, preserve the coherent fallback
-        // layout unchanged; otherwise transition cleanly to physical digits.
+    if !old_has_digits {
+        // Portrait / extreme-aspect `authored_2d` fallbacks use split ground
+        // columns with zero digit slabs; never mix a full-width floor with a
+        // fallback ground column. Authored physical-digit fallbacks
+        // (`old_has_digits == true`) still synchronize normally against the new
+        // glyphs below.
         let fresh = generate_digits(layout, width, radius, seed, Some(display), 16);
-        if fresh.fallback || !fresh.surfaces.iter().any(|s| s.digit) {
+        if !fresh.surfaces.iter().any(|s| s.digit) {
             return old.clone();
         }
         return fresh;

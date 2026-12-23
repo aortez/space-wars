@@ -385,10 +385,15 @@ impl ClockState {
                 self.player_duck_sequence,
                 player,
             );
-            if let Some(ActiveEvent::Rain(rain)) = &self.active_event
+            if let Some(ActiveEvent::Rain(rain)) = &mut self.active_event
                 && let Some(geometry) = rain.course()
             {
                 duck.adopt_course(geometry);
+                if duck.synchronize_digits(self.display, &mut self.arena, self.soil.as_mut()) {
+                    rain.sync_course(events::duck::arena::CourseGeometry::from_terrain(
+                        &duck.terrain,
+                    ));
+                }
             }
             duck
         };

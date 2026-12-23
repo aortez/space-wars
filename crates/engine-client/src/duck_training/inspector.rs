@@ -838,7 +838,7 @@ impl View {
         // run's configured lesson distribution. Across every 6-visit cycle,
         // both dry (2L/2R) and swim (1L/1R) stay mirrored.
         let active_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
-        let course = if active_cfg.swim_lesson && self.random_seq.is_multiple_of(3) {
+        let course = if self.active_swim_enabled() && self.random_seq.is_multiple_of(3) {
             let pair = DuckSwimCase::pair_for_seed_with_bank_lessons(
                 seed,
                 active_cfg.swim_bank_exit_fraction,
@@ -1371,7 +1371,7 @@ impl View {
                 || (follow
                     && self.random_course.is_some_and(|c| match c {
                         RandomCourse::Dry(case) => case.pattern() != self.active_pattern(),
-                        RandomCourse::Swim(_) => !self.has_swim(),
+                        RandomCourse::Swim(_) => !self.active_swim_enabled(),
                     })))
         {
             self.roll_random_course();
@@ -1540,7 +1540,7 @@ impl View {
                         continue;
                     }
                     if let Some(course) = self.random_course
-                        && (self.has_swim() || matches!(course, RandomCourse::Dry(_)))
+                        && (self.active_swim_enabled() || matches!(course, RandomCourse::Dry(_)))
                         && let Ok(resolved_random) = self.resolve_random_target(course)
                     {
                         *out = Some(resolved_random);

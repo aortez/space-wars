@@ -387,6 +387,8 @@ impl DuckEvent {
         self.terrain.radius = geometry.radius;
         self.terrain.direction = geometry.direction;
         self.terrain.course = Some(geometry.course.clone());
+        self.terrain.digits_face = geometry.digits_face;
+        self.terrain.course_body_slots.clear();
         self.adopt_frame();
         self.fit_movement();
     }
@@ -571,13 +573,13 @@ impl DuckEvent {
         self.terrain.course = Some(new_course);
         self.terrain.course_revision = self.terrain.course_revision.wrapping_add(1);
         self.terrain.synchronize_soil(soil);
-        self.reconcile_course_change(&old_surfaces, &new_surfaces);
         self.controller.invalidate_course_plan();
 
         if arena.holds(Owner::Visit)
             && let Some(world) = arena.world_mut()
         {
             self.terrain.replace_course_bodies(world, &old_surfaces);
+            self.reconcile_course_change(&old_surfaces, &new_surfaces);
             self.unembed_from_course(world, &new_surfaces);
             if self.ledge_facing().is_none()
                 && let Some(course) = self.terrain.course.as_ref()
@@ -594,6 +596,8 @@ impl DuckEvent {
                 let world_pos = self.physics_position(Vec2::new(ex, self.layout.floor_y + ey));
                 let _ = world.set_pose(DUCK_BODY, world_pos, 0.0, true);
             }
+        } else {
+            self.reconcile_course_change(&old_surfaces, &new_surfaces);
         }
         true
     }
@@ -1288,7 +1292,9 @@ impl DuckEvent {
                                 .then_some(*index)
                         });
                 }
-                let index = canonical::course_surface_index(contact.collider.entity)?;
+                let index = self
+                    .terrain
+                    .surface_index_for_entity(contact.collider.entity)?;
                 if index >= course.surfaces.len() {
                     return None;
                 }

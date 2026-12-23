@@ -1278,12 +1278,16 @@ impl ClockState {
         }
         let updated = if let Some(duck) = &mut self.duck_visit {
             duck.synchronize_digits(self.display, &mut self.arena, self.soil.as_mut())
-        } else {
+        } else if self.arena.vacant.is_some() {
             events::duck::synchronize_vacant_digits(
                 self.display,
                 &mut self.arena,
                 self.soil.as_mut(),
             )
+        } else if let Some(ActiveEvent::Rain(rain)) = &mut self.active_event {
+            rain.synchronize_retained_digits(self.display)
+        } else {
+            false
         };
         if !updated {
             return;

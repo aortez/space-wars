@@ -159,15 +159,24 @@ impl DuckEvent {
     ) {
         self.ledge.catch_target = None;
         let remapped = self.ledge.attachment.and_then(|att| {
-            let old_idx = canonical::course_surface_index(att.edge.body.entity)?;
-            let old_s = *old_surfaces.get(old_idx)?;
-            let new_idx = new_surfaces
-                .iter()
-                .position(|&s| planner::courses_2d::same_surface(s, old_s))?;
-            Some(BodyId::new(
-                canonical::course_surface(new_idx),
-                BodyRole::PRIMARY,
-            ))
+            // When `replace_course_bodies` already preserved the physical slot,
+            // `surface_index_for_entity` finds the surviving surface directly
+            // with the same BodyId. Otherwise map through `old_surfaces`.
+            if !self.terrain.course_body_slots.is_empty() {
+                self.terrain
+                    .surface_index_for_entity(att.edge.body.entity)
+                    .map(|_| att.edge.body)
+            } else {
+                let old_idx = canonical::course_surface_index(att.edge.body.entity)?;
+                let old_s = *old_surfaces.get(old_idx)?;
+                let new_idx = new_surfaces
+                    .iter()
+                    .position(|&s| planner::courses_2d::same_surface(s, old_s))?;
+                Some(BodyId::new(
+                    self.terrain.course_surface_entity(new_idx),
+                    BodyRole::PRIMARY,
+                ))
+            }
         });
         if let Some(att) = &mut self.ledge.attachment {
             if canonical::course_surface_index(att.edge.body.entity).is_some() {

@@ -285,6 +285,14 @@ impl RainEvent {
         }
     }
 
+    pub fn synchronize_retained_digits(&mut self, display: DisplaySnapshot) -> bool {
+        if let RainArena::Course(course) = &mut self.arena {
+            course.synchronize_digits(display, self.seed.wrapping_add(self.tick))
+        } else {
+            false
+        }
+    }
+
     pub fn responsive_floor(&self) -> Option<&ResponsiveFloor> {
         match &self.arena {
             RainArena::Responsive(floor) => Some(floor),

@@ -12,6 +12,10 @@ pub(crate) struct CourseGeometry {
     pub radius: f32,
     pub direction: f32,
     pub course: Course,
+    pub digits_face: Option<(
+        engine_common::ClockFont,
+        [Option<u8>; crate::digits::DIGIT_SLOT_COUNT],
+    )>,
 }
 
 impl CourseGeometry {
@@ -22,7 +26,39 @@ impl CourseGeometry {
             radius: terrain.radius,
             direction: terrain.direction,
             course: terrain.course.clone().expect("duck course"),
+            digits_face: terrain.digits_face,
         }
+    }
+
+    /// Synchronizes a retained physical `Digits` snapshot (such as Rain's
+    /// cached course while the player is absent) with a live Clock `display`.
+    pub fn synchronize_digits(
+        &mut self,
+        display: crate::digits::DisplaySnapshot,
+        seed: u64,
+    ) -> bool {
+        let Some(prev_face) = self.digits_face else {
+            return false;
+        };
+        let next_face = (display.font, display.digits);
+        if prev_face == next_face
+            || self.course.pattern != engine_common::ClockDuckCoursePattern::Digits
+        {
+            return false;
+        }
+        self.digits_face = Some(next_face);
+        self.course = super::planner::courses_2d::update_digits_course(
+            &self.course,
+            self.layout,
+            self.width,
+            self.radius,
+            display,
+            0,
+            false,
+            None,
+            seed,
+        );
+        true
     }
 
     pub fn screen_position(&self, p: Vec2) -> Vec2 {

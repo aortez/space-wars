@@ -37,15 +37,7 @@ impl SharedMeltdown {
         let supports = if player.terrain.responsive_floor().is_some() {
             canonical::RESPONSIVE_PANELS
         } else {
-            canonical::course_surfaces(
-                player
-                    .terrain
-                    .course
-                    .as_ref()
-                    .expect("duck course")
-                    .surfaces
-                    .len(),
-            )
+            canonical::course_surfaces(super::super::duck::planner::MAX_SURFACES)
         };
         player.claim_arena(arena, ClockEventKind::Meltdown);
         arena

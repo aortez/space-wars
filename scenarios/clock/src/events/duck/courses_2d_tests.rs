@@ -1196,19 +1196,30 @@ fn digits_live_minute_rollover_and_font_rotation_sync_colliders_and_scripted_duc
             "{label}: surfaces {} > MAX_SURFACES",
             course.surfaces.len()
         );
-        // Every course surface must have its exact canonical Rapier body present,
-        // and no stale body from a longer prior surface list may remain.
-        for i in 0..planner::MAX_SURFACES {
+        // Every course surface must have its exact assigned Rapier body present,
+        // and no stale body from a removed surface may remain.
+        let mut active_slots = [false; planner::MAX_SURFACES];
+        for i in 0..course.surfaces.len() {
+            let entity = visit.terrain.course_surface_entity(i);
+            let slot = crate::arena::ids::canonical::course_surface_index(entity).unwrap();
+            assert!(!active_slots[slot], "{label}: duplicate slot {slot}");
+            active_slots[slot] = true;
+            assert!(
+                world
+                    .motion(BodyId::new(entity, BodyRole::PRIMARY))
+                    .is_some(),
+                "{label}: missing Rapier body at assigned slot {slot} for surface {i}"
+            );
+        }
+        for slot in 0..planner::MAX_SURFACES {
             let body = BodyId::new(
-                crate::arena::ids::canonical::course_surface(i),
+                crate::arena::ids::canonical::course_surface(slot),
                 BodyRole::PRIMARY,
             );
-            let exists = world.motion(body).is_some();
             assert_eq!(
-                exists,
-                i < course.surfaces.len(),
-                "{label}: Rapier body presence mismatch at course surface {i} (len={})",
-                course.surfaces.len()
+                world.motion(body).is_some(),
+                active_slots[slot],
+                "{label}: unexpected Rapier body presence at slot {slot}"
             );
         }
         // Physical digit slabs must exactly reconstruct `fonts::glyph` for every slot.
@@ -1496,30 +1507,38 @@ fn digits_sync_review_regressions_preserve_pose_clearance_inputs_routes_and_shar
         for _ in 0..60 {
             ClockScenario::step(&mut state, &[], dt);
         }
-        let target = Vec2::new(-38.0, 17.0);
-        {
-            let world = state.arena.held_mut(Owner::Visit).unwrap();
-            assert!(world.set_pose(DUCK_BODY, target, 0.0, true));
-            world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true);
+        for target in [Vec2::new(-38.0, 17.0), Vec2::new(-41.4, 7.0)] {
+            {
+                let world = state.arena.held_mut(Owner::Visit).unwrap();
+                assert!(world.set_pose(DUCK_BODY, target, 0.0, true));
+                world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true);
+            }
+            ClockScenario::step(
+                &mut state,
+                &[ClockAction::set_reading(
+                    ClockReading::new(11, 12, 0).unwrap(),
+                )],
+                Duration::ZERO,
+            );
+            let after = state
+                .arena
+                .held(Owner::Visit)
+                .unwrap()
+                .motion(DUCK_BODY)
+                .unwrap()
+                .position;
+            assert!(
+                (after - target).length() < 1e-3,
+                "B1: clear airborne duck must not be teleported on 11:11->11:12 (before={target:?}, after={after:?})"
+            );
+            ClockScenario::step(
+                &mut state,
+                &[ClockAction::set_reading(
+                    ClockReading::new(11, 11, 59).unwrap(),
+                )],
+                Duration::ZERO,
+            );
         }
-        ClockScenario::step(
-            &mut state,
-            &[ClockAction::set_reading(
-                ClockReading::new(11, 12, 0).unwrap(),
-            )],
-            Duration::ZERO,
-        );
-        let after = state
-            .arena
-            .held(Owner::Visit)
-            .unwrap()
-            .motion(DUCK_BODY)
-            .unwrap()
-            .position;
-        assert!(
-            (after - target).length() < 1e-3,
-            "B1: clear airborne duck must not be teleported on 11:11->11:12 (before={target:?}, after={after:?})"
-        );
     }
     // B1 (surviving ledge hang): rolling `11:12 -> 11:22` while hanging on a
     //     surviving digit bar must preserve the hang without teleporting or
@@ -1839,6 +1858,76 @@ fn digits_sync_review_regressions_preserve_pose_clearance_inputs_routes_and_shar
             "B4: Rain rendered CourseGeometry must match updated duck physics course"
         );
     }
+    // B4 (Rain dismiss + rollover + rejoin): dismissing during Rain, rolling
+    //     18:47 -> 18:48 while absent, then rejoining must install 18:48 glyphs.
+    {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            42,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(18, 47, 50).unwrap()),
+                ClockAction::toggle_player_duck(1),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::Rain)],
+            dt,
+        );
+        ClockScenario::step(&mut state, &[ClockAction::toggle_player_duck(1)], dt);
+        for _ in 0..90 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(18, 48, 0).unwrap(),
+            )],
+            dt,
+        );
+        ClockScenario::step(&mut state, &[ClockAction::toggle_player_duck(1)], dt);
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        let visit = state.duck_visit.as_ref().expect("rejoined duck in Rain");
+        let course = visit.terrain.course.as_ref().unwrap();
+        let display = state.display();
+        assert_eq!(display.digits, [Some(1), Some(8), Some(4), Some(8)]);
+        let expected_slot3 = crate::fonts::glyph(display.font, Some(8));
+        let mut covered = 0u64;
+        for y in 0..9i8 {
+            for x in 0..6i8 {
+                let c = visit.layout.slot_cell_center(3, crate::GridCell { x, y });
+                let cx = c.x + visit.width * 0.5;
+                let cy = c.y - visit.layout.floor_y;
+                if course.surfaces.iter().any(|s| {
+                    s.digit
+                        && cx >= s.start - 1e-3
+                        && cx <= s.end + 1e-3
+                        && cy >= s.bottom.unwrap() - 1e-3
+                        && cy <= s.height + 1e-3
+                }) {
+                    covered |= 1u64 << (y * 6 + x);
+                }
+            }
+        }
+        assert_eq!(
+            covered, expected_slot3.0,
+            "B4: Rain rejoin after 18:47->18:48 rollover must adopt 18:48 physical glyphs"
+        );
+    }
     // B4 (Snow dismiss + rejoin): dismissing and rejoining during Snow must
     //     keep digits_face on the shared terrain and sync subsequent rollovers.
     {
@@ -2036,6 +2125,77 @@ fn digits_sync_review_regressions_preserve_pose_clearance_inputs_routes_and_shar
             "B6: same-tick minute rollover must not drop valid jump input on unchanged floor"
         );
     }
+    // B6 (shrinking surface list): grounded on an unchanged elevated plank
+    //     whose compact surface index shrinks on `18:09 -> 18:10` must still
+    //     preserve its physical body slot and execute a same-tick jump.
+    {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            42,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(18, 9, 59).unwrap()),
+                ClockAction::toggle_player_duck(1),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        let (session_id, player) = state.player_duck_session().expect("player duck active");
+        let perch = {
+            let visit = state.duck_visit.as_ref().unwrap();
+            let course = visit.terrain.course.as_ref().unwrap();
+            // Pick the highest-indexed wooden plank (the exact case that shifts
+            // downward when 18:09 -> 18:10 shrinks the surface list).
+            let plank = course
+                .surfaces
+                .iter()
+                .rev()
+                .find(|s| !s.digit && s.bottom.is_some() && s.inside(visit.radius).is_some())
+                .expect("elevated wooden plank on 18:09");
+            visit.physics_position(Vec2::new(
+                0.5 * (plank.start + plank.end),
+                visit.layout.floor_y + plank.height + visit.radius,
+            ))
+        };
+        {
+            let world = state.arena.held_mut(Owner::Visit).unwrap();
+            assert!(world.set_pose(DUCK_BODY, perch, 0.0, true));
+            world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true);
+        }
+        for _ in 0..8 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        let jumps_before = state.duck_visit.as_ref().unwrap().jumps;
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(18, 10, 0).unwrap()),
+                ClockAction::player_duck_input(crate::ClockDuckInput {
+                    session_id,
+                    player,
+                    move_milli: 0,
+                    jump: true,
+                    run: false,
+                    dive: false,
+                }),
+            ],
+            dt,
+        );
+        assert_eq!(
+            state.duck_visit.as_ref().unwrap().jumps,
+            jumps_before + 1,
+            "B6: shrinking surface list must keep unchanged plank's physical body slot and jump contact"
+        );
+    }
 
     // N1: Classic seed 4, `11:09 -> 11:10` keeps final waypoint separated from exit.
     {
@@ -2136,5 +2296,66 @@ fn digits_sync_review_regressions_preserve_pose_clearance_inputs_routes_and_shar
                 );
             }
         }
+    }
+    // N2 (authored physical-digit fallback): Serif 800x480 seed 42 `16:48 -> 16:49`
+    //     and `16:17 -> 16:18` must synchronize the new digit glyphs rather than
+    //     cloning the previous minute's geometry.
+    for ((h0, m0), (h1, m1)) in [((16, 48), (16, 49)), ((16, 17), (16, 18))] {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                fonts: ClockFontSettings {
+                    selected: ClockFont::Serif,
+                    rotate: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            42,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(h0, m0, 59).unwrap()),
+                ClockAction::preview_event(ClockEventKind::Duck),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(h1, m1, 0).unwrap(),
+            )],
+            dt,
+        );
+        let visit = state.duck_visit.as_ref().unwrap();
+        let course = visit.terrain.course.as_ref().unwrap();
+        let expected_slot3 = crate::fonts::glyph(ClockFont::Serif, Some(m1 % 10));
+        let mut covered = 0u64;
+        for y in 0..9i8 {
+            for x in 0..6i8 {
+                let c = visit.layout.slot_cell_center(3, crate::GridCell { x, y });
+                let cx = c.x + visit.width * 0.5;
+                let cy = c.y - visit.layout.floor_y;
+                if course.surfaces.iter().any(|s| {
+                    s.digit
+                        && cx >= s.start - 1e-3
+                        && cx <= s.end + 1e-3
+                        && cy >= s.bottom.unwrap() - 1e-3
+                        && cy <= s.height + 1e-3
+                }) {
+                    covered |= 1u64 << (y * 6 + x);
+                }
+            }
+        }
+        assert_eq!(
+            covered, expected_slot3.0,
+            "N2: Serif {h0:02}:{m0:02}->{h1:02}:{m1:02} must sync new physical digit glyphs"
+        );
     }
 }
