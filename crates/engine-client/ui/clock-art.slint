@@ -1,7 +1,7 @@
 // The studio shares the game's input focus. All buttons, including the pose
 // tabs, use the same actions for a tap, a controller or the control API.
 export struct ArtGroup { label: string, icon: image }
-export struct ArtShelf { section: int, tab: int, names: [string], extra: string, hint: string, pilot: bool }
+export struct ArtShelf { section: int, tab: int, names: [string], extra: string, hint: string, pilot: bool, uses-template: bool }
 export struct ArtOptions { selected: int, playing: bool, mirrored: bool, accessory: bool, light: bool, follow: bool }
 
 component ArtButton inherits Rectangle {
@@ -183,7 +183,7 @@ export component ArtStudio inherits Rectangle {
             property <length> pane-height: self.stacked ? (self.height - 10px) / 2 : self.height;
             Stage {
                 x: 0px; y: 0px; width: stages.pane-width; height: stages.pane-height;
-                caption: root.shelf.section == 0 ? "Original" : "PNG template"; drawing: root.original; light: root.options.light;
+                caption: root.shelf.uses-template ? "PNG template" : "Original"; drawing: root.original; light: root.options.light;
             }
             Stage {
                 x: parent.width - self.width; y: parent.height - self.height;

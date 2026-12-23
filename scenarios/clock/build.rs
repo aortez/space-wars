@@ -1,8 +1,48 @@
-//! Sample the bundled outline fonts once at build time, on every target.
+//! Validate approved drawings and sample the bundled outline fonts at build time.
 //! Runtime rendering, water and physics all consume the same tiny cell masks.
 use std::{env, fs, path::PathBuf};
 
+#[path = "src/render/creature_art/catalog.rs"]
+mod catalog;
+#[path = "src/render/creature_art/png_io.rs"]
+mod png_io;
+use catalog::Sprite;
+
+fn bake_art() {
+    // Watch the directory too, so the first accepted pose and removals count.
+    println!("cargo:rerun-if-changed=art");
+    let mut output = String::from("const APPROVED: &[(Sprite, &[[u8; 4]])] = &[\n");
+    let mut files = fs::read_dir("art")
+        .expect("Clock art directory")
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    files.sort();
+    for path in files {
+        if path
+            .extension()
+            .is_none_or(|ext| !ext.eq_ignore_ascii_case("png"))
+        {
+            continue;
+        }
+        let sprite = Sprite::ALL
+            .into_iter()
+            .find(|s| path.ends_with(s.filename()))
+            .unwrap_or_else(|| panic!("Unexpected file in Clock art: {}", path.display()));
+        let pixels = png_io::read(&path)
+            .and_then(|bytes| png_io::decode(sprite, &bytes))
+            .unwrap_or_else(|e| panic!("Invalid Clock art in {}: {e}", path.display()));
+        output.push_str(&format!("    (Sprite::{sprite:?}, &{pixels:?}),\n"));
+    }
+    output.push_str("];\n");
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("clock_art.rs"),
+        output,
+    )
+    .unwrap();
+}
+
 fn main() {
+    bake_art();
     let mut output = String::new();
     for (name, file) in [("SANS", "DejaVuSans.ttf"), ("SERIF", "DejaVuSerif.ttf")] {
         let path = format!("fonts/{file}");

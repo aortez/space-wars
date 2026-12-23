@@ -87,9 +87,9 @@ setting.
 
 ## Templates and original art
 
-**PNG template** shows the pixel-art starting point for fish, the spider
-and the spaceling.
-Clock draws them from shapes when **Original** is selected. A trial or
+**PNG template** shows a pixel-art starting point for creatures that Clock
+normally draws from shapes. **Original** shows the built-in drawing when
+one is available. A trial or
 **Local PNGs** uses the PNGs for all the creatures in the folder, including
 templates you have yet to change.
 
@@ -134,6 +134,9 @@ If you already have a folder from an earlier build, opening Studio adds
 the missing templates and keeps your existing drawings.
 
 ## From a source checkout
+
+Maintainers can [check and import an approved PNG](../scenarios/clock/art/README.md)
+to replace one built-in drawing in future builds. Local edits stay separate.
 
 The launcher creates **Clock Art** in your configuration directory when you
 first open Art Studio. Use `--clock-art` to choose a folder for this session

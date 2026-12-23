@@ -114,7 +114,7 @@ pub(crate) fn water_fixture_cell(
 }
 
 pub fn render_frame(state: &ClockState) -> RenderFrame {
-    let mut frame = compose(state);
+    let mut frame = creature_art::with_defaults(|| compose(state));
     // A spotlight warms whatever small things the scene drew over its pool,
     // whichever way it drew them.
     lamp::illuminate(&mut frame, state, Layout::new(state.aspect_ratio()));
