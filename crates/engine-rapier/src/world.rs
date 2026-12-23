@@ -1086,6 +1086,9 @@ impl PhysicsWorld {
         let mut narrow_phase = NarrowPhase::with_query_dispatcher(ccd::CompoundCcdDispatcher);
         narrow_phase.set_fast_2d_narrow_phase(true);
         narrow_phase.set_skip_empty_ball_manifolds(true);
+        if engine_core::parallel::enabled() {
+            narrow_phase.set_parallel_join(Some(engine_core::parallel::join_dyn));
+        }
         let mut raw = RapierWorld {
             gravity: to_rapier(config.gravity),
             narrow_phase,
@@ -4300,6 +4303,11 @@ impl PhysicsWorld {
             .set_query_dispatcher(ccd::CompoundCcdDispatcher);
         snapshot.narrow_phase.set_fast_2d_narrow_phase(true);
         snapshot.narrow_phase.set_skip_empty_ball_manifolds(true);
+        if engine_core::parallel::enabled() {
+            snapshot
+                .narrow_phase
+                .set_parallel_join(Some(engine_core::parallel::join_dyn));
+        }
 
         let body_indices = snapshot
             .body_entries

@@ -249,6 +249,21 @@ fn scatter(world: &mut PhysicsWorld, pieces: &mut [Piece], original: BodyMotion,
     energy * scale * scale
 }
 
+pub(crate) struct PreparedStrike {
+    id: BodyId,
+    pose: BodyMotion,
+    center: Vec2,
+    burst: Burst,
+    open: BTreeSet<Edge>,
+    split: Option<PreparedSplit>,
+}
+
+struct PreparedSplit {
+    groups: Vec<Vec<CellCoord>>,
+    kicks: Vec<Motion>,
+    plan: Result<PreparedRelease, ()>,
+}
+
 impl Shatter {
     // Cropped terrain starts at the lower left of its old bounding box.
     // Retain a split only if both cells went into the same new body.
@@ -271,31 +286,35 @@ impl Shatter {
         }
     }
 
-    pub(crate) fn strike(&mut self, state: &mut SpacewarsState, hit: Landing) {
+    pub(crate) fn prepare_strike_input<'a>(
+        &self,
+        state: &'a SpacewarsState,
+        hit: Landing,
+    ) -> Option<(
+        BodyId,
+        &'a Terrain,
+        CellCoord,
+        BodyMotion,
+        Vec2,
+        Burst,
+        BTreeSet<Edge>,
+    )> {
         let id = hit.body;
-        let Some((field, geometry)) = source(&state.terrain, id.entity) else {
-            self.stale += 1;
-            return;
-        };
+        let (field, geometry) = source(&state.terrain, id.entity)?;
         if field.revision() != hit.revision {
-            self.stale += 1;
-            return;
+            return None;
         }
         let at = hit.rock;
-        let Some(cell) = geometry
+        let cell = geometry
             .contact_cell(field, at.position, at.normal)
-            .or_else(|| corner_contact(field, geometry, at.position))
-        else {
-            self.stale += 1;
-            return;
-        };
+            .or_else(|| corner_contact(field, geometry, at.position))?;
         let world = &state.physics.world;
         let pose = world.motion(id).unwrap();
         let center = world.center_of_mass(id).unwrap();
         let p = state.planets[0];
         let angle = pose.angle - p.wrapper_angle;
         let origin = GrainRotation::Wide.rotate(pose.position - p.position, -p.wrapper_angle);
-        let mut burst = Burst {
+        let burst = Burst {
             tick: (state.tick + 1).saturating_sub(siege::WARMUP),
             origin,
             angle,
@@ -305,7 +324,22 @@ impl Shatter {
             work: hit.loss * 0.5,
             ..Default::default()
         };
-        let mut open = self.open.get(&id).cloned().unwrap_or_default();
+        let open = self.open.get(&id).cloned().unwrap_or_default();
+        Some((id, field, cell, pose, center, burst, open))
+    }
+
+    /// Pure read-only wave propagation and fragment partition for a landing slab.
+    /// Runs safely in parallel with the planet's independent ground pressure pulse.
+    pub(crate) fn run_strike_compute(
+        id: BodyId,
+        field: &Terrain,
+        cell: CellCoord,
+        at: ContactPoint,
+        pose: BodyMotion,
+        center: Vec2,
+        mut burst: Burst,
+        mut open: BTreeSet<Edge>,
+    ) -> PreparedStrike {
         #[cfg(feature = "ccd-diagnostics")]
         let _trace_strike = crate::step_diagnostics::Scope::new("slab.strike");
         let mut mesh = Mesh::trace(field, -1, &BTreeSet::new());
@@ -316,7 +350,7 @@ impl Shatter {
         drop(trace_propagate);
         let mut groups = mesh.loose(None);
         groups.sort_by_key(|g| std::cmp::Reverse(g.len()));
-        if groups.len() > 1 {
+        let split = if groups.len() > 1 {
             let mass = field.cell_size().powi(2);
             let moment = mass * field.cell_size().powi(2) / 6.;
             let velocities = mesh
@@ -344,8 +378,52 @@ impl Shatter {
                     spin: angular / inertia,
                 });
             }
+            let plan =
+                PreparedRelease::partition(field, groups[1..].iter().cloned()).map_err(|_| ());
+            Some(PreparedSplit {
+                groups,
+                kicks,
+                plan,
+            })
+        } else {
+            None
+        };
+        PreparedStrike {
+            id,
+            pose,
+            center,
+            burst,
+            open,
+            split,
+        }
+    }
+
+    pub(crate) fn commit_strike(
+        &mut self,
+        state: &mut SpacewarsState,
+        hit: Landing,
+        prepared: Option<PreparedStrike>,
+    ) {
+        let Some(PreparedStrike {
+            id,
+            pose,
+            center,
+            mut burst,
+            mut open,
+            split,
+        }) = prepared
+        else {
+            self.stale += 1;
+            return;
+        };
+        if let Some(PreparedSplit {
+            groups,
+            kicks,
+            plan,
+        }) = split
+        {
             let first = state.terrain.next_fragment;
-            let Ok(plan) = PreparedRelease::partition(field, groups[1..].iter().cloned()) else {
+            let Ok(plan) = plan else {
                 self.refused += 1;
                 return;
             };
@@ -410,5 +488,14 @@ impl Shatter {
         if peak {
             self.strongest = self.latest.clone();
         }
+    }
+
+    pub(crate) fn strike(&mut self, state: &mut SpacewarsState, hit: Landing) {
+        let prepared = self.prepare_strike_input(state, hit).map(
+            |(id, field, cell, pose, center, burst, open)| {
+                Self::run_strike_compute(id, field, cell, hit.rock, pose, center, burst, open)
+            },
+        );
+        self.commit_strike(state, hit, prepared);
     }
 }

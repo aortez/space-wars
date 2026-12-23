@@ -95,14 +95,70 @@ impl Landings {
         self.wave.frames.clear();
         self.wave.failures.clear();
         let first = state.terrain.next_fragment;
-        displace(
-            state,
-            dust,
-            Some(&mut self.wave),
-            hit,
-            Some(contact),
-            &mut impact,
-        );
+        let precomputed_shatter = if engine_core::parallel::enabled()
+            && self.shatter.is_some()
+            && contact.body.entity != physics::planet_entity(0)
+            && let Some((pid, pfield, pentry, ppose, plifts, proom, phit, pwork)) =
+                prepare_displace_wave(state, dust, hit.clone(), work)
+            && let Some((sid, sfield, scell, spose, scenter, sburst, sopen)) = self
+                .shatter
+                .as_ref()
+                .unwrap()
+                .prepare_strike_input(state, contact)
+        {
+            let wave = &mut self.wave;
+            let (prepared_shatter, prepared_displace) = engine_core::parallel::join(
+                || {
+                    flexure::fault::shatter::Shatter::run_strike_compute(
+                        sid,
+                        sfield,
+                        scell,
+                        contact.rock,
+                        spose,
+                        scenter,
+                        sburst,
+                        sopen,
+                    )
+                },
+                || {
+                    run_displace_wave(
+                        pid,
+                        pfield,
+                        pentry,
+                        ppose,
+                        plifts,
+                        proom,
+                        phit,
+                        pwork,
+                        Some(wave),
+                    )
+                },
+            );
+            // Commit planet ground cut first in exact original sequential order.
+            {
+                #[cfg(feature = "ccd-diagnostics")]
+                let _trace_displace = crate::step_diagnostics::Scope::new("release.displace");
+                commit_displace(
+                    state,
+                    dust,
+                    Some(&mut self.wave),
+                    prepared_displace,
+                    Some(contact),
+                    &mut impact,
+                );
+            }
+            Some(prepared_shatter)
+        } else {
+            displace(
+                state,
+                dust,
+                Some(&mut self.wave),
+                hit,
+                Some(contact),
+                &mut impact,
+            );
+            None
+        };
         if self.wave.frames.is_empty() {
             self.stale += 1;
             return;
@@ -125,7 +181,11 @@ impl Landings {
             );
         }
         if let Some(blocks) = &mut self.shatter {
-            blocks.strike(state, contact);
+            if let Some(prepared) = precomputed_shatter {
+                blocks.commit_strike(state, contact, Some(prepared));
+            } else {
+                blocks.strike(state, contact);
+            }
         }
         self.count += 1;
         self.work += work;

@@ -981,16 +981,129 @@ impl SparseFactor {
     }
 
     /// Left-looking supernodal Cholesky factorization.
+    ///
+    /// When bounded 2-thread execution is enabled on a large postordered mesh,
+    /// factors two independent elimination-tree subtrees concurrently and splits
+    /// large top-separator GEMM updates across column panels while preserving the
+    /// exact sequential update order and bit-identical floating-point results.
     pub(super) fn factor(&mut self) -> bool {
         let num_sn = self.num_sn;
         let mut head = vec![usize::MAX; num_sn];
         let mut next = vec![usize::MAX; num_sn];
         let mut pos = vec![0usize; num_sn];
+
+        // Choose a complete postordered subtree `B = b_lo..=b_hi` such that
+        // `A = 0..b_lo` and `B` have zero mutual elimination-tree dependencies
+        // and roughly balanced work, leaving `(b_hi + 1)..num_sn` as the shared
+        // top separator.
+        let parallel_split = if engine_core::parallel::enabled() && self.vals.len() >= 16_000 {
+            let mut sub_cost = vec![0u64; num_sn];
+            let mut sub_lo = vec![0usize; num_sn];
+            let mut total_cost = 0u64;
+            for sn in 0..num_sn {
+                let s = self.sn_col_start[sn + 1] - self.sn_col_start[sn];
+                let m = s + (self.sn_row_ptr[sn + 1] - self.sn_row_ptr[sn]);
+                let w = (s as u64) * (m as u64) * (m as u64);
+                sub_cost[sn] = w;
+                sub_lo[sn] = sn;
+                total_cost += w;
+            }
+            for sn in 0..num_sn {
+                let p = self.sn_parent[sn];
+                if p != usize::MAX {
+                    sub_cost[p] += sub_cost[sn];
+                    sub_lo[p] = sub_lo[p].min(sub_lo[sn]);
+                }
+            }
+            let mut best: Option<(u64, usize, usize)> = None;
+            let mut prefix_cost = 0u64;
+            let mut prefix_costs = vec![0u64; num_sn + 1];
+            for sn in 0..num_sn {
+                let s = self.sn_col_start[sn + 1] - self.sn_col_start[sn];
+                let m = s + (self.sn_row_ptr[sn + 1] - self.sn_row_ptr[sn]);
+                prefix_cost += (s as u64) * (m as u64) * (m as u64);
+                prefix_costs[sn + 1] = prefix_cost;
+            }
+            for b_hi in 0..num_sn {
+                let b_lo = sub_lo[b_hi];
+                if b_lo == 0 {
+                    continue;
+                }
+                let cost_a = prefix_costs[b_lo];
+                let cost_b = sub_cost[b_hi];
+                let min_ab = cost_a.min(cost_b);
+                if min_ab * 8 >= total_cost && best.is_none_or(|(best_min, _, _)| min_ab > best_min)
+                {
+                    best = Some((min_ab, b_lo, b_hi));
+                }
+            }
+            best.map(|(_, b_lo, b_hi)| (b_lo, b_hi))
+        } else {
+            None
+        };
+
+        let sep_start = if let Some((b_lo, b_hi)) = parallel_split {
+            let split_v = self.sn_val_ptr[b_lo];
+            let end_b_v = self.sn_val_ptr[b_hi + 1];
+            let (vals_a, rest) = self.vals.split_at_mut(split_v);
+            let vals_b = &mut rest[..end_b_v - split_v];
+            let sn_col_start = &self.sn_col_start;
+            let col_to_sn = &self.col_to_sn;
+            let sn_row_ptr = &self.sn_row_ptr;
+            let sn_rows = &self.sn_rows;
+            let sn_val_ptr = &self.sn_val_ptr;
+            let n = self.n;
+            let (res_a, res_b) = engine_core::parallel::join(
+                || {
+                    factor_subtree_range(
+                        0,
+                        b_lo,
+                        0,
+                        n,
+                        sn_col_start,
+                        col_to_sn,
+                        sn_row_ptr,
+                        sn_rows,
+                        sn_val_ptr,
+                        vals_a,
+                    )
+                },
+                || {
+                    factor_subtree_range(
+                        b_lo,
+                        b_hi + 1,
+                        split_v,
+                        n,
+                        sn_col_start,
+                        col_to_sn,
+                        sn_row_ptr,
+                        sn_rows,
+                        sn_val_ptr,
+                        vals_b,
+                    )
+                },
+            );
+            let (Some(out_a), Some(out_b)) = (res_a, res_b) else {
+                return false;
+            };
+            // Push outgoing updates from `A` then `B` in strict original order so
+            // every separator `head[target]` list matches sequential factorization.
+            for (k_sn, target, p) in out_a.into_iter().chain(out_b) {
+                pos[k_sn] = p;
+                next[k_sn] = head[target];
+                head[target] = k_sn;
+            }
+            b_hi + 1
+        } else {
+            0
+        };
+
         let mut row_slot = vec![0u32; self.n];
         let mut map = Vec::<u32>::new();
         let mut work = Vec::<f64>::new();
+        let parallel_sep = engine_core::parallel::enabled();
 
-        for j_sn in 0..num_sn {
+        for j_sn in sep_start..num_sn {
             let j_c0 = self.sn_col_start[j_sn];
             let j_c1 = self.sn_col_start[j_sn + 1];
             let s_j = j_c1 - j_c0;
@@ -1049,12 +1162,28 @@ impl SparseFactor {
                 if contiguous {
                     let dst_off = 3 * first_slot as usize;
                     let dst_slice = &mut j_panel[dst_off * h_j + dst_off..];
-                    gemm_lower::<true>(a_slice, h_k, w_k, dst_slice, h_j, nr, nc);
+                    if parallel_sep && nr * nc * w_k >= 120_000 {
+                        gemm_lower_parallel::<true>(a_slice, h_k, w_k, dst_slice, h_j, nr, nc);
+                    } else {
+                        gemm_lower::<true>(a_slice, h_k, w_k, dst_slice, h_j, nr, nc);
+                    }
                 } else {
                     if work.len() < nr * nc {
                         work.resize(nr * nc, 0.0);
                     }
-                    gemm_lower::<false>(a_slice, h_k, w_k, &mut work[..nr * nc], nr, nr, nc);
+                    if parallel_sep && nr * nc * w_k >= 120_000 {
+                        gemm_lower_parallel::<false>(
+                            a_slice,
+                            h_k,
+                            w_k,
+                            &mut work[..nr * nc],
+                            nr,
+                            nr,
+                            nc,
+                        );
+                    } else {
+                        gemm_lower::<false>(a_slice, h_k, w_k, &mut work[..nr * nc], nr, nr, nc);
+                    }
                     assert!(map.len() >= n_rows_hit);
                     assert!(map[n_cols_hit - 1] < s_j as u32);
                     assert!(map[n_rows_hit - 1] < m_j as u32);
@@ -1753,6 +1882,233 @@ impl SparseFactor {
         }
         true
     }
+}
+
+/// Split lower-triangle GEMM columns `[0..nc)` at a multiple-of-6 boundary
+/// balancing triangular flop area across 2 threads with zero FP reordering.
+fn gemm_lower_parallel<const SUB_IN_PLACE: bool>(
+    a: &[f64],
+    lda: usize,
+    k_len: usize,
+    dst: &mut [f64],
+    ldd: usize,
+    nr: usize,
+    nc: usize,
+) {
+    // Balance `sum_{c=0..mid}(nr - c)` ~= half of `sum_{c=0..nc}(nr - c)`,
+    // aligned to a multiple of 6 so 6-column SIMD blocking matches sequential.
+    let total_area = nc * (2 * nr - nc);
+    let mut best_mid = 0usize;
+    let mut best_diff = usize::MAX;
+    let mut m = 6;
+    while m < nc {
+        let left_area = m * (2 * nr - m);
+        let diff = (left_area * 2).abs_diff(total_area);
+        if diff < best_diff {
+            best_diff = diff;
+            best_mid = m;
+        }
+        m += 6;
+    }
+    if best_mid == 0 || best_mid >= nc {
+        gemm_lower::<SUB_IN_PLACE>(a, lda, k_len, dst, ldd, nr, nc);
+        return;
+    }
+    let (dst_l, dst_r) = dst.split_at_mut(best_mid * ldd);
+    let a_r = &a[best_mid..];
+    let dst_r_sub = &mut dst_r[best_mid..];
+    engine_core::parallel::join(
+        || gemm_lower::<SUB_IN_PLACE>(a, lda, k_len, dst_l, ldd, nr, best_mid),
+        || {
+            gemm_lower::<SUB_IN_PLACE>(
+                a_r,
+                lda,
+                k_len,
+                dst_r_sub,
+                ldd,
+                nr - best_mid,
+                nc - best_mid,
+            )
+        },
+    );
+}
+
+/// Factor an independent contiguous supernode range `[sn_start..sn_end)` whose
+/// panels occupy `vals` starting at global value offset `base_v`. Returns
+/// outgoing updates `(k_sn, target_sn, pos)` for targets `>= sn_end` in exact
+/// sequential push order.
+#[allow(clippy::too_many_arguments)]
+fn factor_subtree_range(
+    sn_start: usize,
+    sn_end: usize,
+    base_v: usize,
+    n: usize,
+    sn_col_start: &[usize],
+    col_to_sn: &[usize],
+    sn_row_ptr: &[usize],
+    sn_rows: &[usize],
+    sn_val_ptr: &[usize],
+    vals: &mut [f64],
+) -> Option<Vec<(usize, usize, usize)>> {
+    let len = sn_end - sn_start;
+    let mut head = vec![usize::MAX; len];
+    let mut next = vec![usize::MAX; len];
+    let mut pos = vec![0usize; len];
+    let mut row_slot = vec![0u32; n];
+    let mut map = Vec::<u32>::new();
+    let mut work = Vec::<f64>::new();
+    let mut outgoing = Vec::<(usize, usize, usize)>::new();
+
+    for j_sn in sn_start..sn_end {
+        let j_loc = j_sn - sn_start;
+        let j_c0 = sn_col_start[j_sn];
+        let j_c1 = sn_col_start[j_sn + 1];
+        let s_j = j_c1 - j_c0;
+        let w_j = 3 * s_j;
+        let j_r0 = sn_row_ptr[j_sn];
+        let j_r1 = sn_row_ptr[j_sn + 1];
+        let m_off_j = j_r1 - j_r0;
+        let m_j = s_j + m_off_j;
+        let h_j = 3 * m_j;
+        let j_v0 = sn_val_ptr[j_sn] - base_v;
+
+        let mut k_sn = head[j_loc];
+        if k_sn != usize::MAX {
+            for q in 0..s_j {
+                row_slot[j_c0 + q] = q as u32;
+            }
+            for (idx, &r) in sn_rows[j_r0..j_r1].iter().enumerate() {
+                row_slot[r] = (s_j + idx) as u32;
+            }
+        }
+
+        while k_sn != usize::MAX {
+            let k_loc = k_sn - sn_start;
+            let next_k = next[k_loc];
+            let k_r0 = sn_row_ptr[k_sn];
+            let k_r1 = sn_row_ptr[k_sn + 1];
+            let k_m_off = k_r1 - k_r0;
+            let s_k = sn_col_start[k_sn + 1] - sn_col_start[k_sn];
+            let w_k = 3 * s_k;
+            let h_k = 3 * (s_k + k_m_off);
+            let p0 = pos[k_loc];
+            let mut p1 = p0 + 1;
+            while p1 < k_m_off && sn_rows[k_r0 + p1] < j_c1 {
+                p1 += 1;
+            }
+            let n_cols_hit = p1 - p0;
+            let n_rows_hit = k_m_off - p0;
+            let nc = 3 * n_cols_hit;
+            let nr = 3 * n_rows_hit;
+
+            map.clear();
+            let first_slot = row_slot[sn_rows[k_r0 + p0]];
+            let mut contiguous = true;
+            for idx in 0..n_rows_hit {
+                let sl = row_slot[sn_rows[k_r0 + p0 + idx]];
+                if sl != first_slot + idx as u32 {
+                    contiguous = false;
+                }
+                map.push(sl);
+            }
+
+            let k_a_start = (sn_val_ptr[k_sn] - base_v) + 3 * (s_k + p0);
+            let (left_vals, right_vals) = vals.split_at_mut(j_v0);
+            let a_slice = &left_vals[k_a_start..];
+            let j_panel = &mut right_vals[..h_j * w_j];
+
+            if contiguous {
+                let dst_off = 3 * first_slot as usize;
+                let dst_slice = &mut j_panel[dst_off * h_j + dst_off..];
+                gemm_lower::<true>(a_slice, h_k, w_k, dst_slice, h_j, nr, nc);
+            } else {
+                if work.len() < nr * nc {
+                    work.resize(nr * nc, 0.0);
+                }
+                gemm_lower::<false>(a_slice, h_k, w_k, &mut work[..nr * nc], nr, nr, nc);
+                assert!(map.len() >= n_rows_hit);
+                assert!(map[n_cols_hit - 1] < s_j as u32);
+                assert!(map[n_rows_hit - 1] < m_j as u32);
+                let jp = j_panel.as_mut_ptr();
+                let wp = work.as_ptr();
+                let mp = map.as_ptr();
+                // SAFETY: Same bounds invariants as `SupernodalCholesky::factor`.
+                unsafe {
+                    for bc in 0..n_cols_hit {
+                        let dst_c = 3 * (*mp.add(bc) as usize);
+                        let u_c = 3 * bc;
+                        let d0 = jp.add(dst_c * h_j + dst_c);
+                        let u0 = wp.add(u_c * nr + u_c);
+                        *d0 -= *u0;
+                        *d0.add(1) -= *u0.add(1);
+                        *d0.add(2) -= *u0.add(2);
+                        let d1 = d0.add(h_j);
+                        let u1 = u0.add(nr);
+                        *d1.add(1) -= *u1.add(1);
+                        *d1.add(2) -= *u1.add(2);
+                        let d2 = d1.add(h_j);
+                        let u2 = u1.add(nr);
+                        *d2.add(2) -= *u2.add(2);
+                        let col0_j = jp.add(dst_c * h_j);
+                        let col1_j = col0_j.add(h_j);
+                        let col2_j = col1_j.add(h_j);
+                        let col0_u = wp.add(u_c * nr);
+                        let col1_u = col0_u.add(nr);
+                        let col2_u = col1_u.add(nr);
+                        for br in (bc + 1)..n_rows_hit {
+                            let dst_r = 3 * (*mp.add(br) as usize);
+                            let u_r = 3 * br;
+                            store_f64x2(
+                                col0_j.add(dst_r),
+                                load_f64x2(col0_j.add(dst_r)) - load_f64x2(col0_u.add(u_r)),
+                            );
+                            *col0_j.add(dst_r + 2) -= *col0_u.add(u_r + 2);
+                            store_f64x2(
+                                col1_j.add(dst_r),
+                                load_f64x2(col1_j.add(dst_r)) - load_f64x2(col1_u.add(u_r)),
+                            );
+                            *col1_j.add(dst_r + 2) -= *col1_u.add(u_r + 2);
+                            store_f64x2(
+                                col2_j.add(dst_r),
+                                load_f64x2(col2_j.add(dst_r)) - load_f64x2(col2_u.add(u_r)),
+                            );
+                            *col2_j.add(dst_r + 2) -= *col2_u.add(u_r + 2);
+                        }
+                    }
+                }
+            }
+
+            pos[k_loc] = p1;
+            if p1 < k_m_off {
+                let target = col_to_sn[sn_rows[k_r0 + p1]];
+                if target < sn_end {
+                    let t_loc = target - sn_start;
+                    next[k_loc] = head[t_loc];
+                    head[t_loc] = k_sn;
+                } else {
+                    outgoing.push((k_sn, target, p1));
+                }
+            }
+            k_sn = next_k;
+        }
+
+        if !factor_dense_panel(&mut vals[j_v0..j_v0 + h_j * w_j], h_j, w_j) {
+            return None;
+        }
+
+        if m_off_j > 0 {
+            pos[j_loc] = 0;
+            let target = col_to_sn[sn_rows[j_r0]];
+            if target < sn_end {
+                let t_loc = target - sn_start;
+                next[j_loc] = head[t_loc];
+                head[t_loc] = j_sn;
+            } else {
+                outgoing.push((j_sn, target, 0));
+            }
+        }
+    }
+    Some(outgoing)
 }
 
 #[cfg(test)]

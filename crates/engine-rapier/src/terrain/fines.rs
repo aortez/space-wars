@@ -188,6 +188,7 @@ pub struct Dust {
     cursor: usize,
     frame: Frame,
     kinematics_scratch: Vec<(Vec2, Vec2, f32, rapier2d::prelude::ColliderHandle)>,
+    settle_scratch: Vec<(Option<CellCoord>, bool, f32)>,
 }
 
 impl Dust {
@@ -204,6 +205,7 @@ impl Dust {
             cursor: 0,
             frame: Frame::default(),
             kinematics_scratch: Vec::new(),
+            settle_scratch: Vec::new(),
         }
     }
 
@@ -630,35 +632,129 @@ impl Dust {
             return None;
         }
         let frame = self.frame.cache(world);
-        self.constrain_on_cached(
-            world,
-            ground.assembly.body(),
-            ground.terrain,
-            ground.geometry,
-            frame,
-        );
-        let spin = world.kinematics(ground.assembly.body()).unwrap().2;
+        let body = ground.assembly.body();
+        let spin = world.kinematics(body).unwrap().2;
         let frame_body = self.frame.planet.and_then(|id| world.body_handle(id));
-        for (p, &(position, linear_velocity, angular_velocity, collider_handle)) in
-            self.packets.iter_mut().zip(self.kinematics_scratch.iter())
-        {
-            let up = frame.up(position);
-            let relative = linear_velocity - frame.velocity(position);
-            let still = relative.length_squared() < 0.22 * 0.22
-                && (angular_velocity - spin).abs() * WIDTH < 0.35
-                && world.has_supporting_contact_handle(collider_handle, up, frame_body, |pos| {
-                    frame.velocity(pos)
-                });
-            if still {
-                p.quiet = p.quiet.saturating_add(1).min(WAIT);
-                if p.resting() {
-                    p.landed = true;
+        if self.packets.len() >= 96 && engine_core::parallel::enabled() {
+            let pose = world.motion(body).unwrap();
+            let inv_sc = self.rotation.sin_cos(-pose.angle);
+            let fwd_sc = self.rotation.sin_cos(pose.angle);
+            let field = &*ground.terrain;
+            let geometry = &*ground.geometry;
+            let world_ref = &*world;
+            let n = self.packets.len();
+            self.settle_scratch.resize(n, (None, false, 0.0));
+            let eval = |slice: &[Packet], out: &mut [(Option<CellCoord>, bool, f32)]| {
+                for (p, dst) in slice.iter().zip(out.iter_mut()) {
+                    let (position, linear_velocity, angular_velocity, collider_handle) = world_ref
+                        .single_collider_kinematics(p.grain.body(), p.grain.collider())
+                        .unwrap();
+                    let point = GrainRotation::rotate_with(position - pose.position, inv_sc);
+                    if let Some(cell) = geometry.source_cell(field, point) {
+                        *dst = (Some(cell), false, 0.0);
+                        continue;
+                    }
+                    let up = frame.up(position);
+                    let relative = linear_velocity - frame.velocity(position);
+                    let still = relative.length_squared() < 0.22 * 0.22
+                        && (angular_velocity - spin).abs() * WIDTH < 0.35
+                        && world_ref.has_supporting_contact_handle(
+                            collider_handle,
+                            up,
+                            frame_body,
+                            |pos| frame.velocity(pos),
+                        );
+                    let lift_dot = if !still && p.landed {
+                        relative.dot(up)
+                    } else {
+                        0.0
+                    };
+                    *dst = (None, still, lift_dot);
                 }
-            } else {
-                p.quiet = 0;
-                if p.landed && relative.dot(up) > LIFT_SPEED {
-                    self.totals.relifted += 1;
-                    p.landed = false;
+            };
+            let mid = n / 2;
+            let (left_pkts, right_pkts) = self.packets.split_at(mid);
+            let (left_out, right_out) = self.settle_scratch.split_at_mut(mid);
+            engine_core::parallel::join(
+                || eval(left_pkts, left_out),
+                || eval(right_pkts, right_out),
+            );
+            for i in 0..n {
+                let (penetrated, mut still, mut lift_dot) = self.settle_scratch[i];
+                if let Some(cell) = penetrated {
+                    let id = self.packets[i].grain.body();
+                    let radius = self.packets[i].grain.radius();
+                    let collider_id = self.packets[i].grain.collider();
+                    let (mut position, mut linear_velocity, angular_velocity, collider_handle) =
+                        world.single_collider_kinematics(id, collider_id).unwrap();
+                    let point = GrainRotation::rotate_with(position - pose.position, inv_sc);
+                    if let Some((outside, normal)) =
+                        self.clearance(ground.terrain, ground.geometry, point, cell, radius)
+                    {
+                        let angle = world.motion(id).unwrap().angle;
+                        let outside = pose.position + GrainRotation::rotate_with(outside, fwd_sc);
+                        let normal = GrainRotation::rotate_with(normal, fwd_sc);
+                        let into = (linear_velocity - frame.velocity(outside))
+                            .dot(normal)
+                            .min(0.);
+                        let new_vel = linear_velocity - normal * into;
+                        world.set_pose(id, outside, angle, true);
+                        world.set_velocity(id, new_vel, angular_velocity, true);
+                        position = outside;
+                        linear_velocity = new_vel;
+                    }
+                    let up = frame.up(position);
+                    let relative = linear_velocity - frame.velocity(position);
+                    still = relative.length_squared() < 0.22 * 0.22
+                        && (angular_velocity - spin).abs() * WIDTH < 0.35
+                        && world.has_supporting_contact_handle(
+                            collider_handle,
+                            up,
+                            frame_body,
+                            |pos| frame.velocity(pos),
+                        );
+                    lift_dot = relative.dot(up);
+                }
+                let p = &mut self.packets[i];
+                if still {
+                    p.quiet = p.quiet.saturating_add(1).min(WAIT);
+                    if p.resting() {
+                        p.landed = true;
+                    }
+                } else {
+                    p.quiet = 0;
+                    if p.landed && lift_dot > LIFT_SPEED {
+                        self.totals.relifted += 1;
+                        p.landed = false;
+                    }
+                }
+            }
+        } else {
+            self.constrain_on_cached(world, body, ground.terrain, ground.geometry, frame);
+            for (p, &(position, linear_velocity, angular_velocity, collider_handle)) in
+                self.packets.iter_mut().zip(self.kinematics_scratch.iter())
+            {
+                let up = frame.up(position);
+                let relative = linear_velocity - frame.velocity(position);
+                let still = relative.length_squared() < 0.22 * 0.22
+                    && (angular_velocity - spin).abs() * WIDTH < 0.35
+                    && world.has_supporting_contact_handle(
+                        collider_handle,
+                        up,
+                        frame_body,
+                        |pos| frame.velocity(pos),
+                    );
+                if still {
+                    p.quiet = p.quiet.saturating_add(1).min(WAIT);
+                    if p.resting() {
+                        p.landed = true;
+                    }
+                } else {
+                    p.quiet = 0;
+                    if p.landed && relative.dot(up) > LIFT_SPEED {
+                        self.totals.relifted += 1;
+                        p.landed = false;
+                    }
                 }
             }
         }
