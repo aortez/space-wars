@@ -51,6 +51,14 @@ struct Board {
 }
 
 impl Board {
+    // A loaded face can compress past the solver's allowed penetration
+    // before correction catches up. Bound that allowance to a second
+    // contact gap. It never increases the open gap or the permitted tilt.
+    fn max_sink(world: &PhysicsWorld) -> f32 {
+        let slop = world.raw.integration_parameters.allowed_linear_error();
+        (2. * slop).clamp(GAP, 2. * GAP)
+    }
+
     fn resting(
         world: &PhysicsWorld,
         piece: LooseWood,
@@ -67,12 +75,13 @@ impl Board {
         up: Vec2,
         sink: f32,
     ) -> Option<SurfaceContact> {
-        world.surface_contacts(solid(piece)).find(|c| {
-            c.impulses_enabled
-                && c.collider == support
-                && c.normal.dot(up) > 0.99
-                && (-sink..=GAP).contains(&c.separation)
-        })
+        world
+            .surface_contacts(solid(piece))
+            .find(|c| c.collider == support && Self::bears(c, up, sink))
+    }
+
+    fn bears(c: &SurfaceContact, up: Vec2, sink: f32) -> bool {
+        c.impulses_enabled && c.normal.dot(up) > 0.99 && (-sink..=GAP).contains(&c.separation)
     }
 
     fn bearing(
@@ -82,15 +91,17 @@ impl Board {
         up: Vec2,
         sink: f32,
     ) -> Option<Self> {
-        let pose = world.motion(piece.body)?;
         let contact = Self::contact(world, piece, support, up, sink)?;
-        let speed = world.velocity_at_point(piece.body, contact.position)? - contact.velocity;
-        if speed.length() > 0.12
-            || (pose.angular_velocity - contact.angular_velocity).abs() > MAX_BEARING_SPIN
-        {
-            return None;
-        }
+        Self::steady(world, piece, contact)?;
         Self::level(world, piece, up)
+    }
+
+    fn steady(world: &PhysicsWorld, piece: LooseWood, contact: SurfaceContact) -> Option<()> {
+        let pose = world.motion(piece.body)?;
+        let speed = world.velocity_at_point(piece.body, contact.position)? - contact.velocity;
+        (speed.length() <= 0.12
+            && (pose.angular_velocity - contact.angular_velocity).abs() <= MAX_BEARING_SPIN)
+            .then_some(())
     }
 
     // The saw can trim either local axis. The depth of the original

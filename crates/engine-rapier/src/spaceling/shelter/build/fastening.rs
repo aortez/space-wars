@@ -11,7 +11,7 @@ use crate::{
 enum Job {
     Pin(JointId),
     Board(JointId, BodyId, ColliderId),
-    Withdraw(JointId, BodyId, ColliderId),
+    Withdraw(JointId, BodyId, BodyId),
     MillPeg {
         block: BodyId,
         foot: JointId,
@@ -46,8 +46,20 @@ impl Fastening {
         matches!(self.job, Some(Job::Cut(_)))
     }
 
+    pub fn withdrawing(&self) -> bool {
+        matches!(self.job, Some(Job::Withdraw(..)))
+    }
+
     pub fn progress(&self) -> f32 {
         self.elapsed as f32
+    }
+
+    /// An unavailable tool loses all partial work. A completed press
+    /// still needs a real release before it can reverse the operation.
+    pub fn interrupt(&mut self, held: bool) {
+        if !held || self.job != Some(Job::WaitForRelease) {
+            *self = Self::default();
+        }
     }
 
     fn start(&mut self, job: Job) {
@@ -147,11 +159,14 @@ impl Fastening {
             deck
         };
         if peg.anchored(world) {
-            let Some(head) = peg.floor_unpin_point(pilot, world, facing) else {
+            let (Some(head), Some(support)) = (
+                peg.floor_unpin_point(pilot, world, facing),
+                world.collider_body(peg.support),
+            ) else {
                 *self = Self::default();
                 return;
             };
-            self.start(Job::Withdraw(peg.foot, peg.timber.body, peg.support));
+            self.start(Job::Withdraw(peg.foot, peg.timber.body, support));
             if !self.press(head, dt) {
                 return;
             }
@@ -272,6 +287,40 @@ impl Fastening {
             let (hand, anchor) = site.base.inside_fit(floor, pilot, world, facing, hole)?;
             Some((id, hole, hand, anchor))
         })
+    }
+
+    /// A reversible start to a shelter. A second press can pull the
+    /// exposed peg while the base is still bare. Once loaded, the same
+    /// control fits the next seam as usual.
+    pub fn work_shelter(
+        &mut self,
+        site: ShelterSite,
+        pilot: &SpacelingAssembly,
+        world: &mut PhysicsWorld,
+        facing: f32,
+        held: bool,
+        dt: f32,
+    ) {
+        if !self.tool_held(held, dt) {
+            return;
+        }
+        let peg = site.base;
+        let anchored = peg.anchored(world);
+        if anchored
+            && let Some(head) = peg.unpinning_point(pilot, world, facing)
+            && let Some(support) = world.collider_body(peg.support)
+        {
+            self.start(Job::Withdraw(peg.foot, peg.timber.body, support));
+            if self.press(head, dt) {
+                world.remove_connection(peg.foot);
+                self.wait_for_release();
+            }
+            return;
+        }
+        self.apply(site, pilot, world, facing, true, dt);
+        if !anchored && peg.anchored(world) {
+            self.wait_for_release();
+        }
     }
 
     pub fn apply(

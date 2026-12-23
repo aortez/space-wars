@@ -157,6 +157,26 @@ pub(super) const GRIP_REGISTRATION: ScenarioRegistration = ScenarioRegistration 
     ..TERRAIN_REGISTRATION
 };
 
+pub(super) const FIELD_BUILD_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-field-build",
+    controls_help: concat!(
+        "Face the base and hold RB / J for one second to peg it. Repeat to pull a bare peg.\n",
+        "Tap Down / S to grip or release. A / Space jumps and powers the jetpack.\n",
+        "Stack the second block, then the roof beam. Stand still and hold RB / J at each seam.\n",
+        "Pad X / K drops a load on the roof. RT / E mines the ground. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_field_build_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-field-build",
+                detail: "Could not place the pilot and timber on the planet".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..TERRAIN_REGISTRATION
+};
+
 pub(super) const TANK_CONTROL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars-tank-control",
     controls_help: concat!(
@@ -865,6 +885,9 @@ impl ClientScenario for SurfaceSortieClientScenario {
         if self.state.is_grip_trial() {
             return &GRIP_REGISTRATION;
         }
+        if self.state.is_field_build_trial() {
+            return &FIELD_BUILD_REGISTRATION;
+        }
         if self.tank_control_lab {
             return &TANK_CONTROL_REGISTRATION;
         }
@@ -1280,6 +1303,21 @@ mod tests {
     use super::*;
     use crate::input::{GameKey, GamepadInput, GamepadSeatInput};
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn field_trial_drives_the_peg_with_the_wing_key() {
+        let mut host = SurfaceSortieClientScenario::new(
+            SurfaceSortieScenario::init_field_build_trial(42).unwrap(),
+        );
+        assert_eq!(host.registration().id, "spacewars-field-build");
+        let mut input = ClientInput::new(Rc::new(RefCell::new(GamepadInput::default())));
+        input.press(GameKey::P1Wing);
+        for _ in 0..60 {
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+        }
+        assert!(host.state.field_build(0).unwrap().pins[0].is_some());
+    }
 
     #[test]
     fn grip_practice_uses_the_normal_pilot_controls_and_keeps_the_arrows_for_aim() {

@@ -499,6 +499,16 @@ impl SurfaceSortieState {
     }
 
     fn hand_prompt(&self, player: usize, o: &SurfaceSortieObservation) -> Option<HudPrompt> {
+        if let Some(work) = o.field_build
+            && work.hand.is_some()
+        {
+            let title = if work.withdrawing {
+                "Pulling peg"
+            } else {
+                "Driving pin"
+            };
+            return Some(HudPrompt::new(title, "Keep holding RB / J").progress(work.progress));
+        }
         match o.hand {
             Some(SurfaceHand::Lost(cause)) => {
                 return Some(HudPrompt::warning(cause.label(), "Get close and try again"));
@@ -521,6 +531,33 @@ impl SurfaceSortieState {
                 }
             }
             _ => {}
+        }
+        if let Some(work) = o.field_build {
+            if work.broken {
+                return Some(HudPrompt::warning(
+                    "Broken pin",
+                    "Stay clear of falling timber · R restarts",
+                ));
+            }
+            return Some(match work.pins {
+                [Some(_), Some(_), Some(_)] if work.load_dropped => {
+                    HudPrompt::new("Shelter pinned", "Three live pins · E / RT mines")
+                }
+                [Some(_), Some(_), Some(_)] => {
+                    HudPrompt::new("Shelter pinned", "X / K drops a load on the roof")
+                }
+                [Some(_), Some(_), None] => {
+                    HudPrompt::new("Wall up", "Lay the beam on top · hold RB / J")
+                }
+                [Some(_), None, None] => HudPrompt::new(
+                    "Base pinned",
+                    "Stack the other block · RB / J fits or unpins",
+                ),
+                [None, None, None] => {
+                    HudPrompt::new("Peg the base", "Hold RB / J to pin · Down / S grips")
+                }
+                _ => HudPrompt::warning("Support lost", "Stay clear of falling timber"),
+            });
         }
         if !self.is_grip_trial() || o.location != PilotLocation::OnFoot {
             return None;
