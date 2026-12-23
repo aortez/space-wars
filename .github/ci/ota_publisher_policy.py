@@ -28,7 +28,9 @@ CI_JOBS = (
         'Test recorded bot-trip analysis', 'Build optimized Linux test executables',
         'Verify unchanged builds reuse compiled artifacts', 'Verify PR UI selection',
         'Archive tests for independent runners')),
-    ('Linux workspace tests', ('Run workspace tests without compiling',)),
+    ('Linux workspace tests (1/3)', ('Run workspace tests without compiling',)),
+    ('Linux workspace tests (2/3)', ('Run workspace tests without compiling',)),
+    ('Linux workspace tests (3/3)', ('Run workspace tests without compiling',)),
     ('PR UI smoke', ('Run UI workflows without compiling',)),
     ('GPU kiosk and vendored renderers', (
         'Test vendored LinuxKMS input and presentation renderers',
@@ -53,7 +55,6 @@ CI_EXTENDED_JOBS = (
 )
 CI_MATRIX_NAMES = {
     "${{ inputs.full && format('Full UI workflows ({0}/4)', matrix.shard) || 'PR UI smoke' }}": 'PR UI smoke',
-    "${{ inputs.full && format('Full workspace tests ({0}/2)', matrix.shard) || 'Linux workspace tests' }}": 'Linux workspace tests',
 }
 
 
