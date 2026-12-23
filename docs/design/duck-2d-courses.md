@@ -181,14 +181,19 @@ terrain):
   inter-digit wall-jump chimneys without registering as ledges.
 - **Reachability for every reading (`00:00`–`23:59`).** `floor_connected_surfaces`
   excludes sealed interiors (`0`, `8`, bottom of `6`, top of `9`), while
-  minimal non-overlapping wooden access steps (below-digits steps, a staggered
-  central colon elevator, and crown stepping stones over inter-digit gaps) keep
-  every reading—including `11:11`, `00:00`, `04:44`, and 12-hour single-digit
-  hours—solvable by human players, brains, and the scripted baseline.
+  non-overlapping wooden access steps (colon-dot-clear central rungs, below-digits
+  approach steps, targeted upper-flank steps for open `2`/`5`/`6` middle bars,
+  and crown stepping stones) keep every reading—including `11:11`, `00:00`,
+  `04:44`, and 12-hour single-digit hours—solvable. After selecting waypoints
+  (preferring open `Bottom`/`Middle` lit bars alongside `Top` bars),
+  `prune_redundant_wood` greedily deletes unneeded wooden slabs—attempting central
+  colon rungs first in randomized order—so open digits carry the climb whenever
+  possible and no single fixed wooden ladder dominates every seed.
 - **Un-mirrored paired evaluation.** Physical digits always keep `direction = +1.0`
-  so rendered left-to-right digits match colliders 1-to-1. Paired visits with
-  `entrance_right: true` call `Course::reverse_route()` (swapping `entrance <-> exit`
-  and reversing `waypoints`) instead of horizontally mirroring the clock, and
+  so rendered left-to-right digits match colliders 1-to-1. Base routes randomize
+  50/50 between floor-to-digit climbs and digit-to-floor descents so paired
+  visits (`entrance_right: true` calling `Course::reverse_route()`) always test
+  one climb and one descent without biasing left/right door telemetry, and
   `validate_2d_bidirectional` verifies both directions during generation. Stage 2A
   holds `clock_second` static per visit; live mid-visit minute transitions are
   deferred to Stage 2B.

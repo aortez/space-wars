@@ -746,9 +746,9 @@ fn digits_courses_align_with_face_handle_all_times_and_scripted_duck_clears_both
             .waypoints
             .iter()
             .any(|wp| course.surfaces[wp.surface].digit)
-            || course
-                .portals
-                .is_some_and(|p| course.surfaces[p.exit.surface].digit);
+            || course.portals.is_some_and(|p| {
+                course.surfaces[p.entrance.surface].digit || course.surfaces[p.exit.surface].digit
+            });
         assert!(
             !course.fallback,
             "{h:02}:{m:02} should generate without fallback"
@@ -810,9 +810,108 @@ fn digits_courses_align_with_face_handle_all_times_and_scripted_duck_clears_both
     }
 
     // Verify rendered `LABEL_LAYER` wood slabs never paint over physical `digit` bars,
-    // and scripted duck completes real `DuckEpisode` visits on physical Digits from BOTH
-    // `entrance_right = false` (forward) and `entrance_right = true` (reversed, un-mirrored).
-    for (h, m) in [(12u32, 34u32), (23, 58), (11, 11)] {
+    // no wooden rung ever obscures the blinking colon dots, and scripted duck completes
+    // real `DuckEpisode` visits on pruned physical Digits from BOTH directions.
+    let half = crate::digit_surfaces::CELL_HALF * layout.pitch;
+    let colon_dot_cx = layout.face_origin.x + 15.0 * layout.pitch + width * 0.5;
+    let colon_dot_lo = colon_dot_cx - half;
+    let colon_dot_hi = colon_dot_cx + half;
+    let colon_dot_ys = [2.25_f32, 5.75_f32].map(|y| {
+        let cy = layout.face_origin.y + (y + 0.5) * layout.pitch - layout.floor_y;
+        (cy - half, cy + half)
+    });
+
+    // Sweep a coprime stride across the entire 24-hour clock (`00:00`..=`23:59`,
+    // 206 readings plus tricky corner times like `01:12`, `18:48`, and `23:56`)
+    // to confirm zero fallbacks, zero colon-dot occlusion, balanced climb/descend
+    // base orientations, lean pruned wooden scaffolding, and lower/middle digit targeting.
+    let mut climb_base = 0u32;
+    let mut descend_base = 0u32;
+    let mut total_wood = 0usize;
+    let mut low_mid_digit_hits = 0u32;
+    let mut sweep_minutes: Vec<u32> = (0..1440u32).step_by(7).collect();
+    for extra in [72u32, 1128, 1436] {
+        if !sweep_minutes.contains(&extra) {
+            sweep_minutes.push(extra);
+        }
+    }
+    let sweep_count = sweep_minutes.len();
+    let top_bar_min_h = (layout.face_origin.y + 8.0 * layout.pitch) - layout.floor_y;
+    for minute_of_day in sweep_minutes {
+        let h = (minute_of_day / 60) as u8;
+        let m = (minute_of_day % 60) as u8;
+        let reading = ClockReading::new(h, m, 0).unwrap();
+        let display = digits::snapshot(reading, engine_common::ClockTimeFormat::TwentyFourHour);
+        let course = generate_digits(
+            layout,
+            width,
+            r,
+            u64::from(minute_of_day) * 17 + 3,
+            Some(display),
+            16,
+        );
+        assert!(
+            !course.fallback,
+            "{h:02}:{m:02} fell back during 24-hour sweep"
+        );
+        let portals = course.portals.expect("portals");
+        if portals.entrance.surface == 0 {
+            climb_base += 1;
+        } else {
+            descend_base += 1;
+        }
+        let wood_count = course
+            .surfaces
+            .iter()
+            .skip(1)
+            .filter(|s| !s.digit)
+            .inspect(|s| {
+                let s_bot = s.bottom.unwrap_or(0.0);
+                let hits_dot = colon_dot_ys.iter().any(|&(ylo, yhi)| {
+                    s.end > colon_dot_lo + 1e-3
+                        && s.start < colon_dot_hi - 1e-3
+                        && s.height > ylo + 1e-3
+                        && s_bot < yhi - 1e-3
+                });
+                assert!(
+                    !hits_dot,
+                    "{h:02}:{m:02} wooden slab x=[{:.1}..{:.1}] y=[{:.1}..{:.1}] overlaps a colon dot",
+                    s.start / r,
+                    s.end / r,
+                    s_bot / r,
+                    s.height / r,
+                );
+            })
+            .count();
+        total_wood += wood_count;
+        if course.waypoints.iter().any(|wp| {
+            course.surfaces[wp.surface].digit && course.surfaces[wp.surface].height < top_bar_min_h
+        }) {
+            low_mid_digit_hits += 1;
+        }
+    }
+    assert!(
+        climb_base >= 70 && descend_base >= 70,
+        "base climb/descend orientation should stay balanced (~50/50): climb={climb_base} descend={descend_base}"
+    );
+    assert!(
+        total_wood / sweep_count <= 9,
+        "pruned wooden scaffolding should stay lean (mean {:.2} slabs/reading)",
+        total_wood as f32 / sweep_count as f32
+    );
+    assert!(
+        low_mid_digit_hits >= 70,
+        "routes should regularly target lower/middle lit digit bars (hits={low_mid_digit_hits}/{sweep_count})"
+    );
+
+    for (h, m) in [
+        (12u32, 34u32),
+        (23, 58),
+        (23, 56),
+        (18, 48),
+        (4, 44),
+        (11, 11),
+    ] {
         for entrance_right in [false, true] {
             let case = DuckCase {
                 seed: u64::from(h * 100 + m),
