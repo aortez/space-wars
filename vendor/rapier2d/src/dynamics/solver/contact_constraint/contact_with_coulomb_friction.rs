@@ -886,8 +886,10 @@ impl ContactWithCoulombFriction<SimdReal> {
                         tp.rhs[0]
                     };
                     let limit = friction * n_imp;
-                    let tdvel =
-                        tang1.gdot(sv1.linear) + tp.torque_dir1[0] * sv1.angular + t_rhs;
+                    let tdvel = tang1.gdot(sv1.linear) + tp.torque_dir1[0] * sv1.angular
+                        - tang1.gdot(crate::math::Vector::ZERO)
+                        + tp.torque_dir2[0] * 0.0
+                        + t_rhs;
                     let new_timp = clamp_sym(tp.impulse[0] - tp.r[0] * tdvel, limit);
                     let tdlambda = new_timp - tp.impulse[0];
                     tp.impulse[0] = new_timp;
@@ -930,8 +932,11 @@ impl ContactWithCoulombFriction<SimdReal> {
                         tp.rhs[0]
                     };
                     let limit = friction * n_imp;
-                    let tdvel =
-                        0.0 - tang1.gdot(sv2.linear) + tp.torque_dir2[0] * sv2.angular + t_rhs;
+                    let tdvel = tang1.gdot(crate::math::Vector::ZERO)
+                        + tp.torque_dir1[0] * 0.0
+                        - tang1.gdot(sv2.linear)
+                        + tp.torque_dir2[0] * sv2.angular
+                        + t_rhs;
                     let new_timp = clamp_sym(tp.impulse[0] - tp.r[0] * tdvel, limit);
                     let tdlambda = new_timp - tp.impulse[0];
                     tp.impulse[0] = new_timp;

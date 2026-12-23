@@ -3640,13 +3640,19 @@ impl PhysicsWorld {
                 Ok(())
             };
             if let Some(compound) = collider.shape().as_compound() {
-                // The compound stores its root AABB. This constant-time test
-                // skips remote chunks without entering their BVH or children.
-                if !compound
-                    .local_aabb()
-                    .transform_by(collider.position())
-                    .intersects(&bounds)
-                {
+                // The compound stores its root AABB. Pad with the same
+                // coordinate-aware margin used for primitives so large world
+                // coordinates cannot drop a barely overlapping child.
+                let root = compound.local_aabb().transform_by(collider.position());
+                let root_scale = root
+                    .mins
+                    .x
+                    .abs()
+                    .max(root.mins.y.abs())
+                    .max(root.maxs.x.abs())
+                    .max(root.maxs.y.abs());
+                let pad = bounds_pad.max(root_scale * (32.0 * f32::EPSILON));
+                if pad.is_finite() && !root.loosened(pad).intersects(&bounds) {
                     continue;
                 }
                 for (local, shape) in compound.shapes() {
@@ -4545,7 +4551,14 @@ impl PhysicsWorld {
         // resting contact, so retain active final contacts as a fallback for
         // pairs where at least one collider collects events.
         let skip_emitted = from_step && !self.contact_event_collector.compression.private();
-        let inv_dt = self.raw.integration_parameters.inv_dt();
+        // Match `physics_pipeline.rs` (`rapier2d::utils::inv(dt)` returns 0.0
+        // when `|dt| <= 1e-20`, suppressing the force callback at tiny timesteps).
+        let dt = self.raw.integration_parameters.dt;
+        let inv_dt = if (-1.0e-20..=1.0e-20).contains(&dt) {
+            0.0
+        } else {
+            1.0 / dt
+        };
         let mut candidate_pairs = 0;
         let mut contact_pairs = 0;
         let mut contacts = 0;

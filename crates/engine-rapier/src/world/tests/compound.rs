@@ -1661,66 +1661,170 @@ fn tank_route_query_detects_tiny_overlaps_at_large_world_coordinates() {
         Vec2::new(2200.0_f32 - 1.8501, 0.0),
         ColliderShape::Ball { radius: 0.25011 },
     );
+
+    // Compound root AABB must also apply coordinate-aware padding and preserve
+    // child budget metering when a barely overlapping child sits at x=2200.
+    let mut compound_world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::ZERO,
+        ..Default::default()
+    });
+    let (_, cbody, ccol) = ball_ids(3);
+    assert!(
+        compound_world.insert_body(
+            cbody,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(2200.0_f32 + 1.8501, 0.0),
+                ..Default::default()
+            },
+            &[ColliderSpec {
+                shape: ColliderShape::Compound {
+                    children: [0.0_f32, 3.0]
+                        .map(|y| CompoundChild {
+                            position: Vec2::new(0.0, y),
+                            angle: 0.0,
+                            shape: ColliderShape::Cuboid {
+                                half_width: 0.25011,
+                                half_height: 1.0,
+                            },
+                        })
+                        .to_vec(),
+                },
+                ..ColliderSpec::ball(ccol, 0.5)
+            }],
+        )
+    );
+    let query_compound = |budget: &mut usize| {
+        compound_world.tank_route_query(
+            Vec2::new(2200.0, 0.0),
+            -Vec2::Y,
+            RayCastOptions {
+                max_distance: 0.0,
+                collision_groups: CollisionGroups::NONE,
+                ..Default::default()
+            },
+            Vec2::new(2200.0, 0.0),
+            std::f32::consts::FRAC_PI_2,
+            1.2,
+            0.4,
+            CollisionGroups::ALL,
+            budget,
+        )
+    };
+    let mut enough = 3;
+    assert_eq!(query_compound(&mut enough), Ok((None, false)));
+    assert_eq!(enough, 0);
+    let mut short = 1;
+    assert_eq!(query_compound(&mut short), Err(()));
+    assert_eq!(short, 0);
 }
 
 #[test]
 fn contact_event_sort_packed_and_fallback_match_on_equal_impulse_ties() {
     let run = |extra_role: u32| {
         let mut world = PhysicsWorld::new(PhysicsWorldConfig {
-            gravity: Vec2::new(0.0, -20.0),
+            gravity: Vec2::new(0.0, -18.0),
             max_ccd_substeps: 2,
             ..Default::default()
         });
-        let (_, floor_body, floor_col) = ball_ids(1);
+        let body = |i| BodyId::new(PhysicsId::new(i), BodyRole::PRIMARY);
+        let col = |i| {
+            ColliderId::new(
+                PhysicsId::new(i),
+                ColliderRole::new(if i == 16 { extra_role } else { 0 }),
+                0,
+            )
+        };
+        let mut floor = ColliderSpec::cuboid(col(0), 256.0, 0.5);
+        floor.friction = 0.0;
         assert!(world.insert_body(
-            floor_body,
+            body(0),
             BodySpec {
                 kind: BodyKind::Fixed,
-                position: Vec2::new(0.0, -0.5),
                 ..Default::default()
             },
-            &[ColliderSpec {
-                shape: ColliderShape::Cuboid {
-                    half_width: 200.0,
-                    half_height: 0.5,
-                },
-                ..ColliderSpec::ball(floor_col, 0.5)
-            }],
+            &[floor],
         ));
-        for i in 0..16u64 {
-            let entity = PhysicsId::new(10 + i);
-            let role = if i == 15 {
-                ColliderRole::new(extra_role)
-            } else {
-                ColliderRole::PRIMARY
-            };
-            let body = BodyId::new(entity, BodyRole::PRIMARY);
-            let col = ColliderId::new(entity, role, 0);
+        for i in 1..=16u64 {
+            let mut ball = ColliderSpec::ball(col(i), 0.5);
+            ball.friction = 0.0;
             assert!(world.insert_body(
-                body,
+                body(i),
                 BodySpec {
                     kind: BodyKind::Dynamic,
-                    position: Vec2::new(i as f32 * 2.0, 0.5),
-                    linear_velocity: Vec2::new(6.0, 0.0),
-                    ccd_enabled: true,
+                    position: Vec2::new(2.0 * i as f32, 1.0),
+                    linear_velocity: Vec2::new(12.0, 0.0),
+                    lock_rotation: true,
+                    can_sleep: false,
                     ..Default::default()
                 },
-                &[ColliderSpec::ball(col, 0.5)],
+                &[ball],
             ));
         }
-        world.step(1.0 / 60.0);
+        // Unrelated fast CCD projectile forces two real CCD substeps so every
+        // sliding ball produces equal-impulse duplicate contacts across substeps.
+        assert!(world.insert_body(
+            body(17),
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new(-10.0, 4.5),
+                linear_velocity: Vec2::new(0.0, -300.0),
+                ccd_enabled: true,
+                gravity_scale: 0.0,
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(col(17), 0.5)],
+        ));
+        world.step(1.0 / 120.0);
+        let metrics = world.step(1.0 / 60.0);
+        assert_eq!(metrics.ccd_substeps, 2);
         world
             .contact_events()
             .iter()
-            .filter(|e| e.collider_a.entity.value() < 25 && e.collider_b.entity.value() < 25)
+            .find(|e| e.collider_b.entity == PhysicsId::new(11))
             .copied()
-            .collect::<Vec<_>>()
+            .expect("probe ball 11 must have a contact event")
     };
 
     let packed = run(0);
     let fallback = run(65_536);
-    assert!(!packed.is_empty());
+    assert_eq!(packed.impulse_magnitude, fallback.impulse_magnitude);
+    assert_eq!(packed.point, fallback.point);
     assert_eq!(packed, fallback);
+}
+
+#[test]
+fn contact_events_fall_back_when_tiny_timestep_suppresses_rapier_callback() {
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::ZERO,
+        ..Default::default()
+    });
+    let (_, floor_body, floor_col) = ball_ids(1);
+    assert!(world.insert_body(
+        floor_body,
+        BodySpec {
+            kind: BodyKind::Fixed,
+            ..Default::default()
+        },
+        &[ColliderSpec::cuboid(floor_col, 1.0, 0.5)],
+    ));
+    let (_, ball_body, ball_col) = ball_ids(2);
+    assert!(world.insert_body(
+        ball_body,
+        BodySpec {
+            position: Vec2::new(0.0, 1.0),
+            linear_velocity: Vec2::new(0.0, -1.0),
+            can_sleep: false,
+            ..Default::default()
+        },
+        &[ColliderSpec::ball(ball_col, 0.5)],
+    ));
+    // `rapier2d::utils::inv(1e-20) == 0.0`, suppressing Rapier's force callback.
+    assert_eq!(world.step(1.0e-20).contact_pairs, 1);
+    let cloned = world.clone();
+    assert_eq!(world.contact_events().len(), 1);
+    assert_eq!(world.contact_events(), cloned.contact_events());
 }
 
 #[test]
@@ -1801,4 +1905,48 @@ fn speculative_sliding_ball_preserves_signed_zero_warmstart_tangent_bits() {
         saw_neg_zero && saw_pos_zero,
         "opposite sliding directions must exercise both -0.0 and +0.0 warm-start tangent bits"
     );
+}
+
+#[test]
+fn frictionless_box_two_point_tangents_preserve_signed_zero_bits() {
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::ZERO,
+        ..Default::default()
+    });
+    // Insert dynamic cuboid FIRST to exercise the 2-contact `has1` branch.
+    let (_, box_body, box_col) = ball_ids(1);
+    let mut box_spec = ColliderSpec::cuboid(box_col, 0.5, 0.5);
+    box_spec.friction = 0.0;
+    assert!(world.insert_body(
+        box_body,
+        BodySpec {
+            kind: BodyKind::Dynamic,
+            position: Vec2::new(0.0, 1.0),
+            linear_velocity: Vec2::new(0.0, -1.0),
+            can_sleep: false,
+            ..Default::default()
+        },
+        &[box_spec],
+    ));
+    let (_, floor_body, floor_col) = ball_ids(2);
+    let mut floor_spec = ColliderSpec::cuboid(floor_col, 10.0, 0.5);
+    floor_spec.friction = 0.0;
+    assert!(world.insert_body(
+        floor_body,
+        BodySpec {
+            kind: BodyKind::Fixed,
+            ..Default::default()
+        },
+        &[floor_spec],
+    ));
+    world.step(1.0 / 60.0);
+
+    let bits: Vec<u32> = world
+        .raw
+        .contact_pairs()
+        .flat_map(|p| p.manifolds.iter())
+        .flat_map(|m| m.points.iter())
+        .map(|pt| pt.data.warmstart_tangent_impulse[0].to_bits())
+        .collect();
+    assert_eq!(bits, [(-0.0_f32).to_bits(); 2]);
 }

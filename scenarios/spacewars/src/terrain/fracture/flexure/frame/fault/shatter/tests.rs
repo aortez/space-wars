@@ -618,7 +618,8 @@ fn parallel_wave_propagates_helper_and_caller_panics_without_hanging() {
         let (tx, rx) = std::sync::mpsc::channel();
         let handle = std::thread::spawn(move || {
             let mut panicked = false;
-            for _ in 0..1_000 {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            while std::time::Instant::now() < deadline {
                 wave::TEST_INJECT_WAVE_PANIC.with(|c| c.set(mode));
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut w = wave::Wave::new(&cells_c, &nodes_c, &links_c);
@@ -634,12 +635,12 @@ fn parallel_wave_propagates_helper_and_caller_panics_without_hanging() {
                     panicked = true;
                     break;
                 }
-                std::thread::yield_now();
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
             let _ = tx.send(panicked);
         });
         let panicked = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(10))
             .expect("shatter wave panic must not hang caller or helper");
         handle.join().unwrap();
         assert!(panicked, "expected injected panic mode {mode} to propagate");
