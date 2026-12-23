@@ -172,7 +172,7 @@ impl SpacelingLabState {
                     dt,
                 );
                 let stage = sawyer.stage();
-                let fasten_held = sawyer.saw_held();
+                let fasten_held = sawyer.tool_held();
                 if stage == SawStage::Ready {
                     builder = Builder::Construction(ShelterBuilder::from_mill());
                 }

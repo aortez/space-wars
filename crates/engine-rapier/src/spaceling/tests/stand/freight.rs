@@ -275,3 +275,57 @@ fn look_above_the_deck_and_stop_if_the_plank_is_lost() {
     assert!(!run.parked(&w, &jet));
     assert_eq!(jet.remaining(), before);
 }
+
+#[test]
+fn peg_a_cutting_block_from_the_bare_end_without_losing_its_motor() {
+    use crate::spaceling::shelter::{build::Fastening, mill::MillView};
+
+    for (angle, speed, side) in [(0., 0., 1.), (0.7, 2., -1.), (-0.7, -2., 1.)] {
+        let (mut world, mut pilot, rig, jet, board) = saw(angle, speed, side, PlankCut::Floor);
+        world.remove_entity(board.body.entity);
+        let up = Vec2::Y.rotate_radians(angle);
+        let velocity = Vec2::X.rotate_radians(angle) * speed;
+        let mill = MillView {
+            stand: rig,
+            jet: &jet,
+            planks: &[],
+        };
+        let mut tool = Fastening::default();
+        let mark = rig.mill_stance(&pilot, &world, &jet).unwrap();
+        assert!(world.set_pose(
+            pilot.body(),
+            mark + up * pilot.spec().half_height(),
+            angle,
+            true
+        ));
+        assert!(world.set_velocity(pilot.body(), velocity, 0., true));
+        let mut press = |world: &mut PhysicsWorld, face: f32, held: bool, ticks| {
+            for _ in 0..ticks {
+                assert!(!tool.work_mill(mill, &pilot, world, face, held, DT));
+                pilot.apply_control(
+                    world,
+                    SpacelingControl::default(),
+                    GRAVITY.rotate_radians(angle),
+                    DT,
+                );
+                world.step(DT);
+            }
+            tool.progress()
+        };
+        press(&mut world, side, false, 12);
+        assert_eq!(press(&mut world, side, true, 61), 0.);
+        assert!(press(&mut world, -side, true, 45) > 0.7);
+        assert_eq!(press(&mut world, -side, false, 1), 0.);
+        press(&mut world, -side, true, 59);
+        assert!(!rig.anchored(&world));
+        press(&mut world, -side, true, 70);
+        assert!(rig.secured(&world, &jet));
+        press(&mut world, -side, false, 1);
+        press(&mut world, -side, true, 59);
+        assert!(rig.secured(&world, &jet));
+        press(&mut world, -side, true, 70);
+        assert!(!rig.anchored(&world));
+        assert!(rig.clamped(&world, &jet));
+        assert!(rig.mill_stance(&pilot, &world, &jet).is_some());
+    }
+}

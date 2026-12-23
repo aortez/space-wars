@@ -20,6 +20,11 @@ fn resume_with_both_boards_washed_down_a_moving_bank() {
 }
 
 #[test]
+fn a_bank_that_keeps_both_pegs_still_allows_both_deliveries() {
+    carry_from_bank(Visit::Stashed);
+}
+
+#[test]
 fn aim_downhill_under_the_roof_on_both_sides_of_a_moving_bank() {
     carry_from_bank(Visit::Runoff);
 }
@@ -30,7 +35,7 @@ fn lift_the_roof_only_when_the_stack_is_still_relative_to_the_bank() {
 }
 
 #[test]
-fn recharge_with_the_roof_in_hand_on_a_moving_bank() {
+fn recharge_with_the_roof_in_hand_on_a_moving_bank_and_return_empty() {
     carry_from_bank(Visit::Crossing);
 }
 
@@ -80,6 +85,7 @@ const LOG: PhysicsId = PhysicsId::new(10);
 enum Visit {
     Build,
     Recover,
+    Stashed,
     Runoff,
     Stack,
     Crossing,
@@ -130,6 +136,7 @@ fn carry_from_bank(visit: Visit) {
         Visit::Build | Visit::Nudge => 0.,
         Visit::Crossing | Visit::Brake | Visit::OnLog | Visit::Overhang => 46.,
         Visit::Recover
+        | Visit::Stashed
         | Visit::Runoff
         | Visit::Stack
         | Visit::EmptyReturn
@@ -415,6 +422,33 @@ fn carry_from_bank(visit: Visit) {
             LoftBuilder::resume(loft, &pilot, &world)
         } else if drift > 0. {
             advance(&mut world, &mut pilot, 30);
+            if visit == Visit::Stashed {
+                // Prepare two stored boards. The rain can leave either
+                // peg in place. Hold through completion at both marks.
+                let mut tool = Fastening::default();
+                for piece in [loft.deck, loft.roof] {
+                    let at = world.motion(piece.timber.body).unwrap().position;
+                    let seat = at + out * 0.415 + up * (spec.half_height() - FLOORBOARD_HALF.x);
+                    assert!(world.set_pose(pilot.body(), seat, angle, true));
+                    assert!(world.set_velocity(pilot.body(), velocity, 0., true));
+                    advance(&mut world, &mut pilot, 15);
+                    for _ in 0..130 {
+                        tool.loft(loft, &pilot, &mut world, facing, true, DT);
+                        advance(&mut world, &mut pilot, 1);
+                    }
+                    tool.loft(loft, &pilot, &mut world, facing, false, DT);
+                }
+                for peg in [loft.deck, loft.roof] {
+                    assert!(!peg.anchored(&world));
+                    assert!(
+                        TimberPeg {
+                            support: ground,
+                            ..peg
+                        }
+                        .anchored(&world)
+                    );
+                }
+            }
             if visit == Visit::Crossing {
                 // A beam across the approach rules out every landing.
                 let block = BodyId::new(LOG, BodyRole::PRIMARY);
@@ -452,6 +486,7 @@ fn carry_from_bank(visit: Visit) {
             let (mark, load) = match (visit, loft.inspect(&pilot, &world)) {
                 (
                     Visit::Recover
+                    | Visit::Stashed
                     | Visit::Runoff
                     | Visit::Stack
                     | Visit::EmptyReturn
@@ -644,5 +679,150 @@ fn carry_from_bank(visit: Visit) {
         assert_eq!(aimed_downhill, visit == Visit::Runoff, "side {side}");
         assert_eq!(suit.knockdowns, 0);
         assert!(loft.intact(&world));
+        if visit == Visit::Crossing {
+            fly_back(&mut world, &mut pilot, loft, angle, velocity);
+        }
     }
+}
+
+// The same completed house, seen from two different parts of the bank.
+fn fly_back(
+    world: &mut PhysicsWorld,
+    pilot: &mut SpacelingAssembly,
+    loft: Loft,
+    angle: f32,
+    velocity: Vec2,
+) {
+    let up = Vec2::Y.rotate_radians(angle);
+    let out = right(up) * loft.side;
+    let mut job = LoftBuilder::away();
+    for distance in [48., 29.] {
+        let floor = world
+            .motion(world.collider_body(loft.ground).unwrap())
+            .unwrap();
+        let on_bank = floor.position + out * distance + up * (0.5 + pilot.spec().half_height());
+        assert!(world.set_pose(pilot.body(), on_bank, angle, true));
+        assert!(world.set_velocity(pilot.body(), velocity, 0., true));
+        advance(world, pilot, 5 * 60);
+        let suit = pilot.snapshot(world).unwrap();
+        assert_eq!(suit.support.unwrap().collider, loft.ground);
+        assert!(suit.energy >= 0.99);
+        if distance > 40. {
+            assert!(!job.return_across_bank(loft, pilot, world));
+        } else {
+            // A high obstruction across the approach, clear of the boots.
+            assert!(world.insert_body(
+                BodyId::new(LOG, BodyRole::PRIMARY),
+                BodySpec {
+                    kind: BodyKind::Fixed,
+                    position: suit.motion.position - out * 15. + up * 3.4,
+                    angle,
+                    ..Default::default()
+                },
+                &[ColliderSpec::cuboid(
+                    ColliderId::new(LOG, ColliderRole::PRIMARY, 0),
+                    0.5,
+                    0.5
+                )],
+            ));
+            assert!(!job.return_across_bank(loft, pilot, world));
+            // And lower down, where the jump curves into the flight.
+            assert!(world.set_pose(
+                BodyId::new(LOG, BodyRole::PRIMARY),
+                suit.motion.position - out * 1.5 + up,
+                angle,
+                true,
+            ));
+            assert!(!job.return_across_bank(loft, pilot, world));
+            world.remove_entity(LOG);
+        }
+        assert_eq!(job.stage(), LoftStage::Outside);
+    }
+    assert!(job.return_across_bank(loft, pilot, world));
+    finish_crossing(world, pilot, loft, &mut job);
+
+    // Head out again. At full speed an obstruction farther out
+    // can prevent a turn even with a clear path behind the suit.
+    advance(world, pilot, 5 * 60);
+    job.evacuate();
+    for _ in 0..2 * 60 {
+        let action = job.decide(loft, pilot, world, loft.side, DT, |_| false);
+        cross_step(world, pilot, action.walk, action.jump_held);
+        if job.stage() == LoftStage::Outside {
+            break;
+        }
+    }
+    assert_eq!(job.stage(), LoftStage::Outside);
+    for _ in 0..54 {
+        let speed = pilot
+            .snapshot(world)
+            .unwrap()
+            .motion
+            .linear_velocity
+            .dot(up);
+        cross_step(world, pilot, loft.side, speed < 0.);
+    }
+    let suit = pilot.snapshot(world).unwrap();
+    assert!(!suit.grounded());
+    assert!((suit.motion.linear_velocity - velocity).dot(out) > 9.);
+    assert!(world.insert_body(
+        BodyId::new(LOG, BodyRole::PRIMARY),
+        BodySpec {
+            kind: BodyKind::Fixed,
+            position: suit.motion.position + out * 1.6,
+            angle,
+            ..Default::default()
+        },
+        &[ColliderSpec::cuboid(
+            ColliderId::new(LOG, ColliderRole::PRIMARY, 0),
+            0.3,
+            0.3
+        )],
+    ));
+    assert!(!job.return_across_bank(loft, pilot, world));
+    assert_eq!(job.stage(), LoftStage::Outside);
+    world.remove_entity(LOG);
+    assert!(pilot.set_energy(0.2));
+    assert!(!job.return_across_bank(loft, pilot, world));
+    assert_eq!(job.stage(), LoftStage::Outside);
+    assert!(pilot.set_energy(suit.energy));
+    assert!(job.return_across_bank(loft, pilot, world));
+    finish_crossing(world, pilot, loft, &mut job);
+}
+
+fn cross_step(world: &mut PhysicsWorld, pilot: &mut SpacelingAssembly, walk: f32, jump_held: bool) {
+    world.clear_body_forces(pilot.body());
+    let gravity = world.gravity();
+    pilot.apply_control(world, SpacelingControl { walk, jump_held }, gravity, DT);
+    world.step(DT);
+}
+
+fn finish_crossing(
+    world: &mut PhysicsWorld,
+    pilot: &mut SpacelingAssembly,
+    loft: Loft,
+    job: &mut LoftBuilder,
+) {
+    let mut airborne = false;
+    for _ in 0..7 * 60 {
+        let action = job.decide(loft, pilot, world, -loft.side, DT, |_| false);
+        assert!(!action.toggle);
+        cross_step(world, pilot, action.walk, action.jump_held);
+        let suit = pilot.snapshot(world).unwrap();
+        assert_eq!(suit.knockdowns, 0);
+        assert!(suit.energy > 0.1);
+        if job.stage() == LoftStage::Inside {
+            assert!(airborne);
+            assert_eq!(
+                suit.support.unwrap().collider.entity,
+                loft.deck.timber.body.entity
+            );
+            return;
+        }
+        airborne |= !suit.grounded();
+        if airborne {
+            assert_ne!(suit.support.map(|s| s.collider), Some(loft.ground));
+        }
+    }
+    panic!("failed to return from the bank on side {}", loft.side);
 }

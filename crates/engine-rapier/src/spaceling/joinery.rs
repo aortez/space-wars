@@ -29,6 +29,8 @@ pub use stand::TestStand;
 
 /// Allow for solver contact slop, never pull the pieces into position.
 pub(super) const GAP: f32 = 0.01;
+/// Maximum rotation of the timber relative to its bearing, in radians per second.
+pub(super) const MAX_BEARING_SPIN: f32 = 0.25;
 
 #[derive(Clone, Copy)]
 pub struct Cleat {
@@ -82,7 +84,8 @@ impl Board {
         let pose = world.motion(piece.body)?;
         let contact = Self::contact(world, piece, support, up, sink)?;
         let speed = world.velocity_at_point(piece.body, contact.position)? - contact.velocity;
-        if speed.length() > 0.12 || (pose.angular_velocity - contact.angular_velocity).abs() > 0.25
+        if speed.length() > 0.12
+            || (pose.angular_velocity - contact.angular_velocity).abs() > MAX_BEARING_SPIN
         {
             return None;
         }

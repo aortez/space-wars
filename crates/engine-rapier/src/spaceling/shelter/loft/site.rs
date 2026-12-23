@@ -33,6 +33,9 @@ pub(super) fn within_charge(
     can_fly(world, pilot, rise, span / SPEED, load)
 }
 
+/// Leave charge for a small correction after the last descent.
+pub(super) const LANDING_RESERVE: f32 = 0.06;
+
 pub(super) fn can_fly(
     world: &PhysicsWorld,
     pilot: &SpacelingAssembly,
@@ -40,8 +43,20 @@ pub(super) fn can_fly(
     crossing: f32,
     load: f32,
 ) -> bool {
-    let seconds = SWING_SECONDS + crossing.max((rise + 1.) / jetpack::RISE_SPEED) + 0.65;
-    burn(world, pilot, seconds, load).is_some_and(|burn| burn + JUMP_TAKEOFF_ENERGY <= 0.94)
+    flight_cost(world, pilot, rise, crossing, load)
+        .is_some_and(|burn| burn + JUMP_TAKEOFF_ENERGY <= 1. - LANDING_RESERVE)
+}
+
+pub(super) fn flight_cost(
+    world: &PhysicsWorld,
+    pilot: &SpacelingAssembly,
+    rise: f32,
+    crossing: f32,
+    load: f32,
+) -> Option<f32> {
+    let swing = if load == 0. { 0. } else { SWING_SECONDS };
+    let seconds = swing + crossing.max((rise + 1.) / jetpack::RISE_SPEED) + 0.65;
+    burn(world, pilot, seconds, load)
 }
 
 pub(super) fn burn(
@@ -54,7 +69,7 @@ pub(super) fn burn(
     // the world's uniform acceleration is zero. Budget a surface g.
     let gravity = crate::SURFACE_GRAVITY;
     let mass = world.body_mass(pilot.body())?;
-    jetpack::Carry::can_lift(load, gravity)
+    (load == 0. || jetpack::Carry::can_lift(load, gravity))
         .then(|| seconds * gravity * (1. + load / mass) / (jetpack::THRUST * jetpack::BURN_SECONDS))
 }
 

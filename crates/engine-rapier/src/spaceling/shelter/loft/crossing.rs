@@ -12,10 +12,12 @@ pub(super) enum Route {
     Direct,
     ViaFixed {
         ground: ColliderId,
+        height: f32,
         at: Vec2,
     },
     ViaMoving {
         ground: ColliderId,
+        height: f32,
         local: Vec2,
     },
 }
@@ -28,11 +30,18 @@ impl Route {
         }
     }
 
+    fn height(self) -> f32 {
+        match self {
+            Self::Direct => CLEARANCE,
+            Self::ViaFixed { height, .. } | Self::ViaMoving { height, .. } => height,
+        }
+    }
+
     fn landing(self, world: &PhysicsWorld) -> Option<(Vec2, Vec2)> {
         match self {
             Self::Direct => None,
             Self::ViaFixed { at, .. } => Some((at, Vec2::ZERO)),
-            Self::ViaMoving { ground, local } => {
+            Self::ViaMoving { ground, local, .. } => {
                 let body = world.collider_body(ground)?;
                 let at = world.body_point_to_world(body, local)?;
                 Some((at, world.velocity_at_point(body, at)?))
@@ -75,7 +84,7 @@ impl Bank<'_> {
         )
     }
 
-    fn stop_at(&self, at: Vec2) -> Option<Route> {
+    fn stop_at(&self, at: Vec2, height: f32) -> Option<Route> {
         // A flat footing under the pilot and both ends of the load.
         // Check from just clear of the ground to above the helmet.
         let flat = [-MARGIN, 0., MARGIN].into_iter().all(|d| {
@@ -91,14 +100,84 @@ impl Bank<'_> {
         Some(if self.world.body_kind(body)? == BodyKind::Fixed {
             Route::ViaFixed {
                 ground: self.ground,
+                height,
                 at,
             }
         } else {
             Route::ViaMoving {
                 ground: self.ground,
+                height,
                 local: self.world.world_point_to_body(body, at)?,
             }
         })
+    }
+
+    fn clear_launch(&self, feet: Vec2, rise: f32, span: f32) -> bool {
+        let spec = self.pilot.spec();
+        let up = self.up;
+        let out = self.out;
+        // The suit steers as it rises. Check the first half and full
+        // metre separately so the jump can clear low tools and logs.
+        let half = spec.half_height() + 0.05;
+        let height = rise + approach::APPROACH_HEIGHT;
+        let mut low = 0.02;
+        for lift in [half, 2. * half, height] {
+            let seconds = lift / spec.jump_speed.min(jetpack::RISE_SPEED);
+            let run = (0.5 * jetpack::AIR_ACCELERATION * seconds * seconds)
+                .min(jetpack::AIR_SPEED * seconds)
+                .min(span - LIP_CLEAR);
+            let high = height + half;
+            if !self.clear(
+                feet + up * ((low + high) * 0.5) - out * (run * 0.5),
+                Vec2::new(run * 0.5 + spec.radius, (high - low) * 0.5),
+            ) {
+                return false;
+            }
+            low = lift;
+        }
+        let reach = (span - LIP_CLEAR) * 0.5;
+        self.clear(
+            feet + up * height - out * reach,
+            Vec2::new(reach + spec.radius, half),
+        )
+    }
+
+    /// A turn in midair gets no free jump. Include the drift while
+    /// braking and the drop before the pack can arrest a descent.
+    fn clear_turn(
+        &self,
+        suit: SpacelingSnapshot,
+        relative: Vec2,
+        feet: Vec2,
+        rise: f32,
+        span: f32,
+    ) -> bool {
+        let outward = relative.dot(self.out).max(0.);
+        let turn = outward / jetpack::AIR_ACCELERATION;
+        let drift = 0.5 * outward * turn;
+        let vertical = relative.dot(self.up);
+        let fall = (-vertical).max(0.);
+        let brake = fall / (jetpack::THRUST - crate::SURFACE_GRAVITY);
+        let dip = 0.5 * fall * brake;
+        let crossing = turn + recovery::crossing_time(span + drift);
+        let Some(cost) = site::flight_cost(self.world, self.pilot, rise + dip, crossing, 0.) else {
+            return false;
+        };
+        if cost + brake / jetpack::BURN_SECONDS + site::LANDING_RESERVE > suit.energy {
+            return false;
+        }
+
+        // Check the whole turn from the farthest drift back to the lip.
+        let spec = self.pilot.spec();
+        let bottom = feet - self.up * dip;
+        let coast = vertical.max(0.).powi(2) / (2. * crate::SURFACE_GRAVITY);
+        let top = (rise + approach::APPROACH_HEIGHT).max(coast + spec.half_height());
+        let height = top + dip + spec.half_height() + 0.05;
+        let inward = span - LIP_CLEAR;
+        self.clear(
+            bottom + self.up * (height * 0.5) + self.out * ((drift - inward) * 0.5),
+            Vec2::new((drift + inward) * 0.5 + spec.radius, height * 0.5),
+        )
     }
 }
 
@@ -140,16 +219,25 @@ impl Loft {
         let rise = (goal - here).dot(up);
         // Start halfway. Try the neighbouring metres on either side
         // if timber occupies the landing or the climb needs more fuel.
-        for offset in [0., 1., -1., 2., -2., 3., -3., 4., -4.] {
-            let leg = span * 0.5 + offset;
-            let at = here - out * leg;
-            if recovery::can_deliver(world, pilot, CLEARANCE, leg + PICKUP, load)
-                && recovery::can_deliver(world, pilot, rise, span - leg + PICKUP, load)
-                && let Some(stop) = bank.stop_at(at)
+        // Only raise the flight for a second pass. A fallen log
+        // can stack on another and obstruct an otherwise clear route.
+        // Budget the climb and survey the full height of the load.
+        for lift in [0., 0.5] {
+            let height = CLEARANCE + lift;
+            for offset in [0., 1., -1., 2., -2., 3., -3., 4., -4.] {
+                let leg = span * 0.5 + offset;
+                let at = here - out * leg;
                 // Leave room below the flight for the swinging end.
-                && bank.clear((at + here) * 0.5 + up * 1.72, Vec2::new(leg * 0.5, 0.93))
-            {
-                return Some(stop);
+                if recovery::can_deliver(world, pilot, height, leg + PICKUP, load)
+                    && recovery::can_deliver(world, pilot, rise, span - leg + PICKUP, load)
+                    && let Some(stop) = bank.stop_at(at, height)
+                    && bank.clear(
+                        (at + here) * 0.5 + up * (1.72 + lift),
+                        Vec2::new(leg * 0.5, 0.93),
+                    )
+                {
+                    return Some(stop);
+                }
             }
         }
         None
@@ -157,6 +245,66 @@ impl Loft {
 }
 
 impl LoftBuilder {
+    /// Fly straight back empty-handed from a distant part of the bank
+    /// or turn around during the outward flight. If the way is blocked
+    /// the host can still find a closer landing and call `revisit` there.
+    pub fn return_across_bank(
+        &mut self,
+        loft: Loft,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+    ) -> bool {
+        let Some(suit) = pilot.snapshot(world) else {
+            return false;
+        };
+        let up = suit.up;
+        let Some(goal) = top(world, loft.deck.support, up) else {
+            return false;
+        };
+        let out = right(up) * loft.side;
+        let spec = pilot.spec();
+        let feet = suit.motion.position - up * spec.half_height();
+        let span = (feet - goal).dot(out);
+        let rise = (goal - feet).dot(up);
+        if suit.needs_get_up()
+            || suit.swimming
+            || pilot.jetpack().is_none()
+            || pilot.grip(world).is_some()
+            || span < LIP_CLEAR
+            || loft.berth(world, up, spec, 0.).is_none()
+        {
+            return false;
+        }
+        let bank = Bank {
+            world,
+            pilot,
+            ground: loft.ground,
+            exclude: &[pilot.body().entity],
+            up,
+            out,
+        };
+        let clear = if let Some(support) = suit.support {
+            support.collider == loft.ground
+                && suit.energy >= 0.99
+                && span > recovery::LONG_HAUL
+                && rise > 0.
+                && site::can_fly(world, pilot, rise, recovery::crossing_time(span), 0.)
+                && bank.clear_launch(feet, rise, span)
+        } else {
+            world
+                .collider_body(loft.deck.support)
+                .and_then(|body| world.velocity_at_point(body, goal))
+                .is_some_and(|v| {
+                    bank.clear_turn(suit, suit.motion.linear_velocity - v, feet, rise, span)
+                })
+        };
+        if !clear || !self.revisit(loft, world) {
+            return false;
+        }
+        self.cruise = true;
+        true
+    }
+
     /// Cover is out of reach. Shorten the flight to the first clear
     /// spot along the surveyed path, leaving enough room to brake.
     /// Supply the current floor colliders, which can have changed
@@ -218,7 +366,7 @@ impl LoftBuilder {
                     break;
                 }
                 let at = stop + back * (span - distance);
-                if let Some(nearer) = bank.stop_at(at) {
+                if let Some(nearer) = bank.stop_at(at, self.route.height()) {
                     self.route = nearer;
                     best = distance;
                     break;
@@ -265,7 +413,7 @@ impl LoftBuilder {
             return Some(view.fly(x, view.height(at) + height, speed, 8.));
         }
         let height = if distance > 1.5 {
-            CLEARANCE
+            self.route.height()
         } else {
             pilot.spec().half_height() - 0.04
         };

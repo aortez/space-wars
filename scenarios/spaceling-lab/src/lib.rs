@@ -735,10 +735,10 @@ impl Scenario for SpacelingLabScenario {
                 && !state.control.jump_held
                 && state.control.walk == 0.;
             if let Some(mill) = trial.mill.as_ref().filter(|mill| !mill.full()) {
-                if state.fastening.saw(
+                if state.fastening.work_mill(
                     mill.view(),
                     &state.spaceling,
-                    &state.physics,
+                    &mut state.physics,
                     state.facing,
                     fastening,
                     dt,

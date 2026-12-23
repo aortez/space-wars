@@ -1,7 +1,56 @@
 //! Leave a working ledge, either to change shelves or to take cover.
 use super::*;
+use crate::spaceling::{ENERGY_RECHARGE_SECONDS, shelter::build::Fastening};
 
 impl LoftBuilder {
+    /// A loose deck already within reach can go straight under a
+    /// fixed roof. The caller watches the bank and limits time on it.
+    /// Leave stored wood pegged, and divert normally once airborne.
+    pub fn finish_pickup(
+        &mut self,
+        loft: Loft,
+        world: &PhysicsWorld,
+        suit: SpacelingSnapshot,
+    ) -> bool {
+        if self.delivery != Delivery::Deck
+            || !matches!(self.stage, Approach | Grip | Carry)
+            || self.withdrawing
+            || loft.stock_peg().anchored(world)
+            || !loft.roof.anchored(world)
+            || suit.energy < 1. - 1. / ENERGY_RECHARGE_SECONDS
+        {
+            return false;
+        }
+        // Only a long crossing keeps the load on diversion. On a
+        // short lift, turning for cover would drop the board at once.
+        let Some(ledge) = top(world, loft.deck.support, suit.up) else {
+            return false;
+        };
+        let Some(board) = world.motion(loft.deck.timber.body) else {
+            return false;
+        };
+        let out = right(suit.up) * loft.side;
+        if (suit.motion.position - ledge).dot(out) - PICKUP <= recovery::LONG_HAUL
+            || (board.position - suit.motion.position).dot(out).abs() >= 2. * PICKUP
+        {
+            return false;
+        }
+        let on_bank = match suit.support {
+            Some(contact) => contact.collider == loft.ground,
+            // A skipped jump can still give the jetpack a short pulse.
+            None => matches!(self.stage, Grip | Carry) && suit.energy > EXIT_CHARGE,
+        };
+        if on_bank && self.stage == Carry {
+            if suit.jumps != self.launch_jumps {
+                return false;
+            }
+            // The bank was replaced between pressing jump and takeoff.
+            // Release the button and settle with the load still in hand.
+            self.begin(Grip);
+        }
+        on_bank
+    }
+
     /// Commit to a safe landing, or leave immediately for other cover.
     fn divert(
         &mut self,
@@ -32,6 +81,22 @@ impl LoftBuilder {
                 self.press = true;
                 return Some(HandAction::default());
             }
+            // The board can settle a few centimetres beyond tool
+            // reach. Step closer only while a full press fits into
+            // the time we would spend here recharging anyway.
+            if suit.energy + Fastening::PRESS_SECONDS / ENERGY_RECHARGE_SECONDS < EXIT_CHARGE
+                && suit.relative_speed.abs() < 0.5
+                && let Some(target) = loft
+                    .deck
+                    .floor_contact(world, suit.up)
+                    .map(|bottom| view.across(bottom) + PICKUP)
+                && (SWAY..PICKUP * 0.5).contains(&(view.x - target))
+            {
+                return Some(HandAction {
+                    walk: view.walk(target).clamp(-0.08, 0.08),
+                    ..Default::default()
+                });
+            }
         }
         // A neighbouring limb or the dropped board itself can
         // provide the only footing within reach for a recharge.
@@ -48,17 +113,24 @@ impl LoftBuilder {
         // upper branch, dropping the roof can put it under the boots.
         // Set it down normally if we need to land there anyway.
         let deck = self.working_on_deck();
+        // A loose roof can still leave a dry ledge for the deck.
+        // Store it there without treating the roof as shelter.
+        let set_down = covered || self.storing_deck();
         let board = self.board(loft);
         if !suit.grounded()
             && self.cruise
             && (deck || (0.0..=recovery::FINAL).contains(&view.x))
-            && (covered || recharge)
+            && (set_down || recharge)
             && grip.is_some_and(|g| g.collider.entity == board.timber.body.entity)
             && let Some(load) = world.body_mass(board.timber.body)
         {
-            // Only the covered approach can start during the initial
-            // swing. Allow for that delay and keep ten percent in hand.
-            let elapsed = if covered { self.elapsed } else { SWING_SECONDS };
+            // Rain can catch the deck during the initial swing.
+            // Budget the rest of the swing and keep ten percent in hand.
+            let elapsed = if set_down {
+                self.elapsed
+            } else {
+                SWING_SECONDS
+            };
             let seconds = recovery::crossing_time(view.x) + (SWING_SECONDS - elapsed).max(0.);
             if site::burn(world, pilot, seconds, load).is_some_and(|cost| suit.energy > cost + 0.1)
             {
@@ -142,6 +214,7 @@ impl LoftBuilder {
                 self.begin(Outside);
             } else {
                 self.pull = Pull::Across;
+                self.withdrawing = false;
                 if self.storing_deck() {
                     if !loft.deck_on_ledge(world, suit.up) {
                         return None;

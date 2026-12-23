@@ -12,6 +12,13 @@ enum Job {
     Pin(JointId),
     Board(JointId, BodyId, ColliderId),
     Withdraw(JointId, BodyId, ColliderId),
+    MillPeg {
+        block: BodyId,
+        foot: JointId,
+        clamp: JointId,
+        support: ColliderId,
+        withdraw: bool,
+    },
     WaitForRelease,
     Brace(JointId, BraceHole),
     Cut(BodyId),
@@ -35,6 +42,10 @@ impl Fastening {
         self.hand
     }
 
+    pub fn sawing(&self) -> bool {
+        matches!(self.job, Some(Job::Cut(_)))
+    }
+
     pub fn progress(&self) -> f32 {
         self.elapsed as f32
     }
@@ -53,6 +64,21 @@ impl Fastening {
         self.elapsed += f64::from(dt);
         // The caller's step can be rounded to the nearest nanosecond.
         self.elapsed >= f64::from(Self::PRESS_SECONDS - f32::EPSILON)
+    }
+
+    fn tool_held(&mut self, held: bool, dt: f32) -> bool {
+        if !held || !dt.is_finite() || dt <= 0. {
+            *self = Self::default();
+            return false;
+        }
+        self.job != Some(Job::WaitForRelease)
+    }
+
+    fn wait_for_release(&mut self) {
+        *self = Self {
+            job: Some(Job::WaitForRelease),
+            ..Self::default()
+        };
     }
 
     /// Fit a plank directly to a bearing face. A change of ledge or
@@ -81,7 +107,7 @@ impl Fastening {
     }
 
     /// On a ledge the tool fits that ledge's board. On the bank it
-    /// can also pull the waiting deck's temporary peg. One sustained
+    /// can also pull a waiting board's temporary peg. One sustained
     /// press performs one operation, even when the head stays in reach.
     pub fn loft(
         &mut self,
@@ -92,11 +118,7 @@ impl Fastening {
         held: bool,
         dt: f32,
     ) {
-        if !held || !dt.is_finite() || dt <= 0. {
-            *self = Self::default();
-            return;
-        }
-        if self.job == Some(Job::WaitForRelease) {
+        if !self.tool_held(held, dt) {
             return;
         }
         let underfoot = pilot
@@ -112,7 +134,17 @@ impl Fastening {
             self.plank(peg, pilot, world, facing, held, dt);
             return;
         }
-        let peg = loft.stock_peg();
+        let deck = loft.stock_peg();
+        let roof = loft.on_bank(loft.roof);
+        // Store the deck first. A pilot at the other board can
+        // then use the same tool without disturbing the first peg.
+        let peg = if roof.floor_unpin_point(pilot, world, facing).is_some()
+            || (deck.anchored(world) && deck.floor_unpin_point(pilot, world, facing).is_none())
+        {
+            roof
+        } else {
+            deck
+        };
         if peg.anchored(world) {
             let Some(head) = peg.floor_unpin_point(pilot, world, facing) else {
                 *self = Self::default();
@@ -129,37 +161,57 @@ impl Fastening {
                 return;
             }
         }
-        *self = Self {
-            job: Some(Job::WaitForRelease),
-            ..Self::default()
-        };
+        self.wait_for_release();
     }
 
-    /// Signal one completed saw stroke. The host owns the new deck's
-    /// identity and records both pieces when it makes the actual cut.
-    pub fn saw(
+    /// The tool at the nozzle signals a finished cut to the host,
+    /// which supplies the new wood's identity. At the bare end of
+    /// the block it fits or withdraws a peg without moving the clamp.
+    pub fn work_mill(
         &mut self,
         mill: MillView<'_>,
         pilot: &SpacelingAssembly,
-        world: &PhysicsWorld,
+        world: &mut PhysicsWorld,
         facing: f32,
         held: bool,
         dt: f32,
     ) -> bool {
-        if held
-            && dt.is_finite()
-            && dt > 0.
-            && !mill.full()
-            && let Some(point) =
-                mill.stand
-                    .sawing_point(pilot, world, mill.jet, facing, PlankCut::Floor)
+        if !self.tool_held(held, dt) {
+            return false;
+        }
+        let stand = mill.stand;
+        if !mill.full()
+            && let Some(point) = stand.sawing_point(pilot, world, mill.jet, facing, PlankCut::Floor)
         {
-            self.start(Job::Cut(mill.stand.timber.body));
+            self.start(Job::Cut(stand.timber.body));
             if !self.press(point, dt) {
                 return false;
             }
             *self = Self::default();
             return true;
+        }
+        let withdraw = stand.anchored(world);
+        self.start(Job::MillPeg {
+            block: stand.timber.body,
+            foot: stand.foot,
+            clamp: stand.clamp,
+            support: stand.support,
+            withdraw,
+        });
+        if withdraw {
+            if stand.mill_stance(pilot, world, mill.jet).is_some()
+                && let Some(head) = stand.unpinning_point(pilot, world, facing)
+            {
+                if self.press(head, dt) && stand.unpin(pilot, world, facing) {
+                    self.wait_for_release();
+                }
+                return false;
+            }
+        } else if let Some((hand, anchor)) = stand.mill_fit(pilot, world, mill.jet, facing) {
+            if self.press(hand, dt) && world.insert_anchor(stand.foot, anchor).is_ok() {
+                self.wait_for_release();
+            }
+            return false;
         }
         *self = Self::default();
         false

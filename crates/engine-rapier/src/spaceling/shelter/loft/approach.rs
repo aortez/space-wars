@@ -1,11 +1,16 @@
 //! Approach the bearing face in its moving frame. Only the ordinary
 //! grip, walk and jump controls come out of this controller.
 use super::*;
+use crate::spaceling::joinery::MAX_BEARING_SPIN;
 
 // Work a little inside the surveyed edge so landing on a sliding
 // plank doesn't kick it out from under the roof.
 const LIP_STANCE: f32 = 0.44;
 const LANDING: f32 = 0.38;
+/// Give a rocking board a chance to fall flat on its own.
+const SETTLE_SECONDS: f32 = 1.35;
+/// Height of the suit's centre above the bearing on an empty approach.
+pub(super) const APPROACH_HEIGHT: f32 = 0.73;
 
 /// Rain that lands on the uphill end runs back towards the boots.
 /// Measure the slope across the width of the deck in local gravity.
@@ -154,7 +159,7 @@ impl ApproachView {
         // boots touch down, even on a branch that gives a little.
         let to = if self.y < 0.35 { 1. } else { x };
         let y = if (x - self.x).abs() > 0.08 {
-            0.73
+            APPROACH_HEIGHT
         } else {
             landing
         };
@@ -278,6 +283,108 @@ impl ApproachView {
         )
     }
 
+    /// If the pilot is propping up a board, try to free it without
+    /// another pull. A short hop needs clearance and a reserve for escape.
+    fn free_boot(
+        &mut self,
+        builder: &mut LoftBuilder,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        peg: TimberPeg,
+        wood: crate::world::BodyMotion,
+    ) -> Option<HandAction> {
+        let suit = self.suit;
+        let solid = ColliderId::new(peg.timber.body.entity, ColliderRole::PRIMARY, 0);
+        let touching = world
+            .surface_contacts(solid)
+            .any(|c| c.collider.entity == pilot.body().entity);
+        // A rocking plank can lose contact for a tick. Give it
+        // another second only if its centre has tipped past its
+        // narrow foot toward the suit and the end can reach us.
+        let lining_up = builder.elapsed <= SETTLE_SECONDS + 1.;
+        if !touching {
+            let half = peg.timber.half;
+            let axis = Vec2::Y.rotate_radians(wood.angle);
+            let top = axis * (axis.dot(suit.up).signum() * half.y);
+            let gap = self.x - self.across(wood.position);
+            if !lining_up
+                || top.dot(self.out) * gap.signum() <= half.x
+                || gap.abs() >= half.y + pilot.spec().radius + SWAY
+            {
+                return None;
+            }
+        }
+        let stance = self.x.signum();
+        let mut input = HandAction::default();
+        // Require actual contact to hop. Once lined up allow
+        // the same flex as the landing if the board itself
+        // prevents the last centimetres of the step.
+        let to = stance * crate::spaceling::grip::HAND_OFFSET;
+        // If the board is still tipping, the boot may come free
+        // on its own. Allow the extra reach only once the spin
+        // relative to the branch is low enough for a peg.
+        let spin = wood.angular_velocity - suit.support?.angular_velocity;
+        let flex = if !lining_up && spin.abs() <= MAX_BEARING_SPIN {
+            SWAY
+        } else {
+            0.
+        };
+        if !touching || (to - self.x).abs() > 0.01 + flex || suit.relative_speed.abs() > 0.1 {
+            input.walk = self.walk(to).clamp(-0.08, 0.08);
+        } else if !self.room_to_hop(pilot, world) {
+            // Under a low branch there can still be enough lip
+            // to draw the foot sideways and let the board fall.
+            input.walk = self.step_aside(stance);
+            builder.begin(StepAside);
+        } else if suit.energy > 0.73 {
+            input.jump_held = true;
+            builder.begin(LiftBoots);
+        }
+        Some(input)
+    }
+
+    fn after_hop(
+        &mut self,
+        builder: &mut LoftBuilder,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        peg: TimberPeg,
+        support: ColliderId,
+    ) -> Option<HandAction> {
+        let mut input = HandAction::default();
+        let id = peg.timber.body;
+        let stance = self.x.signum();
+        // The board can fall under the boots while one foot
+        // touches the next bough. If there's no room to step
+        // down on this side, walk back over the board. While on
+        // the neighbouring bough, aim inwards even for a narrow
+        // overlap. Only step off a swaying end once on the board.
+        let on_board = support.entity == id.entity;
+        let margin = if on_board { SWAY } else { 0. };
+        let at = world.motion(id)?.position;
+        let radius = pilot.spec().radius;
+        let load = self.across(at);
+        if builder.pull == Pull::Across
+            && (self.x - load).abs() + margin < peg.timber.half.y
+            && load * stance + peg.timber.half.y + radius > LIP_STANCE
+            && self.x.abs() <= LIP_STANCE + radius
+            && (self.y - pilot.spec().half_height()).abs() < radius
+            && self.height(at) < radius
+            && recovery::rests(world, peg, peg.support, self.suit.up)
+        {
+            input.walk = self.walk(0.);
+            if on_board {
+                builder.pull = Pull::Opposite;
+                builder.begin(Rejoin);
+            }
+        } else if on_board {
+            input.walk = self.walk(stance * 0.48).clamp(-0.06, 0.06);
+        } else {
+            return None;
+        }
+        Some(input)
+    }
+
     /// Stand on the bearing beside the board, on whichever side is
     /// exposed. A sideways pull can leave the end propped on a boot.
     pub(super) fn settle(
@@ -308,14 +415,11 @@ impl ApproachView {
             return Some(input);
         }
         let support = suit.support?.collider;
-        if builder.stage == LiftBoots && support.entity == id.entity {
-            // The board flattened underneath us. Step down before
-            // testing the fit. The peg needs both ends on the bearing.
-            input.walk = self.walk(stance * 0.48).clamp(-0.06, 0.06);
-            return Some(input);
-        }
         if support != peg.support {
-            return None;
+            if builder.stage != LiftBoots {
+                return None;
+            }
+            return self.after_hop(builder, pilot, world, peg, support);
         }
         if builder.stage == StepAside && builder.elapsed < 0.32 {
             input.walk = self.step_aside(stance);
@@ -324,11 +428,12 @@ impl ApproachView {
         if builder.elapsed < 0.32 {
             return Some(input);
         }
-        let at = world.motion(id)?.position;
+        let wood = world.motion(id)?;
+        let at = wood.position;
         let load = self.across(at);
         // After a hop the board can rock for several seconds. Wait
         // for the actual fit before deciding whether to pull again.
-        let waited = builder.elapsed > 1.35;
+        let waited = builder.elapsed > SETTLE_SECONDS;
         let stuck = builder.stage == Settle && waited;
         let solid = ColliderId::new(id.entity, ColliderRole::PRIMARY, 0);
         if peg.anchored(world) {
@@ -339,24 +444,9 @@ impl ApproachView {
             });
         } else if stuck
             && self.height(at) > 0.1
-            && world
-                .surface_contacts(solid)
-                .any(|c| c.collider.entity == pilot.body().entity)
+            && let Some(action) = self.free_boot(builder, pilot, world, peg, wood)
         {
-            // Try once, only after the board has had time to settle
-            // by itself. Leave enough charge for a safe departure.
-            let to = stance * crate::spaceling::grip::HAND_OFFSET;
-            if (to - self.x).abs() > 0.01 || suit.relative_speed.abs() > 0.1 {
-                input.walk = self.walk(to).clamp(-0.08, 0.08);
-            } else if !self.room_to_hop(pilot, world) {
-                // Under a low branch there can still be enough lip
-                // to draw the foot sideways and let the board fall.
-                input.walk = self.step_aside(stance);
-                builder.begin(StepAside);
-            } else if suit.energy > 0.73 {
-                input.jump_held = true;
-                builder.begin(LiftBoots);
-            }
+            return Some(action);
         } else if (self.x - load) * facing * self.side > 0. {
             input.walk = -facing * 0.02;
         } else if peg.floor_point(pilot, world, facing).is_some() {
@@ -369,11 +459,11 @@ impl ApproachView {
             } else if builder.working_on_deck()
                 && loft.berth(world, suit.up, pilot.spec(), SWAY).is_none()
             {
-                if builder.pull != Pull::Across {
-                    builder.evacuate();
-                } else {
-                    builder.pull = Pull::Retry;
+                if let Some(pull) = builder.pull.for_berth(load, self.x) {
+                    builder.pull = pull;
                     builder.begin(Align);
+                } else {
+                    builder.evacuate();
                 }
             } else {
                 builder.press = true;

@@ -61,7 +61,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
         if let Some((root, angle)) = state.physics.connection_pose(mill.stand.clamp) {
             workshop::clamp(&mut layer, root, angle, jet.angle, HALF);
         }
-        if !mill.full()
+        if state.fastening.sawing()
             && let Some(entry) = state.fastening.hand()
         {
             workshop::saw(
@@ -82,6 +82,13 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
             .into_iter()
             .flat_map(|site| site.pins())
             .chain(pins)
+            .chain(
+                trial
+                    .mill
+                    .as_ref()
+                    .filter(|m| m.stand.anchored(&state.physics))
+                    .map(|m| m.stand.foot),
+            )
         {
             if let Some((at, angle)) = state.physics.connection_pose(id)
                 && state

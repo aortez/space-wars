@@ -55,9 +55,15 @@ impl Loft {
     /// The waiting deck can use its own peg while it rests on the bank.
     /// This joint cannot count as fastening it to the lower ledge.
     pub fn stock_peg(self) -> TimberPeg {
+        self.on_bank(self.deck)
+    }
+
+    /// A second shower can catch the roof on the bank beside an
+    /// already secured deck. Each board takes its own peg up the tree.
+    pub(super) fn on_bank(self, board: TimberPeg) -> TimberPeg {
         TimberPeg {
             support: self.ground,
-            ..self.deck
+            ..board
         }
     }
 
@@ -146,12 +152,28 @@ enum Delivery {
 enum Pull {
     #[default]
     Across,
+    /// A hop exposed the other end. Allow one full pull from there.
+    Opposite,
     Upwind,
     Retry,
     Centre,
+    /// Both ends are supported but there is too little overlap with the roof.
+    Fit,
 }
 
 impl Pull {
+    /// A second swing can carry the board past the middle of the
+    /// shelf. Only pull again if it would move back towards the middle.
+    fn for_berth(self, board: f32, feet: f32) -> Option<Self> {
+        match self {
+            Self::Across => Some(Self::Retry),
+            Self::Retry | Self::Centre | Self::Opposite if board * (feet - board) < 0. => {
+                Some(Self::Fit)
+            }
+            _ => None,
+        }
+    }
+
     /// A board that landed on end can fall flat beyond the middle
     /// of its support. Allow one last pull to bring it back across.
     fn correction(self, offset: f32, height: f32) -> Option<Self> {
@@ -173,6 +195,9 @@ pub struct LoftBuilder {
     press: bool,
     correcting: bool,
     cruise: bool,
+    /// Count before asking for takeoff. The floor can change under
+    /// the boots before the suit gets to act on the request.
+    launch_jumps: u64,
     /// Landing offset along the branch, chosen once under the roof.
     deck_shift: Option<f32>,
     pull: Pull,
@@ -310,7 +335,7 @@ impl LoftBuilder {
     /// Break off a delivery for weather. The pilot may be able to
     /// land with the deck under an anchored roof, or on a loose
     /// shelf to recharge. A broken support calls for immediate escape.
-    pub fn interrupt_delivery(&mut self, needs_landing: bool) {
+    pub fn interrupt_delivery(&mut self, needs_landing: bool, deck_stored: bool) {
         // Even on a short delivery the climb to cover can exceed the
         // remaining charge. Use the faster approach to the branch.
         if self.stage == Carry && needs_landing {
@@ -318,8 +343,13 @@ impl LoftBuilder {
         }
         match self.stage {
             SecureStock => self.begin(SaveStock),
-            Approach | Grip if self.withdrawing => self.begin(SaveStock),
-            Carry if self.delivery == Delivery::Deck && self.cruise => {
+            // Finish protecting a nearby pair, or put down the deck
+            // that was about to go up under a loose roof.
+            ReachAround | PullFree if deck_stored && !self.working_on_deck() => {
+                self.begin(SaveStock)
+            }
+            Approach | Grip if self.withdrawing || self.storing_deck() => self.begin(SaveStock),
+            Carry if self.working_on_deck() && self.cruise => {
                 // Finish the swing if the gust caught takeoff. At the
                 // other end of the flight keep the chosen deck landing.
                 // Changing aim at release can trap the board underfoot.
@@ -355,6 +385,7 @@ impl LoftBuilder {
             return false;
         }
         self.delivery = Delivery::Deck;
+        self.cruise = false;
         self.begin(Return);
         true
     }
@@ -455,7 +486,7 @@ impl LoftBuilder {
                 {
                     ground = support;
                 }
-                if self.delivery == Delivery::Deck && loft.stock_peg().anchored(world) {
+                if loft.on_bank(peg).anchored(world) {
                     input = self.free_stock(loft, pilot, world, facing, &mut view)?;
                 } else if !self.withdrawing || recovery::rests(world, peg, ground, suit.up) {
                     // The peg suppresses collisions with the bank. Wait for
@@ -506,6 +537,7 @@ impl LoftBuilder {
                     self.route = loft.route(world, pilot, peg, suit.up)?;
                     self.cruise = view.x - PICKUP > recovery::LONG_HAUL;
                     if self.route == Route::Direct {
+                        self.launch_jumps = suit.jumps;
                         self.begin(Carry);
                     } else if self.stage == Grip {
                         self.begin(BankFlight);
@@ -594,6 +626,10 @@ impl LoftBuilder {
         if self.stage == Return {
             if support == Some(loft.ground) {
                 input = view.launch_empty();
+            } else if self.cruise && !suit.grounded() && view.x - x > 3. {
+                // No load to swing. Leave three metres to brake and
+                // join the same final approach as a short climb.
+                input = view.fly(1., approach::APPROACH_HEIGHT, jetpack::AIR_SPEED, 5.);
             } else if !suit.grounded() {
                 input = view.climb_empty(x, 0.50);
             } else {

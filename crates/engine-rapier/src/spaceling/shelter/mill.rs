@@ -77,6 +77,7 @@ impl MillView<'_> {
 pub enum SawStage {
     #[default]
     Saw,
+    Unpin,
     Pull,
     Clear,
     Return,
@@ -111,7 +112,18 @@ impl Sawyer {
     /// or on the ground. Resume from what the pilot can still handle.
     pub fn resume(mill: &RoofMill, pilot: &SpacelingAssembly, world: &PhysicsWorld) -> Self {
         let mut job = Self::default();
+        if mill.stand.anchored(world) {
+            job.begin(Return);
+            return job;
+        }
         if mill.planks.is_empty() {
+            // The player may have just pulled the peg by hand.
+            if let Some(suit) = pilot.snapshot(world)
+                && let Some(mark) = mill.stand.mill_stance(pilot, world, &mill.jet)
+                && (suit.motion.position - mark).dot(right(suit.up)).abs() < 0.5
+            {
+                job.begin(Return);
+            }
             return job;
         }
         if pilot.grip(world).is_some() {
@@ -126,8 +138,8 @@ impl Sawyer {
         job
     }
 
-    pub fn saw_held(self) -> bool {
-        self.stage == Saw
+    pub fn tool_held(self) -> bool {
+        matches!(self.stage, Saw | Unpin)
     }
 
     pub fn stage(self) -> SawStage {
@@ -189,6 +201,12 @@ impl Sawyer {
             return None;
         }
         match self.stage {
+            Unpin => {
+                if !stand.anchored(world) {
+                    self.begin(Clear);
+                    self.elapsed = BACK_AWAY;
+                }
+            }
             Saw => {
                 if facing * side > 0. {
                     input.walk = -side * 0.02;
@@ -238,13 +256,17 @@ impl Sawyer {
             }
             Return => {
                 let support = world.collider_body(stand.support)?;
-                let ground = world.nearest_boundary_point(stand.support, deck)?.0;
-                // Stand just beyond the nozzle. Leave six centimetres
-                // so the heel does not catch it on the next pull.
-                let clearance = thruster::HALF.x + pilot.spec().radius + 0.06;
-                let target = ground
-                    + out * ((jet - deck).dot(out) + clearance)
-                    + suit.up * pilot.spec().half_height();
+                let pinned = stand.anchored(world);
+                let feet = if pinned {
+                    stand.mill_stance(pilot, world, mill.jet)?
+                } else {
+                    // Leave six centimetres beyond the nozzle so the
+                    // heel does not catch it on the next pull.
+                    let ground = world.nearest_boundary_point(stand.support, deck)?.0;
+                    let clearance = thruster::HALF.x + pilot.spec().radius + 0.06;
+                    ground + out * ((jet - deck).dot(out) + clearance)
+                };
+                let target = feet + suit.up * pilot.spec().half_height();
                 let motion = suit.motion;
                 let delta = target - motion.position;
                 let velocity = world.velocity_at_point(support, target)?;
@@ -255,12 +277,17 @@ impl Sawyer {
                     velocity,
                 ));
                 if suit.grounded() {
-                    if dx.abs() > 0.01 {
+                    // Jump over the block if a handover left the
+                    // pilot on the other side of the required mark.
+                    let end = if pinned { -1. } else { 1. };
+                    if (motion.position - deck).dot(out) * end < 0. {
+                        input.jump_held = suit.energy >= 0.99;
+                    } else if dx.abs() > 0.01 {
                         input.walk = side * (1.6 * dx).clamp(-0.12, 0.12);
-                    } else if facing * side > 0. {
-                        input.walk = -side * 0.02;
+                    } else if facing * side * end > 0. {
+                        input.walk = -side * end * 0.02;
                     } else if suit.relative_speed.abs() < 0.1 {
-                        self.begin(Saw);
+                        self.begin(if pinned { Unpin } else { Saw });
                     }
                 } else {
                     let frame = (velocity - pilot.jetpack()?.reference_velocity).dot(out);

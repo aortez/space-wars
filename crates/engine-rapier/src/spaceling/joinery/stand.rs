@@ -162,6 +162,24 @@ impl TestStand {
         self.anchored(world) && self.clamped(world, jet)
     }
 
+    /// Use the block's near end for a deep peg. The clamp stays on
+    /// the far end, below the next cut. No other joint may share it.
+    pub(in crate::spaceling) fn mill_fit(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        jet: &Thruster,
+        facing: f32,
+    ) -> Option<(Vec2, AnchorSpec)> {
+        let suit = self.operator(pilot, world)?;
+        let mark = self.mill_stance(pilot, world, jet)?;
+        let to_motor = world.motion(jet.body())?.position - mark;
+        if to_motor.dot(right(suit.up)) * facing <= 0. {
+            return None;
+        }
+        self.peg().refit(pilot, world, facing, self.clamp)
+    }
+
     pub(super) fn operator(
         self,
         pilot: &SpacelingAssembly,

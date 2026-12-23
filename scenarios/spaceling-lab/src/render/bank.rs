@@ -90,6 +90,7 @@ pub(super) fn hint(
                         state.fastening.progress() * 100.
                     );
                 }
+                Unpin => "Pull the mill peg",
                 Pull => return format!("Pull the plank off the sled    {label}"),
                 Clear => "Leave room for the plank to settle",
                 Return => "Fly back to the saw",
@@ -105,9 +106,14 @@ pub(super) fn hint(
                     grip.force
                 );
             }
-            if trial.mill.as_ref().is_some_and(|mill| !mill.full()) {
+            if let Some(mill) = trial.mill.as_ref().filter(|mill| !mill.full()) {
+                let cue = if mill.stand.anchored(&state.physics) {
+                    "pull the peg at the bare end"
+                } else {
+                    "saw at nozzle or peg bare end"
+                };
                 return format!(
-                    "Hold I / Y to saw    {:.0}%    J / RB to build",
+                    "Hold I / Y to {cue}    {:.0}%    J / RB to build",
                     state.fastening.progress() * 100.
                 );
             }

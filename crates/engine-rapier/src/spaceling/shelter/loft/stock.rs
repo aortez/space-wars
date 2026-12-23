@@ -21,7 +21,10 @@ impl Loft {
     ) -> Option<Vec2> {
         if !matches!(
             work,
-            BoardWork::PullFree(_) | BoardWork::Replace | BoardWork::FromLog { pull: true, .. }
+            BoardWork::Fetch(_)
+                | BoardWork::PullFree(_)
+                | BoardWork::Replace
+                | BoardWork::FromLog { pull: true, .. }
         ) || self.roof.anchored(world)
             || world.joints_on(self.deck.timber.body).next().is_some()
         {
@@ -41,9 +44,9 @@ impl Loft {
         if !recovery::space(world, pilot, self.deck, board, up, out, room) {
             return None;
         }
-        if matches!(work, BoardWork::FromLog { .. }) {
-            // A pull off a log needs a separate flight. Leave room
-            // to launch beside the peg and survey the log again.
+        if matches!(work, BoardWork::Fetch(_) | BoardWork::FromLog { .. }) {
+            // A distant roof or a pickup on another support needs a
+            // separate crossing. Leave room to launch beside the peg.
             return (gap.abs() >= 2.).then_some(board + out * SETBACK);
         }
         if gap > 0. {
@@ -91,13 +94,14 @@ impl LoftBuilder {
         facing: f32,
         view: &mut ApproachView,
     ) -> Option<HandAction> {
-        let peg = loft.stock_peg();
+        let peg = loft.on_bank(self.board(loft));
         let at = world.motion(peg.timber.body)?.position;
         // The first press counts immediately. Only the time between
         // presses recharges the suit before the peg comes out.
         let recharge = (Fastening::PRESS_SECONDS - view.dt).max(0.) / ENERGY_RECHARGE_SECONDS;
         let mut action = HandAction::default();
-        if let Some(walk) = view.line_up(view.across(at), 1., loft.side * facing) {
+        let end = if self.stage == ReachAround { -1. } else { 1. };
+        if let Some(walk) = view.line_up(view.across(at), end, loft.side * facing) {
             action.walk = walk;
         } else if view.suit.energy >= EXIT_CHARGE - recharge {
             // Leave enough charge to put it back if rain starts then.
@@ -117,7 +121,15 @@ impl LoftBuilder {
         view: &mut ApproachView,
     ) -> Option<HandAction> {
         let suit = view.suit;
-        let peg = loft.stock_peg();
+        // If the shower catches the last press on the deck, spend
+        // only the remainder of the same two seconds on a nearby roof.
+        let deck = loft.stock_peg();
+        let second = self.stage == SaveStock && !self.working_on_deck() && deck.anchored(world);
+        let peg = if second {
+            loft.on_bank(loft.roof)
+        } else {
+            deck
+        };
         let mut input = HandAction::default();
         let grounded = suit.support.is_some_and(|s| s.collider == loft.ground);
         if self.stage == SaveStock {
@@ -137,6 +149,7 @@ impl LoftBuilder {
                     .nearest_boundary_point(loft.ground, feet)
                     .is_some_and(|(at, _)| at.distance_to(feet) < 0.03);
             if (!grounded && !tipping)
+                || grip.is_some_and(|g| g.collider.entity != peg.timber.body.entity)
                 || (self.withdrawing && suit.energy < EXIT_CHARGE)
                 || self.elapsed > 2.
                 || peg.anchored(world)
@@ -173,6 +186,13 @@ impl LoftBuilder {
                 }
                 BoardWork::PullFree(_) => self.begin(ReachAround),
                 BoardWork::Replace => self.begin(NeedSpare),
+                // Wait for enough charge to divert if rain starts
+                // during the crossing to the other board.
+                BoardWork::Fetch(_) => {
+                    if suit.energy >= 0.99 {
+                        self.begin(Outside);
+                    }
+                }
                 BoardWork::FromLog { .. } => self.begin(Outside),
                 _ => return None,
             }
@@ -183,7 +203,12 @@ impl LoftBuilder {
         let x = view.across(at);
         // The mark was surveyed before the flight. Don't chase a board
         // that has since rolled beyond the landing stance.
-        if !self.withdrawing && (view.x - x).abs() > SETBACK + pilot.spec().radius {
+        let reach = if second {
+            1.5
+        } else {
+            SETBACK + pilot.spec().radius
+        };
+        if !self.withdrawing && (view.x - x).abs() > reach {
             if self.stage == SaveStock {
                 self.evacuate();
                 return self.depart(loft, pilot, world, facing, view);
@@ -201,7 +226,13 @@ impl LoftBuilder {
                 input.walk = loft.side * side * CAREFUL_WALK;
             }
         } else if let Some(walk) = view.line_up(x, side, facing * loft.side) {
-            input.walk = walk;
+            // Cross the gap at a brisk walk. Use the ordinary slow
+            // approach for the last boot length and the turn.
+            input.walk = if second && (view.x - x).abs() > PICKUP + 0.18 {
+                -side * loft.side * 0.40
+            } else {
+                walk
+            };
         }
         Some(input)
     }

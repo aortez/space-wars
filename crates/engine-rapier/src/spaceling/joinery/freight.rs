@@ -42,19 +42,13 @@ impl TestStand {
     ) -> Option<Vec2> {
         let suit = self.operator(pilot, world)?;
         let board = Board::resting(world, self.timber, self.support, suit.up)?;
-        let forward = right(suit.up) * facing.signum();
+        let forward = self.low_mount(world, jet, &board, suit.up)?;
         let at = board.center - forward * board.half_width
             + suit.up * (board.half_height - product.thickness());
-        let pose = world.motion(jet.body())?;
-        let (clamp, angle) = world.connection_pose(self.clamp)?;
-        if !self.clamped(world, jet)
+        if forward.dot(right(suit.up)) * facing <= 0.
             || !world.joints_on(self.timber.body).eq([self.clamp])
-            || !world.joints_on(jet.body()).eq([self.clamp])
             || board.half_width > 0.25
             || 2. * board.half_height - product.thickness() < 2. * thruster::HALF.y + GAP
-            || Vec2::from_radians(pose.angle).dot(forward) < 0.995
-            || Vec2::from_radians(angle).dot(forward) > -0.995
-            || clamp.distance_to(board.seat(forward, suit.up)) > GAP
             || at.distance_to(suit.motion.position) > REACH
         {
             return None;

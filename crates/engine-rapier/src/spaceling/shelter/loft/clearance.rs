@@ -1,8 +1,7 @@
 //! Runoff can leave a loose log across the deck. If the hand cannot
 //! reach the plank, lift the near end of the log and walk it forward.
 use super::*;
-use crate::spaceling::grip::{HAND_OFFSET, MAX_FORCE};
-use crate::world::BodyKind;
+use crate::spaceling::grip::{HAND_OFFSET, Haul};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(super) enum Stance {
@@ -43,11 +42,7 @@ impl Loft {
             .surface_contacts(self.floor())
             .find(|c| c.normal.dot(up) < -0.98)?;
         let log = world.collider_body(cover.collider)?;
-        // The hand only needs to support one end of the log.
-        if world.body_kind(log)? != BodyKind::Dynamic
-            || world.joints_on(log).next().is_some()
-            || world.body_mass(log)? * crate::SURFACE_GRAVITY > 2. * MAX_FORCE
-        {
+        if !Haul::can_drag_end(world, log, crate::SURFACE_GRAVITY) {
             return None;
         }
         let edge = (near_end(world, cover.collider, out)? - base).dot(out);

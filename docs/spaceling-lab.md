@@ -320,6 +320,15 @@ and a spare floorboard are already lying in the yard.
    two showers **Open** catches 94 drops, **Inside** catches none
    and the suit stays dry.
 
+To secure the mill before sawing, take over with **J** or the
+**right bumper**. Stand at the bare end, opposite the nozzle.
+Face the block, free the hand and hold **I** or the **top face
+button** for one second. The peg holds the block to the bank.
+The motor stays clamped to the block. Release the button before
+holding it again to pull the peg. Or hand control back to the
+builder. It has to withdraw the peg and go around to the nozzle
+before it can make the first cut.
+
 To try the join yourself, tap **J** or the **right bumper** when the
 pilot lands on the middle board. Face one end and hold **I** or
 the **top face button** for a second. Turn in place with a short

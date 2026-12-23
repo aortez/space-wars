@@ -1,6 +1,6 @@
 //! Peg the first block down, then fasten another timber across it.
 //! Connections take the load at the poses achieved by the pilot.
-use super::{Board, GAP, REACH, SpacelingAssembly, TimberBeam, right, solid};
+use super::{Board, GAP, MAX_BEARING_SPIN, REACH, SpacelingAssembly, TimberBeam, right, solid};
 use crate::{
     tree::LooseWood,
     world::{AnchorSpec, ColliderId, ConnectionSpec, JointId, PhysicsWorld},
@@ -154,7 +154,7 @@ impl TimberPeg {
             || at.distance_to(foot) > GAP
             || suit.motion.position.distance_to(foot) > REACH
             || slip.length() > 0.12
-            || spin.abs() > 0.25
+            || spin.abs() > MAX_BEARING_SPIN
         {
             return None;
         }

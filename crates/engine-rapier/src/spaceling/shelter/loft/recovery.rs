@@ -107,14 +107,15 @@ impl Loft {
             self.route(world, pilot, peg, up)
         };
         let roof_fixed = self.roof.anchored(world);
-        let stored = self.stock_peg().anchored(world)
-            && world.joints_on(self.deck.timber.body).eq([self.deck.foot]);
+        let stored = |peg: TimberPeg| {
+            self.on_bank(peg).anchored(world) && world.joints_on(peg.timber.body).eq([peg.foot])
+        };
         // After fastening the roof the empty descent to the waiting
         // deck still has to fit in one flight.
         let on_return = || ready(self.deck).filter(|flight| *flight == Route::Direct);
         let deck_on_bank = if roof_fixed {
             false
-        } else if stored {
+        } else if stored(self.deck) {
             on_return()?;
             false
         } else if world.joints_on(self.deck.timber.body).next().is_some() {
@@ -136,11 +137,16 @@ impl Loft {
         };
         // A peg holds the board without a contact manifold. A return
         // still needs a clear stance on the correct side for the lift.
-        if roof_fixed && stored {
+        if stored(peg) {
             ready(peg)?;
             let feet = world.nearest_boundary_point(self.ground, wood.position)?.0;
-            return space(world, pilot, peg, feet, up, out, room)
-                .then_some(BoardWork::Fetch(feet + out * PICKUP));
+            if space(world, pilot, peg, feet, up, out, room) {
+                return Some(BoardWork::Fetch(feet + out * PICKUP));
+            }
+            // The roof may still be wedged against the motor. The
+            // pilot can pull its peg from the same end used to fit it.
+            return (!roof_fixed && space(world, pilot, peg, feet, up, -out, room + 0.10))
+                .then_some(BoardWork::PullFree(feet - out * PICKUP));
         }
         if world.joints_on(peg.timber.body).next().is_some() {
             return None;
@@ -330,9 +336,15 @@ impl LoftBuilder {
         if self.stage == Rejoin {
             // Leave space for the boots on the longer side of the ledge.
             let to = x + if x > 0.07 { -0.398 } else { 0.398 };
+            // A rocking board can share the load with its branch for
+            // a few ticks. Keep crossing until the boots clear the end
+            // before choosing the side to grip from.
+            let crossing = self.pull == Pull::Opposite
+                && support == Some(peg.support)
+                && (view.x - x).abs() < peg.timber.half.y;
             if support == Some(loft.ground) {
                 input = view.launch_empty();
-            } else if support.is_some_and(|s| s.entity == peg.timber.body.entity) {
+            } else if crossing || support.is_some_and(|s| s.entity == peg.timber.body.entity) {
                 input.walk = view.walk(to);
             } else if !suit.grounded() {
                 // Coming down from the roof, clear the edge overhead
@@ -375,9 +387,9 @@ impl LoftBuilder {
             // the first swing or the board can land upright. On the
             // exposed side let go before backing off the edge.
             let (mark, wait) = match self.pull {
-                Pull::Across => (0.35, 2.),
+                Pull::Across | Pull::Opposite => (0.35, 2.),
                 Pull::Retry => (0.32, 0.32),
-                Pull::Upwind | Pull::Centre => (0.38, 0.32),
+                Pull::Upwind | Pull::Centre | Pull::Fit => (0.38, 0.32),
             };
             let stance = -face * mark;
             let distance = (view.x - stance).abs();
@@ -414,6 +426,12 @@ impl LoftBuilder {
         let on_log = matches!(self.stance, Stance::OnLog(log) if support == Some(log));
         match self.stage {
             ReachAround if ground || on_log => {
+                if loft.on_bank(peg).anchored(world) {
+                    return self.free_stock(loft, pilot, world, face * loft.side, view);
+                }
+                if self.withdrawing && !rests(world, peg, loft.ground, suit.up) {
+                    return Some(input);
+                }
                 if let Some(walk) = view.line_up(x, -1., face) {
                     input.walk = walk;
                 } else {

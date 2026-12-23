@@ -180,3 +180,53 @@ fn losing_an_end_releases_a_load_or_sends_the_occupant_outside() {
         }
     }
 }
+
+#[test]
+fn hand_a_parked_mill_back_to_the_builder() {
+    let mut state = yard(Layout::Spliced);
+    let rig = sled(&state).stand;
+    let mark = rig
+        .mill_stance(&state.spaceling, &state.physics, &sled(&state).jet)
+        .unwrap();
+    let center = mark + Vec2::Y * state.spaceling.spec().half_height();
+    assert!(
+        state
+            .physics
+            .set_pose(state.spaceling.body(), center, 0., true)
+    );
+    walk(&mut state, 0.02, 1);
+    walk(&mut state, 0., 20);
+    let tool = SpacelingLabAction {
+        fasten_held: true,
+        ..Default::default()
+    };
+    hold(&mut state, tool, 30);
+    assert!(state.fastening.hand().is_some());
+    assert!(!state.fastening.sawing());
+    hold(&mut state, tool, 100);
+    assert!(rig.anchored(&state.physics));
+    assert!(sled(&state).planks.is_empty());
+    walk(&mut state, 0., 1);
+    hold(&mut state, builder_button(), 1);
+    // The builder has to withdraw the peg, cross over to the
+    // nozzle and work from the other end before the first cut.
+    let mut freed = false;
+    for _ in 0..7 * CYCLE {
+        walk(&mut state, 0., 1);
+        if !freed && !rig.anchored(&state.physics) {
+            assert!(sled(&state).planks.is_empty());
+            assert!(rig.clamped(&state.physics, &sled(&state).jet));
+            freed = true;
+        }
+        if state
+            .construction()
+            .is_some_and(|b| b.stage() == BuildStage::Inside)
+        {
+            break;
+        }
+    }
+    assert!(freed && sled(&state).full());
+    assert!(state.site().unwrap().intact(&state.physics));
+    assert_eq!(state.spaceling_snapshot().knockdowns, 0);
+    assert_eq!(state.construction().unwrap().stage(), BuildStage::Inside);
+}
