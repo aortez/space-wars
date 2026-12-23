@@ -106,6 +106,16 @@ def close_window(desktop, window, process):
     desktop.flush()
     check(process.wait(timeout=12) == 0, "Studio did not exit cleanly")
 
+    # Wine can return from cmd before X11 retires the old window. Don't let
+    # the next launch attach to it while it still has the Art Studio title.
+    def closed():
+        try:
+            return window.get_attributes().map_state != X.IsViewable
+        except error.BadWindow:
+            return True
+
+    wait_for(closed, "the previous Art Studio window to close")
+
 
 def capture(window, output, name, matches, timeout=10):
     def probe():
