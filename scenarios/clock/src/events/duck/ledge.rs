@@ -146,6 +146,44 @@ impl DuckEvent {
         self.energy = 1.0;
     }
 
+    /// Reconciles active ledge hangs and pending catches after a live `Digits`
+    /// minute rollover or font change replaces course surface bodies.
+    ///
+    /// If the duck is hanging on a surface whose geometry survived unchanged,
+    /// its attachment body ID is remapped cleanly so the hang continues; if the
+    /// digit bar vanished, the hang releases naturally (`LostSupport`).
+    pub(super) fn reconcile_course_change(
+        &mut self,
+        old_surfaces: &[planner::Surface],
+        new_surfaces: &[planner::Surface],
+    ) {
+        self.ledge.catch_target = None;
+        let remapped = self.ledge.attachment.and_then(|att| {
+            let old_idx = canonical::course_surface_index(att.edge.body.entity)?;
+            let old_s = *old_surfaces.get(old_idx)?;
+            let new_idx = new_surfaces
+                .iter()
+                .position(|&s| planner::courses_2d::same_surface(s, old_s))?;
+            Some(BodyId::new(
+                canonical::course_surface(new_idx),
+                BodyRole::PRIMARY,
+            ))
+        });
+        if let Some(att) = &mut self.ledge.attachment {
+            if canonical::course_surface_index(att.edge.body.entity).is_some() {
+                if let Some(new_body) = remapped {
+                    att.edge.body = new_body;
+                    self.ledge.stats.support_body = Some(new_body.entity.value());
+                } else {
+                    self.drop_ledge(Reason::SupportLost);
+                    self.stop_automatic_ledge();
+                }
+            }
+        } else {
+            self.stop_automatic_ledge();
+        }
+    }
+
     pub fn ledge_facing(&self) -> Option<f32> {
         self.ledge
             .attachment

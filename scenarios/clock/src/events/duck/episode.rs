@@ -129,6 +129,7 @@ struct PortalRouting {
     /// Precomputed shortest-path route fields for each waypoint in order,
     /// followed by the exit portal.
     fields: Vec<planner::graph::RouteField>,
+    course_revision: u64,
     leg: usize,
     leg_start_dist: f32,
     best_dist: f32,
@@ -209,6 +210,7 @@ impl DuckEpisode {
             Some(PortalRouting {
                 graph,
                 fields,
+                course_revision: visit.terrain.course_revision,
                 leg: 0,
                 leg_start_dist: 0.0,
                 best_dist: f32::INFINITY,
@@ -378,6 +380,31 @@ impl DuckEpisode {
         self.progress.tick = duck.tick;
         self.progress.outcome = duck.outcome;
         if let Some(routing) = &mut self.portal_routing {
+            if routing.course_revision != duck.terrain.course_revision
+                && let Some(course) = &duck.terrain.course
+                && let Some(portals) = course.portals
+            {
+                let caps = planner::courses_2d::conservative_2d(duck.width, duck.radius);
+                let graph = planner::graph::Graph::build(course, duck.radius, caps);
+                let mut fields = Vec::with_capacity(course.waypoints.len() + 1);
+                for wp in &course.waypoints {
+                    fields.push(graph.route_to(course, wp.surface, wp.x, duck.radius));
+                }
+                fields.push(graph.route_to(
+                    course,
+                    portals.exit.surface,
+                    portals.exit.x,
+                    duck.radius,
+                ));
+                routing.graph = graph;
+                routing.fields = fields;
+                routing.course_revision = duck.terrain.course_revision;
+                routing.leg_start_dist = 0.0;
+                routing.best_dist = f32::INFINITY;
+                routing.hop_start_dist = 0.0;
+                routing.hop_best_dist = f32::INFINITY;
+                routing.best_hops = u32::MAX;
+            }
             let active_leg = duck.active_waypoint();
             self.progress.crossings = active_leg as u32;
             if active_leg != routing.leg {
@@ -1035,6 +1062,7 @@ mod tests {
             episode.portal_routing = Some(PortalRouting {
                 graph,
                 fields,
+                course_revision: visit.terrain.course_revision,
                 leg: 0,
                 leg_start_dist: 0.0,
                 best_dist: f32::INFINITY,

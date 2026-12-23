@@ -17,6 +17,9 @@ pub(crate) struct ArenaTerrain {
     pub direction: f32,
     pub obstacles: [Obstacle; 3],
     pub course: Option<planner::Course>,
+    /// Incremented whenever a live `Digits` course updates on minute rollover
+    /// or font switch so `DuckEpisode` can rebuild its geodesic route fields.
+    pub(super) course_revision: u64,
     // Derived from current retained soil; never changes authored arena geometry.
     pub(super) soil_course: Option<planner::Course>,
     pub(super) soil_supports: Vec<(usize, Vec2, Vec2)>,
@@ -64,6 +67,7 @@ impl ArenaTerrain {
             direction,
             obstacles: [first, pit, last],
             course: None,
+            course_revision: 0,
             soil_course: None,
             soil_supports: Vec::new(),
             soil_navigation_owners: Vec::new(),
@@ -191,6 +195,15 @@ impl ArenaTerrain {
                 &[collider],
             ));
         }
+    }
+
+    /// Replaces the `canonical::COURSE` fixed bodies in `world` after a live
+    /// `Digits` course swaps its physical digit bars on minute rollover or font change.
+    pub(super) fn replace_course_bodies(&self, world: &mut PhysicsWorld, old_count: usize) {
+        for index in 0..old_count {
+            world.remove_entity(canonical::course_surface(index));
+        }
+        self.insert_bodies(world);
     }
 
     pub(super) fn panel_spawn_y(&self, x: f32) -> f32 {

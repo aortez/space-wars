@@ -1173,3 +1173,293 @@ fn digits_courses_support_all_clock_fonts_with_exact_cell_cover_and_scripted_exi
         }
     }
 }
+
+#[test]
+fn digits_live_minute_rollover_and_font_rotation_sync_colliders_and_scripted_duck_exits() {
+    use crate::events::duck::episode::VISIT_TICKS;
+    use crate::{ClockAction, ClockConfig, ClockReading, ClockScenario, fonts};
+    use engine_common::{
+        ClockEventKind, ClockEventProfile, ClockFont, ClockFontSettings, ClockSettings,
+    };
+    use std::time::Duration;
+
+    let dt = Duration::from_nanos(16_666_667);
+    let verify_physics_matches_display = |state: &crate::ClockState, label: &str| {
+        let visit = state.duck_visit.as_ref().expect("active duck visit");
+        let course = visit.terrain.course.as_ref().expect("digits course");
+        let world = state.arena.held(Owner::Visit).expect("visit world");
+        let layout = visit.layout;
+        let width = visit.width;
+        let display = state.display();
+        assert!(
+            course.surfaces.len() <= planner::MAX_SURFACES,
+            "{label}: surfaces {} > MAX_SURFACES",
+            course.surfaces.len()
+        );
+        // Every course surface must have its exact canonical Rapier body present,
+        // and no stale body from a longer prior surface list may remain.
+        for i in 0..planner::MAX_SURFACES {
+            let body = BodyId::new(
+                crate::arena::ids::canonical::course_surface(i),
+                BodyRole::PRIMARY,
+            );
+            let exists = world.motion(body).is_some();
+            assert_eq!(
+                exists,
+                i < course.surfaces.len(),
+                "{label}: Rapier body presence mismatch at course surface {i} (len={})",
+                course.surfaces.len()
+            );
+        }
+        // Physical digit slabs must exactly reconstruct `fonts::glyph` for every slot.
+        let digit_slabs: Vec<Surface> = course
+            .surfaces
+            .iter()
+            .copied()
+            .filter(|s| s.digit)
+            .collect();
+        for (slot, maybe_d) in display.digits.into_iter().enumerate() {
+            let expected = fonts::glyph(display.font, maybe_d);
+            let mut covered = 0u64;
+            for y in 0..9i8 {
+                for x in 0..6i8 {
+                    let c = layout.slot_cell_center(slot, crate::GridCell { x, y });
+                    let cx = c.x + width * 0.5;
+                    let cy = c.y - layout.floor_y;
+                    if digit_slabs.iter().any(|s| {
+                        cx >= s.start - 1e-3
+                            && cx <= s.end + 1e-3
+                            && cy >= s.bottom.unwrap() - 1e-3
+                            && cy <= s.height + 1e-3
+                    }) {
+                        covered |= 1u64 << (y * 6 + x);
+                    }
+                }
+            }
+            assert_eq!(
+                covered, expected.0,
+                "{label}: slot {slot} physical colliders must match {:?} {:?}",
+                display.font, maybe_d
+            );
+        }
+    };
+
+    // 1. Ordinary second ticks are zero-work no-ops; live minute rollovers (both
+    //    unchanged-host 18:47 -> 18:48 and bar-vanishing 12:59 -> 13:00, 23:58 -> 00:00,
+    //    18:48 -> 11:11, plus unknown `--:--`) sync Rapier colliders and let the scripted
+    //    duck finish cleanly.
+    let transitions: &[(&str, (u8, u8), Option<(u8, u8)>)] = &[
+        ("18:47->18:48", (18, 47), Some((18, 48))),
+        ("12:59->13:00", (12, 59), Some((13, 0))),
+        ("23:58->00:00", (23, 58), Some((0, 0))),
+        ("18:48->11:11", (18, 48), Some((11, 11))),
+        ("12:34->--:--", (12, 34), None),
+    ];
+    for &(label, (h0, m0), next) in transitions {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            u64::from(h0) * 60 + u64::from(m0) + 7,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(h0, m0, 58).unwrap()),
+                ClockAction::preview_event(ClockEventKind::Duck),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..80 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        let rev_before = state.duck_visit.as_ref().unwrap().terrain.course_revision;
+        // Same minute (second 58 -> 59): must NOT rebuild colliders.
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(h0, m0, 59).unwrap(),
+            )],
+            dt,
+        );
+        assert_eq!(
+            state.duck_visit.as_ref().unwrap().terrain.course_revision,
+            rev_before,
+            "{label}: same-minute second tick must not rebuild course"
+        );
+        // Trigger live minute rollover (or unknown `--:--`).
+        let action = match next {
+            Some((h1, m1)) => ClockAction::set_reading(ClockReading::new(h1, m1, 0).unwrap()),
+            None => ClockAction::set_time_unknown(),
+        };
+        ClockScenario::step(&mut state, &[action], dt);
+        assert_eq!(
+            state.duck_visit.as_ref().unwrap().terrain.course_revision,
+            rev_before + 1,
+            "{label}: minute/unknown transition must increment course_revision"
+        );
+        verify_physics_matches_display(&state, label);
+
+        let mut outcome = None;
+        let mut last_state = None;
+        for _ in 0..VISIT_TICKS {
+            ClockScenario::step(&mut state, &[], dt);
+            if let Some(visit) = state.duck_visit.as_ref() {
+                if let Some(w) = state.arena.held(Owner::Visit)
+                    && let Some(p) = visit.position(w)
+                {
+                    last_state = Some((
+                        visit.tick,
+                        (
+                            p.x / visit.radius,
+                            (p.y - visit.layout.floor_y) / visit.radius,
+                        ),
+                        visit.supported_surface(w),
+                        visit.controller.behavior,
+                        visit.controller.navigator.reason,
+                    ));
+                }
+                if let Some(o) = visit.outcome {
+                    outcome = Some(o);
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            outcome,
+            Some(ClockDuckOutcome::Exited),
+            "{label}: scripted duck should finish cleanly after live minute transition (last={last_state:?}, wp={:?})",
+            state.duck_visit.as_ref().map(|v| v.active_waypoint()),
+        );
+    }
+
+    // 2. Live font switches mid-visit (`Classic -> Serif -> Matrix`) sync colliders
+    //    immediately and let the scripted duck complete the visit.
+    {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            42,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(23, 56, 0).unwrap()),
+                ClockAction::preview_event(ClockEventKind::Duck),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..90 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        for (font, label) in [
+            (ClockFont::Serif, "to-serif"),
+            (ClockFont::Matrix, "to-matrix"),
+        ] {
+            let rev = state.duck_visit.as_ref().unwrap().terrain.course_revision;
+            let settings = ClockSettings {
+                event_profile: ClockEventProfile::Off,
+                fonts: ClockFontSettings {
+                    selected: font,
+                    rotate: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            ClockScenario::step(&mut state, &[ClockAction::configure(settings)], dt);
+            assert_eq!(state.active_font(), font);
+            assert_eq!(
+                state.duck_visit.as_ref().unwrap().terrain.course_revision,
+                rev + 1,
+                "{label}: live font change must synchronize physical colliders"
+            );
+            verify_physics_matches_display(&state, label);
+            for _ in 0..60 {
+                ClockScenario::step(&mut state, &[], dt);
+            }
+        }
+        let mut outcome = None;
+        for _ in 0..VISIT_TICKS {
+            ClockScenario::step(&mut state, &[], dt);
+            if let Some(visit) = state.duck_visit.as_ref()
+                && let Some(o) = visit.outcome
+            {
+                outcome = Some(o);
+                break;
+            }
+        }
+        assert_eq!(
+            outcome,
+            Some(ClockDuckOutcome::Exited),
+            "scripted duck should exit cleanly across Classic -> Serif -> Matrix mid-visit font switches"
+        );
+    }
+
+    // 3. Penetration rescue: when `18:47 -> 18:48` materializes slot 3's Middle bar
+    //    directly on top of the duck, the duck is cleanly nudged outside the new bar.
+    {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            1847,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(18, 47, 59).unwrap()),
+                ClockAction::preview_event(ClockEventKind::Duck),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        let layout = state.duck_visit.as_ref().unwrap().layout;
+        let mid_bar_center = layout.slot_cell_center(3, crate::GridCell { x: 2, y: 4 });
+        {
+            let world = state.arena.held_mut(Owner::Visit).unwrap();
+            assert!(world.set_pose(DUCK_BODY, mid_bar_center, 0.0, true));
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(18, 48, 0).unwrap(),
+            )],
+            Duration::ZERO,
+        );
+        verify_physics_matches_display(&state, "unembed-18:48");
+        let visit = state.duck_visit.as_ref().unwrap();
+        let world = state.arena.held(Owner::Visit).unwrap();
+        let pos = visit.position(world).unwrap();
+        let ly = pos.y - layout.floor_y;
+        let r = visit.radius;
+        for s in visit
+            .terrain
+            .course
+            .as_ref()
+            .unwrap()
+            .surfaces
+            .iter()
+            .filter(|s| s.digit)
+        {
+            let cx = pos.x.clamp(s.start, s.end);
+            let cy = ly.clamp(s.bottom.unwrap(), s.height);
+            let dist = ((pos.x - cx).powi(2) + (ly - cy).powi(2)).sqrt();
+            assert!(
+                dist >= r * 0.95,
+                "duck must be un-embedded from newly lit digit bar (dist={dist:.3}, r={r:.3})"
+            );
+        }
+    }
+}

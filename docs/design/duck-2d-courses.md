@@ -201,9 +201,18 @@ terrain):
   50/50 between floor-to-digit climbs and digit-to-floor descents so paired
   visits (`entrance_right: true` calling `Course::reverse_route()`) always test
   one climb and one descent without biasing left/right door telemetry, and
-  `validate_2d_bidirectional` verifies both directions during generation. Stage 2A
-  holds `clock_second` static per visit; live mid-visit minute transitions are
-  deferred to Stage 2B.
+  `validate_2d_bidirectional` verifies both directions during generation.
+- **Live minute-rollover and font-change synchronization (Stage 2B).** Static
+  training episodes (`DuckEpisode`) keep `clock_second` fixed per visit for
+  reproducible scoring. On live Clock, whenever `ClockState::show` or
+  `apply_pending_font` changes the displayed digits (minute rollover, `--:--`
+  unknown time) or font (`Classic`, `Matrix`, `Sans`, `Serif`),
+  `DuckEvent::synchronize_digits` updates only the changed physical digit
+  colliders in `Owner::Visit`, preserves surviving wooden planks and still-clear
+  waypoints/portals flicker-free, re-homes any vanished target onto the nearest
+  reachable surviving digit bar (augmenting minimal scaffolding only if needed),
+  remaps or releases active ledge hangs (`SupportLost`), gently un-embeds the
+  duck if a new bar lights up on top of it, and invalidates stale planner paths.
 
 ### Auto-curriculum progression
 

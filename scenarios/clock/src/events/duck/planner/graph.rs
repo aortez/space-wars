@@ -424,7 +424,7 @@ fn try_drop(
     // Try gentle roll-off speeds first, then faster drops across gaps.
     // Under `push_delta`, holding `target = cruise` after stepping off at
     // `v0 = cruise` maintains constant horizontal speed `cruise` throughout.
-    for speed_frac in [0.24_f32, 0.44, 0.66, 0.85] {
+    for speed_frac in [0.24_f32, 0.33, 0.44, 0.66, 0.85] {
         let cruise = capabilities.speed * speed_frac;
         let need_run = push_run_up(cruise, radius, capabilities);
         let run_start = approach_x - dir * need_run;

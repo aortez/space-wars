@@ -1255,6 +1255,13 @@ impl ClockState {
         self.font_change_pending = false;
         self.font_rotation_pending = false;
         digits::apply_snapshot(&mut self.segments, self.display);
+        self.synchronize_duck_digits();
+    }
+
+    fn synchronize_duck_digits(&mut self) {
+        if let Some(duck) = &mut self.duck_visit {
+            duck.synchronize_digits(self.display, &mut self.arena, self.soil.as_mut());
+        }
     }
 
     pub fn segments(&self) -> &[SegmentState] {
@@ -3910,6 +3917,7 @@ impl ClockState {
         if let Some(ActiveEvent::Meltdown(event)) = &mut self.active_event {
             event.synchronize(&self.segments, &mut self.surfaces);
         }
+        self.synchronize_duck_digits();
     }
 }
 
