@@ -30,16 +30,27 @@ def check(condition, message):
 
 
 def unpack(package, destination):
-    """Accept both the flat nightly ZIP and the artist kit's outer folder."""
-    destination.mkdir()
+    """Check the shipped drawings before the studio can fill in missing ones."""
+    drawings = destination / "Clock Art"
+    drawings.mkdir(parents=True)
     with zipfile.ZipFile(package) as archive:
         members = {n.replace("\\", "/"): n for n in archive.namelist()}
-        scripts = [n for n in members if Path(n).name == "clock-art.cmd"]
-        check(len(scripts) == 1, "Expected one clock-art.cmd in the ZIP")
-        for name in ("clock-art.cmd", "engine-client.exe"):
-            member = str(Path(scripts[0]).with_name(name))
-            with archive.open(members[member]) as src, (destination / name).open("xb") as dst:
+        poses = {f"Clock Art/{name}" for name in POSES}
+        check(
+            {n for n in members if n.endswith(".png") and n.startswith("Clock Art/")} == poses,
+            "Expected the five Clock Art PNGs in the ZIP",
+        )
+        for name in ("clock-art.cmd", "engine-client.exe", *poses):
+            check(name in members, f"Missing {name} in the ZIP")
+            with archive.open(members[name]) as src, (destination / name).open("xb") as dst:
                 shutil.copyfileobj(src, dst)
+    for name, dimensions in POSES.items():
+        with Image.open(drawings / name) as png:
+            check(
+                png.format == "PNG" and png.size == dimensions and png.mode == "RGBA",
+                f"Wrong format for {name}",
+            )
+            png.verify()
 
 
 def wait_for(probe, description, timeout=10):
@@ -132,11 +143,6 @@ def exercise(desktop, folder, output, log):
     status = (25, h - 102, w - 25, h - 26)
     drawings = folder / "Clock Art"
     check({p.name for p in drawings.glob("*.png")} == POSES.keys(), "Unexpected drawing set")
-    for name, dimensions in POSES.items():
-        with Image.open(drawings / name) as png:
-            check(png.size == dimensions and png.mode == "RGBA", f"Wrong format for {name}")
-            png.verify()
-
     duck = drawings / "duck.png"
     with Image.open(duck) as source:
         sample = Image.new("RGBA", source.size, (60, 200, 165, 255))
@@ -222,7 +228,7 @@ def run(package, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("zip", type=Path, help="Trusted artist kit or Windows nightly")
+    parser.add_argument("zip", type=Path, help="Trusted windows-client.zip")
     parser.add_argument("--output", type=Path, help="New directory for captures and Wine log")
     parser.add_argument("--xvfb", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -255,7 +261,7 @@ def main():
             WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=",
         )
         run(args.zip, output)
-    print("PASS: export, reload, bad save, recovery, all poses, animation and reopen")
+    print("PASS: packaged PNGs, reload, bad save, recovery, all poses, animation and reopen")
 
 
 if __name__ == "__main__":
