@@ -466,10 +466,12 @@ impl LoftBuilder {
                     // A board can land on end after the pull. Clear
                     // its height on the way over, then aim for the
                     // ground so the boots settle beside the board.
+                    let floor = world.nearest_boundary_point(loft.ground, at)?.0;
+                    view.velocity =
+                        world.velocity_at_point(world.collider_body(loft.ground)?, floor)?;
                     let y = if (view.x - to).abs() > 0.08 {
                         view.height(at) + 1.35
                     } else {
-                        let floor = world.nearest_boundary_point(loft.ground, at)?.0;
                         view.height(floor) + pilot.spec().half_height() - 0.045
                     };
                     input = view.fly(to, y, 2., 5.);

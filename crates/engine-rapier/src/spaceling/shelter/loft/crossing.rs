@@ -169,10 +169,13 @@ impl Bank<'_> {
 
         // Check the whole turn from the farthest drift back to the lip.
         let spec = self.pilot.spec();
-        let bottom = feet - self.up * dip;
         let coast = vertical.max(0.).powi(2) / (2. * crate::SURFACE_GRAVITY);
-        let top = (rise + approach::APPROACH_HEIGHT).max(coast + spec.half_height());
-        let height = top + dip + spec.half_height() + 0.05;
+        let low = (-dip).min(rise + approach::APPROACH_HEIGHT - spec.half_height());
+        let high = (rise + approach::APPROACH_HEIGHT + spec.half_height())
+            .max(coast + 2. * spec.half_height())
+            + 0.05;
+        let height = high - low;
+        let bottom = feet + self.up * low;
         let inward = span - LIP_CLEAR;
         self.clear(
             bottom + self.up * (height * 0.5) + self.out * ((drift - inward) * 0.5),
@@ -194,6 +197,9 @@ impl Loft {
         let wood = world.motion(board.timber.body)?.position;
         let goal = top(world, board.support, up)?;
         let span = (wood - goal).dot(out);
+        if span < 0. {
+            return None;
+        }
         if recovery::can_deliver(world, pilot, (goal - wood).dot(up), span, load) {
             return Some(Route::Direct);
         }
@@ -351,6 +357,13 @@ impl LoftBuilder {
         // panels. Check the current shapes, even before the next
         // physics step puts them in the spatial index.
         let mut best = span - MARGIN * 0.5;
+        let mut updated = false;
+        let needs_rebind = self.stage == BankFlight
+            && self
+                .route
+                .ground()
+                .is_some_and(|g| world.collider_body(g).is_none());
+        let mut rebound = None;
         for ground in floors {
             let bank = Bank {
                 world,
@@ -360,6 +373,9 @@ impl LoftBuilder {
                 up,
                 out,
             };
+            if needs_rebind && rebound.is_none() {
+                rebound = bank.stop_at(stop, self.route.height());
+            }
             for offset in 0..12 {
                 let distance = brake + offset as f32;
                 if distance >= best {
@@ -369,9 +385,13 @@ impl LoftBuilder {
                 if let Some(nearer) = bank.stop_at(at, self.route.height()) {
                     self.route = nearer;
                     best = distance;
+                    updated = true;
                     break;
                 }
             }
+        }
+        if !updated && let Some(route) = rebound {
+            self.route = route;
         }
     }
 

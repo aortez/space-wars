@@ -38,7 +38,10 @@ impl TimberPeg {
         facing: f32,
         min_height: f32,
     ) -> Option<(Vec2, AnchorSpec)> {
-        if world.joints_on(self.timber.body).next().is_some() {
+        if world.connection(self.foot).is_some()
+            || world.contains_joint(self.foot)
+            || world.joints_on(self.timber.body).next().is_some()
+        {
             return None;
         }
         self.footing(pilot, world, facing, min_height)
@@ -53,6 +56,7 @@ impl TimberPeg {
         wall: JointId,
     ) -> bool {
         world.connection(self.foot).is_none()
+            && !world.contains_joint(self.foot)
             && world.joints_on(self.timber.body).eq([wall])
             && Board::resting(world, self.timber, self.support, up).is_some()
     }
@@ -77,6 +81,9 @@ impl TimberPeg {
         facing: f32,
         min_height: f32,
     ) -> Option<(Vec2, AnchorSpec)> {
+        if world.connection(self.foot).is_some() || world.contains_joint(self.foot) {
+            return None;
+        }
         let suit = pilot.snapshot(world)?;
         if suit.support?.collider != self.support || suit.relative_speed.abs() > 0.12 {
             return None;
@@ -222,7 +229,7 @@ impl TimberPeg {
         let (_, bottom) = self.resting_plank(world, up)?;
         if world
             .surface_contacts(solid(self.timber))
-            .any(|c| c.collider != self.support && c.normal.dot(up) > 0.)
+            .any(|c| c.impulses_enabled && c.collider != self.support && c.normal.dot(up) > 0.)
         {
             return None;
         }
@@ -257,7 +264,10 @@ impl TimberPeg {
         world: &PhysicsWorld,
         facing: f32,
     ) -> Option<(Vec2, ConnectionSpec)> {
-        if world.joints_on(self.timber.body).next().is_some() {
+        if world.connection(self.foot).is_some()
+            || world.contains_joint(self.foot)
+            || world.joints_on(self.timber.body).next().is_some()
+        {
             return None;
         }
         // A loaded branch can sag. Measure both ends and drill
@@ -406,12 +416,12 @@ impl TimberStack {
         let right = lower.half_width.min(dx + upper.half_width);
         // Limit the width of the pin to the thickness of the plank.
         let width = PIN_WIDTH.min(upper.half_height * 2.);
-        if dx - left < width || right - dx < width {
+        let min_x = left + width;
+        let max_x = right - width;
+        if !(min_x..=max_x).contains(&dx) {
             return None;
         }
-        let x = (hand - center)
-            .dot(tangent)
-            .clamp(left + width, right - width);
+        let x = (hand - center).dot(tangent).clamp(min_x, max_x);
         let root = center + tangent * x;
         let (face, inside) = world.nearest_boundary_point(solid(timber), root)?;
         if !inside && face.distance_to(root) > GAP {
@@ -427,11 +437,10 @@ impl TimberStack {
             return None;
         }
 
-        let depth = self.lower.half.y.min(if self.upper.ends.is_some() {
-            upper.depth(world, timber)? * 0.5
-        } else {
-            timber.half.y
-        });
+        let depth = lower
+            .depth(world, self.lower)?
+            .min(upper.depth(world, timber)?)
+            * 0.5;
         let length = lower.half_height.min(upper.half_height) * 2.;
         let pin = Beam::new(depth, width, length);
         Some((

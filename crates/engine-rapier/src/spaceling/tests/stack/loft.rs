@@ -826,3 +826,186 @@ fn finish_crossing(
     }
     panic!("failed to return from the bank on side {}", loft.side);
 }
+
+#[test]
+fn bank_fastening_pins_roof_even_when_deck_is_not_anchored_on_bank() {
+    let (mut world, ground) = moving_floor(0., Vec2::ZERO, 12.);
+    let shelf = |world: &mut PhysicsWorld, id: u64, y: f32| {
+        let id = PhysicsId::new(id);
+        let top = ColliderId::new(id, ColliderRole::PRIMARY, 0);
+        assert!(world.insert_body(
+            BodyId::new(id, BodyRole::PRIMARY),
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(0., y),
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(top, 0.5, 0.2)],
+        ));
+        top
+    };
+    let deck_shelf = shelf(&mut world, 8, 3.8);
+    let roof_shelf = shelf(&mut world, 9, 5.0);
+    let board = |world: &mut PhysicsWorld, id: u64, x: f32| {
+        let wood = LooseWood {
+            body: BodyId::new(PhysicsId::new(id), BodyRole::PRIMARY),
+            half: FLOORBOARD_HALF,
+            rounded: false,
+        };
+        let mut shape = ColliderSpec::cuboid(
+            ColliderId::new(wood.body.entity, ColliderRole::PRIMARY, 0),
+            FLOORBOARD_HALF.x,
+            FLOORBOARD_HALF.y,
+        );
+        shape.density = engine_material::WOOD.density * 0.5;
+        assert!(world.insert_body(
+            wood.body,
+            BodySpec {
+                position: Vec2::new(x, FLOORBOARD_HALF.x + 0.005),
+                angle: std::f32::consts::FRAC_PI_2,
+                ..Default::default()
+            },
+            &[shape],
+        ));
+        wood
+    };
+    let deck = board(&mut world, 5, 4.0);
+    let roof = board(&mut world, 6, 0.0);
+    let mut pilot = SpacelingAssembly::insert(
+        &mut world,
+        SPACELING,
+        Vec2::new(-0.36, 0.45),
+        0.,
+        SpacelingSpec::default(),
+    )
+    .unwrap();
+    let roof_bank = TimberPeg {
+        timber: roof,
+        support: ground,
+        foot: JointId::new(roof.body.entity, JointRole::PRIMARY),
+    };
+    let loft = Loft {
+        deck: TimberPeg {
+            timber: deck,
+            support: deck_shelf,
+            foot: JointId::new(deck.body.entity, JointRole::PRIMARY),
+        },
+        roof: TimberPeg {
+            timber: roof,
+            support: roof_shelf,
+            foot: JointId::new(roof.body.entity, JointRole::PRIMARY),
+        },
+        ground,
+        side: 1.,
+        drift: Vec2::ZERO,
+    };
+    advance(&mut world, &mut pilot, 30);
+    let mut tool = Fastening::default();
+    for _ in 0..70 {
+        tool.loft(loft, &pilot, &mut world, 1., true, DT);
+        advance(&mut world, &mut pilot, 1);
+    }
+    assert!(roof_bank.anchored(&world));
+    assert!(!loft.stock_peg().anchored(&world));
+}
+
+#[test]
+fn return_across_bank_checks_vertical_descent_corridor() {
+    let (mut world, ground) = moving_floor(0., Vec2::ZERO, 20.);
+    let shelf = |world: &mut PhysicsWorld, id: u64, y: f32| {
+        let id = PhysicsId::new(id);
+        let top = ColliderId::new(id, ColliderRole::PRIMARY, 0);
+        assert!(world.insert_body(
+            BodyId::new(id, BodyRole::PRIMARY),
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(-2.6, y - 0.2),
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(top, 0.5, 0.2)],
+        ));
+        top
+    };
+    let deck_shelf = shelf(&mut world, 8, 3.15);
+    let roof_shelf = shelf(&mut world, 9, 5.15);
+    let place = |world: &mut PhysicsWorld, id: u64, support: ColliderId, y: f32| {
+        let wood = LooseWood {
+            body: BodyId::new(PhysicsId::new(id), BodyRole::PRIMARY),
+            half: FLOORBOARD_HALF,
+            rounded: false,
+        };
+        let mut shape = ColliderSpec::cuboid(
+            ColliderId::new(wood.body.entity, ColliderRole::PRIMARY, 0),
+            FLOORBOARD_HALF.x,
+            FLOORBOARD_HALF.y,
+        );
+        shape.density = engine_material::WOOD.density * 0.5;
+        assert!(world.insert_body(
+            wood.body,
+            BodySpec {
+                position: Vec2::new(-2.6, y + FLOORBOARD_HALF.x),
+                angle: std::f32::consts::FRAC_PI_2,
+                ..Default::default()
+            },
+            &[shape],
+        ));
+        TimberPeg {
+            timber: wood,
+            support,
+            foot: JointId::new(wood.body.entity, JointRole::PRIMARY),
+        }
+    };
+    let deck = place(&mut world, 5, deck_shelf, 3.15);
+    let roof = place(&mut world, 6, roof_shelf, 5.15);
+    let mut pilot = SpacelingAssembly::insert(
+        &mut world,
+        SPACELING,
+        Vec2::new(-2.6 + 0.36, 3.15 + 0.45),
+        0.,
+        SpacelingSpec::default(),
+    )
+    .unwrap();
+    advance(&mut world, &mut pilot, 20);
+    assert!(deck.fasten_floor(&pilot, &mut world, -1.));
+    assert!(world.set_pose(pilot.body(), Vec2::new(-2.6 + 0.36, 5.15 + 0.45), 0., true,));
+    advance(&mut world, &mut pilot, 20);
+    assert!(roof.fasten_floor(&pilot, &mut world, -1.));
+
+    let loft = Loft {
+        deck,
+        roof,
+        ground,
+        side: 1.,
+        drift: Vec2::ZERO,
+    };
+    assert!(loft.intact(&world));
+
+    // Position pilot above the deck shelf (rise < 0) moving outward toward the bank.
+    assert!(pilot.equip_jetpack(1.));
+    let deck_pos = world.motion(loft.deck.timber.body).unwrap().position;
+    let start = deck_pos + Vec2::new(4.0, 3.0);
+    assert!(world.set_pose(pilot.body(), start, 0., true));
+    assert!(pilot.set_energy(1.0));
+    assert!(world.set_velocity(pilot.body(), Vec2::new(1.0, 0.), 0., true));
+    world.step(DT);
+    let mut job = LoftBuilder::away();
+    assert!(job.return_across_bank(loft, &pilot, &world));
+
+    // Place a solid obstacle below the pilot's altitude directly in the descent corridor.
+    let mut job2 = LoftBuilder::away();
+    assert!(world.insert_body(
+        BodyId::new(LOG, BodyRole::PRIMARY),
+        BodySpec {
+            kind: BodyKind::Fixed,
+            position: deck_pos + Vec2::new(2.0, 1.0),
+            ..Default::default()
+        },
+        &[ColliderSpec::cuboid(
+            ColliderId::new(LOG, ColliderRole::PRIMARY, 0),
+            0.4,
+            0.4,
+        )],
+    ));
+    world.step(DT);
+    assert!(!job2.return_across_bank(loft, &pilot, &world));
+}

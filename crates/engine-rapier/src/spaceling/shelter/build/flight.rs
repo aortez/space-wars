@@ -83,7 +83,7 @@ impl ShelterBuilder {
     /// Unladen crossing to the far side of a pickup or a misplaced block.
     pub(super) fn cross(&mut self, v: &SiteView, x: f32, floor: f32) -> HandAction {
         if v.suit.grounded() {
-            if self.steady > 0. {
+            if self.airborne {
                 self.begin(match self.stage {
                     CrossBase => Peg,
                     GoAround => Align,
@@ -92,6 +92,10 @@ impl ShelterBuilder {
                     Mount => Splice,
                     _ => Approach,
                 });
+            } else if self.steady > 0. {
+                // Takeoff did not leave the ground (e.g. jump was already held
+                // on manual handoff). Release for one tick to get a fresh edge.
+                self.steady = 0.;
             } else if v.suit.energy >= 0.99 && v.suit.relative_speed.abs() < 0.1 {
                 self.steady = self.elapsed;
                 return HandAction {
@@ -101,6 +105,7 @@ impl ShelterBuilder {
             }
             return HandAction::default();
         }
+        self.airborne = true;
         let y = crossing_height((x - v.here.x).abs(), floor);
         let goal = self.aim(v, x, y);
         cross_empty(v.suit, v.pack, goal, v.here.y, self.elapsed - self.steady)

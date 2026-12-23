@@ -77,7 +77,20 @@ pub(super) fn hint(
                 Stopped => "Delivery interrupted    J / RB for manual control".into(),
             };
         }
-        return "Fit the roof and deck above the flood mark    J / RB for the builder".into();
+        if let Some(grip) = held {
+            return format!(
+                "{label}    {:.2} / {MAX_FORCE:.1} kN    S / Down to release",
+                grip.force
+            );
+        }
+        if state.fastening.hand().is_some() {
+            return format!(
+                "Working on peg    {:.0}%",
+                state.fastening.progress() * 100.
+            );
+        }
+        return "Hold I / Y to fasten or unpin    Hold jump to fly    J / RB for the builder"
+            .into();
     }
     if trial.layout.is_build() {
         use engine_rapier::spaceling::shelter::build::BuildStage::*;
@@ -544,8 +557,8 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
                     .is_some_and(|joint| joint.failure.is_none())
             })
             .count();
-        let fuel = state.spaceling.jetpack().unwrap().charge;
-        format!("{count}/{total} pins    Fuel {:.0}%", fuel * 100.)
+        let charge = state.spaceling.jetpack().unwrap().charge;
+        format!("{count}/{total} pins    Charge {:.0}%", charge * 100.)
     } else if clear {
         "Room to stand".into()
     } else {

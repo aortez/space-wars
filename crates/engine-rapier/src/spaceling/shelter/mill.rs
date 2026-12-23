@@ -93,6 +93,8 @@ const BACK_AWAY: f32 = 0.23;
 pub struct Sawyer {
     stage: SawStage,
     single: bool,
+    turning: bool,
+    jump_held: bool,
     elapsed: f32,
     goal: Option<NavigationGoal>,
 }
@@ -139,7 +141,7 @@ impl Sawyer {
     }
 
     pub fn tool_held(self) -> bool {
-        matches!(self.stage, Saw | Unpin)
+        matches!(self.stage, Saw | Unpin) && !self.turning
     }
 
     pub fn stage(self) -> SawStage {
@@ -164,17 +166,22 @@ impl Sawyer {
         dt: f32,
     ) -> HandAction {
         if matches!(self.stage, Ready | Stopped) || !dt.is_finite() || dt <= 0. {
+            self.turning = false;
+            self.jump_held = false;
             return HandAction::default();
         }
         self.elapsed += dt;
         self.goal = None;
-        self.work(mill, pilot, world, facing).unwrap_or_else(|| {
+        self.turning = false;
+        let action = self.work(mill, pilot, world, facing).unwrap_or_else(|| {
             self.begin(Stopped);
             HandAction {
                 toggle: pilot.grip(world).is_some(),
                 ..Default::default()
             }
-        })
+        });
+        self.jump_held = action.jump_held;
+        action
     }
 
     fn work(
@@ -209,6 +216,7 @@ impl Sawyer {
             }
             Saw => {
                 if facing * side > 0. {
+                    self.turning = true;
                     input.walk = -side * 0.02;
                     return Some(input);
                 }
@@ -281,7 +289,7 @@ impl Sawyer {
                     // pilot on the other side of the required mark.
                     let end = if pinned { -1. } else { 1. };
                     if (motion.position - deck).dot(out) * end < 0. {
-                        input.jump_held = suit.energy >= 0.99;
+                        input.jump_held = suit.energy >= 0.99 && !self.jump_held;
                     } else if dx.abs() > 0.01 {
                         input.walk = side * (1.6 * dx).clamp(-0.12, 0.12);
                     } else if facing * side * end > 0. {

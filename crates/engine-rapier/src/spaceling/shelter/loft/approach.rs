@@ -92,7 +92,7 @@ impl ApproachView {
             origin += out * shift;
         } else if matches!(
             job.stage,
-            Carry | Align | Slide | Settle | Fasten | LiftBoots | StepAside
+            Carry | Divert | Align | Slide | Settle | Fasten | LiftBoots | StepAside
         ) {
             // Set the upwind board deeper into its shelf. Rejoin
             // measures boot room on the actual rail. The wind offset
@@ -112,7 +112,7 @@ impl ApproachView {
             dt,
             x: delta.dot(out),
             y: delta.dot(suit.up),
-            number: job.stage as u64 + if job.working_on_deck() { 32 } else { 0 },
+            number: job.stage as u64 + if job.working_on_deck() { 64 } else { 0 },
             goal: None,
         })
     }

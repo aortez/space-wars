@@ -68,7 +68,8 @@ impl Board {
         sink: f32,
     ) -> Option<SurfaceContact> {
         world.surface_contacts(solid(piece)).find(|c| {
-            c.collider == support
+            c.impulses_enabled
+                && c.collider == support
                 && c.normal.dot(up) > 0.99
                 && (-sink..=GAP).contains(&c.separation)
         })

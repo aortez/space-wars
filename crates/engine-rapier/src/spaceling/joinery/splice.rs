@@ -102,6 +102,7 @@ impl TimberBeam {
             || suit.support?.collider != solid(self.middle)
             || suit.relative_speed.abs() > 0.12
             || world.connection(end.seam).is_some()
+            || world.contains_joint(end.seam)
             || !self.independent(world)
         {
             return None;
@@ -111,7 +112,7 @@ impl TimberBeam {
         // A suit standing on an 11 kg board presses it into the ground
         // about 13 mm. Allow compression only under the boots. The gap at
         // either end still has to close, and only overlapping wood counts.
-        let sink = self.middle.half.x.min(self.middle.half.y) * 0.5;
+        let sink = (self.middle.half.x.min(self.middle.half.y) * 0.5).max(GAP);
         let middle = Board::bearing(world, self.middle, support, up, sink)?;
         let extension = Board::resting(world, end.plank, support, up)?;
         let edge = middle.center + forward * middle.half_width;

@@ -116,15 +116,9 @@ impl Builder {
         {
             Self::Mill(Sawyer::resume(mill, &state.spaceling, &state.physics))
         } else if layout == Layout::Loft {
-            if let Some(loft) = &mut trial.loft {
-                loft.reassign(&state.spaceling, &state.physics);
-            }
-            Self::Loft(
-                trial
-                    .loft
-                    .map(|loft| LoftBuilder::resume(loft, &state.spaceling, &state.physics))
-                    .unwrap_or_default(),
-            )
+            let loft = trial.loft.as_mut()?;
+            loft.reassign(&state.spaceling, &state.physics);
+            Self::Loft(LoftBuilder::resume(*loft, &state.spaceling, &state.physics))
         } else if layout.is_build() {
             Self::Construction(ShelterBuilder::default())
         } else {
@@ -160,9 +154,13 @@ impl SpacelingLabState {
         let Ground::Bank(trial) = &self.ground else {
             return None;
         };
-        let mut builder = self.builder?;
-        let action = match &mut builder {
-            Builder::Bank(b) => b.decide(self, trial),
+        let mut next = self.builder?;
+        let action = match &mut next {
+            Builder::Bank(b) => {
+                let action = b.decide(self, trial);
+                self.builder = Some(next);
+                return Some(action);
+            }
             Builder::Mill(sawyer) => {
                 let action = sawyer.decide(
                     trial.mill.as_ref()?.view(),
@@ -174,7 +172,7 @@ impl SpacelingLabState {
                 let stage = sawyer.stage();
                 let fasten_held = sawyer.tool_held();
                 if stage == SawStage::Ready {
-                    builder = Builder::Construction(ShelterBuilder::from_mill());
+                    next = Builder::Construction(ShelterBuilder::from_mill());
                 }
                 SpacelingLabAction {
                     walk: action.walk,
@@ -218,7 +216,15 @@ impl SpacelingLabState {
                 }
             }
         };
-        self.builder = Some(builder);
+        if action.grip_held && self.grip_was_held {
+            // Release grip for one tick so the builder's edge-triggered
+            // toggle pulse is not swallowed by a held grip from the prior tick.
+            return Some(SpacelingLabAction {
+                grip_held: false,
+                ..Default::default()
+            });
+        }
+        self.builder = Some(next);
         Some(action)
     }
 }

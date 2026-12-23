@@ -48,7 +48,7 @@ pub(in crate::shelter) fn insert(physics: &mut PhysicsWorld) -> RoofMill {
     let stand = TestStand {
         timber,
         support: ColliderId::new(PLANET_ID, ColliderRole::PRIMARY, 0),
-        foot: JointId::new(timber.body.entity, JointRole::PRIMARY),
+        foot: JointId::new(DECK.body.entity, JointRole::PRIMARY),
         clamp: JointId::new(jet.body().entity, JointRole::PRIMARY),
     };
     physics

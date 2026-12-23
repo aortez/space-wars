@@ -49,7 +49,7 @@ impl ShelterBuilder {
         world: &PhysicsWorld,
         facing: f32,
         spec: SpacelingSpec,
-        dt: f32,
+        _dt: f32,
     ) -> Option<HandAction> {
         let [far, near] = beam.ends?;
         let mut input = HandAction::default();
@@ -83,7 +83,7 @@ impl ShelterBuilder {
             Mount => {
                 // Land one step ahead of centre. Drag on the loose
                 // plank carries the boots back during the two presses.
-                let lead = (v.velocity.dot(v.out) * dt).clamp(-0.05, 0.05);
+                let lead = (v.velocity.dot(v.out) / 60.).clamp(-0.05, 0.05);
                 return Some(self.cross(v, v.load.x + lead, height + v.thickness));
             }
             Splice => {

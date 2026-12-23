@@ -195,6 +195,7 @@ pub struct LoftBuilder {
     press: bool,
     correcting: bool,
     cruise: bool,
+    needs_landing: bool,
     /// Count before asking for takeoff. The floor can change under
     /// the boots before the suit gets to act on the request.
     launch_jumps: u64,
@@ -362,6 +363,9 @@ impl LoftBuilder {
             Divert | SaveStock => {}
             _ => self.evacuate(),
         }
+        if needs_landing && self.stage == Divert {
+            self.needs_landing = true;
+        }
     }
 
     /// A flood can cross the old high-water mark between releasing
@@ -394,6 +398,15 @@ impl LoftBuilder {
         self.stage = stage;
         self.deck_shift = None;
         self.elapsed = 0.;
+        if stage != Divert {
+            self.needs_landing = false;
+        }
+        if stage == Outside {
+            self.withdrawing = false;
+            self.stance = Stance::Near;
+            self.pull = Pull::Across;
+            self.route = Route::Direct;
+        }
     }
 
     /// Call before the ordinary hand and suit controls. The host runs

@@ -836,7 +836,7 @@ impl Scenario for SpacelingLabScenario {
     fn observe(state: &Self::State) -> Observation {
         let spaceling = state.spaceling_snapshot();
         let mut payload = vec![
-            10,
+            11,
             u8::from(state.switch_held),
             u8::from(state.counterweight_held),
             u8::from(state.scavenge_held),

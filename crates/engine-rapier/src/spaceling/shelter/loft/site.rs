@@ -30,7 +30,7 @@ pub(super) fn within_charge(
     span: f32,
     load: f32,
 ) -> bool {
-    can_fly(world, pilot, rise, span / SPEED, load)
+    can_fly(world, pilot, rise, span.abs() / SPEED, load)
 }
 
 /// Leave charge for a small correction after the last descent.
@@ -55,7 +55,7 @@ pub(super) fn flight_cost(
     load: f32,
 ) -> Option<f32> {
     let swing = if load == 0. { 0. } else { SWING_SECONDS };
-    let seconds = swing + crossing.max((rise + 1.) / jetpack::RISE_SPEED) + 0.65;
+    let seconds = swing + crossing.max(0.).max((rise + 1.) / jetpack::RISE_SPEED) + 0.65;
     burn(world, pilot, seconds, load)
 }
 

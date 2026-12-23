@@ -38,14 +38,20 @@ impl Loft {
         let at = world.motion(self.deck.timber.body)?.position;
         let base = world.nearest_boundary_point(self.ground, at)?.0;
         let out = right(up) * self.side;
-        let cover = world
+        let (cover, log) = world
             .surface_contacts(self.floor())
-            .find(|c| c.normal.dot(up) < -0.98)?;
-        let log = world.collider_body(cover.collider)?;
-        if !Haul::can_drag_end(world, log, crate::SURFACE_GRAVITY) {
-            return None;
-        }
-        let edge = (near_end(world, cover.collider, out)? - base).dot(out);
+            .filter_map(|c| {
+                if !c.impulses_enabled
+                    || c.normal.dot(up) >= -0.98
+                    || c.collider.entity == pilot.body().entity
+                {
+                    return None;
+                }
+                let log = world.collider_body(c.collider)?;
+                Haul::can_drag_end(world, log, crate::SURFACE_GRAVITY).then_some((c.collider, log))
+            })
+            .min_by_key(|(collider, _)| *collider)?;
+        let edge = (near_end(world, cover, out)? - base).dot(out);
         let target = edge + HAND_OFFSET;
         let spec = pilot.spec();
         let start = target + spec.radius + 0.25;
@@ -74,7 +80,7 @@ impl Loft {
         {
             return None;
         }
-        Some((cover.collider, base + out * target))
+        Some((cover, base + out * target))
     }
 }
 

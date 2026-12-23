@@ -624,3 +624,162 @@ fn a_floor_pin_needs_a_clear_reach_and_a_board_supported_at_both_ends() {
         assert!(!board.unpin_floor(&pilot, &mut world, 1.));
     }
 }
+
+#[test]
+fn severed_foot_is_rejected_by_fastening_and_floor_points() {
+    let (mut world, support) = moving_floor(0., Vec2::ZERO, 6.);
+    let timber = LooseWood {
+        body: BodyId::new(FOOT.entity, BodyRole::PRIMARY),
+        half: Vec2::new(0.25, 0.0375),
+        rounded: false,
+    };
+    let board = TimberPeg {
+        timber,
+        support,
+        foot: FOOT,
+    };
+    let mut pilot = SpacelingAssembly::insert(
+        &mut world,
+        SPACELING,
+        Vec2::new(-0.36, 0.45),
+        0.,
+        SpacelingSpec::default(),
+    )
+    .unwrap();
+    let handle = ColliderId::new(timber.body.entity, ColliderRole::PRIMARY, 0);
+    let mut shape = ColliderSpec::cuboid(handle, timber.half.x, timber.half.y);
+    shape.density = engine_material::WOOD.density * 0.5;
+    assert!(world.insert_body(
+        timber.body,
+        BodySpec {
+            position: Vec2::new(0., 0.04),
+            ..Default::default()
+        },
+        &[shape],
+    ));
+    advance(&mut world, &mut pilot, 30);
+    assert!(board.floor_point(&pilot, &world, 1.).is_some());
+    assert!(board.fasten_floor(&pilot, &mut world, 1.));
+    // Overload the connection with a real force so it severs while its record
+    // stays in world.connections.
+    for _ in 0..30 {
+        assert!(world.apply_force(timber.body, Vec2::new(0., 1e5), true));
+        advance(&mut world, &mut pilot, 1);
+        world.clear_body_forces(timber.body);
+        if world
+            .connection(FOOT)
+            .is_some_and(|record| record.failure.is_some())
+        {
+            break;
+        }
+    }
+    assert!(
+        world
+            .connection(FOOT)
+            .is_some_and(|record| record.failure.is_some()),
+        "expected foot connection to sever"
+    );
+    assert!(world.set_pose(timber.body, Vec2::new(0., 0.04), 0., true));
+    advance(&mut world, &mut pilot, 30);
+    assert!(board.floor_point(&pilot, &world, 1.).is_none());
+    assert!(board.fastening_point(&pilot, &world, 1.).is_none());
+}
+
+#[test]
+fn stack_fit_uses_sawn_stock_depth_and_guards_clamp_bounds() {
+    let (mut world, support) = moving_floor(0., Vec2::ZERO, 6.);
+    let lower = LooseWood {
+        body: BodyId::new(FOOT.entity, BodyRole::PRIMARY),
+        half: Vec2::new(0.25, 0.25),
+        rounded: false,
+    };
+    assert!(lower.insert(
+        &mut world,
+        BodySpec {
+            position: Vec2::new(0., 0.25),
+            ..Default::default()
+        }
+    ));
+    let lower_peg = TimberPeg {
+        timber: lower,
+        support,
+        foot: FOOT,
+    };
+    let mut pilot = SpacelingAssembly::insert(
+        &mut world,
+        SPACELING,
+        Vec2::new(-0.55, 0.45),
+        0.,
+        SpacelingSpec::default(),
+    )
+    .unwrap();
+    advance(&mut world, &mut pilot, 30);
+    assert!(lower_peg.fasten(&pilot, &mut world, 1.));
+
+    // Sawn upper plank (half.y = 0.0375 from 0.50 m deep stock) resting near the clamp edge.
+    let upper_half = Vec2::new(0.075, 0.0375);
+    let upper = LooseWood {
+        body: BodyId::new(SEAM.entity, BodyRole::PRIMARY),
+        half: upper_half,
+        rounded: false,
+    };
+    let mut shape = ColliderSpec::cuboid(
+        ColliderId::new(upper.body.entity, ColliderRole::PRIMARY, 0),
+        upper_half.x,
+        upper_half.y,
+    );
+    shape.density = engine_material::WOOD.density * 0.5;
+    assert!(world.insert_body(
+        upper.body,
+        BodySpec {
+            position: Vec2::new(0.049999926, 0.5 + upper_half.y),
+            ..Default::default()
+        },
+        &[shape],
+    ));
+    advance(&mut world, &mut pilot, 30);
+    let stack = TimberStack {
+        lower,
+        support: FOOT,
+        upper: upper.into(),
+    };
+    // Must not panic even at the tightest clamp boundary; verify stock depth when fitted.
+    let _ = stack.fitting_point(&pilot, &world, 1.);
+
+    // Move to a normal 0.50 m sawn plank (half.y = 0.0375 from 0.50 m deep stock)
+    // and verify depth reflects the 0.50 m stock (half = 0.25), not upper.half.y.
+    assert!(world.remove_entity(SEAM.entity));
+    let wide_half = Vec2::new(0.25, 0.0375);
+    let wide = LooseWood {
+        body: BodyId::new(SEAM.entity, BodyRole::PRIMARY),
+        half: wide_half,
+        rounded: false,
+    };
+    let mut wide_shape = ColliderSpec::cuboid(
+        ColliderId::new(wide.body.entity, ColliderRole::PRIMARY, 0),
+        wide_half.x,
+        wide_half.y,
+    );
+    wide_shape.density = engine_material::WOOD.density * 0.5;
+    assert!(world.insert_body(
+        wide.body,
+        BodySpec {
+            position: Vec2::new(0., 0.5 + wide_half.y),
+            ..Default::default()
+        },
+        &[wide_shape],
+    ));
+    advance(&mut world, &mut pilot, 30);
+    let wide_stack = TimberStack {
+        lower,
+        support: FOOT,
+        upper: wide.into(),
+    };
+    assert!(wide_stack.fasten(&pilot, &mut world, 1., SEAM));
+    let pin = world.connection(SEAM).unwrap().connection.beam();
+    assert!(
+        (pin.thickness - 0.25).abs() < 1e-4,
+        "expected stock half-depth 0.25, got {}",
+        pin.thickness
+    );
+}

@@ -139,7 +139,8 @@ impl Fastening {
         // Store the deck first. A pilot at the other board can
         // then use the same tool without disturbing the first peg.
         let peg = if roof.floor_unpin_point(pilot, world, facing).is_some()
-            || (deck.anchored(world) && deck.floor_unpin_point(pilot, world, facing).is_none())
+            || (deck.floor_unpin_point(pilot, world, facing).is_none()
+                && deck.floor_point(pilot, world, facing).is_none())
         {
             roof
         } else {
@@ -187,7 +188,7 @@ impl Fastening {
             if !self.press(point, dt) {
                 return false;
             }
-            *self = Self::default();
+            self.wait_for_release();
             return true;
         }
         let withdraw = stand.anchored(world);
@@ -202,14 +203,22 @@ impl Fastening {
             if stand.mill_stance(pilot, world, mill.jet).is_some()
                 && let Some(head) = stand.unpinning_point(pilot, world, facing)
             {
-                if self.press(head, dt) && stand.unpin(pilot, world, facing) {
-                    self.wait_for_release();
+                if self.press(head, dt) {
+                    if stand.unpin(pilot, world, facing) {
+                        self.wait_for_release();
+                    } else {
+                        *self = Self::default();
+                    }
                 }
                 return false;
             }
         } else if let Some((hand, anchor)) = stand.mill_fit(pilot, world, mill.jet, facing) {
-            if self.press(hand, dt) && world.insert_anchor(stand.foot, anchor).is_ok() {
-                self.wait_for_release();
+            if self.press(hand, dt) {
+                if world.insert_anchor(stand.foot, anchor).is_ok() {
+                    self.wait_for_release();
+                } else {
+                    *self = Self::default();
+                }
             }
             return false;
         }
@@ -384,7 +393,7 @@ impl ShelterBuilder {
         let target = inside + 0.5 * v.trim.max(0.) * spec.walk_speed;
         let close = v.here.x >= target - 0.005;
         if v.deck.is_none() {
-            if reachable || v.there(inside) {
+            if reachable || (v.there(inside) && facing * v.side > 0.) {
                 return HandAction::default();
             }
         } else if (close || self.steady > 0.) && reachable {
@@ -393,7 +402,7 @@ impl ShelterBuilder {
         }
         self.steady = 0.;
         self.aim(v, target, spec.half_height() + v.deck_height);
-        if v.deck.is_some() && close && facing * v.side < 0. {
+        if close && facing * v.side < 0. {
             HandAction {
                 walk: v.side * 0.015,
                 ..Default::default()

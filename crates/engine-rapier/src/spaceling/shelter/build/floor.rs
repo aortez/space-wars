@@ -83,6 +83,7 @@ impl ShelterBuilder {
             return None;
         }
         if facing * v.side < 0. {
+            self.aim(v, x, height);
             input.walk = 0.025 * v.side;
         }
         Some(input)

@@ -206,6 +206,7 @@ pub struct ShelterBuilder {
     stage: BuildStage,
     elapsed: f32,
     steady: f32,
+    airborne: bool,
     roof: bool,
     // Footing-local origin and the direction to the first pickup.
     start: Option<(Vec2, f32)>,
@@ -258,6 +259,7 @@ impl ShelterBuilder {
         self.stage = stage;
         self.elapsed = 0.;
         self.steady = 0.;
+        self.airborne = false;
     }
 
     fn view(
@@ -279,14 +281,35 @@ impl ShelterBuilder {
             None => {
                 let (at, _) = world.nearest_boundary_point(support, base)?;
                 // A yard can be pegged from inside, opposite the pickup.
-                // Once the wall is up the roof stock marks the inside.
-                // For a partially seated block fall back to the original peg.
-                let marker = if site.wall_up(world) {
+                // Once the wall is up the roof stock marks the inside,
+                // unless the roof is already mounted over the wall.
+                // For a partially seated block prefer the inside stock
+                // before falling back to the original peg.
+                let base_width = site.base.size(world, up)?.x;
+                let roof_is_inside = (branch - base).dot(right(up)).abs() >= base_width;
+                let marker = if site.roof_up(world) {
+                    if let Some(floor_peg) = site.floor
+                        && let Some(floor_pos) =
+                            world.motion(floor_peg.timber.body).map(|m| m.position)
+                    {
+                        base + (base - floor_pos)
+                    } else if let Some(ends) = site.roof.ends
+                        && let Some(near_pos) = world.motion(ends[1].plank.body).map(|m| m.position)
+                    {
+                        base + (base - near_pos)
+                    } else {
+                        world.connection_pose(site.base.foot)?.0
+                    }
+                } else if site.wall_up(world) {
                     base + (base - branch)
                 } else if site.base.anchored(world)
-                    && (block - base).dot(right(up)).abs() < site.base.size(world, up)?.x
+                    && (block - base).dot(right(up)).abs() < base_width
                 {
-                    world.connection_pose(site.base.foot)?.0
+                    if roof_is_inside {
+                        base + (base - branch)
+                    } else {
+                        world.connection_pose(site.base.foot)?.0
+                    }
                 } else {
                     block
                 };
@@ -493,6 +516,7 @@ impl ShelterBuilder {
                         Cross
                     });
                 } else if facing * v.side > 0. {
+                    self.aim(&v, 0., floor);
                     input.walk = -v.side * 0.02;
                 }
             }
@@ -576,7 +600,7 @@ impl ShelterBuilder {
                     && v.wall.y < 0.78 + v.rise()
                     && world
                         .motion(site.block.body)
-                        .is_some_and(|block| block.angular_velocity.abs() < 0.35)
+                        .is_some_and(|block| (block.angular_velocity - v.spin).abs() < 0.35)
                 {
                     // A leaning post can hide a flush seam from the
                     // other side. Use this side if it already fits.

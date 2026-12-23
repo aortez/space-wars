@@ -107,8 +107,12 @@ impl LoftBuilder {
             });
         }
         let near = view.x < 4.5;
-        let recharge =
-            !suit.grounded() && view.y >= 0.35 && suit.energy < 0.75 && (near || self.cruise);
+        let recharge = !suit.grounded()
+            && view.y >= 0.35
+            && ((suit.energy < 0.75 && (near || self.cruise))
+                || (self.needs_landing && suit.energy < EXIT_CHARGE));
+        let landing_under_roof =
+            covered && grip.is_none() && !suit.grounded() && view.y >= 0.35 && near;
         // The deck can land under its roof. On final approach to the
         // upper branch, dropping the roof can put it under the boots.
         // Set it down normally if we need to land there anyway.
@@ -137,7 +141,7 @@ impl LoftBuilder {
                 return Some(view.deliver(elapsed, true));
             }
         }
-        if recharge {
+        if recharge || landing_under_roof {
             let height = if view.x > 0.7 { 0.66 } else { 0.41 };
             let speed = if near { 3. } else { recovery::CRUISE };
             let mut action = view.fly(0.38, height, speed, 5.);
@@ -215,7 +219,11 @@ impl LoftBuilder {
             } else {
                 self.pull = Pull::Across;
                 self.withdrawing = false;
-                if self.storing_deck() {
+                if loft.intact(world) {
+                    self.delivery = Delivery::Deck;
+                    self.cruise = false;
+                    self.begin(Return);
+                } else if self.storing_deck() {
                     if !loft.deck_on_ledge(world, suit.up) {
                         return None;
                     }

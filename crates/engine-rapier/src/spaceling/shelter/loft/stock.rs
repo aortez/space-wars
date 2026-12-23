@@ -124,7 +124,9 @@ impl LoftBuilder {
         // If the shower catches the last press on the deck, spend
         // only the remainder of the same two seconds on a nearby roof.
         let deck = loft.stock_peg();
-        let second = self.stage == SaveStock && !self.working_on_deck() && deck.anchored(world);
+        let second = self.stage == SaveStock
+            && !self.working_on_deck()
+            && (deck.anchored(world) || self.withdrawing);
         let peg = if second {
             loft.on_bank(loft.roof)
         } else {
@@ -177,8 +179,9 @@ impl LoftBuilder {
         } else if !grounded || pilot.grip(world).is_some() {
             return None;
         } else if peg.anchored(world) {
+            let deck_x = view.across(world.motion(deck.timber.body)?.position);
             match loft.inspect(pilot, world)? {
-                BoardWork::PullFree(mark) if view.across(mark) < view.x => {
+                BoardWork::PullFree(mark) if view.across(mark) < deck_x => {
                     if suit.energy >= 0.995 {
                         self.begin(CrossBank);
                         input.jump_held = true;
@@ -208,7 +211,7 @@ impl LoftBuilder {
         } else {
             SETBACK + pilot.spec().radius
         };
-        if !self.withdrawing && (view.x - x).abs() > reach {
+        if (view.x - x).abs() > reach {
             if self.stage == SaveStock {
                 self.evacuate();
                 return self.depart(loft, pilot, world, facing, view);

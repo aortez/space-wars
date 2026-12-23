@@ -557,10 +557,9 @@ interruption of an active lift. Version 1 walking and jumping actions remain
 readable. Version 2 adds held shove input, version 3 adds the grip button,
 version 4 adds the scene switch, version 5 adds the builder toggle,
 version 6 adds the counterweight button, version 7 adds the search
-button and version 8 adds the fastening control. Observation version 9
-includes the search layout, selected piece,
+button and version 8 adds the fastening control. Observation version 10 includes the search layout, selected piece,
 last sightings and failed attempts alongside the version 8 hand, scene,
-wood, pilot and bank readings. Version 10 includes construction. During
+wood, pilot and bank readings. Version 11 includes construction. During
 a live visit, `spacewars-cli status` reports the layout and builder stage.
 In Spliced roof, watch `shelter_planks` rise to three, then
 `shelter_beam` and finally `shelter_roof` turn true.

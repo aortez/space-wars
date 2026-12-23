@@ -40,6 +40,7 @@ pub struct Gatherer {
     stage: GatherStage,
     elapsed: f32,
     steady: f32,
+    airborne: bool,
     hand: Option<Vec2>,
     goal: Option<NavigationGoal>,
 }
@@ -62,6 +63,7 @@ impl Gatherer {
         self.stage = stage;
         self.steady = 0.;
         self.elapsed = 0.;
+        self.airborne = false;
     }
 
     pub fn decide(
@@ -122,17 +124,20 @@ impl Gatherer {
         match self.stage {
             CrossPost | CrossLog => {
                 if suit.grounded() {
-                    if self.steady > 0. {
+                    if self.airborne {
                         self.begin(if self.stage == CrossPost {
                             MakeRoom
                         } else {
                             Cut
                         });
+                    } else if self.steady > 0. {
+                        self.steady = 0.;
                     } else if suit.energy >= 0.99 && suit.relative_speed.abs() < 0.1 {
                         self.steady = self.elapsed;
                         input.jump_held = true;
                     }
                 } else {
+                    self.airborne = true;
                     let x = if self.stage == CrossPost {
                         // Put the boots between the first board and the post.
                         -0.5 * base.size(world, up)?.x - pilot.spec().radius - 0.09
@@ -192,7 +197,8 @@ impl Gatherer {
                 } else if self.stage == Catch {
                     input.toggle = true;
                     self.begin(Haul);
-                } else if suit.support?.collider == base.support && suit.relative_speed.abs() < 0.1
+                } else if suit.support.is_some_and(|s| s.collider == base.support)
+                    && suit.relative_speed.abs() < 0.1
                 {
                     self.hand = point;
                 }

@@ -230,3 +230,51 @@ fn hand_a_parked_mill_back_to_the_builder() {
     assert_eq!(state.spaceling_snapshot().knockdowns, 0);
     assert_eq!(state.construction().unwrap().stage(), BuildStage::Inside);
 }
+
+#[test]
+fn mill_foot_joint_is_distinct_from_first_spliced_plank_seam() {
+    let mut state = yard(Layout::Spliced);
+    let foot = sled(&state).stand.foot;
+    for _ in 0..4 * CYCLE {
+        walk(&mut state, 0., 1);
+        if sled(&state).full() {
+            break;
+        }
+    }
+    assert!(sled(&state).full());
+    let site = state.site().unwrap();
+    let ends = site.roof.ends.unwrap();
+    assert_ne!(foot, ends[0].seam);
+    assert_ne!(foot, ends[1].seam);
+}
+
+#[test]
+fn builder_handoff_while_grip_held_does_not_swallow_release_pulse() {
+    let mut state = yard(Layout::Construction);
+    // Walk up to the base timber, grip it manually, then hand control to
+    // the builder while grip_was_held is still true from the previous tick.
+    let base = state.site().unwrap().base.timber.body;
+    let at = state.physics.motion(base).unwrap().position;
+    assert!(state.physics.set_pose(
+        state.spaceling.body(),
+        Vec2::new(at.x - 0.52, 0.45),
+        0.,
+        true,
+    ));
+    walk(&mut state, 0.02, 1);
+    walk(&mut state, 0., 20);
+    hold(
+        &mut state,
+        SpacelingLabAction {
+            grip_held: true,
+            ..Default::default()
+        },
+        2,
+    );
+    assert!(state.grip().is_some());
+    // Release grip and press builder toggle on the next tick; grip_was_held
+    // is true entering this tick, and the builder must still release the grip.
+    hold(&mut state, builder_button(), 1);
+    walk(&mut state, 0., 3);
+    assert!(state.grip().is_none());
+}

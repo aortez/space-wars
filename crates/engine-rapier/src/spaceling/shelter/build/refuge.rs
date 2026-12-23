@@ -117,6 +117,7 @@ impl ShelterBuilder {
         {
             return false;
         }
+        self.setback = 0.;
         self.begin(if site.intact(world) { Return } else { Reanchor });
         true
     }
@@ -380,6 +381,7 @@ impl ShelterBuilder {
             // The same job remembers the doorway and the original
             // eave height. Never walk back into a collapsed shelter.
             if flood && !self.unsafe_roof(site, pilot, world) {
+                self.setback = 0.;
                 self.begin(Return);
             } else {
                 self.begin(Outside);
