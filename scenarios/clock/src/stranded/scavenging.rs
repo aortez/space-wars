@@ -526,7 +526,16 @@ pub(super) fn resting(world: &PhysicsWorld, wood: BodyId, motion: BodyMotion) ->
 }
 
 impl Stranded {
-    pub(crate) fn hand(&self) -> Option<Vec2> {
+    /// Draw the arm at the live joint even while walking or flying.
+    /// An empty hand can still be working a tool or driving a peg.
+    pub(crate) fn hand_pose(&self, world: Option<&PhysicsWorld>) -> Option<Vec2> {
+        world
+            .and_then(|physics| self.spaceling.grip(physics))
+            .map(|grip| grip.point)
+            .or_else(|| self.hand())
+    }
+
+    pub(super) fn hand(&self) -> Option<Vec2> {
         self.workshop
             .as_ref()
             .and_then(|shop| shop.hand)
@@ -800,15 +809,28 @@ impl Stranded {
         world: &mut PhysicsWorld,
         around: Surroundings<'_>,
     ) -> bool {
-        if around.quiet_floor()
-            || (around.raining()
-                && around.rain_panels
-                && self
-                    .workshop
-                    .as_ref()
-                    .is_some_and(workshop::Workshop::occupied))
-        {
+        if around.quiet_floor() {
             return false;
+        }
+        if around.raining() && around.rain_panels {
+            if self.flight.is_some_and(|f| f.launched)
+                && let Some(mut shop) = self.workshop.take()
+            {
+                shop.rain_on_crossing(self, world, around);
+                self.workshop = Some(shop);
+            }
+            if self
+                .workshop
+                .as_ref()
+                .is_some_and(|shop| shop.manages_exit(self, world, around))
+            {
+                return false;
+            }
+        }
+        if around.raining()
+            && let Some(shop) = &mut self.workshop
+        {
+            shop.defer_pickup(self.age);
         }
         let mut step_back = false;
         if around.raining()

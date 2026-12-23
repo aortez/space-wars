@@ -1094,10 +1094,19 @@ impl Stranded {
         let crowded = self.age >= self.wary && (near(self.place.feet()) || near(self.feet));
         // Under a roof the pilot checks the real joints, eave and water
         // level. Walk out of the doorway before lighting the pack.
-        if let Some(shop) = self.workshop.as_mut().filter(|s| s.occupied()) {
-            if crowded {
+        if self
+            .workshop
+            .as_ref()
+            .is_some_and(|shop| shop.manages_exit(self, world, around))
+        {
+            if crowded && let Some(shop) = &mut self.workshop {
                 shop.evacuate();
             }
+            return;
+        }
+        // Postpone the pickup. The dry log can still give the pilot
+        // a place to recharge before the climb to cover.
+        if !crowded && around.raining() && self.landing_on_log(world, around) {
             return;
         }
         // An exposed pilot in rain tries its own step first. If the wood
@@ -1236,7 +1245,20 @@ impl Stranded {
         flag: &mut Option<Flag>,
     ) -> Option<Gone> {
         if let Some(shop) = &self.workshop {
-            world.clear_body_forces(shop.jet.body());
+            let motor = shop.jet.body();
+            // A washed-out mill can lose the motor with the timber.
+            // Stop its fall but keep its slot until the pilot leaves.
+            // Removing it mid-visit can reorder the remaining contacts
+            // and change how an unrelated tread settles on a digit.
+            if world
+                .body_solid_bounds(motor)
+                .is_some_and(|(_, top)| top.y < self.layout.debris_cutoff())
+                && world.joints_on(motor).next().is_none()
+            {
+                world.set_body_enabled(motor, false);
+            } else {
+                world.clear_body_forces(motor);
+            }
         }
         self.age += 1;
         let age = self.age;

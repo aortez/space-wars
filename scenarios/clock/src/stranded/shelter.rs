@@ -2,6 +2,7 @@
 //! Remember where runoff collected, even after it drips away.
 mod gauge;
 mod levels;
+mod tide;
 
 use super::*;
 use crate::{
@@ -55,6 +56,7 @@ pub(super) enum Refuge {
 
 #[derive(Default)]
 pub(super) struct Shelter {
+    pub(super) bank: tide::FloodLine,
     visits: BTreeMap<Footing, ShelterHistory>,
     /// Count observed changes even after the old surfaces are gone.
     changes: [u8; DIGIT_SLOT_COUNT],
@@ -376,6 +378,7 @@ impl Stranded {
         if rain.tick == 1 {
             self.shelter.begin_shower();
         }
+        self.shelter.bank.observe(rain);
         let (Some(site), Some(contact)) = (self.perch, suit.support) else {
             return;
         };

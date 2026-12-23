@@ -6,6 +6,9 @@ use std::f32::consts::FRAC_PI_2;
 
 fn dry_bank() -> ClockState {
     let mut state = Bank::West.timber();
+    // Exercise the bank plan when the high-water mark is unknown. The
+    // treehouse tests keep this observation.
+    spaceling_mut(&mut state).shelter.bank = Default::default();
     wait_for(&mut state, Work::Tested, 65);
     state
 }

@@ -22,7 +22,9 @@ const CONTACT_GAP: f32 = 0.01;
 /// a whole assembly in free fall do not qualify. Bound the walk even
 /// if the stock contains a cycle.
 fn supported(world: &PhysicsWorld, mut body: BodyId) -> bool {
-    for _ in 0..PIECES {
+    // A board can reach the ground through a whole tree. Only the
+    // board consumes a drop collider, regardless of the path length.
+    for _ in 0..world.body_count() {
         let solid = ColliderId::new(body.entity, ColliderRole::PRIMARY, 0);
         if world.surface_contacts(solid).any(|c| c.normal.y > 0.8) {
             return true;

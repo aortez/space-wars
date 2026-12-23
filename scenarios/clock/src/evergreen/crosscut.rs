@@ -69,6 +69,10 @@ impl Evergreen {
         self.next_deck(world, wood, PlankCut::Tread).is_some()
     }
 
+    pub(crate) fn can_saw_floor(&self, world: &PhysicsWorld, wood: BodyId) -> bool {
+        self.next_deck(world, wood, PlankCut::Floor).is_some()
+    }
+
     pub(crate) fn saw_plank(
         &mut self,
         world: &mut PhysicsWorld,

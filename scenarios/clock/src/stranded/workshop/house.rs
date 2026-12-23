@@ -1,11 +1,12 @@
-//! A saw without a useful digit delivery can supply a house on the bank.
-//! The heavy tip of the workshop log stays on the ground. The pilot must
-//! still mill the roof, set the post and fetch a second block before it
-//! has all the material the shared builder requires.
+//! When a digit delivery isn't useful, choose a home for the mill's timber.
+//! The two plans share the saw, pilot controls and physical fastening work.
+mod bank;
+mod loft;
 mod timber;
 
 use super::*;
 use crate::evergreen::{Cut, Evergreen, house_pin as pin};
+use bank::{Bank, suitable};
 use engine_rapier::{
     spaceling::{
         grip::HandAction,
@@ -16,21 +17,27 @@ use engine_rapier::{
                 BuildStage, Fastening, ShelterBuilder, ShelterSite,
                 stock::{Chock, Gatherer},
             },
-            mill::Sawyer,
+            loft::LoftStage,
+            mill::{MillView, Sawyer},
         },
     },
     tree::{Crosscut, LooseWood},
 };
+use loft::{TimberJob, Treehouse};
+
+fn timber_handle(id: ColliderId) -> bool {
+    canonical::EVERGREEN.contains(&id.entity.value())
+}
+
+enum Home {
+    Bank(Box<Bank>),
+    Tree(Treehouse),
+}
 
 pub(super) struct House {
-    base: TimberPeg,
-    log: BodyId,
+    home: Home,
     planks: Vec<LooseWood>,
-    block: Option<LooseWood>,
     sawyer: Sawyer,
-    gatherer: Gatherer,
-    chock: Option<Chock>,
-    builder: ShelterBuilder,
     fastening: Fastening,
     cut_ready: bool,
     exit: Option<f32>,
@@ -44,44 +51,19 @@ impl House {
         bench: TestStand,
         side: f32,
     ) -> Option<Box<Self>> {
-        let tip = pilot.trip?.stump()?;
-        let timber = around
-            .grove
-            .iter()
-            .find_map(|tree| tree.loose_tip(world, tip))?;
-        let base = TimberPeg {
-            timber,
-            foot: pin(tip),
-            support: bench.support,
+        let home = if let Some(tree) = Treehouse::survey(pilot, world, around, bench, side) {
+            Home::Tree(tree)
+        } else {
+            Home::Bank(Box::new(Bank::survey(pilot, world, around, bench, side)?))
         };
-        let post = world.motion(tip)?.position;
-        let log = around
-            .grove
-            .iter()
-            .flat_map(|tree| tree.loose_segments(world))
-            .filter(|&log| log != tip && suitable(world, around.grove, log, side))
-            .filter_map(|log| {
-                let distance = (post.x - world.motion(log)?.position.x) * side;
-                // Allow a boot push, a landing, and room for a lifting grip.
-                (3.5..=7.).contains(&distance).then_some((log, distance))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))?
-            .0;
-        let plan = Self {
-            base,
-            log,
+        Some(Box::new(Self {
+            home,
             planks: Vec::with_capacity(3),
-            block: None,
             sawyer: Sawyer::default(),
-            gatherer: Gatherer::default(),
-            chock: None,
-            builder: ShelterBuilder::from_mill(),
             fastening: Fastening::default(),
             cut_ready: false,
             exit: None,
-        };
-        plan.clear(pilot, world, around, bench, side)
-            .then(|| Box::new(plan))
+        }))
     }
 
     pub(super) fn clear(
@@ -92,129 +74,106 @@ impl House {
         bench: TestStand,
         side: f32,
     ) -> bool {
-        let tip = self.base.timber;
-        let (Some(stump), Some(deck), Some(log)) = (
-            world.motion(tip.body),
-            world.motion(bench.timber.body),
-            world.motion(self.log),
-        ) else {
-            return false;
-        };
-        let floor = pilot.layout.floor_y;
-        let gap = (deck.position.x - stump.position.x) * side;
-        let from = log.position.x + side * 0.5;
-        let except = [
-            body().entity,
-            self.log.entity,
-            tip.body.entity,
-            bench.timber.body.entity,
-            bench.clamp.entity,
-        ];
-        // Room between the post and motor for all three boards and a
-        // landing. Check the whole air lane, including the hanging beam.
-        (3.5..=5.5).contains(&gap)
-            && (3.5..=7.).contains(&((stump.position.x - log.position.x) * side))
-            && tip.half == Vec2::new(0.25, 0.25)
-            && bench.timber.half == tip.half
-            && !Carry::can_lift(world.body_mass(tip.body).unwrap_or_default(), pilot.fall)
-            && scavenging::resting(world, tip.body, stump)
-            && world.joints_on(tip.body).next().is_none()
-            && around
-                .grove
-                .iter()
-                .any(|tree| tree.can_saw(world, bench.timber.body))
-            && suitable(world, around.grove, self.log, side)
-            && [from, stump.position.x, deck.position.x]
-                .into_iter()
-                .all(|x| pilot.safe_workshop_spot(Vec2::new(x, floor), around))
-            && scavenging::lane_clear(world, &except, from, deck.position.x, floor, 3.2)
-    }
-
-    /// Look back into the original pile as the block comes away.
-    /// A broken branch can share a collision group with the donor
-    /// until the two have actually separated. Only take a visible
-    /// end that is lying on the ground and has no hinges left.
-    fn snag(&self, world: &PhysicsWorld, pilot: &SpacelingAssembly) -> Option<Chock> {
-        let block = self.block?;
-        let pile = self.log.entity;
-        let (id, mark) = pilot
-            .visible_material(world, |c| {
-                c.entity != pile
-                    && canonical::EVERGREEN.contains(&c.entity.value())
-                    && world.piece_of(c.entity) == Some(pile.value())
-            })
-            .into_iter()
-            .next()?;
-        let timber = BodyId::new(PhysicsId::new(id), BodyRole::PRIMARY);
-        let motion = world.motion(timber)?;
-        (world.joints_on(timber).next().is_none() && scavenging::resting(world, timber, motion))
-            .then(|| Chock::new(timber, mark, block))
-    }
-
-    fn site(&self) -> Option<ShelterSite> {
-        let [far, middle, near] = self.planks[..] else {
-            return None;
-        };
-        let block = self.block?;
-        Some(ShelterSite {
-            base: self.base,
-            block,
-            floor: None,
-            inside_foot: None,
-            roof: TimberBeam {
-                middle,
-                ends: Some([far, near].map(|plank| TimberEnd {
-                    plank,
-                    seam: pin(plank.body),
-                })),
-            },
-            wall_joint: pin(block.body),
-            roof_joint: pin(middle.body),
-        })
+        match &self.home {
+            Home::Bank(h) => h.clear(pilot, world, around, bench, side),
+            Home::Tree(h) => Treehouse::survey(pilot, world, around, bench, side)
+                .is_some_and(|now| now.site == h.site),
+        }
     }
 }
 
-// A full loose segment, bare end toward the post. Ask the grove what
-// this particular cut would weigh, including the width of the branch.
-fn suitable(world: &PhysicsWorld, grove: &[Evergreen], log: BodyId, side: f32) -> bool {
-    let Some(motion) = world.motion(log) else {
-        return false;
-    };
-    motion.angle.sin() * side > 0.98
-        && scavenging::resting(world, log, motion)
-        && world.joints_on(log).next().is_none()
-        && grove
-            .iter()
-            .find_map(|t| t.offcut(world, log, Cut::Log(Crosscut::Half)))
-            .is_some_and(|shape| {
-                shape.width == 0.5
-                    && shape.length == 0.5
-                    && Carry::can_lift(shape.mass.mass, -world.gravity().y)
-            })
+impl Stranded {
+    /// A peg can come out after the pilot steps off the branch.
+    /// Even if work stops, the suit still needs to brake for the bank.
+    pub(super) fn finish_exit(&mut self, world: &PhysicsWorld, around: Surroundings<'_>) {
+        if self.flight.is_none()
+            && around.quiet_floor()
+            && let Some(to) = self.house_landing(world, around, self.feet.x)
+            && self.can_divert_to(world, to)
+        {
+            self.fly(Place::Floor(to));
+        }
+    }
+
+    fn house_landing(
+        &self,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+        x: f32,
+    ) -> Option<Vec2> {
+        let to = self.house_footing(world, around, x)?;
+        self.clear_crossing(world, to + Vec2::Y * 1.5).then_some(to)
+    }
+
+    fn landing_radius(&self) -> f32 {
+        self.spaceling.spec().radius + 0.12
+    }
+
+    fn house_footing(
+        &self,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+        x: f32,
+    ) -> Option<Vec2> {
+        let to = self.ground(world, around, x)?;
+        let radius = self.landing_radius();
+        (self.safe_workshop_spot(to, around)
+            && self.reachable(world, to)
+            && scavenging::lane_clear(world, &[body().entity], x - radius, x + radius, to.y, 2.))
+        .then_some(to)
+    }
 }
 
 impl Workshop {
     #[cfg(test)]
     pub(in crate::stranded) fn site(&self) -> Option<ShelterSite> {
-        self.house.as_ref()?.site()
+        let plan = self.house.as_ref()?;
+        let Home::Bank(bank) = &plan.home else {
+            return None;
+        };
+        bank.site(&plan.planks)
     }
 
-    pub(in crate::stranded) fn occupied(&self) -> bool {
+    pub(in crate::stranded) fn manages_exit(
+        &self,
+        pilot: &Stranded,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+    ) -> bool {
         matches!(self.stage, Stage::Inside | Stage::Evacuating)
             || (matches!(self.stage, Stage::Building | Stage::Returning)
-                && self.house.as_ref().is_some_and(|h| h.builder.in_doorway()))
+                && self.house.as_ref().is_some_and(|h| match &h.home {
+                    Home::Bank(h) => h.builder.in_doorway(),
+                    // Stay with the pilot's own flight controls while
+                    // delivering a plank or leaving a moving branch.
+                    Home::Tree(tree) => {
+                        tree.builder.stage() != LoftStage::Outside
+                            || (self.stage == Stage::Building && tree.at_mill())
+                            || ((tree.securing_mill() || tree.visiting_mill())
+                                && pilot.dry_landing(around).is_some())
+                            // The panel can sink below the old mark as
+                            // the boots approach it. Finish braking over
+                            // a real, reachable patch of dry floor.
+                            || (tree.visiting_mill() && pilot.recharge_stop(world, around).is_some())
+                    }
+                }))
     }
 
     pub(in crate::stranded) fn evacuate(&mut self) {
         if let Some(house) = self.house.as_mut() {
-            house.builder.evacuate();
+            match &mut house.home {
+                Home::Bank(home) => home.builder.evacuate(),
+                Home::Tree(home) => home.evacuate(),
+            }
         }
     }
 
     /// The floor can change from a slab to a pair of panels or back
     /// again. Follow only the real anchor under this particular house.
     fn follow_floor(&mut self, world: &PhysicsWorld) -> Option<()> {
-        let house = self.house.as_mut()?;
+        let Home::Bank(house) = &mut self.house.as_mut()?.home else {
+            return Some(());
+        };
         if let Some(anchor) = world.connection(house.base.foot)
             && anchor.failure.is_none()
             && anchor.body == house.base.timber.body
@@ -226,25 +185,69 @@ impl Workshop {
         Some(())
     }
 
-    /// Return to the last safe spot beyond the door. Whether there
-    /// is still a house to live in is a question for after landing.
+    /// Return to the door or to the next piece of work. Check the
+    /// actual footing and anchors again after the flight.
     pub(super) fn return_home(
         &mut self,
         pilot: &mut Stranded,
         world: &PhysicsWorld,
         around: Surroundings<'_>,
     ) -> Option<()> {
-        let x = self.house.as_ref()?.exit?;
-        let to = pilot.ground(world, around, x)?;
-        let radius = pilot.spaceling.spec().radius + 0.12;
-        if !pilot.safe_workshop_spot(to, around)
-            || !pilot.reachable(world, to)
-            || !pilot.clear_crossing(world, to + Vec2::Y * 1.5)
-            || !scavenging::lane_clear(world, &[body().entity], x - radius, x + radius, to.y, 2.)
-        {
-            return None;
+        // After leaving a digit the pilot can be standing at a
+        // Place::Floor high above the bank. Only fly the low crossing
+        // when the boots are actually on the bank.
+        let on_bank = pilot
+            .spaceling
+            .snapshot(world)?
+            .support
+            .is_some_and(|s| around.floor_surface(s.collider));
+        let plan = self.house.as_mut()?;
+        let (to, over_wood) = match &mut plan.home {
+            Home::Bank(_) => (pilot.house_landing(world, around, plan.exit?)?, false),
+            Home::Tree(tree) => {
+                if let TimberJob::Replacing(lost) = tree.job {
+                    let Some(pair) = tree.surviving_pair(
+                        world,
+                        &pilot.spaceling,
+                        self.stand?.support,
+                        &plan.planks,
+                        lost,
+                    ) else {
+                        self.enter(Stage::Stopped, pilot.age);
+                        return None;
+                    };
+                    plan.planks.truncate(2);
+                    plan.planks.copy_from_slice(&pair);
+                    tree.job = TimberJob::Interrupted;
+                } else if tree.job == TimberJob::Interrupted {
+                    let mut loft = tree.loft(&plan.planks, self.stand?.support)?;
+                    loft.reassign(&pilot.spaceling, world);
+                    plan.planks
+                        .copy_from_slice(&[loft.deck.timber, loft.roof.timber]);
+                }
+                let mill = MillView {
+                    stand: self.stand?,
+                    jet: &self.jet,
+                    planks: &plan.planks,
+                };
+                let crossing = tree.over_wood(on_bank);
+                let landing = tree.landing(mill, pilot, world, around, plan.exit, on_bank);
+                if tree.job == TimberJob::Interrupted && landing.is_none() {
+                    self.enter(Stage::Stopped, pilot.age);
+                    return None;
+                }
+                (landing?, crossing)
+            }
+        };
+        if over_wood {
+            if !pilot.approach_wood(world, to, true) {
+                self.enter(Stage::Stopped, pilot.age);
+                return None;
+            }
+            pilot.cross_gate(to);
+        } else {
+            pilot.fly(Place::Floor(to));
         }
-        pilot.fly(Place::Floor(to));
         self.enter(Stage::Returning, pilot.age);
         Some(())
     }
@@ -255,7 +258,7 @@ impl Workshop {
         world: &mut PhysicsWorld,
         around: Surroundings<'_>,
     ) -> Option<()> {
-        if self.occupied() {
+        if self.manages_exit(pilot, world, around) {
             self.follow_floor(world)?;
             pilot.place = Place::Floor(pilot.feet);
         } else if !around.quiet_floor() || !matches!(pilot.place, Place::Floor(_)) {
@@ -270,10 +273,53 @@ impl Workshop {
             }
             _ => unreachable!(),
         };
+        if let Some(plan) = &mut self.house
+            && let Home::Tree(tree) = &mut plan.home
+        {
+            // From the lip the pilot is already airborne. Hand over
+            // the flight now, before the usual pause outside.
+            if self.stage == Stage::Evacuating
+                && next == Stage::Away
+                && tree.leave_for_mill(
+                    MillView {
+                        stand: self.stand?,
+                        jet: &self.jet,
+                        planks: &plan.planks,
+                    },
+                    pilot,
+                    world,
+                    around,
+                )
+            {
+                self.enter(Stage::Returning, pilot.age);
+                return Some(());
+            }
+            // A temporary peg can finish one trip while another stop
+            // is needed. The builder owns a direct flight to the deck.
+            if self.stage == Stage::Building
+                && next == Stage::Returning
+                && tree.builder.stage() == LoftStage::Outside
+            {
+                // Losing the short route back over a log can cancel a
+                // maintenance trip. Keep the completed house and try
+                // its usual approach after the pause on the bank.
+                let visiting = tree.visiting_mill();
+                let result = self.return_home(pilot, world, around);
+                if visiting && result.is_none() {
+                    self.enter(Stage::Away, pilot.age);
+                    pilot.pause_on_floor();
+                    return Some(());
+                }
+                return result;
+            }
+        }
         if self.stage != next {
             self.enter(next, pilot.age);
         }
         if next == Stage::Away {
+            // Leaving from well outside the lip can skip the last
+            // delivery input. Never take a load into the escape flight.
+            pilot.spaceling.release_grip(world);
             pilot.pause_on_floor();
             return Some(());
         }
@@ -285,11 +331,13 @@ impl Workshop {
         if pilot.phase != phase {
             pilot.enter(phase);
         }
-        pilot
-            .spaceling
-            .control_grip(world, &mut pilot.facing, action.walk, action.toggle, |c| {
-                canonical::EVERGREEN.contains(&c.entity.value())
-            });
+        pilot.spaceling.control_grip(
+            world,
+            &mut pilot.facing,
+            action.walk,
+            action.toggle,
+            timber_handle,
+        );
         pilot.control = SpacelingControl {
             walk: action.walk,
             jump_held: action.jump_held,
@@ -303,7 +351,10 @@ impl Workshop {
         world: &mut PhysicsWorld,
         around: Surroundings<'_>,
     ) -> Option<(Stage, HandAction)> {
-        let house = self.house.as_mut()?;
+        let plan = self.house.as_mut()?;
+        let Home::Bank(house) = &mut plan.home else {
+            return self.tend_loft(pilot, world, around);
+        };
         let facing = pilot.facing;
         let suit = &pilot.spaceling;
         let snapshot = suit.snapshot(world)?;
@@ -313,7 +364,10 @@ impl Workshop {
                 return None;
             }
             house.base.support = support;
-            if !house.builder.revisit(house.site()?, world, snapshot.up) {
+            if !house
+                .builder
+                .revisit(house.site(&plan.planks)?, world, snapshot.up)
+            {
                 return None;
             }
         }
@@ -330,7 +384,7 @@ impl Workshop {
             house.base.support = s.collider;
             house.builder.follow_support(house.base, world)?;
         }
-        let site = house.site()?;
+        let site = house.site(&plan.planks)?;
         // A roof can turn aside rain but cannot stop a rising pool.
         // A sinking panel gives earlier warning than wet boots.
         if around.raining()
@@ -361,7 +415,7 @@ impl Workshop {
                 if !interrupted && !site.intact(world) {
                     return None;
                 }
-                house.exit = Some(pilot.feet.x);
+                plan.exit = Some(pilot.feet.x);
                 return Some((Stage::Away, HandAction::default()));
             }
             BuildStage::Reanchor | BuildStage::Return if self.stage == Stage::Returning => {
@@ -372,8 +426,8 @@ impl Workshop {
             _ => Stage::Building,
         };
         let held = house.builder.fasten_held() && action == HandAction::default();
-        house.fastening.apply(site, suit, world, facing, held, DT);
-        self.hand = house.fastening.hand();
+        plan.fastening.apply(site, suit, world, facing, held, DT);
+        self.hand = plan.fastening.hand();
         Some((next, action))
     }
 }

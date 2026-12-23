@@ -111,8 +111,13 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
     let Some(spaceling) = &scene.spaceling else {
         return;
     };
-    if let Some(world) = state.arena.world() {
-        workshop::render(frame, world, spaceling, bounds);
+    let world = state.arena.world();
+    if let Some(world) = world {
+        // A motor on a tilting panel can lie below the closed bank.
+        // Follow it to the edge of the display, like its timber.
+        let mut workshop_bounds = bounds;
+        workshop_bounds.min.y = layout.bounds_min.y;
+        workshop::render(frame, world, spaceling, workshop_bounds);
     }
     let scale = spaceling.scale;
     let color = TEAMS[spaceling.slot];
@@ -147,7 +152,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
         narrow_beam(frame, feet, descent, beam, scale, bounds);
     }
     let pose = Pose {
-        hand: spaceling.hand(),
+        hand: spaceling.hand_pose(world),
         stride: spaceling.stride(),
         swim: (spaceling.phase == Phase::Swimming)
             .then(|| (spaceling.age - spaceling.since) as f32 / FIXED_HZ as f32),

@@ -540,9 +540,13 @@ impl Stranded {
             shop.enter(Stage::Unclamping, self.age);
         }
         let ongoing = shop.work(self, world, suit, around).is_some();
+        let leaving = shop.stage == Stage::Evacuating;
         self.workshop = Some(shop);
         if !ongoing {
             self.interrupt_workshop(world);
+            if leaving && !suit.grounded() {
+                self.finish_exit(world, around);
+            }
         }
         true
     }
@@ -568,13 +572,21 @@ impl Stranded {
         let Some(shop) = self.workshop.as_mut().filter(|s| s.active()) else {
             return;
         };
-        if !shop.converting()
+        // Only the temporary test stand comes apart on interruption.
+        // The grove owns any peg the builder put through a block.
+        if shop.house.is_none()
+            && !shop.converting()
             && let Some(stand) = shop.stand
             && !stand.secured(world, &shop.jet)
         {
             world.remove_connection(stand.foot);
         }
-        shop.enter(Stage::Stopped, self.age);
+        let next = if shop.interrupt_replacement() {
+            Stage::Away
+        } else {
+            Stage::Stopped
+        };
+        shop.enter(next, self.age);
         self.spaceling.release_grip(world);
         if let Some(flight) = &mut self.flight {
             flight.carry = None;

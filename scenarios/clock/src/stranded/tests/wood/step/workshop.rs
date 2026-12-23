@@ -9,6 +9,7 @@ use bank::Bank;
 mod bank;
 mod freight;
 mod house;
+mod loft;
 mod memory;
 mod pickup;
 mod sled;
