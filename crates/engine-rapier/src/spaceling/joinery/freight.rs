@@ -1,6 +1,6 @@
 //! Saw a plank from a grounded sled and carry it loose. The upper
 //! part keeps its identity. The motor stays on the lower part.
-use super::{Board, GAP, REACH, SpacelingAssembly, TestStand, right, solid};
+use super::{GAP, REACH, SpacelingAssembly, TestStand, right, solid};
 use crate::{
     thruster::{self, Thruster},
     tree::LooseWood,
@@ -41,11 +41,11 @@ impl TestStand {
         product: PlankCut,
     ) -> Option<Vec2> {
         let suit = self.operator(pilot, world)?;
-        let board = Board::resting(world, self.timber, self.support, suit.up)?;
-        let forward = self.low_mount(world, jet, &board, suit.up)?;
+        let (board, up) = self.resting_mill(world, suit.up)?;
+        let forward = self.low_mount(world, jet, &board, up)?;
         let at = board.center - forward * board.half_width
-            + suit.up * (board.half_height - product.thickness());
-        if forward.dot(right(suit.up)) * facing <= 0.
+            + up * (board.half_height - product.thickness());
+        if forward.dot(right(up)) * facing <= 0.
             || !world.joints_on(self.timber.body).eq([self.clamp])
             || board.half_width > 0.25
             || 2. * board.half_height - product.thickness() < 2. * thruster::HALF.y + GAP

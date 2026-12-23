@@ -18,6 +18,7 @@ pub const INERTIA: f32 = MASS * (HALF.x * HALF.x + HALF.y * HALF.y) / 3.;
 pub const THRUST: f32 = 1.8;
 pub const BURN_SECONDS: f32 = 1.0;
 
+#[derive(Debug, Clone)]
 pub struct Thruster {
     body: BodyId,
     remaining: f64,

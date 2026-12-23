@@ -177,6 +177,28 @@ pub(super) const FIELD_BUILD_REGISTRATION: ScenarioRegistration = ScenarioRegist
     ..TERRAIN_REGISTRATION
 };
 
+pub(super) const WORKSHOP_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-workshop",
+    controls_help: concat!(
+        "Hold RB / J for a second to peg the block. Jump over the jet with A / Space.\n",
+        "Grip its bell with Down / S. Carry it back and hold RB / J to clamp it upright.\n",
+        "Stand 2 m clear. Hold pad X / K to fire. At the motor, RB / J opens the latch.\n",
+        "Tug and let go. Push the motor flat to the block and hold RB / J to clamp.\n",
+        "RB / J pulls the peg from the bare end, then saws from the nozzle end.\n",
+        "Pull each cut clear with Down / S. RT / E mines. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_workshop_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-workshop",
+                detail: "Could not place the workshop on the planet".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..TERRAIN_REGISTRATION
+};
+
 pub(super) const TANK_CONTROL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars-tank-control",
     controls_help: concat!(
@@ -888,6 +910,9 @@ impl ClientScenario for SurfaceSortieClientScenario {
         if self.state.is_field_build_trial() {
             return &FIELD_BUILD_REGISTRATION;
         }
+        if self.state.is_workshop_trial() {
+            return &WORKSHOP_REGISTRATION;
+        }
         if self.tank_control_lab {
             return &TANK_CONTROL_REGISTRATION;
         }
@@ -1303,6 +1328,81 @@ mod tests {
     use super::*;
     use crate::input::{GameKey, GamepadInput, GamepadSeatInput};
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn workshop_shares_the_tool_and_valve_between_keyboard_and_pad() {
+        let mut scenario = WORKSHOP_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                Viewport::new(800., 480.),
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-workshop");
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        input.press(GameKey::P1Wing);
+        for tick in 0..60 {
+            if tick == 30 {
+                input.release(GameKey::P1Wing);
+                pads.borrow_mut().set_seat(
+                    0,
+                    GamepadSeatInput {
+                        connected: true,
+                        right_bumper: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+        }
+        assert!(host.state.workshop(0).unwrap().foot.is_some());
+        for pad in [false, true] {
+            pads.borrow_mut().set_seat(
+                0,
+                GamepadSeatInput {
+                    connected: pad,
+                    west: pad,
+                    ..Default::default()
+                },
+            );
+            if !pad {
+                input.press(GameKey::P1Cannon);
+            }
+            let actions = host.map_input(&mut input, false);
+            assert!(
+                actions
+                    .iter()
+                    .find_map(SurfaceImpactAction::decode)
+                    .unwrap()
+                    .1
+                    .held
+            );
+            assert!(
+                !actions
+                    .iter()
+                    .find_map(SurfaceMiningAction::decode)
+                    .unwrap()
+                    .1
+                    .held
+            );
+            assert_eq!(
+                actions
+                    .iter()
+                    .find_map(SurfaceSortieAction::decode)
+                    .unwrap()
+                    .1,
+                SurfaceSortieAction::default()
+            );
+            input.release(GameKey::P1Cannon);
+        }
+    }
 
     #[test]
     fn field_trial_drives_the_peg_with_the_wing_key() {

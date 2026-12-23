@@ -4,11 +4,21 @@ use engine_rapier::spaceling::grip::HandAction;
 pub use engine_rapier::spaceling::grip::HandObservation as SurfaceHand;
 use engine_rapier::world::ColliderId;
 
-fn handles(
-    fragments: &std::collections::BTreeSet<u64>,
-    terrain: &terrain::TerrainState,
-) -> impl Fn(ColliderId) -> bool {
-    move |id| fragments.contains(&id.entity.value()) || terrain.wood.contains_key(&id.entity)
+fn handles<'a>(
+    fragments: &'a std::collections::BTreeSet<u64>,
+    terrain: &'a terrain::TerrainState,
+    world: &engine_rapier::world::PhysicsWorld,
+) -> impl Fn(ColliderId) -> bool + use<'a> {
+    // A fitted motor only comes off via the stand's latch.
+    let casing = terrain.workshop.as_ref().and_then(|shop| {
+        let mill = &shop.mill;
+        (!mill.stand.clamped(world, &mill.jet)).then(|| mill.jet.collider())
+    });
+    move |id| {
+        Some(id) == casing
+            || fragments.contains(&id.entity.value())
+            || terrain.wood.contains_key(&id.entity)
+    }
 }
 
 impl SurfaceSortieAction {
@@ -36,12 +46,13 @@ impl SurfacePilot {
         };
         let physics = &mut world.physics;
         let releasing = toggle && body.grip(&physics.world).is_some();
+        let eligible = handles(&physics.terrain_fragments, &world.terrain, &physics.world);
         body.control_grip(
             &mut physics.world,
             &mut self.facing,
             input.horizontal,
             toggle && (releasing || !physics.material_queries_dirty),
-            handles(&physics.terrain_fragments, &world.terrain),
+            eligible,
         );
         if toggle {
             self.missed_grip =
@@ -63,7 +74,11 @@ impl SurfaceSortieState {
         }
         body.visible_material(
             &physics.world,
-            handles(&physics.terrain_fragments, &self.world.terrain),
+            handles(
+                &physics.terrain_fragments,
+                &self.world.terrain,
+                &physics.world,
+            ),
         )
     }
 
@@ -72,11 +87,19 @@ impl SurfaceSortieState {
         let body = pilot.body()?;
         let physics = &self.world.physics;
         let targets = !physics.material_queries_dirty
-            && (!physics.terrain_fragments.is_empty() || !self.world.terrain.wood.is_empty());
+            && (!physics.terrain_fragments.is_empty()
+                || !self.world.terrain.wood.is_empty()
+                || self.is_workshop_trial());
         body.observe_hand(
             &physics.world,
             pilot.facing,
-            targets.then(|| handles(&physics.terrain_fragments, &self.world.terrain)),
+            targets.then(|| {
+                handles(
+                    &physics.terrain_fragments,
+                    &self.world.terrain,
+                    &physics.world,
+                )
+            }),
         )
         .or_else(|| {
             pilot

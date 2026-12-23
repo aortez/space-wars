@@ -26,6 +26,8 @@ pub mod compatibility;
 pub mod destination_cover;
 mod field_trial;
 pub use field_trial::FieldBuildObservation;
+pub(crate) mod workshop;
+pub use workshop::WorkshopObservation;
 pub mod flight;
 pub mod flight_calibration;
 pub mod flight_environment;
@@ -531,6 +533,8 @@ pub struct SurfaceSortieObservation {
     pub hand: Option<SurfaceHand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field_build: Option<FieldBuildObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workshop: Option<WorkshopObservation>,
     pub ship_position: Vec2,
     pub ship_health: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -673,6 +677,7 @@ impl SurfaceSortieState {
             jumps: snapshot.map_or(0, |s| s.jumps),
             hand: self.hand(player),
             field_build: self.field_build(player),
+            workshop: self.workshop(player),
             ship_position: ship.position,
             ship_health: ship.life,
             pilot_vitals: self.pilots[player].vitals,
@@ -1161,6 +1166,9 @@ impl Scenario for SurfaceSortieScenario {
             ship.set_cannon(armed && weapons.cannon);
             state.control_occupied_tank(player, tank_input, dt.as_secs_f32());
             state.control_fastening(player, dt.as_secs_f32());
+            if state.is_workshop_trial() {
+                state.control_workshop(player, dt.as_secs_f32());
+            }
         }
         state.update_base_doors();
         // Schedule terrain, solve gravity, and step Rapier exactly once for all seats.

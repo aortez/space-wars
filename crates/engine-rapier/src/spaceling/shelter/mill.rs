@@ -9,6 +9,7 @@ use crate::{
 };
 use engine_core::Vec2;
 
+#[derive(Debug, Clone)]
 pub struct RoofMill {
     pub stand: TestStand,
     pub jet: Thruster,
@@ -52,11 +53,16 @@ impl MillView<'_> {
     }
 
     fn on_ground(&self, world: &PhysicsWorld, up: Vec2) -> bool {
+        let Some(ground) = world.collider_body(self.stand.support) else {
+            return false;
+        };
         self.planks.iter().all(|plank| {
             let id = ColliderId::new(plank.body.entity, ColliderRole::PRIMARY, 0);
-            world
-                .surface_contacts(id)
-                .any(|c| c.collider == self.stand.support && c.normal.dot(up) > 0.99)
+            world.surface_contacts(id).any(|c| {
+                c.impulses_enabled
+                    && world.collider_body(c.collider) == Some(ground)
+                    && c.normal.dot(up) > 0.99
+            })
         })
     }
 
@@ -270,9 +276,10 @@ impl Sawyer {
                 } else {
                     // Leave six centimetres beyond the nozzle so the
                     // heel does not catch it on the next pull.
-                    let ground = world.nearest_boundary_point(stand.support, deck)?.0;
+                    let (ground, normal) = stand.mill_ground(world, suit.up)?;
                     let clearance = thruster::HALF.x + pilot.spec().radius + 0.06;
-                    ground + out * ((jet - deck).dot(out) + clearance)
+                    let across = right(normal) * side;
+                    ground + across * ((jet - deck).dot(across) + clearance)
                 };
                 let target = feet + suit.up * pilot.spec().half_height();
                 let motion = suit.motion;

@@ -3,7 +3,7 @@
 use super::{Board, GAP, MAX_BEARING_SPIN, REACH, SpacelingAssembly, TimberBeam, right, solid};
 use crate::{
     tree::LooseWood,
-    world::{AnchorSpec, ColliderId, ConnectionSpec, JointId, PhysicsWorld},
+    world::{AnchorSpec, ColliderId, ConnectionSpec, JointId, PhysicsWorld, RayCastOptions},
 };
 use engine_core::Vec2;
 use engine_material::{Beam, Connection, WOOD};
@@ -78,7 +78,7 @@ impl TimberPeg {
 
     // A contact's world normal precedes integration. Turn its local
     // normal with the support to check the board at its completed pose.
-    fn bearings(
+    pub(super) fn bearings(
         self,
         world: &PhysicsWorld,
         up: Vec2,
@@ -138,7 +138,7 @@ impl TimberPeg {
                 let at = bottom - right(up) * (facing.signum() * (board.half_width - FOOT_RADIUS));
                 let (foot, inside) = world.nearest_boundary_point(face, at)?;
                 let distance = foot.distance_to(at);
-                let tolerance = if inside { Board::max_sink(world) } else { GAP };
+                let tolerance = Board::tolerance(world, inside);
                 if distance > tolerance || suit.motion.position.distance_to(foot) > REACH {
                     return None;
                 }
@@ -267,8 +267,34 @@ impl TimberPeg {
             .then_some(head)
     }
 
+    pub(super) fn surface_point(self, world: &PhysicsWorld, at: Vec2, up: Vec2) -> Option<Vec2> {
+        if let Some((foot, inside)) = world.nearest_boundary_point(self.support, at)
+            && foot.distance_to(at) <= Board::tolerance(world, inside)
+        {
+            return Some(foot);
+        }
+        let surface = world.collider_body(self.support)?;
+        let hit = world.cast_ray_keeping(
+            at + up * (3. * GAP),
+            -up,
+            RayCastOptions {
+                max_distance: 5. * GAP,
+                ..Default::default()
+            },
+            |id| world.collider_body(id) == Some(surface),
+        )?;
+        let inside = (hit.point - at).dot(up) > 0.;
+        (hit.point.distance_to(at) <= Board::tolerance(world, inside)).then_some(hit.point)
+    }
+
     fn resting_plank(self, world: &PhysicsWorld, up: Vec2) -> Option<(Board, Vec2)> {
-        let board = Board::resting(world, self.timber, self.support, up)?;
+        let surface = world.collider_body(self.support)?;
+        let contact = world.surface_contacts(solid(self.timber)).find(|c| {
+            world.collider_body(c.collider) == Some(surface)
+                && Board::bears(c, up, Board::max_sink(world))
+        })?;
+        Board::steady(world, self.timber, contact)?;
+        let board = Board::level(world, self.timber, up)?;
         if board.half_width < PIN_WIDTH || board.half_height * 2. > PIN_WIDTH {
             return None;
         }
@@ -279,9 +305,7 @@ impl TimberPeg {
     fn bears_span(self, world: &PhysicsWorld, bottom: Vec2, up: Vec2, half: f32) -> bool {
         [-1., 1.].into_iter().all(|sign| {
             let end = bottom + right(up) * (sign * half);
-            world
-                .nearest_boundary_point(self.support, end)
-                .is_some_and(|(foot, _)| foot.distance_to(end) <= GAP)
+            self.surface_point(world, end, up).is_some()
         })
     }
 
@@ -301,10 +325,12 @@ impl TimberPeg {
         up: Vec2,
     ) -> Option<Vec2> {
         let (_, bottom) = self.resting_plank(world, up)?;
-        if world
-            .surface_contacts(solid(self.timber))
-            .any(|c| c.impulses_enabled && c.collider != self.support && c.normal.dot(up) > 0.)
-        {
+        let surface = world.collider_body(self.support)?;
+        if world.surface_contacts(solid(self.timber)).any(|c| {
+            c.impulses_enabled
+                && world.collider_body(c.collider) != Some(surface)
+                && c.normal.dot(up) > 0.
+        }) {
             return None;
         }
         self.bears_span(world, bottom, up, 2. * GAP)
@@ -323,7 +349,8 @@ impl TimberPeg {
     fn stance(self, pilot: &SpacelingAssembly, world: &PhysicsWorld) -> Option<Vec2> {
         let suit = pilot.snapshot(world)?;
         let footing = suit.support?;
-        (footing.collider == self.support
+        let surface = world.collider_body(self.support)?;
+        (world.collider_body(footing.collider) == Some(surface)
             && footing.normal.dot(suit.up) > 0.99
             && suit.relative_speed.abs() <= 0.12)
             .then_some(footing.normal)
@@ -350,9 +377,8 @@ impl TimberPeg {
         let (board, bottom) = self.floor_board(world, up)?;
         let top = board.center + up * board.half_height;
         let hand = pilot.reachable_surface(world, solid(self.timber), facing, Some(top))?;
-        let (root, _) = world.nearest_boundary_point(self.support, bottom)?;
+        let root = self.surface_point(world, bottom, up)?;
         if hand.distance_to(top) > GAP
-            || root.distance_to(bottom) > GAP
             || world.motion(pilot.body())?.position.distance_to(root) > REACH
         {
             return None;
@@ -412,11 +438,7 @@ impl TimberPeg {
             || board.half_width < PIN_WIDTH
             || axis.dot(up) < 0.99
             || head.distance_to(board.center + up * board.half_height) > GAP
-            || world
-                .nearest_boundary_point(self.support, root)?
-                .0
-                .distance_to(root)
-                > GAP
+            || self.surface_point(world, root, axis).is_none()
         {
             return None;
         }

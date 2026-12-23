@@ -1614,6 +1614,9 @@ impl SpacewarsScenario {
         let gravity_time = gravity_started.elapsed();
         motion_diagnostics_time += terrain::capture_motion(state, TerrainMotionStage::AfterGravity);
         planetary_water::live::apply_forces_before_physics(state, surface_pilots, dt);
+        if let Some(shop) = &mut state.terrain.workshop {
+            shop.proof_burn(surface_pilots.first(), &mut state.physics.world, dt);
+        }
 
         let mut thruster_outputs = [thrusters::ThrusterOutput::default(); MAX_SPACEWARS_SEATS];
         for pilot in surface_pilots.iter_mut().filter(|_| !passive_pilots) {
@@ -1639,6 +1642,9 @@ impl SpacewarsScenario {
             garrison.admit(state);
         }
         let rapier = state.physics.step(dt);
+        if let Some(shop) = &state.terrain.workshop {
+            state.physics.world.clear_body_forces(shop.mill.jet.body());
+        }
         planetary_water::live::advance_after_physics(state, dt);
         terrain::loose::sample_impacts(state);
         motion_diagnostics_time += terrain::capture_motion(state, TerrainMotionStage::AfterPhysics);
@@ -2984,6 +2990,7 @@ fn apply_world_gravity_with_pilots(
         .values()
         .map(|fragment| fragment.assembly.body())
         .chain(terrain.wood.values().map(|wood| wood.body))
+        .chain(terrain.workshop.iter().map(|shop| shop.mill.jet.body()))
     {
         gravity_participants.push(GravityParticipant::target(
             tagged_gravity_id(GRAVITY_TERRAIN_FRAGMENT_TAG, body.entity.value()),
