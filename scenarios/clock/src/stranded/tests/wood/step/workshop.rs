@@ -8,6 +8,7 @@ use bank::Bank;
 
 mod bank;
 mod freight;
+mod house;
 mod memory;
 mod pickup;
 mod sled;
@@ -370,16 +371,27 @@ fn long_pickup(side: f32) {
                     tested = true;
                 }
             }
-            Work::AwaitingPickup | Work::AwaitingLedge | Work::Stopped => break,
+            Work::AwaitingPickup | Work::AwaitingLedge | Work::Building | Work::Stopped => break,
             _ => {}
         }
     }
-    let shop = workshop(&state);
     assert!(tested);
-    assert!(matches!(
-        shop.stage,
-        Work::Tested | Work::AwaitingLedge | Work::AwaitingPickup
-    ));
+    if side < 0. {
+        // Coming over the top leaves room to use this stand as a mill.
+        // Follow the original timber all the way into the roof.
+        let site = workshop(&state)
+            .site()
+            .expect("a bank house after the pickup");
+        assert!(site.roof.pieces().any(|p| p.body == stand.timber.body));
+        freight::wait_for(&mut state, Work::Inside, 60);
+        assert!(site.intact(state.arena.world().unwrap()));
+    } else {
+        assert!(matches!(
+            workshop(&state).stage,
+            Work::Tested | Work::AwaitingLedge | Work::AwaitingPickup
+        ));
+    }
+    let shop = workshop(&state);
     assert_eq!(shop.fired, SECOND / 2);
     assert!((shop.jet.remaining() - 0.5).abs() < 1e-5);
     assert!(

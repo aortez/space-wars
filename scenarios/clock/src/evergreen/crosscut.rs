@@ -26,14 +26,47 @@ impl Evergreen {
         &self.offcuts
     }
 
+    /// A loose tip keeps its original cuboid, foliage and mass. It can
+    /// serve as the foot of a wall without a second cut or a new body.
+    pub(crate) fn loose_tip(&self, world: &PhysicsWorld, body: BodyId) -> Option<LooseWood> {
+        if self.catches_snow || !self.loose_segments(world).any(|b| b == body) {
+            return None;
+        }
+        let shape = &self.wood.values().find(|b| b.body == body)?.shape;
+        Some(LooseWood {
+            body,
+            half: Vec2::new(shape.width, shape.length) * 0.5,
+            rounded: false,
+        })
+    }
+
     fn spare(&self, start: usize) -> BodyId {
         let slot = EVERGREEN.start + (start + self.slot) as u64;
         BodyId::new(PhysicsId::new(slot), BodyRole::PRIMARY)
     }
 
+    fn next_deck(&self, world: &PhysicsWorld, wood: BodyId, cut: PlankCut) -> Option<BodyId> {
+        // A second pass spends the remainder of the same block. Keep
+        // the first board's identity for the cleat and riser on its log.
+        let slot = if cut == PlankCut::Floor && wood == self.spare(DECK_START) {
+            SECOND_DECK
+        } else if cut == PlankCut::Floor && wood == self.spare(SECOND_DECK) {
+            THIRD_DECK
+        } else if [SECOND_DECK, THIRD_DECK]
+            .into_iter()
+            .all(|i| !world.contains_entity(self.spare(i).entity))
+        {
+            DECK_START
+        } else {
+            return None;
+        };
+        let deck = self.spare(slot);
+        (!world.contains_entity(deck.entity) && self.offcuts.iter().any(|p| p.body == wood))
+            .then_some(deck)
+    }
+
     pub(crate) fn can_saw(&self, world: &PhysicsWorld, wood: BodyId) -> bool {
-        !world.contains_entity(self.spare(DECK_START).entity)
-            && self.offcuts.iter().any(|p| p.body == wood)
+        self.next_deck(world, wood, PlankCut::Tread).is_some()
     }
 
     pub(crate) fn saw_plank(
@@ -43,14 +76,18 @@ impl Evergreen {
         stand: &mut engine_rapier::spaceling::joinery::TestStand,
         jet: &engine_rapier::thruster::Thruster,
         facing: f32,
+        product: PlankCut,
     ) -> Option<LooseWood> {
-        let deck = self.spare(DECK_START);
+        let deck = self.next_deck(world, stand.timber.body, product)?;
+        let first_cut = deck == self.spare(DECK_START);
         let wood = self
             .offcuts
             .iter_mut()
             .find(|p| p.body == stand.timber.body)?;
-        let plank = stand.saw_plank(pilot, world, jet, facing, PlankCut::Tread, deck)?;
-        self.plank_stock = Some((plank.body, 2. * wood.half.x));
+        let plank = stand.saw_plank(pilot, world, jet, facing, product, deck)?;
+        if first_cut {
+            self.plank_stock = Some((plank.body, 2. * wood.half.x));
+        }
         *wood = plank;
         self.offcuts.push(stand.timber);
         Some(plank)

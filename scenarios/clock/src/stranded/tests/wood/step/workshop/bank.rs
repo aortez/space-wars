@@ -6,6 +6,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) enum Bank {
     East,
+    West,
 }
 
 impl Bank {
@@ -14,11 +15,14 @@ impl Bank {
     pub(super) fn timber(self) -> ClockState {
         let (seed, reading, before_rain, slot, x, height, motor) = match self {
             Self::East => (3268, [12, 28, 40], 12 * SECOND + 1, 1, 25.45, 7.2, 27.42),
+            Self::West => (41660, [12, 28, 45], 3 * SECOND, 0, -24.5, 4.25, -25.5),
         };
         let mut state = ready_with(4. / 3., seed, reading, false);
         state.config.rain_amount = ClockRainAmount::Light;
-        for _ in 0..4 {
-            advance_clock(&mut state);
+        if matches!(self, Self::East) {
+            for _ in 0..4 {
+                advance_clock(&mut state);
+            }
         }
         // Consume the combat slot as a handoff, preserving the event
         // schedule for the rain and trees without simulating a duel.

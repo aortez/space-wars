@@ -1,6 +1,7 @@
 //! A delivered block on the bank can hold a small engine. Leave the
 //! digit steps alone. Work only in quiet weather, with a clear path back.
 mod freight;
+mod house;
 mod sled;
 mod turn;
 
@@ -43,6 +44,7 @@ pub(crate) struct Workshop {
     /// Last time the minute digit changed in sight of the pilot.
     pub(super) last_minute: Option<u64>,
     delivery: Option<freight::Delivery>,
+    house: Option<Box<house::House>>,
     run: Option<SledRun>,
     travel_mm: Option<i32>,
 }
@@ -70,6 +72,7 @@ impl Workshop {
             run: None,
             last_minute: None,
             delivery: None,
+            house: None,
             travel_mm: None,
         }
     }
@@ -109,6 +112,7 @@ impl Workshop {
                 | Stage::Tested
                 | Stage::AwaitingLedge
                 | Stage::AwaitingPickup
+                | Stage::Away
                 | Stage::Parked
                 | Stage::Stopped
         )
@@ -373,6 +377,18 @@ impl Workshop {
     ) -> Option<()> {
         let bench = self.stand?;
         let age = pilot.age;
+        if matches!(
+            self.stage,
+            Stage::Milling
+                | Stage::Gathering
+                | Stage::Securing
+                | Stage::Building
+                | Stage::Inside
+                | Stage::Evacuating
+                | Stage::Returning
+        ) {
+            return self.build(pilot, world, around);
+        }
         if age - self.started > scavenging::LIMIT
             || !around.quiet_floor()
             || !matches!(pilot.place, Place::Floor(_))
@@ -479,6 +495,12 @@ impl Stranded {
             return false;
         };
         let free = self.phase == Phase::Standing && self.age >= self.until && around.quiet_floor();
+        if free && shop.stage == Stage::Away && self.trip.is_some_and(|t| t.stump().is_some()) {
+            let mut shop = self.workshop.take().expect("a remembered house");
+            let going = shop.return_home(self, world, around).is_some();
+            self.workshop = Some(shop);
+            return going;
+        }
         if free && matches!(shop.stage, Stage::AwaitingLedge | Stage::AwaitingPickup) {
             let mut shop = self.workshop.take().expect("loaded sled");
             let going = shop.revisit(self, world, around).is_some();
@@ -491,12 +513,12 @@ impl Stranded {
         } else {
             None
         };
-        let route = if idle && shop.stage == Stage::Tested {
+        let order = if idle && shop.stage == Stage::Tested {
             shop.plan_conversion(self, world, around)
         } else {
             None
         };
-        if plan.is_none() && route.is_none() && !shop.active() {
+        if plan.is_none() && order.is_none() && !shop.active() {
             return false;
         }
         // The job can direct the suit and launch a flight.
@@ -506,8 +528,14 @@ impl Stranded {
             shop.stand = Some(stand);
             shop.started = self.age;
             shop.enter(Stage::Pinning, self.age);
-        } else if let Some(route) = route {
-            shop.delivery = Some(route);
+        } else if let Some(order) = order {
+            match order {
+                sled::Order::Tread(job) => shop.delivery = Some(job),
+                sled::Order::Shelter(house) => {
+                    shop.delivery = None;
+                    shop.house = Some(house);
+                }
+            }
             shop.started = self.age;
             shop.enter(Stage::Unclamping, self.age);
         }

@@ -137,6 +137,16 @@ pub(super) struct StepMark {
 }
 
 impl Trip {
+    /// The unliftable end left behind by a delivery to the workshop.
+    pub(super) fn stump(self) -> Option<BodyId> {
+        match self.plan {
+            Plan::FlyBase { log } if self.stage == Stage::Delivered && self.site.is_none() => {
+                Some(log)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn floor_board(self, grove: &[Evergreen]) -> Option<LooseWood> {
         if self.stage != Stage::Delivered || self.site.is_some() {
             return None;
@@ -508,7 +518,7 @@ fn offcut(grove: &[Evergreen], wood: BodyId) -> Option<LooseWood> {
         .copied()
 }
 
-fn resting(world: &PhysicsWorld, wood: BodyId, motion: BodyMotion) -> bool {
+pub(super) fn resting(world: &PhysicsWorld, wood: BodyId, motion: BodyMotion) -> bool {
     still(motion)
         && world.surface_contacts(solid(wood)).any(|c| {
             canonical::ARENA_FLOOR.contains(&c.collider.entity.value()) && c.normal.y > 0.8
@@ -524,6 +534,13 @@ impl Stranded {
     }
 
     pub(crate) fn cutting(&self) -> Option<(BodyId, Vec2, f32, Crosscut)> {
+        if let Some(cut) = self
+            .workshop
+            .as_ref()
+            .and_then(workshop::Workshop::crosscut)
+        {
+            return Some(cut);
+        }
         let trip = self.trip.filter(|t| t.stage == Stage::Cutting)?;
         let progress = (self.age - self.since) as f32 / CUT_TICKS as f32;
         Some((trip.wood, trip.hand?, progress, trip.cut().at()))
@@ -783,7 +800,14 @@ impl Stranded {
         world: &mut PhysicsWorld,
         around: Surroundings<'_>,
     ) -> bool {
-        if around.quiet_floor() {
+        if around.quiet_floor()
+            || (around.raining()
+                && around.rain_panels
+                && self
+                    .workshop
+                    .as_ref()
+                    .is_some_and(workshop::Workshop::occupied))
+        {
             return false;
         }
         let mut step_back = false;

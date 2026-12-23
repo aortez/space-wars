@@ -3,25 +3,30 @@
 use super::*;
 use engine_common::{ClockPlankDelivery, ClockPlankRoute as Route};
 
-fn proven_at(seed: u64, reading: [u8; 3], first_delay: u64) -> ClockState {
-    for delay in [first_delay, 0] {
-        let mut state = first_shower_after(4. / 3., seed, reading, advance_clock, delay);
-        drop_tree(&mut state, advance_clock);
-        for _ in 0..60 * SECOND {
-            advance_clock(&mut state);
-            let Some(pilot) = &state.stranded.spaceling else {
-                break;
-            };
-            if pilot
-                .workshop
-                .as_ref()
-                .is_some_and(|s| s.stage == Work::Tested)
-            {
-                return state;
-            }
+mod floor;
+
+fn tested_at(seed: u64, reading: [u8; 3], delay: u64) -> Option<ClockState> {
+    let mut state = first_shower_after(4. / 3., seed, reading, advance_clock, delay);
+    drop_tree(&mut state, advance_clock);
+    for _ in 0..60 * SECOND {
+        advance_clock(&mut state);
+        let pilot = state.stranded.spaceling.as_ref()?;
+        if pilot
+            .workshop
+            .as_ref()
+            .is_some_and(|s| s.stage == Work::Tested)
+        {
+            return Some(state);
         }
     }
-    panic!("neither opening supplied a test stand")
+    None
+}
+
+fn proven_at(seed: u64, reading: [u8; 3], first_delay: u64) -> ClockState {
+    [first_delay, 0]
+        .into_iter()
+        .find_map(|delay| tested_at(seed, reading, delay))
+        .expect("neither opening supplied a test stand")
 }
 
 pub(super) fn proven(first_delay: u64) -> ClockState {

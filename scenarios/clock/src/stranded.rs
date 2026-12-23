@@ -1092,6 +1092,14 @@ impl Stranded {
         let pitch = self.layout.pitch;
         let near = |at: Vec2| around.near_crow(at, pitch);
         let crowded = self.age >= self.wary && (near(self.place.feet()) || near(self.feet));
+        // Under a roof the pilot checks the real joints, eave and water
+        // level. Walk out of the doorway before lighting the pack.
+        if let Some(shop) = self.workshop.as_mut().filter(|s| s.occupied()) {
+            if crowded {
+                shop.evacuate();
+            }
+            return;
+        }
         // An exposed pilot in rain tries its own step first. If the wood
         // moves during a return, choose again even if the digit still holds.
         let covered = self.place.block().is_some_and(|block| block.covered);

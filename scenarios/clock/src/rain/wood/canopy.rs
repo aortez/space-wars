@@ -1,5 +1,5 @@
-//! The fixture supplies a stack on fixed banks or a single flat ledge.
-//! Only the pilot's grip can draw the short plank out over the opening.
+//! Compare a pre-stacked canopy with an open site where the pilot
+//! must bring the wood together, lift it and fit the joints.
 use super::*;
 use crate::{ClockReading, digits, layout::Layout, rain::physics::DT};
 use engine_common::{ClockRainAmount, ClockTimeFormat};
@@ -11,6 +11,8 @@ use engine_rapier::{
 };
 use engine_water::Parcel;
 use std::f32::consts::FRAC_PI_2;
+
+mod construction;
 
 const GRAVITY: Vec2 = Vec2::new(0., -SURFACE_GRAVITY);
 const INSIDE: f32 = 0.17;
@@ -31,6 +33,10 @@ enum Setup {
     Roof,
     RoofAndFloor,
     Freestanding,
+    Yard {
+        design: construction::Design,
+        wall_offset: f32,
+    },
 }
 
 // All horizontal distances are from the inside edge of the left wall.
@@ -78,6 +84,14 @@ impl Setup {
                 &[shape]
             ));
         };
+        if matches!(self, Self::Yard { .. }) {
+            rock(FLOOR, Vec2::new(0., -0.1), Vec2::new(6., 0.1));
+            return Opening {
+                start: construction::POST + 0.63,
+                step: 0.,
+                ..BLOCKS
+            };
+        }
         rock(FLOOR, Vec2::new(0., -0.1), Vec2::new(2., 0.1));
         if matches!(self, Self::Freestanding) {
             return BLOCKS;
@@ -96,6 +110,20 @@ impl Setup {
         opening: &Opening,
         edge: f32,
     ) -> (Vec<LooseWood>, PhysicsId) {
+        if let Self::Yard {
+            design,
+            wall_offset,
+        } = *self
+        {
+            return (
+                construction::stock(world, origin, design, wall_offset),
+                if design == construction::Design::Bare {
+                    FLOOR
+                } else {
+                    DECK
+                },
+            );
+        }
         let mut stock = Vec::new();
         // The log's depth is its local width. Turn thinner cuts onto
         // their sides without changing the amount of wood.
@@ -169,23 +197,36 @@ struct Bank {
     stock: Vec<LooseWood>,
     footing: PhysicsId,
     rain: RainEvent,
+    ticks: u64,
 }
 
 impl Bank {
     fn new(setup: Setup, edge: f32) -> Self {
+        Self::with_rain(setup, edge, 42, ClockRainAmount::Light, 0.)
+    }
+
+    fn basin(rain: &RainEvent) -> &engine_water::PoolSpec {
+        rain.water.pools()[rain.surfaces.floor_pools..]
+            .iter()
+            .filter(|p| p.enabled())
+            .max_by(|a, b| a.spec().bed[0].total_cmp(&b.spec().bed[0]))
+            .unwrap()
+            .spec()
+    }
+
+    fn weather(seed: u64, amount: ClockRainAmount) -> RainEvent {
         let face = digits::snapshot(
             ClockReading::new(12, 38, 0).unwrap(),
             ClockTimeFormat::TwentyFourHour,
         );
-        let rain = RainEvent::new(Layout::new(4. / 3.), 42, ClockRainAmount::Light, face);
-        let pool = rain.water.pools()[rain.surfaces.floor_pools..]
-            .iter()
-            .filter(|p| p.enabled())
-            .max_by(|a, b| a.spec().bed[0].total_cmp(&b.spec().bed[0]))
-            .unwrap();
-        let bed = pool.spec();
+        RainEvent::new(Layout::new(4. / 3.), seed, amount, face)
+    }
+
+    fn with_rain(setup: Setup, edge: f32, seed: u64, amount: ClockRainAmount, shift: f32) -> Self {
+        let rain = Self::weather(seed, amount);
+        let bed = Self::basin(&rain);
         let origin = Vec2::new(
-            (bed.left + bed.column_width) as f32 - 0.2,
+            (bed.left + bed.column_width) as f32 - 0.2 + shift,
             bed.bed[0] as f32,
         );
         let mut world = PhysicsWorld::new(PhysicsWorldConfig {
@@ -206,6 +247,7 @@ impl Bank {
             stock,
             footing,
             rain,
+            ticks: 0,
         }
     }
 
@@ -244,6 +286,7 @@ impl Bank {
             DT as f32,
         );
         self.world.step(DT as f32);
+        self.ticks += 1;
     }
 
     fn walk_to(&mut self, at: f32) {
@@ -331,8 +374,38 @@ impl Bank {
         })
     }
 
+    /// Sample runoff five centimetres above the sole, as on a digit.
+    fn wet_boot(&self) -> bool {
+        let suit = self.world.motion(self.pilot.body()).unwrap();
+        let boot = suit.position
+            - Vec2::Y.rotate_radians(suit.angle) * (self.pilot.spec().half_height() - 0.05);
+        self.rain.water.sample(boot).is_some()
+    }
+
+    fn rain_forces(&mut self) {
+        self.sync();
+        self.rain.step();
+        for wood in &self.stock {
+            self.world.clear_body_forces(wood.body);
+            BuoyantBody::apply_box_forces(
+                &mut self.world,
+                wood.body,
+                &self.rain.water,
+                BuoyancyConfig::default(),
+                DT,
+            );
+        }
+    }
+
     fn shower(&mut self) -> u64 {
         let mut hits = 0;
+        let start = if self.footing == DECK {
+            let here = self.feet();
+            assert!((here.x - INSIDE).abs() < 0.04 && here.y > 0.04);
+            here
+        } else {
+            Vec2::new(INSIDE, 0.)
+        };
         for t in 0..180 {
             self.sync();
             // Sweep the same 120 one-millilitre drops across both shoulders.
@@ -351,7 +424,17 @@ impl Bank {
             }
             self.rain.water.step(DT).unwrap();
             self.tick(0., false);
-            assert!(self.feet().distance_to(Vec2::new(INSIDE, 0.)) < 0.02);
+            assert!(self.feet().distance_to(start) < 0.02);
+            assert_eq!(
+                self.pilot
+                    .snapshot(&self.world)
+                    .unwrap()
+                    .support
+                    .unwrap()
+                    .collider
+                    .entity,
+                self.footing
+            );
             hits += u64::from(self.drop_touches_suit());
         }
         let stats = self.rain.water.stats();
@@ -369,28 +452,13 @@ fn a_loose_floor_reduces_wet_boot_time_under_the_roof_in_light_rain() {
         bank.enter();
         let mut wet = 0;
         for _ in 0..crate::rain::RAINING_TICKS {
-            bank.sync();
-            bank.rain.step();
-            for wood in &bank.stock {
-                bank.world.clear_body_forces(wood.body);
-                BuoyantBody::apply_box_forces(
-                    &mut bank.world,
-                    wood.body,
-                    &bank.rain.water,
-                    BuoyancyConfig::default(),
-                    DT,
-                );
-            }
+            bank.rain_forces();
             bank.tick(0., false);
             let suit = bank.pilot.snapshot(&bank.world).unwrap();
             assert_eq!(suit.support.unwrap().collider.entity, bank.footing);
             assert!((bank.feet().x - INSIDE).abs() < 0.03);
             assert!(!bank.drop_touches_suit());
-            // Measure five centimetres up the suit, as on a digit.
-            let boot = suit.motion.position
-                - Vec2::Y.rotate_radians(suit.motion.angle)
-                    * (bank.pilot.spec().half_height() - 0.05);
-            wet += u64::from(bank.rain.water.sample(boot).is_some());
+            wet += u64::from(bank.wet_boot());
         }
         bank.check_roof();
         wet

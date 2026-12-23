@@ -6,7 +6,7 @@ use engine_core::Vec2;
 use engine_rapier::{
     spaceling::SpacelingSpec,
     tree::LooseWood,
-    world::{ColliderId, ColliderRole, PhysicsWorld},
+    world::{BodyId, BodyKind, ColliderId, ColliderRole, PhysicsWorld},
 };
 use engine_water::{
     MAX_SOLID_BOXES, Pool, SolidBox, WaterWorld,
@@ -16,6 +16,34 @@ use engine_water::{
 /// Two slots always belong to the floor panels.
 const PIECES: usize = MAX_SOLID_BOXES - 2;
 const CONTACT_GAP: f32 = 0.01;
+
+/// Fastening replaces the contact between a pair of timbers. Follow
+/// the live joints down to a support. A loose grip, a severed seam and
+/// a whole assembly in free fall do not qualify. Bound the walk even
+/// if the stock contains a cycle.
+fn supported(world: &PhysicsWorld, mut body: BodyId) -> bool {
+    for _ in 0..PIECES {
+        let solid = ColliderId::new(body.entity, ColliderRole::PRIMARY, 0);
+        if world.surface_contacts(solid).any(|c| c.normal.y > 0.8) {
+            return true;
+        }
+        let Some(parent) = world
+            .joints_on(body)
+            .filter_map(|id| world.connection(id))
+            .find(|joint| joint.body == body && joint.failure.is_none())
+        else {
+            return false;
+        };
+        body = parent.root_body;
+        if matches!(
+            world.body_kind(body),
+            Some(BodyKind::Fixed | BodyKind::KinematicPosition | BodyKind::KinematicVelocity)
+        ) {
+            return true;
+        }
+    }
+    false
+}
 
 /// Spend spare drop colliders on supported timber with standing room
 /// above the nearest collecting surface. Keep the dry timber out
@@ -27,8 +55,7 @@ fn roof_over(
     low: Vec2,
     high: Vec2,
 ) -> Option<usize> {
-    let solid = ColliderId::new(piece.body.entity, ColliderRole::PRIMARY, 0);
-    if !world.surface_contacts(solid).any(|c| c.normal.y > 0.8) {
+    if !supported(world, piece.body) {
         return None;
     }
     let (pool, bed, surface) = pools

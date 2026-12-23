@@ -2036,6 +2036,19 @@ pub enum ClockWorkshopStage {
     Retreating,
     Firing,
     Tested,
+    /// The motor is cutting boards for a shelter on the bank.
+    Milling,
+    /// Make room at the post and bring the second block back.
+    Gathering,
+    /// Pull a snag free and pin it to stop other logs sliding into the wall.
+    Securing,
+    Building,
+    /// The pilot has tested both directions through the doorway.
+    Inside,
+    Evacuating,
+    /// Above the flood, waiting for a safe trip back to the house.
+    Away,
+    Returning,
     Unclamping,
     Turning,
     Seating,

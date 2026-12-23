@@ -35,17 +35,26 @@ pub const MAX_TREES: usize = START_RATES.len();
 const CROWN_HEIGHT: f32 = 16.;
 const CROWN_RADIUS: f32 = 7.;
 const BODIES_PER_TREE: usize = MAX_WOOD + 2;
-// Each segment can give up one bare end. A tree can also supply
-// a sled deck, a cleat and a loose riser, all in play at once.
+// Each segment can give up one bare end. A sled can yield a tread
+// or three thin boards. Each pass leaves the motor on a new deck.
 const DECK_START: usize = MAX_TREES * (BODIES_PER_TREE + MAX_WOOD);
 const CLEAT_START: usize = DECK_START + MAX_TREES;
 const RISER_START: usize = CLEAT_START + MAX_TREES;
-const WOOD_BODIES: usize = RISER_START + MAX_TREES;
+const SECOND_DECK: usize = RISER_START + MAX_TREES;
+const THIRD_DECK: usize = SECOND_DECK + MAX_TREES;
+const WOOD_BODIES: usize = THIRD_DECK + MAX_TREES;
 pub(crate) const BUDGET: Population = Population {
     bodies: WOOD_BODIES,
     colliders: WOOD_BODIES,
-    joints: MAX_TREES * (MAX_WOOD + MAX_ROOTS + 2),
+    // Two step seams, a chock and five joints for a wall and roof.
+    joints: MAX_TREES * (MAX_WOOD + MAX_ROOTS + 2 + 6),
 };
+
+/// The original hinge uses role 1 and a digit step uses PRIMARY.
+/// Pins stay with the wood, including when the pilot leaves.
+pub(crate) fn house_pin(body: BodyId) -> JointId {
+    JointId::new(body.entity, JointRole::new(2))
+}
 
 const FOLIAGE: ColliderRole = ColliderRole::new(1);
 
@@ -239,7 +248,7 @@ pub(crate) struct Evergreen {
     imported: Admitted,
     wood: BTreeMap<u64, Branch>,
     offcuts: Vec<LooseWood>,
-    /// The board sawn on the stand and the original length of its half log.
+    /// The first board sawn on the stand and the original length of its half log.
     plank_stock: Option<(BodyId, f32)>,
     recovery: Recovery,
     anchors: BTreeMap<u64, JointId>,
