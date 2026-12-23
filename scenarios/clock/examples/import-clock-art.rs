@@ -95,6 +95,36 @@ mod tests {
     }
 
     #[test]
+    fn sixteen_bit_opacity_is_checked_before_converting_to_eight_bits() {
+        let sprite = Sprite::Spaceling;
+        let (w, h) = sprite.dimensions();
+        for alpha in [0u16, 1, 65534, 65535] {
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, w as u32, h as u32);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Sixteen);
+            let mut writer = encoder.write_header().unwrap();
+            let mut pixels = vec![0; w * h * 8];
+            pixels[..8].copy_from_slice(&[10, 10, 20, 20, 30, 30, 255, 255]);
+            pixels[14..16].copy_from_slice(&alpha.to_be_bytes());
+            writer.write_image_data(&pixels).unwrap();
+            writer.finish().unwrap();
+            let result = png_io::decode(sprite, &bytes);
+            if alpha == 0 || alpha == u16::MAX {
+                let decoded = result.unwrap();
+                assert_eq!(decoded[0], [10, 20, 30, 255]);
+                assert_eq!(decoded[1][3], alpha as u8);
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(
+                    error.contains("Partial opacity at column 2, row 1"),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn checks_only_then_promotes_one_drawing_without_editor_data() {
         let source = tempfile::tempdir().unwrap();
         let target = tempfile::tempdir().unwrap();

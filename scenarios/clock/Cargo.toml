@@ -6,6 +6,10 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[[example]]
+name = "import-clock-art"
+test = true
+
 [features]
 # Only Art Studio reads PNG files at runtime.
 art-png = ["dep:png"]

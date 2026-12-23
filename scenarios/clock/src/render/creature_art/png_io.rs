@@ -12,9 +12,8 @@ pub fn decode(sprite: Sprite, bytes: &[u8]) -> Result<Vec<[u8; 4]>, Error> {
         png::Decoder::new_with_limits(Cursor::new(bytes), png::Limits { bytes: MAX_BYTES });
     decoder.set_ignore_text_chunk(true);
     decoder.set_ignore_iccp_chunk(true);
-    decoder.set_transformations(
-        png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
-    );
+    // Keep both bytes of 16-bit alpha until we have checked for partial opacity.
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
     let mut reader = decoder.read_info()?;
     let info = reader.info();
     let (w, h) = sprite.dimensions();
@@ -28,26 +27,36 @@ pub fn decode(sprite: Sprite, bytes: &[u8]) -> Result<Vec<[u8; 4]>, Error> {
     if info.animation_control.is_some() {
         return Err("Export one pose as a still PNG.".into());
     }
-    let mut buffer = vec![0; w * h * 4];
+    let mut buffer = vec![0; w * h * 8]; // At most 16 bits per RGBA channel.
     let output = reader.next_frame(&mut buffer)?;
     reader.finish()?;
     let mut pixels = Vec::with_capacity(w * h);
     let mut filled = 0;
-    let channels = output.color_type.samples();
+    let stride = if output.bit_depth == png::BitDepth::Sixteen {
+        2
+    } else {
+        1
+    };
     for (i, sample) in buffer[..output.buffer_size()]
-        .chunks_exact(channels)
+        .chunks_exact(output.color_type.samples() * stride)
         .enumerate()
     {
-        let (r, g, b, a) = match *sample {
-            [r, g, b, a] => (r, g, b, a),
-            [v, a] => (v, v, v, a),
+        // Use the high byte of each color channel, as in the 8-bit PNG export.
+        let (r, g, b, alpha) = match output.color_type {
+            png::ColorType::Rgba => (
+                sample[0],
+                sample[stride],
+                sample[2 * stride],
+                &sample[3 * stride..],
+            ),
+            png::ColorType::GrayscaleAlpha => (sample[0], sample[0], sample[0], &sample[stride..]),
             _ => return Err("Export a PNG with transparency.".into()),
         };
-        pixels.push(match a {
-            0 => [0; 4],
-            255 => {
+        pixels.push(match alpha {
+            [0] | [0, 0] => [0; 4],
+            [255] | [255, 255] => {
                 filled += 1;
-                [r, g, b, a]
+                [r, g, b, 255]
             }
             _ => {
                 return Err(format!(

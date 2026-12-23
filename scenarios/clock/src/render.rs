@@ -1116,7 +1116,6 @@ mod tests {
         };
         let check = |state: &ClockState, members: &[u8]| {
             let layout = Layout::new(state.aspect_ratio());
-            let mut alone = RenderFrame::default();
             let crows: Vec<_> = state
                 .crow_visit
                 .iter()
@@ -1130,14 +1129,21 @@ mod tests {
                     .collect::<Vec<_>>(),
                 members
             );
-            for crow in crows {
-                crow::render(&mut alone, crow, layout, 0.0);
-            }
-            assert_eq!(creatures(&alone).is_empty(), members.is_empty());
-            assert_eq!(creatures(&render_frame(state)), creatures(&alone));
+            let draw_members = || {
+                let mut frame = RenderFrame::default();
+                for crow in &crows {
+                    crow::render(&mut frame, crow, layout, 0.0);
+                }
+                frame
+            };
+            // Approved artwork can change the visible outline. Plant light
+            // and damage still use the original shapes in the same order.
+            let visible = creature_art::with_defaults(draw_members);
+            assert_eq!(creatures(&visible).is_empty(), members.is_empty());
+            assert_eq!(creatures(&render_frame(state)), creatures(&visible));
             assert_eq!(
                 plant_actor_polygons(state),
-                filled_polygons(alone, CREATURE_LAYER)
+                filled_polygons(draw_members(), CREATURE_LAYER)
             );
         };
         let tick = |state: &mut ClockState| {
