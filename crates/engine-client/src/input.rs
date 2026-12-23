@@ -779,6 +779,15 @@ impl ClientInput {
         input
     }
 
+    pub(crate) fn spaceling_fasten_held(&self) -> bool {
+        self.is_pressed(GameKey::P1ZoomOut)
+            || self
+                .gamepads
+                .borrow()
+                .seat(0)
+                .is_some_and(|pad| pad.connected && pad.north)
+    }
+
     pub(crate) fn spaceling_scavenge_held(&self) -> bool {
         self.is_pressed(GameKey::P1ZoomIn)
             || self

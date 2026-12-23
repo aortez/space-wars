@@ -12,6 +12,23 @@ use engine_core::Vec2;
 /// the entire end of the jet and some wood above the mounting.
 pub const PLANK_THICKNESS: f32 = 0.20;
 
+/// Pick the stock for the job before putting the saw to the timber.
+/// Both cuts keep the depth of the original block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlankCut {
+    Tread,
+    Floor,
+}
+
+impl PlankCut {
+    pub const fn thickness(self) -> f32 {
+        match self {
+            Self::Tread => PLANK_THICKNESS,
+            Self::Floor => 0.075,
+        }
+    }
+}
+
 impl TestStand {
     /// The saw enters from the nozzle end above the mounting. The
     /// floor peg passes through the cut and must come out first.
@@ -21,22 +38,17 @@ impl TestStand {
         world: &PhysicsWorld,
         jet: &Thruster,
         facing: f32,
+        product: PlankCut,
     ) -> Option<Vec2> {
         let suit = self.operator(pilot, world)?;
         let board = Board::resting(world, self.timber, self.support, suit.up)?;
-        let forward = right(suit.up) * facing.signum();
+        let forward = self.low_mount(world, jet, &board, suit.up)?;
         let at = board.center - forward * board.half_width
-            + suit.up * (board.half_height - PLANK_THICKNESS);
-        let pose = world.motion(jet.body())?;
-        let (clamp, angle) = world.connection_pose(self.clamp)?;
-        if !self.clamped(world, jet)
+            + suit.up * (board.half_height - product.thickness());
+        if forward.dot(right(suit.up)) * facing <= 0.
             || !world.joints_on(self.timber.body).eq([self.clamp])
-            || !world.joints_on(jet.body()).eq([self.clamp])
             || board.half_width > 0.25
-            || 2. * board.half_height - PLANK_THICKNESS < 2. * thruster::HALF.y + GAP
-            || Vec2::from_radians(pose.angle).dot(forward) < 0.995
-            || Vec2::from_radians(angle).dot(forward) > -0.995
-            || clamp.distance_to(board.seat(forward, suit.up)) > GAP
+            || 2. * board.half_height - product.thickness() < 2. * thruster::HALF.y + GAP
             || at.distance_to(suit.motion.position) > REACH
         {
             return None;
@@ -54,9 +66,10 @@ impl TestStand {
         world: &mut PhysicsWorld,
         jet: &Thruster,
         facing: f32,
+        product: PlankCut,
         deck: BodyId,
     ) -> Option<LooseWood> {
-        self.sawing_point(pilot, world, jet, facing)?;
+        self.sawing_point(pilot, world, jet, facing, product)?;
         if world.contains_entity(deck.entity) {
             return None;
         }
@@ -73,7 +86,7 @@ impl TestStand {
         let normal = local.rotate_radians(pose.angle);
         let normal = normal * normal.dot(up).signum();
         let height = wood.half.dot(local);
-        let cut = PLANK_THICKNESS * 0.5;
+        let cut = product.thickness() * 0.5;
         let bottom = pose.position - normal * cut;
         let top = pose.position + normal * (height - cut);
         let top_speed = world.velocity_at_point(wood.body, top)?;

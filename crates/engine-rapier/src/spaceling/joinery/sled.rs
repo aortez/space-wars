@@ -1,7 +1,10 @@
 //! Reusing a test stand. Take the jet off with the hand, let it turn,
 //! seat the pressure vessel against the timber and withdraw the peg.
 //! Releasing a joint never supplies the force that moves either part.
-use super::{Board, GAP, PLANK_THICKNESS, REACH, SpacelingAssembly, TestStand, right, solid};
+use super::{
+    Board, GAP, MAX_BEARING_SPIN, PLANK_THICKNESS, REACH, SpacelingAssembly, TestStand, right,
+    solid,
+};
 use crate::{
     navigation::NavigationSample,
     thruster::{self, Thruster},
@@ -102,7 +105,7 @@ impl TestStand {
         (self.anchored(world)
             && at.distance_to(base) <= GAP
             && speed.length() <= 0.12
-            && spin.abs() <= 0.25)
+            && spin.abs() <= MAX_BEARING_SPIN)
             .then_some(board)
     }
 
@@ -291,6 +294,45 @@ impl TestStand {
         run.at_start(world, jet).then_some(run)
     }
 
+    /// The saw, sled and floor peg all need the same end mount. A
+    /// standing test rig that toppled over still has a side clamp.
+    pub(super) fn low_mount(
+        self,
+        world: &PhysicsWorld,
+        jet: &Thruster,
+        board: &Board,
+        up: Vec2,
+    ) -> Option<Vec2> {
+        let axis = Vec2::from_radians(world.motion(jet.body())?.angle);
+        let across = right(up);
+        let forward = across * axis.dot(across).signum();
+        let (root, angle) = world.connection_pose(self.clamp)?;
+        (self.clamped(world, jet)
+            && world.joints_on(jet.body()).eq([self.clamp])
+            && axis.dot(forward) >= 0.995
+            && Vec2::from_radians(angle).dot(forward) <= -0.995
+            && root.distance_to(board.seat(forward, up)) <= GAP)
+            .then_some(forward)
+    }
+
+    /// Feet at the bare end of the resting block, with the peg in
+    /// reach. Survey before landing, then check the actual hand again.
+    pub fn mill_stance(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        jet: &Thruster,
+    ) -> Option<Vec2> {
+        let up = pilot.snapshot(world)?.up;
+        let board = if self.anchored(world) {
+            self.pinned_board(world, up)?
+        } else {
+            Board::resting(world, self.timber, self.support, up)?
+        };
+        let forward = self.low_mount(world, jet, &board, up)?;
+        Some(board.center - up * board.half_height + forward * (board.half_width + 0.31))
+    }
+
     fn sled(
         self,
         pilot: &SpacelingAssembly,
@@ -301,16 +343,7 @@ impl TestStand {
         let suit = self.operator(pilot, world)?;
         let board = Board::resting(world, self.timber, self.support, suit.up)?;
         let surface = world.collider_body(self.support)?;
-        let axis = Vec2::from_radians(world.motion(jet.body())?.angle);
-        let across = right(suit.up);
-        let forward = across * axis.dot(across).signum();
-        // A standing test rig that toppled over still has a side clamp.
-        // Only accept the end mount, low on the trailing face.
-        let (anchor, angle) = world.connection_pose(self.clamp)?;
-        let seat = board.seat(forward, suit.up);
-        if Vec2::from_radians(angle).dot(forward) > -0.995 || anchor.distance_to(seat) > GAP {
-            return None;
-        }
+        let forward = self.low_mount(world, jet, &board, suit.up)?;
         Some(SledRun {
             rig: self,
             engine: jet.body(),
@@ -466,7 +499,7 @@ impl SledRun {
             if load.velocity.distance_to(ground) > 0.05
                 || world
                     .motion(self.surface)
-                    .is_none_or(|s| (load.spin - s.angular_velocity).abs() > 0.25)
+                    .is_none_or(|s| (load.spin - s.angular_velocity).abs() > MAX_BEARING_SPIN)
             {
                 return false;
             }

@@ -33,6 +33,149 @@ pub(super) fn hint(
     held: Option<GripSnapshot>,
     label: &str,
 ) -> String {
+    if trial.layout == Layout::Loft {
+        use engine_rapier::spaceling::shelter::loft::LoftStage::*;
+        if trial.loft.is_none() {
+            return "No clear pair of rails above the flood mark".into();
+        }
+        if let Some(crate::shelter::Builder::Loft(b)) = state.builder {
+            let piece = if b.working_on_deck() { "deck" } else { "roof" };
+            return match b.stage() {
+                SecureStock | SaveStock => "Peg the waiting board to the bank".into(),
+                CrossBank => "Clear the log and land beside the roof".into(),
+                NeedSpare => "The roof needs another board".into(),
+                Approach if b.fasten_held() => "Pull the temporary peg".into(),
+                Approach | Grip | Carry | Settle if b.storing_deck() => {
+                    "Rest the deck on the lower rail".into()
+                }
+                Recharge | WalkOff if b.storing_deck() => {
+                    "Leave the deck loose and climb up to the roof".into()
+                }
+                ReachAround | PullFree => format!("Pull the {piece} clear"),
+                ReachLog => "Reach the end of the log over the deck".into(),
+                PushAside => "Push the log clear of the deck".into(),
+                ChangeSides => "Move around the board for takeoff".into(),
+                LiftBoots => format!("Hop clear of the {piece}"),
+                StepAside => format!("Step clear of the {piece}"),
+                Align | Slide => format!("Centre the {piece} on its rail"),
+                Rejoin => format!("Fly back to the {piece}"),
+                Approach | Grip => format!("Pick up the {piece} board"),
+                BankFlight => format!("Land on the bank with the {piece}"),
+                BankRecharge => format!("Hold the {piece} and recharge"),
+                Carry | Settle => format!("Land the {piece} on its rail"),
+                Fasten => format!(
+                    "Fasten the {piece}    {:.0}%",
+                    state.fastening.progress() * 100.
+                ),
+                Recharge => "Recharge before leaving the roof".into(),
+                WalkOff => "Walk clear before descending".into(),
+                Descend => "Fly back to the stock".into(),
+                Enter | Return => "Step onto the deck".into(),
+                Inside => "At home above the flood mark".into(),
+                Divert => "Set down the load and recharge".into(),
+                Evacuate | Outside => "Move clear of the rack".into(),
+                Stopped => "Delivery interrupted    J / RB for manual control".into(),
+            };
+        }
+        if let Some(grip) = held {
+            return format!(
+                "{label}    {:.2} / {MAX_FORCE:.1} kN    S / Down to release",
+                grip.force
+            );
+        }
+        if state.fastening.hand().is_some() {
+            return format!(
+                "Working on peg    {:.0}%",
+                state.fastening.progress() * 100.
+            );
+        }
+        return "Hold I / Y to fasten or unpin    Hold jump to fly    J / RB for the builder"
+            .into();
+    }
+    if trial.layout.is_build() {
+        use engine_rapier::spaceling::shelter::build::BuildStage::*;
+        if let Some(crate::shelter::Builder::Mill(sawyer)) = state.builder {
+            use engine_rapier::spaceling::shelter::mill::SawStage::*;
+            let cue = match sawyer.stage() {
+                Saw => {
+                    return format!(
+                        "Saw a roof plank    {:.0}%",
+                        state.fastening.progress() * 100.
+                    );
+                }
+                Unpin => "Pull the mill peg",
+                Pull => return format!("Pull the plank off the sled    {label}"),
+                Clear => "Leave room for the plank to settle",
+                Return => "Fly back to the saw",
+                Ready => "Roof planks ready",
+                Stopped => "Saw interrupted    J / RB for manual control",
+            };
+            return cue.into();
+        }
+        let Some(builder) = state.construction() else {
+            if let Some(grip) = held {
+                return format!(
+                    "{label}    {:.2} / {MAX_FORCE:.1} kN    S / Down to release",
+                    grip.force
+                );
+            }
+            if let Some(mill) = trial.mill.as_ref().filter(|mill| !mill.full()) {
+                let cue = if mill.stand.anchored(&state.physics) {
+                    "pull the peg at the bare end"
+                } else {
+                    "saw at nozzle or peg bare end"
+                };
+                return format!(
+                    "Hold I / Y to {cue}    {:.0}%    J / RB to build",
+                    state.fastening.progress() * 100.
+                );
+            }
+            if state.fastening.hand().is_some() {
+                return format!("Fitting pin    {:.0}%", state.fastening.progress() * 100.);
+            }
+            return "Hold I / Y to fasten    Hold jump to fly    J / RB to build".into();
+        };
+        let roof = builder.building_roof();
+        let cue = match builder.stage() {
+            CrossBase => "Fly over the planks to the base",
+            Peg => "Pin the base to the ground",
+            CrossFloor => "Jump past the floorboard",
+            PushFloor => "Push the floorboard and leave a gap for runoff",
+            PinFloor => "Pin the floorboard to the ground",
+            CrossStock => "Jump past the loose planks",
+            PushStock => "Slide the planks end to end",
+            Mount => "Jump onto the middle plank",
+            Splice => "Join the planks into a beam",
+            Cross if roof => "Jump over the wall to fetch the roof",
+            Cross => "Jump to the far side of the second block",
+            Approach if state.spaceling_snapshot().energy < 0.999 => "Recharge for the lift",
+            Approach | Grip if roof => "Take the end of the beam",
+            Approach | Grip => "Grip the second block",
+            Lift if roof => "Lift the beam clear of the wall",
+            Lift => "Fly the block onto the base",
+            Lower => "Lower the far end onto the wall",
+            Land if roof => "Land beside the wall",
+            Land => "Set the block down",
+            Pull => "Pull back to lay the roof flat",
+            GoAround => "Cross the wall to push from the other side",
+            Align => "Push the block into line",
+            Fit if roof => "Fasten the roof from inside",
+            Fit => "Join the blocks",
+            Leave => "Walk out to check the opening",
+            Return => "Return under the roof",
+            Brace => "Pin the inside foot of the wall",
+            Reanchor => "Pin the standing wall to the ground",
+            Inside => "Under cover    Compare the gauges",
+            Evacuate => "Roof giving way    Get clear",
+            SeekAir => "Swim clear    Wait for dry footing",
+            Outside => "Outside    Check the damaged shelter",
+            Stopped => "Build interrupted    J / RB for manual control",
+        };
+        return match held {
+            Some(grip) => format!("{cue}    {label}    {:.2} / {MAX_FORCE:.1} kN", grip.force),
+            None => cue.into(),
+        };
+    }
     // The cue describes the current span. Only water reaching the gauges
     // and the suit tells the player whether it works.
     let span = state
@@ -42,7 +185,7 @@ pub(super) fn hint(
         .filter(|(min, _)| min.x <= 0. && min.y >= 2. * state.spaceling_spec.half_height())
         .map(|(_, max)| max.x)
         .fold(0.0_f32, f32::max);
-    if let Some(builder) = state.builder {
+    if let Some(builder) = state.bank_builder() {
         if let Some(grip) = held
             && let Some(job) = builder.fetch()
             && matches!(job.step(), FetchStep::Grip | FetchStep::Haul)
@@ -107,14 +250,20 @@ pub(super) fn hint(
 }
 
 pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -> RenderFrame {
-    let rest: f32 = if state.is_scavenging_trial() {
+    let building = trial.layout.is_build();
+    let rest: f32 = if state.is_scavenging_trial() && !building {
         -1.7
     } else {
         0.
     };
     let center = Vec2::new(rest.clamp(pilot.x - 3.6, pilot.x + 3.6), REST_Y);
-    let focus = Vec2::new(center.x, REST_Y.max(pilot.y - 2.4));
-    let mut frame = RenderFrame::new(Camera2::new(point(focus), VIEW_HEIGHT));
+    let (focus, height) = if trial.layout == Layout::Loft {
+        // Keep the approach above the top rail and the two gauges in view.
+        (Vec2::new(0.35, 2.8), 10.5)
+    } else {
+        (Vec2::new(center.x, REST_Y.max(pilot.y - 2.4)), VIEW_HEIGHT)
+    };
+    let mut frame = RenderFrame::new(Camera2::new(point(focus), height));
     let f = &mut frame;
     polygon(
         f,
@@ -188,26 +337,28 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
     } else {
         -WALL
     };
-    polygon(
-        f,
-        -19,
-        [(back, 0.), (0., 0.), (0., HEIGHT), (back, HEIGHT)],
-        ROCK,
-    );
-    polygon(
-        f,
-        -18,
-        [
-            (-WALL, 0.),
-            (-WALL, 0.65),
-            (-4., 0.82),
-            (-3.1, 0.5),
-            (-1.3, 0.66),
-            (0., 0.42),
-            (0., 0.),
-        ],
-        TERRAIN,
-    );
+    if !building {
+        polygon(
+            f,
+            -19,
+            [(back, 0.), (0., 0.), (0., HEIGHT), (back, HEIGHT)],
+            ROCK,
+        );
+        polygon(
+            f,
+            -18,
+            [
+                (-WALL, 0.),
+                (-WALL, 0.65),
+                (-4., 0.82),
+                (-3.1, 0.5),
+                (-1.3, 0.66),
+                (0., 0.42),
+                (0., 0.),
+            ],
+            TERRAIN,
+        );
+    }
     for x in [-WALL, WALL] {
         polygon(
             f,
@@ -216,7 +367,7 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
             ROCK,
         );
     }
-    if focus.y + VIEW_HEIGHT * 0.5 >= CEILING {
+    if focus.y + height * 0.5 >= CEILING {
         polygon(
             f,
             -18,
@@ -245,9 +396,10 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
     } else {
         (-WALL, 0.)
     };
+    let height = if building { 0. } else { HEIGHT };
     for (a, b) in [
-        ((left, HEIGHT), (0., HEIGHT)),
-        ((0., HEIGHT), (0., lower)),
+        ((left, height), (0., height)),
+        ((0., height), (0., lower)),
         ((trial.layout.foot(), 0.), (WALL, 0.)),
     ] {
         line(
@@ -258,6 +410,67 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
             OUTLINE,
             2.,
         );
+    }
+    if trial.layout == Layout::Loft {
+        use crate::shelter::loft::{HALF, HIGH_WATER, RAILS, X};
+        // The rails bolt to an open frame behind the playing plane.
+        let brace = RenderColor::rgb(0.13, 0.24, 0.30);
+        for sign in [-1., 1.] {
+            let x = X + sign * (HALF.x - 0.1);
+            line(
+                f,
+                -17,
+                Vec2::new(x, 0.),
+                Vec2::new(x, RAILS[2] - HALF.y),
+                brace,
+                5.,
+            );
+            for span in RAILS.windows(2) {
+                line(
+                    f,
+                    -17,
+                    Vec2::new(x, span[0] - HALF.y),
+                    Vec2::new(2. * X - x, span[1] - HALF.y),
+                    brace,
+                    1.6,
+                );
+            }
+        }
+        // A mark from the previous flood, well above the bottom rail.
+        for i in 0..13 {
+            let x = X - 1.45 + i as f32 * 0.24;
+            line(
+                f,
+                -12,
+                Vec2::new(x, HIGH_WATER),
+                Vec2::new(x + 0.15, HIGH_WATER),
+                RAIN,
+                2.,
+            );
+        }
+        text(
+            f,
+            Vec2::new(X - 1.42, HIGH_WATER + 0.27),
+            format!("High water   {HIGH_WATER:.2} m"),
+            RAIN,
+            14.,
+        );
+        for (i, y) in RAILS.into_iter().enumerate() {
+            let color = if i == 0 { OUTLINE } else { CYAN };
+            let left = X - HALF.x;
+            let right = X + HALF.x;
+            let low = y - 2. * HALF.y;
+            polygon(
+                f,
+                -15,
+                [(left, low), (right, low), (right, y), (left, y)],
+                ROCK,
+            );
+            line(f, -13, Vec2::new(left, y), Vec2::new(right, y), color, 2.);
+            for edge in [left + 0.1, right - 0.1] {
+                circle(f, -12, Vec2::new(edge, low + 0.14), 0.043, OUTLINE);
+            }
+        }
     }
     for drop in trial.water.parcels() {
         let head = drop.position;
@@ -272,7 +485,14 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
     }
 
     let catches = trial.catches();
-    for (i, (name, color)) in [("BANK", CYAN), ("OPEN", RAIN)].into_iter().enumerate() {
+    let location = if trial.layout == Layout::Loft {
+        "BELOW"
+    } else if building {
+        "INSIDE"
+    } else {
+        "BANK"
+    };
+    for (i, (name, color)) in [(location, CYAN), ("OPEN", RAIN)].into_iter().enumerate() {
         let at = Vec2::new(trial.layout.gauges()[i] + WIDTH / 2., 0.);
         let end = Vec2::new(WIDTH / 2., 0.);
         line(f, -8, at - end, at + end, color, 4.);
@@ -308,10 +528,41 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
         }
         text(f, focus + Vec2::Y * 3., reading, LIGHT, 15.);
     }
-    let place = if clear {
-        "Room to stand"
+    let place = if let Some(loft) = trial.loft {
+        let count = [loft.deck, loft.roof]
+            .into_iter()
+            .filter(|p| p.anchored(&state.physics))
+            .count();
+        format!(
+            "{count}/2 pins    Charge {:.0}%",
+            state.spaceling.energy() * 100.
+        )
+    } else if let Some(mill) = &trial.mill
+        && !mill.full()
+    {
+        let mass = state.physics.body_mass(mill.stand.timber.body).unwrap();
+        format!(
+            "{}/3 planks    Wood left {:.1} kg",
+            mill.planks.len(),
+            mass * 1000.
+        )
+    } else if let Some(site) = trial.site() {
+        let total = site.pins().count();
+        let count = site
+            .pins()
+            .filter(|&id| {
+                state
+                    .physics
+                    .connection(id)
+                    .is_some_and(|joint| joint.failure.is_none())
+            })
+            .count();
+        let charge = state.spaceling.jetpack().unwrap().charge;
+        format!("{count}/{total} pins    Charge {:.0}%", charge * 100.)
+    } else if clear {
+        "Room to stand".into()
     } else {
-        "Bank blocked"
+        "Bank blocked".into()
     };
     let phase = state.tick.saturating_sub(1) % CYCLE;
     let (weather, remaining) = if phase < SHOWER {
@@ -320,7 +571,7 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
         ("Next shower", CYCLE - phase)
     };
     let seconds = |ticks: u64| ticks as f32 / FIXED_HZ as f32;
-    let status = center - Vec2::Y * 2.78;
+    let status = Vec2::new(focus.x, REST_Y - 2.78);
     text(
         f,
         status - Vec2::new(2.6, 0.),
@@ -346,9 +597,13 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
 pub(super) fn controls(frame: &mut RenderFrame, prompt: String, layout: Layout, building: bool) {
     let center = Vec2::new(frame.camera.center.x, frame.camera.center.y);
     let title = match (layout, building) {
-        (Layout::Scavenge, _) => "MISSING COUNTERWEIGHT    1 / 3",
-        (Layout::OutOfSight, _) => "MISSING COUNTERWEIGHT    2 / 3",
-        (Layout::BlockedPath, _) => "MISSING COUNTERWEIGHT    3 / 3",
+        (Layout::Scavenge, _) => "MISSING COUNTERWEIGHT    1 / 7",
+        (Layout::OutOfSight, _) => "MISSING COUNTERWEIGHT    2 / 7",
+        (Layout::BlockedPath, _) => "MISSING COUNTERWEIGHT    3 / 7",
+        (Layout::Construction, _) => "BUILD A SHELTER    4 / 7",
+        (Layout::Raised, _) => "RAISED FLOOR    5 / 7",
+        (Layout::Spliced, _) => "SPLICED ROOF    6 / 7",
+        (Layout::Loft, _) => "HIGH GROUND    7 / 7",
         (Layout::Counterweight, true) => "COUNTERWEIGHT BUILDER",
         (Layout::Counterweight, false) => "COUNTERWEIGHT",
         (Layout::Bough, true) => "SHELTER BUILDER",
@@ -362,15 +617,34 @@ pub(super) fn controls(frame: &mut RenderFrame, prompt: String, layout: Layout, 
     let last = match layout {
         Layout::Counterweight => "W / Up  retry",
         Layout::Bough => "W / Up  weights",
-        Layout::Scavenge | Layout::OutOfSight | Layout::BlockedPath => "U / LB  next",
+        Layout::Scavenge
+        | Layout::OutOfSight
+        | Layout::BlockedPath
+        | Layout::Construction
+        | Layout::Raised
+        | Layout::Spliced
+        | Layout::Loft => "U / LB  next",
     };
     // Leave room for the centers above the first visible raindrops.
-    let top = if layout.weighted() { 3.75 } else { 3.53 };
+    let top = if layout == Layout::Loft {
+        4.75
+    } else if layout.weighted() {
+        3.75
+    } else {
+        3.53
+    };
     text(frame, center + Vec2::Y * top, title, LIGHT, 21.);
     text(frame, center + Vec2::Y * (top - 0.4), prompt, YELLOW, 16.);
     for (x, control) in [
         (-4.65, "A / D  walk"),
-        (-2.9, "Space  jump"),
+        (
+            -2.9,
+            if layout.is_build() {
+                "Space  fly"
+            } else {
+                "Space  jump"
+            },
+        ),
         (-1.05, "S / Down  grip"),
         (0.85, toggle),
         (2.8, last),

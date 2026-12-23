@@ -1220,7 +1220,7 @@ impl PhysicsWorld {
     }
 
     /// Live joints touching this body, including those owned by other entities.
-    pub(crate) fn joints_on(&self, body: BodyId) -> impl Iterator<Item = JointId> + '_ {
+    pub fn joints_on(&self, body: BodyId) -> impl Iterator<Item = JointId> + '_ {
         self.entities
             .get(&body.entity)
             .into_iter()

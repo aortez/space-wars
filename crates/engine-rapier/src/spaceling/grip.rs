@@ -250,6 +250,18 @@ impl SpacelingAssembly {
         collider: ColliderId,
         facing: f32,
     ) -> Option<Vec2> {
+        self.reachable_surface(world, collider, facing, None)
+    }
+
+    /// Aim at the work itself when a particular spot on the surface
+    /// matters. For an ordinary grip, reach from the near shoulder.
+    pub(super) fn reachable_surface(
+        &self,
+        world: &PhysicsWorld,
+        collider: ColliderId,
+        facing: f32,
+        target: Option<Vec2>,
+    ) -> Option<Vec2> {
         if self.balance != SpacelingBalance::Balanced
             || collider.entity == self.body.entity
             || !facing.is_finite()
@@ -261,7 +273,7 @@ impl SpacelingAssembly {
         let motion = world.motion(self.body)?;
         let forward = Vec2::from_radians(motion.angle) * facing.signum();
         let shoulder = motion.position + forward * self.spec.radius;
-        let (point, _) = world.nearest_boundary_point(collider, shoulder)?;
+        let (point, _) = world.nearest_boundary_point(collider, target.unwrap_or(shoulder))?;
         let offset = point - motion.position;
         let distance = offset.length();
         if distance > REACH || offset.dot(forward) <= 0.0 {

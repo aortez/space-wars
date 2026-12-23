@@ -11,8 +11,12 @@ use engine_rapier::world::{
 use engine_water::{Boundary, Parcel, PoolSpec, SolidBox, WaterConfig, WaterWorld};
 
 mod builder;
-pub(super) use builder::Builder;
+pub(crate) mod construction;
+pub(crate) mod loft;
+pub(super) use construction::Builder;
 
+const BREEZE: f32 = 0.65;
+const SLOWEST_DROP: f32 = 4.;
 pub(super) const GRAVITY: Vec2 = Vec2::new(0., -engine_rapier::SURFACE_GRAVITY);
 pub(super) const HEIGHT: f32 = 1.2;
 pub(super) const WALL: f32 = 6.8;
@@ -52,6 +56,10 @@ pub(super) enum Layout {
     Scavenge,
     OutOfSight,
     BlockedPath,
+    Construction,
+    Raised,
+    Spliced,
+    Loft,
 }
 
 // The planet's 1.6 m branch and half of its 1 m log. Neither piece has
@@ -128,7 +136,7 @@ pub(super) enum LogSupport {
 
 impl Layout {
     pub(super) fn weighted(self) -> bool {
-        self != Self::Bough
+        !self.is_build() && self != Self::Bough
     }
 
     pub(super) fn wood(self) -> &'static [wood::Sample] {
@@ -138,6 +146,10 @@ impl Layout {
             Self::Scavenge => &SCATTERED,
             Self::OutOfSight => &DISTANT,
             Self::BlockedPath => &BLOCKED,
+            Self::Construction => &construction::STOCK,
+            Self::Raised => &construction::RAISED,
+            Self::Spliced => &construction::mill::STARTING_STOCK,
+            Self::Loft => &loft::STOCK,
         }
     }
 
@@ -148,6 +160,9 @@ impl Layout {
             Self::Scavenge => Vec2::new(-4.18, HEIGHT + 0.48 + RISE),
             Self::OutOfSight => Vec2::new(-1.73, HEIGHT + 0.48 + RISE),
             Self::BlockedPath => Vec2::new(-5.25, HEIGHT + 0.48 + RISE),
+            Self::Construction | Self::Raised => construction::START,
+            Self::Spliced => construction::mill::OPERATOR,
+            Self::Loft => Vec2::new(5.72, 0.45),
         }
     }
 
@@ -156,12 +171,19 @@ impl Layout {
     }
 
     pub(super) fn gauges(self) -> [f32; 2] {
-        [self.foot(), 2.4]
+        if self == Self::Loft {
+            [loft::X - WIDTH * 0.5, 2.4]
+        } else {
+            [self.foot(), 2.4]
+        }
     }
 }
 
 pub(super) struct Trial {
     pub layout: Layout,
+    pub loft: Option<engine_rapier::spaceling::shelter::loft::Loft>,
+    pub mill: Option<engine_rapier::spaceling::shelter::mill::RoofMill>,
+    pub samples: Vec<wood::Sample>,
     solids: Vec<SolidBox>,
     rain: SpacewarsRng,
     pub water: WaterWorld,
@@ -192,14 +214,17 @@ impl Trial {
         };
         let bank = Vec2::new(-back / 2., HEIGHT / 2.);
         let bank_center = Vec2::new(-bank.x, bank.y);
-        let mut terrain = vec![
-            part(0, Vec2::new(0., -0.5), Vec2::new(HALF_WIDTH, 0.5)),
-            part(1, bank_center, bank),
+        let mut terrain = vec![part(0, Vec2::new(0., -0.5), Vec2::new(HALF_WIDTH, 0.5))];
+        let mut solids = Vec::new();
+        if !layout.is_build() {
+            terrain.push(part(1, bank_center, bank));
+            solids.push(SolidBox::new(bank_center, bank, 0.).unwrap());
+        }
+        terrain.extend([
             part(2, Vec2::new(-WALL - wall.x, wall.y), wall),
             part(3, Vec2::new(WALL + wall.x, wall.y), wall),
             part(4, Vec2::new(0., CEILING + 0.2), Vec2::new(WALL, 0.2)),
-        ];
-        let mut solids = vec![SolidBox::new(bank_center, bank, 0.).unwrap()];
+        ]);
         if layout == Layout::BlockedPath {
             for (id, (left, right, top)) in (7..).zip(NOTCH_ROCKS) {
                 let half = Vec2::new((right - left) / 2., top / 2.);
@@ -233,15 +258,31 @@ impl Trial {
             },
             &terrain
         ));
+        if layout == Layout::Loft {
+            loft::insert(physics);
+        }
+        let height = if layout.is_build() { 0. } else { HEIGHT };
         for (i, sample) in layout.wood().iter().enumerate() {
             let raised = layout.weighted() && i > 0;
+            let turned = match layout {
+                Layout::Raised => matches!(i, 0 | 3),
+                Layout::Spliced => i != 1,
+                Layout::Loft => true,
+                _ => false,
+            };
+            let (angle, half_height) = if turned {
+                (std::f32::consts::FRAC_PI_2, sample.half.x)
+            } else {
+                (0., sample.half.y)
+            };
             sample.place(
                 physics,
                 BodySpec {
                     position: Vec2::new(
                         sample.along_surface,
-                        HEIGHT + sample.half.y + if raised { RISE } else { 0. },
+                        height + half_height + if raised { RISE } else { 0. },
                     ),
+                    angle,
                     // A slow tip can otherwise go to sleep as the weight
                     // comes off, leaving an unsupported branch in midair.
                     can_sleep: layout == Layout::Bough,
@@ -292,6 +333,9 @@ impl Trial {
         .unwrap();
         Self {
             layout,
+            loft: None,
+            mill: (layout == Layout::Spliced).then(|| construction::mill::insert(physics)),
+            samples: layout.wood().to_vec(),
             solids,
             rain: seeded_rng(0),
             water,
@@ -388,8 +432,39 @@ impl Trial {
     // space unusable. Test headroom separately with the standing suit.
     pub fn clear(&self, physics: &PhysicsWorld) -> bool {
         let suit = SpacelingSpec::default();
+        let x = self.layout.gauges()[0] + WIDTH * 0.5;
+        if let Some(site) = self.loft {
+            let deck = site.deck;
+            let Some((_, high)) = physics.body_solid_bounds(if deck.anchored(physics) {
+                deck.timber.body
+            } else {
+                BodyId::new(deck.support.entity, BodyRole::PRIMARY)
+            }) else {
+                return false;
+            };
+            return physics.capsule_is_clear_except(
+                Vec2::new(x, high.y + suit.half_height() + 0.005),
+                0.,
+                suit.half_segment,
+                suit.radius,
+                CollisionGroups::ALL,
+                Some(SPACELING_ID),
+            );
+        }
+        let mut y = 0.;
+        if let Some(board) = self.site().and_then(|site| site.floor)
+            && board.anchored(physics)
+        {
+            let Some((left, right)) = physics.body_solid_bounds(board.timber.body) else {
+                return false;
+            };
+            if !(left.x..=right.x).contains(&x) {
+                return false;
+            }
+            y = right.y;
+        }
         physics.capsule_is_clear_except(
-            Vec2::new(self.layout.foot() + WIDTH * 0.5, suit.half_height() + 0.005),
+            Vec2::new(x, y + suit.half_height() + 0.005),
             0.,
             suit.half_segment,
             suit.radius,
@@ -413,7 +488,12 @@ impl Trial {
             self.contact_ticks = 0;
         }
         let rocks = self.solids.len();
-        self.solids.extend(self.layout.wood().iter().map(|piece| {
+        if let Some(mill) = &self.mill {
+            let m = physics.motion(mill.jet.body()).unwrap();
+            self.solids
+                .push(SolidBox::new(m.position, engine_rapier::thruster::HALF, m.angle).unwrap());
+        }
+        self.solids.extend(self.samples.iter().map(|piece| {
             let m = physics.motion(piece.body).unwrap();
             SolidBox::new(m.position, piece.half, m.angle).unwrap()
         }));
@@ -422,13 +502,18 @@ impl Trial {
         if phase < SHOWER {
             // Repeat the same storm over both gauges. A light breeze
             // carries drops along the rock and wood and off their edges.
+            let (left, top) = if self.layout == Layout::Loft {
+                (-4.2, loft::CLOUD)
+            } else {
+                (-1.2, 4.05)
+            };
             for _ in 0..DROPS {
-                let x = random_range_f32(&mut self.rain, -1.2, 4.8);
-                let speed = random_range_f32(&mut self.rain, 4.0, 6.0);
+                let x = random_range_f32(&mut self.rain, left, 4.8);
+                let speed = random_range_f32(&mut self.rain, SLOWEST_DROP, 6.0);
                 self.water
                     .add_falling(Parcel {
-                        position: Vec2::new(x, 4.05),
-                        velocity: Vec2::new(0.65, -speed),
+                        position: Vec2::new(x, top),
+                        velocity: Vec2::new(BREEZE, -speed),
                         volume: VOLUME,
                         duration: STEP,
                         horizontal_bounds: None,

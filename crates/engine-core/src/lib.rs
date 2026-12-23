@@ -3,6 +3,7 @@
 //! See `docs/design/reboot-rust-slint.md` for context.
 
 pub mod bounds;
+pub mod canvas;
 pub mod color;
 pub mod config;
 pub mod constants;
@@ -14,6 +15,7 @@ pub mod plants;
 pub mod rng;
 pub mod tank;
 pub mod transform;
+pub mod workshop;
 
 pub use bounds::{Bounds2, BoundsList, Circle, Line, triangle_high_bounds, triangle_low_bound};
 pub use color::Color;

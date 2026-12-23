@@ -223,7 +223,20 @@ pub(super) fn strip(
 }
 
 /// Keep the shared drawing behind the frame as the tank enters and leaves.
+pub(super) fn canvas(
+    frame: &mut RenderFrame,
+    layer: i32,
+    bounds: Bounds,
+) -> impl tank::Canvas + '_ {
+    Arena {
+        frame,
+        layer,
+        bounds,
+    }
+}
+
 struct Arena<'a> {
+    layer: i32,
     frame: &'a mut RenderFrame,
     bounds: Bounds,
 }
@@ -232,7 +245,7 @@ impl tank::Canvas for Arena<'_> {
     fn polygon(&mut self, vertices: &[Vec2], color: RenderColor) {
         polygon(
             self.frame,
-            ARENA_LAYER,
+            self.layer,
             vertices.to_vec(),
             self.bounds,
             color,
@@ -240,7 +253,7 @@ impl tank::Canvas for Arena<'_> {
     }
 
     fn disc(&mut self, center: Vec2, radius: f32, color: RenderColor) {
-        disc(self.frame, ARENA_LAYER, center, radius, self.bounds, color);
+        disc(self.frame, self.layer, center, radius, self.bounds, color);
     }
 }
 
@@ -282,7 +295,7 @@ fn wreck(frame: &mut RenderFrame, event: &TanksEvent, world: &PhysicsWorld, boun
                 );
             }
             Shape::Wheel { radius } => tank::wheel(
-                &mut Arena { frame, bounds },
+                &mut canvas(frame, ARENA_LAYER, bounds),
                 motion.position,
                 motion.angle,
                 *radius,
@@ -1012,7 +1025,7 @@ pub(super) fn render(
                 },
                 color,
             };
-            drawing.hull(&mut Arena { frame, bounds });
+            drawing.hull(&mut canvas(frame, ARENA_LAYER, bounds));
             // A tank rebuilt from its dirt shows the dirt in patches across
             // its hull, where the cells went back in.
             if event
@@ -1046,7 +1059,7 @@ pub(super) fn render(
                     );
                 }
             }
-            drawing.gear(&mut Arena { frame, bounds });
+            drawing.gear(&mut canvas(frame, ARENA_LAYER, bounds));
         }
     }
     wreck(frame, event, world, bounds);

@@ -13,6 +13,7 @@ mod get_up;
 mod grip;
 mod jetpack;
 mod joinery;
+mod stack;
 mod stand;
 
 fn tick(

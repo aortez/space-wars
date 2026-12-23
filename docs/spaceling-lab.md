@@ -27,9 +27,13 @@ backend. Text diagnostics are a Slint overlay in either mode.
 - Press **W**, **↑** or D-pad up to start or reset
   [Counterweight](#counterweight). **K** returns to the planet.
 - Press **U** or the left bumper to start [Missing Counterweight](#missing-counterweight).
-  Each press advances to the next of three searches.
+  Cycle through three searches, [Build a shelter](#build-a-shelter),
+  [Raised floor](#raised-floor), [Spliced roof](#spliced-roof) and
+  [High ground](#high-ground).
+- In the building trials, face the work with an empty hand. Hold **I**
+  or the **top face button** for a second to saw or fasten.
 - At any bank, tap **J** or the right bumper to toggle the builder.
-  Walking, jumping or gripping also returns control to you.
+  Walking, jumping, gripping or fastening also returns control to you.
 - Gamepad B: apply a repeatable off-center test shove; release before repeating.
 - Keyboard A/D or left/right arrows: walk; Space: jump or get up when prone.
 - Keyboard X: the same test shove. It pushes outward and in the facing direction.
@@ -221,7 +225,7 @@ what the hand can reach. The first two visits take about 24 seconds each.
    log as the pilot lets go and turns to push the trunk. It rolls into
    a notch in the rock. The pilot goes back for the same log and walks
    across on the trunk. This visit takes about 28 seconds. The next
-   press returns to the first search.
+   press starts [Build a shelter](#build-a-shelter).
 
 Look for **Log braced against shelf** after release. The pilot steps
 away so its own body cannot prop up the roof. Once it reaches the step,
@@ -241,6 +245,160 @@ lined up. The [scavenging notes](design/spaceling-scavenging.md#finding-a-missin
 compare the first two visits with empty-handed walks. In the
 [third replay](design/spaceling-scavenging.md#returning-to-the-same-log),
 omitting just the grip on the trunk leaves the pilot wet.
+
+## Build a shelter
+
+From a fresh Lab, press **U** or the **left bumper** four times.
+The fourth trial starts on a flat floor. Three pieces of wood lie
+apart. Watch the gold pins appear as the builder works.
+
+1. The pilot pegs the base to the floor, jumps over the second
+   block and picks it up from the far side. Both blocks weigh 75 kg.
+2. The jetpack lifts the pilot and its load. After setting the block
+   down, the pilot nudges it into line and pins it to the base.
+3. The pilot takes the end of a 60 kg branch. Watch it fly backward
+   to lay the far end across the wall. It fits the last pin from
+   inside, walks out and comes back under the roof.
+
+The doorway test finishes about 24 seconds in. The pilot gets wet
+while it works. Watch the gauges reset at 30 seconds. Over the next
+full shower **Inside** and **Suit contact** should stay at zero as
+**Open** fills. Lab drops drain away before they can pool on the bank.
+
+To try it yourself, tap **J** or the **right bumper** to take over.
+Use the grip as on the planet. Tap jump for a short hop or hold it
+to fly. For a fastener, face the wood, release your grip and stand
+still. Hold **I** or the **top face button** for a full second.
+The hand must reach the next joint and the timber must be resting
+flat. You can take over during a lift without dropping the load.
+Handing control back starts a new attempt with the pieces where
+you left them. The pilot can resume from a finished wall but may
+stop if you have moved the stock out of position.
+
+### Raised floor
+
+Press **U** or the **left bumper** once more, five times from a
+fresh Lab. The new piece between the wall and the long branch is a
+50 cm board. The base stands a little taller to leave headroom.
+
+Watch the pilot after the second pin goes in. It hops across the
+board, then uses its boots to push it toward the wall. It leaves
+about 5 cm of ground exposed at the back. The third pin goes down
+through the board. Only then does the pilot fetch the roof.
+
+Look at the open side of the shelter. The roof projects past the
+edge of the board so drops can fall clear of the floor. The pilot
+walks out, steps back up onto the board about 29 seconds in and
+stays dry through the next two showers.
+
+To pin the floor, face the board from the open side with both boots
+on the ground. Leave both ends of the board supported and hold **I**
+or the **top face button** for one uninterrupted second.
+
+### Spliced roof
+
+Press **U** or the **left bumper** six times from a fresh Lab. Watch
+the motor on the left. The pilot has a 75 kg half log on that sled
+and needs a roof three times as long. The two blocks for the wall
+and a spare floorboard are already lying in the yard.
+
+1. The pilot saws three boards from the top of the log. Each one
+   weighs 11.25 kg. The first pull is the longest to leave room for
+   the others. The remaining 41.25 kg of wood stays on the motor.
+2. The pilot crosses the yard, builds the wall and pins the spare
+   floorboard. At about 31 seconds it comes back to the three cuts.
+3. Look for the two gaps closing under a push from the boots. The
+   pilot jumps onto the middle board and pins an end on each side.
+4. At about 40 seconds the pilot takes one end and flies the whole
+   33.75 kg beam to the wall. The sixth pin goes through the middle
+   board. The other two boards still hang from their own joints.
+5. The pilot walks out and back in. Standing on the floorboard, it
+   pins the base again from inside. Look for two pins 30 cm apart
+   at the foot of the wall. The pilot steps back toward the open
+   end of the floorboard, keeping its helmet under cover.
+6. Watch the gauges reset at 50 seconds. During each of the next
+   two showers **Open** catches 94 drops, **Inside** catches none
+   and the suit stays dry.
+
+To secure the mill before sawing, take over with **J** or the
+**right bumper**. Stand at the bare end, opposite the nozzle.
+Face the block, free the hand and hold **I** or the **top face
+button** for one second. The peg holds the block to the bank.
+The motor stays clamped to the block. Release the button before
+holding it again to pull the peg. Or hand control back to the
+builder. It has to withdraw the peg and go around to the nozzle
+before it can make the first cut.
+
+To try the join yourself, tap **J** or the **right bumper** when the
+pilot lands on the middle board. Face one end and hold **I** or
+the **top face button** for a second. Turn in place with a short
+tap and repeat for the other end. Each pin needs a fresh second
+in reach. A slip off the middle board interrupts the work.
+
+To brace the wall yourself, stand on the floorboard facing the
+post and hold **I** again. The hand tries the wider spacing first.
+If the post rocks away, the hand can start over at a spot closer
+to the middle. Watch the progress indicator reset when it moves.
+
+Lab rain drains away. The braces hold the wall against a sideways push.
+
+## High ground
+
+Press **U** or the **left bumper** seven times from a fresh Lab.
+The pilot has two short boards and three open rails. The blue mark
+shows where a previous flood reached, 1.35 metres above the bank.
+The Lab supplies that mark and drains the rain between showers.
+
+1. Watch the pilot skip the lowest rail. It would put the floor
+   under water. The pilot carries the roof to the top rail first
+   and sets it a little upwind. Drops pass through the open rails.
+2. The pilot lets go, drives a peg with an empty hand, recharges
+   and flies back for the second board. Each load is 11.25 kg.
+3. The second peg secures the floor to the middle rail. Look for
+   the pilot to step onto the board. Compare **Below** and **Open**
+   during the next two showers. The gauges measure runoff at the
+   ground. The suit has its own check for direct hits.
+
+To finish a fastening yourself, tap **J** or the **right bumper**
+while the percentage is climbing. Hold **I** or the **top face
+button** for a full second. Tap **J** again to let the pilot pick
+up where you left off.
+
+Try leaving the first board loose. Take over while the pilot is
+driving the roof peg. Walk off the open end of the rail and use
+short bursts of the pack to land on the bank. If the roof stayed
+on the rail, try handing back control with **J** in two places.
+
+- Beside the rack, the pilot climbs back to the roof and finishes
+  the fastening before collecting the deck.
+- Beside the loose deck, the pilot can
+  store it on the middle rail.
+  It leaves the deck loose there, climbs for the roof and comes
+  back down to drive the last peg.
+
+You can also secure the waiting deck to the bank yourself. Stand
+beside the flat board nearer the rack, face it with an empty hand
+and hold **I** for a second. Look for the gold peg. Release **I**
+and hold it again for a full second to pull the peg. Alternatively,
+leave it in and hand back control. With the roof on its rail, the
+pilot can fasten the roof first, come back for the peg and fly
+the original deck up to the middle rail.
+
+Try handing back control with **J** while standing on the bank
+with the roof board in hand and a partly spent pack. The pilot
+keeps its grip and waits for a full charge before jumping. The
+rails here are close enough for one flight. On a longer bank the
+same builder can land and recharge
+partway across.
+
+The boards can also trade jobs. If the roof board comes to rest
+on the middle rail while the other board is still on the bank,
+let go and hand the pilot control from the bank. It carries the
+second board to the top rail and comes down to fit the first as
+the floor.
+
+Press **U** again to return to the first search, or **K** to return
+to the planet.
 
 ## Planet diagnostics
 
@@ -398,17 +556,23 @@ collision and crawling, held input, unsupported/zero-gravity requests, and
 interruption of an active lift. Version 1 walking and jumping actions remain
 readable. Version 2 adds held shove input, version 3 adds the grip button,
 version 4 adds the scene switch, version 5 adds the builder toggle,
-version 6 adds the counterweight button and version 7 adds the search
-button. Observation version 9 includes the search layout, selected piece,
+version 6 adds the counterweight button, version 7 adds the search
+button and version 8 adds the fastening control. Observation version 10 includes the search layout, selected piece,
 last sightings and failed attempts alongside the version 8 hand, scene,
-wood, pilot and bank readings. During a live visit, `spacewars-cli status`
-reports the layout and builder stage. During retrieval it also reports
+wood, pilot and bank readings. Version 11 includes construction. During
+a live visit, `spacewars-cli status` reports the layout and builder stage.
+In Spliced roof, watch `shelter_planks` rise to three, then
+`shelter_beam` and finally `shelter_roof` turn true.
+In High ground, check `shelter_roof`, then `shelter_deck`, then
+`shelter_stage=Inside`. Watch `shelter_wet_ticks` for contact
+with rain in the current cycle.
+During retrieval it also reports
 the search step and how many pieces the pilot saw and rejected.
 
 Shelter tests use the ordinary controls to build, enter, leave and dismantle
 a shelter. They also check a collapse, the water budget across showers, and
 replay after switching scenes with a grip active. A second lab replays
-the builder's walk, jump and grip inputs with the builder off. The test
+the builder's walk, jump, grip and fastening inputs with the builder off. The test
 compares the pilot, grip, wood and contact readings at every tick.
 
 The real-client functional workflow covers launcher selection, both renderers,

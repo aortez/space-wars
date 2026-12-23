@@ -13,6 +13,7 @@ use engine_rapier::{
     rover::{BumpSpec, PlanetAssembly, PlanetSpec},
     spaceling::{
         SpacelingAssembly, SpacelingBalance, SpacelingControl, SpacelingSnapshot, SpacelingSpec,
+        shelter::build::Fastening,
     },
     world::{
         ColliderId, PhysicsId, PhysicsWorld, PhysicsWorldConfig,
@@ -40,6 +41,7 @@ const CONTROL_V4: u32 = 4;
 const CONTROL_V5: u32 = 5;
 const CONTROL_V6: u32 = 6;
 const CONTROL_V7: u32 = 7;
+const CONTROL_V8: u32 = 8;
 const PLANET_ID: PhysicsId = PhysicsId::new(1);
 const SPACELING_ID: PhysicsId = PhysicsId::new(2);
 const PLANET_RADIUS: f32 = 20.0;
@@ -111,6 +113,8 @@ pub struct SpacelingLabState {
     pub last_shove: Option<ShoveDiagnostic>,
     shove_was_held: bool,
     grip_was_held: bool,
+    fasten_held: bool,
+    fastening: Fastening,
     gait_phase: f32,
     facing: f32,
     was_grounded: bool,
@@ -135,17 +139,25 @@ pub struct ShoveDiagnostic {
 }
 
 impl SpacelingLabState {
+    pub fn is_construction_trial(&self) -> bool {
+        matches!(&self.ground, Ground::Bank(t) if t.layout.is_build())
+    }
+
     pub fn is_scavenging_trial(&self) -> bool {
-        matches!(&self.ground, Ground::Bank(t) if matches!(
-            t.layout,
-            shelter::Layout::Scavenge | shelter::Layout::OutOfSight | shelter::Layout::BlockedPath
-        ))
+        use shelter::Layout::*;
+        matches!(&self.ground, Ground::Bank(t)
+            if t.layout.is_build() || matches!(t.layout, Scavenge | OutOfSight | BlockedPath))
     }
 
     /// The builder's current request for a precise approach, if any.
     /// The planner still owns the grip and the choice of material.
     pub fn builder_goal(&self) -> Option<NavigationGoal> {
-        self.builder?.regrip_goal(self)
+        match self.builder? {
+            shelter::Builder::Bank(b) => b.regrip_goal(self),
+            shelter::Builder::Construction(b) => b.goal(),
+            shelter::Builder::Mill(b) => b.goal(),
+            shelter::Builder::Loft(b) => b.goal(),
+        }
     }
 
     /// The same builder decisions and shower that the player sees, for
@@ -154,14 +166,49 @@ impl SpacelingLabState {
         let Ground::Bank(trial) = &self.ground else {
             return String::new();
         };
-        let stage = self
-            .builder
-            .map_or_else(|| "Manual".into(), |b| format!("{:?}", b.stage));
+        let stage = match self.builder {
+            Some(shelter::Builder::Bank(b)) => format!("{:?}", b.stage),
+            Some(shelter::Builder::Mill(b)) => format!("{:?}", b.stage()),
+            Some(shelter::Builder::Loft(b)) => format!("{:?}", b.stage()),
+            Some(shelter::Builder::Construction(b)) => format!("{:?}", b.stage()),
+            None => "Manual".into(),
+        };
         let mut result = format!(
             "shelter_layout={:?}\nshelter_stage={stage}\nshelter_tick={}\nshelter_wet_ticks={}\n",
             trial.layout, self.tick, trial.contact_ticks,
         );
-        if let Some(job) = self.builder.as_ref().and_then(shelter::Builder::fetch) {
+        if let Some(mill) = &trial.mill {
+            result.push_str(&format!("shelter_planks={}\n", mill.planks.len()));
+        }
+        if let Some(loft) = trial.loft {
+            result.push_str(&format!(
+                "shelter_deck={}\nshelter_roof={}\n",
+                loft.deck.anchored(&self.physics),
+                loft.roof.anchored(&self.physics)
+            ));
+        }
+        if let Some(site) = trial.site() {
+            result.push_str(&format!(
+                "shelter_peg={}\nshelter_wall={}\nshelter_roof={}\n",
+                site.base.anchored(&self.physics),
+                site.wall_up(&self.physics),
+                site.intact(&self.physics),
+            ));
+            if site.roof.ends.is_some() {
+                result.push_str(&format!(
+                    "shelter_beam={}\nshelter_braced={}\n",
+                    site.roof.intact(&self.physics),
+                    site.reinforced(&self.physics)
+                ));
+            }
+            if let Some(board) = site.floor {
+                result.push_str(&format!(
+                    "shelter_floor={}\n",
+                    board.anchored(&self.physics)
+                ));
+            }
+        }
+        if let Some(job) = self.bank_builder().and_then(|b| b.fetch()) {
             result.push_str(&format!(
                 "shelter_fetch={:?}\nshelter_seen={}\nshelter_rejected={}\n",
                 job.step(),
@@ -184,10 +231,10 @@ impl SpacelingLabState {
         result
     }
 
-    fn wood(&self) -> &'static [wood::Sample] {
+    fn wood(&self) -> &[wood::Sample] {
         match &self.ground {
             Ground::Planet(_) => &WOOD,
-            Ground::Bank(trial) => trial.layout.wood(),
+            Ground::Bank(trial) => &trial.samples,
         }
     }
 
@@ -242,7 +289,7 @@ impl SpacelingLabState {
         delta
     }
 
-    fn drive(&mut self, mut input: Option<SpacelingLabAction>) {
+    fn drive(&mut self, mut input: Option<SpacelingLabAction>, dt: f32) {
         if let Some(action) = input {
             let toggle_builder = action.builder_held && !self.builder_held;
             if action.scavenge_held && !self.scavenge_held {
@@ -253,10 +300,22 @@ impl SpacelingLabState {
                     Ground::Bank(t) if t.layout == shelter::Layout::OutOfSight => {
                         shelter::Layout::BlockedPath
                     }
+                    Ground::Bank(t) if t.layout == shelter::Layout::BlockedPath => {
+                        shelter::Layout::Construction
+                    }
+                    Ground::Bank(t) if t.layout == shelter::Layout::Construction => {
+                        shelter::Layout::Raised
+                    }
+                    Ground::Bank(t) if t.layout == shelter::Layout::Raised => {
+                        shelter::Layout::Spliced
+                    }
+                    Ground::Bank(t) if t.layout == shelter::Layout::Spliced => {
+                        shelter::Layout::Loft
+                    }
                     _ => shelter::Layout::Scavenge,
                 };
                 *self = Self::new(self.config, Some(layout));
-                self.builder = Some(shelter::Builder::new(self.tick, layout));
+                self.builder = shelter::Builder::resume(self);
             } else if action.counterweight_held && !self.counterweight_held {
                 *self = Self::new(self.config, Some(shelter::Layout::Counterweight));
             } else if action.switch_held && !self.switch_held {
@@ -270,29 +329,39 @@ impl SpacelingLabState {
             self.shove_held = action.shove_held;
             if action.takes_control() {
                 self.builder = None;
-            } else if toggle_builder && let Ground::Bank(trial) = &self.ground {
-                self.builder = self
-                    .builder
-                    .is_none()
-                    .then(|| shelter::Builder::new(self.tick, trial.layout));
+            } else if toggle_builder {
+                self.builder = if self.builder.is_some() {
+                    None
+                } else {
+                    shelter::Builder::resume(self)
+                };
             }
             self.builder_held = action.builder_held;
         }
-        if let (Some(mut builder), Ground::Bank(trial)) = (self.builder, &self.ground) {
-            input = Some(builder.decide(self, trial));
-            self.builder = Some(builder);
-        }
+        input = self.build(dt).or(input);
         if let Some(action) = input {
             self.control = SpacelingControl {
                 walk: action.walk,
                 jump_held: action.jump_held,
             };
             self.grip_held = action.grip_held;
+            self.fasten_held = action.fasten_held;
         }
     }
 
     fn handles(ground: &Ground) -> impl Fn(ColliderId) -> bool {
-        move |id| id.entity != PLANET_ID || (matches!(ground, Ground::Planet(_)) && id.part != 0)
+        move |id| {
+            if let Ground::Bank(trial) = ground
+                && let Some(mill) = &trial.mill
+            {
+                // The casing and its mounted deck stay on the stand.
+                if id.entity == mill.jet.body().entity || id.entity == mill.stand.timber.body.entity
+                {
+                    return false;
+                }
+            }
+            id.entity != PLANET_ID || (matches!(ground, Ground::Planet(_)) && id.part != 0)
+        }
     }
 
     fn handle_grip(&mut self) {
@@ -458,12 +527,13 @@ pub struct SpacelingLabAction {
     pub builder_held: bool,
     pub counterweight_held: bool,
     pub scavenge_held: bool,
+    pub fasten_held: bool,
 }
 
 impl SpacelingLabAction {
     /// The same inputs give the player control from either automatic driver.
     pub fn takes_control(self) -> bool {
-        self.walk != 0. || self.jump_held || self.grip_held
+        self.walk != 0. || self.jump_held || self.grip_held || self.fasten_held
     }
 
     pub fn control(walk: f32, jump_held: bool) -> Action {
@@ -498,10 +568,11 @@ impl SpacelingLabAction {
                 self.builder_held,
                 self.counterweight_held,
                 self.scavenge_held,
+                self.fasten_held,
             ]
             .map(u8::from),
         );
-        Action::scenario(CONTROL_V7, payload)
+        Action::scenario(CONTROL_V8, payload)
     }
 
     pub fn decode(action: &Action) -> Option<Self> {
@@ -516,6 +587,7 @@ impl SpacelingLabAction {
             CONTROL_V5 => 9,
             CONTROL_V6 => 10,
             CONTROL_V7 => 11,
+            CONTROL_V8 => 12,
             _ => return None,
         };
         if payload.len() != expected_length || payload[4..].iter().any(|value| *value > 1) {
@@ -531,6 +603,7 @@ impl SpacelingLabAction {
             builder_held: payload.get(8).is_some_and(|value| *value != 0),
             counterweight_held: payload.get(9).is_some_and(|value| *value != 0),
             scavenge_held: payload.get(10).is_some_and(|value| *value != 0),
+            fasten_held: payload.get(11).is_some_and(|value| *value != 0),
         })
     }
 }
@@ -564,7 +637,7 @@ impl SpacelingLabState {
             radius: PLANET_RADIUS,
             angle: 0.0,
         };
-        let ground = if let Some(layout) = bank {
+        let mut ground = if let Some(layout) = bank {
             Ground::Bank(Box::new(shelter::Trial::new(&mut physics, layout)))
         } else {
             Ground::Planet(
@@ -573,7 +646,7 @@ impl SpacelingLabState {
             )
         };
         let spaceling_spec = SpacelingSpec::default();
-        let spaceling = SpacelingAssembly::insert(
+        let mut spaceling = SpacelingAssembly::insert(
             &mut physics,
             SPACELING_ID,
             if let Some(layout) = bank {
@@ -585,6 +658,15 @@ impl SpacelingLabState {
             spaceling_spec,
         )
         .expect("valid lab spaceling");
+        let building = bank.is_some_and(shelter::Layout::is_build);
+        if building {
+            assert!(spaceling.equip_jetpack(1.));
+        }
+        if let Ground::Bank(trial) = &mut ground
+            && trial.layout == shelter::Layout::Loft
+        {
+            trial.loft = shelter::loft::survey(&physics, &spaceling, shelter::loft::HIGH_WATER);
+        }
         if bank.is_none() {
             for sample in WOOD {
                 sample.insert(&mut physics, config.planet_angular_velocity);
@@ -604,11 +686,13 @@ impl SpacelingLabState {
             shove_was_held: false,
             grip_held: false,
             grip_was_held: false,
+            fasten_held: false,
+            fastening: Default::default(),
             slips: 0,
             shoves: 0,
             last_shove: None,
             gait_phase: 0.0,
-            facing: 1.0,
+            facing: if building { -1. } else { 1. },
             was_grounded: false,
             ground,
             switch_held: false,
@@ -642,8 +726,45 @@ impl Scenario for SpacelingLabScenario {
                 .iter()
                 .filter_map(SpacelingLabAction::decode)
                 .next_back(),
+            dt,
         );
         state.handle_grip();
+        if let Ground::Bank(trial) = &mut state.ground {
+            let fastening = state.fasten_held
+                && !state.grip_held
+                && !state.control.jump_held
+                && state.control.walk == 0.;
+            if let Some(mill) = trial.mill.as_ref().filter(|mill| !mill.full()) {
+                if state.fastening.work_mill(
+                    mill.view(),
+                    &state.spaceling,
+                    &mut state.physics,
+                    state.facing,
+                    fastening,
+                    dt,
+                ) {
+                    trial.cut(&state.spaceling, &mut state.physics, state.facing);
+                }
+            } else if let Some(loft) = trial.loft {
+                state.fastening.loft(
+                    loft,
+                    &state.spaceling,
+                    &mut state.physics,
+                    state.facing,
+                    fastening,
+                    dt,
+                );
+            } else if let Some(site) = trial.site() {
+                state.fastening.apply(
+                    site,
+                    &state.spaceling,
+                    &mut state.physics,
+                    state.facing,
+                    fastening,
+                    dt,
+                );
+            }
+        }
         let had_grip = state.grip().is_some();
         let delta = state.advance_ground(dt);
         if state.shove_held && !state.shove_was_held {
@@ -715,7 +836,7 @@ impl Scenario for SpacelingLabScenario {
     fn observe(state: &Self::State) -> Observation {
         let spaceling = state.spaceling_snapshot();
         let mut payload = vec![
-            10,
+            11,
             u8::from(state.switch_held),
             u8::from(state.counterweight_held),
             u8::from(state.scavenge_held),
@@ -728,6 +849,10 @@ impl Scenario for SpacelingLabScenario {
                     shelter::Layout::Scavenge => 3,
                     shelter::Layout::OutOfSight => 4,
                     shelter::Layout::BlockedPath => 5,
+                    shelter::Layout::Construction => 6,
+                    shelter::Layout::Raised => 7,
+                    shelter::Layout::Spliced => 8,
+                    shelter::Layout::Loft => 9,
                 },
             },
         ];
@@ -825,8 +950,45 @@ impl Scenario for SpacelingLabScenario {
             payload.extend_from_slice(&trial.contact_ticks.to_le_bytes());
             payload.push(u8::from(trial.hit));
             payload.push(u8::from(state.builder.is_some()));
-            if let Some(builder) = state.builder {
+            if let Some(builder) = state.bank_builder() {
                 builder.observe(&mut payload);
+            }
+            if let Some(mill) = &trial.mill {
+                payload.push(mill.planks.len() as u8);
+                if let Some(shelter::Builder::Mill(sawyer)) = state.builder {
+                    payload.push(sawyer.stage() as u8);
+                }
+            }
+            if let Some(loft) = trial.loft {
+                if let Some(shelter::Builder::Loft(b)) = state.builder {
+                    payload.extend([b.stage() as u8, u8::from(b.working_on_deck())]);
+                }
+                payload.extend([
+                    u8::from(loft.deck.anchored(&state.physics)),
+                    u8::from(loft.roof.anchored(&state.physics)),
+                ]);
+                payload.extend(state.spaceling.energy().to_le_bytes());
+                payload.extend(state.fastening.progress().to_le_bytes());
+            }
+            if let Some(site) = trial.site() {
+                if let Some(b) = state.construction() {
+                    payload.extend([b.stage() as u8, u8::from(b.building_roof())]);
+                }
+                payload.extend([
+                    u8::from(site.base.anchored(&state.physics)),
+                    u8::from(site.wall_up(&state.physics)),
+                    u8::from(site.intact(&state.physics)),
+                ]);
+                if let Some(ends) = site.roof.ends {
+                    for end in ends {
+                        payload.push(u8::from(state.physics.contains_joint(end.seam)));
+                    }
+                }
+                if let Some(board) = site.floor {
+                    payload.push(u8::from(board.anchored(&state.physics)));
+                }
+                payload.extend(state.spaceling.energy().to_le_bytes());
+                payload.extend(state.fastening.progress().to_le_bytes());
             }
         }
         Observation { payload }
