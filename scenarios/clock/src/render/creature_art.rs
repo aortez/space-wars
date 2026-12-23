@@ -2,6 +2,10 @@
 //! Clock, with its own pixels. No edits enter a ClockState or plant query.
 
 use super::*;
+mod catalog;
+pub use catalog::Sprite;
+#[cfg(feature = "art-png")]
+pub mod png_io;
 mod templates;
 
 /// Only the client rendering the current frame sees this pack. Visitors in
@@ -16,6 +20,42 @@ pub struct Pack {
 
 scoped_tls::scoped_thread_local!(static ACTIVE: Pack);
 
+include!(concat!(env!("OUT_DIR"), "/clock_art.rs"));
+
+static BUILT_IN: std::sync::LazyLock<Pack> = std::sync::LazyLock::new(|| {
+    Pack::new(
+        APPROVED
+            .iter()
+            .map(|&(sprite, rgba)| Artwork {
+                sprite,
+                pixels: rgba.iter().copied().map(pixel_color).collect(),
+            })
+            .collect(),
+    )
+});
+
+fn rgba(cell: Option<RenderColor>) -> [u8; 4] {
+    let c = cell.unwrap_or(RenderColor::CLEAR);
+    [c.r, c.g, c.b, c.a].map(|x| (x * 255.0).round() as u8)
+}
+
+fn pixel_color([r, g, b, alpha]: [u8; 4]) -> Option<RenderColor> {
+    (alpha != 0).then(|| {
+        let [r, g, b] = [r, g, b].map(|c| f32::from(c) / 255.0);
+        RenderColor::rgb(r, g, b)
+    })
+}
+
+/// Only rendered frames get defaults. Step-time visibility and geometry
+/// queries keep the same procedural shapes regardless of artwork.
+pub(super) fn with_defaults<R>(draw: impl FnOnce() -> R) -> R {
+    if APPROVED.is_empty() || ACTIVE.is_set() {
+        draw()
+    } else {
+        BUILT_IN.draw_frame(draw)
+    }
+}
+
 impl Pack {
     pub fn new(drawings: Vec<Artwork>) -> Self {
         Self {
@@ -26,6 +66,10 @@ impl Pack {
 
     pub fn draw_frame<R>(&self, draw: impl FnOnce() -> R) -> R {
         ACTIVE.set(self, draw)
+    }
+
+    fn lookup(&self, sprite: Sprite) -> Option<&Artwork> {
+        self.drawings.iter().find(|a| a.sprite == sprite)
     }
 }
 
@@ -46,7 +90,7 @@ impl Sprite {
     /// Procedural visitors retain their usual artwork with no loaded PNG.
     pub(super) fn with_art<R>(self, draw: impl FnOnce(Option<&Artwork>) -> R) -> R {
         if ACTIVE.is_set() {
-            ACTIVE.with(|pack| draw(pack.drawings.iter().find(|a| a.sprite == self)))
+            ACTIVE.with(|pack| draw(pack.lookup(self).or_else(|| BUILT_IN.lookup(self))))
         } else {
             draw(None)
         }
@@ -67,49 +111,7 @@ impl Sprite {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sprite {
-    Duck,
-    Crow,
-    CrowPeck,
-    Magpie,
-    MagpiePeck,
-    NeonTetra,
-    ZebraDanio,
-    Corydoras,
-    Spider,
-    Spaceling,
-}
-
 impl Sprite {
-    pub const ALL: [Self; 10] = [
-        Self::Duck,
-        Self::Crow,
-        Self::CrowPeck,
-        Self::Magpie,
-        Self::MagpiePeck,
-        Self::NeonTetra,
-        Self::ZebraDanio,
-        Self::Corydoras,
-        Self::Spider,
-        Self::Spaceling,
-    ];
-
-    pub fn filename(self) -> &'static str {
-        match self {
-            Self::Duck => "duck.png",
-            Self::Crow => "crow.png",
-            Self::CrowPeck => "crow-peck.png",
-            Self::Magpie => "magpie.png",
-            Self::MagpiePeck => "magpie-peck.png",
-            Self::NeonTetra => "neon-tetra.png",
-            Self::ZebraDanio => "zebra-danio.png",
-            Self::Corydoras => "corydoras.png",
-            Self::Spider => "spider.png",
-            Self::Spaceling => "spaceling.png",
-        }
-    }
-
     fn rows(self) -> &'static [&'static str] {
         match self {
             Self::Duck => &duck::ART,
@@ -125,12 +127,18 @@ impl Sprite {
         }
     }
 
-    pub fn dimensions(self) -> (usize, usize) {
-        let rows = self.rows();
-        (rows[0].len(), rows.len())
+    /// A template stands in for a creature that Clock draws procedurally.
+    pub fn uses_template(self) -> bool {
+        !matches!(
+            self,
+            Self::Duck | Self::Crow | Self::CrowPeck | Self::Magpie | Self::MagpiePeck
+        ) && BUILT_IN.lookup(self).is_none()
     }
 
     pub fn original(self) -> Artwork {
+        if let Some(drawing) = BUILT_IN.lookup(self) {
+            return drawing.clone();
+        }
         let color = match self {
             Self::Duck => duck::color,
             Self::Crow | Self::CrowPeck => crow::color,
@@ -175,6 +183,23 @@ pub struct Pose {
 }
 
 impl Artwork {
+    /// Decode a local edit using the same file rules as a built-in drawing.
+    #[cfg(feature = "art-png")]
+    pub fn decode(sprite: Sprite, bytes: &[u8]) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut draft = sprite.original();
+        for (cell, sample) in draft.pixels.iter_mut().zip(png_io::decode(sprite, bytes)?) {
+            // Preserve the renderer's exact floats for unchanged template colors.
+            if rgba(*cell) != sample {
+                *cell = pixel_color(sample);
+            }
+        }
+        Ok(draft)
+    }
+
+    pub fn rgba(&self) -> impl Iterator<Item = [u8; 4]> {
+        self.pixels.iter().copied().map(rgba)
+    }
+
     pub fn pixels(&self) -> &[Option<RenderColor>] {
         &self.pixels
     }
@@ -297,5 +322,20 @@ impl Artwork {
             Sprite::Spaceling => tanks::preview_pilot(&mut frame, self, pose),
         }
         frame
+    }
+}
+
+#[test]
+fn every_canvas_fits_its_fallback_and_keeps_geometry_queries_independent() {
+    for sprite in Sprite::ALL {
+        let (width, height) = sprite.dimensions();
+        assert_eq!(sprite.rows().len(), height);
+        assert!(sprite.rows().iter().all(|row| row.len() == width));
+        assert_eq!(sprite.original().pixels().len(), width * height);
+        sprite.with_art(|art| assert!(art.is_none()));
+        let check = || sprite.with_art(|art| assert_eq!(art, BUILT_IN.lookup(sprite)));
+        with_defaults(check);
+        Pack::default().draw_frame(|| with_defaults(check));
+        sprite.with_art(|art| assert!(art.is_none()));
     }
 }

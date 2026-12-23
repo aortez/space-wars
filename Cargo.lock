@@ -5318,6 +5318,7 @@ dependencies = [
 name = "scenario-clock"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "engine-chess",
  "engine-chess-board",
  "engine-common",
@@ -5328,11 +5329,13 @@ dependencies = [
  "engine-water",
  "fontdue",
  "libm",
+ "png 0.18.1",
  "rand 0.9.5",
  "scenario-scorched-earth",
  "scoped-tls",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

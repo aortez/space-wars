@@ -59,7 +59,9 @@ fn a_partial_save_or_wrong_pose_keeps_the_last_good_edit_and_recovers() {
     let mut drawing = Drawing::new(Sprite::Duck);
     assert!(drawing.refresh(folder));
     assert_eq!(drawing.error, None);
-    assert_eq!(drawing.changes(), (55, 0));
+    let (colors, shape) = drawing.changes();
+    assert_eq!(shape, 0);
+    assert!(colors > 0);
     let pose = Pose::default();
     let edited = drawing.draft.preview(pose);
     assert_ne!(edited, drawing.original.preview(pose));
@@ -89,8 +91,13 @@ fn a_partial_save_or_wrong_pose_keeps_the_last_good_edit_and_recovers() {
 fn drawing_outside_the_original_mask_is_visible_and_flagged() {
     for sprite in Sprite::ALL {
         let mut drawing = Drawing::new(sprite);
-        assert!(drawing.draft.pixels()[0].is_none());
-        drawing.draft.pixels_mut()[0] = Some(RenderColor::RED);
+        let clear = drawing
+            .draft
+            .pixels_mut()
+            .iter_mut()
+            .find(|p| p.is_none())
+            .unwrap();
+        *clear = Some(RenderColor::RED);
         assert_eq!(drawing.changes(), (0, 1));
         for left in [false, true] {
             let pose = Pose {
@@ -214,15 +221,17 @@ fn aquarium_and_spider_apply_only_the_loaded_drawing_and_restore_the_native_fram
         let original = render();
         assert_eq!(Pack::new(vec![]).draw_frame(render), original);
         for &sprite in sprites {
-            // Compare the same scene before and after repainting the dark eyes.
+            // An approved PNG already draws in the original room.
             // Spotlights can tint every pixel, even a unique test color.
             let template = Pack::new(vec![sprite.original()]).draw_frame(render);
-            assert_ne!(template, original, "{sprite:?}");
+            assert_eq!(template != original, sprite.uses_template(), "{sprite:?}");
             let mut custom = sprite.original();
             for pixel in custom.pixels_mut().iter_mut().flatten() {
-                if pixel.r < 0.1 && pixel.g < 0.1 {
-                    *pixel = RenderColor::RED;
-                }
+                *pixel = if *pixel == RenderColor::RED {
+                    RenderColor::BLUE
+                } else {
+                    RenderColor::RED
+                };
             }
             let changed = Pack::new(vec![custom]).draw_frame(render);
             assert_ne!(changed, template, "{sprite:?}");
@@ -259,7 +268,11 @@ fn spaceling_png_follows_the_pilot_without_replacing_the_original() {
     let mut suit = Sprite::Spaceling.original();
     let template = Pack::new(vec![suit.clone()]);
     for pixel in suit.pixels_mut().iter_mut().flatten() {
-        *pixel = RenderColor::RED;
+        *pixel = if *pixel == RenderColor::RED {
+            RenderColor::BLUE
+        } else {
+            RenderColor::RED
+        };
     }
     let mut edited = Pack::new(vec![suit]);
     for ticks in [0, 45, 180] {
@@ -271,7 +284,7 @@ fn spaceling_png_follows_the_pilot_without_replacing_the_original() {
         let render = || ClockScenario::render_frame(&state);
         let built_in = render();
         let original = template.draw_frame(render);
-        assert_ne!(built_in, original);
+        assert_eq!(built_in != original, Sprite::Spaceling.uses_template());
         let room = edited.draw_frame(render);
         assert_ne!(original, room);
         assert_eq!(room.camera, built_in.camera);

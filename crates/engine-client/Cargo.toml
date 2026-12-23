@@ -25,7 +25,7 @@ spacewars-control = { workspace = true }
 scenario-garden-lab = { workspace = true }
 scenario-material-lab = { workspace = true }
 scenario-chess = { workspace = true }
-scenario-clock = { workspace = true }
+scenario-clock = { workspace = true, features = ["art-png"] }
 scenario-falling = { workspace = true }
 scenario-nes = { workspace = true }
 scenario-null = { workspace = true }

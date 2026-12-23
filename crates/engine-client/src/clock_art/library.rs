@@ -126,6 +126,7 @@ pub(super) fn show(window: &MainWindow, sprite: Sprite) -> i32 {
         names: ModelRc::new(VecModel::from(names)),
         extra: accessory(sprite).into(),
         pilot: sprite == Sprite::Spaceling,
+        uses_template: sprite.uses_template(),
         hint: match sprite {
             Sprite::Spider => "Paint the body and eyes. Clock draws the legs and silk.",
             Sprite::Spaceling => "Paint the helmet and suit. Clock adds limbs and gear.",

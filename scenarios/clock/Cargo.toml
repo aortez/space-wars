@@ -6,7 +6,16 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[[example]]
+name = "import-clock-art"
+test = true
+
+[features]
+# Only Art Studio reads PNG files at runtime.
+art-png = ["dep:png"]
+
 [dependencies]
+png = { workspace = true, optional = true }
 libm = { workspace = true }
 engine-chess = { workspace = true }
 engine-chess-board = { workspace = true }
@@ -22,7 +31,11 @@ scoped-tls = "1.0.1"
 serde = { workspace = true }
 
 [build-dependencies]
+png.workspace = true
 fontdue = { version = "=0.9.5", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+clap.workspace = true
+png.workspace = true
+tempfile.workspace = true
 serde_json = { workspace = true }
