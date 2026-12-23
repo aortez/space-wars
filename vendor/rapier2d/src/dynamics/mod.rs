@@ -34,8 +34,6 @@ pub use self::rigid_body::{RigidBody, RigidBodyBuilder};
 #[cfg(feature = "alloc")]
 pub use self::rigid_body_set::{BodyPair, RigidBodySet};
 
-#[cfg(all(feature = "alloc", feature = "dim2"))]
-pub(crate) use self::ccd::static_polyline_clear_disk;
 #[cfg(feature = "alloc")]
 mod ccd;
 mod coefficient_combine_rule;

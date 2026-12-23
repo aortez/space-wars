@@ -249,7 +249,10 @@ that preserve contact pairs, cast ordering, solver impulses and snapshot bytes:
   reference `DefaultQueryDispatcher` comparisons are never bypassed). When
   opted in, `compute_contacts` rejects empty separated `(Ball, Ball)` pairs
   before body/joint/group lookups when no soft-CCD body or pair filter hook is
-  active, rejects shapes strictly inside a polyline's clear interior disk,
+  active, rejects shapes whose loosened AABB lies strictly inside a polyline's
+  BVH leaf-AABB clear interior disk (`polyline_aabb_clear_disk`, preserving
+  Parry's empty-manifold GJK/SAT warm-start `local_n1` whenever a diagonal
+  segment leaf AABB overlaps the shape's AABB),
   handles `(Ball, Ball)` directly before pose inversion and virtual dispatch
   (with a coordinate-scaled separation margin to preserve exact `inv_mul`
   boundary behavior), clears composite manifolds alongside `pair.workspace` on

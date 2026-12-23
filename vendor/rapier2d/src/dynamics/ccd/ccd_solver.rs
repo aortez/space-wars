@@ -425,7 +425,7 @@ impl ComovingPartition {
 }
 
 #[cfg(feature = "dim2")]
-pub(crate) fn static_polyline_clear_disk(
+fn static_polyline_clear_disk(
     line: &parry::shape::Polyline,
     pose: &crate::math::Pose,
     world_aabb: Aabb,

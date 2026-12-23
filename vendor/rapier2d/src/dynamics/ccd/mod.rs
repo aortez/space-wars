@@ -1,5 +1,3 @@
-#[cfg(feature = "dim2")]
-pub(crate) use self::ccd_solver::static_polyline_clear_disk;
 pub(crate) use self::ccd_solver::ThicknessCache;
 // TODO: not sure why it complains about PredictedImpacts being unused,
 //       making it private or pub(crate) triggers a different error.

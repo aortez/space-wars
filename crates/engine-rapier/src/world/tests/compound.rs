@@ -1720,7 +1720,7 @@ fn tank_route_query_detects_tiny_overlaps_at_large_world_coordinates() {
 }
 
 #[test]
-fn contact_event_sort_packed_and_fallback_match_on_equal_impulse_ties() {
+fn contact_event_ccd_dedup_is_deterministic_across_collider_roles() {
     let run = |extra_role: u32| {
         let mut world = PhysicsWorld::new(PhysicsWorldConfig {
             gravity: Vec2::new(0.0, -18.0),
@@ -1792,6 +1792,129 @@ fn contact_event_sort_packed_and_fallback_match_on_equal_impulse_ties() {
     assert_eq!(packed.impulse_magnitude, fallback.impulse_magnitude);
     assert_eq!(packed.point, fallback.point);
     assert_eq!(packed, fallback);
+}
+
+#[test]
+fn narrow_phase_polyline_clear_disk_preserves_leaf_aabb_pfm_warmstart() {
+    use rapier2d::parry::query::DefaultQueryDispatcher;
+
+    // A convex polygon flying toward a diagonal segment of a circular polyline
+    // overlaps that segment's BVH leaf AABB several meters before reaching the
+    // segment itself, seeding Parry's PFM `local_n1` warm-start. The fast 2D
+    // clear-disk shortcut must not skip that leaf AABB overlap.
+    let radius = 1_200.0_f32;
+    let segments = 192usize;
+    let ring: Vec<Vec2> = (0..=segments)
+        .map(|i| {
+            let a = std::f32::consts::TAU * i as f32 / segments as f32;
+            Vec2::new(a.cos() * radius, a.sin() * radius)
+        })
+        .collect();
+    let ship_hull = vec![
+        Vec2::new(5.5, 0.0),
+        Vec2::new(-3.8, 3.6),
+        Vec2::new(-4.4, -3.6),
+    ];
+
+    let build = |use_fast_2d: bool| {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        if !use_fast_2d {
+            world
+                .raw
+                .narrow_phase
+                .set_query_dispatcher(DefaultQueryDispatcher);
+        }
+        let boundary_entity = PhysicsId::new(1);
+        assert!(world.insert_body(
+            BodyId::new(boundary_entity, BodyRole::PRIMARY),
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(radius, radius),
+                ..Default::default()
+            },
+            &[ColliderSpec::polyline(
+                ColliderId::new(boundary_entity, ColliderRole::PRIMARY, 0),
+                ring.clone(),
+            )],
+        ));
+        let ship_entity = PhysicsId::new(2);
+        let ship_body = BodyId::new(ship_entity, BodyRole::PRIMARY);
+        let mut hull = ColliderSpec::convex_polygon(
+            ColliderId::new(ship_entity, ColliderRole::PRIMARY, 0),
+            ship_hull.clone(),
+        );
+        hull.restitution = 0.6;
+        assert!(world.insert_body(
+            ship_body,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new(1769.0, 166.0),
+                angle: 1.08,
+                linear_velocity: Vec2::new(35.0, -90.0),
+                angular_velocity: -0.9,
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[hull],
+        ));
+        (world, ship_body)
+    };
+
+    let (mut fast, fast_body) = build(true);
+    let (mut reference, ref_body) = build(false);
+
+    let mut saw_empty_warmstart = false;
+    let mut saw_impact = false;
+    for _ in 0..45 {
+        fast.step(1.0 / 60.0);
+        reference.step(1.0 / 60.0);
+        let fast_pair = fast.raw.contact_pairs().next();
+        let ref_pair = reference.raw.contact_pairs().next();
+        assert_eq!(
+            fast_pair.map(|p| p.manifolds.len()),
+            ref_pair.map(|p| p.manifolds.len()),
+        );
+        if let (Some(fp), Some(rp)) = (fast_pair, ref_pair) {
+            for (fm, rm) in fp.manifolds.iter().zip(rp.manifolds.iter()) {
+                assert_eq!(fm.subshape1, rm.subshape1);
+                assert_eq!(fm.subshape2, rm.subshape2);
+                assert_eq!(fm.points.len(), rm.points.len());
+                assert_eq!(fm.local_n1.x.to_bits(), rm.local_n1.x.to_bits());
+                assert_eq!(fm.local_n1.y.to_bits(), rm.local_n1.y.to_bits());
+                if fm.points.is_empty() && fm.local_n1.length_squared() > 0.0 {
+                    saw_empty_warmstart = true;
+                }
+            }
+        }
+        if !fast.contact_events().is_empty() {
+            saw_impact = true;
+        }
+        let fm = fast.motion(fast_body).unwrap();
+        let rm = reference.motion(ref_body).unwrap();
+        assert_eq!(fm.position.x.to_bits(), rm.position.x.to_bits());
+        assert_eq!(fm.position.y.to_bits(), rm.position.y.to_bits());
+        assert_eq!(fm.angle.to_bits(), rm.angle.to_bits());
+        assert_eq!(
+            fm.linear_velocity.x.to_bits(),
+            rm.linear_velocity.x.to_bits()
+        );
+        assert_eq!(
+            fm.linear_velocity.y.to_bits(),
+            rm.linear_velocity.y.to_bits()
+        );
+        assert_eq!(fm.angular_velocity.to_bits(), rm.angular_velocity.to_bits());
+    }
+    assert!(
+        saw_empty_warmstart,
+        "test must exercise leaf-AABB warmstart"
+    );
+    assert!(
+        saw_impact,
+        "test must exercise boundary impact after warmstart"
+    );
 }
 
 #[test]

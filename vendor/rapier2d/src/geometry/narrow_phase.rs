@@ -1901,11 +1901,7 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
                         let disk = match *cached_polyline_disk {
                             Some((h, d)) if h == poly_handle => d,
                             _ => {
-                                let d = crate::dynamics::static_polyline_clear_disk(
-                                    line,
-                                    &poly_co.pos.0,
-                                    poly_co.compute_aabb(),
-                                );
+                                let d = polyline_aabb_clear_disk(line, &poly_co.pos.0);
                                 if cached_polyline_disk.is_none() {
                                     *cached_polyline_disk = Some((poly_handle, d));
                                 }
@@ -1913,22 +1909,33 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
                             }
                         };
                         if let Some((center, r_in)) = disk {
+                            let pad_other = 1.0e-3_f32.max(
+                                other_co
+                                    .pos
+                                    .translation
+                                    .abs()
+                                    .max_element()
+                                    .max(r_in)
+                                    * (32.0 * Real::EPSILON),
+                            );
                             let far_inside = if let Some(ball) = other_co.shape.as_ball() {
-                                let limit = r_in - ball.radius - effective_prediction_distance;
-                                limit > 0.0
-                                    && (other_co.pos.translation - center).length_squared()
-                                        < limit * limit
+                                let h = ball.radius + effective_prediction_distance + pad_other;
+                                let dx = (other_co.pos.translation.x - center.x).abs() + h;
+                                let dy = (other_co.pos.translation.y - center.y).abs() + h;
+                                let d2 = dx * dx + dy * dy;
+                                d2.is_finite() && d2 < r_in * r_in
                             } else {
                                 let aabb = other_co
                                     .compute_aabb()
-                                    .loosened(effective_prediction_distance + 1.0e-3);
+                                    .loosened(effective_prediction_distance + pad_other);
                                 let dx = (aabb.mins.x - center.x)
                                     .abs()
                                     .max((aabb.maxs.x - center.x).abs());
                                 let dy = (aabb.mins.y - center.y)
                                     .abs()
                                     .max((aabb.maxs.y - center.y).abs());
-                                dx * dx + dy * dy < r_in * r_in
+                                let d2 = dx * dx + dy * dy;
+                                d2.is_finite() && d2 < r_in * r_in
                             };
                             if far_inside {
                                 if pair.manifolds.is_empty() && !had_any_active_contact {
@@ -2225,6 +2232,51 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
     } else {
         PairOutcome::Unchanged
     }
+}
+
+/// Returns `(world_center, r_in)` for an unrotated polyline where `r_in` lies
+/// strictly inside every BVH leaf AABB (not just the underlying segment). Any
+/// shape whose loosened world AABB fits inside this disk is guaranteed to have
+/// an empty `line.bvh().intersect_aabb(&ls_aabb)` traversal, preserving Parry's
+/// empty-manifold GJK/SAT warm-start (`local_n1`) whenever a diagonal segment
+/// leaf AABB overlaps the shape's AABB.
+#[cfg(all(feature = "dim2", not(feature = "parallel")))]
+fn polyline_aabb_clear_disk(
+    line: &parry::shape::Polyline,
+    pose: &crate::math::Pose,
+) -> Option<(crate::math::Vector, Real)> {
+    if line.num_segments() == 0 || pose.rotation != crate::math::Rotation::IDENTITY {
+        return None;
+    }
+    let bvh = line.bvh();
+    let root = bvh.root_aabb();
+    let local_center = root.center();
+    if !local_center.x.is_finite() || !local_center.y.is_finite() {
+        return None;
+    }
+    let mut min_dist_sq = Real::INFINITY;
+    for i in 0..line.num_segments() {
+        let node = bvh.leaf_node(i as u32)?;
+        let aabb = node.aabb();
+        let closest = local_center.clamp(aabb.mins, aabb.maxs);
+        let dist_sq = (local_center - closest).length_squared();
+        if dist_sq < min_dist_sq {
+            min_dist_sq = dist_sq;
+        }
+    }
+    if !min_dist_sq.is_finite() {
+        return None;
+    }
+    let world_center = pose.translation + local_center;
+    if !world_center.x.is_finite() || !world_center.y.is_finite() {
+        return None;
+    }
+    let scale = (pose.translation.abs() + root.mins.abs().max(root.maxs.abs()))
+        .max_element()
+        .max(1.0);
+    let pad = 1.0e-2_f32.max(scale * (64.0 * Real::EPSILON));
+    let r_in = min_dist_sq.sqrt() - pad;
+    (r_in.is_finite() && r_in > 0.0).then_some((world_center, r_in))
 }
 
 #[cfg(feature = "dim2")]

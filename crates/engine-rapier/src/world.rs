@@ -884,16 +884,6 @@ impl PassThrough<'_> {
 }
 
 /// Canonical application mechanics world.
-#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct PackedContactSortKey {
-    entity_a: u64,
-    meta_a: u64,
-    entity_b: u64,
-    meta_b: u64,
-    imp_desc: u32,
-    idx: u32,
-}
-
 pub struct PhysicsWorld {
     pub(crate) raw: RapierWorld,
     bodies: Vec<BodyEntry>,
@@ -904,8 +894,6 @@ pub struct PhysicsWorld {
     joint_indices: FastMap<JointId, usize>,
     entities: BTreeMap<PhysicsId, EntityRecord>,
     contact_events: Vec<ContactEvent>,
-    contact_events_scratch: Vec<ContactEvent>,
-    contact_event_sort_keys: Vec<PackedContactSortKey>,
     contact_event_collector: ContactEventCollector,
     sensor_intersections: Vec<SensorIntersection>,
     collect_events: bool,
@@ -960,8 +948,6 @@ impl Clone for PhysicsWorld {
                 joint_indices: self.joint_indices.clone(),
                 entities: self.entities.clone(),
                 contact_events: Vec::new(),
-                contact_events_scratch: Vec::new(),
-                contact_event_sort_keys: Vec::new(),
                 contact_event_collector: ContactEventCollector::default(),
                 sensor_intersections: Vec::new(),
                 collect_events: self.collect_events,
@@ -1111,8 +1097,6 @@ impl PhysicsWorld {
             joint_indices: FastMap::default(),
             entities: BTreeMap::new(),
             contact_events: Vec::new(),
-            contact_events_scratch: Vec::new(),
-            contact_event_sort_keys: Vec::new(),
             contact_event_collector: ContactEventCollector::default(),
             sensor_intersections: Vec::new(),
             collect_events: config.collect_events,
@@ -4376,8 +4360,6 @@ impl PhysicsWorld {
             joint_indices,
             entities: snapshot.entities,
             contact_events: Vec::new(),
-            contact_events_scratch: Vec::new(),
-            contact_event_sort_keys: Vec::new(),
             contact_event_collector: ContactEventCollector::default(),
             sensor_intersections: Vec::new(),
             collect_events: snapshot.collect_events,
@@ -4638,116 +4620,42 @@ impl PhysicsWorld {
         }
         // A CCD pair may be reported in more than one solver substep and in
         // the final graph. Gameplay receives the strongest occurrence once.
-        // Pack `(collider_a, subshape_a, collider_b, subshape_b, Reverse(impulse), idx)`
-        // inline (preserving full 64-bit entity IDs) so the sort avoids
-        // dereferencing 144-byte `ContactEvent` records; fall back to a full
-        // comparator only if role/part/subshape overflows the packed fields.
-        if self.contact_events.len() > 1 {
-            let events = &self.contact_events;
-            self.contact_event_sort_keys.clear();
-            let mut fast_pack = events.len() <= u32::MAX as usize;
-            if fast_pack {
-                self.contact_event_sort_keys.reserve(events.len());
-                for (idx, e) in events.iter().enumerate() {
-                    let ra = e.collider_a.role.value();
-                    let rb = e.collider_b.role.value();
-                    let pa = e.collider_a.part as u64;
-                    let pb = e.collider_b.part as u64;
-                    let sa = e.subshape_a.map_or(0u64, |s| u64::from(s) + 1);
-                    let sb = e.subshape_b.map_or(0u64, |s| u64::from(s) + 1);
-                    if (ra | rb) > 0xFFFF
-                        || e.subshape_a == Some(u32::MAX)
-                        || e.subshape_b == Some(u32::MAX)
-                    {
-                        fast_pack = false;
-                        break;
-                    }
-                    self.contact_event_sort_keys.push(PackedContactSortKey {
-                        entity_a: e.collider_a.entity.value(),
-                        meta_a: (u64::from(ra) << 48) | (pa << 32) | sa,
-                        entity_b: e.collider_b.entity.value(),
-                        meta_b: (u64::from(rb) << 48) | (pb << 32) | sb,
-                        imp_desc: f32_desc_sort_key(e.impulse_magnitude),
-                        idx: idx as u32,
-                    });
-                }
+        self.contact_events.sort_unstable_by(|left, right| {
+            (
+                left.collider_a,
+                left.subshape_a,
+                left.collider_b,
+                left.subshape_b,
+            )
+                .cmp(&(
+                    right.collider_a,
+                    right.subshape_a,
+                    right.collider_b,
+                    right.subshape_b,
+                ))
+                .then_with(|| right.impulse_magnitude.total_cmp(&left.impulse_magnitude))
+        });
+        self.contact_events.dedup_by(|removed, retained| {
+            let same = (
+                removed.collider_a,
+                removed.subshape_a,
+                removed.collider_b,
+                removed.subshape_b,
+            ) == (
+                retained.collider_a,
+                retained.subshape_a,
+                retained.collider_b,
+                retained.subshape_b,
+            );
+            if same {
+                retained.minimum_separation = retained
+                    .minimum_separation
+                    .into_iter()
+                    .chain(removed.minimum_separation)
+                    .reduce(f32::min);
             }
-            if fast_pack {
-                self.contact_event_sort_keys.sort_unstable();
-                self.contact_events_scratch.clear();
-                self.contact_events_scratch
-                    .reserve(self.contact_event_sort_keys.len());
-                let mut has_prev = false;
-                let mut prev_a = (0u64, 0u64);
-                let mut prev_b = (0u64, 0u64);
-                for k in &self.contact_event_sort_keys {
-                    let cur_a = (k.entity_a, k.meta_a);
-                    let cur_b = (k.entity_b, k.meta_b);
-                    if has_prev
-                        && cur_a == prev_a
-                        && cur_b == prev_b
-                        && let Some(retained) = self.contact_events_scratch.last_mut()
-                    {
-                        if let Some(sep) = events[k.idx as usize].minimum_separation {
-                            retained.minimum_separation =
-                                Some(retained.minimum_separation.map_or(sep, |cur| cur.min(sep)));
-                        }
-                    } else {
-                        has_prev = true;
-                        prev_a = cur_a;
-                        prev_b = cur_b;
-                        self.contact_events_scratch.push(events[k.idx as usize]);
-                    }
-                }
-            } else {
-                self.contact_event_sort_keys.clear();
-                self.contact_event_sort_keys
-                    .extend(
-                        events
-                            .iter()
-                            .enumerate()
-                            .map(|(idx, e)| PackedContactSortKey {
-                                entity_a: e.collider_a.entity.value(),
-                                meta_a: 0,
-                                entity_b: e.collider_b.entity.value(),
-                                meta_b: 0,
-                                imp_desc: 0,
-                                idx: idx as u32,
-                            }),
-                    );
-                self.contact_event_sort_keys.sort_unstable_by(|x, y| {
-                    let left = &events[x.idx as usize];
-                    let right = &events[y.idx as usize];
-                    left.collider_a
-                        .cmp(&right.collider_a)
-                        .then_with(|| left.subshape_a.cmp(&right.subshape_a))
-                        .then_with(|| left.collider_b.cmp(&right.collider_b))
-                        .then_with(|| left.subshape_b.cmp(&right.subshape_b))
-                        .then_with(|| right.impulse_magnitude.total_cmp(&left.impulse_magnitude))
-                        .then_with(|| x.idx.cmp(&y.idx))
-                });
-                self.contact_events_scratch.clear();
-                self.contact_events_scratch
-                    .reserve(self.contact_event_sort_keys.len());
-                for k in &self.contact_event_sort_keys {
-                    let event = events[k.idx as usize];
-                    if let Some(retained) = self.contact_events_scratch.last_mut()
-                        && event.collider_a == retained.collider_a
-                        && event.subshape_a == retained.subshape_a
-                        && event.collider_b == retained.collider_b
-                        && event.subshape_b == retained.subshape_b
-                    {
-                        if let Some(sep) = event.minimum_separation {
-                            retained.minimum_separation =
-                                Some(retained.minimum_separation.map_or(sep, |cur| cur.min(sep)));
-                        }
-                    } else {
-                        self.contact_events_scratch.push(event);
-                    }
-                }
-            }
-            std::mem::swap(&mut self.contact_events, &mut self.contact_events_scratch);
-        }
+            same
+        });
 
         for (_, collider_a, _, collider_b, intersecting) in self.raw.intersection_pairs() {
             if !intersecting {
@@ -4951,17 +4859,6 @@ fn append_contact_events(
             ));
         }
     }
-}
-
-#[inline]
-fn f32_desc_sort_key(v: f32) -> u32 {
-    let bits = v.to_bits();
-    let ordered = if (bits as i32) < 0 {
-        !bits
-    } else {
-        bits ^ 0x8000_0000
-    };
-    !ordered
 }
 
 #[inline]
