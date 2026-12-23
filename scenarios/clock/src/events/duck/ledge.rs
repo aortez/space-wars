@@ -155,20 +155,25 @@ impl DuckEvent {
     pub(super) fn reconcile_course_change(
         &mut self,
         old_surfaces: &[planner::Surface],
+        old_slots: &[usize],
         new_surfaces: &[planner::Surface],
     ) {
         self.ledge.catch_target = None;
         let remapped = self.ledge.attachment.and_then(|att| {
-            // When `replace_course_bodies` already preserved the physical slot,
-            // `surface_index_for_entity` finds the surviving surface directly
-            // with the same BodyId. Otherwise map through `old_surfaces`.
+            // Look up the exact surface the duck was hanging from BEFORE
+            // `replace_course_bodies`, then verify that the current body at
+            // `att.edge.body` (or remapped surface) still has `same_surface`.
+            // This prevents a recycled physical slot from keeping a stale hang.
+            let old_slot = canonical::course_surface_index(att.edge.body.entity)?;
+            let old_idx = old_slots.iter().position(|&s| s == old_slot)?;
+            let old_s = *old_surfaces.get(old_idx)?;
             if !self.terrain.course_body_slots.is_empty() {
-                self.terrain
-                    .surface_index_for_entity(att.edge.body.entity)
-                    .map(|_| att.edge.body)
+                let new_idx = self
+                    .terrain
+                    .surface_index_for_entity(att.edge.body.entity)?;
+                let new_s = *new_surfaces.get(new_idx)?;
+                planner::courses_2d::same_surface(old_s, new_s).then_some(att.edge.body)
             } else {
-                let old_idx = canonical::course_surface_index(att.edge.body.entity)?;
-                let old_s = *old_surfaces.get(old_idx)?;
                 let new_idx = new_surfaces
                     .iter()
                     .position(|&s| planner::courses_2d::same_surface(s, old_s))?;

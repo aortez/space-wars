@@ -438,6 +438,9 @@ impl ClockState {
             }
             self.floor.release_visit();
             self.sync_event_schedule();
+            // Reconcile any rollover that arrived during the resetting
+            // dismissal window (for example Rain's retained CourseGeometry).
+            self.synchronize_duck_digits();
         }
     }
 }

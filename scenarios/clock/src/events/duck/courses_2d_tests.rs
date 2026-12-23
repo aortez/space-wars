@@ -1507,7 +1507,12 @@ fn digits_sync_review_regressions_preserve_pose_clearance_inputs_routes_and_shar
         for _ in 0..60 {
             ClockScenario::step(&mut state, &[], dt);
         }
-        for target in [Vec2::new(-38.0, 17.0), Vec2::new(-41.4, 7.0)] {
+        for target in [
+            Vec2::new(-38.0, 17.0),
+            Vec2::new(-41.4, 7.0),
+            Vec2::new(-38.0, 0.0),
+            Vec2::new(-38.0, -1.045_015),
+        ] {
             {
                 let world = state.arena.held_mut(Owner::Visit).unwrap();
                 assert!(world.set_pose(DUCK_BODY, target, 0.0, true));
@@ -1633,6 +1638,108 @@ fn digits_sync_review_regressions_preserve_pose_clearance_inputs_routes_and_shar
             state.duck_visit.as_ref().unwrap().ledge_facing().is_some(),
             "B1: surviving ledge hang must stay attached on the tick after rollover (state={:?})",
             state.duck_visit.as_ref().unwrap().ledge_state()
+        );
+    }
+    // B1/B6 (recycled body slot on Matrix `11:19 -> 11:20`): hanging from a
+    //     vanished middle bar whose slot is immediately recycled must drop the
+    //     stale hang BEFORE sealed-digit escape so the duck lifts onto `0`'s roof.
+    {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                fonts: ClockFontSettings {
+                    selected: ClockFont::Matrix,
+                    rotate: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            42,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(11, 19, 59).unwrap()),
+                ClockAction::toggle_player_duck(1),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        let (session_id, player) = state.player_duck_session().expect("player duck active");
+        let (hang_target, mid_bar_height) = {
+            let v = state.duck_visit.as_ref().unwrap();
+            let c = v.terrain.course.as_ref().unwrap();
+            let mut slot3_bars: Vec<Surface> = c
+                .surfaces
+                .iter()
+                .copied()
+                .filter(|s| s.digit && s.start > v.width * 0.65 && s.inside(v.radius).is_some())
+                .collect();
+            slot3_bars.sort_by(|a, b| a.height.total_cmp(&b.height));
+            // Middle bar of Matrix `9` (strictly below the top bar).
+            let mid = slot3_bars[slot3_bars.len() / 2];
+            (
+                v.physics_position(Vec2::new(
+                    mid.start - v.radius * 1.12,
+                    v.layout.floor_y + mid.height - v.radius * 0.85,
+                )),
+                mid.height,
+            )
+        };
+        {
+            let world = state.arena.held_mut(Owner::Visit).unwrap();
+            assert!(world.set_pose(DUCK_BODY, hang_target, 0.0, true));
+            world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true);
+        }
+        let hold_jump = ClockAction::player_duck_input(crate::ClockDuckInput {
+            session_id,
+            player,
+            move_milli: 0,
+            jump: true,
+            run: false,
+            dive: false,
+        });
+        for _ in 0..8 {
+            ClockScenario::step(&mut state, std::slice::from_ref(&hold_jump), dt);
+            if state.duck_visit.as_ref().unwrap().ledge_facing().is_some() {
+                break;
+            }
+        }
+        assert!(
+            state.duck_visit.as_ref().unwrap().ledge_facing().is_some(),
+            "recycled-slot setup: duck should hang on Matrix 9 middle bar before 11:20"
+        );
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(11, 20, 0).unwrap(),
+            )],
+            Duration::ZERO,
+        );
+        let visit = state.duck_visit.as_ref().unwrap();
+        assert!(
+            visit.ledge_facing().is_none(),
+            "recycled body slot must release vanished Matrix 9 middle-bar hang immediately"
+        );
+        let world = state.arena.held(Owner::Visit).unwrap();
+        let pos = visit.position(world).unwrap();
+        assert!(
+            planner::courses_2d::sealed_digit_escape(
+                visit.terrain.course.as_ref().unwrap(),
+                visit.layout,
+                visit.width,
+                visit.radius,
+                pos.x,
+                pos.y - visit.layout.floor_y,
+            )
+            .is_none(),
+            "duck must not remain sealed inside Matrix 0 after vanishing-bar hang release (y_local={:.2}, mid={:.2})",
+            pos.y - visit.layout.floor_y,
+            mid_bar_height
         );
     }
 
@@ -1926,6 +2033,64 @@ fn digits_sync_review_regressions_preserve_pose_clearance_inputs_routes_and_shar
         assert_eq!(
             covered, expected_slot3.0,
             "B4: Rain rejoin after 18:47->18:48 rollover must adopt 18:48 physical glyphs"
+        );
+    }
+    // Rain rollover DURING the 30 dismissal ticks: once the resetting visit
+    // finishes, Rain's retained CourseGeometry must immediately advance to 18:48.
+    {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            42,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(18, 47, 50).unwrap()),
+                ClockAction::toggle_player_duck(1),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::Rain)],
+            dt,
+        );
+        // Start dismissing player, then roll 18:47 -> 18:48 INSIDE the 30-tick dismissal window.
+        ClockScenario::step(&mut state, &[ClockAction::toggle_player_duck(1)], dt);
+        for _ in 0..5 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        assert!(state.duck_visit.is_some());
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(18, 48, 0).unwrap(),
+            )],
+            dt,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+            if state.duck_visit.is_none() {
+                break;
+            }
+        }
+        assert!(state.duck_visit.is_none());
+        let rain_face = match &state.active_event {
+            Some(crate::events::ActiveEvent::Rain(rain)) => rain.course().unwrap().digits_face,
+            _ => panic!("expected active Rain"),
+        };
+        assert_eq!(
+            rain_face,
+            Some((ClockFont::Classic, [Some(1), Some(8), Some(4), Some(8)])),
+            "Rain retained CourseGeometry must sync to 18:48 once dismissal finishes"
         );
     }
     // B4 (Snow dismiss + rejoin): dismissing and rejoining during Snow must

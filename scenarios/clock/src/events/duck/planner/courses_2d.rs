@@ -2111,11 +2111,42 @@ pub(crate) fn sealed_digit_escape(
         return None;
     }
 
-    // 2. Local 2D flood-fill at true hull clearance (`0.98r`) against real
+    // 2. Require basic 4-sided digit enclosure evidence before bridging 1-cell
+    //    digit seams: a duck in open air or inside an open `1` gap has no solid
+    //    walls on both sides plus ceiling and floor, so it is never enclosed.
+    let rad = r * 0.98;
+    let pocket_span_x = layout.pitch * 6.5;
+    let pocket_span_y = layout.pitch * 9.5;
+    let has_ceiling = non_floor.iter().any(|s| {
+        let bot = s.bottom.unwrap_or(0.0);
+        bot >= local_y - r * 0.2
+            && bot <= local_y + pocket_span_y
+            && s.start <= local_x + r * 0.8
+            && s.end >= local_x - r * 0.8
+    });
+    let has_left_wall = non_floor.iter().any(|s| {
+        let bot = s.bottom.unwrap_or(-100.0);
+        s.end <= local_x + r * 0.2
+            && s.end >= local_x - pocket_span_x
+            && s.height >= local_y - layout.pitch * 4.5
+            && bot <= local_y + layout.pitch * 4.5
+    });
+    let has_right_wall = non_floor.iter().any(|s| {
+        let bot = s.bottom.unwrap_or(-100.0);
+        s.start >= local_x - r * 0.2
+            && s.start <= local_x + pocket_span_x
+            && s.height >= local_y - layout.pitch * 4.5
+            && bot <= local_y + layout.pitch * 4.5
+    });
+    if !(has_ceiling && has_left_wall && has_right_wall) {
+        return None;
+    }
+
+    // 3. Local 2D flood-fill at true hull clearance (`0.98r`) against real
     //    solids, plus virtual bridges across same-digit 1-cell vertical seams
-    //    (gap <= 1.35 * pitch, e.g. Classic `0`'s mid-wall seam) so narrow
-    //    open-air passages outside digits stay open while closed digit loops
-    //    cannot ghost through a 1-cell bar seam.
+    //    (gap <= 1.35 * pitch, e.g. Classic `0`'s mid-wall seam) that do NOT
+    //    overlap the duck's own hull and lie on the left or right walls of an
+    //    enclosed digit pocket.
     let mut seam_bridges: Vec<(f32, f32, f32, f32)> = Vec::new();
     let max_seam_gap = layout.pitch * 1.35;
     for (i, a) in non_floor.iter().enumerate() {
@@ -2133,10 +2164,22 @@ pub(crate) fn sealed_digit_escape(
             if x_hi - x_lo < layout.pitch * 0.25 {
                 continue;
             }
-            if bb > a.height && bb - a.height <= max_seam_gap {
-                seam_bridges.push((x_lo, x_hi, a.height, bb));
+            let bridge = if bb > a.height && bb - a.height <= max_seam_gap {
+                Some((x_lo, x_hi, a.height, bb))
             } else if ab > b.height && ab - b.height <= max_seam_gap {
-                seam_bridges.push((x_lo, x_hi, b.height, ab));
+                Some((x_lo, x_hi, b.height, ab))
+            } else {
+                None
+            };
+            if let Some((x0, x1, y0, y1)) = bridge {
+                // Never materialize a virtual seam bridge on top of the duck itself.
+                let near_x = local_x.clamp(x0, x1);
+                let near_y = local_y.clamp(y0, y1);
+                let dx = local_x - near_x;
+                let dy = local_y - near_y;
+                if dx * dx + dy * dy >= (r * 1.05) * (r * 1.05) {
+                    seam_bridges.push((x0, x1, y0, y1));
+                }
             }
         }
     }
@@ -2153,7 +2196,6 @@ pub(crate) fn sealed_digit_escape(
     }
     let nx = (((max_x - min_x) / step).ceil() as usize + 1).clamp(3, 128);
     let ny = (((max_y - min_y) / step).ceil() as usize + 1).clamp(3, 128);
-    let rad = r * 0.98;
     let cell_clear = |ix: usize, iy: usize| -> bool {
         let cx = min_x + ix as f32 * step;
         let cy = min_y + iy as f32 * step;

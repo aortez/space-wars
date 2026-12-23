@@ -568,6 +568,11 @@ impl DuckEvent {
             seed,
         );
         let old_surfaces = old_course.surfaces.clone();
+        let old_slots = if self.terrain.course_body_slots.len() == old_surfaces.len() {
+            self.terrain.course_body_slots.clone()
+        } else {
+            (0..old_surfaces.len()).collect()
+        };
         let new_surfaces = new_course.surfaces.clone();
 
         self.terrain.course = Some(new_course);
@@ -579,7 +584,7 @@ impl DuckEvent {
             && let Some(world) = arena.world_mut()
         {
             self.terrain.replace_course_bodies(world, &old_surfaces);
-            self.reconcile_course_change(&old_surfaces, &new_surfaces);
+            self.reconcile_course_change(&old_surfaces, &old_slots, &new_surfaces);
             self.unembed_from_course(world, &new_surfaces);
             if self.ledge_facing().is_none()
                 && let Some(course) = self.terrain.course.as_ref()
@@ -597,7 +602,7 @@ impl DuckEvent {
                 let _ = world.set_pose(DUCK_BODY, world_pos, 0.0, true);
             }
         } else {
-            self.reconcile_course_change(&old_surfaces, &new_surfaces);
+            self.reconcile_course_change(&old_surfaces, &old_slots, &new_surfaces);
         }
         true
     }
