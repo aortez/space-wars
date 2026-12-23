@@ -766,6 +766,8 @@ fn launch(
                 "favorable-v1"
             } else if test_name.starts_with("clock-grass-shortage") {
                 "shortage-v1"
+            } else if test_name == "clock-ceiling-raster" {
+                "ceiling-v1"
             } else {
                 ""
             },
