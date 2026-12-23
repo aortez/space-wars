@@ -20,6 +20,8 @@ pub(in crate::spaceling) enum BraceHole {
 #[derive(Debug, Clone, Copy)]
 pub struct TimberPeg {
     pub timber: LooseWood,
+    /// Reference face. A deep peg can land on another bearing face
+    /// of this same rigid body when the timber spans a seam.
     pub support: ColliderId,
     pub foot: JointId,
 }
@@ -58,7 +60,7 @@ impl TimberPeg {
         world.connection(self.foot).is_none()
             && !world.contains_joint(self.foot)
             && world.joints_on(self.timber.body).eq([wall])
-            && Board::resting(world, self.timber, self.support, up).is_some()
+            && self.bearings(world, up).next().is_some()
     }
 
     pub(in crate::spaceling) fn refit(
@@ -74,6 +76,36 @@ impl TimberPeg {
         self.footing(pilot, world, facing, 0.)
     }
 
+    // A contact's world normal precedes integration. Turn its local
+    // normal with the support to check the board at its completed pose.
+    fn bearings(
+        self,
+        world: &PhysicsWorld,
+        up: Vec2,
+    ) -> impl Iterator<Item = (Board, Vec2, ColliderId)> + '_ {
+        let support = world.collider_body(self.support);
+        world
+            .surface_contacts(solid(self.timber))
+            .filter_map(move |c| {
+                let body = support?;
+                if world.collider_body(c.collider)? != body
+                    || !Board::bears(&c, up, Board::max_sink(world))
+                {
+                    return None;
+                }
+                Board::steady(world, self.timber, c)?;
+                let normal = c
+                    .local_surface
+                    .normal
+                    .rotate_radians(world.motion(body)?.angle);
+                Some((
+                    Board::level(world, self.timber, normal)?,
+                    normal,
+                    c.collider,
+                ))
+            })
+    }
+
     fn footing(
         self,
         pilot: &SpacelingAssembly,
@@ -85,24 +117,36 @@ impl TimberPeg {
             return None;
         }
         let suit = pilot.snapshot(world)?;
-        if suit.support?.collider != self.support || suit.relative_speed.abs() > 0.12 {
+        let support = world.collider_body(self.support)?;
+        if world.collider_body(suit.support?.collider)? != support
+            || suit.relative_speed.abs() > 0.12
+        {
             return None;
         }
         let hand = pilot.grip_point(world, solid(self.timber), facing)?;
-        let up = suit.up;
-        let board = Board::resting(world, self.timber, self.support, up)?;
-        // A hand-width of stock around the pin, with the near end in reach.
-        let radius = FOOT_RADIUS;
-        if board.half_width < 2. * radius || board.half_height * 2. < min_height.max(2. * radius) {
-            return None;
-        }
-        let bottom = board.center - up * board.half_height;
-        let at = bottom - right(up) * (facing.signum() * (board.half_width - radius));
-        let (foot, _) = world.nearest_boundary_point(self.support, at)?;
-        if foot.distance_to(at) > GAP || suit.motion.position.distance_to(foot) > REACH {
-            return None;
-        }
-        Some((hand, self.anchor(world, foot, up, board.half_height * 2.)?))
+        // The boots, centre and near end can be on separate faces of
+        // one rigid support. Drill where the timber actually bears.
+        self.bearings(world, suit.up)
+            .filter_map(|(board, up, face)| {
+                // A hand-width of stock around the pin, with the near end in reach.
+                if board.half_width < 2. * FOOT_RADIUS
+                    || board.half_height * 2. < min_height.max(2. * FOOT_RADIUS)
+                {
+                    return None;
+                }
+                let bottom = board.center - up * board.half_height;
+                let at = bottom - right(up) * (facing.signum() * (board.half_width - FOOT_RADIUS));
+                let (foot, inside) = world.nearest_boundary_point(face, at)?;
+                let distance = foot.distance_to(at);
+                let tolerance = if inside { Board::max_sink(world) } else { GAP };
+                if distance > tolerance || suit.motion.position.distance_to(foot) > REACH {
+                    return None;
+                }
+                let anchor = self.anchor(world, foot, up, board.half_height * 2.)?;
+                Some((distance, face, (hand, anchor)))
+            })
+            .min_by(|(da, fa, _), (db, fb, _)| da.total_cmp(db).then_with(|| fa.cmp(fb)))
+            .map(|(_, _, fit)| fit)
     }
 
     fn anchor(self, world: &PhysicsWorld, at: Vec2, axis: Vec2, length: f32) -> Option<AnchorSpec> {
@@ -191,6 +235,36 @@ impl TimberPeg {
                 && world.collider_body(self.support) == Some(joint.root_body)
                 && joint.body == self.timber.body
         })
+    }
+
+    /// Withdraw a lone deep peg from its own end of the timber. Leave
+    /// it in place under a loose load as well as under a joined wall.
+    pub fn unpinning_point(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        facing: f32,
+    ) -> Option<Vec2> {
+        let suit = pilot.snapshot(world)?;
+        if !self.anchored(world)
+            || !world.joints_on(self.timber.body).eq([self.foot])
+            || world.collider_body(suit.support?.collider)? != world.collider_body(self.support)?
+            || suit.relative_speed.abs() > 0.12
+            || world
+                .surface_contacts(solid(self.timber))
+                .any(|c| c.impulses_enabled && c.separation <= GAP && c.normal.dot(suit.up) < -0.5)
+        {
+            return None;
+        }
+        pilot.grip_point(world, solid(self.timber), facing)?;
+        let (root, angle) = world.connection_pose(self.foot)?;
+        let axis = Vec2::from_radians(angle);
+        let (board, normal) = Board::face(world, self.timber, suit.up)?;
+        let head = root + axis * world.connection(self.foot)?.connection.beam().length;
+        (normal.dot(axis) > 0.99
+            && (board.center - head).dot(right(normal)) * facing.signum() > 0.
+            && suit.motion.position.distance_to(head) <= REACH)
+            .then_some(head)
     }
 
     fn resting_plank(self, world: &PhysicsWorld, up: Vec2) -> Option<(Board, Vec2)> {
@@ -401,12 +475,11 @@ impl TimberStack {
         // A light board held by two welds can chatter against the
         // post. During the press track the bearing face in the post's
         // frame. Check instantaneous speed again before driving the pin.
-        let upper = if self.upper.ends.is_some() {
-            Board::contact(world, timber, solid(self.lower), up, GAP)?;
-            Board::level(world, timber, up)?
-        } else {
-            Board::resting(world, timber, solid(self.lower), up)?
-        };
+        let contact = Board::contact(world, timber, solid(self.lower), up, Board::max_sink(world))?;
+        if self.upper.ends.is_none() {
+            Board::steady(world, timber, contact)?;
+        }
+        let upper = Board::level(world, timber, up)?;
         let tangent = right(up);
         let center = lower.center + up * lower.half_height;
         let dx = (upper.center - center).dot(tangent);
@@ -477,7 +550,14 @@ impl TimberStack {
             return false;
         };
         if self.upper.ends.is_some()
-            && Board::resting(world, self.upper.middle, solid(self.lower), spec.axis).is_none()
+            && Board::bearing(
+                world,
+                self.upper.middle,
+                solid(self.lower),
+                spec.axis,
+                Board::max_sink(world),
+            )
+            .is_none()
         {
             return false;
         }

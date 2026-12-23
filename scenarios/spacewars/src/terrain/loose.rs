@@ -2,6 +2,40 @@
 use super::*;
 use engine_rapier::terrain::{MaterialEdit, PreparedRelease, ReleaseError, TerrainBodyMut};
 
+/// An anchor survives collider replacement and suppresses contacts with
+/// its support. Check the actual root against the newly committed material
+/// before the next solve, while the spatial query index is still stale.
+pub(super) fn release_unsupported_wood(
+    world: &mut engine_rapier::world::PhysicsWorld,
+    planet: &PlanetTerrain,
+    wood: &BTreeMap<PhysicsId, engine_rapier::tree::LooseWood>,
+) {
+    let ground = planet.assembly.body();
+    let mut release = Vec::new();
+    for id in world.joints_on(ground) {
+        let Some(joint) = world.connection(id) else {
+            continue;
+        };
+        if joint.root_body != ground || !wood.contains_key(&joint.body.entity) {
+            continue;
+        }
+        // Sample a millimetre inside the surface to absorb roundoff
+        // converting the turning joint back into the planet's frame.
+        let material = world
+            .connection_pose(id)
+            .and_then(|(at, angle)| {
+                world.world_point_to_body(ground, at - Vec2::from_radians(angle) * 0.001)
+            })
+            .and_then(|point| planet.geometry.source_cell(&planet.field, point));
+        if material.is_none() {
+            release.push(id);
+        }
+    }
+    for id in release {
+        world.remove_connection(id);
+    }
+}
+
 pub(crate) fn render_loose(
     frame: &mut RenderFrame,
     state: &SpacewarsState,

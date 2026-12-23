@@ -502,6 +502,132 @@ fn require_a_bearing_face_and_room_around_the_pin() {
 }
 
 #[test]
+fn a_deep_peg_can_cross_a_rigid_seam_but_needs_ground_at_the_hole() {
+    // The centre rests on the left panel. The boots and the hole
+    // are on the right. Both panels travel at the same speed.
+    for (slope, split, gap, fits) in [
+        (0.06, false, 0., true),
+        (0.06, true, 0., false),
+        (0.06, false, 0.24, false),
+        (0.18, false, 0., false),
+    ] {
+        let velocity = Vec2::X * 1.2;
+        let (mut world, support) = moving_floor(slope, velocity, 2.);
+        assert!(world.set_gravity(GRAVITY));
+        let rotate = |p: Vec2| p.rotate_radians(slope);
+        let right = ColliderId::new(
+            if split { PhysicsId::new(9) } else { FLOOR },
+            ColliderRole::PRIMARY,
+            1,
+        );
+        let mut panel = ColliderSpec::cuboid(right, 1., 0.5);
+        panel.local_position = Vec2::X * (2. + gap);
+        if split {
+            assert!(world.insert_body(
+                BodyId::new(right.entity, BodyRole::PRIMARY),
+                BodySpec {
+                    kind: BodyKind::KinematicVelocity,
+                    position: rotate(-Vec2::Y * 0.5),
+                    angle: slope,
+                    linear_velocity: velocity,
+                    ..Default::default()
+                },
+                &[panel],
+            ));
+        } else {
+            assert!(world.insert_collider(world.collider_body(support).unwrap(), &panel));
+        }
+        let timber = LooseWood {
+            body: BodyId::new(FOOT.entity, BodyRole::PRIMARY),
+            half: Vec2::splat(0.25),
+            rounded: false,
+        };
+        assert!(timber.insert(
+            &mut world,
+            BodySpec {
+                position: rotate(Vec2::new(0.93, 0.25)),
+                angle: slope,
+                linear_velocity: velocity,
+                ..Default::default()
+            }
+        ));
+        let mut pilot = SpacelingAssembly::insert(
+            &mut world,
+            SPACELING,
+            rotate(Vec2::new(1.48, 0.45)),
+            0.,
+            SpacelingSpec::default(),
+        )
+        .unwrap();
+        assert!(world.set_velocity(pilot.body(), velocity, 0., true));
+        advance(&mut world, &mut pilot, 40);
+        let peg = TimberPeg {
+            timber,
+            support,
+            foot: FOOT,
+        };
+        assert_eq!(
+            pilot.snapshot(&world).unwrap().support.unwrap().collider,
+            right
+        );
+        if fits {
+            // With a centimetre of solver slop the same contact can
+            // bear under compression, but cannot span an open gap.
+            let pose = world.motion(timber.body).unwrap();
+            for (offset, bears) in [(-0.015, true), (0.015, false), (-0.025, false)] {
+                let mut loaded = world.clone();
+                assert!(loaded.set_length_unit(10.));
+                assert!(loaded.set_pose(
+                    timber.body,
+                    pose.position + rotate(Vec2::Y) * offset,
+                    pose.angle,
+                    true
+                ));
+                let mut suit = pilot.clone();
+                advance(&mut loaded, &mut suit, 1);
+                assert_eq!(peg.fasten(&suit, &mut loaded, -1.), bears, "{offset}");
+            }
+        }
+        assert_eq!(
+            peg.fasten(&pilot, &mut world, -1.),
+            fits,
+            "{slope} {split} {gap}"
+        );
+        if fits {
+            let (at, angle) = world.connection_pose(FOOT).unwrap();
+            assert!(Vec2::from_radians(angle).dot(rotate(Vec2::Y)) > 0.9999);
+            assert!(
+                world
+                    .nearest_boundary_point(right, at)
+                    .unwrap()
+                    .0
+                    .distance_to(at)
+                    < 0.001
+            );
+            // Switching the reference face between colliders on the same
+            // rigid body mid-press must not reset peg withdrawal.
+            let mut work = Fastening::default();
+            let make_site = |face| ShelterSite {
+                base: TimberPeg {
+                    support: face,
+                    ..peg
+                },
+                floor: None,
+                block: timber,
+                roof: timber.into(),
+                wall_joint: JointId::new(PhysicsId::new(20), JointRole::PRIMARY),
+                roof_joint: JointId::new(PhysicsId::new(21), JointRole::PRIMARY),
+                inside_foot: None,
+            };
+            work.work_shelter(make_site(support), &pilot, &mut world, -1., true, 0.5);
+            assert!(work.withdrawing() && (work.progress() - 0.5).abs() < 1e-5);
+            work.work_shelter(make_site(right), &pilot, &mut world, -1., true, 0.5);
+            assert!(world.connection(FOOT).is_none());
+        }
+    }
+}
+
+#[test]
 fn drill_square_to_a_sagging_ledge_only_while_the_whole_board_bears() {
     for (slope, x, fits) in [
         (0.04, 0., true),

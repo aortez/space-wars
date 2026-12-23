@@ -252,10 +252,9 @@ impl ShelterBuilder {
         );
         // Once under cover, let a springy wall sway a few centimetres
         // without shuffling the pilot back and forth in every gust.
-        let standing = v
-            .suit
-            .support
-            .is_some_and(|s| s.collider == v.deck.unwrap_or(v.support));
+        let standing = v.deck.map_or(v.on_ground, |deck| {
+            v.suit.support.is_some_and(|s| s.collider == deck)
+        });
         if self.stage == Inside && standing && (target - v.here.x).abs() < tolerance {
             return HandAction::default();
         }
@@ -361,11 +360,12 @@ impl ShelterBuilder {
                 ..Default::default()
             });
         }
+        let floor = world.collider_body(site.base.support)?;
         let settled = dx.abs() < 0.03
             && suit.relative_speed.abs() < 0.1
             && suit
                 .support
-                .is_some_and(|s| s.collider == site.base.support);
+                .is_some_and(|s| world.collider_body(s.collider) == Some(floor));
         if flood && !suit.grounded() {
             self.steady = 0.;
             return Some(HandAction {

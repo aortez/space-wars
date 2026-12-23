@@ -158,7 +158,7 @@ struct SiteView {
     spin: f32,
     suit: SpacelingSnapshot,
     pack: JetpackSnapshot,
-    support: ColliderId,
+    on_ground: bool,
     deck: Option<ColliderId>,
     deck_height: f32,
     trim: f32,
@@ -171,9 +171,11 @@ impl SiteView {
     }
 
     fn floor(&self) -> bool {
-        self.suit
-            .support
-            .is_some_and(|s| s.collider == self.support || Some(s.collider) == self.deck)
+        self.on_ground
+            || self
+                .suit
+                .support
+                .is_some_and(|s| Some(s.collider) == self.deck)
     }
 
     fn walk(&self, to: f32) -> HandAction {
@@ -359,7 +361,10 @@ impl ShelterBuilder {
             out,
             up,
             side,
-            support,
+            // Crossing a collider seam on a single rigid floor is still walking on it.
+            on_ground: suit
+                .support
+                .is_some_and(|c| world.collider_body(c.collider) == Some(floor)),
             deck,
             deck_height,
             trim,

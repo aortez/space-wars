@@ -534,6 +534,9 @@ pub(crate) fn refresh_planet_terrain(state: &mut SpacewarsState, planet_index: u
 
 fn reconcile_support(state: &mut SpacewarsState) {
     for (&index, terrain) in &state.terrain.planets {
+        if state.physics.material_queries_dirty && !state.terrain.wood.is_empty() {
+            loose::release_unsupported_wood(&mut state.physics.world, terrain, &state.terrain.wood);
+        }
         if terrain.supported {
             continue;
         }
