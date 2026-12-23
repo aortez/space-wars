@@ -112,6 +112,9 @@ still divert the flight.
 
 ## The 12:32 comparison
 
+The table below records the earlier opening. For the current
+heavy storm, see the [12:32 return with grounded timber](spaceling-visits.md#when-does-loose-wood-count-as-a-roof).
+
 We repeated these visits after [physical tank rounds](https://github.com/aortez/space-wars/pull/1083)
 changed the opening duel. Use 16:9 and seed 6889. Hold the clock at
 12:32:50. Two seconds after Tanks ends, run light rain through the

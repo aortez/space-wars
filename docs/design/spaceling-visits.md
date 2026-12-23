@@ -1,7 +1,7 @@
 # Watching a Clock pilot build
 
 Start with **12:21:06, seed 41660**. On the Clock with the changes
-through [#1107](https://github.com/aortez/space-wars/pull/1107),
+through [#1108](https://github.com/aortez/space-wars/pull/1108),
 a survivor of this duel salvages a motor, cuts two boards and
 flies them to a tree. The pilot spends the next light shower on
 its own moving deck. A second run interrupts the last delivery
@@ -103,18 +103,54 @@ press on a particular peg or the return to a real support.
   evacuates while the deck is still dry and returns after the drain.
   The six-storm visit alone would miss this distinction.
 
+## When does loose wood count as a roof?
+
+A plank can rest on a loose wall or hang from a rooted tree. Both
+have a path to solid ground. A falling counterweight still touches
+its plank for a moment after the wall disappears. Counting that
+contact alone let it intercept drops in midair. The
+[wall removal test](../../scenarios/clock/src/rain/wood/canopy.rs)
+checks that both pieces lose their drop colliders while they are
+still touching. They can still displace water when they reach it.
+
+This showed up in the [brace comparison](../../scenarios/clock/src/stranded/tests/wood/step/reuse/brace.rs).
+Use 16:9 and seed 6889. Hold the clock at 12:32:50. Start light rain
+105 ticks after Tanks and wait 195 ticks after the drain before
+growing the tree. After ten seconds, start Falling. Start heavy
+rain 81 seconds after the pilot delivers the first step. In the
+control, release both joints just before that storm. Wait 32.5
+seconds after the drain for the next light shower. Change the
+reading to 12:42:50 three seconds before it starts to retire the
+upper shelter.
+
+| Lower step | Wet upstairs in heavy rain | Wet in the next shower | On the original step | Dry and balanced under cover |
+| --- | ---: | ---: | ---: | ---: |
+| Both joints intact | 12.78 s | 2.05 s | 56.68 s | 54.63 s |
+| Both released | 12.32 s | 5.83 s | 0 s | 50.63 s |
+
+The last three columns cover the light shower and drain. With
+the brace, the pilot spent 0.47 seconds longer wet upstairs and
+3.78 seconds less time wet after the upper shelter disappeared.
+Requiring a path to ground restored the control to its earlier
+739 wet ticks upstairs. The braced run stayed at 767. The
+[older comparison](spaceling-joinery.md#the-1232-comparison)
+used a different opening.
+
 ## Run the checks
 
 The first two commands run the full visits. The third runs the
 workshop group, including both visits, the controlled landings
-and the paired losses. The last two exercise the shared tools and
-[Spaceling Lab](../spaceling-lab.md) separately.
+and the paired losses. The next two check the falling counterweight
+and the return to the braced step. The last two exercise the shared
+tools and [Spaceling Lab](../spaceling-lab.md) separately.
 
 ```sh
 export RUST_MIN_STACK=16777216
 cargo test --locked --profile ci -p scenario-clock --lib two_sawn_boards_make_two_loaded_flights
 cargo test --locked --profile ci -p scenario-clock --lib finish_the_interrupted_build_from_combat
 cargo test --locked --profile ci -p scenario-clock --lib step::workshop
+cargo test --locked --profile ci -p scenario-clock --lib a_counterweight_falling
+cargo test --locked --profile ci -p scenario-clock --lib the_builder_can_return_after_the_downpour
 cargo test --locked --profile ci -p engine-rapier --lib spaceling::tests::stack
 cargo test --locked --profile ci -p scenario-spaceling-lab --lib
 ```
