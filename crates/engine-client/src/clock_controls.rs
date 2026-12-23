@@ -53,6 +53,15 @@ pub(crate) fn install(
         let Some(row) = clock_menu::row(&window, menu, index) else {
             return;
         };
+        if row.id == "art-pack" {
+            let trial = window.get_art_trial() && !window.get_art_local();
+            window.invoke_art_select(if trial {
+                delta > 0
+            } else {
+                !window.get_art_local()
+            });
+            return;
+        }
         if menu == Menu::Launcher {
             adjust_launcher_row(&window, &row.id, delta);
             return;
@@ -104,7 +113,7 @@ pub(crate) fn install(
             menu.set_focus(&window, index);
             match clock_menu::row(&window, menu, index) {
                 Some(row) if row.kind == SettingsRowKind::Action => {
-                    clock_menu::press(&window, index)
+                    clock_menu::press(&window, menu, index)
                 }
                 _ => clock_menu::open_row(&window, menu, index),
             }
@@ -218,7 +227,9 @@ pub(crate) fn handle_action(window: &MainWindow, menu: Menu, action: UiAction) {
         },
         UiAction::Confirm => match row {
             None => clock_menu::back(window, menu),
-            Some(row) if row.kind == SettingsRowKind::Action => clock_menu::press(window, index),
+            Some(row) if row.kind == SettingsRowKind::Action => {
+                clock_menu::press(window, menu, index)
+            }
             Some(row) if row.playable => window.invoke_clock_menu_play(index),
             Some(row) if row.kind == SettingsRowKind::Page => {
                 clock_menu::open_row(window, menu, index)

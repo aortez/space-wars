@@ -113,11 +113,11 @@ type SharedNesRomCatalog = Rc<RefCell<nes_roms::NesRomCatalog>>;
 #[derive(Parser, Debug)]
 #[command(name = "engine-client", about = "Spacewars scenario host")]
 struct Args {
-    /// Open the Clock bird studio and watch editable PNGs in this folder.
+    /// Open Art Studio and watch editable Clock PNGs in this folder.
     #[arg(long, value_name = "FOLDER", exclusive = true)]
     clock_art: Option<PathBuf>,
 
-    /// Export missing Clock bird PNGs without opening a window.
+    /// Export missing Clock creature PNGs without opening a window.
     #[arg(long, value_name = "FOLDER", exclusive = true)]
     export_clock_art: Option<PathBuf>,
 
@@ -390,12 +390,9 @@ struct EffectiveLaunch {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
-    // Art sessions have no game settings, controllers, network or simulation.
+    // Exporting does not require a display or a running game.
     if let Some(folder) = args.export_clock_art {
         return clock_art::export(&folder);
-    }
-    if let Some(folder) = args.clock_art {
-        return clock_art::run(&folder);
     }
     let pizza_lab = args.pizza_lab.config(
         args.scenario.as_deref(),
@@ -724,6 +721,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or(Path::new("."))
             .to_path_buf(),
     )?;
+    clock_art::install(
+        &window,
+        clock_art::folder(args.clock_art.as_deref(), config_directory),
+        Rc::clone(&launcher),
+        Rc::clone(&scenario_controls),
+        Arc::clone(&settings),
+        settings_writer.clone(),
+    );
     let _autostart = autostart::install(
         &window,
         launcher,
@@ -731,13 +736,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings_writer.clone(),
         Rc::clone(&rom_catalog),
         !launch_directly
+            && args.clock_art.is_none()
             && args.training_replay.is_none()
             && args.training_remote.is_none()
             && !args.uses_debug_render()
             && !args.uses_benchmark()
             && !args.touch_test,
     );
-    apply_video_settings(&window, &args, &settings.read().unwrap());
+    if args.clock_art.is_some() {
+        window.set_initial_width(920.0);
+        window.set_initial_height(610.0);
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(920.0, 610.0));
+    } else {
+        apply_video_settings(&window, &args, &settings.read().unwrap());
+    }
     let controllers = controller_controls::install(
         &window,
         Arc::clone(&settings),
@@ -832,6 +846,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &settings_writer,
                     &rom_catalog,
                 );
+                if args.clock_art.is_some() {
+                    window.invoke_art_open();
+                }
             }
         })
     };
@@ -947,6 +964,7 @@ fn show_launcher(
     settings_writer: &settings_writer::SettingsWriter,
     rom_catalog: &SharedNesRomCatalog,
 ) {
+    window.invoke_art_end_trial();
     launcher_catalog::restore(window, &launch.scenario, shared_settings, settings_writer);
     let settings = shared_settings.read().unwrap().clone();
     window.set_sound_visible(false);
@@ -1499,6 +1517,12 @@ fn install_keyboard_navigation(window: &MainWindow, input: input::SharedInput) {
         if (repeat && !may_repeat(&window, code)) || window.get_clock_controls_pending() {
             return;
         }
+        if window.get_art_visible() {
+            if let Some(action) = UiAction::from_code(code) {
+                handle_ui_action(&window, action);
+            }
+            return;
+        }
         let menu = window.get_launcher_visible()
             || window.get_ingame_menu_visible()
             || window.get_game_over_visible()
@@ -1547,7 +1571,9 @@ fn handle_ui_action(window: &MainWindow, action: UiAction) {
     if window.get_launcher_busy() {
         return;
     }
-    if window.get_genomes_visible() && window.get_launcher_visible() {
+    if window.get_art_visible() {
+        clock_art::handle_action(window, action);
+    } else if window.get_genomes_visible() && window.get_launcher_visible() {
         genome_controls::handle_action(window, action);
     } else if window.get_training_visible() && window.get_launcher_visible() {
         training_controls::handle_action(window, action);
@@ -1684,6 +1710,7 @@ fn handle_launcher_ui_action(window: &MainWindow, action: UiAction) {
             8 => window.invoke_genomes_open(),
             9 => window.invoke_launcher_toggle_show_all(),
             10 => window.invoke_stations_open_from_launcher(),
+            11 => window.invoke_art_open(),
             6 if window.get_launcher_scenario() == "spacewars" => {
                 window.invoke_launcher_new_match()
             }
@@ -2537,6 +2564,7 @@ fn clear_runtime_diagnostics(window: &MainWindow) {
 }
 
 fn hide_launcher_surfaces(window: &MainWindow) {
+    window.set_art_visible(false);
     window.set_autostart_settings_visible(false);
     window.set_sound_visible(false);
     window.set_stations_visible(false);

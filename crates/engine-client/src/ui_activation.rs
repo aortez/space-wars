@@ -31,6 +31,9 @@ pub(crate) fn activate(window: &MainWindow, control_id: &str) -> bool {
     if window.get_updates_visible() || window.get_install_fenced() {
         return crate::updates::activate(window, control_id);
     }
+    if window.get_art_visible() {
+        return crate::clock_art::activate(window, control_id);
+    }
     if window.get_genomes_visible()
         && crate::genome_controls::inventory(window)
             .iter()
@@ -223,6 +226,7 @@ fn activation_target(
         "launcher.sound" => launcher(5, UiAction::Confirm),
         "launcher.training" => launcher(7, UiAction::Confirm),
         "launcher.genomes" => launcher(8, UiAction::Confirm),
+        "launcher.art-studio" => launcher(11, UiAction::Confirm),
         "pause.sound" => ActivationTarget {
             focus: ActivationFocus::PauseSound,
             action: UiAction::Confirm,

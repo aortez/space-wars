@@ -36,7 +36,9 @@ function Assert-ExtractedClient([string]$Stage, [string]$Extracted) {
     $required = @(
         'engine-client.exe', 'run-software.cmd', 'clock-art.cmd',
         'Clock Art/duck.png', 'Clock Art/crow.png', 'Clock Art/crow-peck.png',
-        'Clock Art/magpie.png', 'Clock Art/magpie-peck.png'
+        'Clock Art/magpie.png', 'Clock Art/magpie-peck.png',
+        'Clock Art/neon-tetra.png', 'Clock Art/zebra-danio.png',
+        'Clock Art/corydoras.png', 'Clock Art/spider.png', 'Clock Art/spaceling.png'
     )
     foreach ($name in $required) {
         $file = Join-Path $Extracted $name
@@ -124,7 +126,7 @@ try {
     $studio = Get-Content -Raw 'tools/clock-art.cmd'
     $studio.Replace("`r`n", "`n").Replace("`n", "`r`n") | Set-Content "$stage/clock-art.cmd" -Encoding ascii -NoNewline
     & "$stage/engine-client.exe" --export-clock-art "$stage/Clock Art"
-    Assert-NativeExit $LASTEXITCODE 'Export Clock bird PNGs'
+    Assert-NativeExit $LASTEXITCODE 'Export Clock creature PNGs'
     # Conservative supported baseline, including dynamic MSVC and Windows UCRT.
     # Loaded modules are audited below; never infer clean-machine support from CI.
     $minimumRuntime = [version]'14.44.35211'
@@ -164,13 +166,19 @@ Use Extract All into a new folder for each build to protect your artwork.
 Double-click engine-client.exe to open the game launcher.
 If the game closes on startup, double-click run-software.cmd for software rendering.
 
-Clock bird studio
-Open the Clock Art folder for five editable PNGs. Try painting duck.png first.
-Double-click clock-art.cmd (shown as clock-art if extensions are hidden) to
-preview your edits beside the originals. Save a PNG to update the preview.
-Keep the filenames and canvas sizes. Use fully opaque or transparent pixels.
-The studio restores missing drawings on startup and keeps your edits.
-Send back just the PNGs you changed. Regular play uses the original art.
+Art Studio
+Open Art Studio from the game launcher or double-click clock-art.cmd.
+Use Open PNG folder to find the ten Clock drawings. Paint duck.png in your
+pixel editor, then save or export over it. Keep the filename, canvas size and
+transparent background. Use solid or clear pixels.
+Choose Birds, Fish, Spider or Spaceling. Use Animate to check the motion.
+Try in Clock lets you play as the duck or start a visit. Pick a fish to start
+Aquarium or Spider to see it crawl. Pick Spaceling to watch a pilot fly in
+above the colon. Turn off Follow pilot in Clock to see the whole room.
+New edits appear as you save.
+To keep using them, pause Clock and go to Settings > Look > Artwork.
+Choose Local PNGs. Restore defaults switches back without changing your files.
+Reopening Art Studio recreates missing drawings. Send back just your edited PNGs.
 
 From a terminal: run-software.cmd --scenario falling
 No Rust toolchain or source checkout is needed. CLI/agent are not included.

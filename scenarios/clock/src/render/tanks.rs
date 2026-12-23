@@ -460,11 +460,13 @@ fn survivors(
         pilot(
             frame,
             layer,
-            motion,
-            survivor.facing,
-            pose,
-            faded(color, 1.0 - fade),
-            scale,
+            Pilot {
+                motion,
+                facing: survivor.facing,
+                pose,
+                color: faded(color, 1.0 - fade),
+                scale,
+            },
             bounds,
         );
     }
@@ -608,22 +610,84 @@ pub(super) struct Pose {
     pub hand: Option<Vec2>,
 }
 
-/// A spaceling at `motion`, facing `facing`, in a suit of `color`, posed
-/// as `pose` says: its legs, its arms, its body, its helmet and its visor,
-/// the flag it may hold up, and the jetpack it may rise on. It is drawn in
-/// the physics crate's spaceling's proportions, shrunk to Clock's, on
-/// `layer`.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn pilot(
+pub(super) struct Pilot {
+    pub motion: BodyMotion,
+    pub facing: f32,
+    pub pose: Pose,
+    pub color: RenderColor,
+    pub scale: f32,
+}
+
+/// Both a survivor in the fight and a visitor on the digits wear this suit.
+pub(super) fn pilot(frame: &mut RenderFrame, layer: i32, pilot: Pilot, bounds: Bounds) {
+    creature_art::Sprite::Spaceling.with_art(|art| draw_pilot(frame, layer, pilot, bounds, art));
+}
+
+const PIXELS: f32 = 16.0;
+pub(super) const SUIT_PIXEL: f32 = survivor::SUIT_SCALE / PIXELS;
+
+/// Sample the actual running, waving and jetpack poses. Only the studio
+/// camera zooms in. The pilot and its joints keep their usual dimensions.
+pub(super) fn preview_pilot(
+    frame: &mut RenderFrame,
+    art: &creature_art::Artwork,
+    sample: creature_art::Pose,
+) {
+    let facing = if sample.left { -1.0 } else { 1.0 };
+    let mut pose = Pose::default();
+    let mut position = Vec2::ZERO;
+    let mut angle = 0.0;
+    if sample.accessory {
+        let phase = sample.motion.unwrap_or(0.0);
+        pose.jet = Some(phase / TAU);
+        position.y = (4.0 + 1.5 * libm::sinf(phase)) * SUIT_PIXEL;
+        angle = -facing * (0.12 + 0.06 * libm::sinf(phase));
+    } else if let Some(phase) = sample.motion {
+        if phase < PI {
+            pose.stride = Some(phase / PI * 3.0 / STRIDE_HZ);
+        } else {
+            pose.wave = Some((phase - PI) / PI);
+        }
+    }
+    let pilot = Pilot {
+        motion: BodyMotion {
+            position,
+            angle,
+            linear_velocity: Vec2::ZERO,
+            angular_velocity: 0.0,
+        },
+        facing,
+        pose,
+        color: TEAMS[0],
+        scale: 1.0,
+    };
+    let extent = Vec2::new(1.0, 1.0);
+    draw_pilot(
+        frame,
+        CREATURE_LAYER,
+        pilot,
+        Bounds {
+            min: -extent,
+            max: extent,
+        },
+        Some(art),
+    );
+}
+
+fn draw_pilot(
     frame: &mut RenderFrame,
     layer: i32,
-    motion: BodyMotion,
-    facing: f32,
-    pose: Pose,
-    color: RenderColor,
-    scale: f32,
+    pilot: Pilot,
     bounds: Bounds,
+    art: Option<&creature_art::Artwork>,
 ) {
+    let Pilot {
+        motion,
+        facing,
+        pose,
+        color,
+        scale,
+    } = pilot;
     let size = survivor::SUIT_SCALE * scale;
     let at =
         |x: f32, y: f32| motion.position + (Vec2::new(x, y) * size).rotate_radians(motion.angle);
@@ -733,6 +797,40 @@ pub(super) fn pilot(
                 faded(flame, color.a),
             );
         }
+    }
+    // The PNG covers only the rigid helmet and torso. Arms keep their team
+    // color and can reach the very same flag, tool or workpiece as before.
+    if let Some(art) = art {
+        let corner = |x: usize, y: usize| {
+            at(
+                facing * (x as f32 - 6.0) / PIXELS,
+                (15.0 - y as f32) / PIXELS,
+            )
+        };
+        art.strips(0, |start, end, y, ink| {
+            let (points, n) = crate::presentation::clip_quad(
+                [
+                    corner(start, y),
+                    corner(end, y),
+                    corner(end, y + 1),
+                    corner(start, y + 1),
+                ],
+                bounds,
+            );
+            if n >= 3 {
+                frame.push_primitive(
+                    layer,
+                    RenderPrimitive::Polygon(RenderPolygon::filled(
+                        points[..n]
+                            .iter()
+                            .map(|p| RenderPoint::new(p.x, p.y))
+                            .collect(),
+                        faded(ink, color.a),
+                    )),
+                );
+            }
+        });
+        return;
     }
     polygon(
         frame,

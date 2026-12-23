@@ -6,6 +6,207 @@ use std::collections::BTreeMap;
 
 #[test]
 #[ignore = "requires an explicit display and real client"]
+fn art_studio_navigates_the_library_and_invites_the_selected_creature() {
+    run_functional_test("clock-art-library", |h| {
+        let launcher = h.wait_until_ready();
+        let birds = h.activate_guarded("launcher.art-studio", &launcher);
+        let group = h.press_guarded(UiAction::Up, &birds);
+        assert_eq!(selected_control(&group), "art.birds");
+        let fish = h.press_guarded(UiAction::Right, &group);
+        let fish = h.press_guarded(UiAction::Confirm, &fish);
+        assert_eq!(control_value(&fish, "art.neon-tetra"), Some("On"));
+        assert!(!control_ids(&fish).contains(&"art.duck"));
+        let tetra = h.press_guarded(UiAction::Down, &fish);
+        assert_eq!(selected_control(&tetra), "art.neon-tetra");
+        let danio = h.activate_guarded("art.zebra-danio", &tetra);
+        assert_eq!(control_value(&danio, "art.zebra-danio"), Some("On"));
+        let cory = h.activate_guarded("art.corydoras", &danio);
+        let turning = h.activate_guarded("art.accessory", &cory);
+        assert_eq!(control_value(&turning, "art.accessory"), Some("On"));
+        h.press_guarded(UiAction::Start, &turning);
+        let gameplay = h.wait_clock_screen(UiScreen::Gameplay, turning.revision);
+        let deadline = Instant::now() + TRANSITION_TIMEOUT;
+        while h.clock_state().aquarium.is_none() {
+            assert!(Instant::now() < deadline, "fish did not start Aquarium");
+            thread::sleep(POLL_INTERVAL);
+        }
+        // The spider cannot share Aquarium. Studio explains that the trial
+        // will resume the current event, and leaves the school in the room.
+        let settings = h.open_clock_settings(&gameplay, UiScreen::PauseClock);
+        let look = h.activate_guarded("pause.clock.look", &settings);
+        let artwork = h.activate_guarded("pause.clock.artwork", &look);
+        let studio = h.activate_guarded("pause.clock.art-studio", &artwork);
+        assert_eq!(control_value(&studio, "art.try"), None);
+        let busy = h.activate_guarded("art.spider", &studio);
+        assert!(control_value(&busy, "art.try").unwrap().contains("spider"));
+        h.capture_screenshot("spider-waits-for-aquarium.png");
+        h.activate_guarded("art.try", &busy);
+        let resumed = h.wait_clock_screen(UiScreen::Gameplay, busy.revision);
+        assert_eq!(resumed.scenario_revision, gameplay.scenario_revision);
+        assert!(h.clock_state().aquarium.is_some());
+        h.pause_guarded(&resumed);
+        let menu = h.wait_clock_screen(UiScreen::PauseMain, resumed.revision);
+        h.clock_more("pause.return-to-launcher", &menu);
+        let launcher = h.wait_clock_screen(UiScreen::LauncherMain, menu.revision);
+        let studio = h.activate_guarded("launcher.art-studio", &launcher);
+        let spider = h.activate_guarded("art.spider", &studio);
+        assert_eq!(control_value(&spider, "art.try"), None);
+        assert_eq!(control_value(&spider, "art.spider"), Some("On"));
+        assert_eq!(control_value(&spider, "art.accessory"), Some("Off"));
+        assert!(!control_ids(&spider).contains(&"art.corydoras"));
+        let animate = h.press_guarded(UiAction::Down, &spider);
+        assert_eq!(selected_control(&animate), "art.animate");
+        let spider = h.press_guarded(UiAction::Up, &animate);
+        assert_eq!(selected_control(&spider), "art.spider");
+        h.activate_guarded("art.try", &spider);
+        h.wait_clock_screen(UiScreen::Gameplay, spider.revision);
+        let deadline = Instant::now() + TRANSITION_TIMEOUT;
+        while h.clock_state().spider.is_none() {
+            assert!(Instant::now() < deadline, "spider did not arrive");
+            thread::sleep(POLL_INTERVAL);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires an explicit display and real client"]
+fn art_studio_brings_the_spaceling_straight_to_the_digits() {
+    run_functional_test("clock-art-spaceling", |h| {
+        let launcher = h.wait_until_ready();
+        let studio = h.activate_guarded("launcher.art-studio", &launcher);
+        let birds = h.press_guarded(UiAction::Up, &studio);
+        let pilot = h.press_guarded(UiAction::Left, &birds);
+        assert_eq!(selected_control(&pilot), "art.spaceling");
+        let pilot = h.press_guarded(UiAction::Confirm, &pilot);
+        assert_eq!(control_value(&pilot, "art.spaceling"), Some("On"));
+        assert!(!control_ids(&pilot).contains(&"art.duck"));
+        let follow = h.press_guarded(UiAction::Down, &pilot);
+        assert_eq!(selected_control(&follow), "art.follow");
+        assert_eq!(control_value(&follow, "art.follow"), Some("On"));
+        let jet = h.activate_guarded("art.accessory", &follow);
+        assert_eq!(control_value(&jet, "art.accessory"), Some("On"));
+        h.capture_screenshot("spaceling-jetpack.png");
+        h.press_guarded(UiAction::Start, &jet);
+        let game = h.wait_clock_screen(UiScreen::Gameplay, jet.revision);
+        let clock = h.clock_state();
+        assert!(clock.tanks.is_none());
+        assert!(clock.stranded.unwrap().spaceling.is_some());
+        let settings = h.open_clock_settings(&game, UiScreen::PauseClock);
+        let look = h.activate_guarded("pause.clock.look", &settings);
+        let artwork = h.activate_guarded("pause.clock.artwork", &look);
+        let studio = h.activate_guarded("pause.clock.art-studio", &artwork);
+        assert_eq!(selected_control(&studio), "art.spaceling");
+        let full = h.activate_guarded("art.follow", &studio);
+        assert_eq!(control_value(&full, "art.follow"), Some("Off"));
+        h.activate_guarded("art.try", &full);
+        let resumed = h.wait_clock_screen(UiScreen::Gameplay, studio.revision);
+        assert_eq!(resumed.scenario_revision, game.scenario_revision);
+        let same = h.clock_state().stranded.unwrap();
+        assert_eq!(same.accounting.stranded, 1);
+        assert!(same.spaceling.is_some());
+    });
+}
+
+#[test]
+#[ignore = "requires an explicit display and real client"]
+fn art_studio_tries_a_bird_without_saving_then_keeps_only_the_chosen_pack() {
+    run_functional_test("clock-art-studio", |h| {
+        let settings_file = h.run_path().join("config/settings.toml");
+        let saved = || -> engine_common::Settings {
+            toml::from_str(&fs::read_to_string(&settings_file).unwrap()).unwrap()
+        };
+        let initial = h.wait_until_ready();
+        let drawings = h.run_path().join("config/Clock Art");
+        assert!(!drawings.exists());
+        let studio = h.activate_guarded("launcher.art-studio", &initial);
+        assert_eq!(studio.screen, UiScreen::LauncherArtStudio);
+        assert_eq!(selected_control(&studio), "art.duck");
+        assert_eq!(fs::read_dir(&drawings).unwrap().count(), 10);
+        let path = drawings.join("duck.png");
+        let mut edit = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut edit, 13, 8);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut pixels = [20, 210, 130, 255].repeat(13 * 8);
+            pixels[3] = 0;
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&pixels)
+                .unwrap();
+        }
+        fs::write(&path, &edit).unwrap();
+        h.activate_guarded("art.try", &studio);
+        let gameplay = h.wait_clock_screen(UiScreen::Gameplay, studio.revision);
+        let deadline = Instant::now() + TRANSITION_TIMEOUT;
+        let duck = loop {
+            if let Some(duck) = h.clock_state().player_duck {
+                break duck;
+            }
+            assert!(Instant::now() < deadline, "trial duck did not join");
+            thread::sleep(POLL_INTERVAL);
+        };
+        assert_eq!(duck.player, 1);
+        assert!(!saved().local_clock_art);
+        assert_eq!(saved().launch.scenario, initial.selected_scenario);
+
+        let settings = h.open_clock_settings(&gameplay, UiScreen::PauseClock);
+        let look = h.activate_guarded("pause.clock.look", &settings);
+        let artwork = h.activate_guarded("pause.clock.artwork", &look);
+        assert_eq!(artwork.screen, UiScreen::PauseClockArtwork);
+        assert_eq!(
+            control_value(&artwork, "pause.clock.art-pack.next"),
+            Some("Trial PNGs")
+        );
+        let studio = h.activate_guarded("pause.clock.art-studio", &artwork);
+        assert_eq!(studio.screen, UiScreen::PauseArtStudio);
+        h.activate_guarded("art.try", &studio);
+        let resumed = h.wait_clock_screen(UiScreen::Gameplay, studio.revision);
+        assert_eq!(resumed.scenario_revision, gameplay.scenario_revision);
+        assert_eq!(
+            h.clock_state().player_duck.unwrap().session_id,
+            duck.session_id
+        );
+        h.pause_guarded(&resumed);
+        let menu = h.wait_clock_screen(UiScreen::PauseMain, resumed.revision);
+        h.clock_more("pause.return-to-launcher", &menu);
+        let launcher = h.wait_clock_screen(UiScreen::LauncherMain, menu.revision);
+
+        let settings = h.activate_guarded("launcher.settings", &launcher);
+        let look = h.activate_guarded("launcher.settings.clock.look", &settings);
+        let art = h.activate_guarded("launcher.settings.clock.artwork", &look);
+        let next = "launcher.settings.clock.art-pack.next";
+        assert_eq!(art.screen, UiScreen::LauncherClockArtwork);
+        assert_eq!(control_value(&art, next), Some("Original"));
+        let local = h.activate_guarded(next, &art);
+        assert_eq!(control_value(&local, next), Some("Local PNGs"));
+        let deadline = Instant::now() + TRANSITION_TIMEOUT;
+        while !saved().local_clock_art {
+            assert!(
+                Instant::now() < deadline,
+                "local artwork selection was not saved"
+            );
+            thread::sleep(POLL_INTERVAL);
+        }
+        h.restart_client();
+        let initial = h.wait_until_ready();
+        let launcher = h.activate_until_scenario("clock", initial);
+        let settings = h.activate_guarded("launcher.settings", &launcher);
+        let look = h.activate_guarded("launcher.settings.clock.look", &settings);
+        let art = h.activate_guarded("launcher.settings.clock.artwork", &look);
+        assert_eq!(control_value(&art, next), Some("Local PNGs"));
+        let studio = h.activate_guarded("launcher.settings.clock.art-studio", &art);
+        let back = h.press_guarded(UiAction::Back, &studio);
+        assert_eq!(back.screen, UiScreen::LauncherClockArtwork);
+        let original = h.activate_guarded("launcher.settings.clock.restore-art", &back);
+        assert_eq!(control_value(&original, next), Some("Original"));
+        assert_eq!(fs::read(path).unwrap(), edit);
+    });
+}
+
+#[test]
+#[ignore = "requires an explicit display and real client"]
 fn grass_raster_admission_controls_smoke() {
     grass_admission_smoke("clock-grass-smoke-raster", "raster");
 }

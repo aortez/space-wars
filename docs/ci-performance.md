@@ -3,7 +3,7 @@
 The normal `CI` workflow runs on pull requests and pushes to `main`. It retains
 platform checks, rendering checks, physics diagnostics and non-ignored workspace
 tests, with three exhaustive OTA sweeps deferred only for verified unrelated PRs
-as described below. PR UI execution uses **67 representative smoke workflows**, budgeted
+as described below. PR UI execution uses **70 representative smoke workflows**, budgeted
 at **3–5 minutes**. Every workspace test target still compiles on every PR.
 
 Linux compilation produces nextest archives once. Independent runners execute
@@ -72,17 +72,19 @@ one extra download and setup. The four UI slice partitions each have their
 own display and run serially. Xvfb does not accelerate application time.
 Ordinary CI uses one headless runner and one UI runner.
 
-The PR selection covers:
+The PR checks cover these workflows.
 
 - launcher/navigation and catalog filtering, lifecycle transitions, saved settings,
   save-failure recovery, Device Info, network/controller controls, attached APIs
-  and live UI-thread kiosk health checks;
+  and live UI-thread kiosk health checks
 - normal Spacewars and its scoreboard/rematches, Classic, Pizza, Clock and Scorched
-  Earth, plus representative terrain, combat, travel and expedition workflows;
-- both rendering paths and HUD/performance integration;
+  Earth, plus representative terrain, combat, travel and expedition workflows
+- both rendering paths and HUD/performance integration
+- Art Studio navigation, temporary and saved Clock drawings, and switching
+  between the pilot close-up and the full clock during one visit
 - one complete marquee preview with settings persistence and recovery, automatic
   Clock launch/disable, and planetary tank driving/pause/rendering, alongside the
-  existing shorter Clock event cases.
+  existing shorter Clock event cases
 
 The **46 full-only cases** include Garden Lab and Material Lab smoke workflows,
 Garden Lab's tree bed and moss surfaces, and Material Lab's free-pair collisions,
@@ -150,7 +152,7 @@ or disappear from the full suite.
 **08:23 UTC**. It calls `ci.yml` with one immutable source SHA and `full=true`,
 running all normal PR checks and the following extended coverage.
 
-- **113 UI workflows** on four isolated runners
+- **116 UI workflows** on four isolated runners
 - Clock's **240-visit mixed-event sweep**
 - Extended duck sweeps for jumping profiles, authored patterns and platform seeds
 - The extended normal Spacewars match versus deterministic arena parity test

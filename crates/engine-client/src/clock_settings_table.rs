@@ -726,9 +726,11 @@ mod tests {
             .collect::<Vec<_>>();
         table.sort_unstable();
         for menu in [Menu::Pause, Menu::Launcher] {
-            let rows = [Page::Top, Page::Look, Page::Events]
+            let rows = [Page::Top, Page::Look, Page::Artwork, Page::Events]
                 .into_iter()
-                .flat_map(|page| clock_menu::rows(menu, page, &ClockSettings::default()))
+                .flat_map(|page| {
+                    clock_menu::rows(menu, page, &ClockSettings::default(), "Original")
+                })
                 .filter(|row| row.kind != crate::SettingsRowKind::Heading)
                 .collect::<Vec<_>>();
             let (mut settings, rest): (Vec<_>, Vec<_>) = rows
@@ -737,7 +739,19 @@ mod tests {
                 .partition(|id| find(id).is_some());
             settings.sort_unstable();
             assert_eq!(settings, table, "{menu:?}");
-            assert_eq!(rest, ["look", "events", "fonts"], "{menu:?}");
+            assert_eq!(
+                rest,
+                [
+                    "look",
+                    "events",
+                    "fonts",
+                    "artwork",
+                    "art-pack",
+                    "art-studio",
+                    "restore-art"
+                ],
+                "{menu:?}"
+            );
         }
     }
 }

@@ -478,6 +478,84 @@ pub(crate) struct Strand {
     pub seed: u64,
 }
 
+/// In Art Studio the pilot flies in just above the colon, with the same
+/// suit and charged pack it would have after leaving a tank. No duel or
+/// scheduled event is drawn to start this visit.
+fn preview_position(layout: Layout) -> Vec2 {
+    Vec2::new(0.0, layout.digit_band()[1] + 2.0)
+}
+
+impl crate::ClockState {
+    pub(crate) fn spaceling_outlook(&self) -> crate::ActivityOutlook {
+        use crate::{
+            ActivityOutcome, ActivityOutlook::*, ActivityRefusal, Unavailable, arena::Owner,
+        };
+        if self.stranded.spaceling.is_some() {
+            return Ready(ActivityOutcome::Current);
+        }
+        if !self.heard_the_time() {
+            return Refused(ActivityRefusal::NoTime);
+        }
+        if self.time_unknown() {
+            return Refused(ActivityRefusal::TimeUnknown);
+        }
+        if self.active_event.is_some()
+            || self.chess_visit.is_some()
+            || self.duck_visit.is_some()
+            || self.crow_visit.is_some()
+            || self.spider.is_some()
+        {
+            return Refused(ActivityRefusal::SpacelingWaits);
+        }
+        let mut owners = self.arena_owners();
+        owners.push(Owner::Stranded);
+        if let Err(why) = self.arena.admissible(&owners) {
+            return Refused(ActivityRefusal::Arena(why));
+        }
+        if let Some(world) = self.arena.world() {
+            let body = spec(1.0);
+            if !world.current_cuboid_is_clear(
+                preview_position(Layout::new(self.aspect_ratio())),
+                0.0,
+                Vec2::new(body.radius, body.half_height()),
+                body.collision_groups,
+                &[],
+            ) {
+                return Refused(ActivityRefusal::Arena(Unavailable::Placement));
+            }
+        }
+        Ready(ActivityOutcome::Start)
+    }
+
+    pub(crate) fn start_spaceling_preview(&mut self) {
+        let layout = Layout::new(self.aspect_ratio());
+        let around = Surroundings {
+            surfaces: &self.published,
+            ..self.stranded_view()
+        };
+        let world = self
+            .arena
+            .claim_resident(crate::arena::Owner::Stranded, layout);
+        let strand = Strand {
+            slot: 0,
+            motion: BodyMotion {
+                position: preview_position(layout),
+                angle: 0.0,
+                linear_velocity: Vec2::ZERO,
+                angular_velocity: 0.0,
+            },
+            facing: 1.0,
+            scale: 1.0,
+            fall: -world.gravity().y,
+            energy: 1.0,
+            pod: None,
+            seed: self.schedule.next_seed(ClockEventKind::Tanks),
+        };
+        self.stranded
+            .admit(world, layout, strand, self.schedule.event_id, around);
+    }
+}
+
 /// A spaceling the hills left behind, from when they begin to withdraw
 /// until its beam has lifted it out.
 pub(crate) struct Stranded {

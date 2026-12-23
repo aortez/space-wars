@@ -67,7 +67,13 @@ pub(super) fn render(frame: &mut RenderFrame, magpie: &Magpie, layout: Layout) {
         .then_some(magpie.flight.wing),
         carrying: magpie.carrying,
     };
-    draw(frame, &pose, layout, |_, _, ink| color(ink));
+    use super::creature_art::Sprite;
+    let sprite = if pose.head_down {
+        Sprite::MagpiePeck
+    } else {
+        Sprite::Magpie
+    };
+    sprite.with_ink(color, |ink| draw(frame, &pose, layout, ink));
 }
 
 pub(super) struct Pose {

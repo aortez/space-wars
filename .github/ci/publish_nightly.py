@@ -82,8 +82,8 @@ def body(state, repo):
         text += ('\nExtract `windows-client.zip` into a new folder to keep your edits safe.\n\n'
                  '- **Play** with `engine-client.exe`. If the game closes on startup, '
                  'try `run-software.cmd`.\n'
-                 '- **Paint** the five PNGs in `Clock Art`. Open `clock-art.cmd` to '
-                 f'preview your edits. [Clock bird studio guide]({guide})\n')
+                 '- **Paint** birds, fish, the spider and the spaceling in `Clock Art`. Open Art Studio from the launcher '
+                 f'or `clock-art.cmd` and select **Try in Clock**. [Art Studio guide]({guide})\n')
     if current:
         text += (f"\nSource: `{current['source']}`\n"
                  f"Run: https://github.com/{repo}/actions/runs/{current['run']} "

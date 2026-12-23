@@ -50,6 +50,8 @@ pub enum UiScreen {
     LauncherMain,
     #[serde(rename = "launcher.genomes")]
     LauncherGenomes,
+    #[serde(rename = "launcher.art-studio")]
+    LauncherArtStudio,
     #[serde(rename = "launcher.training")]
     LauncherTraining,
     #[serde(rename = "launcher.sound")]
@@ -68,6 +70,8 @@ pub enum UiScreen {
     LauncherSettings,
     #[serde(rename = "launcher.clock-look")]
     LauncherClockLook,
+    #[serde(rename = "launcher.clock-artwork")]
+    LauncherClockArtwork,
     #[serde(rename = "launcher.clock-events")]
     LauncherClockEvents,
     #[serde(rename = "launcher.clock-fonts")]
@@ -111,10 +115,14 @@ pub enum UiScreen {
     PauseClock,
     #[serde(rename = "pause.clock-look")]
     PauseClockLook,
+    #[serde(rename = "pause.clock-artwork")]
+    PauseClockArtwork,
     #[serde(rename = "pause.clock-events")]
     PauseClockEvents,
     #[serde(rename = "pause.clock-fonts")]
     PauseClockFonts,
+    #[serde(rename = "pause.art-studio")]
+    PauseArtStudio,
     #[serde(rename = "game-over")]
     GameOver,
 }
@@ -127,6 +135,7 @@ impl UiScreen {
             Self::LauncherBusy => "launcher.busy",
             Self::LauncherMain => "launcher.main",
             Self::LauncherGenomes => "launcher.genomes",
+            Self::LauncherArtStudio => "launcher.art-studio",
             Self::LauncherTraining => "launcher.training",
             Self::LauncherSound => "launcher.sound",
             Self::LauncherInfo => "launcher.info",
@@ -136,6 +145,7 @@ impl UiScreen {
             Self::LauncherStations => "launcher.stations",
             Self::LauncherSettings => "launcher.settings",
             Self::LauncherClockLook => "launcher.clock-look",
+            Self::LauncherClockArtwork => "launcher.clock-artwork",
             Self::LauncherClockEvents => "launcher.clock-events",
             Self::LauncherClockFonts => "launcher.clock-fonts",
             Self::LauncherControls => "launcher.controls",
@@ -155,8 +165,10 @@ impl UiScreen {
             Self::PauseEvents => "pause.events",
             Self::PauseClock => "pause.clock",
             Self::PauseClockLook => "pause.clock-look",
+            Self::PauseClockArtwork => "pause.clock-artwork",
             Self::PauseClockEvents => "pause.clock-events",
             Self::PauseClockFonts => "pause.clock-fonts",
+            Self::PauseArtStudio => "pause.art-studio",
             Self::GameOver => "game-over",
         }
     }
@@ -168,6 +180,7 @@ impl UiScreen {
                 | Self::LauncherBusy
                 | Self::LauncherMain
                 | Self::LauncherGenomes
+                | Self::LauncherArtStudio
                 | Self::LauncherTraining
                 | Self::LauncherSound
                 | Self::LauncherInfo
@@ -176,6 +189,7 @@ impl UiScreen {
                 | Self::LauncherClockEvents
                 | Self::LauncherClockFonts
                 | Self::LauncherClockLook
+                | Self::LauncherClockArtwork
                 | Self::LauncherNetwork
                 | Self::LauncherStations
                 | Self::LauncherSettings
@@ -663,11 +677,13 @@ mod tests {
             (UiScreen::LauncherBusy, "launcher.busy"),
             (UiScreen::LauncherMain, "launcher.main"),
             (UiScreen::LauncherGenomes, "launcher.genomes"),
+            (UiScreen::LauncherArtStudio, "launcher.art-studio"),
             (UiScreen::LauncherTraining, "launcher.training"),
             (UiScreen::LauncherSound, "launcher.sound"),
             (UiScreen::LauncherInfo, "launcher.info"),
             (UiScreen::LauncherSettings, "launcher.settings"),
             (UiScreen::LauncherClockLook, "launcher.clock-look"),
+            (UiScreen::LauncherClockArtwork, "launcher.clock-artwork"),
             (UiScreen::LauncherClockEvents, "launcher.clock-events"),
             (UiScreen::LauncherControls, "launcher.controls"),
             (UiScreen::LauncherTouchTest, "launcher.touch-test"),
@@ -680,8 +696,10 @@ mod tests {
             (UiScreen::PausePlay, "pause.play"),
             (UiScreen::PauseInvite, "pause.invite"),
             (UiScreen::PauseEvents, "pause.events"),
+            (UiScreen::PauseArtStudio, "pause.art-studio"),
             (UiScreen::PauseClock, "pause.clock"),
             (UiScreen::PauseClockLook, "pause.clock-look"),
+            (UiScreen::PauseClockArtwork, "pause.clock-artwork"),
             (UiScreen::PauseClockEvents, "pause.clock-events"),
             (UiScreen::GameOver, "game-over"),
         ];

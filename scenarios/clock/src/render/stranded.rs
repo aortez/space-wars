@@ -1,5 +1,5 @@
 use super::{
-    tanks::{Pose, STICK, TEAMS, faded, narrow_beam, pilot, polygon, strip, trail},
+    tanks::{Pilot, Pose, STICK, TEAMS, faded, narrow_beam, pilot, polygon, strip, trail},
     *,
 };
 use crate::{
@@ -163,11 +163,13 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
     pilot(
         frame,
         CREATURE_LAYER,
-        spaceling.motion(),
-        spaceling.facing,
-        pose,
-        faded(suit, 1.0 - spaceling.fade()),
-        scale,
+        Pilot {
+            motion: spaceling.motion(),
+            facing: spaceling.facing,
+            pose,
+            color: faded(suit, 1.0 - spaceling.fade()),
+            scale,
+        },
         bounds,
     );
 }
