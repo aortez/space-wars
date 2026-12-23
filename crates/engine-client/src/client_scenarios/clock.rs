@@ -1015,8 +1015,12 @@ fn live(
         },
         seed,
     );
-    if grass_fixture == "shortage-v1" {
+    // Both reference sequences measure one plant step per second. The
+    // ceiling fixture keeps the room light and water supply unchanged.
+    if matches!(grass_fixture.as_str(), "shortage-v1" | "ceiling-v1") {
         state.set_plant_playback(scenario_clock::grass::PlantPlayback::OnePerSecond);
+    }
+    if grass_fixture == "shortage-v1" {
         state.set_plant_conditions(0, [0; 2]);
     }
     let now = ClockTime::now(&time);

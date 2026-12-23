@@ -6369,19 +6369,14 @@ suppression and zero-body/zero-collider/closed-floor cleanup are also checked.
 Every case is bounded to 5,580 ticks, a visit and 25 seconds more for event
 cleanup after the duck has gone.
 
-Dry controls still require zero collision-recovery ticks. Rain-cleared controls
-must exit from the last bank with dry, grounded footing and recovery finished.
-They need not have zero recovery: altered arrival timing can bring a duck into
-contact with the opening physical exit flap. The focused seed-2 Careful/Light
-fixture covers this at all three layouts, observes the actual panel contact,
-requires one lost-support recovery within one second at the duck's full pace
-without an escape jump, and retains tick-by-tick replay and complete cleanup.
-At the world's pace the duck walks into the swinging panel on the last bank at
-tick 2403, recovery runs at 2406–2420, and the duck exits at 2467. Before
-[#894](https://github.com/aortez/space-wars/issues/894) the fixture was the
-seed-1 Flowing duck, which met the panel at tick 1250; at the world's pace no
-Flowing duck of seeds 0–15 meets it. No collision response, movement tuning or
-visit deadline was changed for this regression.
+Dry and rain-cleared controls must exit from the last bank with dry, grounded
+footing and recovery finished. The opening exit flap can knock a duck off its
+feet even in a dry room. A dry recovery requires a visible exit and a contact
+with the flap in the preceding solver sample. The duck must recover once,
+within two seconds at its own pace, without an escape jump. Flowing seeds 0
+and 7 exercise this on all three layouts. The focused rain-cleared fixture
+uses Flowing seed 7 in a light shower and checks for one lost-support recovery
+within one second, also without an escape jump.
 
 Run the small suite or explicitly opt into the sweep:
 

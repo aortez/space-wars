@@ -1,9 +1,14 @@
 name: UI functional tests
 
-# UI-only manual investigation. Comprehensive nightly runs this full selection
-# through ci.yml, using the same build as the rest of its validation.
+# UI-only manual investigation. Comprehensive nightly runs the default
+# selection through ci.yml using the same build as the rest of its validation.
 on:
   workflow_dispatch:
+    inputs:
+      on_demand:
+        description: Run only the long ceiling, chess and Garden Lab walkthroughs
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,7 +22,7 @@ env:
 
 jobs:
   ui-functional:
-    name: Full UI workflows
+    name: ${{ inputs.on_demand && 'On-demand UI workflows' || 'Full UI workflows' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -52,11 +57,19 @@ jobs:
             cargo test --locked --workspace --all-targets --profile ci --no-run --timings
       - name: Run black-box UI functional tests
         # Retain workspace target/feature selection so this reuses the build.
+        env:
+          ON_DEMAND: ${{ inputs.on_demand }}
         run: |
+          # Use the complement of the verified nightly selection within this binary.
+          selection='default()'
+          if [[ "$ON_DEMAND" == true ]]; then
+            selection='not default()'
+          fi
           /usr/bin/time -f '%e' -o "$RUNNER_TEMP/spacewars-ui-timings/ui.seconds" \
             xvfb-run -a -s "-screen 0 1280x1024x24" \
             cargo nextest run --locked --workspace --all-targets --cargo-profile ci --profile ui \
-              -E 'package(=engine-client) & binary(=ui_control_functional)' --run-ignored only --no-tests fail
+              --ignore-default-filter -E "package(=engine-client) & binary(=ui_control_functional) & $selection" \
+              --run-ignored only --no-tests fail
       - name: Summarize build and test timings
         if: always()
         run: |

@@ -3587,6 +3587,15 @@ fn ceiling_sequence(name: &'static str, renderer: &'static str) {
         let mut mat_at_close = 0;
         loop {
             let current = h.clock_state();
+            // The client can report the accepted request before its first simulation tick.
+            if current.trigger_pending {
+                assert!(
+                    start.elapsed() < TRANSITION_TIMEOUT,
+                    "Grass trigger stayed pending"
+                );
+                thread::sleep(POLL_INTERVAL);
+                continue;
+            }
             let g = current.grass.as_ref().unwrap();
             let seconds = current.simulation_tick.saturating_sub(origin) / 60;
             readings.insert(current.reading);

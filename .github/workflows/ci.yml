@@ -332,8 +332,12 @@ jobs:
           if-no-files-found: ignore
 
   linux-headless:
-    name: Linux workspace tests
+    name: ${{ inputs.full && format('Full workspace tests ({0}/2)', matrix.shard) || 'Linux workspace tests' }}
     needs: linux-workspace
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.full && '[1,2]' || '[1]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -358,12 +362,14 @@ jobs:
           path: ${{ runner.temp }}
       - name: Run workspace tests without compiling
         env:
+          WORKSPACE_PARTITION: count:${{ matrix.shard }}/${{ inputs.full && 2 || 1 }}
           SPACEWARS_CLOCK_REGRESSION_DIR: ${{ github.workspace }}/target/clock-regression
         run: |
           mkdir -p "$RUNNER_TEMP/spacewars-ci-timings"
           /usr/bin/time -f '%e' -o "$RUNNER_TEMP/spacewars-ci-timings/workspace.seconds" \
             python3 .github/ci/ota_test_selection.py workspace -- \
-              cargo nextest run --archive-file "$RUNNER_TEMP/workspace-tests.tar.zst" --extract-to "$GITHUB_WORKSPACE" --profile ci --no-tests fail
+              cargo nextest run --archive-file "$RUNNER_TEMP/workspace-tests.tar.zst" --extract-to "$GITHUB_WORKSPACE" \
+                --profile ci --partition "$WORKSPACE_PARTITION" --no-tests fail
       - name: Summarize build and test timings
         if: always()
         run: |
@@ -374,7 +380,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: linux-test-timings
+          name: ${{ inputs.full && format('linux-test-timings-{0}', matrix.shard) || 'linux-test-timings' }}
           retention-days: 14
           path: |
             ${{ runner.temp }}/spacewars-ci-timings/

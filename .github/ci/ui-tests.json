@@ -110,10 +110,6 @@
       "reason": "Normal-speed moving-solid crossing with frozen same-pose screenshots and fresh exposure; bounded grass admission/control smoke remains on PRs."
     },
     {
-      "test": "clock::ceiling_opening_raster_normal_speed_and_aftermath",
-      "reason": "Complete 300-second unpaused sunlight hold, closing, five-minute aftermath and moss succession at 1x, then a later opening reseeding over the retained mat; existing grass admission/pause/disable/restart smoke covers bounded ceiling controls on PRs."
-    },
-    {
       "test": "clock::chess_a_player_who_would_join_sends_the_birds_home_through_the_real_client",
       "reason": "About 16 seconds of waiting for a visit to set up and go; unit tests cover a player's join on PRs, and the chess Play, pause, refusal and Next smoke stays on PRs."
     },
@@ -144,10 +140,6 @@
     {
       "test": "clock::rain_settings_preview_pause_cleanup_and_persistence",
       "reason": "Complete rain/floating/drain lifecycle; shared Clock settings and other fluid-event controls stay on PRs."
-    },
-    {
-      "test": "garden_lab::garden_lab_controls_lifecycle_and_both_renderers",
-      "reason": "Exhaustive growth, shade, cutting and physiology transitions (about 13 minutes); Garden Lab's headless scenario and client tests stay on PRs."
     },
     {
       "test": "garden_lab::garden_lab_moss_surfaces_light_motion_and_support_loss_in_both_renderers",
@@ -264,8 +256,16 @@
   ],
   "on_demand": [
     {
+      "test": "clock::ceiling_opening_raster_normal_speed_and_aftermath",
+      "reason": "The sunlight hold, closing, aftermath and reseeding take over 11 minutes in the client. Headless tests cover growth and succession. The raster smoke test still checks grass admission, pause, disable and restart on PRs."
+    },
+    {
       "test": "clock::chess_a_match_over_visits_ends_with_its_run_and_saves_nothing_through_the_real_client",
       "reason": "About 105 seconds of five visits to the chess board, a return to the launcher and an app restart, too long for any scheduled run; the chess Play, pause, refusal and Next smoke stays on PRs, and the other chess workflows stay in the full suite."
+    },
+    {
+      "test": "garden_lab::garden_lab_controls_lifecycle_and_both_renderers",
+      "reason": "Growth, shade, cutting and physiology transitions take about 11 minutes. Headless scenario and client tests stay on PRs. The nightly still exercises pause, step, trees and moss in both renderers."
     }
   ]
 }
