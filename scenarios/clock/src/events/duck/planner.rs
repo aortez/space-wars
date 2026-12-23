@@ -10,7 +10,7 @@ use super::{DT, controller::PACE_PULL};
 pub mod courses_2d;
 pub mod graph;
 
-pub const MAX_SURFACES: usize = 48;
+pub const MAX_SURFACES: usize = 64;
 /// A sprint's speed, as a share of running speed.
 pub const SPRINT: f32 = 1.5;
 

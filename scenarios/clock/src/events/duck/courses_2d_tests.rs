@@ -986,3 +986,190 @@ fn digits_courses_align_with_face_handle_all_times_and_scripted_duck_clears_both
         }
     }
 }
+
+#[test]
+fn digits_courses_support_all_clock_fonts_with_exact_cell_cover_and_scripted_exits() {
+    use crate::events::duck::episode::VISIT_TICKS;
+    use crate::events::duck::planner::courses_2d::{generate_digits, validate_2d_bidirectional};
+    use crate::{ClockAction, ClockConfig, ClockReading, ClockScenario, digits, fonts};
+    use engine_common::{ClockEventKind, ClockEventProfile, ClockFont, ClockFontSettings};
+    use std::time::Duration;
+
+    let layout = Layout::new(800.0 / 480.0);
+    let width = layout.bounds_max.x - layout.bounds_min.x;
+    let r = 15.0 / 11.0;
+    let caps = conservative_2d(width, r);
+    let half = crate::digit_surfaces::CELL_HALF * layout.pitch;
+
+    // 1. Exact cell-by-cell disjoint cover check for every font, digit 0..=9, and DASH (`--:--`).
+    for font in ClockFont::ALL {
+        let mut test_digits: Vec<Option<u8>> = (0..10u8).map(Some).collect();
+        test_digits.push(Some(digits::DASH));
+        for chunk in test_digits.chunks(4) {
+            let mut slots = [None; digits::DIGIT_SLOT_COUNT];
+            for (i, &d) in chunk.iter().enumerate() {
+                slots[i] = d;
+            }
+            let display = digits::DisplaySnapshot {
+                font,
+                digits: slots,
+                colon_lit: true,
+                meridiem: None,
+            };
+            let course = generate_digits(layout, width, r, 42 + font as u64, Some(display), 16);
+            assert!(
+                !course.fallback && validate_2d_bidirectional(&course, width, r, caps),
+                "{font:?} {slots:?} must generate bidirectionally without fallback"
+            );
+            let digit_slabs: Vec<Surface> = course
+                .surfaces
+                .iter()
+                .copied()
+                .filter(|s| s.digit)
+                .collect();
+            for (slot, maybe_d) in slots.into_iter().enumerate() {
+                let expected = fonts::glyph(font, maybe_d);
+                let mut covered = 0u64;
+                for y in 0..9i8 {
+                    for x in 0..6i8 {
+                        let c = layout.slot_cell_center(slot, crate::GridCell { x, y });
+                        let cx = c.x + width * 0.5;
+                        let cy = c.y - layout.floor_y;
+                        let hits = digit_slabs
+                            .iter()
+                            .filter(|s| {
+                                cx >= s.start - 1e-3
+                                    && cx <= s.end + 1e-3
+                                    && cy >= s.bottom.unwrap() - 1e-3
+                                    && cy <= s.height + 1e-3
+                            })
+                            .count();
+                        assert!(
+                            hits <= 1,
+                            "{font:?} slot={slot} d={maybe_d:?} cell=({x},{y}) covered by {hits} overlapping digit slabs"
+                        );
+                        if hits == 1 {
+                            covered |= 1u64 << (y * 6 + x);
+                        }
+                    }
+                }
+                assert_eq!(
+                    covered, expected.0,
+                    "{font:?} slot={slot} d={maybe_d:?} digit slab coverage must match fonts::glyph exactly"
+                );
+            }
+        }
+    }
+
+    // 2. Tricky readings (including `--:--` unknown time) validate bidirectionally across all 4 fonts.
+    let colon_dot_cx = layout.face_origin.x + 15.0 * layout.pitch + width * 0.5;
+    let colon_dot_lo = colon_dot_cx - half;
+    let colon_dot_hi = colon_dot_cx + half;
+    let colon_dot_ys = [2.25_f32, 5.75_f32].map(|y| {
+        let cy = layout.face_origin.y + (y + 0.5) * layout.pitch - layout.floor_y;
+        (cy - half, cy + half)
+    });
+    for font in ClockFont::ALL {
+        let mut displays: Vec<digits::DisplaySnapshot> = [
+            (12, 34),
+            (23, 58),
+            (23, 56),
+            (0, 0),
+            (18, 48),
+            (4, 44),
+            (11, 11),
+            (1, 12),
+        ]
+        .into_iter()
+        .map(|(h, m)| {
+            let mut d = digits::snapshot(
+                ClockReading::new(h, m, 0).unwrap(),
+                engine_common::ClockTimeFormat::TwentyFourHour,
+            );
+            d.font = font;
+            d
+        })
+        .collect();
+        displays.push(digits::DisplaySnapshot::unknown(font));
+
+        for (i, display) in displays.into_iter().enumerate() {
+            let course = generate_digits(layout, width, r, 100 + i as u64, Some(display), 16);
+            assert!(
+                !course.fallback && validate_2d_bidirectional(&course, width, r, caps),
+                "{font:?} {:?} failed bidirectional validation (fallback={})",
+                display.digits,
+                course.fallback
+            );
+            assert!(
+                course.surfaces.len() <= planner::MAX_SURFACES,
+                "{font:?} {:?} exceeded MAX_SURFACES: {}",
+                display.digits,
+                course.surfaces.len()
+            );
+            for s in course.surfaces.iter().skip(1).filter(|s| !s.digit) {
+                let s_bot = s.bottom.unwrap_or(0.0);
+                let hits_dot = colon_dot_ys.iter().any(|&(ylo, yhi)| {
+                    s.end > colon_dot_lo + 1e-3
+                        && s.start < colon_dot_hi - 1e-3
+                        && s.height > ylo + 1e-3
+                        && s_bot < yhi - 1e-3
+                });
+                assert!(
+                    !hits_dot,
+                    "{font:?} {:?} wooden slab overlaps a colon dot",
+                    display.digits
+                );
+            }
+        }
+    }
+
+    // 3. Scripted duck completes real ClockScenario visits on Matrix, Sans, and Serif in both directions.
+    for font in [ClockFont::Matrix, ClockFont::Sans, ClockFont::Serif] {
+        for (h, m) in [(12u8, 34u8), (23, 56)] {
+            for reverse in [false, true] {
+                let mut state = ClockScenario::init(
+                    ClockConfig {
+                        fonts: ClockFontSettings {
+                            selected: font,
+                            ..Default::default()
+                        },
+                        aspect_ratio: 800.0 / 480.0,
+                        event_profile: ClockEventProfile::Off,
+                        duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                        ..Default::default()
+                    },
+                    u64::from(h) * 100 + u64::from(m) + font as u64,
+                );
+                ClockScenario::step(
+                    &mut state,
+                    &[
+                        ClockAction::set_reading(ClockReading::new(h, m, 0).unwrap()),
+                        ClockAction::preview_event(ClockEventKind::Duck),
+                    ],
+                    Duration::ZERO,
+                );
+                if reverse
+                    && let Some(visit) = state.duck_visit.as_mut()
+                    && let Some(course) = visit.terrain.course.as_mut()
+                {
+                    course.reverse_route();
+                }
+                let mut outcome = None;
+                for _ in 0..VISIT_TICKS {
+                    ClockScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+                    if let Some(visit) = state.duck_visit.as_ref()
+                        && let Some(o) = visit.outcome
+                    {
+                        outcome = Some(o);
+                        break;
+                    }
+                }
+                assert_eq!(
+                    outcome,
+                    Some(ClockDuckOutcome::Exited),
+                    "scripted duck should exit {font:?} {h:02}:{m:02} reverse={reverse}"
+                );
+            }
+        }
+    }
+}

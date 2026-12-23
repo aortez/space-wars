@@ -64,11 +64,12 @@ remain unchanged: each `Surface` has `bottom: None` and extrudes down to
   passage and rays while automatically failing `Surface::inside(radius)` and
   `ledge::edges`'s `3.0r` minimum width, so they never register as climbable
   ledges or landing surfaces.
-- `MAX_SURFACES` expands from `7` to `48` (with `MAX_EDGES = 98` and updated
+- `MAX_SURFACES` expands from `7` to `64` (with `MAX_EDGES = 130` and updated
   `Owner::Visit` / canonical `COURSE` and `ARENA_FLOOR` ID budgets in
-  `scenarios/clock/src/arena.rs`) so full physical clock faces (up to 28 lit
-  7-segment bars plus minimal wooden access scaffolding) fit cleanly inside
-  the existing collider and ledge budgets.
+  `scenarios/clock/src/arena.rs`) so full physical clock faces across every
+  Clock font (`Classic`, `Matrix`, `Sans`, `Serif`, up to 40 disjoint glyph
+  rectangles plus minimal wooden access scaffolding) fit cleanly inside the
+  existing collider and ledge budgets.
 - 2D portal courses keep physical left and right room boundary walls (`x = 0`
   and `x = width`) so neither brains nor players leave the room outside an open
   portal.
@@ -175,10 +176,16 @@ physical `Surface::digit_slab` colliders (omitting brown wooden fill in
 `render_arena` / `shared_course` so the glowing face reads directly as solid
 terrain):
 
-- **Exact geometry.** Horizontal bars (`Bottom`, `Middle`, `Top`, `11.15r × 2.35r`)
-  are walkable, ledge-grabbable, and eligible portal/waypoint hosts; vertical
-  bars (`2.35r × 8.21r`, `< 3.0r` wide) act as solid walls and `3.52r`
-  inter-digit wall-jump chimneys without registering as ledges.
+- **Exact geometry across all Clock fonts (`Classic`, `Matrix`, `Sans`, `Serif`).**
+  For `Classic`, lit 7-segment horizontal bars (`Bottom`, `Middle`, `Top`,
+  `11.15r × 2.35r`) are walkable, ledge-grabbable, and eligible portal/waypoint
+  hosts while vertical bars (`2.35r × 8.21r`, `< 3.0r` wide) act as solid walls
+  and `3.52r` inter-digit wall-jump chimneys without registering as ledges.
+  For `Matrix`, `Sans`, and `Serif` (and `--:--` unknown time),
+  `decompose_exposed_first` partitions each slot's `fonts::glyph` `6×9` cell
+  bitmask into pairwise-disjoint axis-aligned slabs, extracting exposed
+  walkable horizontal tops first so digit shelves stay continuous and every
+  lit glyph cell matches its collider 1-to-1.
 - **Reachability for every reading (`00:00`–`23:59`).** `floor_connected_surfaces`
   excludes sealed interiors (`0`, `8`, bottom of `6`, top of `9`), while
   non-overlapping wooden access steps (colon-dot-clear central rungs, below-digits

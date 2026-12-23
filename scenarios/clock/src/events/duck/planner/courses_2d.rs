@@ -5,7 +5,7 @@
 //! player/brain physics so that `entrance -> waypoints[0..] -> exit` is always
 //! physically traversable from either mirrored side.
 
-use engine_common::ClockDuckCoursePattern;
+use engine_common::{ClockDuckCoursePattern, ClockFont};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use super::graph::{Graph, headroom_clear, valid_surface, walk_clear};
@@ -13,6 +13,7 @@ use super::{Capabilities, Course, MAX_SURFACES, Portal, Portals, Surface, Waypoi
 use crate::{
     digit_surfaces::CELL_HALF,
     digits::{self, DIGIT_SLOT_COUNT, DisplaySnapshot, SegmentKind},
+    fonts::{self, CellMask},
     layout::Layout,
 };
 
@@ -106,12 +107,14 @@ pub(crate) fn generate_digits(
     caps.speed *= 0.88;
     caps.acceleration *= 0.85;
     let max_attempts = budget.clamp(1, 24);
-    let digit_slots = display
-        .map(|d| d.digits)
-        .unwrap_or([Some(1), Some(2), Some(3), Some(4)]);
+    let display = display.unwrap_or(DisplaySnapshot {
+        font: ClockFont::Classic,
+        digits: [Some(1), Some(2), Some(3), Some(4)],
+        colon_lit: true,
+        meridiem: None,
+    });
     for attempt in 1..=max_attempts {
-        if let Some(candidate) =
-            build_tier5_digits(layout, width, radius, digit_slots, caps, &mut rng)
+        if let Some(candidate) = build_tier5_digits(layout, width, radius, display, caps, &mut rng)
         {
             let course = Course {
                 surfaces: candidate.surfaces,
@@ -134,7 +137,7 @@ pub(crate) fn generate_digits(
             }
         }
     }
-    let mut fallback = authored_digits(layout, width, radius, digit_slots, caps);
+    let mut fallback = authored_digits(layout, width, radius, display, caps);
     fallback.attempts = max_attempts;
     fallback.fallback = true;
     fallback
@@ -1120,45 +1123,158 @@ fn build_tier4_dense_2d(width: f32, radius: f32, rng: &mut StdRng) -> Candidate 
     }
 }
 
-/// Converts every lit Classic 7-segment bar in `digit_slots` into exact
-/// physical `Surface::digit_slab` rectangles aligned with `layout` in
-/// un-mirrored course coordinates (`direction = +1.0`).
+/// Decomposes a 6×9 glyph `CellMask` into pairwise-disjoint axis-aligned cell
+/// rectangles `(x0, y0, x1, y1)` that cover the exact lit cells of `mask`.
+///
+/// Pass 1 extracts exposed horizontal top shelves (`width >= 2` with no lit
+/// cell directly above) from top to bottom so walkable digit tops stay single
+/// continuous slabs; Pass 2 covers remaining cells by maximal area (favoring
+/// tall vertical pillars/walls).
+fn decompose_exposed_first(mask: CellMask) -> Vec<(i8, i8, i8, i8)> {
+    let mut rem = mask.0;
+    let mut rects = Vec::with_capacity(10);
+    let bit = |x: i8, y: i8| 1u64 << (y * 6 + x);
+
+    // Pass 1: exposed walkable horizontal shelves, top-down.
+    for y in (0..9i8).rev() {
+        let mut x = 0i8;
+        while x < 6 {
+            let is_exposed =
+                |cx: i8| (rem & bit(cx, y)) != 0 && (y == 8 || (mask.0 & bit(cx, y + 1)) == 0);
+            if is_exposed(x) {
+                let x0 = x;
+                while x + 1 < 6 && is_exposed(x + 1) {
+                    x += 1;
+                }
+                let x1 = x;
+                if x1 - x0 + 1 >= 2 {
+                    let mut y0 = y;
+                    while y0 > 0 && (x0..=x1).all(|cx| (rem & bit(cx, y0 - 1)) != 0) {
+                        y0 -= 1;
+                    }
+                    rects.push((x0, y0, x1, y));
+                    for cy in y0..=y {
+                        for cx in x0..=x1 {
+                            rem &= !bit(cx, cy);
+                        }
+                    }
+                }
+            }
+            x += 1;
+        }
+    }
+
+    // Pass 2: remaining cells covered by maximal-area rectangles (preferring tall walls).
+    while rem != 0 {
+        let mut best: Option<((i32, i32, i32), (i8, i8, i8, i8))> = None;
+        for y0 in 0..9i8 {
+            for x0 in 0..6i8 {
+                if (rem & bit(x0, y0)) == 0 {
+                    continue;
+                }
+                let mut max_x1 = 5i8;
+                for y1 in y0..9i8 {
+                    let mut x1 = x0;
+                    while x1 <= max_x1 && (rem & bit(x1, y1)) != 0 {
+                        x1 += 1;
+                    }
+                    x1 -= 1;
+                    if x1 < x0 {
+                        break;
+                    }
+                    max_x1 = x1;
+                    let w = i32::from(x1 - x0 + 1);
+                    let h = i32::from(y1 - y0 + 1);
+                    let score = (w * h, h, w);
+                    if best.is_none_or(|(b_score, _)| score > b_score) {
+                        best = Some((score, (x0, y0, x1, y1)));
+                    }
+                }
+            }
+        }
+        let Some((_, (x0, y0, x1, y1))) = best else {
+            break;
+        };
+        rects.push((x0, y0, x1, y1));
+        for cy in y0..=y1 {
+            for cx in x0..=x1 {
+                rem &= !bit(cx, cy);
+            }
+        }
+    }
+
+    rects
+}
+
+/// Converts every lit glyph cell in `display` (for any `ClockFont`: Classic,
+/// Matrix, Sans, or Serif, including `--:--` unknown time) into exact physical
+/// `Surface::digit_slab` rectangles aligned with `layout` in un-mirrored course
+/// coordinates (`direction = +1.0`).
 fn physical_digit_surfaces(
     layout: Layout,
     width: f32,
-    digit_slots: [Option<u8>; DIGIT_SLOT_COUNT],
+    display: DisplaySnapshot,
 ) -> Vec<(usize, SegmentKind, Surface)> {
     let half = CELL_HALF * layout.pitch;
-    let mut out = Vec::with_capacity(DIGIT_SLOT_COUNT * SegmentKind::ALL.len());
-    for (slot, maybe_digit) in digit_slots.into_iter().enumerate() {
-        let Some(digit) = maybe_digit.filter(|&d| d < 10) else {
-            continue;
-        };
-        let mask = digits::digit_mask(digit);
+    let mut out = Vec::with_capacity(DIGIT_SLOT_COUNT * 10);
+    let push_rect = |out: &mut Vec<(usize, SegmentKind, Surface)>,
+                     slot: usize,
+                     kind: SegmentKind,
+                     origin: engine_common::RenderPoint,
+                     min_cx: i8,
+                     min_cy: i8,
+                     max_cx: i8,
+                     max_cy: i8| {
+        let wx0 = origin.x + (f32::from(min_cx) + 0.5) * layout.pitch - half;
+        let wx1 = origin.x + (f32::from(max_cx) + 0.5) * layout.pitch + half;
+        let wy0 = origin.y + (f32::from(min_cy) + 0.5) * layout.pitch - half;
+        let wy1 = origin.y + (f32::from(max_cy) + 0.5) * layout.pitch + half;
+        let start = wx0 + width * 0.5;
+        let end = wx1 + width * 0.5;
+        let bottom = wy0 - layout.floor_y;
+        let top = wy1 - layout.floor_y;
+        if bottom >= 0.0 && top > bottom && start >= 0.0 && end <= width {
+            out.push((slot, kind, Surface::digit_slab(start, end, bottom, top)));
+        }
+    };
+
+    for (slot, maybe_digit) in display.digits.into_iter().enumerate() {
         let origin = layout.digit_origin(slot);
-        for kind in SegmentKind::ALL {
-            if mask & (1 << kind as u8) == 0 {
+        if display.font == ClockFont::Classic {
+            let mask = match maybe_digit {
+                Some(d) if d < 10 => digits::digit_mask(d),
+                Some(d) if d == digits::DASH => 1 << (SegmentKind::Middle as u8),
+                _ => continue,
+            };
+            for kind in SegmentKind::ALL {
+                if mask & (1 << kind as u8) == 0 {
+                    continue;
+                }
+                let cells = digits::cells(kind);
+                let (mut min_cx, mut max_cx) = (i8::MAX, i8::MIN);
+                let (mut min_cy, mut max_cy) = (i8::MAX, i8::MIN);
+                for c in cells {
+                    min_cx = min_cx.min(c.x);
+                    max_cx = max_cx.max(c.x);
+                    min_cy = min_cy.min(c.y);
+                    max_cy = max_cy.max(c.y);
+                }
+                push_rect(&mut out, slot, kind, origin, min_cx, min_cy, max_cx, max_cy);
+            }
+        } else {
+            let mask = fonts::glyph(display.font, maybe_digit);
+            if mask.0 == 0 {
                 continue;
             }
-            let cells = digits::cells(kind);
-            let (mut min_cx, mut max_cx) = (i8::MAX, i8::MIN);
-            let (mut min_cy, mut max_cy) = (i8::MAX, i8::MIN);
-            for c in cells {
-                min_cx = min_cx.min(c.x);
-                max_cx = max_cx.max(c.x);
-                min_cy = min_cy.min(c.y);
-                max_cy = max_cy.max(c.y);
-            }
-            let wx0 = origin.x + (f32::from(min_cx) + 0.5) * layout.pitch - half;
-            let wx1 = origin.x + (f32::from(max_cx) + 0.5) * layout.pitch + half;
-            let wy0 = origin.y + (f32::from(min_cy) + 0.5) * layout.pitch - half;
-            let wy1 = origin.y + (f32::from(max_cy) + 0.5) * layout.pitch + half;
-            let start = wx0 + width * 0.5;
-            let end = wx1 + width * 0.5;
-            let bottom = wy0 - layout.floor_y;
-            let top = wy1 - layout.floor_y;
-            if bottom >= 0.0 && top > bottom && start >= 0.0 && end <= width {
-                out.push((slot, kind, Surface::digit_slab(start, end, bottom, top)));
+            for (x0, y0, x1, y1) in decompose_exposed_first(mask) {
+                let kind = if y1 >= 7 {
+                    SegmentKind::Top
+                } else if y1 >= 3 {
+                    SegmentKind::Middle
+                } else {
+                    SegmentKind::Bottom
+                };
+                push_rect(&mut out, slot, kind, origin, x0, y0, x1, y1);
             }
         }
     }
@@ -1172,16 +1288,16 @@ fn build_digit_geometry(
     layout: Layout,
     width: f32,
     radius: f32,
-    digit_slots: [Option<u8>; DIGIT_SLOT_COUNT],
+    display: DisplaySnapshot,
 ) -> (Vec<Surface>, Vec<(usize, usize, SegmentKind)>) {
     let r = radius;
     let t = r * SLAB_THICKNESS_RADII;
     let mut surfaces = Vec::with_capacity(MAX_SURFACES);
     surfaces.push(Surface::column(0.0, width, 0.0));
 
-    let digit_bars = physical_digit_surfaces(layout, width, digit_slots);
+    let digit_bars = physical_digit_surfaces(layout, width, display);
     let mut digit_meta = Vec::with_capacity(digit_bars.len());
-    for (slot, kind, surf) in digit_bars {
+    for &(slot, kind, surf) in &digit_bars {
         if surfaces.len() < MAX_SURFACES {
             let idx = surfaces.len();
             surfaces.push(surf);
@@ -1312,39 +1428,80 @@ fn build_digit_geometry(
             push_wood(right_margin_start, width - r * 0.5, step2);
         }
     }
-    let has_seg =
-        |slot: usize, kind: SegmentKind| digit_meta.iter().any(|&(_, s, k)| s == slot && k == kind);
+    // Inspect emitted digit slabs directly so outer-flank helper steps and crown
+    // connectors adapt automatically to Classic, Matrix, Sans, and Serif fonts.
     let mid_upper = 0.5 * (middle_top + top_top);
-    if has_seg(0, SegmentKind::Middle)
-        && !has_seg(0, SegmentKind::UpperLeft)
-        && left_margin >= r * 4.2
-    {
+    let slot_has_open_flank_middle = |slot: usize, check_left: bool| -> bool {
+        let has_mid = digit_bars.iter().any(|&(s, _, surf)| {
+            s == slot
+                && surf.end - surf.start >= r * 3.4
+                && (surf.height - middle_top).abs() <= r * 3.6
+        });
+        if !has_mid {
+            return false;
+        }
+        let flank_lo = if check_left {
+            slot_left(slot) - r * 0.5
+        } else {
+            slot_right(slot) - r * 3.0
+        };
+        let flank_hi = if check_left {
+            slot_left(slot) + r * 3.0
+        } else {
+            slot_right(slot) + r * 0.5
+        };
+        let upper_blocked = digit_bars.iter().any(|&(s, _, surf)| {
+            let bot = surf.bottom.unwrap_or(0.0);
+            s == slot
+                && surf.end > flank_lo
+                && surf.start < flank_hi
+                && surf.height > middle_top + r * 1.5
+                && bot < top_top - r * 2.0
+        });
+        !upper_blocked
+    };
+    if slot_has_open_flank_middle(0, true) && left_margin >= r * 4.2 {
         push_wood(r * 0.5, left_margin, mid_upper);
     }
-    if has_seg(3, SegmentKind::Middle)
-        && !has_seg(3, SegmentKind::UpperRight)
-        && width - right_margin_start >= r * 4.2
-    {
+    if slot_has_open_flank_middle(3, false) && width - right_margin_start >= r * 4.2 {
         push_wood(right_margin_start, width - r * 0.5, mid_upper);
     }
 
-    // 3. Crown connectors above the vertical bars (`35.17r` top) so outer digits
-    //    (`0` or `3`) with lit `Top` bars connect reliably across the `9.39r`
-    //    inter-digit span under measured jump heights, and across topless inner
-    //    digits (`1` or `4`, e.g. `04:44`, `07:17`).
-    let has_top = |slot: usize| has_seg(slot, SegmentKind::Top);
-    if has_top(0) {
-        let gap01 = (slot_right(0) + slot_left(1)) * 0.5;
-        push_wood(gap01 - r * 2.2, gap01 + r * 2.2, top_top - r * 0.4);
-        if !has_top(1) {
+    // 3. Crown connectors above the vertical bars so outer digits (`0` or `3`)
+    //    with walkable top shelves connect reliably across wide inter-digit
+    //    spans under measured jump heights, and across topless inner digits
+    //    (e.g. Classic `1` or `4` in `04:44`, `07:17`).
+    let top_shelf_span = |slot: usize| -> Option<(f32, f32)> {
+        digit_bars
+            .iter()
+            .filter_map(|&(s, _, surf)| {
+                (s == slot && surf.height >= top_top - r * 0.6 && surf.end - surf.start >= r * 3.4)
+                    .then_some((surf.start, surf.end))
+            })
+            .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+    };
+    if let Some((_, r0)) = top_shelf_span(0) {
+        if let Some((l1, _)) = top_shelf_span(1) {
+            if l1 - r0 > r * 6.2 {
+                let mid = 0.5 * (r0 + l1);
+                push_wood(mid - r * 2.2, mid + r * 2.2, top_top - r * 0.4);
+            }
+        } else {
+            let gap01 = (slot_right(0) + slot_left(1)) * 0.5;
+            push_wood(gap01 - r * 2.2, gap01 + r * 2.2, top_top - r * 0.4);
             let mid1 = (slot_left(1) + slot_right(1)) * 0.5;
             push_wood(mid1 - r * 5.5, mid1 + r * 5.5, top_top);
         }
     }
-    if has_top(3) {
-        let gap23 = (slot_right(2) + slot_left(3)) * 0.5;
-        push_wood(gap23 - r * 2.2, gap23 + r * 2.2, top_top - r * 0.4);
-        if !has_top(2) {
+    if let Some((l3, _)) = top_shelf_span(3) {
+        if let Some((_, r2)) = top_shelf_span(2) {
+            if l3 - r2 > r * 6.2 {
+                let mid = 0.5 * (r2 + l3);
+                push_wood(mid - r * 2.2, mid + r * 2.2, top_top - r * 0.4);
+            }
+        } else {
+            let gap23 = (slot_right(2) + slot_left(3)) * 0.5;
+            push_wood(gap23 - r * 2.2, gap23 + r * 2.2, top_top - r * 0.4);
             let mid2 = (slot_left(2) + slot_right(2)) * 0.5;
             push_wood(mid2 - r * 5.5, mid2 + r * 5.5, top_top);
         }
@@ -1450,11 +1607,11 @@ fn build_tier5_digits(
     layout: Layout,
     width: f32,
     radius: f32,
-    digit_slots: [Option<u8>; DIGIT_SLOT_COUNT],
+    display: DisplaySnapshot,
     caps: Capabilities,
     rng: &mut StdRng,
 ) -> Option<Candidate> {
-    let (surfaces, digit_meta) = build_digit_geometry(layout, width, radius, digit_slots);
+    let (surfaces, digit_meta) = build_digit_geometry(layout, width, radius, display);
     let probe = Course {
         surfaces: surfaces.clone(),
         pattern: ClockDuckCoursePattern::Digits,
@@ -1811,16 +1968,16 @@ fn prune_redundant_wood(
 }
 
 /// Deterministic fallback for `Digits` that still retains the real physical
-/// digit bars for `digit_slots` whenever possible, falling back to `authored_2d`
+/// digit bars for `display` whenever possible, falling back to `authored_2d`
 /// only on extreme aspect ratios where the clock face sits beyond jump reach.
 fn authored_digits(
     layout: Layout,
     width: f32,
     radius: f32,
-    digit_slots: [Option<u8>; DIGIT_SLOT_COUNT],
+    display: DisplaySnapshot,
     caps: Capabilities,
 ) -> Course {
-    let (surfaces, _) = build_digit_geometry(layout, width, radius, digit_slots);
+    let (surfaces, _) = build_digit_geometry(layout, width, radius, display);
     let probe = Course {
         surfaces: surfaces.clone(),
         pattern: ClockDuckCoursePattern::Digits,
