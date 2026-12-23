@@ -84,9 +84,10 @@ impl VelocitySolver {
         let aligned_solver_bodies_len =
             islands.island(island_id).len().div_ceil(SIMD_WIDTH) * SIMD_WIDTH;
         #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
-        // Reserve one trailing zeroed dummy slot so 1-body constraints resolve
-        // branchlessly with the exact same zero-mass / zero-velocity math.
-        self.solver_bodies.resize(aligned_solver_bodies_len + 1);
+        // Reserve 8 trailing zeroed dummy slots so 1-body constraints resolve
+        // branchlessly with zero-mass arithmetic and rotate across slots to
+        // avoid consecutive store-to-load forwarding stalls.
+        self.solver_bodies.resize(aligned_solver_bodies_len + 8);
         #[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
         self.solver_bodies.resize(aligned_solver_bodies_len);
 

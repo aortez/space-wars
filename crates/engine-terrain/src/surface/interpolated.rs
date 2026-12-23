@@ -136,11 +136,49 @@ pub(crate) fn source_cell(t: &Terrain, p: Vec2) -> Option<CellCoord> {
         offset(base, 1, 1),
         offset(base, 0, 1),
     ];
-    let mut mask = 0u8;
-    for (i, &c) in cells.iter().enumerate() {
-        mask |= u8::from(solid(t, c)) << i;
-    }
+    let in_bounds = base.x >= 0
+        && base.y >= 0
+        && (base.x as u32) + 1 < t.width
+        && (base.y as u32) + 1 < t.height;
+    let mask = if in_bounds {
+        let w = t.width as usize;
+        let i00 = base.y as usize * w + base.x as usize;
+        let raw = &t.cells;
+        u8::from(raw[i00].material != MaterialId::VOID)
+            | (u8::from(raw[i00 + 1].material != MaterialId::VOID) << 1)
+            | (u8::from(raw[i00 + w + 1].material != MaterialId::VOID) << 2)
+            | (u8::from(raw[i00 + w].material != MaterialId::VOID) << 3)
+    } else {
+        let mut m = 0u8;
+        for (i, &c) in cells.iter().enumerate() {
+            m |= u8::from(solid(t, c)) << i;
+        }
+        m
+    };
     if mask == 0 {
+        return None;
+    }
+    if mask == 15 {
+        let centers = [
+            t.cell_center(cells[0]),
+            t.cell_center(cells[1]),
+            t.cell_center(cells[2]),
+            t.cell_center(cells[3]),
+        ];
+        if (p.x >= centers[0].x
+            && p.x <= centers[1].x
+            && p.y >= centers[0].y
+            && p.y <= centers[3].y)
+            || contains(&centers, p)
+        {
+            return (0..4)
+                .min_by(|&a, &b| {
+                    (p - centers[a])
+                        .length_squared()
+                        .total_cmp(&(p - centers[b]).length_squared())
+                })
+                .map(|i| cells[i]);
+        }
         return None;
     }
     if mask == 5 || mask == 10 {
@@ -163,21 +201,46 @@ pub(crate) fn source_cell(t: &Terrain, p: Vec2) -> Option<CellCoord> {
     let mut nv = 0usize;
     let mut owners = [base; 4];
     let mut no = 0usize;
+    let mut cut_start = Vec2::ZERO;
+    let mut cut_end = Vec2::ZERO;
+    let mut cuts = 0usize;
+    let centers = [
+        t.cell_center(cells[0]),
+        t.cell_center(cells[1]),
+        t.cell_center(cells[2]),
+        t.cell_center(cells[3]),
+    ];
+    let p_in_square =
+        p.x >= centers[0].x && p.x <= centers[1].x && p.y >= centers[0].y && p.y <= centers[3].y;
     for i in 0..4 {
         let next = (i + 1) % 4;
         let inside = mask & (1 << i) != 0;
         if inside {
-            verts[nv] = t.cell_center(cells[i]);
+            verts[nv] = centers[i];
             nv += 1;
             owners[no] = cells[i];
             no += 1;
         }
-        if inside != (mask & (1 << next) != 0) {
-            verts[nv] = crossing(t, cells[i], cells[next]);
+        let next_inside = mask & (1 << next) != 0;
+        if inside != next_inside {
+            let cr = crossing(t, cells[i], cells[next]);
+            verts[nv] = cr;
             nv += 1;
+            if inside {
+                cut_start = cr;
+            } else {
+                cut_end = cr;
+            }
+            cuts += 1;
         }
     }
-    if contains(&verts[..nv], p) {
+    let inside_poly = if p_in_square && cuts == 2 {
+        let edge = cut_end - cut_start;
+        cross(edge, p - cut_start) >= -edge.length_squared() * 1.0e-6
+    } else {
+        contains(&verts[..nv], p)
+    };
+    if inside_poly {
         return owners[..no].iter().copied().min_by(|&a, &b| {
             (p - t.cell_center(a))
                 .length_squared()

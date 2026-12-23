@@ -422,6 +422,7 @@ impl ContactConstraintsSet {
             self.simd_velocity_coulomb_constraints.clear();
             self.simd_velocity_coulomb_constraints_builder.clear();
 
+            let mut dummy_slot = 0usize;
             for &manifold_i in self
                 .interaction_groups
                 .simd_interactions
@@ -429,9 +430,13 @@ impl ContactConstraintsSet {
                 .chain(self.interaction_groups.nongrouped_interactions.iter())
             {
                 let manifold = &*manifolds_all[manifold_i];
-                if let Some((hot, cold)) =
-                    Contact2dOne::try_generate(manifold_i, manifold, bodies, solver_bodies)
-                {
+                if let Some((hot, cold)) = Contact2dOne::try_generate(
+                    manifold_i,
+                    manifold,
+                    bodies,
+                    solver_bodies,
+                    &mut dummy_slot,
+                ) {
                     self.coulomb_2d_one.push(hot);
                     self.coulomb_2d_one_cold.push(cold);
                 } else {
@@ -621,7 +626,7 @@ impl ContactConstraintsSet {
                 for c in &mut self.coulomb_2d_one {
                     if c.solver_vel1 == Contact2dOne::MULTI_TAG {
                         self.simd_velocity_coulomb_constraints[c.solver_vel2 as usize]
-                            .solve_2d_scalar(vels, false);
+                            .solve_2d_scalar::<false>(vels);
                     } else {
                         c.solve::<false>(vels, cfm);
                     }
@@ -661,7 +666,7 @@ impl ContactConstraintsSet {
                 for c in &mut self.coulomb_2d_one {
                     if c.solver_vel1 == Contact2dOne::MULTI_TAG {
                         self.simd_velocity_coulomb_constraints[c.solver_vel2 as usize]
-                            .solve_2d_scalar(vels, true);
+                            .solve_2d_scalar::<true>(vels);
                     } else {
                         c.solve::<true>(vels, 1.0);
                     }

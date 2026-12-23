@@ -85,7 +85,7 @@ impl Hit {
 #[derive(Debug, Clone, Default)]
 pub(super) struct ImpactState {
     clock: f64,
-    incoming: BTreeMap<BodyId, Incoming>,
+    incoming: crate::world::FastMap<BodyId, Incoming>,
     sources: BTreeMap<BodyId, (u64, f32)>,
     pending: BTreeMap<BodyId, Hit>,
     cooldown: BTreeMap<BodyId, f64>,
@@ -123,14 +123,9 @@ impl LooseTerrain {
         if state.sources.is_empty() {
             return;
         }
-        for entry in world.motions() {
-            if let (Some(motion), Some(center)) = (
-                world.incoming_motion(entry.id, dt),
-                world.center_of_mass(entry.id),
-            ) {
-                state.incoming.insert(entry.id, Incoming { motion, center });
-            }
-        }
+        world.visit_incoming_motions(dt, |id, motion, center| {
+            state.incoming.insert(id, Incoming { motion, center });
+        });
     }
 
     /// Call immediately after the solve, before editing any colliders. Owning

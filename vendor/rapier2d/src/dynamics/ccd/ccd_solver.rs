@@ -282,7 +282,12 @@ impl ComovingPartition {
             let angvel = rb.map(|b| b.ccd_vels.angvel).unwrap_or(0.0);
             let max_dist = rb.map(|b| b.ccd.ccd_max_dist).unwrap_or(0.0);
             let thickness = thicknesses.get(handle, co);
-            let dev = (linvel - v_ref).length() + angvel.abs() * max_dist;
+            let lin_dev = if linvel == v_ref {
+                0.0
+            } else {
+                (linvel - v_ref).length()
+            };
+            let dev = lin_dev + angvel.abs() * max_dist;
             let margin = if dev.is_finite() && thickness.is_finite() {
                 thickness - (dt * dev * 1.0001 + 1.0e-6)
             } else {

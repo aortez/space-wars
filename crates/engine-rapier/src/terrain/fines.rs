@@ -187,7 +187,7 @@ pub struct Dust {
     pub deposits: BTreeSet<(i32, i32)>,
     cursor: usize,
     frame: Frame,
-    kinematics_scratch: Vec<(Vec2, Vec2, f32)>,
+    kinematics_scratch: Vec<(Vec2, Vec2, f32, rapier2d::prelude::ColliderHandle)>,
 }
 
 impl Dust {
@@ -541,8 +541,9 @@ impl Dust {
         self.kinematics_scratch.reserve(self.packets.len());
         for p in &self.packets {
             let id = p.grain.body();
-            let (mut position, mut linear_velocity, angular_velocity) =
-                world.kinematics(id).unwrap();
+            let (mut position, mut linear_velocity, angular_velocity, collider_handle) = world
+                .single_collider_kinematics(id, p.grain.collider())
+                .unwrap();
             let point = GrainRotation::rotate_with(position - pose.position, inv_sc);
             if let Some(cell) = geometry.source_cell(field, point)
                 && let Some((outside, normal)) =
@@ -560,8 +561,12 @@ impl Dust {
                 position = outside;
                 linear_velocity = new_vel;
             }
-            self.kinematics_scratch
-                .push((position, linear_velocity, angular_velocity));
+            self.kinematics_scratch.push((
+                position,
+                linear_velocity,
+                angular_velocity,
+                collider_handle,
+            ));
         }
     }
 
@@ -633,15 +638,15 @@ impl Dust {
             frame,
         );
         let spin = world.kinematics(ground.assembly.body()).unwrap().2;
-        let has_planet = frame.body.is_some();
-        for (p, &(position, linear_velocity, angular_velocity)) in
+        let frame_body = self.frame.planet.and_then(|id| world.body_handle(id));
+        for (p, &(position, linear_velocity, angular_velocity, collider_handle)) in
             self.packets.iter_mut().zip(self.kinematics_scratch.iter())
         {
             let up = frame.up(position);
             let relative = linear_velocity - frame.velocity(position);
             let still = relative.length_squared() < 0.22 * 0.22
                 && (angular_velocity - spin).abs() * WIDTH < 0.35
-                && world.has_supporting_contact(p.grain.collider(), up, has_planet, |pos| {
+                && world.has_supporting_contact_handle(collider_handle, up, frame_body, |pos| {
                     frame.velocity(pos)
                 });
             if still {

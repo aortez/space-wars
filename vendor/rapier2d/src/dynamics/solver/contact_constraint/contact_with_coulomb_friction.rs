@@ -677,20 +677,11 @@ impl ContactWithCoulombFriction<SimdReal> {
 
     #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
     #[inline]
-    pub fn solve_2d_scalar(
+    pub fn solve_2d_scalar<const REMOVE_BIAS: bool>(
         &mut self,
         vels: &mut [crate::dynamics::solver::SolverVel<Real>],
-        remove_bias: bool,
     ) {
         let n = self.num_contacts as usize;
-        if remove_bias {
-            self.cfm_factor = 1.0;
-            for k in 0..n {
-                self.normal_part[k].rhs = self.normal_part[k].rhs_wo_bias;
-                self.tangent_part[k].rhs = self.tangent_part[k].rhs_wo_bias;
-            }
-        }
-
         let i1 = self.solver_vel1[0] as usize;
         let i2 = self.solver_vel2[0] as usize;
         let len = vels.len();
@@ -698,19 +689,26 @@ impl ContactWithCoulombFriction<SimdReal> {
         let has2 = i2 < len;
         let dir1 = self.dir1;
         let tang1 = dir1.orthonormal_vector();
-        let cfm_factor = self.cfm_factor;
+        let cfm_factor = if REMOVE_BIAS { 1.0 } else { self.cfm_factor };
         let friction = self.limit;
 
         if n == 1 {
             let np = &mut self.normal_part[0];
             let tp = &mut self.tangent_part[0];
+            let n_rhs = if REMOVE_BIAS { np.rhs_wo_bias } else { np.rhs };
+            let t_rhs = if REMOVE_BIAS {
+                tp.rhs_wo_bias[0]
+            } else {
+                tp.rhs[0]
+            };
             if has1 && has2 {
-                let mut sv1 = vels[i1];
-                let mut sv2 = vels[i2];
+                // SAFETY: `has1` and `has2` verified `i1 < len` and `i2 < len`.
+                let mut sv1 = unsafe { *vels.get_unchecked(i1) };
+                let mut sv2 = unsafe { *vels.get_unchecked(i2) };
                 let dvel = dir1.gdot(sv1.linear) + np.torque_dir1 * sv1.angular
                     - dir1.gdot(sv2.linear)
                     + np.torque_dir2 * sv2.angular
-                    + np.rhs;
+                    + n_rhs;
                 let new_impulse = cfm_factor * (np.impulse - np.r * dvel).max(0.0);
                 let dlambda = new_impulse - np.impulse;
                 np.impulse = new_impulse;
@@ -723,8 +721,8 @@ impl ContactWithCoulombFriction<SimdReal> {
                 let tdvel = tang1.gdot(sv1.linear) + tp.torque_dir1[0] * sv1.angular
                     - tang1.gdot(sv2.linear)
                     + tp.torque_dir2[0] * sv2.angular
-                    + tp.rhs[0];
-                let new_timp = (tp.impulse[0] - tp.r[0] * tdvel).clamp(-limit, limit);
+                    + t_rhs;
+                let new_timp = clamp_sym(tp.impulse[0] - tp.r[0] * tdvel, limit);
                 let tdlambda = new_timp - tp.impulse[0];
                 tp.impulse[0] = new_timp;
                 sv1.linear += tang1.component_mul(&self.im1) * tdlambda;
@@ -732,12 +730,14 @@ impl ContactWithCoulombFriction<SimdReal> {
                 sv2.linear += tang1.component_mul(&self.im2) * -tdlambda;
                 sv2.angular += tp.ii_torque_dir2[0] * tdlambda;
 
-                vels[i1] = sv1;
-                vels[i2] = sv2;
+                unsafe {
+                    *vels.get_unchecked_mut(i1) = sv1;
+                    *vels.get_unchecked_mut(i2) = sv2;
+                }
                 return;
             } else if has1 {
-                let mut sv1 = vels[i1];
-                let dvel = dir1.gdot(sv1.linear) + np.torque_dir1 * sv1.angular + np.rhs;
+                let mut sv1 = unsafe { *vels.get_unchecked(i1) };
+                let dvel = dir1.gdot(sv1.linear) + np.torque_dir1 * sv1.angular + n_rhs;
                 let new_impulse = cfm_factor * (np.impulse - np.r * dvel).max(0.0);
                 let dlambda = new_impulse - np.impulse;
                 np.impulse = new_impulse;
@@ -745,18 +745,20 @@ impl ContactWithCoulombFriction<SimdReal> {
                 sv1.angular += np.ii_torque_dir1 * dlambda;
 
                 let limit = friction * new_impulse;
-                let tdvel = tang1.gdot(sv1.linear) + tp.torque_dir1[0] * sv1.angular + tp.rhs[0];
-                let new_timp = (tp.impulse[0] - tp.r[0] * tdvel).clamp(-limit, limit);
+                let tdvel = tang1.gdot(sv1.linear) + tp.torque_dir1[0] * sv1.angular + t_rhs;
+                let new_timp = clamp_sym(tp.impulse[0] - tp.r[0] * tdvel, limit);
                 let tdlambda = new_timp - tp.impulse[0];
                 tp.impulse[0] = new_timp;
                 sv1.linear += tang1.component_mul(&self.im1) * tdlambda;
                 sv1.angular += tp.ii_torque_dir1[0] * tdlambda;
 
-                vels[i1] = sv1;
+                unsafe {
+                    *vels.get_unchecked_mut(i1) = sv1;
+                }
                 return;
             } else if has2 {
-                let mut sv2 = vels[i2];
-                let dvel = -dir1.gdot(sv2.linear) + np.torque_dir2 * sv2.angular + np.rhs;
+                let mut sv2 = unsafe { *vels.get_unchecked(i2) };
+                let dvel = -dir1.gdot(sv2.linear) + np.torque_dir2 * sv2.angular + n_rhs;
                 let new_impulse = cfm_factor * (np.impulse - np.r * dvel).max(0.0);
                 let dlambda = new_impulse - np.impulse;
                 np.impulse = new_impulse;
@@ -764,14 +766,16 @@ impl ContactWithCoulombFriction<SimdReal> {
                 sv2.angular += np.ii_torque_dir2 * dlambda;
 
                 let limit = friction * new_impulse;
-                let tdvel = -tang1.gdot(sv2.linear) + tp.torque_dir2[0] * sv2.angular + tp.rhs[0];
-                let new_timp = (tp.impulse[0] - tp.r[0] * tdvel).clamp(-limit, limit);
+                let tdvel = -tang1.gdot(sv2.linear) + tp.torque_dir2[0] * sv2.angular + t_rhs;
+                let new_timp = clamp_sym(tp.impulse[0] - tp.r[0] * tdvel, limit);
                 let tdlambda = new_timp - tp.impulse[0];
                 tp.impulse[0] = new_timp;
                 sv2.linear += tang1.component_mul(&self.im2) * -tdlambda;
                 sv2.angular += tp.ii_torque_dir2[0] * tdlambda;
 
-                vels[i2] = sv2;
+                unsafe {
+                    *vels.get_unchecked_mut(i2) = sv2;
+                }
                 return;
             }
         } else if n == 2 && BLOCK_SOLVER_ENABLED {
@@ -781,9 +785,19 @@ impl ContactWithCoulombFriction<SimdReal> {
             let [tp_a, tp_b] = &mut self.tangent_part[..2] else {
                 unreachable!()
             };
+            let n_rhs_a = if REMOVE_BIAS {
+                np_a.rhs_wo_bias
+            } else {
+                np_a.rhs
+            };
+            let n_rhs_b = if REMOVE_BIAS {
+                np_b.rhs_wo_bias
+            } else {
+                np_b.rhs
+            };
             if has1 && has2 {
-                let mut sv1 = vels[i1];
-                let mut sv2 = vels[i2];
+                let mut sv1 = unsafe { *vels.get_unchecked(i1) };
+                let mut sv2 = unsafe { *vels.get_unchecked(i2) };
                 let dir1_im1 = dir1.component_mul(&self.im1);
                 let dir1_im2 = dir1.component_mul(&self.im2);
                 let tang1_im1 = tang1.component_mul(&self.im1);
@@ -793,11 +807,11 @@ impl ContactWithCoulombFriction<SimdReal> {
                 let dvel_a = dvel_lin
                     + np_a.torque_dir1 * sv1.angular
                     + np_a.torque_dir2 * sv2.angular
-                    + np_a.rhs;
+                    + n_rhs_a;
                 let dvel_b = dvel_lin
                     + np_b.torque_dir1 * sv1.angular
                     + np_b.torque_dir2 * sv2.angular
-                    + np_b.rhs;
+                    + n_rhs_b;
                 let prev_impulse = na::Vector2::new(np_a.impulse, np_b.impulse);
                 let new_impulse = ContactConstraintNormalPart::solve_mlcp_two_constraints(
                     na::Vector2::new(dvel_a, dvel_b),
@@ -817,12 +831,17 @@ impl ContactWithCoulombFriction<SimdReal> {
                 sv2.angular += np_a.ii_torque_dir2 * dlambda.x + np_b.ii_torque_dir2 * dlambda.y;
 
                 for (tp, n_imp) in [(tp_a, new_impulse.x), (tp_b, new_impulse.y)] {
+                    let t_rhs = if REMOVE_BIAS {
+                        tp.rhs_wo_bias[0]
+                    } else {
+                        tp.rhs[0]
+                    };
                     let limit = friction * n_imp;
                     let tdvel = tang1.gdot(sv1.linear) + tp.torque_dir1[0] * sv1.angular
                         - tang1.gdot(sv2.linear)
                         + tp.torque_dir2[0] * sv2.angular
-                        + tp.rhs[0];
-                    let new_timp = (tp.impulse[0] - tp.r[0] * tdvel).clamp(-limit, limit);
+                        + t_rhs;
+                    let new_timp = clamp_sym(tp.impulse[0] - tp.r[0] * tdvel, limit);
                     let tdlambda = new_timp - tp.impulse[0];
                     tp.impulse[0] = new_timp;
                     sv1.linear += tang1_im1 * tdlambda;
@@ -831,17 +850,19 @@ impl ContactWithCoulombFriction<SimdReal> {
                     sv2.angular += tp.ii_torque_dir2[0] * tdlambda;
                 }
 
-                vels[i1] = sv1;
-                vels[i2] = sv2;
+                unsafe {
+                    *vels.get_unchecked_mut(i1) = sv1;
+                    *vels.get_unchecked_mut(i2) = sv2;
+                }
                 return;
             } else if has1 {
-                let mut sv1 = vels[i1];
+                let mut sv1 = unsafe { *vels.get_unchecked(i1) };
                 let dir1_im1 = dir1.component_mul(&self.im1);
                 let tang1_im1 = tang1.component_mul(&self.im1);
 
                 let dvel_lin = dir1.gdot(sv1.linear);
-                let dvel_a = dvel_lin + np_a.torque_dir1 * sv1.angular + np_a.rhs;
-                let dvel_b = dvel_lin + np_b.torque_dir1 * sv1.angular + np_b.rhs;
+                let dvel_a = dvel_lin + np_a.torque_dir1 * sv1.angular + n_rhs_a;
+                let dvel_b = dvel_lin + np_b.torque_dir1 * sv1.angular + n_rhs_b;
                 let prev_impulse = na::Vector2::new(np_a.impulse, np_b.impulse);
                 let new_impulse = ContactConstraintNormalPart::solve_mlcp_two_constraints(
                     na::Vector2::new(dvel_a, dvel_b),
@@ -859,26 +880,33 @@ impl ContactWithCoulombFriction<SimdReal> {
                 sv1.angular += np_a.ii_torque_dir1 * dlambda.x + np_b.ii_torque_dir1 * dlambda.y;
 
                 for (tp, n_imp) in [(tp_a, new_impulse.x), (tp_b, new_impulse.y)] {
+                    let t_rhs = if REMOVE_BIAS {
+                        tp.rhs_wo_bias[0]
+                    } else {
+                        tp.rhs[0]
+                    };
                     let limit = friction * n_imp;
                     let tdvel =
-                        tang1.gdot(sv1.linear) + tp.torque_dir1[0] * sv1.angular + tp.rhs[0];
-                    let new_timp = (tp.impulse[0] - tp.r[0] * tdvel).clamp(-limit, limit);
+                        tang1.gdot(sv1.linear) + tp.torque_dir1[0] * sv1.angular + t_rhs;
+                    let new_timp = clamp_sym(tp.impulse[0] - tp.r[0] * tdvel, limit);
                     let tdlambda = new_timp - tp.impulse[0];
                     tp.impulse[0] = new_timp;
                     sv1.linear += tang1_im1 * tdlambda;
                     sv1.angular += tp.ii_torque_dir1[0] * tdlambda;
                 }
 
-                vels[i1] = sv1;
+                unsafe {
+                    *vels.get_unchecked_mut(i1) = sv1;
+                }
                 return;
             } else if has2 {
-                let mut sv2 = vels[i2];
+                let mut sv2 = unsafe { *vels.get_unchecked(i2) };
                 let dir1_im2 = dir1.component_mul(&self.im2);
                 let tang1_im2 = tang1.component_mul(&self.im2);
 
                 let dvel_lin = 0.0 - dir1.gdot(sv2.linear);
-                let dvel_a = dvel_lin + np_a.torque_dir2 * sv2.angular + np_a.rhs;
-                let dvel_b = dvel_lin + np_b.torque_dir2 * sv2.angular + np_b.rhs;
+                let dvel_a = dvel_lin + np_a.torque_dir2 * sv2.angular + n_rhs_a;
+                let dvel_b = dvel_lin + np_b.torque_dir2 * sv2.angular + n_rhs_b;
                 let prev_impulse = na::Vector2::new(np_a.impulse, np_b.impulse);
                 let new_impulse = ContactConstraintNormalPart::solve_mlcp_two_constraints(
                     na::Vector2::new(dvel_a, dvel_b),
@@ -896,22 +924,36 @@ impl ContactWithCoulombFriction<SimdReal> {
                 sv2.angular += np_a.ii_torque_dir2 * dlambda.x + np_b.ii_torque_dir2 * dlambda.y;
 
                 for (tp, n_imp) in [(tp_a, new_impulse.x), (tp_b, new_impulse.y)] {
+                    let t_rhs = if REMOVE_BIAS {
+                        tp.rhs_wo_bias[0]
+                    } else {
+                        tp.rhs[0]
+                    };
                     let limit = friction * n_imp;
                     let tdvel =
-                        0.0 - tang1.gdot(sv2.linear) + tp.torque_dir2[0] * sv2.angular + tp.rhs[0];
-                    let new_timp = (tp.impulse[0] - tp.r[0] * tdvel).clamp(-limit, limit);
+                        0.0 - tang1.gdot(sv2.linear) + tp.torque_dir2[0] * sv2.angular + t_rhs;
+                    let new_timp = clamp_sym(tp.impulse[0] - tp.r[0] * tdvel, limit);
                     let tdlambda = new_timp - tp.impulse[0];
                     tp.impulse[0] = new_timp;
                     sv2.linear += tang1_im2 * -tdlambda;
                     sv2.angular += tp.ii_torque_dir2[0] * tdlambda;
                 }
 
-                vels[i2] = sv2;
+                unsafe {
+                    *vels.get_unchecked_mut(i2) = sv2;
+                }
                 return;
             }
         }
 
         // Zero-contact or non-block fallback.
+        if REMOVE_BIAS {
+            self.cfm_factor = 1.0;
+            for k in 0..n {
+                self.normal_part[k].rhs = self.normal_part[k].rhs_wo_bias;
+                self.tangent_part[k].rhs = self.tangent_part[k].rhs_wo_bias;
+            }
+        }
         let mut sv1 = if has1 { vels[i1] } else { Default::default() };
         let mut sv2 = if has2 { vels[i2] } else { Default::default() };
         let normal_parts = &mut self.normal_part[..n];
@@ -944,6 +986,19 @@ impl ContactWithCoulombFriction<SimdReal> {
         if has2 {
             vels[i2] = sv2;
         }
+    }
+}
+
+/// Branchless symmetric clamp `[-limit, limit]` for non-negative friction cones.
+/// Avoids `Real::clamp`'s panic check (`min <= max`) in the inner PGS loop;
+/// identical to `val.clamp(-limit, limit)` for all `limit >= 0.0`.
+#[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+#[inline(always)]
+fn clamp_sym(val: Real, limit: Real) -> Real {
+    if limit >= 0.0 {
+        val.max(-limit).min(limit)
+    } else {
+        val.clamp(-limit, limit)
     }
 }
 
@@ -1049,26 +1104,35 @@ impl Contact2dOne {
         manifold: &ContactManifold,
         bodies: &RigidBodySet,
         solver_bodies: &SolverBodies,
+        dummy_slot: &mut usize,
     ) -> Option<(Self, Contact2dOneCold)> {
         if manifold.data.num_active_contacts().min(MAX_MANIFOLD_POINTS) != 1 {
             return None;
         }
-        let dummy = (solver_bodies.vels.len() - 1) as u32;
+        let dummy_base = solver_bodies.vels.len() - 8;
         let id1 = if manifold.data.relative_dominance <= 0 {
             let handle = manifold.data.rigid_body1.unwrap();
             bodies[handle].ids.active_set_id as u32
         } else {
-            dummy
+            let d = (dummy_base + (*dummy_slot & 7)) as u32;
+            *dummy_slot = dummy_slot.wrapping_add(1);
+            d
         };
         let id2 = if manifold.data.relative_dominance >= 0 {
             let handle = manifold.data.rigid_body2.unwrap();
             bodies[handle].ids.active_set_id as u32
         } else {
-            dummy
+            let d = (dummy_base + (*dummy_slot & 7)) as u32;
+            *dummy_slot = dummy_slot.wrapping_add(1);
+            d
         };
         let poses1 = solver_bodies.poses[id1 as usize];
         let poses2 = solver_bodies.poses[id2 as usize];
         if poses1.im.x != poses1.im.y || poses2.im.x != poses2.im.y {
+            return None;
+        }
+        let solver_contact = &manifold.data.solver_contacts[0];
+        if !(solver_contact.friction >= 0.0) {
             return None;
         }
 
@@ -1077,7 +1141,6 @@ impl Contact2dOne {
 
         let force_dir1 = -manifold.data.normal;
         let tang1 = force_dir1.orthonormal_vector();
-        let solver_contact = &manifold.data.solver_contacts[0];
         let is_bouncy = solver_contact.is_bouncy();
 
         let dp1 = solver_contact.point - poses1.translation;
@@ -1252,6 +1315,9 @@ impl Contact2dOne {
             cfm_factor * raw_impulse
         };
         let dlambda = new_impulse - self.n_impulse;
+        if dlambda == 0.0 && new_impulse == 0.0 && self.t_impulse == 0.0 {
+            return;
+        }
         self.n_impulse = new_impulse;
         sv1.linear += self.dir1_im1 * dlambda;
         sv1.angular += self.n_ii_torque_dir1 * dlambda;
@@ -1263,7 +1329,8 @@ impl Contact2dOne {
             - tang1.gdot(sv2.linear)
             + self.t_torque_dir2 * sv2.angular
             + t_rhs;
-        let new_timp = (self.t_impulse - self.t_r * tdvel).clamp(-limit, limit);
+        // `self.limit >= 0.0` (verified in `try_generate`) and `new_impulse >= 0.0`.
+        let new_timp = (self.t_impulse - self.t_r * tdvel).max(-limit).min(limit);
         let tdlambda = new_timp - self.t_impulse;
         self.t_impulse = new_timp;
         sv1.linear += self.dir1_im1.orthonormal_vector() * tdlambda;

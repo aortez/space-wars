@@ -887,9 +887,9 @@ impl PassThrough<'_> {
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct PackedContactSortKey {
     entity_a: u64,
-    meta_a: u32,
+    meta_a: u64,
     entity_b: u64,
-    meta_b: u32,
+    meta_b: u64,
     imp_desc: u32,
     idx: u32,
 }
@@ -1815,6 +1815,35 @@ impl PhysicsWorld {
             from_rapier(body.linvel()),
             body.angvel(),
         ))
+    }
+
+    /// Visit every body's incoming motion and world center of mass directly
+    /// from the dense body list without per-body map lookups or allocations.
+    pub(crate) fn visit_incoming_motions(
+        &self,
+        dt: f32,
+        mut visit: impl FnMut(BodyId, BodyMotion, Vec2),
+    ) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        for entry in &self.bodies {
+            let Some(body) = self.raw.bodies.get(entry.handle) else {
+                continue;
+            };
+            let mut motion = body_motion(body);
+            if body.is_fixed() {
+                motion.linear_velocity = Vec2::ZERO;
+                motion.angular_velocity = 0.0;
+            } else if body.body_type() == RigidBodyType::KinematicPositionBased {
+                let center = body.local_center_of_mass();
+                motion.linear_velocity =
+                    from_rapier((body.next_position() * center - body.position() * center) / dt);
+                motion.angular_velocity =
+                    (body.next_position().rotation * body.rotation().inverse()).angle() / dt;
+            }
+            visit(entry.id, motion, from_rapier(body.center_of_mass()));
+        }
     }
 
     /// Motion entering a solve, including a position-driven body's prescribed
@@ -2792,19 +2821,43 @@ impl PhysicsWorld {
 
     /// Fast support check for resting fine-grain packets. Evaluates normal
     /// alignment and separation before touching the opposing collider or body,
-    /// while still validating live collider/body handles so stale pairs after
-    /// an in-tick `replace_colliders` match `visit_active_contacts` identically.
+    /// Single-lookup kinematics + single-collider handle fast path for dust
+    /// packets (each packet owns a dynamic body with one ball collider).
     #[inline]
-    pub(crate) fn has_supporting_contact(
+    pub(crate) fn single_collider_kinematics(
         &self,
-        collider: ColliderId,
+        body_id: BodyId,
+        collider_id: ColliderId,
+    ) -> Option<(Vec2, Vec2, f32, ColliderHandle)> {
+        let body = self.raw.bodies.get(self.body_handle(body_id)?)?;
+        let colliders = body.colliders();
+        let collider_handle = if colliders.len() == 1 {
+            let h = colliders[0];
+            debug_assert_eq!(self.collider_handle(collider_id), Some(h));
+            h
+        } else {
+            self.collider_handle(collider_id)?
+        };
+        Some((
+            from_rapier(body.position().translation),
+            from_rapier(body.linvel()),
+            body.angvel(),
+            collider_handle,
+        ))
+    }
+
+    /// Check whether `collider` has a supporting contact, skipping redundant
+    /// map lookups and skipping relative-velocity math when the supporting
+    /// body is the reference frame body itself (zero relative velocity).
+    #[inline]
+    pub(crate) fn has_supporting_contact_handle(
+        &self,
+        handle: ColliderHandle,
         up: Vec2,
-        has_planet: bool,
+        frame_body: Option<RigidBodyHandle>,
         mut frame_vel: impl FnMut(Vec2) -> Vec2,
     ) -> bool {
-        let Some(handle) = self.collider_handle(collider) else {
-            return false;
-        };
+        let has_planet = frame_body.is_some();
         self.raw
             .narrow_phase
             .try_for_each_contact_pair_with(handle, |pair| {
@@ -2816,7 +2869,7 @@ impl PhysicsWorld {
                 } else {
                     (pair.collider1, 1.0f32)
                 };
-                let mut cached_body: Option<&RigidBody> = None;
+                let mut cached_body: Option<(RigidBodyHandle, &RigidBody)> = None;
                 for manifold in &pair.manifolds {
                     if manifold.data.solver_contacts.is_empty() {
                         continue;
@@ -2840,7 +2893,7 @@ impl PhysicsWorld {
                         {
                             continue;
                         }
-                        let body = match cached_body {
+                        let (parent_handle, body) = match cached_body {
                             Some(b) => b,
                             None => {
                                 let Some(other) = self.raw.colliders.get(other_handle) else {
@@ -2849,15 +2902,20 @@ impl PhysicsWorld {
                                 if decode_collider(other.user_data).is_none() {
                                     return false;
                                 }
-                                let Some(b) = other.parent().and_then(|h| self.raw.bodies.get(h))
-                                else {
+                                let Some(parent_h) = other.parent() else {
                                     return false;
                                 };
-                                cached_body = Some(b);
-                                b
+                                let Some(b) = self.raw.bodies.get(parent_h) else {
+                                    return false;
+                                };
+                                cached_body = Some((parent_h, b));
+                                (parent_h, b)
                             }
                         };
                         let pt = contact.point;
+                        if frame_body == Some(parent_handle) && pt.is_finite() {
+                            return true;
+                        }
                         let other_vel = from_rapier(body.velocity_at_point(pt));
                         if (other_vel - frame_vel(from_rapier(pt))).length_squared() < 0.22 * 0.22 {
                             return true;
@@ -2931,12 +2989,14 @@ impl PhysicsWorld {
     }
 
     /// Lightweight contact visitor for loose-terrain support graphs. Filters
-    /// by separation and yields `(collider, parent_body, lazy_local_surface)`
-    /// without computing velocities or transforming unused dust contacts.
-    pub(crate) fn visit_support_contacts(
+    /// by partner identity once per pair before scanning manifolds, and yields
+    /// `(collider, parent_body, lazy_local_surface)` without computing
+    /// velocities or transforming unused dust contacts.
+    pub(crate) fn visit_support_contacts_filtered(
         &self,
         collider: ColliderId,
         max_separation: f32,
+        mut want_partner: impl FnMut(ColliderId, BodyId) -> bool,
         mut visit: impl FnMut(ColliderId, BodyId, &mut dyn FnMut() -> ContactPoint),
     ) {
         let Some(handle) = self.collider_handle(collider) else {
@@ -2945,7 +3005,7 @@ impl PhysicsWorld {
         self.raw
             .narrow_phase
             .try_for_each_contact_pair_with(handle, |pair| {
-                if !pair.has_any_active_contact() {
+                if pair.manifolds.is_empty() {
                     return false;
                 }
                 let (other_handle, direction) = if pair.collider1 == handle {
@@ -2968,6 +3028,9 @@ impl PhysicsWorld {
                 let Some(body_id) = decode_body(body.user_data) else {
                     return false;
                 };
+                if !want_partner(other_id, body_id) {
+                    return false;
+                }
                 for manifold in &pair.manifolds {
                     if manifold.data.solver_contacts.is_empty() {
                         continue;
@@ -3438,9 +3501,10 @@ impl PhysicsWorld {
         }
         let direction = direction.normalized();
         let ray = Ray::new(to_rapier(origin), to_rapier(direction));
-        let capsule = SharedShape::capsule_y(half_segment, radius);
+        let capsule = rapier2d::parry::shape::Capsule::new_y(half_segment, radius);
         let capsule_pose = Pose::new(to_rapier(capsule_position), capsule_angle);
         use rapier2d::parry::bounding_volume::{Aabb, BoundingVolume};
+        use rapier2d::parry::shape::{Shape, ShapeType};
         let ray_end = to_rapier(origin + direction * options.max_distance);
         let ray_start = to_rapier(origin);
         let mut bounds = Aabb::new(ray_start.min(ray_end), ray_start.max(ray_end));
@@ -3450,6 +3514,20 @@ impl PhysicsWorld {
         let spend = |remaining: &mut usize| -> Result<(), ()> {
             *remaining = remaining.checked_sub(1).ok_or(())?;
             Ok(())
+        };
+        let is_simple_convex = |ty: ShapeType| {
+            matches!(
+                ty,
+                ShapeType::Ball
+                    | ShapeType::Cuboid
+                    | ShapeType::Capsule
+                    | ShapeType::Segment
+                    | ShapeType::Triangle
+                    | ShapeType::ConvexPolygon
+                    | ShapeType::RoundCuboid
+                    | ShapeType::RoundTriangle
+                    | ShapeType::RoundConvexPolygon
+            )
         };
         for entry in &self.colliders {
             spend(remaining)?;
@@ -3478,12 +3556,36 @@ impl PhysicsWorld {
                 // Convex dispatch has no composite traversal. Charge vertices
                 // too, so a large convex hull cannot hide work behind one unit.
                 if let Some(poly) = shape.as_convex_polygon() {
-                    for _ in poly.points() {
-                        spend(remaining)?;
+                    let vertices = poly.points().len();
+                    if *remaining < vertices {
+                        *remaining = 0;
+                        return Err(());
                     }
+                    *remaining -= vertices;
                 }
                 if shape.as_composite_shape().is_some() {
                     return Err(());
+                }
+                let ty = shape.shape_type();
+                let simple = is_simple_convex(ty);
+                if simple {
+                    if let Some(ball) = shape.as_ball() {
+                        let r = ball.radius + 1.0e-4;
+                        let c = pose.translation;
+                        if c.x + r < bounds.mins.x
+                            || c.x - r > bounds.maxs.x
+                            || c.y + r < bounds.mins.y
+                            || c.y - r > bounds.maxs.y
+                        {
+                            return Ok(());
+                        }
+                    } else if !shape
+                        .compute_aabb(&pose)
+                        .loosened(1.0e-4)
+                        .intersects(&bounds)
+                    {
+                        return Ok(());
+                    }
                 }
                 if ground {
                     if let Some(hit) = shape.cast_ray_and_get_normal(
@@ -3502,10 +3604,10 @@ impl PhysicsWorld {
                         }
                     }
                 }
-                if obstacle {
+                if obstacle && (clear || !simple) {
                     clear &= rapier2d::parry::query::intersection_test(
                         &capsule_pose,
-                        capsule.as_ref(),
+                        &capsule,
                         &pose,
                         shape,
                     )
@@ -4435,7 +4537,7 @@ impl PhysicsWorld {
                     }
                     pair_contacts += sc;
                 }
-                if from_step {
+                if from_step && pair_impulse <= 0.0 {
                     for pt in &manifold.points {
                         pair_impulse += pt.data.impulse;
                     }
@@ -4496,12 +4598,11 @@ impl PhysicsWorld {
                 for (idx, e) in events.iter().enumerate() {
                     let ra = e.collider_a.role.value();
                     let rb = e.collider_b.role.value();
-                    let pa = e.collider_a.part as u32;
-                    let pb = e.collider_b.part as u32;
-                    let sa = e.subshape_a.map_or(0u32, |s| s.saturating_add(1));
-                    let sb = e.subshape_b.map_or(0u32, |s| s.saturating_add(1));
-                    if (ra | rb | pa | pb) > 0xFF
-                        || (sa | sb) > 0xFFFF
+                    let pa = e.collider_a.part as u64;
+                    let pb = e.collider_b.part as u64;
+                    let sa = e.subshape_a.map_or(0u64, |s| u64::from(s) + 1);
+                    let sb = e.subshape_b.map_or(0u64, |s| u64::from(s) + 1);
+                    if (ra | rb) > 0xFFFF
                         || e.subshape_a == Some(u32::MAX)
                         || e.subshape_b == Some(u32::MAX)
                     {
@@ -4510,9 +4611,9 @@ impl PhysicsWorld {
                     }
                     self.contact_event_sort_keys.push(PackedContactSortKey {
                         entity_a: e.collider_a.entity.value(),
-                        meta_a: (ra << 24) | (pa << 16) | sa,
+                        meta_a: (u64::from(ra) << 48) | (pa << 32) | sa,
                         entity_b: e.collider_b.entity.value(),
-                        meta_b: (rb << 24) | (pb << 16) | sb,
+                        meta_b: (u64::from(rb) << 48) | (pb << 32) | sb,
                         imp_desc: f32_desc_sort_key(e.impulse_magnitude),
                         idx: idx as u32,
                     });
@@ -4524,8 +4625,8 @@ impl PhysicsWorld {
                 self.contact_events_scratch
                     .reserve(self.contact_event_sort_keys.len());
                 let mut has_prev = false;
-                let mut prev_a = (0u64, 0u32);
-                let mut prev_b = (0u64, 0u32);
+                let mut prev_a = (0u64, 0u64);
+                let mut prev_b = (0u64, 0u64);
                 for k in &self.contact_event_sort_keys {
                     let cur_a = (k.entity_a, k.meta_a);
                     let cur_b = (k.entity_b, k.meta_b);
