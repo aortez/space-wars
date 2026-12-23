@@ -30,7 +30,7 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
         captures_gamepad_start: false,
         captures_gamepad_select: false,
     },
-    controls_help: "Use the d-pad or left stick to walk, the bottom face button to jump or get up, and B to shove. Tap down to grip or release. K or the west face button switches between the planet and the rain shelter trial. W or D-pad up starts or resets the counterweight trial. U or the left bumper starts the builder and cycles through three searches for missing wood. A cyan arrow marks its target and a red cross marks a piece it gave up on. J or the right bumper toggles the shelter builder. Walk, jump or grip to take over. Back up to drag. A/D or arrows walk, Space jumps or gets up, X shoves, S or down arrow grips or releases. Start or Esc pauses. R restarts. Strong impacts cause knockdown. Tap jump to get up once supported. Movement during recovery crawls at reduced speed. Cyan shows support; orange shows gravity.",
+    controls_help: "Use the d-pad or left stick to walk, the bottom face button to jump or get up, and B to shove. Tap down to grip or release. K or the west face button switches between the planet and the rain shelter trial. W or D-pad up starts or resets the counterweight trial. U or the left bumper starts the builder and cycles through three searches for missing wood and two shelter builds. The fifth trial adds a raised floor. In both builds, hold jump to use the jetpack. Stand still with an empty hand and hold I or the top face button for one second to fit the next pin. A cyan arrow marks its target and a red cross marks a piece it gave up on. J or the right bumper toggles the shelter builder. Walk, jump or grip to take over. Back up to drag. A/D or arrows walk, Space jumps or gets up, X shoves, S or down arrow grips or releases. Start or Esc pauses. R restarts. Strong impacts cause knockdown. Tap jump to get up once supported. Movement during recovery crawls at reduced speed. Cyan shows support; orange shows gravity.",
     create,
 };
 
@@ -165,6 +165,7 @@ impl ClientScenario for SpacelingLabClientScenario {
                 builder_held: input.surface_wings_held(0),
                 counterweight_held: input.spaceling_counterweight_held(),
                 scavenge_held: input.spaceling_scavenge_held(),
+                fasten_held: self.state.is_construction_trial() && input.spaceling_fasten_held(),
             }
             .encode(),
         ]
@@ -456,6 +457,44 @@ mod tests {
     }
 
     #[test]
+    fn a_player_can_take_over_with_the_fastening_button_on_keyboard_or_gamepad() {
+        let dt = Duration::from_secs_f64(1. / 60.);
+        for keyboard in [true, false] {
+            let mut lab = SpacelingLabClientScenario {
+                state: SpacelingLabScenario::init(Default::default(), 0),
+                brain: None,
+            };
+            let pads = Rc::new(RefCell::new(GamepadInput::default()));
+            let mut input = ClientInput::new(Rc::clone(&pads));
+            for _ in 0..4 {
+                input.press(GameKey::P1ZoomIn);
+                lab.step(&lab.map_input(&mut input, false), dt);
+                input.release(GameKey::P1ZoomIn);
+                lab.step(&lab.map_input(&mut input, false), dt);
+            }
+            if keyboard {
+                input.press(GameKey::P1ZoomOut);
+            } else {
+                pads.borrow_mut().set_seat(
+                    0,
+                    GamepadSeatInput {
+                        connected: true,
+                        north: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            for _ in 0..70 {
+                lab.step(&lab.map_input(&mut input, false), dt);
+            }
+            let status = lab.runtime_diagnostics();
+            assert!(status.contains("shelter_stage=Manual"), "{status}");
+            assert!(status.contains("shelter_peg=true"));
+            assert!(status.contains("shelter_wall=false"));
+        }
+    }
+
+    #[test]
     fn u_and_left_bumper_cycle_the_searches_once_per_press() {
         let mut lab = SpacelingLabClientScenario {
             state: SpacelingLabScenario::init(Default::default(), 0),
@@ -465,10 +504,12 @@ mod tests {
         let mut input = ClientInput::new(Rc::clone(&pads));
         let dt = Duration::from_secs_f64(1. / 60.);
         for (keyboard, title) in [
-            (true, "1 / 3"),
-            (false, "2 / 3"),
-            (true, "3 / 3"),
-            (false, "1 / 3"),
+            (true, "1 / 5"),
+            (false, "2 / 5"),
+            (true, "3 / 5"),
+            (false, "4 / 5"),
+            (true, "5 / 5"),
+            (true, "1 / 5"),
         ] {
             if keyboard {
                 input.press(GameKey::P1ZoomIn);
@@ -486,7 +527,14 @@ mod tests {
                 lab.step(&lab.map_input(&mut input, false), dt);
             }
             assert_eq!(lab.state.tick, 35);
-            assert!(lab.runtime_diagnostics().contains("shelter_stage=Fetch"));
+            let (heading, stage, gauge) = if title == "5 / 5" {
+                ("RAISED FLOOR", "shelter_stage=Peg", "INSIDE")
+            } else if title == "4 / 5" {
+                ("BUILD A SHELTER", "shelter_stage=Peg", "INSIDE")
+            } else {
+                ("MISSING COUNTERWEIGHT", "shelter_stage=Fetch", "BANK")
+            };
+            assert!(lab.runtime_diagnostics().contains(stage));
             for viewport in [
                 Viewport::new(800., 480.),
                 Viewport::new(800., 600.),
@@ -501,10 +549,9 @@ mod tests {
                 assert!(
                     overlay
                         .iter()
-                        .any(|line| line.text.starts_with("MISSING COUNTERWEIGHT")
-                            && line.text.ends_with(title))
+                        .any(|line| line.text.starts_with(heading) && line.text.ends_with(title))
                 );
-                for label in ["U / LB  next", "J / RB  manual", "BANK", "OPEN"] {
+                for label in ["U / LB  next", "J / RB  manual", gauge, "OPEN"] {
                     assert!(overlay.iter().any(|line| line.text == label));
                 }
             }

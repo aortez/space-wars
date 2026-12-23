@@ -2,6 +2,8 @@
 //! footing and supplies samples only while it supports the spaceling.
 //! A flight plan or an unobstructed view alone earns no credit.
 
+pub mod build;
+
 /// Compare only sites that the pilot can reach and use safely right now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Protection {

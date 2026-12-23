@@ -11,7 +11,8 @@ use engine_rapier::world::{
 use engine_water::{Boundary, Parcel, PoolSpec, SolidBox, WaterConfig, WaterWorld};
 
 mod builder;
-pub(super) use builder::Builder;
+pub(crate) mod construction;
+pub(super) use construction::Builder;
 
 pub(super) const GRAVITY: Vec2 = Vec2::new(0., -engine_rapier::SURFACE_GRAVITY);
 pub(super) const HEIGHT: f32 = 1.2;
@@ -52,6 +53,8 @@ pub(super) enum Layout {
     Scavenge,
     OutOfSight,
     BlockedPath,
+    Construction,
+    Raised,
 }
 
 // The planet's 1.6 m branch and half of its 1 m log. Neither piece has
@@ -128,7 +131,7 @@ pub(super) enum LogSupport {
 
 impl Layout {
     pub(super) fn weighted(self) -> bool {
-        self != Self::Bough
+        !self.is_build() && self != Self::Bough
     }
 
     pub(super) fn wood(self) -> &'static [wood::Sample] {
@@ -138,6 +141,8 @@ impl Layout {
             Self::Scavenge => &SCATTERED,
             Self::OutOfSight => &DISTANT,
             Self::BlockedPath => &BLOCKED,
+            Self::Construction => &construction::STOCK,
+            Self::Raised => &construction::RAISED,
         }
     }
 
@@ -148,6 +153,7 @@ impl Layout {
             Self::Scavenge => Vec2::new(-4.18, HEIGHT + 0.48 + RISE),
             Self::OutOfSight => Vec2::new(-1.73, HEIGHT + 0.48 + RISE),
             Self::BlockedPath => Vec2::new(-5.25, HEIGHT + 0.48 + RISE),
+            Self::Construction | Self::Raised => construction::START,
         }
     }
 
@@ -192,14 +198,17 @@ impl Trial {
         };
         let bank = Vec2::new(-back / 2., HEIGHT / 2.);
         let bank_center = Vec2::new(-bank.x, bank.y);
-        let mut terrain = vec![
-            part(0, Vec2::new(0., -0.5), Vec2::new(HALF_WIDTH, 0.5)),
-            part(1, bank_center, bank),
+        let mut terrain = vec![part(0, Vec2::new(0., -0.5), Vec2::new(HALF_WIDTH, 0.5))];
+        let mut solids = Vec::new();
+        if !layout.is_build() {
+            terrain.push(part(1, bank_center, bank));
+            solids.push(SolidBox::new(bank_center, bank, 0.).unwrap());
+        }
+        terrain.extend([
             part(2, Vec2::new(-WALL - wall.x, wall.y), wall),
             part(3, Vec2::new(WALL + wall.x, wall.y), wall),
             part(4, Vec2::new(0., CEILING + 0.2), Vec2::new(WALL, 0.2)),
-        ];
-        let mut solids = vec![SolidBox::new(bank_center, bank, 0.).unwrap()];
+        ]);
         if layout == Layout::BlockedPath {
             for (id, (left, right, top)) in (7..).zip(NOTCH_ROCKS) {
                 let half = Vec2::new((right - left) / 2., top / 2.);
@@ -233,15 +242,22 @@ impl Trial {
             },
             &terrain
         ));
+        let height = if layout.is_build() { 0. } else { HEIGHT };
         for (i, sample) in layout.wood().iter().enumerate() {
             let raised = layout.weighted() && i > 0;
+            let (angle, half_height) = if layout == Layout::Raised && matches!(i, 0 | 3) {
+                (std::f32::consts::FRAC_PI_2, sample.half.x)
+            } else {
+                (0., sample.half.y)
+            };
             sample.place(
                 physics,
                 BodySpec {
                     position: Vec2::new(
                         sample.along_surface,
-                        HEIGHT + sample.half.y + if raised { RISE } else { 0. },
+                        height + half_height + if raised { RISE } else { 0. },
                     ),
+                    angle,
                     // A slow tip can otherwise go to sleep as the weight
                     // comes off, leaving an unsupported branch in midair.
                     can_sleep: layout == Layout::Bough,
@@ -388,8 +404,21 @@ impl Trial {
     // space unusable. Test headroom separately with the standing suit.
     pub fn clear(&self, physics: &PhysicsWorld) -> bool {
         let suit = SpacelingSpec::default();
+        let x = self.layout.foot() + WIDTH * 0.5;
+        let mut y = 0.;
+        if let Some(board) = self.layout.site().and_then(|site| site.floor)
+            && board.anchored(physics)
+        {
+            let Some((left, right)) = physics.body_solid_bounds(board.timber.body) else {
+                return false;
+            };
+            if !(left.x..=right.x).contains(&x) {
+                return false;
+            }
+            y = right.y;
+        }
         physics.capsule_is_clear_except(
-            Vec2::new(self.layout.foot() + WIDTH * 0.5, suit.half_height() + 0.005),
+            Vec2::new(x, y + suit.half_height() + 0.005),
             0.,
             suit.half_segment,
             suit.radius,

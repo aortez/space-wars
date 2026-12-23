@@ -27,9 +27,10 @@ backend. Text diagnostics are a Slint overlay in either mode.
 - Press **W**, **↑** or D-pad up to start or reset
   [Counterweight](#counterweight). **K** returns to the planet.
 - Press **U** or the left bumper to start [Missing Counterweight](#missing-counterweight).
-  Each press advances to the next of three searches.
+  Cycle through three searches, [Build a shelter](#build-a-shelter)
+  and [Raised floor](#raised-floor).
 - At any bank, tap **J** or the right bumper to toggle the builder.
-  Walking, jumping or gripping also returns control to you.
+  Walking, jumping, gripping or fastening also returns control to you.
 - Gamepad B: apply a repeatable off-center test shove; release before repeating.
 - Keyboard A/D or left/right arrows: walk; Space: jump or get up when prone.
 - Keyboard X: the same test shove. It pushes outward and in the facing direction.
@@ -221,7 +222,7 @@ what the hand can reach. The first two visits take about 24 seconds each.
    log as the pilot lets go and turns to push the trunk. It rolls into
    a notch in the rock. The pilot goes back for the same log and walks
    across on the trunk. This visit takes about 28 seconds. The next
-   press returns to the first search.
+   press starts [Build a shelter](#build-a-shelter).
 
 Look for **Log braced against shelf** after release. The pilot steps
 away so its own body cannot prop up the roof. Once it reaches the step,
@@ -241,6 +242,59 @@ lined up. The [scavenging notes](design/spaceling-scavenging.md#finding-a-missin
 compare the first two visits with empty-handed walks. In the
 [third replay](design/spaceling-scavenging.md#returning-to-the-same-log),
 omitting just the grip on the trunk leaves the pilot wet.
+
+## Build a shelter
+
+From a fresh Lab, press **U** or the **left bumper** four times.
+The fourth trial starts on a flat floor. Three pieces of wood lie
+apart. Watch the gold pins appear as the builder works.
+
+1. The pilot pegs the base to the floor, jumps over the second
+   block and picks it up from the far side. Both blocks weigh 75 kg.
+2. The jetpack lifts the pilot and its load. After setting the block
+   down, the pilot nudges it into line and pins it to the base.
+3. The pilot takes the end of a 60 kg branch. Watch it fly backward
+   to lay the far end across the wall. It fits the last pin from
+   inside, walks out and comes back under the roof.
+
+The doorway test finishes about 24 seconds in. The pilot gets wet
+while it works. Watch the gauges reset at 30 seconds. Over the next
+full shower **Inside** and **Suit contact** should stay at zero as
+**Open** fills. Lab drops drain away before they can pool on the bank.
+
+To try it yourself, tap **J** or the **right bumper** to take over.
+Use the grip as on the planet. Tap jump for a short hop or hold it
+to fly. For a fastener, face the wood, release your grip and stand
+still. Hold **I** or the **top face button** for a full second.
+The hand must reach the next joint and the timber must be resting
+flat. You can take over during a lift without dropping the load.
+Handing control back starts a new attempt with the pieces where
+you left them. The pilot can resume from a finished wall but may
+stop if you have moved the stock out of position.
+
+### Raised floor
+
+Press **U** or the **left bumper** once more, five times from a
+fresh Lab. The new piece between the wall and the long branch is a
+50 cm board. The base stands a little taller to leave headroom.
+
+Watch the pilot after the second pin goes in. It hops across the
+board, then uses its boots to push it toward the wall. It leaves
+about 5 cm of ground exposed at the back. The third pin goes down
+through the board. Only then does the pilot fetch the roof.
+
+Look at the open side of the shelter. The roof projects past the
+edge of the board so drops can fall clear of the floor. The pilot
+walks out, steps back up onto the board about 29 seconds in and
+stays dry through the next two showers.
+
+The manual controls work in both builds. To pin the floor, face the
+board from the open side with both boots on the ground. Leave both
+ends of the board supported and hold **I** or the **top face button**
+for one uninterrupted second.
+
+Press **U** again to return to the first search, or **K** to return
+to the planet.
 
 ## Planet diagnostics
 

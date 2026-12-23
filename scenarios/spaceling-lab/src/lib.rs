@@ -13,6 +13,7 @@ use engine_rapier::{
     rover::{BumpSpec, PlanetAssembly, PlanetSpec},
     spaceling::{
         SpacelingAssembly, SpacelingBalance, SpacelingControl, SpacelingSnapshot, SpacelingSpec,
+        shelter::build::Fastening,
     },
     world::{
         ColliderId, PhysicsId, PhysicsWorld, PhysicsWorldConfig,
@@ -40,6 +41,7 @@ const CONTROL_V4: u32 = 4;
 const CONTROL_V5: u32 = 5;
 const CONTROL_V6: u32 = 6;
 const CONTROL_V7: u32 = 7;
+const CONTROL_V8: u32 = 8;
 const PLANET_ID: PhysicsId = PhysicsId::new(1);
 const SPACELING_ID: PhysicsId = PhysicsId::new(2);
 const PLANET_RADIUS: f32 = 20.0;
@@ -111,6 +113,8 @@ pub struct SpacelingLabState {
     pub last_shove: Option<ShoveDiagnostic>,
     shove_was_held: bool,
     grip_was_held: bool,
+    fasten_held: bool,
+    fastening: Fastening,
     gait_phase: f32,
     facing: f32,
     was_grounded: bool,
@@ -135,17 +139,23 @@ pub struct ShoveDiagnostic {
 }
 
 impl SpacelingLabState {
+    pub fn is_construction_trial(&self) -> bool {
+        matches!(&self.ground, Ground::Bank(t) if t.layout.is_build())
+    }
+
     pub fn is_scavenging_trial(&self) -> bool {
-        matches!(&self.ground, Ground::Bank(t) if matches!(
-            t.layout,
-            shelter::Layout::Scavenge | shelter::Layout::OutOfSight | shelter::Layout::BlockedPath
-        ))
+        use shelter::Layout::*;
+        matches!(&self.ground, Ground::Bank(t)
+            if matches!(t.layout, Scavenge | OutOfSight | BlockedPath | Construction | Raised))
     }
 
     /// The builder's current request for a precise approach, if any.
     /// The planner still owns the grip and the choice of material.
     pub fn builder_goal(&self) -> Option<NavigationGoal> {
-        self.builder?.regrip_goal(self)
+        match self.builder? {
+            shelter::Builder::Bank(b) => b.regrip_goal(self),
+            shelter::Builder::Construction(b) => b.goal(),
+        }
     }
 
     /// The same builder decisions and shower that the player sees, for
@@ -154,14 +164,30 @@ impl SpacelingLabState {
         let Ground::Bank(trial) = &self.ground else {
             return String::new();
         };
-        let stage = self
-            .builder
-            .map_or_else(|| "Manual".into(), |b| format!("{:?}", b.stage));
+        let stage = match self.builder {
+            Some(shelter::Builder::Bank(b)) => format!("{:?}", b.stage),
+            Some(shelter::Builder::Construction(b)) => format!("{:?}", b.stage()),
+            None => "Manual".into(),
+        };
         let mut result = format!(
             "shelter_layout={:?}\nshelter_stage={stage}\nshelter_tick={}\nshelter_wet_ticks={}\n",
             trial.layout, self.tick, trial.contact_ticks,
         );
-        if let Some(job) = self.builder.as_ref().and_then(shelter::Builder::fetch) {
+        if let Some(site) = trial.layout.site() {
+            result.push_str(&format!(
+                "shelter_peg={}\nshelter_wall={}\nshelter_roof={}\n",
+                site.base.anchored(&self.physics),
+                site.wall_up(&self.physics),
+                site.intact(&self.physics),
+            ));
+            if let Some(board) = site.floor {
+                result.push_str(&format!(
+                    "shelter_floor={}\n",
+                    board.anchored(&self.physics)
+                ));
+            }
+        }
+        if let Some(job) = self.bank_builder().and_then(|b| b.fetch()) {
             result.push_str(&format!(
                 "shelter_fetch={:?}\nshelter_seen={}\nshelter_rejected={}\n",
                 job.step(),
@@ -242,7 +268,7 @@ impl SpacelingLabState {
         delta
     }
 
-    fn drive(&mut self, mut input: Option<SpacelingLabAction>) {
+    fn drive(&mut self, mut input: Option<SpacelingLabAction>, dt: f32) {
         if let Some(action) = input {
             let toggle_builder = action.builder_held && !self.builder_held;
             if action.scavenge_held && !self.scavenge_held {
@@ -252,6 +278,12 @@ impl SpacelingLabState {
                     }
                     Ground::Bank(t) if t.layout == shelter::Layout::OutOfSight => {
                         shelter::Layout::BlockedPath
+                    }
+                    Ground::Bank(t) if t.layout == shelter::Layout::BlockedPath => {
+                        shelter::Layout::Construction
+                    }
+                    Ground::Bank(t) if t.layout == shelter::Layout::Construction => {
+                        shelter::Layout::Raised
                     }
                     _ => shelter::Layout::Scavenge,
                 };
@@ -278,16 +310,14 @@ impl SpacelingLabState {
             }
             self.builder_held = action.builder_held;
         }
-        if let (Some(mut builder), Ground::Bank(trial)) = (self.builder, &self.ground) {
-            input = Some(builder.decide(self, trial));
-            self.builder = Some(builder);
-        }
+        input = self.build(dt).or(input);
         if let Some(action) = input {
             self.control = SpacelingControl {
                 walk: action.walk,
                 jump_held: action.jump_held,
             };
             self.grip_held = action.grip_held;
+            self.fasten_held = action.fasten_held;
         }
     }
 
@@ -458,12 +488,13 @@ pub struct SpacelingLabAction {
     pub builder_held: bool,
     pub counterweight_held: bool,
     pub scavenge_held: bool,
+    pub fasten_held: bool,
 }
 
 impl SpacelingLabAction {
     /// The same inputs give the player control from either automatic driver.
     pub fn takes_control(self) -> bool {
-        self.walk != 0. || self.jump_held || self.grip_held
+        self.walk != 0. || self.jump_held || self.grip_held || self.fasten_held
     }
 
     pub fn control(walk: f32, jump_held: bool) -> Action {
@@ -498,10 +529,11 @@ impl SpacelingLabAction {
                 self.builder_held,
                 self.counterweight_held,
                 self.scavenge_held,
+                self.fasten_held,
             ]
             .map(u8::from),
         );
-        Action::scenario(CONTROL_V7, payload)
+        Action::scenario(CONTROL_V8, payload)
     }
 
     pub fn decode(action: &Action) -> Option<Self> {
@@ -516,6 +548,7 @@ impl SpacelingLabAction {
             CONTROL_V5 => 9,
             CONTROL_V6 => 10,
             CONTROL_V7 => 11,
+            CONTROL_V8 => 12,
             _ => return None,
         };
         if payload.len() != expected_length || payload[4..].iter().any(|value| *value > 1) {
@@ -531,6 +564,7 @@ impl SpacelingLabAction {
             builder_held: payload.get(8).is_some_and(|value| *value != 0),
             counterweight_held: payload.get(9).is_some_and(|value| *value != 0),
             scavenge_held: payload.get(10).is_some_and(|value| *value != 0),
+            fasten_held: payload.get(11).is_some_and(|value| *value != 0),
         })
     }
 }
@@ -573,7 +607,7 @@ impl SpacelingLabState {
             )
         };
         let spaceling_spec = SpacelingSpec::default();
-        let spaceling = SpacelingAssembly::insert(
+        let mut spaceling = SpacelingAssembly::insert(
             &mut physics,
             SPACELING_ID,
             if let Some(layout) = bank {
@@ -585,6 +619,10 @@ impl SpacelingLabState {
             spaceling_spec,
         )
         .expect("valid lab spaceling");
+        let building = bank.is_some_and(shelter::Layout::is_build);
+        if building {
+            assert!(spaceling.equip_jetpack(1.));
+        }
         if bank.is_none() {
             for sample in WOOD {
                 sample.insert(&mut physics, config.planet_angular_velocity);
@@ -604,11 +642,13 @@ impl SpacelingLabState {
             shove_was_held: false,
             grip_held: false,
             grip_was_held: false,
+            fasten_held: false,
+            fastening: Default::default(),
             slips: 0,
             shoves: 0,
             last_shove: None,
             gait_phase: 0.0,
-            facing: 1.0,
+            facing: if building { -1. } else { 1. },
             was_grounded: false,
             ground,
             switch_held: false,
@@ -642,8 +682,23 @@ impl Scenario for SpacelingLabScenario {
                 .iter()
                 .filter_map(SpacelingLabAction::decode)
                 .next_back(),
+            dt,
         );
         state.handle_grip();
+        if let Some(site) = state.site() {
+            let fastening = state.fasten_held
+                && !state.grip_held
+                && !state.control.jump_held
+                && state.control.walk == 0.;
+            state.fastening.apply(
+                site,
+                &state.spaceling,
+                &mut state.physics,
+                state.facing,
+                fastening,
+                dt,
+            );
+        }
         let had_grip = state.grip().is_some();
         let delta = state.advance_ground(dt);
         if state.shove_held && !state.shove_was_held {
@@ -728,6 +783,8 @@ impl Scenario for SpacelingLabScenario {
                     shelter::Layout::Scavenge => 3,
                     shelter::Layout::OutOfSight => 4,
                     shelter::Layout::BlockedPath => 5,
+                    shelter::Layout::Construction => 6,
+                    shelter::Layout::Raised => 7,
                 },
             },
         ];
@@ -825,8 +882,23 @@ impl Scenario for SpacelingLabScenario {
             payload.extend_from_slice(&trial.contact_ticks.to_le_bytes());
             payload.push(u8::from(trial.hit));
             payload.push(u8::from(state.builder.is_some()));
-            if let Some(builder) = state.builder {
+            if let Some(builder) = state.bank_builder() {
                 builder.observe(&mut payload);
+            }
+            if let Some(site) = trial.layout.site() {
+                if let Some(b) = state.construction() {
+                    payload.extend([b.stage() as u8, u8::from(b.building_roof())]);
+                }
+                payload.extend([
+                    u8::from(site.base.anchored(&state.physics)),
+                    u8::from(site.wall_up(&state.physics)),
+                    u8::from(site.intact(&state.physics)),
+                ]);
+                if let Some(board) = site.floor {
+                    payload.push(u8::from(board.anchored(&state.physics)));
+                }
+                payload.extend(state.spaceling.energy().to_le_bytes());
+                payload.extend(state.fastening.progress().to_le_bytes());
             }
         }
         Observation { payload }

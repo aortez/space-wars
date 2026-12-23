@@ -33,6 +33,47 @@ pub(super) fn hint(
     held: Option<GripSnapshot>,
     label: &str,
 ) -> String {
+    if trial.layout.is_build() {
+        use engine_rapier::spaceling::shelter::build::BuildStage::*;
+        let Some(builder) = state.construction() else {
+            if state.fastening.hand().is_some() {
+                return format!("Fitting pin    {:.0}%", state.fastening.progress() * 100.);
+            }
+            return "Hold I / Y to fasten    Hold jump to fly    J / RB to build".into();
+        };
+        let roof = builder.building_roof();
+        let cue = match builder.stage() {
+            Peg => "Pin the base to the ground",
+            CrossFloor => "Jump past the floorboard",
+            PushFloor => "Push the floorboard and leave a gap for runoff",
+            PinFloor => "Pin the floorboard to the ground",
+            Cross if roof => "Jump over the wall to fetch the roof",
+            Cross => "Jump to the far side of the second block",
+            Approach if state.spaceling_snapshot().energy < 0.999 => "Recharge for the lift",
+            Approach | Grip if roof => "Take the end of the branch",
+            Approach | Grip => "Grip the second block",
+            Lift if roof => "Lift the branch clear of the wall",
+            Lift => "Fly the block onto the base",
+            Lower => "Lower the far end onto the wall",
+            Land if roof => "Land beside the wall",
+            Land => "Set the block down",
+            Pull => "Pull back to lay the roof flat",
+            GoAround => "Cross the wall to push from the other side",
+            Align => "Push the block into line",
+            Fit if roof => "Fasten the roof from inside",
+            Fit => "Join the blocks",
+            Leave => "Walk out to check the opening",
+            Return => "Return under the roof",
+            Inside => "Under cover    Compare the gauges",
+            Evacuate => "Roof giving way    Get clear",
+            Outside => "Outside    Check the damaged shelter",
+            Stopped => "Build interrupted    J / RB for manual control",
+        };
+        return match held {
+            Some(grip) => format!("{cue}    {:.2} / {MAX_FORCE:.1} kN", grip.force),
+            None => cue.into(),
+        };
+    }
     // The cue describes the current span. Only water reaching the gauges
     // and the suit tells the player whether it works.
     let span = state
@@ -42,7 +83,7 @@ pub(super) fn hint(
         .filter(|(min, _)| min.x <= 0. && min.y >= 2. * state.spaceling_spec.half_height())
         .map(|(_, max)| max.x)
         .fold(0.0_f32, f32::max);
-    if let Some(builder) = state.builder {
+    if let Some(builder) = state.bank_builder() {
         if let Some(grip) = held
             && let Some(job) = builder.fetch()
             && matches!(job.step(), FetchStep::Grip | FetchStep::Haul)
@@ -107,7 +148,8 @@ pub(super) fn hint(
 }
 
 pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -> RenderFrame {
-    let rest: f32 = if state.is_scavenging_trial() {
+    let building = trial.layout.is_build();
+    let rest: f32 = if state.is_scavenging_trial() && !building {
         -1.7
     } else {
         0.
@@ -188,26 +230,28 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
     } else {
         -WALL
     };
-    polygon(
-        f,
-        -19,
-        [(back, 0.), (0., 0.), (0., HEIGHT), (back, HEIGHT)],
-        ROCK,
-    );
-    polygon(
-        f,
-        -18,
-        [
-            (-WALL, 0.),
-            (-WALL, 0.65),
-            (-4., 0.82),
-            (-3.1, 0.5),
-            (-1.3, 0.66),
-            (0., 0.42),
-            (0., 0.),
-        ],
-        TERRAIN,
-    );
+    if !building {
+        polygon(
+            f,
+            -19,
+            [(back, 0.), (0., 0.), (0., HEIGHT), (back, HEIGHT)],
+            ROCK,
+        );
+        polygon(
+            f,
+            -18,
+            [
+                (-WALL, 0.),
+                (-WALL, 0.65),
+                (-4., 0.82),
+                (-3.1, 0.5),
+                (-1.3, 0.66),
+                (0., 0.42),
+                (0., 0.),
+            ],
+            TERRAIN,
+        );
+    }
     for x in [-WALL, WALL] {
         polygon(
             f,
@@ -245,9 +289,10 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
     } else {
         (-WALL, 0.)
     };
+    let height = if building { 0. } else { HEIGHT };
     for (a, b) in [
-        ((left, HEIGHT), (0., HEIGHT)),
-        ((0., HEIGHT), (0., lower)),
+        ((left, height), (0., height)),
+        ((0., height), (0., lower)),
         ((trial.layout.foot(), 0.), (WALL, 0.)),
     ] {
         line(
@@ -272,7 +317,8 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
     }
 
     let catches = trial.catches();
-    for (i, (name, color)) in [("BANK", CYAN), ("OPEN", RAIN)].into_iter().enumerate() {
+    let location = if building { "INSIDE" } else { "BANK" };
+    for (i, (name, color)) in [(location, CYAN), ("OPEN", RAIN)].into_iter().enumerate() {
         let at = Vec2::new(trial.layout.gauges()[i] + WIDTH / 2., 0.);
         let end = Vec2::new(WIDTH / 2., 0.);
         line(f, -8, at - end, at + end, color, 4.);
@@ -308,10 +354,23 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
         }
         text(f, focus + Vec2::Y * 3., reading, LIGHT, 15.);
     }
-    let place = if clear {
-        "Room to stand"
+    let place = if let Some(site) = trial.layout.site() {
+        let total = site.pins().count();
+        let count = site
+            .pins()
+            .filter(|&id| {
+                state
+                    .physics
+                    .connection(id)
+                    .is_some_and(|joint| joint.failure.is_none())
+            })
+            .count();
+        let fuel = state.spaceling.jetpack().unwrap().charge;
+        format!("{count}/{total} pins    Fuel {:.0}%", fuel * 100.)
+    } else if clear {
+        "Room to stand".into()
     } else {
-        "Bank blocked"
+        "Bank blocked".into()
     };
     let phase = state.tick.saturating_sub(1) % CYCLE;
     let (weather, remaining) = if phase < SHOWER {
@@ -346,9 +405,11 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
 pub(super) fn controls(frame: &mut RenderFrame, prompt: String, layout: Layout, building: bool) {
     let center = Vec2::new(frame.camera.center.x, frame.camera.center.y);
     let title = match (layout, building) {
-        (Layout::Scavenge, _) => "MISSING COUNTERWEIGHT    1 / 3",
-        (Layout::OutOfSight, _) => "MISSING COUNTERWEIGHT    2 / 3",
-        (Layout::BlockedPath, _) => "MISSING COUNTERWEIGHT    3 / 3",
+        (Layout::Scavenge, _) => "MISSING COUNTERWEIGHT    1 / 5",
+        (Layout::OutOfSight, _) => "MISSING COUNTERWEIGHT    2 / 5",
+        (Layout::BlockedPath, _) => "MISSING COUNTERWEIGHT    3 / 5",
+        (Layout::Construction, _) => "BUILD A SHELTER    4 / 5",
+        (Layout::Raised, _) => "RAISED FLOOR    5 / 5",
         (Layout::Counterweight, true) => "COUNTERWEIGHT BUILDER",
         (Layout::Counterweight, false) => "COUNTERWEIGHT",
         (Layout::Bough, true) => "SHELTER BUILDER",
@@ -362,7 +423,11 @@ pub(super) fn controls(frame: &mut RenderFrame, prompt: String, layout: Layout, 
     let last = match layout {
         Layout::Counterweight => "W / Up  retry",
         Layout::Bough => "W / Up  weights",
-        Layout::Scavenge | Layout::OutOfSight | Layout::BlockedPath => "U / LB  next",
+        Layout::Scavenge
+        | Layout::OutOfSight
+        | Layout::BlockedPath
+        | Layout::Construction
+        | Layout::Raised => "U / LB  next",
     };
     // Leave room for the centers above the first visible raindrops.
     let top = if layout.weighted() { 3.75 } else { 3.53 };
@@ -370,7 +435,14 @@ pub(super) fn controls(frame: &mut RenderFrame, prompt: String, layout: Layout, 
     text(frame, center + Vec2::Y * (top - 0.4), prompt, YELLOW, 16.);
     for (x, control) in [
         (-4.65, "A / D  walk"),
-        (-2.9, "Space  jump"),
+        (
+            -2.9,
+            if layout.is_build() {
+                "Space  fly"
+            } else {
+                "Space  jump"
+            },
+        ),
         (-1.05, "S / Down  grip"),
         (0.85, toggle),
         (2.8, last),
